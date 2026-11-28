@@ -728,6 +728,7 @@ export const zhCN = {
   "ux.training": "回放训练",
   "ux.signalSizingHint": "方向信号按上述权益百分比计算仓位。TargetPosition 和明确指定数量的订单使用绝对数量，修改百分比不会重算这些数量。",
   "chartTester.result.rejections": "已拒绝 {count} 笔订单：现金不足 {cash}，持币不足 {base}，其他条件 {other}。请降低下单数量或检查下单条件。",
+  "chartTester.result.suspensions": "区间内停牌 {count} 次，共 {sessions} 个交易日（{ranges}）。停牌日没有 K 线，不会成交。",
   "chartTester.result.rejectedNoTrades": "本次运行出现拒单。请先查看拒单原因，再判断没有平仓记录的结果。",
   "chartTester.result.realizedPnl": "已实现净收益",
   "ux.spotCashHint": "现货现金账户使用 1 倍杠杆，不借款、不做空、不收资金费。下单及成交必须有足够现金或持币，手续费计入资金占用。",

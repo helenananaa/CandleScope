@@ -155,6 +155,7 @@ export const it = {
   "ux.training": "Training con replay",
   "ux.signalSizingHint": "I segnali di direzione usano la percentuale di equity indicata sopra. TargetPosition e gli ordini espliciti mantengono le loro quantità assolute; cambiare la percentuale non li ridimensiona.",
   "chartTester.result.rejections": "{count} ordini rifiutati: liquidità insufficiente {cash}, disponibilità insufficienti {base}, altre condizioni {other}. Riduci la dimensione dell’ordine o rivedi le condizioni dell’ordine.",
+  "chartTester.result.suspensions": "Sospensioni nel periodo: {count}, {sessions} giorni di contrattazione in tutto ({ranges}). In quei giorni non ci sono candele, quindi non viene eseguito nulla.",
   "chartTester.result.rejectedNoTrades": "Alcuni ordini sono stati rifiutati durante questa esecuzione. Rivedi i motivi del rifiuto prima di interpretare il risultato senza trade.",
   "chartTester.result.realizedPnl": "Profitto netto realizzato",
   "ux.spotCashHint": "I conti spot in contanti usano leva 1x, senza prestiti, vendite allo scoperto né funding. Ordini e fill devono essere coperti da liquidità o asset posseduti, commissioni incluse.",

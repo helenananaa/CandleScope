@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from app.backtest.chart_context import ChartBacktestContextResolver
 from app.backtest.runtime import BacktestRuntime
 from app.core.config import load_backtest_settings
 from app.data_engine.history.calendar import CalendarRegistry, get_history_calendar_registry
@@ -16,6 +17,7 @@ from app.data_engine.history.exchange_date_calendar import (
     build_cn_a_share_calendar,
 )
 from app.data_engine.history.expected_bars import calendar_by_id, follows, session_calendar
+from app.data_engine.interval_policy import parse_interval_spec
 from app.local_data import LocalDatasetError, LocalDatasetService, LocalImportOptions
 
 
@@ -69,7 +71,6 @@ def test_a_share_calendar_follows_shanghai_trading_dates() -> None:
     assert _day(calendar.next_expected_open(_ms("2024-02-08"), "1d")) == "2024-02-19"
     assert _day(calendar.previous_expected_open(_ms("2024-02-19"), "1d")) == "2024-02-08"
     assert follows(calendar, "1d", _ms("2024-01-05"), _ms("2024-01-08"))
-    assert not follows(calendar, "1d", _ms("2024-01-05"), _ms("2024-01-09"))
     assert calendar.first_expected_open(_ms("2024-02-10"), _ms("2024-02-18"), "1d") is None
     assert calendar.previous_expected_open(_ms("1990-12-19"), "1d") is None
     segments = calendar.open_segments(_ms("2024-01-01"), _ms("2024-01-14"), "1d")
@@ -78,6 +79,16 @@ def test_a_share_calendar_follows_shanghai_trading_dates() -> None:
         ("2024-01-08", "2024-01-12"),
     ]
     assert calendar.bucket_end_ms(_ms("2024-01-02"), "1d") == _ms("2024-01-03")
+
+
+def test_a_suspension_follows_on_the_a_share_calendar() -> None:
+    calendar = build_cn_a_share_calendar()
+    assert follows(calendar, "1d", _ms("2024-02-08"), _ms("2024-02-19"))
+    assert follows(calendar, "1d", _ms("2024-01-02"), _ms("2024-01-05"))
+    assert not follows(calendar, "1d", _ms("2024-01-05"), _ms("2024-01-02"))
+    assert not follows(calendar, "1d", _ms("2024-01-05"), _ms("2024-01-06"))
+    crypto = get_history_calendar_registry().get("crypto.24x7.utc")
+    assert not follows(crypto, "1d", _ms("2024-01-02"), _ms("2024-01-05"))
 
 
 def test_the_calendar_refuses_dates_it_does_not_know_and_intraday_bars() -> None:
@@ -228,18 +239,107 @@ def _trading_days(start: str, count: int) -> list[str]:
     return [_day(value) for value in opens]
 
 
-def _run_sma(tmp_path: Path, calendar_id: str | None) -> dict:
-    local_root = tmp_path / "local"
-    service = LocalDatasetService(local_root)
-    path = _write_csv(tmp_path / "bars.csv", _trading_days("2024-01-02", 60))
-    manifest = _import(service, path, calendar_id=calendar_id)
+def _start_runtime(tmp_path: Path) -> BacktestRuntime:
     settings = load_backtest_settings(
         {"BACKTEST_ENABLED": "1", "BACKTEST_BAR_ENABLED": "1"},
         data_dir=tmp_path,
         klines_db_path=tmp_path / "candlescope.db",
         replay_db_path=tmp_path / "replay.db",
     )
-    runtime = BacktestRuntime.start(settings, local_data_dir=local_root)
+    return BacktestRuntime.start(settings, local_data_dir=tmp_path / "local")
+
+
+def test_the_snapshot_lists_suspensions_and_keeps_sequences(tmp_path: Path) -> None:
+    dates = _trading_days("2024-01-02", 12)
+    service = LocalDatasetService(tmp_path / "local")
+    manifest = _import(service, _write_csv(tmp_path / "bars.csv", dates[:4] + dates[6:]))
+    runtime = _start_runtime(tmp_path)
+    try:
+        preview = runtime.preview_snapshot(
+            dataset_id=manifest["dataset_id"],
+            data_epoch=manifest["data_epoch"],
+            start_time_ms=int(manifest["first_open_ms"]),
+            end_time_ms=int(manifest["last_open_ms"]) + DAY_MS - 1,
+            interval="1d",
+        )
+        assert preview["first_sequence"] == 1
+        assert preview["last_sequence"] == 10
+        assert preview["quality"]["suspensions"] == [
+            {"first_session_ms": _ms(dates[4]), "last_session_ms": _ms(dates[5]), "sessions": 2},
+        ]
+    finally:
+        runtime.shutdown()
+
+
+def test_suspensions_at_the_range_edges_are_clipped(tmp_path: Path) -> None:
+    dates = _trading_days("2024-01-02", 12)
+    service = LocalDatasetService(tmp_path / "local")
+    manifest = _import(service, _write_csv(tmp_path / "bars.csv", dates[:4] + dates[6:]))
+    runtime = _start_runtime(tmp_path)
+    try:
+        preview = runtime.preview_snapshot(
+            dataset_id=manifest["dataset_id"],
+            data_epoch=manifest["data_epoch"],
+            start_time_ms=_ms(dates[5]),
+            end_time_ms=int(manifest["last_open_ms"]) + DAY_MS - 1,
+            interval="1d",
+        )
+        assert preview["quality"]["suspensions"] == [
+            {"first_session_ms": _ms(dates[5]), "last_session_ms": _ms(dates[5]), "sessions": 1},
+        ]
+        assert preview["first_sequence"] == 1
+
+        preview = runtime.preview_snapshot(
+            dataset_id=manifest["dataset_id"],
+            data_epoch=manifest["data_epoch"],
+            start_time_ms=int(manifest["first_open_ms"]),
+            end_time_ms=_ms(dates[4]) + DAY_MS - 1,
+            interval="1d",
+        )
+        assert preview["quality"]["suspensions"] == [
+            {"first_session_ms": _ms(dates[4]), "last_session_ms": _ms(dates[4]), "sessions": 1},
+        ]
+    finally:
+        runtime.shutdown()
+
+
+def test_research_context_on_an_import_calendar_is_not_gapped(tmp_path: Path) -> None:
+    dates = _trading_days("2024-01-02", 12)
+    service = LocalDatasetService(tmp_path / "local")
+    path = _write_csv(tmp_path / "bars.csv", dates[:4] + dates[6:])
+    with_calendar = _import(service, path, calendar_id=CN)
+    without_calendar = _import(service, path, name="A-share fixture without a calendar", calendar_id=None)
+    runtime = _start_runtime(tmp_path)
+    try:
+        context = runtime.freeze_imported_research_context(
+            dataset_id=with_calendar["dataset_id"],
+            data_epoch=with_calendar["data_epoch"],
+            interval="1d",
+            start_time_ms=int(with_calendar["first_open_ms"]),
+            end_time_ms=int(with_calendar["last_open_ms"]) + DAY_MS - 1,
+            symbol=with_calendar["symbol"],
+        )
+        assert context.quality_summary.status == "ok"
+        assert context.quality_summary.excluded_range_count == 1
+
+        context = runtime.freeze_imported_research_context(
+            dataset_id=without_calendar["dataset_id"],
+            data_epoch=without_calendar["data_epoch"],
+            interval="1d",
+            start_time_ms=int(without_calendar["first_open_ms"]),
+            end_time_ms=int(without_calendar["last_open_ms"]) + DAY_MS - 1,
+            symbol=without_calendar["symbol"],
+        )
+        assert context.quality_summary.status == "gap"
+    finally:
+        runtime.shutdown()
+
+
+def _run_sma(tmp_path: Path, calendar_id: str | None, dates: list[str]) -> tuple[dict, dict | None]:
+    service = LocalDatasetService(tmp_path / "local")
+    path = _write_csv(tmp_path / "bars.csv", dates)
+    manifest = _import(service, path, calendar_id=calendar_id)
+    runtime = _start_runtime(tmp_path)
     try:
         end_ms = int(manifest["last_open_ms"]) + DAY_MS - 1
         preview = runtime.preview_snapshot(
@@ -264,23 +364,60 @@ def _run_sma(tmp_path: Path, calendar_id: str | None) -> dict:
             idempotency_key=f"d2e-{calendar_id}",
         )
         deadline = time.monotonic() + 30
+        run_id = str(created["run_id"])
         record = created
         while time.monotonic() < deadline:
-            record = runtime.service.get_run(str(created["run_id"]))
+            record = runtime.service.get_run(run_id)
             if record["state"] in {"COMPLETED", "FAILED"}:
                 break
             time.sleep(0.05)
-        return record
+        report = runtime.service.get_report(run_id) if record["state"] == "COMPLETED" else None
+        return record, report
     finally:
         runtime.shutdown()
 
 
 def test_a_strategy_runs_across_market_closures(tmp_path: Path) -> None:
-    record = _run_sma(tmp_path, CN)
+    record, _ = _run_sma(tmp_path, CN, _trading_days("2024-01-02", 60))
     assert record["state"] == "COMPLETED", record
 
 
+def test_a_strategy_runs_through_a_suspension(tmp_path: Path) -> None:
+    dates = _trading_days("2024-01-02", 60)
+    record, report = _run_sma(tmp_path, CN, dates[:20] + dates[25:])
+    assert record["state"] == "COMPLETED", record
+    assert report is not None
+    suspensions = report["data_quality"]["suspensions"]
+    assert len(suspensions) == 1
+    assert suspensions[0]["sessions"] == 5
+    assert report["fills"]
+    assert all(
+        not _ms(dates[20]) <= int(fill["event_time_ms"]) < _ms(dates[24]) + DAY_MS
+        for fill in report["fills"]
+    )
+
+
 def test_without_a_calendar_closures_still_stop_the_run(tmp_path: Path) -> None:
-    record = _run_sma(tmp_path, None)
+    record, _ = _run_sma(tmp_path, None, _trading_days("2024-01-02", 60))
     assert record["state"] == "FAILED"
     assert "DATA_GAP_REJECTED" in str(record.get("error_code") or record.get("error_message") or record)
+
+
+def test_imported_stock_bars_are_complete_across_a_suspension() -> None:
+    start_ms = _ms("2024-01-02")
+    end_ms = _ms("2024-01-06") - 1
+    preview = {
+        "market_row_count": 3,
+        "first_sequence": 1,
+        "last_sequence": 3,
+        "coverage_start_ms": start_ms,
+        "coverage_end_ms": end_ms,
+        "quality": {"excluded_ranges": [{"start_ms": _ms("2024-01-03"), "end_ms": _ms("2024-01-04")}]},
+    }
+    interval = parse_interval_spec("1d")
+    assert ChartBacktestContextResolver._preview_is_complete(
+        preview, interval, start_ms, end_ms, calendar=build_cn_a_share_calendar(),
+    )
+    assert not ChartBacktestContextResolver._preview_is_complete(
+        preview, interval, start_ms, end_ms, calendar=None,
+    )

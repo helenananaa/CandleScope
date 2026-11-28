@@ -16,6 +16,7 @@ import {
 } from "react";
 
 import ResultRejections from "../BacktestRejections.js";
+import ResultSuspensions from "../BacktestSuspensions.js";
 import BacktestEquityCurve from "../BacktestEquityCurve.js";
 import { t } from "../../../i18n/index.js";
 import { useLocale } from "../../../i18n/useLocale.js";
@@ -249,6 +250,7 @@ export function ChartStrategyResultOverview({
         />
       </div>
       <ResultRejections report={report} />
+      <ResultSuspensions report={report} />
       {comparison && (
         <section className="chart-strategy-run-comparison" data-testid="chart-strategy-run-comparison">
           <div className="chart-strategy-run-comparison-head">

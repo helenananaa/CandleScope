@@ -155,6 +155,7 @@ export const vi = {
   "ux.training": "Luyện tập phát lại",
   "ux.signalSizingHint": "Tín hiệu hướng dùng tỷ lệ phần trăm vốn chủ ở trên. TargetPosition và lệnh tường minh giữ số lượng tuyệt đối; đổi tỷ lệ phần trăm không thay đổi kích thước của chúng.",
   "chartTester.result.rejections": "Đã từ chối {count} lệnh: không đủ tiền mặt {cash}, không đủ tài sản nắm giữ {base}, điều kiện khác {other}. Giảm kích thước lệnh hoặc xem lại điều kiện lệnh.",
+  "chartTester.result.suspensions": "Tạm ngừng giao dịch trong khoảng này: {count} lần, tổng cộng {sessions} ngày giao dịch ({ranges}). Những ngày đó không có nến nên không có lệnh nào được khớp.",
   "chartTester.result.rejectedNoTrades": "Có lệnh bị từ chối trong lần chạy này. Xem lại lý do từ chối trước khi diễn giải kết quả không có giao dịch.",
   "chartTester.result.realizedPnl": "Lợi nhuận ròng đã thực hiện",
   "ux.spotCashHint": "Tài khoản spot tiền mặt dùng đòn bẩy 1x, không vay, không bán khống và không có funding. Lệnh và lệnh khớp phải được đảm bảo bằng tiền mặt hoặc tài sản sở hữu, bao gồm cả phí.",

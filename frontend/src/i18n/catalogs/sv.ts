@@ -156,6 +156,7 @@ export const sv = {
   "ux.training": "Replay-träning",
   "ux.signalSizingHint": "Riktningssignaler använder procentsatsen av eget kapital ovan. TargetPosition och uttryckliga ordrar behåller sina absoluta kvantiteter; att ändra procentsatsen ändrar inte deras storlek.",
   "chartTester.result.rejections": "Avvisade ordrar: {count}. Otillräcklig kassa {cash}, otillräckligt innehav {base}, andra villkor {other}. Minska orderstorleken eller granska ordervillkoren.",
+  "chartTester.result.suspensions": "Handelsstopp i perioden: {count}, totalt {sessions} handelsdagar ({ranges}). De dagarna finns inga ljus, så inget fylls.",
   "chartTester.result.rejectedNoTrades": "Ordrar avvisades under körningen. Granska orsakerna innan du tolkar det tomma affärsresultatet.",
   "chartTester.result.realizedPnl": "Realiserad nettovinst",
   "ux.spotCashHint": "Spotkonton med kontanter använder 1x hävstång, utan lån, blankning eller funding. Ordrar och fyllnader måste täckas av kontanter eller ägda tillgångar, inklusive avgifter.",

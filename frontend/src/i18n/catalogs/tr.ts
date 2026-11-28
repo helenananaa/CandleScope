@@ -155,6 +155,7 @@ export const tr = {
   "ux.training": "Yeniden oynatma eğitimi",
   "ux.signalSizingHint": "Yön sinyalleri yukarıdaki özkaynak yüzdesini kullanır. TargetPosition ve açık emirler mutlak miktarlarını korur; yüzdeyi değiştirmek onları yeniden boyutlandırmaz.",
   "chartTester.result.rejections": "Reddedilen emir: {count}. Yetersiz nakit {cash}, yetersiz varlık {base}, diğer koşullar {other}. Emir büyüklüğünü azaltın veya emir koşullarını gözden geçirin.",
+  "chartTester.result.suspensions": "Dönemdeki işlem durdurmaları: {count}, toplam {sessions} işlem günü ({ranges}). Bu günlerde mum olmadığı için hiçbir emir gerçekleşmez.",
   "chartTester.result.rejectedNoTrades": "Bu çalıştırma sırasında emirler reddedildi. Boş işlem sonucunu yorumlamadan önce ret nedenlerini inceleyin.",
   "chartTester.result.realizedPnl": "Gerçekleşen net kâr",
   "ux.spotCashHint": "Spot nakit hesapları borçlanma, açığa satış veya fonlama olmadan 1x kaldıraç kullanır. Emirler ve gerçekleşmeler komisyonlar dahil nakit veya sahip olunan varlıklarla karşılanmalıdır.",

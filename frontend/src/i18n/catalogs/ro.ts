@@ -156,6 +156,7 @@ export const ro = {
   "ux.training": "Antrenament replay",
   "ux.signalSizingHint": "Semnalele de direcție folosesc procentul de capital de mai sus. TargetPosition și ordinele explicite își păstrează cantitățile absolute; schimbarea procentului nu le redimensionează.",
   "chartTester.result.rejections": "Ordine respinse: {count}; numerar insuficient {cash}, dețineri insuficiente {base}, alte condiții {other}. Reduceți dimensiunea ordinului sau verificați condițiile acestuia.",
+  "chartTester.result.suspensions": "Suspendări în interval: {count}, în total {sessions} zile de tranzacționare ({ranges}). În acele zile nu există lumânări, deci nu se execută nimic.",
   "chartTester.result.rejectedNoTrades": "În această rulare au fost respinse ordine. Verificați motivele respingerii înainte de a interpreta rezultatul fără tranzacții.",
   "chartTester.result.realizedPnl": "Profit net realizat",
   "ux.spotCashHint": "Conturile spot cu numerar folosesc levier 1x, fără împrumuturi, vânzare în lipsă sau finanțare. Ordinele și execuțiile trebuie acoperite de numerar sau de activele deținute, inclusiv comisioanele.",

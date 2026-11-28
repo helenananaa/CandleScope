@@ -155,6 +155,7 @@ export const id = {
   "ux.training": "Pelatihan replay",
   "ux.signalSizingHint": "Sinyal arah memakai persentase ekuitas di atas. TargetPosition dan order eksplisit mempertahankan kuantitas absolutnya; mengubah persentase tidak mengubah ukurannya.",
   "chartTester.result.rejections": "{count} order ditolak: kas tidak cukup {cash}, kepemilikan tidak cukup {base}, kondisi lain {other}. Kurangi ukuran order atau tinjau kondisi order.",
+  "chartTester.result.suspensions": "Penghentian sementara perdagangan dalam rentang ini: {count}, total {sessions} hari perdagangan ({ranges}). Pada hari itu tidak ada candle, jadi tidak ada yang tereksekusi.",
   "chartTester.result.rejectedNoTrades": "Order ditolak selama run ini. Tinjau alasan penolakan sebelum menafsirkan hasil transaksi yang kosong.",
   "chartTester.result.realizedPnl": "Laba bersih terealisasi",
   "ux.spotCashHint": "Akun spot tunai memakai leverage 1x, tanpa pinjaman, short selling, atau funding. Order dan fill harus ditutup dengan kas atau aset yang dimiliki, termasuk biaya.",

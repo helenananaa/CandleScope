@@ -369,8 +369,11 @@ class BacktestRuntime:
             )
         quality_payload = preview.get("quality") if isinstance(preview.get("quality"), dict) else {}
         gap_count = int(quality_payload.get("gap_count") or manifest.get("excluded_range_count") or 0)
+        # ADR-DATA-002 D2f: on an import calendar the excluded ranges are the
+        # stock's suspensions, which runs go through.
+        suspended = "suspensions" in quality_payload
         quality = QualitySummary(
-            status="gap" if gap_count > 0 else "ok",
+            status="gap" if gap_count > 0 and not suspended else "ok",
             rows=int(preview.get("row_count") or 0),
             excluded_range_count=gap_count,
             volume_available=bool(quality_payload.get("volume_available", False)),

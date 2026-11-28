@@ -468,6 +468,7 @@ export const ja = {
   "ux.training": "リプレイ練習",
   "ux.signalSizingHint": "方向シグナルは上の資産比率を使います。TargetPosition と明示的な注文は絶対数量を保ち、比率を変えてもサイズは変わりません。",
   "chartTester.result.rejections": "{count} 件の注文が拒否されました：現金不足 {cash}、保有不足 {base}、その他の条件 {other}。注文サイズを減らすか、注文条件を見直してください。",
+  "chartTester.result.suspensions": "期間内の売買停止：{count} 回、計 {sessions} 取引日（{ranges}）。停止日は足がないため約定しません。",
   "chartTester.result.rejectedNoTrades": "この実行中に注文が拒否されました。取引が 0 件である理由を判断する前に、拒否理由を確認してください。",
   "chartTester.result.realizedPnl": "実現純利益",
   "ux.spotCashHint": "現物の現金口座はレバレッジ 1 倍で、借入、空売り、資金調達料はありません。注文と約定は手数料を含め、現金または保有資産でまかなう必要があります。",

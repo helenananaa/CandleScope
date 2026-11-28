@@ -156,6 +156,7 @@ export const hu = {
   "ux.training": "Visszajátszásos gyakorlás",
   "ux.signalSizingHint": "Az irányjelzések a fenti tőkeszázalékot használják. A TargetPosition és a kifejezett megbízások megtartják abszolút mennyiségüket; a százalék módosítása nem méretezi át őket.",
   "chartTester.result.rejections": "{count} megbízás elutasítva: nincs elég pénz {cash}, nincs elég állomány {base}, egyéb feltétel {other}. Csökkentse a megbízás méretét, vagy tekintse át a feltételeit.",
+  "chartTester.result.suspensions": "Kereskedésfelfüggesztések az időszakban: {count}, összesen {sessions} kereskedési nap ({ranges}). Ezeken a napokon nincs gyertya, így semmi sem teljesül.",
   "chartTester.result.rejectedNoTrades": "A futtatás során megbízásokat utasítottak el. Mielőtt értelmezné az ügylet nélküli eredményt, tekintse át az elutasítás okait.",
   "chartTester.result.realizedPnl": "Realizált nettó nyereség",
   "ux.spotCashHint": "A készpénzes spot számlák 1x tőkeáttételt használnak, kölcsön, short eladás és finanszírozás nélkül. A megbízásokat és teljesítéseket pénznek vagy birtokolt eszközöknek kell fedezniük, a díjakkal együtt.",

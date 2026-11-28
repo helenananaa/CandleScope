@@ -88,7 +88,13 @@ def expected_open_range(
 
 
 def follows(calendar: TradingCalendar, interval: str, previous_open_ms: int, open_ms: int) -> bool:
-    """Whether ``open_ms`` is the next expected open after ``previous_open_ms``."""
+    """Whether a bar opening at ``open_ms`` may come right after one at ``previous_open_ms``.
+
+    On a calendar where a missing session is a suspension (ADR-DATA-002 D2f),
+    any later session follows.
+    """
+    if getattr(calendar, "missing_sessions_are_suspensions", False):
+        return int(open_ms) > int(previous_open_ms) and calendar.is_session_open(int(open_ms))
     return calendar.next_expected_open(int(previous_open_ms), interval) == int(open_ms)
 
 
