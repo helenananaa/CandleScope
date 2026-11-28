@@ -474,7 +474,12 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
   const previewSide = replayOrderContextSide(positionQty, side, reduceOnly);
   const maxLeverage = Math.max(1, finiteNumber(config?.max_leverage) ?? 1);
   const [selectedLeverage, setLeverage] = useState(maxLeverage);
-  const leverage = Math.min(Math.max(1, selectedLeverage), maxLeverage);
+  // Only HEDGE legs carry their own leverage. A ONE_WAY position is booked at
+  // the run leverage, so the ticket shows it and orders do not send another.
+  const leverageSelectable = positionMode === "HEDGE";
+  const leverage = leverageSelectable
+    ? Math.min(Math.max(1, selectedLeverage), maxLeverage)
+    : Math.min(maxLeverage, Math.max(1, finiteNumber(rule?.max_leverage) ?? maxLeverage));
   const quantityStep = recordText(rule ?? {}, "quantity_step", "0.00000001");
   const quoteStep = recordText(rule ?? {}, "quote_step", "0.01");
   const markPrice = useMemo(() => {
@@ -620,8 +625,7 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
         stop_price: orderType === "STOP_MARKET" || orderType === "TAKE_PROFIT_MARKET"
           ? price
           : null,
-        leverage: String(leverage),
-        ...(positionMode === "HEDGE" ? { position_side: activePositionSide } : {}),
+        ...(positionMode === "HEDGE" ? { leverage: String(leverage), position_side: activePositionSide } : {}),
       };
       setCapacityState({
         key: maxQuantityContextKey,
@@ -760,8 +764,7 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
         stop_price: orderType === "STOP_MARKET" || orderType === "TAKE_PROFIT_MARKET"
           ? price
           : null,
-        leverage: String(leverage),
-        ...(positionMode === "HEDGE" ? { position_side: activePositionSide } : {}),
+        ...(positionMode === "HEDGE" ? { leverage: String(leverage), position_side: activePositionSide } : {}),
       };
       setPreviewState({
         key: previewKey,
@@ -968,8 +971,7 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
       reduce_only: reduceOnly,
       limit_price: orderType === "LIMIT" ? price : null,
       stop_price: orderType === "STOP_MARKET" || orderType === "TAKE_PROFIT_MARKET" ? price : null,
-      leverage: String(leverage),
-      ...(positionMode === "HEDGE" ? { position_side: targetPositionSide } : {}),
+      ...(positionMode === "HEDGE" ? { leverage: String(leverage), position_side: targetPositionSide } : {}),
     };
     const intent = previewPositionIntent;
     const planForSide = tradePlanEnabled && tradePlanEligible && !reduceOnly
@@ -991,8 +993,7 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
       stop_price: orderType === "STOP_MARKET" || orderType === "TAKE_PROFIT_MARKET"
         ? price
         : null,
-      leverage: String(leverage),
-      ...(positionMode === "HEDGE" ? { position_side: targetPositionSide } : {}),
+      ...(positionMode === "HEDGE" ? { leverage: String(leverage), position_side: targetPositionSide } : {}),
     };
     const sideAllocation = replayOrderIsolatedAllocation({
       marginMode: contract?.margin_mode,
@@ -1108,8 +1109,7 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
           intent: "OPEN",
           side: nextSide,
           quantity: order.quantity,
-          leverage: String(leverage),
-          ...(positionMode === "HEDGE" ? { position_side: targetPositionSide } : {}),
+          ...(positionMode === "HEDGE" ? { leverage: String(leverage), position_side: targetPositionSide } : {}),
         });
       } else {
         await viewer.actions.submitTrade("place_order", { ...order });
@@ -1210,18 +1210,22 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
               {" · "}
               {positionMode === "HEDGE" ? t("replay.paper.hedge") : t("replay.paper.oneWay")}
             </span>
-            <Select
-              size="sm"
-              className="replay-leverage-control"
-              value={String(leverage)}
-              title={t("replay.paper.levCap")}
-              aria-label={t("replay.paper.leverageMax", { max: maxLeverage })}
-              onChange={(event) => setLeverage(Math.min(maxLeverage, Math.max(1, Number(event.target.value) || 1)))}
-            >
-              {leverageOptions.map((value) => (
-                <option key={value} value={value}>{value}x</option>
-              ))}
-            </Select>
+            {leverageSelectable ? (
+              <Select
+                size="sm"
+                className="replay-leverage-control"
+                value={String(leverage)}
+                title={t("replay.paper.levCap")}
+                aria-label={t("replay.paper.leverageMax", { max: maxLeverage })}
+                onChange={(event) => setLeverage(Math.min(maxLeverage, Math.max(1, Number(event.target.value) || 1)))}
+              >
+                {leverageOptions.map((value) => (
+                  <option key={value} value={value}>{value}x</option>
+                ))}
+              </Select>
+            ) : (
+              <Badge title={t("replay.paper.levCap")}>{leverage}x</Badge>
+            )}
           </div>
           <div className="replay-ticket-balance">
             <Stat label={t("replay.wb.equity")} value={<>{formatDecimal(portfolio?.equity ?? store.account?.equity, 2)} <small>{settlementAsset}</small></>} />

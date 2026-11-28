@@ -221,6 +221,93 @@ def active_instrument_rule(
     return cast(Mapping[str, object], active["rule"])
 
 
+def one_way_run_leverage(
+    *,
+    binding: Mapping[str, object],
+    portfolio: object,
+    track_id: str,
+) -> Decimal:
+    """Leverage that ONE_WAY positions on ``track_id`` are booked at.
+
+    ONE_WAY positions carry no leverage of their own: the broker books them
+    at the session ``max_leverage`` and the account projection clamps that by
+    the active instrument rule. Only HEDGE legs keep a per-leg leverage.
+    """
+
+    config = binding.get("adapter_config")
+    if not isinstance(config, Mapping):
+        raise TrainingRunError(
+            "TRAINING_RUN_STORAGE_DEGRADED",
+            "training adapter config is invalid",
+            status_code=503,
+        )
+    leverage = Decimal(str(config["max_leverage"]))
+    rules = portfolio.get("instrument_rules") if isinstance(portfolio, Mapping) else None
+    if isinstance(rules, list):
+        for item in rules:
+            if (
+                isinstance(item, Mapping)
+                and item.get("track_id") == track_id
+                and isinstance(item.get("rule"), Mapping)
+                and item["rule"].get("max_leverage") is not None
+            ):
+                leverage = min(leverage, Decimal(str(item["rule"]["max_leverage"])))
+                break
+    return leverage
+
+
+def assert_one_way_order_leverage(
+    *,
+    payload: Mapping[str, object],
+    binding: Mapping[str, object],
+    portfolio: object,
+    track_id: str,
+) -> None:
+    """Refuse a ONE_WAY opening leverage that the account would not book.
+
+    The order contract accepts an optional ``leverage``. In HEDGE mode it sets
+    the leg leverage. In ONE_WAY mode the position is always booked at the run
+    leverage, so a different value would only change the margin reservation
+    and leave the filled position at another leverage than the one requested.
+    """
+
+    if binding.get("position_mode") == "HEDGE":
+        return
+    raw_leverage = payload.get("leverage")
+    if raw_leverage is None or payload.get("reduce_only") is True:
+        return
+    if payload.get("intent") == "CLOSE":
+        return
+    try:
+        requested = Decimal(str(raw_leverage))
+        run_leverage = one_way_run_leverage(
+            binding=binding,
+            portfolio=portfolio,
+            track_id=track_id,
+        )
+    except (InvalidOperation, KeyError, TypeError) as exc:
+        raise TrainingRunError(
+            "TRAINING_RUN_STORAGE_DEGRADED",
+            "training run leverage is invalid",
+            status_code=503,
+        ) from exc
+    if requested != run_leverage:
+        formatted = decimal_to_string(run_leverage, field_name="run leverage")
+        raise TrainingRunError(
+            "ORDER_REJECTED",
+            (
+                f"ONE_WAY positions use the run leverage {formatted}x; "
+                "omit leverage or send the run leverage"
+            ),
+            status_code=409,
+            details={
+                "position_mode": "ONE_WAY",
+                "requested_leverage": str(raw_leverage),
+                "run_leverage": formatted,
+            },
+        )
+
+
 def build_trade_plan_snapshot(
     *,
     draft: Mapping[str, object],

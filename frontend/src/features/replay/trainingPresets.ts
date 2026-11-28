@@ -1,4 +1,4 @@
-import type { TrainingRunDraft } from "./trainingHubModel.js";
+import { defaultTrainingMaxLeverage, type TrainingRunDraft } from "./trainingHubModel.js";
 import type { ReplayCatalog } from "./replayTypes.js";
 
 export function applyTrainingPreset(draft: TrainingRunDraft, mode: "practice" | "challenge", catalog?: ReplayCatalog | null): TrainingRunDraft {
@@ -6,7 +6,7 @@ export function applyTrainingPreset(draft: TrainingRunDraft, mode: "practice" | 
   const ranges = draft.sourceKind === "BAR" ? catalog?.entries.flatMap((entry) => entry.eligible_ranges) ?? [] : [];
   const earliest = ranges.length ? Math.min(...ranges.map((range) => range.first_start_ms)) : null;
   const latest = ranges.length ? Math.max(...ranges.map((range) => range.last_start_ms)) : null;
-  return { ...draft, sourceKind: "BAR", initialEquity: "10000", maxLeverage: "3", marginMode: "CROSS", positionMode: "ONE_WAY",
+  return { ...draft, sourceKind: "BAR", initialEquity: "10000", maxLeverage: defaultTrainingMaxLeverage(draft.marketType), marginMode: "CROSS", positionMode: "ONE_WAY",
     integrityMode: mode === "challenge" ? "CHALLENGE" : "PRACTICE",
     startMode: mode === "challenge" ? "RANDOM" : "MANUAL",
     requestedStartMs: mode === "challenge" ? null : draft.requestedStartMs ?? latest,

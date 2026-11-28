@@ -7,7 +7,7 @@ import {
 import { t, getDateTimeLocale, type MessageKey } from "../../../i18n/index.js";
 import { useLocale } from "../../../i18n/useLocale.js";
 import UtcReplayStartInput from "./UtcReplayStartInput.js";
-import type { TrainingRunDraft } from "../trainingHubModel.js";
+import { patchTrainingRunDraft, type TrainingRunDraft } from "../trainingHubModel.js";
 import {
   REPLAY_POLICY_MUTATIONS,
   type ReplayPolicyMutation,
@@ -40,7 +40,7 @@ function patchDraft(
   patch: Partial<TrainingRunDraft>,
 ): void {
   if (runtime.draft === null) return;
-  runtime.actions.setDraft({ ...runtime.draft, ...patch });
+  runtime.actions.setDraft(patchTrainingRunDraft(runtime.draft, patch));
 }
 
 function trainingRunPrimaryActionLabel(card: TrainingRunCard): string {

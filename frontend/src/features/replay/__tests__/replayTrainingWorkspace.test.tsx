@@ -248,6 +248,17 @@ test("paper trading dock owns a complete readable surface in both app themes", (
   assert.doesNotMatch(styles, /--replay-rail-[a-z-]+:/);
 });
 
+test("ONE_WAY order ticket shows the run leverage and never sends another", () => {
+  const rail = source("src/features/replay/components/ReplayRightRail.tsx");
+  // The account books ONE_WAY positions at the run leverage; only HEDGE legs choose one.
+  assert.match(rail, /const leverageSelectable = positionMode === "HEDGE";/);
+  assert.match(rail, /\{leverageSelectable \? \(\s*<Select[\s\S]*?\) : \(\s*<Badge title=\{t\("replay\.paper\.levCap"\)\}>\{leverage\}x<\/Badge>/);
+  const sent = rail.match(/leverage: String\(leverage\)/g) ?? [];
+  const hedgeOnly = rail.match(/\.\.\.\(positionMode === "HEDGE" \? \{ leverage: String\(leverage\), position_side: /g) ?? [];
+  assert.equal(sent.length, 5);
+  assert.equal(hedgeOnly.length, sent.length);
+});
+
 test("order-size capacity is independent from draft preview failures", () => {
   const rail = source("src/features/replay/components/ReplayRightRail.tsx");
 

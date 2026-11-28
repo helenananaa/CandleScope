@@ -99,6 +99,37 @@ export function getPhase6Boundaries(): TrainingHubUnsupportedCapabilities {
   };
 }
 
+/**
+ * Default max leverage for a new training run on `marketType`.
+ *
+ * Every replay market uses the same linear margin account, so a spot run can
+ * be given leverage on purpose. It starts at 1x so a spot buy is fully funded
+ * unless the user chooses otherwise.
+ */
+export function defaultTrainingMaxLeverage(marketType: string): string {
+  return marketType.trim().toLowerCase() === "spot" ? "1" : "3";
+}
+
+/**
+ * Apply a setup patch. When the market type changes and the max leverage is
+ * still the old market's default, it moves to the new market's default; a
+ * leverage set in the same patch, or edited earlier, is kept.
+ */
+export function patchTrainingRunDraft(
+  draft: TrainingRunDraft,
+  patch: Partial<TrainingRunDraft>,
+): TrainingRunDraft {
+  const next = { ...draft, ...patch };
+  if (
+    patch.maxLeverage === undefined
+    && next.marketType !== draft.marketType
+    && draft.maxLeverage === defaultTrainingMaxLeverage(draft.marketType)
+  ) {
+    return { ...next, maxLeverage: defaultTrainingMaxLeverage(next.marketType) };
+  }
+  return next;
+}
+
 function firstEntry(catalog: ReplayCatalog): ReplayCatalogEntry | undefined {
   return catalog.entries.find((entry) => (
     entry.identity.exchange === "binance"
@@ -128,13 +159,14 @@ export function createTrainingRunDraft(
     : Math.floor(
         (Date.now() - (catalog?.horizon_ms ?? 86_400_000)) / 60_000,
       ) * 60_000;
+  const marketType = launchContext?.market_type ?? entry?.identity.market_type ?? "futures";
   return {
     name: t("replay.hub.defaultName"),
     sourceKind: "BAR",
     startMode: "MANUAL",
     randomScope: "RANGE",
     exchange: launchContext?.exchange ?? entry?.identity.exchange ?? "binance",
-    marketType: launchContext?.market_type ?? entry?.identity.market_type ?? "futures",
+    marketType,
     symbol,
     settlementAsset: symbol.endsWith("USDT") ? "USDT" : "USDT",
     baseInterval,
@@ -147,7 +179,7 @@ export function createTrainingRunDraft(
     visibleHistoryLookbackMs: null,
     forwardCacheMs: catalog?.horizon_ms ?? 86_400_000,
     initialEquity: "10000",
-    maxLeverage: "3",
+    maxLeverage: defaultTrainingMaxLeverage(marketType),
     makerFeeBps: "2",
     takerFeeBps: "5",
     marketSlippageBps: "1",

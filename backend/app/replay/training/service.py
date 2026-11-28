@@ -3955,6 +3955,16 @@ class TrainingRunService:
                 "orders require the selected market track to be READY and FULL",
                 status_code=409,
             )
+        if command.type in {
+            ReplayV2CommandType.PLACE_ORDER,
+            ReplayV2CommandType.EXECUTE_POSITION_INTENT,
+        }:
+            order_rules_ops.assert_one_way_order_leverage(
+                payload=payload,
+                binding=binding,
+                portfolio=projection.get("portfolio"),
+                track_id=selected_track_id,
+            )
         if command.type is ReplayV2CommandType.SET_POSITION_LEVERAGE:
             if binding.get("position_mode") != "HEDGE":
                 raise TrainingRunError(

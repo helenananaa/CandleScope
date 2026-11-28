@@ -169,6 +169,12 @@ class TrainingOrderService:
                         "OPEN cannot reduce or reverse the current position",
                         status_code=409,
                     )
+            order_rules_ops.assert_one_way_order_leverage(
+                payload=payload,
+                binding=binding,
+                portfolio=projection.get("portfolio"),
+                track_id=selected_track_id,
+            )
             normalized_plan: dict[str, object] | None = None
             if trade_plan is not None:
                 if position_intent != "OPEN":
@@ -464,6 +470,12 @@ class TrainingOrderService:
                         "OPEN cannot reduce or reverse the current position",
                         status_code=409,
                     )
+            order_rules_ops.assert_one_way_order_leverage(
+                payload=payload,
+                binding=binding,
+                portfolio=projection.get("portfolio"),
+                track_id=selected_track_id,
+            )
             order_rules_ops.assert_exact_account_capacity_context(
                 payload=payload,
                 selected_track=selected,
