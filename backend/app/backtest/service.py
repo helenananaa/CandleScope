@@ -4537,7 +4537,15 @@ class BacktestService:
                 "DATA_QUALITY_FAILED", "end_time_ms must be after start_time_ms"
             )
         horizon_ms = end_time_ms - start_time_ms
-        if horizon_ms > self.settings.max_horizon_days * 86_400_000:
+        # ADR-DATA-002 D2g: a BAR run is bounded by its bar count (BACKTEST_MAX_BAR_ROWS, checked when
+        # its snapshot opens and again at execution), so years of daily bars fit. The time ceiling stays where
+        # work grows with time instead: trade and book runs, fixed funding (FIXED_SCENARIO, or a nonzero
+        # funding_rate on the legacy account: one settlement per interval) and historical contract streams
+        # (mark and funding events between the bars).
+        bounded_by_bars = (fidelity == "BAR_APPROX" and payload.get("funding_mode") != "FIXED_SCENARIO"
+                           and _config_decimal(payload, "funding_rate", "0") == 0
+                           and payload.get("contract_data_mode") != "HISTORICAL_CONTRACT_V1")
+        if not bounded_by_bars and horizon_ms > self.settings.max_horizon_days * 86_400_000:
             raise BacktestError("BUDGET_EXCEEDED", "run horizon exceeds frozen ceiling")
         if warmup_bars < 0 or warmup_bars > self.settings.max_warmup_bars:
             raise BacktestError("BUDGET_EXCEEDED", "warmup_bars exceeds frozen ceiling")

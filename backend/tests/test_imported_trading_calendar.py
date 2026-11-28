@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from app.backtest.chart_context import ChartBacktestContextResolver
+from app.backtest.errors import BacktestError
 from app.backtest.native import PROTOCOL, timeframe
 from app.backtest.runtime import BacktestRuntime
 from app.core.config import load_backtest_settings
@@ -237,13 +238,13 @@ def test_calendar_datasets_show_only_their_source_interval(tmp_path: Path) -> No
 
 def _trading_days(start: str, count: int) -> list[str]:
     calendar = build_cn_a_share_calendar()
-    opens = list(calendar.expected_opens(_ms(start), _ms(start) + 400 * DAY_MS, "1d"))[:count]
+    opens = list(calendar.expected_opens(_ms(start), _ms(start) + 500 * DAY_MS, "1d"))[:count]
     return [_day(value) for value in opens]
 
 
-def _start_runtime(tmp_path: Path) -> BacktestRuntime:
+def _start_runtime(tmp_path: Path, *, environment: dict[str, str] | None = None) -> BacktestRuntime:
     settings = load_backtest_settings(
-        {"BACKTEST_ENABLED": "1", "BACKTEST_BAR_ENABLED": "1"},
+        {"BACKTEST_ENABLED": "1", "BACKTEST_BAR_ENABLED": "1", **(environment or {})},
         data_dir=tmp_path,
         klines_db_path=tmp_path / "candlescope.db",
         replay_db_path=tmp_path / "replay.db",
@@ -439,6 +440,65 @@ def _run_sma(tmp_path: Path, calendar_id: str | None, dates: list[str]) -> tuple
 def test_a_strategy_runs_across_market_closures(tmp_path: Path) -> None:
     record, _ = _run_sma(tmp_path, CN, _trading_days("2024-01-02", 60))
     assert record["state"] == "COMPLETED", record
+
+
+def test_a_daily_run_can_span_more_than_a_year(tmp_path: Path) -> None:
+    dates = _trading_days("2023-01-03", 300)
+    assert _ms(dates[-1]) - _ms(dates[0]) > 365 * DAY_MS
+    record, report = _run_sma(tmp_path, CN, dates)
+    assert record["state"] == "COMPLETED", record
+    assert report["fills"]
+
+
+def test_trade_runs_keep_the_horizon_ceiling(tmp_path: Path) -> None:
+    runtime = _start_runtime(tmp_path)
+    try:
+        with pytest.raises(BacktestError, match="^BUDGET_EXCEEDED"):
+            runtime.service._identity_from_payload(
+                {
+                    "fidelity_mode": "AGG_TRADE_EXECUTION",
+                    "start_time_ms": 0,
+                    "end_time_ms": 400 * DAY_MS,
+                },
+            )
+    finally:
+        runtime.shutdown()
+
+
+def test_time_bound_bar_runs_keep_the_horizon_ceiling(tmp_path: Path) -> None:
+    window = {"fidelity_mode": "BAR_APPROX", "start_time_ms": 0, "end_time_ms": 400 * DAY_MS}
+    runtime = _start_runtime(tmp_path)
+    try:
+        with pytest.raises(BacktestError, match="^BUDGET_EXCEEDED"):
+            runtime.service._identity_from_payload({**window, "funding_mode": "FIXED_SCENARIO"})
+        with pytest.raises(BacktestError, match="^BUDGET_EXCEEDED"):
+            runtime.service._identity_from_payload({**window, "contract_data_mode": "HISTORICAL_CONTRACT_V1"})
+        # The legacy account applies a nonzero rate every interval even with funding_mode left out.
+        with pytest.raises(BacktestError, match="^BUDGET_EXCEEDED"):
+            runtime.service._identity_from_payload({**window, "funding_rate": "0.0001"})
+        # Without synthetic funding the window passes the time check and stops at the next one.
+        with pytest.raises(BacktestError, match="^SCHEMA_UNKNOWN_FIELD"):
+            runtime.service._identity_from_payload({**window, "funding_mode": "OFF"})
+    finally:
+        runtime.shutdown()
+
+
+def test_bar_runs_stay_within_the_bar_row_ceiling(tmp_path: Path) -> None:
+    dates = _trading_days("2024-01-02", 60)
+    service = LocalDatasetService(tmp_path / "local")
+    manifest = _import(service, _write_csv(tmp_path / "bars.csv", dates), calendar_id=CN)
+    runtime = _start_runtime(tmp_path, environment={"BACKTEST_MAX_BAR_ROWS": "50"})
+    try:
+        with pytest.raises(BacktestError, match="^BUDGET_EXCEEDED: Snapshot currently supports at most 50 bars$"):
+            runtime.preview_snapshot(
+                dataset_id=manifest["dataset_id"],
+                data_epoch=manifest["data_epoch"],
+                start_time_ms=int(manifest["first_open_ms"]),
+                end_time_ms=int(manifest["last_open_ms"]) + DAY_MS - 1,
+                interval="1d",
+            )
+    finally:
+        runtime.shutdown()
 
 
 def test_a_strategy_runs_through_a_suspension(tmp_path: Path) -> None:
