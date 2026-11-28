@@ -4537,7 +4537,9 @@ class BacktestService:
                 "DATA_QUALITY_FAILED", "end_time_ms must be after start_time_ms"
             )
         horizon_ms = end_time_ms - start_time_ms
-        if horizon_ms > self.settings.max_horizon_days * 86_400_000:
+        # ADR-DATA-002 D2g: a BAR run is bounded by its bar count (BACKTEST_MAX_BAR_ROWS, checked when
+        # its snapshot opens and again at execution), so years of daily bars fit. Trade and book runs keep the time ceiling.
+        if fidelity != "BAR_APPROX" and horizon_ms > self.settings.max_horizon_days * 86_400_000:
             raise BacktestError("BUDGET_EXCEEDED", "run horizon exceeds frozen ceiling")
         if warmup_bars < 0 or warmup_bars > self.settings.max_warmup_bars:
             raise BacktestError("BUDGET_EXCEEDED", "warmup_bars exceeds frozen ceiling")

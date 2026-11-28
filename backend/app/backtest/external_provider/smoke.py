@@ -29,7 +29,9 @@ def verify_snapshot(runtime: BacktestRuntime, values: dict[str, Any]) -> dict[st
     runtime.service.external.require_enabled()
     if values["fidelity_mode"] not in {"BAR_APPROX", "AGG_TRADE_EXECUTION"}:
         raise BacktestError("FIDELITY_UNSUPPORTED", "external models require a closed BAR signal clock")
-    if (values["end_time_ms"] <= values["start_time_ms"] or
+    if values["end_time_ms"] <= values["start_time_ms"]:
+        raise BacktestError("BUDGET_EXCEEDED", "external snapshot window is empty")
+    if (values["fidelity_mode"] != "BAR_APPROX" and
             values["end_time_ms"] - values["start_time_ms"] > runtime.settings.max_horizon_days * 86_400_000):
         raise BacktestError("BUDGET_EXCEEDED", "external snapshot window exceeds the Host horizon budget")
     preview = runtime.preview_snapshot(**{key: values[key] for key in PREVIEW_KEYS})
