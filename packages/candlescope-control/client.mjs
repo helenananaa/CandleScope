@@ -1,14 +1,33 @@
+import { statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 
-export function defaultConnectionFile() {
-  if (process.env.CANDLESCOPE_CONTROL_FILE) return process.env.CANDLESCOPE_CONTROL_FILE;
-  const base = process.platform === "win32" ? process.env.APPDATA
-    : process.platform === "darwin" ? path.join(os.homedir(), "Library", "Application Support")
-      : process.env.XDG_CONFIG_HOME ?? path.join(os.homedir(), ".config");
+// Desktop profile folders under Electron's appData: the installed app
+// (frontend/desktop/main.mjs sets userData to "CandleScope Replay"), then source development.
+const PROFILE_FOLDERS = ["CandleScope Replay", "CandleScope"];
+
+/**
+ * Connection file of the running desktop app: CANDLESCOPE_CONTROL_FILE, then the
+ * CANDLESCOPE_DESKTOP_USER_DATA profile, then the newest file among the installed and
+ * source-development profiles (the installed profile when neither exists yet).
+ */
+export function defaultConnectionFile({ platform = process.platform, env = process.env, home = os.homedir(),
+  modifiedAt = (file) => statSync(file, { throwIfNoEntry: false })?.mtimeMs } = {}) {
+  if (env.CANDLESCOPE_CONTROL_FILE) return env.CANDLESCOPE_CONTROL_FILE;
+  const paths = platform === "win32" ? path.win32 : path.posix;
+  if (env.CANDLESCOPE_DESKTOP_USER_DATA) return paths.join(paths.resolve(env.CANDLESCOPE_DESKTOP_USER_DATA), "control", "connection.json");
+  const base = platform === "win32" ? env.APPDATA
+    : platform === "darwin" ? paths.join(home, "Library", "Application Support")
+      : env.XDG_CONFIG_HOME || paths.join(home, ".config");
   if (!base) throw new Error("Use --connection to select the desktop connection file");
-  return path.join(base, "CandleScope", "control", "connection.json");
+  const candidates = PROFILE_FOLDERS.map((folder) => paths.join(base, folder, "control", "connection.json"));
+  let newest = null;
+  for (const file of candidates) {
+    const time = modifiedAt(file);
+    if (time !== undefined && (!newest || time > newest.time)) newest = { file, time };
+  }
+  return newest?.file ?? candidates[0];
 }
 
 export class ControlClient {
@@ -18,7 +37,7 @@ export class ControlClient {
     try { raw = await readFile(this.connectionFile, "utf8"); }
     catch (cause) {
       if (cause.code !== "ENOENT") throw cause;
-      const error = new Error("CandleScope AI control is offline. Open the desktop app, choose Settings > AI connection, enable desktop workflow tools and read/control access, then reconnect this MCP client.");
+      const error = new Error(`CandleScope AI control is offline: no connection file at ${this.connectionFile}. Open the desktop app, choose Settings > AI MCP, tick the optional desktop workflow tools and enable read access or control, then reconnect this MCP client. For another profile, pass --connection FILE or set CANDLESCOPE_CONTROL_FILE.`);
       error.code = "CONTROL_APP_OFFLINE";
       throw error;
     }

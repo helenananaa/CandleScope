@@ -14,7 +14,7 @@ async function main() {
     options.set(key, value);
   }
   if (!operation || operation === "help") {
-    console.log("CandleScope control: mcp | capabilities | inspect --window ID | commands --window ID | query/execute/open/configure --params-file FILE | request --id ID | capture --window ID --out FILE | upload --window ID --file FILE | download --window ID --id fileRef --out FILE\nEvery command accepts --connection FILE. Enable desktop workflow tools in Settings > AI connection and choose read/control access. Discover command schemas and context tokens with commands before execute.");
+    console.log("CandleScope control: mcp | capabilities | inspect --window ID | commands --window ID | query/execute/open/configure --params-file FILE | request --id ID | capture --window ID --out FILE | upload --window ID --file FILE | download --window ID --id fileRef --out FILE\nEvery command accepts --connection FILE; without it the CLI uses the installed or source-development desktop profile. Enable desktop workflow tools in Settings > AI MCP and choose read/control access. Discover command schemas and context tokens with commands before execute.");
     return;
   }
   const client = new ControlClient(options.get("--connection") ?? defaultConnectionFile());

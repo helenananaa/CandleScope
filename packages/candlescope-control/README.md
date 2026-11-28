@@ -1,4 +1,4 @@
-> Integration update: start the desktop app, open Settings > AI connection, opt into desktop workflow tools and explicitly select Read or Control. Startup flags do not enable access. Copy the JSON/TOML stdio configuration from that panel. Revocation and mode changes close both transports; restarting always returns to Off.
+> Integration update: start the desktop app, open Settings > AI MCP, opt into desktop workflow tools and explicitly select Read or Control. Startup flags do not enable access. Copy the JSON/TOML stdio configuration from that panel. Revocation and mode changes close both transports; restarting always returns to Off.
 
 # CandleScope control
 
@@ -20,7 +20,7 @@ node cli.mjs download --window main-window --id FILE_REF --out report.json
 node cli.mjs mcp
 ```
 
-The default connection file is `%APPDATA%/CandleScope/control/connection.json` on Windows. If your application profile differs, supply `--connection FILE` or `CANDLESCOPE_CONTROL_FILE`. It contains a credential: do not copy it into prompts, logs, repositories or MCP configuration.
+The configuration copied from Settings > AI MCP always passes `--connection`. Without it, the CLI reads `control/connection.json` from the desktop profile: `CandleScope Replay` for the installed app, or `CandleScope` for source development, under `~/Library/Application Support` on macOS, `%APPDATA%` on Windows and `$XDG_CONFIG_HOME` (default `~/.config`) on Linux. When both profiles have a connection file, the newer one wins. `CANDLESCOPE_CONTROL_FILE` selects a file and `CANDLESCOPE_DESKTOP_USER_DATA` selects a profile folder instead. The connection file contains a credential: do not copy it into prompts, logs, repositories or MCP configuration.
 
 ```powershell
 npm test
