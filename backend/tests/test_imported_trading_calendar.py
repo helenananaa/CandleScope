@@ -465,12 +465,14 @@ def test_trade_runs_keep_the_horizon_ceiling(tmp_path: Path) -> None:
         runtime.shutdown()
 
 
-def test_fixed_funding_runs_keep_the_horizon_ceiling(tmp_path: Path) -> None:
+def test_time_bound_bar_runs_keep_the_horizon_ceiling(tmp_path: Path) -> None:
     window = {"fidelity_mode": "BAR_APPROX", "start_time_ms": 0, "end_time_ms": 400 * DAY_MS}
     runtime = _start_runtime(tmp_path)
     try:
         with pytest.raises(BacktestError, match="^BUDGET_EXCEEDED"):
             runtime.service._identity_from_payload({**window, "funding_mode": "FIXED_SCENARIO"})
+        with pytest.raises(BacktestError, match="^BUDGET_EXCEEDED"):
+            runtime.service._identity_from_payload({**window, "contract_data_mode": "HISTORICAL_CONTRACT_V1"})
         # Without synthetic funding the window passes the time check and stops at the next one.
         with pytest.raises(BacktestError, match="^SCHEMA_UNKNOWN_FIELD"):
             runtime.service._identity_from_payload({**window, "funding_mode": "OFF"})

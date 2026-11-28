@@ -32,7 +32,8 @@ def verify_snapshot(runtime: BacktestRuntime, values: dict[str, Any]) -> dict[st
     if values["end_time_ms"] <= values["start_time_ms"]:
         raise BacktestError("BUDGET_EXCEEDED", "external snapshot window is empty")
     # ADR-DATA-002 D2g: the same rule as run identity; BAR windows are bounded by bar count.
-    bounded_by_bars = values["fidelity_mode"] == "BAR_APPROX" and values["funding_mode"] != "FIXED_SCENARIO"
+    bounded_by_bars = (values["fidelity_mode"] == "BAR_APPROX" and values["funding_mode"] != "FIXED_SCENARIO"
+                       and values["contract_data_mode"] != "HISTORICAL_CONTRACT_V1")
     if (not bounded_by_bars and
             values["end_time_ms"] - values["start_time_ms"] > runtime.settings.max_horizon_days * 86_400_000):
         raise BacktestError("BUDGET_EXCEEDED", "external snapshot window exceeds the Host horizon budget")
