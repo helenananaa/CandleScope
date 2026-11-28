@@ -57,17 +57,22 @@ export function chartStrategyWinRate(value: unknown, locale: string): string {
     : "—";
 }
 
-export function chartStrategyMaxDrawdown(report: BacktestReport): string {
+/** The maximum drawdown as a ratio (0.12 is 12%), read from the same fields as the overview; null when the report has none. */
+export function chartStrategyMaxDrawdownRatio(report: BacktestReport): number | null {
   const risk = report.performance?.risk ?? {};
   const metric = risk.max_drawdown ?? risk.max_drawdown_percent ?? risk.maximum_drawdown;
   const raw = metric === undefined || metric === null
     ? sampledReportDrawdown(report)?.maximum
     : chartStrategyMetricValue(metric);
-  if (raw === undefined || raw === "—") return "—";
+  if (raw === undefined || raw === "—") return null;
   const value = Number(raw);
-  if (!Number.isFinite(value)) return "—";
-  return formatChartStrategyNumber(risk.max_drawdown_percent != null && risk.max_drawdown == null
-    ? value / 100 : value, "percent");
+  if (!Number.isFinite(value)) return null;
+  return risk.max_drawdown_percent != null && risk.max_drawdown == null ? value / 100 : value;
+}
+
+export function chartStrategyMaxDrawdown(report: BacktestReport): string {
+  const ratio = chartStrategyMaxDrawdownRatio(report);
+  return ratio === null ? "—" : formatChartStrategyNumber(ratio, "percent");
 }
 
 /** Older reports have sampled event equity but no v2 performance block. */
