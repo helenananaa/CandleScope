@@ -9,6 +9,7 @@ import {
 } from "../backtestApi.js";
 import { validExecutionOverrides, validStrategyRunSettings, type StrategyRunSettings } from "../../../shared/strategyRunSettings.js";
 import { PreparationApiError, type PreparationJob } from "../../data-preparation/api.js";
+import { findLocalImportCalendar } from "../../local-data/localTradingCalendars.js";
 import type { BacktestRunRecord } from "../backtestTypes.js";
 import { StrategyRunStreamError } from "../backtestRunStream.js";
 import {
@@ -470,9 +471,11 @@ export function qualitySummaryFromImportedManifest(input: {
   rows: number;
   excludedRangeCount: number;
   volumeAvailable: boolean;
+  calendarId?: string | null | undefined;
 }): ResearchQualitySummaryV1 {
   return {
-    status: input.excludedRangeCount > 0 ? "gap" : "ok",
+    // ADR-DATA-002 D2f: on an import calendar the excluded ranges are the stock's suspensions, which runs go through.
+    status: input.excludedRangeCount > 0 && findLocalImportCalendar(input.calendarId) === null ? "gap" : "ok",
     rows: input.rows,
     excludedRangeCount: input.excludedRangeCount,
     volumeAvailable: input.volumeAvailable,

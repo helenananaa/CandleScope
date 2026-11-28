@@ -28,6 +28,17 @@ UNMODELED_RULES = {
 }
 
 
+def _suspension_in_range(calendar, interval: str, previous_open_ms: int, open_ms: int,
+                         start_ms: int, end_ms: int) -> dict[str, int] | None:
+    """The sessions missing between two rows, clipped to the run range (ADR-DATA-002 D2f)."""
+    first = calendar.first_expected_open(max(previous_open_ms + 1, start_ms), min(open_ms - 1, end_ms), interval)
+    if first is None:
+        return None
+    last = calendar.last_expected_open(first, min(open_ms - 1, end_ms), interval)
+    return {"first_session_ms": first, "last_session_ms": last,
+            "sessions": calendar.count_expected(first, last, interval)}
+
+
 class LocalBarSnapshotProvider:
     """Read-only adapter from an immutable local BAR revision."""
 
@@ -83,21 +94,22 @@ class LocalBarSnapshotProvider:
             raise MarketDatasetError(str(exc), code="DATA_QUALITY_FAILED") from exc
         sequence = 0
         previous_open_ms: int | None = None
+        previous_row_open_ms: int | None = None
         missing_sessions_are_suspensions = getattr(calendar, "missing_sessions_are_suspensions", False)
         suspensions = []
         for row in bars:
             open_ms = int(row["open_time_ms"])
             close_ms = int(row["close_time_ms"])
+            if missing_sessions_are_suspensions and previous_row_open_ms is not None:
+                suspension = _suspension_in_range(
+                    calendar, interval.canonical, previous_row_open_ms, open_ms,
+                    ref.start_time_ms, ref.end_time_ms,
+                )
+                if suspension is not None:
+                    suspensions.append(suspension)
+            previous_row_open_ms = open_ms
             if close_ms < ref.start_time_ms or open_ms > ref.end_time_ms:
                 continue
-            if missing_sessions_are_suspensions and previous_open_ms is not None:
-                first_session_ms = calendar.next_expected_open(previous_open_ms, interval.canonical)
-                if first_session_ms != open_ms:
-                    suspensions.append({
-                        "first_session_ms": first_session_ms,
-                        "last_session_ms": calendar.previous_expected_open(open_ms, interval.canonical),
-                        "sessions": calendar.count_expected(first_session_ms, open_ms - 1, interval.canonical),
-                    })
             sequence += (
                 1
                 if previous_open_ms is None

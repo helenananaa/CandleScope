@@ -593,6 +593,14 @@ test("a preparation failure keeps its code and asks for the chart data, not a ba
   assert.equal(chartStrategyRunDiagnostics(new Error("socket hang up")).code, "BACKTEST_API_UNAVAILABLE");
 });
 
+test("import calendars preserve excluded ranges without marking suspensions as gaps", () => {
+  const input = { rows: 10, excludedRangeCount: 3, volumeAvailable: true };
+  const quality = qualitySummaryFromImportedManifest({ ...input, calendarId: "cn.a-share.exchange-date.utc" });
+  assert.equal(quality.status, "ok");
+  assert.equal(quality.excludedRangeCount, 3);
+  assert.equal(qualitySummaryFromImportedManifest(input).status, "gap");
+});
+
 const importedSource = {
   kind: "IMPORTED_DATASET" as const,
   datasetId: "local-0123456789abcdef0123456789abcdef",

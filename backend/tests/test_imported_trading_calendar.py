@@ -271,6 +271,70 @@ def test_the_snapshot_lists_suspensions_and_keeps_sequences(tmp_path: Path) -> N
         runtime.shutdown()
 
 
+def test_suspensions_at_the_range_edges_are_clipped(tmp_path: Path) -> None:
+    dates = _trading_days("2024-01-02", 12)
+    service = LocalDatasetService(tmp_path / "local")
+    manifest = _import(service, _write_csv(tmp_path / "bars.csv", dates[:4] + dates[6:]))
+    runtime = _start_runtime(tmp_path)
+    try:
+        preview = runtime.preview_snapshot(
+            dataset_id=manifest["dataset_id"],
+            data_epoch=manifest["data_epoch"],
+            start_time_ms=_ms(dates[5]),
+            end_time_ms=int(manifest["last_open_ms"]) + DAY_MS - 1,
+            interval="1d",
+        )
+        assert preview["quality"]["suspensions"] == [
+            {"first_session_ms": _ms(dates[5]), "last_session_ms": _ms(dates[5]), "sessions": 1},
+        ]
+        assert preview["first_sequence"] == 1
+
+        preview = runtime.preview_snapshot(
+            dataset_id=manifest["dataset_id"],
+            data_epoch=manifest["data_epoch"],
+            start_time_ms=int(manifest["first_open_ms"]),
+            end_time_ms=_ms(dates[4]) + DAY_MS - 1,
+            interval="1d",
+        )
+        assert preview["quality"]["suspensions"] == [
+            {"first_session_ms": _ms(dates[4]), "last_session_ms": _ms(dates[4]), "sessions": 1},
+        ]
+    finally:
+        runtime.shutdown()
+
+
+def test_research_context_on_an_import_calendar_is_not_gapped(tmp_path: Path) -> None:
+    dates = _trading_days("2024-01-02", 12)
+    service = LocalDatasetService(tmp_path / "local")
+    path = _write_csv(tmp_path / "bars.csv", dates[:4] + dates[6:])
+    with_calendar = _import(service, path, calendar_id=CN)
+    without_calendar = _import(service, path, name="A-share fixture without a calendar", calendar_id=None)
+    runtime = _start_runtime(tmp_path)
+    try:
+        context = runtime.freeze_imported_research_context(
+            dataset_id=with_calendar["dataset_id"],
+            data_epoch=with_calendar["data_epoch"],
+            interval="1d",
+            start_time_ms=int(with_calendar["first_open_ms"]),
+            end_time_ms=int(with_calendar["last_open_ms"]) + DAY_MS - 1,
+            symbol=with_calendar["symbol"],
+        )
+        assert context.quality_summary.status == "ok"
+        assert context.quality_summary.excluded_range_count == 1
+
+        context = runtime.freeze_imported_research_context(
+            dataset_id=without_calendar["dataset_id"],
+            data_epoch=without_calendar["data_epoch"],
+            interval="1d",
+            start_time_ms=int(without_calendar["first_open_ms"]),
+            end_time_ms=int(without_calendar["last_open_ms"]) + DAY_MS - 1,
+            symbol=without_calendar["symbol"],
+        )
+        assert context.quality_summary.status == "gap"
+    finally:
+        runtime.shutdown()
+
+
 def _run_sma(tmp_path: Path, calendar_id: str | None, dates: list[str]) -> tuple[dict, dict | None]:
     service = LocalDatasetService(tmp_path / "local")
     path = _write_csv(tmp_path / "bars.csv", dates)
