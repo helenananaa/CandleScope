@@ -429,7 +429,7 @@ Provider **不得**：
 | `BACKTEST_WORKER_MEMORY_MB` | 2048 |
 | `BACKTEST_MAX_RUN_SECONDS` | 14400 |
 
-K 线回测（`BAR_APPROX`）不限天数，只按 `BACKTEST_MAX_BAR_ROWS` 限制 K 线根数：打开快照、准备图表和执行时都会检查。`BACKTEST_MAX_HORIZON_DAYS` 只管逐笔成交和盘口回测的时间跨度（ADR-DATA-002 D2g）。
+K 线回测（`BAR_APPROX`）不限天数，只按 `BACKTEST_MAX_BAR_ROWS` 限制 K 线根数：打开快照、准备图表和执行时都会检查。`BACKTEST_MAX_HORIZON_DAYS` 只管逐笔成交和盘口回测，以及用固定资金费率（`FIXED_SCENARIO`）的 K 线回测：后者每个资金周期结算一次，次数随时间增长，不随 K 线根数（ADR-DATA-002 D2g）。
 
 `BACKTEST_DB_PATH` 默认 `data/backtest.db`，**必须** 与 K 线库和 replay 库隔离。
 

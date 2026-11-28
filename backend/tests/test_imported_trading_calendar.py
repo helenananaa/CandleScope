@@ -465,6 +465,19 @@ def test_trade_runs_keep_the_horizon_ceiling(tmp_path: Path) -> None:
         runtime.shutdown()
 
 
+def test_fixed_funding_runs_keep_the_horizon_ceiling(tmp_path: Path) -> None:
+    window = {"fidelity_mode": "BAR_APPROX", "start_time_ms": 0, "end_time_ms": 400 * DAY_MS}
+    runtime = _start_runtime(tmp_path)
+    try:
+        with pytest.raises(BacktestError, match="^BUDGET_EXCEEDED"):
+            runtime.service._identity_from_payload({**window, "funding_mode": "FIXED_SCENARIO"})
+        # Without synthetic funding the window passes the time check and stops at the next one.
+        with pytest.raises(BacktestError, match="^SCHEMA_UNKNOWN_FIELD"):
+            runtime.service._identity_from_payload({**window, "funding_mode": "OFF"})
+    finally:
+        runtime.shutdown()
+
+
 def test_bar_runs_stay_within_the_bar_row_ceiling(tmp_path: Path) -> None:
     dates = _trading_days("2024-01-02", 60)
     service = LocalDatasetService(tmp_path / "local")

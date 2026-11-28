@@ -4538,8 +4538,10 @@ class BacktestService:
             )
         horizon_ms = end_time_ms - start_time_ms
         # ADR-DATA-002 D2g: a BAR run is bounded by its bar count (BACKTEST_MAX_BAR_ROWS, checked when
-        # its snapshot opens and again at execution), so years of daily bars fit. Trade and book runs keep the time ceiling.
-        if fidelity != "BAR_APPROX" and horizon_ms > self.settings.max_horizon_days * 86_400_000:
+        # its snapshot opens and again at execution), so years of daily bars fit. Trade and book runs keep the
+        # time ceiling, and so do runs with fixed-scenario funding, which settle once per funding interval.
+        bounded_by_bars = fidelity == "BAR_APPROX" and payload.get("funding_mode") != "FIXED_SCENARIO"
+        if not bounded_by_bars and horizon_ms > self.settings.max_horizon_days * 86_400_000:
             raise BacktestError("BUDGET_EXCEEDED", "run horizon exceeds frozen ceiling")
         if warmup_bars < 0 or warmup_bars > self.settings.max_warmup_bars:
             raise BacktestError("BUDGET_EXCEEDED", "warmup_bars exceeds frozen ceiling")
