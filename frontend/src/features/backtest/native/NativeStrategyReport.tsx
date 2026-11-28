@@ -15,6 +15,7 @@ import { NativeSeriesScene } from "./NativeSeriesScene.js";
 
 import { reportAnalytics, reportTrade, formatReportPercent } from "./nativeReportAnalytics.js";
 import { NativePerformanceChart } from "./NativePerformanceChart.js";
+import BacktestSuspensions from "../BacktestSuspensions.js";
 import { NativeCostSensitivity } from "./NativeCostSensitivity.js";
 import { researchFidelityLabel } from "../research/researchLabels.js";
 import { ContractPriceNotice } from "../../symbol-search/ContractPriceBadge.js";
@@ -192,6 +193,7 @@ function NativeResultBody({ run, onLocate, exportUrl, view, controls, onReviewTr
       <div><span>{t("report.winRate")}</span><strong>{percent(analytics.winRate)}</strong><small>{analytics.wins} / {analytics.closedCount} · {t("report.wins")}</small></div>
       <div title={t("report.factorBasis")}><span>{t("report.factor")}</span><strong>{display(analytics.profitFactor)}</strong><small>{t("report.factorBasis")}</small></div>
     </div>
+    <BacktestSuspensions suspensions={run.suspensions} />
     <NativePerformanceChart result={result} />
     {run.execution_mode === "CANDLESCOPE" && <NativeCostSensitivity matrix={result.cost_sensitivity} />}
     <Disclosure className="native-report-disclosure" defaultOpen={view === "all"} summary={t("native.price")}>

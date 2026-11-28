@@ -217,6 +217,9 @@ class NativeBacktests:
                 "input_profile": "frozen-standard-ohlcv", "account_settings": "script-owned"}
 
     def _freeze(self, value):
+        return self._freeze_with_quality(value)[0]
+
+    def _freeze_with_quality(self, value):
         ref = self.runtime._dataset_ref(
             dataset_id=value["dataset_id"], data_epoch=value["data_epoch"],
             snapshot_hash=value["snapshot_hash"], start_time_ms=value["start_time_ms"],
@@ -248,7 +251,7 @@ class NativeBacktests:
                              **{key: float(bar[key]) for key in ("open", "high", "low", "close", "volume")}})
             if not bars:
                 raise BacktestError("DATA_QUALITY_FAILED", "native snapshot contains no bars")
-            return bars
+            return bars, snapshot.quality
         finally:
             snapshot.close()
 
@@ -302,7 +305,7 @@ class NativeBacktests:
             needs_boundaries = any(parse_interval_spec(item["interval"]).timezone for item in [payload, *payload.get("contexts", [])])
             if needs_boundaries and identity.get("bar_boundaries") != "host-bar-boundaries/1":
                 raise BacktestError("NATIVE_CAPABILITY_UNSUPPORTED", "Calendar bars require a Pine runtime with host-bar-boundaries/1 support")
-            bars = self._freeze(payload)
+            bars, quality = self._freeze_with_quality(payload)
             manifest = self.runtime.local_data.get_manifest(payload["dataset_id"])
             if pine_ticker_symbol(payload["context"]["symbol"]) != manifest["symbol"] or payload["context"]["timeframe"] != timeframe(payload["interval"]):
                 raise BacktestError("DATA_SNAPSHOT_MISMATCH", "chart metadata differs from frozen dataset")
@@ -446,7 +449,10 @@ class NativeBacktests:
                       "input_hash": digest(wire), "source_hash": digest(payload["source"]),
                       "runtime_identity": identity, "plugin_installation": plugin.get("installation"),
                       "runtime_launch": plugin,
-                      "row_count": len(bars), "result": None, "error": None}
+                      "row_count": len(bars),
+                      # ADR-DATA-002 D2f: the stock's suspensions in the run range, for the report.
+                      **({"suspensions": quality["suspensions"]} if "suspensions" in quality else {}),
+                      "result": None, "error": None}
             if external and payload["language"]=="pine":
                 record["replay_contract"]="candlescope.external-replay/1"
             self.db.execute("INSERT INTO runs VALUES (?,?,?,?)", (run_id, key, fingerprint, encoded(record)))
