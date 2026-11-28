@@ -155,6 +155,7 @@ export const de = {
   "ux.training": "Replay-Training",
   "ux.signalSizingHint": "Richtungssignale verwenden den Prozentsatz des Eigenkapitals oben. TargetPosition und explizite Orders behalten ihre absoluten Mengen; eine Änderung des Prozentsatzes passt sie nicht an.",
   "chartTester.result.rejections": "{count} Orders abgelehnt: zu wenig Guthaben {cash}, zu wenig Bestand {base}, sonstige Bedingungen {other}. Verringern Sie die Ordergröße oder prüfen Sie die Orderbedingungen.",
+  "chartTester.result.suspensions": "Handelsaussetzungen im Zeitraum: {count}, zusammen {sessions} Handelstage ({ranges}). An diesen Tagen gibt es keine Kerzen, daher wird nichts ausgeführt.",
   "chartTester.result.rejectedNoTrades": "In diesem Lauf wurden Orders abgelehnt. Prüfen Sie die Ablehnungsgründe, bevor Sie das leere Trade-Ergebnis deuten.",
   "chartTester.result.realizedPnl": "Realisierter Nettogewinn",
   "ux.spotCashHint": "Spot-Barkonten verwenden Hebel 1×, ohne Leihe, Leerverkauf oder Funding. Orders und Fills müssen einschließlich Gebühren durch Guthaben oder eigene Bestände gedeckt sein.",

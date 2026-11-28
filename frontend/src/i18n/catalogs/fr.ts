@@ -155,6 +155,7 @@ export const fr = {
   "ux.training": "Entraînement en replay",
   "ux.signalSizingHint": "Les signaux de direction utilisent le pourcentage des capitaux ci-dessus. TargetPosition et les ordres explicites conservent leurs quantités absolues ; changer le pourcentage ne les redimensionne pas.",
   "chartTester.result.rejections": "{count} ordres rejetés : liquidités insuffisantes {cash}, avoirs insuffisants {base}, autres conditions {other}. Réduisez la taille des ordres ou vérifiez leurs conditions.",
+  "chartTester.result.suspensions": "Suspensions de cotation sur la période : {count}, soit {sessions} jours de cotation ({ranges}). Ces jours-là, il n’y a pas de bougie, donc aucune exécution.",
   "chartTester.result.rejectedNoTrades": "Des ordres ont été rejetés pendant cette exécution. Consultez les motifs de rejet avant d’interpréter l’absence de transactions.",
   "chartTester.result.realizedPnl": "Profit net réalisé",
   "ux.spotCashHint": "Les comptes spot utilisent un effet de levier de 1x, sans emprunt, vente à découvert ni financement. Les ordres et exécutions doivent être couverts par les liquidités ou les actifs détenus, frais compris.",

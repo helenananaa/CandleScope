@@ -155,6 +155,7 @@ export const pl = {
   "ux.training": "Trening z replay",
   "ux.signalSizingHint": "Sygnały kierunku używają powyższego procentu kapitału. TargetPosition i jawne zlecenia zachowują swoje bezwzględne ilości; zmiana procentu nie zmienia ich wielkości.",
   "chartTester.result.rejections": "Odrzucone zlecenia: {count}; brak gotówki {cash}, brak posiadanych aktywów {base}, inne warunki {other}. Zmniejsz wielkość zlecenia lub przejrzyj jego warunki.",
+  "chartTester.result.suspensions": "Zawieszenia obrotu w tym okresie: {count}, łącznie dni sesyjnych: {sessions} ({ranges}). W te dni nie ma świec, więc nic nie zostaje zrealizowane.",
   "chartTester.result.rejectedNoTrades": "W tym przebiegu odrzucono zlecenia. Przejrzyj powody odrzucenia, zanim zinterpretujesz wynik bez transakcji.",
   "chartTester.result.realizedPnl": "Zrealizowany zysk netto",
   "ux.spotCashHint": "Gotówkowe konta spot używają dźwigni 1x, bez pożyczek, krótkiej sprzedaży i finansowania. Zlecenia i realizacje muszą być pokryte gotówką lub posiadanymi aktywami, łącznie z opłatami.",

@@ -156,6 +156,7 @@ export const ms = {
   "ux.training": "Latihan main semula",
   "ux.signalSizingHint": "Isyarat arah menggunakan peratusan ekuiti di atas. TargetPosition dan pesanan eksplisit mengekalkan kuantiti mutlaknya; menukar peratusan tidak mengubah saiznya.",
   "chartTester.result.rejections": "{count} pesanan ditolak: tunai tidak mencukupi {cash}, pegangan tidak mencukupi {base}, syarat lain {other}. Kurangkan saiz pesanan atau semak syarat pesanan.",
+  "chartTester.result.suspensions": "Penggantungan dagangan dalam julat ini: {count}, jumlah {sessions} hari dagangan ({ranges}). Tiada lilin pada hari tersebut, jadi tiada pesanan dilaksanakan.",
   "chartTester.result.rejectedNoTrades": "Pesanan ditolak semasa larian ini. Semak sebab penolakan sebelum mentafsir keputusan dagangan yang kosong.",
   "chartTester.result.realizedPnl": "Untung bersih direalisasi",
   "ux.spotCashHint": "Akaun tunai spot menggunakan leveraj 1x, tanpa pinjaman, jualan singkat atau pembiayaan. Pesanan dan isian mesti dilindungi oleh tunai atau aset yang dimiliki, termasuk yuran.",

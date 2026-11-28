@@ -83,11 +83,21 @@ class LocalBarSnapshotProvider:
             raise MarketDatasetError(str(exc), code="DATA_QUALITY_FAILED") from exc
         sequence = 0
         previous_open_ms: int | None = None
+        missing_sessions_are_suspensions = getattr(calendar, "missing_sessions_are_suspensions", False)
+        suspensions = []
         for row in bars:
             open_ms = int(row["open_time_ms"])
             close_ms = int(row["close_time_ms"])
             if close_ms < ref.start_time_ms or open_ms > ref.end_time_ms:
                 continue
+            if missing_sessions_are_suspensions and previous_open_ms is not None:
+                first_session_ms = calendar.next_expected_open(previous_open_ms, interval.canonical)
+                if first_session_ms != open_ms:
+                    suspensions.append({
+                        "first_session_ms": first_session_ms,
+                        "last_session_ms": calendar.previous_expected_open(open_ms, interval.canonical),
+                        "sessions": calendar.count_expected(first_session_ms, open_ms - 1, interval.canonical),
+                    })
             sequence += (
                 1
                 if previous_open_ms is None
@@ -117,6 +127,8 @@ class LocalBarSnapshotProvider:
             previous_open_ms = open_ms
 
         quality = self._quality(ref, manifest)
+        if missing_sessions_are_suspensions:
+            quality["suspensions"] = suspensions
         bars_hash = sha256_hex([event.payload for event in selected])
         role_hashes = {"BARS": f"sha256:{bars_hash}"}
         contract_events: tuple[MarketEvent, ...] = ()

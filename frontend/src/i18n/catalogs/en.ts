@@ -450,6 +450,7 @@ export const en = {
   "ux.training": "Replay training",
   "ux.signalSizingHint": "Direction signals use the equity percentage above. TargetPosition and explicit orders keep their absolute quantities; changing the percentage does not resize them.",
   "chartTester.result.rejections": "Rejected {count} orders: insufficient cash {cash}, insufficient holdings {base}, other conditions {other}. Reduce the order size or review the order conditions.",
+  "chartTester.result.suspensions": "Suspensions in this range: {count}, {sessions} trading days in all ({ranges}). The stock has no bars on those days, so nothing fills.",
   "chartTester.result.rejectedNoTrades": "Orders were rejected during this run. Review the rejection reasons before interpreting the empty trade result.",
   "chartTester.result.realizedPnl": "Realized net profit",
   "ux.spotCashHint": "Spot cash accounts use 1x leverage, without borrowing, short selling or funding. Orders and fills must be covered by cash or owned assets, including fees.",

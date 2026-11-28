@@ -734,6 +734,7 @@ export const ptBR = {
   "ux.training": "Treino com replay",
   "ux.signalSizingHint": "Sinais de direção usam a porcentagem do patrimônio acima. TargetPosition e ordens explícitas mantêm suas quantidades absolutas; mudar a porcentagem não altera essas quantidades.",
   "chartTester.result.rejections": "{count} ordens rejeitadas: saldo insuficiente {cash}, ativos insuficientes {base}, outras condições {other}. Reduza o tamanho da ordem ou revise as condições.",
+  "chartTester.result.suspensions": "Suspensões no período: {count}, {sessions} pregões no total ({ranges}). Nesses dias não há candles, então nada é executado.",
   "chartTester.result.rejectedNoTrades": "Houve ordens rejeitadas nesta execução. Confira os motivos antes de interpretar o resultado sem operações encerradas.",
   "chartTester.result.realizedPnl": "Lucro líquido realizado",
   "ux.spotCashHint": "Contas à vista usam alavancagem de 1x, sem empréstimos, vendas a descoberto ou financiamento. Ordens e execuções devem ter cobertura em saldo ou ativos disponíveis, incluindo as taxas.",

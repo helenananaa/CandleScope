@@ -156,6 +156,7 @@ export const nl = {
   "ux.training": "Replay-training",
   "ux.signalSizingHint": "Richtingssignalen gebruiken het percentage eigen vermogen hierboven. TargetPosition en expliciete orders behouden hun absolute hoeveelheden; het percentage wijzigen past ze niet aan.",
   "chartTester.result.rejections": "{count} orders geweigerd: onvoldoende kas {cash}, onvoldoende bezit {base}, andere voorwaarden {other}. Verklein de ordergrootte of controleer de ordervoorwaarden.",
+  "chartTester.result.suspensions": "Handelsstops in deze periode: {count}, samen {sessions} handelsdagen ({ranges}). Op die dagen zijn er geen kaarsen, dus wordt er niets uitgevoerd.",
   "chartTester.result.rejectedNoTrades": "Er zijn tijdens deze run orders geweigerd. Bekijk de redenen van weigering voordat je het resultaat zonder trades interpreteert.",
   "chartTester.result.realizedPnl": "Gerealiseerde nettowinst",
   "ux.spotCashHint": "Spot-cashaccounts gebruiken hefboom 1x, zonder lenen, short gaan of funding. Orders en fills moeten gedekt zijn door kas of eigen bezit, inclusief kosten.",

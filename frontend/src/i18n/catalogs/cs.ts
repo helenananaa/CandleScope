@@ -156,6 +156,7 @@ export const cs = {
   "ux.training": "Trénink replay",
   "ux.signalSizingHint": "Signály směru používají výše uvedené procento kapitálu. TargetPosition a výslovné objednávky si ponechávají absolutní množství; změna procenta jejich velikost nemění.",
   "chartTester.result.rejections": "Odmítnuté objednávky: {count}; nedostatek hotovosti {cash}, nedostatek držených aktiv {base}, jiné podmínky {other}. Zmenšete velikost objednávky nebo zkontrolujte její podmínky.",
+  "chartTester.result.suspensions": "Pozastavení obchodování v období: {count}, celkem obchodních dnů: {sessions} ({ranges}). V těchto dnech nejsou svíčky, takže se nic neprovede.",
   "chartTester.result.rejectedNoTrades": "Během tohoto běhu byly objednávky odmítnuty. Než vyhodnotíte výsledek bez obchodů, zkontrolujte důvody odmítnutí.",
   "chartTester.result.realizedPnl": "Realizovaný čistý zisk",
   "ux.spotCashHint": "Hotovostní spotové účty používají páku 1x bez půjček, prodeje nakrátko a financování. Objednávky a plnění musí být kryty hotovostí nebo drženými aktivy včetně poplatků.",

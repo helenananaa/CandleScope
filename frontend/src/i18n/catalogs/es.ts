@@ -159,6 +159,7 @@ export const es = {
   "ux.training": "Entrenamiento con repetición",
   "ux.signalSizingHint": "Las señales de dirección usan el porcentaje de patrimonio de arriba. TargetPosition y las órdenes explícitas conservan sus cantidades absolutas; cambiar el porcentaje no las redimensiona.",
   "chartTester.result.rejections": "{count} órdenes rechazadas: efectivo insuficiente {cash}, tenencias insuficientes {base}, otras condiciones {other}. Reduce el tamaño de la orden o revisa sus condiciones.",
+  "chartTester.result.suspensions": "Suspensiones en el periodo: {count}, {sessions} días de negociación en total ({ranges}). Esos días no hay velas, así que no se ejecuta nada.",
   "chartTester.result.rejectedNoTrades": "Se rechazaron órdenes durante esta ejecución. Revisa los motivos del rechazo antes de interpretar el resultado sin operaciones.",
   "chartTester.result.realizedPnl": "Beneficio neto realizado",
   "ux.spotCashHint": "Las cuentas al contado usan apalancamiento 1x, sin préstamos, ventas en corto ni financiación. Las órdenes y las ejecuciones deben estar cubiertas por el efectivo o los activos propios, comisiones incluidas.",

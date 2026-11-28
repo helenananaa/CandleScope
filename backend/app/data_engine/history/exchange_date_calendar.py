@@ -31,6 +31,10 @@ def _midnight_ms(value: date) -> int:
 class ExchangeDateCalendar:
     """Sessions of one exchange as daily bars opening at 00:00 UTC."""
 
+    # ADR-DATA-002 D2f: a dataset on this calendar holds one security, so a
+    # session it lacks is that security's suspension, not missing data.
+    missing_sessions_are_suspensions = True
+
     def __init__(
         self,
         *,

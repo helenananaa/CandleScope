@@ -156,6 +156,7 @@ export const ptPT = {
   "ux.training": "Treino com replay",
   "ux.signalSizingHint": "Os sinais de direcção usam a percentagem do capital acima. TargetPosition e as ordens explícitas mantêm as suas quantidades absolutas; alterar a percentagem não as redimensiona.",
   "chartTester.result.rejections": "{count} ordens rejeitadas: numerário insuficiente {cash}, posições insuficientes {base}, outras condições {other}. Reduza o tamanho da ordem ou reveja as condições da ordem.",
+  "chartTester.result.suspensions": "Suspensões no período: {count}, {sessions} dias de negociação no total ({ranges}). Nesses dias não há velas, por isso nada é executado.",
   "chartTester.result.rejectedNoTrades": "Foram rejeitadas ordens durante esta execução. Reveja os motivos da rejeição antes de interpretar o resultado sem operações.",
   "chartTester.result.realizedPnl": "Lucro líquido realizado",
   "ux.spotCashHint": "As contas spot em numerário usam alavancagem de 1x, sem empréstimos, vendas a descoberto nem financiamento. As ordens e as execuções têm de estar cobertas por numerário ou activos detidos, incluindo as comissões.",

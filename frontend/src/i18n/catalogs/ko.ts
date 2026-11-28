@@ -734,6 +734,7 @@ export const ko = {
   "ux.training": "리플레이 훈련",
   "ux.signalSizingHint": "방향 신호는 위의 계좌 평가액 비율을 사용합니다. TargetPosition과 명시적 주문은 절대 수량을 유지하며, 비율을 변경해도 수량은 바뀌지 않습니다.",
   "chartTester.result.rejections": "주문 {count}건 거부: 현금 부족 {cash}건, 보유 자산 부족 {base}건, 기타 조건 {other}건. 주문 수량을 줄이거나 주문 조건을 확인하세요.",
+  "chartTester.result.suspensions": "기간 내 거래 정지: {count}회, 총 {sessions}거래일({ranges}). 정지일에는 봉이 없어 체결되지 않습니다.",
   "chartTester.result.rejectedNoTrades": "이번 실행에서 주문이 거부되었습니다. 청산 거래가 없는 결과를 해석하기 전에 거부 사유를 확인하세요.",
   "chartTester.result.realizedPnl": "실현 순이익",
   "ux.spotCashHint": "현물 현금 계좌는 차입, 공매도, 펀딩비 없이 1배 레버리지를 사용합니다. 주문과 체결에는 수수료를 포함한 현금 또는 보유 자산이 필요합니다.",

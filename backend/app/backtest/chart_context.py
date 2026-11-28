@@ -726,6 +726,12 @@ class ChartBacktestContextResolver:
         row_count = int(preview.get("market_row_count") or preview.get("row_count") or 0)
         if row_count < 1:
             return False
+        if getattr(calendar, "missing_sessions_are_suspensions", False):
+            # ADR-DATA-002 D2f: imported stock bars have no backfill to wait
+            # for; a session they lack is a suspension.
+            return int(preview.get("first_sequence") or 0) == 1 and int(
+                preview.get("last_sequence") or 0
+            ) == row_count
         coverage_start = int(preview.get("coverage_start_ms") or start_ms)
         coverage_end = int(preview.get("coverage_end_ms") or end_ms)
         if calendar is None:
