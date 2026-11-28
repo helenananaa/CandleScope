@@ -185,7 +185,7 @@ def native(tmp_path):
                               runner=runner, follow_sessions=follows)
     service._record_version = lambda record: None
     service.frozen = bars(3)
-    service._freeze = lambda _: copy.deepcopy(service.frozen)
+    service._freeze_with_quality = lambda _: (copy.deepcopy(service.frozen), {})
     yield SimpleNamespace(service=service, full_runs=full_runs, log=log)
     service.shutdown()
 

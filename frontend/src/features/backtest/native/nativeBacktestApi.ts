@@ -30,6 +30,8 @@ export interface NativeRun {
   config?: FrozenExecutionSettings & { signal_chart?: import("../../../shared/strategyRunSettings.js").ChartSignalDefinition; source: string; language: "pine"; parameters: Record<string, unknown>; context?: { symbol: string; timeframe: string }; interval?: string; exchange?: string; market_type?: string };
   result?: NativeResult | null;
   error?: { message: string; details?: unknown } | null;
+  /** ADR-DATA-002 D2f: an imported stock's suspensions in the run range. */
+  suspensions?: Array<{ first_session_ms: number; last_session_ms: number; sessions: number }>;
   /** A FOLLOW rebuild: whether its engine session can be extended with the next bars (B-157a). */
   follow?: { extendable: boolean };
 }

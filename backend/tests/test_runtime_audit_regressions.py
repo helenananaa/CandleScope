@@ -112,7 +112,7 @@ def native(tmp_path):
     def runner(plugin, wire, **kwargs):
         return {"identity": IDENTITY} if wire.get("operation") == "describe" else output(wire["bars"])
     service = NativeBacktests(host, resolver=lambda _: {"plugin_id": "candlescope.pine-compat", "command": ["unused"]}, runner=runner)
-    service._freeze = lambda _: copy.deepcopy(bars)
+    service._freeze_with_quality = lambda _: (copy.deepcopy(bars), {})
     payload = {"language": "pine", "source": "fixture", "dataset_id": "fixture", "interval": "1m",
                "context": {"symbol": "BTCUSDT", "timeframe": "1"}}
     record = service.create(payload, "fixture")

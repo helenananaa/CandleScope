@@ -250,7 +250,7 @@ export function ChartStrategyResultOverview({
         />
       </div>
       <ResultRejections report={report} />
-      <ResultSuspensions report={report} />
+      <ResultSuspensions suspensions={report.data_quality?.suspensions} />
       {comparison && (
         <section className="chart-strategy-run-comparison" data-testid="chart-strategy-run-comparison">
           <div className="chart-strategy-run-comparison-head">

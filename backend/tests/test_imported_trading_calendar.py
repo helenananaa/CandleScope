@@ -1,6 +1,7 @@
 """ADR-DATA-002 D2e: imported daily datasets on an exchange trading calendar."""
 from __future__ import annotations
 
+import threading
 import time
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -8,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from app.backtest.chart_context import ChartBacktestContextResolver
+from app.backtest.native import PROTOCOL, timeframe
 from app.backtest.runtime import BacktestRuntime
 from app.core.config import load_backtest_settings
 from app.data_engine.history.calendar import CalendarRegistry, get_history_calendar_registry
@@ -267,6 +269,63 @@ def test_the_snapshot_lists_suspensions_and_keeps_sequences(tmp_path: Path) -> N
         assert preview["quality"]["suspensions"] == [
             {"first_session_ms": _ms(dates[4]), "last_session_ms": _ms(dates[5]), "sessions": 2},
         ]
+    finally:
+        runtime.shutdown()
+
+
+def test_a_native_run_records_the_suspensions_of_its_range(tmp_path: Path) -> None:
+    dates = _trading_days("2024-01-02", 12)
+    service = LocalDatasetService(tmp_path / "local")
+    manifest = _import(service, _write_csv(tmp_path / "bars.csv", dates[:4] + dates[6:]))
+    runtime = _start_runtime(tmp_path)
+    try:
+        start_ms = int(manifest["first_open_ms"])
+        end_ms = int(manifest["last_open_ms"]) + DAY_MS - 1
+        snapshot = runtime.preview_snapshot(
+            dataset_id=manifest["dataset_id"],
+            data_epoch=manifest["data_epoch"],
+            start_time_ms=start_ms,
+            end_time_ms=end_ms,
+            interval="1d",
+            exchange="local",
+            market_type="spot",
+        )
+        payload = {
+            "language": "pine",
+            "source": '//@version=6\nstrategy("t")\n',
+            "dataset_id": manifest["dataset_id"],
+            "data_epoch": manifest["data_epoch"],
+            "snapshot_hash": snapshot["snapshot_hash"],
+            "start_time_ms": start_ms,
+            "end_time_ms": end_ms,
+            "interval": "1d",
+            "exchange": "local",
+            "market_type": "spot",
+            "context": {"symbol": manifest["symbol"], "timeframe": timeframe("1d")},
+        }
+        runtime.native.resolver = lambda language: {
+            "command": ["python", "-m", "fake.native_strategy"], "installation": None,
+        }
+        entered, release = threading.Event(), threading.Event()
+        identity = {"protocol": PROTOCOL}
+
+        def runner(plugin, wire, **kwargs):
+            if wire.get("operation") == "describe":
+                return {"identity": identity}
+            entered.set()
+            release.wait(5)
+            return {"identity": identity, "execution_mode": "NATIVE", "account_authority": "pine-compat-runtime"}
+
+        runtime.native.runner = runner
+        record = runtime.native.create(payload, "suspended")
+        assert runtime.native.get(record["run_id"])["suspensions"] == [
+            {"first_session_ms": _ms(dates[4]), "last_session_ms": _ms(dates[5]), "sessions": 2},
+        ]
+        assert entered.wait(3)
+        assert runtime.native.cancel(record["run_id"])["state"] == "CANCELLED"
+        release.set()
+        runtime.native.pool.shutdown(wait=True)
+        assert runtime.native.get(record["run_id"])["result"] is None
     finally:
         runtime.shutdown()
 
