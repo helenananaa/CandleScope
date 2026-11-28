@@ -1,0 +1,113 @@
+# Recipes by area
+
+Each recipe names groups and commands as the app registers them. Always take the actual group ID, `contextToken` and schema from a fresh `app_commands`; IDs ending in `_r_…_` change between mounts. "Execute" means `app_execute` with a fresh `requestId` and the group's current `contextToken`, then verify.
+
+## Charts and layout (Markets, `main-window`)
+
+- **What's open.** `workspace_inspect` lists cells with session, interval, indicators and runtime (`marketReady`, `loading`, `barCount`, `error`). For one chart: `app_query` `chart:<cellId>` `inspect`.
+- **Recent prices.** `app_query` `chart:<cellId>` `bars {limit: 1..500}` returns the tail of the loaded bars. `time` is in UNIX seconds, and the last bar may be open (`is_closed: false`). Quote it as the latest loaded bar, not a live tick.
+- **Symbol / market / interval.** `chart:<cellId>` `session {exchange, marketType, symbol, interval}`. For an interval alone, use `interval {interval}`. Intervals are canonical (`1m 5m 15m 1h 4h 1d 1w 1M`; use `1h`, never `60m`). Linked charts follow their link group. Mention that when the target is linked.
+- **Chart type.** `chart:<cellId>` `settings {chartType}`. Types: candlestick, hollow-candlestick, heikin-ashi, renko, point-and-figure, kagi, line-break, bar, high-low, line, line-with-markers, step-line, area, baseline, histogram.
+- **Layouts.** `workspace` `setLayout {layout}` (single, split-vertical, split-horizontal, main-confirmation, quad, grid-6/8/9/12/16), `splitCell`, `swapCells`, `toggleMaximize`, `setLinkGroup`. New cells appear under new `chart:<cellId>` groups: rediscover.
+- **One-shot multi-chart setup.** `workspace_inspect` → `workspace_configure {requestId, workspaceId, windowId, expectedRevision, layout, charts: [{session, indicators: [{name: "EMA", period: 20}]}]}` with layout single, split-vertical, split-horizontal or quad. Exchanges are binance or okx, market types spot or futures, indicators MA/EMA/RSI (≤ 8 per chart). It **replaces** each chart's indicator list and unlinks configured charts. Poll `request_get` until `final`. `ready` means data and indicators are loaded.
+- **Navigate in time.** `chart:<cellId>` `visibleTimeRange {from, to}` (UNIX seconds), `restoreLatestWindow`, `loadMoreLeft`.
+- **Screenshot.** `chart_capture {windowId: "main-window"}`. Use it to check visual results or when the user asks what the chart looks like.
+
+## Indicators
+
+1. `panels:<cellId>` `show {panel: "indicators", visible: true}`, then rediscover. An `indicator-catalog:<id>` group appears. Its context lists `presets` (e.g. ma, ema, macd, rsi, boll, atr, vol) and `active`.
+2. Add: `indicator-catalog:<id>` `addPreset {presetId}`. The preset uses default parameters.
+3. Change parameters: inspect `chart:<cellId>` and take the indicator's `id` and current `params` from `indicators`. Then `chart:<cellId>` `indicatorParams {indicatorId, params}`, keeping the parameter names you read.
+4. Remove or hide: `chart:<cellId>` `removeIndicator {indicatorId}` / `indicatorVisibility`.
+5. Inspect `chart:<cellId>` until `computing` is false. Check each indicator for errors.
+
+Only one chart panel is open at a time. Opening another one closes the previous panel and unmounts its group.
+
+Custom Pine indicators: `indicator-catalog` `saveCustom` (language `pine`, securityMode `safe` or `research`), then `addPreset`. The adapter never enables unsafe execution.
+
+## Drawings
+
+1. `app_query` `drawings:<cellId>` `inspect`. Each pane has `paneId`, `ready`, `scope` (the `scopeKey`), `revision` and existing `entities`. If a pane isn't ready, execute `prepare {paneId}`, rediscover and inspect again.
+2. Execute `apply {paneId, scopeKey, expectedRevision, commands: [...]}`. It is atomic: all commands succeed or none.
+   - Horizontal line at a price: `{type: "create", entity: {id: "<new unique id>", kind: "axis-line", geometry: {kind: "axis-line", axisLineType: "horizontal", dataPoint: {time: T, price: P}}, style: {kind: "axis-line", color: "#f59e0b", lineWidth: 2}}}`. `axisLineType` `vertical` marks a time; `cross` marks both.
+   - Trend segment: `kind: "line"`, `geometry: {kind: "line", lineType: "line-segment", dataPoints: [{time, price}, {time, price}]}`, `style: {kind: "line", color, lineWidth}`. `lineType` can also be `line-ray` or `line-infinite`. Use `time` values (UNIX seconds) of real bars from `bars`.
+   - For other kinds (ray, channel, fibonacci, position, shape, text), copy the structure of an existing entity from `inspect`. If none exists, follow the schema description. The engine validates every field.
+   - Edit with `move`/`resize {id, geometry}`, `update-style {id, patch}`, `delete {id}`.
+3. Inspect again: confirm the entity and the new `revision`. Optionally `chart_capture`.
+
+`clear` removes all drawings on the chart; treat it as a deletion. Undo/redo exist (`undo`, `redo`). Replay review drawings may be read-only.
+
+## Alerts
+
+1. `panels:<cellId>` `show {panel: "alerts", visible: true}`, then rediscover and find `alerts:<id>`. Its context holds the current `draft` and `rules`.
+2. Pick the target: `target {productKey, interval}` (product keys come from inspect or the watchlist, e.g. `spot:BTCUSDT`).
+3. `draft {...}` patches fields. An expression is a tree:
+   `{id: "g1", type: "group", op: "AND", not: false, children: [{id: "c1", type: "condition", not: false, left: "close", comparator: "crossesAbove", rightType: "number", rightValue: "60000", rangeMin: "", rangeMax: "", percentValue: ""}]}`.
+   Copy comparator names and `left` operands from the current draft or inspect state. Set `triggerOn` (`realtime`, `bar_update`, `bar_close`), `maxTriggerMode`, `expiresMode`, `cooldownMode` and `channels` as asked.
+4. `test` (optional), then `save`. Inspect: the rule appears in `rules`. Turn rules on or off with `enabled {ruleId, enabled}`. `delete` is a deletion.
+
+Browser or system notification permission is the user's OS-level choice. Say so if they want it.
+
+## Watchlists
+
+`watchlist` inspect gives lists with canonical symbol keys (`spot:BTCUSDT`, `futures:BTCUSDT`, `okx:spot:BTC-USDT`). Commands: `create {name, color?}` (the new list's `id` is in the output or the next inspect), `addSymbol {listId, symbolKey}`, `removeSymbol`, `setSymbols` (replaces the list), `reorder`, `prices` (read), `export` / `import`. Use key formats exactly as inspect shows them.
+
+## Settings
+
+`settings` `appearance {theme, upColor, downColor, timezone, locale}`; `cache` for cache presets. The strategy, backtest and local pages have the same controls under `strategy-settings`. Network, proxy, exchange and data-management settings live in panels (`panels:<cellId>` `show {panel: "settings"}`), and maintenance groups appear there. Confirm with the user before changing network/proxy settings or running maintenance cleanup.
+
+## Data: CSV import and datasets (Local data / Strategy pages)
+
+1. `app_open {page: "local"}` and wait for the window, or use the strategy page.
+2. Get a `fileRef` in **that** window: CLI `upload --window <thatWindowId> --file <path>`, or `file_begin`/`file_write`/`file_commit` (protocol.md).
+3. `data-library` `importCsv {fileRef, name, symbol, interval, timezone, timestampUnit (auto|s|ms|iso), volumeRequired, columns?}`. Map `columns` when the header names are not time/open/high/low/close/volume.
+4. Inspect `data-library` until `importing` is false. Check the new dataset in `datasets` and any error. `revisions`/`compareRevisions` show quality.
+5. `trash {datasetId, confirmed: true}` is recoverable (`trashList`, `restore`). Still confirm with the user unless they named that dataset.
+
+Exchange history downloads happen in the data workbench (`panels:<cellId>` `show {panel: "settings"}` → data-management groups such as `data-workbench:<id>` / `manual-history:<id>`). Plan first, inspect the plan, then start; inspect jobs for progress.
+
+## Strategies and backtests
+
+**Backtest on a chart's market data (gives readable results):**
+1. On the Markets page, `panels:<cellId>` `show {panel: "strategy"}`, then rediscover. Groups appear: `strategies:<scope>` (strategy collection), `strategy-mode:<scope>`, `native:<scope>:<mode>` (draft, run and report), `host-chart-strategy:<scope>` and `strategy-comparison:<id>`.
+2. `native:<scope>:<mode>`: `draft {source, parameters?}` with a Pine `strategy(...)` script. `hostSettings`, `fidelity` and the range commands set capital, costs and precision.
+3. `run`, then inspect until `run.state` is final and there is no `busy` or `error`. Data preparation can take a while: report progress.
+4. Read results. `inspect` has run state and settings but no summary numbers. Use `report {section, offset, limit}`:
+   - `trades`: each closed trade with entry, exit, qty and `profit`; `total` is the trade count.
+   - `equity`: the equity curve. Compute return and max drawdown from it and say that you computed them.
+   - `orders`, `bars`, `graphics` are also available.
+   To show the app's own summary, run `tab {tab: "overview"}` and then `chart_capture`; prefer those figures when they are visible. `strategy-comparison` compares runs (`inspectRun`). `exportReport` returns a file.
+
+**Backtest on an imported dataset (research pages):**
+- Open `strategy` or `backtest`, select the dataset (`research` `selectDataset` or `data-library` `select`), rediscover. `host-strategy:<scope>` gives `template`, `source`, `configure`, `run`. Inspect `runStatus` until `COMPLETED`.
+- In CandleScope 1.0.1 this page has **no command that returns the result summary** (return, drawdown, trade count), and the result tabs (概览/交易/详情) can't be switched by command. Use `chart_capture` if the Overview tab is visible. Otherwise tell the user which tab to open and capture again, or offer the chart route above. Don't invent the numbers.
+
+General:
+- Languages: Pine and Python strategies only. Retired Pyne is rejected; do not translate it.
+- Python strategies run sandboxed. Trusted local Python needs `app.trust` and the user's explicit yes.
+- Report results as the app computed them: return, drawdown, trade count, warnings. A backtest is not a prediction.
+
+## Replay training (Replay page)
+
+1. `app_open {page: "replay"}` → wait for the window → `training-hub` inspect lists runs (`runs: [[runId, state], …]`).
+2. **Continue an existing run:** `continueRun {runId}`. **Create one:** `openCreate` → inspect `draft` → `draft {…patch}` (e.g. `exchange`, `marketType`, `symbol`, `baseInterval`, `displayInterval`, `startMode: "RANDOM"` or `"MANUAL"` + `requestedStartMs`, `initialEquity` as a decimal string, `integrityMode` `PRACTICE`/`CHALLENGE`/`SANDBOX`) → `refreshCreatePlan` → inspect `evaluation` (errors, `canSubmit`, data to prepare) → `createRun`. Patch only the fields the user asked for. Keep the draft's own `integrityMode`, `timeDisclosurePolicy`, `allowedMutations`, fees, leverage and funding unless the user asks to change them. These are the training rules. The receipt says `submitted`, and the page navigates by itself.
+3. Wait, rediscover. Either `replay-initial-market` appears (query its catalog, select `exchange:market_type:symbol`; read any downgrade prompt before confirming) or the `replay` group appears directly. Data preparation can take minutes. Inspect `preparation:<id>` jobs and report progress instead of waiting silently.
+4. `replay` inspect: `viewer` (state, cursor, revealed bars, account), `tracks`, `controlPending`, `error`.
+5. Controls go through `replay` `control {type, payload}`:
+   - First take control: `acquire_controller {takeover: false}`. Use `takeover_controller` only if the user agrees to take it from another window.
+   - `pause` `{}`, `play` `{}`, `set_speed`.
+   - Step one bar: `step_base {count: 1}` (base interval) or `step_display`. `advance {basis: "VIRTUAL_TIME", duration_ms: N}`.
+   - `end {open_order_disposition: "cancel", position_disposition: "mark_close"}`. Confirm before ending.
+   Step only as many bars as asked, one request at a time, inspecting between steps. Stop on `busy`, error or ended state.
+6. Simulated orders: optionally `previewOrder {order, positionIntent: "NET"}` first, then `replay` `trade {type: "place_order", payload: {client_order_id, side: "BUY"|"SELL", order_type: "MARKET"|"LIMIT"|"STOP_MARKET"|"TAKE_PROFIT_MARKET", quantity: "0.01", reduce_only: false, limit_price: null, stop_price: null}}`. Quantities and prices are decimal strings. Other `trade` types: `cancel_order`, `cancel_orders`, `close_position`, `set_position_protection`, `set_position_leverage`. Inspect the account afterwards (`auditAccount` reads the ledger).
+7. Reviews, reports and exports: `replay-results:<id>`, `replay-integrity` groups after the run ends.
+
+These are simulated accounts. The run's integrity mode and time disclosure are part of the exercise. Never look up the real-world future of the replayed period.
+
+## Plugins
+
+`plugins:<cellId>`: `refresh`, `surface` (open the manager, palette or views), `invoke` (an installed plugin's declared command; its own permission checks apply), `readSettings`/`writeSettings`, marketplace `prepare…`/`apply…`/`activate…`. Install review, trust and permission grants need `app.trust`. Live trading commands (`livePreview`, `liveConfirm`, `liveExecute`, `liveKill`…) need `app.live`; follow SKILL.md section 4. `paperKillSwitch` stops paper trading.
+
+## Export
+
+`export:<cellId>`: `open` the preview → `options` → `save` (once available) → the receipt has a file reference → CLI `download` or `file_read`. Projects: `data-library` / `dataset-management:<id>` `exportProject`.
