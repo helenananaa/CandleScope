@@ -37,6 +37,17 @@ class EvalKitTests(unittest.TestCase):
         spec.loader.exec_module(module)
         return module
 
+    def test_runner_checks_the_adapter_uses_this_runs_connection(self):
+        run_task = self.run_task()
+        with tempfile.TemporaryDirectory() as out:
+            run = Path(out) / "runs/main"
+            mine = str(run / "profile/control/connection.json")
+            run_task.check_adapter_target({"args": ["cli.mjs", "mcp", "--connection", mine]}, run)
+            for args in [["cli.mjs", "mcp"], ["cli.mjs", "mcp", "--connection", str(Path(out) / "runs/old/profile/control/connection.json")],
+                         ["cli.mjs", "mcp", "--connection"]]:
+                with self.assertRaises(SystemExit):
+                    run_task.check_adapter_target({"args": args}, run)
+
     def test_runner_takes_plain_task_names_only(self):
         name = self.run_task().TASK_NAME
         for good in ["t01-read", "t10b-injection", "t12b.retry_2"]:
@@ -119,6 +130,8 @@ class EvalKitTests(unittest.TestCase):
                   "env": {"ELECTRON_RUN_AS_NODE": "1"}}
         command = run_task.codex_command(server, "task")
         self.assertEqual(command[:3], ["codex", "exec", "--ignore-user-config"])
+        for feature in ["features.apps=false", "features.memories=false"]:
+            self.assertEqual(command[command.index(feature) - 1], "-c", feature)
         self.assertIn('mcp_servers.candlescope.args=["/app/cli.mjs","mcp","--connection","/run/connection.json"]', command)
         self.assertIn('mcp_servers.candlescope.env={ELECTRON_RUN_AS_NODE="1"}', command)
         self.assertEqual(command[-1], "task")

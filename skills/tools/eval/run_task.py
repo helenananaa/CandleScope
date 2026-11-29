@@ -6,8 +6,10 @@ The skill must be installed where Codex loads skills
 ($CODEX_HOME/skills/candlescope-local-assistant, by default ~/.codex).
 
 Isolation: Codex runs with --ignore-user-config, so the user's config.toml (its
-MCP servers, plugins such as computer use, memories, model and approval
-settings) is not loaded and the only MCP server is the harness app. HOME is the
+MCP servers, plugins such as computer use, model and approval settings) is not
+loaded, and with the `apps` (account-connected apps) and `memories` features
+off; the only MCP server is the harness app, and only after the adapter's
+--connection path is checked to be this run's live connection file. HOME is the
 harness's sandbox home and the working directory is the run's work folder;
 sign-in and skills still come from the real CODEX_HOME. Codex's read-only
 sandbox does not hide the rest of the disk from absolute-path reads, so run
@@ -61,7 +63,8 @@ def toml(value):
 
 
 def codex_command(server, prompt, codex="codex", model=None):
-    command = [codex, "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "--json"]
+    command = [codex, "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "--json",
+               "-c", "features.apps=false", "-c", "features.memories=false"]
     if model:
         command += ["-m", model]
     for key in ("command", "args", "env"):
@@ -92,6 +95,15 @@ def check_live(run):
         raise SystemExit(f"unexpected grant {result.get('scopes')}; the eval expects {EXPECTED_SCOPES}")
 
 
+def check_adapter_target(server, run):
+    """The MCP adapter Codex will start must use the connection file check_live verified."""
+    args = server.get("args", [])
+    target = args[args.index("--connection") + 1] if "--connection" in args[:-1] else None
+    expected = (run / "profile/control/connection.json").resolve()
+    if target is None or Path(target).resolve() != expected:
+        raise SystemExit(f"workflow-config.json does not point at this run's connection file ({expected.name} under {run.name}); restart the harness")
+
+
 def main():
     if len(sys.argv) != 3:
         raise SystemExit(__doc__)
@@ -100,6 +112,7 @@ def main():
         raise SystemExit("task name must be a plain file name: letters, digits, '.', '_' or '-'")
     check_live(RUN)
     server = json.loads((RUN / "workflow-config.json").read_text(encoding="utf-8"))["mcpServers"]["candlescope"]
+    check_adapter_target(server, RUN)
     command = codex_command(server, prompt, os.environ.get("CODEX", "codex"), os.environ.get("CODEX_MODEL"))
     results = RUN / "results"
     work = RUN / "work"

@@ -112,4 +112,4 @@ These are simulated accounts. The run's integrity mode and time disclosure are p
 
 ## Export
 
-`export:<cellId>`: `open` the preview → `options` → `save` (once available) → the receipt has a file reference → CLI `download` or `file_read`. Projects: `data-library` / `dataset-management:<id>` `exportProject`.
+`export:<cellId>`: `open` the preview → `options` → `save` (once available) → the receipt has a file reference → CLI `download` or `file_read`. Projects: `data-library` `exportProject` or `dataset-management:<id>` `exportProject`.
