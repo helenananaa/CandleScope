@@ -161,6 +161,11 @@ export function ChartStrategyResultContextBar({
       <span title={rangeBounds}>{rangeLabel} · {rangeBounds}</span>
       <span>{fidelityLabel(run.fidelity_mode)}</span>
       <span title={fee}>{fee}</span>
+      {config.market_rules === "CN_A_SHARE_V1" && (
+        <span title={t("chartTester.result.aShareRulesDetail")} data-testid="chart-strategy-market-rules">
+          {t("chartTester.result.aShareRules")}
+        </span>
+      )}
       {onOpenAdvanced ? (
         <Button size="sm" variant="ghost" onClick={onOpenAdvanced}>
           {t("chartTester.result.credibility")}

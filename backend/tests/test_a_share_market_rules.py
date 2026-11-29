@@ -1,0 +1,209 @@
+"""ADR-DATA-002 D2h: A-share lots, costs and T+1 on spot cash bar runs."""
+from __future__ import annotations
+
+import time
+from datetime import date
+from decimal import Decimal as D
+from pathlib import Path
+
+import pytest
+
+from app.backtest.errors import BacktestError
+from app.backtest.quick_presets import quick_preset_for_dataset
+from app.data_engine.history.exchange_date_calendar import CN_A_SHARE_DAILY_CALENDAR_ID
+from app.local_data.service import LocalDatasetService
+from app.market_dataset.snapshot import MarketDatasetError, MarketEvent
+from app.simulation.a_share_rules import AShareCashAccount, session_day, stamp_duty_bps
+from app.simulation.execution_realism import BAR_PATH_SCENARIO, EXECUTION_REALISM_V2
+from app.simulation.kernel import SimulationKernel
+from tests.test_imported_trading_calendar import DAY_MS, _import, _start_runtime, _trading_days, _write_csv
+
+
+def _day(value: str) -> int:
+    return (date.fromisoformat(value) - date(1970, 1, 1)).days
+
+
+def _kernel(**overrides) -> SimulationKernel:
+    values = dict(account_model="SPOT_CASH_V1", market_rules="CN_A_SHARE_V1", initial_balance=D("1000000"),
+                  slippage_bps=D("0"), taker_fee_bps=D("2.5"), maker_fee_bps=D("2.5"),
+                  execution_model_revision=EXECUTION_REALISM_V2, participation_rate=D("1"),
+                  bar_path_scenario=BAR_PATH_SCENARIO)
+    return SimulationKernel(**{**values, **overrides})
+
+
+def _bar(sequence: int, day: str, price: str = "10", *, hour: int = 0) -> MarketEvent:
+    return MarketEvent(sequence=sequence, event_time_ms=_day(day) * DAY_MS + hour * 3_600_000, role="BARS",
+                       payload={"open": price, "close": price, "high": price, "low": price, "volume": "1000000"})
+
+
+def _market(side: str, qty: str) -> dict:
+    return {"side": side, "type": "MARKET", "qty": qty}
+
+
+def test_commission_has_a_minimum_and_stamp_duty_follows_the_trade_date() -> None:
+    account = AShareCashAccount(quote_balance=D("1000000"))
+    small = account.fill_fee(side="BUY", price=D("10"), qty=D("100"), commission_bps=D("2.5"), day=_day("2024-03-01"))
+    assert small == D("5")
+    assert account.fill_fee(side="BUY", price=D("10"), qty=D("100"), commission_bps=D("0"), day=_day("2024-03-01")) == 0
+    # 2007-06: 0.3% on buys and sells; 2015: sells only at 0.1%; 2024: sells at 0.05%.
+    assert stamp_duty_bps(_day("2007-06-01"), "BUY") == D("30")
+    assert stamp_duty_bps(_day("2015-06-01"), "BUY") == 0
+    assert stamp_duty_bps(_day("2015-06-01"), "SELL") == D("10")
+    assert stamp_duty_bps(_day("2023-08-25"), "SELL") == D("10")
+    assert stamp_duty_bps(_day("2023-08-28"), "SELL") == D("5")
+    big_sell = account.fill_fee(side="SELL", price=D("100"), qty=D("10000"), commission_bps=D("2.5"),
+                                day=_day("2024-03-01"))
+    assert big_sell == D("250") + D("500")
+
+
+def test_orders_and_holdings_are_whole_lots() -> None:
+    engine = _kernel()
+    assert engine.account.step == 100  # host sizing floors to whole lots
+    events = (_bar(1, "2024-03-01"), _bar(2, "2024-03-04"), _bar(3, "2024-03-05"), _bar(4, "2024-03-06"))
+    intents = {1: [_market("BUY", "150"), _market("BUY", "300")], 3: [_market("SELL", "50")]}
+    engine.run(events, lambda _, event: intents.get(event.sequence, []))
+    assert [row["reason"] for row in engine.rejected] == ["QTY_STEP_MISMATCH", "QTY_STEP_MISMATCH"]
+    assert engine.account.position_qty == 300
+
+
+def test_a_partial_fill_rounds_down_to_whole_lots() -> None:
+    engine = _kernel(participation_rate=D("0.00025"))  # 250 shares of the 1,000,000 volume
+    events = (_bar(1, "2024-03-01"), _bar(2, "2024-03-04"), _bar(3, "2024-03-05"))
+    engine.run(events, lambda _, event: [_market("BUY", "300")] if event.sequence == 1 else [])
+    assert [fill.qty for fill in engine.fills] == [200, 100]
+
+
+def test_shares_bought_today_sell_from_the_next_trading_day() -> None:
+    engine = _kernel()
+    # Two bars on 2024-03-04: the buy fills on the first, the sell is eligible on the second.
+    events = (_bar(1, "2024-03-01"), _bar(2, "2024-03-04"), _bar(3, "2024-03-04", hour=4),
+              _bar(4, "2024-03-05"))
+    intents = {1: [_market("BUY", "100")], 2: [_market("SELL", "100")]}
+    engine.run(events, lambda _, event: intents.get(event.sequence, []))
+    assert [(fill.side, fill.sequence) for fill in engine.fills] == [("BUY", 2), ("SELL", 4)]
+    assert not engine.rejected
+
+
+def test_earlier_shares_stay_sellable_on_a_day_with_a_new_buy() -> None:
+    engine = _kernel()
+    events = (_bar(1, "2024-03-01"), _bar(2, "2024-03-04"), _bar(3, "2024-03-05"),
+              _bar(4, "2024-03-05", hour=4), _bar(5, "2024-03-06"))
+    intents = {1: [_market("BUY", "100")], 2: [_market("BUY", "100")], 3: [_market("SELL", "100"), _market("SELL", "100")]}
+    engine.run(events, lambda _, event: intents.get(event.sequence, []))
+    # One sell uses the 03-04 shares on 03-05; the other waits for 03-06.
+    assert [(fill.side, fill.sequence) for fill in engine.fills] == [
+        ("BUY", 2), ("BUY", 3), ("SELL", 4), ("SELL", 5)]
+
+
+def test_checkpoints_keep_the_t_plus_one_state() -> None:
+    engine = _kernel()
+    engine.run((_bar(1, "2024-03-01"), _bar(2, "2024-03-04")),
+               lambda _, event: [_market("BUY", "100")] if event.sequence == 1 else [])
+    snapshot = engine.snapshot()
+    restored = _kernel()
+    restored.restore(snapshot)
+    assert restored.account.sellable(_day("2024-03-04")) == 0
+    assert restored.account.sellable(_day("2024-03-05")) == 100
+    plain = _kernel(market_rules=None)
+    with pytest.raises(MarketDatasetError) as error:
+        plain.restore(snapshot)
+    assert error.value.code == "CHECKPOINT_CORRUPT"
+
+
+def test_market_rules_need_a_spot_cash_account() -> None:
+    with pytest.raises(MarketDatasetError) as error:
+        _kernel(account_model="LINEAR_PERP_ONE_WAY_V1")
+    assert error.value.code == "FIDELITY_UNSUPPORTED"
+
+
+def test_the_preset_follows_the_dataset_calendar() -> None:
+    preset = quick_preset_for_dataset("spot", CN_A_SHARE_DAILY_CALENDAR_ID)
+    assert (preset["id"], preset["market_rules"], preset["fee_bps"]) == ("CN_A_SHARE_STANDARD_V1", "CN_A_SHARE_V1", "2.5")
+    assert quick_preset_for_dataset("spot", None)["id"] == "CRYPTO_SPOT_STANDARD_V1"
+    assert quick_preset_for_dataset("usdm", None)["id"] == "CRYPTO_PERP_STANDARD_V1"
+
+
+def _imported(tmp_path: Path):
+    service = LocalDatasetService(tmp_path / "local")
+    dates = _trading_days("2024-01-02", 60)
+    path = _write_csv(tmp_path / "bars.csv", dates)
+    manifest = _import(service, path, calendar_id=CN_A_SHARE_DAILY_CALENDAR_ID)
+    return manifest, int(manifest["first_open_ms"]), int(manifest["last_open_ms"]) + DAY_MS - 1
+
+
+def _run_payload(manifest, preview, start_ms, end_ms, **overrides):
+    return {
+        # A SIGNAL strategy, so EQUITY_PERCENT sizing picks the quantity.
+        "strategy_revision_id": "builtin-rsi-wilder-long-short-v1",
+        "output_mode": "SIGNAL",
+        "dataset_id": manifest["dataset_id"],
+        "data_epoch": manifest["data_epoch"],
+        "snapshot_hash": preview["snapshot_hash"],
+        "fidelity_mode": "BAR_APPROX",
+        "start_time_ms": start_ms,
+        "end_time_ms": end_ms,
+        "interval": "1d",
+        "parameters": {"length": 3, "oversold": 40, "overbought": 60},
+        "exchange": "local",
+        "market_type": "spot",
+        "account_model": "SPOT_CASH_V1",
+        "market_rules": "CN_A_SHARE_V1",
+        "sizing_policy": "EQUITY_PERCENT_V1",
+        "equity_percent": "50",
+        "initial_balance": "1000000",
+        "taker_fee_bps": "2.5",
+        "maker_fee_bps": "2.5",
+        "slippage_bps": "1",
+        **overrides,
+    }
+
+
+@pytest.mark.parametrize("overrides,code", [
+    ({"market_rules": "US_EQUITY_V1"}, "SCHEMA_UNKNOWN_FIELD"),
+    ({"account_model": "LINEAR_PERP_ONE_WAY_V1", "market_type": "usdm"}, "FIDELITY_UNSUPPORTED"),
+    ({"account_rules": "PRACTICE_V1"}, "FIDELITY_UNSUPPORTED"),
+])
+def test_runs_refuse_market_rules_outside_spot_cash_bars(tmp_path: Path, overrides, code) -> None:
+    manifest, start_ms, end_ms = _imported(tmp_path)
+    runtime = _start_runtime(tmp_path)
+    try:
+        preview = runtime.preview_snapshot(dataset_id=manifest["dataset_id"], data_epoch=manifest["data_epoch"],
+                                           start_time_ms=start_ms, end_time_ms=end_ms, interval="1d")
+        with pytest.raises(BacktestError) as error:
+            runtime.service.create_run(_run_payload(manifest, preview, start_ms, end_ms, **overrides),
+                                       idempotency_key=f"d2h-refuse-{code}-{len(overrides)}")
+        assert error.value.code == code
+    finally:
+        runtime.shutdown()
+
+
+def test_an_imported_a_share_run_trades_lots_and_pays_a_share_costs(tmp_path: Path) -> None:
+    manifest, start_ms, end_ms = _imported(tmp_path)
+    runtime = _start_runtime(tmp_path)
+    try:
+        preview = runtime.preview_snapshot(dataset_id=manifest["dataset_id"], data_epoch=manifest["data_epoch"],
+                                           start_time_ms=start_ms, end_time_ms=end_ms, interval="1d")
+        created = runtime.service.create_run(_run_payload(manifest, preview, start_ms, end_ms),
+                                             idempotency_key="d2h-run")
+        run_id = str(created["run_id"])
+        deadline = time.monotonic() + 30
+        record = created
+        while time.monotonic() < deadline:
+            record = runtime.service.get_run(run_id)
+            if record["state"] in {"COMPLETED", "FAILED"}:
+                break
+            time.sleep(0.05)
+        assert record["state"] == "COMPLETED", record.get("error_code")
+        report = runtime.service.get_report(run_id)
+    finally:
+        runtime.shutdown()
+    fills = report["fills"]
+    assert fills
+    for fill in fills:
+        qty, price, fee = D(fill["qty"]), D(fill["price"]), D(fill["fee"])
+        day = session_day(int(fill["event_time_ms"]))
+        commission = max(price * qty * D("2.5") / 10000, D("5"))
+        assert fee == commission + price * qty * stamp_duty_bps(day, fill["side"]) / 10000
+        assert qty % 100 == 0
+    assert any(D(fill["fee"]) == D("5") for fill in fills)  # a small buy pays the minimum
+    assert any(fill["side"] == "SELL" for fill in fills)

@@ -1,0 +1,82 @@
+"""A-share market rules for spot cash bar runs (ADR-DATA-002 D2h).
+
+``CN_A_SHARE_V1`` trades whole lots of 100 shares, sells shares from the trading day
+after they were bought (T+1), charges commission with a 5 CNY minimum per fill and
+charges stamp duty at the rate in force on the fill's trading day. The import
+calendar labels each session with its exchange date at 00:00 UTC, so a fill's
+trading day is the UTC day of its bar.
+"""
+from __future__ import annotations
+
+from bisect import bisect_right
+from datetime import date
+from decimal import Decimal
+from typing import Mapping
+
+from app.market_dataset.snapshot import MarketDatasetError
+from .spot_cash_account import SpotCashAccount
+
+MARKET_RULES = "CN_A_SHARE_V1"
+LOT = Decimal("100")
+MIN_COMMISSION = Decimal("5")
+DAY_MS = 86_400_000
+BPS = Decimal("10000")
+ZERO = Decimal("0")
+
+# (first trading day, rate in bps, charged on buys too). Seller-only since 2008-09-19.
+_STAMP_DUTY = (
+    (date(1970, 1, 1), Decimal("30"), True),
+    (date(1997, 5, 12), Decimal("50"), True),
+    (date(1998, 6, 12), Decimal("40"), True),
+    (date(2001, 11, 16), Decimal("20"), True),
+    (date(2005, 1, 24), Decimal("10"), True),
+    (date(2007, 5, 30), Decimal("30"), True),
+    (date(2008, 4, 24), Decimal("10"), True),
+    (date(2008, 9, 19), Decimal("10"), False),
+    (date(2023, 8, 28), Decimal("5"), False),
+)
+_STAMP_DUTY_DAYS = [(start - date(1970, 1, 1)).days for start, _, _ in _STAMP_DUTY]
+
+
+def session_day(event_time_ms: int) -> int:
+    return int(event_time_ms) // DAY_MS
+
+
+def stamp_duty_bps(day: int, side: str) -> Decimal:
+    _, rate, on_buys = _STAMP_DUTY[bisect_right(_STAMP_DUTY_DAYS, day) - 1]
+    return rate if side == "SELL" or on_buys else ZERO
+
+
+class AShareCashAccount(SpotCashAccount):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs, step=LOT)
+        self.bought_day: int | None = None
+        self.bought_qty = ZERO
+
+    def fill_fee(self, *, side, price, qty, commission_bps, day) -> Decimal:
+        notional = price * qty
+        commission = notional * commission_bps / BPS
+        if commission_bps > 0:
+            commission = max(commission, MIN_COMMISSION)
+        return commission + notional * stamp_duty_bps(day, side) / BPS
+
+    def sellable(self, day: int) -> Decimal:
+        return self.position_qty - (self.bought_qty if day == self.bought_day else ZERO)
+
+    def apply_fill(self, *, side, price, qty, fee=None, day=None):
+        super().apply_fill(side=side, price=price, qty=qty, fee=fee)
+        if side == "BUY":
+            if day != self.bought_day:
+                self.bought_day, self.bought_qty = day, ZERO
+            self.bought_qty += qty
+
+    def snapshot(self):
+        return {**super().snapshot(), "market_rules": MARKET_RULES, "bought_day": self.bought_day,
+                "bought_qty": str(self.bought_qty)}
+
+    def restore(self, payload: Mapping):
+        if payload.get("market_rules") != MARKET_RULES:
+            raise MarketDatasetError("A-share checkpoint market rules changed", code="IDENTITY_MUTATION")
+        super().restore(payload)
+        self.bought_day = None if payload.get("bought_day") is None else int(payload["bought_day"])
+        self.bought_qty = Decimal(str(payload.get("bought_qty") or "0"))

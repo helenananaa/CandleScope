@@ -49,6 +49,7 @@ def launch(runtime, intent, resolution, job_id):
         "pine_contexts": intent.get("pine_contexts", []),
         "output_mode": profile["outputMode"] if profile else intent.get("output_mode") or ("TARGET_POSITION" if "TARGET_POSITION" in output_modes else output_modes[0]),
         "signal_trace_mode": "PAGED_V1", "account_model": account["account_model"],
+        **({"market_rules": account["market_rules"]} if account.get("market_rules") else {}),
         "contract_data_mode": account["contract_data_mode"],
         "initial_balance": override.get("initialBalance", account["initial_cash"]),
         "slippage_bps": override.get("slippageBps", cost["slippage_bps"]),

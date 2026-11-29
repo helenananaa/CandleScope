@@ -4904,6 +4904,8 @@ class BacktestService:
                 funding_mode=funding_mode, funding_rate=funding_rate, leverage=leverage,
                 realism=execution_realism.enabled, execution_config=execution_config,
                 pine=persisted_execution is not None and persisted_execution["base_revision_id"] == PINE_ENGINE_REVISION))
+        if payload.get("market_rules") is not None:
+            execution_config["market_rules"] = _market_rules(payload, fidelity=fidelity, account_model=account_model)
         if host_policy is not None:
             execution_config.update(host_policy.identity())
         if fidelity in DUAL_MODES:
@@ -5588,6 +5590,19 @@ def _provider_report_metadata(provider: object) -> dict[str, object]:
     value = report_metadata()
     return dict(value) if isinstance(value, Mapping) else {}
 
+
+
+def _market_rules(payload, *, fidelity, account_model) -> str:
+    """ADR-DATA-002 D2h: A-share lots, costs and T+1 on a spot cash bar run (``app/simulation/a_share_rules``)."""
+    from app.simulation.a_share_rules import MARKET_RULES
+
+    if payload["market_rules"] != MARKET_RULES:
+        raise BacktestError("SCHEMA_UNKNOWN_FIELD", f"market_rules must be {MARKET_RULES}")
+    if fidelity != "BAR_APPROX" or account_model != "SPOT_CASH_V1" or payload.get("account_rules") is not None:
+        raise BacktestError(
+            "FIDELITY_UNSUPPORTED",
+            "A-share market rules run on spot cash bar runs, without the practice account model")
+    return MARKET_RULES
 
 
 def _practice_account_rules(payload, *, fidelity, account_model, contract_data_mode, funding_mode, funding_rate,

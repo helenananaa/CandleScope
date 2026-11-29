@@ -9,6 +9,8 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
+from app.data_engine.history.exchange_date_calendar import CN_A_SHARE_DAILY_CALENDAR_ID
+from app.simulation.a_share_rules import MARKET_RULES as A_SHARE_RULES
 from app.simulation.execution_realism import EXECUTION_REALISM_V2
 
 
@@ -47,6 +49,26 @@ _QUICK_PRESETS: tuple[dict[str, Any], ...] = (
         "contract_data_mode": "LEGACY_FIXED_V1",
         "funding_mode": "OFF",
     },
+    {
+        # ADR-DATA-002 D2h: A-share datasets (chosen by calendar, not market type). Half the
+        # account per position fits a lot of the dearest stocks and leaves cash for gaps and costs.
+        "id": "CN_A_SHARE_STANDARD_V1",
+        "revision": "1",
+        "label": "A 股标准",
+        "market_types": [],
+        "account_model": "SPOT_CASH_V1",
+        "market_rules": A_SHARE_RULES,
+        "sizing_policy": "EQUITY_PERCENT_V1",
+        "equity_percent": "50",
+        "initial_cash": "1000000",
+        "leverage": "1",
+        "fee_source": "cn-a-share-preset",
+        "fee_bps": "2.5",
+        "slippage_bps": "1",
+        "execution_model_revision": EXECUTION_REALISM_V2,
+        "contract_data_mode": "LEGACY_FIXED_V1",
+        "funding_mode": "OFF",
+    },
 )
 
 
@@ -62,3 +84,10 @@ def quick_preset_for_market(market_type: str) -> dict[str, Any]:
         if normalized in preset["market_types"]:
             return deepcopy(preset)
     return deepcopy(_QUICK_PRESETS[0])
+
+
+def quick_preset_for_dataset(market_type: str, calendar_id: str | None) -> dict[str, Any]:
+    """A dataset's preset: its trading calendar's market, else its market type's."""
+    if calendar_id == CN_A_SHARE_DAILY_CALENDAR_ID:
+        return deepcopy(next(preset for preset in _QUICK_PRESETS if preset["id"] == "CN_A_SHARE_STANDARD_V1"))
+    return quick_preset_for_market(market_type)

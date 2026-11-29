@@ -34,7 +34,7 @@ from app.local_data.service import LocalDatasetError, LocalDatasetService
 
 from .errors import BacktestError
 from .identity import canonical_json
-from .quick_presets import quick_preset_for_market
+from .quick_presets import quick_preset_for_dataset
 
 
 SCHEMA_VERSION = "candlescope.backtest-chart-context/1"
@@ -611,7 +611,8 @@ class ChartBacktestContextResolver:
         with self._guard:
             self._prune_records()
             self._records[token] = record
-        preset = quick_preset_for_market(request.market_type)
+        preset = quick_preset_for_dataset(
+            request.market_type, candidate.get("calendar_id") if candidate is not None else None)
         dataset_id = str(candidate["dataset_id"]) if candidate is not None else None
         data_epoch = (
             str(snapshot["data_epoch"])
@@ -667,7 +668,7 @@ class ChartBacktestContextResolver:
                     "contract_data_mode",
                     "funding_mode",
                 )
-            },
+            } | ({"market_rules": preset["market_rules"]} if "market_rules" in preset else {}),
             "materialize": dict(materialize or {"required": status == "NEEDS_DATA"}),
         }
 

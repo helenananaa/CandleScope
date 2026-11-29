@@ -44,6 +44,7 @@ export function importedResearchRunSource(
     startTimeMs,
     endTimeMs,
     marketTradeInput: manifest.market_trade_input !== undefined,
+    calendarId: manifest.calendar_id,
     quality: qualitySummaryFromImportedManifest({
       rows: manifest.rows, excludedRangeCount: manifest.excluded_range_count, volumeAvailable: manifest.volume_available,
       calendarId: manifest.calendar_id,

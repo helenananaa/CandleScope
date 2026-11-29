@@ -15,6 +15,7 @@ from typing import Callable, Mapping
 from app.market_dataset.snapshot import MarketDatasetError, MarketEvent, sha256_hex
 from app.simulation.contract_accounting import ContractAccount
 from app.simulation.spot_cash_account import ACCOUNT_MODEL as SPOT_ACCOUNT_MODEL, SpotCashAccount, reserved_spot_order_reason, reject_spot_fill
+from app.simulation.a_share_rules import MARKET_RULES as A_SHARE_RULES, AShareCashAccount, session_day
 from app.simulation.linear_perp_account_v2 import (
     ACCOUNT_MODEL as ACCOUNT_MODEL_V2,
     LinearPerpetualAccountV2,
@@ -126,6 +127,8 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
     price_tick: Decimal | None = None
     qty_step: Decimal | None = None
     min_notional: Decimal | None = None
+    # ADR-DATA-002 D2h: A-share lots, costs and T+1 on a spot cash account.
+    market_rules: str | None = None
     gap_policy: str = "REJECT"
     fill_policy: str = DEFAULT_FILL_POLICY
     execution_model_revision: str | None = None
@@ -239,6 +242,13 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                 taker_fee_bps=self.taker_fee_bps,
             )
             return
+        if self.market_rules is not None and (self.market_rules != A_SHARE_RULES
+                                              or self.account_model != SPOT_ACCOUNT_MODEL):
+            raise MarketDatasetError("A-share market rules run on spot cash accounts", code="FIDELITY_UNSUPPORTED")
+        if self.market_rules == A_SHARE_RULES:
+            self.account = AShareCashAccount(quote_balance=self.initial_balance, taker_fee_bps=self.taker_fee_bps,
+                                             tick=self.price_tick, min_notional=self.min_notional)
+            return
         if self.account_model == SPOT_ACCOUNT_MODEL:
             self.account = SpotCashAccount(quote_balance=self.initial_balance, taker_fee_bps=self.taker_fee_bps,
                                            tick=self.price_tick, step=self.qty_step, min_notional=self.min_notional)
@@ -331,6 +341,7 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                 if self.host_policy_revision is not None
                 else {}
             ),
+            **({"market_rules": self.market_rules} if self.market_rules is not None else {}),
             **(
                 {
                     "account_model": self.account_model,
@@ -415,6 +426,10 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
         if payload.get("host_policy_revision") != self.host_policy_revision:
             raise MarketDatasetError(
                 "Host policy checkpoint identity changed", code="CHECKPOINT_CORRUPT"
+            )
+        if payload.get("market_rules") != self.market_rules:
+            raise MarketDatasetError(
+                "market rules checkpoint identity changed", code="CHECKPOINT_CORRUPT"
             )
         if (
             str(payload.get("account_model") or "LINEAR_PERP_ONE_WAY_V1")
@@ -950,7 +965,7 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
         price_tick = self.price_tick
         qty_step = self.qty_step
         min_notional = self.min_notional
-        if isinstance(self.account, LinearPerpetualAccountV2):
+        if isinstance(self.account, (LinearPerpetualAccountV2, AShareCashAccount)):
             price_tick = self.account.tick
             qty_step = self.account.step
             min_notional = self.account.min_notional
@@ -1187,12 +1202,21 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                 if isinstance(self.account, LinearPerpetualAccountV2):
                     self.account.release_order_margin(order.order_id)
                 return Decimal("0")
+        a_share = isinstance(self.account, AShareCashAccount)
+        day = None if self._last_event is None else session_day(self._last_event.event_time_ms)
+        if a_share:
+            # Holdings stay whole lots: a partial fill rounds down to 100 shares.
+            fill_qty -= fill_qty % self.account.step
+            # T+1: a sell that needs shares bought today stays open until the next trading day.
+            if fill_qty <= 0 or (order.side == "SELL" and fill_qty > self.account.sellable(day)):
+                return Decimal("0")
         from .v2_margin import reprice
         reprice(self, execution_price=price)
         if order.status not in {"OPEN", "PARTIAL"}:
             return Decimal("0")
         fee_bps = self.maker_fee_bps if reason in {"LIMIT_TOUCH"} else self.taker_fee_bps
-        fee = self._execution_fee(price, fill_qty, fee_bps)
+        fee = (self.account.fill_fee(side=order.side, price=price, qty=fill_qty, commission_bps=fee_bps, day=day)
+               if a_share else self._execution_fee(price, fill_qty, fee_bps))
         if isinstance(self.account, SpotCashAccount):
             rejection = self.account.fill_rejection(side=order.side, price=price, qty=fill_qty, fee=fee)
             if rejection:
@@ -1281,6 +1305,9 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                 ),
             )
             publish_account_liquidation(self)
+        elif a_share:
+            self.account.apply_fill(side=order.side, price=price, qty=fill_qty, fee=fee, day=day)
+            publish_fill()
         else:
             self.account.apply_fill(side=order.side, price=price, qty=fill_qty, fee=fee)
             publish_fill()

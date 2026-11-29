@@ -9,7 +9,7 @@ import {
 } from "../backtestApi.js";
 import { validExecutionOverrides, validStrategyRunSettings, type StrategyRunSettings } from "../../../shared/strategyRunSettings.js";
 import { PreparationApiError, type PreparationJob } from "../../data-preparation/api.js";
-import { findLocalImportCalendar } from "../../local-data/localTradingCalendars.js";
+import { CN_A_SHARE_CALENDAR_ID, findLocalImportCalendar } from "../../local-data/localTradingCalendars.js";
 import type { BacktestRunRecord } from "../backtestTypes.js";
 import { StrategyRunStreamError } from "../backtestRunStream.js";
 import {
@@ -50,6 +50,8 @@ export type ResearchRunSource =
     endTimeMs: number;
     quality: ResearchQualitySummaryV1;
     marketTradeInput?: boolean;
+    /** The dataset's import calendar (ADR-DATA-002 D2e); A-share datasets run with A-share rules. */
+    calendarId?: string | null | undefined;
   };
 
 export type ChartStrategyRunStage =
@@ -300,6 +302,15 @@ export function buildChartStrategyRunBody(input: {
   };
 }
 
+/**
+ * ADR-DATA-002 D2h: a dataset on a trading calendar runs with that market's preset
+ * instead of its market type's (`quick_preset_for_dataset`). The selected preset stays
+ * the market type's; the resolution names the one the run uses.
+ */
+const DATASET_PRESET_MARKET_PRESET: Readonly<Record<string, string>> = {
+  CN_A_SHARE_STANDARD_V1: "CRYPTO_SPOT_STANDARD_V1",
+};
+
 function fixedStrategyRunBody(input: {
   session: ChartStrategyRunRequest["session"];
   attachment: Pick<ChartStrategyRunRequest["attachment"], "rangeMode" | "quickPresetId" | "executionOverrides" | "pythonBarExecution" | "signalChart">;
@@ -317,9 +328,10 @@ function fixedStrategyRunBody(input: {
   const feeSource = requireString(cost, "fee_source");
   const feeBps = requireString(cost, "fee_bps");
   const presetRevision = requireString(cost, "preset_revision");
-  const quickPresetId = String(input.attachment.quickPresetId
-    || input.resolution.quick_preset_id).trim();
-  if (!quickPresetId || quickPresetId !== input.resolution.quick_preset_id) {
+  const quickPresetId = input.resolution.quick_preset_id;
+  const selectedPresetId = String(input.attachment.quickPresetId || quickPresetId).trim();
+  if (!selectedPresetId || (selectedPresetId !== quickPresetId
+    && DATASET_PRESET_MARKET_PRESET[quickPresetId] !== selectedPresetId)) {
     throw new ChartStrategyRunError(
       "QUICK_PRESET_MISMATCH",
       "the selected quick preset does not match the resolved market",
@@ -328,6 +340,10 @@ function fixedStrategyRunBody(input: {
   }
   const overrides = input.attachment.executionOverrides;
   const profile = input.attachment.pythonBarExecution;
+  const marketRules = account.market_rules;
+  if (marketRules && profile?.executionModel === "PRACTICE") {
+    throw new ChartStrategyRunError("FIDELITY_UNSUPPORTED", "A-share rules run with the standard bar execution, not the practice account model");
+  }
   return {
     ...(input.attachment.signalChart ? { signal_chart: input.attachment.signalChart } : {}),
     strategy_revision_id: input.revision.revision_id,
@@ -345,6 +361,7 @@ function fixedStrategyRunBody(input: {
     output_mode: input.outputMode,
     signal_trace_mode: "PAGED_V1",
     account_model: requireString(account, "account_model"),
+    ...(marketRules ? { market_rules: marketRules } : {}),
     contract_data_mode: requireString(account, "contract_data_mode"),
     initial_balance: overrides?.initialBalance ?? requireString(account, "initial_cash"),
     slippage_bps: overrides?.slippageBps ?? requireString(cost, "slippage_bps"),
@@ -440,11 +457,44 @@ function resultIdentity(input: {
   };
 }
 
-function importedSpotExecutionPresets(): {
+interface ImportedExecutionPresets {
   quick_preset_id: string;
   cost_preset: Record<string, string>;
   account_execution_preset: Record<string, string>;
-} {
+}
+
+/**
+ * The quick preset of an imported dataset, as the backend's chart context picks it
+ * (`quick_preset_for_dataset`). ADR-DATA-002 D2h: datasets on the A-share calendar
+ * run with A-share lots, costs and T+1 (`market_rules`).
+ */
+function importedSpotExecutionPresets(calendarId: string | null | undefined): ImportedExecutionPresets {
+  const execution = {
+    execution_model_revision: "EXECUTION_REALISM_V2",
+    contract_data_mode: "LEGACY_FIXED_V1",
+    funding_mode: "OFF",
+  };
+  if (calendarId === CN_A_SHARE_CALENDAR_ID) {
+    return {
+      quick_preset_id: "CN_A_SHARE_STANDARD_V1",
+      cost_preset: {
+        preset_id: "CN_A_SHARE_STANDARD_V1",
+        preset_revision: "1",
+        fee_source: "cn-a-share-preset",
+        fee_bps: "2.5",
+        slippage_bps: "1",
+      },
+      account_execution_preset: {
+        account_model: "SPOT_CASH_V1",
+        market_rules: "CN_A_SHARE_V1",
+        sizing_policy: "EQUITY_PERCENT_V1",
+        equity_percent: "50",
+        initial_cash: "1000000",
+        leverage: "1",
+        ...execution,
+      },
+    };
+  }
   return {
     quick_preset_id: "CRYPTO_SPOT_STANDARD_V1",
     cost_preset: {
@@ -460,9 +510,7 @@ function importedSpotExecutionPresets(): {
       equity_percent: "10",
       initial_cash: "10000",
       leverage: "1",
-      execution_model_revision: "EXECUTION_REALISM_V2",
-      contract_data_mode: "LEGACY_FIXED_V1",
-      funding_mode: "OFF",
+      ...execution,
     },
   };
 }
@@ -515,7 +563,7 @@ function resolutionFromImportedPreview(input: {
   preview: BacktestSnapshot;
   precise: boolean;
 }): ChartContextResolution {
-  const presets = importedSpotExecutionPresets();
+  const presets = importedSpotExecutionPresets(input.source.calendarId);
   const mode = input.precise ? "AGG_TRADE_EXECUTION" : "BAR_APPROX";
   const gapped = input.source.quality.status === "gap";
   return {

@@ -705,6 +705,56 @@ test("imported dataset previews and freezes without materialize or online resolv
   assert.equal(calls.includes("materialize:true"), false);
 });
 
+test("an imported A-share dataset runs with the A-share preset and its market rules (ADR-DATA-002 D2h)", async () => {
+  const calls: string[] = [];
+  let body: Record<string, unknown> = {};
+  const base = importedApi(calls);
+  const api: ChartStrategyRunApi = {
+    ...base,
+    async createRun(created, key) {
+      body = created;
+      return base.createRun(created, key);
+    },
+  };
+  const outcome = await runResearchBacktest({
+    api,
+    request: { ...request, session: { ...request.session, marketType: "spot", symbol: "SH600519", interval: "1d" } },
+    source: { ...importedSource, symbol: "SH600519", interval: "1d", calendarId: "cn.a-share.exchange-date.utc" },
+  });
+  assert.equal(outcome.kind, "TERMINAL");
+  assert.equal(body.quick_preset_id, "CN_A_SHARE_STANDARD_V1");
+  assert.equal(body.market_rules, "CN_A_SHARE_V1");
+  assert.equal(body.taker_fee_bps, "2.5");
+  assert.equal(body.initial_balance, "1000000");
+  // Other imported datasets keep the spot preset and send no market rules.
+  const plain: Record<string, unknown>[] = [];
+  await runResearchBacktest({
+    api: { ...base, async createRun(created, key) { plain.push(created); return base.createRun(created, key); } },
+    request: { ...request, session: { ...request.session, marketType: "spot", symbol: "BTC-USDT", interval: "15m" } },
+    source: importedSource,
+  });
+  assert.equal(plain[0]?.quick_preset_id, "CRYPTO_SPOT_STANDARD_V1");
+  assert.equal("market_rules" in (plain[0] ?? {}), false);
+});
+
+test("a chart resolution may pick the dataset's calendar preset, and A-share rules refuse the practice model", async () => {
+  const frozen = await freezeChartStrategyRunRequest({ ...request, session: { ...request.session, marketType: "spot" } });
+  const aShare = resolution();
+  aShare.request = { ...aShare.request, market_type: "spot" };
+  aShare.quick_preset_id = "CN_A_SHARE_STANDARD_V1";
+  aShare.cost_preset = { ...aShare.cost_preset, preset_id: "CN_A_SHARE_STANDARD_V1", preset_revision: "1", fee_bps: "2.5" };
+  aShare.account_execution_preset = { ...aShare.account_execution_preset, account_model: "SPOT_CASH_V1", market_rules: "CN_A_SHARE_V1" };
+  const body = buildChartStrategyRunBody({ frozen, revision, resolution: aShare });
+  assert.equal(body.quick_preset_id, "CN_A_SHARE_STANDARD_V1");
+  assert.equal(body.market_rules, "CN_A_SHARE_V1");
+  const practice = { ...frozen, attachment: { ...frozen.attachment,
+    pythonBarExecution: { executionModel: "PRACTICE" as const, outputMode: "SIGNAL" as const, warmupBars: 0 } } };
+  assert.throws(() => buildChartStrategyRunBody({ frozen: practice, revision, resolution: aShare }), /practice account model/);
+  // A perpetual selection still refuses a spot calendar preset.
+  const perp = await freezeChartStrategyRunRequest(request);
+  assert.throws(() => buildChartStrategyRunBody({ frozen: perp, revision, resolution: aShare }), /quick preset/);
+});
+
 test("imported data epoch change after preview fails before create", async () => {
   const calls: string[] = [];
   let previews = 0;
