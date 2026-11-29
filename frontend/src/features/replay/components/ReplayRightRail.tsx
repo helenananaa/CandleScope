@@ -481,7 +481,10 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
   // order previewed before a leverage-cap change is refused instead of booked
   // at the new cap.
   const leverageSelectable = positionMode === "HEDGE";
-  const oneWayLeverage = replayOneWayRunLeverage([config?.max_leverage, contract?.leverage_cap, rule?.max_leverage]);
+  // The booking the backend uses: the active cap (the creation cap when the
+  // portfolio reports none), clamped by the track rule. A legacy cap above the
+  // creation cap shows as booked; the backend then refuses openings until it is lowered.
+  const oneWayLeverage = replayOneWayRunLeverage([contract?.leverage_cap ?? config?.max_leverage, rule?.max_leverage]);
   const leverage = leverageSelectable
     ? Math.min(Math.max(1, selectedLeverage), maxLeverage)
     : Math.max(1, oneWayLeverage === null ? maxLeverage : Number(oneWayLeverage));

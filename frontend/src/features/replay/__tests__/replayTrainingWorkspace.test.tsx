@@ -253,7 +253,7 @@ test("ONE_WAY order ticket shows the run leverage and sends only that leverage",
   // The account books ONE_WAY positions at the run leverage; only HEDGE legs choose one.
   assert.match(rail, /const leverageSelectable = positionMode === "HEDGE";/);
   // After a leverage-cap revision the run leverage is the portfolio's active cap.
-  assert.match(rail, /replayOneWayRunLeverage\(\[config\?\.max_leverage, contract\?\.leverage_cap, rule\?\.max_leverage\]\)/);
+  assert.match(rail, /replayOneWayRunLeverage\(\[contract\?\.leverage_cap \?\? config\?\.max_leverage, rule\?\.max_leverage\]\)/);
   assert.match(rail, /const leverageText = leverageSelectable \|\| oneWayLeverage === null \? String\(leverage\) : oneWayLeverage;/);
   assert.match(rail, /\{leverageSelectable \? \(\s*<Select[\s\S]*?\) : \(\s*<Badge title=\{t\("replay\.paper\.levCap"\)\}>\{leverage\}x<\/Badge>/);
   // HEDGE sends the chosen leg leverage; a ONE_WAY opening sends the run leverage it shows, so the

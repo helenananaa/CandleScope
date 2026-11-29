@@ -25,8 +25,8 @@ function comparePlainDecimals(a: string, b: string): number {
 
 /**
  * The leverage a ONE_WAY order is booked at: the smallest of the caps that
- * apply (the run's creation cap, the account's active cap, the track rule's
- * cap). Missing caps are skipped. Caps are compared as exact decimals at any
+ * apply (the account's active cap and the track rule's cap). Missing caps are
+ * skipped. Caps are compared as exact decimals at any
  * precision and the winning cap's own text is returned, so a request carries
  * the backend value.
  */

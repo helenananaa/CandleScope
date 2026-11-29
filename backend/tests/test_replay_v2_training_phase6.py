@@ -551,9 +551,26 @@ async def test_a_run_with_an_older_sub_1x_cap_can_still_change_it(
             command_type=ReplayV2CommandType.CHANGE_LEVERAGE_CAP,
             payload={"max_leverage": "2", "reason": "stored as 0.5 by an older version"},
         )
-        # A resting protective order does not block the repair.
+        # Resting orders do not block the repair: a protective order, and an
+        # opening that cannot be canceled while the account cannot be valued.
         held = (await service.training.get_market_tracks(run_id))["portfolio"]  # type: ignore[union-attr]
         mark = Decimal(str(held["positions"][0]["position"]["mark_price"]))
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="resting-add",
+            command_type=ReplayV2CommandType.PLACE_ORDER,
+            payload={
+                "client_order_id": "resting-add",
+                "side": "BUY",
+                "order_type": "LIMIT",
+                "quantity": "1",
+                "reduce_only": False,
+                "limit_price": format((mark - 10).quantize(Decimal("1")), "f"),
+                "stop_price": None,
+            },
+        )
         await _send(
             service,
             run_id=run_id,

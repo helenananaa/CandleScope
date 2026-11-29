@@ -298,6 +298,12 @@ def one_way_orders_repriced_by_cap(
             "active order projection is invalid",
             status_code=503,
         )
+    current_cap = portfolio.get("leverage_cap")
+    if current_cap is not None and Decimal(str(current_cap)) < 1:
+        # Older versions could store a cap below 1x. The account cannot be
+        # valued at it, so its orders cannot be canceled either; the repair
+        # books them at the new cap instead of waiting for them.
+        return []
     creation = Decimal(str(config["max_leverage"]))
     repriced: list[str] = []
     for order in orders:
