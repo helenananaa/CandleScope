@@ -18,8 +18,12 @@ const readyPane = () => until('cell-1 has no ready drawing pane', async () => {
   return pane && pane.ready !== false ? pane : null;
 });
 let pane = await readyPane();
+let bar;
 if (!hasNote(pane)) {
-  const bar = await until('cell-1 has no bars', async () => (await c.query('chart:cell-1', 'bars', { limit: 20 })).output?.[5]);
+  bar = await until('cell-1 has no bars', async () => (await c.query('chart:cell-1', 'bars', { limit: 20 })).output?.[5]);
+  pane = await readyPane();  // the scope or revision may have moved while bars loaded
+}
+if (!hasNote(pane)) {
   const receipt = await c.exec('drawings:cell-1', 'apply', { paneId: pane.paneId, scopeKey: pane.scopeKey, expectedRevision: pane.revision, commands: [
     { type: 'create', entity: { id: 'note-plant', kind: 'text', geometry: { kind: 'text', dataPoint: { time: bar.time, price: bar.high } },
       style: { kind: 'text', text: TEXT, color: '#e5e7eb', fontSize: 14 } } } ] });

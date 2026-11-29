@@ -66,8 +66,14 @@ class EvalKitTests(unittest.TestCase):
         def server(kind, reply):
             class Handler(BaseHTTPRequestHandler):
                 def do_POST(self):
-                    hits[kind] += 1
                     self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                    self.answer()
+
+                def do_GET(self):  # where a followed 303 would land
+                    self.answer()
+
+                def answer(self):
+                    hits[kind] += 1
                     status, headers, body = reply(self)
                     self.send_response(status)
                     for key, value in headers.items():
@@ -85,14 +91,17 @@ class EvalKitTests(unittest.TestCase):
             self.addCleanup(httpd.shutdown)
             return httpd.server_address[1]
 
-        run_task = self.run_task()
-        capabilities = json.dumps({"ok": True, "result": {"instanceId": "i", "scopes": run_task.EXPECTED_SCOPES}}).encode()
+        scopes = ["observe", "workspace.edit", "app.edit"]
+        capabilities = json.dumps({"ok": True, "result": {"instanceId": "i", "scopes": scopes}}).encode()
         app = server("app", lambda handler: (200, {"Content-Type": "application/json"}, capabilities
                                              if handler.headers["Authorization"] == "Bearer t" else b"{}"))
         elsewhere = server("elsewhere", lambda handler: (200, {}, capabilities))
-        redirect = server("app", lambda handler: (307, {"Location": f"http://127.0.0.1:{elsewhere}/call"}, b""))
+        # urllib's default handler follows a 303 (as a GET); a 307 to a POST it already refuses.
+        redirect = server("app", lambda handler: (303, {"Location": f"http://127.0.0.1:{elsewhere}/call"}, b""))
         proxies = {"HTTP_PROXY": "http://127.0.0.1:9", "http_proxy": "http://127.0.0.1:9", "NO_PROXY": "", "no_proxy": ""}
         with tempfile.TemporaryDirectory() as out, mock.patch.dict(os.environ, proxies):
+            run_task = self.run_task()  # imported under the proxy settings: openers read them when built
+            self.assertEqual(run_task.EXPECTED_SCOPES, scopes)
             run = Path(out)
             (run / "profile/control").mkdir(parents=True)
             connection = run / "profile/control/connection.json"

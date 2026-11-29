@@ -34,6 +34,10 @@ FIELDS = {
     "ready", "realtime", "requestedStartMs", "revision", "rules", "runStatus", "safe", "scope", "scopeKey", "strategy",
     "submitted", "symbol", "time", "timeDisclosurePolicy", "total", "tracks", "trades", "triggerOn", "vertical", "viewer",
 }
+# Bare spans with these names are commands in a recipe list, never group switches, although a
+# group of the same name exists (`source` on `host-strategy`, `export` on `watchlist`). Fixed
+# here so a removed command cannot turn into a silent group switch.
+COMMANDS_NAMED_LIKE_GROUPS = {"export", "history", "settings", "source"}
 # Payload values a section uses (drawing edit types, replay actions and dispositions); kept per
 # section so that, say, a removed Alerts `delete` command is still caught.
 PAYLOAD_VALUES = {
@@ -60,9 +64,8 @@ def unbound_commands(section, groups, values=frozenset()):
     """Commands a recipe section names that are not registered in the group named before them.
 
     A `group` `command` pair sets the group for the commands after it (the pair itself is
-    checked on its own). A group span switches the group unless it is also a command of the
-    current one (`source` on `host-strategy`, `export` on `watchlist`). Fields and payload
-    values are skipped.
+    checked on its own). A `group:<…>` span, or a bare group span not in
+    COMMANDS_NAMED_LIKE_GROUPS, switches the group. Fields and payload values are skipped.
     """
     pairs = list(re.finditer(r"`([a-z-]+)(?::<[^>]+>)?` (`[A-Za-z]+[ `])", section))
     pair_groups = {match.start(): match.group(1) for match in pairs}
@@ -76,7 +79,7 @@ def unbound_commands(section, groups, values=frozenset()):
             continue
         if match.start() in paired or word == "inspect" or word in FIELDS or word in values:
             continue
-        if group in groups and (suffix or current is None or group not in groups[current]):
+        if group in groups and (suffix or group not in COMMANDS_NAMED_LIKE_GROUPS):
             current = group
             continue
         if group and group not in groups and ("-" in group or suffix):
@@ -107,7 +110,7 @@ class GroupParsing(unittest.TestCase):
 
     def test_listed_commands_bind_to_the_group_before_them(self):
         groups = {"host-strategy": {"source", "configure", "run"}, "native": {"run", "configure", "exportReport"},
-                  "source": {"pick"}, "chart": {"bars"}}
+                  "source": set(), "chart": {"bars"}}
         section = ("`host-strategy:<scope>` gives `source`, `configure`, `run`.\n"
                    "`app_query` `native:<scope>` `inspect`, then `run` and `exportReport`.")
         self.assertEqual(unbound_commands(section, groups), [])
@@ -115,6 +118,13 @@ class GroupParsing(unittest.TestCase):
         self.assertEqual(unbound_commands(section, groups), ["host-strategy run"])
         groups["native"].discard("exportReport")
         self.assertEqual(unbound_commands(section, groups), ["host-strategy run", "native exportReport"])
+
+    def test_a_removed_command_named_like_a_group_is_not_a_group_switch(self):
+        groups = {"host-strategy": {"configure", "run", "source"}, "source": set()}
+        section = "`host-strategy:<scope>` gives `configure`, `run`, `source`."
+        self.assertEqual(unbound_commands(section, groups), [])
+        groups["host-strategy"].discard("source")
+        self.assertEqual(unbound_commands(section, groups), ["host-strategy source"])
 
 
 class SkillStructure(unittest.TestCase):
@@ -167,6 +177,7 @@ class SkillMatchesApp(unittest.TestCase):
             unknown += [f"{title}: {where}" for where in unbound_commands(section, self.groups, values)]
         self.assertEqual(sorted(unknown), [])
         self.assertEqual(FIELDS - set(NAME_SPAN.findall(recipes)), set(), "stale FIELDS entries")
+        self.assertEqual(COMMANDS_NAMED_LIKE_GROUPS - set(self.groups), set(), "COMMANDS_NAMED_LIKE_GROUPS names no group")
         for prefix, names in PAYLOAD_VALUES.items():
             section = next(part for part in recipes.split("\n## ")[1:] if part.startswith(prefix))
             self.assertEqual(names - set(NAME_SPAN.findall(section)), set(), f"stale PAYLOAD_VALUES[{prefix!r}]")
