@@ -912,10 +912,11 @@ class BacktestWorker:
                     source="local_immutable",
                     retention_policy="user_local",
                 )
-                quote_asset = (manifest.get("instrument") or {}).get("quote_asset") if config.get("exchange") == "local" else None
+                instrument_quote = (manifest.get("instrument") or {}).get("quote_asset")
+                quote_asset = instrument_quote if config.get("exchange") == "local" else None
                 if config.get("market_rules") is not None:
                     # ADR-DATA-002 D2h: the rules date fills by the calendar's UTC session labels, in yuan.
-                    if ref.calendar_id != CN_A_SHARE_DAILY_CALENDAR_ID or quote_asset not in {None, "CNY"}:
+                    if ref.calendar_id != CN_A_SHARE_DAILY_CALENDAR_ID or instrument_quote not in {None, "CNY"}:
                         raise BacktestError("FIDELITY_UNSUPPORTED",
                                             "A-share market rules need a CNY dataset on the A-share calendar")
                     quote_asset = "CNY"

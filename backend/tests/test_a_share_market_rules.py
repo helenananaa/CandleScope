@@ -234,8 +234,12 @@ def test_buy_reservations_include_the_minimum_commission() -> None:
     assert "sequence" in engine.rejected[0] and "order_id" not in engine.rejected[0]
 
 
-@pytest.mark.parametrize("dataset", [{"calendar_id": None}, {"base_asset": "600000", "quote_asset": "USD"}])
-def test_runs_need_a_cny_dataset_on_the_a_share_calendar(tmp_path: Path, dataset) -> None:
+@pytest.mark.parametrize("dataset,overrides", [
+    ({"calendar_id": None}, {}),
+    ({"base_asset": "600000", "quote_asset": "USD"}, {}),
+    ({"base_asset": "600000", "quote_asset": "USD"}, {"exchange": "binance"}),
+])
+def test_runs_need_a_cny_dataset_on_the_a_share_calendar(tmp_path: Path, dataset, overrides) -> None:
     service = LocalDatasetService(tmp_path / "local")
     manifest = _import(service, _write_csv(tmp_path / "bars.csv", _trading_days("2024-01-02", 30)), **dataset)
     start_ms, end_ms = int(manifest["first_open_ms"]), int(manifest["last_open_ms"]) + DAY_MS - 1
@@ -243,7 +247,8 @@ def test_runs_need_a_cny_dataset_on_the_a_share_calendar(tmp_path: Path, dataset
     try:
         preview = runtime.preview_snapshot(dataset_id=manifest["dataset_id"], data_epoch=manifest["data_epoch"],
                                            start_time_ms=start_ms, end_time_ms=end_ms, interval="1d")
-        created = runtime.service.create_run(_run_payload(manifest, preview, start_ms, end_ms, gap_policy="SKIP_WITH_WARNING"),
+        created = runtime.service.create_run(_run_payload(manifest, preview, start_ms, end_ms, gap_policy="SKIP_WITH_WARNING",
+                                                          **overrides),
                                              idempotency_key="d2h-no-calendar")
         run_id = str(created["run_id"])
         deadline = time.monotonic() + 30
@@ -257,3 +262,51 @@ def test_runs_need_a_cny_dataset_on_the_a_share_calendar(tmp_path: Path, dataset
         runtime.shutdown()
     assert record["state"] == "FAILED"
     assert record["failure_code"] == "FIDELITY_UNSUPPORTED"
+
+
+def test_pine_subset_strategies_refuse_market_rules(tmp_path: Path) -> None:
+    from app.backtest.strategy.pine_adapter import PINE_LONG_FLAT_SOURCE
+    manifest, start_ms, _ = _imported(tmp_path)
+    end_ms = start_ms + 5 * DAY_MS - 1  # a smoke window is at most 7 days
+    runtime = _start_runtime(tmp_path)
+    try:
+        revision = runtime.service.create_strategy_revision(
+            {"name": "Pine long flat", "language": "PINE_SUBSET", "source_text": PINE_LONG_FLAT_SOURCE})
+        preview = runtime.preview_snapshot(dataset_id=manifest["dataset_id"], data_epoch=manifest["data_epoch"],
+                                           start_time_ms=start_ms, end_time_ms=end_ms, interval="1d")
+        payload = _run_payload(manifest, preview, start_ms, end_ms, strategy_revision_id=revision["revision_id"],
+                               parameters={})
+        runtime.service.smoke_strategy_revision(str(revision["revision_id"]), payload)
+        with pytest.raises(BacktestError, match="A-share market rules") as error:
+            runtime.service.create_run(payload, idempotency_key="d2h-pine-subset")
+        assert error.value.code == "FIDELITY_UNSUPPORTED"
+    finally:
+        runtime.shutdown()
+
+
+def test_the_cumulative_fee_limit_counts_the_minimum_commission() -> None:
+    from app.backtest.host_bar import _planning_context
+    from app.backtest.strategy.host_policy import HostPolicyConfig, HostRiskPolicy
+    context = _planning_context(_kernel(), _bar(1, "2024-03-01"))
+    intent = {"side": "BUY", "type": "MARKET", "qty": "100", "estimated_fee_bps": "2.5"}
+
+    def check(limit: str) -> str | None:
+        config = HostPolicyConfig.from_mapping({"sizing_policy": "FIXED_QTY_V1", "fixed_qty": "100",
+                                                "max_cumulative_fees": limit})
+        return HostRiskPolicy(config).validate(intent, context=context, projected_after=D("100"),
+                                               opening_quantity=D("100"))
+
+    # 100 shares at ¥10 cost ¥0.25 at 2.5 bps, but the fill pays the ¥5 minimum.
+    assert check("2") == "RISK_MAX_CUMULATIVE_FEES"
+    assert check("5") is None
+
+
+def test_run_comparisons_tell_market_rules_apart() -> None:
+    from app.backtest.trade_explanation import build_comparison_context
+    run = {"fidelity_mode": "BAR_APPROX", "dataset_id": "local-a"}
+    plain = build_comparison_context(run=run, config={"account_model": "SPOT_CASH_V1"}, provider_identity=None,
+                                     revision=None)
+    ruled = build_comparison_context(run=run, config={"account_model": "SPOT_CASH_V1", "market_rules": "CN_A_SHARE_V1"},
+                                     provider_identity=None, revision=None)
+    assert ruled["contextHash"] != plain["contextHash"]
+    assert "marketRules" not in plain["context"]["account"]

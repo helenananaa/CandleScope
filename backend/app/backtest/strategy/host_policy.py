@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
-from typing import Any, Mapping, Protocol
+from typing import Any, Callable, Mapping, Protocol
 
 from app.backtest.strategy.protocol import StrategyProviderError
 
@@ -38,6 +38,8 @@ class PlanningContext:
     rule_revision: str = "LEGACY_CONFIG"
     taker_fee_bps: Decimal = Decimal("0")
     maker_fee_bps: Decimal = Decimal("0")
+    # ADR-DATA-002 D2h: the fee of a fill where it is not a flat rate (A-share minimum commission, stamp duty).
+    fill_fee: Callable[..., Decimal] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,10 +277,12 @@ class HostRiskPolicy:
         opening_notional = (
             opening_quantity * context.reference_price * context.contract_multiplier
         )
+        fee_bps = Decimal(str(intent.get("estimated_fee_bps") or "0"))
         estimated_fee = (
-            opening_notional
-            * Decimal(str(intent.get("estimated_fee_bps") or "0"))
-            / Decimal("10000")
+            context.fill_fee(side=str(intent["side"]), price=context.reference_price,
+                             qty=opening_quantity, commission_bps=fee_bps)
+            if context.fill_fee is not None and opening_quantity > 0
+            else opening_notional * fee_bps / Decimal("10000")
         )
         if (
             self.config.max_abs_position_qty is not None

@@ -4905,9 +4905,11 @@ class BacktestService:
                 realism=execution_realism.enabled, execution_config=execution_config,
                 pine=persisted_execution is not None and persisted_execution["base_revision_id"] == PINE_ENGINE_REVISION))
         if payload.get("market_rules") is not None:
+            base_revision = (persisted_execution["base_revision_id"] if persisted_execution is not None
+                             else payload["strategy_revision_id"])
             execution_config["market_rules"] = _market_rules(
                 payload, fidelity=fidelity, account_model=account_model,
-                pine=persisted_execution is not None and persisted_execution["base_revision_id"] == PINE_ENGINE_REVISION)
+                pine=base_revision in {PINE_ENGINE_REVISION, "pine-long-flat-v1"})
         if host_policy is not None:
             execution_config.update(host_policy.identity())
         if fidelity in DUAL_MODES:

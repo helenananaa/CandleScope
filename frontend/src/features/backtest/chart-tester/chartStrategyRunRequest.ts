@@ -313,6 +313,9 @@ const DATASET_PRESET_MARKET_PRESET: Readonly<Record<string, string>> = {
   CN_A_SHARE_STANDARD_V1: "CRYPTO_SPOT_STANDARD_V1",
 };
 
+/** Pine strategies keep their own fills: market rules apply to builtin, Python and external strategies only. */
+const PINE_PROVIDER_KINDS: ReadonlySet<string> = new Set(["PINE_ENGINE", "PINE_SUBSET"]);
+
 function fixedStrategyRunBody(input: {
   session: ChartStrategyRunRequest["session"];
   attachment: Pick<ChartStrategyRunRequest["attachment"], "rangeMode" | "quickPresetId" | "executionOverrides" | "pythonBarExecution" | "signalChart">;
@@ -342,7 +345,7 @@ function fixedStrategyRunBody(input: {
   }
   const overrides = input.attachment.executionOverrides;
   const profile = input.attachment.pythonBarExecution;
-  const marketRules = account.market_rules;
+  const marketRules = PINE_PROVIDER_KINDS.has(input.revision.provider_kind) ? undefined : account.market_rules;
   if (marketRules && profile?.executionModel === "PRACTICE") {
     throw new ChartStrategyRunError("FIDELITY_UNSUPPORTED", "A-share rules run with the standard bar execution, not the practice account model");
   }
