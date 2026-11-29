@@ -1072,6 +1072,15 @@ test("catalog reads contract v2 providers and their declared bar bases", () => {
   Object.assign(unknownAsset.contributions[0]!.configuration.marketTypes![0]!, { assetClass: "bond" });
   assert.throws(() => parsePluginCatalog(catalog([unknownAsset])), /assetClass/);
 
+  const anchored = parsePluginCatalog(catalog([providerPluginV2({ "1m": "1m", "5m": "5m~a1~60000" })]));
+  const anchoredMarket = anchored.plugins[0]?.contributions[1];
+  if (anchoredMarket?.kind !== "market-data-provider/2") assert.fail("v2 market data missing");
+  assert.equal(anchoredMarket.configuration.channels[0]?.barBasis?.intervals["5m"], "5m~a1~60000");
+  assert.throws(
+    () => parsePluginCatalog(catalog([providerPluginV2({ "1m": "1m", "5m": "five minutes" })])),
+    /barBasis\.intervals\.5m/,
+  );
+
   const partialBasis = providerPluginV2({ "1m": "1m", "5m": "5m", "15m": "15m" });
   assert.throws(() => parsePluginCatalog(catalog([partialBasis])), /barBasis\.intervals/);
 });

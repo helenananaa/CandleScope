@@ -21,9 +21,9 @@ from candlescope_plugin_sdk.platform_v2.examples.mock_exchange_provider import (
     MockExchangeProviderPlugin,
     mock_exchange_provider_manifest,
 )
-from candlescope_plugin_sdk.platform_v2.examples.mock_stock_provider import (
-    MockStockProviderPlugin,
-    mock_stock_provider_manifest,
+from candlescope_plugin_sdk.platform_v2.examples.mock_fx_provider import (
+    MockFxProviderPlugin,
+    mock_fx_provider_manifest,
 )
 
 
@@ -172,46 +172,49 @@ DAY_MS = 86_400_000
 MONDAY_MS = 1_795_392_000_000  # 2026-11-23 00:00 UTC
 
 
-def _stock_symbols(server, **extra):
+def _fx_symbols(server, **extra):
     return _invoke(
         server,
         "symbols",
-        {"operation": "symbols.list", "marketType": "stock", "limit": 100, **extra},
+        {"operation": "symbols.list", "marketType": "forex", "limit": 100, **extra},
     )
 
 
-def test_mock_stock_provider_declares_a_v2_stock_market() -> None:
-    manifest = mock_stock_provider_manifest()
+def test_mock_fx_provider_declares_a_v2_fx_market() -> None:
+    manifest = mock_fx_provider_manifest()
     by_kind = {item.kind: item for item in manifest.contributions}
     assert set(by_kind) == {"symbol-provider/2", "market-data-provider/2"}
     [market] = by_kind["symbol-provider/2"].configuration["marketTypes"]
-    assert market["assetClass"] == "stock"
-    assert market["venues"] == ["xnas", "xnys"]
+    assert market["assetClass"] == "forex"
+    assert market["venues"] == ["mock-ecn", "mock-otc"]
     assert by_kind["market-data-provider/2"].configuration["dataPlane"] == PROVIDER_DATA_PLANE_V1
 
 
 def test_v2_symbol_pages_carry_venue_and_v1_pages_refuse_it() -> None:
-    raw = _stock_symbols(_server(MockStockProviderPlugin()))
+    raw = _fx_symbols(_server(MockFxProviderPlugin()))
     page = validate_provider_symbols_page(
         raw,
-        expected_exchange="mock-stocks",
-        expected_market_type="stock",
+        expected_exchange="mock-fx",
+        expected_market_type="forex",
         expected_schema=PROVIDER_SYMBOLS_PAGE_V2,
     )
     assert page["schemaVersion"] == PROVIDER_SYMBOLS_PAGE_V2
     assert [(row["symbol"], row["venue"]) for row in page["symbols"]] == [
-        ("AAPL", "xnas"),
-        ("IBM", "xnys"),
+        ("EURUSD", "mock-ecn"),
+        ("USDJPY", "mock-otc"),
     ]
-    assert page["symbols"][0]["displayName"] == "Apple Inc."
+    assert page["symbols"][1]["currency"] == "JPY"
 
     with pytest.raises(PlatformContractError, match="drifted"):
         validate_provider_symbols_page(raw, expected_schema=PROVIDER_SYMBOLS_PAGE_V1)
     as_v1 = {**copy.deepcopy(raw), "schemaVersion": PROVIDER_SYMBOLS_PAGE_V1}
     with pytest.raises(PlatformContractError, match="unknown"):
         validate_provider_symbols_page(as_v1)
+    for schema in (["candlescope.provider-symbols-page/2"], {"version": 2}):
+        with pytest.raises(PlatformContractError, match="unsupported"):
+            validate_provider_symbols_page({**copy.deepcopy(raw), "schemaVersion": schema})
     for field, value in (
-        ("venue", "XNAS"),
+        ("venue", "MOCK-ECN"),
         ("currency", "usd"),
         ("marginPerContract", "0"),
         ("displayName", " padded"),
@@ -222,8 +225,8 @@ def test_v2_symbol_pages_carry_venue_and_v1_pages_refuse_it() -> None:
             validate_provider_symbols_page(bad)
 
 
-def _stock_history(server, interval, start_ms, end_ms, limit):
-    descriptor = ProviderStreamDescriptor("mock-stocks", "stock", "kline", "AAPL", interval)
+def _fx_history(server, interval, start_ms, end_ms, limit):
+    descriptor = ProviderStreamDescriptor("mock-fx", "forex", "kline", "EURUSD", interval)
     request = ProviderHistoryRequest(descriptor, start_ms, end_ms, limit)
     raw = _invoke(
         server,
@@ -239,36 +242,32 @@ def _stock_history(server, interval, start_ms, end_ms, limit):
     return validate_provider_history_page(raw, request=request)
 
 
-def test_mock_stock_daily_bars_open_on_weekdays() -> None:
-    server = _server(MockStockProviderPlugin())
+def test_mock_fx_daily_bars_open_on_weekdays() -> None:
+    server = _server(MockFxProviderPlugin())
     # Saturday before through the Sunday after two trading weeks.
-    page = _stock_history(server, "1d", MONDAY_MS - 2 * DAY_MS, MONDAY_MS + 13 * DAY_MS, 100)
+    page = _fx_history(server, "1d", MONDAY_MS - 2 * DAY_MS, MONDAY_MS + 13 * DAY_MS, 100)
     opens = [row["openTimeMs"] for row in page["rows"]]
     assert opens == [MONDAY_MS + day * DAY_MS for day in (0, 1, 2, 3, 4, 7, 8, 9, 10, 11)]
     assert page["exhausted"] is True and page["nextBeforeMs"] is None
 
-    partial = _stock_history(server, "1d", MONDAY_MS - 2 * DAY_MS, MONDAY_MS + 13 * DAY_MS, 3)
+    partial = _fx_history(server, "1d", MONDAY_MS - 2 * DAY_MS, MONDAY_MS + 13 * DAY_MS, 3)
     assert [row["openTimeMs"] for row in partial["rows"]] == opens[-3:]
     assert partial["exhausted"] is False
     assert partial["nextBeforeMs"] == opens[-3] - 1
 
 
-def test_mock_stock_minute_bars_cover_the_regular_session() -> None:
-    server = _server(MockStockProviderPlugin())
+def test_mock_fx_minute_bars_cover_weekdays_only() -> None:
+    server = _server(MockFxProviderPlugin())
     minute = 60_000
-    # 2026-11-23 is standard time: the session is 14:30 to 21:00 UTC.
-    winter = _stock_history(server, "1m", MONDAY_MS, MONDAY_MS + DAY_MS - 1, 500)
-    opens = [row["openTimeMs"] for row in winter["rows"]]
-    assert len(opens) == 390
-    assert opens[0] == MONDAY_MS + (14 * 60 + 30) * minute
-    assert opens[-1] == MONDAY_MS + (21 * 60 - 1) * minute
-    # 2026-07-06, a Monday in daylight time: 13:30 to 20:00 UTC.
-    july = MONDAY_MS - 140 * DAY_MS
-    summer = _stock_history(server, "1m", july, july + DAY_MS - 1, 500)
-    assert summer["rows"][0]["openTimeMs"] == july + (13 * 60 + 30) * minute
-    assert len(summer["rows"]) == 390
-    weekend = _stock_history(server, "1m", MONDAY_MS - 2 * DAY_MS, MONDAY_MS - 1, 500)
-    assert weekend["rows"] == [] and weekend["exhausted"] is True
+    # Friday 23:58 UTC through Monday 00:01 UTC.
+    page = _fx_history(server, "1m", MONDAY_MS - 2 * DAY_MS - 2 * minute, MONDAY_MS + minute, 500)
+    assert [row["openTimeMs"] for row in page["rows"]] == [
+        MONDAY_MS - 2 * DAY_MS - 2 * minute,
+        MONDAY_MS - 2 * DAY_MS - minute,
+        MONDAY_MS,
+        MONDAY_MS + minute,
+    ]
+    assert page["exhausted"] is True
 
 
 def test_mock_kline_stream_has_contiguous_sequence_and_explicit_corrections() -> None:

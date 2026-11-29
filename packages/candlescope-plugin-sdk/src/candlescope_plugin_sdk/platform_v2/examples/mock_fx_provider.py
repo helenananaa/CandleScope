@@ -1,20 +1,18 @@
-"""Credential-free reference provider for contract v2: US stock bars.
+"""Credential-free reference provider for contract v2: synthetic FX bars.
 
 A ``symbol-provider/2`` market declares its series identity (asset class,
 venues, currency, account model, session and volume semantics), and each
-symbol row names its venue. The Host stores these bars as stock series, apart
+symbol row names its venue. The Host stores these bars as FX series, apart
 from any crypto series (ADR-DATA-002 D6a).
 
-Bars are synthetic, on the Host's registered NYSE calendar. Minute bars cover
-the regular session, 09:30 to 16:00 New York time on weekdays; daily bars
-open at 00:00 UTC on each weekday, the trading-date convention of that
-calendar. Exchange holidays are not skipped.
+The market trades around the clock on weekdays, the schedule of the Host's
+registered ``twelvedata.weekday.24x5.utc`` calendar, so every bar this mock
+returns is one that calendar expects. Daily bars open at 00:00 UTC.
 """
 
 from __future__ import annotations
 
 import time
-from datetime import date, datetime, timedelta, timezone
 from importlib.resources import files
 from typing import Any
 
@@ -36,82 +34,63 @@ from .mock_exchange_provider import (
 
 
 _DAY_MS = 86_400_000
-_EXCHANGE = "mock-stocks"
+_EXCHANGE = "mock-fx"
 _ROWS = (
     {
-        "symbol": "AAPL",
-        "baseAsset": "AAPL",
+        "symbol": "EURUSD",
+        "baseAsset": "EUR",
         "quoteAsset": "USD",
         "status": "active",
         "exchange": _EXCHANGE,
-        "marketType": "stock",
-        "productType": "stock",
-        "priceTickSize": "0.01",
+        "marketType": "forex",
+        "productType": "forex",
+        "priceTickSize": "0.00001",
         "quantityStep": "1",
         "minQuantity": "1",
-        "venue": "xnas",
-        "displayName": "Apple Inc.",
+        "venue": "mock-ecn",
+        "displayName": "Euro / US Dollar",
     },
     {
-        "symbol": "IBM",
-        "baseAsset": "IBM",
-        "quoteAsset": "USD",
+        "symbol": "USDJPY",
+        "baseAsset": "USD",
+        "quoteAsset": "JPY",
         "status": "active",
         "exchange": _EXCHANGE,
-        "marketType": "stock",
-        "productType": "stock",
-        "priceTickSize": "0.01",
+        "marketType": "forex",
+        "productType": "forex",
+        "priceTickSize": "0.001",
         "quantityStep": "1",
         "minQuantity": "1",
-        "venue": "xnys",
-        "displayName": "International Business Machines",
+        "venue": "mock-otc",
+        "currency": "JPY",
+        "displayName": "US Dollar / Japanese Yen",
     },
 )
 
 
-def mock_stock_provider_manifest() -> PluginManifest:
-    resource = files(__package__).joinpath("mock-stock-provider.manifest.json")
+def mock_fx_provider_manifest() -> PluginManifest:
+    resource = files(__package__).joinpath("mock-fx-provider.manifest.json")
     return PluginManifest.from_wire(loads_strict(resource.read_bytes()))
 
 
-def _new_york_utc_offset_hours(day: date) -> int:
-    """Hours New York is behind UTC; daylight time runs from March's second Sunday
-    to November's first."""
-    march = date(day.year, 3, 8)
-    november = date(day.year, 11, 1)
-    daylight_from = march + timedelta(days=(6 - march.weekday()) % 7)
-    daylight_until = november + timedelta(days=(6 - november.weekday()) % 7)
-    return 4 if daylight_from <= day < daylight_until else 5
+def _is_weekday(open_ms: int) -> bool:
+    # 1970-01-01 was a Thursday (weekday 3 with Monday as 0).
+    return (open_ms // _DAY_MS + 3) % 7 < 5
 
 
-def _trades_at(open_ms: int, interval_ms: int) -> bool:
-    day = datetime.fromtimestamp(open_ms // 1000, tz=timezone.utc).date()
-    if day.weekday() >= 5:
-        return False
-    if interval_ms >= _DAY_MS:
-        return True
-    offset_ms = _new_york_utc_offset_hours(day) * 3_600_000
-    minute_of_day = open_ms % _DAY_MS
-    return (
-        (9 * 60 + 30) * 60_000 + offset_ms
-        <= minute_of_day
-        <= 16 * 3_600_000 + offset_ms - interval_ms
-    )
-
-
-class MockStockProviderPlugin(MockExchangeProviderPlugin):
-    """The Phase 10 mock provider, serving a v2 stock market instead."""
+class MockFxProviderPlugin(MockExchangeProviderPlugin):
+    """The Phase 10 mock provider, serving a v2 FX market instead."""
 
     def __init__(self) -> None:
         super().__init__()
-        self._manifest = mock_stock_provider_manifest()
+        self._manifest = mock_fx_provider_manifest()
 
     def health_check(self) -> dict[str, Any]:
         return {"status": "ready", "provider": _EXCHANGE}
 
     @staticmethod
     def _symbols(request: ProviderSymbolsRequest) -> dict[str, Any]:
-        rows = [dict(item) for item in _ROWS] if request.market_type == "stock" else []
+        rows = [dict(item) for item in _ROWS] if request.market_type == "forex" else []
         if request.quote_asset is not None:
             rows = [item for item in rows if item["quoteAsset"] == request.quote_asset]
         if request.search is not None:
@@ -146,7 +125,7 @@ class MockStockProviderPlugin(MockExchangeProviderPlugin):
         while len(opens) < request.limit and cursor >= 0:
             if start_ms is not None and cursor < start_ms:
                 break
-            if _trades_at(cursor, interval_ms):
+            if _is_weekday(cursor):
                 opens.append(cursor)
             cursor -= interval_ms
         opens.sort()
@@ -164,7 +143,7 @@ class MockStockProviderPlugin(MockExchangeProviderPlugin):
 
 
 def main() -> int:
-    return serve_platform_plugin(MockStockProviderPlugin())
+    return serve_platform_plugin(MockFxProviderPlugin())
 
 
 if __name__ == "__main__":

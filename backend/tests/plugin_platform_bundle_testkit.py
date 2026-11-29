@@ -63,8 +63,8 @@ INTEGRATION_GATEWAY_MANIFEST = (
 MOCK_EXCHANGE_PROVIDER_MANIFEST = (
     SDK_SOURCE / "platform_v2" / "examples" / "mock-exchange-provider.manifest.json"
 )
-MOCK_STOCK_PROVIDER_MANIFEST = (
-    SDK_SOURCE / "platform_v2" / "examples" / "mock-stock-provider.manifest.json"
+MOCK_FX_PROVIDER_MANIFEST = (
+    SDK_SOURCE / "platform_v2" / "examples" / "mock-fx-provider.manifest.json"
 )
 PAPER_BROKER_MANIFEST = (
     SDK_SOURCE / "platform_v2" / "examples" / "paper-broker.manifest.json"

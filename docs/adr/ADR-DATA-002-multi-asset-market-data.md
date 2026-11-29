@@ -345,8 +345,8 @@ D6 拆成五步（2026-11-30）。1.2 的插件层合并等 #351，不在 D6 里
     `crypto_inverse`、`futures_margin`）。
   - `seriesVariant`、`priceAdjustment`、`sessionVariant`（可选，小写 ID），以及 `volumeSemantics`
     （可选：`base_asset`、`shares`、`contract_count`、`unavailable`）。不填时取 SeriesRef 的默认值。
-- 宿主注册 v2 provider 时检查 `calendarId` 已注册，没注册就拒绝加载，不等到回补时才报错。
-  v1 不加这条检查。
+- 宿主注册 v2 provider 时检查市场的 `calendarId` 和通道 `barBasis` 里的 `calendarId` 都已注册，
+  没注册就拒绝加载，不等到回补时才报错。v1 不加这条检查。
 - `symbols.list` 返回 `candlescope.provider-symbols-page/2`。品种行比 v1 多四个可选字段：
   - `venue`：必须在所属市场的 `venues` 里。市场声明了多个 venue 时必填。
   - `currency`。
@@ -362,10 +362,16 @@ D6 拆成五步（2026-11-30）。1.2 的插件层合并等 #351，不在 D6 里
   - `venue` 在市场的 `venues` 里。
   - 其余维度和市场声明相同。
   - 周期在这个市场的历史 K 线通道里。
+- 这项检查不知道品种，所以只能核对市场声明的 venue。K 线的 `history.read` 和 `stream.open` 发出前，
+  宿主再核对一次：请求的身份必须正好是这个品种自己的身份，否则拒绝。
+  原因是 provider 只按品种回数据：如果按别的 venue 或交易所默认身份请求，同一份数据会存成第二条序列。
 - 数据面仍是 `candlescope.stream/1`，`candlescope.stream/2` 随 D6e。
 - 按品种覆盖日历（§4.1）还没做，和 D2d2 一起推迟。
-- 参考实现：SDK 示例 `mock_stock_provider`，一个 A 股日线 mock provider。它用宿主内置的
-  `cn.a-share.exchange-date.utc` 日历，只在工作日出 K 线，节假日照样出。
+- 参考实现：SDK 示例 `mock_fx_provider`，合成外汇（EURUSD、USDJPY），有 1m 和 1d，
+  用已注册的工作日日历 `twelvedata.weekday.24x5.utc`（周一到周五全天，UTC）。
+  - 选外汇是因为 mock 的 K 线能和这个日历完全对上。
+  - 美股的 NYSE 日历有节假日和提前收盘，mock 要对上就得自己实现一遍交易所规则。
+  - 这两个日历 ID 都挂在 Twelve Data 名下。D7 Alpaca 需要时，再给宿主加自己的 ID。
 
 D6a 改动的插件层文件（为 #351 的合并列出）：
 
@@ -373,13 +379,13 @@ D6a 改动的插件层文件（为 #351 的合并列出）：
 - `backend/app/plugin_provider_v2/`：`runtime.py`
 - `packages/candlescope-plugin-sdk/`：
   - `src/candlescope_plugin_sdk/platform_v2/`：`provider.py`、`__init__.py`
-  - 新增：`examples/mock_stock_provider.py`、`examples/mock-stock-provider.manifest.json`
+  - 新增：`examples/mock_fx_provider.py`、`examples/mock-fx-provider.manifest.json`
   - `docs/protocol-v2.md`、`tests/test_platform_v2_market_provider.py`
 - `frontend/src/features/plugins/`：
   - `pluginPlatformParsers.ts`、`pluginPlatformTypes.ts`、`pluginRegistries.ts`
   - `pluginLocalization.ts`、`PluginManagementSections.tsx`、`PluginDetail.tsx`
   - `__tests__/pluginPlatformParsers.test.ts`
-- 测试：`backend/tests/test_plugin_provider_v2.py`
+- 测试：`backend/tests/test_plugin_provider_v2.py`、`backend/tests/plugin_platform_bundle_testkit.py`
 
 ## 8. 凭据
 

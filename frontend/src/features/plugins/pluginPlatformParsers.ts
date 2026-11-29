@@ -55,6 +55,7 @@ import type {
   PluginTrustSummary,
   PluginTrustUxStatus,
 } from "./pluginPlatformTypes.js";
+import { canonicalizeIntervalValue } from "../../utils/intervals.js";
 
 const PLUGIN_ID = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+$/;
 const LOCAL_ID = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/;
@@ -434,9 +435,10 @@ function barBasis(value: unknown, intervals: string[], path: string): NonNullabl
   const declared = record(data.intervals, `${path}.intervals`);
   const keys = Object.keys(declared);
   if (keys.length !== intervals.length || keys.some((key) => !intervals.includes(key))) fail(`${path}.intervals`);
+  // The Host admitted these as canonical bases, anchored ones (`5m~a1~60000`) included.
   const basis = Object.fromEntries(keys.map((key) => {
-    const parsed = string(declared[key], `${path}.intervals.${key}`, 16);
-    if (!INTERVAL_ID.test(parsed)) fail(`${path}.intervals.${key}`);
+    const parsed = string(declared[key], `${path}.intervals.${key}`, 64);
+    if (!canonicalizeIntervalValue(parsed)) fail(`${path}.intervals.${key}`);
     return [key, parsed];
   }));
   return {

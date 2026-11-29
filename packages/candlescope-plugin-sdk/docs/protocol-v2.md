@@ -522,9 +522,11 @@ has not registered. A v2 symbol contribution answers `symbols.list` with
 declares, and is required when the market declares several.
 `marginPerContract` belongs to `futures_margin` markets. Each symbol has one
 series identity, so history and stream descriptors are unchanged; publish an
-adjusted or extended-hours variant as a separate market. The data plane stays
-`candlescope.stream/1`. `platform_v2.examples.mock_stock_provider` is the
-reference v2 provider: synthetic US stock bars on the NYSE calendar.
+adjusted or extended-hours variant as a separate market. The Host refuses a
+K-line history read or stream open that names any other series for the symbol.
+Market and `barBasis` calendars must both be registered. The data plane stays
+`candlescope.stream/1`. `platform_v2.examples.mock_fx_provider` is the
+reference v2 provider: synthetic FX bars on the Host's weekday calendar.
 
 ## Phase 11A Paper-only accounts and orders
 

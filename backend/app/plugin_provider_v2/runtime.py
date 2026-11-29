@@ -322,6 +322,35 @@ class ProviderExchangePlugin:
             volume_semantics=market["volumeSemantics"],
         )
 
+    async def _symbol_series(self, market_type: str, symbol: str) -> KlineSeriesIdentity:
+        """The one series a v2 provider symbol belongs to."""
+        market = self._markets[market_type]
+        venues = market["venues"]
+        if len(venues) == 1:
+            return self._market_identity(market, venues[0])
+        normalized = self._symbol_normalizer.normalize(symbol, market_type)
+        for info in await self._list_market_symbols(market_type):
+            if info.symbol == normalized:
+                return self._market_identity(market, info.venue)
+        raise KeyError(f"provider does not list {market_type}:{normalized}")
+
+    async def _require_symbol_series(self, descriptor: StreamDescriptor) -> None:
+        """Refuse a v2 K-line request for any series but the symbol's own.
+
+        The provider answers by symbol alone, so bars fetched for another
+        venue, or for the exchange's default identity, would be stored as a
+        second copy of the same series.
+        """
+        if self._contract_version != 2 or descriptor.stream_type != StreamType.KLINE:
+            return
+        expected = await self._symbol_series(descriptor.market_type, descriptor.symbol)
+        requested = descriptor.series_identity or KlineSeriesIdentity.for_exchange(self.id)
+        if requested != expected:
+            raise ValueError(
+                f"{descriptor.symbol} is served as series {expected.storage_values}, "
+                f"not {requested.storage_values}"
+            )
+
     def supports_history_identity(
         self,
         *,
@@ -329,7 +358,12 @@ class ProviderExchangePlugin:
         interval: str,
         identity: KlineSeriesIdentity,
     ) -> bool:
-        """Accept a v2 market's declared series; v1 serves only the default one."""
+        """Accept a series a v2 market declares; v1 serves only the default one.
+
+        This check has no symbol, so it admits any declared venue; history and
+        stream requests check the symbol's own venue before they reach the
+        provider.
+        """
         market = self._markets.get(market_type)
         if self._contract_version != 2 or market is None:
             return False
@@ -348,6 +382,7 @@ class ProviderExchangePlugin:
     async def fetch_history(self, req: TransportRequest) -> list[RawMessage]:
         provider_descriptor = self._provider_descriptor(req.descriptor)
         channel = self._channel_for(req.descriptor, require_history=True)
+        await self._require_symbol_series(req.descriptor)
         limit = min(int(req.limit), int(channel["maxPageSize"]))
         request = ProviderHistoryRequest(
             descriptor=provider_descriptor,
@@ -393,14 +428,20 @@ class ProviderExchangePlugin:
     ) -> ProviderStreamSession:
         channel = self._channel_for(descriptor, require_realtime=True)
         provider_descriptor = self._provider_descriptor(descriptor)
+
+        async def invoke(payload: dict[str, Any]) -> dict[str, Any]:
+            if payload.get("operation") == "stream.open":
+                await self._require_symbol_series(descriptor)
+            return await self._invoke_market(
+                channel, payload, market_type=descriptor.market_type
+            )
+
         session = ProviderStreamSession(
             config=config,
             descriptor=descriptor,
             provider_descriptor=provider_descriptor,
             channel_configuration=channel,
-            invoke=lambda payload: self._invoke_market(
-                channel, payload, market_type=descriptor.market_type
-            ),
+            invoke=invoke,
         )
         self._sessions.add(session)
         return session
@@ -725,17 +766,24 @@ class PluginProviderRuntime:
                 "provider exchange IDs collide with registered exchanges: "
                 + ", ".join(collisions)
             )
-        # A v2 market's calendar must exist before its series can be planned;
-        # builtin plugins register theirs during the bootstrap above.
+        # A v2 market's calendars, its own and any bar basis override, must
+        # exist before its series can be planned; builtin plugins register
+        # theirs during the bootstrap above.
         calendars = get_history_calendar_registry()
+        declared = {
+            market["calendarId"]
+            for item in symbols.values()
+            if SYMBOL_PROVIDER_KINDS[item.kind] == 2
+            for market in item.configuration["marketTypes"]
+        } | {
+            channel["barBasis"]["calendarId"]
+            for item in markets.values()
+            if MARKET_PROVIDER_KINDS[item.kind] == 2
+            for channel in item.configuration["channels"]
+            if "calendarId" in channel.get("barBasis", {})
+        }
         unknown = sorted(
-            {
-                market["calendarId"]
-                for item in symbols.values()
-                if SYMBOL_PROVIDER_KINDS[item.kind] == 2
-                for market in item.configuration["marketTypes"]
-                if calendars.get(market["calendarId"]) is None
-            }
+            calendar_id for calendar_id in declared if calendars.get(calendar_id) is None
         )
         if unknown:
             raise ValueError(

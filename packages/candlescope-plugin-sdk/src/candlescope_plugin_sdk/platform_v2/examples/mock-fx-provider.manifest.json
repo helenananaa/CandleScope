@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "plugin": {
-    "id": "candlescope.mock-stock-provider",
-    "name": "Mock Stock Provider",
+    "id": "candlescope.mock-fx-provider",
+    "name": "Mock FX Provider",
     "version": "0.1.0",
     "publisher": "candlescope",
     "license": "GPL-3.0-only",
@@ -14,7 +14,7 @@
     "entrypoints": [
       {
         "id": "main",
-        "pythonModule": "candlescope_plugin_sdk.platform_v2.examples.mock_stock_provider",
+        "pythonModule": "candlescope_plugin_sdk.platform_v2.examples.mock_fx_provider",
         "resourceProfile": "service",
         "activationEvents": [
           "onMarketSubscription"
@@ -26,28 +26,28 @@
     {
       "id": "symbols",
       "kind": "symbol-provider/2",
-      "title": "Mock Stock Symbols",
+      "title": "Mock FX Symbols",
       "entrypoint": "main",
       "configuration": {
-        "exchange": "mock-stocks",
-        "displayName": "Mock US Stocks",
+        "exchange": "mock-fx",
+        "displayName": "Mock FX",
         "marketTypes": [
           {
-            "id": "stock",
-            "productType": "stock",
-            "label": "Mock US Stocks",
-            "calendarId": "twelvedata.exchange-date.weekdays.utc",
-            "timezone": "America/New_York",
-            "assetClass": "stock",
+            "id": "forex",
+            "productType": "forex",
+            "label": "Mock FX",
+            "calendarId": "twelvedata.weekday.24x5.utc",
+            "timezone": "UTC",
+            "assetClass": "forex",
             "venues": [
-              "xnas",
-              "xnys"
+              "mock-ecn",
+              "mock-otc"
             ],
             "currency": "USD",
             "accountModel": "cash",
             "seriesVariant": "ohlcv",
-            "sessionVariant": "regular",
-            "volumeSemantics": "shares"
+            "sessionVariant": "continuous_24x5",
+            "volumeSemantics": "base_asset"
           }
         ],
         "maxPageSize": 100,
@@ -57,16 +57,16 @@
     {
       "id": "market-data",
       "kind": "market-data-provider/2",
-      "title": "Mock Stock Bars",
+      "title": "Mock FX Bars",
       "entrypoint": "main",
       "configuration": {
-        "exchange": "mock-stocks",
+        "exchange": "mock-fx",
         "dataPlane": "candlescope.stream/1",
         "channels": [
           {
             "kind": "kline",
             "marketTypes": [
-              "stock"
+              "forex"
             ],
             "history": true,
             "realtime": false,

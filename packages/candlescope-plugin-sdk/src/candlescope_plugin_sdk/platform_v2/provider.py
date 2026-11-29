@@ -462,7 +462,7 @@ def validate_provider_symbols_page(
         ),
     )
     schema = data["schemaVersion"]
-    if schema not in {PROVIDER_SYMBOLS_PAGE_V1, PROVIDER_SYMBOLS_PAGE_V2}:
+    if schema not in (PROVIDER_SYMBOLS_PAGE_V1, PROVIDER_SYMBOLS_PAGE_V2):
         raise contract_error("provider symbols schema is unsupported", path="schemaVersion")
     if expected_schema is not None and schema != expected_schema:
         raise contract_error("provider symbols schema drifted", path="schemaVersion")
