@@ -1,0 +1,53 @@
+{
+  "name": "candlescope-local-assistant",
+  "version": "0.2.0",
+  "status": "local-only-unpublished",
+  "requires": "CandleScope desktop >= 1.0.0",
+  "files": [
+    {
+      "path": "SKILL.md",
+      "bytes": 8929,
+      "sha256": "d5d406780c72d79f3f7143695cae866e01c2ca6408a8bbba40ff48b8fb75a06e"
+    },
+    {
+      "path": "agents/openai.yaml",
+      "bytes": 321,
+      "sha256": "b451d54a66f2d8732b22d84f60bfc56769fcda0f642e60842d18bdab90347190"
+    },
+    {
+      "path": "references/setup.md",
+      "bytes": 5218,
+      "sha256": "903e4ed5daeb14dc4e117f6a9774fbe2c561483a7cd0ea681938ca3554f19678"
+    },
+    {
+      "path": "references/protocol.md",
+      "bytes": 6494,
+      "sha256": "91cdcffe399c97efea45e4e4f791f704e5a9b47bc95bbf207d1972e2ba17e884"
+    },
+    {
+      "path": "references/recipes.md",
+      "bytes": 13577,
+      "sha256": "bd130a547fdb8ad7d9fe2b52da4ddc00d47d7b3c23cd685c9a4f7e2ec177a6a4"
+    },
+    {
+      "path": "references/chart-tools.md",
+      "bytes": 6418,
+      "sha256": "bd7a5bd23b713759683fa9dd469f056202815fede2f7aa3316e2d40f9e813242"
+    },
+    {
+      "path": "scripts/local_mcp.py",
+      "bytes": 10119,
+      "sha256": "248f45ef2a04c1996ca9eb9dd965551f85e4a1680c11f657ba91e1eb022357f0"
+    },
+    {
+      "path": "LICENSE",
+      "bytes": 35149,
+      "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+    }
+  ],
+  "zip": {
+    "name": "candlescope-local-assistant-0.2.0.zip",
+    "bytes": 35590,
+    "sha256": "5c4c860464fdebd232c5a83af04310b2874c053149cd8c50adecbd592385c2f3"
+  }
+}

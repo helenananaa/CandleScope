@@ -1,0 +1,4 @@
+interface:
+  display_name: "CandleScope 桌面助手"
+  short_description: "通过本机 MCP 操作 CandleScope：看图、改图、画线、指标、提醒、自选、导入数据、回测和回放训练"
+  default_prompt: "使用 $candlescope-local-assistant 看一下我在 CandleScope 里打开的图表和状态。"
