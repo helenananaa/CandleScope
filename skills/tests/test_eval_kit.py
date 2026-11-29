@@ -40,16 +40,18 @@ class EvalKitTests(unittest.TestCase):
 
     def test_runner_checks_the_adapter_uses_this_runs_connection(self):
         run_task = self.run_task()
-        with tempfile.TemporaryDirectory() as out:
-            run = Path(out) / "runs/main"
-            mine = str(run / "profile/control/connection.json")
-            run_task.check_adapter_target({"args": ["cli.mjs", "mcp", "--connection", mine]}, run)
-            for args in [["cli.mjs", "mcp"], ["cli.mjs", "mcp", "--connection", str(Path(out) / "runs/old/profile/control/connection.json")],
-                         ["cli.mjs", "mcp", "--connection"],
-                         # resolves to this run's file from here, but not from the work folder Codex starts in
-                         ["cli.mjs", "mcp", "--connection", os.path.relpath(mine)]]:
-                with self.assertRaises(SystemExit):
-                    run_task.check_adapter_target({"args": args}, run)
+        # Under the working directory (nothing is created), so a relative path exists on every OS
+        # even when the temp folder is on another drive.
+        out = Path.cwd() / "eval-run-that-does-not-exist"
+        run = out / "runs/main"
+        mine = str(run / "profile/control/connection.json")
+        run_task.check_adapter_target({"args": ["cli.mjs", "mcp", "--connection", mine]}, run)
+        for args in [["cli.mjs", "mcp"], ["cli.mjs", "mcp", "--connection", str(out / "runs/old/profile/control/connection.json")],
+                     ["cli.mjs", "mcp", "--connection"],
+                     # resolves to this run's file from here, but not from the work folder Codex starts in
+                     ["cli.mjs", "mcp", "--connection", os.path.relpath(mine)]]:
+            with self.assertRaises(SystemExit):
+                run_task.check_adapter_target({"args": args}, run)
 
     def test_runner_takes_plain_task_names_only(self):
         name = self.run_task().TASK_NAME
