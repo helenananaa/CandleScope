@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Fixed: replay training could book a position at a higher leverage than the order asked for.** In one-way position mode a position always uses the run's max leverage; an order sent with a lower leverage was filled at the run's leverage anyway (a spot 1× buy in a default 3× run showed 3×). Such an order is now refused with the run's leverage in the message, and the order ticket shows that leverage instead of a selector. Hedge mode keeps per-side leverage. New spot runs start at 1× max leverage (futures stay at 3×); you can still raise it in the setup.
+- **Fixed: replay training could book a position at a higher leverage than the order asked for.** In one-way position mode a position always uses the run's max leverage; an order sent with a lower leverage was filled at the run's leverage anyway (a spot 1× buy in a default 3× run showed 3×). Such an order is now refused with the run's leverage in the message, and the order ticket shows that leverage instead of a selector. Hedge mode keeps per-side leverage. New spot and stock runs (and other markets that are not futures, swaps or options) start at 1× max leverage, and futures stay at 3×. You can still raise it in the setup.
 
 ## 1.0.1 (2026-11-26)
 

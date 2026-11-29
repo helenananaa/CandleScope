@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from app.data_engine.history.expected_bars import calendar_by_id, follows
 from app.data_engine.interval_policy import parse_interval_spec
 from app.local_data.service import LocalDatasetError, LocalDatasetService
 from app.market_dataset.models import DatasetRef
@@ -25,6 +26,17 @@ UNMODELED_RULES = {
     "contract_multiplier": "1",
     "account_model": "LINEAR_PERP_ONE_WAY_V1",
 }
+
+
+def _suspension_in_range(calendar, interval: str, previous_open_ms: int, open_ms: int,
+                         start_ms: int, end_ms: int) -> dict[str, int] | None:
+    """The sessions missing between two rows, clipped to the run range (ADR-DATA-002 D2f)."""
+    first = calendar.first_expected_open(max(previous_open_ms + 1, start_ms), min(open_ms - 1, end_ms), interval)
+    if first is None:
+        return None
+    last = calendar.last_expected_open(first, min(open_ms - 1, end_ms), interval)
+    return {"first_session_ms": first, "last_session_ms": last,
+            "sessions": calendar.count_expected(first, last, interval)}
 
 
 class LocalBarSnapshotProvider:
@@ -75,17 +87,37 @@ class LocalBarSnapshotProvider:
         interval = parse_interval_spec(str(ref.interval or manifest["interval"]))
         if interval is None:
             raise MarketDatasetError("invalid BAR interval", code="DATA_QUALITY_FAILED")
+        # ADR-DATA-002 D2: on a session calendar a closure is not a missing bar.
+        try:
+            calendar = calendar_by_id(ref.calendar_id)
+        except LookupError as exc:
+            raise MarketDatasetError(str(exc), code="DATA_QUALITY_FAILED") from exc
         sequence = 0
         previous_open_ms: int | None = None
+        previous_row_open_ms: int | None = None
+        missing_sessions_are_suspensions = getattr(calendar, "missing_sessions_are_suspensions", False)
+        suspensions = []
         for row in bars:
             open_ms = int(row["open_time_ms"])
             close_ms = int(row["close_time_ms"])
+            if missing_sessions_are_suspensions and previous_row_open_ms is not None:
+                suspension = _suspension_in_range(
+                    calendar, interval.canonical, previous_row_open_ms, open_ms,
+                    ref.start_time_ms, ref.end_time_ms,
+                )
+                if suspension is not None:
+                    suspensions.append(suspension)
+            previous_row_open_ms = open_ms
             if close_ms < ref.start_time_ms or open_ms > ref.end_time_ms:
                 continue
             sequence += (
                 1
                 if previous_open_ms is None
-                or interval.is_successor(previous_open_ms, open_ms)
+                or (
+                    interval.is_successor(previous_open_ms, open_ms)
+                    if calendar is None
+                    else follows(calendar, interval.canonical, previous_open_ms, open_ms)
+                )
                 else 2
             )
             selected.append(
@@ -107,6 +139,8 @@ class LocalBarSnapshotProvider:
             previous_open_ms = open_ms
 
         quality = self._quality(ref, manifest)
+        if missing_sessions_are_suspensions:
+            quality["suspensions"] = suspensions
         bars_hash = sha256_hex([event.payload for event in selected])
         role_hashes = {"BARS": f"sha256:{bars_hash}"}
         contract_events: tuple[MarketEvent, ...] = ()

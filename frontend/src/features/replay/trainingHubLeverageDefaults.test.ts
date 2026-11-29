@@ -16,9 +16,15 @@ const spotLaunch = {
   display_interval: "1m",
 } as unknown as Parameters<typeof createTrainingRunDraft>[1];
 
-test("spot training setups start at 1x and other markets at 3x", () => {
-  assert.equal(defaultTrainingMaxLeverage("spot"), "1");
-  assert.equal(defaultTrainingMaxLeverage("futures"), "3");
+test("cash-market training setups start at 1x and derivatives at 3x", () => {
+  for (const marketType of ["spot", "stock", "etf", "index", "forex", "commodity", " Spot "]) {
+    assert.equal(defaultTrainingMaxLeverage(marketType), "1", marketType);
+  }
+  for (const marketType of ["futures", "swap", "swap.linear", "option"]) {
+    assert.equal(defaultTrainingMaxLeverage(marketType), "3", marketType);
+  }
+  const stockLaunch = { ...spotLaunch, exchange: "twelvedata", market_type: "stock", symbol: "AAPL:NASDAQ" } as typeof spotLaunch;
+  assert.equal(createTrainingRunDraft(undefined, stockLaunch).maxLeverage, "1");
   assert.equal(createTrainingRunDraft().marketType, "futures");
   assert.equal(createTrainingRunDraft().maxLeverage, "3");
   assert.equal(createTrainingRunDraft(undefined, spotLaunch).maxLeverage, "1");
@@ -42,6 +48,7 @@ test("a market switch moves only an unedited default leverage", () => {
   const edited = patchTrainingRunDraft(futures, { maxLeverage: "5" });
   assert.equal(patchTrainingRunDraft(edited, { marketType: "spot" }).maxLeverage, "5");
   assert.equal(patchTrainingRunDraft(spot, { symbol: "ETHUSDT" }).maxLeverage, "1");
+  assert.equal(patchTrainingRunDraft(futures, { exchange: "twelvedata", marketType: "stock" }).maxLeverage, "1");
 });
 
 test("browser auto-setup switches the market through the same leverage rule", () => {

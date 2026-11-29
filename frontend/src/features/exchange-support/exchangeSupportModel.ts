@@ -90,11 +90,14 @@ export function exchangeIsPollingOnly(exchange: ExchangeCapabilityPayload): bool
   });
 }
 
+/** Whether `marketType` (such as `futures` or `swap.linear`) is a derivative market. */
+export function isDerivativeMarketType(marketType: string): boolean {
+  const base = marketType.trim().toLowerCase().split(".")[0] || "";
+  return DERIVATIVE_MARKET_TYPES.has(base);
+}
+
 export function exchangeHasDerivatives(exchange: ExchangeCapabilityPayload): boolean {
-  return exchange.markets.some((market) => {
-    const base = market.market_type.trim().toLowerCase().split(".")[0] || "";
-    return DERIVATIVE_MARKET_TYPES.has(base);
-  });
+  return exchange.markets.some((market) => isDerivativeMarketType(market.market_type));
 }
 
 function liveTransport(channel: ExchangeChannelCapabilityPayload | undefined): boolean {
