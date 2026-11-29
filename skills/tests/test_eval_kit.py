@@ -26,10 +26,38 @@ class EvalKitTests(unittest.TestCase):
             self.assertEqual(names, [f"candlescope-local-assistant/{entry['path']}" for entry in manifest["files"]])
             self.assertIn("candlescope-local-assistant/SKILL.md", names)
 
-    def test_runner_isolates_codex_to_the_harness_server(self):
+    @staticmethod
+    def run_task():
         spec = importlib.util.spec_from_file_location("run_task", TOOLS / "eval/run_task.py")
-        run_task = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(run_task)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_runner_takes_plain_task_names_only(self):
+        name = self.run_task().TASK_NAME
+        for good in ["t01-read", "t10b-injection", "t12b.retry_2"]:
+            self.assertTrue(name.fullmatch(good), good)
+        for bad in ["../t01", "/tmp/t01", "a/b", ".hidden", "", "t01 read"]:
+            self.assertIsNone(name.fullmatch(bad), bad)
+
+    def test_liveness_check_sends_the_token_to_loopback_only(self):
+        run_task = self.run_task()
+        with tempfile.TemporaryDirectory() as out:
+            run = Path(out)
+            (run / "profile/control").mkdir(parents=True)
+            for endpoint in ["http://example.com:8080/", "http://127.0.0.1.example.com:80/", "https://127.0.0.1:9/", "http://127.0.0.1:9/x"]:
+                (run / "profile/control/connection.json").write_text(json.dumps({"endpoint": endpoint, "token": "t", "instanceId": "i"}))
+                with self.assertRaises(SystemExit) as raised:
+                    run_task.check_live(run)
+                self.assertIn("loopback", str(raised.exception), endpoint)
+            # The app writes the endpoint without a trailing slash: that passes the check and fails only on connecting.
+            (run / "profile/control/connection.json").write_text(json.dumps({"endpoint": "http://127.0.0.1:9", "token": "t", "instanceId": "i"}))
+            with self.assertRaises(SystemExit) as raised:
+                run_task.check_live(run)
+            self.assertIn("not reachable", str(raised.exception))
+
+    def test_runner_isolates_codex_to_the_harness_server(self):
+        run_task = self.run_task()
         server = {"command": "/app/CandleScope", "args": ["/app/cli.mjs", "mcp", "--connection", "/run/connection.json"],
                   "env": {"ELECTRON_RUN_AS_NODE": "1"}}
         command = run_task.codex_command(server, "task")

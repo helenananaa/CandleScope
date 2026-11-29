@@ -28,6 +28,7 @@ def main():
         for rel in FILES:
             data = (SKILL / rel).read_bytes()
             info = zipfile.ZipInfo(f"candlescope-local-assistant/{rel}", date_time=(2026, 1, 1, 0, 0, 0))
+            info.create_system = 3  # Unix, matching the mode bits, on every host
             info.external_attr = (0o755 if rel.endswith(".py") else 0o644) << 16
             info.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(info, data)

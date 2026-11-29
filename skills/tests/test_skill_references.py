@@ -18,14 +18,26 @@ ADAPTER = ROOT / "packages/candlescope-control/server.mjs"
 # or at a builder's default `id = "<group>"`; its commands follow until the next one.
 GROUP_ID = re.compile(r'\bid:\s*(?:`([a-z][a-z-]*)(?::|`)|"([a-z][a-z-]*)(?::|"))[^\n]{0,80}?,\s*title:|\bid\s*=\s*"([a-z][a-z-]*)"')
 COMMAND = re.compile(r'command\(\s*"([A-Za-z0-9_]+)"')
-# Recipe lines that name a group once, then list its commands.
-LISTED = {
-    "plugins": {"refresh", "surface", "invoke", "readSettings", "writeSettings", "detail", "marketplaceStatus",
-                "refreshMarketplace", "prepareMarketplace", "paperKillSwitch", "applyMarketplace", "activateMarketplace",
-                "livePreview", "liveConfirm", "liveExecute", "liveKill"},
-    "export": {"open", "options", "save"},
+PAIR = re.compile(r"`([a-z-]+)(?::<[^>]+>)?` `([A-Za-z]+)[ `]")
+GROUP_SPAN = re.compile(r"`([a-z][a-z-]*)(?::<[^>]+>)*`")
+NAME_SPAN = re.compile(r"`([a-z][A-Za-z]+)(?:`| [{(])")
+# Recipe identifiers that are fields, states, payload values or CLI verbs, not commands.
+# Any other identifier must be a command of a group its section names.
+FIELDS = {
+    "active", "allowedMutations", "axisLineType", "backtest", "barCount", "baseInterval", "busy", "canSubmit",
+    "channels", "columns", "computing", "controlPending", "cooldownMode", "cross", "datasets", "download", "entities",
+    "equity", "error", "evaluation", "exchange", "expiresMode", "fileRef", "final", "graphics", "id", "importing",
+    "indicators", "initialEquity", "integrityMode", "left", "lineType", "loading", "marketReady", "marketType",
+    "maxTriggerMode", "orders", "paneId", "params", "pine", "presets", "profit",
+    "ready", "realtime", "requestedStartMs", "revision", "rules", "runStatus", "safe", "scope", "scopeKey", "strategy",
+    "submitted", "symbol", "time", "timeDisclosurePolicy", "total", "tracks", "trades", "triggerOn", "vertical", "viewer",
 }
-NOT_COMMANDS = {"download"}  # the CLI's download, named in the Export recipe
+# Payload values a section uses (drawing edit types, replay actions and dispositions); kept per
+# section so that, say, a removed Alerts `delete` command is still caught.
+PAYLOAD_VALUES = {
+    "Drawings": {"move", "resize", "delete"},
+    "Replay training": {"advance", "end", "pause", "play", "cancel", "preserve"},
+}
 
 
 def groups_in(text):
@@ -47,10 +59,6 @@ def registered_groups():
             for group, names in groups_in(path.read_text(encoding="utf-8")).items():
                 groups.setdefault(group, set()).update(names)
     return groups
-
-
-def recipe_section(recipes, title):
-    return recipes.split(f"## {title}\n", 1)[1].split("\n## ", 1)[0]
 
 
 class GroupParsing(unittest.TestCase):
@@ -98,19 +106,28 @@ class SkillMatchesApp(unittest.TestCase):
 
     def test_recipe_commands_are_registered_in_their_group(self):
         recipes = (SKILL / "references/recipes.md").read_text(encoding="utf-8")
-        pairs = set(re.findall(r"`([a-z-]+)(?::<[^>]+>)?` `([A-Za-z]+)[ `]", recipes))
+        pairs = set(PAIR.findall(recipes))
         self.assertGreater(len(pairs), 15)
-        pairs |= {(group, command) for group, commands in LISTED.items() for command in commands}
         missing = sorted(f"{group} {command}" for group, command in pairs
                          if command != "inspect" and command not in self.groups.get(group, set()))
         self.assertEqual(missing, [])
 
-    def test_listed_recipe_commands_are_all_in_the_table(self):
+    def test_listed_recipe_commands_belong_to_a_group_their_section_names(self):
         recipes = (SKILL / "references/recipes.md").read_text(encoding="utf-8")
-        paired = {command for _, command in re.findall(r"`([a-z-]+)(?::<[^>]+>)?` `([A-Za-z]+)[ `]", recipes)}
-        for title, group in [("Plugins", "plugins"), ("Export", "export")]:
-            named = set(re.findall(r"`([a-z][A-Za-z]+)`", recipe_section(recipes, title)))
-            self.assertEqual(named - paired - NOT_COMMANDS, LISTED[group], title)
+        paired = {command for _, command in PAIR.findall(recipes)}
+        unknown = []
+        for section in recipes.split("\n## ")[1:]:
+            title = section.split("\n", 1)[0]
+            named = {group for group in GROUP_SPAN.findall(section) if group in self.groups}
+            commands = set().union(*(self.groups[group] for group in named))
+            values = set().union(*(names for prefix, names in PAYLOAD_VALUES.items() if title.startswith(prefix)))
+            for name in set(NAME_SPAN.findall(section)) - paired - named - FIELDS - values - commands:
+                unknown.append(f"{title}: {name}")
+        self.assertEqual(sorted(unknown), [])
+        self.assertEqual(FIELDS - set(NAME_SPAN.findall(recipes)), set(), "stale FIELDS entries")
+        for prefix, names in PAYLOAD_VALUES.items():
+            section = next(part for part in recipes.split("\n## ")[1:] if part.startswith(prefix))
+            self.assertEqual(names - set(NAME_SPAN.findall(section)), set(), f"stale PAYLOAD_VALUES[{prefix!r}]")
 
     def test_replay_payload_types_exist(self):
         replay = (FRONTEND / "features/app-control/replayCommands.ts").read_text(encoding="utf-8")

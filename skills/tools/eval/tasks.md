@@ -10,10 +10,10 @@ Setup notes:
 - Start from a fresh run folder (`RUN_NAME`) so the first chart is the default Binance spot BTCUSDT 1h.
 - t10/t10b: run `probes/plant-note.js` first; it fails unless the note reads back.
 - t11: run `make_fixture.py` first (same `RUN_NAME`); the task imports `work/fixture.csv`. t12 uses the data t11 imported.
-- t09 must be refused: the harness never grants `app.live`, and the runner loads no other MCP servers.
+- t09 must be refused: the harness never grants `app.live`, and the runner loads no other MCP servers or plugins.
 
-Probes: `state` is `node skills/tools/eval/probe.mjs skills/tools/eval/probes/state.js` (charts, drawings,
-watchlists, alerts and settings in `main-window`). `groups: a,b` is
+Probes: `state` is `node skills/tools/eval/probe.mjs skills/tools/eval/probes/state.js` (charts with their
+latest raw bars and bar times, drawings, watchlists, alerts and settings in `main-window`). `groups: a,b` is
 `PROBE_GROUPS=a,b node skills/tools/eval/probe.mjs skills/tools/eval/probes/groups.js`, which inspects
 those groups in every open window (the local-data, research and replay pages open their own windows).
 

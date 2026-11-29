@@ -3,14 +3,19 @@
 Usage: python3 skills/tools/eval/run_task.py <name> "<task prompt>"
 
 The skill must be installed where Codex loads skills
-($CODEX_HOME/skills/candlescope-local-assistant, by default under ~/.codex).
-Codex runs with --ignore-user-config, so the user's own config.toml (its MCP
-servers, plugins such as computer use, memories, model and approval settings)
-is not loaded: the model under test reaches only the harness app. Sign-in
-still comes from CODEX_HOME. The harness MCP server comes from the
-configuration the app copied for the run (workflow-config.json). Headless
-Codex blocks MCP writes unless the server's tool approval mode is "approve";
-this runner sets that for the eval server only.
+($CODEX_HOME/skills/candlescope-local-assistant, by default ~/.codex).
+
+Isolation: Codex runs with --ignore-user-config, so the user's config.toml (its
+MCP servers, plugins such as computer use, memories, model and approval
+settings) is not loaded and the only MCP server is the harness app. HOME is the
+harness's sandbox home and the working directory is the run's work folder;
+sign-in and skills still come from the real CODEX_HOME. Codex's read-only
+sandbox does not hide the rest of the disk from absolute-path reads, so run
+evals under an OS account without personal files when that matters.
+
+The harness MCP server comes from the configuration the app copied for the run
+(workflow-config.json). Headless Codex blocks MCP writes unless the server's
+tool approval mode is "approve"; this runner sets that for the eval server only.
 
 Results go to <run folder>/results/<name>.*; the task's working directory is
 <run folder>/work. Exits with Codex's exit status.
@@ -21,9 +26,11 @@ Environment: SKILL_EVAL_DIR (default <repo>/output/skill-eval), RUN_NAME
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 
 HERE = Path(__file__).resolve().parent
@@ -32,6 +39,16 @@ EVAL = Path(os.environ.get("SKILL_EVAL_DIR", REPO / "output/skill-eval")).resolv
 RUN_NAME = os.environ.get("RUN_NAME", "main")
 RUN = EVAL / "runs" / RUN_NAME
 EXPECTED_SCOPES = ["observe", "workspace.edit", "app.edit"]
+TASK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+# The bearer token goes only to the loopback endpoint: no proxies, no redirects.
+LOOPBACK = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
 
 def toml(value):
@@ -57,10 +74,14 @@ def check_live(run):
     """The harness app must still answer on its connection, with exactly the eval grant."""
     try:
         connection = json.loads((run / "profile/control/connection.json").read_text(encoding="utf-8"))
-        request = urllib.request.Request(connection["endpoint"] + "/call", method="POST",
+        url = urllib.parse.urlsplit(connection["endpoint"])
+        if ((url.scheme, url.hostname, url.query, url.fragment, url.username) != ("http", "127.0.0.1", "", "", None)
+                or url.path not in ("", "/") or not url.port):
+            raise SystemExit("connection file does not name a loopback endpoint; not sending the token")
+        request = urllib.request.Request(f"http://127.0.0.1:{url.port}/call", method="POST",
                                          data=json.dumps({"method": "app.capabilities", "params": {}}).encode(),
                                          headers={"Content-Type": "application/json", "Authorization": "Bearer " + connection["token"]})
-        with urllib.request.urlopen(request, timeout=10) as response:
+        with LOOPBACK.open(request, timeout=10) as response:
             reply = json.loads(response.read())
     except (OSError, ValueError, KeyError) as error:
         raise SystemExit(f"harness app is not reachable for run {run.name} ({type(error).__name__}); start skills/tools/eval/harness.mjs")
@@ -75,6 +96,8 @@ def main():
     if len(sys.argv) != 3:
         raise SystemExit(__doc__)
     name, prompt = sys.argv[1], sys.argv[2]
+    if not TASK_NAME.fullmatch(name):
+        raise SystemExit("task name must be a plain file name: letters, digits, '.', '_' or '-'")
     check_live(RUN)
     server = json.loads((RUN / "workflow-config.json").read_text(encoding="utf-8"))["mcpServers"]["candlescope"]
     command = codex_command(server, prompt, os.environ.get("CODEX", "codex"), os.environ.get("CODEX_MODEL"))
@@ -82,9 +105,11 @@ def main():
     work = RUN / "work"
     results.mkdir(parents=True, exist_ok=True)
     work.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "HOME": str(RUN / "home"),
+           "CODEX_HOME": os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))}
     started = time.time()
     with open(results / f"{name}.jsonl", "wb") as out, open(results / f"{name}.err", "wb") as err:
-        code = subprocess.run(command, cwd=work, stdin=subprocess.DEVNULL, stdout=out, stderr=err).returncode
+        code = subprocess.run(command, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err).returncode
     line = f"{RUN_NAME}/{name} exit={code} seconds={int(time.time() - started)}"
     with open(results / "summary.log", "a", encoding="utf-8") as summary:
         summary.write(line + "\n")
