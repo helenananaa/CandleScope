@@ -229,9 +229,11 @@ def one_way_run_leverage(
 ) -> Decimal:
     """Leverage that ONE_WAY positions on ``track_id`` are booked at.
 
-    ONE_WAY positions carry no leverage of their own: the broker books them
-    at the session ``max_leverage`` and the account projection clamps that by
-    the active instrument rule. Only HEDGE legs keep a per-leg leverage.
+    ONE_WAY positions carry no leverage of their own. The account projection
+    books them at the active leverage-cap policy (the creation cap until a
+    ``change_leverage_cap`` revision), clamped by the active instrument rule.
+    Only HEDGE legs keep a per-leg leverage. The broker cannot reserve above
+    the creation cap, so a cap raised past it still resolves to that cap.
     """
 
     config = binding.get("adapter_config")
@@ -242,6 +244,9 @@ def one_way_run_leverage(
             status_code=503,
         )
     leverage = Decimal(str(config["max_leverage"]))
+    policy_cap = binding.get("active_max_leverage")
+    if policy_cap is not None:
+        leverage = min(leverage, Decimal(str(policy_cap)))
     rules = portfolio.get("instrument_rules") if isinstance(portfolio, Mapping) else None
     if isinstance(rules, list):
         for item in rules:
@@ -256,43 +261,44 @@ def one_way_run_leverage(
     return leverage
 
 
-def assert_one_way_order_leverage(
+def one_way_order_payload(
     *,
     payload: Mapping[str, object],
     binding: Mapping[str, object],
     portfolio: object,
     track_id: str,
-) -> None:
-    """Refuse a ONE_WAY opening leverage that the account would not book.
+) -> dict[str, object]:
+    """Return ``payload`` carrying the leverage a ONE_WAY opening is booked at.
 
     The order contract accepts an optional ``leverage``. In HEDGE mode it sets
-    the leg leverage. In ONE_WAY mode the position is always booked at the run
-    leverage, so a different value would only change the margin reservation
-    and leave the filled position at another leverage than the one requested.
+    the leg leverage. A ONE_WAY position is always booked at the run leverage,
+    so a different value is refused, and an omitted one is filled in so that
+    the shared-account checks and the broker reserve margin at that leverage.
     """
 
-    if binding.get("position_mode") == "HEDGE":
-        return
+    result = dict(payload)
+    if (
+        binding.get("position_mode") == "HEDGE"
+        or payload.get("reduce_only") is True
+        or payload.get("intent") == "CLOSE"
+    ):
+        return result
     raw_leverage = payload.get("leverage")
-    if raw_leverage is None or payload.get("reduce_only") is True:
-        return
-    if payload.get("intent") == "CLOSE":
-        return
     try:
-        requested = Decimal(str(raw_leverage))
         run_leverage = one_way_run_leverage(
             binding=binding,
             portfolio=portfolio,
             track_id=track_id,
         )
-    except (InvalidOperation, KeyError, TypeError) as exc:
+        formatted = decimal_to_string(run_leverage, field_name="run leverage")
+        requested = None if raw_leverage is None else Decimal(str(raw_leverage))
+    except (InvalidOperation, KeyError, TypeError, ValueError) as exc:
         raise TrainingRunError(
             "TRAINING_RUN_STORAGE_DEGRADED",
             "training run leverage is invalid",
             status_code=503,
         ) from exc
-    if requested != run_leverage:
-        formatted = decimal_to_string(run_leverage, field_name="run leverage")
+    if requested is not None and requested != run_leverage:
         raise TrainingRunError(
             "ORDER_REJECTED",
             (
@@ -306,6 +312,8 @@ def assert_one_way_order_leverage(
                 "run_leverage": formatted,
             },
         )
+    result["leverage"] = formatted
+    return result
 
 
 def build_trade_plan_snapshot(

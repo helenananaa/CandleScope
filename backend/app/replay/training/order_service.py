@@ -169,7 +169,7 @@ class TrainingOrderService:
                         "OPEN cannot reduce or reverse the current position",
                         status_code=409,
                     )
-            order_rules_ops.assert_one_way_order_leverage(
+            payload = order_rules_ops.one_way_order_payload(
                 payload=payload,
                 binding=binding,
                 portfolio=projection.get("portfolio"),
@@ -470,7 +470,7 @@ class TrainingOrderService:
                         "OPEN cannot reduce or reverse the current position",
                         status_code=409,
                     )
-            order_rules_ops.assert_one_way_order_leverage(
+            payload = order_rules_ops.one_way_order_payload(
                 payload=payload,
                 binding=binding,
                 portfolio=projection.get("portfolio"),

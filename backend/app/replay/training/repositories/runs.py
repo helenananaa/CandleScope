@@ -1422,7 +1422,16 @@ class TrainingRunRepository:
                        dataset.actual_replay_start_ms,
                        dataset.actual_replay_end_ms,
                        dataset.snapshot_ref_json AS primary_snapshot_ref_json,
-                       dataset.synthetic_origin_ms
+                       dataset.synthetic_origin_ms,
+                       (
+                           SELECT leverage.max_leverage
+                           FROM replay_training_leverage_policy AS leverage
+                           WHERE leverage.run_id = r.run_id
+                           ORDER BY leverage.effective_virtual_time_ms DESC,
+                                    leverage.source_sequence DESC,
+                                    leverage.revision DESC
+                           LIMIT 1
+                       ) AS active_max_leverage
                 FROM replay_training_run AS r
                 JOIN replay_training_viewer_state AS viewer USING(run_id)
                 JOIN replay_training_market_track AS selected
@@ -1481,6 +1490,12 @@ class TrainingRunRepository:
             "start_time_known": bool(row["start_time_known"]),
             "result_label": str(row["result_label"]),
             "active_rule_revision": int(row["active_rule_revision"]),
+            # Latest leverage-cap policy row: the cap the account projection books.
+            "active_max_leverage": (
+                None
+                if row["active_max_leverage"] is None
+                else str(row["active_max_leverage"])
+            ),
             "account_model": str(row["account_model"]),
             "margin_mode": str(row["margin_mode"]),
             "funding_mode": str(row["funding_mode"]),

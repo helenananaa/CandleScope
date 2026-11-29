@@ -183,8 +183,11 @@ def validate_order_risk(
         position=position,
     )
     leverage = effective_order_leverage(request, config, target_position)
+    # Only HEDGE legs keep their own leverage. A ONE_WAY position has none to
+    # differ from; the training account books it at the run leverage.
     if (
-        not request.reduce_only
+        config.position_mode is PositionMode.HEDGE
+        and not request.reduce_only
         and Decimal(target_position.quantity) != 0
         and request.leverage is not None
         and leverage != position_leverage(target_position, config)

@@ -3959,7 +3959,7 @@ class TrainingRunService:
             ReplayV2CommandType.PLACE_ORDER,
             ReplayV2CommandType.EXECUTE_POSITION_INTENT,
         }:
-            order_rules_ops.assert_one_way_order_leverage(
+            payload = order_rules_ops.one_way_order_payload(
                 payload=payload,
                 binding=binding,
                 portfolio=projection.get("portfolio"),

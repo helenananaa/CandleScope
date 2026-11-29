@@ -57,6 +57,7 @@ from tests.test_replay_v2_training_phase5 import (
     _acquire,
     _add_track,
     _command,
+    _cursor,
     _request,
     _service,
 )
@@ -148,6 +149,108 @@ async def _send(
         run_id,
         _command(run_id, command_id, command_type, session, payload),
     )
+
+
+async def test_one_way_order_leverage_follows_a_lowered_leverage_cap(
+    tmp_path: Path,
+) -> None:
+    """After change_leverage_cap, ONE_WAY orders must match the new cap.
+
+    The account projection books ONE_WAY positions at the latest leverage
+    policy, not at the creation-time adapter config.
+    """
+
+    service = await _service(tmp_path / "one-way-lowered-cap.db")
+    try:
+        created = await service.training.create_run(  # type: ignore[union-attr]
+            _sandbox_request(await _request(service))
+        )
+        run_id = str(created["run"]["run_id"])
+        session_id = str(created["run"]["adapter_session_id"])
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="lower-cap",
+            command_type=ReplayV2CommandType.CHANGE_LEVERAGE_CAP,
+            payload={"max_leverage": "2", "reason": "practise at 2x"},
+        )
+        order = {
+            "client_order_id": "cap-order",
+            "side": "BUY",
+            "order_type": "MARKET",
+            "quantity": "1",
+            "reduce_only": False,
+            "limit_price": None,
+            "stop_price": None,
+        }
+
+        with pytest.raises(TrainingRunError) as refused:
+            await _send(
+                service,
+                run_id=run_id,
+                session_id=session_id,
+                command_id="creation-cap-order",
+                command_type=ReplayV2CommandType.PLACE_ORDER,
+                payload={**order, "client_order_id": "creation-cap", "leverage": "3"},
+            )
+        assert refused.value.code == "ORDER_REJECTED"
+        assert refused.value.details["run_leverage"] == "2"
+
+        # An omitted leverage is filled in, so capacity and reservation use 2x too.
+        session = await service.get_session(session_id)
+        preview = await service.training.preview_order(  # type: ignore[union-attr]
+            run_id,
+            expected_revision=_cursor(session).revision,
+            expected_cursor=_cursor(session),
+            position_intent="OPEN",
+            order={**order, "client_order_id": "omitted-preview"},
+        )
+        assert preview["order"]["leverage"] == "2"
+        fill_price = Decimal(str(preview["estimated_fill_price"]))
+        assert Decimal(str(preview["reserved_margin"])) >= fill_price / 2
+        capacity = await service.training.order_capacity(  # type: ignore[union-attr]
+            run_id,
+            expected_revision=_cursor(session).revision,
+            expected_cursor=_cursor(session),
+            position_intent="OPEN",
+            context={
+                key: order[key]
+                for key in ("side", "order_type", "reduce_only", "limit_price", "stop_price")
+            },
+        )
+        assert capacity["context"]["leverage"] == "2"
+        assert Decimal(str(capacity["max_quantity"])) * fill_price <= Decimal("10000") * 2
+
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="open-omitted",
+            command_type=ReplayV2CommandType.PLACE_ORDER,
+            payload={**order, "client_order_id": "open-omitted"},
+        )
+        for command_id in ("add-at-cap", "add-again-at-cap"):
+            await _send(
+                service,
+                run_id=run_id,
+                session_id=session_id,
+                command_id=command_id,
+                command_type=ReplayV2CommandType.PLACE_ORDER,
+                payload={**order, "client_order_id": command_id, "leverage": "2"},
+            )
+        projection = await service.training.get_market_tracks(run_id)  # type: ignore[union-attr]
+        portfolio = projection["portfolio"]
+        selected = projection["viewer_state"]["selected_track_id"]
+        position = next(
+            item for item in portfolio["positions"] if item["track_id"] == selected
+        )
+        assert position["position"]["quantity"] == "3"
+        assert position["leverage"] == "2"
+        notional = Decimal(str(position["position"]["notional"]))
+        assert Decimal(str(position["initial_margin"])) == notional / 2
+    finally:
+        await service.shutdown(step_timeout=1.0)
 
 
 def test_decimal_rule_fee_and_contract_rounding_golden() -> None:
