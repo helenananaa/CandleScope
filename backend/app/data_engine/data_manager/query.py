@@ -68,7 +68,6 @@ from app.data_engine.history import (
     latest_closed_expected_open_ms,
 )
 from app.exchanges import HistoryEmptyPageSemantics, supports_history_identity
-from app.exchanges.history_identity import default_history_declined
 
 from .cache import BarCache, CacheReadToken
 from .revisions import CacheRevisionConsumer, revision_checked_query
@@ -419,11 +418,6 @@ class QueryEngine:
                     identity=identity,
                 )
             )
-        elif allow_backfill and default_history_declined(
-            exchange=exchange, market_type=market_type,
-        ):
-            # Stored default-series bars stay readable; none can be fetched.
-            allow_backfill = False
 
         return self._run_cache_read(
             key,
@@ -833,11 +827,6 @@ class QueryEngine:
                     identity=identity,
                 )
             )
-        elif allow_backfill and default_history_declined(
-            exchange=exchange, market_type=market_type,
-        ):
-            # Stored default-series bars stay readable; none can be fetched.
-            allow_backfill = False
         return self._run_cache_read(
             key,
             io_metrics,

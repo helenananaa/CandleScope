@@ -109,7 +109,6 @@ from app.data_engine.series_identity import (
     resolve_kline_series_identity,
 )
 from app.exchanges import supports_history_identity
-from app.exchanges.history_identity import default_history_declined
 
 from .aggregator_bridge import AggregatorBridge
 from .auto_gc import (
@@ -1479,15 +1478,6 @@ class DataManager(DataManagerCore):
             result.metadata.setdefault(
                 "backfill_suppressed",
                 "non-default series identity has no registered backfill route",
-            )
-        elif default_history_declined(
-            exchange=result.exchange, market_type=result.market_type,
-        ):
-            # A provider market with its own identity (ADR-DATA-002 D6a).
-            submit = False
-            result.metadata.setdefault(
-                "backfill_suppressed",
-                "the provider serves this market under its own series identity",
             )
 
         original_history_state = result.history_state

@@ -33,11 +33,6 @@ logger = logging.getLogger("plugin_provider_v2.session")
 InvokeProvider = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
 
-
-class ProviderSeriesMismatch(ValueError):
-    """A request names another series than the provider symbol's own; retrying cannot help."""
-
-
 class ProviderStreamSession:
     """Poll a supervised sidecar stream while isolating crashes and sequence drift."""
 
@@ -151,13 +146,6 @@ class ProviderStreamSession:
                 if self._running:
                     raise RuntimeError("provider stream ended unexpectedly")
             except asyncio.CancelledError:
-                break
-            except ProviderSeriesMismatch as exc:
-                self._metrics.inc("stream_failures")
-                logger.warning("Provider stream refused (%s): %s", self._descriptor.key, exc)
-                self._running = False
-                await self._close_provider_stream()
-                await self._set_health(SessionHealth.UNHEALTHY, str(exc)[:256])
                 break
             except Exception as exc:
                 self._metrics.inc("stream_failures")

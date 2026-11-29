@@ -47,7 +47,7 @@ from app.exchanges.plugin import DefaultSymbolNormalizer
 from app.plugin_core_v2.contracts import MARKET_PROVIDER_KINDS, SYMBOL_PROVIDER_KINDS
 
 from .normalizer import ProviderNormalizer
-from .session import ProviderSeriesMismatch, ProviderStreamSession
+from .session import ProviderStreamSession
 
 
 InvokeContribution = Callable[[Any, dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -329,66 +329,40 @@ class ProviderExchangePlugin:
             volume_semantics=market["volumeSemantics"],
         )
 
-    def _known_symbol_series(
-        self, market_type: str, symbol: str
-    ) -> KlineSeriesIdentity | None:
-        """A v2 symbol's series, if known without fetching the catalog."""
+    async def _symbol_series(self, market_type: str, symbol: str) -> KlineSeriesIdentity:
+        """The one series a v2 provider symbol belongs to."""
         market = self._markets[market_type]
         venues = market["venues"]
         if len(venues) == 1:
             return self._market_identity(market, venues[0])
         if self._cached_symbol_page(market_type) is None:
-            return None
+            # Refreshes the venue index, which is read even if that catalog
+            # expires before this lookup.
+            await self._list_market_symbols(market_type)
         normalized = self._symbol_normalizer.normalize(symbol, market_type)
         venue = self._symbol_venues.get(market_type, {}).get(normalized)
-        return None if venue is None else self._market_identity(market, venue)
-
-    async def _symbol_series(self, market_type: str, symbol: str) -> KlineSeriesIdentity:
-        """The one series a v2 provider symbol belongs to."""
-        known = self._known_symbol_series(market_type, symbol)
-        if known is None:
-            await self._list_market_symbols(market_type)
-            known = self._known_symbol_series(market_type, symbol)
-        if known is None:
-            normalized = self._symbol_normalizer.normalize(symbol, market_type)
+        if venue is None:
             raise KeyError(f"provider does not list {market_type}:{normalized}")
-        return known
-
-    def _check_series(
-        self, descriptor: StreamDescriptor, expected: KlineSeriesIdentity
-    ) -> None:
-        requested = descriptor.series_identity or KlineSeriesIdentity.for_exchange(self.id)
-        if requested != expected:
-            raise ProviderSeriesMismatch(
-                f"{descriptor.symbol} is served as series {expected.storage_values}, "
-                f"not {requested.storage_values}"
-            )
-
-    def _names_symbol_series(self, descriptor: StreamDescriptor) -> bool:
-        return self._contract_version == 2 and descriptor.stream_type == StreamType.KLINE
+        return self._market_identity(market, venue)
 
     async def _require_symbol_series(self, descriptor: StreamDescriptor) -> None:
         """Refuse a v2 K-line request for any series but the symbol's own.
 
         The provider answers by symbol alone, so bars fetched for another
         venue, or for the exchange's default identity, would be stored as a
-        second copy of the same series.
+        second copy of the same series. Such a request fails like any failing
+        source; symbol rows carry the right identity, so only a caller that
+        omits or misnames it gets here.
         """
-        if self._names_symbol_series(descriptor):
-            self._check_series(
-                descriptor,
-                await self._symbol_series(descriptor.market_type, descriptor.symbol),
+        if self._contract_version != 2 or descriptor.stream_type != StreamType.KLINE:
+            return
+        expected = await self._symbol_series(descriptor.market_type, descriptor.symbol)
+        requested = descriptor.series_identity or KlineSeriesIdentity.for_exchange(self.id)
+        if requested != expected:
+            raise ValueError(
+                f"{descriptor.symbol} is served as series {expected.storage_values}, "
+                f"not {requested.storage_values}"
             )
-
-    def serves_default_history_identity(self, *, market_type: str) -> bool:
-        """Whether the exchange's default (crypto) series is this market's own."""
-        market = self._markets.get(market_type)
-        if self._contract_version != 2 or market is None:
-            return True
-        return (
-            self.id in market["venues"]
-            and self._market_identity(market, self.id).is_legacy_default_for(self.id)
-        )
 
     def supports_history_identity(
         self,
@@ -467,12 +441,6 @@ class ProviderExchangePlugin:
     ) -> ProviderStreamSession:
         channel = self._channel_for(descriptor, require_realtime=True)
         provider_descriptor = self._provider_descriptor(descriptor)
-        if self._names_symbol_series(descriptor):
-            # Refuse the subscription now when the symbol's venue is known;
-            # otherwise the first stream.open checks it and ends the session.
-            known = self._known_symbol_series(descriptor.market_type, descriptor.symbol)
-            if known is not None:
-                self._check_series(descriptor, known)
 
         async def invoke(payload: dict[str, Any]) -> dict[str, Any]:
             if payload.get("operation") == "stream.open":

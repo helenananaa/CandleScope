@@ -365,8 +365,10 @@ D6 拆成五步（2026-11-30）。1.2 的插件层合并等 #351，不在 D6 里
 - 这项检查不知道品种，所以只能核对市场声明的 venue。K 线的 `history.read` 和 `stream.open` 发出前，
   宿主再核对一次：请求的身份必须正好是这个品种自己的身份，否则拒绝。
   原因是 provider 只按品种回数据：如果按别的 venue 或交易所默认身份请求，同一份数据会存成第二条序列。
-  - 市场自己的身份不是交易所默认（加密）身份时，宿主不为默认身份排回补；已存的数据照样能读。
-  - 实时流：知道品种 venue 时，订阅当场拒绝；不知道时，第一次 `stream.open` 拒绝并结束会话，不再重连。
+  - 被拒的请求和其他出错的来源一样：回补失败，实时流按原样重试，不会存下数据。
+  - 品种行带着正确的身份，所以只有不带身份或带错身份的调用方才会被拒。
+  - 回补排队时不提前拦这类请求，因为默认身份的读取路径（日历解析、最新 K 线）也用同一个检查，
+    提前拦会影响已存数据的读取。
   - 多 venue 市场按品种目录建 venue 索引，目录缓存有效期内不重复拉目录。
 - 数据面仍是 `candlescope.stream/1`，`candlescope.stream/2` 随 D6e。
 - 按品种覆盖日历（§4.1）还没做，和 D2d2 一起推迟。
@@ -379,7 +381,7 @@ D6 拆成五步（2026-11-30）。1.2 的插件层合并等 #351，不在 D6 里
 D6a 改动的插件层文件（为 #351 的合并列出）：
 
 - `backend/app/plugin_core_v2/`：`contracts.py`、`README_zh.md`
-- `backend/app/plugin_provider_v2/`：`runtime.py`、`session.py`
+- `backend/app/plugin_provider_v2/`：`runtime.py`
 - `packages/candlescope-plugin-sdk/`：
   - `src/candlescope_plugin_sdk/platform_v2/`：`provider.py`、`__init__.py`
   - 新增：`examples/mock_fx_provider.py`、`examples/mock-fx-provider.manifest.json`
@@ -389,9 +391,6 @@ D6a 改动的插件层文件（为 #351 的合并列出）：
   - `pluginLocalization.ts`、`PluginManagementSections.tsx`、`PluginDetail.tsx`
   - `__tests__/pluginPlatformParsers.test.ts`
 - 测试：`backend/tests/test_plugin_provider_v2.py`、`backend/tests/plugin_platform_bundle_testkit.py`
-
-插件层之外还改了 `backend/app/exchanges/history_identity.py`、`backend/app/data_engine/data_manager/query.py`、
-`manager.py`（默认身份不排回补）。
 
 ## 8. 凭据
 
