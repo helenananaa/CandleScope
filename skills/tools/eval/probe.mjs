@@ -15,7 +15,7 @@ const client = new ControlClient(path.join(RUN, 'profile/control/connection.json
 await client.connect();
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const c = {
-  client, delay,
+  client, delay, run: RUN,
   call: (method, params) => client.call(method, params),
   groups: async (windowId = 'main-window') => (await client.call('app.commands', { windowId })).groups,
   group: async (id, windowId = 'main-window') => (await c.groups(windowId)).find((g) => g.id === id || g.id.startsWith(id)),

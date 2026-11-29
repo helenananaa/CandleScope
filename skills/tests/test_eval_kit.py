@@ -3,6 +3,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
 import os
+import os.path
 from pathlib import Path
 import re
 import subprocess
@@ -44,7 +45,9 @@ class EvalKitTests(unittest.TestCase):
             mine = str(run / "profile/control/connection.json")
             run_task.check_adapter_target({"args": ["cli.mjs", "mcp", "--connection", mine]}, run)
             for args in [["cli.mjs", "mcp"], ["cli.mjs", "mcp", "--connection", str(Path(out) / "runs/old/profile/control/connection.json")],
-                         ["cli.mjs", "mcp", "--connection"], ["cli.mjs", "mcp", "--connection", "profile/control/connection.json"]]:
+                         ["cli.mjs", "mcp", "--connection"],
+                         # resolves to this run's file from here, but not from the work folder Codex starts in
+                         ["cli.mjs", "mcp", "--connection", os.path.relpath(mine)]]:
                 with self.assertRaises(SystemExit):
                     run_task.check_adapter_target({"args": args}, run)
 
