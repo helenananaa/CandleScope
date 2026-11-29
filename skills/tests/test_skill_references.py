@@ -14,16 +14,27 @@ FRONTEND = ROOT / "frontend/src"
 ADAPTER = ROOT / "packages/candlescope-control/server.mjs"
 
 
-def source_text(*globs):
-    return "\n".join(p.read_text(encoding="utf-8") for g in globs for p in FRONTEND.glob(g)
-                     if ".test." not in p.name)
+def registered_groups():
+    """Map each command-group id prefix (`chart` for `chart:<cellId>`) to the commands its file registers."""
+    groups = {}
+    for path in [*FRONTEND.glob("**/*.ts"), *FRONTEND.glob("**/*.tsx")]:
+        if ".test." in path.name:
+            continue
+        text = path.read_text(encoding="utf-8")
+        commands = set(re.findall(r'command\(\s*"([A-Za-z0-9_]+)"', text))
+        if not commands:
+            continue
+        ids = re.findall(r'\bid:\s*(?:`([a-z][a-z-]*)[:`]|"([a-z][a-z-]*)[:"])|\bid\s*=\s*"([a-z][a-z-]*)"', text)
+        for found in ids:
+            groups.setdefault(next(part for part in found if part), set()).update(commands)
+    return groups
 
 
 class SkillStructure(unittest.TestCase):
     def test_frontmatter_and_links(self):
         text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         self.assertTrue(text.startswith("---\nname: candlescope-local-assistant\n"))
-        self.assertIn('version: "0.2.0"', text)
+        self.assertIn('version: "0.2.1"', text)
         for doc in [SKILL / "SKILL.md", *sorted((SKILL / "references").glob("*.md"))]:
             for link in re.findall(r"\]\(([^)#]+)\)", doc.read_text(encoding="utf-8")):
                 if "://" in link:
@@ -43,7 +54,7 @@ class SkillStructure(unittest.TestCase):
 class SkillMatchesApp(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.commands = set(re.findall(r'command\(\s*"([A-Za-z0-9_]+)"', source_text("**/*.ts", "**/*.tsx")))
+        cls.groups = registered_groups()
         cls.tools = set(re.findall(r'register\("([a-z_]+)"', ADAPTER.read_text(encoding="utf-8")))
         cls.docs = "\n".join(p.read_text(encoding="utf-8") for p in [SKILL / "SKILL.md", *(SKILL / "references").glob("*.md")])
 
@@ -52,11 +63,12 @@ class SkillMatchesApp(unittest.TestCase):
         self.assertTrue(named)
         self.assertEqual(named - self.tools, set())
 
-    def test_recipe_commands_are_registered(self):
+    def test_recipe_commands_are_registered_in_their_group(self):
         recipes = (SKILL / "references/recipes.md").read_text(encoding="utf-8")
-        pairs = re.findall(r"`([a-z-]+(?::<[^>]+>)?)` `([A-Za-z]+)[ `]", recipes)
-        self.assertGreater(len(pairs), 20)
-        missing = sorted({command for _group, command in pairs if command not in self.commands and command != "inspect"})
+        pairs = set(re.findall(r"`([a-z-]+)(?::<[^>]+>)?` `([A-Za-z]+)[ `]", recipes))
+        self.assertGreater(len(pairs), 15)
+        missing = sorted(f"{group} {command}" for group, command in pairs
+                         if command != "inspect" and command not in self.groups.get(group, set()))
         self.assertEqual(missing, [])
 
     def test_replay_payload_types_exist(self):

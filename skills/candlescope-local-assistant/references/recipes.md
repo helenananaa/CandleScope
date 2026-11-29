@@ -97,7 +97,7 @@ General:
    - First take control: `acquire_controller {takeover: false}`. Use `takeover_controller` only if the user agrees to take it from another window.
    - `pause` `{}`, `play` `{}`, `set_speed`.
    - Step one bar: `step_base {count: 1}` (base interval) or `step_display`. `advance {basis: "VIRTUAL_TIME", duration_ms: N}`.
-   - `end {open_order_disposition: "cancel", position_disposition: "mark_close"}`. Confirm before ending.
+   - `end {open_order_disposition, position_disposition}`. The app's own defaults are `open_order_disposition: "expire"` (other choices `cancel`, `preserve`) and `position_disposition: "keep"` (or `mark_close`). Use those defaults unless the user names another choice, and confirm before ending.
    Step only as many bars as asked, one request at a time, inspecting between steps. Stop on `busy`, error or ended state.
 6. Simulated orders: optionally `previewOrder {order, positionIntent: "NET"}` first, then `replay` `trade {type: "place_order", payload: {client_order_id, side: "BUY"|"SELL", order_type: "MARKET"|"LIMIT"|"STOP_MARKET"|"TAKE_PROFIT_MARKET", quantity: "0.01", reduce_only: false, limit_price: null, stop_price: null}}`. Quantities and prices are decimal strings. Other `trade` types: `cancel_order`, `cancel_orders`, `close_position`, `set_position_protection`, `set_position_leverage`. Inspect the account afterwards (`auditAccount` reads the ledger).
 7. Reviews, reports and exports: `replay-results:<id>`, `replay-integrity` groups after the run ends.
@@ -106,7 +106,9 @@ These are simulated accounts. The run's integrity mode and time disclosure are p
 
 ## Plugins
 
-`plugins:<cellId>`: `refresh`, `surface` (open the manager, palette or views), `invoke` (an installed plugin's declared command; its own permission checks apply), `readSettings`/`writeSettings`, marketplace `prepare…`/`apply…`/`activate…`. Install review, trust and permission grants need `app.trust`. Live trading commands (`livePreview`, `liveConfirm`, `liveExecute`, `liveKill`…) need `app.live`; follow SKILL.md section 4. `paperKillSwitch` stops paper trading.
+`plugins:<cellId>`: `refresh`, `surface` (open the manager, palette or views), `invoke` (an installed plugin's declared command; its own permission checks apply), `readSettings`/`writeSettings`, `detail` and `marketplaceStatus` (read), `refreshMarketplace`, `prepareMarketplace` (downloads and checks a release without activating it). `paperKillSwitch` stops paper trading.
+
+**Installing, updating or activating a plugin is the user's act in the app.** That covers `applyMarketplace`, `activateMarketplace` and local installs. The app's approval dialog shows the package hash, requested permissions and the previous version; the commands don't carry that review. Prepare the release if asked, report what you can read (`detail`, `marketplaceStatus`), then tell the user to finish in the plugin manager (`surface {surface: "manager", open: true}` opens it). Install review, trust and permission grants also need `app.trust`. Live trading commands (`livePreview`, `liveConfirm`, `liveExecute`, `liveKill`…) need `app.live`; follow SKILL.md section 4.
 
 ## Export
 
