@@ -36,3 +36,16 @@ test("market random scope survives reload and older drafts retain range random b
   saved = JSON.stringify({ version: 1, draft: { ...draft, randomScope: undefined }, submission: null });
   assert.equal(readHubDraft(storage, "draft")?.draft.randomScope, "RANGE");
 });
+
+test("the max-leverage edit flag survives reload and older drafts read as unedited", () => {
+  let saved = "";
+  const storage = { getItem: () => saved, setItem: (_key: string, value: string) => { saved = value; } };
+  const draft = { ...createTrainingRunDraft(), maxLeverage: "1", maxLeverageEdited: true };
+  writeHubDraft(storage, "draft", { draft, submission: null });
+  assert.equal(readHubDraft(storage, "draft")?.draft.maxLeverageEdited, true);
+  const { maxLeverageEdited: _omitted, ...older } = draft;
+  saved = JSON.stringify({ version: 1, draft: older, submission: null });
+  assert.equal(readHubDraft(storage, "draft")?.draft.maxLeverageEdited, false);
+  saved = JSON.stringify({ version: 1, draft: { ...draft, maxLeverageEdited: "yes" }, submission: null });
+  assert.equal(readHubDraft(storage, "draft"), null);
+});

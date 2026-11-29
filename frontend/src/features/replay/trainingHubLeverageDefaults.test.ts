@@ -51,6 +51,17 @@ test("a market switch moves only an unedited default leverage", () => {
   assert.equal(patchTrainingRunDraft(futures, { exchange: "twelvedata", marketType: "stock" }).maxLeverage, "1");
 });
 
+test("a leverage the user chose survives switching away and back", () => {
+  const chosen = patchTrainingRunDraft(createTrainingRunDraft(), { maxLeverage: "1" });
+  assert.equal(chosen.maxLeverageEdited, true);
+  const spot = patchTrainingRunDraft(chosen, { marketType: "spot" });
+  assert.equal(patchTrainingRunDraft(spot, { marketType: "futures" }).maxLeverage, "1");
+  // A preset sets the market default again, which then follows market switches.
+  const preset = applyTrainingPreset(spot, "practice");
+  assert.equal(preset.maxLeverageEdited, false);
+  assert.equal(patchTrainingRunDraft(preset, { marketType: "futures" }).maxLeverage, "3");
+});
+
 test("browser auto-setup switches the market through the same leverage rule", () => {
   // The web build's automatic setup moves a seeded futures draft to spot.
   const hub = readFileSync(new URL("./useTrainingHub.ts", import.meta.url), "utf8");

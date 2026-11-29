@@ -253,12 +253,13 @@ test("ONE_WAY order ticket shows the run leverage and sends only that leverage",
   // The account books ONE_WAY positions at the run leverage; only HEDGE legs choose one.
   assert.match(rail, /const leverageSelectable = positionMode === "HEDGE";/);
   // After a leverage-cap revision the run leverage is the portfolio's active cap.
-  assert.match(rail, /finiteNumber\(contract\?\.leverage_cap\) \?\? maxLeverage/);
+  assert.match(rail, /replayOneWayRunLeverage\(\[config\?\.max_leverage, contract\?\.leverage_cap, rule\?\.max_leverage\]\)/);
+  assert.match(rail, /const leverageText = leverageSelectable \|\| oneWayLeverage === null \? String\(leverage\) : oneWayLeverage;/);
   assert.match(rail, /\{leverageSelectable \? \(\s*<Select[\s\S]*?\) : \(\s*<Badge title=\{t\("replay\.paper\.levCap"\)\}>\{leverage\}x<\/Badge>/);
   // HEDGE sends the chosen leg leverage; a ONE_WAY opening sends the run leverage it shows, so the
   // backend refuses an order previewed before a cap change. Reduce-only orders send none.
-  const sent = rail.match(/leverage: String\(leverage\)/g) ?? [];
-  const payloads = rail.match(/\.\.\.\(positionMode === "HEDGE" \? \{ leverage: String\(leverage\), position_side: \w+ \} : reduceOnly \? \{\} : \{ leverage: String\(leverage\) \}\)/g) ?? [];
+  const sent = rail.match(/leverage: (?:String\(leverage\)|leverageText)/g) ?? [];
+  const payloads = rail.match(/\.\.\.\(positionMode === "HEDGE" \? \{ leverage: leverageText, position_side: \w+ \} : reduceOnly \? \{\} : \{ leverage: leverageText \}\)/g) ?? [];
   assert.equal(payloads.length, 5);
   assert.equal(sent.length, 2 * payloads.length);
 });

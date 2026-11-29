@@ -59,6 +59,8 @@ export interface TrainingRunDraft {
   readonly forwardCacheMs: number;
   readonly initialEquity: string;
   readonly maxLeverage: string;
+  /** The user set maxLeverage; a market switch then keeps it. */
+  readonly maxLeverageEdited: boolean;
   readonly makerFeeBps: string;
   readonly takerFeeBps: string;
   readonly marketSlippageBps: string;
@@ -115,18 +117,22 @@ export function defaultTrainingMaxLeverage(marketType: string): string {
 }
 
 /**
- * Apply a setup patch. When the market type changes and the max leverage is
- * still the old market's default, it moves to the new market's default; a
- * leverage set in the same patch, or edited earlier, is kept.
+ * Apply a setup patch. A max leverage in the patch counts as the user's
+ * choice. When the market type changes and the max leverage was never set by
+ * the user, it moves to the new market's default. A draft saved before the
+ * edit flag existed also needs the old market's default value to move.
  */
 export function patchTrainingRunDraft(
   draft: TrainingRunDraft,
   patch: Partial<TrainingRunDraft>,
 ): TrainingRunDraft {
   const next = { ...draft, ...patch };
+  if (patch.maxLeverage !== undefined) {
+    return { ...next, maxLeverageEdited: patch.maxLeverageEdited ?? true };
+  }
   if (
-    patch.maxLeverage === undefined
-    && next.marketType !== draft.marketType
+    next.marketType !== draft.marketType
+    && !draft.maxLeverageEdited
     && draft.maxLeverage === defaultTrainingMaxLeverage(draft.marketType)
   ) {
     return { ...next, maxLeverage: defaultTrainingMaxLeverage(next.marketType) };
@@ -196,6 +202,7 @@ export function createTrainingRunDraft(
     forwardCacheMs: catalog?.horizon_ms ?? 86_400_000,
     initialEquity: "10000",
     maxLeverage: defaultTrainingMaxLeverage(marketType),
+    maxLeverageEdited: false,
     makerFeeBps: "2",
     takerFeeBps: "5",
     marketSlippageBps: "1",

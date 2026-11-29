@@ -513,6 +513,70 @@ async def test_leverage_cap_change_waits_for_resting_one_way_openings(
         await service.shutdown(step_timeout=1.0)
 
 
+async def test_a_run_with_an_older_sub_1x_cap_can_still_change_it(
+    tmp_path: Path,
+) -> None:
+    """Older versions accepted caps below 1x. With an open position the account
+    cannot be valued at such a cap, and a corrective cap change must not need it."""
+
+    database = tmp_path / "sub-one-cap.db"
+    service = await _service(database)
+    try:
+        created = await service.training.create_run(  # type: ignore[union-attr]
+            _sandbox_request(await _request(service))
+        )
+        run_id = str(created["run"]["run_id"])
+        session_id = str(created["run"]["adapter_session_id"])
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="open",
+            command_type=ReplayV2CommandType.PLACE_ORDER,
+            payload={
+                "client_order_id": "open",
+                "side": "BUY",
+                "order_type": "MARKET",
+                "quantity": "1",
+                "reduce_only": False,
+                "limit_price": None,
+                "stop_price": None,
+            },
+        )
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="old-cap",
+            command_type=ReplayV2CommandType.CHANGE_LEVERAGE_CAP,
+            payload={"max_leverage": "2", "reason": "stored as 0.5 by an older version"},
+        )
+        with sqlite3.connect(database) as connection:
+            connection.execute(
+                """
+                UPDATE replay_training_leverage_policy SET max_leverage = '0.5'
+                WHERE run_id = ? AND command_id = ?
+                """,
+                (run_id, "old-cap"),
+            )
+        with pytest.raises(TrainingRunError):
+            await service.training.get_market_tracks(run_id)  # type: ignore[union-attr]
+
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="repair-cap",
+            command_type=ReplayV2CommandType.CHANGE_LEVERAGE_CAP,
+            payload={"max_leverage": "2", "reason": "back to a valid cap"},
+        )
+        portfolio = (await service.training.get_market_tracks(run_id))["portfolio"]  # type: ignore[union-attr]
+        assert portfolio["leverage_cap"] == "2"
+        assert [item["leverage"] for item in portfolio["positions"]] == ["2"]
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
 def test_one_way_openings_wait_while_an_older_cap_books_above_the_creation_leverage() -> None:
     """Runs that raised the cap before it was bounded book above what the broker
     reserves; their openings are refused until the cap is lowered."""

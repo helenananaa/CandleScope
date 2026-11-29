@@ -46,6 +46,10 @@ export function readHubDraft(storage: HubDraftStorage | null, key: string): Stor
         if (typeof item !== "string" || !enums[field]!.includes(item)) return null;
       } else if (typeof base === "string") {
         if (typeof item !== "string" || item.length > 4096) return null;
+      } else if (typeof base === "boolean") {
+        // Drafts saved before a flag existed keep its default.
+        if (item === undefined) continue;
+        if (typeof item !== "boolean") return null;
       } else if (!(["requestedStartMs", "randomRangeStartMs", "randomRangeEndMs", "visibleHistoryLookbackMs"].includes(field) && item === null)
         && (typeof item !== "number" || !Number.isSafeInteger(item))) {
         return null;

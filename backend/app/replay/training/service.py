@@ -4910,10 +4910,17 @@ class TrainingRunService:
                             ),
                         },
                     )
-                if binding.get("position_mode") != "HEDGE":
+                heads = (
+                    await self.store.get_market_track_heads(command.run_id)
+                    if binding.get("position_mode") != "HEDGE"
+                    else []
+                )
+                if any(head["open_order_count"] > 0 for head in heads):
                     # Resting ONE_WAY openings reserved margin at the current
                     # run leverage; a fill after the change would be booked at
-                    # the new one, so they are canceled or filled first.
+                    # the new one, so they are canceled or filled first. Only
+                    # then is the portfolio valued, so a run whose stored cap
+                    # cannot be valued (an old cap below 1x) can still fix it.
                     projection = await self.store.get_market_tracks(command.run_id)
                     repriced = order_rules_ops.one_way_orders_repriced_by_cap(
                         binding=binding,

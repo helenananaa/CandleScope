@@ -9,6 +9,26 @@ function decimalParts(text: string): { units: bigint; scale: number } | null {
   return scale < 0 ? { units: units * 10n ** BigInt(-scale), scale: 0 } : { units, scale };
 }
 
+/**
+ * The leverage a ONE_WAY order is booked at: the smallest of the caps that
+ * apply (the run's creation cap, the account's active cap, the track rule's
+ * cap). Missing caps are skipped. Caps are compared as exact decimals and the
+ * winning cap's own text is returned, so a request carries the backend value.
+ */
+export function replayOneWayRunLeverage(caps: readonly unknown[]): string | null {
+  let best: { text: string; units: bigint; scale: number } | null = null;
+  for (const cap of caps) {
+    if (typeof cap !== "string") continue;
+    const parts = decimalParts(cap);
+    if (!parts || parts.units <= 0n) continue;
+    if (best === null
+      || parts.units * 10n ** BigInt(best.scale) < best.units * 10n ** BigInt(parts.scale)) {
+      best = { text: cap, ...parts };
+    }
+  }
+  return best?.text ?? null;
+}
+
 /** Keep an explicit percentage tied to the freshly quoted submission side. */
 export function replayQuantityForShare(maximum: string, share: number, step: string): string | null {
   if (!Number.isFinite(share) || share < 0 || share > 1) return null;
