@@ -146,22 +146,38 @@ export type PluginUiContribution =
   | PluginSettingsContribution
   | PluginViewContribution;
 
-export interface PluginSymbolProviderContribution extends ContributionBase {
-  kind: "symbol-provider/1";
-  configuration: {
-    exchange: string;
-    displayName: string;
-    marketTypes: Array<{
-      id: string;
-      productType: string;
-      label: string;
-      calendarId: string;
-      timezone: string;
-    }>;
-    maxPageSize: number;
-    cacheTtlSeconds: number;
-  };
+export interface PluginProviderMarket {
+  id: string;
+  productType: string;
+  label: string;
+  calendarId: string;
+  timezone: string;
 }
+
+/** A symbol-provider/2 market: the series identity its symbols carry (ADR-DATA-002 D6a). */
+export interface PluginProviderMarketV2 extends PluginProviderMarket {
+  assetClass: "crypto" | "stock" | "etf" | "forex" | "index" | "commodity" | "futures";
+  venues: string[];
+  currency?: string;
+  accountModel?: "cash" | "crypto_linear" | "crypto_inverse" | "futures_margin";
+  seriesVariant: string;
+  priceAdjustment: string;
+  sessionVariant: string;
+  volumeSemantics: "base_asset" | "shares" | "contract_count" | "unavailable";
+}
+
+export interface PluginSymbolProviderConfiguration {
+  exchange: string;
+  displayName: string;
+  /** symbol-provider/2 markets are PluginProviderMarketV2. */
+  marketTypes: Array<PluginProviderMarket | PluginProviderMarketV2>;
+  maxPageSize: number;
+  cacheTtlSeconds: number;
+}
+
+export type PluginSymbolProviderContribution =
+  | (ContributionBase & { kind: "symbol-provider/1"; configuration: PluginSymbolProviderConfiguration })
+  | (ContributionBase & { kind: "symbol-provider/2"; configuration: PluginSymbolProviderConfiguration });
 
 export interface PluginMarketProviderChannel {
   kind: "kline" | "full_depth";
@@ -182,19 +198,25 @@ export interface PluginMarketProviderChannel {
   sequence?: "range";
   resync?: "snapshot_replay";
   maxDepthLevels?: number;
+  barBasis?: {
+    schemaVersion: 1;
+    intervals: Record<string, string>;
+    calendarId?: string;
+  };
 }
 
-export interface PluginMarketDataProviderContribution extends ContributionBase {
-  kind: "market-data-provider/1";
-  configuration: {
-    exchange: string;
-    dataPlane: "candlescope.stream/1";
-    channels: PluginMarketProviderChannel[];
-    sourceQuality: {
-      quality: "authoritative" | "verified" | "best-effort" | "synthetic";
-      finality: "explicit" | "inferred";
-      timestamp: "exchange" | "provider" | "host";
-    };
+export type PluginMarketDataProviderContribution =
+  | (ContributionBase & { kind: "market-data-provider/1"; configuration: PluginMarketDataProviderConfiguration })
+  | (ContributionBase & { kind: "market-data-provider/2"; configuration: PluginMarketDataProviderConfiguration });
+
+export interface PluginMarketDataProviderConfiguration {
+  exchange: string;
+  dataPlane: "candlescope.stream/1";
+  channels: PluginMarketProviderChannel[];
+  sourceQuality: {
+    quality: "authoritative" | "verified" | "best-effort" | "synthetic";
+    finality: "explicit" | "inferred";
+    timestamp: "exchange" | "provider" | "host";
   };
 }
 

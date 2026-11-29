@@ -5,6 +5,8 @@ import copy
 import pytest
 from candlescope_plugin_sdk.platform_v2 import (
     PROVIDER_DATA_PLANE_V1,
+    PROVIDER_SYMBOLS_PAGE_V1,
+    PROVIDER_SYMBOLS_PAGE_V2,
     PlatformContractError,
     PlatformJsonLineServer,
     ProviderHistoryRequest,
@@ -19,6 +21,10 @@ from candlescope_plugin_sdk.platform_v2.examples.mock_exchange_provider import (
     MockExchangeProviderPlugin,
     mock_exchange_provider_manifest,
 )
+from candlescope_plugin_sdk.platform_v2.examples.mock_stock_provider import (
+    MockStockProviderPlugin,
+    mock_stock_provider_manifest,
+)
 
 
 def _request(request_id, method, *, generation, params):
@@ -31,8 +37,8 @@ def _request(request_id, method, *, generation, params):
     }
 
 
-def _server() -> PlatformJsonLineServer:
-    server = PlatformJsonLineServer(MockExchangeProviderPlugin())
+def _server(plugin=None) -> PlatformJsonLineServer:
+    server = PlatformJsonLineServer(plugin or MockExchangeProviderPlugin())
     server.handle_message(
         _request(
             "handshake",
@@ -160,6 +166,109 @@ def test_history_validation_rejects_identity_range_and_finality_drift() -> None:
     duplicate["rows"][1]["openTimeMs"] = duplicate["rows"][0]["openTimeMs"]
     with pytest.raises(PlatformContractError):
         validate_provider_history_page(duplicate, request=request)
+
+
+DAY_MS = 86_400_000
+MONDAY_MS = 1_795_392_000_000  # 2026-11-23 00:00 UTC
+
+
+def _stock_symbols(server, **extra):
+    return _invoke(
+        server,
+        "symbols",
+        {"operation": "symbols.list", "marketType": "stock", "limit": 100, **extra},
+    )
+
+
+def test_mock_stock_provider_declares_a_v2_stock_market() -> None:
+    manifest = mock_stock_provider_manifest()
+    by_kind = {item.kind: item for item in manifest.contributions}
+    assert set(by_kind) == {"symbol-provider/2", "market-data-provider/2"}
+    [market] = by_kind["symbol-provider/2"].configuration["marketTypes"]
+    assert market["assetClass"] == "stock"
+    assert market["venues"] == ["xnas", "xnys"]
+    assert by_kind["market-data-provider/2"].configuration["dataPlane"] == PROVIDER_DATA_PLANE_V1
+
+
+def test_v2_symbol_pages_carry_venue_and_v1_pages_refuse_it() -> None:
+    raw = _stock_symbols(_server(MockStockProviderPlugin()))
+    page = validate_provider_symbols_page(
+        raw,
+        expected_exchange="mock-stocks",
+        expected_market_type="stock",
+        expected_schema=PROVIDER_SYMBOLS_PAGE_V2,
+    )
+    assert page["schemaVersion"] == PROVIDER_SYMBOLS_PAGE_V2
+    assert [(row["symbol"], row["venue"]) for row in page["symbols"]] == [
+        ("AAPL", "xnas"),
+        ("IBM", "xnys"),
+    ]
+    assert page["symbols"][0]["displayName"] == "Apple Inc."
+
+    with pytest.raises(PlatformContractError, match="drifted"):
+        validate_provider_symbols_page(raw, expected_schema=PROVIDER_SYMBOLS_PAGE_V1)
+    as_v1 = {**copy.deepcopy(raw), "schemaVersion": PROVIDER_SYMBOLS_PAGE_V1}
+    with pytest.raises(PlatformContractError, match="unknown"):
+        validate_provider_symbols_page(as_v1)
+    for field, value in (
+        ("venue", "XNAS"),
+        ("currency", "usd"),
+        ("marginPerContract", "0"),
+        ("displayName", " padded"),
+    ):
+        bad = copy.deepcopy(raw)
+        bad["symbols"][0][field] = value
+        with pytest.raises(PlatformContractError):
+            validate_provider_symbols_page(bad)
+
+
+def _stock_history(server, interval, start_ms, end_ms, limit):
+    descriptor = ProviderStreamDescriptor("mock-stocks", "stock", "kline", "AAPL", interval)
+    request = ProviderHistoryRequest(descriptor, start_ms, end_ms, limit)
+    raw = _invoke(
+        server,
+        "market-data",
+        {
+            "operation": "history.read",
+            "descriptor": descriptor.to_wire(),
+            "startMs": start_ms,
+            "endMs": end_ms,
+            "limit": limit,
+        },
+    )
+    return validate_provider_history_page(raw, request=request)
+
+
+def test_mock_stock_daily_bars_open_on_weekdays() -> None:
+    server = _server(MockStockProviderPlugin())
+    # Saturday before through the Sunday after two trading weeks.
+    page = _stock_history(server, "1d", MONDAY_MS - 2 * DAY_MS, MONDAY_MS + 13 * DAY_MS, 100)
+    opens = [row["openTimeMs"] for row in page["rows"]]
+    assert opens == [MONDAY_MS + day * DAY_MS for day in (0, 1, 2, 3, 4, 7, 8, 9, 10, 11)]
+    assert page["exhausted"] is True and page["nextBeforeMs"] is None
+
+    partial = _stock_history(server, "1d", MONDAY_MS - 2 * DAY_MS, MONDAY_MS + 13 * DAY_MS, 3)
+    assert [row["openTimeMs"] for row in partial["rows"]] == opens[-3:]
+    assert partial["exhausted"] is False
+    assert partial["nextBeforeMs"] == opens[-3] - 1
+
+
+def test_mock_stock_minute_bars_cover_the_regular_session() -> None:
+    server = _server(MockStockProviderPlugin())
+    minute = 60_000
+    # 2026-11-23 is standard time: the session is 14:30 to 21:00 UTC.
+    winter = _stock_history(server, "1m", MONDAY_MS, MONDAY_MS + DAY_MS - 1, 500)
+    opens = [row["openTimeMs"] for row in winter["rows"]]
+    assert len(opens) == 390
+    assert opens[0] == MONDAY_MS + (14 * 60 + 30) * minute
+    assert opens[-1] == MONDAY_MS + (21 * 60 - 1) * minute
+    # 2026-07-06, a Monday in daylight time: 13:30 to 20:00 UTC.
+    july = MONDAY_MS - 140 * DAY_MS
+    summer = _stock_history(server, "1m", july, july + DAY_MS - 1, 500)
+    assert summer["rows"][0]["openTimeMs"] == july + (13 * 60 + 30) * minute
+    assert len(summer["rows"]) == 390
+    weekend = _stock_history(server, "1m", MONDAY_MS - 2 * DAY_MS, MONDAY_MS - 1, 500)
+    assert weekend["rows"] == [] and weekend["exhausted"] is True
 
 
 def test_mock_kline_stream_has_contiguous_sequence_and_explicit_corrections() -> None:

@@ -21,6 +21,7 @@ immutable installation/activation registry 和 Phase 4 的 Grant Store/capabilit
 | `view/1` | Host 原生声明式 UI，或 opaque-origin、严格 bridge 的 sandbox surface |
 | `http-endpoint/1` | loopback namespace 内的受控 endpoint；网络与用户文件均经 Host gateway |
 | `symbol-provider/1` + `market-data-provider/1` | 成对 sidecar provider；输出回到 Host ingestion/Data Engine 真相路径 |
+| `symbol-provider/2` + `market-data-provider/2` | 同上；市场声明序列身份（资产类别、交易场所、币种、账户模型等），日历必须已注册，品种行带 venue（ADR-DATA-002 D6a） |
 | `account-provider/1` + `order-executor/1` | first-party pinned、显式开启的 Paper-only intent/ack；账本、成交和风控归 Host |
 
 公共事件当前包括 `candlescope.app.ready/1`、`candlescope.app.stopping/1`、

@@ -1010,6 +1010,72 @@ test("Phase 13 compatibility catalog is strict and never enters executable regis
   );
 });
 
+function providerPluginV2(basisIntervals: Record<string, string> = { "1m": "1m", "5m": "5m" }) {
+  const value = providerPlugin();
+  const stockMarket = {
+    id: "stock",
+    productType: "stock",
+    label: "Mock US Stocks",
+    calendarId: "twelvedata.exchange-date.weekdays.utc",
+    timezone: "America/New_York",
+    assetClass: "stock",
+    venues: ["xnas", "xnys"],
+    currency: "USD",
+    accountModel: "cash",
+    seriesVariant: "ohlcv",
+    priceAdjustment: "raw",
+    sessionVariant: "regular",
+    volumeSemantics: "shares",
+  };
+  const [symbols, market] = value.contributions;
+  return {
+    ...value,
+    contributions: [
+      {
+        ...symbols!,
+        kind: "symbol-provider/2",
+        configuration: { ...symbols!.configuration, marketTypes: [stockMarket] },
+      },
+      {
+        ...market!,
+        kind: "market-data-provider/2",
+        configuration: {
+          ...market!.configuration,
+          channels: [{
+            ...market!.configuration.channels![0]!,
+            marketTypes: ["stock"],
+            barBasis: { schemaVersion: 1, intervals: basisIntervals },
+          }],
+        },
+      },
+    ],
+  };
+}
+
+test("catalog reads contract v2 providers and their declared bar bases", () => {
+  const parsed = parsePluginCatalog(catalog([providerPluginV2()]));
+  const [symbols, market] = parsed.plugins[0]?.contributions ?? [];
+  if (symbols?.kind !== "symbol-provider/2") assert.fail("v2 symbols missing");
+  assert.deepEqual(symbols.configuration.marketTypes[0], providerPluginV2().contributions[0]!.configuration.marketTypes![0]);
+  if (market?.kind !== "market-data-provider/2") assert.fail("v2 market data missing");
+  assert.deepEqual(market.configuration.channels[0]?.barBasis, {
+    schemaVersion: 1,
+    intervals: { "1m": "1m", "5m": "5m" },
+  });
+  assert.deepEqual(buildPluginRegistries(parsed).settings, []);
+
+  const v1WithIdentity = providerPlugin();
+  Object.assign(v1WithIdentity.contributions[0]!.configuration.marketTypes![0]!, { assetClass: "stock" });
+  assert.throws(() => parsePluginCatalog(catalog([v1WithIdentity])), /marketTypes\[0\]/);
+
+  const unknownAsset = providerPluginV2();
+  Object.assign(unknownAsset.contributions[0]!.configuration.marketTypes![0]!, { assetClass: "bond" });
+  assert.throws(() => parsePluginCatalog(catalog([unknownAsset])), /assetClass/);
+
+  const partialBasis = providerPluginV2({ "1m": "1m", "5m": "5m", "15m": "15m" });
+  assert.throws(() => parsePluginCatalog(catalog([partialBasis])), /barBasis\.intervals/);
+});
+
 test("catalog validates public providers while keeping them out of UI extension registries", () => {
   const parsed = parsePluginCatalog(catalog([providerPlugin()]));
   assert.deepEqual(parsed.plugins[0]?.contributions.map((item) => item.kind), [

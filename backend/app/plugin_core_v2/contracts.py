@@ -32,6 +32,8 @@ CORE_CONTRIBUTION_KINDS = frozenset(
         "http-endpoint/1",
         "symbol-provider/1",
         "market-data-provider/1",
+        "symbol-provider/2",
+        "market-data-provider/2",
         "account-provider/1",
         "order-executor/1",
     }
@@ -92,6 +94,23 @@ _PROVIDER_CHANNEL_KINDS = frozenset({"kline", "full_depth"})
 _PROVIDER_QUALITY_LEVELS = frozenset(
     {"authoritative", "verified", "best-effort", "synthetic"}
 )
+# A provider exchange pairs one symbol and one market-data contribution of the
+# same contract version. v2 markets declare their series identity (ADR-DATA-002 D6a).
+SYMBOL_PROVIDER_KINDS = {"symbol-provider/1": 1, "symbol-provider/2": 2}
+MARKET_PROVIDER_KINDS = {"market-data-provider/1": 1, "market-data-provider/2": 2}
+_PROVIDER_ASSET_CLASSES = frozenset(
+    {"crypto", "stock", "etf", "forex", "index", "commodity", "futures"}
+)
+_PROVIDER_VOLUME_SEMANTICS = frozenset(
+    {"base_asset", "shares", "contract_count", "unavailable"}
+)
+# SymbolInfo.account_model without its "undeclared" value.
+_PROVIDER_ACCOUNT_MODELS = frozenset(
+    {"cash", "crypto_linear", "crypto_inverse", "futures_margin"}
+)
+_IDENTITY_ID = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+_VENUE_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_CURRENCY_ID = re.compile(r"^[A-Z][A-Z0-9]{1,11}$")
 _PAPER_PROTOCOL = "candlescope.paper/1"
 _PAPER_ORDER_TYPES = frozenset({"market", "limit"})
 _PAPER_BROKER_ID = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
@@ -712,7 +731,7 @@ def _validate_contribution_localizations(
             schema = config["schema"]
         elif item.kind == "view/1" and config.get("renderer") != "sandbox":
             allowed.update({"fields", "emptyState"})
-        elif item.kind == "symbol-provider/1":
+        elif item.kind in SYMBOL_PROVIDER_KINDS:
             allowed.update({"displayName", "marketTypes"})
         elif item.kind == "account-provider/1":
             allowed.add("accounts")
@@ -984,8 +1003,78 @@ def _provider_string_list(
     return result
 
 
+def _validate_provider_market_identity(
+    raw: dict[str, Any], *, exchange: str, plugin_id: str, contribution_id: str
+) -> dict[str, Any]:
+    """The series identity one v2 market declares, with SeriesRef defaults filled in."""
+    from app.data_engine.series_identity import (
+        DEFAULT_PRICE_ADJUSTMENT,
+        DEFAULT_SERIES_VARIANT,
+        DEFAULT_SESSION_VARIANT,
+        DEFAULT_VOLUME_SEMANTICS,
+    )
+
+    def text(key: str, default: str | None = None, **kwargs: Any) -> str:
+        return _provider_string(
+            raw.get(key, default),
+            label=f"provider market type {key}",
+            plugin_id=plugin_id,
+            contribution_id=contribution_id,
+            **kwargs,
+        )
+
+    def choice(key: str, admitted: frozenset[str], default: str | None = None) -> str:
+        value = text(key, default, maximum=32)
+        if value not in admitted:
+            _fail(
+                f"provider market type {key} is unsupported",
+                plugin_id=plugin_id,
+                contribution_id=contribution_id,
+            )
+        return value
+
+    result: dict[str, Any] = {
+        "assetClass": choice("assetClass", _PROVIDER_ASSET_CLASSES),
+        "venues": _provider_string_list(
+            raw.get("venues", [exchange]),
+            label="provider market type venues",
+            plugin_id=plugin_id,
+            contribution_id=contribution_id,
+            minimum=1,
+            maximum=64,
+            pattern=_VENUE_ID,
+        ),
+        "seriesVariant": text("seriesVariant", DEFAULT_SERIES_VARIANT, maximum=32, pattern=_IDENTITY_ID),
+        "priceAdjustment": text(
+            "priceAdjustment", DEFAULT_PRICE_ADJUSTMENT, maximum=32, pattern=_IDENTITY_ID
+        ),
+        "sessionVariant": text("sessionVariant", DEFAULT_SESSION_VARIANT, maximum=32, pattern=_IDENTITY_ID),
+        "volumeSemantics": choice("volumeSemantics", _PROVIDER_VOLUME_SEMANTICS, DEFAULT_VOLUME_SEMANTICS),
+    }
+    if "currency" in raw:
+        result["currency"] = text("currency", maximum=12, pattern=_CURRENCY_ID)
+    if "accountModel" in raw:
+        result["accountModel"] = choice("accountModel", _PROVIDER_ACCOUNT_MODELS)
+    return result
+
+
+_PROVIDER_MARKET_KEYS = frozenset({"id", "productType", "label", "calendarId", "timezone"})
+_PROVIDER_MARKET_V2_KEYS = frozenset(
+    {
+        "assetClass",
+        "venues",
+        "currency",
+        "accountModel",
+        "seriesVariant",
+        "priceAdjustment",
+        "sessionVariant",
+        "volumeSemantics",
+    }
+)
+
+
 def _validate_symbol_provider_configuration(
-    config: dict[str, Any], *, plugin_id: str, contribution_id: str
+    config: dict[str, Any], *, plugin_id: str, contribution_id: str, version: int = 1
 ) -> dict[str, Any]:
     _exact_keys(
         config,
@@ -1029,7 +1118,7 @@ def _validate_symbol_provider_configuration(
             plugin_id=plugin_id,
             contribution_id=contribution_id,
         )
-    markets: list[dict[str, str]] = []
+    markets: list[dict[str, Any]] = []
     for raw in raw_markets:
         if not isinstance(raw, dict):
             _fail(
@@ -1039,25 +1128,33 @@ def _validate_symbol_provider_configuration(
             )
         _exact_keys(
             raw,
-            allowed={"id", "productType", "label", "calendarId", "timezone"},
-            required={"id", "productType", "label", "calendarId", "timezone"},
+            allowed=_PROVIDER_MARKET_KEYS | (_PROVIDER_MARKET_V2_KEYS if version == 2 else frozenset()),
+            required=_PROVIDER_MARKET_KEYS | ({"assetClass"} if version == 2 else frozenset()),
             label="provider market type",
             plugin_id=plugin_id,
             contribution_id=contribution_id,
         )
-        markets.append(
-            {
-                key: _provider_string(
-                    raw[key],
-                    label=f"provider market type {key}",
+        market: dict[str, Any] = {
+            key: _provider_string(
+                raw[key],
+                label=f"provider market type {key}",
+                plugin_id=plugin_id,
+                contribution_id=contribution_id,
+                maximum=64,
+                pattern=_MARKET_TYPE_ID if key == "id" else None,
+            )
+            for key in ("id", "productType", "label", "calendarId", "timezone")
+        }
+        if version == 2:
+            market.update(
+                _validate_provider_market_identity(
+                    raw,
+                    exchange=exchange,
                     plugin_id=plugin_id,
                     contribution_id=contribution_id,
-                    maximum=64,
-                    pattern=_MARKET_TYPE_ID if key == "id" else None,
                 )
-                for key in ("id", "productType", "label", "calendarId", "timezone")
-            }
-        )
+            )
+        markets.append(market)
     if len({item["id"] for item in markets}) != len(markets):
         _fail(
             "provider marketTypes contain duplicate ids",
@@ -1789,13 +1886,14 @@ def _validate_paper_executor_configuration(
 def _validate_core_configuration(plugin_id: str, item: Contribution) -> dict[str, Any]:
     config = dict(item.configuration)
     config.pop("localizations", None)
-    if item.kind == "symbol-provider/1":
+    if item.kind in SYMBOL_PROVIDER_KINDS:
         config = _validate_symbol_provider_configuration(
             config,
             plugin_id=plugin_id,
             contribution_id=item.id,
+            version=SYMBOL_PROVIDER_KINDS[item.kind],
         )
-    elif item.kind == "market-data-provider/1":
+    elif item.kind in MARKET_PROVIDER_KINDS:
         config = _validate_market_provider_configuration(
             config,
             plugin_id=plugin_id,
@@ -2923,23 +3021,23 @@ def core_contributions(manifest: PluginManifest) -> tuple[CoreContribution, ...]
     symbol_providers = {
         item.configuration["exchange"]: item
         for item in result
-        if item.kind == "symbol-provider/1"
+        if item.kind in SYMBOL_PROVIDER_KINDS
     }
     market_providers = {
         item.configuration["exchange"]: item
         for item in result
-        if item.kind == "market-data-provider/1"
+        if item.kind in MARKET_PROVIDER_KINDS
     }
     provider_entries = [
         item
         for item in result
-        if item.kind in {"symbol-provider/1", "market-data-provider/1"}
+        if item.kind in SYMBOL_PROVIDER_KINDS or item.kind in MARKET_PROVIDER_KINDS
     ]
     if (
         len(symbol_providers)
-        != sum(item.kind == "symbol-provider/1" for item in provider_entries)
+        != sum(item.kind in SYMBOL_PROVIDER_KINDS for item in provider_entries)
         or len(market_providers)
-        != sum(item.kind == "market-data-provider/1" for item in provider_entries)
+        != sum(item.kind in MARKET_PROVIDER_KINDS for item in provider_entries)
         or set(symbol_providers) != set(market_providers)
     ):
         contribution = provider_entries[0] if provider_entries else None
@@ -2951,6 +3049,12 @@ def core_contributions(manifest: PluginManifest) -> tuple[CoreContribution, ...]
             )
     for exchange, market_provider in market_providers.items():
         symbol_provider = symbol_providers[exchange]
+        if SYMBOL_PROVIDER_KINDS[symbol_provider.kind] != MARKET_PROVIDER_KINDS[market_provider.kind]:
+            _fail(
+                "a provider exchange pairs symbol and market-data contributions of one contract version",
+                plugin_id=manifest.plugin.id,
+                contribution_id=market_provider.id,
+            )
         declared_markets = {
             item["id"] for item in symbol_provider.configuration["marketTypes"]
         }

@@ -18,6 +18,10 @@ from candlescope_plugin_sdk.platform_v2.examples.mock_exchange_provider import (
     MockExchangeProviderPlugin,
     mock_exchange_provider_manifest,
 )
+from candlescope_plugin_sdk.platform_v2.examples.mock_stock_provider import (
+    MockStockProviderPlugin,
+    mock_stock_provider_manifest,
+)
 
 from app.data_engine.backfill import BackfillConfig, BackfillEngine
 from app.data_engine.bar_aggregator import BarAggregator, BarEventType
@@ -33,6 +37,7 @@ from app.data_engine.ingestion.models import (
 )
 from app.data_engine.ingestion.normalize import NormalizeLayer
 from app.data_engine.ingestion.transport import TransportLayer
+from app.data_engine.series_identity import KlineSeriesIdentity
 from app.data_engine.interval_resolution import (
     IntervalResolutionError,
     IntervalResolutionErrorCode,
@@ -50,7 +55,10 @@ from app.plugin_core_v2.runtime import CorePluginPlatform
 from app.plugin_installer_v2 import PlatformPluginInstaller
 from app.plugin_provider_v2 import PluginProviderRuntime
 from app.exchanges.rate_limits import RateLimitManager
-from tests.plugin_platform_bundle_testkit import build_mock_exchange_provider_bundle
+from tests.plugin_platform_bundle_testkit import (
+    MOCK_STOCK_PROVIDER_MANIFEST,
+    build_mock_exchange_provider_bundle,
+)
 
 
 def _async_test(function):
@@ -62,8 +70,8 @@ def _async_test(function):
 
 
 class _MockSidecar:
-    def __init__(self) -> None:
-        self.plugin = MockExchangeProviderPlugin()
+    def __init__(self, plugin: Any | None = None) -> None:
+        self.plugin = plugin or MockExchangeProviderPlugin()
         self.plugin.activate(ActivationRequest("provider-test", 1, ()))
         self.open_requests: list[dict[str, Any]] = []
         self.history_requests: list[dict[str, Any]] = []
@@ -695,3 +703,378 @@ async def test_installed_mock_provider_runs_in_real_supervised_sidecar(
     finally:
         await platform.stop()
         registry.unregister("mock")
+
+
+# Contract v2: a provider market declares its series identity (ADR-DATA-002 D6a).
+
+MONDAY_MS = 1_795_392_000_000  # 2026-11-23 00:00 UTC
+SESSION_OPEN_MS = MONDAY_MS + (14 * 60 + 30) * 60_000  # 09:30 New York
+AAPL_SERIES = KlineSeriesIdentity(
+    provider_id="mock-stocks",
+    venue="xnas",
+    asset_class="stock",
+    series_variant="ohlcv",
+    price_adjustment="raw",
+    session_variant="regular",
+    volume_semantics="shares",
+)
+
+
+def _stock_wire(**market_changes: Any) -> dict[str, Any]:
+    manifest = mock_stock_provider_manifest().to_wire()
+    market = manifest["contributions"][0]["configuration"]["marketTypes"][0]
+    for key, value in market_changes.items():
+        if value is None:
+            market.pop(key, None)
+        else:
+            market[key] = value
+    return manifest
+
+
+def _stock_contributions(wire: dict[str, Any] | None = None):
+    return core_contributions(PluginManifest.from_wire(wire or _stock_wire()))
+
+
+class _StockSidecar(_MockSidecar):
+    def __init__(self, patch_symbols=None) -> None:
+        super().__init__(MockStockProviderPlugin())
+        self.patch_symbols = patch_symbols
+
+    async def invoke(self, contribution: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        result = await super().invoke(contribution, payload)
+        if payload["operation"] == "symbols.list" and self.patch_symbols is not None:
+            result = copy.deepcopy(result)
+            self.patch_symbols(result)
+        return result
+
+
+def test_v2_markets_declare_identity_with_defaults_filled() -> None:
+    contributions = _stock_contributions(
+        _stock_wire(seriesVariant=None, priceAdjustment=None, currency=None)
+    )
+    [market] = next(
+        item for item in contributions if item.kind == "symbol-provider/2"
+    ).configuration["marketTypes"]
+    assert market["assetClass"] == "stock"
+    assert market["venues"] == ["xnas", "xnys"]
+    assert (market["seriesVariant"], market["priceAdjustment"]) == ("native", "raw")
+    assert (market["sessionVariant"], market["volumeSemantics"]) == ("regular", "shares")
+    assert market["accountModel"] == "cash"
+    assert "currency" not in market
+
+    crypto = _stock_contributions(
+        _stock_wire(
+            assetClass="crypto", venues=None, sessionVariant=None, volumeSemantics=None
+        )
+    )
+    [market] = crypto[0].configuration["marketTypes"]
+    assert market["venues"] == ["mock-stocks"]
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"assetClass": "bond"}, "assetClass is unsupported"),
+        ({"assetClass": None}, "missing=\\['assetClass'\\]"),
+        ({"venues": ["XNAS"]}, "venues must be"),
+        ({"venues": []}, "venues must contain"),
+        ({"venues": ["xnas", "xnas"]}, "venues must contain"),
+        ({"volumeSemantics": "lots"}, "volumeSemantics is unsupported"),
+        ({"accountModel": ""}, "accountModel must be"),
+        ({"accountModel": "margin"}, "accountModel is unsupported"),
+        ({"currency": "usd"}, "currency must be"),
+        ({"sessionVariant": "Regular"}, "sessionVariant must be"),
+        ({"region": "us"}, "unknown=\\['region'\\]"),
+    ],
+)
+def test_v2_market_declarations_fail_closed(changes, message) -> None:
+    with pytest.raises(CorePluginError, match=message):
+        _stock_contributions(_stock_wire(**changes))
+
+
+def test_v1_markets_cannot_declare_identity_and_versions_cannot_mix() -> None:
+    v1 = mock_exchange_provider_manifest().to_wire()
+    v1["contributions"][0]["configuration"]["marketTypes"][0]["assetClass"] = "stock"
+    with pytest.raises(CorePluginError, match="unknown=\\['assetClass'\\]"):
+        core_contributions(PluginManifest.from_wire(v1))
+
+    mixed = _stock_wire()
+    mixed["contributions"][1]["kind"] = "market-data-provider/1"
+    with pytest.raises(CorePluginError, match="one contract version"):
+        _stock_contributions(mixed)
+
+
+@_async_test
+async def test_v2_provider_refuses_a_market_on_an_unregistered_calendar() -> None:
+    runtime = PluginProviderRuntime(invoke=_StockSidecar().invoke)
+    registry = get_exchange_registry()
+    with pytest.raises(ValueError, match="unregistered trading calendars: xnys.unknown"):
+        runtime.register_plugin(_stock_contributions(_stock_wire(calendarId="xnys.unknown")))
+    assert not registry.has("mock-stocks")
+    assert runtime.registered_exchanges() == ()
+
+
+@_async_test
+async def test_v2_provider_symbols_carry_the_declared_series_identity() -> None:
+    from app.exchanges.history_identity import supports_history_identity
+
+    runtime = PluginProviderRuntime(invoke=_StockSidecar().invoke)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(_stock_contributions())
+        apple, ibm = await registry.get_plugin("mock-stocks").adapter().list_symbols("stock")
+        assert KlineSeriesIdentity(**{
+            key: getattr(apple, key) for key in AAPL_SERIES.to_dict()
+        }) == AAPL_SERIES
+        assert (ibm.symbol, ibm.venue, ibm.asset_class) == ("IBM", "xnys", "stock")
+        assert (apple.currency, apple.account_model, apple.display_name) == (
+            "USD", "cash", "Apple Inc.",
+        )
+        assert (apple.quantity_step, apple.min_quantity) == ("1", "1")
+        assert apple.to_dict()["assetClass"] == "stock"
+
+        def supported(identity: KlineSeriesIdentity, interval: str = "1m") -> bool:
+            return supports_history_identity(
+                exchange="mock-stocks", market_type="stock", interval=interval, identity=identity,
+            )
+
+        assert supported(AAPL_SERIES) and supported(AAPL_SERIES, "1d")
+        assert supported(KlineSeriesIdentity(**{**AAPL_SERIES.to_dict(), "venue": "xnys"}))
+        for changes in (
+            {"venue": "arcx"},
+            {"asset_class": "etf"},
+            {"price_adjustment": "split"},
+            {"provider_id": "twelvedata"},
+        ):
+            assert not supported(KlineSeriesIdentity(**{**AAPL_SERIES.to_dict(), **changes}))
+        assert not supported(AAPL_SERIES, "5m")
+    finally:
+        await runtime.stop()
+        registry.unregister("mock-stocks")
+
+
+@_async_test
+async def test_v1_provider_keeps_the_default_crypto_identity() -> None:
+    from app.exchanges.history_identity import supports_history_identity
+
+    runtime = PluginProviderRuntime(invoke=_MockSidecar().invoke)
+    registry = get_exchange_registry()
+    registry.unregister("mock")
+    try:
+        runtime.register_plugin(_contributions())
+        [btc, _] = await registry.get_plugin("mock").adapter().list_symbols("spot")
+        assert (btc.provider_id, btc.venue, btc.asset_class) == ("mock", "mock", "crypto")
+        assert supports_history_identity(
+            exchange="mock", market_type="spot", interval="1m",
+            identity=KlineSeriesIdentity.for_exchange("mock"),
+        )
+        assert not supports_history_identity(
+            exchange="mock", market_type="spot", interval="1m",
+            identity=KlineSeriesIdentity.for_exchange("mock", asset_class="stock"),
+        )
+    finally:
+        await runtime.stop()
+        registry.unregister("mock")
+
+
+def _drop_venue(page: dict[str, Any]) -> None:
+    page["symbols"][0].pop("venue")
+
+
+def _undeclared_venue(page: dict[str, Any]) -> None:
+    page["symbols"][0]["venue"] = "arcx"
+
+
+def _cash_margin(page: dict[str, Any]) -> None:
+    page["symbols"][0]["marginPerContract"] = "100"
+
+
+def _v1_page(page: dict[str, Any]) -> None:
+    page["schemaVersion"] = "candlescope.provider-symbols-page/1"
+    for row in page["symbols"]:
+        for key in ("venue", "displayName"):
+            row.pop(key)
+
+
+@pytest.mark.parametrize(
+    ("patch", "message"),
+    [
+        (_drop_venue, "must name their venue"),
+        (_undeclared_venue, "not declared by its market"),
+        (_cash_margin, "futures_margin markets only"),
+        (_v1_page, "schema drifted"),
+    ],
+)
+@_async_test
+async def test_v2_provider_rejects_symbol_rows_its_market_does_not_declare(patch, message) -> None:
+    runtime = PluginProviderRuntime(invoke=_StockSidecar(patch).invoke)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(_stock_contributions())
+        with pytest.raises(Exception, match=message):
+            await registry.get_plugin("mock-stocks").adapter().list_symbols("stock")
+    finally:
+        await runtime.stop()
+        registry.unregister("mock-stocks")
+
+
+@_async_test
+async def test_a_v2_stock_series_reaches_strategy_inputs_and_the_replay_archive(
+    tmp_path: Path,
+) -> None:
+    """A strategy's 1m request repairs through the provider into the stock series only."""
+    pytest.importorskip("pyarrow")
+    from types import SimpleNamespace
+
+    from app.data_engine.series_identity import identity_from_metadata
+    from app.data_preparation.bar_adapter import BarPreparationAdapter
+    from app.data_preparation.models import PreparationRequest, Requirement
+    from app.exchanges.history_identity import supports_history_identity
+    from app.replay.catalog import ReplaySeriesIdentity
+    from app.replay.history_archive import ReplayHistoryArchiveWriter, ReplayHistoryRepository
+
+    runtime = PluginProviderRuntime(invoke=_StockSidecar().invoke)
+    registry = get_exchange_registry()
+    previous_db = klines_repo.KLINES_DB_PATH
+    klines_repo.KLINES_DB_PATH = tmp_path / "candlescope.db"
+    try:
+        klines_repo.init_klines_storage()
+        runtime.register_plugin(_stock_contributions())
+        transport = TransportLayer(IngestionConfig(proxy_mode="none"))
+        engine = BackfillEngine(
+            config=BackfillConfig(fetch_batch_size=500, fetch_rate_limit_delay=0, fetch_max_retries=0),
+            storage=AsyncKlinesRepoAdapter(exchange="mock-stocks", market_type="stock"),
+            transport=transport,
+            ingestion_config=IngestionConfig(proxy_mode="none"),
+        )
+        accounting = _ProviderResponseAccounting()
+        transport._rate_limits = accounting  # type: ignore[assignment]
+        engine.fetcher._rate_limit_manager = accounting  # type: ignore[assignment]
+        repairs = []
+
+        class _EngineCoordinator:
+            async def request_and_wait(self, repair):
+                repairs.append(repair)
+                identity = identity_from_metadata(repair.exchange, repair.metadata)
+                assert supports_history_identity(
+                    exchange=repair.exchange, market_type=repair.market_type,
+                    interval=repair.interval, identity=identity,
+                )
+                report = await engine.run(
+                    repair.symbol,
+                    intervals=[repair.interval],
+                    range_start_ms=repair.start_ms,
+                    range_end_ms=repair.end_ms,
+                    metadata=repair.metadata,
+                    exchange=repair.exchange,
+                    market_type=repair.market_type,
+                )
+                assert report.status.value == "completed"
+
+        root = tmp_path / "archive"
+        replay = SimpleNamespace(
+            _repository=ReplayHistoryRepository(root),
+            settings=SimpleNamespace(replay_history_archive_dir=root, replay_history_origin_uri=None),
+        )
+        adapter = BarPreparationAdapter(
+            tmp_path / "chunks", coordinator=_EngineCoordinator(), replay_service=replay,
+        )
+        requirement = Requirement(
+            exchange="mock-stocks", market_type="stock", symbol="AAPL",
+            start_ms=SESSION_OPEN_MS, end_ms=SESSION_OPEN_MS + 5 * 60_000,
+            identity=AAPL_SERIES.to_dict(),
+        )
+        receipt, _ = await adapter.acquire(requirement, "aapl")
+        assert len(repairs) == 1
+        assert receipt["origin"] != "replay_archive"
+
+        storage = KlinesRepoAdapter(exchange="mock-stocks", market_type="stock")
+        stored = storage.query_bars(
+            "AAPL", "1m", exchange="mock-stocks", market_type="stock", series_identity=AAPL_SERIES,
+        )
+        assert [row["open_time"] for row in stored] == [
+            SESSION_OPEN_MS + minute * 60_000 for minute in range(5)
+        ]
+        # The exchange's default (crypto) series stays empty.
+        assert storage.query_bars("AAPL", "1m", exchange="mock-stocks", market_type="stock") == []
+
+        request = PreparationRequest(
+            idempotency_key="replay-mock-stock-1", consumer="REPLAY", requirements=[requirement],
+        )
+        await adapter.publish(
+            request,
+            [{"key": "aapl", "requirement": requirement.model_dump(), "receipt": receipt}],
+            "job-1",
+        )
+        manifest = ReplayHistoryArchiveWriter(root).current_manifest(
+            ReplaySeriesIdentity("mock-stocks", "stock", "AAPL"), "1m",
+        )
+        assert manifest.identity.series == AAPL_SERIES
+        again, _ = await adapter.acquire(requirement, "again")
+        assert again["origin"] == "replay_archive" and len(repairs) == 1
+    finally:
+        klines_repo.KLINES_DB_PATH = previous_db
+        await runtime.stop()
+        registry.unregister("mock-stocks")
+
+
+@_async_test
+async def test_installed_v2_stock_provider_serves_its_series_from_a_real_sidecar(
+    tmp_path: Path,
+) -> None:
+    fixture = build_mock_exchange_provider_bundle(
+        tmp_path / "bundle", manifest_path=MOCK_STOCK_PROVIDER_MANIFEST
+    )
+    root = tmp_path / "managed"
+    installer = PlatformPluginInstaller(root=root, host_version="0.4.0")
+    installed = installer.install(
+        fixture.bundle.path, expected_sha256=fixture.bundle.sha256, enabled=True,
+    )
+    assert installed.state == "active"
+    registry = get_exchange_registry()
+    platform = CorePluginPlatform(root=root, host_name="CandleScope", host_version="0.4.0")
+    await platform.start()
+    previous_db = klines_repo.KLINES_DB_PATH
+    klines_repo.KLINES_DB_PATH = tmp_path / "candlescope.db"
+    try:
+        assert platform.providers.registered_exchanges() == ("mock-stocks",)
+        catalog = platform.catalog()["plugins"][0]
+        assert {item["kind"] for item in catalog["contributions"]} == {
+            "symbol-provider/2",
+            "market-data-provider/2",
+        }
+        [apple, _] = await registry.get("mock-stocks").list_symbols("stock")
+        assert (apple.symbol, apple.venue, apple.asset_class) == ("AAPL", "xnas", "stock")
+
+        klines_repo.init_klines_storage()
+        transport = TransportLayer(IngestionConfig(proxy_mode="none"))
+        backfill = BackfillEngine(
+            config=BackfillConfig(fetch_batch_size=500, fetch_rate_limit_delay=0, fetch_max_retries=0),
+            storage=AsyncKlinesRepoAdapter(exchange="mock-stocks", market_type="stock"),
+            transport=transport,
+            ingestion_config=IngestionConfig(proxy_mode="none"),
+        )
+        accounting = _ProviderResponseAccounting()
+        transport._rate_limits = accounting  # type: ignore[assignment]
+        backfill.fetcher._rate_limit_manager = accounting  # type: ignore[assignment]
+        report = await backfill.run(
+            "AAPL",
+            intervals=["1d"],
+            range_start_ms=MONDAY_MS,
+            range_end_ms=MONDAY_MS + 6 * 86_400_000,
+            metadata={"series_identity": AAPL_SERIES.to_dict()},
+            exchange="mock-stocks",
+            market_type="stock",
+        )
+        assert report.status.value == "completed"
+        stored = KlinesRepoAdapter(exchange="mock-stocks", market_type="stock").query_bars(
+            "AAPL", "1d", exchange="mock-stocks", market_type="stock", series_identity=AAPL_SERIES,
+        )
+        # Monday to Friday; the weekend has no bars.
+        assert [row["open_time"] for row in stored] == [
+            MONDAY_MS + day * 86_400_000 for day in range(5)
+        ]
+    finally:
+        klines_repo.KLINES_DB_PATH = previous_db
+        await platform.stop()
+        registry.unregister("mock-stocks")
