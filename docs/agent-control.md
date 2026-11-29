@@ -12,7 +12,7 @@
 
 插件安装信任、权限授予和 Python TRUSTED_LOCAL 确认额外需要 `--control-trust`；实盘控制额外需要 `--control-live`。它们只设置本次进程可授予的上限，仍必须在设置中显式开启工作流控制；普通控制不包含这些权限。启动参数不能代替插件声明、后端授权、确认哈希/令牌、订单预览、有效期和风险检查。
 
-启用后，连接文件位于 Electron userData 的 `control/connection.json`：安装包为 `CandleScope Replay`，源码开发为 `CandleScope`。CLI 不带 `--connection` 时在这两个目录中取较新的连接文件；设置页复制的配置总是带 `--connection`。Windows 目录 ACL 限制到当前用户，Unix 目录 0700、文件 0600。撤销、切换模式及退出会关闭两类连接，并移除本实例的工作流凭据；重启不恢复授权。适配器配置不含 token，不会静默跨授权会话重连。
+启用后，连接文件位于 Electron userData 的 `control/connection.json`：安装包为 `CandleScope Replay`，源码开发为 `CandleScope`。CLI 不带 `--connection` 时先试这两个目录中较新的连接文件，连不上（例如应用崩溃后留下的旧文件）再试另一个；设置页复制的配置总是带 `--connection`。Windows 目录 ACL 限制到当前用户，Unix 目录 0700、文件 0600。撤销、切换模式及退出会关闭两类连接，并移除本实例的工作流凭据；重启不恢复授权。适配器配置不含 token，不会静默跨授权会话重连。
 
 已提交的命令可能在撤销前已开始执行；断连不代表它已回滚。遇到不确定结果，应在新授权后重新查询领域状态，不能盲目重放。渲染回执绑定授权实例，旧会话的迟到回执不能完成新会话的同名请求。
 

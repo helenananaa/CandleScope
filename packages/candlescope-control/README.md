@@ -20,7 +20,7 @@ node cli.mjs download --window main-window --id FILE_REF --out report.json
 node cli.mjs mcp
 ```
 
-The configuration copied from Settings > AI MCP always passes `--connection`. Without it, the CLI reads `control/connection.json` from the desktop profile: `CandleScope Replay` for the installed app, or `CandleScope` for source development, under `~/Library/Application Support` on macOS, `%APPDATA%` on Windows and `$XDG_CONFIG_HOME` (default `~/.config`) on Linux. When both profiles have a connection file, the newer one wins. `CANDLESCOPE_CONTROL_FILE` selects a file and `CANDLESCOPE_DESKTOP_USER_DATA` selects a profile folder instead. The connection file contains a credential: do not copy it into prompts, logs, repositories or MCP configuration.
+The configuration copied from Settings > AI MCP always passes `--connection`. Without it, the CLI reads `control/connection.json` from the desktop profile: `CandleScope Replay` for the installed app, or `CandleScope` for source development, under `~/Library/Application Support` on macOS, `%APPDATA%` on Windows and `$XDG_CONFIG_HOME` (default `~/.config`) on Linux. When both profiles have a connection file, the CLI tries the newer one first and uses the other if that app does not answer, for example after a crash left its file behind. `CANDLESCOPE_CONTROL_FILE` selects a file and `CANDLESCOPE_DESKTOP_USER_DATA` selects a profile folder instead; like `--connection`, they are the only file tried. The connection file contains a credential: do not copy it into prompts, logs, repositories or MCP configuration.
 
 ```powershell
 npm test
