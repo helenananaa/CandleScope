@@ -223,6 +223,9 @@ class BackfillHistoryPlanner:
                     calendar = self._history_service.calendars.get(plan.calendar_id)
                 return calendar
             context = resolved
+        explicit = getattr(context, "calendar", None)
+        if isinstance(explicit, TradingCalendar):
+            return explicit
         availability = self.availability(context)
         if availability is None:
             if self._history_policy_resolver is not None:
