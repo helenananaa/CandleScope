@@ -499,6 +499,35 @@ The packaged `candlescope-mock-exchange-provider` executable and
 `platform_v2.examples.mock_exchange_provider` module form the deterministic
 reference implementation.
 
+### Contract v2 providers
+
+`symbol-provider/2` and `market-data-provider/2` pair the same way, and one
+exchange ID cannot mix contract versions. Version 1 series keep the exchange's
+default crypto identity. A version 2 market adds its series identity to the v1
+market fields:
+
+- `assetClass` (required): `crypto`, `stock`, `etf`, `forex`, `index`,
+  `commodity`, or `futures`;
+- `venues`: up to 64 lowercase venue IDs (default: the exchange ID);
+- `currency` and `accountModel` (`cash`, `crypto_linear`, `crypto_inverse`,
+  `futures_margin`), both optional;
+- `seriesVariant`, `priceAdjustment`, `sessionVariant` (lowercase IDs), and
+  `volumeSemantics` (`base_asset`, `shares`, `contract_count`, `unavailable`).
+  Omitted values take the Host's series defaults.
+
+The Host refuses to load a v2 provider whose market names a trading calendar it
+has not registered. A v2 symbol contribution answers `symbols.list` with
+`candlescope.provider-symbols-page/2`, whose rows may add `venue`, `currency`,
+`displayName`, and `marginPerContract`. A row's venue must be one its market
+declares, and is required when the market declares several.
+`marginPerContract` belongs to `futures_margin` markets. Each symbol has one
+series identity, so history and stream descriptors are unchanged; publish an
+adjusted or extended-hours variant as a separate market. The Host refuses a
+K-line history read or stream open that names any other series for the symbol.
+Market and `barBasis` calendars must both be registered. The data plane stays
+`candlescope.stream/1`. `platform_v2.examples.mock_fx_provider` is the
+reference v2 provider: synthetic FX bars on the Host's weekday calendar.
+
 ## Phase 11A Paper-only accounts and orders
 
 A Paper broker declares one paired `account-provider/1` and `order-executor/1`

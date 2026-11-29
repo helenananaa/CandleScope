@@ -9,6 +9,8 @@ from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
 from candlescope_plugin_sdk.platform_v2 import (
+    PROVIDER_SYMBOLS_PAGE_V1,
+    PROVIDER_SYMBOLS_PAGE_V2,
     ProviderHistoryRequest,
     ProviderStreamDescriptor,
     ProviderSymbolsRequest,
@@ -23,7 +25,9 @@ from app.data_engine.ingestion.models import (
     StreamType,
     TransportRequest,
 )
+from app.data_engine.history.calendar import get_history_calendar_registry
 from app.data_engine.market_data import DeliveryClass, MarketChannel, TransportMode
+from app.data_engine.series_identity import KlineSeriesIdentity
 from app.exchanges import (
     ExchangeCapabilities,
     ExchangeMarket,
@@ -40,6 +44,7 @@ from app.exchanges import (
     get_exchange_registry,
 )
 from app.exchanges.plugin import DefaultSymbolNormalizer
+from app.plugin_core_v2.contracts import MARKET_PROVIDER_KINDS, SYMBOL_PROVIDER_KINDS
 
 from .normalizer import ProviderNormalizer
 from .session import ProviderStreamSession
@@ -131,10 +136,16 @@ class ProviderExchangePlugin:
         self.id = self._symbol_config["exchange"]
         self.name = self._symbol_config["displayName"]
         self.plugin_id = symbol_contribution.plugin_id
+        # v1 markets are crypto series on the exchange's default identity; a v2
+        # market declares its own (ADR-DATA-002 D6a).
+        self._contract_version = SYMBOL_PROVIDER_KINDS[symbol_contribution.kind]
+        self._markets = {item["id"]: item for item in self._symbol_config["marketTypes"]}
         self._protocol = _ProviderProtocol()
         self._symbol_normalizer = DefaultSymbolNormalizer()
         self._sessions: weakref.WeakSet[ProviderStreamSession] = weakref.WeakSet()
         self._symbol_pages: dict[str, tuple[float, tuple[dict[str, Any], ...]]] = {}
+        # v2 multi-venue markets: symbol -> venue, refreshed with each catalog page set.
+        self._symbol_venues: dict[str, dict[str, str]] = {}
         self._symbol_locks = {
             item["id"]: asyncio.Lock() for item in self._symbol_config["marketTypes"]
         }
@@ -221,6 +232,11 @@ class ProviderExchangePlugin:
             )
             frozen_rows = tuple(dict(item) for item in rows)
             self._symbol_pages[market_type] = (expires_at, frozen_rows)
+            if self._contract_version == 2:
+                default_venue = self._markets[market_type]["venues"][0]
+                self._symbol_venues[market_type] = {
+                    item["symbol"]: item.get("venue", default_venue) for item in frozen_rows
+                }
             return [self._symbol_info(item) for item in frozen_rows]
 
     def _cached_symbol_page(
@@ -258,8 +274,15 @@ class ProviderExchangePlugin:
                 expected_exchange=self.id,
                 expected_market_type=market_type,
                 max_rows=page_size,
+                expected_schema=(
+                    PROVIDER_SYMBOLS_PAGE_V2
+                    if self._contract_version == 2
+                    else PROVIDER_SYMBOLS_PAGE_V1
+                ),
             )
             page_rows = page["symbols"]
+            if self._contract_version == 2:
+                self._check_v2_symbol_rows(market_type, page_rows)
             if rows and page_rows and page_rows[0]["symbol"] <= rows[-1]["symbol"]:
                 raise ValueError("provider symbol pages are not globally ordered")
             rows.extend(page_rows)
@@ -279,9 +302,100 @@ class ProviderExchangePlugin:
             raise ValueError("provider symbol pagination exceeded the Host page budget")
         return rows
 
+    def _check_v2_symbol_rows(
+        self, market_type: str, rows: list[dict[str, Any]]
+    ) -> None:
+        market = self._markets[market_type]
+        venues = market["venues"]
+        for row in rows:
+            venue = row.get("venue")
+            if venue is None and len(venues) > 1:
+                raise ValueError(
+                    "provider symbols must name their venue in a market with several venues"
+                )
+            if venue is not None and venue not in venues:
+                raise ValueError("provider symbol venue is not declared by its market")
+            if "marginPerContract" in row and market.get("accountModel") != "futures_margin":
+                raise ValueError("marginPerContract belongs to futures_margin markets only")
+
+    def _market_identity(self, market: dict[str, Any], venue: str) -> KlineSeriesIdentity:
+        return KlineSeriesIdentity(
+            provider_id=self.id,
+            venue=venue,
+            asset_class=market["assetClass"],
+            series_variant=market["seriesVariant"],
+            price_adjustment=market["priceAdjustment"],
+            session_variant=market["sessionVariant"],
+            volume_semantics=market["volumeSemantics"],
+        )
+
+    async def _symbol_series(self, market_type: str, symbol: str) -> KlineSeriesIdentity:
+        """The one series a v2 provider symbol belongs to."""
+        market = self._markets[market_type]
+        venues = market["venues"]
+        if len(venues) == 1:
+            return self._market_identity(market, venues[0])
+        if self._cached_symbol_page(market_type) is None:
+            # Refreshes the venue index, which is read even if that catalog
+            # expires before this lookup.
+            await self._list_market_symbols(market_type)
+        normalized = self._symbol_normalizer.normalize(symbol, market_type)
+        venue = self._symbol_venues.get(market_type, {}).get(normalized)
+        if venue is None:
+            raise KeyError(f"provider does not list {market_type}:{normalized}")
+        return self._market_identity(market, venue)
+
+    async def _require_symbol_series(self, descriptor: StreamDescriptor) -> None:
+        """Refuse a v2 K-line request for any series but the symbol's own.
+
+        The provider answers by symbol alone, so bars fetched for another
+        venue, or for the exchange's default identity, would be stored as a
+        second copy of the same series. Such a request fails like any failing
+        source; symbol rows carry the right identity, so only a caller that
+        omits or misnames it gets here.
+        """
+        if self._contract_version != 2 or descriptor.stream_type != StreamType.KLINE:
+            return
+        expected = await self._symbol_series(descriptor.market_type, descriptor.symbol)
+        requested = descriptor.series_identity or KlineSeriesIdentity.for_exchange(self.id)
+        if requested != expected:
+            raise ValueError(
+                f"{descriptor.symbol} is served as series {expected.storage_values}, "
+                f"not {requested.storage_values}"
+            )
+
+    def supports_history_identity(
+        self,
+        *,
+        market_type: str,
+        interval: str,
+        identity: KlineSeriesIdentity,
+    ) -> bool:
+        """Accept a series a v2 market declares; v1 serves only the default one.
+
+        This check has no symbol, so it admits any declared venue; history and
+        stream requests check the symbol's own venue before they reach the
+        provider.
+        """
+        market = self._markets.get(market_type)
+        if self._contract_version != 2 or market is None:
+            return False
+        if identity.venue not in market["venues"]:
+            return False
+        if identity != self._market_identity(market, identity.venue):
+            return False
+        return any(
+            channel["kind"] == "kline"
+            and channel["history"]
+            and market_type in channel["marketTypes"]
+            and interval in channel["intervals"]
+            for channel in self._market_config["channels"]
+        )
+
     async def fetch_history(self, req: TransportRequest) -> list[RawMessage]:
         provider_descriptor = self._provider_descriptor(req.descriptor)
         channel = self._channel_for(req.descriptor, require_history=True)
+        await self._require_symbol_series(req.descriptor)
         limit = min(int(req.limit), int(channel["maxPageSize"]))
         request = ProviderHistoryRequest(
             descriptor=provider_descriptor,
@@ -327,14 +441,20 @@ class ProviderExchangePlugin:
     ) -> ProviderStreamSession:
         channel = self._channel_for(descriptor, require_realtime=True)
         provider_descriptor = self._provider_descriptor(descriptor)
+
+        async def invoke(payload: dict[str, Any]) -> dict[str, Any]:
+            if payload.get("operation") == "stream.open":
+                await self._require_symbol_series(descriptor)
+            return await self._invoke_market(
+                channel, payload, market_type=descriptor.market_type
+            )
+
         session = ProviderStreamSession(
             config=config,
             descriptor=descriptor,
             provider_descriptor=provider_descriptor,
             channel_configuration=channel,
-            invoke=lambda payload: self._invoke_market(
-                channel, payload, market_type=descriptor.market_type
-            ),
+            invoke=invoke,
         )
         self._sessions.add(session)
         return session
@@ -346,6 +466,7 @@ class ProviderExchangePlugin:
         )
         self._sessions.clear()
         self._symbol_pages.clear()
+        self._symbol_venues.clear()
 
     async def _invoke_market(
         self,
@@ -545,8 +666,18 @@ class ProviderExchangePlugin:
             channels=channels,
         )
 
-    @staticmethod
-    def _symbol_info(item: dict[str, Any]) -> SymbolInfo:
+    def _symbol_info(self, item: dict[str, Any]) -> SymbolInfo:
+        declared: dict[str, Any] = {}
+        market = self._markets.get(item["marketType"])
+        if self._contract_version == 2 and market is not None:
+            identity = self._market_identity(market, item.get("venue", market["venues"][0]))
+            declared = {
+                **identity.to_dict(),
+                "display_name": item.get("displayName", ""),
+                "currency": item.get("currency", market.get("currency", "")),
+                "account_model": market.get("accountModel", ""),
+                "margin_per_contract": item.get("marginPerContract", ""),
+            }
         return SymbolInfo(
             symbol=item["symbol"],
             base_asset=item["baseAsset"],
@@ -568,6 +699,7 @@ class ProviderExchangePlugin:
             min_quantity=item.get("minQuantity", ""),
             quantity_origin=item.get("quantityOrigin", ""),
             quantity_rule_model=item.get("quantityRuleModel", ""),
+            **declared,
         )
 
     # Legacy adapter facade. Provider transport dispatch never calls these URLs.
@@ -629,12 +761,12 @@ class PluginProviderRuntime:
         symbols = {
             item.configuration["exchange"]: item
             for item in values
-            if item.kind == "symbol-provider/1"
+            if item.kind in SYMBOL_PROVIDER_KINDS
         }
         markets = {
             item.configuration["exchange"]: item
             for item in values
-            if item.kind == "market-data-provider/1"
+            if item.kind in MARKET_PROVIDER_KINDS
         }
         if not symbols and not markets:
             return
@@ -647,6 +779,30 @@ class PluginProviderRuntime:
             raise ValueError(
                 "provider exchange IDs collide with registered exchanges: "
                 + ", ".join(collisions)
+            )
+        # A v2 market's calendars, its own and any bar basis override, must
+        # exist before its series can be planned; builtin plugins register
+        # theirs during the bootstrap above.
+        calendars = get_history_calendar_registry()
+        declared = {
+            market["calendarId"]
+            for item in symbols.values()
+            if SYMBOL_PROVIDER_KINDS[item.kind] == 2
+            for market in item.configuration["marketTypes"]
+        } | {
+            channel["barBasis"]["calendarId"]
+            for item in markets.values()
+            if MARKET_PROVIDER_KINDS[item.kind] == 2
+            for channel in item.configuration["channels"]
+            if "calendarId" in channel.get("barBasis", {})
+        }
+        unknown = sorted(
+            calendar_id for calendar_id in declared if calendars.get(calendar_id) is None
+        )
+        if unknown:
+            raise ValueError(
+                "provider markets name unregistered trading calendars: "
+                + ", ".join(unknown)
             )
         providers = tuple(
             ProviderExchangePlugin(

@@ -83,7 +83,7 @@ export function localizePluginContribution(
       },
     };
   }
-  if (contribution.kind === "symbol-provider/1") {
+  if (contribution.kind === "symbol-provider/1" || contribution.kind === "symbol-provider/2") {
     return {
       ...contribution,
       title,

@@ -317,6 +317,81 @@ Binance 品种键规范化和 `i18n/t.ts` 的显示名属于命名，不是功�
 | 写脚本 | Python 模板实现 `symbols`、`history`、可选 `stream`，加一份声明清单 | 从文件夹热加载开发；用 `packages/plugin-conformance` 做一致性检查；分页循环、限流、重连、缺口由宿主负责 |
 | 填 key | 内置来源在设置页填 key | §8 |
 
+### 7.5 D6 的拆分与 D6a 的契约
+
+D6 拆成五步（2026-11-30）。1.2 的插件层合并等 #351，不在 D6 里做。
+
+- **D6a 契约 v2 的声明和宿主适配。** 内容见下文。
+- **D6b 凭据和额度。** `credentials`（按声明注入请求头、查询参数）和 `quotas` 加到 `market-data-provider/2`。
+  沙箱 provider 只拿到凭据句柄，联网走宿主代理的 HTTPS（Q6）。凭据库沿用 D4。
+- **D6c CCXT 连接器。** 按 §7.3 拆出边界，加版本检查：宿主声明能接受的版本范围和必需 schema，不满足就拒绝加载。
+- **D6d 本地 provider。** 导入的 CSV/Parquet 由一个本地 provider 提供，产出和其他来源一样的 SeriesRef（§7.4）。
+  #169/#170 里本地导入 K 线的部分由 D6d 负责。#170 的指标结果持久化不在 D6。
+- **D6e 逐笔和报价通道。** `trade`、`quote` 实时通道由宿主聚合成 K 线（`candlescope.stream/2`），
+  同时加通道的 `realtimeSourceQuality` 和 `delaySeconds`（§6）。
+
+顺序：D6a → D6b → D7 Alpaca → D6c → D6d → D6e。
+
+**D6a 的决定。** §7.1 的示例以这里为准。
+
+- 新增 `symbol-provider/2` 和 `market-data-provider/2`，必须成对。一个交易所 ID 的两个 contribution
+  版本必须相同，不能 v1、v2 混用。v1 manifest 不变，仍按默认加密身份处理。
+- 市场只在 `symbol-provider/2` 的 `marketTypes` 里声明一次。v1 已经在这里声明 `calendarId`，
+  所以 market-data 不再另列 `markets`。每个市场在 v1 字段上增加：
+  - `assetClass`（必填）：`crypto`、`stock`、`etf`、`forex`、`index`、`commodity`、`futures`。
+  - `venues`（可选，1–64 个小写 ID，默认只有交易所 ID）：这个市场的品种能在哪些交易场所。
+  - `currency`（可选）：大写币种代码，品种行可以覆盖。
+  - `accountModel`（可选）：取值同 `SymbolInfo.account_model`（`cash`、`crypto_linear`、
+    `crypto_inverse`、`futures_margin`）。
+  - `seriesVariant`、`priceAdjustment`、`sessionVariant`（可选，小写 ID），以及 `volumeSemantics`
+    （可选：`base_asset`、`shares`、`contract_count`、`unavailable`）。不填时取 SeriesRef 的默认值。
+- 宿主注册 v2 provider 时检查市场的 `calendarId` 和通道 `barBasis` 里的 `calendarId` 都已注册，
+  没注册就拒绝加载，不等到回补时才报错。v1 不加这条检查。
+- `symbols.list` 返回 `candlescope.provider-symbols-page/2`。品种行比 v1 多四个可选字段：
+  - `venue`：必须在所属市场的 `venues` 里。市场声明了多个 venue 时必填。
+  - `currency`。
+  - `displayName`。
+  - `marginPerContract`：只用于 `futures_margin` 市场。
+
+  v1 provider 返回 page/2，或 v2 provider 返回 page/1，都拒绝。
+- 序列身份：`provider_id` 是交易所 ID，`venue` 来自品种行，其余维度来自市场声明。
+  一个（市场，品种）只对应一个身份，所以 `history.read` 和 `stream.open` 的 descriptor 不变。
+  同一品种的复权、盘前盘后等变体，按不同市场声明。
+- 宿主把身份、币种、账户模型和每手保证金写进 `SymbolInfo`。`supports_history_identity` 只接受和声明一致的身份：
+  - `provider_id` 是交易所 ID。
+  - `venue` 在市场的 `venues` 里。
+  - 其余维度和市场声明相同。
+  - 周期在这个市场的历史 K 线通道里。
+- 这项检查不知道品种，所以只能核对市场声明的 venue。K 线的 `history.read` 和 `stream.open` 发出前，
+  宿主再核对一次：请求的身份必须正好是这个品种自己的身份，否则拒绝。
+  原因是 provider 只按品种回数据：如果按别的 venue 或交易所默认身份请求，同一份数据会存成第二条序列。
+  - 被拒的请求和其他出错的来源一样：回补失败，实时流按原样重试，不会存下数据。
+  - 品种行带着正确的身份，所以只有不带身份或带错身份的调用方才会被拒。
+  - 回补排队时不提前拦这类请求，因为默认身份的读取路径（日历解析、最新 K 线）也用同一个检查，
+    提前拦会影响已存数据的读取。
+  - 多 venue 市场按品种目录建 venue 索引，目录缓存有效期内不重复拉目录。
+- 数据面仍是 `candlescope.stream/1`，`candlescope.stream/2` 随 D6e。
+- 按品种覆盖日历（§4.1）还没做，和 D2d2 一起推迟。
+- 参考实现：SDK 示例 `mock_fx_provider`，合成外汇（EURUSD、USDJPY），有 1m 和 1d，
+  用已注册的工作日日历 `twelvedata.weekday.24x5.utc`（周一到周五全天，UTC）。
+  - 选外汇是因为 mock 的 K 线能和这个日历完全对上。
+  - 美股的 NYSE 日历有节假日和提前收盘，mock 要对上就得自己实现一遍交易所规则。
+  - 这两个日历 ID 都挂在 Twelve Data 名下。D7 Alpaca 需要时，再给宿主加自己的 ID。
+
+D6a 改动的插件层文件（为 #351 的合并列出）：
+
+- `backend/app/plugin_core_v2/`：`contracts.py`、`README_zh.md`
+- `backend/app/plugin_provider_v2/`：`runtime.py`
+- `packages/candlescope-plugin-sdk/`：
+  - `src/candlescope_plugin_sdk/platform_v2/`：`provider.py`、`__init__.py`
+  - 新增：`examples/mock_fx_provider.py`、`examples/mock-fx-provider.manifest.json`
+  - `docs/protocol-v2.md`、`tests/test_platform_v2_market_provider.py`
+- `frontend/src/features/plugins/`：
+  - `pluginPlatformParsers.ts`、`pluginPlatformTypes.ts`、`pluginRegistries.ts`
+  - `pluginLocalization.ts`、`PluginManagementSections.tsx`、`PluginDetail.tsx`
+  - `__tests__/pluginPlatformParsers.test.ts`
+- 测试：`backend/tests/test_plugin_provider_v2.py`、`backend/tests/plugin_platform_bundle_testkit.py`
+
 ## 8. 凭据
 
 - 把 `readonly_accounts/credentials.py` 的 Keychain 存储泛化成**宿主凭据库**，按 provider 和字段分记录；
@@ -373,7 +448,7 @@ Binance 品种键规范化和 `i18n/t.ts` 的显示名属于命名，不是功�
 | D3 | 1.1 | §5 的名字判断全部改成能力（D3a 逐笔成交归档；D3b 回放训练；D3c 策略；D3d 高级行情） | 对 Binance/OKX 行为不变；无该能力的来源明确提示不支持 |
 | D4 | 1.1 | 宿主凭据库 + 设置页「数据源」；Twelve Data key 迁到界面 | 不设环境变量即可使用 Twelve Data；macOS 和 Windows 都能用 |
 | D5 | 1.1 | 模拟账户：现金股票、期货每手保证金、休市不成交和开盘跳空（D5a 休市和跳空；D5b 账户模型来自品种；D5c 现金股票；D5d 期货每手保证金） | 美股和期货品种在练习账户里能开平仓，财务结果有测试 |
-| D6 | 1.2 | 契约 v2 + 宿主侧适配；本地 provider（与 #169 合并）；网关凭据注入；CCXT 连接器拆边界并做版本检查 | mock provider v2 产出非加密身份序列，进入策略和回放；v1 manifest 仍可用 |
+| D6 | 1.2 | 契约 v2 + 宿主侧适配；本地 provider（与 #169 合并）；网关凭据注入；CCXT 连接器拆边界并做版本检查（拆成 D6a–D6e，见 §7.5） | mock provider v2 产出非加密身份序列，进入策略和回放；v1 manifest 仍可用 |
 | D7 | 1.2 | Alpaca provider：IEX 实时分钟 K 线，收盘后用 SIP 历史修正为 final | 美股盘中实时 K 线；修正后序列与 REST 历史一致 |
 | D8 | 1.2 之后 | 天勤 provider；单月合约与连续合约（换月规则） | 国内期货 au/sc 主连可用于策略和回放 |
 

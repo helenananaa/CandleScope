@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 2,
+  "plugin": {
+    "id": "candlescope.mock-fx-provider",
+    "name": "Mock FX Provider",
+    "version": "0.1.0",
+    "publisher": "candlescope",
+    "license": "GPL-3.0-only",
+    "engines": {
+      "candlescope": ">=0.4.0 <0.5.0"
+    }
+  },
+  "backend": {
+    "entrypoints": [
+      {
+        "id": "main",
+        "pythonModule": "candlescope_plugin_sdk.platform_v2.examples.mock_fx_provider",
+        "resourceProfile": "service",
+        "activationEvents": [
+          "onMarketSubscription"
+        ]
+      }
+    ]
+  },
+  "contributions": [
+    {
+      "id": "symbols",
+      "kind": "symbol-provider/2",
+      "title": "Mock FX Symbols",
+      "entrypoint": "main",
+      "configuration": {
+        "exchange": "mock-fx",
+        "displayName": "Mock FX",
+        "marketTypes": [
+          {
+            "id": "forex",
+            "productType": "forex",
+            "label": "Mock FX",
+            "calendarId": "twelvedata.weekday.24x5.utc",
+            "timezone": "UTC",
+            "assetClass": "forex",
+            "venues": [
+              "mock-ecn",
+              "mock-otc"
+            ],
+            "currency": "USD",
+            "accountModel": "cash",
+            "seriesVariant": "ohlcv",
+            "sessionVariant": "continuous_24x5",
+            "volumeSemantics": "base_asset"
+          }
+        ],
+        "maxPageSize": 100,
+        "cacheTtlSeconds": 30
+      }
+    },
+    {
+      "id": "market-data",
+      "kind": "market-data-provider/2",
+      "title": "Mock FX Bars",
+      "entrypoint": "main",
+      "configuration": {
+        "exchange": "mock-fx",
+        "dataPlane": "candlescope.stream/1",
+        "channels": [
+          {
+            "kind": "kline",
+            "marketTypes": [
+              "forex"
+            ],
+            "history": true,
+            "realtime": false,
+            "intervals": [
+              "1m",
+              "1d"
+            ],
+            "delivery": "append",
+            "finality": "explicit",
+            "corrections": false,
+            "maxPageSize": 500,
+            "maxBatch": 32,
+            "pollIntervalMs": 1000,
+            "ratePerMinute": 600,
+            "maxConcurrent": 2,
+            "barBasis": {
+              "schemaVersion": 1,
+              "intervals": {
+                "1m": "1m",
+                "1d": "1d"
+              }
+            }
+          }
+        ],
+        "sourceQuality": {
+          "quality": "synthetic",
+          "finality": "explicit",
+          "timestamp": "provider"
+        }
+      }
+    }
+  ],
+  "permissions": {
+    "required": [],
+    "optional": []
+  },
+  "probes": []
+}

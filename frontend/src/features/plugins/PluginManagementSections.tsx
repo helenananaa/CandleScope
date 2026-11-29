@@ -53,7 +53,7 @@ export function ProviderRows({ providers }: { providers: PluginProviderContribut
       <p>{t("plugin.host.providersHint")}</p>
       <div className="plugin-provider-list">
         {providers.map((provider) => {
-          if (provider.kind === "symbol-provider/1") {
+          if (provider.kind === "symbol-provider/1" || provider.kind === "symbol-provider/2") {
             const config = provider.configuration;
             return (
               <article key={provider.id} data-plugin-provider-exchange={config.exchange}>
