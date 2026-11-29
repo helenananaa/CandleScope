@@ -462,6 +462,7 @@ export const en = {
   "replay.documentDescription": "CandleScope candlestick replay training",
   "research.drawer.title": "Data source",
   "research.source.none": "No data selected",
+  "research.native.aShareRules": "Pine runs use the account the script declares, without A-share rules (100-share lots, T+1, stamp duty). Python and builtin strategies run with them.",
   "research.source.openLibrary": "Open local library",
   "research.source.offlineLiveUnavailable": "Live market data is unavailable in the offline runtime",
   "research.source.currentChart": "Current chart",

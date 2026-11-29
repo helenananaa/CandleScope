@@ -167,6 +167,7 @@ export const de = {
   "replay.documentDescription": "CandleScope-Kerzen-Replay-Training",
   "research.drawer.title": "Datenquelle",
   "research.source.none": "Keine Daten ausgewählt",
+  "research.native.aShareRules": "Pine-Läufe nutzen das Konto, das das Skript deklariert, ohne A-Aktien-Regeln (Lose zu 100 Aktien, T+1, Stempelsteuer). Python- und integrierte Strategien laufen mit ihnen.",
   "research.source.openLibrary": "Lokale Bibliothek öffnen",
   "research.source.offlineLiveUnavailable": "Livedaten sind in der Offline-Laufzeit nicht verfügbar",
   "research.source.currentChart": "Aktueller Chart",

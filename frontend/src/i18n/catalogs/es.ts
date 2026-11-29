@@ -171,6 +171,7 @@ export const es = {
   "replay.documentDescription": "Entrenamiento de reproducción de velas de CandleScope",
   "research.drawer.title": "Fuente de datos",
   "research.source.none": "Ningún dato seleccionado",
+  "research.native.aShareRules": "Las ejecuciones de Pine usan la cuenta que declara el script, sin las reglas de acciones A (lotes de 100 acciones, T+1, impuesto de timbre). Las estrategias de Python e integradas sí las aplican.",
   "research.source.openLibrary": "Abrir biblioteca local",
   "research.source.offlineLiveUnavailable": "Los datos de mercado en vivo no están disponibles en el entorno sin conexión",
   "research.source.currentChart": "Gráfico actual",

@@ -168,6 +168,7 @@ export const ms = {
   "replay.documentDescription": "Latihan main semula lilin CandleScope",
   "research.drawer.title": "Sumber data",
   "research.source.none": "Tiada data dipilih",
+  "research.native.aShareRules": "Larian Pine menggunakan akaun yang diisytiharkan oleh skrip, tanpa peraturan saham A (lot 100 saham, T+1, duti setem). Strategi Python dan terbina dalam berjalan dengannya.",
   "research.source.openLibrary": "Buka pustaka setempat",
   "research.source.offlineLiveUnavailable": "Data pasaran langsung tidak tersedia dalam runtime luar talian",
   "research.source.currentChart": "Carta semasa",

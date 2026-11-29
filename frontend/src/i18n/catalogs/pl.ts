@@ -167,6 +167,7 @@ export const pl = {
   "replay.documentDescription": "Trening odtwarzania świec CandleScope",
   "research.drawer.title": "Źródło danych",
   "research.source.none": "Nie wybrano danych",
+  "research.native.aShareRules": "Uruchomienia Pine używają konta zadeklarowanego przez skrypt, bez zasad akcji A (loty po 100 akcji, T+1, opłata skarbowa). Strategie Python i wbudowane je stosują.",
   "research.source.openLibrary": "Otwórz bibliotekę lokalną",
   "research.source.offlineLiveUnavailable": "Dane rynkowe na żywo są niedostępne w środowisku offline",
   "research.source.currentChart": "Bieżący wykres",

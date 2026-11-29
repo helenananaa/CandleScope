@@ -17,6 +17,7 @@ from app.data_engine.storage.raw_trade_archive import (
     RawAggTradeCursor,
     RawAggTradeDatasetRef,
 )
+from app.data_engine.history.exchange_date_calendar import CN_A_SHARE_DAILY_CALENDAR_ID
 from app.data_engine.history.expected_bars import FIXED_UTC_CALENDAR_ID, calendar_by_id, follows
 from app.data_engine.interval_policy import parse_interval_spec
 from app.local_data.service import LocalDatasetError, LocalDatasetService
@@ -911,6 +912,9 @@ class BacktestWorker:
                     source="local_immutable",
                     retention_policy="user_local",
                 )
+                if config.get("market_rules") is not None and ref.calendar_id != CN_A_SHARE_DAILY_CALENDAR_ID:
+                    # ADR-DATA-002 D2h: the rules date fills by the calendar's UTC session labels.
+                    raise BacktestError("FIDELITY_UNSUPPORTED", "A-share market rules need a dataset on the A-share calendar")
                 snapshot = self.pinned_bar_snapshots.open(ref)
                 market_events = (
                     tuple(snapshot.events)

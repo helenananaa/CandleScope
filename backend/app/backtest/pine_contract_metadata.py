@@ -73,7 +73,9 @@ def configure_legacy_account(kernel, wire):
     if wire.get("account_model") == "SPOT_CASH_V1" and multiplier != 1:
         raise BacktestError("FIDELITY_UNSUPPORTED", "spot cash accounting requires unit pointValue")
     kernel.account.multiplier = multiplier
-    if metadata.get("quantityStep") is not None:
+    if getattr(kernel, "market_rules", None) is not None:
+        pass  # ADR-DATA-002 D2h: the market's 100-share lot, not the chart's step.
+    elif metadata.get("quantityStep") is not None:
         kernel.account.step = Decimal(metadata["quantityStep"])
     elif metadata.get("quantityPrecision") is not None:
         kernel.account.step = Decimal(1).scaleb(-metadata["quantityPrecision"])

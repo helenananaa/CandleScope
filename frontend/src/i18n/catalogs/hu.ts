@@ -168,6 +168,7 @@ export const hu = {
   "replay.documentDescription": "CandleScope gyertyavisszajátszásos gyakorlás",
   "research.drawer.title": "Adatforrás",
   "research.source.none": "Nincs kiválasztott adat",
+  "research.native.aShareRules": "A Pine-futtatások a szkript által megadott számlát használják, A-részvény szabályok (100 darabos lotok, T+1, bélyegilleték) nélkül. A Python- és beépített stratégiák ezekkel futnak.",
   "research.source.openLibrary": "Helyi könyvtár megnyitása",
   "research.source.offlineLiveUnavailable": "Élő piaci adatok nem érhetők el az offline futási környezetben",
   "research.source.currentChart": "Jelenlegi grafikon",

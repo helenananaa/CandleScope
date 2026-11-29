@@ -207,3 +207,72 @@ def test_an_imported_a_share_run_trades_lots_and_pays_a_share_costs(tmp_path: Pa
         assert qty % 100 == 0
     assert any(D(fill["fee"]) == D("5") for fill in fills)  # a small buy pays the minimum
     assert any(fill["side"] == "SELL" for fill in fills)
+
+
+# --- review fixes ---------------------------------------------------------------
+
+
+def _daily_bar(sequence: int, day: str, price: str = "10") -> MarketEvent:
+    begin = _day(day) * DAY_MS
+    return MarketEvent(sequence, begin + DAY_MS - 1, "BARS", {
+        "open_time_ms": begin, "close_time_ms": begin + DAY_MS - 1, "open": price, "high": price,
+        "low": price, "close": price, "volume": "1000000"})
+
+
+def test_a_pine_fill_callback_sell_waits_for_the_next_trading_day() -> None:
+    from app.simulation.ohlc_path import PINE_CHART
+    engine = _kernel(bar_clock=PINE_CHART, execution_model_revision=None, participation_rate=None,
+                     bar_path_scenario=None)
+    sold = []
+
+    def on_fill(*_):
+        if sold:
+            return []
+        sold.append(True)
+        return [_market("SELL", "100")]  # placed in the session the buy filled in
+
+    engine.run((_daily_bar(1, "2024-03-01"), _daily_bar(2, "2024-03-04"), _daily_bar(3, "2024-03-05")),
+               lambda _, event: [_market("BUY", "100")] if event.sequence == 1 else [], fill_callback=on_fill)
+    days = [(fill.side, session_day(fill.event_time_ms)) for fill in engine.fills]
+    assert days == [("BUY", _day("2024-03-04")), ("SELL", _day("2024-03-05"))]
+
+
+def test_pine_chart_metadata_keeps_the_lot() -> None:
+    from app.backtest.pine_contract_metadata import configure_legacy_account
+    engine = _kernel()
+    configure_legacy_account(engine, {"account_model": "SPOT_CASH_V1",
+                                      "context": {"metadata": {"quantityStep": "1", "pointValue": 1}}})
+    assert engine.account.step == 100
+
+
+def test_buy_reservations_include_the_minimum_commission() -> None:
+    engine = _kernel(initial_balance=D("1003"))
+    engine.run((_bar(1, "2024-03-01"), _bar(2, "2024-03-04")),
+               lambda _, event: [_market("BUY", "100")] if event.sequence == 1 else [])
+    # ¥1,000 of shares plus the ¥5 minimum does not fit in ¥1,003, so admission refuses it.
+    assert [row["reason"] for row in engine.rejected] == ["SPOT_INSUFFICIENT_CASH"]
+    assert "sequence" in engine.rejected[0] and "order_id" not in engine.rejected[0]
+
+
+def test_runs_need_the_a_share_calendar_for_market_rules(tmp_path: Path) -> None:
+    service = LocalDatasetService(tmp_path / "local")
+    manifest = _import(service, _write_csv(tmp_path / "bars.csv", _trading_days("2024-01-02", 30)), calendar_id=None)
+    start_ms, end_ms = int(manifest["first_open_ms"]), int(manifest["last_open_ms"]) + DAY_MS - 1
+    runtime = _start_runtime(tmp_path)
+    try:
+        preview = runtime.preview_snapshot(dataset_id=manifest["dataset_id"], data_epoch=manifest["data_epoch"],
+                                           start_time_ms=start_ms, end_time_ms=end_ms, interval="1d")
+        created = runtime.service.create_run(_run_payload(manifest, preview, start_ms, end_ms, gap_policy="SKIP_WITH_WARNING"),
+                                             idempotency_key="d2h-no-calendar")
+        run_id = str(created["run_id"])
+        deadline = time.monotonic() + 30
+        record = created
+        while time.monotonic() < deadline:
+            record = runtime.service.get_run(run_id)
+            if record["state"] in {"COMPLETED", "FAILED"}:
+                break
+            time.sleep(0.05)
+    finally:
+        runtime.shutdown()
+    assert record["state"] == "FAILED"
+    assert record["failure_code"] == "FIDELITY_UNSUPPORTED"

@@ -167,6 +167,7 @@ export const vi = {
   "replay.documentDescription": "Luyện tập phát lại nến CandleScope",
   "research.drawer.title": "Nguồn dữ liệu",
   "research.source.none": "Chưa chọn dữ liệu",
+  "research.native.aShareRules": "Các lần chạy Pine dùng tài khoản mà script khai báo, không áp dụng quy tắc cổ phiếu A (lô 100 cổ phiếu, T+1, thuế tem). Chiến lược Python và chiến lược tích hợp có áp dụng.",
   "research.source.openLibrary": "Mở thư viện cục bộ",
   "research.source.offlineLiveUnavailable": "Dữ liệu thị trường trực tiếp không khả dụng trong runtime ngoại tuyến",
   "research.source.currentChart": "Biểu đồ hiện tại",

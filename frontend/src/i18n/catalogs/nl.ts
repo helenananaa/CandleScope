@@ -168,6 +168,7 @@ export const nl = {
   "replay.documentDescription": "CandleScope-training met kaarsreplay",
   "research.drawer.title": "Gegevensbron",
   "research.source.none": "Geen gegevens geselecteerd",
+  "research.native.aShareRules": "Pine-runs gebruiken het account dat het script declareert, zonder A-aandelenregels (lots van 100 aandelen, T+1, zegelrecht). Python- en ingebouwde strategieën draaien er wel mee.",
   "research.source.openLibrary": "Lokale bibliotheek openen",
   "research.source.offlineLiveUnavailable": "Live marktgegevens zijn niet beschikbaar in de offline runtime",
   "research.source.currentChart": "Huidige grafiek",

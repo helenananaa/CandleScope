@@ -984,8 +984,9 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
             allow_ioc=self.execution_model_revision == EXECUTION_REALISM_V2,
         )
         if reason is None:
-            reason = reserved_spot_order_reason(self.account, intent, self._live_orders(), current_price,
-                                               max(self.taker_fee_bps, self.maker_fee_bps))
+            reason = reserved_spot_order_reason(
+                self.account, intent, self._live_orders(), current_price, max(self.taker_fee_bps, self.maker_fee_bps),
+                day=None if self._last_event is None else session_day(self._last_event.event_time_ms))
         if reason is not None:
             rejected = {
                 "accepted": False,

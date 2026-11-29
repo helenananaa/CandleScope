@@ -168,6 +168,7 @@ export const he = {
   "replay.documentDescription": "אימון ריפליי נרות של CandleScope",
   "research.drawer.title": "מקור נתונים",
   "research.source.none": "לא נבחרו נתונים",
+  "research.native.aShareRules": "הרצות Pine משתמשות בחשבון שהסקריפט מצהיר עליו, בלי כללי מניות A (מנות של 100 מניות, T+1, מס בולים). אסטרטגיות Python ומובנות רצות לפיהם.",
   "research.source.openLibrary": "פתיחת הספרייה המקומית",
   "research.source.offlineLiveUnavailable": "נתוני שוק חיים אינם זמינים בסביבה הלא מקוונת",
   "research.source.currentChart": "הגרף הנוכחי",

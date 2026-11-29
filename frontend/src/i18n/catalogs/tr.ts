@@ -167,6 +167,7 @@ export const tr = {
   "replay.documentDescription": "CandleScope mum grafiği yeniden oynatma eğitimi",
   "research.drawer.title": "Veri kaynağı",
   "research.source.none": "Veri seçilmedi",
+  "research.native.aShareRules": "Pine çalıştırmaları betiğin bildirdiği hesabı kullanır, A hissesi kuralları (100 hisselik lot, T+1, damga vergisi) uygulanmaz. Python ve yerleşik stratejiler bu kurallarla çalışır.",
   "research.source.openLibrary": "Yerel kütüphaneyi aç",
   "research.source.offlineLiveUnavailable": "Çevrimdışı çalışma zamanında canlı piyasa verisi kullanılamaz",
   "research.source.currentChart": "Geçerli grafik",

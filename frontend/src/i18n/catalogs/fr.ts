@@ -167,6 +167,7 @@ export const fr = {
   "replay.documentDescription": "Entraînement à la relecture de chandeliers CandleScope",
   "research.drawer.title": "Source de données",
   "research.source.none": "Aucune donnée sélectionnée",
+  "research.native.aShareRules": "Les exécutions Pine utilisent le compte déclaré par le script, sans les règles des actions A (lots de 100 actions, T+1, droit de timbre). Les stratégies Python et intégrées les appliquent.",
   "research.source.openLibrary": "Ouvrir la bibliothèque locale",
   "research.source.offlineLiveUnavailable": "Les données de marché en direct sont indisponibles dans l’environnement hors ligne",
   "research.source.currentChart": "Graphique actuel",

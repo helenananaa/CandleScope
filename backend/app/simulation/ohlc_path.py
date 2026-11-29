@@ -166,10 +166,12 @@ class OhlcPathClock:
                 reason = ("PINE_BAR_CLOSE" if event.payload["execution_phase"] == "PINE_BAR_CLOSE"
                           else "LIMIT_TOUCH" if limit else "STOP_TOUCH" if order.type == "STOP" else
                           "MARKET_OBSERVATION_VERTEX" if order_ids is not None else "MARKET_NEXT_VERTEX")
-                self._fill(order, event.sequence, fill_price, reason)
+                used = self._fill(order, event.sequence, fill_price, reason)
                 # _fill publishes synchronously; restore the observation mark
                 # even when transaction slippage moved the ledger's mark.
                 self.account.mark = price
+                if not used and order.status in LIVE:
+                    continue  # an A-share T+1 sell waits for the next trading day (ADR-DATA-002 D2h)
                 progress = True
                 break
             if not progress:

@@ -168,6 +168,7 @@ export const th = {
   "replay.documentDescription": "การฝึกแท่งเทียนรีเพลย์ของ CandleScope",
   "research.drawer.title": "แหล่งข้อมูล",
   "research.source.none": "ยังไม่ได้เลือกข้อมูล",
+  "research.native.aShareRules": "การรัน Pine ใช้บัญชีที่สคริปต์ประกาศ โดยไม่ใช้กฎหุ้น A (ล็อตละ 100 หุ้น, T+1, ภาษีอากรแสตมป์) กลยุทธ์ Python และกลยุทธ์ในตัวใช้กฎเหล่านี้",
   "research.source.openLibrary": "เปิดคลังข้อมูลในเครื่อง",
   "research.source.offlineLiveUnavailable": "ข้อมูลตลาดสดใช้ไม่ได้ในรันไทม์ออฟไลน์",
   "research.source.currentChart": "กราฟปัจจุบัน",

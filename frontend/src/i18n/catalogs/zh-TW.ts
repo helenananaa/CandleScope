@@ -210,6 +210,7 @@ export const zhTW = {
   "replay.documentDescription": "CandleScope K 線回放訓練頁面",
   "research.drawer.title": "資料來源",
   "research.source.none": "尚未選擇資料",
+  "research.native.aShareRules": "Pine 運行使用腳本宣告的帳戶，不按 A 股規則（100 股一手、T+1、印花稅）成交；Python 和內建策略按這些規則成交。",
   "research.source.openLibrary": "開啟本地資料庫",
   "research.source.offlineLiveUnavailable": "離線執行時沒有即時行情",
   "research.source.currentChart": "當前圖表",

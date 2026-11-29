@@ -480,6 +480,7 @@ export const ja = {
   "replay.documentDescription": "CandleScope ローソク足リプレイ訓練ページ",
   "research.drawer.title": "データソース",
   "research.source.none": "データ未選択",
+  "research.native.aShareRules": "Pine の実行はスクリプトが宣言した口座を使い、A株ルール（100株単位、T+1、印紙税）は適用されません。Python と組み込み戦略には適用されます。",
   "research.source.openLibrary": "ローカルライブラリを開く",
   "research.source.offlineLiveUnavailable": "オフラインランタイムではリアルタイム相場は利用できません",
   "research.source.currentChart": "現在のチャート",

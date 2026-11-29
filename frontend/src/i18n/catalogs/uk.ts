@@ -168,6 +168,7 @@ export const uk = {
   "replay.documentDescription": "Реплей-тренування на свічках CandleScope",
   "research.drawer.title": "Джерело даних",
   "research.source.none": "Дані не вибрано",
+  "research.native.aShareRules": "Запуски Pine використовують рахунок, оголошений скриптом, без правил акцій A (лоти по 100 акцій, T+1, гербовий збір). Python і вбудовані стратегії їх застосовують.",
   "research.source.openLibrary": "Відкрити локальну бібліотеку",
   "research.source.offlineLiveUnavailable": "Ринкові дані в реальному часі недоступні в автономному середовищі",
   "research.source.currentChart": "Поточний графік",

@@ -168,6 +168,7 @@ export const hi = {
   "replay.documentDescription": "CandleScope कैंडल रीप्ले प्रशिक्षण",
   "research.drawer.title": "डेटा स्रोत",
   "research.source.none": "कोई डेटा चयनित नहीं",
+  "research.native.aShareRules": "Pine रन स्क्रिप्ट में घोषित खाते का उपयोग करते हैं, A-शेयर नियमों (100 शेयर के लॉट, T+1, स्टाम्प ड्यूटी) के बिना। Python और बिल्ट-इन रणनीतियाँ इन नियमों के साथ चलती हैं।",
   "research.source.openLibrary": "स्थानीय लाइब्रेरी खोलें",
   "research.source.offlineLiveUnavailable": "ऑफ़लाइन रनटाइम में लाइव बाज़ार डेटा उपलब्ध नहीं है",
   "research.source.currentChart": "वर्तमान चार्ट",

@@ -746,6 +746,7 @@ export const ko = {
   "replay.documentDescription": "CandleScope 캔들 리플레이 훈련",
   "research.drawer.title": "데이터 소스",
   "research.source.none": "데이터 없음",
+  "research.native.aShareRules": "Pine 실행은 스크립트가 선언한 계좌를 쓰며 A주 규칙(100주 단위, T+1, 인지세)이 적용되지 않습니다. Python과 기본 제공 전략에는 적용됩니다.",
   "research.source.openLibrary": "로컬 라이브러리 열기",
   "research.source.offlineLiveUnavailable": "오프라인 런타임에서는 실시간 시세를 사용할 수 없음",
   "research.source.currentChart": "현재 차트",

@@ -168,6 +168,7 @@ export const cs = {
   "replay.documentDescription": "Trénink replay svíček CandleScope",
   "research.drawer.title": "Zdroj dat",
   "research.source.none": "Nejsou vybrána žádná data",
+  "research.native.aShareRules": "Běhy Pine používají účet deklarovaný skriptem, bez pravidel akcií A (loty po 100 akciích, T+1, kolkovné). Strategie Python a vestavěné strategie je uplatňují.",
   "research.source.openLibrary": "Otevřít místní knihovnu",
   "research.source.offlineLiveUnavailable": "Živá tržní data nejsou v offline běhovém prostředí k dispozici",
   "research.source.currentChart": "Aktuální graf",

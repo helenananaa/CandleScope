@@ -167,6 +167,7 @@ export const ru = {
   "replay.documentDescription": "Тренировка воспроизведения свечей CandleScope",
   "research.drawer.title": "Источник данных",
   "research.source.none": "Данные не выбраны",
+  "research.native.aShareRules": "Запуски Pine используют счёт, объявленный скриптом, без правил акций A (лоты по 100 акций, T+1, гербовый сбор). Python и встроенные стратегии их применяют.",
   "research.source.openLibrary": "Открыть локальную библиотеку",
   "research.source.offlineLiveUnavailable": "Данные рынка в реальном времени недоступны в автономной среде",
   "research.source.currentChart": "Текущий график",

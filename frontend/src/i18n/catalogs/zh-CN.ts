@@ -740,6 +740,7 @@ export const zhCN = {
   "replay.documentDescription": "CandleScope K 线回放训练页面",
   "research.drawer.title": "数据来源",
   "research.source.none": "尚未选择数据",
+  "research.native.aShareRules": "Pine 运行使用脚本声明的账户，不按 A 股规则（100 股一手、T+1、印花税）成交；Python 和内置策略按这些规则成交。",
   "research.source.openLibrary": "打开本地资料库",
   "research.source.offlineLiveUnavailable": "离线运行时没有实时行情",
   "research.source.currentChart": "当前图表",

@@ -167,6 +167,7 @@ export const id = {
   "replay.documentDescription": "Latihan replay lilin CandleScope",
   "research.drawer.title": "Sumber data",
   "research.source.none": "Belum ada data yang dipilih",
+  "research.native.aShareRules": "Eksekusi Pine memakai akun yang dideklarasikan skrip, tanpa aturan saham A (lot 100 saham, T+1, bea meterai). Strategi Python dan bawaan berjalan dengan aturan tersebut.",
   "research.source.openLibrary": "Buka pustaka lokal",
   "research.source.offlineLiveUnavailable": "Data pasar live tidak tersedia di runtime offline",
   "research.source.currentChart": "Grafik saat ini",

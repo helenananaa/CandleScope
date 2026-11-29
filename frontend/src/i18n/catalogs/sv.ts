@@ -168,6 +168,7 @@ export const sv = {
   "replay.documentDescription": "CandleScope-träning med replay av candlesticks (ljus)",
   "research.drawer.title": "Datakälla",
   "research.source.none": "Ingen data vald",
+  "research.native.aShareRules": "Pine-körningar använder kontot som skriptet deklarerar, utan reglerna för A-aktier (poster om 100 aktier, T+1, stämpelskatt). Python- och inbyggda strategier körs med dem.",
   "research.source.openLibrary": "Öppna lokalt bibliotek",
   "research.source.offlineLiveUnavailable": "Live-marknadsdata är inte tillgänglig i offlineläget",
   "research.source.currentChart": "Aktuellt diagram",

@@ -168,6 +168,7 @@ export const ro = {
   "replay.documentDescription": "Antrenament replay de lumânări CandleScope",
   "research.drawer.title": "Sursă de date",
   "research.source.none": "Nicio dată selectată",
+  "research.native.aShareRules": "Rulările Pine folosesc contul declarat de script, fără regulile acțiunilor A (loturi de 100 de acțiuni, T+1, taxă de timbru). Strategiile Python și integrate le aplică.",
   "research.source.openLibrary": "Deschide biblioteca locală",
   "research.source.offlineLiveUnavailable": "Datele de piață în timp real nu sunt disponibile în runtime-ul offline",
   "research.source.currentChart": "Graficul curent",

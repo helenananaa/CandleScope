@@ -746,6 +746,7 @@ export const ptBR = {
   "replay.documentDescription": "Treinamento de replay de candles do CandleScope",
   "research.drawer.title": "Fonte de dados",
   "research.source.none": "Nenhum dado selecionado",
+  "research.native.aShareRules": "As execuções Pine usam a conta declarada pelo script, sem as regras de ações A (lotes de 100 ações, T+1, imposto de selo). As estratégias Python e integradas as aplicam.",
   "research.source.openLibrary": "Abrir biblioteca local",
   "research.source.offlineLiveUnavailable": "Dados de mercado ao vivo não estão disponíveis no runtime offline",
   "research.source.currentChart": "Gráfico atual",

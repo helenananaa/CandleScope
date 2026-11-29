@@ -168,6 +168,7 @@ export const ar = {
   "replay.documentDescription": "تدريب إعادة تشغيل الشموع في CandleScope",
   "research.drawer.title": "مصدر البيانات",
   "research.source.none": "لم تُحدَّد بيانات",
+  "research.native.aShareRules": "تستخدم تشغيلات Pine الحساب الذي يعلنه النص البرمجي، دون قواعد أسهم A (دفعات من 100 سهم، T+1، ضريبة الدمغة). تعمل استراتيجيات Python والاستراتيجيات المدمجة بهذه القواعد.",
   "research.source.openLibrary": "فتح المكتبة المحلية",
   "research.source.offlineLiveUnavailable": "بيانات السوق الحية غير متاحة في بيئة التشغيل دون اتصال",
   "research.source.currentChart": "الرسم الحالي",
