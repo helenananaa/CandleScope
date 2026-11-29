@@ -218,6 +218,7 @@ def _build_bar_kernel(config, execution_reporter):
         qty_step=_config_optional_decimal(config, "qty_step"),
         min_notional=_config_optional_decimal(config, "min_notional"),
         market_rules=config.get("market_rules"),
+        market_board=str(config.get("market_board") or "MAIN"),
         gap_policy=str(config.get("gap_policy") or "REJECT"),
         **_execution_kernel_kwargs(config),
         execution_reporter=execution_reporter,

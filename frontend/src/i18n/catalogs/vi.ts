@@ -3833,7 +3833,7 @@ export const vi = {
   "chartTester.result.fidelityPrecise": "Tính toán chuỗi giao dịch",
   "chartTester.result.feeValue": "{source} · taker {taker} bps · maker {maker} bps · trượt giá {slippage} bps",
   "chartTester.result.aShareRules": "Quy tắc cổ phiếu A",
-  "chartTester.result.aShareRulesDetail": "Mua theo lô 100 cổ phiếu. Cổ phiếu mua trong một ngày giao dịch có thể bán từ ngày giao dịch kế tiếp. Phí hoa hồng tối thiểu ¥5 mỗi lần khớp. Thuế tem theo mức áp dụng vào từng ngày giao dịch.",
+  "chartTester.result.aShareRulesDetail": "Mua theo lô 100 cổ phiếu; trên STAR Market từ 200 và trên Sở Giao dịch Bắc Kinh từ 100, mỗi bước 1 cổ phiếu. Cổ phiếu mua trong một ngày giao dịch có thể bán từ ngày giao dịch kế tiếp. Phí hoa hồng tối thiểu ¥5 mỗi lần khớp. Thuế tem theo mức áp dụng vào từng ngày giao dịch.",
   "chartTester.result.staleGuidanceTitle": "Chạy lại",
   "chartTester.result.staleGuidance": "Tóm tắt này được giữ để xem lại nhưng không còn mô tả biểu đồ hiện tại. Điểm đánh dấu cũ bị ẩn; Chạy vẫn là hành động chính duy nhất.",
   "chartTester.result.netPnl": "P&L ròng",

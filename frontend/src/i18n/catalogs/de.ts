@@ -3833,7 +3833,7 @@ export const de = {
   "chartTester.result.fidelityPrecise": "Trade-Sequenz-Berechnung",
   "chartTester.result.feeValue": "{source} · Taker {taker} bps · Maker {maker} bps · Slippage {slippage} bps",
   "chartTester.result.aShareRules": "A-Aktien-Regeln",
-  "chartTester.result.aShareRulesDetail": "Käufe in Losen zu 100 Aktien. An einem Handelstag gekaufte Aktien können ab dem nächsten verkauft werden. Die Provision beträgt mindestens 5 ¥ je Ausführung. Die Stempelsteuer folgt dem am Handelstag geltenden Satz.",
+  "chartTester.result.aShareRulesDetail": "Käufe in Losen zu 100 Aktien; am STAR Market ab 200 und an der Börse Peking ab 100 Aktien in 1er-Schritten. An einem Handelstag gekaufte Aktien können ab dem nächsten verkauft werden. Die Provision beträgt mindestens 5 ¥ je Ausführung. Die Stempelsteuer folgt dem am Handelstag geltenden Satz.",
   "chartTester.result.staleGuidanceTitle": "Erneut ausführen",
   "chartTester.result.staleGuidance": "Diese Zusammenfassung bleibt zur Prüfung erhalten, beschreibt aber nicht mehr den aktuellen Chart. Alte Marker sind ausgeblendet; Ausführen bleibt die einzige primäre Aktion.",
   "chartTester.result.netPnl": "Netto-G&V",

@@ -3833,7 +3833,7 @@ export const hu = {
   "chartTester.result.fidelityPrecise": "Ügyletsorozat-számítás",
   "chartTester.result.feeValue": "{source} · taker {taker} bps · maker {maker} bps · csúszás {slippage} bps",
   "chartTester.result.aShareRules": "A-részvény szabályok",
-  "chartTester.result.aShareRulesDetail": "Vétel 100 darabos lotokban. Az adott kereskedési napon vett részvények a következőtől adhatók el. A jutalék teljesítésenként legalább 5 ¥. A bélyegilleték az egyes kötési napokon érvényes kulcs szerint számít.",
+  "chartTester.result.aShareRulesDetail": "Vétel 100 darabos lotokban; a STAR Marketen 200, a pekingi tőzsdén 100 darabtól, egyesével. Az adott kereskedési napon vett részvények a következőtől adhatók el. A jutalék teljesítésenként legalább 5 ¥. A bélyegilleték az egyes kötési napokon érvényes kulcs szerint számít.",
   "chartTester.result.staleGuidanceTitle": "Futtatás újra",
   "chartTester.result.staleGuidance": "Ez az összefoglaló felülvizsgálatra megmarad, de már nem írja le a jelenlegi grafikont. A régi jelölők rejtve vannak; a Futtatás marad az egyetlen elsődleges művelet.",
   "chartTester.result.netPnl": "Nettó eredmény",

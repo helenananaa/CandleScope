@@ -241,6 +241,7 @@ def _clone_kernel(kernel: Any, *, _bar_sensitivity=False, **overrides: object) -
         qty_step=kernel.qty_step,
         min_notional=kernel.min_notional,
         market_rules=kernel.market_rules,
+        market_board=kernel.market_board,
         gap_policy=kernel.gap_policy,
         fill_policy=kernel.fill_policy,
         bar_path_scenario=kernel.bar_path_scenario,

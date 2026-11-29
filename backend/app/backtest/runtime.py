@@ -18,6 +18,7 @@ from app.data_engine.storage.raw_trade_archive import (
     RawAggTradeDatasetRef,
 )
 from app.data_engine.history.exchange_date_calendar import CN_A_SHARE_DAILY_CALENDAR_ID
+from app.simulation.a_share_rules import listing_board
 from app.data_engine.history.expected_bars import FIXED_UTC_CALENDAR_ID, calendar_by_id, follows
 from app.data_engine.interval_policy import parse_interval_spec
 from app.local_data.service import LocalDatasetError, LocalDatasetService
@@ -919,6 +920,9 @@ class BacktestWorker:
                     if ref.calendar_id != CN_A_SHARE_DAILY_CALENDAR_ID or instrument_quote not in {None, "CNY"}:
                         raise BacktestError("FIDELITY_UNSUPPORTED",
                                             "A-share market rules need a CNY dataset on the A-share calendar")
+                    if listing_board(str(manifest["symbol"])) != config.get("market_board"):
+                        raise BacktestError("FIDELITY_UNSUPPORTED",
+                                            "The run's symbol and the dataset's symbol are on different A-share boards")
                     quote_asset = "CNY"
                 snapshot = self.pinned_bar_snapshots.open(ref)
                 market_events = (

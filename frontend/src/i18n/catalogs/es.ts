@@ -3843,7 +3843,7 @@ export const es = {
   "chartTester.result.fidelityPrecise": "Cálculo de secuencia de operaciones",
   "chartTester.result.feeValue": "{source} · taker {taker} bps · maker {maker} bps · deslizamiento {slippage} bps",
   "chartTester.result.aShareRules": "Reglas de acciones A",
-  "chartTester.result.aShareRulesDetail": "Compras en lotes de 100 acciones. Las acciones compradas en una sesión pueden venderse desde la siguiente. La comisión es de al menos 5 ¥ por ejecución. El impuesto de timbre sigue el tipo vigente en cada fecha de operación.",
+  "chartTester.result.aShareRulesDetail": "Compras en lotes de 100 acciones; en el STAR Market desde 200 y en la Bolsa de Pekín desde 100, en pasos de 1 acción. Las acciones compradas en una sesión pueden venderse desde la siguiente. La comisión es de al menos 5 ¥ por ejecución. El impuesto de timbre sigue el tipo vigente en cada fecha de operación.",
   "chartTester.result.staleGuidanceTitle": "Volver a ejecutar",
   "chartTester.result.staleGuidance": "Este resumen se conserva para su revisión, pero ya no describe el gráfico actual. Los marcadores antiguos están ocultos; Ejecutar sigue siendo la única acción principal.",
   "chartTester.result.netPnl": "Pérdidas y ganancias netas",

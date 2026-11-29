@@ -3833,7 +3833,7 @@ export const ptPT = {
   "chartTester.result.fidelityPrecise": "Cálculo da sequência de negócios",
   "chartTester.result.feeValue": "{source} · taker {taker} bps · maker {maker} bps · derrapagem {slippage} bps",
   "chartTester.result.aShareRules": "Regras de ações A",
-  "chartTester.result.aShareRulesDetail": "Compras em lotes de 100 ações. As ações compradas numa sessão podem ser vendidas a partir da seguinte. A comissão é de pelo menos 5 ¥ por execução. O imposto do selo segue a taxa em vigor em cada data de negociação.",
+  "chartTester.result.aShareRulesDetail": "Compras em lotes de 100 ações; no segmento STAR de Xangai a partir de 200 e na Bolsa de Pequim a partir de 100, de 1 em 1 ação. As ações compradas numa sessão podem ser vendidas a partir da seguinte. A comissão é de pelo menos 5 ¥ por execução. O imposto do selo segue a taxa em vigor em cada data de negociação.",
   "chartTester.result.staleGuidanceTitle": "Executar novamente",
   "chartTester.result.staleGuidance": "Este resumo é retido para revisão mas já não descreve o gráfico actual. Os marcadores antigos estão ocultos; Executar permanece a única acção primária.",
   "chartTester.result.netPnl": "P&L líquido",

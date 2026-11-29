@@ -4501,7 +4501,7 @@ export const ptBR = {
   "chartTester.result.fidelityPrecise": "Cálculo da sequência de negociação",
   "chartTester.result.feeValue": "{source} · taxa taker {taker} pb · taxa maker {maker} pb · deslizamento {slippage} pb",
   "chartTester.result.aShareRules": "Regras de ações A",
-  "chartTester.result.aShareRulesDetail": "Compras em lotes de 100 ações. Ações compradas em um pregão podem ser vendidas a partir do seguinte. A corretagem é de no mínimo ¥5 por execução. O imposto de selo segue a alíquota vigente em cada data de negociação.",
+  "chartTester.result.aShareRulesDetail": "Compras em lotes de 100 ações; no segmento STAR de Xangai a partir de 200 e na Bolsa de Pequim a partir de 100, de 1 em 1 ação. Ações compradas em um pregão podem ser vendidas a partir do seguinte. A corretagem é de no mínimo ¥5 por execução. O imposto de selo segue a alíquota vigente em cada data de negociação.",
   "chartTester.result.staleGuidanceTitle": "Executar de novo",
   "chartTester.result.staleGuidance": "Este resumo é retido para revisão, mas já não descreve o gráfico atual. Marcadores antigos ficam ocultos; Run permanece a única ação primária.",
   "chartTester.result.netPnl": "L&P líquido",

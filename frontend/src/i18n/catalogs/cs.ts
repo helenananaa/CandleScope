@@ -3833,7 +3833,7 @@ export const cs = {
   "chartTester.result.fidelityPrecise": "Výpočet posloupnosti obchodů",
   "chartTester.result.feeValue": "{source} · taker {taker} bps · maker {maker} bps · skluz {slippage} bps",
   "chartTester.result.aShareRules": "Pravidla akcií A",
-  "chartTester.result.aShareRulesDetail": "Nákupy po lotech 100 akcií. Akcie koupené v obchodní den lze prodat od následujícího. Provize je nejméně 5 ¥ za realizaci. Kolkovné se řídí sazbou platnou k datu každého obchodu.",
+  "chartTester.result.aShareRulesDetail": "Nákupy po lotech 100 akcií; na STAR Market od 200 a na pekingské burze od 100, po 1 akcii. Akcie koupené v obchodní den lze prodat od následujícího. Provize je nejméně 5 ¥ za realizaci. Kolkovné se řídí sazbou platnou k datu každého obchodu.",
   "chartTester.result.staleGuidanceTitle": "Spustit znovu",
   "chartTester.result.staleGuidance": "Tento souhrn je zachován k recenzi, ale už nepopisuje aktuální graf. Staré značky jsou skryté; Run zůstává jedinou primární akcí.",
   "chartTester.result.netPnl": "Čistý P&L",

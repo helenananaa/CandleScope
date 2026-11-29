@@ -3834,7 +3834,7 @@ export const fr = {
   "chartTester.result.fidelityPrecise": "Calcul de la séquence d’exécutions",
   "chartTester.result.feeValue": "{source} · taker {taker} bps · maker {maker} bps · glissement {slippage} bps",
   "chartTester.result.aShareRules": "Règles des actions A",
-  "chartTester.result.aShareRulesDetail": "Achats par lots de 100 actions. Les actions achetées un jour de bourse peuvent être vendues dès le suivant. La commission est d'au moins 5 ¥ par exécution. Le droit de timbre suit le taux en vigueur à chaque date de transaction.",
+  "chartTester.result.aShareRulesDetail": "Achats par lots de 100 actions ; sur le STAR Market à partir de 200 actions et à la Bourse de Pékin à partir de 100, par pas de 1. Les actions achetées un jour de bourse peuvent être vendues dès le suivant. La commission est d'au moins 5 ¥ par exécution. Le droit de timbre suit le taux en vigueur à chaque date de transaction.",
   "chartTester.result.staleGuidanceTitle": "Relancer le Run",
   "chartTester.result.staleGuidance": "Ce résumé est conservé pour consultation, mais ne décrit plus le graphique actuel. Les anciens marqueurs sont masqués ; Run reste la seule action principale.",
   "chartTester.result.netPnl": "P&L net",

@@ -3833,7 +3833,7 @@ export const uk = {
   "chartTester.result.fidelityPrecise": "Розрахунок послідовності угод",
   "chartTester.result.feeValue": "{source} · тейкер {taker} bps · мейкер {maker} bps · прослизання {slippage} bps",
   "chartTester.result.aShareRules": "Правила акцій A",
-  "chartTester.result.aShareRulesDetail": "Купівля лотами по 100 акцій. Акції, куплені за торговий день, можна продати з наступного. Комісія — щонайменше 5 ¥ за виконання. Гербовий збір — за ставкою, чинною на дату кожної угоди.",
+  "chartTester.result.aShareRulesDetail": "Купівля лотами по 100 акцій; на STAR Market — від 200, на Пекінській біржі — від 100, з кроком в 1 акцію. Акції, куплені за торговий день, можна продати з наступного. Комісія — щонайменше 5 ¥ за виконання. Гербовий збір — за ставкою, чинною на дату кожної угоди.",
   "chartTester.result.staleGuidanceTitle": "Запустити знову",
   "chartTester.result.staleGuidance": "Цей підсумок збережено для перегляду, але він більше не описує поточний графік. Старі маркери сховано; Запустити лишається єдиною основною дією.",
   "chartTester.result.netPnl": "Чистий P&L",

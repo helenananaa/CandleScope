@@ -129,6 +129,7 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
     min_notional: Decimal | None = None
     # ADR-DATA-002 D2h: A-share lots, costs and T+1 on a spot cash account.
     market_rules: str | None = None
+    market_board: str = "MAIN"
     gap_policy: str = "REJECT"
     fill_policy: str = DEFAULT_FILL_POLICY
     execution_model_revision: str | None = None
@@ -246,8 +247,9 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                                               or self.account_model != SPOT_ACCOUNT_MODEL):
             raise MarketDatasetError("A-share market rules run on spot cash accounts", code="FIDELITY_UNSUPPORTED")
         if self.market_rules == A_SHARE_RULES:
-            self.account = AShareCashAccount(quote_balance=self.initial_balance, taker_fee_bps=self.taker_fee_bps,
-                                             tick=self.price_tick, min_notional=self.min_notional)
+            self.account = AShareCashAccount(board=self.market_board, quote_balance=self.initial_balance,
+                                             taker_fee_bps=self.taker_fee_bps, tick=self.price_tick,
+                                             min_notional=self.min_notional)
             return
         if self.account_model == SPOT_ACCOUNT_MODEL:
             self.account = SpotCashAccount(quote_balance=self.initial_balance, taker_fee_bps=self.taker_fee_bps,
@@ -976,7 +978,9 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
             qty_step=qty_step,
             min_notional=min_notional,
             contract_multiplier=getattr(self.account, "multiplier", Decimal("1")),
-            min_quantity=getattr(self.account, "min_quantity", None),
+            min_quantity=(self.account.min_buy
+                          if isinstance(self.account, AShareCashAccount) and intent.get("side") == "BUY"
+                          else getattr(self.account, "min_quantity", None)),
             max_quantity=getattr(self.account, "max_quantity", None),
             allow_reduce_only_below_min_notional=(
                 self.host_policy_revision is not None
@@ -1206,7 +1210,7 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
         a_share = isinstance(self.account, AShareCashAccount)
         day = None if self._last_event is None else session_day(self._last_event.event_time_ms)
         if a_share:
-            # Holdings stay whole lots: a partial fill rounds down to 100 shares.
+            # Holdings stay in the board's steps: a partial fill rounds down to a whole step.
             fill_qty -= fill_qty % self.account.step
             # T+1: a sell that needs shares bought today stays open until the next trading day.
             if fill_qty <= 0 or (order.side == "SELL" and fill_qty > self.account.sellable(day)):

@@ -3833,7 +3833,7 @@ export const ro = {
   "chartTester.result.fidelityPrecise": "Calcul pe secvența de tranzacții",
   "chartTester.result.feeValue": "{source} · taker {taker} bps · maker {maker} bps · slippage {slippage} bps",
   "chartTester.result.aShareRules": "Reguli pentru acțiuni A",
-  "chartTester.result.aShareRulesDetail": "Cumpărări în loturi de 100 de acțiuni. Acțiunile cumpărate într-o zi de tranzacționare pot fi vândute din următoarea. Comisionul este de cel puțin 5 ¥ pe execuție. Taxa de timbru urmează cota în vigoare la data fiecărei tranzacții.",
+  "chartTester.result.aShareRulesDetail": "Cumpărări în loturi de 100 de acțiuni; pe STAR Market de la 200, iar la Bursa din Beijing de la 100, câte 1 acțiune. Acțiunile cumpărate într-o zi de tranzacționare pot fi vândute din următoarea. Comisionul este de cel puțin 5 ¥ pe execuție. Taxa de timbru urmează cota în vigoare la data fiecărei tranzacții.",
   "chartTester.result.staleGuidanceTitle": "Rulează din nou",
   "chartTester.result.staleGuidance": "Acest rezumat este păstrat pentru recenzie, dar nu mai descrie graficul curent. Markerele vechi sunt ascunse; Rulează rămâne singura acțiune principală.",
   "chartTester.result.netPnl": "P&L net",

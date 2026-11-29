@@ -4198,7 +4198,7 @@ export const en = {
   "chartTester.result.fidelityPrecise": "Trade-sequence calculation",
   "chartTester.result.feeValue": "{source} · taker {taker} bps · maker {maker} bps · slippage {slippage} bps",
   "chartTester.result.aShareRules": "A-share rules",
-  "chartTester.result.aShareRulesDetail": "Buys in 100-share lots. Shares bought on a trading day can be sold from the next one. Commission is at least ¥5 a fill. Stamp duty uses the rate in force on each trade date.",
+  "chartTester.result.aShareRulesDetail": "Buys in 100-share lots; STAR Market buys start at 200 shares and Beijing buys at 100, in 1-share steps. Shares bought on a trading day can be sold from the next one. Commission is at least ¥5 a fill. Stamp duty uses the rate in force on each trade date.",
   "chartTester.result.staleGuidanceTitle": "Run again",
   "chartTester.result.staleGuidance": "This summary is retained for review but no longer describes the current chart. Old markers are hidden; Run remains the only primary action.",
   "chartTester.result.netPnl": "Net P&L",

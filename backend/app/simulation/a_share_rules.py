@@ -1,14 +1,16 @@
 """A-share market rules for spot cash bar runs (ADR-DATA-002 D2h).
 
-``CN_A_SHARE_V1`` trades whole lots of 100 shares, sells shares from the trading day
-after they were bought (T+1), charges commission with a 5 CNY minimum per fill and
-charges stamp duty at the rate in force on the fill's trading day. The import
+``CN_A_SHARE_V1`` buys in the quantities of the stock's listing board, sells shares
+from the trading day after they were bought (T+1), charges commission with a 5 CNY
+minimum per fill (none when the commission rate is 0) and charges stamp duty at the
+rate in force on the fill's trading day. The import
 calendar labels each session with its exchange date at 00:00 UTC, so a fill's
 trading day is the UTC day of its bar. Runs start on or after 1991-10-10, when both
 exchanges first charged the same stamp duty; before that the rate depended on the venue.
 """
 from __future__ import annotations
 
+import re
 from bisect import bisect_right
 from datetime import date
 from decimal import Decimal
@@ -36,6 +38,15 @@ _STAMP_DUTY = (
     (date(2008, 9, 19), Decimal("10"), False),
     (date(2023, 8, 28), Decimal("5"), False),
 )
+# Buy quantity (minimum, step) by listing board. STAR Market stocks (688, 689) buy from 200
+# shares and Beijing Stock Exchange stocks (4, 8, 920) from 100, both in 1-share steps; the
+# other boards trade 100-share lots.
+BOARD_QUANTITIES = {
+    "MAIN": (LOT, LOT),
+    "STAR": (Decimal("200"), Decimal("1")),
+    "BEIJING": (LOT, Decimal("1")),
+}
+
 _STAMP_DUTY_DAYS = [(start - date(1970, 1, 1)).days for start, _, _ in _STAMP_DUTY]
 FIRST_TRADE_MS = _STAMP_DUTY_DAYS[0] * DAY_MS
 
@@ -44,14 +55,26 @@ def session_day(event_time_ms: int) -> int:
     return int(event_time_ms) // DAY_MS
 
 
+def listing_board(symbol: str) -> str:
+    code = re.search(r"\d{6}", symbol)
+    digits = code.group() if code else ""
+    if digits.startswith(("688", "689")):
+        return "STAR"
+    if digits.startswith(("4", "8", "920")):
+        return "BEIJING"
+    return "MAIN"
+
+
 def stamp_duty_bps(day: int, side: str) -> Decimal:
     _, rate, on_buys = _STAMP_DUTY[bisect_right(_STAMP_DUTY_DAYS, day) - 1]
     return rate if side == "SELL" or on_buys else ZERO
 
 
 class AShareCashAccount(SpotCashAccount):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs, step=LOT)
+    def __init__(self, *, board: str = "MAIN", **kwargs):
+        self.min_buy, step = BOARD_QUANTITIES[board]
+        super().__init__(**kwargs, step=step)
+        self.board = board
         self.bought_day: int | None = None
         self.bought_qty = ZERO
 
@@ -73,11 +96,11 @@ class AShareCashAccount(SpotCashAccount):
             self.bought_qty += qty
 
     def snapshot(self):
-        return {**super().snapshot(), "market_rules": MARKET_RULES, "bought_day": self.bought_day,
-                "bought_qty": str(self.bought_qty)}
+        return {**super().snapshot(), "market_rules": MARKET_RULES, "board": self.board,
+                "bought_day": self.bought_day, "bought_qty": str(self.bought_qty)}
 
     def restore(self, payload: Mapping):
-        if payload.get("market_rules") != MARKET_RULES:
+        if payload.get("market_rules") != MARKET_RULES or payload.get("board") != self.board:
             raise MarketDatasetError("A-share checkpoint market rules changed", code="IDENTITY_MUTATION")
         super().restore(payload)
         self.bought_day = None if payload.get("bought_day") is None else int(payload["bought_day"])

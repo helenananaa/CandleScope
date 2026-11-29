@@ -3833,7 +3833,7 @@ export const sv = {
   "chartTester.result.fidelityPrecise": "Beräkning av transaktionssekvens",
   "chartTester.result.feeValue": "{source} · taker {taker} bps · maker {maker} bps · glidning {slippage} bps",
   "chartTester.result.aShareRules": "Regler för A-aktier",
-  "chartTester.result.aShareRulesDetail": "Köp i poster om 100 aktier. Aktier som köps en handelsdag kan säljas från nästa. Courtaget är minst 5 ¥ per avslut. Stämpelskatten följer den sats som gällde på varje affärsdag.",
+  "chartTester.result.aShareRulesDetail": "Köp i poster om 100 aktier; på STAR Market från 200 och på Pekingbörsen från 100, i steg om 1 aktie. Aktier som köps en handelsdag kan säljas från nästa. Courtaget är minst 5 ¥ per avslut. Stämpelskatten följer den sats som gällde på varje affärsdag.",
   "chartTester.result.staleGuidanceTitle": "Kör igen",
   "chartTester.result.staleGuidance": "Den här sammanfattningen behålls för granskning men beskriver inte längre aktuellt diagram. Gamla markörer döljs; Kör förblir den enda primära åtgärden.",
   "chartTester.result.netPnl": "Netto-P&L",

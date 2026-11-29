@@ -4436,7 +4436,7 @@ export const ko = {
   "chartTester.result.fidelityPrecise": "체결 시퀀스 정밀 계산",
   "chartTester.result.feeValue": "{source} · 테이커 {taker} bps · 메이커 {maker} bps · 슬리피지 {slippage} bps",
   "chartTester.result.aShareRules": "A주 규칙",
-  "chartTester.result.aShareRulesDetail": "매수는 100주 단위입니다. 당일 매수한 주식은 다음 거래일부터 매도할 수 있습니다. 수수료는 체결당 최소 5위안입니다. 인지세는 체결일 당시 세율을 따릅니다.",
+  "chartTester.result.aShareRulesDetail": "매수는 100주 단위입니다(과창판은 200주부터, 베이징증권거래소는 100주부터 1주 단위). 당일 매수한 주식은 다음 거래일부터 매도할 수 있습니다. 수수료는 체결당 최소 5위안입니다. 인지세는 체결일 당시 세율을 따릅니다.",
   "chartTester.result.staleGuidanceTitle": "다시 실행",
   "chartTester.result.staleGuidance": "이 요약은 참고용이며 현재 차트를 나타내지 않음. 이전 마커는 숨김. 주 동작은 오른쪽 위 실행뿐.",
   "chartTester.result.netPnl": "순손익",

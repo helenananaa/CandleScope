@@ -3833,7 +3833,7 @@ export const ms = {
   "chartTester.result.fidelityPrecise": "Pengiraan jujukan dagangan",
   "chartTester.result.feeValue": "{source} · taker {taker} bps · maker {maker} bps · gelinciran {slippage} bps",
   "chartTester.result.aShareRules": "Peraturan saham A",
-  "chartTester.result.aShareRulesDetail": "Belian dalam lot 100 saham. Saham yang dibeli pada satu hari dagangan boleh dijual mulai hari dagangan berikutnya. Komisen sekurang-kurangnya ¥5 bagi setiap pelaksanaan. Duti setem mengikut kadar yang berkuat kuasa pada setiap tarikh dagangan.",
+  "chartTester.result.aShareRulesDetail": "Belian dalam lot 100 saham; di STAR Market bermula 200 saham dan di Bursa Beijing bermula 100, dalam langkah 1 saham. Saham yang dibeli pada satu hari dagangan boleh dijual mulai hari dagangan berikutnya. Komisen sekurang-kurangnya ¥5 bagi setiap pelaksanaan. Duti setem mengikut kadar yang berkuat kuasa pada setiap tarikh dagangan.",
   "chartTester.result.staleGuidanceTitle": "Jalankan lagi",
   "chartTester.result.staleGuidance": "Ringkasan ini dikekalkan untuk semakan tetapi tidak lagi menghuraikan carta semasa. Penanda lama disembunyikan; Jalankan kekal satu-satunya tindakan utama.",
   "chartTester.result.netPnl": "P&L bersih",

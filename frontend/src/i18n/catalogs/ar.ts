@@ -3833,7 +3833,7 @@ export const ar = {
   "chartTester.result.fidelityPrecise": "حساب تسلسل الصفقات",
   "chartTester.result.feeValue": "{source} · آخذ {taker} نقاط أساس · صانع {maker} نقاط أساس · انزلاق {slippage} نقاط أساس",
   "chartTester.result.aShareRules": "قواعد أسهم A",
-  "chartTester.result.aShareRulesDetail": "الشراء بدفعات من 100 سهم. يمكن بيع الأسهم المشتراة في يوم تداول ابتداءً من يوم التداول التالي. العمولة 5 ¥ على الأقل لكل تنفيذ. تتبع ضريبة الدمغة السعر المعمول به في تاريخ كل صفقة.",
+  "chartTester.result.aShareRulesDetail": "الشراء بدفعات من 100 سهم؛ وفي سوق STAR من 200 سهم وفي بورصة بكين من 100 سهم، بخطوات من سهم واحد. يمكن بيع الأسهم المشتراة في يوم تداول ابتداءً من يوم التداول التالي. العمولة 5 ¥ على الأقل لكل تنفيذ. تتبع ضريبة الدمغة السعر المعمول به في تاريخ كل صفقة.",
   "chartTester.result.staleGuidanceTitle": "شغِّل مجدداً",
   "chartTester.result.staleGuidance": "يُحتفظ بهذا الملخص للمراجعة لكنه لم يعد يصف الرسم الحالي. العلامات القديمة مخفية؛ يبقى التشغيل الإجراء الأساسي الوحيد.",
   "chartTester.result.netPnl": "صافي الربح/الخسارة",

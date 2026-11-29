@@ -6,6 +6,8 @@ import { t } from "../../i18n/index.js";
  * listed interval and UTC.
  */
 export const CN_A_SHARE_CALENDAR_ID = "cn.a-share.exchange-date.utc";
+/** ADR-DATA-002 D2h: A-share market rules start on 1991-10-10, the first day both exchanges charged the same stamp duty. */
+export const CN_A_SHARE_RULES_START_MS = Date.UTC(1991, 9, 10);
 
 export interface LocalImportCalendar {
   id: string;

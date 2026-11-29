@@ -3833,7 +3833,7 @@ export const he = {
   "chartTester.result.fidelityPrecise": "חישוב רצף עסקאות",
   "chartTester.result.feeValue": "{source} · טייקר {taker} bps · מייקר {maker} bps · החלקה {slippage} bps",
   "chartTester.result.aShareRules": "כללי מניות A",
-  "chartTester.result.aShareRulesDetail": "קנייה במנות של 100 מניות. מניות שנקנו ביום מסחר אפשר למכור מיום המסחר הבא. העמלה היא לפחות ¥5 לכל ביצוע. מס הבולים לפי השיעור שחל בתאריך כל עסקה.",
+  "chartTester.result.aShareRulesDetail": "קנייה במנות של 100 מניות; ב-STAR Market החל מ-200 מניות ובבורסת בייג'ינג החל מ-100, בצעדים של מניה אחת. מניות שנקנו ביום מסחר אפשר למכור מיום המסחר הבא. העמלה היא לפחות ¥5 לכל ביצוע. מס הבולים לפי השיעור שחל בתאריך כל עסקה.",
   "chartTester.result.staleGuidanceTitle": "הריצו שוב",
   "chartTester.result.staleGuidance": "סיכום זה נשמר לסקירה אך אינו מתאר עוד את הגרף הנוכחי. סמנים ישנים מוסתרים; הרצה נשארת הפעולה הראשית היחידה.",
   "chartTester.result.netPnl": "רווח והפסד נטו",

@@ -3833,7 +3833,7 @@ export const tr = {
   "chartTester.result.fidelityPrecise": "İşlem sırası hesabı",
   "chartTester.result.feeValue": "{source} · taker {taker} bps · maker {maker} bps · kayma {slippage} bps",
   "chartTester.result.aShareRules": "A hissesi kuralları",
-  "chartTester.result.aShareRulesDetail": "Alımlar 100 hisselik lotlarla yapılır. Bir işlem gününde alınan hisseler bir sonraki işlem gününden itibaren satılabilir. Komisyon işlem başına en az 5 ¥'dir. Damga vergisi her işlem tarihinde geçerli olan oranı izler.",
+  "chartTester.result.aShareRulesDetail": "Alımlar 100 hisselik lotlarla yapılır; STAR Market'te 200, Pekin Borsası'nda 100 hisseden başlayıp 1'er hisse artar. Bir işlem gününde alınan hisseler bir sonraki işlem gününden itibaren satılabilir. Komisyon işlem başına en az 5 ¥'dir. Damga vergisi her işlem tarihinde geçerli olan oranı izler.",
   "chartTester.result.staleGuidanceTitle": "Yeniden çalıştır",
   "chartTester.result.staleGuidance": "Bu özet inceleme için saklanır ancak artık geçerli grafiği tanımlamaz. Eski işaretler gizlenir; Çalıştır tek birincil eylem olmaya devam eder.",
   "chartTester.result.netPnl": "Net Kâr/Zarar",

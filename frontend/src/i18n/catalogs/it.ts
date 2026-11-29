@@ -3833,7 +3833,7 @@ export const it = {
   "chartTester.result.fidelityPrecise": "Calcolo della sequenza dei trade",
   "chartTester.result.feeValue": "{source} · taker {taker} bps · maker {maker} bps · slittamento {slippage} bps",
   "chartTester.result.aShareRules": "Regole azioni A",
-  "chartTester.result.aShareRulesDetail": "Acquisti in lotti da 100 azioni. Le azioni acquistate in una seduta si possono vendere dalla successiva. La commissione è di almeno 5 ¥ per esecuzione. L'imposta di bollo segue l'aliquota in vigore alla data di ogni operazione.",
+  "chartTester.result.aShareRulesDetail": "Acquisti in lotti da 100 azioni; sullo STAR Market da 200 e alla Borsa di Pechino da 100, a passi di 1 azione. Le azioni acquistate in una seduta si possono vendere dalla successiva. La commissione è di almeno 5 ¥ per esecuzione. L'imposta di bollo segue l'aliquota in vigore alla data di ogni operazione.",
   "chartTester.result.staleGuidanceTitle": "Esegui di nuovo",
   "chartTester.result.staleGuidance": "Questo riepilogo è conservato per la revisione ma non descrive più il grafico corrente. I marcatori precedenti sono nascosti; Esegui resta l'unica azione primaria.",
   "chartTester.result.netPnl": "P&L netto",

@@ -13,7 +13,7 @@ from app.backtest.quick_presets import quick_preset_for_dataset
 from app.data_engine.history.exchange_date_calendar import CN_A_SHARE_DAILY_CALENDAR_ID
 from app.local_data.service import LocalDatasetService
 from app.market_dataset.snapshot import MarketDatasetError, MarketEvent
-from app.simulation.a_share_rules import AShareCashAccount, session_day, stamp_duty_bps
+from app.simulation.a_share_rules import AShareCashAccount, listing_board, session_day, stamp_duty_bps
 from app.simulation.execution_realism import BAR_PATH_SCENARIO, EXECUTION_REALISM_V2
 from app.simulation.kernel import SimulationKernel
 from tests.test_imported_trading_calendar import DAY_MS, _import, _start_runtime, _trading_days, _write_csv
@@ -139,6 +139,7 @@ def _run_payload(manifest, preview, start_ms, end_ms, **overrides):
         "dataset_id": manifest["dataset_id"],
         "data_epoch": manifest["data_epoch"],
         "snapshot_hash": preview["snapshot_hash"],
+        "symbol": manifest["symbol"],
         "fidelity_mode": "BAR_APPROX",
         "start_time_ms": start_ms,
         "end_time_ms": end_ms,
@@ -216,7 +217,8 @@ def test_an_imported_a_share_run_trades_lots_and_pays_a_share_costs(tmp_path: Pa
 def test_market_rules_refuse_pine_and_dates_before_1991_10_10() -> None:
     from app.backtest.service import _market_rules
     payload = {"market_rules": "CN_A_SHARE_V1", "start_time_ms": _day("2024-01-02") * DAY_MS}
-    assert _market_rules(payload, fidelity="BAR_APPROX", account_model="SPOT_CASH_V1", pine=False) == "CN_A_SHARE_V1"
+    assert _market_rules(payload, fidelity="BAR_APPROX", account_model="SPOT_CASH_V1", pine=False) == {
+        "market_rules": "CN_A_SHARE_V1", "market_board": "MAIN"}
     with pytest.raises(BacktestError) as pine:
         _market_rules(payload, fidelity="BAR_APPROX", account_model="SPOT_CASH_V1", pine=True)
     assert pine.value.code == "FIDELITY_UNSUPPORTED"
@@ -238,6 +240,7 @@ def test_buy_reservations_include_the_minimum_commission() -> None:
     ({"calendar_id": None}, {}),
     ({"base_asset": "600000", "quote_asset": "USD"}, {}),
     ({"base_asset": "600000", "quote_asset": "USD"}, {"exchange": "binance"}),
+    ({"symbol": "SH688981"}, {"symbol": "SH600000"}),  # the run names a main-board stock
 ])
 def test_runs_need_a_cny_dataset_on_the_a_share_calendar(tmp_path: Path, dataset, overrides) -> None:
     service = LocalDatasetService(tmp_path / "local")
@@ -310,3 +313,19 @@ def test_run_comparisons_tell_market_rules_apart() -> None:
                                      provider_identity=None, revision=None)
     assert ruled["contextHash"] != plain["contextHash"]
     assert "marketRules" not in plain["context"]["account"]
+
+
+def test_the_listing_board_sets_the_buy_quantities() -> None:
+    assert [listing_board(symbol) for symbol in ("SH600519", "sz300750", "000001", "SH688981", "sh689009",
+                                                 "bj830799", "920118", "Moutai")] == [
+        "MAIN", "MAIN", "MAIN", "STAR", "STAR", "BEIJING", "BEIJING", "MAIN"]
+    engine = _kernel(market_board="STAR")
+    engine.run((_bar(1, "2024-03-01"), _bar(2, "2024-03-04"), _bar(3, "2024-03-05"), _bar(4, "2024-03-06")),
+               lambda _, event: {1: [_market("BUY", "100"), _market("BUY", "201")],
+                                 3: [_market("SELL", "1")]}.get(event.sequence, []))
+    # STAR buys start at 200 shares in 1-share steps; sells take any whole number of shares.
+    assert [row["reason"] for row in engine.rejected] == ["MIN_QTY"]
+    assert [(fill.side, fill.qty) for fill in engine.fills] == [("BUY", D("201")), ("SELL", D("1"))]
+    assert engine.account.snapshot()["board"] == "STAR"
+    with pytest.raises(MarketDatasetError):
+        _kernel().account.restore(engine.account.snapshot())

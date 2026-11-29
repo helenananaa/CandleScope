@@ -4492,7 +4492,7 @@ export const zhCN = {
   "chartTester.result.fidelityPrecise": "成交序列精算",
   "chartTester.result.feeValue": "{source} · 吃单 {taker} bps · 挂单 {maker} bps · 滑点 {slippage} bps",
   "chartTester.result.aShareRules": "A 股规则",
-  "chartTester.result.aShareRulesDetail": "买入以 100 股为一手；当天买入的股票下一个交易日起才能卖出；佣金每笔最低 5 元；印花税按成交日当时的税率计算。",
+  "chartTester.result.aShareRulesDetail": "买入以 100 股为一手，科创板从 200 股、北交所从 100 股起买，可按 1 股递增；当天买入的股票下一个交易日起才能卖出；佣金每笔最低 5 元；印花税按成交日当时的税率计算。",
   "chartTester.result.staleGuidanceTitle": "需要重新运行",
   "chartTester.result.staleGuidance": "汇总仅供回看，不代表当前图表；旧标记已隐藏。主操作仍只有右上角“运行”。",
   "chartTester.result.netPnl": "净收益",

@@ -3833,7 +3833,7 @@ export const hi = {
   "chartTester.result.fidelityPrecise": "ट्रेड-क्रम गणना",
   "chartTester.result.feeValue": "{source} · taker {taker} bps · maker {maker} bps · स्लिपेज {slippage} bps",
   "chartTester.result.aShareRules": "A-शेयर नियम",
-  "chartTester.result.aShareRulesDetail": "खरीद 100 शेयर के लॉट में होती है। किसी कारोबारी दिन खरीदे गए शेयर अगले कारोबारी दिन से बेचे जा सकते हैं। कमीशन प्रति निष्पादन कम से कम ¥5 है। स्टाम्प ड्यूटी हर सौदे की तारीख पर लागू दर से लगती है।",
+  "chartTester.result.aShareRulesDetail": "खरीद 100 शेयर के लॉट में होती है; STAR Market में 200 और बीजिंग स्टॉक एक्सचेंज में 100 शेयर से, एक-एक शेयर के क़दम में। किसी कारोबारी दिन खरीदे गए शेयर अगले कारोबारी दिन से बेचे जा सकते हैं। कमीशन प्रति निष्पादन कम से कम ¥5 है। स्टाम्प ड्यूटी हर सौदे की तारीख पर लागू दर से लगती है।",
   "chartTester.result.staleGuidanceTitle": "फिर चलाएँ",
   "chartTester.result.staleGuidance": "यह सारांश समीक्षा के लिए रखा गया है पर वर्तमान चार्ट का वर्णन नहीं करता। पुराने मार्कर छिपे हैं; Run ही एकमात्र प्राथमिक क्रिया रहती है।",
   "chartTester.result.netPnl": "नेट P&L",

@@ -3856,7 +3856,7 @@ export const zhHant = {
   "chartTester.result.fidelityPrecise": "成交序列精算",
   "chartTester.result.feeValue": "{source} · 吃單 {taker} bps · 掛單 {maker} bps · 滑點 {slippage} bps",
   "chartTester.result.aShareRules": "A 股規則",
-  "chartTester.result.aShareRulesDetail": "買入以 100 股為一手；當天買入的股票下一個交易日起才能賣出；傭金每筆最低 5 元；印花稅按成交日當時的稅率計算。",
+  "chartTester.result.aShareRulesDetail": "買入以 100 股為一手，科創板從 200 股、北交所從 100 股起買，可按 1 股遞增；當天買入的股票下一個交易日起才能賣出；傭金每筆最低 5 元；印花稅按成交日當時的稅率計算。",
   "chartTester.result.staleGuidanceTitle": "需要重新執行",
   "chartTester.result.staleGuidance": "彙總僅供回看，不代表當前圖表；舊標記已隱藏。主操作仍只有右上角“執行”。",
   "chartTester.result.netPnl": "淨收益",

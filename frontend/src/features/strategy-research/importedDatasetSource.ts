@@ -7,6 +7,7 @@ import type { ChartStrategyRunRequest } from "../backtest/chart-tester/chartStra
 import { RESEARCH_SOURCE_SCHEMA } from "../research-data/researchDataTypes.js";
 import type { ImportedDatasetSourceRefV1, ResearchSourceRefV1 } from "../research-data/researchDataTypes.js";
 import type { LocalDatasetManifest } from "../local-data/localDataTypes.js";
+import { CN_A_SHARE_CALENDAR_ID, CN_A_SHARE_RULES_START_MS } from "../local-data/localTradingCalendars.js";
 
 
 type ImportedRangeSettings = Pick<ChartStrategyRunRequest["attachment"], "customRange" | "fidelityPreference">;
@@ -19,7 +20,9 @@ export function importedResearchRange(manifest: LocalDatasetManifest, attachment
   }
   const first = trades?.coverage_start_ms ?? manifest.first_open_ms;
   const end = trades?.coverage_end_ms_exclusive ?? manifest.last_open_ms + 1;
-  return { first, end, startMs: attachment.customRange?.startMs ?? first, endMs: attachment.customRange?.endMs ?? end };
+  // A-share runs default to the dates the market rules cover; an earlier custom start is refused by the backend.
+  const defaultStart = manifest.calendar_id === CN_A_SHARE_CALENDAR_ID ? Math.max(first, CN_A_SHARE_RULES_START_MS) : first;
+  return { first, end, startMs: attachment.customRange?.startMs ?? defaultStart, endMs: attachment.customRange?.endMs ?? end };
 }
 
 export function importedResearchRunSource(

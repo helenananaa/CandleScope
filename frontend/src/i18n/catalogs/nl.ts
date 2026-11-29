@@ -3833,7 +3833,7 @@ export const nl = {
   "chartTester.result.fidelityPrecise": "Berekening van de transactiereeks",
   "chartTester.result.feeValue": "{source} · taker {taker} bps · maker {maker} bps · slippage {slippage} bps",
   "chartTester.result.aShareRules": "A-aandelenregels",
-  "chartTester.result.aShareRulesDetail": "Aankopen in lots van 100 aandelen. Aandelen die op een handelsdag zijn gekocht, kunnen vanaf de volgende worden verkocht. De commissie is minimaal ¥5 per uitvoering. Zegelrecht volgt het tarief dat op elke handelsdatum gold.",
+  "chartTester.result.aShareRulesDetail": "Aankopen in lots van 100 aandelen; op de STAR Market vanaf 200 en op de beurs van Peking vanaf 100, per 1 aandeel. Aandelen die op een handelsdag zijn gekocht, kunnen vanaf de volgende worden verkocht. De commissie is minimaal ¥5 per uitvoering. Zegelrecht volgt het tarief dat op elke handelsdatum gold.",
   "chartTester.result.staleGuidanceTitle": "Opnieuw uitvoeren",
   "chartTester.result.staleGuidance": "Deze samenvatting blijft voor review bewaard maar beschrijft de huidige grafiek niet meer. Oude markers zijn verborgen; Uitvoeren blijft de enige primaire actie.",
   "chartTester.result.netPnl": "Netto W&V",

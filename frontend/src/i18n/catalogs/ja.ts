@@ -4168,7 +4168,7 @@ export const ja = {
   "chartTester.result.fidelityPrecise": "約定系列の精算",
   "chartTester.result.feeValue": "{source} · テイカー {taker} bps · メーカー {maker} bps · スリッページ {slippage} bps",
   "chartTester.result.aShareRules": "A株ルール",
-  "chartTester.result.aShareRulesDetail": "買いは100株単位です。当日に買った株は翌取引日から売却できます。手数料は1約定あたり最低5元です。印紙税は約定日時点の税率で計算します。",
+  "chartTester.result.aShareRulesDetail": "買いは100株単位です（科創板は200株から、北京証券取引所は100株から、1株単位）。当日に買った株は翌取引日から売却できます。手数料は1約定あたり最低5元です。印紙税は約定日時点の税率で計算します。",
   "chartTester.result.staleGuidanceTitle": "再実行が必要",
   "chartTester.result.staleGuidance": "この要約は回顧用で、現在のチャートを表しません。旧マーカーは非表示です。主操作は右上の「実行」のみです。",
   "chartTester.result.netPnl": "純損益",

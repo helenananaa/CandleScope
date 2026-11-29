@@ -3833,7 +3833,7 @@ export const pl = {
   "chartTester.result.fidelityPrecise": "Obliczenie sekwencji transakcji",
   "chartTester.result.feeValue": "{source} · taker {taker} pkt. baz. · maker {maker} pkt. baz. · poślizg {slippage} pkt. baz.",
   "chartTester.result.aShareRules": "Zasady akcji A",
-  "chartTester.result.aShareRulesDetail": "Zakupy w lotach po 100 akcji. Akcje kupione na sesji można sprzedać od następnej. Prowizja wynosi co najmniej 5 ¥ za realizację. Opłata skarbowa odpowiada stawce obowiązującej w dniu każdej transakcji.",
+  "chartTester.result.aShareRulesDetail": "Zakupy w lotach po 100 akcji; na STAR Market od 200, a na giełdzie w Pekinie od 100, co 1 akcję. Akcje kupione na sesji można sprzedać od następnej. Prowizja wynosi co najmniej 5 ¥ za realizację. Opłata skarbowa odpowiada stawce obowiązującej w dniu każdej transakcji.",
   "chartTester.result.staleGuidanceTitle": "Uruchom ponownie",
   "chartTester.result.staleGuidance": "To podsumowanie zachowano do przeglądu, ale nie opisuje już bieżącego wykresu. Stare znaczniki są ukryte; Uruchom pozostaje jedyną główną akcją.",
   "chartTester.result.netPnl": "Netto P&L",

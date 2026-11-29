@@ -1235,7 +1235,7 @@ class BacktestService:
             stored_payload.pop(name, None)
             if name in normalized_execution:
                 stored_payload[name] = normalized_execution[name]
-        for name in ("checkpoint_policy", "checkpoint_interval", "cost_sensitivity_mode"):
+        for name in ("checkpoint_policy", "checkpoint_interval", "cost_sensitivity_mode", "market_board"):
             if name in normalized_execution:
                 stored_payload[name] = normalized_execution[name]
         stored_payload["strategy_source"] = normalized_execution.get("strategy_source")
@@ -4907,9 +4907,9 @@ class BacktestService:
         if payload.get("market_rules") is not None:
             base_revision = (persisted_execution["base_revision_id"] if persisted_execution is not None
                              else payload["strategy_revision_id"])
-            execution_config["market_rules"] = _market_rules(
+            execution_config.update(_market_rules(
                 payload, fidelity=fidelity, account_model=account_model,
-                pine=base_revision in {PINE_ENGINE_REVISION, "pine-long-flat-v1"})
+                pine=base_revision in {PINE_ENGINE_REVISION, "pine-long-flat-v1"}))
         if host_policy is not None:
             execution_config.update(host_policy.identity())
         if fidelity in DUAL_MODES:
@@ -5596,12 +5596,13 @@ def _provider_report_metadata(provider: object) -> dict[str, object]:
 
 
 
-def _market_rules(payload, *, fidelity, account_model, pine) -> str:
+def _market_rules(payload, *, fidelity, account_model, pine) -> dict[str, str]:
     """ADR-DATA-002 D2h: A-share lots, costs and T+1 on a spot cash bar run (``app/simulation/a_share_rules``).
 
-    Builtin, Python and external strategies only: a Pine strategy keeps the account it declares.
+    Builtin, Python and external strategies only: a Pine strategy keeps its own fills. The symbol's
+    listing board sets the buy quantities; the worker checks it against the dataset's symbol.
     """
-    from app.simulation.a_share_rules import FIRST_TRADE_MS, MARKET_RULES
+    from app.simulation.a_share_rules import FIRST_TRADE_MS, MARKET_RULES, listing_board
 
     if payload["market_rules"] != MARKET_RULES:
         raise BacktestError("SCHEMA_UNKNOWN_FIELD", f"market_rules must be {MARKET_RULES}")
@@ -5613,7 +5614,7 @@ def _market_rules(payload, *, fidelity, account_model, pine) -> str:
             "without the practice account model")
     if int(payload["start_time_ms"]) < FIRST_TRADE_MS:
         raise BacktestError("FIDELITY_UNSUPPORTED", "A-share market rules start on 1991-10-10")
-    return MARKET_RULES
+    return {"market_rules": MARKET_RULES, "market_board": listing_board(str(payload.get("symbol") or ""))}
 
 
 def _practice_account_rules(payload, *, fidelity, account_model, contract_data_mode, funding_mode, funding_rate,

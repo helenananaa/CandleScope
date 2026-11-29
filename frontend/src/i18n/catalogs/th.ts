@@ -3833,7 +3833,7 @@ export const th = {
   "chartTester.result.fidelityPrecise": "คำนวณลำดับเทรด",
   "chartTester.result.feeValue": "{source} · taker {taker} bps · maker {maker} bps · สลิปเพจ {slippage} bps",
   "chartTester.result.aShareRules": "กฎหุ้น A",
-  "chartTester.result.aShareRulesDetail": "ซื้อเป็นล็อตละ 100 หุ้น หุ้นที่ซื้อในวันทำการใดจะขายได้ตั้งแต่วันทำการถัดไป ค่าคอมมิชชันขั้นต่ำ ¥5 ต่อการจับคู่ ภาษีอากรแสตมป์ใช้อัตราที่มีผล ณ วันซื้อขายแต่ละวัน",
+  "chartTester.result.aShareRulesDetail": "ซื้อเป็นล็อตละ 100 หุ้น ส่วน STAR Market เริ่มที่ 200 หุ้น และตลาดหลักทรัพย์ปักกิ่งเริ่มที่ 100 หุ้น เพิ่มทีละ 1 หุ้น หุ้นที่ซื้อในวันทำการใดจะขายได้ตั้งแต่วันทำการถัดไป ค่าคอมมิชชันขั้นต่ำ ¥5 ต่อการจับคู่ ภาษีอากรแสตมป์ใช้อัตราที่มีผล ณ วันซื้อขายแต่ละวัน",
   "chartTester.result.staleGuidanceTitle": "รันอีกครั้ง",
   "chartTester.result.staleGuidance": "สรุปนี้ถูกเก็บเพื่อรีวิว แต่ไม่ได้อธิบายกราฟปัจจุบันอีก เครื่องหมายเก่าถูกซ่อน รันยังเป็นการกระทำหลักเพียงอย่างเดียว",
   "chartTester.result.netPnl": "กำไรขาดทุนสุทธิ",

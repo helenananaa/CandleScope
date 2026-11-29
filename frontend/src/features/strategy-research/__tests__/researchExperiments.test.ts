@@ -6,6 +6,7 @@ import type { StrategyRevisionRecord } from "../../backtest/backtestApi.js";
 import type { StrategyExperiment } from "../../backtest/experiment/strategyExperiment.js";
 import type { LocalDatasetManifest } from "../../local-data/localDataTypes.js";
 import { ResearchExperiments } from "../researchExperiments.js";
+import { importedResearchRange } from "../importedDatasetSource.js";
 
 const HOUR = 3_600_000;
 const START = Date.UTC(2026, 10, 20);
@@ -26,6 +27,19 @@ function request(): ChartStrategyRunRequest {
 }
 
 const revision = { revision_id: "srv2_batch", output_modes: ["TARGET_POSITION"] } as unknown as StrategyRevisionRecord;
+
+test("A-share data runs from 1991-10-10 by default, the first day of the market rules (ADR-DATA-002 D2h)", () => {
+  const early = { ...dataset("sh600601"), interval: "1d", first_open_ms: Date.UTC(1990, 11, 19),
+    last_open_ms: Date.UTC(2026, 10, 20), calendar_id: "cn.a-share.exchange-date.utc" };
+  const settings = request().attachment;
+  assert.equal(importedResearchRange(early, settings).startMs, Date.UTC(1991, 9, 10));
+  assert.equal(importedResearchRange(early, settings).first, Date.UTC(1990, 11, 19));
+  // A custom start stays as chosen, and other datasets start at their first bar.
+  const custom = { ...settings, customRange: { startMs: Date.UTC(1991, 0, 2), endMs: Date.UTC(1992, 0, 2) } };
+  assert.equal(importedResearchRange(early, custom).startMs, Date.UTC(1991, 0, 2));
+  const { calendar_id: _calendar, ...uncalendared } = early;
+  assert.equal(importedResearchRange(uncalendared, settings).startMs, Date.UTC(1990, 11, 19));
+});
 
 test("one strategy revision serves every member: exchange history prepares, imported data runs its snapshot", async () => {
   const calls: string[] = [];
