@@ -252,6 +252,8 @@ test("ONE_WAY order ticket shows the run leverage and never sends another", () =
   const rail = source("src/features/replay/components/ReplayRightRail.tsx");
   // The account books ONE_WAY positions at the run leverage; only HEDGE legs choose one.
   assert.match(rail, /const leverageSelectable = positionMode === "HEDGE";/);
+  // After a leverage-cap revision the run leverage is the portfolio's active cap.
+  assert.match(rail, /finiteNumber\(contract\?\.leverage_cap\) \?\? maxLeverage/);
   assert.match(rail, /\{leverageSelectable \? \(\s*<Select[\s\S]*?\) : \(\s*<Badge title=\{t\("replay\.paper\.levCap"\)\}>\{leverage\}x<\/Badge>/);
   const sent = rail.match(/leverage: String\(leverage\)/g) ?? [];
   const hedgeOnly = rail.match(/\.\.\.\(positionMode === "HEDGE" \? \{ leverage: String\(leverage\), position_side: /g) ?? [];

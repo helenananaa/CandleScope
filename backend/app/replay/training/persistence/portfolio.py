@@ -1818,6 +1818,12 @@ def contract_portfolio_projection(
             }
         ),
         "instrument_rules": rules,
+        # Active leverage-cap policy: ONE_WAY positions are booked at this cap,
+        # clamped by each track's instrument rule.
+        "leverage_cap": decimal_to_string(
+            configured_max_leverage,
+            field_name="leverage cap",
+        ),
         "isolated_allocations": {
             key: decimal_to_string(value, field_name="isolated allocation")
             for key, value in sorted(isolated.items())

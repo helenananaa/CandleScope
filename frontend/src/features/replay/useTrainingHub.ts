@@ -24,6 +24,7 @@ import {
   buildTrainingRunCreateRequest,
   createTrainingRunDraft,
   evaluateTrainingRunSetupDraft,
+  patchTrainingRunDraft,
 } from "./trainingHubModel.js";
 import type { TrainingRunDraft, TrainingRunDraftEvaluation } from "./trainingHubModel.js";
 import { defaultHubDraftStorage, hubDraftKey, readHubDraft, writeHubDraft, type HubDraftStorage } from "./trainingHubDraftStorage.js";
@@ -312,10 +313,10 @@ export class TrainingHubLifecycle {
       this.draft = preservedDraft ?? createTrainingRunDraft(catalog, this.launchContext);
       if (!preservedDraft && browserHost() && this.canPrepare(this.draft)) {
         const source = this.launchContext;
-        this.draft = { ...this.draft, exchange: source?.exchange ?? "binance", marketType: source?.market_type ?? "spot",
+        this.draft = patchTrainingRunDraft(this.draft, { exchange: source?.exchange ?? "binance", marketType: source?.market_type ?? "spot",
           symbol: source?.symbol ?? "BTCUSDT", indicatorWarmupBars: 5,
           forwardCacheMs: 15 * 60_000, requestedStartMs: Math.floor(Date.now()/60_000 - 30)*60_000,
-          visibleHistoryMode: "DURATION", visibleHistoryLookbackMs: 5 * 60_000 };
+          visibleHistoryMode: "DURATION", visibleHistoryLookbackMs: 5 * 60_000 });
       }
       if (preservedDraft === null && !this.canPrepare(this.draft)) {
         this.draft = this.sourceAwareDraft(this.draft, catalog);

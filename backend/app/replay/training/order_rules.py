@@ -230,10 +230,10 @@ def one_way_run_leverage(
     """Leverage that ONE_WAY positions on ``track_id`` are booked at.
 
     ONE_WAY positions carry no leverage of their own. The account projection
-    books them at the active leverage-cap policy (the creation cap until a
-    ``change_leverage_cap`` revision), clamped by the active instrument rule.
-    Only HEDGE legs keep a per-leg leverage. The broker cannot reserve above
-    the creation cap, so a cap raised past it still resolves to that cap.
+    books them at its ``leverage_cap`` (the active leverage-cap policy),
+    clamped by the active instrument rule. Only HEDGE legs keep a per-leg
+    leverage. The creation cap also applies: cap revisions above it are
+    refused, and older runs that raised it still reserve at that cap.
     """
 
     config = binding.get("adapter_config")
@@ -244,10 +244,12 @@ def one_way_run_leverage(
             status_code=503,
         )
     leverage = Decimal(str(config["max_leverage"]))
-    policy_cap = binding.get("active_max_leverage")
+    if not isinstance(portfolio, Mapping):
+        return leverage
+    policy_cap = portfolio.get("leverage_cap")
     if policy_cap is not None:
         leverage = min(leverage, Decimal(str(policy_cap)))
-    rules = portfolio.get("instrument_rules") if isinstance(portfolio, Mapping) else None
+    rules = portfolio.get("instrument_rules")
     if isinstance(rules, list):
         for item in rules:
             if (

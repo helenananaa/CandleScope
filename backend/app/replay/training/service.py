@@ -36,7 +36,7 @@ from app.replay.constants import (
     CommandType,
     StartPolicy,
 )
-from app.replay.broker.models import TOUCH_OR_TAPE_EXECUTION_MODE
+from app.replay.broker.models import TOUCH_OR_TAPE_EXECUTION_MODE, decimal_to_string
 from app.replay.canonical import canonical_sha256
 from app.replay.timing import collect_timings
 from app.replay.errors import ReplayDomainError, ReplayErrorCode
@@ -4143,15 +4143,27 @@ class TrainingRunService:
                     status_code=409,
                     details={"order_id": payload.get("order_id")},
                 )
-            replacement_payload = {
-                "side": existing.get("side"),
-                "position_side": existing.get("position_side"),
-                "leverage": existing.get("leverage"),
-                "quantity": payload.get("quantity"),
-                "reduce_only": existing.get("reduce_only"),
-                "limit_price": payload.get("limit_price"),
-                "stop_price": payload.get("stop_price"),
-            }
+            replacement_payload = order_rules_ops.one_way_order_payload(
+                payload={
+                    "side": existing.get("side"),
+                    "position_side": existing.get("position_side"),
+                    "leverage": existing.get("leverage"),
+                    "quantity": payload.get("quantity"),
+                    "reduce_only": existing.get("reduce_only"),
+                    "limit_price": payload.get("limit_price"),
+                    "stop_price": payload.get("stop_price"),
+                },
+                binding=binding,
+                portfolio=portfolio,
+                track_id=selected_track_id,
+            )
+            if (
+                binding.get("position_mode") != "HEDGE"
+                and replacement_payload.get("leverage") is not None
+            ):
+                # A ONE_WAY broker order keeps no leverage, so the replacement
+                # reserves at the run leverage only when it is sent along.
+                payload["leverage"] = replacement_payload["leverage"]
             self._assert_exact_account_order_filters(
                 payload=replacement_payload,
                 selected_track=selected,
@@ -4883,6 +4895,22 @@ class TrainingRunService:
                         "REPLAY_CONTROL_INVALID",
                         f"{field_name} is outside the supported range",
                         status_code=422,
+                    )
+            if command.type is ReplayV2CommandType.CHANGE_LEVERAGE_CAP:
+                # The broker reserves margin at most at the creation leverage,
+                # so a higher cap could be booked but never reserved.
+                creation_cap = Decimal(str(binding["adapter_config"]["max_leverage"]))
+                if Decimal(str(policy_payload["max_leverage"])) > creation_cap:
+                    raise TrainingRunError(
+                        "REPLAY_CONTROL_INVALID",
+                        "max_leverage cannot exceed the run's creation leverage",
+                        status_code=422,
+                        details={
+                            "creation_leverage": decimal_to_string(
+                                creation_cap,
+                                field_name="creation leverage",
+                            ),
+                        },
                     )
             if command.type is ReplayV2CommandType.CHANGE_FUNDING_POLICY:
                 if integrity_mode is not IntegrityMode.SANDBOX:

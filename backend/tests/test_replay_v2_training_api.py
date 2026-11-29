@@ -1263,6 +1263,51 @@ async def test_unowned_adapter_session_has_no_training_migration_or_delete_surfa
         await service.shutdown(step_timeout=1.0)
 
 
+async def test_adapter_command_route_refuses_orders_of_a_training_run(
+    tmp_path: Path,
+) -> None:
+    """Orders must go through the run route, which checks the run leverage."""
+
+    service = await _service(tmp_path / "adapter-route-orders.db")
+    app = _app(service)
+    try:
+        created = await _create_initialized_run(app, service)
+        run = created.json()["run"]
+        session_path = f"/api/v1/replay/runs/session/{run['adapter_session_id']}"
+        before = (await _request(app, "GET", session_path)).json()["snapshot"]
+        refused = await _request(
+            app,
+            "POST",
+            f"{session_path}/commands",
+            json={
+                "protocol": "replay.v1",
+                "command_id": "adapter-route-order",
+                "client_instance_id": "browser-tab-1",
+                "expected_revision": before["revision"],
+                "type": "place_order",
+                "payload": {
+                    "client_order_id": "adapter-route-order",
+                    "side": "BUY",
+                    "order_type": "MARKET",
+                    "quantity": "1",
+                    "reduce_only": False,
+                    "limit_price": None,
+                    "stop_price": None,
+                    "leverage": "1",
+                },
+            },
+        )
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["error"]["details"] == {
+            "command": "place_order",
+            "reason": "REPLAY_CONTROL_INVALID",
+        }
+        after = (await _request(app, "GET", session_path)).json()["snapshot"]
+        assert after["state_hash"] == before["state_hash"]
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
 async def test_order_preview_route_is_strict_cursor_bound_and_read_only(
     tmp_path: Path,
 ) -> None:

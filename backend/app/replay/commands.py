@@ -365,7 +365,10 @@ def parse_command(command: ReplayCommand) -> ParsedCommand:
             "limit_price",
             "stop_price",
         )
-        _exact_keys(payload, set(fields))
+        # The training layer sends the run leverage for a ONE_WAY order, whose
+        # broker order keeps no leverage of its own.
+        _exact_keys(payload, set(fields) | (set(payload) & {"leverage"}))
+        leverage = _optional_order_leverage(payload)
         for field_name in ("order_id", "client_order_id", "quantity"):
             if not isinstance(payload[field_name], str):
                 raise ReplayDomainError(
@@ -382,7 +385,10 @@ def parse_command(command: ReplayCommand) -> ParsedCommand:
                 )
         return ParsedCommand(
             command_type,
-            {field_name: payload[field_name] for field_name in fields},
+            {
+                **{field_name: payload[field_name] for field_name in fields},
+                **({} if leverage is None else {"leverage": leverage}),
+            },
         )
     if command_type is CommandType.CANCEL_ORDER:
         _exact_keys(payload, {"order_id"})

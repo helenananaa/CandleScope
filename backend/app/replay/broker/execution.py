@@ -1916,13 +1916,16 @@ class ConservativeBarBroker:
             )
             orders = (order,)
         elif normalized is CommandType.REPLACE_ORDER:
-            if set(values) != {
+            if set(values) - {"leverage"} != {
                 "order_id",
                 "client_order_id",
                 "quantity",
                 "limit_price",
                 "stop_price",
-            }:
+            } or (
+                "leverage" in values
+                and self.config.position_mode is PositionMode.HEDGE
+            ):
                 raise ReplayDomainError(
                     ReplayErrorCode.ORDER_REJECTED,
                     "replace_order payload is invalid",
@@ -1946,7 +1949,11 @@ class ConservativeBarBroker:
                         else str(values["stop_price"])
                     ),
                     position_side=existing.position_side,
-                    leverage=existing.leverage,
+                    leverage=(
+                        existing.leverage
+                        if values.get("leverage") is None
+                        else str(values["leverage"])
+                    ),
                 )
                 orders = self.replace_order(
                     str(values["order_id"]),

@@ -245,10 +245,90 @@ async def test_one_way_order_leverage_follows_a_lowered_leverage_cap(
         position = next(
             item for item in portfolio["positions"] if item["track_id"] == selected
         )
+        assert portfolio["leverage_cap"] == "2"
         assert position["position"]["quantity"] == "3"
         assert position["leverage"] == "2"
         notional = Decimal(str(position["position"]["notional"]))
         assert Decimal(str(position["initial_margin"])) == notional / 2
+
+        # A resting ONE_WAY order keeps no leverage of its own; replacing it
+        # must still reserve at the run leverage, not at the creation cap.
+        mark = Decimal(str(position["position"]["mark_price"]))
+        limit_price = format((mark - 10).quantize(Decimal("1")), "f")
+        resting = {
+            **order,
+            "client_order_id": "resting",
+            "order_type": "LIMIT",
+            "limit_price": limit_price,
+        }
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="resting",
+            command_type=ReplayV2CommandType.PLACE_ORDER,
+            payload=resting,
+        )
+
+        def open_order(tracks: dict[str, object]) -> dict[str, object]:
+            return next(
+                item
+                for item in tracks["portfolio"]["orders"]  # type: ignore[index]
+                if item["status"] in {"OPEN", "PARTIALLY_FILLED"}
+            )
+
+        placed = open_order(await service.training.get_market_tracks(run_id))  # type: ignore[union-attr]
+        at_run_leverage = Decimal(str(placed["reserved_margin"]))
+        assert at_run_leverage >= Decimal(limit_price) / 2
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="replace-resting",
+            command_type=ReplayV2CommandType.REPLACE_ORDER,
+            payload={
+                "order_id": placed["order_id"],
+                "client_order_id": "resting-replaced",
+                "quantity": "1",
+                "limit_price": limit_price,
+                "stop_price": None,
+            },
+        )
+        replaced = open_order(await service.training.get_market_tracks(run_id))  # type: ignore[union-attr]
+        assert Decimal(str(replaced["reserved_margin"])) == at_run_leverage
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+async def test_leverage_cap_cannot_rise_above_the_creation_leverage(
+    tmp_path: Path,
+) -> None:
+    service = await _service(tmp_path / "raised-cap.db")
+    try:
+        created = await service.training.create_run(  # type: ignore[union-attr]
+            _sandbox_request(await _request(service))
+        )
+        run_id = str(created["run"]["run_id"])
+        session_id = str(created["run"]["adapter_session_id"])
+        with pytest.raises(TrainingRunError) as raised:
+            await _send(
+                service,
+                run_id=run_id,
+                session_id=session_id,
+                command_id="raise-cap",
+                command_type=ReplayV2CommandType.CHANGE_LEVERAGE_CAP,
+                payload={"max_leverage": "5", "reason": "more than the run allows"},
+            )
+        assert raised.value.code == "REPLAY_CONTROL_INVALID"
+        assert raised.value.details["creation_leverage"] == "3"
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="restore-cap",
+            command_type=ReplayV2CommandType.CHANGE_LEVERAGE_CAP,
+            payload={"max_leverage": "3", "reason": "back to the creation cap"},
+        )
     finally:
         await service.shutdown(step_timeout=1.0)
 

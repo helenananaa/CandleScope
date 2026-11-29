@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   createTrainingRunDraft,
@@ -41,4 +42,12 @@ test("a market switch moves only an unedited default leverage", () => {
   const edited = patchTrainingRunDraft(futures, { maxLeverage: "5" });
   assert.equal(patchTrainingRunDraft(edited, { marketType: "spot" }).maxLeverage, "5");
   assert.equal(patchTrainingRunDraft(spot, { symbol: "ETHUSDT" }).maxLeverage, "1");
+});
+
+test("browser auto-setup switches the market through the same leverage rule", () => {
+  // The web build's automatic setup moves a seeded futures draft to spot.
+  const hub = readFileSync(new URL("./useTrainingHub.ts", import.meta.url), "utf8");
+  assert.match(hub, /browserHost\(\) && this\.canPrepare\(this\.draft\)\) \{[\s\S]{0,80}this\.draft = patchTrainingRunDraft\(this\.draft, \{ exchange:/);
+  const seeded = createTrainingRunDraft();
+  assert.equal(patchTrainingRunDraft(seeded, { exchange: "binance", marketType: "spot", symbol: "BTCUSDT" }).maxLeverage, "1");
 });

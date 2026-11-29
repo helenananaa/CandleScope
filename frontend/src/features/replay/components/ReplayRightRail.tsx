@@ -475,11 +475,16 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
   const maxLeverage = Math.max(1, finiteNumber(config?.max_leverage) ?? 1);
   const [selectedLeverage, setLeverage] = useState(maxLeverage);
   // Only HEDGE legs carry their own leverage. A ONE_WAY position is booked at
-  // the run leverage, so the ticket shows it and orders do not send another.
+  // the run leverage (the active leverage cap, clamped by the track rule), so
+  // the ticket shows and sizes with it, and orders do not send another.
   const leverageSelectable = positionMode === "HEDGE";
   const leverage = leverageSelectable
     ? Math.min(Math.max(1, selectedLeverage), maxLeverage)
-    : Math.min(maxLeverage, Math.max(1, finiteNumber(rule?.max_leverage) ?? maxLeverage));
+    : Math.max(1, Math.min(
+      maxLeverage,
+      finiteNumber(contract?.leverage_cap) ?? maxLeverage,
+      finiteNumber(rule?.max_leverage) ?? maxLeverage,
+    ));
   const quantityStep = recordText(rule ?? {}, "quantity_step", "0.00000001");
   const quoteStep = recordText(rule ?? {}, "quote_step", "0.01");
   const markPrice = useMemo(() => {
