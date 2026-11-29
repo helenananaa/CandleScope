@@ -82,7 +82,7 @@
 4. `chart_capture` 截整个窗口，包括打开的对话框。AI MCP 设置页展开配置时会显示连接地址和令牌：截图前确认没有这类对话框；截图里出现令牌、密码或密钥时不复述、不保存，并提醒用户撤销后重新授权。只改了 skill，没有动设置页。
 5. 安装、更新、启用插件改为用户在插件管理器里完成（审批对话框会显示包的哈希和权限），AI 只准备和报告；recipes 不再把 `applyMarketplace`、`activateMarketplace` 列为 AI 可做的事。
 6. 只读授权没有 `app_open`：先用 `app_capabilities` 找已打开的窗口，没有就请用户在应用里打开该页面，再重新发现。
-7. 引用检查改为按命令组核对：recipes 写的每个「组 + 命令」都必须注册在该组的源文件里，命令挪到别的组也会失败。
+7. 引用检查改为按命令组核对：recipes 里的每个命令（包括「组：命令、命令」这种列举写法和带参数的写法）都必须注册在它前面写的那个命令组里；命令被删除，或挪到别的组（即使别的组有同名命令），测试都会失败。字段名和 payload 取值列在测试里的白名单中。
 8. 复查工具原来只在本机 `output/` 下，现已放进仓库 [skills/tools](../../../skills/tools)，不含本机路径（有测试检查），见下节。
 
 ## 复查
@@ -96,7 +96,7 @@ python3 skills/tools/package_skill.py
 
 第二条在 `output/skill-dist/` 生成 ZIP 和 `bundle-manifest.json`。同一份源码重复打包得到相同的 SHA256（有测试检查）。
 
-`test_skill_references.py` 检查 recipes 里写到的命令是否注册在对应的命令组里，以及 MCP 工具名、回放 payload 类型和画线类型是否仍在应用源码中。应用改名、删除或挪动命令时，这项测试会失败，提醒同步更新 skill。
+`test_skill_references.py` 检查 recipes 里写到的命令是否注册在它所属的命令组里，以及 MCP 工具名、回放 payload 类型和画线类型是否仍在应用源码中。recipes 新增的标识符要么是命令，要么加进测试的字段白名单。应用改名、删除或挪动命令时，这项测试会失败，提醒同步更新 skill。
 
 真机复测（macOS，需要 Node 22 和 Codex CLI）：
 

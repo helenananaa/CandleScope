@@ -19,7 +19,9 @@ ADAPTER = ROOT / "packages/candlescope-control/server.mjs"
 GROUP_ID = re.compile(r'\bid:\s*(?:`([a-z][a-z-]*)(?::|`)|"([a-z][a-z-]*)(?::|"))[^\n]{0,80}?,\s*title:|\bid\s*=\s*"([a-z][a-z-]*)"')
 COMMAND = re.compile(r'command\(\s*"([A-Za-z0-9_]+)"')
 PAIR = re.compile(r"`([a-z-]+)(?::<[^>]+>)?` `([A-Za-z]+)[ `]")
-GROUP_SPAN = re.compile(r"`([a-z][a-z-]*)(?::<[^>]+>)*`")
+# One recipe token: a group span (`chart:<cellId>`, `watchlist`) or a command span, bare or with
+# arguments (`addSymbol {…}`).
+TOKEN = re.compile(r"`([a-z][a-z-]*)((?::<[^>]+>)*)`|`([a-z][A-Za-z]+)(?:`| [{(])")
 NAME_SPAN = re.compile(r"`([a-z][A-Za-z]+)(?:`| [{(])")
 # Recipe identifiers that are fields, states, payload values or CLI verbs, not commands.
 # Any other identifier must be a command of a group its section names.
@@ -27,7 +29,7 @@ FIELDS = {
     "active", "allowedMutations", "axisLineType", "backtest", "barCount", "baseInterval", "busy", "canSubmit",
     "channels", "columns", "computing", "controlPending", "cooldownMode", "cross", "datasets", "download", "entities",
     "equity", "error", "evaluation", "exchange", "expiresMode", "fileRef", "final", "graphics", "id", "importing",
-    "indicators", "initialEquity", "integrityMode", "left", "lineType", "loading", "marketReady", "marketType",
+    "indicators", "initialEquity", "integrityMode", "displayInterval", "left", "lineType", "loading", "marketReady", "marketType",
     "maxTriggerMode", "orders", "paneId", "params", "pine", "presets", "profit",
     "ready", "realtime", "requestedStartMs", "revision", "rules", "runStatus", "safe", "scope", "scopeKey", "strategy",
     "submitted", "symbol", "time", "timeDisclosurePolicy", "total", "tracks", "trades", "triggerOn", "vertical", "viewer",
@@ -37,6 +39,8 @@ FIELDS = {
 PAYLOAD_VALUES = {
     "Drawings": {"move", "resize", "delete"},
     "Replay training": {"advance", "end", "pause", "play", "cancel", "preserve"},
+    "Strategies and backtests": {"bars"},  # a report section there, not the chart command
+    "Indicators": {"research"},  # a Pine security mode there, not the research group
 }
 
 
@@ -50,6 +54,36 @@ def groups_in(text):
         names = {match.group(1) for match in commands if start.end() <= match.start() < end}
         groups.setdefault(next(part for part in start.groups() if part), set()).update(names)
     return groups
+
+
+def unbound_commands(section, groups, values=frozenset()):
+    """Commands a recipe section names that are not registered in the group named before them.
+
+    A `group` `command` pair sets the group for the commands after it (the pair itself is
+    checked on its own). A group span switches the group unless it is also a command of the
+    current one (`source` on `host-strategy`, `export` on `watchlist`). Fields and payload
+    values are skipped.
+    """
+    pairs = list(re.finditer(r"`([a-z-]+)(?::<[^>]+>)?` (`[A-Za-z]+[ `])", section))
+    pair_groups = {match.start(): match.group(1) for match in pairs}
+    paired = {match.start(2) for match in pairs}
+    current, unbound = None, []
+    for match in TOKEN.finditer(section):
+        group, suffix, name = match.group(1), match.group(2), match.group(3)
+        word = group or name
+        if match.start() in pair_groups:
+            current = pair_groups[match.start()] if pair_groups[match.start()] in groups else current
+            continue
+        if match.start() in paired or word == "inspect" or word in FIELDS or word in values:
+            continue
+        if group in groups and (suffix or current is None or group not in groups[current]):
+            current = group
+            continue
+        if group and group not in groups and ("-" in group or suffix):
+            continue  # a value such as `main-window` or `line-ray`
+        if current is None or word not in groups[current]:
+            unbound.append(f"{current} {word}")
+    return unbound
 
 
 def registered_groups():
@@ -69,6 +103,18 @@ class GroupParsing(unittest.TestCase):
         self.assertEqual(groups_in(text), {"research": {"selectDataset"}, "research-panels": {"history"}, "settings": {"appearance"}})
         moved = text.replace('command("selectDataset", "d", s, f)', "").replace('command("history"', 'command("selectDataset", "d", s, f), command("history"')
         self.assertNotIn("selectDataset", groups_in(moved)["research"])
+
+
+    def test_listed_commands_bind_to_the_group_before_them(self):
+        groups = {"host-strategy": {"source", "configure", "run"}, "native": {"run", "configure", "exportReport"},
+                  "source": {"pick"}, "chart": {"bars"}}
+        section = ("`host-strategy:<scope>` gives `source`, `configure`, `run`.\n"
+                   "`app_query` `native:<scope>` `inspect`, then `run` and `exportReport`.")
+        self.assertEqual(unbound_commands(section, groups), [])
+        groups["host-strategy"].discard("run")  # another group still has `run`: the recipe's own group must
+        self.assertEqual(unbound_commands(section, groups), ["host-strategy run"])
+        groups["native"].discard("exportReport")
+        self.assertEqual(unbound_commands(section, groups), ["host-strategy run", "native exportReport"])
 
 
 class SkillStructure(unittest.TestCase):
@@ -112,17 +158,13 @@ class SkillMatchesApp(unittest.TestCase):
                          if command != "inspect" and command not in self.groups.get(group, set()))
         self.assertEqual(missing, [])
 
-    def test_listed_recipe_commands_belong_to_a_group_their_section_names(self):
+    def test_listed_recipe_commands_belong_to_the_group_before_them(self):
         recipes = (SKILL / "references/recipes.md").read_text(encoding="utf-8")
-        paired = {command for _, command in PAIR.findall(recipes)}
         unknown = []
         for section in recipes.split("\n## ")[1:]:
             title = section.split("\n", 1)[0]
-            named = {group for group in GROUP_SPAN.findall(section) if group in self.groups}
-            commands = set().union(*(self.groups[group] for group in named))
             values = set().union(*(names for prefix, names in PAYLOAD_VALUES.items() if title.startswith(prefix)))
-            for name in set(NAME_SPAN.findall(section)) - paired - named - FIELDS - values - commands:
-                unknown.append(f"{title}: {name}")
+            unknown += [f"{title}: {where}" for where in unbound_commands(section, self.groups, values)]
         self.assertEqual(sorted(unknown), [])
         self.assertEqual(FIELDS - set(NAME_SPAN.findall(recipes)), set(), "stale FIELDS entries")
         for prefix, names in PAYLOAD_VALUES.items():

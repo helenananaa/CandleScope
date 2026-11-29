@@ -30,12 +30,12 @@ Custom Pine indicators: `indicator-catalog` `saveCustom` (language `pine`, secur
 1. `app_query` `drawings:<cellId>` `inspect`. Each pane has `paneId`, `ready`, `scope` (the `scopeKey`), `revision` and existing `entities`. If a pane isn't ready, execute `prepare {paneId}`, rediscover and inspect again.
 2. Execute `apply {paneId, scopeKey, expectedRevision, commands: [...]}`. It is atomic: all commands succeed or none.
    - Horizontal line at a price: `{type: "create", entity: {id: "<new unique id>", kind: "axis-line", geometry: {kind: "axis-line", axisLineType: "horizontal", dataPoint: {time: T, price: P}}, style: {kind: "axis-line", color: "#f59e0b", lineWidth: 2}}}`. `axisLineType` `vertical` marks a time; `cross` marks both.
-   - Trend segment: `kind: "line"`, `geometry: {kind: "line", lineType: "line-segment", dataPoints: [{time, price}, {time, price}]}`, `style: {kind: "line", color, lineWidth}`. `lineType` can also be `line-ray` or `line-infinite`. Use `time` values (UNIX seconds) of real bars from `bars`.
+   - Trend segment: `kind: "line"`, `geometry: {kind: "line", lineType: "line-segment", dataPoints: [{time, price}, {time, price}]}`, `style: {kind: "line", color, lineWidth}`. `lineType` can also be `line-ray` or `line-infinite`. Use `time` values (UNIX seconds) of real bars from `chart:<cellId>` `bars`.
    - For other kinds (ray, channel, fibonacci, position, shape, text), copy the structure of an existing entity from `inspect`. If none exists, follow the schema description. The engine validates every field.
    - Edit with `move`/`resize {id, geometry}`, `update-style {id, patch}`, `delete {id}`.
 3. Inspect again: confirm the entity and the new `revision`. Optionally `chart_capture`.
 
-`clear` removes all drawings on the chart; treat it as a deletion. Undo/redo exist (`undo`, `redo`). Replay review drawings may be read-only.
+`drawings:<cellId>` `clear` removes all drawings on the chart; treat it as a deletion. Undo/redo exist (`undo`, `redo`). Replay review drawings may be read-only.
 
 ## Alerts
 
@@ -76,7 +76,7 @@ Exchange history downloads happen in the data workbench (`panels:<cellId>` `show
    - `trades`: each closed trade with entry, exit, qty and `profit`; `total` is the trade count.
    - `equity`: the equity curve. Compute return and max drawdown from it and say that you computed them.
    - `orders`, `bars`, `graphics` are also available.
-   To show the app's own summary, run `tab {tab: "overview"}` and then `chart_capture`; prefer those figures when they are visible. `strategy-comparison` compares runs (`inspectRun`). `exportReport` returns a file.
+   To show the app's own summary, run `tab {tab: "overview"}` and then `chart_capture`; prefer those figures when they are visible. `exportReport` returns a file. `strategy-comparison` compares runs (`inspectRun`).
 
 **Backtest on an imported dataset (research pages):**
 - Open `strategy` or `backtest`, select the dataset (`research` `selectDataset` or `data-library` `select`), rediscover. `host-strategy:<scope>` gives `template`, `source`, `configure`, `run`. Inspect `runStatus` until `COMPLETED`.

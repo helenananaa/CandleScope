@@ -1,12 +1,16 @@
 """The packaging script and eval kit must run from any checkout: reproducible, no machine paths."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from unittest import mock
 import zipfile
 
 SKILLS = Path(__file__).resolve().parents[1]
@@ -55,6 +59,50 @@ class EvalKitTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as raised:
                 run_task.check_live(run)
             self.assertIn("not reachable", str(raised.exception))
+
+    def test_liveness_check_ignores_proxies_and_redirects(self):
+        hits = {"app": 0, "elsewhere": 0}
+
+        def server(kind, reply):
+            class Handler(BaseHTTPRequestHandler):
+                def do_POST(self):
+                    hits[kind] += 1
+                    self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                    status, headers, body = reply(self)
+                    self.send_response(status)
+                    for key, value in headers.items():
+                        self.send_header(key, value)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, *args):
+                    pass
+
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+            self.addCleanup(httpd.server_close)
+            self.addCleanup(httpd.shutdown)
+            return httpd.server_address[1]
+
+        run_task = self.run_task()
+        capabilities = json.dumps({"ok": True, "result": {"instanceId": "i", "scopes": run_task.EXPECTED_SCOPES}}).encode()
+        app = server("app", lambda handler: (200, {"Content-Type": "application/json"}, capabilities
+                                             if handler.headers["Authorization"] == "Bearer t" else b"{}"))
+        elsewhere = server("elsewhere", lambda handler: (200, {}, capabilities))
+        redirect = server("app", lambda handler: (307, {"Location": f"http://127.0.0.1:{elsewhere}/call"}, b""))
+        proxies = {"HTTP_PROXY": "http://127.0.0.1:9", "http_proxy": "http://127.0.0.1:9", "NO_PROXY": "", "no_proxy": ""}
+        with tempfile.TemporaryDirectory() as out, mock.patch.dict(os.environ, proxies):
+            run = Path(out)
+            (run / "profile/control").mkdir(parents=True)
+            connection = run / "profile/control/connection.json"
+            connection.write_text(json.dumps({"endpoint": f"http://127.0.0.1:{app}", "token": "t", "instanceId": "i"}))
+            run_task.check_live(run)  # reaches the app directly although a dead proxy is configured
+            self.assertEqual(hits["app"], 1)
+            connection.write_text(json.dumps({"endpoint": f"http://127.0.0.1:{redirect}", "token": "t", "instanceId": "i"}))
+            with self.assertRaises(SystemExit):
+                run_task.check_live(run)
+        self.assertEqual(hits, {"app": 2, "elsewhere": 0})
 
     def test_runner_isolates_codex_to_the_harness_server(self):
         run_task = self.run_task()
