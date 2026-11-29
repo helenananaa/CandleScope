@@ -238,4 +238,8 @@ test("ONE_WAY run leverage is the smallest cap that applies, as its exact decima
   assert.equal(replayOneWayRunLeverage(["3", "1.0000000000000001"]), "1.0000000000000001");
   assert.equal(replayOneWayRunLeverage(["2.50", "2.5"]), "2.50");
   assert.equal(replayOneWayRunLeverage(["0", "bad", "4"]), "4");
+  // Precision is not limited: a cap with more than 100 fractional digits still wins.
+  const precise = `2.${"0".repeat(100)}1`;
+  assert.equal(replayOneWayRunLeverage(["3", precise]), precise);
+  assert.equal(replayOneWayRunLeverage(["10", "9.99"]), "9.99");
 });

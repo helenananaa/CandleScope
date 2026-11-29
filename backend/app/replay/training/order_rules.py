@@ -115,6 +115,33 @@ def _portfolio_risk_position(
     return cast(Mapping[str, object], item) if isinstance(item, Mapping) else None
 
 
+def _booked_position_margin(
+    portfolio: Mapping[str, object],
+    selected_track: Mapping[str, object],
+    *,
+    track_id: str,
+    position_side: object,
+) -> Decimal:
+    """Margin the account books for the selected position.
+
+    The contract projection reports it per position, at the active cap, which
+    can be below the broker's creation-cap margin. The v1 projection has no
+    initial_margin and books the broker's track margin.
+    """
+
+    booked = _portfolio_risk_position(
+        portfolio,
+        track_id=track_id,
+        position_side=position_side,
+    )
+    if booked is not None and booked.get("initial_margin") is not None:
+        return Decimal(str(booked["initial_margin"]))
+    track_account = selected_track.get("account")
+    if not isinstance(track_account, Mapping):
+        raise TypeError("selected track account is invalid")
+    return Decimal(str(track_account.get("margin_used", "0")))
+
+
 def _hedge_leg_leverage(
     portfolio: Mapping[str, object],
     *,
@@ -952,9 +979,12 @@ def shared_order_capacity_quantity(
                     Decimal(0),
                 )
             else:
-                in_use = Decimal(str(account.get("margin_used", "0"))) + Decimal(
-                    str(account.get("reserved_margin", "0"))
-                )
+                in_use = _booked_position_margin(
+                    portfolio,
+                    selected_track,
+                    track_id=track_id,
+                    position_side=position_side,
+                ) + Decimal(str(account.get("reserved_margin", "0")))
             available = allocated - in_use
             if allocated <= 0:
                 available = Decimal(0)
@@ -1178,7 +1208,12 @@ def assert_shared_settlement_reservation(
                 )
                 in_use = position_margin + order_margin
             else:
-                position_margin = Decimal(str(track_account.get("margin_used", "0")))
+                position_margin = _booked_position_margin(
+                    portfolio,
+                    selected_track,
+                    track_id=track_id,
+                    position_side=position_side,
+                )
                 in_use = position_margin + Decimal(
                     str(track_account.get("reserved_margin", "0"))
                 )
@@ -1196,22 +1231,12 @@ def assert_shared_settlement_reservation(
         else:
             available = Decimal(str(portfolio["available_equity"]))
             if release_selected_margin:
-                # Release what the account books for the position. The contract
-                # projection books it at the active cap, which can be below the
-                # broker's creation-cap margin; the v1 projection has no
-                # initial_margin and uses the broker's track margin.
-                booked = _portfolio_risk_position(
+                available += _booked_position_margin(
                     portfolio,
+                    selected_track,
                     track_id=track_id,
                     position_side=payload.get("position_side"),
                 )
-                if booked is not None and booked.get("initial_margin") is not None:
-                    available += Decimal(str(booked["initial_margin"]))
-                else:
-                    track_account = selected_track.get("account")
-                    if not isinstance(track_account, Mapping):
-                        raise TypeError("selected track account is invalid")
-                    available += Decimal(str(track_account.get("margin_used", "0")))
             available += release_order_reservation
         reservation = _opening_budget(payload, config, portfolio, active_rule, price, leverage, contract_size).required(quantity)
     except (InvalidOperation, KeyError, TypeError, ValueError, ZeroDivisionError) as exc:
