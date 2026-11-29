@@ -55,3 +55,16 @@ test("empty trade results disable the jump form and both trade navigation action
   assert.match(html, /type="submit"[^>]*disabled=""/);
   assert.doesNotMatch(html, /data-selected="false"/);
 });
+test("the overview lists the stock's suspensions recorded on the run", () => {
+  const run: NativeRun = {
+    execution_mode: "NATIVE", run_id: "suspended", state: "COMPLETED", created_at_ms: 0,
+    runtime_identity: { engine: { package: "test", version: "1", code_sha256: "test" } },
+    suspensions: [{ first_session_ms: Date.UTC(2006, 1, 24), last_session_ms: Date.UTC(2006, 3, 14), sessions: 36 }],
+    result: { account_authority: "test", fill_model: "test", report_hash: "test", trades: [], orders: [],
+      bars: [], graphics: [], raw_output: {}, diagnostics: [], equity: [{ time: 0, value: 100 }, { time: 1, value: 101 }] },
+  };
+  const html = renderToStaticMarkup(<NativeStrategyReport run={run} view="overview" />);
+  assert.match(html, /chart-strategy-suspensions/);
+  assert.match(html, /2006-02-24 – 2006-04-14/);
+  assert.doesNotMatch(report([100, 101]), /chart-strategy-suspensions/);
+});

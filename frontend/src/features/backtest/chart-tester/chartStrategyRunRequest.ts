@@ -9,6 +9,7 @@ import {
 } from "../backtestApi.js";
 import { validExecutionOverrides, validStrategyRunSettings, type StrategyRunSettings } from "../../../shared/strategyRunSettings.js";
 import { PreparationApiError, type PreparationJob } from "../../data-preparation/api.js";
+import { findLocalImportCalendar } from "../../local-data/localTradingCalendars.js";
 import type { BacktestRunRecord } from "../backtestTypes.js";
 import { StrategyRunStreamError } from "../backtestRunStream.js";
 import {
@@ -23,6 +24,7 @@ import {
 import type { ResultProjectionIdentity } from "./chartStrategyTesterState.js";
 import type { ChartStrategyRunRequest } from "./chartStrategyTesterUiModel.js";
 import { parsePineLibraries } from "../../indicators/pineLibraryModel.js";
+import { klineSeriesIdentityField } from "../../market-data/klineSeriesIdentity.js";
 import { freezePineChartContexts, restoreAdvancedInputs } from "../native/nativeInputs.js";
 
 export type ChartStrategyRunApi = Pick<BacktestApiClient,
@@ -214,6 +216,7 @@ export function chartContextRequestForFrozen(
     end_time_ms: rangeMode === "ALL_AVAILABLE" ? null : range!.endMs
       - (rangeMode === "CUSTOM" && frozen.attachment.fidelityPreference === "PRECISE" ? 1 : 0),
     fidelity_preference: frozen.attachment.fidelityPreference,
+    ...klineSeriesIdentityField(frozen.session.exchange, frozen.session),
   };
 }
 
@@ -468,9 +471,11 @@ export function qualitySummaryFromImportedManifest(input: {
   rows: number;
   excludedRangeCount: number;
   volumeAvailable: boolean;
+  calendarId?: string | null | undefined;
 }): ResearchQualitySummaryV1 {
   return {
-    status: input.excludedRangeCount > 0 ? "gap" : "ok",
+    // ADR-DATA-002 D2f: on an import calendar the excluded ranges are the stock's suspensions, which runs go through.
+    status: input.excludedRangeCount > 0 && findLocalImportCalendar(input.calendarId) === null ? "gap" : "ok",
     rows: input.rows,
     excludedRangeCount: input.excludedRangeCount,
     volumeAvailable: input.volumeAvailable,

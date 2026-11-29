@@ -97,6 +97,22 @@ test("rejected orders show funding reasons in summary and empty trade list", () 
   assert.doesNotMatch(normal, /chart-strategy-rejections/);
 });
 
+test("the overview lists the stock's suspensions in the run range", () => {
+  const suspended = structuredClone(result);
+  suspended.report.data_quality = {
+    suspensions: [
+      { first_session_ms: Date.UTC(2006, 1, 24), last_session_ms: Date.UTC(2006, 3, 17), sessions: 36 },
+      { first_session_ms: Date.UTC(2006, 5, 1), last_session_ms: Date.UTC(2006, 5, 1), sessions: 1 },
+    ],
+  };
+  const html = renderToStaticMarkup(<ChartStrategyResultOverview result={suspended} stale={false} onOpenTrades={() => {}} />);
+  assert.match(html, /chart-strategy-suspensions/);
+  assert.match(html, /2006-02-24 – 2006-04-17, 2006-06-01/);
+  assert.match(html, /37/);
+  const normal = renderToStaticMarkup(<ChartStrategyResultOverview result={result} stale={false} onOpenTrades={() => {}} />);
+  assert.doesNotMatch(normal, /chart-strategy-suspensions/);
+});
+
 function comparison(directComparisonAllowed: boolean): RecentRunCompareV1 {
   return {
     schema: "RUN_COMPARE_RECENT_V1",
