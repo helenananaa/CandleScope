@@ -100,7 +100,9 @@ def check_adapter_target(server, run):
     args = server.get("args", [])
     target = args[args.index("--connection") + 1] if "--connection" in args[:-1] else None
     expected = (run / "profile/control/connection.json").resolve()
-    if target is None or Path(target).resolve() != expected:
+    # Codex starts the adapter from the run's work folder with the argument as written, so only an
+    # absolute path means the same file here and there.
+    if target is None or not Path(target).is_absolute() or Path(target).resolve() != expected:
         raise SystemExit(f"workflow-config.json does not point at this run's connection file ({expected.name} under {run.name}); restart the harness")
 
 
