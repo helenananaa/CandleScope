@@ -4893,12 +4893,15 @@ class TrainingRunService:
                     )
             if command.type is ReplayV2CommandType.CHANGE_LEVERAGE_CAP:
                 # The broker reserves margin at most at the creation leverage,
-                # so a higher cap could be booked but never reserved.
+                # so a higher cap could be booked but never reserved. Order
+                # leverage is at least 1, so a lower cap would refuse every
+                # ONE_WAY opening.
                 creation_cap = Decimal(str(binding["adapter_config"]["max_leverage"]))
-                if Decimal(str(policy_payload["max_leverage"])) > creation_cap:
+                new_cap = Decimal(str(policy_payload["max_leverage"]))
+                if new_cap > creation_cap or new_cap < 1:
                     raise TrainingRunError(
                         "REPLAY_CONTROL_INVALID",
-                        "max_leverage cannot exceed the run's creation leverage",
+                        "max_leverage must be between 1 and the run's creation leverage",
                         status_code=422,
                         details={
                             "creation_leverage": decimal_to_string(
@@ -4907,6 +4910,23 @@ class TrainingRunService:
                             ),
                         },
                     )
+                if binding.get("position_mode") != "HEDGE":
+                    # Resting ONE_WAY openings reserved margin at the current
+                    # run leverage; a fill after the change would be booked at
+                    # the new one, so they are canceled or filled first.
+                    projection = await self.store.get_market_tracks(command.run_id)
+                    repriced = order_rules_ops.one_way_orders_repriced_by_cap(
+                        binding=binding,
+                        portfolio=projection.get("portfolio"),
+                        leverage_cap=new_cap,
+                    )
+                    if repriced:
+                        raise TrainingRunError(
+                            "REPLAY_CONTROL_INVALID",
+                            "cancel resting opening orders before changing the leverage cap",
+                            status_code=409,
+                            details={"order_ids": repriced},
+                        )
             if command.type is ReplayV2CommandType.CHANGE_FUNDING_POLICY:
                 if integrity_mode is not IntegrityMode.SANDBOX:
                     raise TrainingRunError(

@@ -221,34 +221,16 @@ def active_instrument_rule(
     return cast(Mapping[str, object], active["rule"])
 
 
-def one_way_run_leverage(
+def _one_way_booked_leverage(
     *,
-    binding: Mapping[str, object],
-    portfolio: object,
+    creation: Decimal,
+    leverage_cap: object,
+    portfolio: Mapping[str, object],
     track_id: str,
 ) -> Decimal:
-    """Leverage that ONE_WAY positions on ``track_id`` are booked at.
+    """The projection's ONE_WAY booking: the cap, clamped by the track rule."""
 
-    ONE_WAY positions carry no leverage of their own. The account projection
-    books them at its ``leverage_cap`` (the active leverage-cap policy),
-    clamped by the active instrument rule. Only HEDGE legs keep a per-leg
-    leverage. The creation cap also applies: cap revisions above it are
-    refused, and older runs that raised it still reserve at that cap.
-    """
-
-    config = binding.get("adapter_config")
-    if not isinstance(config, Mapping):
-        raise TrainingRunError(
-            "TRAINING_RUN_STORAGE_DEGRADED",
-            "training adapter config is invalid",
-            status_code=503,
-        )
-    leverage = Decimal(str(config["max_leverage"]))
-    if not isinstance(portfolio, Mapping):
-        return leverage
-    policy_cap = portfolio.get("leverage_cap")
-    if policy_cap is not None:
-        leverage = min(leverage, Decimal(str(policy_cap)))
+    leverage = creation if leverage_cap is None else Decimal(str(leverage_cap))
     rules = portfolio.get("instrument_rules")
     if isinstance(rules, list):
         for item in rules:
@@ -260,6 +242,112 @@ def one_way_run_leverage(
             ):
                 leverage = min(leverage, Decimal(str(item["rule"]["max_leverage"])))
                 break
+    return leverage
+
+
+def one_way_orders_repriced_by_cap(
+    *,
+    binding: Mapping[str, object],
+    portfolio: object,
+    leverage_cap: Decimal,
+) -> list[str]:
+    """Resting ONE_WAY opening orders whose booking leverage ``leverage_cap`` changes.
+
+    Their margin was reserved at the current run leverage, and a fill would be
+    booked at the new one.
+    """
+
+    config = binding.get("adapter_config")
+    if not isinstance(portfolio, Mapping) or not isinstance(config, Mapping):
+        raise TrainingRunError(
+            "TRAINING_RUN_STORAGE_DEGRADED",
+            "run portfolio projection is invalid",
+            status_code=503,
+        )
+    orders = portfolio.get("orders")
+    if not isinstance(orders, list):
+        raise TrainingRunError(
+            "TRAINING_RUN_STORAGE_DEGRADED",
+            "active order projection is invalid",
+            status_code=503,
+        )
+    creation = Decimal(str(config["max_leverage"]))
+    repriced: list[str] = []
+    for order in orders:
+        if (
+            not isinstance(order, Mapping)
+            or order.get("reduce_only") is True
+            or order.get("status") not in {"OPEN", "PARTIALLY_FILLED"}
+        ):
+            continue
+        track_id = str(order.get("track_id"))
+        current = _one_way_booked_leverage(
+            creation=creation,
+            leverage_cap=portfolio.get("leverage_cap"),
+            portfolio=portfolio,
+            track_id=track_id,
+        )
+        changed = _one_way_booked_leverage(
+            creation=creation,
+            leverage_cap=leverage_cap,
+            portfolio=portfolio,
+            track_id=track_id,
+        )
+        if changed != current:
+            repriced.append(str(order.get("order_id")))
+    return sorted(repriced)
+
+
+def one_way_run_leverage(
+    *,
+    binding: Mapping[str, object],
+    portfolio: object,
+    track_id: str,
+) -> Decimal:
+    """Leverage that ONE_WAY positions on ``track_id`` are booked at.
+
+    ONE_WAY positions carry no leverage of their own. The account projection
+    books them at its ``leverage_cap`` (the active leverage-cap policy),
+    clamped by the active instrument rule. Only HEDGE legs keep a per-leg
+    leverage. The broker reserves at most the creation leverage, so cap
+    revisions above it are refused. A run that raised its cap before that
+    check would book above what the broker reserves, so its openings are
+    refused until the cap is lowered.
+    """
+
+    config = binding.get("adapter_config")
+    if not isinstance(config, Mapping):
+        raise TrainingRunError(
+            "TRAINING_RUN_STORAGE_DEGRADED",
+            "training adapter config is invalid",
+            status_code=503,
+        )
+    creation = Decimal(str(config["max_leverage"]))
+    if not isinstance(portfolio, Mapping):
+        return creation
+    leverage = _one_way_booked_leverage(
+        creation=creation,
+        leverage_cap=portfolio.get("leverage_cap"),
+        portfolio=portfolio,
+        track_id=track_id,
+    )
+    if leverage > creation:
+        booked = decimal_to_string(leverage, field_name="booked leverage")
+        created = decimal_to_string(creation, field_name="creation leverage")
+        raise TrainingRunError(
+            "ORDER_REJECTED",
+            (
+                f"the leverage cap books ONE_WAY positions at {booked}x, above the "
+                f"run's creation leverage {created}x; lower the cap to {created}x "
+                "or less before opening"
+            ),
+            status_code=409,
+            details={
+                "position_mode": "ONE_WAY",
+                "booked_leverage": booked,
+                "creation_leverage": created,
+            },
+        )
     return leverage
 
 
@@ -1108,10 +1196,22 @@ def assert_shared_settlement_reservation(
         else:
             available = Decimal(str(portfolio["available_equity"]))
             if release_selected_margin:
-                track_account = selected_track.get("account")
-                if not isinstance(track_account, Mapping):
-                    raise TypeError("selected track account is invalid")
-                available += Decimal(str(track_account.get("margin_used", "0")))
+                # Release what the account books for the position. The contract
+                # projection books it at the active cap, which can be below the
+                # broker's creation-cap margin; the v1 projection has no
+                # initial_margin and uses the broker's track margin.
+                booked = _portfolio_risk_position(
+                    portfolio,
+                    track_id=track_id,
+                    position_side=payload.get("position_side"),
+                )
+                if booked is not None and booked.get("initial_margin") is not None:
+                    available += Decimal(str(booked["initial_margin"]))
+                else:
+                    track_account = selected_track.get("account")
+                    if not isinstance(track_account, Mapping):
+                        raise TypeError("selected track account is invalid")
+                    available += Decimal(str(track_account.get("margin_used", "0")))
             available += release_order_reservation
         reservation = _opening_budget(payload, config, portfolio, active_rule, price, leverage, contract_size).required(quantity)
     except (InvalidOperation, KeyError, TypeError, ValueError, ZeroDivisionError) as exc:

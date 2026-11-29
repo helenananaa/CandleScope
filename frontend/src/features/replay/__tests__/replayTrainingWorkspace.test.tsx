@@ -248,17 +248,19 @@ test("paper trading dock owns a complete readable surface in both app themes", (
   assert.doesNotMatch(styles, /--replay-rail-[a-z-]+:/);
 });
 
-test("ONE_WAY order ticket shows the run leverage and never sends another", () => {
+test("ONE_WAY order ticket shows the run leverage and sends only that leverage", () => {
   const rail = source("src/features/replay/components/ReplayRightRail.tsx");
   // The account books ONE_WAY positions at the run leverage; only HEDGE legs choose one.
   assert.match(rail, /const leverageSelectable = positionMode === "HEDGE";/);
   // After a leverage-cap revision the run leverage is the portfolio's active cap.
   assert.match(rail, /finiteNumber\(contract\?\.leverage_cap\) \?\? maxLeverage/);
   assert.match(rail, /\{leverageSelectable \? \(\s*<Select[\s\S]*?\) : \(\s*<Badge title=\{t\("replay\.paper\.levCap"\)\}>\{leverage\}x<\/Badge>/);
+  // HEDGE sends the chosen leg leverage; a ONE_WAY opening sends the run leverage it shows, so the
+  // backend refuses an order previewed before a cap change. Reduce-only orders send none.
   const sent = rail.match(/leverage: String\(leverage\)/g) ?? [];
-  const hedgeOnly = rail.match(/\.\.\.\(positionMode === "HEDGE" \? \{ leverage: String\(leverage\), position_side: /g) ?? [];
-  assert.equal(sent.length, 5);
-  assert.equal(hedgeOnly.length, sent.length);
+  const payloads = rail.match(/\.\.\.\(positionMode === "HEDGE" \? \{ leverage: String\(leverage\), position_side: \w+ \} : reduceOnly \? \{\} : \{ leverage: String\(leverage\) \}\)/g) ?? [];
+  assert.equal(payloads.length, 5);
+  assert.equal(sent.length, 2 * payloads.length);
 });
 
 test("order-size capacity is independent from draft preview failures", () => {
