@@ -109,6 +109,11 @@ test("A-share runs name their market rules and explain lot refusals (ADR-DATA-00
   assert.match(overview, /其中 2 笔不是整手/);
   const plain = renderToStaticMarkup(<ChartStrategyResultContextBar result={result} locale="en-US" stale={false} />);
   assert.doesNotMatch(plain, /chart-strategy-market-rules/);
+  // Other runs refuse quantity steps too, but those are not share lots.
+  const stepped = structuredClone(aShare);
+  stepped.config = { ...stepped.config, market_rules: undefined };
+  const steppedOverview = renderToStaticMarkup(<ChartStrategyResultOverview result={stepped} stale={false} onOpenTrades={() => {}} />);
+  assert.doesNotMatch(steppedOverview, /不是整手/);
 });
 
 test("the overview lists the stock's suspensions in the run range", () => {

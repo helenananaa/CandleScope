@@ -10,7 +10,9 @@ import type { LocalDatasetManifest } from "../local-data/localDataTypes.js";
 import { CN_A_SHARE_CALENDAR_ID, CN_A_SHARE_RULES_START_MS } from "../local-data/localTradingCalendars.js";
 
 
-type ImportedRangeSettings = Pick<ChartStrategyRunRequest["attachment"], "customRange" | "fidelityPreference">;
+// Saved strategies and external models pass no language: they are never Pine.
+type ImportedRangeSettings = Pick<ChartStrategyRunRequest["attachment"], "customRange" | "fidelityPreference">
+  & Partial<Pick<ChartStrategyRunRequest["attachment"], "language">>;
 
 export function importedResearchRange(manifest: LocalDatasetManifest, attachment: ImportedRangeSettings) {
   const precise = attachment.fidelityPreference === "PRECISE";
@@ -20,8 +22,10 @@ export function importedResearchRange(manifest: LocalDatasetManifest, attachment
   }
   const first = trades?.coverage_start_ms ?? manifest.first_open_ms;
   const end = trades?.coverage_end_ms_exclusive ?? manifest.last_open_ms + 1;
-  // A-share runs default to the dates the market rules cover; an earlier custom start is refused by the backend.
-  const defaultStart = manifest.calendar_id === CN_A_SHARE_CALENDAR_ID ? Math.max(first, CN_A_SHARE_RULES_START_MS) : first;
+  // A-share runs default to the dates the market rules cover (an earlier custom start is refused by the
+  // backend); Pine strategies run without the rules and keep the whole history.
+  const defaultStart = manifest.calendar_id === CN_A_SHARE_CALENDAR_ID && attachment.language !== "pine"
+    ? Math.max(first, CN_A_SHARE_RULES_START_MS) : first;
   return { first, end, startMs: attachment.customRange?.startMs ?? defaultStart, endMs: attachment.customRange?.endMs ?? end };
 }
 

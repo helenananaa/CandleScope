@@ -8,6 +8,7 @@ from itertools import groupby
 import json
 from math import isfinite
 
+from app.data_engine.history.exchange_date_calendar import CN_A_SHARE_DAILY_CALENDAR_ID
 from app.data_engine.interval_policy import parse_interval_spec
 from app.indicator.window_math import window_mean
 from app.local_data.resampling import LocalResamplingError, resolve_local_resample_plan
@@ -197,6 +198,7 @@ def project_result_replay(
         )
         instrument = preview["identity"]["instrument"]
         symbol = instrument["base_asset"] + "/" + instrument["quote_asset"]
+        default_quote = "USDT"
     else:
         try:
             manifest = runtime.local_data.revision_details(str(record["dataset_id"]), str(record["data_epoch"]))["manifest"]
@@ -218,6 +220,7 @@ def project_result_replay(
             raise BacktestError("DATA_GAP_REJECTED", "Saved bar replay requires a contiguous input")
         instrument = manifest.get("instrument") or {}
         symbol = manifest["symbol"]
+        default_quote = "CNY" if manifest.get("calendar_id") == CN_A_SHARE_DAILY_CALENDAR_ID else "USDT"
     spec = parse_interval_spec(interval)
     comparison_spec = parse_interval_spec(comparison_interval) if comparison_interval else None
     if spec is None or interval not in available or (comparison_interval and (
@@ -310,7 +313,7 @@ def project_result_replay(
         "schema": "candlescope.user-trade-result-replay/1" if trade else "candlescope.local-bar-result-replay/1",
         "run_id": run_id, "snapshot_hash": snapshot_hash, "report_hash": report_hash,
         "symbol": symbol, "interval": interval,
-        "quote_asset": instrument.get("quote_asset") or ("CNY" if config.get("market_rules") else "USDT"),
+        "quote_asset": instrument.get("quote_asset") or default_quote,
         "display_intervals": available, "signal_interval": source_interval, "cursor": cursor, "total": len(events),
         "time_ms": last.event_time_ms if last else None,
         "source_sequence": last.payload.get("source_sequence", last.sequence) if last else None,

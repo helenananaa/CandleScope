@@ -254,7 +254,7 @@ export function ChartStrategyResultOverview({
           detail={t("chartTester.result.runShort", { run: run.run_id.slice(-8) })}
         />
       </div>
-      <ResultRejections report={report} />
+      <ResultRejections report={report} wholeLots={result.config.market_rules === "CN_A_SHARE_V1"} />
       <ResultSuspensions suspensions={report.data_quality?.suspensions} />
       {comparison && (
         <section className="chart-strategy-run-comparison" data-testid="chart-strategy-run-comparison">
@@ -388,7 +388,7 @@ export function ChartStrategyTradeList({
     return (
       <div className="chart-strategy-result-empty" data-testid="chart-strategy-zero-trades">
         <strong>{t("chartTester.result.zeroTrades")}</strong>
-        <ResultRejections report={report} />
+        <ResultRejections report={report} wholeLots={result.config.market_rules === "CN_A_SHARE_V1"} />
         <span>{t(report.metrics.rejected_order_count ? "chartTester.result.rejectedNoTrades" : "chartTester.result.zeroTradesDetail")}</span>
       </div>
     );

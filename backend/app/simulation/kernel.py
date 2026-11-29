@@ -978,15 +978,15 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
             qty_step=qty_step,
             min_notional=min_notional,
             contract_multiplier=getattr(self.account, "multiplier", Decimal("1")),
-            min_quantity=(self.account.min_buy
-                          if isinstance(self.account, AShareCashAccount) and intent.get("side") == "BUY"
-                          else getattr(self.account, "min_quantity", None)),
+            min_quantity=getattr(self.account, "min_quantity", None),
             max_quantity=getattr(self.account, "max_quantity", None),
             allow_reduce_only_below_min_notional=(
                 self.host_policy_revision is not None
             ),
             allow_ioc=self.execution_model_revision == EXECUTION_REALISM_V2,
         )
+        if reason is None and isinstance(self.account, AShareCashAccount):
+            reason = self.account.quantity_reason(str(intent["side"]), Decimal(str(intent["qty"])))
         if reason is None:
             reason = reserved_spot_order_reason(
                 self.account, intent, self._live_orders(), current_price, max(self.taker_fee_bps, self.maker_fee_bps),

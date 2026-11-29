@@ -322,10 +322,78 @@ def test_the_listing_board_sets_the_buy_quantities() -> None:
     engine = _kernel(market_board="STAR")
     engine.run((_bar(1, "2024-03-01"), _bar(2, "2024-03-04"), _bar(3, "2024-03-05"), _bar(4, "2024-03-06")),
                lambda _, event: {1: [_market("BUY", "100"), _market("BUY", "201")],
-                                 3: [_market("SELL", "1")]}.get(event.sequence, []))
-    # STAR buys start at 200 shares in 1-share steps; sells take any whole number of shares.
-    assert [row["reason"] for row in engine.rejected] == ["MIN_QTY"]
-    assert [(fill.side, fill.qty) for fill in engine.fills] == [("BUY", D("201")), ("SELL", D("1"))]
+                                 3: [_market("SELL", "1"), _market("SELL", "201")]}.get(event.sequence, []))
+    # STAR orders take at least 200 shares, in 1-share steps.
+    assert [row["reason"] for row in engine.rejected] == ["MIN_QTY", "MIN_QTY"]
+    assert [(fill.side, fill.qty) for fill in engine.fills] == [("BUY", D("201")), ("SELL", D("201"))]
     assert engine.account.snapshot()["board"] == "STAR"
     with pytest.raises(MarketDatasetError):
         _kernel().account.restore(engine.account.snapshot())
+
+
+def test_a_holding_below_the_board_minimum_sells_in_one_order() -> None:
+    account = AShareCashAccount(board="BEIJING", quote_balance=D("10000"), taker_fee_bps=D("2.5"))
+    account.position_qty = D("60")
+    assert account.quantity_reason("SELL", D("60")) is None
+    assert account.quantity_reason("SELL", D("30")) == "MIN_QTY"
+    assert account.quantity_reason("BUY", D("60")) == "MIN_QTY"
+    assert account.quantity_reason("BUY", D("101")) is None
+
+
+def test_a_share_runs_without_the_rules_still_report_yuan(tmp_path: Path) -> None:
+    manifest, start_ms, end_ms = _imported(tmp_path)
+    runtime = _start_runtime(tmp_path)
+    try:
+        preview = runtime.preview_snapshot(dataset_id=manifest["dataset_id"], data_epoch=manifest["data_epoch"],
+                                           start_time_ms=start_ms, end_time_ms=end_ms, interval="1d")
+        payload = _run_payload(manifest, preview, start_ms, end_ms)
+        payload.pop("market_rules")
+        created = runtime.service.create_run(payload, idempotency_key="d2h-plain-yuan")
+        run_id = str(created["run_id"])
+        deadline = time.monotonic() + 30
+        record = created
+        while time.monotonic() < deadline:
+            record = runtime.service.get_run(run_id)
+            if record["state"] in {"COMPLETED", "FAILED"}:
+                break
+            time.sleep(0.05)
+        assert record["state"] == "COMPLETED", record.get("failure_code")
+        report = runtime.service.get_report(run_id)
+    finally:
+        runtime.shutdown()
+    assert report["data_quality"]["quote_asset"] == "CNY"
+
+
+def test_prepared_pine_runs_leave_the_market_rules_off(tmp_path: Path) -> None:
+    import json
+    from app.api.v1.data_preparation import StrategyLaunchPayload
+    from app.backtest.strategy.pine_adapter import PINE_LONG_FLAT_SOURCE
+    from app.data_preparation.strategy_launcher import launch
+    manifest, start_ms, _ = _imported(tmp_path)
+    end_ms = start_ms + 5 * DAY_MS - 1
+    runtime = _start_runtime(tmp_path)
+    try:
+        revision = runtime.service.create_strategy_revision(
+            {"name": "Pine long flat", "language": "PINE_SUBSET", "source_text": PINE_LONG_FLAT_SOURCE})
+        preview = runtime.preview_snapshot(dataset_id=manifest["dataset_id"], data_epoch=manifest["data_epoch"],
+                                           start_time_ms=start_ms, end_time_ms=end_ms, interval="1d")
+        runtime.service.smoke_strategy_revision(str(revision["revision_id"]), _run_payload(
+            manifest, preview, start_ms, end_ms, strategy_revision_id=revision["revision_id"], parameters={}))
+        preset = quick_preset_for_dataset("spot", CN_A_SHARE_DAILY_CALENDAR_ID)
+        intent = StrategyLaunchPayload(strategy_revision_id=revision["revision_id"], parameters={},
+                                       output_mode="SIGNAL").model_dump()
+        resolution = {
+            "dataset_id": manifest["dataset_id"], "data_epoch": manifest["data_epoch"],
+            "snapshot_hash": preview["snapshot_hash"],
+            "request": {"exchange": "local", "market_type": "spot", "symbol": manifest["symbol"], "interval": "1d",
+                        "range_mode": "CUSTOM"},
+            "fidelity": {"mode": "BAR_APPROX"}, "coverage": {"requested_start_ms": start_ms, "requested_end_ms": end_ms},
+            "quick_preset_id": preset["id"], "account_execution_preset": preset,
+            "cost_preset": {**preset, "preset_revision": preset["revision"]},
+        }
+        record = launch(runtime, intent, resolution, "d2h-prepared-pine")
+        config = json.loads(str(runtime.service.repository.get_run_by_id(str(record["run_id"]))["config_json"]))
+    finally:
+        runtime.shutdown()
+    assert preset["market_rules"] == "CN_A_SHARE_V1"
+    assert config.get("market_rules") is None

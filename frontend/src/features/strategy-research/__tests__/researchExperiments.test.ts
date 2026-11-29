@@ -39,6 +39,8 @@ test("A-share data runs from 1991-10-10 by default, the first day of the market 
   assert.equal(importedResearchRange(early, custom).startMs, Date.UTC(1991, 0, 2));
   const { calendar_id: _calendar, ...uncalendared } = early;
   assert.equal(importedResearchRange(uncalendared, settings).startMs, Date.UTC(1990, 11, 19));
+  // Pine runs without the rules, so it keeps the whole history.
+  assert.equal(importedResearchRange(early, { ...settings, language: "pine" }).startMs, Date.UTC(1990, 11, 19));
 });
 
 test("one strategy revision serves every member: exchange history prepares, imported data runs its snapshot", async () => {

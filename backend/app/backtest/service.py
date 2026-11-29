@@ -4909,7 +4909,7 @@ class BacktestService:
                              else payload["strategy_revision_id"])
             execution_config.update(_market_rules(
                 payload, fidelity=fidelity, account_model=account_model,
-                pine=base_revision in {PINE_ENGINE_REVISION, "pine-long-flat-v1"}))
+                pine=base_revision in PINE_REVISION_IDS))
         if host_policy is not None:
             execution_config.update(host_policy.identity())
         if fidelity in DUAL_MODES:
@@ -5594,6 +5594,10 @@ def _provider_report_metadata(provider: object) -> dict[str, object]:
     value = report_metadata()
     return dict(value) if isinstance(value, Mapping) else {}
 
+
+
+# The engine and long/flat subset revisions: Pine strategies keep their own fills under market rules.
+PINE_REVISION_IDS = frozenset({PINE_ENGINE_REVISION, "pine-long-flat-v1"})
 
 
 def _market_rules(payload, *, fidelity, account_model, pine) -> dict[str, str]:

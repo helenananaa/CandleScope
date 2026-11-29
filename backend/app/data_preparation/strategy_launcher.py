@@ -18,6 +18,7 @@ def launch(runtime, intent, resolution, job_id):
     from app.backtest.request_contracts import RunCreateRequest
     from app.backtest.snapshot_validation import require_declared_snapshot, require_contract_snapshot
     from app.backtest.errors import BacktestError
+    from app.backtest.service import PINE_REVISION_IDS
 
     key = f"preparation:{job_id}"
     existing = runtime.service.repository.get_run_by_idempotency(key)
@@ -30,8 +31,10 @@ def launch(runtime, intent, resolution, job_id):
     override = intent.get("execution_overrides") or {}
     output_modes = capabilities["output_modes"]
     profile = intent.get("python_bar_execution")
+    row = runtime.service.repository.get_strategy_revision(intent["strategy_revision_id"])
+    # ADR-DATA-002 D2h: Pine strategies run on the preset without its market rules, as the chart launcher does.
+    market_rules = None if row["base_revision_id"] in PINE_REVISION_IDS else account.get("market_rules")
     if profile is not None:
-        row = runtime.service.repository.get_strategy_revision(intent["strategy_revision_id"])
         if (row is None or row["language"] != "PYTHON_SOURCE" or resolution["fidelity"]["mode"] != "BAR_APPROX"
                 or profile["outputMode"] not in output_modes):
             raise PreparationError("FIDELITY_UNSUPPORTED", "The selected revision cannot run the saved Python BAR profile")
@@ -49,7 +52,7 @@ def launch(runtime, intent, resolution, job_id):
         "pine_contexts": intent.get("pine_contexts", []),
         "output_mode": profile["outputMode"] if profile else intent.get("output_mode") or ("TARGET_POSITION" if "TARGET_POSITION" in output_modes else output_modes[0]),
         "signal_trace_mode": "PAGED_V1", "account_model": account["account_model"],
-        **({"market_rules": account["market_rules"]} if account.get("market_rules") else {}),
+        **({"market_rules": market_rules} if market_rules else {}),
         "contract_data_mode": account["contract_data_mode"],
         "initial_balance": override.get("initialBalance", account["initial_cash"]),
         "slippage_bps": override.get("slippageBps", cost["slippage_bps"]),

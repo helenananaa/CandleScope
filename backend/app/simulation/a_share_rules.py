@@ -1,6 +1,6 @@
 """A-share market rules for spot cash bar runs (ADR-DATA-002 D2h).
 
-``CN_A_SHARE_V1`` buys in the quantities of the stock's listing board, sells shares
+``CN_A_SHARE_V1`` orders in the quantities of the stock's listing board, sells shares
 from the trading day after they were bought (T+1), charges commission with a 5 CNY
 minimum per fill (none when the commission rate is 0) and charges stamp duty at the
 rate in force on the fill's trading day. The import
@@ -38,9 +38,9 @@ _STAMP_DUTY = (
     (date(2008, 9, 19), Decimal("10"), False),
     (date(2023, 8, 28), Decimal("5"), False),
 )
-# Buy quantity (minimum, step) by listing board. STAR Market stocks (688, 689) buy from 200
-# shares and Beijing Stock Exchange stocks (4, 8, 920) from 100, both in 1-share steps; the
-# other boards trade 100-share lots.
+# Order quantity (minimum, step) by listing board. STAR Market orders (688, 689) take at least
+# 200 shares and Beijing Stock Exchange orders (4, 8, 920) at least 100, both in 1-share steps;
+# a holding below the minimum sells in one order. The other boards trade 100-share lots.
 BOARD_QUANTITIES = {
     "MAIN": (LOT, LOT),
     "STAR": (Decimal("200"), Decimal("1")),
@@ -72,7 +72,7 @@ def stamp_duty_bps(day: int, side: str) -> Decimal:
 
 class AShareCashAccount(SpotCashAccount):
     def __init__(self, *, board: str = "MAIN", **kwargs):
-        self.min_buy, step = BOARD_QUANTITIES[board]
+        self.min_qty, step = BOARD_QUANTITIES[board]
         super().__init__(**kwargs, step=step)
         self.board = board
         self.bought_day: int | None = None
@@ -84,6 +84,11 @@ class AShareCashAccount(SpotCashAccount):
         if commission_bps > 0:
             commission = max(commission, MIN_COMMISSION)
         return commission + notional * stamp_duty_bps(day, side) / BPS
+
+    def quantity_reason(self, side: str, qty: Decimal) -> str | None:
+        if qty >= self.min_qty or (side == "SELL" and qty == self.position_qty):
+            return None
+        return "MIN_QTY"
 
     def sellable(self, day: int) -> Decimal:
         return self.position_qty - (self.bought_qty if day == self.bought_day else ZERO)
