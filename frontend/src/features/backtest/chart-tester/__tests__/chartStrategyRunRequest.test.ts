@@ -751,13 +751,16 @@ test("an imported A-share dataset runs with the A-share preset and its market ru
 });
 
 test("custom execution starts from the imported dataset's preset", () => {
-  assert.deepEqual(importedExecutionDefaults("cn.a-share.exchange-date.utc", undefined),
+  const calendar = "cn.a-share.exchange-date.utc";
+  assert.deepEqual(importedExecutionDefaults(calendar, undefined, "SH600519"),
     { initialBalance: "1000000", equityPercent: "50", leverage: "1", feeBps: "2.5", slippageBps: "1" });
-  assert.deepEqual(importedExecutionDefaults("cn.a-share.exchange-date.utc", "CNY"),
-    importedExecutionDefaults("cn.a-share.exchange-date.utc", undefined));
-  // A-share calendar data priced in another currency keeps the spot preset.
-  assert.deepEqual(importedExecutionDefaults("cn.a-share.exchange-date.utc", "USD"), importedExecutionDefaults(undefined, undefined));
-  assert.deepEqual(importedExecutionDefaults(undefined, undefined),
+  assert.deepEqual(importedExecutionDefaults(calendar, "CNY", "SH600519"), importedExecutionDefaults(calendar, undefined, "SH600519"));
+  // Other currencies, and funds or indices on the calendar, keep the spot preset.
+  const spot = importedExecutionDefaults(undefined, undefined, "BTC-USDT");
+  for (const [quote, symbol] of [["USD", "SH600519"], [undefined, "SH510300"], [undefined, "sh000001"]] as const) {
+    assert.deepEqual(importedExecutionDefaults(calendar, quote, symbol), spot);
+  }
+  assert.deepEqual(spot,
     { initialBalance: "10000", equityPercent: "10", leverage: "1", feeBps: "10", slippageBps: "1" });
 });
 

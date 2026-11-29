@@ -100,8 +100,10 @@ test("rejected orders show funding reasons in summary and empty trade list", () 
 test("A-share runs name their market rules and explain lot refusals (ADR-DATA-002 D2h)", () => {
   const aShare = structuredClone(result);
   aShare.config = { ...aShare.config, market_rules: "CN_A_SHARE_V1" };
-  aShare.report.metrics.rejected_order_count = 2;
-  aShare.report.rejected_orders = [{ reason: "ORDER_REJECTED_RULES", reason_code: "QTY_STEP_MISMATCH" }, { reason: "QTY_STEP_MISMATCH" }];
+  aShare.report.metrics.rejected_order_count = 3;
+  // A step mismatch, and a STAR order below the 200-share minimum.
+  aShare.report.rejected_orders = [{ reason: "ORDER_REJECTED_RULES", reason_code: "QTY_STEP_MISMATCH" }, { reason: "MIN_QTY" },
+    { reason: "SPOT_INSUFFICIENT_CASH" }];
   const context = renderToStaticMarkup(<ChartStrategyResultContextBar result={aShare} locale="en-US" stale={false} />);
   assert.match(context, /data-testid="chart-strategy-market-rules"/);
   assert.match(context, /100/);

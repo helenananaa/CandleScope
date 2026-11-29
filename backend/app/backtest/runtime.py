@@ -920,9 +920,9 @@ class BacktestWorker:
                     quote_asset = "CNY"  # A-share imports are priced in yuan, with or without the market rules
                 if config.get("market_rules") is not None:
                     # ADR-DATA-002 D2h: the rules date fills by the calendar's UTC session labels, in yuan.
-                    if not a_share_dataset(ref.calendar_id, instrument_quote):
+                    if not a_share_dataset(ref.calendar_id, instrument_quote, str(manifest["symbol"])):
                         raise BacktestError("FIDELITY_UNSUPPORTED",
-                                            "A-share market rules need a CNY dataset on the A-share calendar")
+                                            "A-share market rules need a CNY A-share stock dataset on the A-share calendar")
                     if listing_board(str(manifest["symbol"])) != config.get("market_board"):
                         raise BacktestError("FIDELITY_UNSUPPORTED",
                                             "The run's symbol and the dataset's symbol are on different A-share boards")

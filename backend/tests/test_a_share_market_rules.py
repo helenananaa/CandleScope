@@ -73,6 +73,7 @@ def test_a_partial_fill_rounds_down_to_whole_lots() -> None:
     assert [fill.qty for fill in engine.fills] == [200, 100]
     # The order's fills share one ¥5 minimum: ¥3,000 at 2.5 bps is ¥0.75.
     assert [fill.fee for fill in engine.fills] == [D("5"), D("0")]
+    assert engine.account.order_commission == {}  # the filled order leaves no commission state
 
 
 def test_shares_bought_today_sell_from_the_next_trading_day() -> None:
@@ -119,11 +120,12 @@ def test_market_rules_need_a_spot_cash_account() -> None:
 
 
 def test_the_preset_follows_the_dataset_calendar() -> None:
-    preset = quick_preset_for_dataset("spot", CN_A_SHARE_DAILY_CALENDAR_ID)
+    preset = quick_preset_for_dataset("spot", CN_A_SHARE_DAILY_CALENDAR_ID, None, "SH600519")
     assert (preset["id"], preset["market_rules"], preset["fee_bps"]) == ("CN_A_SHARE_STANDARD_V1", "CN_A_SHARE_V1", "2.5")
-    assert quick_preset_for_dataset("spot", CN_A_SHARE_DAILY_CALENDAR_ID, "CNY")["id"] == "CN_A_SHARE_STANDARD_V1"
-    # A dataset priced in another currency keeps its market type's preset, as before the A-share rules.
-    assert quick_preset_for_dataset("spot", CN_A_SHARE_DAILY_CALENDAR_ID, "USD")["id"] == "CRYPTO_SPOT_STANDARD_V1"
+    assert quick_preset_for_dataset("spot", CN_A_SHARE_DAILY_CALENDAR_ID, "CNY", "SH600519")["id"] == "CN_A_SHARE_STANDARD_V1"
+    # Data priced in another currency, and funds, bonds or indices on the calendar, keep the market type's preset.
+    for quote, symbol in (("USD", "SH600519"), (None, "SH510300"), (None, "sh000001"), (None, "Moutai")):
+        assert quick_preset_for_dataset("spot", CN_A_SHARE_DAILY_CALENDAR_ID, quote, symbol)["id"] == "CRYPTO_SPOT_STANDARD_V1"
     assert quick_preset_for_dataset("spot", None)["id"] == "CRYPTO_SPOT_STANDARD_V1"
     assert quick_preset_for_dataset("usdm", None)["id"] == "CRYPTO_PERP_STANDARD_V1"
 
@@ -221,7 +223,7 @@ def test_an_imported_a_share_run_trades_lots_and_pays_a_share_costs(tmp_path: Pa
 
 def test_market_rules_refuse_pine_and_dates_before_1991_10_10() -> None:
     from app.backtest.service import _market_rules
-    payload = {"market_rules": "CN_A_SHARE_V1", "start_time_ms": _day("2024-01-02") * DAY_MS}
+    payload = {"market_rules": "CN_A_SHARE_V1", "start_time_ms": _day("2024-01-02") * DAY_MS, "symbol": "SH600000"}
     assert _market_rules(payload, fidelity="BAR_APPROX", account_model="SPOT_CASH_V1", pine=False) == {
         "market_rules": "CN_A_SHARE_V1", "market_board": "MAIN"}
     with pytest.raises(BacktestError) as pine:
@@ -230,6 +232,10 @@ def test_market_rules_refuse_pine_and_dates_before_1991_10_10() -> None:
     early = {**payload, "start_time_ms": _day("1991-10-09") * DAY_MS}
     with pytest.raises(BacktestError, match="1991-10-10"):
         _market_rules(early, fidelity="BAR_APPROX", account_model="SPOT_CASH_V1", pine=False)
+    # The board comes from the run's symbol, which must name an A-share stock.
+    for symbol in (None, "SH510300"):
+        with pytest.raises(BacktestError, match="stock symbol"):
+            _market_rules({**payload, "symbol": symbol}, fidelity="BAR_APPROX", account_model="SPOT_CASH_V1", pine=False)
 
 
 def test_buy_reservations_include_the_minimum_commission() -> None:
@@ -321,9 +327,12 @@ def test_run_comparisons_tell_market_rules_apart() -> None:
 
 
 def test_the_listing_board_sets_the_buy_quantities() -> None:
-    assert [listing_board(symbol) for symbol in ("SH600519", "sz300750", "000001", "SH688981", "sh689009",
-                                                 "bj830799", "920118", "Moutai")] == [
-        "MAIN", "MAIN", "MAIN", "STAR", "STAR", "BEIJING", "BEIJING", "MAIN"]
+    assert [listing_board(symbol) for symbol in ("SH600519", "600519.SH", "sz300750", "000001", "SH688981",
+                                                 "sh689009", "bj830799", "920118", "430047")] == [
+        "MAIN", "MAIN", "MAIN", "MAIN", "STAR", "STAR", "BEIJING", "BEIJING", "BEIJING"]
+    # Funds, bonds, indices and names without a code are not stocks.
+    assert [listing_board(symbol) for symbol in ("SH510300", "159915", "sh000001", "SZ600519", "sh113050",
+                                                 "Moutai")] == [None] * 6
     engine = _kernel(market_board="STAR")
     engine.run((_bar(1, "2024-03-01"), _bar(2, "2024-03-04"), _bar(3, "2024-03-05"), _bar(4, "2024-03-06")),
                lambda _, event: {1: [_market("BUY", "100"), _market("BUY", "201")],
@@ -384,7 +393,7 @@ def test_prepared_pine_runs_leave_the_market_rules_off(tmp_path: Path) -> None:
                                            start_time_ms=start_ms, end_time_ms=end_ms, interval="1d")
         runtime.service.smoke_strategy_revision(str(revision["revision_id"]), _run_payload(
             manifest, preview, start_ms, end_ms, strategy_revision_id=revision["revision_id"], parameters={}))
-        preset = quick_preset_for_dataset("spot", CN_A_SHARE_DAILY_CALENDAR_ID)
+        preset = quick_preset_for_dataset("spot", CN_A_SHARE_DAILY_CALENDAR_ID, None, manifest["symbol"])
         intent = StrategyLaunchPayload(strategy_revision_id=revision["revision_id"], parameters={},
                                        output_mode="SIGNAL").model_dump()
         resolution = {
@@ -411,3 +420,29 @@ def test_order_entry_counts_the_stamp_duty_of_the_fill_session() -> None:
                lambda _, event: [_market("BUY", "100")] if event.sequence == 1 else [])
     assert engine.rejected == []
     assert [(fill.qty, fill.fee) for fill in engine.fills] == [(D("100"), D("5"))]
+
+
+def test_an_order_pays_one_minimum_across_fills_at_different_rates() -> None:
+    account = AShareCashAccount(quote_balance=D("10000"))
+    day = _day("2024-03-01")
+    first = account.fill_fee(side="BUY", price=D("10"), qty=D("100"), commission_bps=D("0"), day=day, order_id="o1")
+    account.apply_fill(side="BUY", price=D("10"), qty=D("100"), fee=first, day=day, order_id="o1",
+                       commission_bps=D("0"), order_done=False)
+    second = account.fill_fee(side="BUY", price=D("10"), qty=D("100"), commission_bps=D("2.5"), day=day, order_id="o1")
+    # The maker fill paid nothing; once a rate above 0 applies, the order owes the ¥5 minimum.
+    assert (first, second) == (D("0"), D("5"))
+    restored = AShareCashAccount(quote_balance=D("10000"))
+    restored.restore(account.snapshot())
+    assert restored.order_commission == {"o1": (D("0"), D("0"), False)}
+
+
+def test_a_partly_filled_buy_reserves_only_the_commission_it_still_owes() -> None:
+    account = AShareCashAccount(quote_balance=D("10000"))
+    day = _day("2024-03-01")
+    fee = account.fill_fee(side="BUY", price=D("10"), qty=D("100"), commission_bps=D("2.5"), day=day, order_id="o1")
+    account.apply_fill(side="BUY", price=D("10"), qty=D("100"), fee=fee, day=day, order_id="o1",
+                       commission_bps=D("2.5"), order_done=False)
+    remaining = account.order_fee_estimate(side="BUY", price=D("10"), qty=D("100"), commission_bps=D("2.5"), day=day,
+                                           order_id="o1")
+    fresh = account.order_fee_estimate(side="BUY", price=D("10"), qty=D("100"), commission_bps=D("2.5"), day=day)
+    assert (fee, remaining, fresh) == (D("5"), D("0"), D("5"))

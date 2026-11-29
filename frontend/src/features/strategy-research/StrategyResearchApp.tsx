@@ -623,7 +623,8 @@ export default function StrategyResearchApp({
       />
       {!nativeMode && availability === "error" && <p className="strategy-research-note" role="status">{t(browserHost() ? "browser.scripts.desktopOnly" : "indicator.editor.runtimeUnavailableHelp")}</p>}
       {!nativeMode && availability === "unavailable" && <p className="strategy-research-note" role="status">{t("native.platformHelp")}</p>}
-      {nativeMode && importedManifest && aShareRulesApply(importedManifest.calendar_id, importedManifest.instrument?.quote_asset)
+      {nativeMode && importedManifest
+        && aShareRulesApply(importedManifest.calendar_id, importedManifest.instrument?.quote_asset, importedManifest.symbol)
         && <p className="strategy-research-note" role="status" data-testid="research-native-a-share">{t("research.native.aShareRules")}</p>}
       {nativeMode ? researchRun.session ? <Suspense fallback={<p className="strategy-research-note">{t("native.loading")}</p>}>
         <NativeStrategyPanel signalChart={chartStrategySignalInput(settings)} session={researchRun.session} manager={researchRun.historyManager} cellScope="strategy-research-native" onClose={() => setNativeMode(false)}
@@ -650,7 +651,8 @@ export default function StrategyResearchApp({
         capitalAsset={importedManifest?.instrument?.quote_asset
           ?? (importedManifest?.calendar_id === CN_A_SHARE_CALENDAR_ID ? "CNY" : undefined)}
         executionDefaults={importedManifest
-          ? importedExecutionDefaults(importedManifest.calendar_id, importedManifest.instrument?.quote_asset) : undefined}
+          ? importedExecutionDefaults(importedManifest.calendar_id, importedManifest.instrument?.quote_asset,
+            importedManifest.symbol) : undefined}
         runStatus={researchRun.runStatus}
         needsData={researchRun.needsData}
         onDraftId={handleDraftId}

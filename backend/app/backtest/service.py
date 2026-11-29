@@ -5618,7 +5618,10 @@ def _market_rules(payload, *, fidelity, account_model, pine) -> dict[str, str]:
             "without the practice account model")
     if int(payload["start_time_ms"]) < FIRST_TRADE_MS:
         raise BacktestError("FIDELITY_UNSUPPORTED", "A-share market rules start on 1991-10-10")
-    return {"market_rules": MARKET_RULES, "market_board": listing_board(str(payload.get("symbol") or ""))}
+    board = listing_board(str(payload.get("symbol") or ""))
+    if board is None:
+        raise BacktestError("FIDELITY_UNSUPPORTED", "A-share market rules need an A-share stock symbol, such as SH600519")
+    return {"market_rules": MARKET_RULES, "market_board": board}
 
 
 def _practice_account_rules(payload, *, fidelity, account_model, contract_data_mode, funding_mode, funding_rate,

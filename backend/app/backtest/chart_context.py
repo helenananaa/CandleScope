@@ -613,7 +613,8 @@ class ChartBacktestContextResolver:
             self._records[token] = record
         preset = quick_preset_for_dataset(
             request.market_type, candidate.get("calendar_id") if candidate is not None else None,
-            (candidate.get("instrument") or {}).get("quote_asset") if candidate is not None else None)
+            (candidate.get("instrument") or {}).get("quote_asset") if candidate is not None else None,
+            str(candidate.get("symbol") or "") if candidate is not None else "")
         dataset_id = str(candidate["dataset_id"]) if candidate is not None else None
         data_epoch = (
             str(snapshot["data_epoch"])

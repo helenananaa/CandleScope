@@ -10,7 +10,7 @@ from copy import deepcopy
 from typing import Any
 
 from app.data_engine.history.exchange_date_calendar import CN_A_SHARE_DAILY_CALENDAR_ID
-from app.simulation.a_share_rules import MARKET_RULES as A_SHARE_RULES
+from app.simulation.a_share_rules import MARKET_RULES as A_SHARE_RULES, listing_board
 from app.simulation.execution_realism import EXECUTION_REALISM_V2
 
 
@@ -86,13 +86,15 @@ def quick_preset_for_market(market_type: str) -> dict[str, Any]:
     return deepcopy(_QUICK_PRESETS[0])
 
 
-def a_share_dataset(calendar_id: str | None, quote_asset: str | None) -> bool:
-    """ADR-DATA-002 D2h: A-share market rules apply on the A-share calendar to yuan or undeclared prices."""
-    return calendar_id == CN_A_SHARE_DAILY_CALENDAR_ID and quote_asset in {None, "CNY"}
+def a_share_dataset(calendar_id: str | None, quote_asset: str | None, symbol: str) -> bool:
+    """ADR-DATA-002 D2h: A-share market rules apply to stocks on the A-share calendar priced in yuan or undeclared."""
+    return (calendar_id == CN_A_SHARE_DAILY_CALENDAR_ID and quote_asset in {None, "CNY"}
+            and listing_board(symbol) is not None)
 
 
-def quick_preset_for_dataset(market_type: str, calendar_id: str | None, quote_asset: str | None = None) -> dict[str, Any]:
+def quick_preset_for_dataset(market_type: str, calendar_id: str | None, quote_asset: str | None = None,
+                             symbol: str = "") -> dict[str, Any]:
     """A dataset's preset: its trading calendar's market, else its market type's."""
-    if a_share_dataset(calendar_id, quote_asset):
+    if a_share_dataset(calendar_id, quote_asset, symbol):
         return deepcopy(next(preset for preset in _QUICK_PRESETS if preset["id"] == "CN_A_SHARE_STANDARD_V1"))
     return quick_preset_for_market(market_type)

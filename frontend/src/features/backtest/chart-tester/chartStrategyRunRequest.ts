@@ -474,13 +474,14 @@ interface ImportedExecutionPresets {
  * (`quick_preset_for_dataset`). ADR-DATA-002 D2h: datasets on the A-share calendar
  * run with A-share lots, costs and T+1 (`market_rules`).
  */
-function importedSpotExecutionPresets(calendarId: string | null | undefined, quoteAsset: string | null | undefined): ImportedExecutionPresets {
+function importedSpotExecutionPresets(calendarId: string | null | undefined, quoteAsset: string | null | undefined,
+  symbol: string): ImportedExecutionPresets {
   const execution = {
     execution_model_revision: "EXECUTION_REALISM_V2",
     contract_data_mode: "LEGACY_FIXED_V1",
     funding_mode: "OFF",
   };
-  if (aShareRulesApply(calendarId, quoteAsset)) {
+  if (aShareRulesApply(calendarId, quoteAsset, symbol)) {
     return {
       quick_preset_id: "CN_A_SHARE_STANDARD_V1",
       cost_preset: {
@@ -523,8 +524,9 @@ function importedSpotExecutionPresets(calendarId: string | null | undefined, quo
 
 /** The account and costs an imported dataset's runs start from, for the custom execution fields. */
 export function importedExecutionDefaults(calendarId: string | null | undefined,
-  quoteAsset: string | null | undefined): StrategyExecutionOverrides {
-  const { cost_preset: cost, account_execution_preset: account } = importedSpotExecutionPresets(calendarId, quoteAsset);
+  quoteAsset: string | null | undefined, symbol: string): StrategyExecutionOverrides {
+  const { cost_preset: cost, account_execution_preset: account } = importedSpotExecutionPresets(calendarId, quoteAsset,
+    symbol);
   return {
     initialBalance: requireString(account, "initial_cash"),
     equityPercent: requireString(account, "equity_percent"),
@@ -582,7 +584,7 @@ function resolutionFromImportedPreview(input: {
   preview: BacktestSnapshot;
   precise: boolean;
 }): ChartContextResolution {
-  const presets = importedSpotExecutionPresets(input.source.calendarId, input.source.quoteAsset);
+  const presets = importedSpotExecutionPresets(input.source.calendarId, input.source.quoteAsset, input.source.symbol);
   const mode = input.precise ? "AGG_TRADE_EXECUTION" : "BAR_APPROX";
   const gapped = input.source.quality.status === "gap";
   return {

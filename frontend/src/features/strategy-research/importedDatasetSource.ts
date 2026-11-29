@@ -24,7 +24,8 @@ export function importedResearchRange(manifest: LocalDatasetManifest, attachment
   const end = trades?.coverage_end_ms_exclusive ?? manifest.last_open_ms + 1;
   // A-share runs default to the dates the market rules cover (an earlier custom start is refused by the
   // backend); Pine strategies run without the rules and keep the whole history.
-  const defaultStart = aShareRulesApply(manifest.calendar_id, manifest.instrument?.quote_asset) && attachment.language !== "pine"
+  const defaultStart = aShareRulesApply(manifest.calendar_id, manifest.instrument?.quote_asset, manifest.symbol)
+    && attachment.language !== "pine"
     ? Math.max(first, CN_A_SHARE_RULES_START_MS) : first;
   return { first, end, startMs: attachment.customRange?.startMs ?? defaultStart, endMs: attachment.customRange?.endMs ?? end };
 }

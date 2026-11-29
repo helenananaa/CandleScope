@@ -9,9 +9,28 @@ export const CN_A_SHARE_CALENDAR_ID = "cn.a-share.exchange-date.utc";
 /** ADR-DATA-002 D2h: A-share market rules start on 1991-10-10, the first day both exchanges charged the same stamp duty. */
 export const CN_A_SHARE_RULES_START_MS = Date.UTC(1991, 9, 10);
 
-/** ADR-DATA-002 D2h: A-share market rules apply on the A-share calendar to yuan or undeclared prices. */
-export function aShareRulesApply(calendarId: string | null | undefined, quoteAsset: string | null | undefined): boolean {
-  return calendarId === CN_A_SHARE_CALENDAR_ID && (quoteAsset == null || quoteAsset === "CNY");
+// Stock codes by exchange; funds, bonds and indices trade under other rules (backend `listing_board`).
+const A_SHARE_STOCK_CODES: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ["SH", ["600", "601", "603", "605", "688", "689"]],
+  ["SZ", ["000", "001", "002", "003", "300", "301"]],
+  ["BJ", ["43", "83", "87", "920"]],
+];
+
+/** Whether a symbol names an A-share stock (SH600519, 600519.SH, 300750). */
+export function isAShareStockSymbol(symbol: string): boolean {
+  const match = /^(SH|SZ|BJ)?[._-]?(\d{6})(?:[._-]?(SH|SZ|BJ))?$/.exec(symbol.trim().toUpperCase());
+  if (!match) return false;
+  const exchange = match[1] ?? match[3];
+  const code = match[2]!;
+  return A_SHARE_STOCK_CODES.some(([venue, prefixes]) =>
+    (exchange === undefined || exchange === venue) && prefixes.some((prefix) => code.startsWith(prefix)));
+}
+
+/** ADR-DATA-002 D2h: A-share market rules apply to stocks on the A-share calendar priced in yuan or undeclared. */
+export function aShareRulesApply(calendarId: string | null | undefined, quoteAsset: string | null | undefined,
+  symbol: string): boolean {
+  return calendarId === CN_A_SHARE_CALENDAR_ID && (quoteAsset == null || quoteAsset === "CNY")
+    && isAShareStockSymbol(symbol);
 }
 
 export interface LocalImportCalendar {
