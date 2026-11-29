@@ -31,6 +31,7 @@ import { ResearchSavedStrategy } from "./ResearchSavedStrategy.js";
 import { describeError } from "../../i18n/serverErrors.js";
 import { launchContextState, researchRunSource, type DatasetChoice } from "./researchLinks.js";
 import { CHART_STRATEGY_FOLLOW_ENABLED } from "../backtest/chart-tester/chartStrategyTesterFeature.js";
+import { importedExecutionDefaults } from "../backtest/chart-tester/chartStrategyRunRequest.js";
 import { strategyLanguageLabel } from "../backtest/chart-tester/strategyLanguageLabel.js";
 import { ResearchMarketInputForm } from "./ResearchMarketInputs.js";
 import PreparationWaiting from "../data-preparation/PreparationWaiting.js";
@@ -646,7 +647,9 @@ export default function StrategyResearchApp({
         sourceKind={source?.kind ?? null}
         draftId={state.script.draftId}
         barOnly={researchRun.barOnly}
-        capitalAsset={importedManifest?.instrument?.quote_asset}
+        capitalAsset={importedManifest?.instrument?.quote_asset
+          ?? (importedManifest?.calendar_id === CN_A_SHARE_CALENDAR_ID ? "CNY" : undefined)}
+        executionDefaults={importedManifest ? importedExecutionDefaults(importedManifest.calendar_id) : undefined}
         runStatus={researchRun.runStatus}
         needsData={researchRun.needsData}
         onDraftId={handleDraftId}

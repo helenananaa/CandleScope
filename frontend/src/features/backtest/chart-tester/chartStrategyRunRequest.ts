@@ -7,7 +7,9 @@ import {
   type ChartContextResolveRequest,
   type StrategyRevisionRecord,
 } from "../backtestApi.js";
-import { validExecutionOverrides, validStrategyRunSettings, type StrategyRunSettings } from "../../../shared/strategyRunSettings.js";
+import {
+  validExecutionOverrides, validStrategyRunSettings, type StrategyExecutionOverrides, type StrategyRunSettings,
+} from "../../../shared/strategyRunSettings.js";
 import { PreparationApiError, type PreparationJob } from "../../data-preparation/api.js";
 import { CN_A_SHARE_CALENDAR_ID, findLocalImportCalendar } from "../../local-data/localTradingCalendars.js";
 import type { BacktestRunRecord } from "../backtestTypes.js";
@@ -512,6 +514,18 @@ function importedSpotExecutionPresets(calendarId: string | null | undefined): Im
       leverage: "1",
       ...execution,
     },
+  };
+}
+
+/** The account and costs an imported dataset's runs start from, for the custom execution fields. */
+export function importedExecutionDefaults(calendarId: string | null | undefined): StrategyExecutionOverrides {
+  const { cost_preset: cost, account_execution_preset: account } = importedSpotExecutionPresets(calendarId);
+  return {
+    initialBalance: requireString(account, "initial_cash"),
+    equityPercent: requireString(account, "equity_percent"),
+    leverage: requireString(account, "leverage"),
+    feeBps: requireString(cost, "fee_bps"),
+    slippageBps: requireString(cost, "slippage_bps"),
   };
 }
 

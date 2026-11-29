@@ -197,6 +197,7 @@ def test_an_imported_a_share_run_trades_lots_and_pays_a_share_costs(tmp_path: Pa
         report = runtime.service.get_report(run_id)
     finally:
         runtime.shutdown()
+    assert report["data_quality"]["quote_asset"] == "CNY"
     fills = report["fills"]
     assert fills
     for fill in fills:
@@ -212,37 +213,16 @@ def test_an_imported_a_share_run_trades_lots_and_pays_a_share_costs(tmp_path: Pa
 # --- review fixes ---------------------------------------------------------------
 
 
-def _daily_bar(sequence: int, day: str, price: str = "10") -> MarketEvent:
-    begin = _day(day) * DAY_MS
-    return MarketEvent(sequence, begin + DAY_MS - 1, "BARS", {
-        "open_time_ms": begin, "close_time_ms": begin + DAY_MS - 1, "open": price, "high": price,
-        "low": price, "close": price, "volume": "1000000"})
-
-
-def test_a_pine_fill_callback_sell_waits_for_the_next_trading_day() -> None:
-    from app.simulation.ohlc_path import PINE_CHART
-    engine = _kernel(bar_clock=PINE_CHART, execution_model_revision=None, participation_rate=None,
-                     bar_path_scenario=None)
-    sold = []
-
-    def on_fill(*_):
-        if sold:
-            return []
-        sold.append(True)
-        return [_market("SELL", "100")]  # placed in the session the buy filled in
-
-    engine.run((_daily_bar(1, "2024-03-01"), _daily_bar(2, "2024-03-04"), _daily_bar(3, "2024-03-05")),
-               lambda _, event: [_market("BUY", "100")] if event.sequence == 1 else [], fill_callback=on_fill)
-    days = [(fill.side, session_day(fill.event_time_ms)) for fill in engine.fills]
-    assert days == [("BUY", _day("2024-03-04")), ("SELL", _day("2024-03-05"))]
-
-
-def test_pine_chart_metadata_keeps_the_lot() -> None:
-    from app.backtest.pine_contract_metadata import configure_legacy_account
-    engine = _kernel()
-    configure_legacy_account(engine, {"account_model": "SPOT_CASH_V1",
-                                      "context": {"metadata": {"quantityStep": "1", "pointValue": 1}}})
-    assert engine.account.step == 100
+def test_market_rules_refuse_pine_and_dates_before_1991_10_10() -> None:
+    from app.backtest.service import _market_rules
+    payload = {"market_rules": "CN_A_SHARE_V1", "start_time_ms": _day("2024-01-02") * DAY_MS}
+    assert _market_rules(payload, fidelity="BAR_APPROX", account_model="SPOT_CASH_V1", pine=False) == "CN_A_SHARE_V1"
+    with pytest.raises(BacktestError) as pine:
+        _market_rules(payload, fidelity="BAR_APPROX", account_model="SPOT_CASH_V1", pine=True)
+    assert pine.value.code == "FIDELITY_UNSUPPORTED"
+    early = {**payload, "start_time_ms": _day("1991-10-09") * DAY_MS}
+    with pytest.raises(BacktestError, match="1991-10-10"):
+        _market_rules(early, fidelity="BAR_APPROX", account_model="SPOT_CASH_V1", pine=False)
 
 
 def test_buy_reservations_include_the_minimum_commission() -> None:
@@ -254,9 +234,10 @@ def test_buy_reservations_include_the_minimum_commission() -> None:
     assert "sequence" in engine.rejected[0] and "order_id" not in engine.rejected[0]
 
 
-def test_runs_need_the_a_share_calendar_for_market_rules(tmp_path: Path) -> None:
+@pytest.mark.parametrize("dataset", [{"calendar_id": None}, {"base_asset": "600000", "quote_asset": "USD"}])
+def test_runs_need_a_cny_dataset_on_the_a_share_calendar(tmp_path: Path, dataset) -> None:
     service = LocalDatasetService(tmp_path / "local")
-    manifest = _import(service, _write_csv(tmp_path / "bars.csv", _trading_days("2024-01-02", 30)), calendar_id=None)
+    manifest = _import(service, _write_csv(tmp_path / "bars.csv", _trading_days("2024-01-02", 30)), **dataset)
     start_ms, end_ms = int(manifest["first_open_ms"]), int(manifest["last_open_ms"]) + DAY_MS - 1
     runtime = _start_runtime(tmp_path)
     try:

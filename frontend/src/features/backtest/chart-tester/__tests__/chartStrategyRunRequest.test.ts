@@ -13,6 +13,7 @@ import {
   chartStrategyQuickPresetIdForMarket,
   chartStrategyRunDiagnostics,
   freezeChartStrategyRunRequest,
+  importedExecutionDefaults,
   qualitySummaryFromImportedManifest,
   runChartStrategyBacktest as runChartStrategyWith,
   runResearchBacktest as runResearchWith,
@@ -735,6 +736,13 @@ test("an imported A-share dataset runs with the A-share preset and its market ru
   });
   assert.equal(plain[0]?.quick_preset_id, "CRYPTO_SPOT_STANDARD_V1");
   assert.equal("market_rules" in (plain[0] ?? {}), false);
+});
+
+test("custom execution starts from the imported dataset's preset", () => {
+  assert.deepEqual(importedExecutionDefaults("cn.a-share.exchange-date.utc"),
+    { initialBalance: "1000000", equityPercent: "50", leverage: "1", feeBps: "2.5", slippageBps: "1" });
+  assert.deepEqual(importedExecutionDefaults(undefined),
+    { initialBalance: "10000", equityPercent: "10", leverage: "1", feeBps: "10", slippageBps: "1" });
 });
 
 test("a chart resolution may pick the dataset's calendar preset, and A-share rules refuse the practice model", async () => {

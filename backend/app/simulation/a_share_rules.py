@@ -4,7 +4,8 @@
 after they were bought (T+1), charges commission with a 5 CNY minimum per fill and
 charges stamp duty at the rate in force on the fill's trading day. The import
 calendar labels each session with its exchange date at 00:00 UTC, so a fill's
-trading day is the UTC day of its bar.
+trading day is the UTC day of its bar. Runs start on or after 1991-10-10, when both
+exchanges first charged the same stamp duty; before that the rate depended on the venue.
 """
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ ZERO = Decimal("0")
 
 # (first trading day, rate in bps, charged on buys too). Seller-only since 2008-09-19.
 _STAMP_DUTY = (
-    (date(1970, 1, 1), Decimal("30"), True),
+    (date(1991, 10, 10), Decimal("30"), True),
     (date(1997, 5, 12), Decimal("50"), True),
     (date(1998, 6, 12), Decimal("40"), True),
     (date(2001, 11, 16), Decimal("20"), True),
@@ -36,6 +37,7 @@ _STAMP_DUTY = (
     (date(2023, 8, 28), Decimal("5"), False),
 )
 _STAMP_DUTY_DAYS = [(start - date(1970, 1, 1)).days for start, _, _ in _STAMP_DUTY]
+FIRST_TRADE_MS = _STAMP_DUTY_DAYS[0] * DAY_MS
 
 
 def session_day(event_time_ms: int) -> int:

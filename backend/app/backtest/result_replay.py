@@ -309,7 +309,8 @@ def project_result_replay(
     return {
         "schema": "candlescope.user-trade-result-replay/1" if trade else "candlescope.local-bar-result-replay/1",
         "run_id": run_id, "snapshot_hash": snapshot_hash, "report_hash": report_hash,
-        "symbol": symbol, "quote_asset": instrument.get("quote_asset", "USDT"), "interval": interval,
+        "symbol": symbol, "interval": interval,
+        "quote_asset": instrument.get("quote_asset") or ("CNY" if config.get("market_rules") else "USDT"),
         "display_intervals": available, "signal_interval": source_interval, "cursor": cursor, "total": len(events),
         "time_ms": last.event_time_ms if last else None,
         "source_sequence": last.payload.get("source_sequence", last.sequence) if last else None,

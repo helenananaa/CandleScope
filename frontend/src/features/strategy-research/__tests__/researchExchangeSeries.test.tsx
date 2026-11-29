@@ -68,4 +68,10 @@ test("with exchange history the run settings do not offer a second date range", 
   assert.ok(!fixed.includes(t("chartTester.settings.date")));
   const free = renderToStaticMarkup(<StrategyConditionsEditor settings={settings} marketType="spot" onChange={() => undefined} />);
   assert.ok(free.includes(t("chartTester.settings.date")));
+  // An A-share dataset's custom execution starts from its own preset (ADR-DATA-002 D2h).
+  const aShare = renderToStaticMarkup(<StrategyConditionsEditor settings={settings} marketType="spot" capitalAsset="CNY"
+    executionDefaults={{ initialBalance: "1000000", equityPercent: "50", leverage: "1", feeBps: "2.5", slippageBps: "1" }}
+    onChange={() => undefined} />);
+  assert.match(aShare, /value="1000000"/);
+  assert.match(aShare, /CNY/);
 });

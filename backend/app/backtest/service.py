@@ -4905,7 +4905,9 @@ class BacktestService:
                 realism=execution_realism.enabled, execution_config=execution_config,
                 pine=persisted_execution is not None and persisted_execution["base_revision_id"] == PINE_ENGINE_REVISION))
         if payload.get("market_rules") is not None:
-            execution_config["market_rules"] = _market_rules(payload, fidelity=fidelity, account_model=account_model)
+            execution_config["market_rules"] = _market_rules(
+                payload, fidelity=fidelity, account_model=account_model,
+                pine=persisted_execution is not None and persisted_execution["base_revision_id"] == PINE_ENGINE_REVISION)
         if host_policy is not None:
             execution_config.update(host_policy.identity())
         if fidelity in DUAL_MODES:
@@ -5592,16 +5594,23 @@ def _provider_report_metadata(provider: object) -> dict[str, object]:
 
 
 
-def _market_rules(payload, *, fidelity, account_model) -> str:
-    """ADR-DATA-002 D2h: A-share lots, costs and T+1 on a spot cash bar run (``app/simulation/a_share_rules``)."""
-    from app.simulation.a_share_rules import MARKET_RULES
+def _market_rules(payload, *, fidelity, account_model, pine) -> str:
+    """ADR-DATA-002 D2h: A-share lots, costs and T+1 on a spot cash bar run (``app/simulation/a_share_rules``).
+
+    Builtin, Python and external strategies only: a Pine strategy keeps the account it declares.
+    """
+    from app.simulation.a_share_rules import FIRST_TRADE_MS, MARKET_RULES
 
     if payload["market_rules"] != MARKET_RULES:
         raise BacktestError("SCHEMA_UNKNOWN_FIELD", f"market_rules must be {MARKET_RULES}")
-    if fidelity != "BAR_APPROX" or account_model != "SPOT_CASH_V1" or payload.get("account_rules") is not None:
+    if (fidelity != "BAR_APPROX" or account_model != "SPOT_CASH_V1" or payload.get("account_rules") is not None
+            or pine):
         raise BacktestError(
             "FIDELITY_UNSUPPORTED",
-            "A-share market rules run on spot cash bar runs, without the practice account model")
+            "A-share market rules run builtin, Python and external strategies on spot cash bars, "
+            "without the practice account model")
+    if int(payload["start_time_ms"]) < FIRST_TRADE_MS:
+        raise BacktestError("FIDELITY_UNSUPPORTED", "A-share market rules start on 1991-10-10")
     return MARKET_RULES
 
 

@@ -912,9 +912,13 @@ class BacktestWorker:
                     source="local_immutable",
                     retention_policy="user_local",
                 )
-                if config.get("market_rules") is not None and ref.calendar_id != CN_A_SHARE_DAILY_CALENDAR_ID:
-                    # ADR-DATA-002 D2h: the rules date fills by the calendar's UTC session labels.
-                    raise BacktestError("FIDELITY_UNSUPPORTED", "A-share market rules need a dataset on the A-share calendar")
+                quote_asset = (manifest.get("instrument") or {}).get("quote_asset") if config.get("exchange") == "local" else None
+                if config.get("market_rules") is not None:
+                    # ADR-DATA-002 D2h: the rules date fills by the calendar's UTC session labels, in yuan.
+                    if ref.calendar_id != CN_A_SHARE_DAILY_CALENDAR_ID or quote_asset not in {None, "CNY"}:
+                        raise BacktestError("FIDELITY_UNSUPPORTED",
+                                            "A-share market rules need a CNY dataset on the A-share calendar")
+                    quote_asset = "CNY"
                 snapshot = self.pinned_bar_snapshots.open(ref)
                 market_events = (
                     tuple(snapshot.events)
@@ -940,8 +944,7 @@ class BacktestWorker:
                     snapshot_evidence={
                         "quality": {
                             **snapshot.quality,
-                            **({"quote_asset": manifest["instrument"]["quote_asset"]}
-                               if config.get("exchange") == "local" and manifest.get("instrument", {}).get("quote_asset") else {}),
+                            **({"quote_asset": quote_asset} if quote_asset else {}),
                         },
                         "contract_coverage": snapshot.quality.get(
                             "contract_data",
