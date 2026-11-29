@@ -905,31 +905,138 @@ async def test_v2_requests_must_name_the_symbols_own_series() -> None:
 
 @_async_test
 async def test_v2_streams_open_only_for_the_symbols_own_series() -> None:
+    from app.data_engine.ingestion.models import SessionHealth
+    from app.plugin_provider_v2.session import ProviderSeriesMismatch
+
     wire = _fx_wire()
     wire["contributions"][1]["configuration"]["channels"][0]["realtime"] = True
     sidecar = _FxSidecar()
     runtime = PluginProviderRuntime(invoke=sidecar.invoke)
     registry = get_exchange_registry()
+    config = IngestionConfig(proxy_mode="none", ws_reconnect_delay_initial=0.01)
     try:
         runtime.register_plugin(_fx_contributions(wire))
         provider = registry.get_plugin("mock-fx")
 
-        def session(identity: KlineSeriesIdentity):
+        def session(identity: KlineSeriesIdentity | None):
             return provider.create_stream_session(
-                IngestionConfig(proxy_mode="none"),
+                config,
                 StreamDescriptor(
                     "EURUSD", StreamType.KLINE, interval="1m", exchange="mock-fx",
                     market_type="forex", series_identity=identity,
                 ),
             )
 
-        with pytest.raises(ValueError, match="is served as series"):
-            await session(_series(venue="mock-otc"))._open_provider_stream(resync=False)
+        # Before the catalog is known, the first stream.open refuses the
+        # series and ends the session instead of reconnecting.
+        cold = session(_series(venue="mock-otc"))
+        await cold.start()
+        for _ in range(200):
+            if cold.health is SessionHealth.UNHEALTHY:
+                break
+            await asyncio.sleep(0.01)
+        assert cold.health is SessionHealth.UNHEALTHY
+        assert cold.snapshot()["metrics"]["counters"]["stream_failures"] == 1
         assert sidecar.open_requests == []
+        await cold.stop()
+
+        # With the catalog known, the subscription itself is refused.
+        for identity in (_series(venue="mock-otc"), None):
+            with pytest.raises(ProviderSeriesMismatch):
+                session(identity)
         opened = session(EURUSD_SERIES)
         await opened._open_provider_stream(resync=False)
         assert len(sidecar.open_requests) == 1
         await opened.stop()
+    finally:
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
+async def test_multi_venue_requests_reuse_the_symbol_catalog() -> None:
+    sidecar = _FxSidecar()
+    runtime = PluginProviderRuntime(invoke=sidecar.invoke)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(_fx_contributions())
+        provider = registry.get_plugin("mock-fx")
+        descriptor = StreamDescriptor(
+            "USDJPY", StreamType.KLINE, interval="1m", exchange="mock-fx",
+            market_type="forex", series_identity=_series(venue="mock-otc"),
+        )
+        for page in range(3):
+            start_ms = MONDAY_MS + page * 10 * MINUTE_MS
+            await provider.fetch_history(TransportRequest(
+                descriptor=descriptor, limit=3, start_ms=start_ms, end_ms=start_ms + 2 * MINUTE_MS,
+            ))
+        assert len(sidecar.symbol_requests) == 1
+        assert len(sidecar.history_requests) == 3
+    finally:
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
+async def test_a_v2_market_with_its_own_identity_never_repairs_the_default_series() -> None:
+    from app.data_engine.data_manager.manager import DataManager
+    from app.data_engine.data_manager.models import MissingRange, QueryResult, QuerySource
+    from app.exchanges.history_identity import (
+        default_history_declined,
+        supports_history_identity,
+    )
+
+    runtime = PluginProviderRuntime(invoke=_FxSidecar().invoke)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(_fx_contributions())
+        default = KlineSeriesIdentity.for_exchange("mock-fx")
+        assert default_history_declined(exchange="mock-fx", market_type="forex")
+        assert not supports_history_identity(
+            exchange="mock-fx", market_type="forex", interval="1m", identity=default,
+        )
+        assert not default_history_declined(exchange="binance", market_type="spot")
+
+        calls: list[Any] = []
+        manager = DataManager()
+        manager.set_backfill_trigger(lambda *args, **kwargs: calls.append(kwargs) or "request")
+        result = QueryResult(
+            bars=[], symbol="EURUSD", interval="1m", exchange="mock-fx", market_type="forex",
+            source=QuerySource.EMPTY,
+            missing_ranges=[MissingRange(
+                symbol="EURUSD", interval="1m", start_ms=MONDAY_MS,
+                end_ms=MONDAY_MS + 4 * MINUTE_MS, exchange="mock-fx", market_type="forex",
+            )],
+            **default.to_dict(),
+        )
+        manager._submit_missing_ranges(result)
+        assert calls == []
+        assert result.metadata["backfill_suppressed"] == (
+            "the provider serves this market under its own series identity"
+        )
+    finally:
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
+async def test_a_v2_crypto_market_on_the_default_identity_keeps_serving_it() -> None:
+    from app.exchanges.history_identity import (
+        default_history_declined,
+        supports_history_identity,
+    )
+
+    wire = _fx_wire(assetClass="crypto", venues=None, seriesVariant=None,
+                    sessionVariant=None, volumeSemantics=None)
+    runtime = PluginProviderRuntime(invoke=_FxSidecar().invoke)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(_fx_contributions(wire))
+        assert not default_history_declined(exchange="mock-fx", market_type="forex")
+        assert supports_history_identity(
+            exchange="mock-fx", market_type="forex", interval="1m",
+            identity=KlineSeriesIdentity.for_exchange("mock-fx"),
+        )
     finally:
         await runtime.stop()
         registry.unregister("mock-fx")
