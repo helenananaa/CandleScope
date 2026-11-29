@@ -160,8 +160,8 @@ def _planning_context(kernel: Any, event: MarketEvent) -> PlanningContext:
         rule_revision=str(getattr(account, "rule_version", None) or "LEGACY_CONFIG"),
         taker_fee_bps=kernel.taker_fee_bps,
         maker_fee_bps=kernel.maker_fee_bps,
-        fill_fee=(partial(account.fill_fee, day=session_day(event.event_time_ms))
-                  if isinstance(account, AShareCashAccount) else None),
+        order_fee=(partial(account.order_fee_estimate, day=session_day(event.event_time_ms))
+                   if isinstance(account, AShareCashAccount) else None),
     )
 
 

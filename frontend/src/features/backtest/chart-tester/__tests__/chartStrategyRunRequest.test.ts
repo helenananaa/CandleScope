@@ -740,12 +740,24 @@ test("an imported A-share dataset runs with the A-share preset and its market ru
   });
   assert.equal(plain[0]?.quick_preset_id, "CRYPTO_SPOT_STANDARD_V1");
   assert.equal("market_rules" in (plain[0] ?? {}), false);
+  const dollars: Record<string, unknown>[] = [];
+  await runResearchBacktest({
+    api: { ...base, async createStrategyRevision() { return pythonRevision; },
+      async createRun(created, key) { dollars.push(created); return base.createRun(created, key); } },
+    request: { ...request, session: { ...request.session, marketType: "spot", symbol: "SH600519", interval: "1d" } },
+    source: { ...importedSource, symbol: "SH600519", interval: "1d", calendarId: "cn.a-share.exchange-date.utc", quoteAsset: "USD" },
+  });
+  assert.equal("market_rules" in (dollars[0] ?? {}), false);
 });
 
 test("custom execution starts from the imported dataset's preset", () => {
-  assert.deepEqual(importedExecutionDefaults("cn.a-share.exchange-date.utc"),
+  assert.deepEqual(importedExecutionDefaults("cn.a-share.exchange-date.utc", undefined),
     { initialBalance: "1000000", equityPercent: "50", leverage: "1", feeBps: "2.5", slippageBps: "1" });
-  assert.deepEqual(importedExecutionDefaults(undefined),
+  assert.deepEqual(importedExecutionDefaults("cn.a-share.exchange-date.utc", "CNY"),
+    importedExecutionDefaults("cn.a-share.exchange-date.utc", undefined));
+  // A-share calendar data priced in another currency keeps the spot preset.
+  assert.deepEqual(importedExecutionDefaults("cn.a-share.exchange-date.utc", "USD"), importedExecutionDefaults(undefined, undefined));
+  assert.deepEqual(importedExecutionDefaults(undefined, undefined),
     { initialBalance: "10000", equityPercent: "10", leverage: "1", feeBps: "10", slippageBps: "1" });
 });
 

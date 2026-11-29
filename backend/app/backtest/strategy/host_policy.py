@@ -38,8 +38,8 @@ class PlanningContext:
     rule_revision: str = "LEGACY_CONFIG"
     taker_fee_bps: Decimal = Decimal("0")
     maker_fee_bps: Decimal = Decimal("0")
-    # ADR-DATA-002 D2h: the fee of a fill where it is not a flat rate (A-share minimum commission, stamp duty).
-    fill_fee: Callable[..., Decimal] | None = None
+    # ADR-DATA-002 D2h: an order's fee where it is not a flat rate (A-share minimum commission, stamp duty).
+    order_fee: Callable[..., Decimal] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,9 +279,9 @@ class HostRiskPolicy:
         )
         fee_bps = Decimal(str(intent.get("estimated_fee_bps") or "0"))
         estimated_fee = (
-            context.fill_fee(side=str(intent["side"]), price=context.reference_price,
-                             qty=opening_quantity, commission_bps=fee_bps)
-            if context.fill_fee is not None and opening_quantity > 0
+            context.order_fee(side=str(intent["side"]), price=context.reference_price,
+                              qty=opening_quantity, commission_bps=fee_bps)
+            if context.order_fee is not None and opening_quantity > 0
             else opening_notional * fee_bps / Decimal("10000")
         )
         if (

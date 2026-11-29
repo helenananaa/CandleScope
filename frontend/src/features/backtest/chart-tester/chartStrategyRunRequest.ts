@@ -11,7 +11,7 @@ import {
   validExecutionOverrides, validStrategyRunSettings, type StrategyExecutionOverrides, type StrategyRunSettings,
 } from "../../../shared/strategyRunSettings.js";
 import { PreparationApiError, type PreparationJob } from "../../data-preparation/api.js";
-import { CN_A_SHARE_CALENDAR_ID, findLocalImportCalendar } from "../../local-data/localTradingCalendars.js";
+import { aShareRulesApply, findLocalImportCalendar } from "../../local-data/localTradingCalendars.js";
 import type { BacktestRunRecord } from "../backtestTypes.js";
 import { StrategyRunStreamError } from "../backtestRunStream.js";
 import {
@@ -52,8 +52,9 @@ export type ResearchRunSource =
     endTimeMs: number;
     quality: ResearchQualitySummaryV1;
     marketTradeInput?: boolean;
-    /** The dataset's import calendar (ADR-DATA-002 D2e); A-share datasets run with A-share rules. */
+    /** The dataset's import calendar (ADR-DATA-002 D2e) and declared quote currency; yuan A-share data runs with A-share rules. */
     calendarId?: string | null | undefined;
+    quoteAsset?: string | null | undefined;
   };
 
 export type ChartStrategyRunStage =
@@ -473,13 +474,13 @@ interface ImportedExecutionPresets {
  * (`quick_preset_for_dataset`). ADR-DATA-002 D2h: datasets on the A-share calendar
  * run with A-share lots, costs and T+1 (`market_rules`).
  */
-function importedSpotExecutionPresets(calendarId: string | null | undefined): ImportedExecutionPresets {
+function importedSpotExecutionPresets(calendarId: string | null | undefined, quoteAsset: string | null | undefined): ImportedExecutionPresets {
   const execution = {
     execution_model_revision: "EXECUTION_REALISM_V2",
     contract_data_mode: "LEGACY_FIXED_V1",
     funding_mode: "OFF",
   };
-  if (calendarId === CN_A_SHARE_CALENDAR_ID) {
+  if (aShareRulesApply(calendarId, quoteAsset)) {
     return {
       quick_preset_id: "CN_A_SHARE_STANDARD_V1",
       cost_preset: {
@@ -521,8 +522,9 @@ function importedSpotExecutionPresets(calendarId: string | null | undefined): Im
 }
 
 /** The account and costs an imported dataset's runs start from, for the custom execution fields. */
-export function importedExecutionDefaults(calendarId: string | null | undefined): StrategyExecutionOverrides {
-  const { cost_preset: cost, account_execution_preset: account } = importedSpotExecutionPresets(calendarId);
+export function importedExecutionDefaults(calendarId: string | null | undefined,
+  quoteAsset: string | null | undefined): StrategyExecutionOverrides {
+  const { cost_preset: cost, account_execution_preset: account } = importedSpotExecutionPresets(calendarId, quoteAsset);
   return {
     initialBalance: requireString(account, "initial_cash"),
     equityPercent: requireString(account, "equity_percent"),
@@ -580,7 +582,7 @@ function resolutionFromImportedPreview(input: {
   preview: BacktestSnapshot;
   precise: boolean;
 }): ChartContextResolution {
-  const presets = importedSpotExecutionPresets(input.source.calendarId);
+  const presets = importedSpotExecutionPresets(input.source.calendarId, input.source.quoteAsset);
   const mode = input.precise ? "AGG_TRADE_EXECUTION" : "BAR_APPROX";
   const gapped = input.source.quality.status === "gap";
   return {

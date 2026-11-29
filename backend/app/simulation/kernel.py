@@ -1220,7 +1220,9 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
         if order.status not in {"OPEN", "PARTIAL"}:
             return Decimal("0")
         fee_bps = self.maker_fee_bps if reason in {"LIMIT_TOUCH"} else self.taker_fee_bps
-        fee = (self.account.fill_fee(side=order.side, price=price, qty=fill_qty, commission_bps=fee_bps, day=day)
+        fee = (self.account.fill_fee(side=order.side, price=price, qty=fill_qty, commission_bps=fee_bps, day=day,
+                                     prior_notional=sum((fill.price * fill.qty for fill in self.fills
+                                                         if fill.order_id == order.order_id), Decimal("0")))
                if a_share else self._execution_fee(price, fill_qty, fee_bps))
         if isinstance(self.account, SpotCashAccount):
             rejection = self.account.fill_rejection(side=order.side, price=price, qty=fill_qty, fee=fee)

@@ -90,8 +90,9 @@ def reserved_spot_order_reason(account, intent, pending, reference, fee_bps, day
             price = max(price, Decimal(str(stop)))
         if side != "BUY":
             reserve = qty
-        elif hasattr(account, "fill_fee"):  # A-share commission minimum and stamp duty (ADR-DATA-002 D2h)
-            reserve = qty * price + account.fill_fee(side=side, price=price, qty=qty, commission_bps=fee_bps, day=day)
+        elif hasattr(account, "order_fee_estimate"):  # A-share commission minimum and stamp duty (ADR-DATA-002 D2h)
+            reserve = qty * price + account.order_fee_estimate(side=side, price=price, qty=qty, commission_bps=fee_bps,
+                                                               day=day)
         else:
             reserve = qty * price * (1 + fee_bps / Decimal("10000"))
         key = (side, str(oco)) if oco else (side, index)

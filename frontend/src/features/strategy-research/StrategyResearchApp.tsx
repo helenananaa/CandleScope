@@ -50,7 +50,7 @@ import type {
   LocalAnalysisFocusRequest,
 } from "../local-data/localAnalysisTypes.js";
 import type { LocalDatasetManifest } from "../local-data/localDataTypes.js";
-import { CN_A_SHARE_CALENDAR_ID } from "../local-data/localTradingCalendars.js";
+import { aShareRulesApply, CN_A_SHARE_CALENDAR_ID } from "../local-data/localTradingCalendars.js";
 import { useLocalIntervalSelection } from "../local-data/useLocalIntervalSelection.js";
 import SettingsModal from "../settings/SettingsModal.js";
 import { useChartSettingsRuntime } from "../settings/chartAppearanceSettings.js";
@@ -623,7 +623,7 @@ export default function StrategyResearchApp({
       />
       {!nativeMode && availability === "error" && <p className="strategy-research-note" role="status">{t(browserHost() ? "browser.scripts.desktopOnly" : "indicator.editor.runtimeUnavailableHelp")}</p>}
       {!nativeMode && availability === "unavailable" && <p className="strategy-research-note" role="status">{t("native.platformHelp")}</p>}
-      {nativeMode && importedManifest?.calendar_id === CN_A_SHARE_CALENDAR_ID
+      {nativeMode && importedManifest && aShareRulesApply(importedManifest.calendar_id, importedManifest.instrument?.quote_asset)
         && <p className="strategy-research-note" role="status" data-testid="research-native-a-share">{t("research.native.aShareRules")}</p>}
       {nativeMode ? researchRun.session ? <Suspense fallback={<p className="strategy-research-note">{t("native.loading")}</p>}>
         <NativeStrategyPanel signalChart={chartStrategySignalInput(settings)} session={researchRun.session} manager={researchRun.historyManager} cellScope="strategy-research-native" onClose={() => setNativeMode(false)}
@@ -649,7 +649,8 @@ export default function StrategyResearchApp({
         barOnly={researchRun.barOnly}
         capitalAsset={importedManifest?.instrument?.quote_asset
           ?? (importedManifest?.calendar_id === CN_A_SHARE_CALENDAR_ID ? "CNY" : undefined)}
-        executionDefaults={importedManifest ? importedExecutionDefaults(importedManifest.calendar_id) : undefined}
+        executionDefaults={importedManifest
+          ? importedExecutionDefaults(importedManifest.calendar_id, importedManifest.instrument?.quote_asset) : undefined}
         runStatus={researchRun.runStatus}
         needsData={researchRun.needsData}
         onDraftId={handleDraftId}

@@ -86,8 +86,13 @@ def quick_preset_for_market(market_type: str) -> dict[str, Any]:
     return deepcopy(_QUICK_PRESETS[0])
 
 
-def quick_preset_for_dataset(market_type: str, calendar_id: str | None) -> dict[str, Any]:
+def a_share_dataset(calendar_id: str | None, quote_asset: str | None) -> bool:
+    """ADR-DATA-002 D2h: A-share market rules apply on the A-share calendar to yuan or undeclared prices."""
+    return calendar_id == CN_A_SHARE_DAILY_CALENDAR_ID and quote_asset in {None, "CNY"}
+
+
+def quick_preset_for_dataset(market_type: str, calendar_id: str | None, quote_asset: str | None = None) -> dict[str, Any]:
     """A dataset's preset: its trading calendar's market, else its market type's."""
-    if calendar_id == CN_A_SHARE_DAILY_CALENDAR_ID:
+    if a_share_dataset(calendar_id, quote_asset):
         return deepcopy(next(preset for preset in _QUICK_PRESETS if preset["id"] == "CN_A_SHARE_STANDARD_V1"))
     return quick_preset_for_market(market_type)

@@ -7,7 +7,7 @@ import type { ChartStrategyRunRequest } from "../backtest/chart-tester/chartStra
 import { RESEARCH_SOURCE_SCHEMA } from "../research-data/researchDataTypes.js";
 import type { ImportedDatasetSourceRefV1, ResearchSourceRefV1 } from "../research-data/researchDataTypes.js";
 import type { LocalDatasetManifest } from "../local-data/localDataTypes.js";
-import { CN_A_SHARE_CALENDAR_ID, CN_A_SHARE_RULES_START_MS } from "../local-data/localTradingCalendars.js";
+import { aShareRulesApply, CN_A_SHARE_RULES_START_MS } from "../local-data/localTradingCalendars.js";
 
 
 // Saved strategies and external models pass no language: they are never Pine.
@@ -24,7 +24,7 @@ export function importedResearchRange(manifest: LocalDatasetManifest, attachment
   const end = trades?.coverage_end_ms_exclusive ?? manifest.last_open_ms + 1;
   // A-share runs default to the dates the market rules cover (an earlier custom start is refused by the
   // backend); Pine strategies run without the rules and keep the whole history.
-  const defaultStart = manifest.calendar_id === CN_A_SHARE_CALENDAR_ID && attachment.language !== "pine"
+  const defaultStart = aShareRulesApply(manifest.calendar_id, manifest.instrument?.quote_asset) && attachment.language !== "pine"
     ? Math.max(first, CN_A_SHARE_RULES_START_MS) : first;
   return { first, end, startMs: attachment.customRange?.startMs ?? defaultStart, endMs: attachment.customRange?.endMs ?? end };
 }
@@ -52,6 +52,7 @@ export function importedResearchRunSource(
     endTimeMs,
     marketTradeInput: manifest.market_trade_input !== undefined,
     calendarId: manifest.calendar_id,
+    quoteAsset: manifest.instrument?.quote_asset,
     quality: qualitySummaryFromImportedManifest({
       rows: manifest.rows, excludedRangeCount: manifest.excluded_range_count, volumeAvailable: manifest.volume_available,
       calendarId: manifest.calendar_id,

@@ -9,6 +9,11 @@ export const CN_A_SHARE_CALENDAR_ID = "cn.a-share.exchange-date.utc";
 /** ADR-DATA-002 D2h: A-share market rules start on 1991-10-10, the first day both exchanges charged the same stamp duty. */
 export const CN_A_SHARE_RULES_START_MS = Date.UTC(1991, 9, 10);
 
+/** ADR-DATA-002 D2h: A-share market rules apply on the A-share calendar to yuan or undeclared prices. */
+export function aShareRulesApply(calendarId: string | null | undefined, quoteAsset: string | null | undefined): boolean {
+  return calendarId === CN_A_SHARE_CALENDAR_ID && (quoteAsset == null || quoteAsset === "CNY");
+}
+
 export interface LocalImportCalendar {
   id: string;
   interval: "1d";

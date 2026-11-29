@@ -71,6 +71,8 @@ def test_a_partial_fill_rounds_down_to_whole_lots() -> None:
     events = (_bar(1, "2024-03-01"), _bar(2, "2024-03-04"), _bar(3, "2024-03-05"))
     engine.run(events, lambda _, event: [_market("BUY", "300")] if event.sequence == 1 else [])
     assert [fill.qty for fill in engine.fills] == [200, 100]
+    # The order's fills share one ¥5 minimum: ¥3,000 at 2.5 bps is ¥0.75.
+    assert [fill.fee for fill in engine.fills] == [D("5"), D("0")]
 
 
 def test_shares_bought_today_sell_from_the_next_trading_day() -> None:
@@ -119,6 +121,9 @@ def test_market_rules_need_a_spot_cash_account() -> None:
 def test_the_preset_follows_the_dataset_calendar() -> None:
     preset = quick_preset_for_dataset("spot", CN_A_SHARE_DAILY_CALENDAR_ID)
     assert (preset["id"], preset["market_rules"], preset["fee_bps"]) == ("CN_A_SHARE_STANDARD_V1", "CN_A_SHARE_V1", "2.5")
+    assert quick_preset_for_dataset("spot", CN_A_SHARE_DAILY_CALENDAR_ID, "CNY")["id"] == "CN_A_SHARE_STANDARD_V1"
+    # A dataset priced in another currency keeps its market type's preset, as before the A-share rules.
+    assert quick_preset_for_dataset("spot", CN_A_SHARE_DAILY_CALENDAR_ID, "USD")["id"] == "CRYPTO_SPOT_STANDARD_V1"
     assert quick_preset_for_dataset("spot", None)["id"] == "CRYPTO_SPOT_STANDARD_V1"
     assert quick_preset_for_dataset("usdm", None)["id"] == "CRYPTO_PERP_STANDARD_V1"
 
@@ -397,3 +402,12 @@ def test_prepared_pine_runs_leave_the_market_rules_off(tmp_path: Path) -> None:
         runtime.shutdown()
     assert preset["market_rules"] == "CN_A_SHARE_V1"
     assert config.get("market_rules") is None
+
+
+def test_order_entry_counts_the_stamp_duty_of_the_fill_session() -> None:
+    # Buyers paid 0.1% until 2008-09-18; an order placed that day fills on the 19th without it.
+    engine = _kernel(initial_balance=D("1005"))
+    engine.run((_bar(1, "2008-09-18"), _bar(2, "2008-09-19")),
+               lambda _, event: [_market("BUY", "100")] if event.sequence == 1 else [])
+    assert engine.rejected == []
+    assert [(fill.qty, fill.fee) for fill in engine.fills] == [(D("100"), D("5"))]

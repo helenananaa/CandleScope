@@ -2,8 +2,8 @@
 
 ``CN_A_SHARE_V1`` orders in the quantities of the stock's listing board, sells shares
 from the trading day after they were bought (T+1), charges commission with a 5 CNY
-minimum per fill (none when the commission rate is 0) and charges stamp duty at the
-rate in force on the fill's trading day. The import
+minimum per order (none when the commission rate is 0; an order's fills share it) and
+charges stamp duty at the rate in force on each fill's trading day. The import
 calendar labels each session with its exchange date at 00:00 UTC, so a fill's
 trading day is the UTC day of its bar. Runs start on or after 1991-10-10, when both
 exchanges first charged the same stamp duty; before that the rate depended on the venue.
@@ -49,6 +49,8 @@ BOARD_QUANTITIES = {
 
 _STAMP_DUTY_DAYS = [(start - date(1970, 1, 1)).days for start, _, _ in _STAMP_DUTY]
 FIRST_TRADE_MS = _STAMP_DUTY_DAYS[0] * DAY_MS
+# An order fills on a later session, at most a long holiday away; rates change at most once in that time.
+ESTIMATE_DAYS = 14
 
 
 def session_day(event_time_ms: int) -> int:
@@ -70,6 +72,13 @@ def stamp_duty_bps(day: int, side: str) -> Decimal:
     return rate if side == "SELL" or on_buys else ZERO
 
 
+def _commission(notional: Decimal, commission_bps: Decimal) -> Decimal:
+    if notional <= 0:
+        return ZERO
+    commission = notional * commission_bps / BPS
+    return max(commission, MIN_COMMISSION) if commission_bps > 0 else commission
+
+
 class AShareCashAccount(SpotCashAccount):
     def __init__(self, *, board: str = "MAIN", **kwargs):
         self.min_qty, step = BOARD_QUANTITIES[board]
@@ -78,12 +87,18 @@ class AShareCashAccount(SpotCashAccount):
         self.bought_day: int | None = None
         self.bought_qty = ZERO
 
-    def fill_fee(self, *, side, price, qty, commission_bps, day) -> Decimal:
+    def fill_fee(self, *, side, price, qty, commission_bps, day, prior_notional=ZERO) -> Decimal:
+        """A fill's commission is the order's commission on its filled notional less what its earlier fills paid."""
         notional = price * qty
-        commission = notional * commission_bps / BPS
-        if commission_bps > 0:
-            commission = max(commission, MIN_COMMISSION)
+        commission = (_commission(prior_notional + notional, commission_bps)
+                      - _commission(prior_notional, commission_bps))
         return commission + notional * stamp_duty_bps(day, side) / BPS
+
+    def order_fee_estimate(self, *, side, price, qty, commission_bps, day) -> Decimal:
+        """The fee an order's cash reservation and fee limit count, at the lowest stamp duty before it can fill."""
+        notional = price * qty
+        duty = min(stamp_duty_bps(day, side), stamp_duty_bps(day + ESTIMATE_DAYS, side))
+        return _commission(notional, commission_bps) + notional * duty / BPS
 
     def quantity_reason(self, side: str, qty: Decimal) -> str | None:
         if qty >= self.min_qty or (side == "SELL" and qty == self.position_qty):

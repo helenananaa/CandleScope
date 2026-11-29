@@ -41,6 +41,7 @@ from app.simulation.contract_accounting import merge_contract_timeline
 from .identity import canonical_json
 
 from .errors import BacktestError
+from .quick_presets import a_share_dataset
 from .chart_book import BOOK_MODES, DUAL_MODES
 from .chart_context import ChartBacktestContextResolver
 from .service import BacktestService
@@ -919,7 +920,7 @@ class BacktestWorker:
                     quote_asset = "CNY"  # A-share imports are priced in yuan, with or without the market rules
                 if config.get("market_rules") is not None:
                     # ADR-DATA-002 D2h: the rules date fills by the calendar's UTC session labels, in yuan.
-                    if ref.calendar_id != CN_A_SHARE_DAILY_CALENDAR_ID or instrument_quote not in {None, "CNY"}:
+                    if not a_share_dataset(ref.calendar_id, instrument_quote):
                         raise BacktestError("FIDELITY_UNSUPPORTED",
                                             "A-share market rules need a CNY dataset on the A-share calendar")
                     if listing_board(str(manifest["symbol"])) != config.get("market_board"):
