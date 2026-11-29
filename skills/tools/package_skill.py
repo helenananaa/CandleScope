@@ -18,7 +18,7 @@ FILES = ["SKILL.md", "agents/openai.yaml", "references/setup.md", "references/pr
 
 def main():
     version = re.search(r'^  version: "([^"]+)"$', (SKILL / "SKILL.md").read_text(encoding="utf-8"), re.M).group(1)
-    present = sorted(str(p.relative_to(SKILL)) for p in SKILL.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+    present = sorted(p.relative_to(SKILL).as_posix() for p in SKILL.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
     if present != sorted(FILES):
         raise SystemExit(f"unexpected skill files: {sorted(set(present) ^ set(FILES))}")
     OUT.mkdir(parents=True, exist_ok=True)

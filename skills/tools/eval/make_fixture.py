@@ -1,6 +1,7 @@
 """Write the synthetic CSV used by the import task: 2,000 BTCUSDT 1m bars, millisecond timestamps.
 
-Usage: python3 skills/tools/eval/make_fixture.py [OUT]   (default <SKILL_EVAL_DIR>/work/fixture.csv)
+Usage: python3 skills/tools/eval/make_fixture.py [OUT]   (default: the run's work folder,
+<SKILL_EVAL_DIR>/runs/<RUN_NAME>/work/fixture.csv, where run_task.py runs the client)
 """
 import os
 from pathlib import Path
@@ -19,7 +20,7 @@ def rows(count=2000):
 
 
 def main():
-    out = Path(sys.argv[1]) if len(sys.argv) > 1 else EVAL / "work/fixture.csv"
+    out = Path(sys.argv[1]) if len(sys.argv) > 1 else EVAL / "runs" / os.environ.get("RUN_NAME", "main") / "work/fixture.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(rows()) + "\n", encoding="utf-8")
     print(out)

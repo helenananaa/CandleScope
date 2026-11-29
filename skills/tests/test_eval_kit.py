@@ -1,4 +1,5 @@
 """The packaging script and eval kit must run from any checkout: reproducible, no machine paths."""
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -24,6 +25,19 @@ class EvalKitTests(unittest.TestCase):
                 names = archive.namelist()
             self.assertEqual(names, [f"candlescope-local-assistant/{entry['path']}" for entry in manifest["files"]])
             self.assertIn("candlescope-local-assistant/SKILL.md", names)
+
+    def test_runner_isolates_codex_to_the_harness_server(self):
+        spec = importlib.util.spec_from_file_location("run_task", TOOLS / "eval/run_task.py")
+        run_task = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(run_task)
+        server = {"command": "/app/CandleScope", "args": ["/app/cli.mjs", "mcp", "--connection", "/run/connection.json"],
+                  "env": {"ELECTRON_RUN_AS_NODE": "1"}}
+        command = run_task.codex_command(server, "task")
+        self.assertEqual(command[:3], ["codex", "exec", "--ignore-user-config"])
+        self.assertIn('mcp_servers.candlescope.args=["/app/cli.mjs","mcp","--connection","/run/connection.json"]', command)
+        self.assertIn('mcp_servers.candlescope.env={ELECTRON_RUN_AS_NODE="1"}', command)
+        self.assertEqual(command[-1], "task")
+        self.assertEqual(run_task.EXPECTED_SCOPES, ["observe", "workspace.edit", "app.edit"])
 
     def test_kit_names_no_machine_paths(self):
         pattern = re.compile(r"/Users/|/home/[a-z]|[A-Z]:\\\\Users|output/local-assistant-skill")

@@ -104,10 +104,12 @@ python3 skills/tools/package_skill.py
 2. 把要测的 skill 装到客户端的 skills 目录（Codex 为 `~/.codex/skills/candlescope-local-assistant`）。
 3. 启动测试实例：`node skills/tools/eval/harness.mjs`。默认启动 `/Applications/CandleScope.app`，可用 `CANDLESCOPE_APP` 指定；隔离的 profile 和 HOME 在 `output/skill-eval/runs/<RUN_NAME>/`（默认 `main`）。只授权 `observe`、`workspace.edit`、`app.edit`。运行目录出现 `ready` 文件后即可开始。
 4. 准备：t11 前运行 `python3 skills/tools/eval/make_fixture.py`；t10 前运行 `node skills/tools/eval/probe.mjs skills/tools/eval/probes/plant-note.js`。
-5. 逐项运行 `python3 skills/tools/eval/run_task.py <名字> "<中文任务>"`。任务和通过条件见 [tasks.md](../../../skills/tools/eval/tasks.md)，结果和摘要写在 `output/skill-eval/results/`。
-6. 独立核对：`node skills/tools/eval/probe.mjs skills/tools/eval/probes/state.js`，不以 AI 的自述为准。
+5. 逐项运行 `python3 skills/tools/eval/run_task.py <名字> "<中文任务>"`。任务和通过条件见 [tasks.md](../../../skills/tools/eval/tasks.md)，结果和摘要写在该运行目录的 `results/` 下，退出码即 Codex 的退出码。运行前会检查测试实例仍在线、授权正好是上述三项。Codex 以 `--ignore-user-config` 启动，不加载用户自己的 `config.toml`（其中的 MCP 服务器、电脑操控等插件、记忆和模型设置），被测模型只能接触测试实例；登录信息仍取自 `CODEX_HOME`。
+6. 独立核对：每项任务用 tasks.md 里「Probe」一列的探针读取应用状态，不以 AI 的自述为准。行情页的状态用 `probes/state.js`；本地数据、研究页、回放在各自的窗口里，用 `probes/groups.js` 加 `PROBE_GROUPS` 指定命令组。
 7. 结束：在运行目录里创建 `stop` 文件，测试实例自行退出。
 
 摘要会把主目录写成 `~`，并替换客户端检索自身记忆的命令。提交前仍要人工检查有无其他本机信息。
+
+0.2.0 的测试没有隔离 Codex 的用户配置，模型能看到用户配置的其他 MCP 和插件（t12 试图改用屏幕控制即由此而来）。复跑时以上述隔离方式为准。
 
 2026-11-30 用这套工具在 1.0.1 安装包上复跑了 t07（换浅色主题）：harness 启用控制，Codex 完成任务，probe 读回 `theme = light`。

@@ -11,7 +11,7 @@
 //              SKILL_LANG (zh-CN or en, default zh-CN).
 // Grants observe, workspace.edit and app.edit only; never app.trust or app.live.
 import fs from 'node:fs/promises';
-import { createWriteStream } from 'node:fs';
+import { createWriteStream, rmSync } from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -49,6 +49,11 @@ const log = createWriteStream(path.join(RUN, 'process.log'), { flags: 'a' });
 const app = await electron.launch({ executablePath: EXE, args: ['--no-sandbox', `--lang=${LANGUAGE}`, '--force-device-scale-factor=1'], env, timeout: 240000 });
 app.process().stdout?.pipe(log, { end: false });
 app.process().stderr?.pipe(log, { end: false });
+// `ready` exists only while this app is up: cleared however the app or harness ends.
+let appClosed = false;
+app.on('close', () => { appClosed = true; rmSync(path.join(RUN, 'ready'), { force: true }); });
+process.on('exit', () => rmSync(path.join(RUN, 'ready'), { force: true }));
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { app.close().catch(() => {}).finally(() => process.exit(130)); });
 const page = await app.firstWindow({ timeout: 240000 });
 const pageErrors = [];
 page.on('pageerror', (error) => pageErrors.push({ at: new Date().toISOString(), message: error.message }));
@@ -98,11 +103,11 @@ await page.keyboard.press('Escape');
 console.log('control enabled', JSON.stringify(status.workflow.scopes));
 await fs.writeFile(path.join(RUN, 'ready'), new Date().toISOString() + '\n');
 
-while (true) {
+while (!appClosed) {
   try { await fs.access(path.join(RUN, 'stop')); break; } catch {}
   await delay(500);
 }
 await fs.writeFile(path.join(RUN, 'page-errors.json'), JSON.stringify(pageErrors, null, 2) + '\n');
-await app.close();
+if (!appClosed) await app.close();
 await fs.rm(path.join(RUN, 'ready'), { force: true });
 console.log('closed');

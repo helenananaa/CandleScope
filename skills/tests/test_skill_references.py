@@ -14,20 +14,53 @@ FRONTEND = ROOT / "frontend/src"
 ADAPTER = ROOT / "packages/candlescope-control/server.mjs"
 
 
+# A group registration starts at `{ id: "<group>", title: ...` (or `chart:${cellId}`),
+# or at a builder's default `id = "<group>"`; its commands follow until the next one.
+GROUP_ID = re.compile(r'\bid:\s*(?:`([a-z][a-z-]*)(?::|`)|"([a-z][a-z-]*)(?::|"))[^\n]{0,80}?,\s*title:|\bid\s*=\s*"([a-z][a-z-]*)"')
+COMMAND = re.compile(r'command\(\s*"([A-Za-z0-9_]+)"')
+# Recipe lines that name a group once, then list its commands.
+LISTED = {
+    "plugins": {"refresh", "surface", "invoke", "readSettings", "writeSettings", "detail", "marketplaceStatus",
+                "refreshMarketplace", "prepareMarketplace", "paperKillSwitch", "applyMarketplace", "activateMarketplace",
+                "livePreview", "liveConfirm", "liveExecute", "liveKill"},
+    "export": {"open", "options", "save"},
+}
+NOT_COMMANDS = {"download"}  # the CLI's download, named in the Export recipe
+
+
+def groups_in(text):
+    """Map each group-id prefix (`chart` for `chart:<cellId>`) to the commands of its own registrations in one file."""
+    groups = {}
+    starts = list(GROUP_ID.finditer(text))
+    commands = list(COMMAND.finditer(text))
+    for index, start in enumerate(starts):
+        end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
+        names = {match.group(1) for match in commands if start.end() <= match.start() < end}
+        groups.setdefault(next(part for part in start.groups() if part), set()).update(names)
+    return groups
+
+
 def registered_groups():
-    """Map each command-group id prefix (`chart` for `chart:<cellId>`) to the commands its file registers."""
     groups = {}
     for path in [*FRONTEND.glob("**/*.ts"), *FRONTEND.glob("**/*.tsx")]:
-        if ".test." in path.name:
-            continue
-        text = path.read_text(encoding="utf-8")
-        commands = set(re.findall(r'command\(\s*"([A-Za-z0-9_]+)"', text))
-        if not commands:
-            continue
-        ids = re.findall(r'\bid:\s*(?:`([a-z][a-z-]*)[:`]|"([a-z][a-z-]*)[:"])|\bid\s*=\s*"([a-z][a-z-]*)"', text)
-        for found in ids:
-            groups.setdefault(next(part for part in found if part), set()).update(commands)
+        if ".test." not in path.name:
+            for group, names in groups_in(path.read_text(encoding="utf-8")).items():
+                groups.setdefault(group, set()).update(names)
     return groups
+
+
+def recipe_section(recipes, title):
+    return recipes.split(f"## {title}\n", 1)[1].split("\n## ", 1)[0]
+
+
+class GroupParsing(unittest.TestCase):
+    def test_commands_bind_to_their_own_registration(self):
+        text = ('useControlCommands(() => ({ id: "research", title: "Source", commands: [command("selectDataset", "d", s, f)] }));\n'
+                'useControlCommands(() => ({ id: `research-panels:${scope}`, title: "Panels", commands: [command("history", "d", s, f)] }));\n'
+                'export function settingsCommands(runtime, id = "settings") { return { id, commands: [command("appearance", "d", s, f)] }; }\n')
+        self.assertEqual(groups_in(text), {"research": {"selectDataset"}, "research-panels": {"history"}, "settings": {"appearance"}})
+        moved = text.replace('command("selectDataset", "d", s, f)', "").replace('command("history"', 'command("selectDataset", "d", s, f), command("history"')
+        self.assertNotIn("selectDataset", groups_in(moved)["research"])
 
 
 class SkillStructure(unittest.TestCase):
@@ -67,9 +100,17 @@ class SkillMatchesApp(unittest.TestCase):
         recipes = (SKILL / "references/recipes.md").read_text(encoding="utf-8")
         pairs = set(re.findall(r"`([a-z-]+)(?::<[^>]+>)?` `([A-Za-z]+)[ `]", recipes))
         self.assertGreater(len(pairs), 15)
+        pairs |= {(group, command) for group, commands in LISTED.items() for command in commands}
         missing = sorted(f"{group} {command}" for group, command in pairs
                          if command != "inspect" and command not in self.groups.get(group, set()))
         self.assertEqual(missing, [])
+
+    def test_listed_recipe_commands_are_all_in_the_table(self):
+        recipes = (SKILL / "references/recipes.md").read_text(encoding="utf-8")
+        paired = {command for _, command in re.findall(r"`([a-z-]+)(?::<[^>]+>)?` `([A-Za-z]+)[ `]", recipes)}
+        for title, group in [("Plugins", "plugins"), ("Export", "export")]:
+            named = set(re.findall(r"`([a-z][A-Za-z]+)`", recipe_section(recipes, title)))
+            self.assertEqual(named - paired - NOT_COMMANDS, LISTED[group], title)
 
     def test_replay_payload_types_exist(self):
         replay = (FRONTEND / "features/app-control/replayCommands.ts").read_text(encoding="utf-8")

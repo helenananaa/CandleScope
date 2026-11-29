@@ -1,7 +1,8 @@
 // Independent check of app state after a task, through the same control
 // connection the harness opened (not through the model under test).
 // Usage: node skills/tools/eval/probe.mjs <probe.js>   (RUN_NAME, SKILL_EVAL_DIR as for the harness)
-// The probe body receives `c` (helpers below) and returns JSON-serializable data.
+// The probe body receives `c` (helpers below) and returns JSON-serializable data,
+// printed in full. A probe that throws exits nonzero.
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -30,4 +31,4 @@ const c = {
 };
 const body = await fs.readFile(process.argv[2], 'utf8');
 const out = await new Function('c', `return (async () => { ${body} })();`)(c);
-console.log(JSON.stringify(out, null, 1).slice(0, Number(process.env.MAX ?? 20000)));
+process.stdout.write(JSON.stringify(out, null, 1) + '\n');
