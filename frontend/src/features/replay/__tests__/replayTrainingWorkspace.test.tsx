@@ -258,10 +258,15 @@ test("ONE_WAY order ticket shows the run leverage and sends only that leverage",
   assert.match(rail, /\{leverageSelectable \? \(\s*<Select[\s\S]*?\) : \(\s*<Badge title=\{t\("replay\.paper\.levCap"\)\}>\{leverage\}x<\/Badge>/);
   // HEDGE sends the chosen leg leverage; a ONE_WAY opening sends the run leverage it shows, so the
   // backend refuses an order previewed before a cap change. Reduce-only orders send none.
-  const sent = rail.match(/leverage: (?:String\(leverage\)|leverageText)/g) ?? [];
+  const sent = rail.match(/leverage: (?:String\(leverage\)|leverageText)(?!,\n\s+positionQuantity:)/g) ?? [];
   const payloads = rail.match(/\.\.\.\(positionMode === "HEDGE" \? \{ leverage: leverageText, position_side: \w+ \} : reduceOnly \? \{\} : \{ leverage: leverageText \}\)/g) ?? [];
   assert.equal(payloads.length, 5);
   assert.equal(sent.length, 2 * payloads.length);
+  // The ticket checks the range only of a chosen HEDGE leverage, and the advisory and the
+  // submission store capacity under one key built from the sent leverage text.
+  assert.match(rail, /if \(leverageSelectable && \(leverage < 1 \|\| leverage > maxLeverage\)\)/);
+  assert.equal((rail.match(/= capacityContextKey\(\{/g) ?? []).length, 2);
+  assert.equal((rail.match(/leverage: leverageText,\n\s+positionQuantity:/g) ?? []).length, 2);
 });
 
 test("order-size capacity is independent from draft preview failures", () => {

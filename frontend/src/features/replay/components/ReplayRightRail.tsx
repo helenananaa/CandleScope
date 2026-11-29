@@ -271,6 +271,31 @@ function contractPortfolio(value: unknown): ReplayTrainingContractPortfolio | nu
     : null;
 }
 
+/** One key for an order-capacity context, shared by the advisory and the submission check. */
+function capacityContextKey(context: {
+  trackId: string;
+  allocation: unknown;
+  side: unknown;
+  orderType: string;
+  reduceOnly: boolean;
+  intent: unknown;
+  price: string;
+  leverage: string;
+  positionQuantity: number;
+}): string {
+  return JSON.stringify([
+    context.trackId,
+    context.allocation,
+    context.side,
+    context.orderType,
+    context.reduceOnly,
+    context.intent,
+    context.price,
+    context.leverage,
+    context.reduceOnly ? context.positionQuantity : null,
+  ]);
+}
+
 function finiteNumber(value: unknown): number | null {
   const parsed = typeof value === "number" ? value : Number(String(value ?? ""));
   return Number.isFinite(parsed) ? parsed : null;
@@ -599,17 +624,17 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
     leverageText,
     tradePlanDraft,
   ]);
-  const maxQuantityContextKey = JSON.stringify([
-    selectedTrackId,
-    isolatedAllocation,
-    previewSide,
+  const maxQuantityContextKey = capacityContextKey({
+    trackId: selectedTrackId,
+    allocation: isolatedAllocation,
+    side: previewSide,
     orderType,
     reduceOnly,
-    previewPositionIntent,
+    intent: previewPositionIntent,
     price,
-    leverageText,
-    reduceOnly ? positionQty : null,
-  ]);
+    leverage: leverageText,
+    positionQuantity: positionQty,
+  });
   useEffect(() => {
     if (
       !viewerReady
@@ -968,7 +993,9 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
       setNotice({ tone: "error", message: t("replay.paper.invalidInput") });
       return;
     }
-    if (leverage < 1 || leverage > maxLeverage) {
+    // Only a chosen HEDGE leg leverage is checked here; the backend validates
+    // the ONE_WAY run leverage, and reduce-only orders send none.
+    if (leverageSelectable && (leverage < 1 || leverage > maxLeverage)) {
       setNotice({ tone: "error", message: t("replay.paper.levRange", { max: maxLeverage }) });
       return;
     }
@@ -1023,17 +1050,17 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
       intent,
       reduceOnly ? targetPositionQty : null,
     ]);
-    const sideContextKey = JSON.stringify([
-      selectedTrackId,
-      sideAllocation,
-      sideForContext,
+    const sideContextKey = capacityContextKey({
+      trackId: selectedTrackId,
+      allocation: sideAllocation,
+      side: sideForContext,
       orderType,
       reduceOnly,
       intent,
       price,
-      leverage,
-      reduceOnly ? targetPositionQty : null,
-    ]);
+      leverage: leverageText,
+      positionQuantity: targetPositionQty,
+    });
     capacityScheduler.cancel();
     previewScheduler.cancel();
     capacityAdvisoryControllerRef.current?.abort();
