@@ -946,12 +946,15 @@ async def test_an_early_timer_admits_nothing_until_the_clock_moves(monkeypatch) 
     waiting = asyncio.create_task(gate.run(done))
     await asyncio.sleep(0)
     try:
-        assert len(gate._waiting) == 1 and gate._timer is not None
-        gate._on_timer()  # the loop fires the timer early: the clock still reads 100.0
-        assert len(gate._waiting) == 1 and not gate._handoff and gate._timer is not None
+        first = gate._timer
+        assert len(gate._waiting) == 1 and first is not None
+        first.cancel()  # the loop delivers this timer ...
+        gate._on_timer()  # ... early: the clock still reads 100.0
+        replacement = gate._timer
+        assert len(gate._waiting) == 1 and not gate._handoff
+        assert replacement is not None and replacement is not first and not replacement.cancelled()
         clock[0] = 100.015625  # the clock's next tick
-        gate._on_timer()
-        assert gate._handoff and not gate._waiting
+        # Only the replacement timer, delivered by the loop, can admit the call now.
         assert await asyncio.wait_for(waiting, timeout=1) == {}
     finally:
         waiting.cancel()
