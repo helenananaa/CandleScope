@@ -200,3 +200,51 @@ def test_native_pine_takes_the_weeks_and_months_of_the_dataset_range(tmp_path: P
             assert (days[0], days[-1], len(days)) == (first, last, count), interval
     finally:
         runtime.shutdown()
+
+
+def test_a_run_takes_only_weeks_whose_sessions_lie_in_its_range(tmp_path: Path) -> None:
+    service, manifest = _import(tmp_path, _sessions("2024-02-26", "2024-03-29"))
+    settings = load_backtest_settings(
+        {"BACKTEST_ENABLED": "1", "BACKTEST_BAR_ENABLED": "1"},
+        data_dir=tmp_path, klines_db_path=tmp_path / "candlescope.db", replay_db_path=tmp_path / "replay.db",
+    )
+    runtime = BacktestRuntime.start(settings, local_data_dir=tmp_path / "local")
+    try:
+        def weeks(start: str, end: str) -> list[str]:
+            snapshot = runtime.snapshots.open(runtime._dataset_ref(
+                dataset_id=manifest["dataset_id"], data_epoch=manifest["data_epoch"], snapshot_hash="",
+                start_time_ms=_ms(start), end_time_ms=_ms(end) + DAY_MS - 1, interval="1w",
+                exchange="local", market_type="spot"))
+            try:
+                return [_day(event.payload["open_time_ms"]) for event in snapshot.events if event.role == "BARS"]
+            finally:
+                snapshot.close()
+
+        assert weeks("2024-02-26", "2024-03-29") == ["2024-02-26", "2024-03-04", "2024-03-11", "2024-03-18", "2024-03-25"]
+        # Ending on Tuesday 19 March, the week of the 18th would bring Wednesday to Friday's prices.
+        assert weeks("2024-02-26", "2024-03-19") == ["2024-02-26", "2024-03-04", "2024-03-11"]
+        # Starting on Wednesday 28 February, the first week would bring Monday and Tuesday's.
+        assert weeks("2024-02-28", "2024-03-29") == ["2024-03-04", "2024-03-11", "2024-03-18", "2024-03-25"]
+    finally:
+        runtime.shutdown()
+
+
+def test_a_history_cursor_inside_a_week_reads_the_week_whole(tmp_path: Path) -> None:
+    service, manifest = _import(tmp_path, _sessions("2024-03-04", "2024-03-15"))
+    whole = service.query(manifest["dataset_id"], interval="1w", limit=10)["data"]
+    page = service.query(manifest["dataset_id"], interval="1w", limit=10, before_ms=_ms("2024-03-13"))["data"]
+    assert page == whole
+
+
+def test_the_last_week_is_final_only_within_the_imported_schedule(tmp_path: Path) -> None:
+    import json
+
+    service, manifest = _import(tmp_path, _sessions("2024-02-19", "2024-02-23"))
+    assert [row[0] for row in _bars(service, manifest, "1w")] == ["2024-02-19"]
+    # A revision imported when the schedule ended on that Friday keeps its last week open,
+    # whatever a later calendar says about the weekend.
+    receipt_path = tmp_path / "local" / manifest["dataset_id"] / manifest["data_epoch"].removeprefix("sha256:") / "import-receipt.json"
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    receipt["calendar"]["known_through"] = "2024-02-23"
+    receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+    assert _bars(service, manifest, "1w") == []

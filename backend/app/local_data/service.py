@@ -14,7 +14,7 @@ import sqlite3
 import uuid
 import zipfile
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
@@ -2157,7 +2157,10 @@ class LocalDatasetService:
             clauses, params = [], []
             if before_ms is not None:
                 clauses.append("open_time_ms < ?")
-                params.append(int(before_ms))
+                # A week or month of trading days is read whole: cut short, its later days
+                # would pass as suspensions.
+                params.append(plan.target.next_ms(plan.target.floor_ms(int(before_ms) - 1))
+                              if calendar_buckets else int(before_ms))
             if start_ms is not None:
                 clauses.append("open_time_ms >= ?")
                 params.append(plan.target.floor_ms(int(start_ms)))
@@ -2165,7 +2168,8 @@ class LocalDatasetService:
                 clauses.append("open_time_ms < ?")
                 params.append(plan.target.next_ms(plan.target.floor_ms(int(end_ms))))
             where = " WHERE " + " AND ".join(clauses) if clauses else ""
-            open_tail = LocalDatasetService._open_calendar_tail(connection, plan) if calendar_buckets else None
+            open_tail = (LocalDatasetService._open_calendar_tail(connection, plan, revision_dir)
+                         if calendar_buckets else None)
             cursor = connection.execute("SELECT * FROM bars" + where + " ORDER BY open_time_ms DESC", params)
             for bucket, members in groupby(cursor, lambda row: plan.target.floor_ms(int(row["open_time_ms"]))):
                 if (before_ms is not None and bucket >= int(before_ms)
@@ -2210,22 +2214,37 @@ class LocalDatasetService:
         return derived
 
     @staticmethod
-    def _open_calendar_tail(connection: sqlite3.Connection, plan: LocalResamplePlan) -> int | None:
+    def _open_calendar_tail(connection: sqlite3.Connection, plan: LocalResamplePlan,
+                            revision_dir: Path) -> int | None:
         """The last week or month when the data stops before its last session.
 
         Sessions after the last row may only be missing from the file, so that
         bucket is not final yet; it is left out like an unfinished fixed bucket.
+        A bucket past the schedule the revision was imported with stays open, so
+        a later calendar does not change an immutable revision's bars.
         """
         last_open = connection.execute("SELECT MAX(open_time_ms) FROM bars").fetchone()[0]
         if last_open is None:
             return None
         bucket = plan.target.floor_ms(int(last_open))
         calendar = calendar_by_id(plan.calendar_id)
-        try:
-            last_session = calendar.last_expected_open(bucket, plan.target.next_ms(bucket) - 1, "1d")
-        except ValueError:  # the bucket runs past the calendar's known schedule
+        bucket_end = plan.target.next_ms(bucket)
+        if bucket_end > LocalDatasetService._imported_schedule_end_ms(revision_dir, calendar):
             return bucket
+        last_session = calendar.last_expected_open(bucket, bucket_end - 1, "1d")
         return None if last_session is not None and last_session <= int(last_open) else bucket
+
+    @staticmethod
+    def _imported_schedule_end_ms(revision_dir: Path, calendar: ExchangeDateCalendar) -> int:
+        """Exclusive end of the calendar schedule recorded when the revision was imported."""
+        try:
+            receipt = json.loads((revision_dir / "import-receipt.json").read_text(encoding="utf-8"))
+            known_through = date.fromisoformat(receipt["calendar"]["known_through"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return calendar.known_end_ms
+        recorded = int(datetime(known_through.year, known_through.month, known_through.day,
+                                tzinfo=timezone.utc).timestamp() * 1000) + 86_400_000
+        return min(recorded, calendar.known_end_ms)
 
     def query(
         self,

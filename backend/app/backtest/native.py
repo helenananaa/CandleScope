@@ -236,8 +236,8 @@ class NativeBacktests:
             range_start, range_end = value["start_time_ms"], value["end_time_ms"]
             if (interval is not None and getattr(calendar, "missing_sessions_are_suspensions", False)
                     and interval.alignment in (IntervalAlignment.WEEKLY_MONDAY, IntervalAlignment.CALENDAR_MONTH)):
-                # ADR-DATA-002 D2i: a week or month of trading days spans its whole bucket, past the
-                # first and last sessions; the reader keeps only final ones. Whole buckets of the range count.
+                # ADR-DATA-002 D2i: a week or month of trading days spans its whole bucket, past its
+                # first and last sessions. The snapshot keeps only those whose sessions lie in the range.
                 range_start = interval.floor_ms(range_start)
                 range_end = interval.next_ms(interval.floor_ms(range_end)) - 1
             for event in snapshot.events:
