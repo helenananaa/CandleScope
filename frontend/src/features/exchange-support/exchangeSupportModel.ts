@@ -29,7 +29,8 @@ export interface ExchangeProductSurfaceSupport {
   tradeFlow: boolean;
 }
 
-const DERIVATIVE_MARKET_TYPES = new Set(["futures", "swap", "future", "option"]);
+// The derivative families of symbol search (symbolSearchFilter.ts), plus options.
+const DERIVATIVE_MARKET_TYPES = new Set(["futures", "future", "swap", "perpetual", "option"]);
 const ADVANCED_STATE_CHANNELS = [
   "mark_price",
   "index_price",

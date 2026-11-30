@@ -21,7 +21,7 @@ test("cash-market training setups start at 1x and derivatives at 3x", () => {
   for (const marketType of ["spot", "stock", "etf", "index", "forex", "commodity", " Spot "]) {
     assert.equal(defaultTrainingMaxLeverage(marketType), "1", marketType);
   }
-  for (const marketType of ["futures", "swap", "swap.linear", "option"]) {
+  for (const marketType of ["futures", "swap", "swap.linear", "perpetual", "perpetual.linear", "option"]) {
     assert.equal(defaultTrainingMaxLeverage(marketType), "3", marketType);
   }
   const stockLaunch = { ...spotLaunch, exchange: "twelvedata", market_type: "stock", symbol: "AAPL:NASDAQ" } as typeof spotLaunch;
