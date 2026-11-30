@@ -20,8 +20,10 @@ import type {
   PluginLocalInstallCandidate,
   PluginLocalInstallPreview,
   PluginMarketProviderChannel,
+  PluginProviderCredential,
   PluginProviderMarket,
   PluginProviderMarketV2,
+  PluginProviderQuotas,
   PluginMarketplaceCandidate,
   PluginMarketplaceCatalog,
   PluginMarketplacePermissionDiff,
@@ -621,6 +623,60 @@ function paperExecutorContribution(
   };
 }
 
+const CREDENTIAL_ID = /^[a-z][A-Za-z0-9]{0,31}$/;
+const CREDENTIAL_HEADER = /^[a-z][a-z0-9-]{0,63}$/;
+const CREDENTIAL_QUERY = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+const CREDENTIAL_SCHEME = /^[A-Za-z][A-Za-z0-9._-]{0,31}$/;
+const CREDENTIAL_DOMAIN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+function providerCredentials(value: unknown, path: string): PluginProviderCredential[] {
+  const credentials = array(value, path, 4).map((raw, index): PluginProviderCredential => {
+    const itemPath = `${path}[${index}]`;
+    const item = record(raw, itemPath);
+    exact(item, ["id", "label", "domains", "inject"], [], itemPath);
+    const id = string(item.id, `${itemPath}.id`, 32);
+    if (!CREDENTIAL_ID.test(id)) fail(`${itemPath}.id`);
+    const domains = array(item.domains, `${itemPath}.domains`, 8).map((domain, domainIndex) => {
+      const text = string(domain, `${itemPath}.domains[${domainIndex}]`, 64);
+      if (!CREDENTIAL_DOMAIN.test(text)) fail(`${itemPath}.domains[${domainIndex}]`);
+      return text;
+    });
+    if (!domains.length || new Set(domains).size !== domains.length) fail(`${itemPath}.domains`);
+    const inject = record(item.inject, `${itemPath}.inject`);
+    let target: PluginProviderCredential["inject"];
+    if ("query" in inject) {
+      exact(inject, ["query"], [], `${itemPath}.inject`);
+      const query = string(inject.query, `${itemPath}.inject.query`, 64);
+      if (!CREDENTIAL_QUERY.test(query)) fail(`${itemPath}.inject.query`);
+      target = { query };
+    } else {
+      exact(inject, ["header"], ["scheme"], `${itemPath}.inject`);
+      const header = string(inject.header, `${itemPath}.inject.header`, 64);
+      if (!CREDENTIAL_HEADER.test(header)) fail(`${itemPath}.inject.header`);
+      if (inject.scheme === undefined) {
+        target = { header };
+      } else {
+        const scheme = string(inject.scheme, `${itemPath}.inject.scheme`, 32);
+        if (!CREDENTIAL_SCHEME.test(scheme)) fail(`${itemPath}.inject.scheme`);
+        target = { header, scheme };
+      }
+    }
+    return { id, label: string(item.label, `${itemPath}.label`, 64), domains, inject: target };
+  });
+  if (!credentials.length || new Set(credentials.map((item) => item.id)).size !== credentials.length) fail(path);
+  return credentials;
+}
+
+function providerQuotas(value: unknown, path: string): PluginProviderQuotas {
+  const data = record(value, path);
+  exact(data, [], ["ratePerMinute", "realtimeSymbols"], path);
+  if (!Object.keys(data).length) fail(path);
+  return {
+    ...(data.ratePerMinute === undefined ? {} : { ratePerMinute: integer(data.ratePerMinute, `${path}.ratePerMinute`, 1, 60_000) }),
+    ...(data.realtimeSymbols === undefined ? {} : { realtimeSymbols: integer(data.realtimeSymbols, `${path}.realtimeSymbols`, 1, 10_000) }),
+  };
+}
+
 function contribution(value: unknown, path: string, pluginId: string): PluginCatalogContribution | null {
   const data = record(value, path);
   const kind = string(data.kind, `${path}.kind`, 64);
@@ -679,7 +735,8 @@ function contribution(value: unknown, path: string, pluginId: string): PluginCat
     };
   }
   if (kind === "market-data-provider/1" || kind === "market-data-provider/2") {
-    exact(config, ["exchange", "dataPlane", "channels", "sourceQuality"], [], `${path}.configuration`);
+    const v2 = kind === "market-data-provider/2";
+    exact(config, ["exchange", "dataPlane", "channels", "sourceQuality"], v2 ? ["credentials", "quotas"] : [], `${path}.configuration`);
     const exchange = string(config.exchange, `${path}.configuration.exchange`, 64);
     if (!EXCHANGE_ID.test(exchange) || config.dataPlane !== "candlescope.stream/1") fail(`${path}.configuration`);
     const channels = array(config.channels, `${path}.configuration.channels`, 16).map((item, index) => providerChannel(item, `${path}.configuration.channels[${index}]`));
@@ -689,7 +746,7 @@ function contribution(value: unknown, path: string, pluginId: string): PluginCat
     exact(quality, ["quality", "finality", "timestamp"], [], `${path}.configuration.sourceQuality`);
     return {
       ...base,
-      kind: kind === "market-data-provider/2" ? "market-data-provider/2" : "market-data-provider/1",
+      kind: v2 ? "market-data-provider/2" : "market-data-provider/1",
       configuration: {
         exchange,
         dataPlane: "candlescope.stream/1",
@@ -699,6 +756,8 @@ function contribution(value: unknown, path: string, pluginId: string): PluginCat
           finality: oneOf(quality.finality, new Set(["explicit", "inferred"] as const), `${path}.configuration.sourceQuality.finality`),
           timestamp: oneOf(quality.timestamp, PROVIDER_TIMESTAMP_OWNERS, `${path}.configuration.sourceQuality.timestamp`),
         },
+        ...(config.credentials === undefined ? {} : { credentials: providerCredentials(config.credentials, `${path}.configuration.credentials`) }),
+        ...(config.quotas === undefined ? {} : { quotas: providerQuotas(config.quotas, `${path}.configuration.quotas`) }),
       },
     };
   }

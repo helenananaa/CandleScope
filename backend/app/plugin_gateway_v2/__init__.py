@@ -1,5 +1,6 @@
 """Host-owned Phase 9 integration gateways."""
 
+from .credentials import CredentialInjection, ProviderCredentialInjector
 from .endpoints import PluginEndpointResponse, PluginHttpEndpointGateway
 from .files import UserFileDownload, UserFileSelection, UserSelectedFileBroker
 from .network import (
@@ -14,6 +15,7 @@ from .runtime import PluginIntegrationGateway
 
 __all__ = [
     "ConnectionControl",
+    "CredentialInjection",
     "HostHttpGateway",
     "HttpTransport",
     "PinnedHttpRequest",
@@ -21,6 +23,7 @@ __all__ = [
     "PluginEndpointResponse",
     "PluginHttpEndpointGateway",
     "PluginIntegrationGateway",
+    "ProviderCredentialInjector",
     "UserFileDownload",
     "UserFileSelection",
     "UserSelectedFileBroker",

@@ -8,9 +8,12 @@ import {
   maskedKey,
   removeDataSourceKey,
   saveDataSourceKey,
+  serialQueue,
+  statusFollower,
   validateDataSourcesStatus,
+  type DataSourcesStatus,
 } from "../dataSourcesApi.js";
-import { dataSourceErrorKey, validKeyInput } from "../dataSourceErrors.js";
+import { dataSourceErrorKey, validKeyInput, validPluginKeyInput } from "../dataSourceErrors.js";
 
 const KEY = "0123456789abcdef0123456789abWXYZ";
 const session = { apiBase: "http://127.0.0.1:8123/api/v2/plugins", sessionToken: "s".repeat(40), csrfToken: "c".repeat(40) };
@@ -132,4 +135,104 @@ test("keys are checked like the local service checks them, and codes map to mess
   assert.equal(dataSourceErrorKey("CREDENTIAL_VAULT_UNAVAILABLE"), "dataSources.vaultUnavailable");
   assert.equal(dataSourceErrorKey("DATA_SOURCES_NETWORK_UNAVAILABLE"), "dataSources.error.generic");
   assert.equal(dataSourceErrorKey("SOMETHING_NEW"), "dataSources.error.generic");
+});
+
+function pluginField(overrides: Record<string, unknown> = {}) {
+  return { id: "apiKey", label: "API key", declared: true, saved: true, savedHint: "WXYZ", savedAtMs: 1,
+    savedError: null, active: "saved", activeHint: "WXYZ", ...overrides };
+}
+function pluginSource(overrides: Record<string, unknown> = {}) {
+  return { id: "acme.fx:acme-fx", pluginId: "acme.fx", exchange: "acme-fx", name: "Acme FX", registered: true,
+    quotas: { ratePerMinute: 120, realtimeSymbols: 2 }, fields: [pluginField()], ...overrides };
+}
+
+test("plugin sources are read with the same hint rules, and an older service lists none", () => {
+  assert.deepEqual(validateDataSourcesStatus(status()).pluginSources, []);
+  const read = validateDataSourcesStatus({ ...status(), pluginSources: [pluginSource(), pluginSource({
+    id: "gone.fx:gone", pluginId: "gone.fx", exchange: "gone", name: "gone", registered: false, quotas: null,
+    fields: [pluginField({ label: null, declared: false, active: null, activeHint: null })],
+  })] });
+  assert.equal(read.pluginSources.length, 2);
+  assert.equal(read.pluginSources[1]?.fields[0]?.declared, false);
+  for (const bad of [
+    pluginSource({ fields: [pluginField({ savedHint: KEY })] }),
+    pluginSource({ fields: [pluginField({ activeHint: KEY })] }),
+    pluginSource({ fields: [pluginField({ active: "environment" })] }),
+    pluginSource({ fields: [pluginField({ declared: "yes" })] }),
+    pluginSource({ quotas: {} }),
+    pluginSource({ quotas: { ratePerMinute: 120, wsSymbols: 30 } }),
+    pluginSource({ registered: undefined }),
+  ]) {
+    assert.throws(() => validateDataSourcesStatus({ ...status(), pluginSources: [bad] }), /DATA_SOURCES_RESPONSE_INVALID/);
+  }
+});
+
+test("plugin keys are checked like the local service checks them", () => {
+  assert.equal(validPluginKeyInput("vk+Secret/0123456789=="), true);
+  for (const value of ["", "short", "with space", "é".repeat(12), "x".repeat(1025), 'abcd"efgh', "abcd\\efgh"]) {
+    assert.equal(validPluginKeyInput(value), false, value);
+  }
+  assert.equal(validPluginKeyInput("x".repeat(1024)), true);
+});
+
+test("key changes run one at a time, so the last response is the newest status", async () => {
+  const serial = serialQueue();
+  const events: string[] = [];
+  let releaseFirst!: () => void;
+  const first = serial(async () => {
+    events.push("first start");
+    await new Promise<void>((resolve) => { releaseFirst = resolve; });
+    events.push("first end");
+    throw new Error("first failed");
+  });
+  const second = serial(async () => { events.push("second start"); return "second"; });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(events, ["first start"], "the second change waits for the first");
+  releaseFirst();
+  await assert.rejects(first, /first failed/);
+  assert.equal(await second, "second", "a failed change does not stop the next");
+  assert.deepEqual(events, ["first start", "first end", "second start"]);
+});
+
+test("a status says whether a key change is still running; an older service never is", () => {
+  assert.equal(validateDataSourcesStatus(status()).changing, false);
+  assert.equal(validateDataSourcesStatus({ ...status(), changing: true }).changing, true);
+  assert.throws(() => validateDataSourcesStatus({ ...status(), changing: "yes" }), /DATA_SOURCES_RESPONSE_INVALID/);
+});
+
+test("the status is read again until keys have loaded and no change is running", async () => {
+  const settled = validateDataSourcesStatus(status());
+  const replies: (DataSourcesStatus | null)[] = [
+    { ...settled, loaded: false }, null, { ...settled, changing: true }, settled, { ...settled, changing: true },
+  ];
+  const waits: number[] = [];
+  let reads = 0;
+  const follower = statusFollower(async () => { reads += 1; return replies.shift() ?? null; },
+    async (ms) => { waits.push(ms); });
+  await follower.start();
+  assert.equal(reads, 4, "a failed read is tried again; it stops at the first settled status");
+  assert.deepEqual(waits, [1000, 1000, 1000]);
+
+  let limited = 0;
+  let clock = 0;
+  await statusFollower(async () => { limited += 1; clock += 30_000; return null; }, async (ms) => { clock += ms; },
+    120_000, () => clock).start();
+  assert.equal(limited, 4, "reads that each time out stop once the time budget has passed");
+
+  const starts: number[] = [];
+  clock = 0;
+  await statusFollower(async () => { starts.push(clock); clock += 119_500; return null; }, async (ms) => { clock += ms; },
+    120_000, () => clock).start();
+  assert.deepEqual(starts, [0], "no read starts after the budget, even after a slow one");
+
+  let restarted = 0;
+  let release!: () => void;
+  const again = statusFollower(async () => { restarted += 1; return { ...settled, changing: true }; },
+    () => new Promise<void>((resolve) => { release = resolve; }));
+  const first = again.start();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  again.stop();
+  release();
+  await first;
+  assert.equal(restarted, 1, "a stopped run reads no more");
 });

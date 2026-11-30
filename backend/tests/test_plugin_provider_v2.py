@@ -965,7 +965,9 @@ async def test_multi_venue_requests_reuse_the_symbol_catalog(monkeypatch) -> Non
         assert len(sidecar.history_requests) == 3
 
         # A catalog that expires while it is being read still names the venue.
-        clock = iter(range(0, 10**9, 10**6))
+        # The fake clock runs ahead of the real one the gates already read.
+        start = int(time.monotonic()) + 3_600
+        clock = iter(range(start, start + 10**9, 10**6))
         monkeypatch.setattr(provider_runtime, "time", SimpleNamespace(
             monotonic=lambda: float(next(clock)), time=time.time,
         ))

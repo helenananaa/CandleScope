@@ -17,7 +17,7 @@ function source(field: Partial<DataSourceField>): DataSourceStatus {
 
 function render(value: DataSourceStatus, vaultAvailable = true) {
   setLocale("en");
-  return renderToStaticMarkup(<DataSourceSection source={value} vaultAvailable={vaultAvailable} onStatus={() => undefined} />);
+  return renderToStaticMarkup(<DataSourceSection source={value} vaultAvailable={vaultAvailable} mutate={(change) => change()} />);
 }
 
 test("a saved key shows only its masked hint, with replace, test and remove", () => {
@@ -58,6 +58,13 @@ test("an unreadable saved key asks to save again; the code stays in technical de
   assert.match(html, /Save again/);
   assert.match(html, /couldn&#x27;t be read/);
   assert.match(html, /<details[^>]*>.*CREDENTIAL_NOT_FOUND/);
+});
+
+test("without a vault an unreadable key is not asked to be saved again", () => {
+  const html = render(source({ saved: true, savedHint: "WXYZ", savedAtMs: 1, savedError: "CREDENTIAL_VAULT_UNAVAILABLE" }), false);
+  assert.match(html, /Can&#x27;t read key/);
+  assert.match(html, /couldn&#x27;t be read/);
+  assert.doesNotMatch(html, /again/i);
 });
 
 test("without a vault there is no key field", () => {

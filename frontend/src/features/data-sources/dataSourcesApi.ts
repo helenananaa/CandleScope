@@ -23,13 +23,56 @@ export interface DataSourceStatus {
   fields: DataSourceField[];
 }
 
+/** One key a data source plugin declared (ADR-DATA-002 D6b); plugin keys have no environment variable. */
+export interface PluginDataSourceField {
+  id: string;
+  /** The plugin's name for the key; null once the plugin no longer declares it. */
+  label: string | null;
+  /** False for a key the plugin no longer declares (removed by an update, or the plugin is gone): remove only. */
+  declared: boolean;
+  saved: boolean;
+  savedHint: string | null;
+  savedAtMs: number | null;
+  savedError: string | null;
+  active: "saved" | null;
+  activeHint: string | null;
+}
+
+export interface PluginDataSourceStatus {
+  /** `<plugin id>:<exchange>` */
+  id: string;
+  pluginId: string;
+  exchange: string;
+  name: string;
+  /** False for keys kept after their plugin was turned off or uninstalled: they can only be removed. */
+  registered: boolean;
+  quotas: { ratePerMinute?: number; realtimeSymbols?: number } | null;
+  fields: PluginDataSourceField[];
+}
+
 export interface DataSourcesStatus {
   schemaVersion: 1;
   vaultAvailable: boolean;
   error: string | null;
   loaded: boolean;
+  /** A save or removal is still running on the service (its request may have timed out). */
+  changing: boolean;
   deletionPending: boolean;
   sources: DataSourceStatus[];
+  pluginSources: PluginDataSourceStatus[];
+}
+
+/** Runs one key change after the ones before it and shows the status it returns. */
+export type KeyChange = (change: () => Promise<DataSourcesStatus>) => Promise<DataSourcesStatus>;
+
+/** Runs work one piece at a time, in the order it was handed over; a failure does not stop the rest. */
+export function serialQueue(): <T>(work: () => Promise<T>) => Promise<T> {
+  let tail: Promise<unknown> = Promise.resolve();
+  return (work) => {
+    const run = tail.then(work);
+    tail = run.catch(() => undefined);
+    return run;
+  };
 }
 
 export interface CreditUsage { used: number | null; limit: number }
@@ -128,16 +171,66 @@ function validField(value: unknown): value is DataSourceField {
     && hint(value.activeHint);
 }
 
+function validPluginField(value: unknown): value is PluginDataSourceField {
+  return record(value) && typeof value.id === "string" && nullableString(value.label)
+    && typeof value.declared === "boolean" && typeof value.saved === "boolean" && hint(value.savedHint) && nullableCount(value.savedAtMs)
+    && nullableCode(value.savedError) && (value.active === null || value.active === "saved") && hint(value.activeHint);
+}
+
+function validQuotas(value: unknown): boolean {
+  if (value === null) return true;
+  if (!record(value)) return false;
+  const keys = Object.keys(value);
+  return keys.length > 0 && keys.every((key) => (key === "ratePerMinute" || key === "realtimeSymbols") && count(value[key]));
+}
+
+function validPluginSource(value: unknown): value is PluginDataSourceStatus {
+  return record(value) && typeof value.id === "string" && typeof value.pluginId === "string"
+    && typeof value.exchange === "string" && typeof value.name === "string" && typeof value.registered === "boolean"
+    && validQuotas(value.quotas) && Array.isArray(value.fields) && value.fields.every(validPluginField);
+}
+
 export function validateDataSourcesStatus(value: unknown): DataSourcesStatus {
   if (!record(value) || value.schemaVersion !== 1 || typeof value.vaultAvailable !== "boolean"
     || !nullableCode(value.error) || typeof value.loaded !== "boolean" || typeof value.deletionPending !== "boolean"
+    || (value.changing !== undefined && typeof value.changing !== "boolean")
     || !Array.isArray(value.sources)
     || !value.sources.every((source: unknown) => record(source) && typeof source.id === "string"
       && typeof source.name === "string" && typeof source.signupUrl === "string"
-      && Array.isArray(source.fields) && source.fields.every(validField))) {
+      && Array.isArray(source.fields) && source.fields.every(validField))
+    || (value.pluginSources !== undefined
+      && !(Array.isArray(value.pluginSources) && value.pluginSources.every(validPluginSource)))) {
     throw new DataSourceApiError("DATA_SOURCES_RESPONSE_INVALID");
   }
-  return value as unknown as DataSourcesStatus;
+  return { ...value, changing: value.changing ?? false, pluginSources: value.pluginSources ?? [] } as unknown as DataSourcesStatus;
+}
+
+/**
+ * Reads the status again, once a second, while saved keys are still loading or
+ * a key change is still running (a failed read counts as not settled), and
+ * stops once settled, when started again or stopped, or once `budgetMs` has
+ * passed: no read starts after that (each read is itself bounded by the
+ * request timeout).
+ */
+export function statusFollower(
+  read: () => Promise<DataSourcesStatus | null>,
+  wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
+  budgetMs = 120_000,
+  now: () => number = Date.now,
+) {
+  let run = 0;
+  return {
+    async start(): Promise<void> {
+      const mine = ++run;
+      const deadline = now() + budgetMs;
+      while (mine === run && now() < deadline) {
+        const next = await read();
+        if (mine !== run || (next && next.loaded && !next.changing)) return;
+        await wait(1000);
+      }
+    },
+    stop(): void { run += 1; },
+  };
 }
 
 function credits(value: unknown): value is CreditUsage {

@@ -1085,6 +1085,37 @@ test("catalog reads contract v2 providers and their declared bar bases", () => {
   assert.throws(() => parsePluginCatalog(catalog([partialBasis])), /barBasis\.intervals/);
 });
 
+test("catalog reads the keys and quotas a v2 market-data provider declares", () => {
+  const credentials = [
+    { id: "keyId", label: "API key ID", domains: ["data.example.com"], inject: { header: "x-api-key-id" } },
+    { id: "token", label: "Token", domains: ["data.example.com"], inject: { header: "authorization", scheme: "Bearer" } },
+    { id: "apiKey", label: "API key", domains: ["data.example.com"], inject: { query: "apikey" } },
+  ];
+  const quotas = { ratePerMinute: 200, realtimeSymbols: 30 };
+  const keyed = providerPluginV2();
+  Object.assign(keyed.contributions[1]!.configuration, { credentials, quotas });
+  const market = parsePluginCatalog(catalog([keyed])).plugins[0]?.contributions[1];
+  if (market?.kind !== "market-data-provider/2") assert.fail("v2 market data missing");
+  assert.deepEqual(market.configuration.credentials, credentials);
+  assert.deepEqual(market.configuration.quotas, quotas);
+
+  const v1 = providerPlugin();
+  Object.assign(v1.contributions[1]!.configuration, { quotas });
+  assert.throws(() => parsePluginCatalog(catalog([v1])), /contributions\[1\]\.configuration/);
+  const broken: Array<[Record<string, unknown>, RegExp]> = [
+    [{ credentials: [{ ...credentials[0], inject: { header: "x-key", query: "key" } }] }, /credentials\[0\]\.inject/],
+    [{ credentials: [credentials[0], credentials[0]] }, /configuration\.credentials/],
+    [{ credentials: [{ ...credentials[0], domains: ["localhost"] }] }, /credentials\[0\]\.domains\[0\]/],
+    [{ quotas: {} }, /configuration\.quotas/],
+    [{ quotas: { ratePerMinute: 0 } }, /quotas\.ratePerMinute/],
+  ];
+  for (const [change, path] of broken) {
+    const value = providerPluginV2();
+    Object.assign(value.contributions[1]!.configuration, change);
+    assert.throws(() => parsePluginCatalog(catalog([value])), path);
+  }
+});
+
 test("catalog validates public providers while keeping them out of UI extension registries", () => {
   const parsed = parsePluginCatalog(catalog([providerPlugin()]));
   assert.deepEqual(parsed.plugins[0]?.contributions.map((item) => item.kind), [
