@@ -257,6 +257,8 @@ def test_market_rules_refuse_pine_and_dates_before_1991_10_10() -> None:
     early = {**payload, "start_time_ms": _day("1991-10-09") * DAY_MS}
     with pytest.raises(BacktestError, match="1991-10-10"):
         _market_rules(early, fidelity="BAR_APPROX", account_model="SPOT_CASH_V1", pine=False)
+    with pytest.raises(BacktestError, match="quantity step"):
+        _market_rules({**payload, "qty_step": "1000"}, fidelity="BAR_APPROX", account_model="SPOT_CASH_V1", pine=False)
     # The board comes from the run's symbol, which must name an A-share stock.
     for symbol in (None, "SH510300"):
         with pytest.raises(BacktestError, match="stock symbol"):
@@ -471,3 +473,21 @@ def test_a_partly_filled_buy_reserves_only_the_commission_it_still_owes() -> Non
                                            order_id="o1")
     fresh = account.order_fee_estimate(side="BUY", price=D("10"), qty=D("100"), commission_bps=D("2.5"), day=day)
     assert (fee, remaining, fresh) == (D("5"), D("0"), D("5"))
+
+
+def test_a_sell_larger_than_the_holding_is_refused_not_deferred() -> None:
+    def bar(sequence, day, *, low="10", high="10", volume="10000000"):
+        return MarketEvent(sequence=sequence, event_time_ms=_day(day) * DAY_MS, role="BARS",
+                           payload={"open": "10", "close": "10", "high": high, "low": low, "volume": volume})
+
+    engine = _kernel(participation_rate=D("0.0002"))
+    sells = [{"side": "SELL", "type": "LIMIT", "qty": "300", "limit_price": "12", "oco_group": "exit"},
+             {"side": "SELL", "type": "STOP", "qty": "300", "stop_price": "8", "oco_group": "exit"}]
+    engine.run((bar(1, "2024-03-01"), bar(2, "2024-03-04"), bar(3, "2024-03-05"),
+                bar(4, "2024-03-06", high="12", volume="1000000"), bar(5, "2024-03-07", low="8")),
+               lambda _, event: {1: [_market("BUY", "300")], 3: sells}.get(event.sequence, []))
+    # The limit leg sells 200 of the 300 held; the stop leg then asks for 300 against 100 and is refused,
+    # instead of waiting as a T+1 sell and holding the shares it reserved.
+    assert [(fill.side, fill.qty) for fill in engine.fills][:2] == [("BUY", D("300")), ("SELL", D("200"))]
+    assert "SPOT_INSUFFICIENT_BASE" in [row["reason"] for row in engine.rejected]
+    assert not any(order.type == "STOP" and order.status in {"OPEN", "PARTIAL"} for order in engine.orders)

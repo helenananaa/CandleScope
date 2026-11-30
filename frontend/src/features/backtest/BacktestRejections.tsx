@@ -1,7 +1,8 @@
 import { t } from "../../i18n/index.js";
 import type { BacktestReport } from "./backtestTypes.js";
 
-const LOT_REASONS: ReadonlySet<string> = new Set(["QTY_STEP_MISMATCH", "MIN_QTY"]);
+// Off the board's lots or minimum, or sized below one lot.
+const LOT_REASONS: ReadonlySet<string> = new Set(["QTY_STEP_MISMATCH", "MIN_QTY", "SIZING_BELOW_QUANTITY_STEP"]);
 
 export default function BacktestRejections({ report, wholeLots = false }: {
   report: BacktestReport;

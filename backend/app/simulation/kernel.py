@@ -1212,8 +1212,10 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
         if a_share:
             # Holdings stay in the board's steps: a partial fill rounds down to a whole step.
             fill_qty -= fill_qty % self.account.step
-            # T+1: a sell that needs shares bought today stays open until the next trading day.
-            if fill_qty <= 0 or (order.side == "SELL" and fill_qty > self.account.sellable(day)):
+            # T+1: a sell the holding covers but today's buys are part of stays open until the next trading day;
+            # one larger than the holding is refused below.
+            if fill_qty <= 0 or (order.side == "SELL"
+                                 and self.account.sellable(day) < fill_qty <= self.account.position_qty):
                 return Decimal("0")
         from .v2_margin import reprice
         reprice(self, execution_price=price)
