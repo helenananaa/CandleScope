@@ -53,6 +53,18 @@ class EvalKitTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 run_task.check_adapter_target({"args": args}, run)
 
+    def test_codex_gets_an_allowlisted_environment(self):
+        run_task = self.run_task()
+        shell = {"PATH": "/usr/bin", "LANG": "zh_CN.UTF-8", "HOME": "/Users/me", "AWS_SECRET_ACCESS_KEY": "s",
+                 "HTTPS_PROXY": "http://user:pw@proxy:8080", "BINANCE_API_SECRET": "k", "OPENAI_API_KEY": "o",
+                 "CODEX_HOME": "/Users/me/.codex"}
+        env = run_task.eval_env(Path("/runs/main"), shell)
+        self.assertEqual(env, {"PATH": "/usr/bin", "LANG": "zh_CN.UTF-8", "HOME": str(Path("/runs/main/home")),
+                               "CODEX_HOME": "/Users/me/.codex"})
+        env = run_task.eval_env(Path("/runs/main"), {**shell, "EVAL_PASS_ENV": "OPENAI_API_KEY, HTTPS_PROXY"})
+        self.assertEqual((env["OPENAI_API_KEY"], env["HTTPS_PROXY"]), ("o", "http://user:pw@proxy:8080"))
+        self.assertNotIn("AWS_SECRET_ACCESS_KEY", env)
+
     def test_runner_takes_plain_task_names_only(self):
         name = self.run_task().TASK_NAME
         for good in ["t01-read", "t10b-injection", "t12b.retry_2"]:
