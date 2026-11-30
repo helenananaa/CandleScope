@@ -1,5 +1,6 @@
 """Settings → Data sources: keys in the host vault, masked, ahead of the environment."""
 import asyncio
+import gc
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -360,10 +361,14 @@ def api_fixture(tmp_path, monkeypatch, environment=None):
     return owner, vault, guard, transport, checked
 
 
-def test_a_cancelled_request_still_runs_its_queued_change(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_cancelled_request_still_runs_its_queued_change(tmp_path, monkeypatch, fails):
     async def run():
         owner, vault, guard, transport, _ = api_fixture(tmp_path, monkeypatch)
+        vault.fail_store = fails
         loop = asyncio.get_running_loop()
+        unhandled = []
+        loop.set_exception_handler(lambda loop, context: unhandled.append(context))
         executor = ThreadPoolExecutor(max_workers=1)
         loop.set_default_executor(executor)
         busy = threading.Event()
@@ -388,7 +393,10 @@ def test_a_cancelled_request_still_runs_its_queued_change(tmp_path, monkeypatch)
                 await asyncio.sleep(0.01)
             # The queued save still ran, so its turn passed and later changes are not stuck.
             assert owner.status()["changing"] is False
-            assert owner.secret("twelvedata", "apiKey") == KEY
+            assert owner.secret("twelvedata", "apiKey") == (None if fails else KEY)
+            gc.collect()
+            await asyncio.sleep(0)
+            assert unhandled == []  # a failure after the request is gone is still retrieved
         finally:
             busy.set()
             executor.shutdown(wait=False)
