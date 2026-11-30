@@ -66,8 +66,10 @@ class ProviderStreamSession:
 
     @property
     def realtime_symbol(self) -> tuple[str, str] | None:
-        """(market, symbol) while the provider holds this stream open."""
-        if self._provider_stream_id is None:
+        """(market, symbol) while the provider holds this stream open, including
+        while a close is scheduled but has not yet reached the provider."""
+        closing = self._closing is not None and not self._closing.done()
+        if self._provider_stream_id is None and not closing:
             return None
         return (self._provider_descriptor.market_type, self._provider_descriptor.symbol)
 

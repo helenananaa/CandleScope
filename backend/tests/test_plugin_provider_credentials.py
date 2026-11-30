@@ -383,19 +383,23 @@ async def test_masking_keeps_json_escapes_whole(tmp_path: Path) -> None:
     key = "/vk-Secret-0123"
     rest = key[1:]
     # a: an escaped backslash, then the key; b: the key with its slash escaped;
-    # c: both; e: an escaped backslash, then text that only looks like "\u002F".
+    # c: both; e: an escaped backslash, then the key with "/" written as \u002F.
     body = (r'{"a":"\\%s","b":"\/%s","c":"\\\/%s","e":"\\u002F%s"}' % (key, rest, rest, rest)).encode()
     assert json.loads(body) == {"a": "\\" + key, "b": key, "c": "\\" + key, "e": "\\u002F" + rest}
-    transport = _Transport(PinnedHttpResponse(200, (), body))
+    text = b"etag \\\\u002F" + rest.encode()  # the same echo outside JSON
+    transport = _Transport(PinnedHttpResponse(200, (), body), PinnedHttpResponse(200, (), text))
     gateway, _ = _gateway(tmp_path, transport, saved={"apiKey": key})
-    result = await gateway.request(_call("https://fx.example.com/v1/bars"),
-                                   _lease("network.connect", _network_scope()))
+    scope = _lease("network.connect", _network_scope())
+    result = await gateway.request(_call("https://fx.example.com/v1/bars"), scope)
     returned = base64.b64decode(result["bodyBase64"])
     assert len(returned) == len(body)
     mask = "\x7f" * len(key)
     assert json.loads(returned) == {
-        "a": "\\" + mask, "b": mask + "\x7f", "c": "\\" + mask + "\x7f", "e": "\\u002F" + rest,
+        "a": "\\" + mask, "b": mask + "\x7f", "c": "\\" + mask + "\x7f",
+        "e": "\x7f" * len(r"\\u002F" + rest),
     }
+    result = await gateway.request(_call("https://fx.example.com/v1/bars"), scope)
+    assert base64.b64decode(result["bodyBase64"]) == b"etag " + b"\x7f" * (len(text) - 5)
 
 
 @_async_test
@@ -1057,6 +1061,32 @@ async def test_a_closing_stream_keeps_its_realtime_slot_until_closed() -> None:
         await yen.stop()
     finally:
         release.set()
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
+async def test_a_stream_counts_from_scheduling_its_close_until_it_closes() -> None:
+    sidecar = _FxSidecar()
+    runtime = PluginProviderRuntime(invoke=sidecar.invoke)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(core_contributions(
+            PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=1))))
+        provider = registry.get_plugin("mock-fx")
+        config = IngestionConfig(proxy_mode="none")
+        euro = provider.create_stream_session(config, _fx_descriptor("EURUSD", "mock-ecn"))
+        yen = provider.create_stream_session(config, _fx_descriptor("USDJPY", "mock-otc"))
+        await euro._open_provider_stream(resync=False)
+        closing = asyncio.create_task(euro._close_provider_stream())
+        await asyncio.sleep(0)  # the close is scheduled; its task has not run yet
+        assert euro._closing is not None and not euro._closing.done()
+        with pytest.raises(ValueError, match="allows 1 symbols at once"):
+            provider._reserve_realtime_symbol(("forex", yen._provider_descriptor.symbol))
+        await closing
+        await yen._open_provider_stream(resync=False)
+        await yen.stop()
+    finally:
         await runtime.stop()
         registry.unregister("mock-fx")
 
