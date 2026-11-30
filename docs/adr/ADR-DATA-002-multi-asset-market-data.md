@@ -323,7 +323,7 @@ D6 拆成五步（2026-11-30）。1.2 的插件层合并等 #351，不在 D6 里
 
 - **D6a 契约 v2 的声明和宿主适配。** 内容见下文。
 - **D6b 凭据和额度。** `credentials`（按声明注入请求头、查询参数）和 `quotas` 加到 `market-data-provider/2`。
-  沙箱 provider 只拿到凭据句柄，联网走宿主代理的 HTTPS（Q6）。凭据库沿用 D4。
+  沙箱 provider 只拿到凭据句柄，联网走宿主代理的 HTTPS（Q6）。凭据库沿用 D4。内容见下文「D6b 的决定」。
 - **D6c CCXT 连接器。** 按 §7.3 拆出边界，加版本检查：宿主声明能接受的版本范围和必需 schema，不满足就拒绝加载。
 - **D6d 本地 provider。** 导入的 CSV/Parquet 由一个本地 provider 提供，产出和其他来源一样的 SeriesRef（§7.4）。
   #169/#170 里本地导入 K 线的部分由 D6d 负责。#170 的指标结果持久化不在 D6。
@@ -391,6 +391,76 @@ D6a 改动的插件层文件（为 #351 的合并列出）：
   - `pluginLocalization.ts`、`PluginManagementSections.tsx`、`PluginDetail.tsx`
   - `__tests__/pluginPlatformParsers.test.ts`
 - 测试：`backend/tests/test_plugin_provider_v2.py`、`backend/tests/plugin_platform_bundle_testkit.py`
+
+**D6b 的决定。** §7.1 示例里的 `credentials` 和 `quotas` 以这里为准。D6b 拆成两步：
+
+- D6b1：契约、权限、网关注入、凭据库、额度。
+- D6b2：设置页「数据源」列出插件来源。D6b1 的状态接口已经在 `pluginSources` 里返回这些来源，
+  但现有设置页还不显示。
+
+D6b1 的内容：
+
+- **声明。** 只有 `market-data-provider/2` 能声明 `credentials`（1–4 个），每个包括：
+  - `id`：小写字母开头的驼峰 ID。
+  - `label`：设置页显示的名字。
+  - `domains`：1–8 个 key 可以发往的主机。
+  - `inject`：放进一个请求头（可加 `scheme`，例如 `Bearer`），或者一个查询参数。
+
+  一个插件里的 ID、请求头、查询参数都不能重复。插件自己设置的请求头和宿主传输层管的请求头
+  （`user-agent`、`cookie`、`proxy-*` 等）不能用。`authorization` 可以用。
+- **权限。** 声明了 key 的插件必须申请 `secrets.use`，scope 列出每个 key 和它的每个主机：
+  `{"credentials": [{"id": "apiKey", "domain": "fx.example.com"}, ...]}`。这些主机也必须在 `network.connect` 的 scope 里。
+  - 按 key 和主机成对列出，插件更新时如果把某个 key 改发到别的主机，scope 就变了，要用户重新授予。
+  - 宿主开放 `secrets.use`，但契约只允许它用于这些声明的 key。没声明 key 的插件申请它，清单校验就拒绝。
+  - 目前没有已发布的插件申请过 `secrets.use`，这条规则不影响现有插件。
+  - 和其他权限一样，`secrets.use` 由用户在插件详情里授予，按 scope 显示 key 和主机。
+- **注入。** 插件在一次 `network.http.request` 里写明要用哪些 key（SDK `HostHttpRequest(credentials=...)`）。网关依次检查：
+  - 同一次激活持有 `secrets.use` 租约，租约覆盖这个 key 和这个主机，并且授权库里这项授予仍然有效（用户撤销后立即失效，不等插件重新激活）；
+  - 这个主机在 key 声明的 `domains` 里；
+  - 用户在设置页保存过这个 key。
+
+  检查通过后，网关把 key 加进请求头或查询参数。插件拿不到 key 的值。还有三条限制：
+  - 带 key 的请求不跟随重定向，因为重定向可能把 key 带到别处。
+  - 响应里原样出现，或任意字符被百分号编码、JSON 转义（`\uXXXX`、`\/`，大小写不限）后出现的 key，换成等长的 DEL 字符（0x7F）。响应长度不变，不会超出字节上限；保存的 key 不含这个字符，遮盖结果不会恰好等于 key；JSON 字符串里允许它，而被遮盖的裸数字会解析失败，不会悄悄变成另一个数。回显的第一个字节落在某个 JSON 转义（`\X` 或 `\uXXXX`）里时，遮盖从这个转义的开头算起，不会留下半个转义；在非 JSON 文本里这只会让遮盖范围变大。经过其他编码（例如 base64）的 key 不处理。
+  - 审计只记录 key ID。
+
+  没保存 key 时返回 `PLUGIN_CREDENTIAL_MISSING`。插件把这个错误码传回宿主，K 线读取失败，不会发出请求。密码库读不出的 key 也返回 `PLUGIN_CREDENTIAL_MISSING`（设置页显示为无法读取）；读得出但不合格式的值（例如在系统密码库里被改过）不发送，返回 `PLUGIN_CREDENTIAL_INVALID`：遮盖依赖这个格式。
+- **凭据库。** 沿用 D4 的 `data-sources` 存储。
+  - 插件的 key 记在来源 `<插件 ID>:<交易所 ID>` 下，没有环境变量，长度 8–1024。8 个字符起，替换响应里的 key 时不会误伤普通短词。key 不能含 `"` 和 `\`：这是 JSON 必须转义的两个字符，排除后网关能认出 key 在 JSON 里的每种写法。
+  - provider 注册时，宿主登记这个插件的来源；卸载或停用后撤销登记，撤销放在 provider 关完流之后（关流时可能还要发带 key 的请求）。每个插件的停用是一个独立的任务：调用方被取消，停用照样跑完；下一次停用（例如下一轮对账）等同一个任务结束，免得调用方在流关完之前停掉 sidecar。停用一开始，宿主只再给这个 provider 发关流请求：K 线读取、品种列表和开流都被拒（排队中的请求轮到时被拒，不计入频率和额度），免得关流期间打开的流没人关，key 也不再用于宿主发起的其他请求。插件自己在后台发的请求仍可能带 key，直到停用结束（sidecar 还在运行）。新的实时订阅失败（和交易所撤销登记之后一样，不会退成 HTTP 轮询）；已建好但还没启动的流会话拒绝启动；正在运行的流会话下一次轮询被拒时关掉自己的流并停止，不算故障，也不会因此退成 HTTP 轮询。已知限制：停用开始时已经排到、正在等 sidecar 写入的宿主请求仍会发出；只有历史数据的通道没有流会话，停用期间的新订阅仍按 HTTP 轮询建立，之后和停用前建立的订阅一样处理。
+  - 已保存的 key 留在库里，状态里显示为未注册（`registered: false`），只能删除。
+    插件更新后不再声明的 key 也一样，显示为 `declared: false`。
+  - 卸载时宿主撤销这个插件的 `secrets.use`（key 保留）。重新安装后可以直接用这个 key，但要用户再授予一次。撤销只改已存的授权记录，不读插件文件、不启动插件，和移出注册表放在同一个可恢复事务里提交：插件坏了也能卸载，注册表写失败时授权跟着复原。
+- **额度。** `quotas` 有两项，可以只写一项：
+  - `ratePerMinute`：限制宿主发起的历史页读取和实时流打开，覆盖这个 provider 的所有市场和通道。
+    在真正发出调用的那一刻同时检查通道自己的 `ratePerMinute` 和这个额度，两者都满足才发出，并从这一刻推进两边的时钟；不提前预约时间，所以事件循环迟到时也不会让两个调用同时发出，等通道间隔的调用也不会占着额度挡住别的通道。每个通道按到达顺序放行调用；排在前面的读取在等额度时，后面不计额度的 `stream.poll`、`stream.close` 先走。一次只交出一个调用的轮次，由这个调用在真正开始时检查并推进两个时钟：交出后、开始前事件循环卡住也不会打乱间隔，这时被取消也不消耗额度；如果交接期间别的通道用掉了额度，它回到队首继续等。等待中的调用不占并发名额；每个通道只用一个定时器唤醒，不会每个间隔叫醒全部等待者。
+    品种页不计入：目录刷新有自己的时限，低额度会让多页目录刷不完。
+  - `realtimeSymbols`：同时开着实时流的品种上限。同一品种的不同周期只占一个名额。从打开到关闭完成，这个流都占着名额（从安排关闭的那一刻算起，直到关闭完成）。`stream.close` 的回应只要合规，就表示这个流已经不开着了：`closed` 为 `true` 是这次关掉的，为 `false` 是 provider 早已丢掉它。`stream.open` 报错时 provider 不能留下打开的流，名额随即释放；请求还没送到 sidecar 就被拒（插件未启用、sidecar 没在运行、在途请求已满），或者还在排队等额度时行情就被停掉（不会发出），也释放。宿主确认不了打开或关闭时（超时、回应不合规、SDK 拒收插件返回的结果，或请求发出后被取消），provider 可能还开着这个流，这个品种继续占着名额，但只在收到请求的那次 sidecar 激活期间有效：sidecar 重启或重新激活后不再计入（激活代数对同一入口从不重复），已经不在运行的 sidecar 不占名额，provider 停止时全部清掉。用户停掉行情时，正在进行的关闭会等它完成，不会被取消。超过上限时打开失败，按实时流的原有规则重试。
+
+  provider 自己在后台轮询发出的请求，宿主不计入额度，由 provider 控制在剩余额度内。宿主只能限制自己发起的调用。
+- **参考实现。** SDK 示例 `keyed_fx_provider`，和 `mock_fx_provider` 是同一个外汇市场。
+  - 每页历史是一次带 `apiKey` 的 HTTPS 请求，key 放在 `x-api-key` 请求头里。
+  - 测试用一个假的传输层代替供应商。
+- **暂不做。**
+  - WebSocket 登录帧注入，等宿主托管 WSS（Q6）。
+  - 插件来源的「测试连接」：接口返回 `DATA_SOURCE_CHECK_UNSUPPORTED`。
+  - 进程内可信包（D7 Alpaca）读取 key 的接口，归 D7。
+
+D6b1 改动的插件层文件：
+
+- `backend/app/plugin_core_v2/`：`contracts.py`、`runtime.py`（开放 `secrets.use`；告诉 provider 运行时当前的 sidecar 激活代数）、`README_zh.md`
+- `backend/app/plugin_gateway_v2/`：新增 `credentials.py`；`network.py`、`runtime.py`、`__init__.py`
+- `backend/app/plugin_provider_v2/`：`runtime.py`、`session.py`
+- `backend/app/plugin_security_v2/`：`grants.py`（开放 `secrets.use`；卸载用的 `_revoke_stored_locked`）、`capabilities.py`（`sibling_lease`）
+- `backend/app/plugin_installer_v2/`：`installer.py`（卸载在事务里撤销 `secrets.use`；事务日志接受 `uninstall`）
+- `backend/app/data_sources/`：`registry.py`、`credentials.py`、`api.py`（不属于插件层，列出供参考）
+- `packages/candlescope-plugin-sdk/`：
+  - `src/candlescope_plugin_sdk/platform_v2/integration.py`、`runtime.py`（`invoke()` 和 `complete_host_call()` 的非对象结果，错误都带上 `invoke.result` 路径）
+  - 新增：`examples/keyed_fx_provider.py`、`examples/keyed-fx-provider.manifest.json`
+  - `docs/protocol-v2.md`、`tests/test_platform_v2_integration_gateway.py`、`tests/test_platform_v2_runtime.py`
+- `frontend/src/features/plugins/`：`pluginPlatformParsers.ts`、`pluginPlatformTypes.ts`、
+  `__tests__/pluginPlatformParsers.test.ts`
+- 测试：新增 `backend/tests/test_plugin_provider_credentials.py`；`backend/tests/plugin_platform_bundle_testkit.py`
 
 ## 8. 凭据
 

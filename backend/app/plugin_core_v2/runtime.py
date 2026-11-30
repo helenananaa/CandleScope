@@ -25,7 +25,11 @@ from candlescope_plugin_sdk.platform_v2 import (
     normalize_json,
 )
 
-from app.plugin_host import EntrypointProcessSpec, EntrypointSupervisor
+from app.plugin_host import (
+    EntrypointProcessSpec,
+    EntrypointSupervisor,
+    PlatformHostRequestError,
+)
 from app.plugin_installer_v2 import PlatformPluginInstaller
 from app.plugin_installer_v2.bundle import (
     VerifiedPlatformBundle,
@@ -282,9 +286,12 @@ class CorePluginPlatform:
             self.root / "platform-grants-v2.json",
             audit_log=self.audit_log,
             available_restricted_permissions=(
-                ("accounts.read", "trade.simulate")
-                if self.paper_trading_enabled
-                else ()
+                "secrets.use",
+                *(
+                    ("accounts.read", "trade.simulate")
+                    if self.paper_trading_enabled
+                    else ()
+                ),
             ),
         )
         base_python = Path(sys.base_prefix) / (
@@ -378,7 +385,9 @@ class CorePluginPlatform:
             resolve_contribution=self.resolve_contribution,
             deliver=self._deliver_market_batch,
         )
-        self.providers = PluginProviderRuntime(invoke=self._invoke_provider)
+        self.providers = PluginProviderRuntime(
+            invoke=self._invoke_provider, instance=self._provider_activation
+        )
         self.paper = PluginPaperRuntime(
             root=self.root,
             audit_log=self.audit_log,
@@ -1224,6 +1233,17 @@ class CorePluginPlatform:
             trace_id=trace_id,
             locale=locale,
         )
+
+    def _provider_activation(self, contribution: CoreContribution) -> int | None:
+        """The sidecar activation serving a provider, or None while none runs.
+        Generations never repeat for an entrypoint, across restarts too."""
+        try:
+            supervisor = self.manager.supervisor(
+                contribution.plugin_id, contribution.entrypoint_id
+            )
+        except PlatformHostRequestError:
+            return None
+        return supervisor.generation if supervisor.state == "active" else None
 
     async def _invoke_provider(
         self, contribution: CoreContribution, input_value: dict[str, Any]

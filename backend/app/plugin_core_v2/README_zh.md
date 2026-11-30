@@ -21,7 +21,7 @@ immutable installation/activation registry 和 Phase 4 的 Grant Store/capabilit
 | `view/1` | Host 原生声明式 UI，或 opaque-origin、严格 bridge 的 sandbox surface |
 | `http-endpoint/1` | loopback namespace 内的受控 endpoint；网络与用户文件均经 Host gateway |
 | `symbol-provider/1` + `market-data-provider/1` | 成对 sidecar provider；输出回到 Host ingestion/Data Engine 真相路径 |
-| `symbol-provider/2` + `market-data-provider/2` | 同上；市场声明序列身份（资产类别、交易场所、币种、账户模型等），日历必须已注册，品种行带 venue（ADR-DATA-002 D6a） |
+| `symbol-provider/2` + `market-data-provider/2` | 同上；市场声明序列身份（资产类别、交易场所、币种、账户模型等），日历必须已注册，品种行带 venue（ADR-DATA-002 D6a）；market-data 可声明 `credentials` 和 `quotas`（D6b） |
 | `account-provider/1` + `order-executor/1` | first-party pinned、显式开启的 Paper-only intent/ack；账本、成交和风控归 Host |
 
 公共事件当前包括 `candlescope.app.ready/1`、`candlescope.app.stopping/1`、
@@ -146,8 +146,10 @@ transparency/revocation、permission diff 和显式 staged activation 验证发�
 
 `verified-publisher` 不等于可信代码或 Live 资格：社区 backend 仍按 `untrusted` 在 Windows
 AppContainer 中运行，Grant Store 仍独立决定权限，Phase 11B Live 仍只接受独立 build-pinned
-first-party evidence。普通/社区插件没有 credential、认证 header、raw socket 或 Live account
-handle；`secrets.use`、公开 `trade.submit`、`trade.cancel` 继续不可授予。真实 Demo/真钱测试、
+first-party evidence。普通/社区插件拿不到 credential 原值，也没有 raw socket 或 Live account
+handle；公开 `trade.submit`、`trade.cancel` 继续不可授予。`secrets.use` 只用于
+`market-data-provider/2` 声明的数据源 key（ADR-DATA-002 D6b）：插件拿不到 key，由网关按声明注入
+请求头或查询参数。真实 Demo/真钱测试、
 production canary 和 WP-G 未执行。
 
 执行证据和回滚边界见

@@ -228,3 +228,15 @@ def test_typed_integration_contracts_reject_authority_and_integrity_drift() -> N
                 "bodyBase64": "",
             }
         )
+
+
+def test_requests_name_provider_keys_without_holding_them() -> None:
+    plain = HostHttpRequest("GET", "https://fx.example.com/v1/bars").to_host_params()
+    assert "credentials" not in plain
+    keyed = HostHttpRequest(
+        "GET", "https://fx.example.com/v1/bars", credentials=("apiKey", "token")
+    ).to_host_params()
+    assert keyed["credentials"] == ["apiKey", "token"]
+    for credentials in (("api-key",), ("apiKey", "apiKey"), ("a", "b", "c", "d", "e"), "apiKey"):
+        with pytest.raises(PlatformContractError, match="http.credentials"):
+            HostHttpRequest("GET", "https://fx.example.com/", credentials=credentials)

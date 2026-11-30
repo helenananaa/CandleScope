@@ -432,8 +432,9 @@ header allowlist, canonical base64 bodies, and at most 128 KiB. The product Host
 additionally enforces exact lowercase DNS names, ports, methods, byte limits,
 redirect count, concurrency, rate, public-only DNS resolution, and a pinned
 resolved address for each hop. `Authorization`, cookies, response cookies, and
-arbitrary headers are not part of the contract. The sidecar and sandbox iframe
-retain no direct-egress authority.
+arbitrary headers are not part of the contract; a provider's own API keys reach
+a request only through Host-injected credentials (see "Provider credentials and
+quotas" below). The sidecar and sandbox iframe retain no direct-egress authority.
 
 User file selection never sends a path to the plugin. A trusted desktop user
 action gives the Host browser bytes or a native save destination; the Host mints
@@ -528,6 +529,70 @@ Market and `barBasis` calendars must both be registered. The data plane stays
 `candlescope.stream/1`. `platform_v2.examples.mock_fx_provider` is the
 reference v2 provider: synthetic FX bars on the Host's weekday calendar.
 
+### Provider credentials and quotas
+
+A `market-data-provider/2` may declare the user's keys it needs:
+
+```json
+"credentials": [
+  {"id": "keyId", "label": "API key ID", "domains": ["data.example.com"],
+   "inject": {"header": "x-api-key-id"}},
+  {"id": "token", "label": "Token", "domains": ["data.example.com"],
+   "inject": {"header": "authorization", "scheme": "Bearer"}},
+  {"id": "apiKey", "label": "API key", "domains": ["data.example.com"],
+   "inject": {"query": "apikey"}}
+]
+```
+
+Up to four keys, with IDs, headers, and query parameters unique within the
+plugin. A key goes to one header (optionally prefixed by a scheme) or one query
+parameter; headers the plugin or the Host transport sets are reserved. A plugin
+that declares keys requests `secrets.use` with one entry per key and host,
+`{"credentials": [{"id": "keyId", "domain": "data.example.com"}, ...]}`, and its
+`network.connect` scope must include those hosts; `secrets.use` is refused
+anywhere else. Sending a key to another host changes the scope, so the user
+approves it again. The user saves the values in Settings → Data sources;
+uninstalling the plugin revokes `secrets.use` but keeps the saved keys. The
+plugin names keys per request with
+`HostHttpRequest(..., credentials=("keyId",))`; the Host checks that the
+activation's `secrets.use` grant is still effective and covers that key on that
+host, adds the saved values, masks any echo of them in the response (as sent,
+or with any characters percent-encoded or JSON-escaped as `\uXXXX` or `\/`)
+with DEL characters (0x7F) of the same length, and does not follow redirects
+for that request. A mask starts where the JSON escape holding the echo's first
+byte starts (`\X` or `\uXXXX`), so it never leaves half an escape behind; in
+other text that only widens it. A saved key is 8–1,024 visible ASCII
+characters without `"` or `\` (the characters JSON must escape) and never
+contains DEL; JSON allows DEL inside strings, and a masked bare number fails to
+parse rather than reading as a different number. A missing key fails with
+`PLUGIN_CREDENTIAL_MISSING`, as does a saved key the password store cannot
+read (Settings shows it as unreadable); a value the store returns that breaks
+this format (one edited there) is not sent and fails with
+`PLUGIN_CREDENTIAL_INVALID`.
+
+`quotas` states the vendor's limits: `ratePerMinute` paces the history pages
+and stream opens the Host starts across the provider's markets and channels.
+A channel starts calls in arrival order, and a call starts only when both the
+channel's own `ratePerMinute` and the quota allow it at the moment it starts
+(nothing is reserved ahead, so a call cancelled before it starts costs no
+quota). While a read waits for the quota, later `stream.poll` and
+`stream.close` calls (not counted) go ahead; waiting calls hold no channel
+slot. Symbol pages are not counted either, so catalog refreshes finish.
+`realtimeSymbols` caps symbols with an open realtime stream, counting a stream
+from its open until its close completes (from the moment the close is
+scheduled). Any valid `stream.close` reply means the stream is no longer open:
+`closed` is `true` when the call closed it and `false` when the provider had
+already dropped it. A `stream.open` that fails with an error must leave nothing
+open, and its slot is released, as it is when the Host refuses the call before
+it reaches the sidecar or the feed stops while the open still waits for the
+quota (it is never sent). When the Host cannot confirm an open or a close (a
+timeout, an invalid reply, a result the SDK rejects, or a call cancelled after
+it was sent) the provider may still hold the stream, so its symbol keeps the
+slot while the sidecar activation that received the call runs; a restart or
+reactivation releases it, and a sidecar that is no longer running holds none.
+Stopping a feed waits for a close already in progress rather than cancelling
+it. The provider keeps its own background polling within what remains.
+
 ## Phase 11A Paper-only accounts and orders
 
 A Paper broker declares one paired `account-provider/1` and `order-executor/1`
@@ -536,7 +601,7 @@ fixture accounts and initial balances. The executor declares symbols, tick/step,
 quantity/notional/position/rate/open-order limits, supported market/limit order
 types, and `candlescope.paper/1`. Phase 11A requires `accounts.read` and
 `trade.simulate`; `secrets.use`, `network.connect`, `trade.submit`, and
-`trade.cancel` remain unavailable.
+`trade.cancel` remain unavailable to Paper plugins.
 
 `OrderIntent` uses canonical decimal strings and carries broker/account,
 client-order and idempotency IDs, symbol/market, side/type, quantity, optional
