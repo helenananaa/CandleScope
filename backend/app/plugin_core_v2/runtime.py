@@ -1844,6 +1844,24 @@ class CorePluginPlatform:
         async with self._reconcile_lock:
             await self.providers.clear_plugin(plugin_id, reason=reason)
 
+    async def restore_providers(self, plugin_id: str) -> None:
+        """Register the providers ``remove_providers`` took down again, when the
+        change that needed it did not happen. The plugin's other work (its
+        sidecar, jobs, events, chart layers) was never stopped."""
+        async with self._reconcile_lock:
+            record = self._records.get(plugin_id)
+            if (
+                record is None
+                or record.state != "active"
+                or plugin_id not in self._plugin_contributions
+                or not any(
+                    owner[0] == plugin_id for owner in self.manager.owner_keys()
+                )
+            ):
+                return
+            self.providers.register_plugin(self._plugin_contributions[plugin_id])
+            await self.providers.refresh_plugin_symbols(plugin_id)
+
     async def reconcile_plugin(self, plugin_id: str) -> None:
         async with self._reconcile_lock:
             await self.jobs.unregister_plugin(plugin_id)

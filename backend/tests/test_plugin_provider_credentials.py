@@ -6,6 +6,7 @@ import base64
 import contextlib
 import copy
 import json
+import threading
 import time
 from functools import wraps
 from pathlib import Path
@@ -1783,20 +1784,55 @@ async def test_an_installed_provider_reads_history_with_the_users_key(tmp_path: 
     assert credentials_module.saved_secret(SOURCE, "apiKey") == KEY
 
 
+async def _keyed_platform(tmp_path: Path) -> tuple[PlatformPluginInstaller, CorePluginPlatform]:
+    installer = _keyed_installer(tmp_path)
+    assert installer.enable(PLUGIN).state == "active"
+    platform = CorePluginPlatform(
+        root=tmp_path / "managed", host_name="CandleScope", host_version="0.4.0",
+        network_resolver=lambda host, port: (PUBLIC_IP,),
+        network_transport=_Transport(PinnedHttpResponse(200, (), b"{}")),
+    )
+    await platform.start()
+    return installer, platform
+
+
+def _management_client(platform: CorePluginPlatform) -> tuple[httpx.AsyncClient, LocalManagementGuard]:
+    guard = LocalManagementGuard(
+        ("http://127.0.0.1:5173",),
+        session_token="d6b-session-token-0123456789abcdef",
+        csrf_token="d6b-csrf-token-0123456789abcdefghi",
+    )
+    app = FastAPI()
+    app.state.plugin_platform_v2 = platform
+    app.state.plugin_platform_v2_management_guard = guard
+    app.include_router(create_core_plugin_router())
+    client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 43209)),
+        base_url="http://127.0.0.1",
+    )
+    return client, guard
+
+
+async def _running_sidecar(platform: CorePluginPlatform) -> Any:
+    provider = get_exchange_registry().get_plugin("keyed-fx")
+    with pytest.raises(PlatformHostRemoteError):  # no key saved; starts the sidecar
+        await provider.fetch_history(TransportRequest(
+            descriptor=StreamDescriptor("EURUSD", StreamType.KLINE, interval="1m",
+                                        exchange="keyed-fx", market_type="forex",
+                                        series_identity=EURUSD),
+            limit=1, start_ms=MONDAY_MS, end_ms=MONDAY_MS))
+    market = provider._market_contribution
+    supervisor = platform.manager.supervisor(market.plugin_id, market.entrypoint_id)
+    assert supervisor.state == "active"
+    return supervisor
+
+
 @pytest.mark.parametrize("fails", [False, True])
 @_async_test
 async def test_uninstall_closes_provider_streams_before_revoking_the_key(
     tmp_path: Path, fails: bool
 ) -> None:
-    installer = _keyed_installer(tmp_path)
-    assert installer.enable(PLUGIN).state == "active"
-    root = tmp_path / "managed"
-    platform = CorePluginPlatform(
-        root=root, host_name="CandleScope", host_version="0.4.0",
-        network_resolver=lambda host, port: (PUBLIC_IP,),
-        network_transport=_Transport(PinnedHttpResponse(200, (), b"{}")),
-    )
-    await platform.start()
+    installer, platform = await _keyed_platform(tmp_path)
     registry = get_exchange_registry()
     seen: list[str] = []
     clear = platform.providers.clear_plugin
@@ -1813,20 +1849,10 @@ async def test_uninstall_closes_provider_streams_before_revoking_the_key(
             raise RuntimeError("registry write failed")
 
         platform.installer.uninstall = broken  # type: ignore[method-assign]
-    guard = LocalManagementGuard(
-        ("http://127.0.0.1:5173",),
-        session_token="d6b-session-token-0123456789abcdef",
-        csrf_token="d6b-csrf-token-0123456789abcdefghi",
-    )
-    app = FastAPI()
-    app.state.plugin_platform_v2 = platform
-    app.state.plugin_platform_v2_management_guard = guard
-    app.include_router(create_core_plugin_router())
+    client, guard = _management_client(platform)
     try:
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 43209)),
-            base_url="http://127.0.0.1",
-        ) as client:
+        sidecar = await _running_sidecar(platform)
+        async with client:
             response = await client.post(
                 f"/api/v2/plugins/manage/{PLUGIN}/uninstall",
                 headers=guard.trusted_headers(user_action="uninstall-keyed"),
@@ -1834,14 +1860,58 @@ async def test_uninstall_closes_provider_streams_before_revoking_the_key(
         assert seen == ["granted"]
         if fails:
             assert response.status_code >= 400
-            # The plugin is still installed: its provider is back.
+            # Still installed: its provider is back, on the same sidecar (the
+            # plugin's other work was not stopped).
             assert platform.providers.registered_exchanges() == ("keyed-fx",)
+            market = get_exchange_registry().get_plugin("keyed-fx")._market_contribution
+            assert platform.manager.supervisor(market.plugin_id, market.entrypoint_id) is sidecar
+            assert sidecar.state == "active"
             assert _decisions(installer)["secrets.use"] == "granted"
         else:
             assert response.status_code == 200
             assert platform.providers.registered_exchanges() == ()
             assert _decisions(installer)["secrets.use"] == "revoked"
     finally:
+        await platform.stop()
+        registry.unregister("keyed-fx")
+
+
+@_async_test
+async def test_an_uninstall_whose_request_goes_away_still_finishes(tmp_path: Path) -> None:
+    installer, platform = await _keyed_platform(tmp_path)
+    registry = get_exchange_registry()
+    started, release = threading.Event(), threading.Event()
+    uninstall = platform.installer.uninstall
+
+    def slow(plugin_id: str) -> Any:
+        started.set()
+        release.wait(10)
+        return uninstall(plugin_id)
+
+    platform.installer.uninstall = slow  # type: ignore[method-assign]
+    client, guard = _management_client(platform)
+    try:
+        async with client:
+            request = asyncio.create_task(client.post(
+                f"/api/v2/plugins/manage/{PLUGIN}/uninstall",
+                headers=guard.trusted_headers(user_action="uninstall-keyed"),
+            ))
+            while not started.is_set():
+                await asyncio.sleep(0.01)
+            request.cancel()  # the request goes away while the installer works
+            await asyncio.gather(request, return_exceptions=True)
+            release.set()
+            for _ in range(500):
+                if (_decisions(installer)["secrets.use"] == "revoked"
+                        and not platform.manager.owner_keys()):
+                    break
+                await asyncio.sleep(0.01)
+        # The uninstall committed and the runtime agrees: nothing left running.
+        assert _decisions(installer)["secrets.use"] == "revoked"
+        assert platform.providers.registered_exchanges() == ()
+        assert not any(owner[0] == PLUGIN for owner in platform.manager.owner_keys())
+    finally:
+        release.set()
         await platform.stop()
         registry.unregister("keyed-fx")
 
