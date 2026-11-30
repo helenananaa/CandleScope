@@ -395,8 +395,7 @@ D6a 改动的插件层文件（为 #351 的合并列出）：
 **D6b 的决定。** §7.1 示例里的 `credentials` 和 `quotas` 以这里为准。D6b 拆成两步：
 
 - D6b1：契约、权限、网关注入、凭据库、额度。
-- D6b2：设置页「数据源」列出插件来源。D6b1 的状态接口已经在 `pluginSources` 里返回这些来源，
-  但现有设置页还不显示。
+- D6b2：设置页「数据源」列出插件来源（见下方「D6b2 的内容」）。
 
 D6b1 的内容：
 
@@ -460,6 +459,21 @@ D6b1 改动的插件层文件：
   - `docs/protocol-v2.md`、`tests/test_platform_v2_integration_gateway.py`
 - `frontend/src/features/plugins/`：`pluginPlatformParsers.ts`、`pluginPlatformTypes.ts`、
   `__tests__/pluginPlatformParsers.test.ts`
+
+D6b2 的内容：
+
+- 设置页「数据源」在内置来源下面加「来自插件」一节，每个插件来源一组：来源名、插件 ID、请求上限和实时品种上限，
+  以及每个 key 的保存、替换、删除。key 只显示末四位提示，和内置来源一样。插件来源暂不提供「测试连接」。
+- 插件不再声明的 key、插件已停用或卸载后留下的 key 照样列出，只能删除，并说明为什么不再使用。
+- 状态解析按内置来源同样的提示规则读 `pluginSources`；旧版本地服务没有这个字段时当作没有插件来源。
+- 插件详情的数据源部分列出 provider 声明的 key 和额度，并说明 key 由 CandleScope 添加、插件看不到。
+- 新文案进 30 个语言目录。
+
+D6b2 改动的插件层文件：
+
+- `frontend/src/features/plugins/`：`PluginManagementSections.tsx`（provider 的 key 和额度）、新增 `__tests__/providerRows.test.tsx`
+- `frontend/src/features/data-sources/`：新增 `PluginDataSourceSection.tsx`；`DataSourcesSettingsPanel.tsx`、
+  `dataSourcesApi.ts`、`dataSourceErrors.ts` 和测试（不属于插件层，列出供参考）
 - 测试：新增 `backend/tests/test_plugin_provider_credentials.py`；`backend/tests/plugin_platform_bundle_testkit.py`
 
 ## 8. 凭据
