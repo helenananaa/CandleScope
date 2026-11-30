@@ -439,9 +439,13 @@ class CapabilityHandleAuthority:
     def sibling_lease(
         self, lease: CapabilityLease, permission_id: str
     ) -> CapabilityLease | None:
-        """The live lease for ``permission_id`` minted with ``lease``'s activation."""
+        """The live lease for ``permission_id`` minted with ``lease``'s activation.
+
+        Like ``validate``, a lease whose grant is no longer effective in the
+        Grant Store (revoked, re-scoped, rebound) is revoked here, not returned.
+        """
         self._purge_expired()
-        return next(
+        sibling = next(
             (
                 item
                 for item in self._leases.values()
@@ -453,6 +457,24 @@ class CapabilityHandleAuthority:
             ),
             None,
         )
+        if (
+            sibling is not None
+            and self.grant_store is not None
+            and not self.grant_store.is_effective_binding(
+                plugin_id=sibling.plugin_id,
+                permission_id=sibling.permission_id,
+                scope=sibling.scope,
+                bundle_sha256=sibling.bundle_sha256,
+                publisher_identity=sibling.publisher_identity,
+                confirmation_version=sibling.confirmation_version,
+            )
+        ):
+            self._leases.pop(sibling.handle_fingerprint, None)
+            self._remember_revoked(sibling.handle_fingerprint)
+            self._audit_revoke((sibling,), "grant-binding", None)
+            self._notify_revocation((sibling,), "grant-binding")
+            return None
+        return sibling
 
     def revoke_handle(self, handle: str, *, trace_id: str | None = None) -> bool:
         fingerprint = _fingerprint(handle)

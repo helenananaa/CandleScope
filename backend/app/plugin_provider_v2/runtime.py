@@ -155,9 +155,9 @@ class ProviderExchangePlugin:
             item["id"]: asyncio.Lock() for item in self._symbol_config["marketTypes"]
         }
         self._symbol_gate = _InvocationGate(rate_per_minute=600, max_concurrent=2)
-        # D6b quotas: one pace for every read the Host starts (symbol pages,
-        # history pages, stream opens) across markets and channels, and a cap
-        # on symbols with an open realtime stream. The provider keeps its own
+        # D6b quotas: one pace, at dispatch, for the history pages and stream
+        # opens the Host starts across markets and channels, and a cap on
+        # symbols with an open realtime stream. The provider keeps its own
         # background polling within what is left.
         quotas = self._market_config.get("quotas", {})
         self._quota_gate = (
@@ -281,11 +281,11 @@ class ProviderExchangePlugin:
                 "limit": request.limit,
                 **({"cursor": cursor} if cursor is not None else {}),
             }
-            raw = await self._within_quota(
-                lambda payload=payload: self._symbol_gate.run(
-                    lambda: self._invoke_checked(
-                        self._symbol_contribution, payload, timeout=30.0
-                    )
+            # Symbol pages stay outside the provider quota: a catalog refresh
+            # must finish within its own deadline even on a low quota.
+            raw = await self._symbol_gate.run(
+                lambda payload=payload: self._invoke_checked(
+                    self._symbol_contribution, payload, timeout=30.0
                 )
             )
             page = validate_provider_symbols_page(
@@ -464,18 +464,23 @@ class ProviderExchangePlugin:
         symbol = (descriptor.market_type, provider_descriptor.symbol)
 
         async def invoke(payload: dict[str, Any]) -> dict[str, Any]:
-            if payload.get("operation") != "stream.open":
+            operation = payload.get("operation")
+            if operation == "stream.open":
+                await self._require_symbol_series(descriptor)
+                self._reserve_realtime_symbol(symbol)
+            elif operation == "stream.close":
+                # The stream counts until the provider has closed it.
+                self._realtime_pending[symbol] = self._realtime_pending.get(symbol, 0) + 1
+            else:
                 return await self._invoke_market(
                     channel, payload, market_type=descriptor.market_type
                 )
-            await self._require_symbol_series(descriptor)
-            self._reserve_realtime_symbol(symbol)
             try:
                 return await self._invoke_market(
                     channel, payload, market_type=descriptor.market_type
                 )
             finally:
-                # The session records the open stream before it next yields.
+                # An opened stream is recorded by the session before it next yields.
                 self._realtime_pending[symbol] -= 1
                 if not self._realtime_pending[symbol]:
                     del self._realtime_pending[symbol]
@@ -535,18 +540,16 @@ class ProviderExchangePlugin:
         wait_ms = payload.get("waitMs", 0)
         effective_timeout = timeout or max(10.0, float(wait_ms) / 1_000 + 5.0)
 
-        async def call() -> dict[str, Any]:
-            return await gate.run(
-                lambda: self._invoke_checked(
-                    self._market_contribution,
-                    payload,
-                    timeout=effective_timeout,
-                )
+        async def dispatch() -> dict[str, Any]:
+            return await self._invoke_checked(
+                self._market_contribution, payload, timeout=effective_timeout
             )
 
         if payload.get("operation") in {"history.read", "stream.open"}:
-            return await self._within_quota(call)
-        return await call()
+            # Paced after channel admission, so reads queued behind a busy
+            # channel cannot burst past the provider quota once it frees up.
+            return await gate.run(lambda: self._within_quota(dispatch))
+        return await gate.run(dispatch)
 
     async def _invoke_checked(
         self, contribution: Any, payload: dict[str, Any], *, timeout: float

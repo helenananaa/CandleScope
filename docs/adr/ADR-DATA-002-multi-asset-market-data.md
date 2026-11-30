@@ -408,19 +408,20 @@ D6b1 的内容：
 
   一个插件里的 ID、请求头、查询参数都不能重复。插件自己设置的请求头和宿主传输层管的请求头
   （`user-agent`、`cookie`、`proxy-*` 等）不能用。`authorization` 可以用。
-- **权限。** 声明了 key 的插件必须申请 `secrets.use`，scope 是
-  `{"credentials": [全部 key ID], "domains": [全部 key 主机]}`，这些主机也必须在 `network.connect` 的 scope 里。
+- **权限。** 声明了 key 的插件必须申请 `secrets.use`，scope 列出每个 key 和它的每个主机：
+  `{"credentials": [{"id": "apiKey", "domain": "fx.example.com"}, ...]}`。这些主机也必须在 `network.connect` 的 scope 里。
+  - 按 key 和主机成对列出，插件更新时如果把某个 key 改发到别的主机，scope 就变了，要用户重新授予。
   - 宿主开放 `secrets.use`，但契约只允许它用于这些声明的 key。没声明 key 的插件申请它，清单校验就拒绝。
   - 目前没有已发布的插件申请过 `secrets.use`，这条规则不影响现有插件。
   - 和其他权限一样，`secrets.use` 由用户在插件详情里授予，按 scope 显示 key 和主机。
 - **注入。** 插件在一次 `network.http.request` 里写明要用哪些 key（SDK `HostHttpRequest(credentials=...)`）。网关依次检查：
-  - 同一次激活持有 `secrets.use` 租约，而且租约覆盖这个 key 和这个主机；
+  - 同一次激活持有 `secrets.use` 租约，租约覆盖这个 key 和这个主机，并且授权库里这项授予仍然有效（用户撤销后立即失效，不等插件重新激活）；
   - 这个主机在 key 声明的 `domains` 里；
   - 用户在设置页保存过这个 key。
 
   检查通过后，网关把 key 加进请求头或查询参数。插件拿不到 key 的值。还有三条限制：
   - 带 key 的请求不跟随重定向，因为重定向可能把 key 带到别处。
-  - 响应里原样或 URL 编码后出现的 key 替换成 `[redacted]`。经过其他编码的 key 不处理。
+  - 响应里原样出现，或任意字符被百分号编码（大小写不限）后出现的 key，换成等长的 `*`。响应长度不变，不会超出字节上限。经过其他编码（例如 base64）的 key 不处理。
   - 审计只记录 key ID。
 
   没保存 key 时返回 `PLUGIN_CREDENTIAL_MISSING`。插件把这个错误码传回宿主，K 线读取失败，不会发出请求。
@@ -428,10 +429,13 @@ D6b1 的内容：
   - 插件的 key 记在来源 `<插件 ID>:<交易所 ID>` 下，没有环境变量，长度 8–1024。8 个字符起，替换响应里的 key 时不会误伤普通短词。
   - provider 注册时，宿主登记这个插件的来源；卸载或停用后撤销登记。
   - 已保存的 key 留在库里，状态里显示为未注册（`registered: false`），只能删除。
-  - 重新安装后可以直接用这个 key，但仍要再授予 `secrets.use`。
+    插件更新后不再声明的 key 也一样，显示为 `declared: false`。
+  - 卸载时宿主撤销这个插件的 `secrets.use`（key 保留）。重新安装后可以直接用这个 key，但要用户再授予一次。
 - **额度。** `quotas` 有两项，可以只写一项：
-  - `ratePerMinute`：限制宿主发起的读取（品种页、历史页、实时流打开），覆盖这个 provider 的所有市场和通道。各通道原有的 `ratePerMinute` 仍然生效。
-  - `realtimeSymbols`：同时开着实时流的品种上限。同一品种的不同周期只占一个名额。超过上限时打开失败，按实时流的原有规则重试。
+  - `ratePerMinute`：限制宿主发起的历史页读取和实时流打开，覆盖这个 provider 的所有市场和通道。
+    在通道放行之后、真正发出调用时计速，排在繁忙通道后面的读取不会在通道空出来时扎堆发出。各通道原有的 `ratePerMinute` 仍然生效。
+    品种页不计入：目录刷新有自己的时限，低额度会让多页目录刷不完。
+  - `realtimeSymbols`：同时开着实时流的品种上限。同一品种的不同周期只占一个名额，正在关闭的流在关闭完成前仍占名额。超过上限时打开失败，按实时流的原有规则重试。
 
   provider 自己在后台轮询发出的请求，宿主不计入额度，由 provider 控制在剩余额度内。宿主只能限制自己发起的调用。
 - **参考实现。** SDK 示例 `keyed_fx_provider`，和 `mock_fx_provider` 是同一个外汇市场。
@@ -448,6 +452,7 @@ D6b1 改动的插件层文件：
 - `backend/app/plugin_gateway_v2/`：新增 `credentials.py`；`network.py`、`runtime.py`、`__init__.py`
 - `backend/app/plugin_provider_v2/`：`runtime.py`、`session.py`
 - `backend/app/plugin_security_v2/`：`grants.py`、`capabilities.py`（`sibling_lease`）
+- `backend/app/plugin_installer_v2/`：`installer.py`（卸载时撤销 `secrets.use`）
 - `backend/app/data_sources/`：`registry.py`、`credentials.py`、`api.py`（不属于插件层，列出供参考）
 - `packages/candlescope-plugin-sdk/`：
   - `src/candlescope_plugin_sdk/platform_v2/integration.py`

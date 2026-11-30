@@ -2960,6 +2960,12 @@ class PlatformPluginInstaller:
         return self._change_state(plugin_id, "disabled")
 
     def uninstall(self, plugin_id: str) -> StateChangeResult:
+        # Provider keys stay in the vault after an uninstall; approval to use
+        # them does not, so a reinstall asks again (ADR-DATA-002 D6b).
+        record = self.grant_store.load().by_id().get(plugin_id)
+        secrets = record.by_id().get("secrets.use") if record is not None else None
+        if secrets is not None and secrets.decision == "granted":
+            self.revoke_permission(plugin_id, "secrets.use")
         with _installation_lock(self.lock_path, self.lock_timeout_seconds):
             registry = load_activation_registry(self.registry_path)
             current = registry.by_id().get(plugin_id)

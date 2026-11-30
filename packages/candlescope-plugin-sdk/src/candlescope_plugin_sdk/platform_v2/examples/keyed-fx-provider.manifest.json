@@ -143,10 +143,10 @@
         "id": "secrets.use",
         "scope": {
           "credentials": [
-            "apiKey"
-          ],
-          "domains": [
-            "fx.example.com"
+            {
+              "id": "apiKey",
+              "domain": "fx.example.com"
+            }
           ]
         }
       }

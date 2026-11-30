@@ -120,7 +120,10 @@ def _two_keys(wire: dict[str, Any]) -> None:
         {"id": "apiKey", "label": "API key", "domains": ["fx.example.com"],
          "inject": {"query": "apikey"}},
     ]
-    _permission(wire, "secrets.use")["scope"]["credentials"] = ["apiKey", "token"]
+    _permission(wire, "secrets.use")["scope"]["credentials"] = [
+        {"id": "apiKey", "domain": "fx.example.com"},
+        {"id": "token", "domain": "fx.example.com"},
+    ]
 
 
 # -- contract -----------------------------------------------------------------
@@ -166,10 +169,16 @@ def _set_inject(value):
     (lambda wire: _market(wire).__setitem__("quotas", {"burst": 5}), "declare ratePerMinute"),
     (lambda wire: _market(wire).__setitem__("quotas", {"ratePerMinute": 0}), "ratePerMinute"),
     (lambda wire: _permission(wire, "secrets.use")["scope"].__setitem__("credentials", []),
-     "exactly the declared provider credentials"),
+     "exactly each declared provider credential"),
     (lambda wire: wire["permissions"].__setitem__(
         "required", [_permission(wire, "network.connect")]),
-     "exactly the declared provider credentials"),
+     "exactly each declared provider credential"),
+    (lambda wire: _permission(wire, "secrets.use")["scope"].__setitem__(
+        "credentials", ["apiKey"]),
+     "exactly each declared provider credential"),
+    # The key's host changes but the approved pair does not.
+    (lambda wire: _market(wire)["credentials"][0].__setitem__("domains", ["api.example.com"]),
+     "exactly each declared provider credential"),
     (lambda wire: _permission(wire, "network.connect")["scope"].__setitem__(
         "domains", ["api.example.com"]),
      "inside the network.connect scope"),
@@ -188,7 +197,7 @@ def test_keys_belong_to_contract_v2_and_secrets_use_to_declared_keys() -> None:
         core_contributions(PluginManifest.from_wire(v1))
     keyless = copy.deepcopy(mock_fx_provider_manifest().to_wire())
     keyless["permissions"]["required"] = [
-        {"id": "secrets.use", "scope": {"credentials": ["apiKey"], "domains": ["fx.example.com"]}}
+        {"id": "secrets.use", "scope": {"credentials": [{"id": "apiKey", "domain": "fx.example.com"}]}}
     ]
     with pytest.raises(CorePluginError, match="only for credentials"):
         core_contributions(PluginManifest.from_wire(keyless))
@@ -216,8 +225,9 @@ def test_secrets_use_is_grantable_when_the_host_enables_it(tmp_path: Path) -> No
     grants = store.effective_grants(manifest, **binding)
     assert {item.permission_id for item in grants} == {"network.connect", "secrets.use"}
 
-    # The secrets.use lease is found only from a lease of the same activation.
-    authority = CapabilityHandleAuthority(AuditLog(tmp_path / "authority"))
+    # The secrets.use lease is found only from a lease of the same activation,
+    # and only while the Grant Store still grants it.
+    authority = CapabilityHandleAuthority(AuditLog(tmp_path / "authority"), grant_store=store)
     descriptor = descriptor_from_manifest(manifest, entrypoint_id="main")
     leases = {}
     for generation in (1, 2):
@@ -237,6 +247,8 @@ def test_secrets_use_is_grantable_when_the_host_enables_it(tmp_path: Path) -> No
     )
     authority.revoke_instance(PLUGIN, "main", "instance", 2)
     assert authority.sibling_lease(leases[(2, "network.connect")], "secrets.use") is None
+    store.revoke(manifest, permission_id="secrets.use", **binding)
+    assert authority.sibling_lease(leases[(1, "network.connect")], "secrets.use") is None
 
 
 # -- gateway ------------------------------------------------------------------
@@ -257,8 +269,10 @@ def _network_scope(*domains: str) -> dict[str, Any]:
     }
 
 
-SECRETS_LEASE = _lease("secrets.use", {"credentials": ["apiKey", "token"],
-                                       "domains": ["fx.example.com"]})
+SECRETS_LEASE = _lease("secrets.use", {"credentials": [
+    {"id": "apiKey", "domain": "fx.example.com"},
+    {"id": "token", "domain": "fx.example.com"},
+]})
 
 
 class _Transport:
@@ -314,10 +328,28 @@ async def test_gateway_adds_the_saved_key_and_scrubs_its_echoes(tmp_path: Path) 
     assert sent.target == "/v1/bars?symbol=EURUSD"
     returned = base64.b64decode(result["bodyBase64"])
     assert KEY.encode() not in returned and quote(KEY, safe="").encode() not in returned
-    assert json.loads(returned) == {"echo": "[redacted]", "url": "/v1/bars?key=[redacted]"}
+    assert json.loads(returned) == {
+        "echo": "*" * len(KEY), "url": "/v1/bars?key=" + "*" * len(quote(KEY, safe="")),
+    }
+    assert len(returned) == len(body)
     events = b"".join(path.read_bytes() for path in audit.directory.glob("*.json"))
     assert KEY.encode() not in events
     assert audit.read_all()[-1].data["credentials"] == ["apiKey"]
+
+
+@_async_test
+async def test_gateway_masks_every_percent_encoding_of_the_key(tmp_path: Path) -> None:
+    lower = quote(KEY, safe="").lower()  # vk%2bsecret... with lowercase hex... and letters
+    over = "".join(f"%{ord(char):02x}" for char in KEY)  # every character encoded
+    mixed = KEY.replace("+", "%2b").replace("/", "%2F")
+    body = json.dumps({"a": over, "b": mixed, "c": "keep-me"}).encode()
+    transport = _Transport(PinnedHttpResponse(200, (), body))
+    gateway, _ = _gateway(tmp_path, transport)
+    result = await gateway.request(_call("https://fx.example.com/v1/bars"),
+                                   _lease("network.connect", _network_scope()))
+    returned = json.loads(base64.b64decode(result["bodyBase64"]))
+    assert returned == {"a": "*" * len(over), "b": "*" * len(mixed), "c": "keep-me"}
+    assert lower != quote(KEY, safe="")  # the lowercase form differs from quote()
 
 
 @_async_test
@@ -359,8 +391,8 @@ async def test_gateway_refuses_keys_it_cannot_send(tmp_path: Path, case: str, co
     if case == "no secrets lease":
         options["secrets_lease"] = None
     elif case == "narrower lease":
-        options["secrets_lease"] = _lease("secrets.use", {"credentials": ["token"],
-                                                          "domains": ["fx.example.com"]})
+        options["secrets_lease"] = _lease("secrets.use", {"credentials": [
+            {"id": "token", "domain": "fx.example.com"}]})
     elif case == "undeclared key":
         credentials = ("other",)
     elif case == "other host":
@@ -379,6 +411,27 @@ async def test_gateway_refuses_keys_it_cannot_send(tmp_path: Path, case: str, co
         )
     assert refused.value.code == code
     assert transport.requests == []
+
+
+@_async_test
+async def test_a_key_is_sent_only_to_hosts_approved_for_that_key(tmp_path: Path) -> None:
+    wire = _wire()
+    _market(wire)["credentials"][0]["domains"] = ["fx.example.com", "api.example.com"]
+    _permission(wire, "network.connect")["scope"]["domains"] = ["fx.example.com", "api.example.com"]
+    _permission(wire, "secrets.use")["scope"]["credentials"] = [
+        {"id": "apiKey", "domain": "api.example.com"}, {"id": "apiKey", "domain": "fx.example.com"},
+    ]
+    transport = _Transport(PinnedHttpResponse(200, (), b"{}"))
+    gateway, _ = _gateway(
+        tmp_path, transport, wire=wire,
+        secrets_lease=_lease("secrets.use", {"credentials": [{"id": "apiKey", "domain": "fx.example.com"}]}),
+    )
+    scope = _lease("network.connect", _network_scope("fx.example.com", "api.example.com"))
+    with pytest.raises(PlatformSecurityError) as refused:
+        await gateway.request(_call("https://api.example.com/v1/bars"), scope)
+    assert refused.value.code == "PLUGIN_CREDENTIAL_NOT_GRANTED"
+    await gateway.request(_call("https://fx.example.com/v1/bars"), scope)
+    assert [item.host for item in transport.requests] == ["fx.example.com"]
 
 
 @_async_test
@@ -446,7 +499,7 @@ async def test_registered_provider_keys_are_listed_saved_and_removable_after_uni
         assert status["pluginSources"] == [{
             "id": SOURCE, "pluginId": PLUGIN, "exchange": "keyed-fx", "name": "Keyed FX",
             "registered": True, "quotas": {"ratePerMinute": 120, "realtimeSymbols": 2},
-            "fields": [{"id": "apiKey", "label": "API key", "saved": False, "savedHint": None,
+            "fields": [{"id": "apiKey", "label": "API key", "declared": True, "saved": False, "savedHint": None,
                         "savedAtMs": None, "savedError": None, "active": None, "activeHint": None}],
         }]
         with pytest.raises(DataSourceCredentialError, match="CREDENTIAL_VALUE_INVALID"):
@@ -468,6 +521,73 @@ async def test_registered_provider_keys_are_listed_saved_and_removable_after_uni
         assert owner.status()["pluginSources"] == [] and vault.records == {}
         with pytest.raises(DataSourceCredentialError, match="DATA_SOURCE_FIELD_UNKNOWN"):
             owner.remove(SOURCE, "apiKey")
+    finally:
+        await runtime.stop()
+        registry.unregister("keyed-fx")
+
+
+@_async_test
+async def test_a_key_an_update_drops_stays_listed_until_removed(tmp_path: Path) -> None:
+    owner, _ = _key_store(tmp_path)
+    runtime = PluginProviderRuntime(invoke=_never)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(_contributions())
+        owner.save(SOURCE, "apiKey", KEY)
+        await runtime.clear_plugin(PLUGIN, reason="update")
+        registry.unregister("keyed-fx")
+        renamed = _wire()
+        _market(renamed)["credentials"][0]["id"] = "vendorKey"
+        _permission(renamed, "secrets.use")["scope"]["credentials"][0]["id"] = "vendorKey"
+        runtime.register_plugin(_contributions(renamed))
+        [source] = owner.status()["pluginSources"]
+        assert source["registered"] is True
+        assert [(item["id"], item["declared"], item["saved"]) for item in source["fields"]] == [
+            ("vendorKey", True, False), ("apiKey", False, True),
+        ]
+        owner.remove(SOURCE, "apiKey")
+        assert [item["id"] for item in owner.status()["pluginSources"][0]["fields"]] == ["vendorKey"]
+    finally:
+        await runtime.stop()
+        registry.unregister("keyed-fx")
+
+
+@_async_test
+async def test_saving_a_plugin_key_through_the_settings_route_succeeds(tmp_path, monkeypatch) -> None:
+    import httpx
+    from fastapi import FastAPI
+
+    from app.data_sources.api import router
+    from app.plugin_security_v2.management import LocalManagementGuard
+
+    vault = _Vault()
+    # The real environment reader: plugin keys have no environment variable to read.
+    owner = DataSourceCredentials(tmp_path / "data-sources", vault_factory=lambda root: vault,
+                                  platform_supported=True)
+    owner.load()
+    guard = LocalManagementGuard(
+        ("http://127.0.0.1:5173",),
+        session_token="d6b-session-token-0123456789abcdef",
+        csrf_token="d6b-csrf-token-0123456789abcdefghij",
+    )
+    app = FastAPI()
+    app.state.plugin_platform_v2_management_guard = guard
+    app.state.data_source_credentials = owner
+    app.include_router(router, prefix="/api/v1")
+    runtime = PluginProviderRuntime(invoke=_never)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(_contributions())
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 61236))
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as api:
+            base = "/api/v1/data-sources"
+            saved = await api.post(f"{base}/{SOURCE}/credentials/apiKey", json={"value": KEY},
+                                   headers=guard.trusted_headers(user_action="data-sources.save"))
+            assert saved.status_code == 200 and KEY not in saved.text
+            assert saved.json()["pluginSources"][0]["fields"][0]["active"] == "saved"
+            checked = await api.post(f"{base}/{SOURCE}/check",
+                                     headers=guard.trusted_headers(user_action="data-sources.check"))
+            assert checked.json()["error"]["code"] == "DATA_SOURCE_CHECK_UNSUPPORTED"
     finally:
         await runtime.stop()
         registry.unregister("keyed-fx")
@@ -539,10 +659,76 @@ async def test_the_rate_quota_paces_reads_the_host_starts() -> None:
         await session._open_provider_stream(resync=False)
         await session.stop()
         assert sidecar.calls == [
-            ("symbols.list", True), ("history.read", True),
+            ("symbols.list", False), ("history.read", True),
             ("stream.open", True), ("stream.close", False),
         ]
     finally:
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
+async def test_reads_queued_behind_a_busy_channel_still_keep_the_quota_pace() -> None:
+    wire = _fx_with_quotas(ratePerMinute=600)  # one read per 0.1 s
+    channel = wire["contributions"][1]["configuration"]["channels"][0]
+    channel["maxConcurrent"], channel["ratePerMinute"] = 1, 60_000
+    sidecar = _FxSidecar()
+    dispatched: list[float] = []
+    loop = asyncio.get_running_loop()
+
+    async def slow_first(contribution: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["operation"] == "history.read":
+            dispatched.append(loop.time())
+            if len(dispatched) == 1:
+                await asyncio.sleep(0.35)
+        return await sidecar.invoke(contribution, payload)
+
+    runtime = PluginProviderRuntime(invoke=slow_first)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(core_contributions(PluginManifest.from_wire(wire)))
+        provider = registry.get_plugin("mock-fx")
+        await provider.list_symbols("forex")
+        request = TransportRequest(descriptor=_fx_descriptor("EURUSD", "mock-ecn"), limit=2,
+                                   start_ms=MONDAY_MS, end_ms=MONDAY_MS + MINUTE_MS)
+        await asyncio.gather(*(provider.fetch_history(request) for _ in range(4)))
+        gaps = [later - earlier for earlier, later in zip(dispatched, dispatched[1:])]
+        assert len(dispatched) == 4 and min(gaps) >= 0.09, gaps
+    finally:
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
+async def test_a_closing_stream_keeps_its_realtime_slot_until_closed() -> None:
+    sidecar = _FxSidecar()
+    release = asyncio.Event()
+
+    async def slow_close(contribution: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["operation"] == "stream.close":
+            await release.wait()
+        return await sidecar.invoke(contribution, payload)
+
+    runtime = PluginProviderRuntime(invoke=slow_close)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(core_contributions(
+            PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=1))))
+        provider = registry.get_plugin("mock-fx")
+        config = IngestionConfig(proxy_mode="none")
+        euro = provider.create_stream_session(config, _fx_descriptor("EURUSD", "mock-ecn"))
+        yen = provider.create_stream_session(config, _fx_descriptor("USDJPY", "mock-otc"))
+        await euro._open_provider_stream(resync=False)
+        closing = asyncio.create_task(euro.stop())
+        await asyncio.sleep(0.01)
+        with pytest.raises(ValueError, match="allows 1 symbols at once"):
+            await yen._open_provider_stream(resync=False)
+        release.set()
+        await closing
+        await yen._open_provider_stream(resync=False)
+        await yen.stop()
+    finally:
+        release.set()
         await runtime.stop()
         registry.unregister("mock-fx")
 
@@ -648,3 +834,16 @@ async def test_an_installed_provider_reads_history_with_the_users_key(tmp_path: 
     finally:
         await platform.stop()
         registry.unregister("keyed-fx")
+
+    # Uninstalling keeps the saved key but not the approval to use it.
+    installer.uninstall(PLUGIN)
+    reinstalled = installer.install(
+        fixture.bundle.path, expected_sha256=fixture.bundle.sha256, enabled=True,
+    )
+    assert reinstalled.state == "staged"
+    decisions = {
+        item.permission_id: item.decision
+        for item in installer.grant_store.load().by_id()[PLUGIN].permissions
+    }
+    assert decisions == {"network.connect": "granted", "secrets.use": "revoked"}
+    assert credentials_module.saved_secret(SOURCE, "apiKey") == KEY

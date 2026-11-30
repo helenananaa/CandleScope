@@ -39,7 +39,6 @@ _RESPONSE_HEADERS = frozenset(
 _HEADER_NAME = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 _CREDENTIAL_ID = re.compile(r"^[a-z][A-Za-z0-9]{0,31}$")
 _PARAM_KEYS = frozenset({"method", "url", "headers", "bodyBase64"})
-_REDACTED = b"[redacted]"
 
 
 @dataclass(frozen=True, slots=True)
@@ -463,11 +462,23 @@ def _with_credentials(
     return f"{path}?{joined}", request_headers
 
 
+def _secret_echo(secret: str) -> re.Pattern[bytes]:
+    """The key as sent or with any of its characters percent-encoded (either hex case)."""
+    parts = []
+    for char in secret.encode("ascii"):
+        high, low = f"{char:02X}"
+        hexes = "".join(
+            f"[{digit}{digit.lower()}]" if digit.isalpha() else digit for digit in (high, low)
+        )
+        parts.append(f"(?:{re.escape(chr(char))}|%{hexes})")
+    return re.compile("".join(parts).encode("ascii"))
+
+
 def _scrubbed(value: bytes, injections: tuple[CredentialInjection, ...]) -> bytes:
-    """A response with any echo of an injected key replaced."""
+    """A response with any echo of an injected key masked, at the same length,
+    so the response stays within its byte limit."""
     for item in injections:
-        for form in {item.secret, quote(item.secret, safe="")}:
-            value = value.replace(form.encode("ascii"), _REDACTED)
+        value = _secret_echo(item.secret).sub(lambda match: b"*" * len(match.group()), value)
     return value
 
 
