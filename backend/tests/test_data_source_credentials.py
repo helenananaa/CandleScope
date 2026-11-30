@@ -399,8 +399,9 @@ def test_a_cancelled_request_still_runs_its_queued_change(tmp_path, monkeypatch,
             # then let go of it: an unretrieved failure is reported when collected.
             others = {task for task in asyncio.all_tasks() if task is not asyncio.current_task()}
             if others:
-                await asyncio.wait(others, timeout=5)
-            others = set()
+                _, waiting = await asyncio.wait(others, timeout=5)
+                assert not waiting  # the detached save finished
+            others = waiting = set()
             gc.collect()
             await asyncio.sleep(0)
             assert unhandled == []  # a failure after the request is gone is still retrieved
