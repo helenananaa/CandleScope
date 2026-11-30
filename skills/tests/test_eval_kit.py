@@ -60,7 +60,7 @@ class EvalKitTests(unittest.TestCase):
                  "CODEX_HOME": "/Users/me/.codex"}
         env = run_task.eval_env(Path("/runs/main"), shell)
         self.assertEqual(env, {"PATH": "/usr/bin", "LANG": "zh_CN.UTF-8", "HOME": str(Path("/runs/main/home")),
-                               "CODEX_HOME": "/Users/me/.codex"})
+                               "CODEX_HOME": str(Path("/Users/me/.codex").resolve())})
         env = run_task.eval_env(Path("/runs/main"), {**shell, "EVAL_PASS_ENV": "OPENAI_API_KEY, HTTPS_PROXY"})
         self.assertEqual((env["OPENAI_API_KEY"], env["HTTPS_PROXY"]), ("o", "http://user:pw@proxy:8080"))
         self.assertNotIn("AWS_SECRET_ACCESS_KEY", env)
