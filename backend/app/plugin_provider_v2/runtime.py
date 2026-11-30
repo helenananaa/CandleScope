@@ -84,24 +84,25 @@ class _InvocationGate:
         quota: _Pace | None = None,
     ) -> dict[str, Any]:
         """Start ``callback`` in a free slot once this gate's spacing and, if
-        given, the provider ``quota`` both allow it. Waiting for the quota holds
-        no slot, so calls it does not charge keep this gate's capacity."""
+        given, the provider ``quota`` both allow it. Both clocks are checked and
+        advanced together at the moment the call starts, never reserved ahead,
+        so a late wakeup cannot start two calls together. Waiting for the quota
+        holds no slot, so calls it does not charge keep this gate's capacity."""
+        pace = self._pace
         while True:
             if quota is not None:
                 await quota.ready()
             async with self._semaphore:
-                # No await until both reservations are made: they are atomic.
-                now = time.monotonic()
-                if quota is not None and quota.next_allowed > now:
-                    continue  # another charged call took the quota slot first
-                allowed_at = max(now, self._pace.next_allowed)
-                self._pace.next_allowed = allowed_at + self._pace.interval
-                if quota is not None:
-                    quota.next_allowed = allowed_at + quota.interval
-                delay = allowed_at - time.monotonic()
-                if delay > 0:
-                    await asyncio.sleep(delay)
-                return await callback()
+                while True:
+                    now = time.monotonic()
+                    if quota is not None and quota.next_allowed > now:
+                        break  # another call took the quota: wait for it without the slot
+                    if pace.next_allowed <= now:
+                        pace.next_allowed = now + pace.interval
+                        if quota is not None:
+                            quota.next_allowed = now + quota.interval
+                        return await callback()
+                    await asyncio.sleep(pace.next_allowed - now)
 
 
 class _ProviderProtocol:

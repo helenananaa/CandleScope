@@ -439,10 +439,12 @@ class CapabilityHandleAuthority:
     def sibling_lease(
         self, lease: CapabilityLease, permission_id: str
     ) -> CapabilityLease | None:
-        """The live lease for ``permission_id`` minted with ``lease``'s activation.
+        """The live lease for ``permission_id`` minted with ``lease``'s activation,
+        while its grant is still effective in the Grant Store.
 
-        Like ``validate``, a lease whose grant is no longer effective in the
-        Grant Store (revoked, re-scoped, rebound) is revoked here, not returned.
+        A grant that is not effective (revoked, re-scoped, rebound) refuses this
+        use only: the lease stays, so a grant that a failed uninstall puts back
+        works again. Reconciling the plugin after a committed change revokes it.
         """
         self._purge_expired()
         sibling = next(
@@ -469,10 +471,6 @@ class CapabilityHandleAuthority:
                 confirmation_version=sibling.confirmation_version,
             )
         ):
-            self._leases.pop(sibling.handle_fingerprint, None)
-            self._remember_revoked(sibling.handle_fingerprint)
-            self._audit_revoke((sibling,), "grant-binding", None)
-            self._notify_revocation((sibling,), "grant-binding")
             return None
         return sibling
 

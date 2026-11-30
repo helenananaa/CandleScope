@@ -462,6 +462,9 @@ def _with_credentials(
     return f"{path}?{joined}", request_headers
 
 
+_MASK = b"\x7f"
+
+
 def _secret_echo(secret: str) -> re.Pattern[bytes]:
     """The key as sent or with any of its characters percent-encoded (either hex case)."""
     parts = []
@@ -476,10 +479,11 @@ def _secret_echo(secret: str) -> re.Pattern[bytes]:
 
 def _scrubbed(value: bytes, injections: tuple[CredentialInjection, ...]) -> bytes:
     """A response with any echo of an injected key masked, at the same length,
-    so the response stays within its byte limit. The mask is spaces, which a
-    saved key never contains, so a mask can never read as a key."""
+    so the response stays within its byte limit. The mask is DEL (0x7F): a
+    saved key never contains it, JSON allows it inside strings, and a masked
+    bare number no longer parses instead of reading as a smaller one."""
     for item in injections:
-        value = _secret_echo(item.secret).sub(lambda match: b" " * len(match.group()), value)
+        value = _secret_echo(item.secret).sub(lambda match: _MASK * len(match.group()), value)
     return value
 
 

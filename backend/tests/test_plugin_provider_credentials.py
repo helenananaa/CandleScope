@@ -6,6 +6,7 @@ import base64
 import contextlib
 import copy
 import json
+import time
 from functools import wraps
 from pathlib import Path
 from typing import Any
@@ -249,8 +250,15 @@ def test_secrets_use_is_grantable_when_the_host_enables_it(tmp_path: Path) -> No
     )
     authority.revoke_instance(PLUGIN, "main", "instance", 2)
     assert authority.sibling_lease(leases[(2, "network.connect")], "secrets.use") is None
+    before = store.path.read_bytes()
     store.revoke(manifest, permission_id="secrets.use", **binding)
     assert authority.sibling_lease(leases[(1, "network.connect")], "secrets.use") is None
+    # A failed uninstall puts the stored grant back: the running plugin's key
+    # approval works again without a restart.
+    store.path.write_bytes(before)
+    assert authority.sibling_lease(leases[(1, "network.connect")], "secrets.use") == (
+        leases[(1, "secrets.use")]
+    )
 
 
 # -- gateway ------------------------------------------------------------------
@@ -331,7 +339,7 @@ async def test_gateway_adds_the_saved_key_and_scrubs_its_echoes(tmp_path: Path) 
     returned = base64.b64decode(result["bodyBase64"])
     assert KEY.encode() not in returned and quote(KEY, safe="").encode() not in returned
     assert json.loads(returned) == {
-        "echo": " " * len(KEY), "url": "/v1/bars?key=" + " " * len(quote(KEY, safe="")),
+        "echo": "\x7f" * len(KEY), "url": "/v1/bars?key=" + "\x7f" * len(quote(KEY, safe="")),
     }
     assert len(returned) == len(body)
     events = b"".join(path.read_bytes() for path in audit.directory.glob("*.json"))
@@ -350,8 +358,22 @@ async def test_gateway_masks_every_percent_encoding_of_the_key(tmp_path: Path) -
     result = await gateway.request(_call("https://fx.example.com/v1/bars"),
                                    _lease("network.connect", _network_scope()))
     returned = json.loads(base64.b64decode(result["bodyBase64"]))
-    assert returned == {"a": " " * len(over), "b": " " * len(mixed), "c": "keep-me"}
+    assert returned == {"a": "\x7f" * len(over), "b": "\x7f" * len(mixed), "c": "keep-me"}
     assert lower != quote(KEY, safe="")  # the lowercase form differs from quote()
+
+
+@_async_test
+async def test_a_masked_number_fails_to_parse_instead_of_changing(tmp_path: Path) -> None:
+    numeric = "12345678"
+    body = json.dumps({"volume": 123456789, "note": f"key {numeric}"}).encode()
+    transport = _Transport(PinnedHttpResponse(200, (), body))
+    gateway, _ = _gateway(tmp_path, transport, saved={"apiKey": numeric})
+    result = await gateway.request(_call("https://fx.example.com/v1/bars"),
+                                   _lease("network.connect", _network_scope()))
+    returned = base64.b64decode(result["bodyBase64"])
+    assert numeric.encode() not in returned and len(returned) == len(body)
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(returned)
 
 
 @_async_test
@@ -723,6 +745,37 @@ async def test_a_call_starts_only_when_its_channel_and_the_quota_both_allow_it()
     paced_starts = [at for name, at in starts if name == "paced"]
     every_start = sorted(at for _, at in starts)
     assert paced_starts[1] - paced_starts[0] >= 0.09, starts
+    assert min(b - a for a, b in zip(every_start, every_start[1:])) >= 0.045, starts
+
+
+@_async_test
+async def test_a_call_waiting_for_its_channel_does_not_hold_the_quota() -> None:
+    quota = _Pace(1_200)  # 50 ms across the provider
+    slow = _InvocationGate(rate_per_minute=600, max_concurrent=8)  # 100 ms on this channel
+    fast = _InvocationGate(rate_per_minute=60_000, max_concurrent=8)
+    loop = asyncio.get_running_loop()
+    starts: list[tuple[str, float]] = []
+
+    def call(name: str):
+        async def callback() -> dict[str, Any]:
+            starts.append((name, loop.time()))
+            return {}
+        return callback
+
+    await slow.run(call("slow"), quota=quota)
+    waiting = [asyncio.create_task(slow.run(call("slow"), quota=quota))]
+    await asyncio.sleep(0.06)  # the second slow call now waits for its channel only
+    waiting.append(asyncio.create_task(fast.run(call("fast"), quota=quota)))
+    await asyncio.sleep(0.005)
+    waiting.append(asyncio.create_task(fast.run(call("fast"), quota=quota)))
+    await asyncio.sleep(0.005)
+    time.sleep(0.2)  # the event loop stalls past every planned start
+    await asyncio.gather(*waiting)
+    names = [name for name, _ in starts]
+    # The free channel's call is not held behind the slow one, and after the
+    # stall the waiting calls still start one quota interval apart.
+    assert names == ["slow", "fast", "slow", "fast"], starts
+    every_start = [at for _, at in starts]
     assert min(b - a for a, b in zip(every_start, every_start[1:])) >= 0.045, starts
 
 
