@@ -80,7 +80,8 @@ def load_contexts(root, references):
                 for event in snapshot.events:
                     row = event.payload
                     opened, closed = int(row["open_time_ms"]), int(row["close_time_ms"])
-                    if (not (session_bucket_within(calendar, interval, opened, item["start_time_ms"], item["end_time_ms"])
+                    if (not (session_bucket_within(calendar, interval, opened, item["start_time_ms"],
+                                                   item["end_time_ms"], int(manifest["first_open_ms"]))
                              if calendar_buckets
                              else item["start_time_ms"] <= opened and closed <= item["end_time_ms"])
                             or closed != (interval.next_ms(opened) if calendar is None

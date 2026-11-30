@@ -278,6 +278,7 @@ class LocalDatasetService:
             self._report_progress(progress, "building_revision", len(bars), len(bars))
             epoch_hex = self._content_epoch(
                 symbol, interval, bars, excluded_ranges, instrument=instrument, calendar_id=calendar_id,
+                calendar_tail=None if calendar is None else self._calendar_tail(calendar, bars[-1].open_time_ms),
             )
             metadata: dict[str, Any] = {} if instrument is None else {"instrument": instrument}
             if calendar_id is not None:
@@ -1221,6 +1222,15 @@ class LocalDatasetService:
         return {"base_asset": base, "quote_asset": quote, "volume_unit": "base_asset"}
 
     @staticmethod
+    def _calendar_tail(calendar: ExchangeDateCalendar, last_open_ms: int) -> dict[str, str | None]:
+        """The first session after the data, or the end of the known schedule when there is none."""
+        try:
+            following = calendar.next_expected_open(int(last_open_ms), "1d")
+        except ValueError:  # no session left in the known schedule
+            return {"session_after_data": None, "known_through": calendar.known_through.isoformat()}
+        return {"session_after_data": datetime.fromtimestamp(following / 1000, timezone.utc).date().isoformat()}
+
+    @staticmethod
     def _content_epoch(
         symbol: str,
         interval: IntervalSpec,
@@ -1229,6 +1239,7 @@ class LocalDatasetService:
         *,
         instrument: Mapping[str, str] | None = None,
         calendar_id: str | None = None,
+        calendar_tail: Mapping[str, str | None] | None = None,
     ) -> str:
         digest = hashlib.sha256()
         identity = {
@@ -1242,6 +1253,10 @@ class LocalDatasetService:
         # Datasets without a calendar keep the epochs they always had.
         if calendar_id is not None:
             identity["calendar_id"] = calendar_id
+        # D2i: whether the last week or month is final; a newer calendar that settles it
+        # makes a new revision instead of keeping the old answer.
+        if calendar_tail is not None:
+            identity["calendar_tail"] = dict(calendar_tail)
         digest.update(
             json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
         )
@@ -1413,14 +1428,8 @@ class LocalDatasetService:
             }
             if isinstance(calendar, ExchangeDateCalendar):
                 # D2i: whether the last week or month is final rests on this, kept with the revision.
-                try:
-                    following = calendar.next_expected_open(bars[-1].open_time_ms, "1d")
-                except ValueError:  # no session left in the known schedule
-                    following = None
-                receipt["calendar"]["session_after_data"] = (
-                    None if following is None
-                    else datetime.fromtimestamp(following / 1000, timezone.utc).date().isoformat()
-                )
+                receipt["calendar"]["session_after_data"] = self._calendar_tail(
+                    calendar, bars[-1].open_time_ms)["session_after_data"]
         self._write_json(staging / "manifest.json", manifest)
         self._write_json(staging / "quality-report.json", quality)
         self._write_json(staging / "import-receipt.json", receipt)

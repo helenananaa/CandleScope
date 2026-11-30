@@ -37,8 +37,11 @@ def _suspension_in_range(calendar, interval: str, previous_open_ms: int, open_ms
     if in_range is not None:
         missing = [bucket for bucket in calendar.expected_opens(previous_open_ms + 1, open_ms - 1, interval)
                    if in_range(bucket)]
-        return None if not missing else {
-            "first_session_ms": missing[0], "last_session_ms": missing[-1], "sessions": len(missing)}
+        if not missing:
+            return None
+        # Whole weeks or months are missing; the report counts their trading days.
+        sessions = list(calendar.expected_opens(missing[0], calendar.bucket_end_ms(missing[-1], interval) - 1, "1d"))
+        return {"first_session_ms": sessions[0], "last_session_ms": sessions[-1], "sessions": len(sessions)}
     first = calendar.first_expected_open(max(previous_open_ms + 1, start_ms), min(open_ms - 1, end_ms), interval)
     if first is None:
         return None

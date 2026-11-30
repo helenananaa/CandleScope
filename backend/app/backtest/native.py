@@ -234,6 +234,9 @@ class NativeBacktests:
             except LookupError as exc:
                 raise BacktestError("DATA_QUALITY_FAILED", str(exc)) from exc
             calendar_buckets = session_buckets(calendar, interval)
+            if calendar_buckets:
+                first_data_ms = int(self.runtime.local_data.revision_details(
+                    value["dataset_id"], value["data_epoch"])["manifest"]["first_open_ms"])
             for event in snapshot.events:
                 if event.role != "BARS":
                     continue
@@ -243,7 +246,8 @@ class NativeBacktests:
                 if interval is not None and interval.timezone and interval.next_ms(int(bar["open_time_ms"])) - 1 != int(bar["close_time_ms"]):
                     raise BacktestError("DATA_QUALITY_FAILED", "native snapshot has an incorrect calendar close")
                 if not (session_bucket_within(calendar, interval, int(bar["open_time_ms"]),
-                                              value["start_time_ms"], value["end_time_ms"]) if calendar_buckets
+                                              value["start_time_ms"], value["end_time_ms"], first_data_ms)
+                        if calendar_buckets
                         else value["start_time_ms"] <= int(bar["open_time_ms"])
                         and int(bar["close_time_ms"]) <= value["end_time_ms"]):
                     raise BacktestError("DATA_QUALITY_FAILED", "native ranges must contain whole confirmed bars")

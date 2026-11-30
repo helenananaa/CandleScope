@@ -168,8 +168,9 @@ def test_a_weekly_run_crosses_holiday_weeks_and_lists_a_suspended_week(tmp_path:
     traded = [value for value in dates if not "2024-04-15" <= value <= "2024-04-19"]
     preview, record = _run(tmp_path, "1w", traded)
     assert record["state"] == "COMPLETED", record
+    # The report counts the suspended trading days, as for daily runs.
     assert preview["quality"]["suspensions"] == [
-        {"first_session_ms": _ms("2024-04-15"), "last_session_ms": _ms("2024-04-15"), "sessions": 1}]
+        {"first_session_ms": _ms("2024-04-15"), "last_session_ms": _ms("2024-04-19"), "sessions": 5}]
 
 
 def test_a_monthly_run_completes(tmp_path: Path) -> None:
@@ -200,13 +201,15 @@ def test_native_pine_takes_the_weeks_and_months_of_the_dataset_range(tmp_path: P
                 "context": {"symbol": manifest["symbol"], "timeframe": timeframe(interval)}})
             days = [_day(bar["time"] * 1000) for bar in bars]
             assert (days[0], days[-1], len(days)) == (first, last, count), interval
-        # Ending at noon on the last Friday, the last week is not whole, as a daily bar would not be.
-        range_ = {"dataset_id": manifest["dataset_id"], "data_epoch": manifest["data_epoch"],
-                  "start_time_ms": start_ms, "end_time_ms": _ms("2024-06-28") + DAY_MS // 2, "interval": "1w",
-                  "exchange": "local", "market_type": "spot"}
-        snapshot = runtime.preview_snapshot(**range_)
-        with pytest.raises(BacktestError, match="whole confirmed bars"):
-            runtime.native._freeze_with_quality({**range_, "snapshot_hash": snapshot["snapshot_hash"]})
+        # Ending at noon on the last Friday, or starting at noon on the first Tuesday, a week is
+        # not whole, as a daily bar would not be.
+        for start, end in ((start_ms, _ms("2024-06-28") + DAY_MS // 2), (start_ms + DAY_MS // 2, end_ms)):
+            range_ = {"dataset_id": manifest["dataset_id"], "data_epoch": manifest["data_epoch"],
+                      "start_time_ms": start, "end_time_ms": end, "interval": "1w",
+                      "exchange": "local", "market_type": "spot"}
+            snapshot = runtime.preview_snapshot(**range_)
+            with pytest.raises(BacktestError, match="whole confirmed bars"):
+                runtime.native._freeze_with_quality({**range_, "snapshot_hash": snapshot["snapshot_hash"]})
     finally:
         runtime.shutdown()
 
@@ -294,7 +297,7 @@ def test_a_suspended_week_after_a_holiday_monday_is_reported_from_its_first_sess
             exchange="local", market_type="spot"))
         try:
             assert snapshot.quality["suspensions"] == [
-                {"first_session_ms": _ms("2024-06-10"), "last_session_ms": _ms("2024-06-10"), "sessions": 1}]
+                {"first_session_ms": _ms("2024-06-11"), "last_session_ms": _ms("2024-06-14"), "sessions": 4}]
         finally:
             snapshot.close()
     finally:
@@ -321,3 +324,16 @@ def test_pine_requested_data_takes_weekly_contexts_of_the_dataset_range(tmp_path
         assert len(contexts) == 1
     finally:
         runtime.shutdown()
+
+
+def test_the_tail_fact_is_part_of_the_revision_identity(tmp_path: Path, monkeypatch) -> None:
+    service, manifest = _import(tmp_path, _sessions("2024-02-19", "2024-02-21"))
+    path = tmp_path / "bars.csv"
+    options = LocalImportOptions(name="A-share fixture", symbol="SH600000", interval="1d", timezone_name="UTC",
+                                 timestamp_unit="iso", calendar_id=CN, dataset_id=manifest["dataset_id"])
+    # The same file under the same schedule is the same revision.
+    assert service.import_csv(path, options)["data_epoch"] == manifest["data_epoch"]
+    # A schedule that settles the last week differently makes a new one.
+    monkeypatch.setattr(LocalDatasetService, "_calendar_tail",
+                        staticmethod(lambda calendar, last_open_ms: {"session_after_data": "2024-02-26"}))
+    assert service.import_csv(path, options)["data_epoch"] != manifest["data_epoch"]
