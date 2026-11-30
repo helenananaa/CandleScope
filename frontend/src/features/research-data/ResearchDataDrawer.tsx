@@ -124,6 +124,7 @@ function ResearchDataDrawerBody({
           onImport={onImport ?? library.handleImport}
           {...(onMarketTradesImported ? { onMarketTradesImported } : {})}
           onCancelImport={library.cancelImport}
+          onBatchImported={() => library.refresh()}
           management={(
             <ResearchDatasetManagement
               manifest={library.selected}

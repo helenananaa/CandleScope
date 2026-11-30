@@ -1,0 +1,437 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Button, Field, FileDrop, InlineAlert, Input, SegmentedControl, Select, Textarea } from "../../components/ui/index.js";
+import { t } from "../../i18n/index.js";
+import { useLocale } from "../../i18n/useLocale.js";
+import {
+  cancelParquetBatchJob,
+  createParquetBatch,
+  discardParquetBatch,
+  getParquetBatchJob,
+  LocalDataApiError,
+  scanParquetBatch,
+  startParquetBatchImport,
+  uploadParquetBatchFile,
+} from "../local-data/localDataApi.js";
+import {
+  LOCAL_PARQUET_COLUMN_ROLES,
+  type LocalParquetBatchJob,
+  type LocalParquetBatchScan,
+  type LocalParquetColumns,
+} from "../local-data/localDataTypes.js";
+import { CN_A_SHARE_CALENDAR_ID, findLocalImportCalendar, LOCAL_IMPORT_CALENDARS, localCalendarLabel } from "../local-data/localTradingCalendars.js";
+import { formatResearchRows, researchLibraryErrorMessage, waitResearchMs } from "./researchDataFormat.js";
+import {
+  batchTimeSpan,
+  DEFAULT_PARQUET_BATCH_DRAFT,
+  formatBatchBytes,
+  keepParquetBatch,
+  keptParquetBatch,
+  matchBatchSymbols,
+  parquetBatchFiles,
+  type KeptParquetBatch,
+  type ParquetBatchDraft,
+  type ParquetBatchFile,
+} from "./researchParquetBatchModel.js";
+
+type Busy = "uploading" | "scanning" | "importing" | null;
+const REQUIRED_ROLES = new Set(["symbol", "time", "open", "high", "low", "close"]);
+
+function finished(job: LocalParquetBatchJob): boolean {
+  return job.status !== "queued" && job.status !== "running";
+}
+
+/**
+ * ADR-DATA-002 D2j: import a long Parquet table, one dataset per symbol. Files upload into a staged batch,
+ * a scan lists the symbols, and an import job brings in the chosen ones. The batch, the options and a running
+ * job outlive the form (see keptParquetBatch), so closing the drawer does not throw an upload away.
+ */
+export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise<unknown> }) {
+  useLocale();
+  const [initial] = useState(keptParquetBatch);
+  const [files, setFiles] = useState<ParquetBatchFile[]>([]);
+  const [batchId, setBatchId] = useState<string | null>(initial?.batchId ?? null);
+  const [stagedFiles, setStagedFiles] = useState({ count: initial?.files ?? 0, bytes: initial?.bytes ?? 0 });
+  const [scan, setScan] = useState<LocalParquetBatchScan | null>(null);
+  const [columns, setColumns] = useState<LocalParquetColumns | null>(initial?.columns ?? null);
+  const [draft, setDraft] = useState<ParquetBatchDraft>(initial?.draft ?? DEFAULT_PARQUET_BATCH_DRAFT);
+  const [busy, setBusy] = useState<Busy>(initial !== null ? "scanning" : null);
+  const [uploaded, setUploaded] = useState({ current: 0, fraction: 0 });
+  const [job, setJob] = useState<LocalParquetBatchJob | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const folderRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+  const keptRef = useRef<KeptParquetBatch | null>(initial);
+
+  /** Records the batch for a later form; null forgets it. */
+  const keep = (next: KeptParquetBatch | null) => {
+    keptRef.current = next;
+    keepParquetBatch(next);
+  };
+  const update = (patch: Partial<KeptParquetBatch>) => {
+    if (keptRef.current !== null) keep({ ...keptRef.current, ...patch });
+  };
+
+  const watch = async (start: LocalParquetBatchJob) => {
+    let current = start;
+    setJob(current);
+    while (!finished(current)) {
+      await waitResearchMs(500);
+      // A closed form stops watching; the job runs on and the next form picks it up.
+      if (!mountedRef.current) return;
+      current = await getParquetBatchJob(current.job_id);
+      setJob(current);
+    }
+    if (current.status === "failed") setError(current.error?.message ?? t("local.importFailed"));
+    if (keptRef.current?.reported === false) {
+      update({ reported: true });
+      await onImported();
+    }
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const resumed = keptRef.current;
+    if (resumed !== null) {
+      void (async () => {
+        try {
+          const scanned = await scanParquetBatch(resumed.batchId, resumed.columns ?? undefined);
+          if (!mountedRef.current) return;
+          setScan(scanned);
+          setColumns(resumed.columns ?? scanned.mapping);
+          const found = resumed.jobId === null ? null : await getParquetBatchJob(resumed.jobId).catch((reason: unknown) => {
+            // A job the backend no longer lists leaves the batch as it was.
+            if (reason instanceof LocalDataApiError && reason.code === "job_not_found") return null;
+            throw reason;
+          });
+          if (!mountedRef.current) return;
+          if (found === null) {
+            update({ jobId: null, reported: true });
+          } else {
+            setBusy("importing");
+            await watch(found);
+          }
+        } catch (reason) {
+          if (!mountedRef.current) return;
+          // An expired batch is gone from the backend; the form starts over.
+          if (reason instanceof LocalDataApiError && reason.code === "batch_not_found") {
+            keep(null);
+            setBatchId(null);
+            setColumns(null);
+            setStagedFiles({ count: 0, bytes: 0 });
+          } else {
+            setError(researchLibraryErrorMessage(reason));
+          }
+        } finally {
+          if (mountedRef.current) setBusy(null);
+        }
+      })();
+    }
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
+    // Runs once per form; later changes go through keep() and update().
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const set = (patch: Partial<ParquetBatchDraft>) => {
+    const next = { ...draft, ...patch };
+    setDraft(next);
+    update({ draft: next });
+  };
+  const choose = (role: keyof LocalParquetColumns, column: string | null) => {
+    if (columns === null) return;
+    const next = { ...columns, [role]: column };
+    setColumns(next);
+    update({ columns: next });
+  };
+
+  const calendar = findLocalImportCalendar(draft.calendarId);
+  const interval = calendar?.interval ?? draft.interval;
+  const timezone = calendar?.timezone ?? draft.timezone;
+  const symbols = scan?.symbols ?? null;
+  const span = useMemo(() => (symbols ? batchTimeSpan(symbols) : null), [symbols]);
+  const listed = useMemo(
+    () => (symbols && draft.mode === "list" ? matchBatchSymbols(draft.symbolText, symbols) : null),
+    [symbols, draft.mode, draft.symbolText],
+  );
+  const totalBytes = files.reduce((sum, item) => sum + item.file.size, 0);
+  const columnsReady = columns !== null && [...REQUIRED_ROLES].every((role) => columns[role as keyof LocalParquetColumns]);
+  const scannedWith = scan?.mapping;
+  const rescanNeeded = columns !== null && scannedWith !== undefined
+    && (columns.symbol !== scannedWith.symbol || columns.time !== scannedWith.time);
+  const importCount = draft.mode === "all" ? symbols?.length ?? 0 : listed?.symbols.length ?? 0;
+  const summary = job?.batch ?? null;
+
+  const discard = () => {
+    const current = keptRef.current?.batchId ?? batchId;
+    keep(null);
+    setBatchId(null); setScan(null); setColumns(null); setJob(null); setStagedFiles({ count: 0, bytes: 0 });
+    if (current !== null) void discardParquetBatch(current).catch(() => undefined);
+  };
+
+  const pick = (chosen: File[]) => {
+    if (busy !== null) return;
+    discard();
+    const picked = parquetBatchFiles(chosen);
+    setFiles(picked);
+    setError(picked.length === 0 ? t("local.batch.noParquet") : null);
+  };
+
+  const uploadAndScan = async () => {
+    setError(null);
+    setBusy("uploading");
+    setUploaded({ current: 1, fraction: 0 });
+    const controller = new AbortController();
+    abortRef.current = controller;
+    let created: string | null = null;
+    try {
+      created = (await createParquetBatch()).batch_id;
+      setBatchId(created);
+      let sent = 0;
+      for (const [index, item] of files.entries()) {
+        await uploadParquetBatchFile(created, item.file, item.name, {
+          signal: controller.signal,
+          onUploadProgress: (fraction) => setUploaded({
+            current: index + 1, fraction: totalBytes > 0 ? (sent + fraction * item.file.size) / totalBytes : 0,
+          }),
+        });
+        sent += item.file.size;
+        setUploaded({ current: Math.min(index + 2, files.length), fraction: totalBytes > 0 ? sent / totalBytes : 1 });
+      }
+      setBusy("scanning");
+      const scanned = await scanParquetBatch(created, undefined, controller.signal);
+      setScan(scanned);
+      setColumns(scanned.mapping);
+      setStagedFiles({ count: files.length, bytes: totalBytes });
+      keep({
+        batchId: created, files: files.length, bytes: totalBytes, columns: scanned.mapping, draft, jobId: null, reported: true,
+      });
+    } catch (reason) {
+      // A batch that never finished uploading and scanning cannot be resumed, so it goes.
+      if (created !== null) {
+        setBatchId(null);
+        void discardParquetBatch(created).catch(() => undefined);
+      }
+      if (!(reason instanceof DOMException && reason.name === "AbortError")) setError(researchLibraryErrorMessage(reason));
+    } finally {
+      abortRef.current = null;
+      if (mountedRef.current) setBusy(null);
+    }
+  };
+
+  const rescan = async () => {
+    if (batchId === null || columns === null) return;
+    setError(null);
+    setBusy("scanning");
+    try {
+      // The user's column choices stand; the scan only lists the symbols for the chosen symbol and time columns.
+      setScan(await scanParquetBatch(batchId, columns));
+    } catch (reason) {
+      setError(researchLibraryErrorMessage(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const startImport = async () => {
+    if (batchId === null || columns === null) return;
+    setError(null);
+    setBusy("importing");
+    try {
+      const started = await startParquetBatchImport(batchId, {
+        columns,
+        symbols: draft.mode === "all" ? null : listed?.symbols ?? [],
+        ...(draft.startDate ? { start_date: draft.startDate } : {}),
+        ...(draft.endDate ? { end_date: draft.endDate } : {}),
+        interval,
+        timezone,
+        timestamp_unit: draft.timestampUnit,
+        ...(calendar !== null ? { calendar_id: calendar.id } : {}),
+        ...(draft.quoteAsset.trim() ? { quote_asset: draft.quoteAsset.trim() } : {}),
+      });
+      update({ jobId: started.job_id, reported: false });
+      await watch(started);
+    } catch (reason) {
+      setError(researchLibraryErrorMessage(reason));
+    } finally {
+      if (mountedRef.current) setBusy(null);
+    }
+  };
+
+  const cancel = () => {
+    if (busy === "importing" && job !== null) {
+      void cancelParquetBatchJob(job.job_id).then(setJob).catch((reason: unknown) => setError(researchLibraryErrorMessage(reason)));
+    } else {
+      abortRef.current?.abort();
+    }
+  };
+
+  const fileLabel = files.length > 0
+    ? t("local.batch.selected", { count: files.length, size: formatBatchBytes(totalBytes) })
+    : stagedFiles.count > 0
+      ? t("local.batch.selected", { count: stagedFiles.count, size: formatBatchBytes(stagedFiles.bytes) })
+      : t("local.batch.pickFiles");
+
+  return (
+    <section className="research-import-form" data-testid="research-parquet-batch-form">
+      <header className="research-import-head">
+        <h3>{t("local.batch.title")}</h3>
+        <p>{t("local.batch.hint")}</p>
+      </header>
+      <FileDrop compact multiple disabled={busy !== null} label={fileLabel} hint=".parquet" accept=".parquet" onFiles={pick} />
+      <input
+        type="file"
+        multiple
+        hidden
+        data-testid="research-parquet-batch-folder"
+        ref={(node) => { folderRef.current = node; node?.setAttribute("webkitdirectory", ""); }}
+        onChange={(event) => { pick(event.target.files ? [...event.target.files] : []); event.target.value = ""; }}
+      />
+      <Button size="sm" disabled={busy !== null} onClick={() => folderRef.current?.click()}>{t("local.batch.pickFolder")}</Button>
+      {files.length > 0 && batchId === null && (
+        <Button variant="primary" disabled={busy !== null} onClick={() => { void uploadAndScan(); }}>
+          {t("local.batch.upload")}
+        </Button>
+      )}
+      {busy === "uploading" && (
+        <div className="local-import-progress" role="status">
+          <div><span>{t("local.batch.uploading", { current: uploaded.current, count: files.length })}</span><b>{Math.round(uploaded.fraction * 100)}%</b></div>
+          <progress value={uploaded.fraction} />
+          <Button size="sm" variant="ghost" onClick={cancel}>{t("local.cancelImport")}</Button>
+        </div>
+      )}
+      {busy === "scanning" && <p className="research-import-note" role="status">{t("local.batch.scanning")}</p>}
+      {error && <InlineAlert tone="danger">{error}</InlineAlert>}
+
+      {scan !== null && columns !== null && (
+        <>
+          <p className="research-import-note" data-testid="research-parquet-batch-scan">
+            {symbols !== null && span !== null
+              ? t("local.batch.scanned", { symbols: formatResearchRows(symbols.length), rows: formatResearchRows(scan.rows ?? 0), first: span.first ?? "—", last: span.last ?? "—" })
+              : t("local.batch.chooseColumns")}
+            {scan.rows_without_symbol ? ` ${t("local.batch.noSymbol", { count: formatResearchRows(scan.rows_without_symbol) })}` : ""}
+          </p>
+          <div className="research-import-grid">
+            {LOCAL_PARQUET_COLUMN_ROLES.map((role) => (
+              <Field key={role} label={role} required={REQUIRED_ROLES.has(role)}>
+                <Select size="sm" value={columns[role] ?? ""} disabled={busy !== null}
+                  onChange={(event) => choose(role, event.target.value || null)}>
+                  <option value="">—</option>
+                  {scan.columns.map((column) => <option key={column.name} value={column.name}>{column.name} · {column.type}</option>)}
+                </Select>
+              </Field>
+            ))}
+          </div>
+          {rescanNeeded && (
+            <Button size="sm" disabled={busy !== null || !columns.symbol || !columns.time} onClick={() => { void rescan(); }}>
+              {t("local.batch.rescan")}
+            </Button>
+          )}
+          {symbols !== null && !rescanNeeded && (
+            <>
+              <Field label={t("local.batch.symbols")}>
+                <SegmentedControl
+                  label={t("local.batch.symbols")}
+                  size="sm"
+                  value={draft.mode}
+                  onChange={(mode) => set({ mode })}
+                  options={[
+                    { value: "all", label: t("local.batch.allSymbols", { count: formatResearchRows(symbols.length) }) },
+                    { value: "list", label: t("local.batch.listSymbols") },
+                  ]}
+                />
+              </Field>
+              {draft.mode === "list" && (
+                <Field label={t("local.batch.listSymbols")}>
+                  <Textarea rows={3} value={draft.symbolText} placeholder={t("local.batch.listPlaceholder")}
+                    data-testid="research-parquet-batch-symbols"
+                    onChange={(event) => set({ symbolText: event.target.value })} />
+                </Field>
+              )}
+              {listed !== null && draft.symbolText.trim() && (
+                <p className="research-import-note">
+                  {t("local.batch.listMatched", { matched: listed.symbols.length })}
+                  {listed.unknown.length > 0 && ` ${t("local.batch.listUnknown", { list: listed.unknown.slice(0, 10).join(", ") })}`}
+                </p>
+              )}
+              <div className="research-import-grid">
+                <Field label={t("local.calendar")}>
+                  <Select size="sm" value={draft.calendarId} data-testid="research-parquet-batch-calendar" onChange={(event) => set({
+                    calendarId: event.target.value,
+                    ...(event.target.value === CN_A_SHARE_CALENDAR_ID && !draft.quoteAsset.trim() ? { quoteAsset: "CNY" } : {}),
+                  })}>
+                    <option value="">{t("local.calendar.none")}</option>
+                    {LOCAL_IMPORT_CALENDARS.map((item) => <option key={item.id} value={item.id}>{localCalendarLabel(item.id)}</option>)}
+                  </Select>
+                </Field>
+                <Field label={t("local.quoteAsset")}>
+                  <Input size="sm" value={draft.quoteAsset} maxLength={32} onChange={(event) => set({ quoteAsset: event.target.value })} />
+                </Field>
+                <Field label={t("local.interval")} required>
+                  <Input size="sm" value={interval} disabled={calendar !== null} onChange={(event) => set({ interval: event.target.value })} />
+                </Field>
+                <Field label={t("local.timezone")} required>
+                  <Input size="sm" value={timezone} disabled={calendar !== null} onChange={(event) => set({ timezone: event.target.value })} />
+                </Field>
+                <Field label={t("local.timeFormat")}>
+                  <Select size="sm" value={draft.timestampUnit}
+                    onChange={(event) => set({ timestampUnit: event.target.value as ParquetBatchDraft["timestampUnit"] })}>
+                    <option value="auto">{t("local.autoDetect")}</option>
+                    <option value="s">{t("local.unixS")}</option>
+                    <option value="ms">{t("local.unixMs")}</option>
+                    <option value="iso">{t("local.iso")}</option>
+                  </Select>
+                </Field>
+                <Field label={t("local.batch.from")}>
+                  <Input size="sm" type="date" value={draft.startDate} data-testid="research-parquet-batch-from"
+                    onChange={(event) => set({ startDate: event.target.value })} />
+                </Field>
+                <Field label={t("local.batch.to")}>
+                  <Input size="sm" type="date" value={draft.endDate} onChange={(event) => set({ endDate: event.target.value })} />
+                </Field>
+              </div>
+              <p className="research-import-note">{t("local.batch.optionsHint")}</p>
+              <Button variant="primary" data-testid="research-parquet-batch-import"
+                disabled={busy !== null || !columnsReady || importCount === 0}
+                onClick={() => { void startImport(); }}>
+                {t("local.batch.importBtn", { count: formatResearchRows(importCount) })}
+              </Button>
+            </>
+          )}
+        </>
+      )}
+
+      {summary !== null && (
+        <div className="local-import-progress" role="status" data-testid="research-parquet-batch-progress">
+          <div>
+            <span>{t("local.batch.progress", { done: formatResearchRows(summary.processed), count: formatResearchRows(summary.symbols) })}</span>
+            <b>{t("local.rows", { count: formatResearchRows(summary.rows) })}</b>
+          </div>
+          <progress value={summary.symbols > 0 ? summary.processed / summary.symbols : 0} />
+          {busy === "importing" && <Button size="sm" variant="ghost" onClick={cancel}>{t("local.cancelImport")}</Button>}
+        </div>
+      )}
+      {summary !== null && job !== null && finished(job) && (
+        <InlineAlert tone={summary.failed > 0 || summary.cancelled ? "warning" : "success"}
+          title={summary.cancelled ? t("local.batch.cancelled", { count: formatResearchRows(summary.processed) }) : undefined}>
+          <span data-testid="research-parquet-batch-result">{t("local.batch.result", {
+            created: summary.created, revised: summary.revised, unchanged: summary.unchanged, empty: summary.empty, failed: summary.failed,
+          })}</span>
+          {summary.failures.length > 0 && (
+            <ul className="local-analysis-csv-rejected">
+              {summary.failures.slice(0, 20).map((failure) => <li key={failure.symbol}>{failure.symbol}: {failure.message}</li>)}
+            </ul>
+          )}
+        </InlineAlert>
+      )}
+      {batchId !== null && busy === null && scan !== null && (
+        <p className="research-import-note">
+          {t("local.batch.kept")}{" "}
+          <Button size="sm" variant="ghost" onClick={() => { discard(); setFiles([]); }}>{t("local.batch.discard")}</Button>
+        </p>
+      )}
+    </section>
+  );
+}

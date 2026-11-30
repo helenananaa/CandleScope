@@ -80,6 +80,67 @@ export interface LocalImportJob {
   cancel_requested: boolean;
 }
 
+/** ADR-DATA-002 D2j: the column roles of a long Parquet table. */
+export const LOCAL_PARQUET_COLUMN_ROLES = ["symbol", "time", "open", "high", "low", "close", "volume", "quote_volume"] as const;
+export type LocalParquetColumnRole = typeof LOCAL_PARQUET_COLUMN_ROLES[number];
+export type LocalParquetColumns = Record<LocalParquetColumnRole, string | null>;
+
+export interface LocalParquetBatch {
+  batch_id: string;
+  files: number;
+  bytes: number;
+}
+
+export interface LocalParquetBatchSymbol {
+  symbol: string;
+  rows: number;
+  first: string | null;
+  last: string | null;
+}
+
+export interface LocalParquetBatchScan {
+  files: number;
+  bytes: number;
+  columns: { name: string; type: string }[];
+  suggested: LocalParquetColumns;
+  mapping: LocalParquetColumns;
+  /** Null until symbol and time columns are chosen. */
+  symbols: LocalParquetBatchSymbol[] | null;
+  rows: number | null;
+  rows_without_symbol: number | null;
+}
+
+export interface LocalParquetBatchImportInput {
+  columns: LocalParquetColumns;
+  /** Null imports every symbol in the files. */
+  symbols: string[] | null;
+  start_date?: string;
+  end_date?: string;
+  interval: string;
+  timezone: string;
+  timestamp_unit: "auto" | "s" | "ms" | "iso";
+  calendar_id?: string;
+  quote_asset?: string;
+}
+
+export interface LocalParquetBatchSummary {
+  symbols: number;
+  processed: number;
+  rows: number;
+  created: number;
+  revised: number;
+  unchanged: number;
+  empty: number;
+  failed: number;
+  failures: { symbol: string; code: string; message: string }[];
+  cancelled: boolean;
+}
+
+export interface LocalParquetBatchJob extends Omit<LocalImportJob, "kind"> {
+  kind: "parquet_batch_import";
+  batch: LocalParquetBatchSummary | null;
+}
+
 export interface LocalDatasetRevision extends LocalDatasetManifest {
   current: boolean;
   quality_status: string;

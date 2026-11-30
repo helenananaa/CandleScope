@@ -1,0 +1,100 @@
+/** ADR-DATA-002 D2j: choosing files and symbols for a batch Parquet import. */
+import { eventSymbolKey } from "../local-data/localAnalysisCsv.js";
+import type { LocalParquetBatchSymbol, LocalParquetColumns } from "../local-data/localDataTypes.js";
+
+export interface ParquetBatchFile {
+  file: File;
+  /** The path inside the chosen folder, or the file name. */
+  name: string;
+}
+
+/** The chosen .parquet files in path order; a folder pick brings its other files along, which are left out. */
+export function parquetBatchFiles(files: readonly File[]): ParquetBatchFile[] {
+  return files
+    .map((file) => ({ file, name: file.webkitRelativePath || file.name }))
+    .filter(({ name }) => /\.parquet$/i.test(name))
+    .sort((left, right) => left.name.localeCompare(right.name));
+}
+
+/**
+ * The scanned symbols a pasted list names, matched as event files match symbols: case is ignored and an
+ * A-share code may put its exchange first or last (600519.SH finds sh600519).
+ */
+export function matchBatchSymbols(text: string, symbols: readonly LocalParquetBatchSymbol[]): {
+  symbols: string[];
+  unknown: string[];
+} {
+  const byKey = new Map(symbols.map((item) => [eventSymbolKey(item.symbol), item.symbol]));
+  const found = new Set<string>();
+  const unknown: string[] = [];
+  for (const entry of text.split(/[\s,;，；、]+/)) {
+    if (!entry) continue;
+    const symbol = byKey.get(eventSymbolKey(entry));
+    if (symbol === undefined) unknown.push(entry);
+    else found.add(symbol);
+  }
+  return { symbols: [...found].sort(), unknown };
+}
+
+/** The first and last times across the scanned symbols, as the scan reports them. */
+export function batchTimeSpan(symbols: readonly LocalParquetBatchSymbol[]): { first: string | null; last: string | null } {
+  let first: string | null = null;
+  let last: string | null = null;
+  for (const item of symbols) {
+    if (item.first !== null && (first === null || item.first < first)) first = item.first;
+    if (item.last !== null && (last === null || item.last > last)) last = item.last;
+  }
+  return { first, last };
+}
+
+export function formatBatchBytes(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+}
+
+/** What the form asks for besides the columns; one set applies to every symbol. */
+export interface ParquetBatchDraft {
+  mode: "all" | "list";
+  symbolText: string;
+  startDate: string;
+  endDate: string;
+  calendarId: string;
+  quoteAsset: string;
+  interval: string;
+  timezone: string;
+  timestampUnit: "auto" | "s" | "ms" | "iso";
+}
+
+export const DEFAULT_PARQUET_BATCH_DRAFT: ParquetBatchDraft = {
+  mode: "all", symbolText: "", startDate: "", endDate: "", calendarId: "", quoteAsset: "",
+  interval: "1d", timezone: "UTC", timestampUnit: "auto",
+};
+
+/** An uploaded batch the page keeps while the library drawer is closed or redrawn. */
+export interface KeptParquetBatch {
+  batchId: string;
+  files: number;
+  bytes: number;
+  columns: LocalParquetColumns | null;
+  draft: ParquetBatchDraft;
+  /** The latest import job; its result stays on show until the batch is discarded or replaced. */
+  jobId: string | null;
+  /** Whether the library has been refreshed for that job's datasets. */
+  reported: boolean;
+}
+
+let kept: KeptParquetBatch | null = null;
+
+/**
+ * The page's uploaded batch. The library drawer unmounts when it closes and when the page swaps layouts (an
+ * import into an empty library does), so the form keeps its batch here instead of discarding it; the backend
+ * still drops an idle batch after an hour.
+ */
+export function keptParquetBatch(): KeptParquetBatch | null {
+  return kept;
+}
+
+export function keepParquetBatch(next: KeptParquetBatch | null): void {
+  kept = next;
+}

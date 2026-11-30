@@ -1,0 +1,46 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { batchTimeSpan, formatBatchBytes, matchBatchSymbols, parquetBatchFiles } from "../researchParquetBatchModel.js";
+
+function file(name: string, path = ""): File {
+  const item = new File(["x"], name);
+  if (path) Object.defineProperty(item, "webkitRelativePath", { value: path });
+  return item;
+}
+
+test("a folder pick keeps only .parquet files, by path", () => {
+  const picked = parquetBatchFiles([
+    file("part-000.parquet", "daily/year=2001/part-000.parquet"),
+    file("README.md", "daily/README.md"),
+    file("part-000.parquet", "daily/year=1999/part-000.parquet"),
+    file("PART.PARQUET"),
+  ]);
+  assert.deepEqual(picked.map((item) => item.name), [
+    "daily/year=1999/part-000.parquet", "daily/year=2001/part-000.parquet", "PART.PARQUET",
+  ]);
+});
+
+test("a pasted list matches scanned symbols the way event files do", () => {
+  const symbols = ["sh600519", "sz000001", "BTCUSDT"].map((symbol) => ({ symbol, rows: 1, first: null, last: null }));
+  const matched = matchBatchSymbols("600519.SH, SZ000001；sz000001\nbtcusdt BTC-USDT 300750.SZ", symbols);
+  assert.deepEqual(matched.symbols, ["BTCUSDT", "sh600519", "sz000001"]);
+  assert.deepEqual(matched.unknown, ["BTC-USDT", "300750.SZ"]);
+  assert.deepEqual(matchBatchSymbols("  ", symbols), { symbols: [], unknown: [] });
+});
+
+test("the time span covers every symbol and skips missing times", () => {
+  assert.deepEqual(batchTimeSpan([
+    { symbol: "a", rows: 1, first: "2001-01-02", last: "2020-12-31" },
+    { symbol: "b", rows: 0, first: null, last: null },
+    { symbol: "c", rows: 1, first: "1993-05-03", last: "2026-11-20" },
+  ]), { first: "1993-05-03", last: "2026-11-20" });
+  assert.deepEqual(batchTimeSpan([]), { first: null, last: null });
+});
+
+test("batch sizes read in KB, MB and GB", () => {
+  assert.equal(formatBatchBytes(10), "1 KB");
+  assert.equal(formatBatchBytes(440 * 1024), "440 KB");
+  assert.equal(formatBatchBytes(1.5 * 1024 * 1024), "1.5 MB");
+  assert.equal(formatBatchBytes(2.25 * 1024 ** 3), "2.25 GB");
+});
