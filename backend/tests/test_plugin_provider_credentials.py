@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
 
+import httpx
 import pytest
 from candlescope_plugin_sdk.platform_v2 import (
     ActivationRequest,
@@ -33,6 +34,8 @@ from candlescope_plugin_sdk.platform_v2.examples.mock_fx_provider import (
     mock_fx_provider_manifest,
 )
 
+from fastapi import FastAPI
+
 from app.data_engine.ingestion import IngestionConfig, MarketDataIngress
 from app.data_engine.ingestion.models import SessionHealth, StreamDescriptor, StreamType, TransportRequest
 from app.data_engine.series_identity import KlineSeriesIdentity
@@ -42,6 +45,7 @@ from app.data_sources.registry import plugin_sources, provider_sources
 from app.exchanges import get_exchange_registry
 from app.host_credentials import CredentialVaultError
 from app.plugin_core_v2 import CorePluginError
+from app.plugin_core_v2.api import create_core_plugin_router
 from app.plugin_core_v2.contracts import core_contributions
 from app.plugin_core_v2.errors import core_error
 from app.plugin_core_v2.runtime import CorePluginPlatform
@@ -64,6 +68,7 @@ from app.plugin_security_v2.audit import AuditLog
 from app.plugin_security_v2.capabilities import CapabilityHandleAuthority, CapabilityLease
 from app.plugin_security_v2.errors import PlatformSecurityError
 from app.plugin_security_v2.grants import GRANT_STORE_FILE_NAME, GrantStore
+from app.plugin_security_v2.management import LocalManagementGuard
 from tests.plugin_platform_bundle_testkit import (
     KEYED_FX_PROVIDER_MANIFEST,
     build_mock_exchange_provider_bundle,
@@ -1776,6 +1781,69 @@ async def test_an_installed_provider_reads_history_with_the_users_key(tmp_path: 
     }
     assert decisions == {"network.connect": "granted", "secrets.use": "revoked"}
     assert credentials_module.saved_secret(SOURCE, "apiKey") == KEY
+
+
+@pytest.mark.parametrize("fails", [False, True])
+@_async_test
+async def test_uninstall_closes_provider_streams_before_revoking_the_key(
+    tmp_path: Path, fails: bool
+) -> None:
+    installer = _keyed_installer(tmp_path)
+    assert installer.enable(PLUGIN).state == "active"
+    root = tmp_path / "managed"
+    platform = CorePluginPlatform(
+        root=root, host_name="CandleScope", host_version="0.4.0",
+        network_resolver=lambda host, port: (PUBLIC_IP,),
+        network_transport=_Transport(PinnedHttpResponse(200, (), b"{}")),
+    )
+    await platform.start()
+    registry = get_exchange_registry()
+    seen: list[str] = []
+    clear = platform.providers.clear_plugin
+
+    async def recording(plugin_id: str, *, reason: str) -> None:
+        if platform.providers.registered_exchanges():
+            # A stream close sent now may need the key: is it still approved?
+            seen.append(_decisions(installer)["secrets.use"])
+        await clear(plugin_id, reason=reason)
+
+    platform.providers.clear_plugin = recording  # type: ignore[method-assign]
+    if fails:
+        def broken(plugin_id: str) -> None:
+            raise RuntimeError("registry write failed")
+
+        platform.installer.uninstall = broken  # type: ignore[method-assign]
+    guard = LocalManagementGuard(
+        ("http://127.0.0.1:5173",),
+        session_token="d6b-session-token-0123456789abcdef",
+        csrf_token="d6b-csrf-token-0123456789abcdefghi",
+    )
+    app = FastAPI()
+    app.state.plugin_platform_v2 = platform
+    app.state.plugin_platform_v2_management_guard = guard
+    app.include_router(create_core_plugin_router())
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 43209)),
+            base_url="http://127.0.0.1",
+        ) as client:
+            response = await client.post(
+                f"/api/v2/plugins/manage/{PLUGIN}/uninstall",
+                headers=guard.trusted_headers(user_action="uninstall-keyed"),
+            )
+        assert seen == ["granted"]
+        if fails:
+            assert response.status_code >= 400
+            # The plugin is still installed: its provider is back.
+            assert platform.providers.registered_exchanges() == ("keyed-fx",)
+            assert _decisions(installer)["secrets.use"] == "granted"
+        else:
+            assert response.status_code == 200
+            assert platform.providers.registered_exchanges() == ()
+            assert _decisions(installer)["secrets.use"] == "revoked"
+    finally:
+        await platform.stop()
+        registry.unregister("keyed-fx")
 
 
 def _keyed_installer(tmp_path: Path) -> PlatformPluginInstaller:

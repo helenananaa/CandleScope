@@ -1664,9 +1664,16 @@ def create_core_plugin_router() -> APIRouter:
                     reason="plugin-uninstall",
                     trace_id=f"management-{action}",
                 )
-                result = await asyncio.to_thread(
-                    platform.installer.uninstall, plugin_id
-                )
+                # Uninstalling revokes secrets.use: close the provider streams
+                # first, while their closes may still use the plugin's keys.
+                await platform.remove_providers(plugin_id, reason="plugin-uninstall")
+                try:
+                    result = await asyncio.to_thread(
+                        platform.installer.uninstall, plugin_id
+                    )
+                except BaseException:
+                    await platform.reconcile_plugin(plugin_id)  # puts them back
+                    raise
                 await platform.reconcile_plugin(plugin_id)
                 return {"stateChange": result.to_wire()}
         except Exception as exc:

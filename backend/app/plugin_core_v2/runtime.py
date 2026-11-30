@@ -1837,6 +1837,13 @@ class CorePluginPlatform:
     async def export_live_audit(self) -> dict[str, Any]:
         return await self.live_broker.export_audit()
 
+    async def remove_providers(self, plugin_id: str, *, reason: str) -> None:
+        """Tear the plugin's providers down now, while its grants still hold:
+        their stream closes may send requests that need its keys. Reconciling
+        the plugin afterwards registers them again if it is still active."""
+        async with self._reconcile_lock:
+            await self.providers.clear_plugin(plugin_id, reason=reason)
+
     async def reconcile_plugin(self, plugin_id: str) -> None:
         async with self._reconcile_lock:
             await self.jobs.unregister_plugin(plugin_id)
