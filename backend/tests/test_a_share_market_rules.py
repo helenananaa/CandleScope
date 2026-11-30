@@ -149,6 +149,7 @@ def test_the_preset_follows_the_dataset_calendar() -> None:
     preset = quick_preset_for_dataset("spot", CN_A_SHARE_DAILY_CALENDAR_ID, None, "SH600519")
     assert (preset["id"], preset["market_rules"], preset["fee_bps"]) == ("CN_A_SHARE_STANDARD_V1", "CN_A_SHARE_V1", "2.5")
     assert quick_preset_for_dataset("spot", CN_A_SHARE_DAILY_CALENDAR_ID, "CNY", "SH600519")["id"] == "CN_A_SHARE_STANDARD_V1"
+    assert quick_preset_for_dataset("spot", CN_A_SHARE_DAILY_CALENDAR_ID, "CNY", "SZ302132")["id"] == "CN_A_SHARE_STANDARD_V1"
     # Data priced in another currency, and funds, bonds or indices on the calendar, keep the market type's preset.
     for quote, symbol in (("USD", "SH600519"), (None, "SH510300"), (None, "sh000001"), (None, "Moutai")):
         assert quick_preset_for_dataset("spot", CN_A_SHARE_DAILY_CALENDAR_ID, quote, symbol)["id"] == "CRYPTO_SPOT_STANDARD_V1"
@@ -356,8 +357,8 @@ def test_run_comparisons_tell_market_rules_apart() -> None:
 
 def test_the_listing_board_sets_the_buy_quantities() -> None:
     assert [listing_board(symbol) for symbol in ("SH600519", "600519.SH", "sz300750", "sz000001", "002594",
-                                                 "SH688981", "sh689009", "bj830799", "920118", "430047")] == [
-        "MAIN", "MAIN", "MAIN", "MAIN", "MAIN", "STAR", "STAR", "BEIJING", "BEIJING", "BEIJING"]
+                                                 "sz302132", "SH688981", "sh689009", "bj830799", "920118", "430047")] == [
+        "MAIN", "MAIN", "MAIN", "MAIN", "MAIN", "MAIN", "STAR", "STAR", "BEIJING", "BEIJING", "BEIJING"]
     # Funds, bonds, indices and names without a code are not stocks; 000001 alone may be the Shanghai index.
     assert [listing_board(symbol) for symbol in ("SH510300", "159915", "sh000001", "000001", "SZ600519",
                                                  "sh113050", "Moutai")] == [None] * 7

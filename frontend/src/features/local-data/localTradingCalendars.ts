@@ -13,7 +13,7 @@ export const CN_A_SHARE_RULES_START_MS = Date.UTC(1991, 9, 10);
 // Shanghai indices also use 000 codes (000001 is the composite), so 000 stocks need the SZ marker.
 const A_SHARE_STOCK_CODES: ReadonlyArray<readonly [string, readonly string[]]> = [
   ["SH", ["600", "601", "603", "605", "688", "689"]],
-  ["SZ", ["001", "002", "003", "300", "301"]],
+  ["SZ", ["001", "002", "003", "300", "301", "302"]],
   ["BJ", ["43", "83", "87", "920"]],
 ];
 
