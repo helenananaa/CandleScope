@@ -144,4 +144,12 @@ test("rows for one dataset are resolved in backend-sized batches, not refused be
 test("a code column is not guessed as the symbol", () => {
   assert.equal(suggestEventCsvMapping(["time", "code"]).symbol, null);
   assert.equal(suggestEventCsvMapping(["time", "ts_code"]).symbol, "ts_code");
+  assert.equal(suggestEventCsvMapping(["日期", "代码", "股票代码"]).symbol, "股票代码");
+  assert.equal(suggestEventCsvMapping(["日期", "代码"]).symbol, null);
+});
+
+test("an event time column wins over a date-only column", () => {
+  assert.equal(suggestEventCsvMapping(["trade_date", "event_time"]).time, "event_time");
+  assert.equal(suggestEventCsvMapping(["交易日期", "时间"]).time, "时间");
+  assert.equal(suggestEventCsvMapping(["trade_date", "score"]).time, "trade_date");
 });

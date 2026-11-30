@@ -64,9 +64,10 @@ export interface PreparedEventCsv {
 }
 
 const HEADER_ALIASES: Readonly<Record<keyof EventCsvMapping, readonly string[]>> = {
-  time: ["time", "timestamp", "datetime", "date", "trade_date", "event_time", "时间", "日期", "交易日期", "开单时间"],
-  // "code" alone is often metadata (an event code), so it is not taken as a symbol.
-  symbol: ["symbol", "ticker", "ts_code", "代码", "股票代码", "证券代码", "品种"],
+  // Date-only headers come last, so a file that also has an event time keeps its intraday time.
+  time: ["time", "timestamp", "datetime", "date", "event_time", "时间", "开单时间", "trade_date", "日期", "交易日期"],
+  // "code" and "代码" alone are often metadata (an event code), so they are not taken as a symbol.
+  symbol: ["symbol", "ticker", "ts_code", "股票代码", "证券代码", "品种"],
   price: ["price", "entry_price", "open_price", "成交价", "价格", "开仓价"],
   kind: ["kind", "type", "event", "event_type", "类型", "事件类型"],
   label: ["label", "title", "name", "标题", "名称", "信号"],
