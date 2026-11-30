@@ -385,6 +385,7 @@ def test_a_cancelled_request_still_runs_its_queued_change(tmp_path, monkeypatch,
                 assert owner._next_turn == 1  # admitted, its job queued behind the busy worker
                 request.cancel()
                 await asyncio.gather(request, return_exceptions=True)
+                request = None  # its traceback would keep the route's frames alive
             busy.set()
             await blocker
             for _ in range(500):
@@ -394,6 +395,12 @@ def test_a_cancelled_request_still_runs_its_queued_change(tmp_path, monkeypatch,
             # The queued save still ran, so its turn passed and later changes are not stuck.
             assert owner.status()["changing"] is False
             assert owner.secret("twelvedata", "apiKey") == (None if fails else KEY)
+            # Let the detached job finish (waiting does not retrieve its result),
+            # then let go of it: an unretrieved failure is reported when collected.
+            others = {task for task in asyncio.all_tasks() if task is not asyncio.current_task()}
+            if others:
+                await asyncio.wait(others, timeout=5)
+            others = set()
             gc.collect()
             await asyncio.sleep(0)
             assert unhandled == []  # a failure after the request is gone is still retrieved
