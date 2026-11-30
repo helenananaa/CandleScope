@@ -8,8 +8,9 @@ import { LocalMcpHost } from "./local-mcp-host.mjs";
 import { WorkflowControlHost } from "./workflow-control-host.mjs";
 import { DESKTOP_IPC } from "./ipc-contract.mjs";
 import { MCP_TOOLS } from "./local-mcp-server.mjs";
+import { ControlCaptureGuard } from "./control-capture-guard.mjs";
 
-async function fixture(t) {
+async function fixture(t, captureGuard) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "candlescope-workflow-"));
   const contents = new EventEmitter(), window = new EventEmitter();
   window.webContents = contents; window.isDestroyed = () => false;
@@ -18,7 +19,7 @@ async function fixture(t) {
   const manager = { windows: new Map([["main-window", window]]), options: {},
     windowIdForContents: (sender) => sender === contents ? "main-window" : null };
   const workflow = new WorkflowControlHost({ manager, channels: DESKTOP_IPC, directory,
-    adapter: new URL("./control-service.mjs", import.meta.url).pathname, executable: process.execPath });
+    adapter: new URL("./control-service.mjs", import.meta.url).pathname, executable: process.execPath, captureGuard });
   const host = new LocalMcpHost({ workflow });
   t.after(async () => { await host.close(); assert.ok(directory.startsWith(path.join(os.tmpdir(), "candlescope-workflow-"))); await rm(directory, { recursive: true, force: true }); });
   workflow.ready("main-window");
@@ -82,4 +83,15 @@ test("failed workflow startup leaves both transports off and changes remain seri
   const results = await Promise.all([host.setMode("control"), host.setMode("off")]);
   assert.equal(results.at(-1).mode, "off");
   await assert.rejects(host.setMode("read", "yes"), /INVALID_CONTROL_MODE/);
+});
+
+test("every workflow grant checks the one capture guard the renderer reports to", async (t) => {
+  const captureGuard = new ControlCaptureGuard();
+  const { host, workflow } = await fixture(t, captureGuard);
+  captureGuard.report("main-window", true);
+  for (const mode of ["read", "control"]) {
+    await host.setMode(mode, true);
+    assert.equal(workflow.service.captureGuard, captureGuard);
+    await assert.rejects(workflow.service.call("chart.capture", { windowId: "main-window" }), { code: "CAPTURE_BLOCKED_SETTINGS" });
+  }
 });

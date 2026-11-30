@@ -3,6 +3,7 @@ import { Badge, InlineAlert } from "../../components/ui/Display.js";
 import { EmptyState } from "../../components/ui/EmptyState.js";
 import { Checkbox, Field, Select, Textarea } from "../../components/ui/Field.js";
 import { Icon } from "../../components/icons/Icon.js";
+import { useCaptureGuardedReveal } from "../app-control/captureGuard.js";
 import { useEffect, useState } from "react";
 import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
@@ -18,7 +19,8 @@ export default function AiControlSettingsPanel() {
   const [grant, setGrant] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [showConfiguration, setShowConfiguration] = useState(false);
+  // The configuration holds the bearer token: desktop captures of this window are refused while it is shown.
+  const [showConfiguration, setShowConfiguration] = useCaptureGuardedReveal(() => setError(t("aiControl.failed")));
   const [workflows, setWorkflows] = useState(false);
   const [format, setFormat] = useState<"json" | "toml">("json");
   const [workflowCopied, setWorkflowCopied] = useState(false);
