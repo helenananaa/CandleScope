@@ -166,6 +166,13 @@ class ProviderStreamSession:
             except asyncio.CancelledError:
                 break
             except Exception as exc:
+                if self._refused is not None:
+                    # The provider is being removed: not a feed failure, so no
+                    # retry and no health change that starts an HTTP fallback.
+                    logger.info(
+                        "Provider stream stopped (%s): %s", self._descriptor.key, exc
+                    )
+                    break
                 self._metrics.inc("stream_failures")
                 self._metrics.mark("last_failure_at")
                 self._consecutive_failures += 1

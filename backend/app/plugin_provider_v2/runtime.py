@@ -89,7 +89,7 @@ _CLOCK_TICK = time.get_clock_info("monotonic").resolution
 
 
 class _ProviderRemoved(ValueError):
-    """A stream open reached a provider that is being removed."""
+    """A call other than ``stream.close`` reached a provider being removed."""
 
     def __init__(self) -> None:
         super().__init__("provider is being removed")
@@ -428,7 +428,8 @@ class ProviderExchangePlugin:
             raw = await self._symbol_gate.run(
                 lambda payload=payload: self._invoke_checked(
                     self._symbol_contribution, payload, timeout=30.0
-                )
+                ),
+                ready=self._refuse_if_retired,
             )
             page = validate_provider_symbols_page(
                 raw,
@@ -630,19 +631,9 @@ class ProviderExchangePlugin:
                 nonlocal sent
                 sent = True
 
-            def ready() -> None:
-                if self._retired:
-                    # Retired while the open waited for its turn: a stream opened
-                    # now might never be closed.
-                    raise _ProviderRemoved()
-
             try:
                 result = await self._invoke_market(
-                    channel,
-                    payload,
-                    market_type=descriptor.market_type,
-                    on_send=on_send,
-                    ready=ready if operation == "stream.open" else None,
+                    channel, payload, market_type=descriptor.market_type, on_send=on_send
                 )
                 if operation == "stream.close":
                     # Any valid reply means the stream is gone: `closed` is false
@@ -741,7 +732,6 @@ class ProviderExchangePlugin:
         timeout: float | None = None,
         market_type: str | None = None,
         on_send: Callable[[], None] | None = None,
-        ready: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         selected_market = market_type or payload.get("descriptor", {}).get(
             "marketType", channel["marketTypes"][0]
@@ -757,10 +747,22 @@ class ProviderExchangePlugin:
                 self._market_contribution, payload, timeout=effective_timeout
             )
 
-        charged = payload.get("operation") in {"history.read", "stream.open"}
+        operation = payload.get("operation")
+        charged = operation in {"history.read", "stream.open"}
         return await gate.run(
-            dispatch, quota=self._quota if charged else None, ready=ready
+            dispatch,
+            quota=self._quota if charged else None,
+            # Checked when the call is handed its turn, so a call that waited
+            # while removal started is refused before it charges either clock.
+            ready=None if operation == "stream.close" else self._refuse_if_retired,
         )
+
+    def _refuse_if_retired(self) -> None:
+        """Once removal starts the Host sends the provider only stream closes:
+        a stream opened now might never be closed, and nothing else needs the
+        plugin's keys."""
+        if self._retired:
+            raise _ProviderRemoved()
 
     async def _invoke_checked(
         self, contribution: Any, payload: dict[str, Any], *, timeout: float

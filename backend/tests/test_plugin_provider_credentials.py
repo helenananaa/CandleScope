@@ -34,7 +34,7 @@ from candlescope_plugin_sdk.platform_v2.examples.mock_fx_provider import (
 )
 
 from app.data_engine.ingestion import IngestionConfig, MarketDataIngress
-from app.data_engine.ingestion.models import StreamDescriptor, StreamType, TransportRequest
+from app.data_engine.ingestion.models import SessionHealth, StreamDescriptor, StreamType, TransportRequest
 from app.data_engine.series_identity import KlineSeriesIdentity
 from app.data_sources import credentials as credentials_module
 from app.data_sources.credentials import DataSourceCredentialError, DataSourceCredentials
@@ -642,10 +642,10 @@ async def test_keys_stay_usable_while_the_plugin_closes_its_streams() -> None:
 async def test_a_cancelled_caller_leaves_the_teardown_running() -> None:
     runtime = PluginProviderRuntime(invoke=_never)
     registry = get_exchange_registry()
+    stuck = asyncio.Event()
     try:
         runtime.register_plugin(_contributions())
         [provider] = runtime._plugins[PLUGIN]
-        stuck = asyncio.Event()
         shutdown = provider.shutdown
 
         async def slow(reason: str) -> None:
@@ -668,6 +668,7 @@ async def test_a_cancelled_caller_leaves_the_teardown_running() -> None:
         with pytest.raises(KeyError):
             registry.get_plugin("keyed-fx")
     finally:
+        stuck.set()
         await runtime.stop()
         registry.unregister("keyed-fx")
 
@@ -769,16 +770,81 @@ async def test_a_session_made_before_removal_refuses_to_start() -> None:
 
 
 @_async_test
+async def test_a_provider_being_removed_is_sent_only_stream_closes() -> None:
+    sidecar = _FxSidecar()
+    runtime = PluginProviderRuntime(invoke=sidecar.invoke)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(core_contributions(
+            PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=2))))
+        provider = registry.get_plugin("mock-fx")
+        provider.retire()
+        with pytest.raises(ValueError, match="being removed"):
+            await provider.fetch_history(TransportRequest(
+                descriptor=_fx_descriptor("EURUSD", "mock-ecn"), limit=2,
+                start_ms=MONDAY_MS, end_ms=MONDAY_MS + MINUTE_MS))
+        with pytest.raises(ValueError, match="being removed"):
+            await provider.list_symbols("forex")
+        assert sidecar.calls == []  # nothing that could use the plugin's keys
+    finally:
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
+async def test_a_running_stream_stops_quietly_when_removal_starts() -> None:
+    sidecar = _FxSidecar()
+    polling, go = asyncio.Event(), asyncio.Event()
+
+    async def invoke(contribution: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["operation"] == "stream.poll" and not polling.is_set():
+            polling.set()
+            await go.wait()  # the first poll is in flight when removal starts
+        return await sidecar.invoke(contribution, payload)
+
+    runtime = PluginProviderRuntime(invoke=invoke)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(core_contributions(
+            PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=2))))
+        provider = registry.get_plugin("mock-fx")
+        # One counted failure would report the session unhealthy.
+        config = IngestionConfig(proxy_mode="none", ws_consecutive_failure_threshold=1)
+        session = provider.create_stream_session(config, _fx_descriptor("EURUSD", "mock-ecn"))
+        healths: list[SessionHealth] = []
+
+        async def observed(health: SessionHealth, reason: str) -> None:
+            healths.append(health)
+
+        session.on_health_change(observed)
+        await session.start()
+        await asyncio.wait_for(polling.wait(), timeout=5)
+        provider.retire()
+        go.set()
+        await asyncio.wait_for(asyncio.shield(session._task), timeout=5)
+        # The next poll was refused: the session closed its stream and stopped
+        # without a health change that would start an HTTP fallback.
+        assert SessionHealth.UNHEALTHY not in healths
+        assert healths[-1] == SessionHealth.CONNECTED
+        calls = [name for name, _ in sidecar.calls]
+        assert calls.count("stream.poll") == 1 and calls.count("stream.close") == 1
+    finally:
+        go.set()
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
 async def test_no_realtime_stream_opens_while_a_provider_is_removed() -> None:
     sidecar = _FxSidecar()
     runtime = PluginProviderRuntime(invoke=sidecar.invoke)
     registry = get_exchange_registry()
     ingress = MarketDataIngress(IngestionConfig(proxy_mode="none"))
+    release = asyncio.Event()
     try:
         runtime.register_plugin(core_contributions(
             PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=2))))
         provider = registry.get_plugin("mock-fx")
-        release = asyncio.Event()
         shutdown = provider.shutdown
 
         async def draining(reason: str) -> None:
@@ -797,6 +863,7 @@ async def test_no_realtime_stream_opens_while_a_provider_is_removed() -> None:
         await clearing
         assert "stream.open" not in [name for name, _ in sidecar.calls]
     finally:
+        release.set()
         await ingress.stop()
         await runtime.stop()
         registry.unregister("mock-fx")
