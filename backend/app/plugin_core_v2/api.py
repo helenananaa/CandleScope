@@ -1672,8 +1672,9 @@ def create_core_plugin_router() -> APIRouter:
                     result = await asyncio.to_thread(
                         platform.installer.uninstall, plugin_id
                     )
-                except Exception:
-                    await platform.restore_providers(plugin_id)
+                except BaseException:
+                    # Still installed: reconcile starts it again, providers too.
+                    await platform.reconcile_plugin(plugin_id)
                     raise
                 await platform.reconcile_plugin(plugin_id)
                 return result

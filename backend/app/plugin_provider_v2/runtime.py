@@ -304,7 +304,6 @@ class ProviderExchangePlugin:
         self._realtime_symbol_limit: int | None = quotas.get("realtimeSymbols")
         self._realtime_pending: dict[tuple[str, str], int] = {}
         self._retired = False
-        self.left_streams_open = False
         # Symbols whose stream.open or stream.close the Host could not confirm:
         # the sidecar activation it was sent to may still hold the stream, so the
         # symbol keeps its slot while that activation runs (until the provider
@@ -720,8 +719,6 @@ class ProviderExchangePlugin:
             *(session.invalidate(reason) for session in tuple(self._sessions)),
             return_exceptions=True,
         )
-        # Streams the sidecar may still hold: an open or close it never confirmed.
-        self.left_streams_open = bool(self._realtime_unclosed)
         self._sessions.clear()
         self._symbol_pages.clear()
         self._symbol_venues.clear()
@@ -1024,8 +1021,6 @@ class PluginProviderRuntime:
         # Teardowns still running, by plugin. A cancelled caller leaves its
         # teardown running, and a retry joins it.
         self._teardowns: dict[str, asyncio.Future[None]] = {}
-        # Plugins whose last teardown left streams it could not confirm closed.
-        self._left_open: set[str] = set()
         self._symbol_refresher: SymbolRefresher | None = None
         self._symbol_evictor: SymbolEvictor | None = None
 
@@ -1151,10 +1146,6 @@ class PluginProviderRuntime:
                 return_exceptions=True,
             )
         finally:
-            if any(provider.left_streams_open for provider in providers):
-                self._left_open.add(plugin_id)
-            else:
-                self._left_open.discard(plugin_id)
             # The keys go after the streams are closed (a stream close may still
             # send a keyed request), unless the plugin was registered again.
             if plugin_id not in self._plugins:
@@ -1164,11 +1155,6 @@ class PluginProviderRuntime:
                 removed = registry.unregister(provider.id, expected_plugin=provider)
                 if removed and self._symbol_evictor is not None:
                     self._symbol_evictor(provider.id)
-
-    def left_streams_open(self, plugin_id: str) -> bool:
-        """Whether the plugin's last teardown left streams its sidecar may still
-        hold (a close or open the Host could not confirm)."""
-        return plugin_id in self._left_open
 
     async def stop(self) -> None:
         for plugin_id in tuple(self._plugins):

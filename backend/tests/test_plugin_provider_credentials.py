@@ -729,32 +729,6 @@ async def test_cancelled_teardown_keeps_keys_until_running_closes_finish(monkeyp
         registry.unregister("mock-fx")
 
 
-@pytest.mark.parametrize("close_fails", [False, True])
-@_async_test
-async def test_a_teardown_reports_streams_it_could_not_close(close_fails: bool) -> None:
-    sidecar = _FxSidecar()
-
-    async def invoke(contribution: Any, payload: dict[str, Any]) -> dict[str, Any]:
-        if close_fails and payload["operation"] == "stream.close":
-            raise asyncio.TimeoutError()
-        return await sidecar.invoke(contribution, payload)
-
-    runtime = PluginProviderRuntime(invoke=invoke)
-    registry = get_exchange_registry()
-    try:
-        runtime.register_plugin(core_contributions(
-            PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=1))))
-        provider = registry.get_plugin("mock-fx")
-        euro = provider.create_stream_session(IngestionConfig(proxy_mode="none"), _fx_descriptor("EURUSD", "mock-ecn"))
-        await euro._open_provider_stream(resync=False)
-        await runtime.clear_plugin(provider.plugin_id, reason="plugin-uninstall")
-        # The sidecar may still hold a stream whose close was never confirmed.
-        assert runtime.left_streams_open(provider.plugin_id) is close_fails
-    finally:
-        await runtime.stop()
-        registry.unregister("mock-fx")
-
-
 @_async_test
 async def test_a_teardown_cancelled_before_shutdown_starts_still_closes_streams() -> None:
     sidecar = _FxSidecar()
@@ -1839,20 +1813,6 @@ def _management_client(platform: CorePluginPlatform) -> tuple[httpx.AsyncClient,
     return client, guard
 
 
-async def _running_sidecar(platform: CorePluginPlatform) -> Any:
-    provider = get_exchange_registry().get_plugin("keyed-fx")
-    with pytest.raises(PlatformHostRemoteError):  # no key saved; starts the sidecar
-        await provider.fetch_history(TransportRequest(
-            descriptor=StreamDescriptor("EURUSD", StreamType.KLINE, interval="1m",
-                                        exchange="keyed-fx", market_type="forex",
-                                        series_identity=EURUSD),
-            limit=1, start_ms=MONDAY_MS, end_ms=MONDAY_MS))
-    market = provider._market_contribution
-    supervisor = platform.manager.supervisor(market.plugin_id, market.entrypoint_id)
-    assert supervisor.state == "active"
-    return supervisor
-
-
 @pytest.mark.parametrize("fails", [False, True])
 @_async_test
 async def test_uninstall_closes_provider_streams_before_revoking_the_key(
@@ -1877,7 +1837,6 @@ async def test_uninstall_closes_provider_streams_before_revoking_the_key(
         platform.installer.uninstall = broken  # type: ignore[method-assign]
     client, guard = _management_client(platform)
     try:
-        sidecar = await _running_sidecar(platform)
         async with client:
             response = await client.post(
                 f"/api/v2/plugins/manage/{PLUGIN}/uninstall",
@@ -1886,12 +1845,8 @@ async def test_uninstall_closes_provider_streams_before_revoking_the_key(
         assert seen == ["granted"]
         if fails:
             assert response.status_code >= 400
-            # Still installed: its provider is back, on the same sidecar (the
-            # plugin's other work was not stopped).
+            # Still installed: reconciling started it again, provider too.
             assert platform.providers.registered_exchanges() == ("keyed-fx",)
-            market = get_exchange_registry().get_plugin("keyed-fx")._market_contribution
-            assert platform.manager.supervisor(market.plugin_id, market.entrypoint_id) is sidecar
-            assert sidecar.state == "active"
             assert _decisions(installer)["secrets.use"] == "granted"
         else:
             assert response.status_code == 200
@@ -1903,31 +1858,41 @@ async def test_uninstall_closes_provider_streams_before_revoking_the_key(
 
 
 @_async_test
-async def test_a_failed_uninstall_restarts_a_sidecar_that_may_hold_streams(tmp_path: Path) -> None:
+async def test_slow_stream_closes_do_not_hold_up_revoking_the_key(tmp_path: Path, monkeypatch) -> None:
+    import app.plugin_core_v2.runtime as core_runtime
+
+    monkeypatch.setattr(core_runtime, "PROVIDER_REMOVAL_GRACE_SECONDS", 0.1)
     installer, platform = await _keyed_platform(tmp_path)
     registry = get_exchange_registry()
+    release = asyncio.Event()
+    provider = registry.get_plugin("keyed-fx")
+    shutdown = provider.shutdown
 
-    def broken(plugin_id: str) -> None:
-        raise RuntimeError("registry write failed")
+    async def slow(reason: str) -> None:
+        await release.wait()  # stream closes stuck behind a slow channel
+        await shutdown(reason)
 
-    platform.installer.uninstall = broken  # type: ignore[method-assign]
-    # The teardown could not confirm a stream closed.
-    platform.providers.left_streams_open = lambda plugin_id: True  # type: ignore[method-assign]
+    provider.shutdown = slow  # type: ignore[method-assign]
     client, guard = _management_client(platform)
     try:
-        sidecar = await _running_sidecar(platform)
         async with client:
-            response = await client.post(
+            request = asyncio.create_task(client.post(
                 f"/api/v2/plugins/manage/{PLUGIN}/uninstall",
                 headers=guard.trusted_headers(user_action="uninstall-keyed"),
-            )
-        assert response.status_code >= 400
-        # Fresh providers would not count that stream against the quota, so
-        # the sidecar is restarted instead of reused.
-        assert platform.providers.registered_exchanges() == ("keyed-fx",)
-        market = get_exchange_registry().get_plugin("keyed-fx")._market_contribution
-        assert platform.manager.supervisor(market.plugin_id, market.entrypoint_id) is not sidecar
+            ))
+            for _ in range(500):
+                if _decisions(installer)["secrets.use"] == "revoked" or request.done():
+                    break
+                await asyncio.sleep(0.01)
+            # After the grace period the key approval goes, closes or not.
+            assert _decisions(installer)["secrets.use"] == "revoked"
+            assert not request.done()  # reconciling still waits for the teardown
+            release.set()
+            response = await asyncio.wait_for(request, timeout=10)
+        assert response.status_code == 200
+        assert platform.providers.registered_exchanges() == ()
     finally:
+        release.set()
         await platform.stop()
         registry.unregister("keyed-fx")
 

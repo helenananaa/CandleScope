@@ -105,6 +105,9 @@ CATALOG_SCHEMA_VERSION = "candlescope.plugin-catalog/2"
 UI_SCHEMA_VERSION = "candlescope.plugin-ui/1"
 MANAGEMENT_DETAIL_SCHEMA_VERSION = "candlescope.plugin-management-detail/1"
 TRUST_LEVELS = frozenset({"first-party-pinned", "local-trusted", "untrusted"})
+# How long a change that revokes a plugin's keys (uninstall) waits for its
+# provider streams to close before it goes ahead.
+PROVIDER_REMOVAL_GRACE_SECONDS = 15.0
 SandboxFactory = Callable[
     [ActivationRecord, VerifiedPlatformBundle, str], SandboxPolicy
 ]
@@ -1839,34 +1842,16 @@ class CorePluginPlatform:
 
     async def remove_providers(self, plugin_id: str, *, reason: str) -> None:
         """Tear the plugin's providers down now, while its grants still hold:
-        their stream closes may send requests that need its keys. Reconciling
-        the plugin afterwards registers them again if it is still active."""
+        their stream closes may send requests that need its keys. Waits at most
+        ``PROVIDER_REMOVAL_GRACE_SECONDS``; the teardown then goes on without
+        holding up the change. Reconciling the plugin afterwards registers the
+        providers again if it is still active."""
         async with self._reconcile_lock:
-            await self.providers.clear_plugin(plugin_id, reason=reason)
-
-    async def restore_providers(self, plugin_id: str) -> None:
-        """Register the providers ``remove_providers`` took down again, when the
-        change that needed it did not happen. The plugin's other work (its
-        sidecar, jobs, events, chart layers) was never stopped."""
-        if self.providers.left_streams_open(plugin_id):
-            # The sidecar may still hold streams the teardown could not confirm
-            # closed; fresh providers would not count them against its quota.
-            # Restart it instead.
-            await self.reconcile_plugin(plugin_id)
-            return
-        async with self._reconcile_lock:
-            record = self._records.get(plugin_id)
-            if (
-                record is None
-                or record.state != "active"
-                or plugin_id not in self._plugin_contributions
-                or not any(
-                    owner[0] == plugin_id for owner in self.manager.owner_keys()
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(
+                    self.providers.clear_plugin(plugin_id, reason=reason),
+                    timeout=PROVIDER_REMOVAL_GRACE_SECONDS,
                 )
-            ):
-                return
-            self.providers.register_plugin(self._plugin_contributions[plugin_id])
-            await self.providers.refresh_plugin_symbols(plugin_id)
 
     async def reconcile_plugin(self, plugin_id: str) -> None:
         async with self._reconcile_lock:
