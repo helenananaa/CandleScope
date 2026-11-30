@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import type { AiControlMode, AiControlStatus } from "./aiControlTypes.js";
+import { aiControlAccessCopy } from "./aiControlAccessCopy.js";
 import { workflowConnectionConfig } from "./workflowConnectionConfig.js";
 
 /** Settings → AI MCP: lets a local AI client read or drive the open charts (desktop app only). */
@@ -25,7 +26,13 @@ export default function AiControlSettingsPanel() {
   useEffect(() => {
     if (!bridge?.aiControlStatus) return;
     let alive = true;
-    const refresh = () => { void bridge.aiControlStatus!().then((value) => { if (alive) setStatus(value); })
+    let first = true;
+    const refresh = () => { void bridge.aiControlStatus!().then((value) => {
+      if (!alive) return;
+      setStatus(value);
+      // Start from the active grant so reopening Settings keeps workflow tools selected.
+      if (first) { first = false; setWorkflows(!!value.workflow?.enabled); }
+    })
       .catch(() => { if (alive) setError(t("aiControl.failed")); }); };
     refresh(); const timer = setInterval(refresh, 2000);
     return () => { alive = false; clearInterval(timer); };
@@ -55,19 +62,20 @@ export default function AiControlSettingsPanel() {
     return <EmptyState icon={<Icon name="bot" size={22} />} title={t("aiControl.desktopOnly")} description={t("aiControl.description")} />;
   }
   const mode = status?.mode ?? "off";
+  const accessCopy = aiControlAccessCopy(status, workflows);
   return <div className="st-ai">
     <section className="st-group">
       <div className="st-group-desc">{t("aiControl.description")} {t("aiControl.lifecycle")}</div>
       <div className="st-ai-status" role="status">
         <Badge tone={mode === "control" ? "warning" : mode === "read" ? "success" : "neutral"}>
-          {t("aiControl.status", { mode: t(mode === "control" ? "aiControl.control" : mode === "read" ? "aiControl.read" : "aiControl.off") })}
+          {t("aiControl.status", { mode: t(accessCopy.access) })}
         </Badge>
       </div>
-      <InlineAlert>{t("aiControl.scope")}</InlineAlert>
+      <InlineAlert>{t("aiControl.scope")} {t(accessCopy.scopeReach)}</InlineAlert>
       {status?.workflow && <Checkbox label={t("aiControl.workflows")} checked={workflows} disabled={busy}
         {...(workflows ? { description: t("aiControl.workflowScope") } : {})}
         onChange={(event) => { setWorkflows(event.target.checked); setGrant(false); }} />}
-      <Checkbox label={t("aiControl.grant")} checked={grant} onChange={(event) => setGrant(event.target.checked)} />
+      <Checkbox label={t(accessCopy.grant)} checked={grant} onChange={(event) => setGrant(event.target.checked)} />
       <div className="st-form-actions">
         <Button disabled={busy || !status} onClick={() => { void change("read"); }}>{t("aiControl.enableRead")}</Button>
         <Button disabled={busy || !status || !grant} onClick={() => { void change("control"); }}>{t("aiControl.enableControl")}</Button>
