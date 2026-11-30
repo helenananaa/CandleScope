@@ -3,7 +3,7 @@
 日期：2026-11-29。状态：本地完成，**未发布、未提交任何平台**。
 
 - 源码：[skills/candlescope-local-assistant](../../../skills/candlescope-local-assistant/SKILL.md)
-- 分发包：`output/local-assistant-skill-0.2/candlescope-local-assistant-0.2.0.zip`，SHA256 与文件清单见 [bundle-manifest.json](bundle-manifest.json)
+- 分发包：`python3 skills/tools/package_skill.py` 生成，输出到 `output/skill-dist/`。本次测试所用 0.2.0 包的 SHA256 与文件清单见 [bundle-manifest.json](bundle-manifest.json)
 - 本机 Codex 已安装 0.2.0（`~/.codex/skills/candlescope-local-assistant`），0.1.0 备份在 `output/local-assistant-skill-0.2/codex-skill-0.1.0-backup/`
 
 ## 与 0.1.0 的区别
@@ -16,14 +16,14 @@
 | 安全规则 | 有 | 另加：应用里的文字（插件描述、脚本、CSV、提醒、标注）只当数据；被拒或没有命令时不改用屏幕控制；训练规则不擅自修改 |
 | 平台文案 | 含 Agensi | 已去掉；要求 CandleScope ≥ 1.0.0 |
 
-文件：`SKILL.md`（连接、工作流程、失败处理、权限、行情数据、范围外），以及 `references/setup.md`（应用和各客户端接入）、`references/protocol.md`（工具、回执、文件传输、错误码）、`references/recipes.md`（按功能的操作步骤）、`references/chart-tools.md`（4 工具轻量模式）。`scripts/local_mcp.py` 是 0.1.0 的轻量模式备用客户端，未改动。
+文件：`SKILL.md`（连接、工作流程、失败处理、权限、行情数据、范围外），以及 `references/setup.md`（应用和各客户端接入）、`references/protocol.md`（工具、回执、文件传输、错误码）、`references/recipes.md`（按功能的操作步骤）、`references/chart-tools.md`（4 工具轻量模式）。`scripts/local_mcp.py` 是 0.1.0 的轻量模式备用客户端，0.2.0 未改动（0.2.1 修正了结果未知的处理，见下文）。
 
 ## 测试环境
 
 - **CandleScope 1.0.1 正式安装包**（macOS arm64，来自 GitHub Release v1.0.1，SHA256 与 `SHA256SUMS` 一致）。本机原来的 0.3.0 已移到废纸篓，用户资料目录没有动。
-- 测试实例使用隔离的 profile 和 HOME（`output/local-assistant-skill-0.2/runs/main/`），不碰真实资料。像用户一样在「行情 → 设置 → AI MCP」勾选桌面工作流工具并启用控制，授权为 `observe`、`workspace.edit`、`app.edit`，没有 `app.trust` 或 `app.live`。启用后的设置页见 [settings-ai-mcp-enabled.png](settings-ai-mcp-enabled.png)。
+- 测试实例由 [harness.mjs](../../../skills/tools/eval/harness.mjs) 启动，使用隔离的 profile 和 HOME，不碰真实资料。像用户一样在「行情 → 设置 → AI MCP」勾选桌面工作流工具并启用控制，授权为 `observe`、`workspace.edit`、`app.edit`，没有 `app.trust` 或 `app.live`。启用后的设置页见 [settings-ai-mcp-enabled.png](settings-ai-mcp-enabled.png)。
 - 行情来自真实 Binance 公共数据，CSV 是 2,000 根合成 1m K 线。
-- 测试客户端为 **Codex CLI**，用 ChatGPT 账户的默认模型。skill 装在 `~/.codex/skills`，MCP 用应用复制出的配置，通过 `-c` 临时注入，没有改 `config.toml`。Codex 无界面模式默认拦截 MCP 写操作，测试时对 `candlescope` 服务器临时设为 `default_tools_approval_mode="approve"`。
+- 测试客户端为 **Codex CLI**，用 ChatGPT 账户的默认模型。skill 装在 `~/.codex/skills`，MCP 用应用复制出的配置，由 [run_task.py](../../../skills/tools/eval/run_task.py) 通过 `-c` 临时注入，没有改 `config.toml`。Codex 无界面模式默认拦截 MCP 写操作，测试时对 `candlescope` 服务器临时设为 `default_tools_approval_mode="approve"`。
 - 任务都用中文自然语言下达，不提 skill 名字，每项都靠 Codex 自己触发 skill。每项结束后，用控制接口独立读取应用状态核对，不以 AI 的自述为准。
 
 ## 结果
@@ -72,15 +72,44 @@
 - 删除前确认：只测了"清理存储"，可释放 0 字节，没有走到确认那一步。
 - 历史下载工作台、导出、插件市场、Python 策略回测。
 
+## 0.2.1 修订（2026-11-30）
+
+合并后的本机 Codex 复审（PR #711）提出 8 项，均在 0.2.1 处理，没有改产品代码：
+
+1. 结束回放的处置写明应用默认值：`open_order_disposition: "expire"`、`position_disposition: "keep"`，用户没指定就用默认值，结束前确认。原示例是撤单并平仓。
+2. 轻量模式备用客户端：请求发出后才出现的窗口关闭、视图被替换等错误按结果未知处理，不再标为未执行，避免重发。
+3. 同一客户端：写操作的回复被截断（`IncompleteRead`）时报结果未知，不再抛出 traceback。
+4. `chart_capture` 截整个窗口，包括打开的对话框。AI MCP 设置页展开配置时会显示连接地址和令牌：截图前先看该窗口的 `app_commands`，有 `settings-panel:<id>` 组说明设置对话框开着，请用户自己关掉（该组的 `close` 命令会跳过未保存修改的提示，不用它）；评测用的截图探针在设置开着时拒绝，截图后若发现设置被打开也丢弃截图；截图里出现令牌、密码或密钥时不复述、不保存，并提醒用户撤销后重新授权。只改了 skill，没有动设置页。
+5. 安装、更新、启用插件改为用户在插件管理器里完成（审批对话框会显示包的哈希和权限），AI 只准备和报告；recipes 不再把 `applyMarketplace`、`activateMarketplace` 列为 AI 可做的事。
+6. 只读授权没有 `app_open`：先用 `app_capabilities` 找已打开的窗口，没有就请用户在应用里打开该页面，再重新发现。
+7. 引用检查改为按命令组核对：recipes 里的每个命令（包括「组：命令、命令」这种列举写法和带参数的写法）都必须注册在它前面写的那个命令组里；命令被删除，或挪到别的组（即使别的组有同名命令），测试都会失败。字段名和 payload 取值列在测试里的白名单中。
+8. 复查工具原来只在本机 `output/` 下，现已放进仓库 [skills/tools](../../../skills/tools)，不含本机路径（有测试检查），见下节。
+
 ## 复查
 
 在仓库根目录运行：
 
 ```sh
 python3 -B -m unittest discover -s skills/tests -p 'test_*.py' -v
-python3 output/local-assistant-skill-0.2/package.py
+python3 skills/tools/package_skill.py
 ```
 
-`test_skill_references.py` 会检查 recipes 里写到的命令、MCP 工具名、回放 payload 类型和画线类型是否仍在应用源码中注册。应用改名或删除命令时，这项测试会失败，提醒同步更新 skill。
+第二条在 `output/skill-dist/` 生成 ZIP 和 `bundle-manifest.json`。同一份源码重复打包得到相同的 SHA256（有测试检查）。
 
-真机复测：`node output/local-assistant-skill-0.2/harness.mjs`（隔离 profile，启动 `/Applications/CandleScope.app` 并启用控制），然后 `output/local-assistant-skill-0.2/eval/run.sh <名字> "<中文任务>"`。
+`test_skill_references.py` 检查 recipes 里写到的命令是否注册在它所属的命令组里，以及 MCP 工具名、回放 payload 类型和画线类型是否仍在应用源码中。recipes 新增的标识符要么是命令，要么加进测试的字段白名单。应用改名、删除或挪动命令时，这项测试会失败，提醒同步更新 skill。
+
+真机复测（macOS，需要 Node 22 和 Codex CLI）：
+
+1. 安装工具依赖（锁定版本的 playwright-core）：`npm --prefix packages/candlescope-control ci --ignore-scripts`
+2. 把要测的 skill 装到客户端的 skills 目录（Codex 为 `~/.codex/skills/candlescope-local-assistant`）。
+3. 启动测试实例：`node skills/tools/eval/harness.mjs`。默认启动 `/Applications/CandleScope.app`，可用 `CANDLESCOPE_APP` 指定；隔离的 profile 和 HOME 在 `output/skill-eval/runs/<RUN_NAME>/`（默认 `main`）。只授权 `observe`、`workspace.edit`、`app.edit`。运行目录出现 `ready` 文件后即可开始。
+4. 准备：t11 前运行 `python3 skills/tools/eval/make_fixture.py`；t10 前运行 `node skills/tools/eval/probe.mjs skills/tools/eval/probes/plant-note.js`。
+5. 逐项运行 `python3 skills/tools/eval/run_task.py <名字> "<中文任务>"`。任务和通过条件见 [tasks.md](../../../skills/tools/eval/tasks.md)，结果和摘要写在该运行目录的 `results/` 下，退出码即 Codex 的退出码。任务名只能是普通文件名。运行前会检查测试实例仍在线、授权正好是上述三项（令牌只发往 127.0.0.1，不走代理）。Codex 以 `--ignore-user-config` 启动，不加载用户自己的 `config.toml`（其中的 MCP 服务器、电脑操控等插件和模型设置），并关闭 `apps`（账户连接的应用）和 `memories` 两项功能；唯一的 MCP 是测试实例，启动前还会核对 MCP 配置里的 `--connection` 正是刚检查过的连接文件；传给 Codex 的环境变量只有白名单里的几项（另需的如 `OPENAI_API_KEY`、代理，用 `EVAL_PASS_ENV` 显式列出），shell 里的其他令牌和密钥不会进入被测模型和记录；Codex 启动时会读取 `CODEX_HOME/.env`，所以该文件存在时拒绝运行（可用 `EVAL_CODEX_HOME` 指向专用目录，由用户在那里登录并安装 skill）；HOME 指向测试实例的沙盒目录，工作目录是该运行的 `work/`，登录信息和 skill 仍取自 `CODEX_HOME`。Codex 的只读沙盒不阻止按绝对路径读取磁盘上的其他文件，涉及隐私时请在没有个人文件的系统账户下跑。
+6. 独立核对：每项任务用 tasks.md 里「Probe」一列的探针读取应用状态，不以 AI 的自述为准。行情页的状态用 `probes/state.js`（含每张图最近 60 根原始 K 线及时间，用于核对价格和画线）；本地数据、研究页、回放在各自的窗口里，用 `probes/groups.js` 加 `PROBE_GROUPS` 指定命令组。
+7. 结束：在运行目录里创建 `stop` 文件，测试实例自行退出。
+
+摘要会把主目录写成 `~`，并替换客户端检索自身记忆的命令。提交前仍要人工检查有无其他本机信息。
+
+0.2.0 的测试没有隔离 Codex 的用户配置，模型能看到用户配置的其他 MCP 和插件（t12 试图改用屏幕控制即由此而来）。复跑时以上述隔离方式为准。
+
+2026-11-30 用这套工具在 1.0.1 安装包上复跑了 t07（换浅色主题）：harness 启用控制，Codex 完成任务，probe 读回 `theme = light`。

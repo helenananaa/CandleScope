@@ -30,12 +30,12 @@ Custom Pine indicators: `indicator-catalog` `saveCustom` (language `pine`, secur
 1. `app_query` `drawings:<cellId>` `inspect`. Each pane has `paneId`, `ready`, `scope` (the `scopeKey`), `revision` and existing `entities`. If a pane isn't ready, execute `prepare {paneId}`, rediscover and inspect again.
 2. Execute `apply {paneId, scopeKey, expectedRevision, commands: [...]}`. It is atomic: all commands succeed or none.
    - Horizontal line at a price: `{type: "create", entity: {id: "<new unique id>", kind: "axis-line", geometry: {kind: "axis-line", axisLineType: "horizontal", dataPoint: {time: T, price: P}}, style: {kind: "axis-line", color: "#f59e0b", lineWidth: 2}}}`. `axisLineType` `vertical` marks a time; `cross` marks both.
-   - Trend segment: `kind: "line"`, `geometry: {kind: "line", lineType: "line-segment", dataPoints: [{time, price}, {time, price}]}`, `style: {kind: "line", color, lineWidth}`. `lineType` can also be `line-ray` or `line-infinite`. Use `time` values (UNIX seconds) of real bars from `bars`.
+   - Trend segment: `kind: "line"`, `geometry: {kind: "line", lineType: "line-segment", dataPoints: [{time, price}, {time, price}]}`, `style: {kind: "line", color, lineWidth}`. `lineType` can also be `line-ray` or `line-infinite`. Use `time` values (UNIX seconds) of real bars from `chart:<cellId>` `bars`.
    - For other kinds (ray, channel, fibonacci, position, shape, text), copy the structure of an existing entity from `inspect`. If none exists, follow the schema description. The engine validates every field.
    - Edit with `move`/`resize {id, geometry}`, `update-style {id, patch}`, `delete {id}`.
 3. Inspect again: confirm the entity and the new `revision`. Optionally `chart_capture`.
 
-`clear` removes all drawings on the chart; treat it as a deletion. Undo/redo exist (`undo`, `redo`). Replay review drawings may be read-only.
+`drawings:<cellId>` `clear` removes all drawings on the chart; treat it as a deletion. Undo/redo exist (`undo`, `redo`). Replay review drawings may be read-only.
 
 ## Alerts
 
@@ -76,7 +76,7 @@ Exchange history downloads happen in the data workbench (`panels:<cellId>` `show
    - `trades`: each closed trade with entry, exit, qty and `profit`; `total` is the trade count.
    - `equity`: the equity curve. Compute return and max drawdown from it and say that you computed them.
    - `orders`, `bars`, `graphics` are also available.
-   To show the app's own summary, run `tab {tab: "overview"}` and then `chart_capture`; prefer those figures when they are visible. `strategy-comparison` compares runs (`inspectRun`). `exportReport` returns a file.
+   To show the app's own summary, run `tab {tab: "overview"}` and then `chart_capture`; prefer those figures when they are visible. `exportReport` returns a file. `strategy-comparison` compares runs (`inspectRun`).
 
 **Backtest on an imported dataset (research pages):**
 - Open `strategy` or `backtest`, select the dataset (`research` `selectDataset` or `data-library` `select`), rediscover. `host-strategy:<scope>` gives `template`, `source`, `configure`, `run`. Inspect `runStatus` until `COMPLETED`.
@@ -100,7 +100,7 @@ General:
    - First take control: `acquire_controller {takeover: false}`. Use `takeover_controller` only if the user agrees to take it from another window.
    - `pause` `{}`, `play` `{}`, `set_speed`.
    - Step one bar: `step_base {count: 1}` (base interval) or `step_display`. `advance {basis: "VIRTUAL_TIME", duration_ms: N}`.
-   - `end {open_order_disposition: "cancel", position_disposition: "mark_close"}`. Confirm before ending.
+   - `end {open_order_disposition, position_disposition}`. The app's own defaults are `open_order_disposition: "expire"` (other choices `cancel`, `preserve`) and `position_disposition: "keep"` (or `mark_close`). Use those defaults unless the user names another choice, and confirm before ending.
    Step only as many bars as asked, one request at a time, inspecting between steps. Stop on `busy`, error or ended state.
 6. Simulated orders: optionally `previewOrder {order, positionIntent: "NET"}` first, then `replay` `trade {type: "place_order", payload: {client_order_id, side: "BUY"|"SELL", order_type: "MARKET"|"LIMIT"|"STOP_MARKET"|"TAKE_PROFIT_MARKET", quantity: "0.01", reduce_only: false, limit_price: null, stop_price: null}}`. Quantities and prices are decimal strings. Other `trade` types: `cancel_order`, `cancel_orders`, `close_position`, `set_position_protection`, `set_position_leverage`. Inspect the account afterwards (`auditAccount` reads the ledger).
 7. Reviews, reports and exports: `replay-results:<id>`, `replay-integrity` groups after the run ends.
@@ -109,8 +109,10 @@ These are simulated accounts. The run's integrity mode and time disclosure are p
 
 ## Plugins
 
-`plugins:<cellId>`: `refresh`, `surface` (open the manager, palette or views), `invoke` (an installed plugin's declared command; its own permission checks apply), `readSettings`/`writeSettings`, marketplace `prepare…`/`apply…`/`activate…`. Install review, trust and permission grants need `app.trust`. Live trading commands (`livePreview`, `liveConfirm`, `liveExecute`, `liveKill`…) need `app.live`; follow SKILL.md section 4. `paperKillSwitch` stops paper trading.
+`plugins:<cellId>`: `refresh`, `surface` (open the manager, palette or views), `invoke` (an installed plugin's declared command; its own permission checks apply), `readSettings`/`writeSettings`, `detail` and `marketplaceStatus` (read), `refreshMarketplace`, `prepareMarketplace` (downloads and checks a release without activating it). `paperKillSwitch` stops paper trading.
+
+**Installing, updating or activating a plugin is the user's act in the app.** That covers `applyMarketplace`, `activateMarketplace` and local installs. The app's approval dialog shows the package hash, requested permissions and the previous version; the commands don't carry that review. Prepare the release if asked, report what you can read (`detail`, `marketplaceStatus`), then tell the user to finish in the plugin manager (`surface {surface: "manager", open: true}` opens it). Install review, trust and permission grants also need `app.trust`. Live trading commands (`livePreview`, `liveConfirm`, `liveExecute`, `liveKill`…) need `app.live`; follow SKILL.md section 4.
 
 ## Export
 
-`export:<cellId>`: `open` the preview → `options` → `save` (once available) → the receipt has a file reference → CLI `download` or `file_read`. Projects: `data-library` / `dataset-management:<id>` `exportProject`.
+`export:<cellId>`: `open` the preview → `options` → `save` (once available) → the receipt has a file reference → CLI `download` or `file_read`. Projects: `data-library` `exportProject` or `dataset-management:<id>` `exportProject`.

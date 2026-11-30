@@ -15,8 +15,11 @@ import { NativeSeriesScene } from "./NativeSeriesScene.js";
 
 import { reportAnalytics, reportTrade, formatReportPercent } from "./nativeReportAnalytics.js";
 import { NativePerformanceChart } from "./NativePerformanceChart.js";
+import BacktestSuspensions from "../BacktestSuspensions.js";
 import { NativeCostSensitivity } from "./NativeCostSensitivity.js";
 import { researchFidelityLabel } from "../research/researchLabels.js";
+import { ContractPriceNotice } from "../../symbol-search/ContractPriceBadge.js";
+import { nativeReportMarket } from "./nativeReportMarket.js";
 
 interface NativeMarker { time: number; value: number; kind: "entry" | "exit" | "fill" }
 export function NativeCurve({ points, title, markers = [], onLocate }: { points: Array<{ time: number; value: number | null }>; title: string;
@@ -179,6 +182,7 @@ function NativeResultBody({ run, onLocate, exportUrl, view, controls, onReviewTr
   });
   return <section className="native-report" data-view={view}>
     <div className="native-report-context"><span>{run.config?.context?.symbol ?? "—"} · {run.config?.interval ?? run.config?.context?.timeframe ?? "—"}</span><span>{t("report.range")} · {analytics.equity.length ? `${new Date(analytics.equity[0]!.time * 1000).toLocaleDateString(locale)} — ${new Date(analytics.equity.at(-1)!.time * 1000).toLocaleDateString(locale)}` : "—"}</span><span>{t("report.sample")} · {display(analytics.baseline)}</span></div>
+    <ContractPriceNotice market={nativeReportMarket(run)} />
     {controls && <div className="native-report-toolbar">{controls}</div>}
     {result.account_model === "SPOT_CASH_V1" && <p className="native-report-caption">{t("ux.spotCashHint")}</p>}
 
@@ -189,6 +193,7 @@ function NativeResultBody({ run, onLocate, exportUrl, view, controls, onReviewTr
       <div><span>{t("report.winRate")}</span><strong>{percent(analytics.winRate)}</strong><small>{analytics.wins} / {analytics.closedCount} · {t("report.wins")}</small></div>
       <div title={t("report.factorBasis")}><span>{t("report.factor")}</span><strong>{display(analytics.profitFactor)}</strong><small>{t("report.factorBasis")}</small></div>
     </div>
+    <BacktestSuspensions suspensions={run.suspensions} />
     <NativePerformanceChart result={result} />
     {run.execution_mode === "CANDLESCOPE" && <NativeCostSensitivity matrix={result.cost_sensitivity} />}
     <Disclosure className="native-report-disclosure" defaultOpen={view === "all"} summary={t("native.price")}>

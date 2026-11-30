@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Small, local-only CandleScope MCP client. Python 3.10+, standard library only."""
 import argparse
+import http.client
 import json
 import os
 import re
@@ -13,6 +14,8 @@ from pathlib import Path
 
 PROTOCOL = "2025-06-18"
 LIMIT = 2 * 1024 * 1024
+UNCERTAIN_TOOL_ERRORS = {"CONTROL_OUTCOME_UNKNOWN_READ_VIEW", "CONTROL_REQUEST_FAILED",
+                         "CONTROL_WINDOW_CLOSED", "CONTROL_VIEW_REPLACED"}
 
 
 class Failure(Exception):
@@ -90,12 +93,13 @@ class Client:
                 return value["result"]
         except urllib.error.HTTPError as error:
             raise Failure(f"MCP_HTTP_{error.code}", error.code >= 500) from None
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError):
+            # Includes IncompleteRead: a truncated reply to a sent request may follow a committed change.
             raise Failure("MCP_CONNECTION_OR_RESPONSE_FAILED", True) from None
 
     def connect(self):
         value = self.request("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
-                            "clientInfo": {"name": "candlescope-local-assistant", "version": "0.1.0"}})
+                            "clientInfo": {"name": "candlescope-local-assistant", "version": "0.2.1"}})
         if value.get("protocolVersion") != PROTOCOL:
             raise Failure("UNSUPPORTED_MCP_PROTOCOL")
         self.headers["MCP-Protocol-Version"] = PROTOCOL
@@ -114,7 +118,8 @@ class Client:
         if result.get("isError"):
             code = data.get("code", "MCP_TOOL_ERROR")
             code = code if isinstance(code, str) and re.fullmatch(r"[A-Z0-9_]{1,80}", code) else "MCP_TOOL_ERROR"
-            raise Failure(code, code in {"CONTROL_OUTCOME_UNKNOWN_READ_VIEW", "CONTROL_REQUEST_FAILED"})
+            # The window or view can go away after the app dispatched the change, so these are not proof it was not applied.
+            raise Failure(code, code in UNCERTAIN_TOOL_ERRORS)
         return data
 
     def close(self):
