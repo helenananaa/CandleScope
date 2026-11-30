@@ -890,6 +890,43 @@ async def test_a_stall_between_turn_and_start_keeps_the_quota_spacing() -> None:
 
 
 @_async_test
+async def test_a_coarse_clock_delays_starts_instead_of_bunching_them(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from app.plugin_provider_v2 import runtime as provider_runtime
+
+    tick = 0.015625  # a Windows-like monotonic clock
+
+    def coarse() -> float:
+        return int(time.monotonic() / tick) * tick
+
+    monkeypatch.setattr(provider_runtime, "time", SimpleNamespace(monotonic=coarse, time=time.time))
+    monkeypatch.setattr(provider_runtime, "_CLOCK_TICK", tick)
+    gate = _InvocationGate(rate_per_minute=60_000, max_concurrent=8)  # 1 ms, finer than a tick
+    quota = _Pace(60_000)
+    loop = asyncio.get_running_loop()
+    starts: list[float] = []
+    wakeups = 0
+    real_on_timer = gate._on_timer
+
+    def counted() -> None:
+        nonlocal wakeups
+        wakeups += 1
+        real_on_timer()
+
+    gate._on_timer = counted  # type: ignore[method-assign]
+
+    async def started() -> dict[str, Any]:
+        starts.append(loop.time())
+        return {}
+
+    await asyncio.gather(*(gate.run(started, quota=quota) for _ in range(12)))
+    # Never two starts within one clock reading, and no busy wakeups between them.
+    assert min(b - a for a, b in zip(starts, starts[1:])) >= 0.001, starts
+    assert wakeups <= 2 * len(starts), wakeups
+
+
+@_async_test
 async def test_one_timer_wakes_a_queued_channel() -> None:
     gate = _InvocationGate(rate_per_minute=60, max_concurrent=1)  # 1 s
 

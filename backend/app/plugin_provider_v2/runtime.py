@@ -61,9 +61,10 @@ SymbolRefresher = Callable[[str], Awaitable[dict[str, int]]]
 SymbolEvictor = Callable[[str], None]
 
 
-# A timer may fire up to one clock tick early; counting that as on time keeps
-# a coarse clock (about 16 ms on Windows) from spinning the event loop.
-_CLOCK_SLACK = time.get_clock_info("monotonic").resolution
+# The event loop may fire a timer up to one clock tick early. The gate never
+# counts that as on time; it sets its next timer at least one tick ahead, so a
+# coarse clock (about 16 ms on Windows) delays a start instead of spinning.
+_CLOCK_TICK = time.get_clock_info("monotonic").resolution
 
 
 class _Pace:
@@ -74,7 +75,7 @@ class _Pace:
         self.next_allowed = 0.0
 
     def allows(self, now: float) -> bool:
-        return self.next_allowed - now <= _CLOCK_SLACK
+        return self.next_allowed <= now
 
 
 class _InvocationGate:
@@ -171,7 +172,7 @@ class _InvocationGate:
             self._timer.cancel()
         self._timer_at = wake
         self._timer = asyncio.get_running_loop().call_later(
-            max(0.0, wake - now), self._on_timer
+            max(wake - now, _CLOCK_TICK), self._on_timer
         )
 
     def _on_timer(self) -> None:
