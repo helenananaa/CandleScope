@@ -455,9 +455,9 @@ D6b1 改动的插件层文件：
 - `backend/app/plugin_installer_v2/`：`installer.py`（卸载在事务里撤销 `secrets.use`；事务日志接受 `uninstall`）
 - `backend/app/data_sources/`：`registry.py`、`credentials.py`、`api.py`（不属于插件层，列出供参考）
 - `packages/candlescope-plugin-sdk/`：
-  - `src/candlescope_plugin_sdk/platform_v2/integration.py`、`runtime.py`（非对象结果的错误带上 `invoke.result` 路径）
+  - `src/candlescope_plugin_sdk/platform_v2/integration.py`、`runtime.py`（`invoke()` 和 `complete_host_call()` 的非对象结果，错误都带上 `invoke.result` 路径）
   - 新增：`examples/keyed_fx_provider.py`、`examples/keyed-fx-provider.manifest.json`
-  - `docs/protocol-v2.md`、`tests/test_platform_v2_integration_gateway.py`
+  - `docs/protocol-v2.md`、`tests/test_platform_v2_integration_gateway.py`、`tests/test_platform_v2_runtime.py`
 - `frontend/src/features/plugins/`：`pluginPlatformParsers.ts`、`pluginPlatformTypes.ts`、
   `__tests__/pluginPlatformParsers.test.ts`
 - 测试：新增 `backend/tests/test_plugin_provider_credentials.py`；`backend/tests/plugin_platform_bundle_testkit.py`

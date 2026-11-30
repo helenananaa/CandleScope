@@ -524,6 +524,29 @@ def test_invalid_host_call_completion_fails_the_original_invocation() -> None:
     assert failed[0]["id"] == "invoke-host-invalid"
     assert failed[0]["error"]["code"] == -32107
     assert failed[0]["error"]["data"]["code"] == "INVALID_CONTRACT"
+    # The Host can tell a rejected result (the plugin may have acted) from a refusal.
+    assert failed[0]["error"]["data"]["path"] == "invoke.result"
+
+
+def test_a_rejected_invoke_result_names_its_path() -> None:
+    class ListResultPlugin(_HostCallingPlugin):
+        def invoke(self, request):
+            return ["not", "an", "object"]
+
+    server = PlatformJsonLineServer(ListResultPlugin())
+    server.handle_message(_handshake(HOST_API_V1))
+    server.handle_message(
+        _activate(
+            CapabilityGrant(
+                handle="cap-notify-1",
+                permission_id="notifications.show",
+            )
+        )
+    )
+    failed = server.handle_message(_invoke("invoke-list", {}, trace_id="trace-list"))
+
+    assert failed[0]["error"]["data"]["code"] == "INVALID_CONTRACT"
+    assert failed[0]["error"]["data"]["path"] == "invoke.result"
 
 
 def test_event_batch_can_issue_a_correlated_host_call_without_user_action() -> None:

@@ -543,6 +543,7 @@ class PlatformDispatcher:
                 raise PlatformContractError(
                     "INVALID_CONTRACT",
                     "complete_host_call() must return an object",
+                    pending.result_path,
                 )
             completed: RpcFrame = RpcSuccess(original_id, result, pending.generation)
         except PlatformProtocolError as exc:
