@@ -74,6 +74,12 @@ class ProviderStreamSession:
         return (self._provider_descriptor.market_type, self._provider_descriptor.symbol)
 
     @property
+    def pending_close(self) -> asyncio.Future[None] | None:
+        """A stream close still running, if any."""
+        closing = self._closing
+        return closing if closing is not None and not closing.done() else None
+
+    @property
     def health(self) -> SessionHealth:
         return self._health
 

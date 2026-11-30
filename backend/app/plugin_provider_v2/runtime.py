@@ -575,6 +575,8 @@ class ProviderExchangePlugin:
         ]
 
     def supports_provider_stream(self, descriptor: StreamDescriptor) -> bool:
+        if self._retired:
+            return False  # no new subscription binds to a provider being removed
         try:
             self._channel_for(descriptor, require_realtime=True)
         except (KeyError, ValueError):
@@ -584,6 +586,8 @@ class ProviderExchangePlugin:
     def create_stream_session(
         self, config: Any, descriptor: StreamDescriptor
     ) -> ProviderStreamSession:
+        if self._retired:
+            raise ValueError("provider is being removed")
         channel = self._channel_for(descriptor, require_realtime=True)
         provider_descriptor = self._provider_descriptor(descriptor)
 
@@ -679,6 +683,14 @@ class ProviderExchangePlugin:
                     f"provider realtime quota allows {limit} symbols at once"
                 )
         self._realtime_pending[symbol] = self._realtime_pending.get(symbol, 0) + 1
+
+    def pending_closes(self) -> list[asyncio.Future[None]]:
+        """Stream closes still running, say after a cancelled shutdown."""
+        return [
+            closing
+            for closing in (session.pending_close for session in self._sessions)
+            if closing is not None
+        ]
 
     def retire(self) -> None:
         """Refuse new realtime streams: the provider is being removed, and a
@@ -1078,11 +1090,20 @@ class PluginProviderRuntime:
                 return_exceptions=True,
             )
         finally:
-            # After shutdown, since closing a stream may need the plugin's keys,
-            # and also when teardown is cancelled; not if the plugin was
-            # registered again meanwhile.
-            if plugin_id not in self._plugins:
-                unregister_plugin_sources(plugin_id)
+            # The keys go once no stream close needs them: after shutdown, or,
+            # when teardown is cancelled, after the closes it left running.
+            # Not if the plugin was registered again meanwhile.
+            def unregister_sources(_: object = None) -> None:
+                if plugin_id not in self._plugins:
+                    unregister_plugin_sources(plugin_id)
+
+            closes = [close for provider in providers for close in provider.pending_closes()]
+            if closes:
+                asyncio.gather(*closes, return_exceptions=True).add_done_callback(
+                    unregister_sources
+                )
+            else:
+                unregister_sources()
             registry = get_exchange_registry()
             for provider in providers:
                 removed = registry.unregister(provider.id, expected_plugin=provider)

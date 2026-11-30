@@ -663,6 +663,53 @@ async def test_cancelled_teardown_still_unregisters_the_keys() -> None:
 
 
 @_async_test
+async def test_cancelled_teardown_keeps_keys_until_running_closes_finish(monkeypatch) -> None:
+    import app.plugin_provider_v2.runtime as provider_runtime
+
+    sidecar = _FxSidecar()
+    closing, release = asyncio.Event(), asyncio.Event()
+
+    async def invoke(contribution: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["operation"] == "stream.close":
+            closing.set()
+            await release.wait()
+        return await sidecar.invoke(contribution, payload)
+
+    events: list[str] = []
+    unregister = provider_runtime.unregister_plugin_sources
+
+    def recording(plugin_id: str) -> None:
+        events.append("unregistered")
+        unregister(plugin_id)
+
+    monkeypatch.setattr(provider_runtime, "unregister_plugin_sources", recording)
+    runtime = PluginProviderRuntime(invoke=invoke)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(core_contributions(
+            PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=2))))
+        provider = registry.get_plugin("mock-fx")
+        euro = provider.create_stream_session(IngestionConfig(proxy_mode="none"), _fx_descriptor("EURUSD", "mock-ecn"))
+        await euro._open_provider_stream(resync=False)
+        clearing = asyncio.create_task(runtime.clear_plugin(provider.plugin_id, reason="platform-stop"))
+        await asyncio.wait_for(closing.wait(), timeout=5)
+        clearing.cancel()
+        await asyncio.gather(clearing, return_exceptions=True)
+        assert events == []  # the close still running may need the plugin's keys
+        release.set()
+        for _ in range(500):
+            if events:
+                break
+            await asyncio.sleep(0.01)
+        assert events == ["unregistered"]
+        assert [name for name, _ in sidecar.calls].count("stream.close") == 1
+    finally:
+        release.set()
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
 async def test_no_realtime_stream_opens_while_a_provider_is_removed() -> None:
     sidecar = _FxSidecar()
     runtime = PluginProviderRuntime(invoke=sidecar.invoke)
@@ -681,10 +728,11 @@ async def test_no_realtime_stream_opens_while_a_provider_is_removed() -> None:
         provider.shutdown = draining  # type: ignore[method-assign]
         clearing = asyncio.create_task(runtime.clear_plugin(provider.plugin_id, reason="disabled"))
         await asyncio.sleep(0)
-        # A chart subscribes while the provider is shutting down.
-        late = provider.create_stream_session(IngestionConfig(proxy_mode="none"), _fx_descriptor("EURUSD", "mock-ecn"))
+        # A chart subscribes while the provider is shutting down: no session binds to it.
+        descriptor = _fx_descriptor("EURUSD", "mock-ecn")
+        assert not provider.supports_provider_stream(descriptor)
         with pytest.raises(ValueError, match="being removed"):
-            await late._open_provider_stream(resync=False)
+            provider.create_stream_session(IngestionConfig(proxy_mode="none"), descriptor)
         release.set()
         await clearing
         assert "stream.open" not in [name for name, _ in sidecar.calls]
