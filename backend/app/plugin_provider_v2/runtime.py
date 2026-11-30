@@ -61,6 +61,11 @@ SymbolRefresher = Callable[[str], Awaitable[dict[str, int]]]
 SymbolEvictor = Callable[[str], None]
 
 
+# A timer may fire up to one clock tick early; counting that as on time keeps
+# a coarse clock (about 16 ms on Windows) from spinning the event loop.
+_CLOCK_SLACK = time.get_clock_info("monotonic").resolution
+
+
 class _Pace:
     """Minimum spacing between call starts."""
 
@@ -68,16 +73,20 @@ class _Pace:
         self.interval = 60.0 / max(1, rate_per_minute)
         self.next_allowed = 0.0
 
+    def allows(self, now: float) -> bool:
+        return self.next_allowed - now <= _CLOCK_SLACK
+
 
 class _InvocationGate:
     """Starts calls in arrival order, at most ``max_concurrent`` at a time and
     one pace interval apart.
 
     A call charged to a provider ``quota`` also waits for it; while it does,
-    later calls the quota does not charge go ahead. Both clocks are read and
-    advanced at the moment a call starts, never reserved ahead, so a late
-    wakeup cannot start two calls together. Waiting calls hold no slot, and
-    one timer per gate wakes it, not one per waiting call.
+    later calls the quota does not charge go ahead. One call at a time is
+    handed its turn, and it reads and advances both clocks itself as it
+    starts, so neither a stall before it starts nor a cancellation there
+    costs or breaks the spacing. Waiting calls hold no slot, and one timer per
+    gate wakes it, not one per waiting call.
     """
 
     def __init__(self, *, rate_per_minute: int, max_concurrent: int) -> None:
@@ -85,7 +94,9 @@ class _InvocationGate:
         self._limit = max(1, max_concurrent)
         self._running = 0
         self._waiting: deque[tuple[asyncio.Future[None], _Pace | None]] = deque()
+        self._handoff = False
         self._timer: asyncio.TimerHandle | None = None
+        self._timer_at = 0.0
 
     async def run(
         self,
@@ -93,62 +104,79 @@ class _InvocationGate:
         *,
         quota: _Pace | None = None,
     ) -> dict[str, Any]:
-        turn: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        entry = (turn, quota)
-        self._waiting.append(entry)
-        self._admit()
-        try:
-            await turn
-        except BaseException:
-            if turn.done() and not turn.cancelled():
-                self._finish()  # admitted, then cancelled before it ran
+        loop = asyncio.get_running_loop()
+        first = True
+        while True:
+            turn: asyncio.Future[None] = loop.create_future()
+            entry = (turn, quota)
+            if first:
+                self._waiting.append(entry)
             else:
-                self._waiting.remove(entry)
-            raise
+                self._waiting.appendleft(entry)  # keep this call's place
+            self._admit()
+            try:
+                await turn
+            except BaseException:
+                if turn.done() and not turn.cancelled():
+                    self._handoff = False  # handed its turn, cancelled before starting
+                    self._admit()
+                else:
+                    self._waiting.remove(entry)
+                raise
+            self._handoff = False
+            now = time.monotonic()
+            if self._pace.allows(now) and (quota is None or quota.allows(now)):
+                break
+            first = False  # another channel used the quota during the handover
+        self._pace.next_allowed = now + self._pace.interval
+        if quota is not None:
+            quota.next_allowed = now + quota.interval
+        self._running += 1
+        self._admit()
         try:
             return await callback()
         finally:
-            self._finish()
-
-    def _finish(self) -> None:
-        self._running -= 1
-        self._admit()
+            self._running -= 1
+            self._admit()
 
     def _admit(self) -> None:
+        """Hand the first call that may start now its turn, or set the timer."""
+        if self._handoff or self._running >= self._limit:
+            return  # the handover or a finishing call admits again
+        now = time.monotonic()
+        if not self._pace.allows(now):
+            if self._waiting:
+                self._arm(self._pace.next_allowed, now)
+            return
+        for entry in self._waiting:
+            turn, quota = entry
+            if not turn.done() and (quota is None or quota.allows(now)):
+                self._waiting.remove(entry)
+                self._handoff = True
+                turn.set_result(None)
+                return
+        # Every call still waiting is charged, and the quota is spent.
+        waits = [
+            entry[1].next_allowed
+            for entry in self._waiting
+            if entry[1] is not None and not entry[0].done()
+        ]
+        if waits:
+            self._arm(min(waits), now)
+
+    def _arm(self, wake: float, now: float) -> None:
+        if self._timer is not None and self._timer_at <= wake:
+            return  # an earlier wakeup is already set and will look again
         if self._timer is not None:
             self._timer.cancel()
-            self._timer = None
-        while self._running < self._limit:
-            # A cancelled call leaves the queue when its task resumes.
-            live = [item for item in self._waiting if not item[0].done()]
-            if not live:
-                return
-            now = time.monotonic()
-            wake = self._pace.next_allowed
-            if wake <= now:
-                entry = next(
-                    (
-                        item
-                        for item in live
-                        if item[1] is None or item[1].next_allowed <= now
-                    ),
-                    None,
-                )
-                if entry is not None:
-                    self._waiting.remove(entry)
-                    turn, quota = entry
-                    self._pace.next_allowed = now + self._pace.interval
-                    if quota is not None:
-                        quota.next_allowed = now + quota.interval
-                    self._running += 1
-                    turn.set_result(None)
-                    continue
-                # Every waiting call is charged and the quota is spent.
-                wake = min(item[1].next_allowed for item in live if item[1] is not None)
-            self._timer = asyncio.get_running_loop().call_later(
-                max(0.0, wake - now), self._admit
-            )
-            return
+        self._timer_at = wake
+        self._timer = asyncio.get_running_loop().call_later(
+            max(0.0, wake - now), self._on_timer
+        )
+
+    def _on_timer(self) -> None:
+        self._timer = None
+        self._admit()
 
 
 class _ProviderProtocol:

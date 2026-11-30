@@ -848,37 +848,70 @@ async def test_a_cancelled_waiting_call_leaves_the_gate_usable() -> None:
     assert not gate._waiting and gate._running == 0
     assert await asyncio.wait_for(gate.run(done), timeout=1) == {}
 
-    # Cancelled after it was admitted but before it ran: its slot is given back.
-    admitted = asyncio.create_task(gate.run(done))
-    await asyncio.sleep(0)  # it waits for the pace
+    # Cancelled after it was handed its turn but before it started: it used
+    # no slot, no spacing and no quota.
+    quota = _Pace(1_200)
+    handed = asyncio.create_task(gate.run(done, quota=quota))
+    await asyncio.sleep(0)  # it waits for the channel's spacing
     gate._pace.next_allowed = 0.0
     gate._admit()
-    assert gate._running == 1
-    admitted.cancel()
+    assert gate._handoff and gate._running == 0
+    handed.cancel()
     with contextlib.suppress(asyncio.CancelledError):
-        await admitted
-    assert gate._running == 0 and not gate._waiting
+        await handed
+    assert not gate._handoff and gate._running == 0 and not gate._waiting
+    assert gate._pace.next_allowed == 0.0 and quota.next_allowed == 0.0
+
+
+@_async_test
+async def test_a_stall_between_turn_and_start_keeps_the_quota_spacing() -> None:
+    quota = _Pace(1_200)  # 50 ms across the provider
+    first = _InvocationGate(rate_per_minute=60_000, max_concurrent=8)
+    second = _InvocationGate(rate_per_minute=60_000, max_concurrent=8)
+    loop = asyncio.get_running_loop()
+    starts: list[float] = []
+
+    async def started() -> dict[str, Any]:
+        starts.append(loop.time())
+        return {}
+
+    await first.run(started, quota=quota)
+    real_admit = first._admit
+
+    def stalling() -> None:
+        queued = len(first._waiting)
+        real_admit()
+        if len(first._waiting) < queued:
+            time.sleep(0.1)  # the loop stalls after a call is handed its turn
+
+    first._admit = stalling  # type: ignore[method-assign]
+    await asyncio.gather(first.run(started, quota=quota), second.run(started, quota=quota))
+    assert min(b - a for a, b in zip(starts, starts[1:])) >= 0.045, starts
 
 
 @_async_test
 async def test_one_timer_wakes_a_queued_channel() -> None:
-    gate = _InvocationGate(rate_per_minute=60_000, max_concurrent=1)  # 1 ms
-    admits = 0
-    real_admit = gate._admit
-
-    def counted() -> None:
-        nonlocal admits
-        admits += 1
-        real_admit()
-
-    gate._admit = counted  # type: ignore[method-assign]
+    gate = _InvocationGate(rate_per_minute=60, max_concurrent=1)  # 1 s
 
     async def done() -> dict[str, Any]:
         return {}
 
-    await asyncio.gather(*(gate.run(done) for _ in range(100)))
-    # One admit per arrival, per finish and per interval, not per waiting call.
-    assert admits <= 3 * 100 + 5, admits
+    await gate.run(done)
+    waiting = [asyncio.create_task(gate.run(done))]
+    await asyncio.sleep(0)
+    timer = gate._timer
+    assert timer is not None
+    waiting += [asyncio.create_task(gate.run(done)) for _ in range(99)]
+    await asyncio.sleep(0)
+    try:
+        assert len(gate._waiting) == 100
+        # Later arrivals keep the one timer rather than replacing it.
+        assert gate._timer is timer and not timer.cancelled()
+    finally:
+        for task in waiting:
+            task.cancel()
+        await asyncio.gather(*waiting, return_exceptions=True)
+    assert not gate._waiting
 
 
 @_async_test
