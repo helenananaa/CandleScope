@@ -639,6 +639,61 @@ async def test_keys_stay_usable_while_the_plugin_closes_its_streams() -> None:
 
 
 @_async_test
+async def test_cancelled_teardown_still_unregisters_the_keys() -> None:
+    runtime = PluginProviderRuntime(invoke=_never)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(_contributions())
+        [provider] = runtime._plugins[PLUGIN]
+        stuck = asyncio.Event()
+
+        async def hanging(reason: str) -> None:
+            await stuck.wait()
+
+        provider.shutdown = hanging  # type: ignore[method-assign]
+        clearing = asyncio.create_task(runtime.clear_plugin(PLUGIN, reason="disabled"))
+        await asyncio.sleep(0.01)
+        clearing.cancel()
+        await asyncio.gather(clearing, return_exceptions=True)
+        assert plugin_sources(PLUGIN) == ()
+        assert "keyed-fx" not in runtime.registered_exchanges()
+    finally:
+        await runtime.stop()
+        registry.unregister("keyed-fx")
+
+
+@_async_test
+async def test_no_realtime_stream_opens_while_a_provider_is_removed() -> None:
+    sidecar = _FxSidecar()
+    runtime = PluginProviderRuntime(invoke=sidecar.invoke)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(core_contributions(
+            PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=2))))
+        provider = registry.get_plugin("mock-fx")
+        release = asyncio.Event()
+        shutdown = provider.shutdown
+
+        async def draining(reason: str) -> None:
+            await release.wait()
+            await shutdown(reason)
+
+        provider.shutdown = draining  # type: ignore[method-assign]
+        clearing = asyncio.create_task(runtime.clear_plugin(provider.plugin_id, reason="disabled"))
+        await asyncio.sleep(0)
+        # A chart subscribes while the provider is shutting down.
+        late = provider.create_stream_session(IngestionConfig(proxy_mode="none"), _fx_descriptor("EURUSD", "mock-ecn"))
+        with pytest.raises(ValueError, match="being removed"):
+            await late._open_provider_stream(resync=False)
+        release.set()
+        await clearing
+        assert "stream.open" not in [name for name, _ in sidecar.calls]
+    finally:
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
 async def test_a_key_an_update_drops_stays_listed_until_removed(tmp_path: Path) -> None:
     owner, _ = _key_store(tmp_path)
     runtime = PluginProviderRuntime(invoke=_never)

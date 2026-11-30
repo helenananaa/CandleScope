@@ -287,6 +287,7 @@ class ProviderExchangePlugin:
         )
         self._realtime_symbol_limit: int | None = quotas.get("realtimeSymbols")
         self._realtime_pending: dict[tuple[str, str], int] = {}
+        self._retired = False
         # Symbols whose stream.open or stream.close the Host could not confirm:
         # the sidecar activation it was sent to may still hold the stream, so the
         # symbol keeps its slot while that activation runs (until the provider
@@ -592,6 +593,8 @@ class ProviderExchangePlugin:
             operation = payload.get("operation")
             if operation == "stream.open":
                 await self._require_symbol_series(descriptor)
+                if self._retired:
+                    raise ValueError("provider is being removed")
                 self._reserve_realtime_symbol(symbol)
             elif operation == "stream.close":
                 # The stream counts until the provider has closed it.
@@ -676,6 +679,11 @@ class ProviderExchangePlugin:
                     f"provider realtime quota allows {limit} symbols at once"
                 )
         self._realtime_pending[symbol] = self._realtime_pending.get(symbol, 0) + 1
+
+    def retire(self) -> None:
+        """Refuse new realtime streams: the provider is being removed, and a
+        stream opened while it shuts down would never be closed."""
+        self._retired = True
 
     async def shutdown(self, reason: str) -> None:
         await asyncio.gather(
@@ -1062,19 +1070,24 @@ class PluginProviderRuntime:
 
     async def clear_plugin(self, plugin_id: str, *, reason: str) -> None:
         providers = self._plugins.pop(plugin_id, ())
-        await asyncio.gather(
-            *(provider.shutdown(reason) for provider in providers),
-            return_exceptions=True,
-        )
-        # After shutdown: closing a stream may itself need the plugin's keys.
-        # Not if the plugin was registered again meanwhile.
-        if plugin_id not in self._plugins:
-            unregister_plugin_sources(plugin_id)
-        registry = get_exchange_registry()
         for provider in providers:
-            removed = registry.unregister(provider.id, expected_plugin=provider)
-            if removed and self._symbol_evictor is not None:
-                self._symbol_evictor(provider.id)
+            provider.retire()
+        try:
+            await asyncio.gather(
+                *(provider.shutdown(reason) for provider in providers),
+                return_exceptions=True,
+            )
+        finally:
+            # After shutdown, since closing a stream may need the plugin's keys,
+            # and also when teardown is cancelled; not if the plugin was
+            # registered again meanwhile.
+            if plugin_id not in self._plugins:
+                unregister_plugin_sources(plugin_id)
+            registry = get_exchange_registry()
+            for provider in providers:
+                removed = registry.unregister(provider.id, expected_plugin=provider)
+                if removed and self._symbol_evictor is not None:
+                    self._symbol_evictor(provider.id)
 
     async def stop(self) -> None:
         for plugin_id in tuple(self._plugins):
