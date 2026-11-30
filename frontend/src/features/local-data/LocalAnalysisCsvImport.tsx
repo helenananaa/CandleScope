@@ -21,7 +21,7 @@ import {
   type EventCsvRejection,
   type EventCsvTimestampUnit,
 } from "./localAnalysisCsv.js";
-import type { LocalAnalysisEventStore } from "./localAnalysisStore.js";
+import { MAX_LOCAL_ANALYSIS_EVENTS, type LocalAnalysisEventStore } from "./localAnalysisStore.js";
 import {
   LOCAL_ANALYSIS_EVENT_KINDS,
   LOCAL_ANALYSIS_KIND_LABELS,
@@ -128,31 +128,40 @@ export default function LocalAnalysisCsvImport({
         results.push(...resolution.results);
       }
       const rejected = [...prepared.rejected];
-      const drafts: LocalAnalysisEventImportDraft[] = [];
+      const existing = new Set(eventStore.getSnapshot().events.map((event) => event.id));
+      const fresh: { row: (typeof prepared.accepted)[number]; resolved: LocalEventTimeResolution; id: string }[] = [];
+      let duplicates = 0;
       prepared.accepted.forEach((row, index) => {
         const resolved = results[index];
         if (resolved === undefined || !resolved.matched || resolved.bar_open_ms === undefined) {
           rejected.push({ rowNumber: row.rowNumber, reason: t("local.csvNoBar") });
           return;
         }
-        drafts.push({
-          id: `csv:${loaded.hash}:${row.rowNumber}`,
-          ...row.draft,
-          time: resolved.bar_open_ms / 1_000,
-          source: "csv",
-          extra: Object.freeze({
-            ...eventCsvExtra(loaded.document, mapping, row),
-            csv_file: loaded.fileName,
-            csv_sha256: loaded.hash,
-            input_time_ms: row.inputTimeMs,
-            resolved_bar_open_ms: resolved.bar_open_ms,
-            resolution_mode: resolutionMode,
-            resolution_delta_ms: resolved.delta_ms ?? 0,
-          }),
-        });
+        const id = `csv:${loaded.hash}:${row.rowNumber}`;
+        if (existing.has(id)) duplicates += 1;
+        else fresh.push({ row, resolved, id });
       });
-      const result = eventStore.importBatch(drafts);
-      setReport({ imported: result.imported, skipped: result.skipped, otherSymbols: prepared.otherSymbols, rejected });
+      // Check the store's room before building each row's kept columns; the import stays all or nothing.
+      if (eventStore.getSnapshot().events.length + fresh.length > MAX_LOCAL_ANALYSIS_EVENTS) {
+        throw new Error(t("local.err.maxEvents", { count: MAX_LOCAL_ANALYSIS_EVENTS }));
+      }
+      const drafts: LocalAnalysisEventImportDraft[] = fresh.map(({ row, resolved, id }) => ({
+        id,
+        ...row.draft,
+        time: resolved.bar_open_ms! / 1_000,
+        source: "csv",
+        extra: Object.freeze({
+          ...eventCsvExtra(loaded.document, mapping, row),
+          csv_file: loaded.fileName,
+          csv_sha256: loaded.hash,
+          input_time_ms: row.inputTimeMs,
+          resolved_bar_open_ms: resolved.bar_open_ms,
+          resolution_mode: resolutionMode,
+          resolution_delta_ms: resolved.delta_ms ?? 0,
+        }),
+      }));
+      const result = drafts.length > 0 ? eventStore.importBatch(drafts) : { imported: 0, skipped: 0 };
+      setReport({ imported: result.imported, skipped: result.skipped + duplicates, otherSymbols: prepared.otherSymbols, rejected });
     } catch (reason) {
       onError(reason instanceof Error ? describeError(reason, reason.message) : t("local.csvImportFailed"));
     } finally {

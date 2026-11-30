@@ -199,18 +199,19 @@ export function suggestEventCsvMapping(headers: readonly string[]): EventCsvMapp
 }
 
 /**
- * A symbol's matching key. Case, spaces and separators are ignored, and an A-share code may name its
- * exchange first or last: 600519.SH, sh600519 and SH600519 are one key. A bare code matches only itself.
+ * A symbol's matching key. Case and surrounding spaces are ignored. An A-share code may name its exchange
+ * first or last, with or without a separator: 600519.SH, sh600519 and SH600519 are one key. Other symbols
+ * keep their separators, so USDT/USD and USD/TUSD stay apart; a bare code matches only itself.
  */
 export function eventSymbolKey(value: string): string {
-  const key = value.trim().toUpperCase().replace(/[\s._\-/:]/g, "");
-  const match = /^(?:(SH|SS|SZ|BJ)(\d{6})|(\d{6})(SH|SS|SZ|BJ))$/.exec(key);
+  const key = value.trim().toUpperCase();
+  const match = /^(?:(SH|SS|SZ|BJ)[._\- ]?(\d{6})|(\d{6})[._\- ]?(SH|SS|SZ|BJ))$/.exec(key);
   if (match === null) return key;
   const exchange = match[1] ?? match[4]!;
   return `${exchange === "SS" ? "SH" : exchange}${match[2] ?? match[3]!}`;
 }
 
-/** A plain date (2024-01-02, or 20240102 in auto mode) is a UTC calendar date: a daily bar's open on a trading calendar. */
+/** A plain date (2024-01-02) is a UTC calendar date: a daily bar's open on a trading calendar. */
 function parseDate(year: string, month: string, day: string): number {
   const ms = Date.UTC(Number(year), Number(month) - 1, Number(day));
   if (new Date(ms).toISOString().slice(0, 10) !== `${year}-${month}-${day}`) throw new Error(t("local.err.isoInvalid"));
@@ -223,8 +224,6 @@ function parseTimestamp(value: string, unit: EventCsvTimestampUnit): number {
   if (!text) throw new Error(t("local.err.timeEmpty"));
   const isoDate = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
   if (isoDate && unit !== "s" && unit !== "ms") return parseDate(isoDate[1]!, isoDate[2]!, isoDate[3]!);
-  const compactDate = unit === "auto" ? /^(19\d{2}|20\d{2})(\d{2})(\d{2})$/.exec(text) : null;
-  if (compactDate) return parseDate(compactDate[1]!, compactDate[2]!, compactDate[3]!);
   const numeric = /^[+-]?\d+(?:\.\d+)?$/.test(text) ? Number(text) : null;
   if (unit !== "iso" && numeric !== null) {
     if (!Number.isFinite(numeric) || numeric <= 0) throw new Error(t("local.err.timeNotPositive"));
@@ -272,6 +271,9 @@ export function prepareEventCsv(
   }
   const selected = Object.values(mapping).filter((value): value is string => value !== null);
   if (new Set(selected).size !== selected.length) throw new Error(t("local.err.dupMapping"));
+  // A mapped column that is not in the file would quietly turn its field off, such as the symbol filter.
+  const absent = selected.find((column) => !document.headers.includes(column));
+  if (absent !== undefined) throw new Error(t("local.err.mappedColumnMissing", { column: absent }));
   const accepted: PreparedEventCsvRow[] = [];
   const rejected: EventCsvRejection[] = [];
   const column = (header: string | null) => (header === null ? -1 : document.headers.indexOf(header));

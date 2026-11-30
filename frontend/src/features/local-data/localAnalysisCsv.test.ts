@@ -91,7 +91,7 @@ test("a symbol column keeps the dataset's rows and counts the others", () => {
     "股票代码,交易日期,score\n"
     + "600519.SH,2024-01-02,0.9\n"
     + "sz000858,2024-01-02,0.4\n"
-    + "sh600519,20240103,0.8\n"
+    + "sh600519,2024-01-03,0.8\n"
     + ",2024-01-04,0.7\n"
     + "600519,2024-01-05,0.6\n",
   );
@@ -110,22 +110,27 @@ test("symbol keys ignore case and separators and read A-share exchange suffixes"
   for (const value of ["600519.SH", "sh600519", "SH600519", " 600519.ss ", "ss600519"]) {
     assert.equal(eventSymbolKey(value), "SH600519");
   }
-  assert.equal(eventSymbolKey("btc-usdt"), eventSymbolKey("BTC/USDT"));
+  assert.equal(eventSymbolKey(" btcusdt "), "BTCUSDT");
+  // Separators stay for other symbols: these are different pairs.
+  assert.notEqual(eventSymbolKey("USDT/USD"), eventSymbolKey("USD/TUSD"));
   assert.equal(eventSymbolKey("600519"), "600519");
 });
 
 test("plain dates are UTC dates and impossible dates are rejected", () => {
-  const document = parseEventCsvText("time\n2024-01-02\n20240229\n2024-02-30\n20230229\n1704067200\n1970-01-01\n");
+  const document = parseEventCsvText("time\n2024-01-02\n2024-02-29\n2024-02-30\n20240229\n1970-01-01\n");
   const mapping = { ...suggestEventCsvMapping(document.headers), time: "time" };
   const auto = prepareEventCsv(document, mapping, "auto", "note", "X");
-  assert.deepEqual(auto.accepted.map((row) => row.inputTimeMs), [Date.UTC(2024, 0, 2), Date.UTC(2024, 1, 29), 1_704_067_200_000]);
-  // An impossible date and the epoch itself are rejected rows, not a failed request.
-  assert.deepEqual(auto.rejected.map((row) => row.rowNumber), [4, 5, 7]);
-  // ISO mode takes 2024-01-02 but not the compact form; seconds mode reads 8 digits as seconds and refuses dates.
-  assert.equal(prepareEventCsv(document, mapping, "iso", "note", "X").accepted.length, 1);
-  const seconds = prepareEventCsv(document, mapping, "s", "note", "X");
-  assert.equal(seconds.accepted[0]?.inputTimeMs, 20_240_229_000);
-  assert.deepEqual(seconds.rejected.map((row) => row.rowNumber), [2, 4, 7]);
+  // Eight digits stay Unix seconds, as before; an impossible date and the epoch itself are rejected rows.
+  assert.deepEqual(auto.accepted.map((row) => row.inputTimeMs), [Date.UTC(2024, 0, 2), Date.UTC(2024, 1, 29), 20_240_229_000]);
+  assert.deepEqual(auto.rejected.map((row) => row.rowNumber), [4, 6]);
+  assert.equal(prepareEventCsv(document, mapping, "iso", "note", "X").accepted.length, 2);
+  assert.deepEqual(prepareEventCsv(document, mapping, "s", "note", "X").rejected.map((row) => row.rowNumber), [2, 3, 4, 6]);
+});
+
+test("a mapped column must be in the file", () => {
+  const document = parseEventCsvText("symbol,time\nA,1704067200\nB,1704067200\n");
+  const mapping = { ...suggestEventCsvMapping(document.headers), symbol: "ticker" };
+  assert.throws(() => prepareEventCsv(document, mapping, "auto", "note", "A"), /ticker/);
 });
 
 test("rows for one dataset are resolved in backend-sized batches, not refused before matching", () => {
