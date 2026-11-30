@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Iterable
 
-from app.data_engine.interval_policy import parse_interval_ms
+from app.data_engine.interval_policy import IntervalAlignment, IntervalSpec, parse_interval_ms
 from app.data_engine.history.calendar import (
     AlwaysOpenCalendar,
     TradingCalendar,
@@ -96,6 +96,28 @@ def follows(calendar: TradingCalendar, interval: str, previous_open_ms: int, ope
     if getattr(calendar, "missing_sessions_are_suspensions", False):
         return int(open_ms) > int(previous_open_ms) and calendar.is_session_open(int(open_ms), interval)
     return calendar.next_expected_open(int(previous_open_ms), interval) == int(open_ms)
+
+
+def session_buckets(calendar: TradingCalendar | None, interval: IntervalSpec | None) -> bool:
+    """Whether ``interval`` bars are weeks or months of trading days on ``calendar`` (ADR-DATA-002 D2i)."""
+    return bool(interval is not None and getattr(calendar, "missing_sessions_are_suspensions", False)
+                and interval.alignment in (IntervalAlignment.WEEKLY_MONDAY, IntervalAlignment.CALENDAR_MONTH))
+
+
+def session_bucket_within(calendar: TradingCalendar, interval: IntervalSpec, open_ms: int,
+                          start_ms: int, end_ms: int) -> bool:
+    """Whether a week or month of trading days lies whole in a range that takes only whole bars.
+
+    Its label opens on the Monday or the 1st, which may be before ``start_ms``: the snapshot keeps
+    only buckets whose sessions start in the range. Its last session must close by ``end_ms``.
+    """
+    if int(open_ms) < interval.floor_ms(int(start_ms)):
+        return False
+    try:
+        last = calendar.last_expected_open(int(open_ms), interval.next_ms(int(open_ms)) - 1, "1d")
+    except ValueError:  # the bucket runs past the known schedule
+        return False
+    return last is not None and calendar.bucket_end_ms(last, "1d") - 1 <= int(end_ms)
 
 
 def opens_follow(calendar: TradingCalendar, interval: str, opens: Iterable[int]) -> bool:

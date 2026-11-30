@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from app.core.config import load_backtest_settings
+from app.backtest.errors import BacktestError
 from app.backtest.runtime import BacktestRuntime
 from app.data_engine.history.exchange_date_calendar import CN_A_SHARE_DAILY_CALENDAR_ID, build_cn_a_share_calendar
 from app.data_engine.history.expected_bars import follows
@@ -199,6 +200,13 @@ def test_native_pine_takes_the_weeks_and_months_of_the_dataset_range(tmp_path: P
                 "context": {"symbol": manifest["symbol"], "timeframe": timeframe(interval)}})
             days = [_day(bar["time"] * 1000) for bar in bars]
             assert (days[0], days[-1], len(days)) == (first, last, count), interval
+        # Ending at noon on the last Friday, the last week is not whole, as a daily bar would not be.
+        range_ = {"dataset_id": manifest["dataset_id"], "data_epoch": manifest["data_epoch"],
+                  "start_time_ms": start_ms, "end_time_ms": _ms("2024-06-28") + DAY_MS // 2, "interval": "1w",
+                  "exchange": "local", "market_type": "spot"}
+        snapshot = runtime.preview_snapshot(**range_)
+        with pytest.raises(BacktestError, match="whole confirmed bars"):
+            runtime.native._freeze_with_quality({**range_, "snapshot_hash": snapshot["snapshot_hash"]})
     finally:
         runtime.shutdown()
 
@@ -218,11 +226,8 @@ def test_a_run_takes_only_weeks_whose_sessions_lie_in_its_range(tmp_path: Path) 
                 exchange="local", market_type="spot"))
             try:
                 bars = [event for event in snapshot.events if event.role == "BARS"]
-                # Each bar is known when its week's last session closes: Friday, or Wednesday 3 April
-                # before the Qingming holiday.
-                assert all(_day(event.event_time_ms) == _sessions(_day(event.payload["open_time_ms"]),
-                           _day(event.payload["close_time_ms"]))[-1] for event in bars)
-                assert all(event.event_time_ms % DAY_MS == DAY_MS - 1 for event in bars)
+                # A week closes at the end of its calendar week, like every 1w bar.
+                assert all(event.event_time_ms == event.payload["close_time_ms"] for event in bars)
                 return [_day(event.payload["open_time_ms"]) for event in bars]
             finally:
                 snapshot.close()
@@ -232,7 +237,8 @@ def test_a_run_takes_only_weeks_whose_sessions_lie_in_its_range(tmp_path: Path) 
         assert weeks("2024-02-26", "2024-03-19") == ["2024-02-26", "2024-03-04", "2024-03-11"]
         # Starting on Wednesday 28 February, the first week would bring Monday and Tuesday's.
         assert weeks("2024-02-28", "2024-03-29") == ["2024-03-04", "2024-03-11", "2024-03-18", "2024-03-25"]
-        assert weeks("2024-04-01", "2024-04-12") == ["2024-04-01", "2024-04-08"]
+        # The Qingming week trades Monday to Wednesday.
+        assert weeks("2024-04-01", "2024-04-03") == ["2024-04-01"]
     finally:
         runtime.shutdown()
 
@@ -291,5 +297,27 @@ def test_a_suspended_week_after_a_holiday_monday_is_reported_from_its_first_sess
                 {"first_session_ms": _ms("2024-06-10"), "last_session_ms": _ms("2024-06-10"), "sessions": 1}]
         finally:
             snapshot.close()
+    finally:
+        runtime.shutdown()
+
+
+def test_pine_requested_data_takes_weekly_contexts_of_the_dataset_range(tmp_path: Path) -> None:
+    from app.backtest.pine_requested_data import load_contexts
+
+    _, manifest = _import(tmp_path, _sessions("2024-01-02", "2024-06-28"))
+    settings = load_backtest_settings(
+        {"BACKTEST_ENABLED": "1", "BACKTEST_BAR_ENABLED": "1"},
+        data_dir=tmp_path, klines_db_path=tmp_path / "candlescope.db", replay_db_path=tmp_path / "replay.db",
+    )
+    runtime = BacktestRuntime.start(settings, local_data_dir=tmp_path / "local")
+    try:
+        range_ = {"dataset_id": manifest["dataset_id"], "data_epoch": manifest["data_epoch"],
+                  "start_time_ms": int(manifest["first_open_ms"]),
+                  "end_time_ms": int(manifest["last_open_ms"]) + DAY_MS - 1, "interval": "1w",
+                  "exchange": "local", "market_type": "spot"}
+        snapshot = runtime.preview_snapshot(**range_)
+        contexts = load_contexts(tmp_path / "local", [{**range_, "snapshot_hash": snapshot["snapshot_hash"],
+                                                       "symbol": manifest["symbol"], "timeframe": "1W"}])
+        assert len(contexts) == 1
     finally:
         runtime.shutdown()

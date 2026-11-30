@@ -143,13 +143,8 @@ class LocalBarSnapshotProvider:
             previous_row_open_ms = open_ms
             if close_ms < ref.start_time_ms or open_ms > ref.end_time_ms:
                 continue
-            event_time_ms = close_ms
-            if session_buckets:
-                if not bucket_in_range(open_ms, close_ms):
-                    continue
-                # The bar is known when its last session closes, not at the weekend or month end after it.
-                last_session = calendar.last_expected_open(open_ms, close_ms, "1d")
-                event_time_ms = calendar.bucket_end_ms(last_session, "1d") - 1
+            if session_buckets and not bucket_in_range(open_ms, close_ms):
+                continue
             sequence += (
                 1
                 if previous_open_ms is None
@@ -163,7 +158,7 @@ class LocalBarSnapshotProvider:
             selected.append(
                 MarketEvent(
                     sequence=sequence,
-                    event_time_ms=event_time_ms,
+                    event_time_ms=close_ms,
                     role="BARS",
                     payload={
                         "open_time_ms": open_ms,

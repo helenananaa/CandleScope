@@ -9,7 +9,9 @@ from app.backtest.errors import BacktestError
 from app.backtest.native import timeframe
 from app.backtest.native_contracts import RequestedNativeData
 from app.backtest.pine_ticker import pine_ticker_symbol, venue_storage_symbol
-from app.data_engine.history.expected_bars import FIXED_UTC_CALENDAR_ID, bucket_end_ms, calendar_by_id, follows
+from app.data_engine.history.expected_bars import (
+    FIXED_UTC_CALENDAR_ID, bucket_end_ms, calendar_by_id, follows, session_bucket_within, session_buckets,
+)
 from app.data_engine.interval_policy import parse_interval_spec
 from app.local_data.service import LocalDatasetError, LocalDatasetService
 from app.market_dataset.adapters.local_bar import LocalBarSnapshotProvider
@@ -74,10 +76,13 @@ def load_contexts(root, references):
                     calendar = calendar_by_id(ref.calendar_id)
                 except LookupError as exc:
                     raise BacktestError("DATA_QUALITY_FAILED", str(exc)) from exc
+                calendar_buckets = session_buckets(calendar, interval)
                 for event in snapshot.events:
                     row = event.payload
                     opened, closed = int(row["open_time_ms"]), int(row["close_time_ms"])
-                    if (opened < item["start_time_ms"] or closed > item["end_time_ms"]
+                    if (not (session_bucket_within(calendar, interval, opened, item["start_time_ms"], item["end_time_ms"])
+                             if calendar_buckets
+                             else item["start_time_ms"] <= opened and closed <= item["end_time_ms"])
                             or closed != (interval.next_ms(opened) if calendar is None
                                           else bucket_end_ms(calendar, opened, interval.canonical)) - 1
                             or (bars and not (interval.is_successor(bars[-1]["time"] * 1000, opened) if calendar is None
