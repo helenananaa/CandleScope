@@ -15,8 +15,11 @@ const PAINT_MARGIN_MS = 250;
 const RELOAD_MARGIN_MS = 1000;
 
 function report(shown: boolean): Promise<unknown> {
-  const send = globalThis.window?.candlescopeDesktop?.reportControlCaptureGuard;
-  return send ? send(shown) : Promise.resolve();
+  const bridge = globalThis.window?.candlescopeDesktop;
+  // A browser build has no window capture; a desktop shell without the guard cannot refuse one.
+  if (!bridge) return Promise.resolve();
+  if (!bridge.reportControlCaptureGuard) return Promise.reject(new Error("CAPTURE_GUARD_UNAVAILABLE"));
+  return bridge.reportControlCaptureGuard(shown);
 }
 
 function afterPaint(marginMs: number, run: () => void): void {

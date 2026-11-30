@@ -105,6 +105,19 @@ test("a host that cannot record the guard keeps the secret hidden and reports th
   await wait(300);
 });
 
+test("a desktop shell without the guard never shows the secret", async () => {
+  const bridge = scope.candlescopeDesktop;
+  scope.candlescopeDesktop = { aiControlSetMode: () => Promise.resolve() };
+  let failures = 0;
+  const { probe, unmount } = await mountReveal(() => { failures += 1; });
+  try {
+    await act(async () => { probe.set(true); });
+    await wait(50);
+    assert.equal(probe.shown, false);
+    assert.equal(failures, 1);
+  } finally { await unmount(); scope.candlescopeDesktop = bridge; }
+});
+
 test("a reloaded page clears an inherited refusal once, after painting, unless it shows a secret by then", async () => {
   reports.length = 0;
   const release = await (async () => { const held = holdCaptureGuard(); answerAll(); return held; })();
