@@ -851,6 +851,11 @@ html[lang="ru"] .st-theme-label {
 .st-sources .st-kv {
   grid-template-columns: fit-content(50%) minmax(0, 1fr);
 }
+/* A plugin may name a key with one long word: break it too. */
+.st-sources .st-kv dt {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .st-source-head {
   display: flex;
   align-items: center;
