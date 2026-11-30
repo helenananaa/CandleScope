@@ -296,11 +296,6 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
         return self._path_snapshot(self._bar_snapshot(history_encoder))
 
     def _bar_snapshot(self, history_encoder) -> dict:
-        if isinstance(self.account, AShareCashAccount):
-            # Orders that ended unfilled (expired, cancelled, rejected) owe no more commission.
-            live = {order.order_id for order in self._live_orders()}
-            self.account.order_commission = {order_id: state for order_id, state
-                                             in self.account.order_commission.items() if order_id in live}
         return {
             **({"account_execution_receipts": deepcopy(self._account_execution_receipts)}
                if self._account_execution_receipts else {}),
@@ -1232,6 +1227,8 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
             rejection = self.account.fill_rejection(side=order.side, price=price, qty=fill_qty, fee=fee)
             if rejection:
                 reject_spot_fill(self, order, sequence, rejection)
+                if a_share:
+                    self.account.order_commission.pop(order.order_id, None)
                 return Decimal("0")
         order_qty_before = order.qty
         if self.execution_model_revision == EXECUTION_REALISM_V2:
@@ -1342,6 +1339,8 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
     ) -> None:
         if order.status not in {"OPEN", "PARTIAL"}:
             self._active_orders.pop(order.order_id, None)
+            if isinstance(self.account, AShareCashAccount):
+                self.account.order_commission.pop(order.order_id, None)  # an ended order owes no more commission
         if self.execution_model_revision != EXECUTION_REALISM_V2:
             return
         self._order_events.append(

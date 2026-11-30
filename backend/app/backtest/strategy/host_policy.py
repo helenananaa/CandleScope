@@ -38,8 +38,10 @@ class PlanningContext:
     rule_revision: str = "LEGACY_CONFIG"
     taker_fee_bps: Decimal = Decimal("0")
     maker_fee_bps: Decimal = Decimal("0")
-    # ADR-DATA-002 D2h: an order's fee where it is not a flat rate (A-share minimum commission, stamp duty).
+    # ADR-DATA-002 D2h: an order's fee where it is not a flat rate (A-share minimum commission, stamp duty),
+    # and the refusal of an order below the board's minimum quantity.
     order_fee: Callable[..., Decimal] | None = None
+    quantity_reason: Callable[[str, Decimal], str | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)

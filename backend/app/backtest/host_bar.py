@@ -162,6 +162,7 @@ def _planning_context(kernel: Any, event: MarketEvent) -> PlanningContext:
         maker_fee_bps=kernel.maker_fee_bps,
         order_fee=(partial(account.order_fee_estimate, day=session_day(event.event_time_ms))
                    if isinstance(account, AShareCashAccount) else None),
+        quantity_reason=account.quantity_reason if isinstance(account, AShareCashAccount) else None,
     )
 
 

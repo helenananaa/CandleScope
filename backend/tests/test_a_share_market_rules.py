@@ -76,11 +76,29 @@ def test_a_partial_fill_rounds_down_to_whole_lots() -> None:
     assert engine.account.order_commission == {}  # the filled order leaves no commission state
 
 
-def test_checkpoints_drop_the_commission_state_of_ended_orders() -> None:
-    engine = _kernel()
-    engine.account.order_commission = {"gone": (D("0.25"), D("5"), True)}
-    engine.run((_bar(1, "2024-03-01"),), lambda _, event: [])
+def test_an_order_that_ends_part_filled_leaves_no_commission_state() -> None:
+    engine = _kernel(participation_rate=D("0.00025"))  # fills 200 of 300; the rest is cancelled at the end
+    engine.run((_bar(1, "2024-03-01"), _bar(2, "2024-03-04")),
+               lambda _, event: [_market("BUY", "300")] if event.sequence == 1 else [])
+    assert [fill.qty for fill in engine.fills] == [200]
+    assert len(engine.account.order_commission) == 1  # the partly filled order is still live
+    engine.finalize_orders()
+    # The report and a checkpoint read the same account, with or without a checkpoint before them.
+    assert engine.account.order_commission == {}
     assert engine.snapshot()["account"]["order_commission"] == {}
+
+
+def test_the_planner_refuses_orders_below_the_board_minimum_before_risk_counts_them() -> None:
+    from app.backtest.host_bar import _planning_context
+    from app.backtest.strategy.host_planner import HostOrderPlanner
+    context = _planning_context(_kernel(market_board="STAR"), _bar(1, "2024-03-01"))
+    planner = HostOrderPlanner({"sizing_policy": "FIXED_QTY_V1", "fixed_qty": "200", "max_active_orders": "1"})
+    plan = planner.plan({"kind": "ORDER_INTENT", "payload": {"intents": [
+        {"side": "BUY", "type": "MARKET", "qty": "100"}, {"side": "BUY", "type": "MARKET", "qty": "200"}]}},
+        current_position=D("0"), context=context)
+    # The 100-share STAR buy is refused as a rule; the 200-share buy still fits the one active order.
+    assert [intent["qty"] for intent in plan] == ["200"]
+    assert [row["reason_code"] for row in planner.rejections] == ["MIN_QTY"]
 
 
 def test_shares_bought_today_sell_from_the_next_trading_day() -> None:
