@@ -9,6 +9,8 @@ import { t, type MessageKey } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { resolveLocalEventTimes } from "./localDataApi.js";
 import {
+  eventCsvExtra,
+  eventResolveBatches,
   MAX_EVENT_CSV_BYTES,
   parseEventCsvText,
   prepareEventCsv,
@@ -28,6 +30,7 @@ import {
 } from "./localAnalysisTypes.js";
 import type {
   LocalDatasetManifest,
+  LocalEventTimeResolution,
   LocalEventTimeResolutionMode,
 } from "./localDataTypes.js";
 
@@ -119,15 +122,15 @@ export default function LocalAnalysisCsvImport({
         setReport({ imported: 0, skipped: 0, otherSymbols: prepared.otherSymbols, rejected: prepared.rejected });
         return;
       }
-      const resolution = await resolveLocalEventTimes(
-        manifest,
-        prepared.accepted.map((row) => row.inputTimeMs),
-        resolutionMode,
-      );
+      const results: LocalEventTimeResolution[] = [];
+      for (const batch of eventResolveBatches(prepared.accepted)) {
+        const resolution = await resolveLocalEventTimes(manifest, batch.map((row) => row.inputTimeMs), resolutionMode);
+        results.push(...resolution.results);
+      }
       const rejected = [...prepared.rejected];
       const drafts: LocalAnalysisEventImportDraft[] = [];
       prepared.accepted.forEach((row, index) => {
-        const resolved = resolution.results[index];
+        const resolved = results[index];
         if (resolved === undefined || !resolved.matched || resolved.bar_open_ms === undefined) {
           rejected.push({ rowNumber: row.rowNumber, reason: t("local.csvNoBar") });
           return;
@@ -138,7 +141,7 @@ export default function LocalAnalysisCsvImport({
           time: resolved.bar_open_ms / 1_000,
           source: "csv",
           extra: Object.freeze({
-            ...row.extra,
+            ...eventCsvExtra(loaded.document, mapping, row),
             csv_file: loaded.fileName,
             csv_sha256: loaded.hash,
             input_time_ms: row.inputTimeMs,
@@ -158,7 +161,9 @@ export default function LocalAnalysisCsvImport({
   };
 
   useControlCommands(() => ({ id: "analysis-csv", title: "Analysis event CSV import", context: () => ({ datasetId: manifest.dataset_id, dataEpoch: manifest.data_epoch, fileHash: loaded?.hash, mapping, timestampUnit, resolutionMode, defaultKind, busy }),
-    snapshot: () => ({ file: loaded ? { name: loaded.fileName, hash: loaded.hash, headers: loaded.document.headers, rows: loaded.document.rows.length } : null, mapping, timestampUnit, resolutionMode, defaultKind, busy, report, storageError }), commands: [
+    snapshot: () => ({ file: loaded ? { name: loaded.fileName, hash: loaded.hash, headers: loaded.document.headers, rows: loaded.document.rowCount } : null, mapping, timestampUnit, resolutionMode, defaultKind, busy,
+      // A large file can reject many rows; the snapshot carries the count and the first ones.
+      report: report === null ? null : { ...report, rejected: report.rejected.slice(0, 50), rejectedCount: report.rejected.length }, storageError }), commands: [
       command("load", "Load a staged CSV using the existing size, encoding and parser checks.", object({ fileRef: text(96) }), async ({ fileRef }) => loadFile(await readControlFile(fileRef)), { available: () => !busy }),
       command("mapping", "Edit known event column mapping and alignment options.", object({ mapping: object({ time: nullable(text(128)), symbol: nullable(text(128)), price: nullable(text(128)), kind: nullable(text(128)), label: nullable(text(128)), note: nullable(text(128)), color: nullable(text(128)) }), timestampUnit: choice(["auto", "s", "ms", "iso"]), resolutionMode: choice(["exact", "containing"]), defaultKind: choice(LOCAL_ANALYSIS_EVENT_KINDS) }), (input) => { setMapping(input.mapping); setTimestampUnit(input.timestampUnit); setResolutionMode(input.resolutionMode); setDefaultKind(input.defaultKind); }, { available: () => !busy && !!loaded }),
       command("import", "Resolve each event time against the named data epoch and import with the existing hash-based deduplication.", empty, () => importEvents(), { available: () => !busy && !!loaded && !storageError }),
@@ -169,7 +174,7 @@ export default function LocalAnalysisCsvImport({
       <FileDrop
         compact
         label={loaded === null ? t("local.csvFile") : loaded.fileName}
-        hint={loaded === null ? ".csv" : t("local.csvCount", { count: loaded.document.rows.length, hash: loaded.hash.slice(0, 12) })}
+        hint={loaded === null ? ".csv" : t("local.csvCount", { count: loaded.document.rowCount, hash: loaded.hash.slice(0, 12) })}
         accept=".csv,text/csv"
         disabled={busy}
         onFiles={([file]) => { if (file !== undefined) void loadFile(file); }}
@@ -216,8 +221,8 @@ export default function LocalAnalysisCsvImport({
           <div className="local-analysis-csv-preview" role="region" aria-label={t("local.csvPreview")} tabIndex={0}>
             <table>
               <thead><tr>{loaded.document.headers.map((header) => <th key={header}>{header}</th>)}</tr></thead>
-              <tbody>{loaded.document.rows.slice(0, 3).map((row) => (
-                <tr key={row.rowNumber}>{loaded.document.headers.map((header) => <td key={header}>{row.values[header]}</td>)}</tr>
+              <tbody>{loaded.document.preview.map((row) => (
+                <tr key={row.rowNumber}>{loaded.document.headers.map((header, index) => <td key={header}>{row.cells[index] ?? ""}</td>)}</tr>
               ))}</tbody>
             </table>
           </div>
