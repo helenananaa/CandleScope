@@ -474,10 +474,11 @@ def _secret_echo(secret: str) -> re.Pattern[bytes]:
     escapes (``\\uXXXX``, ``\\/``), in either hex case. Saved plugin keys
     have no ``"`` or ``\\``, the characters JSON must escape.
 
-    A match takes in the whole run of backslashes before the key. Group 1
-    holds the run's ``\\\\`` pairs (escaped backslashes, kept); an odd
-    backslash left over escapes the key's first character and is masked with
-    the key, so masking never leaves half an escape behind."""
+    A match starts where the run of backslashes before the key starts.
+    Group 1 keeps an even number of them (whole ``\\\\`` escapes) and the
+    rest is masked, so the mask starts and ends on whole JSON escapes (a
+    backslash escaping the key's first character goes with it) and never
+    covers less than the echo itself, in JSON or any other text."""
     parts = []
     for char in secret.encode("ascii"):
         forms = [re.escape(chr(char)), "%" + _hex_any_case(f"{char:02X}"),
@@ -485,7 +486,7 @@ def _secret_echo(secret: str) -> re.Pattern[bytes]:
         if chr(char) == "/":
             forms.append(r"\\/")
         parts.append(f"(?:{'|'.join(forms)})")
-    return re.compile(rb"(?<!\\)((?:\\\\)*+)\\?" + "".join(parts).encode("ascii"))
+    return re.compile(rb"(?<!\\)((?:\\\\)*)\\?" + "".join(parts).encode("ascii"))
 
 
 def _scrubbed(value: bytes, injections: tuple[CredentialInjection, ...]) -> bytes:
