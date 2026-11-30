@@ -1062,11 +1062,14 @@ class PluginProviderRuntime:
 
     async def clear_plugin(self, plugin_id: str, *, reason: str) -> None:
         providers = self._plugins.pop(plugin_id, ())
-        unregister_plugin_sources(plugin_id)
         await asyncio.gather(
             *(provider.shutdown(reason) for provider in providers),
             return_exceptions=True,
         )
+        # After shutdown: closing a stream may itself need the plugin's keys.
+        # Not if the plugin was registered again meanwhile.
+        if plugin_id not in self._plugins:
+            unregister_plugin_sources(plugin_id)
         registry = get_exchange_registry()
         for provider in providers:
             removed = registry.unregister(provider.id, expected_plugin=provider)

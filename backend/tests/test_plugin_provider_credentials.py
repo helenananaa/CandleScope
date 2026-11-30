@@ -615,6 +615,30 @@ async def test_registered_provider_keys_are_listed_saved_and_removable_after_uni
 
 
 @_async_test
+async def test_keys_stay_usable_while_the_plugin_closes_its_streams() -> None:
+    runtime = PluginProviderRuntime(invoke=_never)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(_contributions())
+        [provider] = runtime._plugins[PLUGIN]
+        seen: list[list[str]] = []
+        shutdown = provider.shutdown
+
+        async def closing(reason: str) -> None:
+            # A keyed stream.close may send a request that needs the key.
+            seen.append([source.id for source in plugin_sources(PLUGIN)])
+            await shutdown(reason)
+
+        provider.shutdown = closing  # type: ignore[method-assign]
+        await runtime.clear_plugin(PLUGIN, reason="disabled")
+        assert seen == [[SOURCE]]
+        assert plugin_sources(PLUGIN) == ()
+    finally:
+        await runtime.stop()
+        registry.unregister("keyed-fx")
+
+
+@_async_test
 async def test_a_key_an_update_drops_stays_listed_until_removed(tmp_path: Path) -> None:
     owner, _ = _key_store(tmp_path)
     runtime = PluginProviderRuntime(invoke=_never)
