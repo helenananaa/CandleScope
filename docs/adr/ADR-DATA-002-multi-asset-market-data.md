@@ -435,7 +435,7 @@ D6b1 的内容：
   - `ratePerMinute`：限制宿主发起的历史页读取和实时流打开，覆盖这个 provider 的所有市场和通道。
     在真正发出调用的那一刻同时检查通道自己的 `ratePerMinute` 和这个额度，两者都满足才发出，并从这一刻推进两边的时钟；不提前预约时间，所以事件循环迟到时也不会让两个调用同时发出，等通道间隔的调用也不会占着额度挡住别的通道。每个通道按到达顺序放行调用；排在前面的读取在等额度时，后面不计额度的 `stream.poll`、`stream.close` 先走。一次只交出一个调用的轮次，由这个调用在真正开始时检查并推进两个时钟：交出后、开始前事件循环卡住也不会打乱间隔，这时被取消也不消耗额度；如果交接期间别的通道用掉了额度，它回到队首继续等。等待中的调用不占并发名额；每个通道只用一个定时器唤醒，不会每个间隔叫醒全部等待者。
     品种页不计入：目录刷新有自己的时限，低额度会让多页目录刷不完。
-  - `realtimeSymbols`：同时开着实时流的品种上限。同一品种的不同周期只占一个名额，正在关闭的流在关闭完成前仍占名额。`stream.close` 的回应只要合规，就表示这个流已经不开着了：`closed` 为 `true` 是这次关掉的，为 `false` 是 provider 早已丢掉它。`stream.close` 失败（报错、超时或回应不合规）时，provider 可能还开着这个流，这个品种一直占着名额，直到 provider 停止（插件重启）。`stream.open` 报错时 provider 不能留下打开的流，名额随即释放；宿主无法确认打开是否成功时（超时、回应不合规，或请求发出后被取消），同样占着名额直到 provider 停止。还在排队等额度时就被停掉的打开不会发出，也不占名额。从安排关闭到关闭完成，这个流都占着名额；用户停掉行情时，正在进行的关闭会等它完成，不会被取消。超过上限时打开失败，按实时流的原有规则重试。
+  - `realtimeSymbols`：同时开着实时流的品种上限。同一品种的不同周期只占一个名额，正在关闭的流在关闭完成前仍占名额。`stream.close` 的回应只要合规，就表示这个流已经不开着了：`closed` 为 `true` 是这次关掉的，为 `false` 是 provider 早已丢掉它。`stream.close` 失败（报错、超时或回应不合规）时，provider 可能还开着这个流，这个品种一直占着名额，直到 provider 停止（插件重启）。`stream.open` 报错时 provider 不能留下打开的流，名额随即释放；请求还没送到 sidecar 就被拒（插件未启用、sidecar 没在运行、在途请求已满）也一样。宿主无法确认打开是否成功时（超时、回应不合规，或请求发出后被取消），同样占着名额。这类确认不了的名额（包括关闭失败的）只在收到请求的那次 sidecar 激活期间有效：sidecar 重启或重新激活后不再计入（激活代数对同一入口从不重复），provider 停止时全部清掉。还在排队等额度时就被停掉的打开不会发出，也不占名额。SDK 拒绝插件返回的非对象结果时，宿主收到的也是 provider 报错，会释放名额；provider 不应返回这种结果。从安排关闭到关闭完成，这个流都占着名额；用户停掉行情时，正在进行的关闭会等它完成，不会被取消。超过上限时打开失败，按实时流的原有规则重试。
 
   provider 自己在后台轮询发出的请求，宿主不计入额度，由 provider 控制在剩余额度内。宿主只能限制自己发起的调用。
 - **参考实现。** SDK 示例 `keyed_fx_provider`，和 `mock_fx_provider` 是同一个外汇市场。
@@ -448,7 +448,7 @@ D6b1 的内容：
 
 D6b1 改动的插件层文件：
 
-- `backend/app/plugin_core_v2/`：`contracts.py`、`runtime.py`（开放 `secrets.use`）、`README_zh.md`
+- `backend/app/plugin_core_v2/`：`contracts.py`、`runtime.py`（开放 `secrets.use`；告诉 provider 运行时当前的 sidecar 激活代数）、`README_zh.md`
 - `backend/app/plugin_gateway_v2/`：新增 `credentials.py`；`network.py`、`runtime.py`、`__init__.py`
 - `backend/app/plugin_provider_v2/`：`runtime.py`、`session.py`
 - `backend/app/plugin_security_v2/`：`grants.py`（开放 `secrets.use`；卸载用的 `_revoke_stored_locked`）、`capabilities.py`（`sibling_lease`）

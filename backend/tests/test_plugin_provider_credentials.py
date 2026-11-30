@@ -43,6 +43,7 @@ from app.exchanges import get_exchange_registry
 from app.host_credentials import CredentialVaultError
 from app.plugin_core_v2 import CorePluginError
 from app.plugin_core_v2.contracts import core_contributions
+from app.plugin_core_v2.errors import core_error
 from app.plugin_core_v2.runtime import CorePluginPlatform
 from app.plugin_gateway_v2.credentials import ProviderCredentialInjector
 from app.plugin_gateway_v2.network import (
@@ -51,7 +52,11 @@ from app.plugin_gateway_v2.network import (
     PinnedHttpRequest,
     PinnedHttpResponse,
 )
-from app.plugin_host.errors import PlatformHostRemoteError
+from app.plugin_host.errors import (
+    PlatformHostRemoteError,
+    PlatformHostRequestError,
+    PlatformHostStateError,
+)
 from app.plugin_installer_v2 import PlatformPluginInstaller, PlatformInstallerError
 from app.plugin_provider_v2 import PluginProviderRuntime
 from app.plugin_provider_v2.runtime import _InvocationGate, _Pace
@@ -1167,14 +1172,20 @@ async def test_a_failed_close_keeps_the_realtime_slot_until_the_provider_stops(f
 
 
 @_async_test
-async def test_an_open_the_provider_refused_holds_no_slot() -> None:
+@pytest.mark.parametrize("refusal", [
+    PlatformHostRemoteError("PLUGIN_UPSTREAM_UNAVAILABLE", "vendor refused the stream"),  # by the provider
+    PlatformHostRequestError("PLUGIN_PLATFORM_BUSY", "too many requests in flight"),  # before sending
+    PlatformHostStateError("PLUGIN_PLATFORM_NOT_RUNNING", "entrypoint is not running"),
+    core_error("PLUGIN_CORE_NOT_ACTIVE", "plugin is not active"),
+], ids=["provider", "request", "state", "inactive"])
+async def test_an_open_the_provider_refused_holds_no_slot(refusal: Exception) -> None:
     sidecar = _FxSidecar()
     refuse = [True]
 
     async def invoke(contribution: Any, payload: dict[str, Any]) -> dict[str, Any]:
         if payload["operation"] == "stream.open" and refuse:
             refuse.clear()
-            raise PlatformHostRemoteError("PLUGIN_UPSTREAM_UNAVAILABLE", "vendor refused the stream")
+            raise refusal
         return await sidecar.invoke(contribution, payload)
 
     runtime = PluginProviderRuntime(invoke=invoke)
@@ -1186,7 +1197,7 @@ async def test_an_open_the_provider_refused_holds_no_slot() -> None:
         config = IngestionConfig(proxy_mode="none")
         euro = provider.create_stream_session(config, _fx_descriptor("EURUSD", "mock-ecn"))
         yen = provider.create_stream_session(config, _fx_descriptor("USDJPY", "mock-otc"))
-        with pytest.raises(PlatformHostRemoteError):
+        with pytest.raises(type(refusal)):
             await euro._open_provider_stream(resync=False)
         await yen._open_provider_stream(resync=False)
         await yen.stop()
@@ -1233,6 +1244,39 @@ async def test_an_unconfirmed_open_keeps_its_slot_until_the_provider_stops(failu
 
 
 @_async_test
+async def test_a_restarted_sidecar_frees_the_slots_it_could_not_confirm() -> None:
+    sidecar = _FxSidecar()
+    activation = [1]
+    fail = [True]
+
+    async def invoke(contribution: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["operation"] == "stream.open" and fail:
+            fail.clear()
+            raise RuntimeError("the sidecar exited before answering")
+        return await sidecar.invoke(contribution, payload)
+
+    runtime = PluginProviderRuntime(invoke=invoke, instance=lambda contribution: activation[0])
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(core_contributions(
+            PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=1))))
+        provider = registry.get_plugin("mock-fx")
+        config = IngestionConfig(proxy_mode="none")
+        euro = provider.create_stream_session(config, _fx_descriptor("EURUSD", "mock-ecn"))
+        yen = provider.create_stream_session(config, _fx_descriptor("USDJPY", "mock-otc"))
+        with pytest.raises(RuntimeError):
+            await euro._open_provider_stream(resync=False)
+        with pytest.raises(ValueError, match="allows 1 symbols at once"):
+            await yen._open_provider_stream(resync=False)
+        activation[0] = 2  # the sidecar restarted without the provider shutting down
+        await yen._open_provider_stream(resync=False)
+        await yen.stop()
+    finally:
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
 async def test_an_open_cancelled_before_it_is_sent_holds_no_slot() -> None:
     sidecar = _FxSidecar()
     runtime = PluginProviderRuntime(invoke=sidecar.invoke)
@@ -1252,7 +1296,7 @@ async def test_an_open_cancelled_before_it_is_sent_holds_no_slot() -> None:
         await asyncio.gather(waiting, return_exceptions=True)
         assert [name for name, _ in sidecar.calls].count("stream.open") == 1
         held = {key for key in (euro.realtime_symbol,) if key} | set(provider._realtime_pending)
-        assert held | provider._realtime_unclosed == {euro.realtime_symbol}
+        assert held | set(provider._realtime_unclosed) == {euro.realtime_symbol}
         await euro.stop()
     finally:
         await runtime.stop()
@@ -1351,6 +1395,12 @@ async def test_an_installed_provider_reads_history_with_the_users_key(tmp_path: 
         [sent] = transport.requests
         assert sent.host == "fx.example.com"
         assert sent.headers["x-api-key"] == KEY
+        # Slots the Host cannot confirm are scoped to this sidecar activation.
+        market = provider._market_contribution
+        activation = platform._provider_activation(market)
+        assert isinstance(activation, int) and activation > 0
+        assert platform._provider_activation(market) == platform.manager.supervisor(
+            market.plugin_id, market.entrypoint_id).generation
         assert parse_qs(urlsplit(sent.target).query) == {
             "symbol": ["EURUSD"], "interval": ["1m"], "limit": ["3"],
             "start": [str(MONDAY_MS)], "end": [str(MONDAY_MS + 2 * MINUTE_MS)],

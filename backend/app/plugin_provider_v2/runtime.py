@@ -53,13 +53,21 @@ from app.data_sources.registry import (
     unregister_plugin_sources,
 )
 from app.plugin_core_v2.contracts import MARKET_PROVIDER_KINDS, SYMBOL_PROVIDER_KINDS
-from app.plugin_host.errors import PlatformHostRemoteError
+from app.plugin_core_v2.errors import CorePluginError
+from app.plugin_host.errors import (
+    PlatformHostRemoteError,
+    PlatformHostRequestError,
+    PlatformHostStateError,
+)
 
 from .normalizer import ProviderNormalizer
 from .session import ProviderStreamSession
 
 
 InvokeContribution = Callable[[Any, dict[str, Any]], Awaitable[dict[str, Any]]]
+# The running sidecar activation behind a contribution (any value that changes
+# when the sidecar restarts or reactivates), or None while none runs.
+InstanceLookup = Callable[[Any], Any]
 SymbolRefresher = Callable[[str], Awaitable[dict[str, int]]]
 SymbolEvictor = Callable[[str], None]
 
@@ -234,8 +242,10 @@ class ProviderExchangePlugin:
         symbol_contribution: Any,
         market_contribution: Any,
         invoke: InvokeContribution,
+        instance: InstanceLookup | None = None,
     ) -> None:
         self._symbol_contribution = symbol_contribution
+        self._instance = instance or (lambda contribution: None)
         self._market_contribution = market_contribution
         self._symbol_config = symbol_contribution.configuration
         self._market_config = market_contribution.configuration
@@ -267,9 +277,11 @@ class ProviderExchangePlugin:
         )
         self._realtime_symbol_limit: int | None = quotas.get("realtimeSymbols")
         self._realtime_pending: dict[tuple[str, str], int] = {}
-        # Symbols whose stream.close failed: the provider may still hold the
-        # stream, so they keep their slot until the provider shuts down.
-        self._realtime_unclosed: set[tuple[str, str]] = set()
+        # Symbols whose stream.open or stream.close the Host could not confirm:
+        # the sidecar activation it was sent to may still hold the stream, so the
+        # symbol keeps its slot while that activation runs (until the provider
+        # shuts down when the activation is unknown).
+        self._realtime_unclosed: dict[tuple[str, str], Any] = {}
         self._channel_gates = {
             (channel["kind"], market_type): _InvocationGate(
                 rate_per_minute=channel["ratePerMinute"],
@@ -605,14 +617,17 @@ class ProviderExchangePlugin:
                 # The provider answered with an error: a failed open opened nothing.
                 settled = operation == "stream.open"
                 raise
+            except (PlatformHostRequestError, PlatformHostStateError, CorePluginError):
+                # Refused before the request reached the sidecar.
+                settled = operation == "stream.open"
+                raise
             except asyncio.CancelledError:
                 settled = operation == "stream.open" and not sent
                 raise
             finally:
                 if not settled:
-                    # The provider may hold a stream the Host cannot name or
-                    # close: its symbol keeps the slot until the provider stops.
-                    self._realtime_unclosed.add(symbol)
+                    # The provider may hold a stream the Host cannot name or close.
+                    self._realtime_unclosed[symbol] = self._instance(self._market_contribution)
                 # An opened stream is recorded by the session before it next yields.
                 self._realtime_pending[symbol] -= 1
                 if not self._realtime_pending[symbol]:
@@ -631,11 +646,19 @@ class ProviderExchangePlugin:
     def _reserve_realtime_symbol(self, symbol: tuple[str, str]) -> None:
         limit = self._realtime_symbol_limit
         if limit is not None:
+            # A restarted or reactivated sidecar holds none of the streams the
+            # Host could not confirm before.
+            current = self._instance(self._market_contribution)
+            self._realtime_unclosed = {
+                key: instance
+                for key, instance in self._realtime_unclosed.items()
+                if instance == current
+            }
             held = {
                 key
                 for key in (session.realtime_symbol for session in self._sessions)
                 if key is not None
-            } | set(self._realtime_pending) | self._realtime_unclosed
+            } | set(self._realtime_pending) | set(self._realtime_unclosed)
             if symbol not in held and len(held) >= limit:
                 raise ValueError(
                     f"provider realtime quota allows {limit} symbols at once"
@@ -926,7 +949,10 @@ class ProviderExchangePlugin:
 class PluginProviderRuntime:
     """Own dynamic registry entries and tear them down before sidecars disappear."""
 
-    def __init__(self, *, invoke: InvokeContribution) -> None:
+    def __init__(
+        self, *, invoke: InvokeContribution, instance: InstanceLookup | None = None
+    ) -> None:
+        self._instance = instance
         self._invoke = invoke
         self._plugins: dict[str, tuple[ProviderExchangePlugin, ...]] = {}
         self._symbol_refresher: SymbolRefresher | None = None
@@ -997,6 +1023,7 @@ class PluginProviderRuntime:
                 symbol_contribution=symbols[exchange],
                 market_contribution=markets[exchange],
                 invoke=self._invoke,
+                instance=self._instance,
             )
             for exchange in sorted(symbols)
         )
