@@ -74,7 +74,9 @@ ProgressCallback = Callable[[str, int, int | None], None]
 CancellationCheck = Callable[[], bool]
 
 
-_UNRECORDED = object()
+def _midnight_ms(value: str) -> int:
+    day = date.fromisoformat(value)
+    return int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp() * 1000)
 
 
 class LocalDatasetError(ValueError):
@@ -276,13 +278,17 @@ class LocalDatasetService:
             )
             self._raise_if_cancelled(cancelled)
             self._report_progress(progress, "building_revision", len(bars), len(bars))
+            calendar_tail = None if calendar is None else self._calendar_tail(calendar, bars[-1].open_time_ms)
             epoch_hex = self._content_epoch(
                 symbol, interval, bars, excluded_ranges, instrument=instrument, calendar_id=calendar_id,
-                calendar_tail=None if calendar is None else self._calendar_tail(calendar, bars[-1].open_time_ms),
+                calendar_tail=calendar_tail,
             )
             metadata: dict[str, Any] = {} if instrument is None else {"instrument": instrument}
             if calendar_id is not None:
                 metadata["calendar_id"] = calendar_id
+            if calendar_tail is not None:
+                # D2i: whether the last week or month is final rests on this, kept with the revision.
+                metadata["calendar_tail"] = calendar_tail
             manifest = self._write_staging_dataset(
                 staging,
                 dataset_id=dataset_id,
@@ -1426,10 +1432,6 @@ class LocalDatasetService:
                     else None
                 ),
             }
-            if isinstance(calendar, ExchangeDateCalendar):
-                # D2i: whether the last week or month is final rests on this, kept with the revision.
-                receipt["calendar"]["session_after_data"] = self._calendar_tail(
-                    calendar, bars[-1].open_time_ms)["session_after_data"]
         self._write_json(staging / "manifest.json", manifest)
         self._write_json(staging / "quality-report.json", quality)
         self._write_json(staging / "import-receipt.json", receipt)
@@ -2254,36 +2256,32 @@ class LocalDatasetService:
         if not last["is_closed"]:  # an unconfirmed last day leaves its bucket unfinished
             return bucket
         bucket_end = plan.target.next_ms(bucket)
-        horizon_end, session_after = LocalDatasetService._imported_schedule(revision_dir)
-        if session_after is _UNRECORDED:  # revisions imported before D2i
-            calendar = calendar_by_id(plan.calendar_id)
-            horizon_end = calendar.known_end_ms if horizon_end is None else min(horizon_end, calendar.known_end_ms)
-            if bucket_end > horizon_end:
-                return bucket
-            last_session = calendar.last_expected_open(bucket, bucket_end - 1, "1d")
-            return None if last_session is not None and last_session <= last_open else bucket
-        if session_after is not None:
-            return None if session_after >= bucket_end else bucket
-        return None if horizon_end is not None and bucket_end <= horizon_end else bucket
+        try:
+            manifest = json.loads((revision_dir / "manifest.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise LocalDatasetError("Dataset manifest is unreadable", code="dataset_corrupt") from exc
+        tail = manifest.get("calendar_tail")
+        if tail is None:  # revisions imported before D2i
+            return LocalDatasetService._legacy_open_tail(revision_dir, plan, bucket, bucket_end, last_open)
+        if tail["session_after_data"] is not None:
+            return None if _midnight_ms(tail["session_after_data"]) >= bucket_end else bucket
+        return None if bucket_end <= _midnight_ms(tail["known_through"]) + 86_400_000 else bucket
 
     @staticmethod
-    def _imported_schedule(revision_dir: Path) -> tuple[int | None, Any]:
-        """The schedule facts recorded at import: its exclusive end, and the first session after the data."""
-        def midnight_ms(value: str) -> int:
-            day = date.fromisoformat(value)
-            return int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp() * 1000)
+    def _legacy_open_tail(revision_dir: Path, plan: LocalResamplePlan, bucket: int, bucket_end: int,
+                          last_open: int) -> int | None:
+        """The installed calendar decides, within the schedule the import receipt recorded."""
+        calendar = calendar_by_id(plan.calendar_id)
+        horizon_end = calendar.known_end_ms
         try:
-            recorded = json.loads((revision_dir / "import-receipt.json").read_text(encoding="utf-8"))["calendar"]
+            recorded = json.loads((revision_dir / "import-receipt.json").read_text(encoding="utf-8"))
+            horizon_end = min(horizon_end, _midnight_ms(recorded["calendar"]["known_through"]) + 86_400_000)
         except (OSError, ValueError, KeyError, TypeError):
-            return None, _UNRECORDED
-        try:
-            horizon_end = midnight_ms(recorded["known_through"]) + 86_400_000
-        except (KeyError, TypeError, ValueError):
-            horizon_end = None
-        if "session_after_data" not in recorded:
-            return horizon_end, _UNRECORDED
-        following = recorded["session_after_data"]
-        return horizon_end, None if following is None else midnight_ms(following)
+            pass
+        if bucket_end > horizon_end:
+            return bucket
+        last_session = calendar.last_expected_open(bucket, bucket_end - 1, "1d")
+        return None if last_session is not None and last_session <= last_open else bucket
 
     def query(
         self,

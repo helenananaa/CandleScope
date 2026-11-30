@@ -29,19 +29,17 @@ UNMODELED_RULES = {
 
 
 def _suspension_in_range(calendar, interval: str, previous_open_ms: int, open_ms: int,
-                         start_ms: int, end_ms: int, in_range=None) -> dict[str, int] | None:
+                         start_ms: int, end_ms: int, session_buckets: bool = False) -> dict[str, int] | None:
     """The sessions missing between two rows, clipped to the run range (ADR-DATA-002 D2f).
 
-    ``in_range`` decides for a week or month whether its sessions lie in the range (D2i).
+    Between two weeks or months (D2i), the whole buckets missing between them are reported
+    by their trading days, clipped to the range as for daily bars.
     """
-    if in_range is not None:
-        missing = [bucket for bucket in calendar.expected_opens(previous_open_ms + 1, open_ms - 1, interval)
-                   if in_range(bucket)]
-        if not missing:
+    if session_buckets:
+        if calendar.first_expected_open(previous_open_ms + 1, open_ms - 1, interval) is None:
             return None
-        # Whole weeks or months are missing; the report counts their trading days.
-        sessions = list(calendar.expected_opens(missing[0], calendar.bucket_end_ms(missing[-1], interval) - 1, "1d"))
-        return {"first_session_ms": sessions[0], "last_session_ms": sessions[-1], "sessions": len(sessions)}
+        previous_last_ms = calendar.bucket_end_ms(previous_open_ms, interval) - 1
+        return _suspension_in_range(calendar, "1d", previous_last_ms, open_ms, start_ms, end_ms)
     first = calendar.first_expected_open(max(previous_open_ms + 1, start_ms), min(open_ms - 1, end_ms), interval)
     if first is None:
         return None
@@ -125,12 +123,10 @@ class LocalBarSnapshotProvider:
         session_buckets = missing_sessions_are_suspensions and interval.alignment in (
             IntervalAlignment.WEEKLY_MONDAY, IntervalAlignment.CALENDAR_MONTH)
         suspensions = []
-        bucket_in_range = None
         if session_buckets:
             first_ms, last_ms = int(manifest["first_open_ms"]), int(manifest["last_open_ms"])
 
-            def bucket_in_range(open_ms: int, close_ms: int | None = None) -> bool:
-                close_ms = calendar.bucket_end_ms(open_ms, interval.canonical) - 1 if close_ms is None else close_ms
+            def bucket_in_range(open_ms: int, close_ms: int) -> bool:
                 return _sessions_in_range(calendar, open_ms, close_ms, first_ms, last_ms,
                                           ref.start_time_ms, ref.end_time_ms)
         for row in bars:
@@ -139,7 +135,7 @@ class LocalBarSnapshotProvider:
             if missing_sessions_are_suspensions and previous_row_open_ms is not None:
                 suspension = _suspension_in_range(
                     calendar, interval.canonical, previous_row_open_ms, open_ms,
-                    ref.start_time_ms, ref.end_time_ms, bucket_in_range,
+                    ref.start_time_ms, ref.end_time_ms, session_buckets,
                 )
                 if suspension is not None:
                     suspensions.append(suspension)

@@ -173,6 +173,28 @@ def test_a_weekly_run_crosses_holiday_weeks_and_lists_a_suspended_week(tmp_path:
         {"first_session_ms": _ms("2024-04-15"), "last_session_ms": _ms("2024-04-19"), "sessions": 5}]
 
 
+def test_a_suspended_week_at_the_range_start_reports_its_days_in_the_range(tmp_path: Path) -> None:
+    dates = [value for value in _sessions("2024-04-01", "2024-05-31") if not "2024-04-15" <= value <= "2024-04-19"]
+    _, manifest = _import(tmp_path, dates)
+    settings = load_backtest_settings(
+        {"BACKTEST_ENABLED": "1", "BACKTEST_BAR_ENABLED": "1"},
+        data_dir=tmp_path, klines_db_path=tmp_path / "candlescope.db", replay_db_path=tmp_path / "replay.db",
+    )
+    runtime = BacktestRuntime.start(settings, local_data_dir=tmp_path / "local")
+    try:
+        snapshot = runtime.snapshots.open(runtime._dataset_ref(
+            dataset_id=manifest["dataset_id"], data_epoch=manifest["data_epoch"], snapshot_hash="",
+            start_time_ms=_ms("2024-04-17"), end_time_ms=_ms("2024-05-31") + DAY_MS - 1, interval="1w",
+            exchange="local", market_type="spot"))
+        try:
+            assert snapshot.quality["suspensions"] == [
+                {"first_session_ms": _ms("2024-04-17"), "last_session_ms": _ms("2024-04-19"), "sessions": 3}]
+        finally:
+            snapshot.close()
+    finally:
+        runtime.shutdown()
+
+
 def test_a_monthly_run_completes(tmp_path: Path) -> None:
     _, record = _run(tmp_path, "1M", _sessions("2021-01-04", "2024-06-28"))
     assert record["state"] == "COMPLETED", record
@@ -257,22 +279,29 @@ def test_the_last_week_is_final_by_the_schedule_recorded_at_import(tmp_path: Pat
     import json
 
     service, manifest = _import(tmp_path, _sessions("2024-02-19", "2024-02-23"))
+    assert manifest["calendar_tail"] == {"session_after_data": "2024-02-26"}
     assert [row[0] for row in _bars(service, manifest, "1w")] == ["2024-02-19"]
-    receipt_path = tmp_path / "local" / manifest["dataset_id"] / manifest["data_epoch"].removeprefix("sha256:") / "import-receipt.json"
-    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-    assert receipt["calendar"]["session_after_data"] == "2024-02-26"
+    revision = tmp_path / "local" / manifest["dataset_id"] / manifest["data_epoch"].removeprefix("sha256:")
 
-    def recorded(**calendar) -> list[tuple]:
-        receipt_path.write_text(json.dumps({**receipt, "calendar": {**receipt["calendar"], **calendar}}), encoding="utf-8")
+    def recorded(tail: dict | None, known_through: str | None = None) -> list[tuple]:
+        stored = json.loads((revision / "manifest.json").read_text(encoding="utf-8"))
+        if tail is None:
+            stored.pop("calendar_tail", None)
+        else:
+            stored["calendar_tail"] = tail
+        (revision / "manifest.json").write_text(json.dumps(stored), encoding="utf-8")
+        if known_through is not None:
+            receipt = json.loads((revision / "import-receipt.json").read_text(encoding="utf-8"))
+            receipt["calendar"]["known_through"] = known_through
+            (revision / "import-receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
         return _bars(service, manifest, "1w")
 
     # The revision's own facts decide, whatever the installed calendar says later.
-    assert recorded(session_after_data="2024-02-24") == []
-    assert recorded(session_after_data=None, known_through="2024-02-23") == []
-    assert [row[0] for row in recorded(session_after_data=None, known_through="2024-02-25")] == ["2024-02-19"]
-    # Revisions imported before these facts were kept still respect the recorded horizon.
-    receipt["calendar"].pop("session_after_data")
-    assert recorded(known_through="2024-02-23") == []
+    assert recorded({"session_after_data": "2024-02-24"}) == []
+    assert recorded({"session_after_data": None, "known_through": "2024-02-23"}) == []
+    assert [row[0] for row in recorded({"session_after_data": None, "known_through": "2024-02-25"})] == ["2024-02-19"]
+    # Revisions imported before these facts were kept still respect the receipt's horizon.
+    assert recorded(None, known_through="2024-02-23") == []
 
 
 def test_an_unconfirmed_last_day_leaves_its_week_out(tmp_path: Path) -> None:
