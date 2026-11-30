@@ -5,6 +5,7 @@ import {
   createTrainingRunDraft,
   defaultTrainingMaxLeverage,
   patchTrainingRunDraft,
+  withUntouchedLeverageDefault,
 } from "./trainingHubModel.js";
 import { applyTrainingPreset } from "./trainingPresets.js";
 
@@ -60,6 +61,17 @@ test("a leverage the user chose survives switching away and back", () => {
   const preset = applyTrainingPreset(spot, "practice");
   assert.equal(preset.maxLeverageEdited, false);
   assert.equal(patchTrainingRunDraft(preset, { marketType: "futures" }).maxLeverage, "3");
+});
+
+test("a leverage kept for a pending submission gives way on the next edit or when it finishes", () => {
+  // readHubDraft keeps a pre-flag 3x spot draft at 3x while its submission is pending.
+  const kept = { ...createTrainingRunDraft(undefined, spotLaunch), maxLeverage: "3", maxLeverageEdited: false };
+  assert.equal(patchTrainingRunDraft(kept, { name: "edited" }).maxLeverage, "1");
+  assert.equal(withUntouchedLeverageDefault(kept).maxLeverage, "1");
+  const chosen = { ...kept, maxLeverageEdited: true };
+  assert.equal(withUntouchedLeverageDefault(chosen), chosen);
+  const hub = readFileSync(new URL("./useTrainingHub.ts", import.meta.url), "utf8");
+  assert.match(hub, /this\.automaticSubmission = null;\s*\/\/[^\n]*\n\s*this\.draft = withUntouchedLeverageDefault\(draft\);\s*this\.persistDraft\(\);/);
 });
 
 test("browser auto-setup switches the market through the same leverage rule", () => {

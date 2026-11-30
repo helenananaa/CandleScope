@@ -63,6 +63,9 @@ test("the max-leverage edit flag survives reload and older drafts keep only chos
     [readHubDraft(storage, "draft")?.draft.maxLeverage, readHubDraft(storage, "draft")?.submission],
     ["3", submission],
   );
+  // Once the submission is finished, the untouched leverage is the market default again.
+  saved = JSON.stringify({ version: 1, draft: { ...draft, marketType: "spot", maxLeverage: "3", maxLeverageEdited: false }, submission: null });
+  assert.equal(readHubDraft(storage, "draft")?.draft.maxLeverage, "1");
   saved = JSON.stringify({ version: 1, draft: { ...draft, maxLeverageEdited: "yes" }, submission: null });
   assert.equal(readHubDraft(storage, "draft"), null);
 });

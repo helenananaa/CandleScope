@@ -117,10 +117,21 @@ export function defaultTrainingMaxLeverage(marketType: string): string {
 }
 
 /**
+ * A max leverage the user never set is the market's default. The one exception
+ * is a restored draft that keeps the leverage of a saved, still-pending
+ * automatic submission (see `readHubDraft`); an edit or a finished submission
+ * ends it.
+ */
+export function withUntouchedLeverageDefault(draft: TrainingRunDraft): TrainingRunDraft {
+  if (draft.maxLeverageEdited) return draft;
+  const maxLeverage = defaultTrainingMaxLeverage(draft.marketType);
+  return draft.maxLeverage === maxLeverage ? draft : { ...draft, maxLeverage };
+}
+
+/**
  * Apply a setup patch. A max leverage in the patch counts as the user's
- * choice. When the market type changes and the max leverage was never set by
- * the user, it moves to the new market's default. A draft saved before the
- * edit flag existed also needs the old market's default value to move.
+ * choice. Otherwise a max leverage the user never set follows the market's
+ * default, so it moves when the market type changes.
  */
 export function patchTrainingRunDraft(
   draft: TrainingRunDraft,
@@ -130,14 +141,7 @@ export function patchTrainingRunDraft(
   if (patch.maxLeverage !== undefined) {
     return { ...next, maxLeverageEdited: patch.maxLeverageEdited ?? true };
   }
-  if (
-    next.marketType !== draft.marketType
-    && !draft.maxLeverageEdited
-    && draft.maxLeverage === defaultTrainingMaxLeverage(draft.marketType)
-  ) {
-    return { ...next, maxLeverage: defaultTrainingMaxLeverage(next.marketType) };
-  }
-  return next;
+  return withUntouchedLeverageDefault(next);
 }
 
 /** Which catalog entries a new draft should prefer, from the venues' declared roles. */

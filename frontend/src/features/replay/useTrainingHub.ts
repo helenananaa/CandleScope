@@ -25,6 +25,7 @@ import {
   createTrainingRunDraft,
   evaluateTrainingRunSetupDraft,
   patchTrainingRunDraft,
+  withUntouchedLeverageDefault,
   preferHedgeCapableEntries,
 } from "./trainingHubModel.js";
 import type { TrainingRunDraft, TrainingRunDraftEvaluation } from "./trainingHubModel.js";
@@ -623,6 +624,8 @@ export class TrainingHubLifecycle {
         }
         if (!this.accept(token)) return;
         this.automaticSubmission = null;
+        // With the submission finished, a leverage kept only for its retry gives way to the market default.
+        this.draft = withUntouchedLeverageDefault(draft);
         this.persistDraft();
         this.operation = null;
         this.publish();

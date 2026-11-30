@@ -1,4 +1,4 @@
-import { createTrainingRunDraft, defaultTrainingMaxLeverage, type TrainingRunDraft } from "./trainingHubModel.js";
+import { createTrainingRunDraft, withUntouchedLeverageDefault, type TrainingRunDraft } from "./trainingHubModel.js";
 import { REPLAY_V2_ENUMS, type ReplayLaunchContext } from "./replayV2Types.js";
 import { REPLAY_POLICY_MUTATIONS } from "./replayIntegrityModel.js";
 
@@ -67,16 +67,13 @@ export function readHubDraft(storage: HubDraftStorage | null, key: string): Stor
     }
     if (raw.maxLeverageEdited === undefined) {
       // Drafts saved before the edit flag used 3x for every market, so 3x was the
-      // untouched default and moves to the market's default; other values were chosen.
-      // A draft with a saved submission keeps its leverage, so a retry still matches
-      // the submitted request and reconnects to that preparation instead of starting another.
-      const untouched = draft.maxLeverage === "3";
-      Object.assign(draft, {
-        maxLeverageEdited: !untouched,
-        ...(untouched && submission === null ? { maxLeverage: defaultTrainingMaxLeverage(draft.marketType) } : {}),
-      });
+      // untouched default; other values were chosen.
+      Object.assign(draft, { maxLeverageEdited: draft.maxLeverage !== "3" });
     }
-    return { draft, submission };
+    // An untouched leverage is the market's default, except while a saved submission
+    // is pending: a retry must match the submitted request to reconnect to that
+    // preparation instead of starting another.
+    return { draft: submission === null ? withUntouchedLeverageDefault(draft) : draft, submission };
   } catch { return null; }
 }
 
