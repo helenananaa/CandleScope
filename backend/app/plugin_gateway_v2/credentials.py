@@ -105,6 +105,16 @@ class ProviderCredentialInjector:
                     plugin_id=lease.plugin_id,
                     details={"credential": credential_id},
                 )
+            if not field.valid(secret):
+                # Settings refuses such keys; one edited in the password store
+                # is not sent, since the response mask relies on the format.
+                raise security_error(
+                    "PLUGIN_CREDENTIAL_INVALID",
+                    "the saved provider credential is not a valid key; replace it "
+                    "in Settings → Data sources",
+                    plugin_id=lease.plugin_id,
+                    details={"credential": credential_id},
+                )
             value = f"{field.scheme} {secret}" if field.scheme else secret
             result.append(
                 CredentialInjection(credential_id, field.header, field.query, value, secret)

@@ -31,10 +31,14 @@ class CredentialField:
     header: str | None = None
     scheme: str | None = None
     query: str | None = None
+    # Characters a key may not contain. Plugin keys exclude the two JSON must
+    # escape, so the gateway can recognise every JSON echo of a key.
+    forbidden: str = ""
 
     def valid(self, value: object) -> bool:
         return (isinstance(value, str) and self.min_length <= len(value) <= self.max_length
-                and _PRINTABLE.fullmatch(value) is not None)
+                and _PRINTABLE.fullmatch(value) is not None
+                and not any(char in value for char in self.forbidden))
 
 
 @dataclass(frozen=True)
@@ -65,6 +69,7 @@ DATA_SOURCES: dict[str, DataSource] = {
 # cannot hit ordinary short words.
 PLUGIN_KEY_MIN_LENGTH = 8
 PLUGIN_KEY_MAX_LENGTH = 1024
+PLUGIN_KEY_FORBIDDEN = '"\\'
 
 _PLUGIN_SOURCES: dict[str, tuple[DataSource, ...]] = {}
 _PLUGIN_LOCK = threading.Lock()
@@ -106,6 +111,7 @@ def provider_sources(plugin_id: str, contributions: Iterable[Any]) -> tuple[Data
                     header=credential["inject"].get("header"),
                     scheme=credential["inject"].get("scheme"),
                     query=credential["inject"].get("query"),
+                    forbidden=PLUGIN_KEY_FORBIDDEN,
                 )
                 for credential in config["credentials"]
             ),

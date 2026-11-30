@@ -557,11 +557,17 @@ plugin names keys per request with
 `HostHttpRequest(..., credentials=("keyId",))`; the Host checks that the
 activation's `secrets.use` grant is still effective and covers that key on that
 host, adds the saved values, masks any echo of them in the response (as sent,
-or with any characters percent-encoded) with DEL characters (0x7F) of the
-same length, and does not follow redirects for that request. A saved key never
-contains DEL, JSON allows it inside strings, and a masked bare number fails to
+or with any characters percent-encoded or JSON-escaped as `\uXXXX` or `\/`)
+with DEL characters (0x7F) of the same length, and does not follow redirects
+for that request. A backslash that escapes the key's first character is masked
+with it, and escaped backslashes (`\\`) before the key are kept, so masking
+never leaves half a JSON escape. A saved key is 8–1,024 visible ASCII
+characters without `"` or `\` (the characters JSON must escape) and never
+contains DEL; JSON allows DEL inside strings, and a masked bare number fails to
 parse rather than reading as a different number. A missing key fails with
-`PLUGIN_CREDENTIAL_MISSING`.
+`PLUGIN_CREDENTIAL_MISSING`; a saved value outside this format (one edited in
+the system password store) is not sent and fails with
+`PLUGIN_CREDENTIAL_INVALID`.
 
 `quotas` states the vendor's limits: `ratePerMinute` paces the history pages
 and stream opens the Host starts across the provider's markets and channels.
@@ -572,7 +578,12 @@ quota). While a read waits for the quota, later `stream.poll` and
 `stream.close` calls (not counted) go ahead; waiting calls hold no channel
 slot. Symbol pages are not counted either, so catalog refreshes finish.
 `realtimeSymbols` caps symbols with an open realtime stream, counting a stream
-until its close completes. The provider keeps its own background polling
+until its close completes. Any valid `stream.close` reply means the stream is
+no longer open: `closed` is `true` when the call closed it and `false` when the
+provider had already dropped it. When `stream.close` fails (an error, a timeout
+or an invalid reply) the provider may still hold the stream, so its symbol
+keeps the slot until the provider stops. Stopping a feed waits for a close
+already in progress rather than cancelling it. The provider keeps its own background polling
 within what remains.
 
 ## Phase 11A Paper-only accounts and orders
