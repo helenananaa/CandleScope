@@ -420,7 +420,7 @@ D6b1 的内容：
 
   检查通过后，网关把 key 加进请求头或查询参数。插件拿不到 key 的值。还有三条限制：
   - 带 key 的请求不跟随重定向，因为重定向可能把 key 带到别处。
-  - 响应里原样出现，或任意字符被百分号编码、JSON 转义（`\uXXXX`、`\/`，大小写不限）后出现的 key，换成等长的 DEL 字符（0x7F）。响应长度不变，不会超出字节上限；保存的 key 不含这个字符，遮盖结果不会恰好等于 key；JSON 字符串里允许它，而被遮盖的裸数字会解析失败，不会悄悄变成另一个数。遮盖的起止都落在完整的 JSON 转义上（转义 key 第一个字符的反斜杠和 key 一起遮盖），不会留下半个转义；在非 JSON 文本里，遮盖范围至少覆盖回显本身。经过其他编码（例如 base64）的 key 不处理。
+  - 响应里原样出现，或任意字符被百分号编码、JSON 转义（`\uXXXX`、`\/`，大小写不限）后出现的 key，换成等长的 DEL 字符（0x7F）。响应长度不变，不会超出字节上限；保存的 key 不含这个字符，遮盖结果不会恰好等于 key；JSON 字符串里允许它，而被遮盖的裸数字会解析失败，不会悄悄变成另一个数。回显的第一个字节落在某个 JSON 转义（`\X` 或 `\uXXXX`）里时，遮盖从这个转义的开头算起，不会留下半个转义；在非 JSON 文本里这只会让遮盖范围变大。经过其他编码（例如 base64）的 key 不处理。
   - 审计只记录 key ID。
 
   没保存 key 时返回 `PLUGIN_CREDENTIAL_MISSING`。插件把这个错误码传回宿主，K 线读取失败，不会发出请求。密码库读不出的 key 也返回 `PLUGIN_CREDENTIAL_MISSING`（设置页显示为无法读取）；读得出但不合格式的值（例如在系统密码库里被改过）不发送，返回 `PLUGIN_CREDENTIAL_INVALID`：遮盖依赖这个格式。
@@ -434,7 +434,7 @@ D6b1 的内容：
   - `ratePerMinute`：限制宿主发起的历史页读取和实时流打开，覆盖这个 provider 的所有市场和通道。
     在真正发出调用的那一刻同时检查通道自己的 `ratePerMinute` 和这个额度，两者都满足才发出，并从这一刻推进两边的时钟；不提前预约时间，所以事件循环迟到时也不会让两个调用同时发出，等通道间隔的调用也不会占着额度挡住别的通道。每个通道按到达顺序放行调用；排在前面的读取在等额度时，后面不计额度的 `stream.poll`、`stream.close` 先走。一次只交出一个调用的轮次，由这个调用在真正开始时检查并推进两个时钟：交出后、开始前事件循环卡住也不会打乱间隔，这时被取消也不消耗额度；如果交接期间别的通道用掉了额度，它回到队首继续等。等待中的调用不占并发名额；每个通道只用一个定时器唤醒，不会每个间隔叫醒全部等待者。
     品种页不计入：目录刷新有自己的时限，低额度会让多页目录刷不完。
-  - `realtimeSymbols`：同时开着实时流的品种上限。同一品种的不同周期只占一个名额，正在关闭的流在关闭完成前仍占名额。`stream.close` 的回应只要合规，就表示这个流已经不开着了：`closed` 为 `true` 是这次关掉的，为 `false` 是 provider 早已丢掉它。`stream.close` 失败（报错、超时或回应不合规）时，provider 可能还开着这个流，这个品种一直占着名额，直到 provider 停止（插件重启）。从安排关闭到关闭完成，这个流都占着名额；用户停掉行情时，正在进行的关闭会等它完成，不会被取消。超过上限时打开失败，按实时流的原有规则重试。
+  - `realtimeSymbols`：同时开着实时流的品种上限。同一品种的不同周期只占一个名额。从打开到关闭完成，这个流都占着名额（从安排关闭的那一刻算起，直到关闭完成）。`stream.close` 的回应只要合规，就表示这个流已经不开着了：`closed` 为 `true` 是这次关掉的，为 `false` 是 provider 早已丢掉它。`stream.open` 报错时 provider 不能留下打开的流，名额随即释放；请求还没送到 sidecar 就被拒（插件未启用、sidecar 没在运行、在途请求已满），或者还在排队等额度时行情就被停掉（不会发出），也释放。宿主确认不了打开或关闭时（超时、回应不合规、SDK 拒收插件返回的结果，或请求发出后被取消），provider 可能还开着这个流，这个品种继续占着名额，但只在收到请求的那次 sidecar 激活期间有效：sidecar 重启或重新激活后不再计入（激活代数对同一入口从不重复），已经不在运行的 sidecar 不占名额，provider 停止时全部清掉。用户停掉行情时，正在进行的关闭会等它完成，不会被取消。超过上限时打开失败，按实时流的原有规则重试。
 
   provider 自己在后台轮询发出的请求，宿主不计入额度，由 provider 控制在剩余额度内。宿主只能限制自己发起的调用。
 - **参考实现。** SDK 示例 `keyed_fx_provider`，和 `mock_fx_provider` 是同一个外汇市场。
@@ -447,16 +447,16 @@ D6b1 的内容：
 
 D6b1 改动的插件层文件：
 
-- `backend/app/plugin_core_v2/`：`contracts.py`、`runtime.py`（开放 `secrets.use`）、`README_zh.md`
+- `backend/app/plugin_core_v2/`：`contracts.py`、`runtime.py`（开放 `secrets.use`；告诉 provider 运行时当前的 sidecar 激活代数）、`README_zh.md`
 - `backend/app/plugin_gateway_v2/`：新增 `credentials.py`；`network.py`、`runtime.py`、`__init__.py`
 - `backend/app/plugin_provider_v2/`：`runtime.py`、`session.py`
 - `backend/app/plugin_security_v2/`：`grants.py`（开放 `secrets.use`；卸载用的 `_revoke_stored_locked`）、`capabilities.py`（`sibling_lease`）
 - `backend/app/plugin_installer_v2/`：`installer.py`（卸载在事务里撤销 `secrets.use`；事务日志接受 `uninstall`）
 - `backend/app/data_sources/`：`registry.py`、`credentials.py`、`api.py`（不属于插件层，列出供参考）
 - `packages/candlescope-plugin-sdk/`：
-  - `src/candlescope_plugin_sdk/platform_v2/integration.py`
+  - `src/candlescope_plugin_sdk/platform_v2/integration.py`、`runtime.py`（`invoke()` 和 `complete_host_call()` 的非对象结果，错误都带上 `invoke.result` 路径）
   - 新增：`examples/keyed_fx_provider.py`、`examples/keyed-fx-provider.manifest.json`
-  - `docs/protocol-v2.md`、`tests/test_platform_v2_integration_gateway.py`
+  - `docs/protocol-v2.md`、`tests/test_platform_v2_integration_gateway.py`、`tests/test_platform_v2_runtime.py`
 - `frontend/src/features/plugins/`：`pluginPlatformParsers.ts`、`pluginPlatformTypes.ts`、
   `__tests__/pluginPlatformParsers.test.ts`
 

@@ -43,6 +43,7 @@ from app.exchanges import get_exchange_registry
 from app.host_credentials import CredentialVaultError
 from app.plugin_core_v2 import CorePluginError
 from app.plugin_core_v2.contracts import core_contributions
+from app.plugin_core_v2.errors import core_error
 from app.plugin_core_v2.runtime import CorePluginPlatform
 from app.plugin_gateway_v2.credentials import ProviderCredentialInjector
 from app.plugin_gateway_v2.network import (
@@ -51,7 +52,11 @@ from app.plugin_gateway_v2.network import (
     PinnedHttpRequest,
     PinnedHttpResponse,
 )
-from app.plugin_host.errors import PlatformHostRemoteError
+from app.plugin_host.errors import (
+    PlatformHostRemoteError,
+    PlatformHostRequestError,
+    PlatformHostStateError,
+)
 from app.plugin_installer_v2 import PlatformPluginInstaller, PlatformInstallerError
 from app.plugin_provider_v2 import PluginProviderRuntime
 from app.plugin_provider_v2.runtime import _InvocationGate, _Pace
@@ -384,6 +389,7 @@ async def test_masking_keeps_json_escapes_whole(tmp_path: Path) -> None:
     rest = key[1:]
     # a: an escaped backslash, then the key; b: the key with its slash escaped;
     # c: both; e: an escaped backslash, then the key with "/" written as \u002F.
+    # A mask starts on the escape holding the echo's first byte, never inside it.
     body = (r'{"a":"\\%s","b":"\/%s","c":"\\\/%s","e":"\\u002F%s"}' % (key, rest, rest, rest)).encode()
     assert json.loads(body) == {"a": "\\" + key, "b": key, "c": "\\" + key, "e": "\\u002F" + rest}
     text = b"etag \\\\u002F" + rest.encode()  # the same echo outside JSON
@@ -395,11 +401,25 @@ async def test_masking_keeps_json_escapes_whole(tmp_path: Path) -> None:
     assert len(returned) == len(body)
     mask = "\x7f" * len(key)
     assert json.loads(returned) == {
-        "a": "\\" + mask, "b": mask + "\x7f", "c": "\\" + mask + "\x7f",
+        "a": mask + "\x7f\x7f", "b": mask + "\x7f", "c": "\\" + mask + "\x7f",
         "e": "\x7f" * len(r"\\u002F" + rest),
     }
     result = await gateway.request(_call("https://fx.example.com/v1/bars"), scope)
     assert base64.b64decode(result["bodyBase64"]) == b"etag " + b"\x7f" * (len(text) - 5)
+
+
+@_async_test
+async def test_a_mask_never_starts_inside_a_unicode_escape(tmp_path: Path) -> None:
+    key = "41vk-Secret"  # its first bytes are also the end of "\u0041"
+    body = (r'{"a":"\u00%s","b":"keep"}' % key).encode()
+    assert json.loads(body) == {"a": "A" + key[2:], "b": "keep"}
+    transport = _Transport(PinnedHttpResponse(200, (), body))
+    gateway, _ = _gateway(tmp_path, transport, saved={"apiKey": key})
+    result = await gateway.request(_call("https://fx.example.com/v1/bars"),
+                                   _lease("network.connect", _network_scope()))
+    returned = base64.b64decode(result["bodyBase64"])
+    assert len(returned) == len(body)
+    assert json.loads(returned) == {"a": "\x7f" * len(r"\u00" + key), "b": "keep"}
 
 
 @_async_test
@@ -1167,6 +1187,174 @@ async def test_a_failed_close_keeps_the_realtime_slot_until_the_provider_stops(f
 
 
 @_async_test
+@pytest.mark.parametrize("refusal", [
+    PlatformHostRemoteError("PLUGIN_UPSTREAM_UNAVAILABLE", "vendor refused the stream"),  # by the provider
+    PlatformHostRequestError("PLUGIN_PLATFORM_BUSY", "too many requests in flight"),  # before sending
+    PlatformHostStateError("PLUGIN_PLATFORM_NOT_RUNNING", "entrypoint is not running"),
+    core_error("PLUGIN_CORE_NOT_ACTIVE", "plugin is not active"),
+], ids=["provider", "request", "state", "inactive"])
+async def test_an_open_the_provider_refused_holds_no_slot(refusal: Exception) -> None:
+    sidecar = _FxSidecar()
+    refuse = [True]
+
+    async def invoke(contribution: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["operation"] == "stream.open" and refuse:
+            refuse.clear()
+            raise refusal
+        return await sidecar.invoke(contribution, payload)
+
+    runtime = PluginProviderRuntime(invoke=invoke)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(core_contributions(
+            PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=1))))
+        provider = registry.get_plugin("mock-fx")
+        config = IngestionConfig(proxy_mode="none")
+        euro = provider.create_stream_session(config, _fx_descriptor("EURUSD", "mock-ecn"))
+        yen = provider.create_stream_session(config, _fx_descriptor("USDJPY", "mock-otc"))
+        with pytest.raises(type(refusal)):
+            await euro._open_provider_stream(resync=False)
+        await yen._open_provider_stream(resync=False)
+        await yen.stop()
+    finally:
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
+@pytest.mark.parametrize("failure", ["raises", "invalid", "rejected result"])
+async def test_an_unconfirmed_open_keeps_its_slot_until_the_provider_stops(failure: str) -> None:
+    sidecar = _FxSidecar()
+    fail = [True]
+
+    async def invoke(contribution: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["operation"] == "stream.open" and fail:
+            fail.clear()
+            if failure == "raises":
+                raise RuntimeError("the sidecar connection dropped after the request")
+            if failure == "rejected result":
+                # The provider opened the stream, but the SDK refused its reply.
+                raise PlatformHostRemoteError("PLUGIN_PLATFORM_RPC_ERROR", "invalid result", details={
+                    "remoteCode": "INVALID_CONTRACT", "data": {"path": "invoke.result.generation"}})
+            return {"opened": "maybe"}
+        return await sidecar.invoke(contribution, payload)
+
+    runtime = PluginProviderRuntime(invoke=invoke)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(core_contributions(
+            PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=1))))
+        provider = registry.get_plugin("mock-fx")
+        config = IngestionConfig(proxy_mode="none")
+        euro = provider.create_stream_session(config, _fx_descriptor("EURUSD", "mock-ecn"))
+        with pytest.raises(Exception):
+            await euro._open_provider_stream(resync=False)
+        # The provider may have opened a stream the Host cannot name or close.
+        yen = provider.create_stream_session(config, _fx_descriptor("USDJPY", "mock-otc"))
+        with pytest.raises(ValueError, match="allows 1 symbols at once"):
+            await yen._open_provider_stream(resync=False)
+        await provider.shutdown("plugin restarted")
+        yen = provider.create_stream_session(config, _fx_descriptor("USDJPY", "mock-otc"))
+        await yen._open_provider_stream(resync=False)
+        await yen.stop()
+    finally:
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
+async def test_a_restarted_sidecar_frees_the_slots_it_could_not_confirm() -> None:
+    sidecar = _FxSidecar()
+    activation = [1]
+    fail = [True]
+
+    async def invoke(contribution: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["operation"] == "stream.open" and fail:
+            fail.clear()
+            raise RuntimeError("the sidecar exited before answering")
+        return await sidecar.invoke(contribution, payload)
+
+    runtime = PluginProviderRuntime(invoke=invoke, instance=lambda contribution: activation[0])
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(core_contributions(
+            PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=1))))
+        provider = registry.get_plugin("mock-fx")
+        config = IngestionConfig(proxy_mode="none")
+        euro = provider.create_stream_session(config, _fx_descriptor("EURUSD", "mock-ecn"))
+        yen = provider.create_stream_session(config, _fx_descriptor("USDJPY", "mock-otc"))
+        with pytest.raises(RuntimeError):
+            await euro._open_provider_stream(resync=False)
+        with pytest.raises(ValueError, match="allows 1 symbols at once"):
+            await yen._open_provider_stream(resync=False)
+        activation[0] = 2  # the sidecar restarted without the provider shutting down
+        await yen._open_provider_stream(resync=False)
+        await yen.stop()
+    finally:
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
+async def test_a_sidecar_that_stopped_holds_no_slot() -> None:
+    sidecar = _FxSidecar()
+    activation: list[int | None] = [1]
+    fail = [True]
+
+    async def invoke(contribution: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["operation"] == "stream.open" and fail:
+            fail.clear()
+            activation[0] = None  # the sidecar exited during the open
+            raise RuntimeError("the sidecar exited before answering")
+        activation[0] = 2  # the next call starts it again
+        return await sidecar.invoke(contribution, payload)
+
+    runtime = PluginProviderRuntime(invoke=invoke, instance=lambda contribution: activation[0])
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(core_contributions(
+            PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=1))))
+        provider = registry.get_plugin("mock-fx")
+        config = IngestionConfig(proxy_mode="none")
+        euro = provider.create_stream_session(config, _fx_descriptor("EURUSD", "mock-ecn"))
+        yen = provider.create_stream_session(config, _fx_descriptor("USDJPY", "mock-otc"))
+        with pytest.raises(RuntimeError):
+            await euro._open_provider_stream(resync=False)
+        await yen._open_provider_stream(resync=False)  # reaches the sidecar, which restarts
+        await yen.stop()
+    finally:
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
+async def test_an_open_cancelled_before_it_is_sent_holds_no_slot() -> None:
+    sidecar = _FxSidecar()
+    runtime = PluginProviderRuntime(invoke=sidecar.invoke)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(core_contributions(
+            PluginManifest.from_wire(_fx_with_quotas(ratePerMinute=1, realtimeSymbols=2))))
+        provider = registry.get_plugin("mock-fx")
+        config = IngestionConfig(proxy_mode="none")
+        euro = provider.create_stream_session(config, _fx_descriptor("EURUSD", "mock-ecn"))
+        yen = provider.create_stream_session(config, _fx_descriptor("USDJPY", "mock-otc"))
+        await euro._open_provider_stream(resync=False)  # spends this minute's quota
+        waiting = asyncio.create_task(yen._open_provider_stream(resync=False))
+        await asyncio.sleep(0.05)
+        assert not waiting.done()  # queued for the quota; nothing sent yet
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
+        assert [name for name, _ in sidecar.calls].count("stream.open") == 1
+        held = {key for key in (euro.realtime_symbol,) if key} | set(provider._realtime_pending)
+        assert held | set(provider._realtime_unclosed) == {euro.realtime_symbol}
+        await euro.stop()
+    finally:
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
 async def test_the_realtime_quota_caps_symbols_with_open_streams() -> None:
     sidecar = _FxSidecar()
     runtime = PluginProviderRuntime(invoke=sidecar.invoke)
@@ -1258,6 +1446,12 @@ async def test_an_installed_provider_reads_history_with_the_users_key(tmp_path: 
         [sent] = transport.requests
         assert sent.host == "fx.example.com"
         assert sent.headers["x-api-key"] == KEY
+        # Slots the Host cannot confirm are scoped to this sidecar activation.
+        market = provider._market_contribution
+        activation = platform._provider_activation(market)
+        assert isinstance(activation, int) and activation > 0
+        assert platform._provider_activation(market) == platform.manager.supervisor(
+            market.plugin_id, market.entrypoint_id).generation
         assert parse_qs(urlsplit(sent.target).query) == {
             "symbol": ["EURUSD"], "interval": ["1m"], "limit": ["3"],
             "start": [str(MONDAY_MS)], "end": [str(MONDAY_MS + 2 * MINUTE_MS)],

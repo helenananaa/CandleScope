@@ -472,13 +472,7 @@ def _hex_any_case(text: str) -> str:
 def _secret_echo(secret: str) -> re.Pattern[bytes]:
     """The key as sent, or with any of its characters percent-encoded or JSON
     escapes (``\\uXXXX``, ``\\/``), in either hex case. Saved plugin keys
-    have no ``"`` or ``\\``, the characters JSON must escape.
-
-    A match starts where the run of backslashes before the key starts.
-    Group 1 keeps an even number of them (whole ``\\\\`` escapes) and the
-    rest is masked, so the mask starts and ends on whole JSON escapes (a
-    backslash escaping the key's first character goes with it) and never
-    covers less than the echo itself, in JSON or any other text."""
+    have no ``"`` or ``\\``, the characters JSON must escape."""
     parts = []
     for char in secret.encode("ascii"):
         forms = [re.escape(chr(char)), "%" + _hex_any_case(f"{char:02X}"),
@@ -486,19 +480,51 @@ def _secret_echo(secret: str) -> re.Pattern[bytes]:
         if chr(char) == "/":
             forms.append(r"\\/")
         parts.append(f"(?:{'|'.join(forms)})")
-    return re.compile(rb"(?<!\\)((?:\\\\)*)\\?" + "".join(parts).encode("ascii"))
+    return re.compile("".join(parts).encode("ascii"))
+
+
+_BACKSLASH = 0x5C
+_HEX = frozenset(b"0123456789abcdefABCDEF")
+
+
+def _starts_escape(value: bytes, index: int) -> bool:
+    """Whether the backslash at ``index`` begins an escape: an even number of
+    backslashes runs up to it."""
+    run = 0
+    while index - run - 1 >= 0 and value[index - run - 1] == _BACKSLASH:
+        run += 1
+    return run % 2 == 0
+
+
+def _escape_start(value: bytes, index: int) -> int:
+    """The start of the JSON escape (``\\X`` or ``\\uXXXX``) that position
+    ``index`` sits inside, or ``index`` itself. A match ends on a whole escape
+    (a key has no backslash, so only its own escape forms consume one), but
+    may start inside one."""
+    if index >= 1 and value[index - 1] == _BACKSLASH and _starts_escape(value, index - 1):
+        return index - 1
+    for back in range(2, 6):
+        start = index - back
+        if (start >= 0 and value[start] == _BACKSLASH and value[start + 1] == ord("u")
+                and all(byte in _HEX for byte in value[start + 2:index])
+                and _starts_escape(value, start)):
+            return start
+    return index
 
 
 def _scrubbed(value: bytes, injections: tuple[CredentialInjection, ...]) -> bytes:
     """A response with any echo of an injected key masked, at the same length,
     so the response stays within its byte limit. The mask is DEL (0x7F): a
     saved key never contains it, JSON allows it inside strings, and a masked
-    bare number no longer parses instead of reading as a smaller one."""
+    bare number no longer parses instead of reading as a smaller one. A mask
+    starts where the escape holding the echo's first byte starts, so it never
+    leaves half an escape behind; in other text that only widens it."""
+    masked = bytearray(value)
     for item in injections:
-        value = _secret_echo(item.secret).sub(
-            lambda match: match.group(1) + _MASK * (match.end() - match.end(1)), value
-        )
-    return value
+        for match in _secret_echo(item.secret).finditer(value):
+            start = _escape_start(value, match.start())
+            masked[start:match.end()] = _MASK * (match.end() - start)
+    return bytes(masked)
 
 
 def network_required_scope(params: dict[str, Any]) -> dict[str, Any]:

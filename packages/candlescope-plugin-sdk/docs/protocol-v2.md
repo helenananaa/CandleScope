@@ -559,9 +559,9 @@ activation's `secrets.use` grant is still effective and covers that key on that
 host, adds the saved values, masks any echo of them in the response (as sent,
 or with any characters percent-encoded or JSON-escaped as `\uXXXX` or `\/`)
 with DEL characters (0x7F) of the same length, and does not follow redirects
-for that request. The mask starts and ends on whole JSON escapes (a backslash
-that escapes the key's first character is masked with it) and covers at least
-the echo itself in any other text. A saved key is 8–1,024 visible ASCII
+for that request. A mask starts where the JSON escape holding the echo's first
+byte starts (`\X` or `\uXXXX`), so it never leaves half an escape behind; in
+other text that only widens it. A saved key is 8–1,024 visible ASCII
 characters without `"` or `\` (the characters JSON must escape) and never
 contains DEL; JSON allows DEL inside strings, and a masked bare number fails to
 parse rather than reading as a different number. A missing key fails with
@@ -579,13 +579,19 @@ quota). While a read waits for the quota, later `stream.poll` and
 `stream.close` calls (not counted) go ahead; waiting calls hold no channel
 slot. Symbol pages are not counted either, so catalog refreshes finish.
 `realtimeSymbols` caps symbols with an open realtime stream, counting a stream
-until its close completes (from the moment the close is scheduled). Any valid `stream.close` reply means the stream is
-no longer open: `closed` is `true` when the call closed it and `false` when the
-provider had already dropped it. When `stream.close` fails (an error, a timeout
-or an invalid reply) the provider may still hold the stream, so its symbol
-keeps the slot until the provider stops. Stopping a feed waits for a close
-already in progress rather than cancelling it. The provider keeps its own background polling
-within what remains.
+from its open until its close completes (from the moment the close is
+scheduled). Any valid `stream.close` reply means the stream is no longer open:
+`closed` is `true` when the call closed it and `false` when the provider had
+already dropped it. A `stream.open` that fails with an error must leave nothing
+open, and its slot is released, as it is when the Host refuses the call before
+it reaches the sidecar or the feed stops while the open still waits for the
+quota (it is never sent). When the Host cannot confirm an open or a close (a
+timeout, an invalid reply, a result the SDK rejects, or a call cancelled after
+it was sent) the provider may still hold the stream, so its symbol keeps the
+slot while the sidecar activation that received the call runs; a restart or
+reactivation releases it, and a sidecar that is no longer running holds none.
+Stopping a feed waits for a close already in progress rather than cancelling
+it. The provider keeps its own background polling within what remains.
 
 ## Phase 11A Paper-only accounts and orders
 
