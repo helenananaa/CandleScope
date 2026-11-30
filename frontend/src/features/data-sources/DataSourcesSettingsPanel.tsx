@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Icon } from "../../components/icons/Icon.js";
 import { Button } from "../../components/ui/Button.js";
@@ -24,6 +24,7 @@ import {
   type DataSourcesStatus,
   type KeyChange,
   serialQueue,
+  statusFollower,
 } from "./dataSourcesApi.js";
 import { dataSourceErrorKey, validKeyInput } from "./dataSourceErrors.js";
 import { PluginDataSourceSection } from "./PluginDataSourceSection.js";
@@ -73,9 +74,10 @@ function CheckResult({ result }: { result: DataSourceCheck }) {
   </InlineAlert>;
 }
 
-function stateBadge(field: DataSourceField) {
+function stateBadge(field: DataSourceField, vaultAvailable: boolean) {
   if (field.active === "saved") return <Badge tone="success">{t("dataSources.state.saved")}</Badge>;
-  if (field.savedError) return <Badge tone="warning">{t("dataSources.state.unreadable")}</Badge>;
+  // Saving again needs the password store; without it, only say the key can't be read.
+  if (field.savedError) return <Badge tone="warning">{t(vaultAvailable ? "dataSources.state.unreadable" : "dataSources.state.cantRead")}</Badge>;
   if (field.active === "environment") return <Badge tone="accent">{t("dataSources.state.environment")}</Badge>;
   return <Badge>{t("dataSources.state.none")}</Badge>;
 }
@@ -147,7 +149,7 @@ export function DataSourceSection({ source, vaultAvailable, mutate }: SourceProp
   return <section className="st-group" aria-labelledby={`${inputId}-title`}>
     <div className="st-source-head">
       <div className="st-group-title" id={`${inputId}-title`}>{name}</div>
-      <span role="status">{stateBadge(field)}</span>
+      <span role="status">{stateBadge(field, vaultAvailable)}</span>
     </div>
     {description && <div className="st-group-desc">{t(description, { site: site ?? "" })}</div>}
     <dl className="st-kv">
@@ -211,12 +213,6 @@ export default function DataSourcesSettingsPanel() {
   const alive = useRef(true);
   const available = dataSourceSession() !== null;
 
-  const mutate = useCallback<KeyChange>(async (change) => {
-    const next = await keyQueue(change);
-    if (alive.current) setStatus(next);
-    return next;
-  }, []);
-
   const load = useCallback(async () => {
     try {
       // A read whose panel has closed by its turn is skipped, not sent.
@@ -229,19 +225,31 @@ export default function DataSourcesSettingsPanel() {
     }
   }, []);
 
+  // Saved keys may still be loading just after startup, and a key change may
+  // still be running (a Keychain prompt can hold either): read until settled.
+  const follower = useMemo(() => statusFollower(load), [load]);
+
+  const mutate = useCallback<KeyChange>(async (change) => {
+    try {
+      const next = await keyQueue(change);
+      if (alive.current) {
+        setStatus(next);
+        if (next.changing) void follower.start();
+      }
+      return next;
+    } catch (failure) {
+      // The request may have timed out while the service still makes the change.
+      if (alive.current && errorCode(failure) === "DATA_SOURCES_NETWORK_UNAVAILABLE") void follower.start();
+      throw failure;
+    }
+  }, [follower]);
+
   useEffect(() => {
     alive.current = true;
     if (!available) return () => { alive.current = false; };
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let polls = 0;
-    // Saved keys may still be loading just after startup (a Keychain prompt can hold them).
-    const poll = async () => {
-      const next = await load();
-      if (alive.current && next && !next.loaded && polls++ < 30) timer = setTimeout(() => { void poll(); }, 1000);
-    };
-    void poll();
-    return () => { alive.current = false; if (timer) clearTimeout(timer); };
-  }, [available, load]);
+    void follower.start();
+    return () => { alive.current = false; follower.stop(); };
+  }, [available, follower]);
 
   if (!available) {
     return <EmptyState icon={<Icon name="lock" size={22} />} title={t("dataSources.desktopOnly")} description={t("dataSources.intro")} />;
@@ -255,6 +263,7 @@ export default function DataSourcesSettingsPanel() {
       {t(dataSourceErrorKey(status.error))}
       <Disclosure summary={t("plugin.techDetails")}><code>{status.error}</code></Disclosure>
     </InlineAlert>}
+    {status?.changing && <div className="st-group-desc" role="status">{t("dataSources.changing")}</div>}
     {status?.deletionPending && <div className="st-group-desc">{t("dataSources.deletionPending")}</div>}
     {status?.sources.map((source) => <DataSourceSection key={source.id} source={source}
       vaultAvailable={status.vaultAvailable} mutate={mutate} />)}

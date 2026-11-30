@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { FormEvent } from "react";
 import { Button } from "../../components/ui/Button.js";
 import { Badge, Disclosure, InlineAlert } from "../../components/ui/Display.js";
@@ -29,10 +29,13 @@ function number(value: number): string {
   return value.toLocaleString(getNumberLocale());
 }
 
-function stateBadge(source: PluginDataSourceStatus) {
+function stateBadge(source: PluginDataSourceStatus, vaultAvailable: boolean) {
   if (!source.registered) return <Badge tone="warning">{t("dataSources.plugins.inactive")}</Badge>;
   const declared = source.fields.filter((field) => field.declared);
-  if (declared.some((field) => field.savedError)) return <Badge tone="warning">{t("dataSources.state.unreadable")}</Badge>;
+  if (declared.some((field) => field.savedError)) {
+    // Saving again needs the password store; without it, only say the key can't be read.
+    return <Badge tone="warning">{t(vaultAvailable ? "dataSources.state.unreadable" : "dataSources.state.cantRead")}</Badge>;
+  }
   if (declared.every((field) => field.active === "saved")) return <Badge tone="success">{t("dataSources.state.saved")}</Badge>;
   return <Badge>{t("dataSources.plugins.keyNeeded")}</Badge>;
 }
@@ -140,12 +143,12 @@ export interface PluginSourceProps {
 
 /** A data source plugin's keys (ADR-DATA-002 D6b): the plugin never sees them. */
 export function PluginDataSourceSection({ source, vaultAvailable, mutate }: PluginSourceProps) {
-  const titleId = `data-source-${source.id}-title`.replace(/[^A-Za-z0-9_-]/g, "-");
+  const titleId = useId();
   const { quotas } = source;
   return <section className="st-group" aria-labelledby={titleId}>
     <div className="st-source-head">
       <div className="st-group-title" id={titleId}>{source.name}</div>
-      <span role="status">{stateBadge(source)}</span>
+      <span role="status">{stateBadge(source, vaultAvailable)}</span>
     </div>
     <div className="st-group-desc">{t("dataSources.plugins.fromPlugin", { plugin: source.pluginId })}</div>
     {quotas && <dl className="st-kv">

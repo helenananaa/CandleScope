@@ -1,6 +1,7 @@
 """Settings → Data sources: keys in the host vault, masked, ahead of the environment."""
 import asyncio
 import json
+import threading
 from types import SimpleNamespace
 
 import httpx
@@ -70,6 +71,36 @@ def no_active_service():
     credentials_module.activate(None)
     yield
     credentials_module.activate(None)
+
+
+@pytest.mark.parametrize("change", ["save", "remove"])
+def test_status_reports_a_key_change_still_running(tmp_path, change):
+    owner, vault, _ = service(tmp_path)
+    owner.save("twelvedata", "apiKey", KEY)
+    entered, release = threading.Event(), threading.Event()
+    store, delete = vault.store, vault.delete
+
+    def slow(call):
+        def wrapped(*args):
+            entered.set()
+            assert release.wait(5)
+            return call(*args)
+        return wrapped
+
+    vault.store, vault.delete = slow(store), slow(delete)
+    work = ((owner.save, ("twelvedata", "apiKey", NEW_KEY)) if change == "save"
+            else (owner.remove, ("twelvedata", "apiKey")))
+    worker = threading.Thread(target=work[0], args=work[1])
+    worker.start()
+    try:
+        # The OS store is still asking: Settings learns a change is running.
+        assert entered.wait(5)
+        assert owner.status()["changing"] is True
+    finally:
+        release.set()
+        worker.join(5)
+    assert owner.status()["changing"] is False
+    assert owner.secret("twelvedata", "apiKey") == (NEW_KEY if change == "save" else None)
 
 
 def test_saved_key_is_masked_everywhere_outside_the_vault(tmp_path):

@@ -51,11 +51,11 @@ test("a key the plugin no longer uses can only be removed", () => {
   assert.match(html, /Remove key/);
 });
 
-test("keys of a plugin that is off stay removable and say why they are unused", () => {
+test("keys no turned-on plugin uses stay removable and say why they are unused", () => {
   const html = render(source({ registered: false, quotas: null, name: "acme-fx",
     fields: [field({ label: null, declared: false, saved: true, savedHint: "WXYZ", savedAtMs: 1 })] }));
-  assert.match(html, /Plugin off/);
-  assert.match(html, /turned off or uninstalled/);
+  assert.match(html, /Not in use/);
+  assert.match(html, /turned off, uninstalled, or updated/);
   assert.doesNotMatch(html, /type="password"/);
   assert.doesNotMatch(html, /per minute/);
   assert.match(html, /Remove key/);
@@ -85,4 +85,24 @@ test("each key field is labelled by its key's name", () => {
 
 test("without a vault there is no key field", () => {
   assert.doesNotMatch(render(source(), false), /type="password"/);
+});
+
+test("without a vault an unreadable key is not asked to be saved again", () => {
+  const html = render(source({ fields: [field({ saved: true, savedHint: "WXYZ", savedAtMs: 1, savedError: "CREDENTIAL_VAULT_UNAVAILABLE" })] }), false);
+  assert.match(html, /Can&#x27;t read key/);
+  assert.doesNotMatch(html, /Save again|Save the key again/);
+});
+
+test("each provider section is labelled by its own heading", () => {
+  setLocale("en");
+  const html = renderToStaticMarkup(<>
+    <PluginDataSourceSection source={source({ id: "acme.fx:service-feed", name: "First" })} vaultAvailable mutate={(change) => change()} />
+    <PluginDataSourceSection source={source({ id: "acme.fx.service:feed", name: "Second" })} vaultAvailable mutate={(change) => change()} />
+  </>);
+  const sections = [...html.matchAll(/<section[^>]* aria-labelledby="([^"]+)"/g)].map((match) => match[1]);
+  assert.equal(sections.length, 2);
+  assert.notEqual(sections[0], sections[1]);
+  for (const [id, name] of [[sections[0], "First"], [sections[1], "Second"]]) {
+    assert.match(html, new RegExp(`id="${id}">${name}<`));
+  }
 });

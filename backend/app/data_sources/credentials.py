@@ -15,12 +15,14 @@ the person indefinitely.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Callable
 
@@ -76,6 +78,8 @@ class DataSourceCredentials:
         self._supported = vault_supported() if platform_supported is None else platform_supported
         self._clock = clock
         self._lock = threading.Lock()
+        self._changes = 0
+        self._changes_lock = threading.Lock()
         self._vault: Any = None
         self._index: dict = {"fields": {}, "retired": []}
         self._secrets: dict[str, str] = {}
@@ -235,7 +239,7 @@ class DataSourceCredentials:
         if not field.valid(value):
             raise DataSourceCredentialError("CREDENTIAL_VALUE_INVALID")
         key = _key(source_id, field_id)
-        with self._lock:
+        with self._change(), self._lock:
             vault = self._open_vault()
             index = self._current_index()
             record = uuid.uuid4().hex
@@ -264,13 +268,26 @@ class DataSourceCredentials:
                 pass  # The new key is saved; the old record is retried later.
         return self.field_status(source_id, field)
 
+    @contextlib.contextmanager
+    def _change(self) -> Iterator[None]:
+        """Count a save or removal from its start, before it waits for the lock,
+        until it ends: a status read meanwhile (say, after the request timed out
+        while the OS asked for access) reports that a change is still running."""
+        with self._changes_lock:
+            self._changes += 1
+        try:
+            yield
+        finally:
+            with self._changes_lock:
+                self._changes -= 1
+
     def remove(self, source_id: str, field_id: str) -> None:
         key = _key(source_id, field_id)
         # A key saved for a plugin that is no longer registered can still be removed.
         if credential_field(source_id, field_id) is None and not (
                 is_plugin_source_id(source_id) and key in self._index["fields"]):
             raise DataSourceCredentialError("DATA_SOURCE_FIELD_UNKNOWN")
-        with self._lock:
+        with self._change(), self._lock:
             index = self._current_index()
             fields = dict(index["fields"])
             previous = fields.pop(key, None)
@@ -381,6 +398,8 @@ class DataSourceCredentials:
             "error": (self.index_error or self.vault_error
                       or (None if self._supported else "CREDENTIAL_VAULT_UNAVAILABLE")),
             "loaded": self.loaded,
+            # A save or removal is still running (its request may have timed out).
+            "changing": self._changes > 0,
             # Old records the OS store has not deleted yet; they are never used.
             "deletionPending": bool(self._index["retired"]),
             "sources": [{

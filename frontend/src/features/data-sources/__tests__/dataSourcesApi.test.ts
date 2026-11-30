@@ -9,7 +9,9 @@ import {
   removeDataSourceKey,
   saveDataSourceKey,
   serialQueue,
+  statusFollower,
   validateDataSourcesStatus,
+  type DataSourcesStatus,
 } from "../dataSourcesApi.js";
 import { dataSourceErrorKey, validKeyInput, validPluginKeyInput } from "../dataSourceErrors.js";
 
@@ -190,4 +192,39 @@ test("key changes run one at a time, so the last response is the newest status",
   await assert.rejects(first, /first failed/);
   assert.equal(await second, "second", "a failed change does not stop the next");
   assert.deepEqual(events, ["first start", "first end", "second start"]);
+});
+
+test("a status says whether a key change is still running; an older service never is", () => {
+  assert.equal(validateDataSourcesStatus(status()).changing, false);
+  assert.equal(validateDataSourcesStatus({ ...status(), changing: true }).changing, true);
+  assert.throws(() => validateDataSourcesStatus({ ...status(), changing: "yes" }), /DATA_SOURCES_RESPONSE_INVALID/);
+});
+
+test("the status is read again until keys have loaded and no change is running", async () => {
+  const settled = validateDataSourcesStatus(status());
+  const replies: (DataSourcesStatus | null)[] = [
+    { ...settled, loaded: false }, { ...settled, changing: true }, settled, { ...settled, changing: true },
+  ];
+  const waits: number[] = [];
+  let reads = 0;
+  const follower = statusFollower(async () => { reads += 1; return replies.shift() ?? null; },
+    async (ms) => { waits.push(ms); });
+  await follower.start();
+  assert.equal(reads, 3, "it stops at the first settled status");
+  assert.deepEqual(waits, [1000, 1000]);
+
+  let limited = 0;
+  await statusFollower(async () => { limited += 1; return { ...settled, changing: true }; }, async () => {}, 5).start();
+  assert.equal(limited, 5, "it gives up after its limit");
+
+  let restarted = 0;
+  let release!: () => void;
+  const again = statusFollower(async () => { restarted += 1; return { ...settled, changing: true }; },
+    () => new Promise<void>((resolve) => { release = resolve; }));
+  const first = again.start();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  again.stop();
+  release();
+  await first;
+  assert.equal(restarted, 1, "a stopped run reads no more");
 });

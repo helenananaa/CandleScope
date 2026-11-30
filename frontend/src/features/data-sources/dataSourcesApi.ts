@@ -55,6 +55,8 @@ export interface DataSourcesStatus {
   vaultAvailable: boolean;
   error: string | null;
   loaded: boolean;
+  /** A save or removal is still running on the service (its request may have timed out). */
+  changing: boolean;
   deletionPending: boolean;
   sources: DataSourceStatus[];
   pluginSources: PluginDataSourceStatus[];
@@ -191,6 +193,7 @@ function validPluginSource(value: unknown): value is PluginDataSourceStatus {
 export function validateDataSourcesStatus(value: unknown): DataSourcesStatus {
   if (!record(value) || value.schemaVersion !== 1 || typeof value.vaultAvailable !== "boolean"
     || !nullableCode(value.error) || typeof value.loaded !== "boolean" || typeof value.deletionPending !== "boolean"
+    || (value.changing !== undefined && typeof value.changing !== "boolean")
     || !Array.isArray(value.sources)
     || !value.sources.every((source: unknown) => record(source) && typeof source.id === "string"
       && typeof source.name === "string" && typeof source.signupUrl === "string"
@@ -199,7 +202,31 @@ export function validateDataSourcesStatus(value: unknown): DataSourcesStatus {
       && !(Array.isArray(value.pluginSources) && value.pluginSources.every(validPluginSource)))) {
     throw new DataSourceApiError("DATA_SOURCES_RESPONSE_INVALID");
   }
-  return { ...value, pluginSources: value.pluginSources ?? [] } as unknown as DataSourcesStatus;
+  return { ...value, changing: value.changing ?? false, pluginSources: value.pluginSources ?? [] } as unknown as DataSourcesStatus;
+}
+
+/**
+ * Reads the status again, once a second, while saved keys are still loading or
+ * a key change is still running, and stops after `limit` reads, when a read
+ * returns nothing, or when started again or stopped.
+ */
+export function statusFollower(
+  read: () => Promise<DataSourcesStatus | null>,
+  wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
+  limit = 120,
+) {
+  let run = 0;
+  return {
+    async start(): Promise<void> {
+      const mine = ++run;
+      for (let reads = 0; reads < limit && mine === run; reads += 1) {
+        const next = await read();
+        if (mine !== run || !next || (next.loaded && !next.changing)) return;
+        await wait(1000);
+      }
+    },
+    stop(): void { run += 1; },
+  };
 }
 
 function credits(value: unknown): value is CreditUsage {
