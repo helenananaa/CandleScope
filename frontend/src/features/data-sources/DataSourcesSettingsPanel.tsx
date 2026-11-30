@@ -198,33 +198,35 @@ export function DataSourceSection({ source, vaultAvailable, mutate }: SourceProp
   </section>;
 }
 
+// Status reads and key changes run one at a time for the whole session, even
+// across closing and reopening the panel, so a slower, older request can never
+// land after a newer one or replace a newer status.
+const keyQueue = serialQueue();
+
 /** Settings → Data sources: the user's own keys for built-in sources and data source plugins (desktop app only). */
 export default function DataSourcesSettingsPanel() {
   useLocale();
   const [status, setStatus] = useState<DataSourcesStatus | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const alive = useRef(true);
-  // Status reads and key changes run one at a time, so a slower, older
-  // response can never replace a newer status.
-  const [serial] = useState(serialQueue);
   const available = dataSourceSession() !== null;
 
   const mutate = useCallback<KeyChange>(async (change) => {
-    const next = await serial(change);
+    const next = await keyQueue(change);
     if (alive.current) setStatus(next);
     return next;
-  }, [serial]);
+  }, []);
 
   const load = useCallback(async () => {
     try {
-      const next = await serial(getDataSources);
+      const next = await keyQueue(getDataSources);
       if (alive.current) { setStatus(next); setLoadError(null); }
       return next;
     } catch (failure) {
       if (alive.current) setLoadError(errorCode(failure));
       return null;
     }
-  }, [serial]);
+  }, []);
 
   useEffect(() => {
     alive.current = true;
