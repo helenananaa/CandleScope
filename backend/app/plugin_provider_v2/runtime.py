@@ -68,6 +68,16 @@ InvokeContribution = Callable[[Any, dict[str, Any]], Awaitable[dict[str, Any]]]
 # The running sidecar activation behind a contribution (any value that changes
 # when the sidecar restarts or reactivates), or None while none runs.
 InstanceLookup = Callable[[Any], Any]
+# Without a lookup, every call counts as the same activation.
+_ONE_ACTIVATION = "untracked"
+
+
+def _result_rejected(exc: PlatformHostRemoteError) -> bool:
+    """The SDK refused the provider's result after the provider ran (it was not
+    a JSON object), so the call may have taken effect."""
+    data = exc.details.get("data")
+    path = data.get("path") if isinstance(data, dict) else None
+    return isinstance(path, str) and path.startswith("invoke.result")
 SymbolRefresher = Callable[[str], Awaitable[dict[str, int]]]
 SymbolEvictor = Callable[[str], None]
 
@@ -245,7 +255,7 @@ class ProviderExchangePlugin:
         instance: InstanceLookup | None = None,
     ) -> None:
         self._symbol_contribution = symbol_contribution
-        self._instance = instance or (lambda contribution: None)
+        self._instance = instance or (lambda contribution: _ONE_ACTIVATION)
         self._market_contribution = market_contribution
         self._symbol_config = symbol_contribution.configuration
         self._market_config = market_contribution.configuration
@@ -613,9 +623,9 @@ class ProviderExchangePlugin:
                     )
                 settled = True
                 return result
-            except PlatformHostRemoteError:
+            except PlatformHostRemoteError as exc:
                 # The provider answered with an error: a failed open opened nothing.
-                settled = operation == "stream.open"
+                settled = operation == "stream.open" and not _result_rejected(exc)
                 raise
             except (PlatformHostRequestError, PlatformHostStateError, CorePluginError):
                 # Refused before the request reached the sidecar.
@@ -625,9 +635,11 @@ class ProviderExchangePlugin:
                 settled = operation == "stream.open" and not sent
                 raise
             finally:
-                if not settled:
-                    # The provider may hold a stream the Host cannot name or close.
-                    self._realtime_unclosed[symbol] = self._instance(self._market_contribution)
+                activation = self._instance(self._market_contribution)
+                if not settled and activation is not None:
+                    # The provider may hold a stream the Host cannot name or close;
+                    # a sidecar that is no longer running holds none.
+                    self._realtime_unclosed[symbol] = activation
                 # An opened stream is recorded by the session before it next yields.
                 self._realtime_pending[symbol] -= 1
                 if not self._realtime_pending[symbol]:

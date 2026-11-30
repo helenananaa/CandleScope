@@ -425,6 +425,7 @@ class PlatformDispatcher:
             raise PlatformContractError(
                 "INVALID_CONTRACT",
                 "invoke() must return an object or a deferred outcome",
+                "invoke.result",
             )
         return (RpcSuccess(request.id, result, request.generation),)
 

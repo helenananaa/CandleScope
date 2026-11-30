@@ -389,6 +389,7 @@ async def test_masking_keeps_json_escapes_whole(tmp_path: Path) -> None:
     rest = key[1:]
     # a: an escaped backslash, then the key; b: the key with its slash escaped;
     # c: both; e: an escaped backslash, then the key with "/" written as \u002F.
+    # A mask starts on the escape holding the echo's first byte, never inside it.
     body = (r'{"a":"\\%s","b":"\/%s","c":"\\\/%s","e":"\\u002F%s"}' % (key, rest, rest, rest)).encode()
     assert json.loads(body) == {"a": "\\" + key, "b": key, "c": "\\" + key, "e": "\\u002F" + rest}
     text = b"etag \\\\u002F" + rest.encode()  # the same echo outside JSON
@@ -400,11 +401,25 @@ async def test_masking_keeps_json_escapes_whole(tmp_path: Path) -> None:
     assert len(returned) == len(body)
     mask = "\x7f" * len(key)
     assert json.loads(returned) == {
-        "a": "\\" + mask, "b": mask + "\x7f", "c": "\\" + mask + "\x7f",
+        "a": mask + "\x7f\x7f", "b": mask + "\x7f", "c": "\\" + mask + "\x7f",
         "e": "\x7f" * len(r"\\u002F" + rest),
     }
     result = await gateway.request(_call("https://fx.example.com/v1/bars"), scope)
     assert base64.b64decode(result["bodyBase64"]) == b"etag " + b"\x7f" * (len(text) - 5)
+
+
+@_async_test
+async def test_a_mask_never_starts_inside_a_unicode_escape(tmp_path: Path) -> None:
+    key = "41vk-Secret"  # its first bytes are also the end of "\u0041"
+    body = (r'{"a":"\u00%s","b":"keep"}' % key).encode()
+    assert json.loads(body) == {"a": "A" + key[2:], "b": "keep"}
+    transport = _Transport(PinnedHttpResponse(200, (), body))
+    gateway, _ = _gateway(tmp_path, transport, saved={"apiKey": key})
+    result = await gateway.request(_call("https://fx.example.com/v1/bars"),
+                                   _lease("network.connect", _network_scope()))
+    returned = base64.b64decode(result["bodyBase64"])
+    assert len(returned) == len(body)
+    assert json.loads(returned) == {"a": "\x7f" * len(r"\u00" + key), "b": "keep"}
 
 
 @_async_test
@@ -1207,7 +1222,7 @@ async def test_an_open_the_provider_refused_holds_no_slot(refusal: Exception) ->
 
 
 @_async_test
-@pytest.mark.parametrize("failure", ["raises", "invalid"])
+@pytest.mark.parametrize("failure", ["raises", "invalid", "rejected result"])
 async def test_an_unconfirmed_open_keeps_its_slot_until_the_provider_stops(failure: str) -> None:
     sidecar = _FxSidecar()
     fail = [True]
@@ -1217,6 +1232,10 @@ async def test_an_unconfirmed_open_keeps_its_slot_until_the_provider_stops(failu
             fail.clear()
             if failure == "raises":
                 raise RuntimeError("the sidecar connection dropped after the request")
+            if failure == "rejected result":
+                # The provider opened the stream, but the SDK refused its reply.
+                raise PlatformHostRemoteError("PLUGIN_PLATFORM_RPC_ERROR", "invalid result", details={
+                    "remoteCode": "INVALID_CONTRACT", "data": {"path": "invoke.result.generation"}})
             return {"opened": "maybe"}
         return await sidecar.invoke(contribution, payload)
 
@@ -1270,6 +1289,38 @@ async def test_a_restarted_sidecar_frees_the_slots_it_could_not_confirm() -> Non
             await yen._open_provider_stream(resync=False)
         activation[0] = 2  # the sidecar restarted without the provider shutting down
         await yen._open_provider_stream(resync=False)
+        await yen.stop()
+    finally:
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
+async def test_a_sidecar_that_stopped_holds_no_slot() -> None:
+    sidecar = _FxSidecar()
+    activation: list[int | None] = [1]
+    fail = [True]
+
+    async def invoke(contribution: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["operation"] == "stream.open" and fail:
+            fail.clear()
+            activation[0] = None  # the sidecar exited during the open
+            raise RuntimeError("the sidecar exited before answering")
+        activation[0] = 2  # the next call starts it again
+        return await sidecar.invoke(contribution, payload)
+
+    runtime = PluginProviderRuntime(invoke=invoke, instance=lambda contribution: activation[0])
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(core_contributions(
+            PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=1))))
+        provider = registry.get_plugin("mock-fx")
+        config = IngestionConfig(proxy_mode="none")
+        euro = provider.create_stream_session(config, _fx_descriptor("EURUSD", "mock-ecn"))
+        yen = provider.create_stream_session(config, _fx_descriptor("USDJPY", "mock-otc"))
+        with pytest.raises(RuntimeError):
+            await euro._open_provider_stream(resync=False)
+        await yen._open_provider_stream(resync=False)  # reaches the sidecar, which restarts
         await yen.stop()
     finally:
         await runtime.stop()
