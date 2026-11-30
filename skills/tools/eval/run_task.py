@@ -113,7 +113,8 @@ def eval_env(run, source=None):
     passed = [name.strip() for name in source.get("EVAL_PASS_ENV", "").split(",") if name.strip()]
     env = {name: source[name] for name in (*EVAL_ENV_ALLOW, *passed) if name in source}
     env["HOME"] = str(run / "home")
-    env["CODEX_HOME"] = source.get("EVAL_CODEX_HOME") or source.get("CODEX_HOME") or str(Path.home() / ".codex")
+    # Absolute, so the .env check and Codex (started from the run's work folder) see the same folder.
+    env["CODEX_HOME"] = str(Path(source.get("EVAL_CODEX_HOME") or source.get("CODEX_HOME") or Path.home() / ".codex").resolve())
     if (Path(env["CODEX_HOME"]) / ".env").exists() and source.get("EVAL_ALLOW_CODEX_DOTENV") != "1":
         raise SystemExit(f"{env['CODEX_HOME']}/.env exists and Codex would load it into the evaluated agent; "
                          "use EVAL_CODEX_HOME=<dedicated folder> or set EVAL_ALLOW_CODEX_DOTENV=1")

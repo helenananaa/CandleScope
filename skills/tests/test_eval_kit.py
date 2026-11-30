@@ -71,8 +71,17 @@ class EvalKitTests(unittest.TestCase):
             (Path(home) / ".env").write_text("SECRET=1\n")
             with self.assertRaises(SystemExit):
                 run_task.eval_env(Path("/runs/main"), {"CODEX_HOME": home})
-            self.assertEqual(run_task.eval_env(Path("/runs/main"), {"CODEX_HOME": home, "EVAL_ALLOW_CODEX_DOTENV": "1"})["CODEX_HOME"], home)
-            self.assertEqual(run_task.eval_env(Path("/runs/main"), {"CODEX_HOME": home, "EVAL_CODEX_HOME": dedicated})["CODEX_HOME"], dedicated)
+            self.assertEqual(run_task.eval_env(Path("/runs/main"), {"CODEX_HOME": home, "EVAL_ALLOW_CODEX_DOTENV": "1"})["CODEX_HOME"],
+                             str(Path(home).resolve()))
+            self.assertEqual(run_task.eval_env(Path("/runs/main"), {"CODEX_HOME": home, "EVAL_CODEX_HOME": dedicated})["CODEX_HOME"],
+                             str(Path(dedicated).resolve()))
+            # A relative home is resolved from here, where the .env check runs, and passed on absolute.
+            relative = os.path.relpath(home) if Path(home).drive == Path.cwd().drive else None
+            if relative:
+                with self.assertRaises(SystemExit):
+                    run_task.eval_env(Path("/runs/main"), {"CODEX_HOME": relative})
+                env = run_task.eval_env(Path("/runs/main"), {"CODEX_HOME": relative, "EVAL_ALLOW_CODEX_DOTENV": "1"})
+                self.assertTrue(Path(env["CODEX_HOME"]).is_absolute())
 
     def test_runner_takes_plain_task_names_only(self):
         name = self.run_task().TASK_NAME
