@@ -472,7 +472,12 @@ def _hex_any_case(text: str) -> str:
 def _secret_echo(secret: str) -> re.Pattern[bytes]:
     """The key as sent, or with any of its characters percent-encoded or JSON
     escapes (``\\uXXXX``, ``\\/``), in either hex case. Saved plugin keys
-    have no ``"`` or ``\\``, the characters JSON must escape."""
+    have no ``"`` or ``\\``, the characters JSON must escape.
+
+    A match takes in the whole run of backslashes before the key. Group 1
+    holds the run's ``\\\\`` pairs (escaped backslashes, kept); an odd
+    backslash left over escapes the key's first character and is masked with
+    the key, so masking never leaves half an escape behind."""
     parts = []
     for char in secret.encode("ascii"):
         forms = [re.escape(chr(char)), "%" + _hex_any_case(f"{char:02X}"),
@@ -480,7 +485,7 @@ def _secret_echo(secret: str) -> re.Pattern[bytes]:
         if chr(char) == "/":
             forms.append(r"\\/")
         parts.append(f"(?:{'|'.join(forms)})")
-    return re.compile("".join(parts).encode("ascii"))
+    return re.compile(rb"(?<!\\)((?:\\\\)*+)\\?" + "".join(parts).encode("ascii"))
 
 
 def _scrubbed(value: bytes, injections: tuple[CredentialInjection, ...]) -> bytes:
@@ -489,7 +494,9 @@ def _scrubbed(value: bytes, injections: tuple[CredentialInjection, ...]) -> byte
     saved key never contains it, JSON allows it inside strings, and a masked
     bare number no longer parses instead of reading as a smaller one."""
     for item in injections:
-        value = _secret_echo(item.secret).sub(lambda match: _MASK * len(match.group()), value)
+        value = _secret_echo(item.secret).sub(
+            lambda match: match.group(1) + _MASK * (match.end() - match.end(1)), value
+        )
     return value
 
 

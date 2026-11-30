@@ -582,6 +582,8 @@ class ProviderExchangePlugin:
                     channel, payload, market_type=descriptor.market_type
                 )
                 if operation == "stream.close":
+                    # Any valid reply means the stream is gone: `closed` is false
+                    # when the provider had already dropped it.
                     validate_provider_stream_close(
                         result, expected_provider_stream_id=payload.get("providerStreamId")
                     )

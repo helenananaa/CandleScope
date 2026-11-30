@@ -56,6 +56,7 @@ class ProviderStreamSession:
         self._on_health_change: HealthCallback | None = None
         self._running = False
         self._task: asyncio.Task[None] | None = None
+        self._closing: asyncio.Future[None] | None = None
         self._provider_stream_id: str | None = None
         self._generation: int | None = None
         self._next_sequence = 1
@@ -279,8 +280,18 @@ class ProviderStreamSession:
         self._provider_stream_id = None
         self._generation = None
         self._book_last_update_id = None
-        if stream_id is None:
+        if stream_id is not None:
+            self._closing = asyncio.ensure_future(self._send_close(stream_id))
+        closing = self._closing
+        if closing is None:
             return
+        # stop() cancels the polling task but not a close it started: it waits
+        # here for that close, so the provider is not left holding the stream.
+        await asyncio.shield(closing)
+        if self._closing is closing:
+            self._closing = None
+
+    async def _send_close(self, stream_id: str) -> None:
         with contextlib.suppress(Exception):
             raw = await self._invoke(
                 {"operation": "stream.close", "providerStreamId": stream_id}
