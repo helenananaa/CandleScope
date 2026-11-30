@@ -33,7 +33,7 @@ from candlescope_plugin_sdk.platform_v2.examples.mock_fx_provider import (
     mock_fx_provider_manifest,
 )
 
-from app.data_engine.ingestion import IngestionConfig
+from app.data_engine.ingestion import IngestionConfig, MarketDataIngress
 from app.data_engine.ingestion.models import StreamDescriptor, StreamType, TransportRequest
 from app.data_engine.series_identity import KlineSeriesIdentity
 from app.data_sources import credentials as credentials_module
@@ -696,12 +696,15 @@ async def test_cancelled_teardown_keeps_keys_until_running_closes_finish(monkeyp
         clearing.cancel()
         await asyncio.gather(clearing, return_exceptions=True)
         assert events == []  # the close still running may need the plugin's keys
+        # A retry (the next reconcile) waits for that close before the caller
+        # can stop the sidecar.
+        retry = asyncio.create_task(runtime.clear_plugin(provider.plugin_id, reason="platform-stop"))
+        await asyncio.sleep(0.05)
+        assert not retry.done()
+        assert events == []
         release.set()
-        for _ in range(500):
-            if events:
-                break
-            await asyncio.sleep(0.01)
-        assert events == ["unregistered"]
+        await asyncio.wait_for(retry, timeout=5)
+        assert events[:1] == ["unregistered"]
         assert [name for name, _ in sidecar.calls].count("stream.close") == 1
     finally:
         release.set()
@@ -714,6 +717,7 @@ async def test_no_realtime_stream_opens_while_a_provider_is_removed() -> None:
     sidecar = _FxSidecar()
     runtime = PluginProviderRuntime(invoke=sidecar.invoke)
     registry = get_exchange_registry()
+    ingress = MarketDataIngress(IngestionConfig(proxy_mode="none"))
     try:
         runtime.register_plugin(core_contributions(
             PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=2))))
@@ -728,14 +732,47 @@ async def test_no_realtime_stream_opens_while_a_provider_is_removed() -> None:
         provider.shutdown = draining  # type: ignore[method-assign]
         clearing = asyncio.create_task(runtime.clear_plugin(provider.plugin_id, reason="disabled"))
         await asyncio.sleep(0)
-        # A chart subscribes while the provider is shutting down: no session binds to it.
-        descriptor = _fx_descriptor("EURUSD", "mock-ecn")
-        assert not provider.supports_provider_stream(descriptor)
-        with pytest.raises(ValueError, match="being removed"):
-            provider.create_stream_session(IngestionConfig(proxy_mode="none"), descriptor)
+        # A chart subscribes while the provider is shutting down. It fails as it
+        # would once the exchange is gone, not as a pipeline stuck on HTTP polls.
+        with pytest.raises(KeyError, match="being removed"):
+            await ingress.add_stream(_fx_descriptor("EURUSD", "mock-ecn"))
+        assert ingress._pipelines == {}
         release.set()
         await clearing
         assert "stream.open" not in [name for name, _ in sidecar.calls]
+    finally:
+        await ingress.stop()
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
+async def test_an_open_waiting_its_turn_is_refused_once_removal_starts() -> None:
+    sidecar = _FxSidecar()
+    runtime = PluginProviderRuntime(invoke=sidecar.invoke)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(core_contributions(
+            PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=2))))
+        provider = registry.get_plugin("mock-fx")
+        waiting, admit = asyncio.Event(), asyncio.Event()
+        for gate in provider._channel_gates.values():
+            async def held(callback, *, quota=None, real_run=gate.run):
+                waiting.set()
+                await admit.wait()
+                return await real_run(callback, quota=quota)
+
+            gate.run = held  # type: ignore[method-assign]
+        session = provider.create_stream_session(
+            IngestionConfig(proxy_mode="none"), _fx_descriptor("EURUSD", "mock-ecn"))
+        opening = asyncio.create_task(session._open_provider_stream(resync=False))
+        await asyncio.wait_for(waiting.wait(), timeout=5)
+        provider.retire()  # removal starts while the open waits in the gate
+        admit.set()
+        with pytest.raises(ValueError, match="being removed"):
+            await opening
+        assert "stream.open" not in [name for name, _ in sidecar.calls]
+        assert provider._realtime_pending == {} and provider._realtime_unclosed == {}
     finally:
         await runtime.stop()
         registry.unregister("mock-fx")
