@@ -54,7 +54,7 @@ function PluginKeyField({ source, field, vaultAvailable, mutate }: KeyProps) {
   const [busy, setBusy] = useState<"save" | "remove" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<"saved" | "removed" | null>(null);
-  useSavedKeyChange(field.saved, field.savedAtMs, () => { setError(null); setDraft(""); });
+  const submitting = useSavedKeyChange(field.saved, field.savedAtMs, setError, setDraft);
   const label = field.label ?? field.id;
   // Keys the plugin no longer uses, or whose plugin is gone, can only be removed.
   const editable = vaultAvailable && source.registered && field.declared;
@@ -62,6 +62,7 @@ function PluginKeyField({ source, field, vaultAvailable, mutate }: KeyProps) {
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const value = draft.trim();
+    submitting(draft);
     setNotice(null);
     if (!validPluginKeyInput(value)) { setError("CREDENTIAL_VALUE_INVALID"); return; }
     setBusy("save"); setError(null);

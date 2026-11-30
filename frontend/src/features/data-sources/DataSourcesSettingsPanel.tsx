@@ -97,7 +97,7 @@ export function DataSourceSection({ source, vaultAvailable, mutate }: SourceProp
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<"saved" | "removed" | null>(null);
   const [result, setResult] = useState<DataSourceCheck | null>(null);
-  useSavedKeyChange(field?.saved ?? false, field?.savedAtMs ?? null, () => { setError(null); setDraft(""); });
+  const submitting = useSavedKeyChange(field?.saved ?? false, field?.savedAtMs ?? null, setError, setDraft);
   if (!field) return null;
   const name = source.name;
   const site = SIGNUP_SITES[source.id];
@@ -114,6 +114,7 @@ export function DataSourceSection({ source, vaultAvailable, mutate }: SourceProp
     event.preventDefault();
     if (!field) return;
     const value = draft.trim();
+    submitting(draft);
     setNotice(null); setResult(null);
     if (!validKeyInput(value)) { setError("CREDENTIAL_VALUE_INVALID"); return; }
     setBusy("save"); setError(null);

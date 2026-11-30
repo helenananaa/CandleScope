@@ -90,7 +90,7 @@ def test_status_reports_a_key_change_still_running(tmp_path, change):
     vault.store, vault.delete = slow(store), slow(delete)
     work = ((owner.save, ("twelvedata", "apiKey", NEW_KEY)) if change == "save"
             else (owner.remove, ("twelvedata", "apiKey")))
-    worker = threading.Thread(target=work[0], args=work[1])
+    worker = threading.Thread(target=work[0], args=work[1], daemon=True)
     worker.start()
     try:
         # The OS store is still asking: Settings learns a change is running.
@@ -103,24 +103,33 @@ def test_status_reports_a_key_change_still_running(tmp_path, change):
     assert owner.secret("twelvedata", "apiKey") == (NEW_KEY if change == "save" else None)
 
 
-def test_key_changes_run_in_the_order_they_arrive(tmp_path):
+def test_key_changes_run_in_the_order_they_are_admitted(tmp_path):
     owner, vault, _ = service(tmp_path)
-    held = threading.Event()
-    owner._lock.acquire()  # say, loading saved keys waits for a Keychain prompt
-    first = threading.Thread(target=owner.save, args=("twelvedata", "apiKey", KEY))
-    first.start()
-    while owner._next_turn < 1:
-        held.wait(0.01)
-    # The first request timed out; the same window sends the next change.
-    second = threading.Thread(target=owner.save, args=("twelvedata", "apiKey", NEW_KEY))
-    second.start()
-    while owner._next_turn < 2:
-        held.wait(0.01)
+    # Both requests are admitted before either worker thread starts, as when
+    # the worker pool is busy: the later one must still not run first.
+    first_turn, second_turn = owner.admit_change(), owner.admit_change()
     assert owner.status()["changing"] is True
-    owner._lock.release()
+    second = threading.Thread(target=owner.save, args=("twelvedata", "apiKey", NEW_KEY),
+                              kwargs={"turn": second_turn}, daemon=True)
+    second.start()
+    second.join(0.2)
+    assert second.is_alive()  # waits for the first change's turn
+    first = threading.Thread(target=owner.save, args=("twelvedata", "apiKey", KEY),
+                             kwargs={"turn": first_turn}, daemon=True)
+    first.start()
     first.join(5)
     second.join(5)
+    assert not first.is_alive() and not second.is_alive()
     assert owner.secret("twelvedata", "apiKey") == NEW_KEY
+    assert owner.status()["changing"] is False
+
+
+def test_a_refused_change_still_passes_its_turn_on(tmp_path):
+    owner, _, _ = service(tmp_path)
+    turn = owner.admit_change()
+    with pytest.raises(DataSourceCredentialError):
+        owner.save("twelvedata", "apiKey", "x", turn=turn)  # too short
+    owner.save("twelvedata", "apiKey", KEY)
     assert owner.status()["changing"] is False
 
 

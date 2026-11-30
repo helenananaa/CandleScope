@@ -214,8 +214,10 @@ test("the status is read again until keys have loaded and no change is running",
   assert.deepEqual(waits, [1000, 1000, 1000]);
 
   let limited = 0;
-  await statusFollower(async () => { limited += 1; return { ...settled, changing: true }; }, async () => {}, 5).start();
-  assert.equal(limited, 5, "it gives up after its limit");
+  let clock = 0;
+  await statusFollower(async () => { limited += 1; clock += 30_000; return null; }, async (ms) => { clock += ms; },
+    120_000, () => clock).start();
+  assert.equal(limited, 4, "reads that each time out stop once the time budget has passed");
 
   let restarted = 0;
   let release!: () => void;
