@@ -17,6 +17,7 @@ from candlescope_plugin_sdk.platform_v2 import (
     ProviderSymbolsRequest,
     validate_provider_history_page,
     validate_provider_stream_close,
+    validate_provider_stream_open,
     validate_provider_symbols_page,
 )
 
@@ -52,6 +53,7 @@ from app.data_sources.registry import (
     unregister_plugin_sources,
 )
 from app.plugin_core_v2.contracts import MARKET_PROVIDER_KINDS, SYMBOL_PROVIDER_KINDS
+from app.plugin_host.errors import PlatformHostRemoteError
 
 from .normalizer import ProviderNormalizer
 from .session import ProviderStreamSession
@@ -576,10 +578,16 @@ class ProviderExchangePlugin:
                 return await self._invoke_market(
                     channel, payload, market_type=descriptor.market_type
                 )
-            closed = False
+            sent = False
+            settled = False
+
+            def on_send() -> None:
+                nonlocal sent
+                sent = True
+
             try:
                 result = await self._invoke_market(
-                    channel, payload, market_type=descriptor.market_type
+                    channel, payload, market_type=descriptor.market_type, on_send=on_send
                 )
                 if operation == "stream.close":
                     # Any valid reply means the stream is gone: `closed` is false
@@ -587,10 +595,23 @@ class ProviderExchangePlugin:
                     validate_provider_stream_close(
                         result, expected_provider_stream_id=payload.get("providerStreamId")
                     )
-                    closed = True
+                else:
+                    validate_provider_stream_open(
+                        result, expected_host_stream_id=payload.get("hostStreamId")
+                    )
+                settled = True
                 return result
+            except PlatformHostRemoteError:
+                # The provider answered with an error: a failed open opened nothing.
+                settled = operation == "stream.open"
+                raise
+            except asyncio.CancelledError:
+                settled = operation == "stream.open" and not sent
+                raise
             finally:
-                if operation == "stream.close" and not closed:
+                if not settled:
+                    # The provider may hold a stream the Host cannot name or
+                    # close: its symbol keeps the slot until the provider stops.
                     self._realtime_unclosed.add(symbol)
                 # An opened stream is recorded by the session before it next yields.
                 self._realtime_pending[symbol] -= 1
@@ -638,6 +659,7 @@ class ProviderExchangePlugin:
         *,
         timeout: float | None = None,
         market_type: str | None = None,
+        on_send: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         selected_market = market_type or payload.get("descriptor", {}).get(
             "marketType", channel["marketTypes"][0]
@@ -647,6 +669,8 @@ class ProviderExchangePlugin:
         effective_timeout = timeout or max(10.0, float(wait_ms) / 1_000 + 5.0)
 
         async def dispatch() -> dict[str, Any]:
+            if on_send is not None:
+                on_send()
             return await self._invoke_checked(
                 self._market_contribution, payload, timeout=effective_timeout
             )

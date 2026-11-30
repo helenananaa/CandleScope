@@ -583,7 +583,12 @@ until its close completes (from the moment the close is scheduled). Any valid `s
 no longer open: `closed` is `true` when the call closed it and `false` when the
 provider had already dropped it. When `stream.close` fails (an error, a timeout
 or an invalid reply) the provider may still hold the stream, so its symbol
-keeps the slot until the provider stops. Stopping a feed waits for a close
+keeps the slot until the provider stops. A `stream.open` that fails with an
+error must leave nothing open, and its slot is released; when the Host cannot
+tell whether an open succeeded (a timeout, an invalid reply, or a call
+cancelled after it was sent) the symbol likewise keeps the slot until the
+provider stops. An open still waiting for the quota when the feed stops is
+never sent. Stopping a feed waits for a close
 already in progress rather than cancelling it. The provider keeps its own background polling
 within what remains.
 

@@ -1167,6 +1167,99 @@ async def test_a_failed_close_keeps_the_realtime_slot_until_the_provider_stops(f
 
 
 @_async_test
+async def test_an_open_the_provider_refused_holds_no_slot() -> None:
+    sidecar = _FxSidecar()
+    refuse = [True]
+
+    async def invoke(contribution: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["operation"] == "stream.open" and refuse:
+            refuse.clear()
+            raise PlatformHostRemoteError("PLUGIN_UPSTREAM_UNAVAILABLE", "vendor refused the stream")
+        return await sidecar.invoke(contribution, payload)
+
+    runtime = PluginProviderRuntime(invoke=invoke)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(core_contributions(
+            PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=1))))
+        provider = registry.get_plugin("mock-fx")
+        config = IngestionConfig(proxy_mode="none")
+        euro = provider.create_stream_session(config, _fx_descriptor("EURUSD", "mock-ecn"))
+        yen = provider.create_stream_session(config, _fx_descriptor("USDJPY", "mock-otc"))
+        with pytest.raises(PlatformHostRemoteError):
+            await euro._open_provider_stream(resync=False)
+        await yen._open_provider_stream(resync=False)
+        await yen.stop()
+    finally:
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
+@pytest.mark.parametrize("failure", ["raises", "invalid"])
+async def test_an_unconfirmed_open_keeps_its_slot_until_the_provider_stops(failure: str) -> None:
+    sidecar = _FxSidecar()
+    fail = [True]
+
+    async def invoke(contribution: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["operation"] == "stream.open" and fail:
+            fail.clear()
+            if failure == "raises":
+                raise RuntimeError("the sidecar connection dropped after the request")
+            return {"opened": "maybe"}
+        return await sidecar.invoke(contribution, payload)
+
+    runtime = PluginProviderRuntime(invoke=invoke)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(core_contributions(
+            PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=1))))
+        provider = registry.get_plugin("mock-fx")
+        config = IngestionConfig(proxy_mode="none")
+        euro = provider.create_stream_session(config, _fx_descriptor("EURUSD", "mock-ecn"))
+        with pytest.raises(Exception):
+            await euro._open_provider_stream(resync=False)
+        # The provider may have opened a stream the Host cannot name or close.
+        yen = provider.create_stream_session(config, _fx_descriptor("USDJPY", "mock-otc"))
+        with pytest.raises(ValueError, match="allows 1 symbols at once"):
+            await yen._open_provider_stream(resync=False)
+        await provider.shutdown("plugin restarted")
+        yen = provider.create_stream_session(config, _fx_descriptor("USDJPY", "mock-otc"))
+        await yen._open_provider_stream(resync=False)
+        await yen.stop()
+    finally:
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
+async def test_an_open_cancelled_before_it_is_sent_holds_no_slot() -> None:
+    sidecar = _FxSidecar()
+    runtime = PluginProviderRuntime(invoke=sidecar.invoke)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(core_contributions(
+            PluginManifest.from_wire(_fx_with_quotas(ratePerMinute=1, realtimeSymbols=2))))
+        provider = registry.get_plugin("mock-fx")
+        config = IngestionConfig(proxy_mode="none")
+        euro = provider.create_stream_session(config, _fx_descriptor("EURUSD", "mock-ecn"))
+        yen = provider.create_stream_session(config, _fx_descriptor("USDJPY", "mock-otc"))
+        await euro._open_provider_stream(resync=False)  # spends this minute's quota
+        waiting = asyncio.create_task(yen._open_provider_stream(resync=False))
+        await asyncio.sleep(0.05)
+        assert not waiting.done()  # queued for the quota; nothing sent yet
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
+        assert [name for name, _ in sidecar.calls].count("stream.open") == 1
+        held = {key for key in (euro.realtime_symbol,) if key} | set(provider._realtime_pending)
+        assert held | provider._realtime_unclosed == {euro.realtime_symbol}
+        await euro.stop()
+    finally:
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
 async def test_the_realtime_quota_caps_symbols_with_open_streams() -> None:
     sidecar = _FxSidecar()
     runtime = PluginProviderRuntime(invoke=sidecar.invoke)
