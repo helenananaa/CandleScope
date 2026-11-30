@@ -922,8 +922,41 @@ async def test_a_coarse_clock_delays_starts_instead_of_bunching_them(monkeypatch
     await asyncio.gather(*(gate.run(started, quota=quota) for _ in range(12)))
     # On the gate's clock, starts are at least one interval apart (here: never
     # two in one tick), and early timers cause no busy wakeups between them.
+    # That clock is the contract: no gate reading a 16 ms clock can see a
+    # finer gap, so two starts may still straddle one tick in real time.
     assert min(b - a for a, b in zip(starts, starts[1:])) >= 0.001, starts
     assert wakeups <= 2 * len(starts), wakeups
+
+
+@_async_test
+async def test_an_early_timer_admits_nothing_until_the_clock_moves(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from app.plugin_provider_v2 import runtime as provider_runtime
+
+    clock = [100.0]
+    monkeypatch.setattr(provider_runtime, "time",
+                        SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    gate = _InvocationGate(rate_per_minute=60_000, max_concurrent=8)  # 1 ms
+
+    async def done() -> dict[str, Any]:
+        return {}
+
+    await gate.run(done)  # starts at 100.0; the next may start at 100.001
+    waiting = asyncio.create_task(gate.run(done))
+    await asyncio.sleep(0)
+    try:
+        assert len(gate._waiting) == 1 and gate._timer is not None
+        gate._on_timer()  # the loop fires the timer early: the clock still reads 100.0
+        assert len(gate._waiting) == 1 and not gate._handoff and gate._timer is not None
+        clock[0] = 100.015625  # the clock's next tick
+        gate._on_timer()
+        assert gate._handoff and not gate._waiting
+        assert await asyncio.wait_for(waiting, timeout=1) == {}
+    finally:
+        waiting.cancel()
+        if gate._timer is not None:
+            gate._timer.cancel()
 
 
 @_async_test
