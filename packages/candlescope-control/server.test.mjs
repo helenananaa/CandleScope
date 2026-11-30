@@ -13,8 +13,10 @@ import { ControlClient } from "./client.mjs";
 import { randomUUID } from "node:crypto";
 
 test("missing app connection explains the setup/reconnect action without exposing credentials", async () => {
-  const client = new ControlClient(path.join(os.tmpdir(), `candlescope-absent-${randomUUID()}.json`));
-  await assert.rejects(client.connect(), (error) => error.code === "CONTROL_APP_OFFLINE" && error.message.includes("Settings > AI connection"));
+  const file = path.join(os.tmpdir(), `candlescope-absent-${randomUUID()}.json`);
+  const client = new ControlClient(file);
+  await assert.rejects(client.connect(), (error) => error.code === "CONTROL_APP_OFFLINE" && error.message.includes("Settings > AI MCP")
+    && error.message.includes(file) && error.message.includes("--connection") && !/[a-f0-9]{64}/.test(error.message));
 });
 
 for (const edit of [true, false]) test(`MCP stdio negotiates and exposes only granted tools (edit=${edit})`, async (t) => {
