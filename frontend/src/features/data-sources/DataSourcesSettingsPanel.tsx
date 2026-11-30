@@ -198,9 +198,9 @@ export function DataSourceSection({ source, vaultAvailable, mutate }: SourceProp
   </section>;
 }
 
-// Status reads and key changes run one at a time for the whole session, even
-// across closing and reopening the panel, so a slower, older request can never
-// land after a newer one or replace a newer status.
+// Status reads and key changes in this window run one at a time, even across
+// closing and reopening the panel, so a slower, older request can never land
+// after a newer one or replace a newer status.
 const keyQueue = serialQueue();
 
 /** Settings → Data sources: the user's own keys for built-in sources and data source plugins (desktop app only). */
@@ -219,8 +219,9 @@ export default function DataSourcesSettingsPanel() {
 
   const load = useCallback(async () => {
     try {
-      const next = await keyQueue(getDataSources);
-      if (alive.current) { setStatus(next); setLoadError(null); }
+      // A read whose panel has closed by its turn is skipped, not sent.
+      const next = await keyQueue(async () => (alive.current ? getDataSources() : null));
+      if (next && alive.current) { setStatus(next); setLoadError(null); }
       return next;
     } catch (failure) {
       if (alive.current) setLoadError(errorCode(failure));
