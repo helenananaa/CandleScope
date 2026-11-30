@@ -57,6 +57,9 @@ const MAPPING_LABEL_KEYS: Readonly<Record<keyof EventCsvMapping, MessageKey>> = 
   color: "local.csvColorCol",
 };
 
+/** Files up to the old 5,000-row limit still list every rejected row in the control snapshot. */
+const MAX_SNAPSHOT_REJECTIONS = 5_000;
+
 const EMPTY_MAPPING: EventCsvMapping = {
   time: null,
   symbol: null,
@@ -117,6 +120,8 @@ export default function LocalAnalysisCsvImport({
     setBusy(true);
     setReport(null);
     try {
+      // Let the busy state paint before a large file is checked row by row.
+      await new Promise((resolve) => setTimeout(resolve, 0));
       const prepared = prepareEventCsv(loaded.document, mapping, timestampUnit, defaultKind, manifest.symbol);
       if (prepared.accepted.length === 0) {
         setReport({ imported: 0, skipped: 0, otherSymbols: prepared.otherSymbols, rejected: prepared.rejected });
@@ -171,8 +176,8 @@ export default function LocalAnalysisCsvImport({
 
   useControlCommands(() => ({ id: "analysis-csv", title: "Analysis event CSV import", context: () => ({ datasetId: manifest.dataset_id, dataEpoch: manifest.data_epoch, fileHash: loaded?.hash, mapping, timestampUnit, resolutionMode, defaultKind, busy }),
     snapshot: () => ({ file: loaded ? { name: loaded.fileName, hash: loaded.hash, headers: loaded.document.headers, rows: loaded.document.rowCount } : null, mapping, timestampUnit, resolutionMode, defaultKind, busy,
-      // A large file can reject many rows; the snapshot carries the count and the first ones.
-      report: report === null ? null : { ...report, rejected: report.rejected.slice(0, 50), rejectedCount: report.rejected.length }, storageError }), commands: [
+      // A large file can reject many rows; the snapshot carries the count and the first 5,000 (the old row limit).
+      report: report === null ? null : { ...report, rejected: report.rejected.slice(0, MAX_SNAPSHOT_REJECTIONS), rejectedCount: report.rejected.length }, storageError }), commands: [
       command("load", "Load a staged CSV using the existing size, encoding and parser checks.", object({ fileRef: text(96) }), async ({ fileRef }) => loadFile(await readControlFile(fileRef)), { available: () => !busy }),
       command("mapping", "Edit known event column mapping and alignment options. An omitted symbol keeps the current symbol column; null clears it.", object({ mapping: object({ time: nullable(text(128)), symbol: optional(nullable(text(128))), price: nullable(text(128)), kind: nullable(text(128)), label: nullable(text(128)), note: nullable(text(128)), color: nullable(text(128)) }), timestampUnit: choice(["auto", "s", "ms", "iso"]), resolutionMode: choice(["exact", "containing"]), defaultKind: choice(LOCAL_ANALYSIS_EVENT_KINDS) }), (input) => { setMapping((current) => ({ ...input.mapping, symbol: input.mapping.symbol === undefined ? current.symbol : input.mapping.symbol })); setTimestampUnit(input.timestampUnit); setResolutionMode(input.resolutionMode); setDefaultKind(input.defaultKind); }, { available: () => !busy && !!loaded }),
       command("import", "Resolve each event time against the named data epoch and import with the existing hash-based deduplication.", empty, () => importEvents(), { available: () => !busy && !!loaded && !storageError }),
