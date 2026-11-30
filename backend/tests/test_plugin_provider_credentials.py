@@ -1963,6 +1963,35 @@ async def test_an_uninstall_abandoned_before_its_turn_changes_nothing(tmp_path: 
 
 
 @_async_test
+async def test_a_failed_uninstall_leaves_a_plugin_without_providers_running(tmp_path: Path) -> None:
+    installer, platform = await _keyed_platform(tmp_path)
+    registry = get_exchange_registry()
+    reconciled: list[str] = []
+
+    async def reconcile(plugin_id: str) -> None:
+        reconciled.append(plugin_id)
+
+    def broken(plugin_id: str) -> None:
+        raise RuntimeError("installer lock busy")
+
+    platform.providers.has_providers = lambda plugin_id: False  # type: ignore[method-assign]
+    platform.reconcile_plugin = reconcile  # type: ignore[method-assign]
+    platform.installer.uninstall = broken  # type: ignore[method-assign]
+    client, guard = _management_client(platform)
+    try:
+        async with client:
+            response = await client.post(
+                f"/api/v2/plugins/manage/{PLUGIN}/uninstall",
+                headers=guard.trusted_headers(user_action="uninstall-keyed"),
+            )
+        assert response.status_code >= 400
+        assert reconciled == []  # nothing to put back: its work keeps running
+    finally:
+        await platform.stop()
+        registry.unregister("keyed-fx")
+
+
+@_async_test
 async def test_an_uninstall_whose_request_goes_away_still_finishes(tmp_path: Path) -> None:
     installer, platform = await _keyed_platform(tmp_path)
     registry = get_exchange_registry()

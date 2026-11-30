@@ -1840,13 +1840,14 @@ class CorePluginPlatform:
     async def export_live_audit(self) -> dict[str, Any]:
         return await self.live_broker.export_audit()
 
-    async def remove_providers(self, plugin_id: str, *, reason: str) -> None:
+    async def remove_providers(self, plugin_id: str, *, reason: str) -> bool:
         """Tear the plugin's providers down now, while its grants still hold:
         their stream closes may send requests that need its keys. Waits at most
         ``PROVIDER_REMOVAL_GRACE_SECONDS`` in all, a wait for another reconcile
         included; the teardown then goes on without holding up the change.
         Reconciling the plugin afterwards registers the providers again if it
-        is still active."""
+        is still active. Returns whether the plugin had providers to remove."""
+        had = self.providers.has_providers(plugin_id)
 
         async def remove() -> None:
             async with self._reconcile_lock:
@@ -1854,6 +1855,7 @@ class CorePluginPlatform:
 
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(remove(), timeout=PROVIDER_REMOVAL_GRACE_SECONDS)
+        return had
 
     async def reconcile_plugin(self, plugin_id: str) -> None:
         async with self._reconcile_lock:

@@ -1156,6 +1156,9 @@ class PluginProviderRuntime:
                 if removed and self._symbol_evictor is not None:
                     self._symbol_evictor(provider.id)
 
+    def has_providers(self, plugin_id: str) -> bool:
+        return bool(self._plugins.get(plugin_id))
+
     async def stop(self) -> None:
         for plugin_id in tuple(self._plugins):
             await self.clear_plugin(plugin_id, reason="platform-stop")

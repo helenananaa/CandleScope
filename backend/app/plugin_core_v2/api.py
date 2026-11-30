@@ -1656,8 +1656,6 @@ def create_core_plugin_router() -> APIRouter:
         platform = await _guarded_legacy_platform(request)
         action = request.state.plugin_user_action
         lock = platform.marketplace.cutover_lock
-        # Waiting for the lock can be cancelled: a request that goes away
-        # before its turn uninstalls nothing.
         await lock.acquire()
 
         async def run() -> Any:
@@ -1671,14 +1669,18 @@ def create_core_plugin_router() -> APIRouter:
                 )
                 # Uninstalling revokes secrets.use: close the provider streams
                 # first, while their closes may still use the plugin's keys.
-                await platform.remove_providers(plugin_id, reason="plugin-uninstall")
+                removed = await platform.remove_providers(
+                    plugin_id, reason="plugin-uninstall"
+                )
                 try:
                     result = await asyncio.to_thread(
                         platform.installer.uninstall, plugin_id
                     )
                 except BaseException:
-                    # Still installed: reconcile starts it again, providers too.
-                    await platform.reconcile_plugin(plugin_id)
+                    if removed:
+                        # Still installed: reconciling puts its providers back
+                        # (restarting it, as enabling does).
+                        await platform.reconcile_plugin(plugin_id)
                     raise
                 await platform.reconcile_plugin(plugin_id)
                 return result
