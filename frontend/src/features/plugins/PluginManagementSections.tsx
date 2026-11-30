@@ -45,7 +45,7 @@ export function PermissionRows({ runtime, detail, reload }: {
   );
 }
 
-export function ProviderRows({ providers }: { providers: PluginProviderContribution[] }) {
+export function ProviderRows({ providers, active = true }: { providers: PluginProviderContribution[]; active?: boolean }) {
   if (!providers.length) return null;
   // Only a market-data-provider/2 can declare keys; the catalog parser enforces it.
   const keyed = providers.some((provider) => "credentials" in provider.configuration
@@ -81,7 +81,8 @@ export function ProviderRows({ providers }: { providers: PluginProviderContribut
               <p>
                 {t("plugin.host.sourceFinality", { quality: config.sourceQuality.quality, finality: config.sourceQuality.finality })}
               </p>
-              {keys.length > 0 && <p>{t("plugin.host.providerKeys", { keys: keys.map((item) => item.label).join(", ") })}</p>}
+              {/* Settings lists a provider's keys once the plugin is on. */}
+              {keys.length > 0 && <p>{t(active ? "plugin.host.providerKeys" : "plugin.host.providerKeysOff", { keys: keys.map((item) => item.label).join(", ") })}</p>}
               {limits.length > 0 && <p>{limits.join(" · ")}</p>}
               <ul>
                 {config.channels.map((channel) => (

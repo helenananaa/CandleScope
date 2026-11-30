@@ -3414,6 +3414,7 @@ export const hu = {
   "plugin.host.providersTitle": "Nyilvános piaciadat-szolgáltatók",
   "plugin.host.providersHint": "Csak Host tulajdonú bevitel · nyilvános adat · nincs számla, titok vagy kereskedési hozzáférés.",
   "plugin.host.providerKeys": "Az Ön kulcsait használja: {keys}. Adja hozzá őket itt: Beállítások → Adatforrások.",
+  "plugin.host.providerKeysOff": "Az Ön kulcsait használja: {keys}. Kapcsolja be a bővítményt, majd adja hozzá őket itt: Beállítások → Adatforrások.",
   "plugin.host.providerQuotaRate": "A CandleScope percenként legfeljebb {count} kérést küld előzmények betöltésére vagy élő adatok indítására",
   "plugin.host.providerQuotaSymbols": "egyszerre {count} élő szimbólum",
   "plugin.host.providersKeyedHint": "Csak Host tulajdonú bevitel · nincs fiók- vagy kereskedési hozzáférés · a kulcsokat a CandleScope adja hozzá, a bővítmény sosem látja őket.",

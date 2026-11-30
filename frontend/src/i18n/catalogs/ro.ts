@@ -3414,6 +3414,7 @@ export const ro = {
   "plugin.host.providersTitle": "Furnizori publici de date de piață",
   "plugin.host.providersHint": "Doar ingestie deținută de Host · date publice · fără cont, secrete sau acces de tranzacționare.",
   "plugin.host.providerKeys": "Folosește cheile dvs.: {keys}. Adăugați-le în Setări → Surse de date.",
+  "plugin.host.providerKeysOff": "Folosește cheile dvs.: {keys}. Activați pluginul, apoi adăugați-le în Setări → Surse de date.",
   "plugin.host.providerQuotaRate": "CandleScope trimite până la {count} cereri pe minut pentru încărcarea istoricului sau pornirea datelor în timp real",
   "plugin.host.providerQuotaSymbols": "{count} simboluri în timp real simultan",
   "plugin.host.providersKeyedHint": "Doar ingestie deținută de Host · fără acces la cont sau tranzacționare · CandleScope adaugă cheile, iar pluginul nu le vede niciodată.",

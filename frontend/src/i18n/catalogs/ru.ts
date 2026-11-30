@@ -3415,6 +3415,7 @@ export const ru = {
   "plugin.host.providersTitle": "Публичные поставщики рыночных данных",
   "plugin.host.providersHint": "Только приём, принадлежащий Host · публичные данные · без доступа к счетам, секретам и торговле.",
   "plugin.host.providerKeys": "Использует ваши ключи: {keys}. Добавьте их в разделе Настройки → Источники данных.",
+  "plugin.host.providerKeysOff": "Использует ваши ключи: {keys}. Включите плагин, затем добавьте их в разделе Настройки → Источники данных.",
   "plugin.host.providerQuotaRate": "CandleScope отправляет до {count} запросов в минуту на загрузку истории или запуск данных в реальном времени",
   "plugin.host.providerQuotaSymbols": "{count} символов в реальном времени одновременно",
   "plugin.host.providersKeyedHint": "Только приём, принадлежащий Host · без доступа к счёту и торговле · ключи добавляет CandleScope, плагин их не видит.",

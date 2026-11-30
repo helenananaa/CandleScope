@@ -4061,6 +4061,7 @@ export const ptBR = {
   "plugin.host.providersTitle": "Provedores públicos de dados de mercado",
   "plugin.host.providersHint": "Ingestão só do Host · dados públicos · sem conta, segredos ou acesso à negociação.",
   "plugin.host.providerKeys": "Usa suas chaves: {keys}. Adicione-as em Configurações → Fontes de dados.",
+  "plugin.host.providerKeysOff": "Usa suas chaves: {keys}. Ative o plugin e depois adicione-as em Configurações → Fontes de dados.",
   "plugin.host.providerQuotaRate": "O CandleScope envia até {count} solicitações por minuto para carregar o histórico ou iniciar dados ao vivo",
   "plugin.host.providerQuotaSymbols": "{count} símbolos ao vivo ao mesmo tempo",
   "plugin.host.providersKeyedHint": "Ingestão só do Host · sem conta nem acesso a operações · o CandleScope adiciona suas chaves e o plugin nunca as vê.",

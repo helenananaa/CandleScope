@@ -44,3 +44,11 @@ test("a keyless provider keeps the public-data hint and shows no key or limit li
   assert.match(html, /public data · no account, secrets or trading access/);
   assert.doesNotMatch(html, /Uses your keys|requests per minute|live symbols at once/);
 });
+
+test("a keyed provider whose plugin is off says to turn it on before adding keys", () => {
+  setLocale("en");
+  const html = renderToStaticMarkup(<ProviderRows active={false} providers={[market("market-data-provider/2", {
+    credentials: [{ id: "apiKey", label: "API key", domains: ["fx.example.com"], inject: { header: "x-api-key" } }],
+  })]} />);
+  assert.match(html, /Uses your keys: API key\. Turn the plugin on, then add them in Settings → Data sources\./);
+});

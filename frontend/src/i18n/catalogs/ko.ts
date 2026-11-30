@@ -3996,6 +3996,7 @@ export const ko = {
   "plugin.host.providersTitle": "공개 시장 데이터 제공자",
   "plugin.host.providersHint": "Host 전용 수집 · 공개 데이터 · 계정, 시크릿, 거래 권한 없음.",
   "plugin.host.providerKeys": "사용자 키 사용: {keys}. 설정 → 데이터 소스에서 추가하세요.",
+  "plugin.host.providerKeysOff": "사용자 키 사용: {keys}. 플러그인을 켠 다음 설정 → 데이터 소스에서 추가하세요.",
   "plugin.host.providerQuotaRate": "CandleScope는 기록 불러오기 또는 실시간 데이터 시작을 위해 분당 최대 {count}회 요청합니다",
   "plugin.host.providerQuotaSymbols": "실시간 종목 동시 {count}개",
   "plugin.host.providersKeyedHint": "Host 전용 수집 · 계정·거래 권한 없음 · 키는 CandleScope가 넣으며 플러그인에는 보이지 않습니다.",

@@ -466,15 +466,15 @@ D6b2 的内容：
   以及每个 key 的保存、替换、删除。key 只显示末四位提示，和内置来源一样。插件来源暂不提供「测试连接」。
 - 插件不再声明的 key，以及没有已启用插件使用的来源（插件停用、卸载，或更新后不再要 key；本地服务分不出这三种）照样列出，只能删除，并说明为什么不再使用；这类 key 读不出来时，提示里也不叫用户重新保存。密码库打不开时，读不出的 key 显示「无法读取」，不叫用户重新保存（内置来源一样）。
 - 同一个窗口里，状态读取、保存和删除排一个队列（关掉再打开面板也是同一个），较慢的旧请求不会排到新请求后面，旧响应也不会盖掉新状态；面板关掉后还没轮到的状态读取直接跳过。两个窗口同时改同一个 key 时，以本地服务实际写入的先后为准，不保证按请求到达的顺序。
-- 保存或删除的请求超时（例如系统密码库弹窗等用户回应超过 30 秒），本地服务可能仍在写入。状态因此带 `changing`：有保存或删除还在进行时为 `true`。面板看到它就显示「仍在保存」，每秒重读一次，直到写完（最多约两分钟）；请求超时后面板也会这样跟进。启动时 key 还在载入的情况沿用同一个跟进。
+- 保存或删除的请求超时（例如系统密码库弹窗等用户回应超过 30 秒），本地服务可能仍在写入。本地服务按到达顺序逐个执行保存和删除，超时的那个不会被同一窗口随后发出的改动超过。状态带 `changing`：有保存或删除还在进行或排队时为 `true`。面板看到它就显示「仍在保存」，每秒重读一次，直到写完（最多约两分钟，读取失败也继续重试）；请求超时后面板也会这样跟进。启动时 key 还在载入的情况沿用同一个跟进。保存的 key 在表单底下变了（超时的改动后来完成，或另一个窗口改了），表单清掉过时的错误和输入。
 - 状态解析按内置来源同样的提示规则读 `pluginSources`；旧版本地服务没有这个字段时当作没有插件来源。
-- 插件详情的数据源部分列出 provider 声明的 key 和额度，并说明 key 由 CandleScope 添加、插件看不到。
+- 插件详情的数据源部分列出 provider 声明的 key 和额度，并说明 key 由 CandleScope 添加、插件看不到；插件未启用时提示先启用，再去设置里添加（设置页只列出已启用插件的 key）。
 - 新文案进 30 个语言目录。
 
 D6b2 改动的插件层文件：
 
-- `frontend/src/features/plugins/`：`PluginManagementSections.tsx`（provider 的 key 和额度）、新增 `__tests__/providerRows.test.tsx`
-- `frontend/src/features/data-sources/`：新增 `PluginDataSourceSection.tsx`；`DataSourcesSettingsPanel.tsx`、
+- `frontend/src/features/plugins/`：`PluginManagementSections.tsx`（provider 的 key 和额度）、`PluginDetail.tsx`（插件是否启用）、新增 `__tests__/providerRows.test.tsx`
+- `frontend/src/features/data-sources/`：新增 `PluginDataSourceSection.tsx`、`useSavedKeyChange.ts`；`DataSourcesSettingsPanel.tsx`、
   `dataSourcesApi.ts`、`dataSourceErrors.ts` 和测试；`backend/app/data_sources/credentials.py`（`changing`）和
   `backend/tests/test_data_source_credentials.py`（不属于插件层，列出供参考）
 - 测试：新增 `backend/tests/test_plugin_provider_credentials.py`；`backend/tests/plugin_platform_bundle_testkit.py`

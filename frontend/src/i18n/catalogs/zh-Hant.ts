@@ -3418,6 +3418,7 @@ export const zhHant = {
   "plugin.host.providersTitle": "公共市場資料提供器",
   "plugin.host.providersHint": "僅由 CandleScope 接入 · 公共資料 · 無帳戶、金鑰或交易權限。",
   "plugin.host.providerKeys": "使用你的金鑰：{keys}。請在 設定 → 資料來源 中新增。",
+  "plugin.host.providerKeysOff": "使用你的金鑰：{keys}。請先啟用插件，再在 設定 → 資料來源 中新增。",
   "plugin.host.providerQuotaRate": "CandleScope 每分鐘最多發出 {count} 次載入歷史或開啟即時資料的請求",
   "plugin.host.providerQuotaSymbols": "最多同時 {count} 個即時標的",
   "plugin.host.providersKeyedHint": "僅由 CandleScope 接入 · 無帳戶或交易權限 · 金鑰由 CandleScope 加入，插件看不到。",

@@ -3414,6 +3414,7 @@ export const uk = {
   "plugin.host.providersTitle": "Публічні постачальники ринкових даних",
   "plugin.host.providersHint": "Лише прийом, яким володіє Host · публічні дані · без рахунку, секретів чи торгового доступу.",
   "plugin.host.providerKeys": "Використовує ваші ключі: {keys}. Додайте їх у розділі Налаштування → Джерела даних.",
+  "plugin.host.providerKeysOff": "Використовує ваші ключі: {keys}. Увімкніть плагін, потім додайте їх у розділі Налаштування → Джерела даних.",
   "plugin.host.providerQuotaRate": "CandleScope надсилає до {count} запитів на хвилину на завантаження історії або запуск даних у реальному часі",
   "plugin.host.providerQuotaSymbols": "{count} символів у реальному часі одночасно",
   "plugin.host.providersKeyedHint": "Лише прийом, яким володіє Host · без доступу до рахунку й торгівлі · ключі додає CandleScope, плагін їх не бачить.",

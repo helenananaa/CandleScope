@@ -63,7 +63,8 @@ test("an unreadable saved key asks to save again; the code stays in technical de
 test("without a vault an unreadable key is not asked to be saved again", () => {
   const html = render(source({ saved: true, savedHint: "WXYZ", savedAtMs: 1, savedError: "CREDENTIAL_VAULT_UNAVAILABLE" }), false);
   assert.match(html, /Can&#x27;t read key/);
-  assert.doesNotMatch(html, /Save again/);
+  assert.match(html, /couldn&#x27;t be read/);
+  assert.doesNotMatch(html, /again/i);
 });
 
 test("without a vault there is no key field", () => {

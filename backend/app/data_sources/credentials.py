@@ -78,8 +78,10 @@ class DataSourceCredentials:
         self._supported = vault_supported() if platform_supported is None else platform_supported
         self._clock = clock
         self._lock = threading.Lock()
-        self._changes = 0
-        self._changes_lock = threading.Lock()
+        # Saves and removals take turns in arrival order (see _change).
+        self._turns = threading.Condition()
+        self._next_turn = 0
+        self._serving = 0
         self._vault: Any = None
         self._index: dict = {"fields": {}, "retired": []}
         self._secrets: dict[str, str] = {}
@@ -270,16 +272,20 @@ class DataSourceCredentials:
 
     @contextlib.contextmanager
     def _change(self) -> Iterator[None]:
-        """Count a save or removal from its start, before it waits for the lock,
-        until it ends: a status read meanwhile (say, after the request timed out
-        while the OS asked for access) reports that a change is still running."""
-        with self._changes_lock:
-            self._changes += 1
+        """A save or removal's turn. Changes run one at a time in the order they
+        arrive, so one whose request timed out (the OS was asking for access)
+        is not overtaken by a later one; until every change has run, status
+        reports that a change is still running."""
+        with self._turns:
+            turn = self._next_turn
+            self._next_turn += 1
+            self._turns.wait_for(lambda: self._serving == turn)
         try:
             yield
         finally:
-            with self._changes_lock:
-                self._changes -= 1
+            with self._turns:
+                self._serving += 1
+                self._turns.notify_all()
 
     def remove(self, source_id: str, field_id: str) -> None:
         key = _key(source_id, field_id)
@@ -399,7 +405,7 @@ class DataSourceCredentials:
                       or (None if self._supported else "CREDENTIAL_VAULT_UNAVAILABLE")),
             "loaded": self.loaded,
             # A save or removal is still running (its request may have timed out).
-            "changing": self._changes > 0,
+            "changing": self._serving != self._next_turn,
             # Old records the OS store has not deleted yet; they are never used.
             "deletionPending": bool(self._index["retired"]),
             "sources": [{

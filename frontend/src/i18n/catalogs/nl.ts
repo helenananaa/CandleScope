@@ -3414,6 +3414,7 @@ export const nl = {
   "plugin.host.providersTitle": "Publieke marktgegevensproviders",
   "plugin.host.providersHint": "Alleen door Host beheerde inname · publieke gegevens · geen account, geheimen of tradingtoegang.",
   "plugin.host.providerKeys": "Gebruikt je sleutels: {keys}. Voeg ze toe in Instellingen → Gegevensbronnen.",
+  "plugin.host.providerKeysOff": "Gebruikt je sleutels: {keys}. Zet de plug-in aan en voeg ze daarna toe in Instellingen → Gegevensbronnen.",
   "plugin.host.providerQuotaRate": "CandleScope stuurt tot {count} verzoeken per minuut om geschiedenis te laden of realtimegegevens te starten",
   "plugin.host.providerQuotaSymbols": "{count} live symbolen tegelijk",
   "plugin.host.providersKeyedHint": "Alleen door Host beheerde inname · geen account- of handelstoegang · CandleScope voegt je sleutels toe, de plug-in ziet ze nooit.",

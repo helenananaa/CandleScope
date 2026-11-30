@@ -203,15 +203,15 @@ test("a status says whether a key change is still running; an older service neve
 test("the status is read again until keys have loaded and no change is running", async () => {
   const settled = validateDataSourcesStatus(status());
   const replies: (DataSourcesStatus | null)[] = [
-    { ...settled, loaded: false }, { ...settled, changing: true }, settled, { ...settled, changing: true },
+    { ...settled, loaded: false }, null, { ...settled, changing: true }, settled, { ...settled, changing: true },
   ];
   const waits: number[] = [];
   let reads = 0;
   const follower = statusFollower(async () => { reads += 1; return replies.shift() ?? null; },
     async (ms) => { waits.push(ms); });
   await follower.start();
-  assert.equal(reads, 3, "it stops at the first settled status");
-  assert.deepEqual(waits, [1000, 1000]);
+  assert.equal(reads, 4, "a failed read is tried again; it stops at the first settled status");
+  assert.deepEqual(waits, [1000, 1000, 1000]);
 
   let limited = 0;
   await statusFollower(async () => { limited += 1; return { ...settled, changing: true }; }, async () => {}, 5).start();

@@ -90,7 +90,7 @@ test("without a vault there is no key field", () => {
 test("without a vault an unreadable key is not asked to be saved again", () => {
   const html = render(source({ fields: [field({ saved: true, savedHint: "WXYZ", savedAtMs: 1, savedError: "CREDENTIAL_VAULT_UNAVAILABLE" })] }), false);
   assert.match(html, /Can&#x27;t read key/);
-  assert.doesNotMatch(html, /Save again|Save the key again/);
+  assert.doesNotMatch(html, /again/i);
 });
 
 test("each provider section is labelled by its own heading", () => {

@@ -3774,6 +3774,7 @@ export const en = {
   "plugin.host.providersTitle": "Public market-data providers",
   "plugin.host.providersHint": "Data is taken in by CandleScope only · public data · no account, secrets or trading access.",
   "plugin.host.providerKeys": "Uses your keys: {keys}. Add them in Settings → Data sources.",
+  "plugin.host.providerKeysOff": "Uses your keys: {keys}. Turn the plugin on, then add them in Settings → Data sources.",
   "plugin.host.providerQuotaRate": "CandleScope sends up to {count} requests per minute to load history or start live data",
   "plugin.host.providerQuotaSymbols": "{count} live symbols at once",
   "plugin.host.providersKeyedHint": "Data is taken in by CandleScope only · no account or trading access · CandleScope adds your keys, and the plugin never sees them.",

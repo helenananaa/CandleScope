@@ -28,6 +28,7 @@ import {
 } from "./dataSourcesApi.js";
 import { dataSourceErrorKey, validKeyInput } from "./dataSourceErrors.js";
 import { PluginDataSourceSection } from "./PluginDataSourceSection.js";
+import { useSavedKeyChange } from "./useSavedKeyChange.js";
 
 const DESCRIPTIONS: Record<string, MessageKey> = {
   twelvedata: "dataSources.twelvedata.description",
@@ -96,6 +97,7 @@ export function DataSourceSection({ source, vaultAvailable, mutate }: SourceProp
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<"saved" | "removed" | null>(null);
   const [result, setResult] = useState<DataSourceCheck | null>(null);
+  useSavedKeyChange(field?.saved ?? false, field?.savedAtMs ?? null, () => { setError(null); setDraft(""); });
   if (!field) return null;
   const name = source.name;
   const site = SIGNUP_SITES[source.id];
@@ -165,7 +167,7 @@ export function DataSourceSection({ source, vaultAvailable, mutate }: SourceProp
     {field.active === "environment" && <div className="st-group-desc">{t("dataSources.environmentActive")}</div>}
     {field.active === "saved" && field.environmentSet && <div className="st-group-desc">{t("dataSources.environmentShadowed")}</div>}
     {field.savedError && <InlineAlert tone="warning">
-      {t("dataSources.savedUnreadable")}
+      {t(vaultAvailable ? "dataSources.savedUnreadable" : "dataSources.plugins.unreadableUnused")}
       <Disclosure summary={t("plugin.techDetails")}><code>{field.savedError}</code></Disclosure>
     </InlineAlert>}
     {vaultAvailable && <form onSubmit={(event) => { void save(event); }} autoComplete="off">

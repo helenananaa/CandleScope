@@ -207,8 +207,8 @@ export function validateDataSourcesStatus(value: unknown): DataSourcesStatus {
 
 /**
  * Reads the status again, once a second, while saved keys are still loading or
- * a key change is still running, and stops after `limit` reads, when a read
- * returns nothing, or when started again or stopped.
+ * a key change is still running (a failed read counts as not settled), and
+ * stops once settled, after `limit` reads, or when started again or stopped.
  */
 export function statusFollower(
   read: () => Promise<DataSourcesStatus | null>,
@@ -221,7 +221,7 @@ export function statusFollower(
       const mine = ++run;
       for (let reads = 0; reads < limit && mine === run; reads += 1) {
         const next = await read();
-        if (mine !== run || !next || (next.loaded && !next.changing)) return;
+        if (mine !== run || (next && next.loaded && !next.changing)) return;
         await wait(1000);
       }
     },

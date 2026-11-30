@@ -103,6 +103,27 @@ def test_status_reports_a_key_change_still_running(tmp_path, change):
     assert owner.secret("twelvedata", "apiKey") == (NEW_KEY if change == "save" else None)
 
 
+def test_key_changes_run_in_the_order_they_arrive(tmp_path):
+    owner, vault, _ = service(tmp_path)
+    held = threading.Event()
+    owner._lock.acquire()  # say, loading saved keys waits for a Keychain prompt
+    first = threading.Thread(target=owner.save, args=("twelvedata", "apiKey", KEY))
+    first.start()
+    while owner._next_turn < 1:
+        held.wait(0.01)
+    # The first request timed out; the same window sends the next change.
+    second = threading.Thread(target=owner.save, args=("twelvedata", "apiKey", NEW_KEY))
+    second.start()
+    while owner._next_turn < 2:
+        held.wait(0.01)
+    assert owner.status()["changing"] is True
+    owner._lock.release()
+    first.join(5)
+    second.join(5)
+    assert owner.secret("twelvedata", "apiKey") == NEW_KEY
+    assert owner.status()["changing"] is False
+
+
 def test_saved_key_is_masked_everywhere_outside_the_vault(tmp_path):
     owner, vault, _ = service(tmp_path)
     owner.save("twelvedata", "apiKey", KEY)

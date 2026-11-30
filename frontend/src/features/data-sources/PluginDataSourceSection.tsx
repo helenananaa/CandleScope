@@ -16,6 +16,7 @@ import {
   type PluginDataSourceStatus,
 } from "./dataSourcesApi.js";
 import { dataSourceErrorKey, validPluginKeyInput } from "./dataSourceErrors.js";
+import { useSavedKeyChange } from "./useSavedKeyChange.js";
 
 function errorCode(error: unknown): string {
   return error instanceof DataSourceApiError ? error.code : "DATA_SOURCES_UNAVAILABLE";
@@ -53,6 +54,7 @@ function PluginKeyField({ source, field, vaultAvailable, mutate }: KeyProps) {
   const [busy, setBusy] = useState<"save" | "remove" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<"saved" | "removed" | null>(null);
+  useSavedKeyChange(field.saved, field.savedAtMs, () => { setError(null); setDraft(""); });
   const label = field.label ?? field.id;
   // Keys the plugin no longer uses, or whose plugin is gone, can only be removed.
   const editable = vaultAvailable && source.registered && field.declared;

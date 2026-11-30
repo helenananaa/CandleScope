@@ -3414,6 +3414,7 @@ export const de = {
   "plugin.host.providersTitle": "Öffentliche Marktdaten-Provider",
   "plugin.host.providersHint": "Nur Host-eigene Erfassung · öffentliche Daten · kein Konto, keine Geheimnisse, kein Handelszugang.",
   "plugin.host.providerKeys": "Nutzt Ihre Schlüssel: {keys}. Fügen Sie sie unter Einstellungen → Datenquellen hinzu.",
+  "plugin.host.providerKeysOff": "Nutzt Ihre Schlüssel: {keys}. Schalten Sie das Plugin ein und fügen Sie sie dann unter Einstellungen → Datenquellen hinzu.",
   "plugin.host.providerQuotaRate": "CandleScope sendet bis zu {count} Anfragen pro Minute, um den Verlauf zu laden oder Echtzeitdaten zu starten",
   "plugin.host.providerQuotaSymbols": "{count} Live-Symbole gleichzeitig",
   "plugin.host.providersKeyedHint": "Nur Host-eigene Erfassung · kein Konto, kein Handelszugang · CandleScope fügt Ihre Schlüssel ein, das Plugin sieht sie nie.",

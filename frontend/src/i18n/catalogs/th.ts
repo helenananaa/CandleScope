@@ -3414,6 +3414,7 @@ export const th = {
   "plugin.host.providersTitle": "ผู้ให้บริการข้อมูลตลาดสาธารณะ",
   "plugin.host.providersHint": "การรับเข้าที่ Host เป็นเจ้าของเท่านั้น · ข้อมูลสาธารณะ · ไม่มีบัญชี ความลับ หรือการเข้าถึงเทรด",
   "plugin.host.providerKeys": "ใช้คีย์ของคุณ: {keys} เพิ่มได้ที่ การตั้งค่า → แหล่งข้อมูล",
+  "plugin.host.providerKeysOff": "ใช้คีย์ของคุณ: {keys} เปิดปลั๊กอินก่อน แล้วเพิ่มได้ที่ การตั้งค่า → แหล่งข้อมูล",
   "plugin.host.providerQuotaRate": "CandleScope ส่งคำขอได้สูงสุด {count} ครั้งต่อนาทีเพื่อโหลดข้อมูลย้อนหลังหรือเริ่มข้อมูลเรียลไทม์",
   "plugin.host.providerQuotaSymbols": "สัญลักษณ์เรียลไทม์ {count} รายการพร้อมกัน",
   "plugin.host.providersKeyedHint": "การรับเข้าที่ Host เป็นเจ้าของเท่านั้น · ไม่มีสิทธิ์บัญชีหรือการเทรด · CandleScope ใส่คีย์ให้ และปลั๊กอินไม่เห็นคีย์",

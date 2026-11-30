@@ -3414,6 +3414,7 @@ export const vi = {
   "plugin.host.providersTitle": "Nhà cung cấp dữ liệu thị trường công khai",
   "plugin.host.providersHint": "Chỉ thu thập do Host sở hữu · dữ liệu công khai · không có tài khoản, bí mật hay quyền giao dịch.",
   "plugin.host.providerKeys": "Dùng khóa của bạn: {keys}. Thêm chúng trong Cài đặt → Nguồn dữ liệu.",
+  "plugin.host.providerKeysOff": "Dùng khóa của bạn: {keys}. Hãy bật plugin, sau đó thêm chúng trong Cài đặt → Nguồn dữ liệu.",
   "plugin.host.providerQuotaRate": "CandleScope gửi tối đa {count} yêu cầu mỗi phút để tải lịch sử hoặc bắt đầu dữ liệu trực tiếp",
   "plugin.host.providerQuotaSymbols": "{count} mã trực tiếp cùng lúc",
   "plugin.host.providersKeyedHint": "Chỉ thu thập do Host sở hữu · không có quyền tài khoản hay giao dịch · CandleScope thêm khóa của bạn, plugin không bao giờ thấy chúng.",

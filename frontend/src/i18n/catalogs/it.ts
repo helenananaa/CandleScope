@@ -3414,6 +3414,7 @@ export const it = {
   "plugin.host.providersTitle": "Provider pubblici di dati di mercato",
   "plugin.host.providersHint": "Solo ingestione di proprietà dell'Host · dati pubblici · nessun accesso ad account, segreti o trading.",
   "plugin.host.providerKeys": "Usa le tue chiavi: {keys}. Aggiungile in Impostazioni → Fonti di dati.",
+  "plugin.host.providerKeysOff": "Usa le tue chiavi: {keys}. Attiva il plugin, poi aggiungile in Impostazioni → Fonti di dati.",
   "plugin.host.providerQuotaRate": "CandleScope invia fino a {count} richieste al minuto per caricare lo storico o avviare i dati in tempo reale",
   "plugin.host.providerQuotaSymbols": "{count} simboli in tempo reale alla volta",
   "plugin.host.providersKeyedHint": "Solo ingestione di proprietà dell'Host · nessun account o accesso al trading · CandleScope aggiunge le tue chiavi e il plugin non le vede mai.",

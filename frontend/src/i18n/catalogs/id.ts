@@ -3414,6 +3414,7 @@ export const id = {
   "plugin.host.providersTitle": "Penyedia data pasar publik",
   "plugin.host.providersHint": "Hanya ingest milik Host · data publik · tanpa akses akun, rahasia, atau trading.",
   "plugin.host.providerKeys": "Memakai kunci Anda: {keys}. Tambahkan di Pengaturan → Sumber data.",
+  "plugin.host.providerKeysOff": "Memakai kunci Anda: {keys}. Aktifkan plugin, lalu tambahkan di Pengaturan → Sumber data.",
   "plugin.host.providerQuotaRate": "CandleScope mengirim hingga {count} permintaan per menit untuk memuat riwayat atau memulai data langsung",
   "plugin.host.providerQuotaSymbols": "{count} simbol langsung sekaligus",
   "plugin.host.providersKeyedHint": "Hanya ingest milik Host · tanpa akses akun atau trading · CandleScope menambahkan kunci Anda, plugin tidak pernah melihatnya.",

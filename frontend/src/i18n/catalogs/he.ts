@@ -3414,6 +3414,7 @@ export const he = {
   "plugin.host.providersTitle": "ספקי נתוני שוק ציבוריים",
   "plugin.host.providersHint": "קליטה בבעלות Host בלבד · נתונים ציבוריים · בלי חשבון, סודות או גישת מסחר.",
   "plugin.host.providerKeys": "משתמש במפתחות שלכם: {keys}. הוסיפו אותם ב-הגדרות → מקורות נתונים.",
+  "plugin.host.providerKeysOff": "משתמש במפתחות שלכם: {keys}. הפעילו את התוסף, ואז הוסיפו אותם ב-הגדרות → מקורות נתונים.",
   "plugin.host.providerQuotaRate": "CandleScope שולח עד {count} בקשות בדקה לטעינת היסטוריה או להפעלת נתונים חיים",
   "plugin.host.providerQuotaSymbols": "{count} סמלים בזמן אמת בו-זמנית",
   "plugin.host.providersKeyedHint": "קליטה בבעלות Host בלבד · בלי גישת חשבון או מסחר · CandleScope מוסיף את המפתחות, והתוסף אף פעם לא רואה אותם.",

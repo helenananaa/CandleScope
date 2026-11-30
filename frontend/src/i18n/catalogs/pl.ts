@@ -3414,6 +3414,7 @@ export const pl = {
   "plugin.host.providersTitle": "Publiczni dostawcy danych rynkowych",
   "plugin.host.providersHint": "Wyłącznie pozyskiwanie należące do Host · dane publiczne · bez konta, sekretów ani dostępu do handlu.",
   "plugin.host.providerKeys": "Używa Twoich kluczy: {keys}. Dodaj je w Ustawienia → Źródła danych.",
+  "plugin.host.providerKeysOff": "Używa Twoich kluczy: {keys}. Włącz wtyczkę, a potem dodaj je w Ustawienia → Źródła danych.",
   "plugin.host.providerQuotaRate": "CandleScope wysyła do {count} żądań na minutę, aby wczytać historię lub uruchomić dane na żywo",
   "plugin.host.providerQuotaSymbols": "{count} symboli na żywo naraz",
   "plugin.host.providersKeyedHint": "Wyłącznie pozyskiwanie należące do Host · bez dostępu do konta i handlu · klucze dodaje CandleScope, a wtyczka nigdy ich nie widzi.",

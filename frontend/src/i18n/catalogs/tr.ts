@@ -3414,6 +3414,7 @@ export const tr = {
   "plugin.host.providersTitle": "Kamuya açık piyasa verisi sağlayıcıları",
   "plugin.host.providersHint": "Yalnızca Host’a ait alım · kamuya açık veri · hesap, giz veya işlem erişimi yok.",
   "plugin.host.providerKeys": "Anahtarlarınızı kullanır: {keys}. Ayarlar → Veri kaynakları bölümünden ekleyin.",
+  "plugin.host.providerKeysOff": "Anahtarlarınızı kullanır: {keys}. Eklentiyi açın, ardından Ayarlar → Veri kaynakları bölümünden ekleyin.",
   "plugin.host.providerQuotaRate": "CandleScope geçmişi yüklemek veya canlı veriyi başlatmak için dakikada en fazla {count} istek gönderir",
   "plugin.host.providerQuotaSymbols": "Aynı anda {count} canlı sembol",
   "plugin.host.providersKeyedHint": "Yalnızca Host’a ait alım · hesap veya işlem erişimi yok · anahtarları CandleScope ekler, eklenti onları hiç görmez.",

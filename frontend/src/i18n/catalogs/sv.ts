@@ -3414,6 +3414,7 @@ export const sv = {
   "plugin.host.providersTitle": "Publika marknadsdataleverantörer",
   "plugin.host.providersHint": "Endast Host-ägd ingestion · publik data · ingen konto-, hemlighets- eller handelsåtkomst.",
   "plugin.host.providerKeys": "Använder dina nycklar: {keys}. Lägg till dem under Inställningar → Datakällor.",
+  "plugin.host.providerKeysOff": "Använder dina nycklar: {keys}. Slå på pluginet och lägg sedan till dem under Inställningar → Datakällor.",
   "plugin.host.providerQuotaRate": "CandleScope skickar upp till {count} förfrågningar per minut för att läsa in historik eller starta realtidsdata",
   "plugin.host.providerQuotaSymbols": "{count} realtidssymboler samtidigt",
   "plugin.host.providersKeyedHint": "Endast Host-ägd ingestion · ingen konto- eller handelsåtkomst · CandleScope lägger till dina nycklar och pluginet ser dem aldrig.",

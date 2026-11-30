@@ -4052,6 +4052,7 @@ export const zhCN = {
   "plugin.host.providersTitle": "公共市场数据提供器",
   "plugin.host.providersHint": "仅由 CandleScope 接入 · 公共数据 · 无账户、密钥或交易权限。",
   "plugin.host.providerKeys": "使用你的密钥：{keys}。请在 设置 → 数据源 中添加。",
+  "plugin.host.providerKeysOff": "使用你的密钥：{keys}。请先启用插件，再在 设置 → 数据源 中添加。",
   "plugin.host.providerQuotaRate": "CandleScope 每分钟最多发出 {count} 次载入历史或开启实时数据的请求",
   "plugin.host.providerQuotaSymbols": "最多同时 {count} 个实时品种",
   "plugin.host.providersKeyedHint": "仅由 CandleScope 接入 · 无账户或交易权限 · 密钥由 CandleScope 添加，插件看不到。",

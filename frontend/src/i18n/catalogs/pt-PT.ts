@@ -3414,6 +3414,7 @@ export const ptPT = {
   "plugin.host.providersTitle": "Fornecedores públicos de dados de mercado",
   "plugin.host.providersHint": "Ingestão detida pelo Host apenas · dados públicos · sem conta, segredos ou acesso de negociação.",
   "plugin.host.providerKeys": "Usa as suas chaves: {keys}. Adicione-as em Definições → Fontes de dados.",
+  "plugin.host.providerKeysOff": "Usa as suas chaves: {keys}. Ative o plugin e depois adicione-as em Definições → Fontes de dados.",
   "plugin.host.providerQuotaRate": "O CandleScope envia até {count} pedidos por minuto para carregar o histórico ou iniciar dados em direto",
   "plugin.host.providerQuotaSymbols": "{count} símbolos em direto em simultâneo",
   "plugin.host.providersKeyedHint": "Ingestão detida pelo Host apenas · sem conta nem acesso a negociação · o CandleScope acrescenta as suas chaves e o plugin nunca as vê.",

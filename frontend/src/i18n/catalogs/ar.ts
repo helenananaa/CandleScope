@@ -3414,6 +3414,7 @@ export const ar = {
   "plugin.host.providersTitle": "موفّرو بيانات السوق العامة",
   "plugin.host.providersHint": "ابتلاع يملكه المضيف فقط · بيانات عامة · بلا حساب أو أسرار أو وصول تداول.",
   "plugin.host.providerKeys": "تستخدم مفاتيحك: {keys}. أضفها من الإعدادات → مصادر البيانات.",
+  "plugin.host.providerKeysOff": "تستخدم مفاتيحك: {keys}. فعّل الإضافة، ثم أضفها من الإعدادات → مصادر البيانات.",
   "plugin.host.providerQuotaRate": "يرسل CandleScope حتى {count} طلبًا في الدقيقة لتحميل السجل أو بدء البيانات المباشرة",
   "plugin.host.providerQuotaSymbols": "{count} رمزًا حيًا في وقت واحد",
   "plugin.host.providersKeyedHint": "ابتلاع يملكه المضيف فقط · بلا حساب أو وصول تداول · يضيف CandleScope مفاتيحك ولا تراها الإضافة أبدًا.",

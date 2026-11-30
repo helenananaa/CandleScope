@@ -3414,6 +3414,7 @@ export const cs = {
   "plugin.host.providersTitle": "Veřejní poskytovatelé tržních dat",
   "plugin.host.providersHint": "Jen ingestace vlastněná Hostem · veřejná data · bez účtu, tajemství nebo obchodního přístupu.",
   "plugin.host.providerKeys": "Používá vaše klíče: {keys}. Přidejte je v části Nastavení → Zdroje dat.",
+  "plugin.host.providerKeysOff": "Používá vaše klíče: {keys}. Zapněte plugin a pak je přidejte v části Nastavení → Zdroje dat.",
   "plugin.host.providerQuotaRate": "CandleScope posílá až {count} požadavků za minutu na načtení historie nebo spuštění živých dat",
   "plugin.host.providerQuotaSymbols": "{count} symbolů v reálném čase najednou",
   "plugin.host.providersKeyedHint": "Jen ingestace vlastněná Hostem · bez přístupu k účtu a obchodování · klíče přidává CandleScope, plugin je nikdy nevidí.",

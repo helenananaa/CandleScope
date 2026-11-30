@@ -3730,6 +3730,7 @@ export const ja = {
   "plugin.host.providersTitle": "公開マーケットデータプロバイダー",
   "plugin.host.providersHint": "Host のみが取り込み · 公開データ · アカウント、シークレット、取引権限なし。",
   "plugin.host.providerKeys": "あなたのキーを使用: {keys}。設定 → データソース で追加してください。",
+  "plugin.host.providerKeysOff": "あなたのキーを使用: {keys}。プラグインを有効にしてから、設定 → データソース で追加してください。",
   "plugin.host.providerQuotaRate": "CandleScope が履歴の読み込みとリアルタイムデータ開始のために送るリクエストは毎分最大 {count} 回",
   "plugin.host.providerQuotaSymbols": "リアルタイム銘柄は同時に {count} 件まで",
   "plugin.host.providersKeyedHint": "Host のみが取り込み · アカウント・取引権限なし · キーは CandleScope が追加し、プラグインには見えません。",

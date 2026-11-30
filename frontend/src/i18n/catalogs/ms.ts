@@ -3414,6 +3414,7 @@ export const ms = {
   "plugin.host.providersTitle": "Penyedia data pasaran awam",
   "plugin.host.providersHint": "Pengingesan milik Host sahaja · data awam · tiada akaun, rahsia, atau akses dagangan.",
   "plugin.host.providerKeys": "Menggunakan kunci anda: {keys}. Tambahkannya di Tetapan → Sumber data.",
+  "plugin.host.providerKeysOff": "Menggunakan kunci anda: {keys}. Hidupkan plugin, kemudian tambahkannya di Tetapan → Sumber data.",
   "plugin.host.providerQuotaRate": "CandleScope menghantar sehingga {count} permintaan seminit untuk memuatkan sejarah atau memulakan data langsung",
   "plugin.host.providerQuotaSymbols": "{count} simbol langsung serentak",
   "plugin.host.providersKeyedHint": "Pengingesan milik Host sahaja · tiada akses akaun atau dagangan · CandleScope menambah kunci anda, plugin tidak pernah melihatnya.",

@@ -3414,6 +3414,7 @@ export const hi = {
   "plugin.host.providersTitle": "सार्वजनिक बाज़ार-डेटा प्रदाता",
   "plugin.host.providersHint": "केवल Host-स्वामित्व अंतर्ग्रहण · सार्वजनिक डेटा · कोई खाता, रहस्य या ट्रेडिंग पहुँच नहीं।",
   "plugin.host.providerKeys": "आपकी कुंजियों का उपयोग करता है: {keys}। इन्हें सेटिंग्स → डेटा स्रोत में जोड़ें।",
+  "plugin.host.providerKeysOff": "आपकी कुंजियों का उपयोग करता है: {keys}। पहले प्लगइन चालू करें, फिर इन्हें सेटिंग्स → डेटा स्रोत में जोड़ें।",
   "plugin.host.providerQuotaRate": "CandleScope इतिहास लोड करने या लाइव डेटा शुरू करने के लिए प्रति मिनट अधिकतम {count} अनुरोध भेजता है",
   "plugin.host.providerQuotaSymbols": "एक साथ {count} लाइव सिंबल",
   "plugin.host.providersKeyedHint": "केवल Host-स्वामित्व अंतर्ग्रहण · खाता या ट्रेडिंग पहुँच नहीं · कुंजियाँ CandleScope जोड़ता है, प्लगइन उन्हें कभी नहीं देखता।",
