@@ -21,7 +21,7 @@ from app.core.committed_updates import committed_updates_for
 from app.backtest.pine_ticker import pine_ticker_symbol
 from app.core.config import runtime_environment
 from app.data_engine.history.expected_bars import calendar_by_id, follows
-from app.data_engine.interval_policy import parse_interval_spec
+from app.data_engine.interval_policy import IntervalAlignment, parse_interval_spec
 from .errors import BacktestError
 
 PROTOCOL = "candlescope.native-strategy/1"
@@ -233,6 +233,13 @@ class NativeBacktests:
                 calendar = calendar_by_id(ref.calendar_id)
             except LookupError as exc:
                 raise BacktestError("DATA_QUALITY_FAILED", str(exc)) from exc
+            range_start, range_end = value["start_time_ms"], value["end_time_ms"]
+            if (interval is not None and getattr(calendar, "missing_sessions_are_suspensions", False)
+                    and interval.alignment in (IntervalAlignment.WEEKLY_MONDAY, IntervalAlignment.CALENDAR_MONTH)):
+                # ADR-DATA-002 D2i: a week or month of trading days spans its whole bucket, past the
+                # first and last sessions; the reader keeps only final ones. Whole buckets of the range count.
+                range_start = interval.floor_ms(range_start)
+                range_end = interval.next_ms(interval.floor_ms(range_end)) - 1
             for event in snapshot.events:
                 if event.role != "BARS":
                     continue
@@ -241,7 +248,7 @@ class NativeBacktests:
                     raise BacktestError("DATA_QUALITY_FAILED", "native snapshot is not aligned to its anchor")
                 if interval is not None and interval.timezone and interval.next_ms(int(bar["open_time_ms"])) - 1 != int(bar["close_time_ms"]):
                     raise BacktestError("DATA_QUALITY_FAILED", "native snapshot has an incorrect calendar close")
-                if int(bar["open_time_ms"]) < value["start_time_ms"] or int(bar["close_time_ms"]) > value["end_time_ms"]:
+                if int(bar["open_time_ms"]) < range_start or int(bar["close_time_ms"]) > range_end:
                     raise BacktestError("DATA_QUALITY_FAILED", "native ranges must contain whole confirmed bars")
                 if bars and (interval is None or not (
                         interval.is_successor(bars[-1]["time"] * 1000, int(bar["open_time_ms"])) if calendar is None

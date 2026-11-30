@@ -39,6 +39,7 @@ from app.data_engine.interval_policy import (
 from app.local_data.resampling import (
     LocalResamplePlan,
     LocalResamplingError,
+    resolve_calendar_resample_plan,
     resolve_local_resample_plan,
 )
 from app.market_dataset.adapters.contract_aux import (
@@ -2109,24 +2110,20 @@ class LocalDatasetService:
                 if source is not None and first_open_ms is not None
                 else -1
             )
+        calendar_id = manifest.get("calendar_id")
         try:
-            plan = resolve_local_resample_plan(
+            if calendar_id in IMPORT_CALENDARS:
+                return resolve_calendar_resample_plan(
+                    str(manifest["interval"]), interval,
+                    calendar_id=calendar_id, alignment_offset_ms=int(alignment_offset),
+                )
+            return resolve_local_resample_plan(
                 str(manifest["interval"]),
                 interval,
                 alignment_offset_ms=int(alignment_offset),
             )
         except LocalResamplingError as exc:
             raise LocalDatasetError(str(exc), code=exc.code) from exc
-        # A fixed multi-day grid ignores closures, so derived bars over a
-        # trading calendar would be wrong. Weekly and monthly bars by trading
-        # calendar come in a later stage.
-        if plan.derived and manifest.get("calendar_id") in IMPORT_CALENDARS:
-            raise LocalDatasetError(
-                f"Cannot derive {plan.target.canonical} from {plan.source.canonical}: "
-                "datasets on a trading calendar show only their source interval for now",
-                code="interval_not_composable",
-            )
-        return plan
 
     @staticmethod
     def _read_derived_rows(
@@ -2138,10 +2135,16 @@ class LocalDatasetService:
         start_ms: int | None = None,
         end_ms: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Aggregate only complete target buckets from one immutable revision."""
+        """Aggregate only complete target buckets from one immutable revision.
+
+        On a fixed grid a bucket needs every source bar. Weeks and months on a
+        trading calendar (ADR-DATA-002 D2i) take the sessions they have: a
+        missing session is a suspension, as it is for the daily bars.
+        """
         if not plan.derived:
             raise ValueError("A derived resample plan is required")
         source_ms = plan.source.nominal_ms
+        calendar_buckets = plan.calendar_id is not None
         db_path = revision_dir / "bars.sqlite"
         uri = f"file:{db_path.as_posix()}?mode=ro"
         connection = sqlite3.connect(uri, uri=True)
@@ -2162,11 +2165,13 @@ class LocalDatasetService:
                 clauses.append("open_time_ms < ?")
                 params.append(plan.target.next_ms(plan.target.floor_ms(int(end_ms))))
             where = " WHERE " + " AND ".join(clauses) if clauses else ""
+            open_tail = LocalDatasetService._open_calendar_tail(connection, plan) if calendar_buckets else None
             cursor = connection.execute("SELECT * FROM bars" + where + " ORDER BY open_time_ms DESC", params)
             for bucket, members in groupby(cursor, lambda row: plan.target.floor_ms(int(row["open_time_ms"]))):
                 if (before_ms is not None and bucket >= int(before_ms)
                     or start_ms is not None and bucket < int(start_ms)
-                    or end_ms is not None and bucket > int(end_ms)):
+                    or end_ms is not None and bucket > int(end_ms)
+                    or bucket == open_tail):
                     continue
                 end = plan.target.next_ms(bucket)
                 expected = end - source_ms
@@ -2175,7 +2180,8 @@ class LocalDatasetService:
                 sum_fields = ("volume", "quote_volume", "trades", "taker_buy_base", "taker_buy_quote")
                 for row in members:
                     at = int(row["open_time_ms"])
-                    valid = valid and at == expected and int(row["close_time_ms"]) == at + source_ms - 1
+                    valid = (valid and (calendar_buckets or at == expected)
+                             and int(row["close_time_ms"]) == at + source_ms - 1)
                     expected = at - source_ms
                     if total is None:
                         total = dict(row)
@@ -2188,7 +2194,7 @@ class LocalDatasetService:
                             total[field] = total[field] + Decimal(str(row[field])) if total[field] is not None and row[field] is not None else None
                         total["is_closed"] = min(int(total["is_closed"]), int(row["is_closed"]))
                     total["open"] = row["open"]
-                if total is None or not valid or expected != bucket - source_ms:
+                if total is None or not valid or not calendar_buckets and expected != bucket - source_ms:
                     continue
                 total["open_time_ms"], total["close_time_ms"] = bucket, end - 1
                 for field in ("high", "low", *sum_fields):
@@ -2202,6 +2208,24 @@ class LocalDatasetService:
         finally:
             connection.close()
         return derived
+
+    @staticmethod
+    def _open_calendar_tail(connection: sqlite3.Connection, plan: LocalResamplePlan) -> int | None:
+        """The last week or month when the data stops before its last session.
+
+        Sessions after the last row may only be missing from the file, so that
+        bucket is not final yet; it is left out like an unfinished fixed bucket.
+        """
+        last_open = connection.execute("SELECT MAX(open_time_ms) FROM bars").fetchone()[0]
+        if last_open is None:
+            return None
+        bucket = plan.target.floor_ms(int(last_open))
+        calendar = calendar_by_id(plan.calendar_id)
+        try:
+            last_session = calendar.last_expected_open(bucket, plan.target.next_ms(bucket) - 1, "1d")
+        except ValueError:  # the bucket runs past the calendar's known schedule
+            return bucket
+        return None if last_session is not None and last_session <= int(last_open) else bucket
 
     def query(
         self,

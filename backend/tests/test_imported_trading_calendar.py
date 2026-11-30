@@ -220,7 +220,8 @@ def test_a_revision_keeps_the_dataset_calendar(tmp_path: Path) -> None:
     assert raised.value.code == "dataset_identity_mismatch"
 
 
-def test_calendar_datasets_show_only_their_source_interval(tmp_path: Path) -> None:
+def test_calendar_datasets_derive_no_fixed_multi_day_grid(tmp_path: Path) -> None:
+    # Weeks and months of trading days are derived (D2i, test_calendar_weeks_months.py).
     service = LocalDatasetService(tmp_path / "local")
     manifest = _import(service, _write_csv(tmp_path / "bars.csv", ["2024-02-07", "2024-02-08", "2024-02-19"]))
     rows = service.query(manifest["dataset_id"], interval="1d", limit=10)

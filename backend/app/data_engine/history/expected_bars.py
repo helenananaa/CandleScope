@@ -94,7 +94,7 @@ def follows(calendar: TradingCalendar, interval: str, previous_open_ms: int, ope
     any later session follows.
     """
     if getattr(calendar, "missing_sessions_are_suspensions", False):
-        return int(open_ms) > int(previous_open_ms) and calendar.is_session_open(int(open_ms))
+        return int(open_ms) > int(previous_open_ms) and calendar.is_session_open(int(open_ms), interval)
     return calendar.next_expected_open(int(previous_open_ms), interval) == int(open_ms)
 
 

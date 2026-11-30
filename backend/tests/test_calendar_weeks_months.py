@@ -1,0 +1,202 @@
+"""ADR-DATA-002 D2i: weekly and monthly bars from daily bars on a trading calendar."""
+from __future__ import annotations
+
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from app.core.config import load_backtest_settings
+from app.backtest.runtime import BacktestRuntime
+from app.data_engine.history.exchange_date_calendar import CN_A_SHARE_DAILY_CALENDAR_ID, build_cn_a_share_calendar
+from app.data_engine.history.expected_bars import follows
+from app.data_engine.history.models import TimeRange
+from app.local_data import LocalDatasetError, LocalDatasetService, LocalImportOptions
+
+
+DAY_MS = 86_400_000
+CN = CN_A_SHARE_DAILY_CALENDAR_ID
+
+
+def _ms(value: str) -> int:
+    return int(datetime.fromisoformat(value).replace(tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def _day(value: int) -> str:
+    return datetime.fromtimestamp(value / 1000, timezone.utc).date().isoformat()
+
+
+def _sessions(start: str, end: str) -> list[str]:
+    return [_day(value) for value in build_cn_a_share_calendar().expected_opens(_ms(start), _ms(end), "1d")]
+
+
+def _import(tmp_path: Path, dates: list[str], *, calendar_id: str | None = CN) -> tuple[LocalDatasetService, dict]:
+    # Day i opens at 10+i, closes at 10.5+i, trades 100+i shares.
+    rows = ["time,open,high,low,close,volume"]
+    rows += [f"{value},{10 + index},{11 + index},{9 + index},{10.5 + index},{100 + index}"
+             for index, value in enumerate(dates)]
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    path = tmp_path / "bars.csv"
+    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    service = LocalDatasetService(tmp_path / "local")
+    manifest = service.import_csv(path, LocalImportOptions(
+        name="A-share fixture", symbol="SH600000", interval="1d", timezone_name="UTC",
+        timestamp_unit="iso", calendar_id=calendar_id))
+    return service, manifest
+
+
+def _bars(service: LocalDatasetService, manifest: dict, interval: str) -> list[tuple]:
+    rows = service.query(manifest["dataset_id"], interval=interval, limit=100)["data"]
+    return [(_day(row["time"] * 1000), row["open"], row["high"], row["low"], row["close"], row["volume"])
+            for row in rows]
+
+
+# --- the calendar ------------------------------------------------------------
+
+
+def test_weeks_and_months_exist_when_they_hold_a_session() -> None:
+    calendar = build_cn_a_share_calendar()
+    # Spring Festival 2024 closed the week of 12 February; the Dragon Boat Monday (10 June)
+    # still opens its week, which trades from Tuesday.
+    weeks = [_day(value) for value in calendar.expected_opens(_ms("2024-02-01"), _ms("2024-06-30"), "1w")]
+    assert weeks[:3] == ["2024-02-05", "2024-02-19", "2024-02-26"]
+    assert "2024-06-10" in weeks and "2024-02-12" not in weeks
+    assert calendar.is_session_open(_ms("2024-06-10"), "1w") and not calendar.is_session_open(_ms("2024-06-10"))
+    assert follows(calendar, "1w", _ms("2024-02-05"), _ms("2024-02-19"))
+    assert calendar.open_segments(_ms("2024-01-29"), _ms("2024-02-26"), "1w") == (
+        TimeRange(_ms("2024-01-29"), _ms("2024-02-05")), TimeRange(_ms("2024-02-19"), _ms("2024-02-26")))
+    months = [_day(value) for value in calendar.expected_opens(_ms("2024-01-01"), _ms("2024-03-31"), "1M")]
+    assert months == ["2024-01-01", "2024-02-01", "2024-03-01"]
+    assert calendar.bucket_end_ms(_ms("2024-02-01"), "1M") == _ms("2024-03-01")
+    assert calendar.bucket_end_ms(_ms("2024-02-05"), "1w") == _ms("2024-02-12")
+    with pytest.raises(ValueError, match="daily, weekly and monthly"):
+        calendar.expected_opens(_ms("2024-01-01"), _ms("2024-03-31"), "2d")
+
+
+# --- derived bars ----------------------------------------------------------------
+
+
+def test_a_week_holds_its_sessions_and_a_closed_week_has_no_bar(tmp_path: Path) -> None:
+    service, manifest = _import(tmp_path, _sessions("2024-02-01", "2024-02-23"))
+    # Sessions: 1-2, 5-8, then 19-23 February (index 0..10).
+    assert _bars(service, manifest, "1w") == [
+        ("2024-01-29", 10, 12, 9, 11.5, 201),
+        ("2024-02-05", 12, 16, 11, 15.5, 414),
+        ("2024-02-19", 16, 21, 15, 20.5, 540),
+    ]
+
+
+def test_a_suspension_leaves_the_sessions_traded(tmp_path: Path) -> None:
+    dates = _sessions("2024-06-03", "2024-06-21")
+    traded = [value for value in dates if value not in {"2024-06-12", "2024-06-13", "2024-06-14"}]
+    service, manifest = _import(tmp_path, traded)
+    weeks = _bars(service, manifest, "1w")
+    # The week of 10 June (Monday a holiday) trades only on the 11th; the next week is whole.
+    assert [row[0] for row in weeks] == ["2024-06-03", "2024-06-10", "2024-06-17"]
+    assert weeks[1] == ("2024-06-10", 15, 16, 14, 15.5, 105)
+
+
+def test_an_unfinished_last_week_or_month_is_left_out(tmp_path: Path) -> None:
+    service, manifest = _import(tmp_path, _sessions("2024-01-29", "2024-02-20"))
+    assert [row[0] for row in _bars(service, manifest, "1w")] == ["2024-01-29", "2024-02-05"]
+    assert [row[0] for row in _bars(service, manifest, "1M")] == ["2024-01-01"]
+    # Through the last session of February, the month is final.
+    service, manifest = _import(tmp_path / "whole", _sessions("2024-01-29", "2024-02-29"))
+    months = _bars(service, manifest, "1M")
+    assert [row[0] for row in months] == ["2024-01-01", "2024-02-01"]
+    assert months[1][1] == 13 and months[1][4] == 10.5 + len(_sessions("2024-01-29", "2024-02-29")) - 1
+
+
+def test_only_weeks_and_months_are_derived_on_a_trading_calendar(tmp_path: Path) -> None:
+    service, manifest = _import(tmp_path, _sessions("2024-02-01", "2024-02-29"))
+    assert service.query(manifest["dataset_id"], interval="1d", limit=10)["count"] == 10
+    for interval in ("2d", "1w~c1~UTC", "4h"):
+        with pytest.raises(LocalDatasetError) as raised:
+            service.query(manifest["dataset_id"], interval=interval, limit=10)
+        assert raised.value.code == "interval_not_composable", interval
+    assert service.query(manifest["dataset_id"], interval="2w", limit=10)["count"] > 0
+    # Without a calendar, weeks keep their fixed-grid refusal.
+    plain_service, plain = _import(tmp_path / "plain", _sessions("2024-02-01", "2024-02-29"), calendar_id=None)
+    with pytest.raises(LocalDatasetError):
+        plain_service.query(plain["dataset_id"], interval="1w", limit=10)
+
+
+# --- strategy runs ---------------------------------------------------------------
+
+
+def _run(tmp_path: Path, interval: str, dates: list[str]) -> tuple[dict, dict | None]:
+    service, manifest = _import(tmp_path, dates)
+    settings = load_backtest_settings(
+        {"BACKTEST_ENABLED": "1", "BACKTEST_BAR_ENABLED": "1"},
+        data_dir=tmp_path, klines_db_path=tmp_path / "candlescope.db", replay_db_path=tmp_path / "replay.db",
+    )
+    runtime = BacktestRuntime.start(settings, local_data_dir=tmp_path / "local")
+    try:
+        end_ms = int(manifest["last_open_ms"]) + DAY_MS - 1
+        preview = runtime.preview_snapshot(
+            dataset_id=manifest["dataset_id"], data_epoch=manifest["data_epoch"],
+            start_time_ms=int(manifest["first_open_ms"]), end_time_ms=end_ms, interval=interval,
+        )
+        created = runtime.service.create_run(
+            {
+                "strategy_revision_id": "builtin-sma-cross-v1",
+                "dataset_id": manifest["dataset_id"], "data_epoch": manifest["data_epoch"],
+                "snapshot_hash": preview["snapshot_hash"], "fidelity_mode": "BAR_APPROX",
+                "start_time_ms": int(manifest["first_open_ms"]), "end_time_ms": end_ms,
+                "interval": interval, "parameters": {"fast": 3, "slow": 5},
+            },
+            idempotency_key=f"d2i-{interval}",
+        )
+        deadline = time.monotonic() + 30
+        record = created
+        while time.monotonic() < deadline:
+            record = runtime.service.get_run(str(created["run_id"]))
+            if record["state"] in {"COMPLETED", "FAILED"}:
+                break
+            time.sleep(0.05)
+        return preview, record
+    finally:
+        runtime.shutdown()
+
+
+def test_a_weekly_run_crosses_holiday_weeks_and_lists_a_suspended_week(tmp_path: Path) -> None:
+    dates = _sessions("2024-01-02", "2024-06-28")
+    # Suspended for the whole week of 15 April.
+    traded = [value for value in dates if not "2024-04-15" <= value <= "2024-04-19"]
+    preview, record = _run(tmp_path, "1w", traded)
+    assert record["state"] == "COMPLETED", record
+    assert preview["quality"]["suspensions"] == [
+        {"first_session_ms": _ms("2024-04-15"), "last_session_ms": _ms("2024-04-15"), "sessions": 1}]
+
+
+def test_a_monthly_run_completes(tmp_path: Path) -> None:
+    _, record = _run(tmp_path, "1M", _sessions("2021-01-04", "2024-06-28"))
+    assert record["state"] == "COMPLETED", record
+
+
+def test_native_pine_takes_the_weeks_and_months_of_the_dataset_range(tmp_path: Path) -> None:
+    from app.backtest.native import timeframe
+
+    # The data starts on Tuesday 2 January (New Year's Monday is closed) and ends on Friday 28 June:
+    # every bucket spans past the range, yet each one is a final bar.
+    service, manifest = _import(tmp_path, _sessions("2024-01-02", "2024-06-28"))
+    settings = load_backtest_settings(
+        {"BACKTEST_ENABLED": "1", "BACKTEST_BAR_ENABLED": "1"},
+        data_dir=tmp_path, klines_db_path=tmp_path / "candlescope.db", replay_db_path=tmp_path / "replay.db",
+    )
+    runtime = BacktestRuntime.start(settings, local_data_dir=tmp_path / "local")
+    try:
+        start_ms, end_ms = int(manifest["first_open_ms"]), int(manifest["last_open_ms"]) + DAY_MS - 1
+        for interval, first, last, count in (("1w", "2024-01-01", "2024-06-24", 25), ("1M", "2024-01-01", "2024-06-01", 6)):
+            range_ = {"dataset_id": manifest["dataset_id"], "data_epoch": manifest["data_epoch"],
+                      "start_time_ms": start_ms, "end_time_ms": end_ms, "interval": interval,
+                      "exchange": "local", "market_type": "spot"}
+            snapshot = runtime.preview_snapshot(**range_)
+            bars, _ = runtime.native._freeze_with_quality({
+                **range_, "snapshot_hash": snapshot["snapshot_hash"],
+                "context": {"symbol": manifest["symbol"], "timeframe": timeframe(interval)}})
+            days = [_day(bar["time"] * 1000) for bar in bars]
+            assert (days[0], days[-1], len(days)) == (first, last, count), interval
+    finally:
+        runtime.shutdown()
