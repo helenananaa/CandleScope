@@ -366,3 +366,11 @@ def test_the_tail_fact_is_part_of_the_revision_identity(tmp_path: Path, monkeypa
     monkeypatch.setattr(LocalDatasetService, "_calendar_tail",
                         staticmethod(lambda calendar, last_open_ms: {"session_after_data": "2024-02-26"}))
     assert service.import_csv(path, options)["data_epoch"] != manifest["data_epoch"]
+
+
+def test_capabilities_advertise_calendar_weeks_and_months(tmp_path: Path, monkeypatch) -> None:
+    from tests.test_local_data_api import _client
+
+    resampling = _client(tmp_path, monkeypatch).get("/api/v1/local/capabilities").json()["resampling"]
+    assert resampling["import_calendar_source_interval"] == "1d"
+    assert resampling["import_calendar_alignments"] == ["weekly_monday", "calendar_month"]
