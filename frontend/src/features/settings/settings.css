@@ -846,6 +846,11 @@ html[lang="ru"] .st-theme-label {
 .st-sources .st-form-actions {
   margin: 0;
 }
+/* Some languages make these labels long: past half the row they wrap rather
+   than push the value out of a narrow window. */
+.st-sources .st-kv {
+  grid-template-columns: fit-content(50%) minmax(0, 1fr);
+}
 .st-source-head {
   display: flex;
   align-items: center;
