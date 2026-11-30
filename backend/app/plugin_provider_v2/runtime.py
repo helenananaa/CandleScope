@@ -86,23 +86,23 @@ class _InvocationGate:
         """Start ``callback`` in a free slot once this gate's spacing and, if
         given, the provider ``quota`` both allow it. Both clocks are checked and
         advanced together at the moment the call starts, never reserved ahead,
-        so a late wakeup cannot start two calls together. Waiting for the quota
-        holds no slot, so calls it does not charge keep this gate's capacity."""
+        so a late wakeup cannot start two calls together. A waiting call holds
+        no slot: slots belong only to calls that are running."""
         pace = self._pace
         while True:
+            await pace.ready()
             if quota is not None:
                 await quota.ready()
             async with self._semaphore:
-                while True:
-                    now = time.monotonic()
-                    if quota is not None and quota.next_allowed > now:
-                        break  # another call took the quota: wait for it without the slot
-                    if pace.next_allowed <= now:
-                        pace.next_allowed = now + pace.interval
-                        if quota is not None:
-                            quota.next_allowed = now + quota.interval
-                        return await callback()
-                    await asyncio.sleep(pace.next_allowed - now)
+                now = time.monotonic()
+                if pace.next_allowed <= now and (
+                    quota is None or quota.next_allowed <= now
+                ):
+                    pace.next_allowed = now + pace.interval
+                    if quota is not None:
+                        quota.next_allowed = now + quota.interval
+                    return await callback()
+            # Another call started first: wait again without the slot.
 
 
 class _ProviderProtocol:

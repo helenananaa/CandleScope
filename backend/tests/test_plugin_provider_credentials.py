@@ -751,7 +751,7 @@ async def test_a_call_starts_only_when_its_channel_and_the_quota_both_allow_it()
 @_async_test
 async def test_a_call_waiting_for_its_channel_does_not_hold_the_quota() -> None:
     quota = _Pace(1_200)  # 50 ms across the provider
-    slow = _InvocationGate(rate_per_minute=600, max_concurrent=8)  # 100 ms on this channel
+    slow = _InvocationGate(rate_per_minute=60, max_concurrent=8)  # 1 s on this channel
     fast = _InvocationGate(rate_per_minute=60_000, max_concurrent=8)
     loop = asyncio.get_running_loop()
     starts: list[tuple[str, float]] = []
@@ -764,23 +764,23 @@ async def test_a_call_waiting_for_its_channel_does_not_hold_the_quota() -> None:
 
     await slow.run(call("slow"), quota=quota)
     waiting = [asyncio.create_task(slow.run(call("slow"), quota=quota))]
-    await asyncio.sleep(0.06)  # the second slow call now waits for its channel only
+    await asyncio.sleep(0.06)
+    assert len(starts) == 1  # the second slow call is still waiting for its channel
     waiting.append(asyncio.create_task(fast.run(call("fast"), quota=quota)))
     await asyncio.sleep(0.005)
     waiting.append(asyncio.create_task(fast.run(call("fast"), quota=quota)))
     await asyncio.sleep(0.005)
-    time.sleep(0.2)  # the event loop stalls past every planned start
+    time.sleep(1.0)  # the event loop stalls past every planned start
     await asyncio.gather(*waiting)
-    names = [name for name, _ in starts]
-    # The free channel's call is not held behind the slow one, and after the
-    # stall the waiting calls still start one quota interval apart.
-    assert names == ["slow", "fast", "slow", "fast"], starts
-    every_start = [at for _, at in starts]
+    # The free channel's call is not held behind the slow one ...
+    assert [name for name, _ in starts[:2]] == ["slow", "fast"], starts
+    # ... and after the stall the calls still start a quota interval apart.
+    every_start = sorted(at for _, at in starts)
     assert min(b - a for a, b in zip(every_start, every_start[1:])) >= 0.045, starts
 
 
 @_async_test
-async def test_a_call_waiting_for_the_quota_holds_no_channel_slot() -> None:
+async def test_a_waiting_call_holds_no_channel_slot() -> None:
     quota = _Pace(1)  # one charged call a minute
     gate = _InvocationGate(rate_per_minute=60_000, max_concurrent=1)
 
@@ -794,6 +794,18 @@ async def test_a_call_waiting_for_the_quota_holds_no_channel_slot() -> None:
         # A poll or close is not charged and gets the only slot right away.
         assert await asyncio.wait_for(gate.run(done), timeout=1) == {}
         assert not waiting.done()
+    finally:
+        waiting.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await waiting
+
+    # Nor does a call waiting for its channel's spacing.
+    spaced = _InvocationGate(rate_per_minute=60, max_concurrent=1)
+    await spaced.run(done)
+    waiting = asyncio.create_task(spaced.run(done))
+    await asyncio.sleep(0.01)
+    try:
+        assert not spaced._semaphore.locked()
     finally:
         waiting.cancel()
         with contextlib.suppress(asyncio.CancelledError):
