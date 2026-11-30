@@ -253,6 +253,11 @@ function uploadWithProgress<T>(
   options: { signal?: AbortSignal; onUploadProgress?: (fraction: number) => void },
 ): Promise<T> {
   return new Promise((resolve, reject) => {
+    // A signal aborted before this call never fires its listener, so it is checked first.
+    if (options.signal?.aborted) {
+      reject(new DOMException("Upload aborted", "AbortError"));
+      return;
+    }
     const xhr = new XMLHttpRequest();
     const abort = () => xhr.abort();
     xhr.open("POST", url);

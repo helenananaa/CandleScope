@@ -80,7 +80,7 @@ def test_a_scan_lists_symbols_and_suggests_the_columns(tmp_path: Path) -> None:
     days = _sessions("2024-01-01", "2024-03-31") + _sessions("2025-01-01", "2025-03-31")
     assert scan["symbols"] == [
         {"symbol": symbol, "rows": len(days), "first": days[0].isoformat(), "last": days[-1].isoformat()}
-        for symbol in ("sh600519", "sz000858")
+        for symbol in ("SH600519", "SZ000858")
     ]
     assert scan["rows"] == 2 * len(days)
 
@@ -127,7 +127,7 @@ def test_a_symbol_that_fails_does_not_stop_the_others(tmp_path: Path) -> None:
     summary = import_parquet_batch(service, ["bars.parquet"], [path], _options())
     assert (summary["created"], summary["failed"]) == (1, 1)
     failure = summary["failures"][0]
-    assert failure["symbol"] == "sz000001" and failure["code"] == "calendar_session_mismatch"
+    assert failure["symbol"] == "SZ000001" and failure["code"] == "calendar_session_mismatch"
     assert "2024-01-06" in failure["message"] and not failure["message"].startswith("Row")
 
 
@@ -140,7 +140,7 @@ def test_files_of_another_table_and_unknown_symbols_are_refused(tmp_path: Path) 
     assert mismatch.value.code == "parquet_schema_mismatch" and "securities.parquet" in str(mismatch.value)
     with pytest.raises(LocalDatasetError) as unknown:
         check_parquet_batch(names, paths, _options(symbols=("sh600000",)))
-    assert unknown.value.code == "parquet_symbols_unknown" and "sh600000" in str(unknown.value)
+    assert unknown.value.code == "parquet_symbols_unknown" and "SH600000" in str(unknown.value)
     with pytest.raises(LocalDatasetError, match="start date"):
         check_parquet_batch(names, paths, _options(start_date=date(2025, 2, 1), end_date=date(2025, 1, 1)))
 
@@ -185,6 +185,107 @@ def test_batches_expire_and_reject_non_parquet_files(tmp_path: Path) -> None:
     store._batches[batch_id].touched -= 7_200
     store.create()
     assert batch_id not in store._batches
+    # An idle batch is refused on access even before another batch is created or its timer fires.
+    idle = store.create()["batch_id"]
+    store._batches[idle].touched -= 7_200
+    with pytest.raises(LocalDatasetError) as expired:
+        store.scan(idle)
+    assert expired.value.code == "batch_not_found"
+    # Its timer removes it without any other request.
+    timed = store.create()["batch_id"]
+    store._batches[timed].touched -= 7_200
+    store._expire(timed)
+    assert timed not in store._batches
+
+
+def test_the_file_limit_holds_when_uploads_arrive_together(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.local_data import parquet_batch
+
+    monkeypatch.setattr(parquet_batch, "MAX_BATCH_FILES", 1)
+    store = ParquetBatchStore(LocalDatasetService(tmp_path / "local"))
+    batch_id = store.create()["batch_id"]
+    first, second = store.reserve_file(batch_id), store.reserve_file(batch_id)
+    for path in (first, second):
+        pq.write_table(_table({"sh600519": _sessions("2024-01-01", "2024-01-31")}), path)
+    store.add_file(batch_id, "a.parquet", first)
+    with pytest.raises(LocalDatasetError) as limit:
+        store.add_file(batch_id, "b.parquet", second)
+    assert limit.value.code == "batch_limit" and not second.exists()
+
+
+def test_spellings_of_one_symbol_import_as_one_dataset(tmp_path: Path) -> None:
+    service = LocalDatasetService(tmp_path / "local")
+    days_2024 = _sessions("2024-01-01", "2024-03-31")
+    days_2025 = _sessions("2025-01-01", "2025-03-31")
+    early, late = tmp_path / "2024.parquet", tmp_path / "2025.parquet"
+    pq.write_table(_table({"sh600519": days_2024}), early)
+    pq.write_table(_table({" SH600519": days_2025}), late)
+    names, paths = ["2024.parquet", "2025.parquet"], [early, late]
+    scan = scan_parquet_files(names, paths)
+    assert [(item["symbol"], item["rows"]) for item in scan["symbols"]] == [("SH600519", len(days_2024) + len(days_2025))]
+    summary = import_parquet_batch(service, names, paths, _options(symbols=("sh600519",)))
+    assert (summary["created"], summary["failed"]) == (1, 0)
+    (manifest,) = service.list_datasets()
+    assert manifest["rows"] == len(days_2024) + len(days_2025)
+
+
+def test_reads_stay_within_the_row_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.local_data import parquet_batch
+
+    index = {"A": ({"a"}, 60), "B": ({"b"}, 50), "C": ({"c"}, 200), "D": ({"d"}, 10)}
+    monkeypatch.setattr(parquet_batch, "MAX_ROWS_PER_READ", 100)
+    assert parquet_batch._read_chunks(["A", "B", "C", "D"], index) == [["A"], ["B"], ["C"], ["D"]]
+    monkeypatch.setattr(parquet_batch, "MAX_ROWS_PER_READ", 120)
+    assert parquet_batch._read_chunks(["A", "B", "C", "D"], index) == [["A", "B"], ["C"], ["D"]]
+    monkeypatch.setattr(parquet_batch, "SYMBOLS_PER_READ", 1)
+    assert parquet_batch._read_chunks(["A", "D"], index) == [["A"], ["D"]]
+
+
+def test_a_scan_survives_empty_files_and_a_bad_guess(tmp_path: Path) -> None:
+    names, paths = _write_years(tmp_path, ("sh600519",))
+    empty = tmp_path / "empty.parquet"
+    pq.write_table(_table({"sh600519": _sessions("2024-01-01", "2024-01-31")}).slice(0, 0), empty)
+    blank = tmp_path / "blank.parquet"
+    table = _table({"x": _sessions("2024-01-01", "2024-01-05")})
+    pq.write_table(table.set_column(0, "symbol", pa.array([None] * table.num_rows, pa.string())), blank)
+    scan = scan_parquet_files([*names, "empty.parquet", "blank.parquet"], [*paths, empty, blank])
+    assert [item["symbol"] for item in scan["symbols"]] == ["SH600519"]
+    assert scan["rows_without_symbol"] == table.num_rows
+    # A guessed symbol column of numbers leaves the choice open instead of failing the scan.
+    coded = tmp_path / "coded.parquet"
+    pq.write_table(pa.table({"code": [600519, 600519], "stock_id": ["sh600519"] * 2,
+                             "date": pa.array([date(2024, 1, 2), date(2024, 1, 3)], pa.date32()),
+                             "open": [1.0, 1.0], "high": [1.0, 1.0], "low": [1.0, 1.0], "close": [1.0, 1.0]}), coded)
+    guessed = scan_parquet_files(["coded.parquet"], [coded])
+    assert guessed["mapping"]["symbol"] is None and guessed["symbols"] is None
+    assert "must hold text" in guessed["mapping_error"]
+    chosen = scan_parquet_files(["coded.parquet"], [coded], {"symbol": "stock_id", "time": "date"})
+    assert [item["symbol"] for item in chosen["symbols"]] == ["SH600519"]
+    with pytest.raises(LocalDatasetError):
+        scan_parquet_files(["coded.parquet"], [coded], {"symbol": "code", "time": "date"})
+
+
+def test_text_times_sort_by_instant_and_zoned_previews_read_in_utc(tmp_path: Path) -> None:
+    service = LocalDatasetService(tmp_path / "local")
+    path = tmp_path / "text.parquet"
+    # 00:00-05:00 is 05:00 UTC, an hour after 04:00Z, though its text sorts first.
+    pq.write_table(pa.table({
+        "symbol": ["BTCUSDT"] * 3,
+        "time": ["2024-01-01T00:00:00-05:00", "2024-01-01T04:00:00Z", "2024-01-01T03:00:00Z"],
+        "open": [1.0] * 3, "high": [2.0] * 3, "low": [0.5] * 3, "close": [1.5] * 3,
+    }), path)
+    summary = import_parquet_batch(service, ["text.parquet"], [path], ParquetBatchOptions(
+        columns={"symbol": "symbol", "time": "time", "open": "open", "high": "high", "low": "low", "close": "close"},
+        interval="1h", timestamp_unit="iso"))
+    assert (summary["created"], summary["failed"]) == (1, 0), summary["failures"]
+    assert service.list_datasets()[0]["first_open_ms"] == 1_704_078_000_000
+    zoned = tmp_path / "zoned.parquet"
+    pq.write_table(pa.table({
+        "symbol": ["BTCUSDT"], "time": pa.array([1_704_124_800_000], pa.timestamp("ms", tz="Asia/Shanghai")),
+        "open": [1.0], "high": [1.0], "low": [1.0], "close": [1.0],
+    }), zoned)
+    (item,) = scan_parquet_files(["zoned.parquet"], [zoned])["symbols"]
+    assert item["first"] == "2024-01-01T16:00:00+00:00"
 
 
 def _client(tmp_path: Path) -> TestClient:
@@ -206,7 +307,7 @@ def test_the_api_uploads_scans_and_imports_a_batch(tmp_path: Path) -> None:
                             params={"name": name}, content=path.read_bytes())
         assert added.status_code == 201, added.text
     scan = client.post(f"/api/v1/local/imports/parquet-batches/{batch_id}/scan", json={}).json()
-    assert [item["symbol"] for item in scan["symbols"]] == ["sh600519", "sz000858"]
+    assert [item["symbol"] for item in scan["symbols"]] == ["SH600519", "SZ000858"]
     refused = client.post(f"/api/v1/local/imports/parquet-batches/{batch_id}/jobs",
                           json={"columns": {**scan["mapping"], "close": None}})
     assert refused.status_code == 422 and refused.json()["detail"]["code"] == "parquet_columns"

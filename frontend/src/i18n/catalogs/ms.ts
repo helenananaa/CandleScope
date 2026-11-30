@@ -2262,6 +2262,8 @@ export const ms = {
   "local.batch.progress": "Simbol: {done} / {count}",
   "local.batch.cancelled": "Dihentikan. Simbol selesai: {count}",
   "local.batch.result": "Baharu {created} · semakan baharu {revised} · tidak berubah {unchanged} · tiada baris dalam julat {empty} · gagal {failed}",
+  "local.batch.failures": "Simbol yang gagal ({count})",
+  "local.batch.failuresTruncated": "Hanya {shown} yang pertama disenaraikan.",
   "local.batch.kept": "Fail kekal dimuat naik untuk import seterusnya.",
   "local.batch.discard": "Buang fail",
   "local.csvRow": "Baris {row}: {reason}",

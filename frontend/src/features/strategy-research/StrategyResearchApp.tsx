@@ -580,6 +580,14 @@ export default function StrategyResearchApp({
         onRevisionActivated={handleRevisionActivated}
         onSettingsImported={setSettings}
         onProjectRestored={(manifest) => { dispatchImportedSource(dispatch, runtime.state.source.source, manifest); setProjectRestoreRevision((revision) => revision + 1); }}
+        onBatchImported={async () => {
+          // A batch can revise the dataset this page shows; keep the page on its newest revision.
+          const loaded = await library.refresh();
+          const current = runtime.state.source.source;
+          if (current?.kind !== "IMPORTED_DATASET") return;
+          const revised = loaded.find((dataset) => dataset.dataset_id === current.datasetId);
+          if (revised !== undefined && revised.data_epoch !== current.dataEpoch) dispatchImportedSource(dispatch, current, revised);
+        }}
         onMarketTradesImported={async (dataset) => {
           await library.refresh(dataset.dataset_id);
           dispatchImportedSource(dispatch, runtime.state.source.source, dataset);

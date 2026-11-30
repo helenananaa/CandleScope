@@ -2262,6 +2262,8 @@ export const he = {
   "local.batch.progress": "סימולים: {done} / {count}",
   "local.batch.cancelled": "נעצר. סימולים שהושלמו: {count}",
   "local.batch.result": "חדשים {created} · גרסאות חדשות {revised} · ללא שינוי {unchanged} · ללא שורות בטווח {empty} · נכשלו {failed}",
+  "local.batch.failures": "סימולים שנכשלו ({count})",
+  "local.batch.failuresTruncated": "מוצגים רק {shown} הראשונים.",
   "local.batch.kept": "הקבצים נשארים מועלים לייבוא נוסף.",
   "local.batch.discard": "השלכת הקבצים",
   "local.csvRow": "שורה {row}: {reason}",

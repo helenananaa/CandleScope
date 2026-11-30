@@ -2866,6 +2866,8 @@ export const zhCN = {
   "local.batch.progress": "品种：{done} / {count}",
   "local.batch.cancelled": "已停止。已完成品种：{count}",
   "local.batch.result": "新建 {created} · 新版本 {revised} · 未变化 {unchanged} · 范围内无数据 {empty} · 失败 {failed}",
+  "local.batch.failures": "失败的品种（{count}）",
+  "local.batch.failuresTruncated": "只列出前 {shown} 个。",
   "local.batch.kept": "文件保留在上传区，可以再次导入。",
   "local.batch.discard": "丢弃文件",
   "local.csvRow": "第 {row} 行：{reason}",

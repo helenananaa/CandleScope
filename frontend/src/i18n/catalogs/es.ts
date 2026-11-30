@@ -2269,6 +2269,8 @@ export const es = {
   "local.batch.progress": "Símbolos: {done} / {count}",
   "local.batch.cancelled": "Detenido. Símbolos terminados: {count}",
   "local.batch.result": "Creados {created} · nuevas revisiones {revised} · sin cambios {unchanged} · sin filas en el rango {empty} · fallidos {failed}",
+  "local.batch.failures": "Símbolos con error ({count})",
+  "local.batch.failuresTruncated": "Solo se muestran los primeros {shown}.",
   "local.batch.kept": "Los archivos quedan subidos para otra importación.",
   "local.batch.discard": "Descartar archivos",
   "local.csvRow": "Fila {row}: {reason}",

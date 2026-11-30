@@ -2263,6 +2263,8 @@ export const ru = {
   "local.batch.progress": "Символы: {done} / {count}",
   "local.batch.cancelled": "Остановлено. Готово символов: {count}",
   "local.batch.result": "Создано {created} · новых ревизий {revised} · без изменений {unchanged} · нет строк в диапазоне {empty} · с ошибкой {failed}",
+  "local.batch.failures": "Символы с ошибкой ({count})",
+  "local.batch.failuresTruncated": "Показаны только первые {shown}.",
   "local.batch.kept": "Файлы остаются загруженными для следующего импорта.",
   "local.batch.discard": "Удалить файлы",
   "local.csvRow": "Строка {row}: {reason}",

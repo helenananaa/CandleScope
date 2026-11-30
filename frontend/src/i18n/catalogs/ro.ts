@@ -2262,6 +2262,8 @@ export const ro = {
   "local.batch.progress": "Simboluri: {done} / {count}",
   "local.batch.cancelled": "Oprit. Simboluri terminate: {count}",
   "local.batch.result": "Create {created} · revizii noi {revised} · neschimbate {unchanged} · fără rânduri în interval {empty} · eșuate {failed}",
+  "local.batch.failures": "Simboluri eșuate ({count})",
+  "local.batch.failuresTruncated": "Sunt listate doar primele {shown}.",
   "local.batch.kept": "Fișierele rămân încărcate pentru alt import.",
   "local.batch.discard": "Renunțați la fișiere",
   "local.csvRow": "Rând {row}: {reason}",

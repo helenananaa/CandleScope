@@ -2263,6 +2263,8 @@ export const pl = {
   "local.batch.progress": "Symbole: {done} / {count}",
   "local.batch.cancelled": "Zatrzymano. Ukończone symbole: {count}",
   "local.batch.result": "Utworzone {created} · nowe rewizje {revised} · bez zmian {unchanged} · brak wierszy w zakresie {empty} · nieudane {failed}",
+  "local.batch.failures": "Nieudane symbole ({count})",
+  "local.batch.failuresTruncated": "Wyświetlono tylko pierwsze {shown}.",
   "local.batch.kept": "Pliki pozostają przesłane do kolejnego importu.",
   "local.batch.discard": "Odrzuć pliki",
   "local.csvRow": "Wiersz {row}: {reason}",

@@ -2262,6 +2262,8 @@ export const hi = {
   "local.batch.progress": "सिंबल: {done} / {count}",
   "local.batch.cancelled": "रोका गया। पूरे हुए सिंबल: {count}",
   "local.batch.result": "नए {created} · नए संशोधन {revised} · अपरिवर्तित {unchanged} · सीमा में कोई पंक्ति नहीं {empty} · विफल {failed}",
+  "local.batch.failures": "विफल सिंबल ({count})",
+  "local.batch.failuresTruncated": "केवल पहले {shown} दिखाए गए हैं।",
   "local.batch.kept": "फ़ाइलें अगले आयात के लिए अपलोड रहती हैं।",
   "local.batch.discard": "फ़ाइलें हटाएँ",
   "local.csvRow": "पंक्ति {row}: {reason}",

@@ -2263,6 +2263,8 @@ export const id = {
   "local.batch.progress": "Simbol: {done} / {count}",
   "local.batch.cancelled": "Dihentikan. Simbol selesai: {count}",
   "local.batch.result": "Baru {created} · revisi baru {revised} · tidak berubah {unchanged} · tanpa baris dalam rentang {empty} · gagal {failed}",
+  "local.batch.failures": "Simbol yang gagal ({count})",
+  "local.batch.failuresTruncated": "Hanya {shown} yang pertama ditampilkan.",
   "local.batch.kept": "File tetap terunggah untuk impor berikutnya.",
   "local.batch.discard": "Buang file",
   "local.csvRow": "Baris {row}: {reason}",

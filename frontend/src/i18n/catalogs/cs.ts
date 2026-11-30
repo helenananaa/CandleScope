@@ -2262,6 +2262,8 @@ export const cs = {
   "local.batch.progress": "Symboly: {done} / {count}",
   "local.batch.cancelled": "Zastaveno. Hotové symboly: {count}",
   "local.batch.result": "Nové {created} · nové revize {revised} · beze změny {unchanged} · bez řádků v rozsahu {empty} · selhalo {failed}",
+  "local.batch.failures": "Neúspěšné symboly ({count})",
+  "local.batch.failuresTruncated": "Zobrazeno je jen prvních {shown}.",
   "local.batch.kept": "Soubory zůstávají nahrané pro další import.",
   "local.batch.discard": "Zahodit soubory",
   "local.csvRow": "Řádek {row}: {reason}",

@@ -2266,6 +2266,8 @@ export const zhHant = {
   "local.batch.progress": "品種：{done} / {count}",
   "local.batch.cancelled": "已停止。已完成品種：{count}",
   "local.batch.result": "新建 {created} · 新版本 {revised} · 未變化 {unchanged} · 範圍內無資料 {empty} · 失敗 {failed}",
+  "local.batch.failures": "失敗的品種（{count}）",
+  "local.batch.failuresTruncated": "只列出前 {shown} 個。",
   "local.batch.kept": "檔案保留在上傳區，可以再次匯入。",
   "local.batch.discard": "捨棄檔案",
   "local.csvRow": "第 {row} 行：{reason}",

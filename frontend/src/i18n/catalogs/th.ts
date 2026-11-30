@@ -2262,6 +2262,8 @@ export const th = {
   "local.batch.progress": "สัญลักษณ์: {done} / {count}",
   "local.batch.cancelled": "หยุดแล้ว สัญลักษณ์ที่เสร็จ: {count}",
   "local.batch.result": "สร้างใหม่ {created} · รุ่นแก้ไขใหม่ {revised} · ไม่เปลี่ยน {unchanged} · ไม่มีแถวในช่วง {empty} · ล้มเหลว {failed}",
+  "local.batch.failures": "สัญลักษณ์ที่ล้มเหลว ({count})",
+  "local.batch.failuresTruncated": "แสดงเฉพาะ {shown} รายการแรก",
   "local.batch.kept": "ไฟล์ยังคงอัปโหลดไว้สำหรับการนำเข้าครั้งถัดไป",
   "local.batch.discard": "ทิ้งไฟล์",
   "local.csvRow": "แถว {row}: {reason}",

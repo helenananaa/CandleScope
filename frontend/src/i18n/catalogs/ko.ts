@@ -2844,6 +2844,8 @@ export const ko = {
   "local.batch.progress": "종목: {done} / {count}",
   "local.batch.cancelled": "중지됨. 완료한 종목: {count}",
   "local.batch.result": "새로 만듦 {created} · 새 리비전 {revised} · 변경 없음 {unchanged} · 범위 내 행 없음 {empty} · 실패 {failed}",
+  "local.batch.failures": "실패한 종목({count})",
+  "local.batch.failuresTruncated": "처음 {shown}개만 표시합니다.",
   "local.batch.kept": "파일은 업로드된 채로 남아 다른 가져오기에 쓸 수 있습니다.",
   "local.batch.discard": "파일 버리기",
   "local.csvRow": "{row}행: {reason}",

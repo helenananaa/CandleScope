@@ -2262,6 +2262,8 @@ export const sv = {
   "local.batch.progress": "Symboler: {done} / {count}",
   "local.batch.cancelled": "Stoppad. Klara symboler: {count}",
   "local.batch.result": "Nya {created} · nya revisioner {revised} · oförändrade {unchanged} · inga rader i intervallet {empty} · misslyckade {failed}",
+  "local.batch.failures": "Misslyckade symboler ({count})",
+  "local.batch.failuresTruncated": "Bara de första {shown} visas.",
   "local.batch.kept": "Filerna ligger kvar uppladdade för en ny import.",
   "local.batch.discard": "Kasta filer",
   "local.csvRow": "Rad {row}: {reason}",

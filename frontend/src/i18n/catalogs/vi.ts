@@ -2263,6 +2263,8 @@ export const vi = {
   "local.batch.progress": "Mã: {done} / {count}",
   "local.batch.cancelled": "Đã dừng. Số mã đã xong: {count}",
   "local.batch.result": "Mới {created} · bản sửa đổi mới {revised} · không đổi {unchanged} · không có dòng trong khoảng {empty} · lỗi {failed}",
+  "local.batch.failures": "Mã bị lỗi ({count})",
+  "local.batch.failuresTruncated": "Chỉ liệt kê {shown} mã đầu tiên.",
   "local.batch.kept": "Các tệp vẫn được giữ lại để nhập lần khác.",
   "local.batch.discard": "Bỏ tệp",
   "local.csvRow": "Hàng {row}: {reason}",

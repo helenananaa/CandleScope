@@ -2262,6 +2262,8 @@ export const uk = {
   "local.batch.progress": "Символи: {done} / {count}",
   "local.batch.cancelled": "Зупинено. Готово символів: {count}",
   "local.batch.result": "Створено {created} · нових ревізій {revised} · без змін {unchanged} · немає рядків у діапазоні {empty} · з помилкою {failed}",
+  "local.batch.failures": "Символи з помилкою ({count})",
+  "local.batch.failuresTruncated": "Показано лише перші {shown}.",
   "local.batch.kept": "Файли залишаються завантаженими для наступного імпорту.",
   "local.batch.discard": "Відкинути файли",
   "local.csvRow": "Рядок {row}: {reason}",

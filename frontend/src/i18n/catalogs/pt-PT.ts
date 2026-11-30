@@ -2262,6 +2262,8 @@ export const ptPT = {
   "local.batch.progress": "Símbolos: {done} / {count}",
   "local.batch.cancelled": "Interrompido. Símbolos concluídos: {count}",
   "local.batch.result": "Criados {created} · novas revisões {revised} · sem alteração {unchanged} · sem linhas no período {empty} · falhados {failed}",
+  "local.batch.failures": "Símbolos com falha ({count})",
+  "local.batch.failuresTruncated": "Só são listados os primeiros {shown}.",
   "local.batch.kept": "Os ficheiros continuam carregados para outra importação.",
   "local.batch.discard": "Descartar ficheiros",
   "local.csvRow": "Linha {row}: {reason}",

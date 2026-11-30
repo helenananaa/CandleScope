@@ -108,6 +108,8 @@ export interface LocalParquetBatchScan {
   symbols: LocalParquetBatchSymbol[] | null;
   rows: number | null;
   rows_without_symbol: number | null;
+  /** Why the guessed symbol or time column does not fit; the user then picks them. */
+  mapping_error?: string | null;
 }
 
 export interface LocalParquetBatchImportInput {

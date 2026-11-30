@@ -31,6 +31,8 @@ MAX_BATCH_BYTES = 16 * 1024**3
 MAX_OPEN_BATCHES = 4
 BATCH_IDLE_SECONDS = 3_600
 SYMBOLS_PER_READ = 256
+# Rows decoded at once; a symbol with more rows than this is read on its own.
+MAX_ROWS_PER_READ = 2_000_000
 MAX_REPORTED_FAILURES = 200
 BATCH_PREFIX = "batch-"
 _ROW_PREFIX = re.compile(r"^Row \d+: ")
@@ -103,6 +105,23 @@ class ParquetBatchStore:
         self.service.start()
         return self.service.root / ".uploads"
 
+    def _expire_later(self, batch_id: str, delay: float) -> None:
+        # Each batch has a timer, so an idle one goes even when nothing else touches the store.
+        timer = threading.Timer(delay, self._expire, args=(batch_id,))
+        timer.daemon = True
+        timer.start()
+
+    def _expire(self, batch_id: str) -> None:
+        with self._lock:
+            batch = self._batches.get(batch_id)
+            if batch is None:
+                return
+            idle = time.monotonic() - batch.touched
+            if batch.in_use or idle <= BATCH_IDLE_SECONDS:
+                self._expire_later(batch_id, max(1.0, BATCH_IDLE_SECONDS - idle + 1.0))
+                return
+            self._discard_locked(batch_id)
+
     def _sweep_locked(self) -> None:
         # Batches live in memory, so a folder from an earlier process has no owner.
         if not self._swept:
@@ -127,9 +146,12 @@ class ParquetBatchStore:
             directory = self._uploads() / f"{BATCH_PREFIX}{batch_id}"
             directory.mkdir()
             self._batches[batch_id] = _Batch(batch_id, directory, [], [], 0, time.monotonic())
+            self._expire_later(batch_id, BATCH_IDLE_SECONDS + 1.0)
             return {"batch_id": batch_id, "files": 0, "bytes": 0}
 
     def _get_locked(self, batch_id: str) -> _Batch:
+        # An idle batch past its hour is gone, even if its timer has not fired yet.
+        self._sweep_locked()
         batch = self._batches.get(batch_id)
         if batch is None:
             raise LocalDatasetError("Parquet batch not found", code="batch_not_found")
@@ -156,6 +178,9 @@ class ParquetBatchStore:
         size = path.stat().st_size
         with self._lock:
             batch = self._get_locked(batch_id)
+            if len(batch.paths) >= MAX_BATCH_FILES:
+                path.unlink(missing_ok=True)
+                raise LocalDatasetError(f"A batch holds at most {MAX_BATCH_FILES} files", code="batch_limit")
             if batch.bytes + size > MAX_BATCH_BYTES:
                 path.unlink(missing_ok=True)
                 raise LocalDatasetError("The batch's files exceed 16 GiB", code="batch_limit")
@@ -281,7 +306,8 @@ def _time_text(value: Any) -> str | None:
     if value is None:
         return None
     if isinstance(value, datetime):
-        return value.isoformat()
+        # Zoned times show in UTC, the basis the date range filter uses.
+        return (value.astimezone(timezone.utc) if value.tzinfo is not None else value).isoformat()
     if isinstance(value, date):
         return value.isoformat()
     return str(value)
@@ -305,23 +331,32 @@ def scan_parquet_files(
         "symbols": None,
         "rows": None,
         "rows_without_symbol": None,
+        "mapping_error": None,
     }
     if not chosen["symbol"] or not chosen["time"]:
         return result
     symbol_column, time_column = chosen["symbol"], chosen["time"]
-    _checked_columns(names, schemas, {"symbol": symbol_column, "time": time_column}, required=("symbol", "time"))
+    try:
+        _checked_columns(names, schemas, {"symbol": symbol_column, "time": time_column}, required=("symbol", "time"))
+    except LocalDatasetError as exc:
+        explicit = {role for role in ("symbol", "time") if (columns or {}).get(role)}
+        if explicit:
+            raise
+        # A guessed column that does not fit leaves the choice to the user; the upload stays.
+        result["mapping"] = {**chosen, "symbol": None, "time": None}
+        result["mapping_error"] = str(exc)
+        return result
     totals: dict[str, list[Any]] = {}
     rows = 0
     without_symbol = 0
     for path in paths:
         table = pq.read_table(path, columns=[symbol_column, time_column])
         rows += table.num_rows
-        symbols = table.column(symbol_column)
-        if pa.types.is_dictionary(symbols.type):
-            symbols = pc.cast(symbols, pa.string())
+        symbols = _normalized_symbols(pa, pc, table.column(symbol_column))
         table = pa.table({"symbol": symbols, "time": table.column(time_column)})
         valid = pc.and_(pc.is_valid(table.column("symbol")), pc.not_equal(table.column("symbol"), ""))
-        without_symbol += table.num_rows - pc.sum(pc.cast(valid, pa.int64())).as_py()
+        # An empty file, or one whose symbols are all missing, sums to null.
+        without_symbol += table.num_rows - (pc.sum(pc.cast(valid, pa.int64())).as_py() or 0)
         table = table.filter(valid)
         grouped = table.group_by("symbol").aggregate([("time", "min"), ("time", "max"), ([], "count_all")])
         for symbol, first, last, count in zip(
@@ -345,15 +380,69 @@ def scan_parquet_files(
 
 
 
-def _symbols(paths: list[Path], symbol_column: str) -> set[str]:
+def _symbol_name(raw: str) -> str:
+    """The dataset symbol for a value of the symbol column: trimmed and upper-case."""
+    return raw.strip().upper()
+
+
+def _normalized_symbols(pa: Any, pc: Any, column: Any) -> Any:
+    if pa.types.is_dictionary(column.type):
+        column = pc.cast(column, pa.string())
+    return pc.utf8_upper(pc.utf8_trim_whitespace(column))
+
+
+def _symbol_index(paths: list[Path], symbol_column: str) -> dict[str, tuple[set[str], int]]:
+    """Each dataset symbol with the spellings it has in the files and its row count.
+
+    Spellings that differ only in case or surrounding spaces (sh600519 and SH600519) are one symbol, because
+    they would publish to one dataset.
+    """
     pa, pc, _, _, pq = _pyarrow()
-    found: set[str] = set()
+    index: dict[str, tuple[set[str], int]] = {}
     for path in paths:
         column = pq.read_table(path, columns=[symbol_column]).column(symbol_column)
         if pa.types.is_dictionary(column.type):
             column = pc.cast(column, pa.string())
-        found.update(value for value in pc.unique(column).to_pylist() if value)
-    return found
+        for item in pc.value_counts(column).to_pylist():
+            raw = item["values"]
+            if raw is None or not raw.strip():
+                continue
+            spellings, rows = index.get(_symbol_name(raw), (set(), 0))
+            spellings.add(raw)
+            index[_symbol_name(raw)] = (spellings, rows + int(item["counts"]))
+    return index
+
+
+ORDER_COLUMN = "__candlescope_order"
+
+
+def _order_key(pa: Any, pc: Any, column: Any, time_type: Any) -> Any:
+    """Values that sort a symbol's rows by time; text times sort by the instant they name when they parse."""
+    if not (pa.types.is_string(time_type) or pa.types.is_large_string(time_type)):
+        return column
+    for target in (pa.int64(), pa.timestamp("ns", tz="UTC"), pa.timestamp("ns")):
+        try:
+            return pc.cast(column, target)
+        except (pa.ArrowInvalid, pa.ArrowNotImplementedError):
+            continue
+    return column
+
+
+def _read_chunks(selected: list[str], index: dict[str, tuple[set[str], int]]) -> list[list[str]]:
+    """Symbols grouped so that each read decodes at most MAX_ROWS_PER_READ rows or SYMBOLS_PER_READ symbols."""
+    chunks: list[list[str]] = []
+    current: list[str] = []
+    rows = 0
+    for symbol in selected:
+        count = index[symbol][1]
+        if current and (len(current) >= SYMBOLS_PER_READ or rows + count > MAX_ROWS_PER_READ):
+            chunks.append(current)
+            current, rows = [], 0
+        current.append(symbol)
+        rows += count
+    if current:
+        chunks.append(current)
+    return chunks
 
 
 def _range_filter(ds: Any, pa: Any, time_column: str, time_type: Any, options: ParquetBatchOptions) -> Any | None:
@@ -410,18 +499,19 @@ def _existing_datasets(service: LocalDatasetService) -> dict[tuple[Any, ...], li
     return found
 
 
-def _selected_symbols(paths: list[Path], symbol_column: str, options: ParquetBatchOptions) -> list[str]:
-    available = _symbols(paths, symbol_column)
+def _selected_symbols(index: dict[str, tuple[set[str], int]], options: ParquetBatchOptions) -> list[str]:
+    available = set(index)
     if options.symbols is None:
         selected = sorted(available)
     else:
-        unknown = sorted(set(options.symbols) - available)
+        requested = {_symbol_name(symbol) for symbol in options.symbols if symbol.strip()}
+        unknown = sorted(requested - available)
         if unknown:
             raise LocalDatasetError(
                 f"Not in the files: {', '.join(unknown[:10])}{' …' if len(unknown) > 10 else ''}",
                 code="parquet_symbols_unknown",
             )
-        selected = sorted(set(options.symbols))
+        selected = sorted(requested)
     if not selected:
         raise LocalDatasetError("Choose at least one symbol", code="parquet_symbols_unknown")
     return selected
@@ -440,7 +530,7 @@ def check_parquet_batch(names: list[str], paths: list[Path], options: ParquetBat
     if options.start_date and options.end_date and options.start_date > options.end_date:
         raise LocalDatasetError("The start date is after the end date", code="parquet_range")
     _range_filter(ds, pa, columns["time"], types["time"], options)
-    return _selected_symbols(paths, columns["symbol"], options)
+    return _selected_symbols(_symbol_index(paths, columns["symbol"]), options)
 
 
 def import_parquet_batch(
@@ -464,7 +554,8 @@ def import_parquet_batch(
     if interval is None:
         raise LocalDatasetError(f"Unsupported interval: {options.interval}")
     quote = (options.quote_asset or "").strip().upper() or None
-    selected = _selected_symbols(paths, symbol_column, options)
+    index = _symbol_index(paths, symbol_column)
+    selected = _selected_symbols(index, options)
     range_condition = _range_filter(ds, pa, time_column, types["time"], options)
     dataset = ds.dataset([str(path) for path in paths], format="parquet",
                          schema=pa.schema([schemas[0].field(column) for column in columns.values()]))
@@ -488,17 +579,16 @@ def import_parquet_batch(
 
     publish()
     try:
-        for start in range(0, len(selected), SYMBOLS_PER_READ):
-            chunk = selected[start:start + SYMBOLS_PER_READ]
-            condition = ds.field(symbol_column).isin(chunk)
+        for chunk in _read_chunks(selected, index):
+            spellings = sorted(set().union(*(index[symbol][0] for symbol in chunk)))
+            condition = ds.field(symbol_column).isin(spellings)
             if range_condition is not None:
                 condition = condition & range_condition
             table = dataset.to_table(columns=list(columns.values()), filter=condition)
-            symbols = table.column(symbol_column)
-            if pa.types.is_dictionary(symbols.type):
-                table = table.set_column(table.schema.get_field_index(symbol_column), symbol_column,
-                                         pc.cast(symbols, pa.string()))
-            table = table.sort_by([(symbol_column, "ascending"), (time_column, "ascending")])
+            table = table.set_column(table.schema.get_field_index(symbol_column), symbol_column,
+                                     _normalized_symbols(pa, pc, table.column(symbol_column)))
+            table = table.append_column(ORDER_COLUMN, _order_key(pa, pc, table.column(time_column), types["time"]))
+            table = table.sort_by([(symbol_column, "ascending"), (ORDER_COLUMN, "ascending")]).drop_columns([ORDER_COLUMN])
             counts = {item["values"]: item["counts"] for item in pc.value_counts(table.column(symbol_column)).to_pylist()}
             offset = 0
             for symbol in chunk:
@@ -513,7 +603,7 @@ def import_parquet_batch(
                     summary["empty"] += 1
                     publish()
                     continue
-                name = symbol.strip().upper()
+                name = symbol
                 key = (name, interval.canonical, options.calendar_id, name if quote else None, quote)
                 matches = existing.get(key, [])
                 if len(matches) > 1:

@@ -2872,6 +2872,8 @@ export const ptBR = {
   "local.batch.progress": "Ativos: {done} / {count}",
   "local.batch.cancelled": "Interrompido. Ativos concluídos: {count}",
   "local.batch.result": "Criados {created} · novas revisões {revised} · sem mudança {unchanged} · sem linhas no período {empty} · com falha {failed}",
+  "local.batch.failures": "Ativos com falha ({count})",
+  "local.batch.failuresTruncated": "Só os primeiros {shown} aparecem na lista.",
   "local.batch.kept": "Os arquivos continuam enviados para outra importação.",
   "local.batch.discard": "Descartar arquivos",
   "local.csvRow": "Linha {row}: {reason}",

@@ -2262,6 +2262,8 @@ export const hu = {
   "local.batch.progress": "Szimbólumok: {done} / {count}",
   "local.batch.cancelled": "Leállítva. Kész szimbólumok: {count}",
   "local.batch.result": "Új {created} · új revízió {revised} · változatlan {unchanged} · nincs sor a tartományban {empty} · sikertelen {failed}",
+  "local.batch.failures": "Sikertelen szimbólumok ({count})",
+  "local.batch.failuresTruncated": "Csak az első {shown} látható.",
   "local.batch.kept": "A fájlok feltöltve maradnak egy újabb importáláshoz.",
   "local.batch.discard": "Fájlok elvetése",
   "local.csvRow": "{row}. sor: {reason}",

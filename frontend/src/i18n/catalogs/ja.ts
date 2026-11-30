@@ -2578,6 +2578,8 @@ export const ja = {
   "local.batch.progress": "銘柄: {done} / {count}",
   "local.batch.cancelled": "停止しました。完了した銘柄: {count}",
   "local.batch.result": "新規 {created} · 新リビジョン {revised} · 変更なし {unchanged} · 範囲内に行なし {empty} · 失敗 {failed}",
+  "local.batch.failures": "失敗した銘柄（{count}）",
+  "local.batch.failuresTruncated": "最初の {shown} 件だけを表示しています。",
   "local.batch.kept": "ファイルはアップロードしたまま残り、別の取り込みに使えます。",
   "local.batch.discard": "ファイルを破棄",
   "local.csvRow": "{row} 行目: {reason}",

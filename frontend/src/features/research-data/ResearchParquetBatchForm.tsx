@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Button, Field, FileDrop, InlineAlert, Input, SegmentedControl, Select, Textarea } from "../../components/ui/index.js";
+import { Button, Disclosure, Field, FileDrop, InlineAlert, Input, SegmentedControl, Select, Textarea } from "../../components/ui/index.js";
 import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import {
@@ -62,6 +62,9 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
   const folderRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
   const keptRef = useRef<KeptParquetBatch | null>(initial);
+  // An import outlives many renders; it reports to the page's latest callback, not the one it started with.
+  const onImportedRef = useRef(onImported);
+  useEffect(() => { onImportedRef.current = onImported; }, [onImported]);
 
   /** Records the batch for a later form; null forgets it. */
   const keep = (next: KeptParquetBatch | null) => {
@@ -85,7 +88,7 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
     if (current.status === "failed") setError(current.error?.message ?? t("local.importFailed"));
     if (keptRef.current?.reported === false) {
       update({ reported: true });
-      await onImported();
+      await onImportedRef.current();
     }
   };
 
@@ -95,10 +98,7 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
     if (resumed !== null) {
       void (async () => {
         try {
-          const scanned = await scanParquetBatch(resumed.batchId, resumed.columns ?? undefined);
-          if (!mountedRef.current) return;
-          setScan(scanned);
-          setColumns(resumed.columns ?? scanned.mapping);
+          // A running job holds the batch, so it is watched before the batch is scanned again.
           const found = resumed.jobId === null ? null : await getParquetBatchJob(resumed.jobId).catch((reason: unknown) => {
             // A job the backend no longer lists leaves the batch as it was.
             if (reason instanceof LocalDataApiError && reason.code === "job_not_found") return null;
@@ -106,11 +106,19 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
           });
           if (!mountedRef.current) return;
           if (found === null) {
-            update({ jobId: null, reported: true });
+            if (resumed.jobId !== null) update({ jobId: null, reported: true });
+          } else if (finished(found)) {
+            setJob(found);
           } else {
             setBusy("importing");
             await watch(found);
+            if (!mountedRef.current) return;
+            setBusy("scanning");
           }
+          const scanned = await scanParquetBatch(resumed.batchId, resumed.columns ?? undefined);
+          if (!mountedRef.current) return;
+          setScan(scanned);
+          setColumns(resumed.columns ?? scanned.mapping);
         } catch (reason) {
           if (!mountedRef.current) return;
           // An expired batch is gone from the backend; the form starts over.
@@ -313,6 +321,7 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
               : t("local.batch.chooseColumns")}
             {scan.rows_without_symbol ? ` ${t("local.batch.noSymbol", { count: formatResearchRows(scan.rows_without_symbol) })}` : ""}
           </p>
+          {scan.mapping_error && symbols === null && <InlineAlert tone="warning">{scan.mapping_error}</InlineAlert>}
           <div className="research-import-grid">
             {LOCAL_PARQUET_COLUMN_ROLES.map((role) => (
               <Field key={role} label={role} required={REQUIRED_ROLES.has(role)}>
@@ -420,9 +429,14 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
             created: summary.created, revised: summary.revised, unchanged: summary.unchanged, empty: summary.empty, failed: summary.failed,
           })}</span>
           {summary.failures.length > 0 && (
-            <ul className="local-analysis-csv-rejected">
-              {summary.failures.slice(0, 20).map((failure) => <li key={failure.symbol}>{failure.symbol}: {failure.message}</li>)}
-            </ul>
+            <Disclosure summary={t("local.batch.failures", { count: summary.failed })}>
+              <ul className="local-analysis-csv-rejected" data-testid="research-parquet-batch-failures">
+                {summary.failures.map((failure) => <li key={failure.symbol}>{failure.symbol}: {failure.message}</li>)}
+              </ul>
+              {summary.failed > summary.failures.length && (
+                <p className="research-import-note">{t("local.batch.failuresTruncated", { shown: summary.failures.length })}</p>
+              )}
+            </Disclosure>
           )}
         </InlineAlert>
       )}

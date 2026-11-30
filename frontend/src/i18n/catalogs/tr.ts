@@ -2263,6 +2263,8 @@ export const tr = {
   "local.batch.progress": "Semboller: {done} / {count}",
   "local.batch.cancelled": "Durduruldu. Tamamlanan semboller: {count}",
   "local.batch.result": "Yeni {created} · yeni revizyon {revised} · değişmeyen {unchanged} · aralıkta satır yok {empty} · başarısız {failed}",
+  "local.batch.failures": "Başarısız semboller ({count})",
+  "local.batch.failuresTruncated": "Yalnızca ilk {shown} tanesi listelenir.",
   "local.batch.kept": "Dosyalar başka bir içe aktarma için yüklü kalır.",
   "local.batch.discard": "Dosyaları at",
   "local.csvRow": "Satır {row}: {reason}",

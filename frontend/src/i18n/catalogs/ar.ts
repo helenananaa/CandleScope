@@ -2262,6 +2262,8 @@ export const ar = {
   "local.batch.progress": "الرموز: {done} / {count}",
   "local.batch.cancelled": "توقف. الرموز المكتملة: {count}",
   "local.batch.result": "جديدة {created} · مراجعات جديدة {revised} · دون تغيير {unchanged} · بلا صفوف في النطاق {empty} · فشلت {failed}",
+  "local.batch.failures": "الرموز التي فشلت ({count})",
+  "local.batch.failuresTruncated": "تُعرض أول {shown} فقط.",
   "local.batch.kept": "تبقى الملفات مرفوعة لاستيراد آخر.",
   "local.batch.discard": "تجاهل الملفات",
   "local.csvRow": "صف {row}: {reason}",

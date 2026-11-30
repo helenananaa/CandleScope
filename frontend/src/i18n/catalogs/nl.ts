@@ -2262,6 +2262,8 @@ export const nl = {
   "local.batch.progress": "Symbolen: {done} / {count}",
   "local.batch.cancelled": "Gestopt. Klaar met symbolen: {count}",
   "local.batch.result": "Nieuw {created} · nieuwe revisie {revised} · ongewijzigd {unchanged} · geen rijen in periode {empty} · mislukt {failed}",
+  "local.batch.failures": "Mislukte symbolen ({count})",
+  "local.batch.failuresTruncated": "Alleen de eerste {shown} staan in de lijst.",
   "local.batch.kept": "De bestanden blijven geüpload voor een volgende import.",
   "local.batch.discard": "Bestanden verwijderen",
   "local.csvRow": "Rij {row}: {reason}",
