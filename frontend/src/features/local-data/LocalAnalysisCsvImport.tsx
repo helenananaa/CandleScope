@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Button, Disclosure, Field, FileDrop, InlineAlert, Select } from "../../components/ui/index.js";
 import { useControlCommands } from "../app-control/useControlCommands.js";
 import { command } from "../app-control/commandRegistry.js";
-import { choice, empty, nullable, object, text } from "../app-control/commandSchema.js";
+import { choice, empty, nullable, object, optional, text } from "../app-control/commandSchema.js";
 import { readControlFile } from "../app-control/controlFiles.js";
 import { t, type MessageKey } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
@@ -174,7 +174,7 @@ export default function LocalAnalysisCsvImport({
       // A large file can reject many rows; the snapshot carries the count and the first ones.
       report: report === null ? null : { ...report, rejected: report.rejected.slice(0, 50), rejectedCount: report.rejected.length }, storageError }), commands: [
       command("load", "Load a staged CSV using the existing size, encoding and parser checks.", object({ fileRef: text(96) }), async ({ fileRef }) => loadFile(await readControlFile(fileRef)), { available: () => !busy }),
-      command("mapping", "Edit known event column mapping and alignment options.", object({ mapping: object({ time: nullable(text(128)), symbol: nullable(text(128)), price: nullable(text(128)), kind: nullable(text(128)), label: nullable(text(128)), note: nullable(text(128)), color: nullable(text(128)) }), timestampUnit: choice(["auto", "s", "ms", "iso"]), resolutionMode: choice(["exact", "containing"]), defaultKind: choice(LOCAL_ANALYSIS_EVENT_KINDS) }), (input) => { setMapping(input.mapping); setTimestampUnit(input.timestampUnit); setResolutionMode(input.resolutionMode); setDefaultKind(input.defaultKind); }, { available: () => !busy && !!loaded }),
+      command("mapping", "Edit known event column mapping and alignment options.", object({ mapping: object({ time: nullable(text(128)), symbol: optional(nullable(text(128))), price: nullable(text(128)), kind: nullable(text(128)), label: nullable(text(128)), note: nullable(text(128)), color: nullable(text(128)) }), timestampUnit: choice(["auto", "s", "ms", "iso"]), resolutionMode: choice(["exact", "containing"]), defaultKind: choice(LOCAL_ANALYSIS_EVENT_KINDS) }), (input) => { setMapping({ ...input.mapping, symbol: input.mapping.symbol ?? null }); setTimestampUnit(input.timestampUnit); setResolutionMode(input.resolutionMode); setDefaultKind(input.defaultKind); }, { available: () => !busy && !!loaded }),
       command("import", "Resolve each event time against the named data epoch and import with the existing hash-based deduplication.", empty, () => importEvents(), { available: () => !busy && !!loaded && !storageError }),
     ] }));
   return (

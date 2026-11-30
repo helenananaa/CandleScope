@@ -2240,7 +2240,7 @@ export const es = {
   "local.csvImportBtn": "Validar e importar",
   "local.csvImported": "Importados {count}",
   "local.csvSkipped": "Duplicados omitidos {skipped} · rechazados {rejected}",
-  "local.csvSymbolHint": "Solo se importan las filas de {symbol}. No importan mayúsculas ni separadores, y en las acciones A la bolsa puede ir antes o después del código.",
+  "local.csvSymbolHint": "Solo se importan las filas de {symbol}. No importan las mayúsculas, y en las acciones A la bolsa puede ir antes o después del código, con o sin separador; los demás símbolos deben escribirse igual que en el conjunto de datos.",
   "local.csvOtherSymbols": "{count} filas de otros símbolos",
   "local.csvRow": "Fila {row}: {reason}",
   "local.csvCount": "{count} filas · SHA-256 {hash}",

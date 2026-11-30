@@ -2233,7 +2233,7 @@ export const hi = {
   "local.csvImportBtn": "सत्यापित करें और आयात करें",
   "local.csvImported": "{count} आयात",
   "local.csvSkipped": "डुप्लिकेट छोड़े {skipped} · अस्वीकृत {rejected}",
-  "local.csvSymbolHint": "केवल {symbol} की पंक्तियाँ आयात होती हैं। बड़े-छोटे अक्षर और विभाजक मायने नहीं रखते, और A-शेयर कोड में एक्सचेंज आगे या पीछे लिखा जा सकता है।",
+  "local.csvSymbolHint": "केवल {symbol} की पंक्तियाँ आयात होती हैं। बड़े-छोटे अक्षर मायने नहीं रखते, और A-शेयर कोड में एक्सचेंज आगे या पीछे, विभाजक के साथ या बिना लिखा जा सकता है; अन्य सिंबल ठीक डेटासेट जैसे लिखने होंगे।",
   "local.csvOtherSymbols": "अन्य सिंबल की {count} पंक्तियाँ",
   "local.csvRow": "पंक्ति {row}: {reason}",
   "local.csvCount": "{count} पंक्तियाँ · SHA-256 {hash}",

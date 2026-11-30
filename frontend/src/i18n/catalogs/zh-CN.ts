@@ -2837,7 +2837,7 @@ export const zhCN = {
   "local.csvImportBtn": "校验并导入",
   "local.csvImported": "已导入 {count} 条",
   "local.csvSkipped": "重复跳过 {skipped} 条 · 拒绝 {rejected} 条",
-  "local.csvSymbolHint": "只导入 {symbol} 的行。不区分大小写、忽略分隔符，A 股代码的交易所写在前后都行。",
+  "local.csvSymbolHint": "只导入 {symbol} 的行。不区分大小写；A 股代码的交易所写在前后都行，可带分隔符；其他品种要和数据集的写法完全一致。",
   "local.csvOtherSymbols": "其他品种 {count} 行",
   "local.csvRow": "第 {row} 行：{reason}",
   "local.csvCount": "{count} 条 · 校验值 {hash}",

@@ -2233,7 +2233,7 @@ export const he = {
   "local.csvImportBtn": "אימות וייבוא",
   "local.csvImported": "יובאו {count}",
   "local.csvSkipped": "דולגו כפילויות {skipped} · נדחו {rejected}",
-  "local.csvSymbolHint": "רק שורות של {symbol} מיובאות. אותיות גדולות וקטנות ומפרידים לא משנים, ובמניות A הבורסה יכולה להופיע לפני הקוד או אחריו.",
+  "local.csvSymbolHint": "רק שורות של {symbol} מיובאות. אותיות גדולות וקטנות לא משנות, ובמניות A הבורסה יכולה להופיע לפני הקוד או אחריו, עם מפריד או בלי; סימולים אחרים חייבים להיכתב בדיוק כמו במערך הנתונים.",
   "local.csvOtherSymbols": "{count} שורות של סימולים אחרים",
   "local.csvRow": "שורה {row}: {reason}",
   "local.csvCount": "{count} שורות · SHA-256 {hash}",

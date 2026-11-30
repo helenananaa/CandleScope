@@ -2234,7 +2234,7 @@ export const tr = {
   "local.csvImportBtn": "Doğrula ve içe aktar",
   "local.csvImported": "{count} içe aktarıldı",
   "local.csvSkipped": "Yinelenenler atlandı {skipped} · reddedilen {rejected}",
-  "local.csvSymbolHint": "Yalnızca {symbol} satırları içe aktarılır. Büyük-küçük harf ve ayırıcılar önemsizdir; A hisselerinde borsa kodun önünde ya da arkasında olabilir.",
+  "local.csvSymbolHint": "Yalnızca {symbol} satırları içe aktarılır. Büyük-küçük harf önemsizdir; A hisselerinde borsa kodun önünde ya da arkasında, ayırıcıyla ya da ayırıcısız olabilir. Diğer semboller veri kümesindeki gibi yazılmalıdır.",
   "local.csvOtherSymbols": "Diğer sembollere ait {count} satır",
   "local.csvRow": "Satır {row}: {reason}",
   "local.csvCount": "{count} satır · SHA-256 {hash}",

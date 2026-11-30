@@ -2233,7 +2233,7 @@ export const th = {
   "local.csvImportBtn": "ตรวจแล้วนำเข้า",
   "local.csvImported": "นำเข้า {count}",
   "local.csvSkipped": "ข้ามซ้ำ {skipped} · ปฏิเสธ {rejected}",
-  "local.csvSymbolHint": "นำเข้าเฉพาะแถวของ {symbol} ไม่สนตัวพิมพ์เล็กใหญ่และตัวคั่น และหุ้น A จะเขียนตลาดไว้หน้าหรือหลังรหัสก็ได้",
+  "local.csvSymbolHint": "นำเข้าเฉพาะแถวของ {symbol} ไม่สนตัวพิมพ์เล็กใหญ่ หุ้น A จะเขียนตลาดไว้หน้าหรือหลังรหัส มีหรือไม่มีตัวคั่นก็ได้ สัญลักษณ์อื่นต้องเขียนเหมือนในชุดข้อมูลทุกตัวอักษร",
   "local.csvOtherSymbols": "แถวของสัญลักษณ์อื่น {count} แถว",
   "local.csvRow": "แถว {row}: {reason}",
   "local.csvCount": "{count} แถว · SHA-256 {hash}",

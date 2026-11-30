@@ -2549,7 +2549,7 @@ export const ja = {
   "local.csvImportBtn": "検証してインポート",
   "local.csvImported": "{count} 件をインポート済み",
   "local.csvSkipped": "重複スキップ {skipped} · 拒否 {rejected}",
-  "local.csvSymbolHint": "{symbol} の行だけを取り込みます。大文字小文字と区切り記号は無視し、A 株コードの取引所は前後どちらに書いても構いません。",
+  "local.csvSymbolHint": "{symbol} の行だけを取り込みます。大文字小文字は区別しません。A 株コードは取引所を前後どちらに書いても、区切り記号があっても構いません。その他の銘柄はデータセットと同じ表記にしてください。",
   "local.csvOtherSymbols": "他の銘柄 {count} 行",
   "local.csvRow": "{row} 行目: {reason}",
   "local.csvCount": "{count} 行 · SHA-256 {hash}",

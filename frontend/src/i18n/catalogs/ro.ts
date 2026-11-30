@@ -2233,7 +2233,7 @@ export const ro = {
   "local.csvImportBtn": "Validează și importă",
   "local.csvImported": "Importate {count}",
   "local.csvSkipped": "Duplicate omise {skipped} · respinse {rejected}",
-  "local.csvSymbolHint": "Se importă doar rândurile pentru {symbol}. Majusculele și separatorii nu contează, iar la acțiunile A bursa poate sta înainte sau după cod.",
+  "local.csvSymbolHint": "Se importă doar rândurile pentru {symbol}. Majusculele nu contează, iar la acțiunile A bursa poate sta înainte sau după cod, cu sau fără separator; celelalte simboluri trebuie scrise exact ca în setul de date.",
   "local.csvOtherSymbols": "{count} rânduri pentru alte simboluri",
   "local.csvRow": "Rând {row}: {reason}",
   "local.csvCount": "{count} rânduri · SHA-256 {hash}",

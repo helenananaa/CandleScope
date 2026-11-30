@@ -2233,7 +2233,7 @@ export const ptPT = {
   "local.csvImportBtn": "Validar e importar",
   "local.csvImported": "Importados {count}",
   "local.csvSkipped": "Duplicados omitidos {skipped} · rejeitados {rejected}",
-  "local.csvSymbolHint": "Só são importadas as linhas de {symbol}. Maiúsculas e separadores não contam, e nas ações A a bolsa pode vir antes ou depois do código.",
+  "local.csvSymbolHint": "Só são importadas as linhas de {symbol}. Maiúsculas não contam, e nas ações A a bolsa pode vir antes ou depois do código, com ou sem separador; os outros símbolos têm de ser escritos exatamente como no conjunto de dados.",
   "local.csvOtherSymbols": "{count} linhas de outros símbolos",
   "local.csvRow": "Linha {row}: {reason}",
   "local.csvCount": "{count} linhas · SHA-256 {hash}",

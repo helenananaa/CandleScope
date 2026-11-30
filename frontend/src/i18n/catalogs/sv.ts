@@ -2233,7 +2233,7 @@ export const sv = {
   "local.csvImportBtn": "Validera och importera",
   "local.csvImported": "Importerade {count}",
   "local.csvSkipped": "Hoppar över dubbletter {skipped} · avvisade {rejected}",
-  "local.csvSymbolHint": "Bara rader för {symbol} importeras. Versaler och avgränsare spelar ingen roll, och för A-aktier får börsen stå före eller efter koden.",
+  "local.csvSymbolHint": "Bara rader för {symbol} importeras. Versaler spelar ingen roll, och för A-aktier får börsen stå före eller efter koden, med eller utan avgränsare; andra symboler måste skrivas exakt som i datasetet.",
   "local.csvOtherSymbols": "{count} rader för andra symboler",
   "local.csvRow": "Rad {row}: {reason}",
   "local.csvCount": "{count} rader · SHA-256 {hash}",

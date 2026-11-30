@@ -134,11 +134,11 @@ test("a mapped column must be in the file", () => {
 });
 
 test("rows for one dataset are resolved in backend-sized batches, not refused before matching", () => {
-  const rows = Array.from({ length: 12_001 }, (_, index) => `A,${1_704_067_200 + index}`);
+  const rows = Array.from({ length: 100_001 }, (_, index) => `A,${1_704_067_200 + index}`);
   const document = parseEventCsvText(`symbol,time\n${rows.join("\n")}\nB,1704067200\n`);
   const prepared = prepareEventCsv(document, suggestEventCsvMapping(document.headers), "auto", "note", "A");
-  assert.equal(prepared.accepted.length, 12_001);
-  assert.deepEqual(eventResolveBatches(prepared.accepted).map((batch) => batch.length), [5_000, 5_000, 2_001]);
+  assert.equal(prepared.accepted.length, 100_001);
+  assert.deepEqual(eventResolveBatches(prepared.accepted).map((batch) => batch.length), [50_000, 50_000, 1]);
 });
 
 test("a code column is not guessed as the symbol", () => {

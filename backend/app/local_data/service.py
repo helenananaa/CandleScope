@@ -69,6 +69,8 @@ IMPORT_CALENDARS: Mapping[str, Mapping[str, Any]] = {
     CN_A_SHARE_DAILY_CALENDAR_ID: {"intervals": ("1d",), "market": "CN_A_SHARE"},
 }
 
+# Event times resolved per request; each request checks the revision's payload hash once.
+MAX_EVENT_TIME_BATCH = 50_000
 ProgressCallback = Callable[[str, int, int | None], None]
 CancellationCheck = Callable[[], bool]
 
@@ -2375,8 +2377,8 @@ class LocalDatasetService:
         manifest, revision_dir = self._validated_revision_dir(dataset_id, data_epoch)
         if mode not in {"exact", "containing"}:
             raise LocalDatasetError("Event time mode must be exact or containing")
-        if not times_ms or len(times_ms) > 5_000:
-            raise LocalDatasetError("Event time batch must contain 1 to 5000 rows")
+        if not times_ms or len(times_ms) > MAX_EVENT_TIME_BATCH:
+            raise LocalDatasetError(f"Event time batch must contain 1 to {MAX_EVENT_TIME_BATCH} rows")
         if any(
             not isinstance(value, int) or isinstance(value, bool) or value <= 0
             for value in times_ms

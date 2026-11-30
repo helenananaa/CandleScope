@@ -2234,7 +2234,7 @@ export const de = {
   "local.csvImportBtn": "Prüfen und importieren",
   "local.csvImported": "{count} importiert",
   "local.csvSkipped": "Duplikate übersprungen {skipped} · abgelehnt {rejected}",
-  "local.csvSymbolHint": "Nur Zeilen für {symbol} werden importiert. Groß- und Kleinschreibung sowie Trennzeichen spielen keine Rolle, und bei A-Aktien darf die Börse vor oder nach dem Code stehen.",
+  "local.csvSymbolHint": "Nur Zeilen für {symbol} werden importiert. Groß- und Kleinschreibung spielt keine Rolle, und bei A-Aktien darf die Börse vor oder nach dem Code stehen, mit oder ohne Trennzeichen; andere Symbole müssen genau wie im Datensatz geschrieben sein.",
   "local.csvOtherSymbols": "{count} Zeilen für andere Symbole",
   "local.csvRow": "Zeile {row}: {reason}",
   "local.csvCount": "{count} Zeilen · SHA-256 {hash}",

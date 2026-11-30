@@ -2233,7 +2233,7 @@ export const ar = {
   "local.csvImportBtn": "التحقق والاستيراد",
   "local.csvImported": "استُورد {count}",
   "local.csvSkipped": "تُخطّيت المكررات {skipped} · رُفض {rejected}",
-  "local.csvSymbolHint": "تُستورد صفوف {symbol} فقط. لا يهم حجم الأحرف ولا الفواصل، ويمكن كتابة البورصة قبل رمز السهم A أو بعده.",
+  "local.csvSymbolHint": "تُستورد صفوف {symbol} فقط. لا يهم حجم الأحرف، ويمكن كتابة البورصة قبل رمز السهم A أو بعده، بفاصل أو بدونه؛ أما الرموز الأخرى فيجب كتابتها تمامًا كما في مجموعة البيانات.",
   "local.csvOtherSymbols": "{count} صفًا لرموز أخرى",
   "local.csvRow": "صف {row}: {reason}",
   "local.csvCount": "{count} صفوف · SHA-256 {hash}",

@@ -2234,7 +2234,7 @@ export const pl = {
   "local.csvImportBtn": "Zweryfikuj i importuj",
   "local.csvImported": "Zaimportowano {count}",
   "local.csvSkipped": "Pominięto duplikaty {skipped} · odrzucono {rejected}",
-  "local.csvSymbolHint": "Importowane są tylko wiersze dla {symbol}. Wielkość liter i separatory nie mają znaczenia, a giełda akcji A może stać przed kodem lub po nim.",
+  "local.csvSymbolHint": "Importowane są tylko wiersze dla {symbol}. Wielkość liter nie ma znaczenia, a giełda akcji A może stać przed kodem lub po nim, z separatorem lub bez; inne symbole muszą być zapisane dokładnie jak w zbiorze danych.",
   "local.csvOtherSymbols": "{count} wierszy innych symboli",
   "local.csvRow": "Wiersz {row}: {reason}",
   "local.csvCount": "{count} wierszy · SHA-256 {hash}",

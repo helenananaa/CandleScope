@@ -2234,7 +2234,7 @@ export const ru = {
   "local.csvImportBtn": "Проверить и импортировать",
   "local.csvImported": "Импортировано {count}",
   "local.csvSkipped": "Пропущено дубликатов {skipped} · отклонено {rejected}",
-  "local.csvSymbolHint": "Импортируются только строки для {symbol}. Регистр и разделители не важны, а биржу акций A можно указать до или после кода.",
+  "local.csvSymbolHint": "Импортируются только строки для {symbol}. Регистр не важен, а биржу акций A можно указать до или после кода, с разделителем или без; остальные символы нужно писать точно как в наборе данных.",
   "local.csvOtherSymbols": "Строк других символов: {count}",
   "local.csvRow": "Строка {row}: {reason}",
   "local.csvCount": "{count} строк · SHA-256 {hash}",

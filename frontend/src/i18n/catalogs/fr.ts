@@ -2234,7 +2234,7 @@ export const fr = {
   "local.csvImportBtn": "Valider et importer",
   "local.csvImported": "Importé {count}",
   "local.csvSkipped": "Doublons ignorés {skipped} · rejetés {rejected}",
-  "local.csvSymbolHint": "Seules les lignes de {symbol} sont importées. La casse et les séparateurs sont ignorés, et la place de la bourse (avant ou après le code d’une action A) aussi.",
+  "local.csvSymbolHint": "Seules les lignes de {symbol} sont importées. La casse est ignorée, et pour une action A la bourse peut figurer avant ou après le code, avec ou sans séparateur ; les autres symboles doivent s’écrire exactement comme dans le jeu de données.",
   "local.csvOtherSymbols": "{count} lignes d’autres symboles",
   "local.csvRow": "Ligne {row} : {reason}",
   "local.csvCount": "{count} lignes · SHA-256 {hash}",

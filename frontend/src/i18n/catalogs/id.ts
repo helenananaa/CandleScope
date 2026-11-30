@@ -2234,7 +2234,7 @@ export const id = {
   "local.csvImportBtn": "Validasi dan impor",
   "local.csvImported": "Diimpor {count}",
   "local.csvSkipped": "Duplikat dilewati {skipped} · ditolak {rejected}",
-  "local.csvSymbolHint": "Hanya baris untuk {symbol} yang diimpor. Huruf besar-kecil dan pemisah diabaikan, dan bursa saham A boleh ditulis sebelum atau sesudah kode.",
+  "local.csvSymbolHint": "Hanya baris untuk {symbol} yang diimpor. Huruf besar-kecil diabaikan, dan bursa saham A boleh ditulis sebelum atau sesudah kode, dengan atau tanpa pemisah; simbol lain harus ditulis persis seperti di dataset.",
   "local.csvOtherSymbols": "{count} baris untuk simbol lain",
   "local.csvRow": "Baris {row}: {reason}",
   "local.csvCount": "{count} baris · SHA-256 {hash}",

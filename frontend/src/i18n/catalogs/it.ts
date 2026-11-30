@@ -2234,7 +2234,7 @@ export const it = {
   "local.csvImportBtn": "Valida e importa",
   "local.csvImported": "Importati {count}",
   "local.csvSkipped": "Duplicati saltati {skipped} · rifiutati {rejected}",
-  "local.csvSymbolHint": "Vengono importate solo le righe di {symbol}. Maiuscole e separatori non contano, e per le azioni A la borsa può stare prima o dopo il codice.",
+  "local.csvSymbolHint": "Vengono importate solo le righe di {symbol}. Le maiuscole non contano, e per le azioni A la borsa può stare prima o dopo il codice, con o senza separatore; gli altri simboli vanno scritti esattamente come nel dataset.",
   "local.csvOtherSymbols": "{count} righe di altri simboli",
   "local.csvRow": "Riga {row}: {reason}",
   "local.csvCount": "{count} righe · SHA-256 {hash}",

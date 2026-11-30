@@ -2233,7 +2233,7 @@ export const hu = {
   "local.csvImportBtn": "Ellenőrzés és importálás",
   "local.csvImported": "Importálva {count}",
   "local.csvSkipped": "Kihagyott duplikátumok {skipped} · elutasítva {rejected}",
-  "local.csvSymbolHint": "Csak a(z) {symbol} sorai kerülnek importálásra. A kis- és nagybetű, valamint az elválasztók nem számítanak, és A-részvényeknél a tőzsde a kód előtt vagy után is állhat.",
+  "local.csvSymbolHint": "Csak a(z) {symbol} sorai kerülnek importálásra. A kis- és nagybetű nem számít, A-részvényeknél a tőzsde a kód előtt vagy után is állhat, elválasztóval vagy anélkül; más szimbólumokat pontosan úgy kell írni, mint az adatkészletben.",
   "local.csvOtherSymbols": "{count} sor más szimbólumokhoz",
   "local.csvRow": "{row}. sor: {reason}",
   "local.csvCount": "{count} sor · SHA-256 {hash}",

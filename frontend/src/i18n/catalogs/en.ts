@@ -2559,7 +2559,7 @@ export const en = {
   "local.csvImportBtn": "Validate and import",
   "local.csvImported": "Imported {count}",
   "local.csvSkipped": "Skipped duplicates {skipped} · rejected {rejected}",
-  "local.csvSymbolHint": "Only rows for {symbol} are imported. Case and separators don't matter, and an A-share code may put its exchange first or last.",
+  "local.csvSymbolHint": "Only rows for {symbol} are imported. Case doesn't matter, and an A-share code may put its exchange first or last, with or without a separator; other symbols must be written exactly as the dataset's.",
   "local.csvOtherSymbols": "{count} rows for other symbols",
   "local.csvRow": "Row {row}: {reason}",
   "local.csvCount": "{count} rows · fingerprint {hash}",

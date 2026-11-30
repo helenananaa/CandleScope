@@ -2279,7 +2279,7 @@ export const zhTW = {
   "local.csvImportBtn": "校驗並匯入",
   "local.csvImported": "已匯入 {count} 條",
   "local.csvSkipped": "重複跳過 {skipped} 條 · 拒絕 {rejected} 條",
-  "local.csvSymbolHint": "只匯入 {symbol} 的行。不區分大小寫、忽略分隔符，A 股代碼的交易所寫在前後都行。",
+  "local.csvSymbolHint": "只匯入 {symbol} 的行。不區分大小寫；A 股代碼的交易所寫在前後都行，可帶分隔符；其他品種要和資料集的寫法完全一致。",
   "local.csvOtherSymbols": "其他品種 {count} 行",
   "local.csvRow": "第 {row} 行：{reason}",
   "local.csvCount": "{count} 條 · 校驗值 {hash}",

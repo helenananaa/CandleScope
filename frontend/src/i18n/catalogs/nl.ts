@@ -2233,7 +2233,7 @@ export const nl = {
   "local.csvImportBtn": "Valideren en importeren",
   "local.csvImported": "{count} geïmporteerd",
   "local.csvSkipped": "Duplicaten overgeslagen {skipped} · geweigerd {rejected}",
-  "local.csvSymbolHint": "Alleen rijen voor {symbol} worden geïmporteerd. Hoofdletters en scheidingstekens tellen niet, en bij A-aandelen mag de beurs voor of na de code staan.",
+  "local.csvSymbolHint": "Alleen rijen voor {symbol} worden geïmporteerd. Hoofdletters tellen niet, en bij A-aandelen mag de beurs voor of na de code staan, met of zonder scheidingsteken; andere symbolen moeten precies zo geschreven zijn als in de dataset.",
   "local.csvOtherSymbols": "{count} rijen voor andere symbolen",
   "local.csvRow": "Rij {row}: {reason}",
   "local.csvCount": "{count} rijen · SHA-256 {hash}",

@@ -2234,7 +2234,7 @@ export const vi = {
   "local.csvImportBtn": "Xác thực và nhập",
   "local.csvImported": "Đã nhập {count}",
   "local.csvSkipped": "Bỏ qua trùng {skipped} · từ chối {rejected}",
-  "local.csvSymbolHint": "Chỉ nhập các dòng của {symbol}. Không phân biệt hoa thường và bỏ qua dấu phân cách; với cổ phiếu A, sàn có thể viết trước hoặc sau mã.",
+  "local.csvSymbolHint": "Chỉ nhập các dòng của {symbol}. Không phân biệt hoa thường; với cổ phiếu A, sàn có thể viết trước hoặc sau mã, có hay không có dấu phân cách; các mã khác phải viết đúng như trong bộ dữ liệu.",
   "local.csvOtherSymbols": "{count} dòng của mã khác",
   "local.csvRow": "Hàng {row}: {reason}",
   "local.csvCount": "{count} hàng · SHA-256 {hash}",

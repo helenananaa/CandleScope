@@ -8,8 +8,8 @@ import {
 export const MAX_EVENT_CSV_BYTES = 16 * 1024 * 1024;
 /** A file may hold events for many symbols; the event store limits how many one dataset keeps. */
 export const MAX_EVENT_CSV_ROWS = 200_000;
-/** The backend resolves at most this many event times per request. */
-const RESOLVE_BATCH_ROWS = 5_000;
+/** The backend resolves at most this many event times per request (each request checks the revision once). */
+const RESOLVE_BATCH_ROWS = 50_000;
 const PREVIEW_ROWS = 3;
 
 export type EventCsvTimestampUnit = "auto" | "s" | "ms" | "iso";

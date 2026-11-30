@@ -2233,7 +2233,7 @@ export const uk = {
   "local.csvImportBtn": "Перевірити й імпортувати",
   "local.csvImported": "Імпортовано {count}",
   "local.csvSkipped": "Пропущено дублікатів {skipped} · відхилено {rejected}",
-  "local.csvSymbolHint": "Імпортуються лише рядки для {symbol}. Регістр і роздільники не важливі, а біржу акцій A можна вказати до або після коду.",
+  "local.csvSymbolHint": "Імпортуються лише рядки для {symbol}. Регістр не важливий, а біржу акцій A можна вказати до або після коду, з роздільником чи без; інші символи треба писати точно як у наборі даних.",
   "local.csvOtherSymbols": "Рядків інших символів: {count}",
   "local.csvRow": "Рядок {row}: {reason}",
   "local.csvCount": "{count} рядків · SHA-256 {hash}",

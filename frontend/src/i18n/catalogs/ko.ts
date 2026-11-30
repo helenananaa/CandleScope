@@ -2815,7 +2815,7 @@ export const ko = {
   "local.csvImportBtn": "검증 후 가져오기",
   "local.csvImported": "{count}건 가져옴",
   "local.csvSkipped": "중복 건너뜀 {skipped}건 · 거부 {rejected}건",
-  "local.csvSymbolHint": "{symbol}의 행만 가져옵니다. 대소문자와 구분 기호는 무시하며, A주 코드의 거래소는 앞뒤 어디에 써도 됩니다.",
+  "local.csvSymbolHint": "{symbol}의 행만 가져옵니다. 대소문자는 구분하지 않으며, A주 코드는 거래소를 앞뒤 어디에 써도 되고 구분 기호가 있어도 됩니다. 다른 종목은 데이터셋과 똑같이 써야 합니다.",
   "local.csvOtherSymbols": "다른 종목 {count}행",
   "local.csvRow": "{row}행: {reason}",
   "local.csvCount": "{count}행 · SHA-256 {hash}",

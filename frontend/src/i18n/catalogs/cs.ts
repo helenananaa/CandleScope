@@ -2233,7 +2233,7 @@ export const cs = {
   "local.csvImportBtn": "Ověřit a importovat",
   "local.csvImported": "Importováno {count}",
   "local.csvSkipped": "Přeskočeny duplicity {skipped} · odmítnuto {rejected}",
-  "local.csvSymbolHint": "Importují se jen řádky pro {symbol}. Na velikosti písmen a oddělovačích nezáleží a burza u akcií A může stát před kódem i za ním.",
+  "local.csvSymbolHint": "Importují se jen řádky pro {symbol}. Na velikosti písmen nezáleží a burza u akcií A může stát před kódem i za ním, s oddělovačem i bez; ostatní symboly musí být zapsané přesně jako v datové sadě.",
   "local.csvOtherSymbols": "{count} řádků jiných symbolů",
   "local.csvRow": "Řádek {row}: {reason}",
   "local.csvCount": "{count} řádků · SHA-256 {hash}",
