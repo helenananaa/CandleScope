@@ -3782,7 +3782,7 @@ export const hi = {
   "dataSources.plugins.removeTitle": "{source} के लिए {field} हटाएँ?",
   "dataSources.plugins.removeMessage": "कुंजी इस कंप्यूटर के पासवर्ड भंडार से हटा दी जाएगी। जब तक आप इसे फिर से नहीं जोड़ते, {source} डेटा लोड नहीं कर पाएगा।",
   "dataSources.plugins.removeMessageUnused": "कुंजी इस कंप्यूटर के पासवर्ड भंडार से हटा दी जाएगी।",
-  "dataSources.error.pluginValueInvalid": "यह कुंजी जैसी नहीं लगती: बिना स्पेस के 8–1,024 अक्षर इस्तेमाल करें।",
+  "dataSources.error.pluginValueInvalid": "यह कुंजी जैसी नहीं लगती: बिना स्पेस, \" या \\ के 8–1,024 अक्षर इस्तेमाल करें।",
   "chartTester.run.queued": "कतार में",
   "chartTester.run.running": "चल रहा है",
   "chartTester.stopObserving": "प्रतीक्षा रोकें",

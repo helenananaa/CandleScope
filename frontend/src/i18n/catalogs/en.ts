@@ -4147,7 +4147,7 @@ export const en = {
   "dataSources.plugins.removeTitle": "Remove {field} for {source}?",
   "dataSources.plugins.removeMessage": "The key is deleted from this computer's password store. {source} can't load data until you add it again.",
   "dataSources.plugins.removeMessageUnused": "The key is deleted from this computer's password store.",
-  "dataSources.error.pluginValueInvalid": "That doesn't look like a key: use 8–1,024 characters with no spaces.",
+  "dataSources.error.pluginValueInvalid": "That doesn't look like a key: use 8–1,024 characters without spaces, \" or \\.",
   "chartTester.run.queued": "Queued",
   "chartTester.run.running": "Running",
   "chartTester.stopObserving": "Stop waiting",

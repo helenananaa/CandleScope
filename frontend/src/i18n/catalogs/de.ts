@@ -3782,7 +3782,7 @@ export const de = {
   "dataSources.plugins.removeTitle": "{field} für {source} entfernen?",
   "dataSources.plugins.removeMessage": "Der Schlüssel wird aus dem Passwortspeicher dieses Computers gelöscht. {source} lädt keine Daten, bis Sie ihn wieder hinzufügen.",
   "dataSources.plugins.removeMessageUnused": "Der Schlüssel wird aus dem Passwortspeicher dieses Computers gelöscht.",
-  "dataSources.error.pluginValueInvalid": "Das sieht nicht wie ein Schlüssel aus: 8–1.024 Zeichen ohne Leerzeichen.",
+  "dataSources.error.pluginValueInvalid": "Das sieht nicht wie ein Schlüssel aus: 8–1.024 Zeichen ohne Leerzeichen, \" oder \\.",
   "chartTester.run.queued": "In Warteschlange",
   "chartTester.run.running": "Läuft",
   "chartTester.stopObserving": "Warten beenden",

@@ -3782,7 +3782,7 @@ export const he = {
   "dataSources.plugins.removeTitle": "להסיר את {field} של {source}?",
   "dataSources.plugins.removeMessage": "המפתח יימחק ממאגר הסיסמאות של המחשב הזה. {source} לא יוכל לטעון נתונים עד שתוסיפו אותו שוב.",
   "dataSources.plugins.removeMessageUnused": "המפתח יימחק ממאגר הסיסמאות של המחשב הזה.",
-  "dataSources.error.pluginValueInvalid": "זה לא נראה כמו מפתח: השתמשו ב-8 עד 1,024 תווים בלי רווחים.",
+  "dataSources.error.pluginValueInvalid": "זה לא נראה כמו מפתח: השתמשו ב-8 עד 1,024 תווים בלי רווחים, \" או \\.",
   "chartTester.run.queued": "בתור",
   "chartTester.run.running": "רץ",
   "chartTester.stopObserving": "הפסקת המתנה",

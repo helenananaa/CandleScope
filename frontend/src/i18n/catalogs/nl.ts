@@ -3782,7 +3782,7 @@ export const nl = {
   "dataSources.plugins.removeTitle": "{field} voor {source} verwijderen?",
   "dataSources.plugins.removeMessage": "De sleutel wordt uit de wachtwoordopslag van deze computer verwijderd. {source} kan geen gegevens laden tot je hem opnieuw toevoegt.",
   "dataSources.plugins.removeMessageUnused": "De sleutel wordt uit de wachtwoordopslag van deze computer verwijderd.",
-  "dataSources.error.pluginValueInvalid": "Dat lijkt geen sleutel: gebruik 8–1.024 tekens zonder spaties.",
+  "dataSources.error.pluginValueInvalid": "Dat lijkt geen sleutel: gebruik 8–1.024 tekens zonder spaties, \" of \\.",
   "chartTester.run.queued": "In de wachtrij",
   "chartTester.run.running": "Bezig",
   "chartTester.stopObserving": "Wachten stoppen",

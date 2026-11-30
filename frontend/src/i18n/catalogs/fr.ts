@@ -3783,7 +3783,7 @@ export const fr = {
   "dataSources.plugins.removeTitle": "Supprimer {field} pour {source} ?",
   "dataSources.plugins.removeMessage": "La clé est supprimée du gestionnaire de mots de passe de cet ordinateur. {source} ne peut plus charger de données tant que vous ne l'ajoutez pas à nouveau.",
   "dataSources.plugins.removeMessageUnused": "La clé est supprimée du gestionnaire de mots de passe de cet ordinateur.",
-  "dataSources.error.pluginValueInvalid": "Cela ne ressemble pas à une clé : utilisez 8 à 1 024 caractères sans espace.",
+  "dataSources.error.pluginValueInvalid": "Cela ne ressemble pas à une clé : utilisez 8 à 1 024 caractères sans espace, \" ni \\.",
   "chartTester.run.queued": "En file",
   "chartTester.run.running": "En cours",
   "chartTester.stopObserving": "Arrêter d’attendre",

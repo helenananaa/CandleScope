@@ -3782,7 +3782,7 @@ export const id = {
   "dataSources.plugins.removeTitle": "Hapus {field} untuk {source}?",
   "dataSources.plugins.removeMessage": "Kunci dihapus dari penyimpanan kata sandi komputer ini. {source} tidak dapat memuat data sampai Anda menambahkannya lagi.",
   "dataSources.plugins.removeMessageUnused": "Kunci dihapus dari penyimpanan kata sandi komputer ini.",
-  "dataSources.error.pluginValueInvalid": "Itu tidak terlihat seperti kunci: gunakan 8–1.024 karakter tanpa spasi.",
+  "dataSources.error.pluginValueInvalid": "Itu tidak terlihat seperti kunci: gunakan 8–1.024 karakter tanpa spasi, \", atau \\.",
   "chartTester.run.queued": "Dalam antrean",
   "chartTester.run.running": "Berjalan",
   "chartTester.stopObserving": "Berhenti menunggu",

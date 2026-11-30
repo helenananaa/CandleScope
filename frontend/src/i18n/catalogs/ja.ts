@@ -4117,7 +4117,7 @@ export const ja = {
   "dataSources.plugins.removeTitle": "{source} の {field} を削除しますか？",
   "dataSources.plugins.removeMessage": "キーはこのコンピュータのパスワード保管場所から削除されます。再度追加するまで {source} はデータを読み込めません。",
   "dataSources.plugins.removeMessageUnused": "キーはこのコンピュータのパスワード保管場所から削除されます。",
-  "dataSources.error.pluginValueInvalid": "キーの形式ではありません。空白を含まない 8～1,024 文字にしてください。",
+  "dataSources.error.pluginValueInvalid": "キーの形式ではありません。空白、\"、\\ を含まない 8～1,024 文字にしてください。",
   "chartTester.run.queued": "キュー待ち",
   "chartTester.run.running": "実行中",
   "chartTester.stopObserving": "待機を停止",

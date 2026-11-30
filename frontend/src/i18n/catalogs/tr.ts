@@ -3782,7 +3782,7 @@ export const tr = {
   "dataSources.plugins.removeTitle": "{source} için {field} silinsin mi?",
   "dataSources.plugins.removeMessage": "Anahtar bu bilgisayarın parola deposundan silinir. Yeniden ekleyene kadar {source} veri yükleyemez.",
   "dataSources.plugins.removeMessageUnused": "Anahtar bu bilgisayarın parola deposundan silinir.",
-  "dataSources.error.pluginValueInvalid": "Bu bir anahtara benzemiyor: boşluksuz 8–1.024 karakter kullanın.",
+  "dataSources.error.pluginValueInvalid": "Bu bir anahtara benzemiyor: boşluk, \" ve \\ içermeyen 8–1.024 karakter kullanın.",
   "chartTester.run.queued": "Kuyrukta",
   "chartTester.run.running": "Çalışıyor",
   "chartTester.stopObserving": "Beklemeyi durdur",

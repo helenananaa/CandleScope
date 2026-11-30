@@ -3805,7 +3805,7 @@ export const zhHant = {
   "dataSources.plugins.removeTitle": "刪除 {source} 的 {field}？",
   "dataSources.plugins.removeMessage": "金鑰會從這台電腦的系統密碼庫中刪除。之後 {source} 無法載入資料，直到你再次新增。",
   "dataSources.plugins.removeMessageUnused": "金鑰會從這台電腦的系統密碼庫中刪除。",
-  "dataSources.error.pluginValueInvalid": "這不像是金鑰：應為 8–1,024 個字元，不含空格。",
+  "dataSources.error.pluginValueInvalid": "這不像是金鑰：應為 8–1,024 個字元，不含空格、\" 或 \\。",
   "chartTester.run.queued": "排隊中",
   "chartTester.run.running": "執行中",
   "chartTester.stopObserving": "停止等待",

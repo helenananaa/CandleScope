@@ -3782,7 +3782,7 @@ export const th = {
   "dataSources.plugins.removeTitle": "ลบ {field} ของ {source} หรือไม่",
   "dataSources.plugins.removeMessage": "คีย์จะถูกลบออกจากที่เก็บรหัสผ่านของคอมพิวเตอร์เครื่องนี้ {source} จะโหลดข้อมูลไม่ได้จนกว่าคุณจะเพิ่มคีย์อีกครั้ง",
   "dataSources.plugins.removeMessageUnused": "คีย์จะถูกลบออกจากที่เก็บรหัสผ่านของคอมพิวเตอร์เครื่องนี้",
-  "dataSources.error.pluginValueInvalid": "ดูไม่เหมือนคีย์: ใช้ 8–1,024 อักขระ โดยไม่มีช่องว่าง",
+  "dataSources.error.pluginValueInvalid": "ดูไม่เหมือนคีย์: ใช้ 8–1,024 อักขระ โดยไม่มีช่องว่าง \" หรือ \\",
   "chartTester.run.queued": "อยู่ในคิว",
   "chartTester.run.running": "กำลังรัน",
   "chartTester.stopObserving": "หยุดรอ",

@@ -3782,7 +3782,7 @@ export const hu = {
   "dataSources.plugins.removeTitle": "Törli a(z) {source} {field} értékét?",
   "dataSources.plugins.removeMessage": "A kulcs törlődik a számítógép jelszótárolójából. A(z) {source} nem tölt be adatot, amíg újra hozzá nem adja.",
   "dataSources.plugins.removeMessageUnused": "A kulcs törlődik a számítógép jelszótárolójából.",
-  "dataSources.error.pluginValueInvalid": "Ez nem tűnik kulcsnak: 8–1024 karaktert adjon meg szóköz nélkül.",
+  "dataSources.error.pluginValueInvalid": "Ez nem tűnik kulcsnak: 8–1024 karaktert adjon meg szóköz, \" és \\ nélkül.",
   "chartTester.run.queued": "Sorban",
   "chartTester.run.running": "Fut",
   "chartTester.stopObserving": "Várakozás leállítása",

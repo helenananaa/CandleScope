@@ -3782,7 +3782,7 @@ export const ms = {
   "dataSources.plugins.removeTitle": "Alih keluar {field} untuk {source}?",
   "dataSources.plugins.removeMessage": "Kunci dipadam daripada storan kata laluan komputer ini. {source} tidak dapat memuatkan data sehingga anda menambahnya semula.",
   "dataSources.plugins.removeMessageUnused": "Kunci dipadam daripada storan kata laluan komputer ini.",
-  "dataSources.error.pluginValueInvalid": "Itu tidak kelihatan seperti kunci: gunakan 8–1,024 aksara tanpa ruang.",
+  "dataSources.error.pluginValueInvalid": "Itu tidak kelihatan seperti kunci: gunakan 8–1,024 aksara tanpa ruang, \" atau \\.",
   "chartTester.run.queued": "Dalam baris gilir",
   "chartTester.run.running": "Berjalan",
   "chartTester.stopObserving": "Henti menunggu",

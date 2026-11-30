@@ -3782,7 +3782,7 @@ export const pl = {
   "dataSources.plugins.removeTitle": "Usunąć {field} dla {source}?",
   "dataSources.plugins.removeMessage": "Klucz zostanie usunięty z magazynu haseł tego komputera. {source} nie wczyta danych, dopóki nie dodasz go ponownie.",
   "dataSources.plugins.removeMessageUnused": "Klucz zostanie usunięty z magazynu haseł tego komputera.",
-  "dataSources.error.pluginValueInvalid": "To nie wygląda na klucz: użyj 8–1024 znaków bez spacji.",
+  "dataSources.error.pluginValueInvalid": "To nie wygląda na klucz: użyj 8–1024 znaków bez spacji, \" i \\.",
   "chartTester.run.queued": "W kolejce",
   "chartTester.run.running": "Uruchomione",
   "chartTester.stopObserving": "Przestań czekać",

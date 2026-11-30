@@ -3782,7 +3782,7 @@ export const sv = {
   "dataSources.plugins.removeTitle": "Ta bort {field} för {source}?",
   "dataSources.plugins.removeMessage": "Nyckeln raderas från datorns lösenordsförvaring. {source} kan inte läsa in data förrän du lägger till den igen.",
   "dataSources.plugins.removeMessageUnused": "Nyckeln raderas från datorns lösenordsförvaring.",
-  "dataSources.error.pluginValueInvalid": "Det ser inte ut som en nyckel: använd 8–1 024 tecken utan mellanslag.",
+  "dataSources.error.pluginValueInvalid": "Det ser inte ut som en nyckel: använd 8–1 024 tecken utan mellanslag, \" eller \\.",
   "chartTester.run.queued": "Köad",
   "chartTester.run.running": "Kör",
   "chartTester.stopObserving": "Sluta vänta",

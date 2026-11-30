@@ -3782,7 +3782,7 @@ export const it = {
   "dataSources.plugins.removeTitle": "Rimuovere {field} per {source}?",
   "dataSources.plugins.removeMessage": "La chiave viene eliminata dall'archivio password di questo computer. {source} non potrà caricare dati finché non la aggiungi di nuovo.",
   "dataSources.plugins.removeMessageUnused": "La chiave viene eliminata dall'archivio password di questo computer.",
-  "dataSources.error.pluginValueInvalid": "Non sembra una chiave: usa da 8 a 1.024 caratteri senza spazi.",
+  "dataSources.error.pluginValueInvalid": "Non sembra una chiave: usa da 8 a 1.024 caratteri senza spazi, \" o \\.",
   "chartTester.run.queued": "In coda",
   "chartTester.run.running": "In esecuzione",
   "chartTester.stopObserving": "Interrompi l'attesa",

@@ -167,7 +167,7 @@ test("plugin sources are read with the same hint rules, and an older service lis
 
 test("plugin keys are checked like the local service checks them", () => {
   assert.equal(validPluginKeyInput("vk+Secret/0123456789=="), true);
-  for (const value of ["", "short", "with space", "é".repeat(12), "x".repeat(1025)]) {
+  for (const value of ["", "short", "with space", "é".repeat(12), "x".repeat(1025), 'abcd"efgh', "abcd\\efgh"]) {
     assert.equal(validPluginKeyInput(value), false, value);
   }
   assert.equal(validPluginKeyInput("x".repeat(1024)), true);

@@ -3782,7 +3782,7 @@ export const ptPT = {
   "dataSources.plugins.removeTitle": "Remover {field} de {source}?",
   "dataSources.plugins.removeMessage": "A chave é eliminada do armazenamento de palavras-passe deste computador. {source} não consegue carregar dados até voltar a adicioná-la.",
   "dataSources.plugins.removeMessageUnused": "A chave é eliminada do armazenamento de palavras-passe deste computador.",
-  "dataSources.error.pluginValueInvalid": "Isto não parece uma chave: use 8 a 1024 caracteres sem espaços.",
+  "dataSources.error.pluginValueInvalid": "Isto não parece uma chave: use 8 a 1024 caracteres sem espaços, \" ou \\.",
   "chartTester.run.queued": "Em fila",
   "chartTester.run.running": "A executar",
   "chartTester.stopObserving": "Parar de esperar",

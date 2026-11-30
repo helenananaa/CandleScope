@@ -3782,7 +3782,7 @@ export const ro = {
   "dataSources.plugins.removeTitle": "Ștergeți {field} pentru {source}?",
   "dataSources.plugins.removeMessage": "Cheia este ștearsă din depozitul de parole al acestui computer. {source} nu poate încărca date până nu o adăugați din nou.",
   "dataSources.plugins.removeMessageUnused": "Cheia este ștearsă din depozitul de parole al acestui computer.",
-  "dataSources.error.pluginValueInvalid": "Nu pare o cheie: folosiți 8–1.024 de caractere fără spații.",
+  "dataSources.error.pluginValueInvalid": "Nu pare o cheie: folosiți 8–1.024 de caractere fără spații, \" sau \\.",
   "chartTester.run.queued": "În coadă",
   "chartTester.run.running": "Se rulează",
   "chartTester.stopObserving": "Oprește așteptarea",

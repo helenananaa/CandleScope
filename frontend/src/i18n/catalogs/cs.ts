@@ -3782,7 +3782,7 @@ export const cs = {
   "dataSources.plugins.removeTitle": "Odstranit {field} pro {source}?",
   "dataSources.plugins.removeMessage": "Klíč bude smazán z úložiště hesel tohoto počítače. {source} nenačte data, dokud ho znovu nepřidáte.",
   "dataSources.plugins.removeMessageUnused": "Klíč bude smazán z úložiště hesel tohoto počítače.",
-  "dataSources.error.pluginValueInvalid": "Tohle nevypadá jako klíč: použijte 8–1 024 znaků bez mezer.",
+  "dataSources.error.pluginValueInvalid": "Tohle nevypadá jako klíč: použijte 8–1 024 znaků bez mezer, \" a \\.",
   "chartTester.run.queued": "Ve frontě",
   "chartTester.run.running": "Běží",
   "chartTester.stopObserving": "Přestat čekat",

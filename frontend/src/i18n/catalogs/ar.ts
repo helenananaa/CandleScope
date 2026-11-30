@@ -3782,7 +3782,7 @@ export const ar = {
   "dataSources.plugins.removeTitle": "حذف {field} الخاص بـ {source}؟",
   "dataSources.plugins.removeMessage": "سيُحذف المفتاح من مخزن كلمات المرور في هذا الحاسوب. لن يتمكن {source} من تحميل البيانات حتى تضيفه مجددًا.",
   "dataSources.plugins.removeMessageUnused": "سيُحذف المفتاح من مخزن كلمات المرور في هذا الحاسوب.",
-  "dataSources.error.pluginValueInvalid": "لا يبدو هذا مفتاحًا: استخدم من 8 إلى 1,024 حرفًا دون مسافات.",
+  "dataSources.error.pluginValueInvalid": "لا يبدو هذا مفتاحًا: استخدم من 8 إلى 1,024 حرفًا دون مسافات أو \" أو \\.",
   "chartTester.run.queued": "في القائمة",
   "chartTester.run.running": "يعمل",
   "chartTester.stopObserving": "إيقاف الانتظار",

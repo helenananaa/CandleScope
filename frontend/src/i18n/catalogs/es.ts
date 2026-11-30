@@ -3792,7 +3792,7 @@ export const es = {
   "dataSources.plugins.removeTitle": "¿Eliminar {field} de {source}?",
   "dataSources.plugins.removeMessage": "La clave se borra del almacén de contraseñas de este equipo. {source} no podrá cargar datos hasta que la vuelvas a añadir.",
   "dataSources.plugins.removeMessageUnused": "La clave se borra del almacén de contraseñas de este equipo.",
-  "dataSources.error.pluginValueInvalid": "Eso no parece una clave: usa de 8 a 1.024 caracteres sin espacios.",
+  "dataSources.error.pluginValueInvalid": "Eso no parece una clave: usa de 8 a 1.024 caracteres sin espacios, \" ni \\.",
   "chartTester.run.queued": "En cola",
   "chartTester.run.running": "En ejecución",
   "chartTester.stopObserving": "Dejar de esperar",

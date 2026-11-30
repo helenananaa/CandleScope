@@ -4441,7 +4441,7 @@ export const zhCN = {
   "dataSources.plugins.removeTitle": "删除 {source} 的 {field}？",
   "dataSources.plugins.removeMessage": "密钥会从这台电脑的系统密码库中删除。之后 {source} 无法载入数据，直到你再次添加。",
   "dataSources.plugins.removeMessageUnused": "密钥会从这台电脑的系统密码库中删除。",
-  "dataSources.error.pluginValueInvalid": "这不像是密钥：应为 8–1,024 个字符，不含空格。",
+  "dataSources.error.pluginValueInvalid": "这不像是密钥：应为 8–1,024 个字符，不含空格、\" 或 \\。",
   "chartTester.run.queued": "排队中",
   "chartTester.run.running": "运行中",
   "chartTester.stopObserving": "停止等待",

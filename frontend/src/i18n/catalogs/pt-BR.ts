@@ -4450,7 +4450,7 @@ export const ptBR = {
   "dataSources.plugins.removeTitle": "Remover {field} de {source}?",
   "dataSources.plugins.removeMessage": "A chave é apagada do armazenamento de senhas deste computador. {source} não consegue carregar dados até você adicioná-la de novo.",
   "dataSources.plugins.removeMessageUnused": "A chave é apagada do armazenamento de senhas deste computador.",
-  "dataSources.error.pluginValueInvalid": "Isso não parece uma chave: use de 8 a 1.024 caracteres sem espaços.",
+  "dataSources.error.pluginValueInvalid": "Isso não parece uma chave: use de 8 a 1.024 caracteres sem espaços, \" ou \\.",
   "chartTester.run.queued": "Na fila",
   "chartTester.run.running": "Em execução",
   "chartTester.stopObserving": "Parar de esperar",

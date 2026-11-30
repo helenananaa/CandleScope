@@ -3782,7 +3782,7 @@ export const uk = {
   "dataSources.plugins.removeTitle": "Видалити {field} для {source}?",
   "dataSources.plugins.removeMessage": "Ключ буде видалено зі сховища паролів цього комп'ютера. {source} не зможе завантажувати дані, доки ви не додасте його знову.",
   "dataSources.plugins.removeMessageUnused": "Ключ буде видалено зі сховища паролів цього комп'ютера.",
-  "dataSources.error.pluginValueInvalid": "Це не схоже на ключ: використайте 8–1024 символи без пробілів.",
+  "dataSources.error.pluginValueInvalid": "Це не схоже на ключ: використайте 8–1024 символи без пробілів, \" і \\.",
   "chartTester.run.queued": "У черзі",
   "chartTester.run.running": "Виконується",
   "chartTester.stopObserving": "Припинити очікування",

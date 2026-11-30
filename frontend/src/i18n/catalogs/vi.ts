@@ -3782,7 +3782,7 @@ export const vi = {
   "dataSources.plugins.removeTitle": "Xóa {field} của {source}?",
   "dataSources.plugins.removeMessage": "Khóa sẽ bị xóa khỏi kho mật khẩu của máy tính này. {source} không thể tải dữ liệu cho đến khi bạn thêm lại.",
   "dataSources.plugins.removeMessageUnused": "Khóa sẽ bị xóa khỏi kho mật khẩu của máy tính này.",
-  "dataSources.error.pluginValueInvalid": "Đây không giống một khóa: dùng 8–1.024 ký tự, không có khoảng trắng.",
+  "dataSources.error.pluginValueInvalid": "Đây không giống một khóa: dùng 8–1.024 ký tự, không có khoảng trắng, \" hoặc \\.",
   "chartTester.run.queued": "Trong hàng đợi",
   "chartTester.run.running": "Đang chạy",
   "chartTester.stopObserving": "Dừng chờ",

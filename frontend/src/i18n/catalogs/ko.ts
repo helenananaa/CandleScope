@@ -4385,7 +4385,7 @@ export const ko = {
   "dataSources.plugins.removeTitle": "{source}의 {field}을(를) 삭제할까요?",
   "dataSources.plugins.removeMessage": "키가 이 컴퓨터의 비밀번호 저장소에서 삭제됩니다. 다시 추가할 때까지 {source}에서 데이터를 불러올 수 없습니다.",
   "dataSources.plugins.removeMessageUnused": "키가 이 컴퓨터의 비밀번호 저장소에서 삭제됩니다.",
-  "dataSources.error.pluginValueInvalid": "키 형식이 아닙니다. 공백 없이 8~1,024자로 입력하세요.",
+  "dataSources.error.pluginValueInvalid": "키 형식이 아닙니다. 공백, \", \\ 없이 8~1,024자로 입력하세요.",
   "chartTester.run.queued": "대기 중",
   "chartTester.run.running": "실행 중",
   "chartTester.stopObserving": "대기 중지",

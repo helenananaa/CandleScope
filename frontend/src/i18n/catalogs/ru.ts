@@ -3783,7 +3783,7 @@ export const ru = {
   "dataSources.plugins.removeTitle": "Удалить {field} для {source}?",
   "dataSources.plugins.removeMessage": "Ключ будет удалён из хранилища паролей этого компьютера. {source} не сможет загружать данные, пока вы не добавите его снова.",
   "dataSources.plugins.removeMessageUnused": "Ключ будет удалён из хранилища паролей этого компьютера.",
-  "dataSources.error.pluginValueInvalid": "Это не похоже на ключ: используйте 8–1024 символа без пробелов.",
+  "dataSources.error.pluginValueInvalid": "Это не похоже на ключ: используйте 8–1024 символа без пробелов, \" и \\.",
   "chartTester.run.queued": "В очереди",
   "chartTester.run.running": "Выполняется",
   "chartTester.stopObserving": "Прекратить ожидание",
