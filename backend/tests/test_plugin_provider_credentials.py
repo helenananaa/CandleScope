@@ -729,6 +729,32 @@ async def test_cancelled_teardown_keeps_keys_until_running_closes_finish(monkeyp
         registry.unregister("mock-fx")
 
 
+@pytest.mark.parametrize("close_fails", [False, True])
+@_async_test
+async def test_a_teardown_reports_streams_it_could_not_close(close_fails: bool) -> None:
+    sidecar = _FxSidecar()
+
+    async def invoke(contribution: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        if close_fails and payload["operation"] == "stream.close":
+            raise asyncio.TimeoutError()
+        return await sidecar.invoke(contribution, payload)
+
+    runtime = PluginProviderRuntime(invoke=invoke)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(core_contributions(
+            PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=1))))
+        provider = registry.get_plugin("mock-fx")
+        euro = provider.create_stream_session(IngestionConfig(proxy_mode="none"), _fx_descriptor("EURUSD", "mock-ecn"))
+        await euro._open_provider_stream(resync=False)
+        await runtime.clear_plugin(provider.plugin_id, reason="plugin-uninstall")
+        # The sidecar may still hold a stream whose close was never confirmed.
+        assert runtime.left_streams_open(provider.plugin_id) is close_fails
+    finally:
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
 @_async_test
 async def test_a_teardown_cancelled_before_shutdown_starts_still_closes_streams() -> None:
     sidecar = _FxSidecar()
@@ -1877,6 +1903,36 @@ async def test_uninstall_closes_provider_streams_before_revoking_the_key(
 
 
 @_async_test
+async def test_a_failed_uninstall_restarts_a_sidecar_that_may_hold_streams(tmp_path: Path) -> None:
+    installer, platform = await _keyed_platform(tmp_path)
+    registry = get_exchange_registry()
+
+    def broken(plugin_id: str) -> None:
+        raise RuntimeError("registry write failed")
+
+    platform.installer.uninstall = broken  # type: ignore[method-assign]
+    # The teardown could not confirm a stream closed.
+    platform.providers.left_streams_open = lambda plugin_id: True  # type: ignore[method-assign]
+    client, guard = _management_client(platform)
+    try:
+        sidecar = await _running_sidecar(platform)
+        async with client:
+            response = await client.post(
+                f"/api/v2/plugins/manage/{PLUGIN}/uninstall",
+                headers=guard.trusted_headers(user_action="uninstall-keyed"),
+            )
+        assert response.status_code >= 400
+        # Fresh providers would not count that stream against the quota, so
+        # the sidecar is restarted instead of reused.
+        assert platform.providers.registered_exchanges() == ("keyed-fx",)
+        market = get_exchange_registry().get_plugin("keyed-fx")._market_contribution
+        assert platform.manager.supervisor(market.plugin_id, market.entrypoint_id) is not sidecar
+    finally:
+        await platform.stop()
+        registry.unregister("keyed-fx")
+
+
+@_async_test
 async def test_an_uninstall_whose_request_goes_away_still_finishes(tmp_path: Path) -> None:
     installer, platform = await _keyed_platform(tmp_path)
     registry = get_exchange_registry()
@@ -1896,8 +1952,11 @@ async def test_an_uninstall_whose_request_goes_away_still_finishes(tmp_path: Pat
                 f"/api/v2/plugins/manage/{PLUGIN}/uninstall",
                 headers=guard.trusted_headers(user_action="uninstall-keyed"),
             ))
-            while not started.is_set():
+            for _ in range(500):
+                if started.is_set() or request.done():
+                    break
                 await asyncio.sleep(0.01)
+            assert started.is_set(), request.result() if request.done() else "never started"
             request.cancel()  # the request goes away while the installer works
             await asyncio.gather(request, return_exceptions=True)
             release.set()

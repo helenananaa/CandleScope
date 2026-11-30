@@ -1848,6 +1848,12 @@ class CorePluginPlatform:
         """Register the providers ``remove_providers`` took down again, when the
         change that needed it did not happen. The plugin's other work (its
         sidecar, jobs, events, chart layers) was never stopped."""
+        if self.providers.left_streams_open(plugin_id):
+            # The sidecar may still hold streams the teardown could not confirm
+            # closed; fresh providers would not count them against its quota.
+            # Restart it instead.
+            await self.reconcile_plugin(plugin_id)
+            return
         async with self._reconcile_lock:
             record = self._records.get(plugin_id)
             if (
