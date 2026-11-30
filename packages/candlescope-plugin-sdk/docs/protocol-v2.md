@@ -547,20 +547,32 @@ A `market-data-provider/2` may declare the user's keys it needs:
 Up to four keys, with IDs, headers, and query parameters unique within the
 plugin. A key goes to one header (optionally prefixed by a scheme) or one query
 parameter; headers the plugin or the Host transport sets are reserved. A plugin
-that declares keys requests `secrets.use` with scope
-`{"credentials": [<every key ID>], "domains": [<every key domain>]}`, and its
-`network.connect` scope must include those domains; `secrets.use` is refused
-anywhere else. The user saves the values in Settings → Data sources. The plugin
-names keys per request with `HostHttpRequest(..., credentials=("keyId",))`; the
-Host checks the activation's `secrets.use` lease and the host, adds the saved
-values, replaces any echo of them in the response with `[redacted]`, and does
-not follow redirects for that request. A missing key fails with
+that declares keys requests `secrets.use` with one entry per key and host,
+`{"credentials": [{"id": "keyId", "domain": "data.example.com"}, ...]}`, and its
+`network.connect` scope must include those hosts; `secrets.use` is refused
+anywhere else. Sending a key to another host changes the scope, so the user
+approves it again. The user saves the values in Settings → Data sources;
+uninstalling the plugin revokes `secrets.use` but keeps the saved keys. The
+plugin names keys per request with
+`HostHttpRequest(..., credentials=("keyId",))`; the Host checks that the
+activation's `secrets.use` grant is still effective and covers that key on that
+host, adds the saved values, masks any echo of them in the response (as sent,
+or with any characters percent-encoded) with DEL characters (0x7F) of the
+same length, and does not follow redirects for that request. A saved key never
+contains DEL, JSON allows it inside strings, and a masked bare number fails to
+parse rather than reading as a different number. A missing key fails with
 `PLUGIN_CREDENTIAL_MISSING`.
 
-`quotas` states the vendor's limits: `ratePerMinute` paces every read the Host
-starts (symbol pages, history pages, stream opens) across the provider's
-markets and channels, and `realtimeSymbols` caps symbols with an open realtime
-stream. The provider keeps its own background polling within what remains.
+`quotas` states the vendor's limits: `ratePerMinute` paces the history pages
+and stream opens the Host starts across the provider's markets and channels.
+A call starts only when both its channel's own `ratePerMinute` and the quota
+allow it at that moment (nothing is reserved ahead), and a call waiting for the
+quota holds no channel slot, so
+`stream.poll` and `stream.close` (not counted) are not held up. Symbol pages
+are not counted either, so catalog refreshes finish.
+`realtimeSymbols` caps symbols with an open realtime stream, counting a stream
+until its close completes. The provider keeps its own background polling
+within what remains.
 
 ## Phase 11A Paper-only accounts and orders
 

@@ -2974,9 +2974,10 @@ def _validate_provider_credential_permissions(
 ) -> None:
     """Keys a provider declares need a matching secrets.use request.
 
-    ``secrets.use`` exists only for these keys: its scope names every declared
-    credential and every domain they are sent to, and those domains must be
-    inside the plugin's ``network.connect`` scope.
+    ``secrets.use`` exists only for these keys. Its scope lists every
+    (key, host) pair the key may be sent to, so an update that sends a key to
+    another host changes the scope and needs the user's approval again. The
+    hosts must be inside the plugin's ``network.connect`` scope.
     """
     requests = {
         item.id: item.scope
@@ -3010,22 +3011,29 @@ def _validate_provider_credential_permissions(
             plugin_id=manifest.plugin.id,
             contribution_id=first,
         )
-    domains = {domain for _, credential in declared for domain in credential["domains"]}
+    pairs = {
+        (credential["id"], domain)
+        for _, credential in declared
+        for domain in credential["domains"]
+    }
+    domains = {domain for _, domain in pairs}
     scope = requests.get("secrets.use")
+    requested = scope.get("credentials") if isinstance(scope, dict) else None
     if (
         not isinstance(scope, dict)
-        or set(scope) != {"credentials", "domains"}
+        or set(scope) != {"credentials"}
+        or not isinstance(requested, list)
         or not all(
-            isinstance(scope[key], list)
-            and all(isinstance(item, str) for item in scope[key])
-            and len(set(scope[key])) == len(scope[key])
-            for key in ("credentials", "domains")
+            isinstance(item, dict)
+            and set(item) == {"id", "domain"}
+            and all(isinstance(item[key], str) for key in ("id", "domain"))
+            for item in requested
         )
-        or set(scope["credentials"]) != set(ids)
-        or set(scope["domains"]) != domains
+        or len({(item["id"], item["domain"]) for item in requested}) != len(requested)
+        or {(item["id"], item["domain"]) for item in requested} != pairs
     ):
         _fail(
-            "secrets.use must request exactly the declared provider credentials and their domains",
+            "secrets.use must list exactly each declared provider credential with each of its domains",
             plugin_id=manifest.plugin.id,
             contribution_id=first,
         )

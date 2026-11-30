@@ -61,8 +61,12 @@ class ProviderCredentialInjector:
                 "secrets.use is not granted to this plugin activation",
                 plugin_id=lease.plugin_id,
             )
-        granted_ids = grant.scope.get("credentials")
-        granted_domains = grant.scope.get("domains")
+        granted = grant.scope.get("credentials")
+        pairs = {
+            (item.get("id"), item.get("domain"))
+            for item in (granted if isinstance(granted, list) else ())
+            if isinstance(item, dict)
+        }
         declared = {
             field.id: (source, field)
             for source in self._sources(lease.plugin_id)
@@ -79,21 +83,17 @@ class ProviderCredentialInjector:
                     details={"credential": credential_id},
                 )
             source, field = found
-            if not isinstance(granted_ids, list) or credential_id not in granted_ids:
-                raise security_error(
-                    "PLUGIN_CREDENTIAL_NOT_GRANTED",
-                    "secrets.use does not cover this provider credential",
-                    plugin_id=lease.plugin_id,
-                    details={"credential": credential_id},
-                )
-            if (
-                host not in field.domains
-                or not isinstance(granted_domains, list)
-                or host not in granted_domains
-            ):
+            if host not in field.domains:
                 raise security_error(
                     "PLUGIN_CREDENTIAL_DOMAIN_DENIED",
                     "this provider credential is not sent to the requested host",
+                    plugin_id=lease.plugin_id,
+                    details={"credential": credential_id},
+                )
+            if (credential_id, host) not in pairs:
+                raise security_error(
+                    "PLUGIN_CREDENTIAL_NOT_GRANTED",
+                    "secrets.use does not cover this provider credential on this host",
                     plugin_id=lease.plugin_id,
                     details={"credential": credential_id},
                 )

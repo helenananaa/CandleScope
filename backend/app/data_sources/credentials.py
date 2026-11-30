@@ -294,7 +294,7 @@ class DataSourceCredentials:
     def field_status(self, source_id: str, field: CredentialField) -> dict:
         key = _key(source_id, field.id)
         entry = self._index["fields"].get(key)
-        environment = self._environment(field.environment)
+        environment = self._environment(field.environment) if field.environment else ""
         saved = self._secrets.get(key)
         if saved:
             active, hint = "saved", entry["hint"] if entry else masked_hint(saved)
@@ -314,13 +314,16 @@ class DataSourceCredentials:
             "activeHint": hint,
         }
 
-    def _plugin_field_status(self, source_id: str, field_id: str, label: str | None) -> dict:
+    def _plugin_field_status(self, source_id: str, field_id: str, label: str | None,
+                             declared: bool = True) -> dict:
         key = _key(source_id, field_id)
         entry = self._index["fields"].get(key)
         saved = self._secrets.get(key)
         return {
             "id": field_id,
             "label": label,
+            # False for a key its plugin no longer declares: it can only be removed.
+            "declared": declared,
             "saved": entry is not None,
             "savedHint": entry["hint"] if entry else None,
             "savedAtMs": entry["updatedMs"] if entry else None,
@@ -330,24 +333,34 @@ class DataSourceCredentials:
         }
 
     def plugin_status(self) -> list[dict]:
-        """Registered provider plugins' keys, then keys saved for plugins no longer registered."""
+        """Registered provider plugins' keys, then keys saved for plugins no longer registered.
+
+        A saved key its plugin no longer declares (removed by an update, or the
+        whole plugin gone) stays listed with ``declared: false`` until removed.
+        """
         registered: list[DataSource] = list(plugin_sources())
-        known = {source.id for source in registered}
-        result = [{
-            "id": source.id,
-            "pluginId": source.plugin_id,
-            "exchange": source.exchange,
-            "name": source.name,
-            "registered": True,
-            "quotas": dict(source.quotas) if source.quotas else None,
-            "fields": [self._plugin_field_status(source.id, field.id, field.label) for field in source.fields],
-        } for source in registered]
-        orphans: dict[str, list[str]] = {}
+        saved: dict[str, list[str]] = {}
         for key in sorted(self._index["fields"]):
             source_id, _, field_id = key.rpartition(".")
-            if is_plugin_source_id(source_id) and source_id not in known:
-                orphans.setdefault(source_id, []).append(field_id)
-        for source_id, field_ids in orphans.items():
+            if is_plugin_source_id(source_id):
+                saved.setdefault(source_id, []).append(field_id)
+        result = []
+        for source in registered:
+            declared = {field.id for field in source.fields}
+            result.append({
+                "id": source.id,
+                "pluginId": source.plugin_id,
+                "exchange": source.exchange,
+                "name": source.name,
+                "registered": True,
+                "quotas": dict(source.quotas) if source.quotas else None,
+                "fields": [
+                    *(self._plugin_field_status(source.id, field.id, field.label) for field in source.fields),
+                    *(self._plugin_field_status(source.id, field_id, None, declared=False)
+                      for field_id in saved.pop(source.id, ()) if field_id not in declared),
+                ],
+            })
+        for source_id, field_ids in saved.items():
             plugin_id, _, exchange = source_id.rpartition(":")
             result.append({
                 "id": source_id,
@@ -356,7 +369,8 @@ class DataSourceCredentials:
                 "name": exchange,
                 "registered": False,
                 "quotas": None,
-                "fields": [self._plugin_field_status(source_id, field_id, None) for field_id in field_ids],
+                "fields": [self._plugin_field_status(source_id, field_id, None, declared=False)
+                           for field_id in field_ids],
             })
         return result
 
