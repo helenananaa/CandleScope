@@ -57,15 +57,6 @@ export function readHubDraft(storage: HubDraftStorage | null, key: string): Stor
       // Restore only known fields; semantic validation still uses current capabilities.
       Object.assign(draft, { [field]: item });
     }
-    if (raw.maxLeverageEdited === undefined) {
-      // Drafts saved before the edit flag used 3x for every market, so 3x was the
-      // untouched default and moves to the market's default; other values were chosen.
-      const untouched = draft.maxLeverage === "3";
-      Object.assign(draft, {
-        maxLeverageEdited: !untouched,
-        ...(untouched ? { maxLeverage: defaultTrainingMaxLeverage(draft.marketType) } : {}),
-      });
-    }
     let submission: StoredHubDraft["submission"] = null;
     if ("submission" in value && value.submission && typeof value.submission === "object") {
       const saved = value.submission;
@@ -73,6 +64,17 @@ export function readHubDraft(storage: HubDraftStorage | null, key: string): Stor
         && "key" in saved && typeof saved.key === "string" && /^[a-zA-Z0-9_-]{8,128}$/.test(saved.key)) {
         submission = { identity: saved.identity, key: saved.key };
       }
+    }
+    if (raw.maxLeverageEdited === undefined) {
+      // Drafts saved before the edit flag used 3x for every market, so 3x was the
+      // untouched default and moves to the market's default; other values were chosen.
+      // A draft with a saved submission keeps its leverage, so a retry still matches
+      // the submitted request and reconnects to that preparation instead of starting another.
+      const untouched = draft.maxLeverage === "3";
+      Object.assign(draft, {
+        maxLeverageEdited: !untouched,
+        ...(untouched && submission === null ? { maxLeverage: defaultTrainingMaxLeverage(draft.marketType) } : {}),
+      });
     }
     return { draft, submission };
   } catch { return null; }

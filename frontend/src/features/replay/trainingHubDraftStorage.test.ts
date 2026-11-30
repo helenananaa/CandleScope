@@ -56,6 +56,13 @@ test("the max-leverage edit flag survives reload and older drafts keep only chos
   );
   saved = JSON.stringify({ version: 1, draft: { ...older, marketType: "futures", maxLeverage: "3" }, submission: null });
   assert.equal(readHubDraft(storage, "draft")?.draft.maxLeverage, "3");
+  // A saved submission keeps the leverage it was submitted with, so a retry reuses its key.
+  const submission = { identity: "submitted-request", key: "same-key-123" };
+  saved = JSON.stringify({ version: 1, draft: { ...older, marketType: "spot", maxLeverage: "3" }, submission });
+  assert.deepEqual(
+    [readHubDraft(storage, "draft")?.draft.maxLeverage, readHubDraft(storage, "draft")?.submission],
+    ["3", submission],
+  );
   saved = JSON.stringify({ version: 1, draft: { ...draft, maxLeverageEdited: "yes" }, submission: null });
   assert.equal(readHubDraft(storage, "draft"), null);
 });
