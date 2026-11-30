@@ -235,6 +235,9 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                     "V2 bar path scenario is not frozen",
                     code="FIDELITY_UNSUPPORTED",
                 )
+        if self.market_rules is not None and (self.market_rules != A_SHARE_RULES
+                                              or self.account_model != SPOT_ACCOUNT_MODEL):
+            raise MarketDatasetError("A-share market rules run on spot cash accounts", code="FIDELITY_UNSUPPORTED")
         if self.account_model == ACCOUNT_MODEL_V2:
             self.account = LinearPerpetualAccountV2(
                 initial_balance=self.initial_balance,
@@ -243,9 +246,6 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                 taker_fee_bps=self.taker_fee_bps,
             )
             return
-        if self.market_rules is not None and (self.market_rules != A_SHARE_RULES
-                                              or self.account_model != SPOT_ACCOUNT_MODEL):
-            raise MarketDatasetError("A-share market rules run on spot cash accounts", code="FIDELITY_UNSUPPORTED")
         if self.market_rules == A_SHARE_RULES:
             self.account = AShareCashAccount(board=self.market_board, quote_balance=self.initial_balance,
                                              taker_fee_bps=self.taker_fee_bps, tick=self.price_tick,

@@ -98,7 +98,7 @@ def test_the_planner_refuses_orders_below_the_board_minimum_before_risk_counts_t
         current_position=D("0"), context=context)
     # The 100-share STAR buy is refused as a rule; the 200-share buy still fits the one active order.
     assert [intent["qty"] for intent in plan] == ["200"]
-    assert [row["reason_code"] for row in planner.rejections] == ["MIN_QTY"]
+    assert [(row["reason_code"], row["rule_revision"]) for row in planner.rejections] == [("MIN_QTY", "CN_A_SHARE_V1")]
 
 
 def test_shares_bought_today_sell_from_the_next_trading_day() -> None:
@@ -138,9 +138,10 @@ def test_checkpoints_keep_the_t_plus_one_state() -> None:
     assert error.value.code == "CHECKPOINT_CORRUPT"
 
 
-def test_market_rules_need_a_spot_cash_account() -> None:
+@pytest.mark.parametrize("account_model", ["LINEAR_PERP_ONE_WAY_V1", "LINEAR_PERP_ONE_WAY_V2"])
+def test_market_rules_need_a_spot_cash_account(account_model) -> None:
     with pytest.raises(MarketDatasetError) as error:
-        _kernel(account_model="LINEAR_PERP_ONE_WAY_V1")
+        _kernel(account_model=account_model)
     assert error.value.code == "FIDELITY_UNSUPPORTED"
 
 

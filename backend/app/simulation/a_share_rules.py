@@ -90,6 +90,7 @@ class AShareCashAccount(SpotCashAccount):
         self.min_qty, step = BOARD_QUANTITIES[board]
         super().__init__(**kwargs, step=step)
         self.board = board
+        self.rule_version = MARKET_RULES
         self.bought_day: int | None = None
         self.bought_qty = ZERO
         # Per order with fills: (commission at its rates, commission charged, a rate above 0 applied).
