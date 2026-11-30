@@ -1,6 +1,7 @@
 """ADR-DATA-002 D2j: a long Parquet table imports one dataset per symbol."""
 from __future__ import annotations
 
+import json
 import time
 from datetime import date
 from pathlib import Path
@@ -148,10 +149,47 @@ def test_files_of_another_table_and_unknown_symbols_are_refused(tmp_path: Path) 
 def test_cancelling_keeps_the_symbols_already_imported(tmp_path: Path) -> None:
     service = LocalDatasetService(tmp_path / "local")
     names, paths = _write_years(tmp_path / "files", ("sh600519", "sz000858", "sh688981"))
-    calls = iter([False, True])
-    summary = import_parquet_batch(service, names, paths, _options(), cancelled=lambda: next(calls, True))
+    published: list[int] = []
+    summary = import_parquet_batch(service, names, paths, _options(),
+                                   report=lambda current: published.append(current["created"]),
+                                   cancelled=lambda: bool(published) and published[-1] >= 1)
     assert summary["cancelled"] and (summary["processed"], summary["created"]) == (1, 1)
     assert [item["symbol"] for item in service.list_datasets()] == ["SH600519"]
+
+
+def test_a_cancel_inside_a_symbol_stops_before_it_publishes(tmp_path: Path) -> None:
+    service = LocalDatasetService(tmp_path / "local")
+    names, paths = _write_years(tmp_path / "files", ("sh600519", "sz000858"))
+    checks: list[int] = []
+
+    def cancelled() -> bool:
+        # The batch checks once before the symbol; every later check comes from inside its import.
+        checks.append(1)
+        return len(checks) > 1
+
+    summary = import_parquet_batch(service, names, paths, _options(), cancelled=cancelled)
+    assert summary["cancelled"] and (summary["processed"], summary["created"]) == (0, 0)
+    assert service.list_datasets() == []
+
+
+def test_rows_without_a_time_and_attached_contract_history_fail_their_symbol(tmp_path: Path) -> None:
+    service = LocalDatasetService(tmp_path / "local")
+    days = _sessions("2024-01-01", "2024-01-31")
+    table = _table({"sh600519": days, "sz000858": days})
+    times = table.column("date").to_pylist()
+    times[0] = None
+    path = tmp_path / "gaps.parquet"
+    pq.write_table(table.set_column(1, "date", pa.array(times, pa.date32())), path)
+    summary = import_parquet_batch(service, ["gaps.parquet"], [path], _options())
+    assert (summary["created"], summary["failed"]) == (1, 1)
+    assert summary["failures"][0] == {"symbol": "SH600519", "code": "parquet_time_missing",
+                                      "message": "1 rows have no value in date"}
+    manifest = service.list_datasets()[0]
+    manifest_path = service.root / manifest["dataset_id"] / manifest["data_epoch"].removeprefix("sha256:") / "manifest.json"
+    attached = {**json.loads(manifest_path.read_text()), "contract_history": {"bundle_hash": "x"}}
+    manifest_path.write_text(json.dumps(attached))
+    again = import_parquet_batch(service, ["gaps.parquet"], [path], _options(symbols=("sz000858",)))
+    assert again["failures"][0]["code"] == "dataset_has_contract_history"
 
 
 def test_timestamps_with_a_timezone_import_without_a_calendar(tmp_path: Path) -> None:
@@ -286,6 +324,14 @@ def test_text_times_sort_by_instant_and_zoned_previews_read_in_utc(tmp_path: Pat
     }), zoned)
     (item,) = scan_parquet_files(["zoned.parquet"], [zoned])["symbols"]
     assert item["first"] == "2024-01-01T16:00:00+00:00"
+    # Text times show their first and last instants, or none when they do not parse one way.
+    (text,) = scan_parquet_files(["text.parquet"], [path])["symbols"]
+    assert (text["first"], text["last"]) == ("2024-01-01T03:00:00+00:00", "2024-01-01T05:00:00+00:00")
+    mixed = tmp_path / "mixed.parquet"
+    pq.write_table(pa.table({"symbol": ["BTCUSDT"] * 2, "time": ["2024-01-01T04:00:00", "2024-01-01T00:00:00-05:00"],
+                             "open": [1.0] * 2, "high": [1.0] * 2, "low": [1.0] * 2, "close": [1.0] * 2}), mixed)
+    (unordered,) = scan_parquet_files(["mixed.parquet"], [mixed])["symbols"]
+    assert (unordered["first"], unordered["last"], unordered["rows"]) == (None, None, 2)
 
 
 def _client(tmp_path: Path) -> TestClient:
@@ -332,16 +378,17 @@ def test_symbols_normalize_one_way_and_reads_match_their_symbol(tmp_path: Path) 
     service = LocalDatasetService(tmp_path / "local")
     days = _sessions("2024-01-01", "2024-01-31")
     path = tmp_path / "unicode.parquet"
-    # Arrow and Python upper-case "ß" differently; the import must still keep each symbol's own rows.
-    pq.write_table(_table({"ß": days[:5], "漢": days}), path)
+    # Arrow and Python upper-case "ß" and "ﬃ" differently; symbols follow the importer's (Python's) rule, so
+    # "ﬃ" and "FFI" are one dataset, and each symbol keeps its own rows.
+    pq.write_table(_table({"ß": days[:5], "漢": days, "ﬃ": days[:3], "FFI": days[3:6]}), path)
     scan = scan_parquet_files(["unicode.parquet"], [path])
     names = {item["symbol"]: item["rows"] for item in scan["symbols"]}
-    assert sorted(names.values()) == [5, len(days)]
+    assert names == {"SS": 5, "漢": len(days), "FFI": 6}
     # Without a quote asset, so the symbols need not be ASCII asset codes.
     summary = import_parquet_batch(service, ["unicode.parquet"], [path],
                                    ParquetBatchOptions(columns=COLUMNS, interval="1d", symbols=tuple(names)))
-    assert (summary["created"], summary["failed"], summary["empty"]) == (2, 0, 0), summary["failures"]
-    assert sorted(item["rows"] for item in service.list_datasets()) == [5, len(days)]
+    assert (summary["created"], summary["failed"], summary["empty"]) == (3, 0, 0), summary["failures"]
+    assert {item["symbol"]: item["rows"] for item in service.list_datasets()} == names
 
 
 def test_naive_and_offset_text_times_follow_the_importer(tmp_path: Path) -> None:

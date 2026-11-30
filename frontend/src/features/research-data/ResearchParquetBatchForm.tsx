@@ -61,21 +61,19 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
   const abortRef = useRef<AbortController | null>(null);
   const folderRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
-  const keptRef = useRef<KeptParquetBatch | null>(initial);
   // An import outlives many renders; it reports to the page's latest callback, not the one it started with.
   const onImportedRef = useRef(onImported);
   useEffect(() => { onImportedRef.current = onImported; }, [onImported]);
 
-  /** Records the batch for a later form; null forgets it. */
-  const keep = (next: KeptParquetBatch | null) => {
-    keptRef.current = next;
-    keepParquetBatch(next);
-  };
-  const update = (patch: Partial<KeptParquetBatch>) => {
-    if (keptRef.current !== null) keep({ ...keptRef.current, ...patch });
+  // The page-level holder is the one record of the batch, shared with any form mounted after this one.
+  const keep = (next: KeptParquetBatch | null) => keepParquetBatch(next);
+  /** Changes the kept batch only while it is still `forBatch`, so a late reply cannot touch a newer batch. */
+  const update = (forBatch: string | null, patch: Partial<KeptParquetBatch>) => {
+    const current = keptParquetBatch();
+    if (current !== null && current.batchId === forBatch) keepParquetBatch({ ...current, ...patch });
   };
 
-  const watch = async (start: LocalParquetBatchJob) => {
+  const watch = async (start: LocalParquetBatchJob, forBatch: string) => {
     let current = start;
     setJob(current);
     while (!finished(current)) {
@@ -86,31 +84,35 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
       setJob(current);
     }
     if (current.status === "failed") setError(current.error?.message ?? t("local.importFailed"));
-    if (keptRef.current?.reported === false) {
-      update({ reported: true });
+    const kept = keptParquetBatch();
+    if (kept?.batchId === forBatch && !kept.reported) {
+      update(forBatch, { reported: true });
       await onImportedRef.current();
     }
   };
 
   useEffect(() => {
     mountedRef.current = true;
-    const resumed = keptRef.current;
+    const resumed = initial;
     if (resumed !== null) {
       void (async () => {
         try {
+          // An import an earlier form was still starting is joined once the backend answers.
+          const pending = resumed.starting === null ? null : await resumed.starting;
+          const jobId = pending?.job_id ?? keptParquetBatch()?.jobId ?? null;
           // A running job holds the batch, so it is watched before the batch is scanned again.
-          const found = resumed.jobId === null ? null : await getParquetBatchJob(resumed.jobId).catch((reason: unknown) => {
+          const found = jobId === null ? null : await getParquetBatchJob(jobId).catch((reason: unknown) => {
             // A job the backend no longer lists leaves the batch as it was.
             if (reason instanceof LocalDataApiError && reason.code === "job_not_found") return null;
             throw reason;
           });
           if (!mountedRef.current) return;
           if (found === null) {
-            if (resumed.jobId !== null) update({ jobId: null, reported: true });
+            if (jobId !== null) update(resumed.batchId, { jobId: null, reported: true });
           } else {
             // A job that finished while the form was closed still refreshes the library once.
             if (!finished(found)) setBusy("importing");
-            await watch(found);
+            await watch(found, resumed.batchId);
             if (!mountedRef.current) return;
             setBusy("scanning");
           }
@@ -153,13 +155,13 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
   const set = (patch: Partial<ParquetBatchDraft>) => {
     const next = { ...draft, ...patch };
     setDraft(next);
-    update({ draft: next });
+    update(batchId, { draft: next });
   };
   const choose = (role: keyof LocalParquetColumns, column: string | null) => {
     if (columns === null) return;
     const next = { ...columns, [role]: column };
     setColumns(next);
-    update({ columns: next });
+    update(batchId, { columns: next });
   };
 
   const calendar = findLocalImportCalendar(draft.calendarId);
@@ -180,7 +182,7 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
   const summary = job?.batch ?? null;
 
   const discard = () => {
-    const current = keptRef.current?.batchId ?? batchId;
+    const current = keptParquetBatch()?.batchId ?? batchId;
     keep(null);
     setBatchId(null); setScan(null); setColumns(null); setJob(null); setStagedFiles({ count: 0, bytes: 0 });
     if (current !== null) void discardParquetBatch(current).catch(() => undefined);
@@ -222,6 +224,7 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
       setStagedFiles({ count: files.length, bytes: totalBytes });
       keep({
         batchId: created, files: files.length, bytes: totalBytes, columns: scanned.mapping, draft, jobId: null, reported: true,
+        starting: null,
       });
     } catch (reason) {
       // A batch that never finished uploading and scanning cannot be resumed, so it goes.
@@ -255,8 +258,9 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
     setError(null);
     setBusy("importing");
     setJob(null);
+    const forBatch = batchId;
     try {
-      const started = await startParquetBatchImport(batchId, {
+      const request = startParquetBatchImport(batchId, {
         columns,
         symbols: draft.mode === "all" ? null : listed?.symbols ?? [],
         ...(draft.startDate ? { start_date: draft.startDate } : {}),
@@ -267,9 +271,13 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
         ...(calendar !== null ? { calendar_id: calendar.id } : {}),
         ...(draft.quoteAsset.trim() ? { quote_asset: draft.quoteAsset.trim() } : {}),
       });
-      update({ jobId: started.job_id, reported: false });
-      await watch(started);
+      // A form mounted while the backend checks the request joins the same job.
+      update(forBatch, { starting: request.catch(() => null) });
+      const started = await request;
+      update(forBatch, { jobId: started.job_id, reported: false, starting: null });
+      await watch(started, forBatch);
     } catch (reason) {
+      update(forBatch, { starting: null });
       setError(researchLibraryErrorMessage(reason));
     } finally {
       if (mountedRef.current) setBusy(null);

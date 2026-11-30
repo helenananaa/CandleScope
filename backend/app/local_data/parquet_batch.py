@@ -37,6 +37,8 @@ BATCH_IDLE_SECONDS = 3_600
 SYMBOLS_PER_READ = 256
 # Rows decoded at once; a symbol with more rows than this is read on its own.
 MAX_ROWS_PER_READ = 2_000_000
+# Rows a scan decodes at once.
+SCAN_BATCH_ROWS = 1_000_000
 MAX_REPORTED_FAILURES = 200
 BATCH_PREFIX = "batch-"
 _ROW_PREFIX = re.compile(r"^Row \d+: ")
@@ -359,27 +361,37 @@ def scan_parquet_files(
     totals: dict[str, list[Any]] = {}
     rows = 0
     without_symbol = 0
+    # Text times give first and last dates only when every value parses one way; otherwise their text order
+    # need not be their time order, and the bounds are left out.
+    bound_types: set[str] = set()
+    ordered = True
     for path in paths:
-        table = pq.read_table(path, columns=[symbol_column, time_column])
-        rows += table.num_rows
-        symbols = _normalized_symbols(pa, pc, table.column(symbol_column))
-        table = pa.table({"symbol": symbols, "time": table.column(time_column)})
-        valid = pc.and_(pc.is_valid(table.column("symbol")), pc.not_equal(table.column("symbol"), ""))
-        # An empty file, or one whose symbols are all missing, sums to null.
-        without_symbol += table.num_rows - (pc.sum(pc.cast(valid, pa.int64())).as_py() or 0)
-        table = table.filter(valid)
-        grouped = table.group_by("symbol").aggregate([("time", "min"), ("time", "max"), ([], "count_all")])
-        for symbol, first, last, count in zip(
-            grouped.column("symbol").to_pylist(), grouped.column("time_min").to_pylist(),
-            grouped.column("time_max").to_pylist(), grouped.column("count_all").to_pylist(),
-        ):
-            current = totals.get(symbol)
-            if current is None:
-                totals[symbol] = [count, first, last]
+        for batch in pq.ParquetFile(path).iter_batches(batch_size=SCAN_BATCH_ROWS, columns=[symbol_column, time_column]):
+            rows += batch.num_rows
+            symbols = batch.column(symbol_column)
+            if pa.types.is_dictionary(symbols.type):
+                symbols = pc.cast(symbols, pa.string())
+            times, kind = _bound_times(pa, pc, batch.column(time_column))
+            if kind is None:
+                ordered = False
             else:
-                current[0] += count
-                current[1] = first if current[1] is None or (first is not None and first < current[1]) else current[1]
-                current[2] = last if current[2] is None or (last is not None and last > current[2]) else current[2]
+                bound_types.add(kind)
+            table = pa.table({"symbol": symbols, "time": times})
+            without_symbol += table.column("symbol").null_count
+            table = table.filter(pc.is_valid(table.column("symbol")))
+            grouped = table.group_by("symbol").aggregate([("time", "min"), ("time", "max"), ([], "count_all")])
+            for raw, first, last, count in zip(
+                grouped.column("symbol").to_pylist(), grouped.column("time_min").to_pylist(),
+                grouped.column("time_max").to_pylist(), grouped.column("count_all").to_pylist(),
+            ):
+                symbol = _symbol_name(raw)
+                if not symbol:
+                    without_symbol += count
+                    continue
+                _merge_total(totals, symbol, first, last, count)
+    if not ordered or len(bound_types) > 1:
+        for total in totals.values():
+            total[1] = total[2] = None
     result["rows"] = rows
     result["rows_without_symbol"] = without_symbol
     result["symbols"] = [
@@ -389,16 +401,49 @@ def scan_parquet_files(
     return result
 
 
+def _bound_times(pa: Any, pc: Any, column: Any) -> tuple[Any, str | None]:
+    """Times whose minimum and maximum are the earliest and latest, with their kind; None when unknown."""
+    if not (pa.types.is_string(column.type) or pa.types.is_large_string(column.type)):
+        return column, str(column.type)
+    for target in (pa.int64(), pa.timestamp("ns", tz="UTC"), pa.timestamp("ns")):
+        try:
+            return pc.cast(column, target), str(target)
+        except (pa.ArrowInvalid, pa.ArrowNotImplementedError):
+            continue
+    return column, None
 
-def _normalized_symbols(pa: Any, pc: Any, column: Any) -> Any:
-    """Dataset symbols for a symbol column: trimmed and upper-case.
 
-    Every step that names a symbol uses this one Arrow function, so the index, the requested list and the
-    rows read agree even where Unicode case mapping differs from Python's.
+def _merge_total(totals: dict[str, list[Any]], symbol: str, first: Any, last: Any, count: int) -> None:
+    current = totals.get(symbol)
+    if current is None:
+        totals[symbol] = [count, first, last]
+        return
+    current[0] += count
+    try:
+        if first is not None and (current[1] is None or first < current[1]):
+            current[1] = first
+        if last is not None and (current[2] is None or last > current[2]):
+            current[2] = last
+    except TypeError:
+        # Files whose time column parsed differently; their bounds are not comparable.
+        current[1] = current[2] = None
+
+
+def _symbol_name(raw: str) -> str:
+    """The dataset symbol for a value of the symbol column, by the rule the CSV importer applies to symbols.
+
+    Every step that names a symbol uses this, so the scan, the requested list, the rows read and the published
+    dataset agree; Arrow's own upper-casing differs from Python's for some Unicode letters.
     """
+    return raw.strip().upper()
+
+
+def _named_symbols(pa: Any, pc: Any, column: Any, spellings: list[str]) -> Any:
+    """The symbol column with each spelling replaced by its dataset symbol."""
     if pa.types.is_dictionary(column.type):
         column = pc.cast(column, pa.string())
-    return pc.utf8_upper(pc.utf8_trim_whitespace(column))
+    positions = pc.index_in(column, value_set=pa.array(spellings, pa.string()))
+    return pc.take(pa.array([_symbol_name(raw) for raw in spellings], pa.string()), positions)
 
 
 def _symbol_index(paths: list[Path], symbol_column: str) -> dict[str, tuple[set[str], int]]:
@@ -410,18 +455,18 @@ def _symbol_index(paths: list[Path], symbol_column: str) -> dict[str, tuple[set[
     pa, pc, _, _, pq = _pyarrow()
     index: dict[str, tuple[set[str], int]] = {}
     for path in paths:
-        column = pq.read_table(path, columns=[symbol_column]).column(symbol_column)
-        if pa.types.is_dictionary(column.type):
-            column = pc.cast(column, pa.string())
-        counted = pc.value_counts(column)
-        raws = counted.field("values")
-        for raw, name, count in zip(raws.to_pylist(), _normalized_symbols(pa, pc, raws).to_pylist(),
-                                    counted.field("counts").to_pylist()):
-            if raw is None or not name:
-                continue
-            spellings, rows = index.get(name, (set(), 0))
-            spellings.add(raw)
-            index[name] = (spellings, rows + int(count))
+        for batch in pq.ParquetFile(path).iter_batches(batch_size=SCAN_BATCH_ROWS, columns=[symbol_column]):
+            column = batch.column(symbol_column)
+            if pa.types.is_dictionary(column.type):
+                column = pc.cast(column, pa.string())
+            counted = pc.value_counts(column)
+            for raw, count in zip(counted.field("values").to_pylist(), counted.field("counts").to_pylist()):
+                name = _symbol_name(raw) if raw is not None else ""
+                if not name:
+                    continue
+                spellings, rows = index.get(name, (set(), 0))
+                spellings.add(raw)
+                index[name] = (spellings, rows + int(count))
     return index
 
 
@@ -522,9 +567,7 @@ def _selected_symbols(index: dict[str, tuple[set[str], int]], options: ParquetBa
     if options.symbols is None:
         selected = sorted(available)
     else:
-        pa, pc, *_ = _pyarrow()
-        requested = {name for name in _normalized_symbols(pa, pc, pa.array(list(options.symbols), pa.string())).to_pylist()
-                     if name}
+        requested = {_symbol_name(symbol) for symbol in options.symbols if _symbol_name(symbol)}
         unknown = sorted(requested - available)
         if unknown:
             raise LocalDatasetError(
@@ -606,7 +649,7 @@ def import_parquet_batch(
                 condition = condition & range_condition
             table = dataset.to_table(columns=list(columns.values()), filter=condition)
             table = table.set_column(table.schema.get_field_index(symbol_column), symbol_column,
-                                     _normalized_symbols(pa, pc, table.column(symbol_column)))
+                                     _named_symbols(pa, pc, table.column(symbol_column), spellings))
             text_time = pa.types.is_string(types["time"]) or pa.types.is_large_string(types["time"])
             # Text times are put in order per symbol below, by the instants the importer reads.
             table = table.sort_by([(symbol_column, "ascending")] if text_time
@@ -622,6 +665,12 @@ def import_parquet_batch(
                 offset += rows
                 if rows and {part.column(symbol_column)[0].as_py(), part.column(symbol_column)[-1].as_py()} != {symbol}:
                     raise LocalDatasetError(f"Rows read for {symbol} belong to another symbol", code="import_internal_error")
+                missing_times = part.column(time_column).null_count
+                if missing_times:
+                    # The CSV importer skips a blank record, so a row without a time would vanish silently.
+                    fail(symbol, "parquet_time_missing", f"{missing_times} rows have no value in {time_column}")
+                    publish()
+                    continue
                 if rows and text_time:
                     part = _sorted_by_text_time(pa, part, time_column, options)
                 summary["processed"] += 1
@@ -648,6 +697,11 @@ def import_parquet_batch(
                     # Moved to Trash during this batch: importing at its id would block restoring it.
                     existing.pop(key, None)
                     previous = None
+                if previous is not None and previous.get("contract_history") is not None:
+                    fail(symbol, "dataset_has_contract_history",
+                         f"{name} has contract history attached, which a batch revision would drop; revise it on its own")
+                    publish()
+                    continue
                 try:
                     manifest = service.import_csv(csv_path, LocalImportOptions(
                         name=name, symbol=name, interval=interval.canonical, timezone_name=zone,
@@ -656,8 +710,13 @@ def import_parquet_batch(
                         dataset_id=previous["dataset_id"] if previous else None,
                         base_asset=name if quote else None, quote_asset=quote,
                         calendar_id=options.calendar_id,
-                    ))
+                    ), cancelled=cancelled)
                 except LocalDatasetError as exc:
+                    if exc.code == "job_cancelled":
+                        # Stopped inside this symbol; the ones already published stay.
+                        summary["processed"] -= 1
+                        summary["cancelled"] = True
+                        return summary
                     fail(symbol, exc.code, str(exc))
                 except Exception:
                     # One symbol's unexpected failure must not stop the others (ADR-DATA-002 D2j).

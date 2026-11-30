@@ -123,14 +123,24 @@ class LocalImportJobManager:
         event = self._cancel_events[job_id]
         with self._lock:
             release = self._releases.pop(job_id, None)
+
+        def release_batch() -> None:
+            # The batch is free again before the job reads as finished, so a client may scan it at once.
+            nonlocal release
+            if release is not None:
+                release()
+                release = None
+
         try:
             with _IMPORT_LOCK:
+                if event.is_set():
+                    release_batch()
+                    with self._lock:
+                        self._finish_cancelled(self._jobs[job_id])
+                    return
                 with self._lock:
-                    job = self._jobs[job_id]
-                    if event.is_set():
-                        self._finish_cancelled(job)
-                        return
-                    job.update(status="running", stage="importing", started_at=self._now())
+                    # A cancel from here on is seen by the import itself.
+                    self._jobs[job_id].update(status="running", stage="importing", started_at=self._now())
 
                 def report(summary: dict[str, Any]) -> None:
                     with self._lock:
@@ -140,15 +150,18 @@ class LocalImportJobManager:
                     summary = import_parquet_batch(self.service, names, paths, options, report=report,
                                                    cancelled=event.is_set)
                 except LocalDatasetError as exc:
+                    release_batch()
                     with self._lock:
                         self._jobs[job_id].update(status="failed", stage="failed", finished_at=self._now(),
                                                   error={"code": exc.code, "message": str(exc)})
                 except Exception:
+                    release_batch()
                     with self._lock:
                         self._jobs[job_id].update(status="failed", stage="failed", finished_at=self._now(),
                                                   error={"code": "import_internal_error",
                                                          "message": "Import failed unexpectedly"})
                 else:
+                    release_batch()
                     with self._lock:
                         job = self._jobs[job_id]
                         job.update(batch=summary, processed_rows=summary["rows"], total_rows=summary["rows"])
@@ -157,8 +170,7 @@ class LocalImportJobManager:
                         else:
                             job.update(status="completed", stage="completed", finished_at=self._now())
         finally:
-            if release is not None:
-                release()
+            release_batch()
 
     def _prune_finished_locked(self) -> None:
         finished = sorted(

@@ -1,6 +1,6 @@
 /** ADR-DATA-002 D2j: choosing files and symbols for a batch Parquet import. */
 import { eventSymbolKey } from "../local-data/localAnalysisCsv.js";
-import type { LocalParquetBatchSymbol, LocalParquetColumns } from "../local-data/localDataTypes.js";
+import type { LocalParquetBatchJob, LocalParquetBatchSymbol, LocalParquetColumns } from "../local-data/localDataTypes.js";
 
 export interface ParquetBatchFile {
   file: File;
@@ -89,6 +89,8 @@ export interface KeptParquetBatch {
   jobId: string | null;
   /** Whether the library has been refreshed for that job's datasets. */
   reported: boolean;
+  /** An import request the backend has not answered yet; null when it failed. */
+  starting: Promise<LocalParquetBatchJob | null> | null;
 }
 
 let kept: KeptParquetBatch | null = null;
