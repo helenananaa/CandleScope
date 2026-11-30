@@ -3111,6 +3111,9 @@ class TrainingRunStore:
     ) -> dict[str, object]:
         return await self._markets.get_market_tracks(run_id, live_portfolio=live_portfolio)
 
+    async def leverage_cap_change_inputs(self, run_id: str) -> dict[str, object]:
+        return await self._markets.leverage_cap_change_inputs(run_id)
+
     async def get_market_track_heads(self, run_id: str) -> list[dict[str, object]]:
         """Read operational track state without materializing audit history."""
         return await self._markets.get_market_track_heads(run_id)

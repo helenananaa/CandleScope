@@ -10,7 +10,7 @@ import sqlite3
 import subprocess
 import sys
 from dataclasses import replace
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 from hashlib import sha256
 from pathlib import Path
 
@@ -450,7 +450,7 @@ async def test_authoritative_order_preview_is_cursor_bound_and_non_mutating(
             "reduce_only": False,
             "limit_price": None,
             "stop_price": None,
-            "leverage": "2",
+            "leverage": "3",
         }
 
         preview = await service.training.preview_order(  # type: ignore[union-attr]
@@ -493,6 +493,201 @@ async def test_authoritative_order_preview_is_cursor_bound_and_non_mutating(
         await service.shutdown(step_timeout=1.0)
 
 
+def _cursor(session: dict[str, object]) -> TrainingCursor:
+    snapshot = session["snapshot"]
+    assert isinstance(snapshot, dict)
+    cursor = snapshot["cursor"]
+    assert isinstance(cursor, dict)
+    return TrainingCursor(
+        virtual_time_ms=int(cursor["virtual_time_ms"]),
+        source_sequence=int(cursor["source_sequence"]),
+        revision=int(snapshot["revision"]),
+    )
+
+
+def _selected_risk_position(projection: dict[str, object]) -> dict[str, object]:
+    portfolio = projection["portfolio"]
+    assert isinstance(portfolio, dict)
+    selected = projection["viewer_state"]["selected_track_id"]  # type: ignore[index]
+    return next(
+        item for item in portfolio["positions"] if item["track_id"] == selected
+    )
+
+
+async def test_one_way_order_leverage_must_match_the_booked_run_leverage(
+    tmp_path: Path,
+) -> None:
+    """A ONE_WAY order cannot ask for a leverage the account will not book.
+
+    Regression for the packaged 1.0.1 report: a spot BUY sent with
+    ``leverage: "1"`` in a 3x run was accepted, reserved at 1x, and then booked
+    at 3x because ONE_WAY positions always use the run leverage.
+    """
+
+    service = await _service(tmp_path / "one-way-order-leverage.db")
+    try:
+        created = await service.training.create_run(await _request(service))  # type: ignore[union-attr]
+        run_id = str(created["run"]["run_id"])
+        session_id = str(created["run"]["adapter_session_id"])
+        session = await service.get_session(session_id)
+        before_hash = session["snapshot"]["state_hash"]  # type: ignore[index]
+        order = {
+            "client_order_id": "one-way-1x",
+            "side": "BUY",
+            "order_type": "MARKET",
+            "quantity": "1",
+            "reduce_only": False,
+            "limit_price": None,
+            "stop_price": None,
+            "leverage": "1",
+        }
+
+        with pytest.raises(TrainingRunError) as previewed:
+            await service.training.preview_order(  # type: ignore[union-attr]
+                run_id,
+                expected_revision=_cursor(session).revision,
+                expected_cursor=_cursor(session),
+                position_intent="OPEN",
+                order=order,
+            )
+        assert previewed.value.code == "ORDER_REJECTED"
+        assert dict(previewed.value.details) == {
+            "position_mode": "ONE_WAY",
+            "requested_leverage": "1",
+            "run_leverage": "3",
+        }
+        with pytest.raises(TrainingRunError) as capacity:
+            await service.training.order_capacity(  # type: ignore[union-attr]
+                run_id,
+                expected_revision=_cursor(session).revision,
+                expected_cursor=_cursor(session),
+                position_intent="OPEN",
+                context={
+                    key: order[key]
+                    for key in (
+                        "side",
+                        "order_type",
+                        "reduce_only",
+                        "limit_price",
+                        "stop_price",
+                        "leverage",
+                    )
+                },
+            )
+        assert capacity.value.code == "ORDER_REJECTED"
+        for command_type, payload in (
+            (ReplayV2CommandType.PLACE_ORDER, order),
+            (
+                ReplayV2CommandType.EXECUTE_POSITION_INTENT,
+                {"intent": "OPEN", "side": "BUY", "quantity": "1", "leverage": "1"},
+            ),
+        ):
+            with pytest.raises(TrainingRunError) as placed:
+                await service.training.command(  # type: ignore[union-attr]
+                    run_id,
+                    _command(run_id, f"refused-{command_type.value}", command_type, session, payload),
+                )
+            assert placed.value.code == "ORDER_REJECTED"
+            assert placed.value.details["run_leverage"] == "3"
+        session = await service.get_session(session_id)
+        assert session["snapshot"]["state_hash"] == before_hash  # type: ignore[index]
+
+        without_leverage = {key: value for key, value in order.items() if key != "leverage"}
+        await service.training.command(  # type: ignore[union-attr]
+            run_id,
+            _command(
+                run_id,
+                "one-way-default",
+                ReplayV2CommandType.PLACE_ORDER,
+                session,
+                {**without_leverage, "client_order_id": "one-way-default"},
+            ),
+        )
+        session = await service.get_session(session_id)
+        await service.training.command(  # type: ignore[union-attr]
+            run_id,
+            _command(
+                run_id,
+                "one-way-run-leverage",
+                ReplayV2CommandType.PLACE_ORDER,
+                session,
+                {**order, "client_order_id": "one-way-3x", "leverage": "3"},
+            ),
+        )
+        position = _selected_risk_position(
+            await service.training.get_market_tracks(run_id)  # type: ignore[union-attr]
+        )
+        assert position["position"]["quantity"] == "2"
+        assert position["leverage"] == "3"
+        initial_margin = Decimal(str(position["initial_margin"]))
+        assert initial_margin == (
+            Decimal(str(position["position"]["notional"])) / 3
+        ).quantize(initial_margin, rounding=ROUND_CEILING)
+
+        # Leverage on an exit cannot change the booked position, so it is not checked.
+        session = await service.get_session(session_id)
+        closed = await service.training.command(  # type: ignore[union-attr]
+            run_id,
+            _command(
+                run_id,
+                "one-way-reduce",
+                ReplayV2CommandType.PLACE_ORDER,
+                session,
+                {
+                    **order,
+                    "client_order_id": "one-way-reduce",
+                    "side": "SELL",
+                    "reduce_only": True,
+                },
+            ),
+        )
+        assert closed["data"]["orders"][0]["client_order_id"] == "one-way-reduce"
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+async def test_one_x_spot_run_books_positions_without_leverage(
+    tmp_path: Path,
+) -> None:
+    service = await _service(tmp_path / "spot-one-x.db")
+    try:
+        request = replace(await _request(service), max_leverage="1")
+        created = await service.training.create_run(request)  # type: ignore[union-attr]
+        run_id = str(created["run"]["run_id"])
+        session_id = str(created["run"]["adapter_session_id"])
+        session = await service.get_session(session_id)
+        await service.training.command(  # type: ignore[union-attr]
+            run_id,
+            _command(
+                run_id,
+                "spot-buy",
+                ReplayV2CommandType.PLACE_ORDER,
+                session,
+                {
+                    "client_order_id": "spot-buy",
+                    "side": "BUY",
+                    "order_type": "MARKET",
+                    "quantity": "1",
+                    "reduce_only": False,
+                    "limit_price": None,
+                    "stop_price": None,
+                    "leverage": "1",
+                },
+            ),
+        )
+        projection = await service.training.get_market_tracks(run_id)  # type: ignore[union-attr]
+        position = _selected_risk_position(projection)
+        assert position["leverage"] == "1"
+        assert Decimal(str(position["initial_margin"])) == Decimal(
+            str(position["position"]["notional"])
+        )
+        assert Decimal(str(projection["portfolio"]["margin_used"])) == Decimal(  # type: ignore[index]
+            str(position["position"]["notional"])
+        )
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
 async def test_market_position_intent_and_atomic_protection_flow(
     tmp_path: Path,
 ) -> None:
@@ -513,7 +708,7 @@ async def test_market_position_intent_and_atomic_protection_flow(
                     "intent": "OPEN",
                     "side": "BUY",
                     "quantity": "1",
-                    "leverage": "2",
+                    "leverage": "3",
                 },
             ),
         )
@@ -552,7 +747,7 @@ async def test_market_position_intent_and_atomic_protection_flow(
                     "intent": "REVERSE",
                     "side": "SELL",
                     "quantity": "2",
-                    "leverage": "2",
+                    "leverage": "3",
                 },
             ),
         )

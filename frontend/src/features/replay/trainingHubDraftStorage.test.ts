@@ -36,3 +36,36 @@ test("market random scope survives reload and older drafts retain range random b
   saved = JSON.stringify({ version: 1, draft: { ...draft, randomScope: undefined }, submission: null });
   assert.equal(readHubDraft(storage, "draft")?.draft.randomScope, "RANGE");
 });
+
+test("the max-leverage edit flag survives reload and older drafts keep only chosen values", () => {
+  let saved = "";
+  const storage = { getItem: () => saved, setItem: (_key: string, value: string) => { saved = value; } };
+  const draft = { ...createTrainingRunDraft(), maxLeverage: "1", maxLeverageEdited: true };
+  writeHubDraft(storage, "draft", { draft, submission: null });
+  assert.equal(readHubDraft(storage, "draft")?.draft.maxLeverageEdited, true);
+  const { maxLeverageEdited: _omitted, ...older } = draft;
+  // Before the flag, any value but the old 3x default was the user's choice.
+  saved = JSON.stringify({ version: 1, draft: older, submission: null });
+  assert.equal(readHubDraft(storage, "draft")?.draft.maxLeverageEdited, true);
+  assert.equal(readHubDraft(storage, "draft")?.draft.maxLeverage, "1");
+  // The old 3x default of a spot draft moves to the spot default.
+  saved = JSON.stringify({ version: 1, draft: { ...older, marketType: "spot", maxLeverage: "3" }, submission: null });
+  assert.deepEqual(
+    [readHubDraft(storage, "draft")?.draft.maxLeverage, readHubDraft(storage, "draft")?.draft.maxLeverageEdited],
+    ["1", false],
+  );
+  saved = JSON.stringify({ version: 1, draft: { ...older, marketType: "futures", maxLeverage: "3" }, submission: null });
+  assert.equal(readHubDraft(storage, "draft")?.draft.maxLeverage, "3");
+  // A saved submission keeps the leverage it was submitted with, so a retry reuses its key.
+  const submission = { identity: "submitted-request", key: "same-key-123" };
+  saved = JSON.stringify({ version: 1, draft: { ...older, marketType: "spot", maxLeverage: "3" }, submission });
+  assert.deepEqual(
+    [readHubDraft(storage, "draft")?.draft.maxLeverage, readHubDraft(storage, "draft")?.submission],
+    ["3", submission],
+  );
+  // Once the submission is finished, the untouched leverage is the market default again.
+  saved = JSON.stringify({ version: 1, draft: { ...draft, marketType: "spot", maxLeverage: "3", maxLeverageEdited: false }, submission: null });
+  assert.equal(readHubDraft(storage, "draft")?.draft.maxLeverage, "1");
+  saved = JSON.stringify({ version: 1, draft: { ...draft, maxLeverageEdited: "yes" }, submission: null });
+  assert.equal(readHubDraft(storage, "draft"), null);
+});

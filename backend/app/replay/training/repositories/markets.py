@@ -203,6 +203,65 @@ class TrainingMarketRepository:
             )
         return [portfolio_ops.market_track_from_row(row) for row in rows]
 
+    async def leverage_cap_change_inputs(self, run_id: str) -> dict[str, object]:
+        """Resting opening orders, the active cap and the active track rules.
+
+        A cap change compares the leverage these orders reserved at with the
+        leverage they would be booked at. Nothing is valued, so a run whose
+        stored cap cannot be valued can still change it.
+        """
+
+        def read(connection: sqlite3.Connection) -> dict[str, object]:
+            cap = connection.execute(
+                """
+                SELECT max_leverage FROM replay_training_leverage_policy
+                WHERE run_id = ?
+                ORDER BY effective_virtual_time_ms DESC,
+                         source_sequence DESC, revision DESC LIMIT 1
+                """,
+                (run_id,),
+            ).fetchone()
+            orders = [
+                {"order_id": str(row["order_id"]), "track_id": str(row["track_id"]), "status": str(row["status"])}
+                for row in connection.execute(
+                    """
+                    SELECT order_id, track_id, json_extract(order_json, '$.status') AS status
+                    FROM replay_training_contract_order
+                    WHERE run_id = ?
+                      AND json_extract(order_json, '$.status')
+                          IN ('OPEN', 'PARTIALLY_FILLED')
+                      AND json_extract(order_json, '$.reduce_only') IS NOT 1
+                    ORDER BY track_id, order_id
+                    """,
+                    (run_id,),
+                ).fetchall()
+            ]
+            rules = [
+                {"track_id": str(row["track_id"]), "rule": json.loads(str(row["rule_json"]))}
+                for row in connection.execute(
+                    """
+                    SELECT rule.track_id, rule.rule_json
+                    FROM replay_training_instrument_rule AS rule
+                    JOIN (
+                        SELECT track_id, MAX(revision) AS revision
+                        FROM replay_training_instrument_rule
+                        WHERE run_id = ? GROUP BY track_id
+                    ) AS latest
+                      ON latest.track_id = rule.track_id
+                     AND latest.revision = rule.revision
+                    WHERE rule.run_id = ? ORDER BY rule.track_id
+                    """,
+                    (run_id, run_id),
+                ).fetchall()
+            ]
+            return {
+                "leverage_cap": None if cap is None else str(cap["max_leverage"]),
+                "orders": orders,
+                "instrument_rules": rules,
+            }
+
+        return await self.base_store.run_extension_read(read)
+
     async def get_market_track(
         self,
         run_id: str,
