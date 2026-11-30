@@ -33,6 +33,9 @@ FIELDS = {
     "maxTriggerMode", "orders", "paneId", "params", "pine", "presets", "profit",
     "ready", "realtime", "requestedStartMs", "revision", "rules", "runStatus", "safe", "scope", "scopeKey", "strategy",
     "submitted", "symbol", "time", "timeDisclosurePolicy", "total", "tracks", "trades", "triggerOn", "vertical", "viewer",
+    # host-strategy-result: summary fields, report sections and result tabs
+    "summary", "totalReturn", "maxDrawdown", "netPnl", "realizedNetPnl", "tradeCount", "winRate", "fees", "quoteAsset",
+    "stale", "fills", "rejectedOrders", "overview", "details", "tabs",
 }
 # Bare spans with these names are commands in a recipe list, never group switches, although a
 # group of the same name exists (`source` on `host-strategy`, `export` on `watchlist`). Fixed
