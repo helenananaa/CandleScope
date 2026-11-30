@@ -45,7 +45,7 @@ test("the secret renders only after the host refuses captures, and the refusal e
   await act(async () => { probe.set((value) => !value); });
   assert.equal(probe.shown, false);
   assert.deepEqual(sent(), [true], "captures stay refused until the hidden state has been painted");
-  await wait(150);
+  await wait(300);
   assert.deepEqual(sent(), [true, false]);
   await unmount();
 });
@@ -56,15 +56,35 @@ test("hiding before the host answers never renders the secret; unmounting while 
   await act(async () => { probe.set(true); probe.set(false); });
   await act(async () => { answerAll(); });
   assert.equal(probe.shown, false);
-  await wait(150);
+  await wait(300);
   assert.deepEqual(sent(), [true, false]);
   await act(async () => { probe.set(true); });
   await act(async () => { answerAll(); });
   assert.equal(probe.shown, true);
   await unmount();
   assert.deepEqual(sent(), [true, false, true]);
-  await wait(150);
+  await wait(300);
   assert.deepEqual(sent(), [true, false, true, false]);
+});
+
+test("a reveal the host acknowledged but React batched with a hide is still released", async () => {
+  reports.length = 0;
+  const { probe, unmount } = await mountReveal();
+  await act(async () => { probe.set(true); });
+  await act(async () => {
+    reports[0]!.answer(true);
+    for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+    probe.set(false);
+  });
+  assert.equal(probe.shown, false);
+  await wait(300);
+  assert.deepEqual(sent(), [true, false]);
+  await act(async () => { probe.set(true); });
+  await act(async () => { reports[2]!.answer(true); });
+  assert.equal(probe.shown, true);
+  await unmount();
+  await wait(300);
+  assert.deepEqual(sent(), [true, false, true, false], "closing Settings ends the refusal");
 });
 
 test("a host that cannot record the guard keeps the secret hidden and reports the failure", async () => {
@@ -82,7 +102,7 @@ test("a host that cannot record the guard keeps the secret hidden and reports th
   await act(async () => { reports[2]!.answer(true); });
   assert.equal(probe.shown, true);
   await unmount();
-  await wait(150);
+  await wait(300);
 });
 
 test("a reloaded page clears an inherited refusal once, after painting, unless it shows a secret by then", async () => {
@@ -90,12 +110,12 @@ test("a reloaded page clears an inherited refusal once, after painting, unless i
   const release = await (async () => { const held = holdCaptureGuard(); answerAll(); return held; })();
   clearInheritedCaptureGuard();
   clearInheritedCaptureGuard();
-  await wait(1150);
+  await wait(1300);
   assert.deepEqual(sent(), [true], "a secret shown on the new page keeps captures refused");
   release();
-  await wait(150);
+  await wait(300);
   assert.deepEqual(sent(), [true, false]);
   clearInheritedCaptureGuard();
-  await wait(1150);
+  await wait(1300);
   assert.deepEqual(sent(), [true, false]);
 });

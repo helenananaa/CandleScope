@@ -24,7 +24,6 @@ import { WorkspaceBusConflictError, WorkspaceBusHub } from "./workspace-bus-hub.
 import { UnifiedDesktopHost } from "./unified-entry-host.mjs";
 import { WorkflowControlHost } from "./workflow-control-host.mjs";
 import { trackControlWindowLifecycle } from "./control-window-lifecycle.mjs";
-import { ControlCaptureGuard } from "./control-capture-guard.mjs";
 
 const disableUnifiedFlag = process.argv.find((argument) => argument.startsWith("--disable-unified-plugin="));
 if (process.argv.includes("--extensions-safe-mode") || disableUnifiedFlag) {
@@ -69,7 +68,6 @@ const strategyStorage = new DesktopStrategyStorage(path.join(app.getPath("userDa
 let unifiedPlugins = null;
 let workflowControl = null;
 const registeredWorkflowContents = new WeakSet();
-const captureGuard = new ControlCaptureGuard();
 const workflowScopes = ["observe", "workspace.edit", "app.edit", ...(process.argv.includes("--control-trust") ? ["app.trust"] : []), ...(process.argv.includes("--control-live") ? ["app.live"] : [])];
 const workspaceBus = new WorkspaceBusHub();
 const appWorkBudget = new AppWorkBudgetHub();
@@ -219,7 +217,7 @@ async function boot() {
   workflowControl = new WorkflowControlHost({ manager, channels: DESKTOP_IPC,
     directory: path.join(app.getPath("userData"), "control"), executable: process.execPath,
     adapter: app.isPackaged ? path.join(process.resourcesPath, "control/cli.mjs") : path.join(repoRoot, "packages/candlescope-control/cli.mjs"),
-    trust: process.argv.includes("--control-trust"), live: process.argv.includes("--control-live"), captureGuard });
+    trust: process.argv.includes("--control-trust"), live: process.argv.includes("--control-live") });
   localMcp.workflow = workflowControl;
   trustedIpc.on(DESKTOP_IPC.controlReady, (event) => {
     const windowId = windowIdForSender(event.sender);
@@ -234,7 +232,7 @@ async function boot() {
     workflowControl.service?.acceptResult(windowIdForSender(event.sender), payload);
   });
   trustedIpc.handle(DESKTOP_IPC.controlCaptureGuard, (event, shown) => {
-    captureGuard.report(windowIdForSender(event.sender), shown);
+    workflowControl.captureGuard.report(windowIdForSender(event.sender), shown);
     return { ok: true };
   });
   trustedIpc.handle(DESKTOP_IPC.controlFile, (event, operation, input) => {

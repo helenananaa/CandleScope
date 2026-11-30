@@ -8,9 +8,8 @@ import { LocalMcpHost } from "./local-mcp-host.mjs";
 import { WorkflowControlHost } from "./workflow-control-host.mjs";
 import { DESKTOP_IPC } from "./ipc-contract.mjs";
 import { MCP_TOOLS } from "./local-mcp-server.mjs";
-import { ControlCaptureGuard } from "./control-capture-guard.mjs";
 
-async function fixture(t, captureGuard) {
+async function fixture(t) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "candlescope-workflow-"));
   const contents = new EventEmitter(), window = new EventEmitter();
   window.webContents = contents; window.isDestroyed = () => false;
@@ -19,7 +18,7 @@ async function fixture(t, captureGuard) {
   const manager = { windows: new Map([["main-window", window]]), options: {},
     windowIdForContents: (sender) => sender === contents ? "main-window" : null };
   const workflow = new WorkflowControlHost({ manager, channels: DESKTOP_IPC, directory,
-    adapter: new URL("./control-service.mjs", import.meta.url).pathname, executable: process.execPath, captureGuard });
+    adapter: new URL("./control-service.mjs", import.meta.url).pathname, executable: process.execPath });
   const host = new LocalMcpHost({ workflow });
   t.after(async () => { await host.close(); assert.ok(directory.startsWith(path.join(os.tmpdir(), "candlescope-workflow-"))); await rm(directory, { recursive: true, force: true }); });
   workflow.ready("main-window");
@@ -86,8 +85,8 @@ test("failed workflow startup leaves both transports off and changes remain seri
 });
 
 test("every workflow grant checks the one capture guard the renderer reports to", async (t) => {
-  const captureGuard = new ControlCaptureGuard();
-  const { host, workflow } = await fixture(t, captureGuard);
+  const { host, workflow } = await fixture(t);
+  const captureGuard = workflow.captureGuard;
   captureGuard.report("main-window", true);
   for (const mode of ["read", "control"]) {
     await host.setMode(mode, true);

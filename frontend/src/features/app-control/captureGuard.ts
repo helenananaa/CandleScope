@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 
 /**
  * Desktop `chart.capture` returns the whole window. While a secret such as the AI MCP bearer
@@ -10,7 +10,7 @@ let inheritedCleared = false;
 
 // afterPaint waits two animation frames, so the frame without the secret has been committed,
 // then this margin for the compositor to put it on screen.
-const PAINT_MARGIN_MS = 100;
+const PAINT_MARGIN_MS = 250;
 // After a reload Chromium can keep the previous page's last frame until the new page paints content.
 const RELOAD_MARGIN_MS = 1000;
 
@@ -55,9 +55,11 @@ export function clearInheritedCaptureGuard(): void {
  */
 export function useCaptureGuardedReveal(onError?: () => void): [boolean, Dispatch<SetStateAction<boolean>>] {
   const [shown, setShown] = useState(false);
+  // Changes with every request, so the release runs even when React batches a reveal and a hide into no change.
+  const [requests, setRequests] = useState(0);
   const wanted = useRef(false);
   const generation = useRef(0);
-  const release = useRef<(() => void) | null>(null);
+  const holds = useRef<{ generation: number; release: () => void }[]>([]);
   const mounted = useRef(true);
   const errorHandler = useRef(onError);
   useLayoutEffect(() => { errorHandler.current = onError; });
@@ -66,29 +68,34 @@ export function useCaptureGuardedReveal(onError?: () => void): [boolean, Dispatc
     if (value === wanted.current) return;
     wanted.current = value;
     const current = ++generation.current;
+    setRequests((count) => count + 1);
     if (!value) { setShown(false); return; }
-    holdCaptureGuard().then((done) => {
-      if (!mounted.current || generation.current !== current) { done(); return; }
-      release.current = done;
-      setShown(true);
+    holdCaptureGuard().then((release) => {
+      if (!mounted.current) { release(); return; }
+      holds.current.push({ generation: current, release });
+      setRequests((count) => count + 1);
+      if (generation.current === current) setShown(true);
     }, () => {
       if (generation.current !== current) return;
       wanted.current = false;
       if (mounted.current) errorHandler.current?.();
     });
   }, []);
-  // Released after the commit that removed the secret, so the paint wait starts from that DOM.
-  useEffect(() => {
-    if (shown || !release.current) return;
-    release.current();
-    release.current = null;
-  }, [shown]);
-  useEffect(() => {
+  // In the commit itself: while the secret is in the DOM every hold stays; once it is not, only
+  // a reveal still waiting to commit keeps its hold. Each release then waits for a painted frame.
+  useLayoutEffect(() => {
+    holds.current = holds.current.filter((hold) => {
+      const keep = shown || (wanted.current && hold.generation === generation.current);
+      if (!keep) hold.release();
+      return keep;
+    });
+  }, [shown, requests]);
+  useLayoutEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      release.current?.();
-      release.current = null;
+      for (const hold of holds.current) hold.release();
+      holds.current = [];
     };
   }, []);
   return [shown, setter];

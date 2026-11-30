@@ -1,10 +1,13 @@
 import { existsSync } from "node:fs";
 import { DesktopControlService } from "./control-service.mjs";
+import { ControlCaptureGuard } from "./control-capture-guard.mjs";
 
 /** Session-owned workflow access, enabled separately from the four chart tools. */
 export class WorkflowControlHost {
-  constructor({ manager, channels, directory, adapter, executable, trust = false, live = false, captureGuard }) {
-    Object.assign(this, { manager, channels, directory, adapter, executable, trust, live, captureGuard });
+  constructor({ manager, channels, directory, adapter, executable, trust = false, live = false }) {
+    Object.assign(this, { manager, channels, directory, adapter, executable, trust, live });
+    // Outlives each grant: the renderer reports to it whether or not workflow access is on.
+    this.captureGuard = new ControlCaptureGuard();
     this.readyWindows = new Set();
     this.service = null;
   }
