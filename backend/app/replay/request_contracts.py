@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from datetime import date
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
+from decimal import Decimal, InvalidOperation
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.core.config import REPLAY_SETTINGS
 from app.replay.constants import REPLAY_PROTOCOL, CommandType
 from app.replay.models import MAX_COUNTER, MAX_RANDOM_SEED, MAX_TIMESTAMP_MS
@@ -13,6 +15,22 @@ from app.replay.training.models import (
 )
 
 _MAX_HORIZON_MS = REPLAY_SETTINGS.max_horizon_days * 86_400_000
+
+
+def _max_leverage_at_least_one(value: str) -> str:
+    """New runs need a max leverage of at least 1x.
+
+    Order leverage is at least 1x, and the account cannot value a position
+    below it. Other format errors are left to the request model.
+    """
+
+    try:
+        below_one = Decimal(value) < 1
+    except InvalidOperation:
+        return value
+    if below_one:
+        raise ValueError("max_leverage must be at least 1")
+    return value
 
 
 class _StrictModel(BaseModel):
@@ -155,6 +173,12 @@ class TrainingRunPreparationPayload(_StrictModel):
     random_seed: int | None = Field(default=None, ge=0, le=MAX_RANDOM_SEED)
     initial_equity: str = Field(min_length=1, max_length=128)
     max_leverage: str = Field(min_length=1, max_length=128)
+
+    @field_validator("max_leverage")
+    @classmethod
+    def _check_max_leverage(cls, value: str) -> str:
+        return _max_leverage_at_least_one(value)
+
     maker_fee_bps: str = Field(min_length=1, max_length=128)
     taker_fee_bps: str = Field(min_length=1, max_length=128)
     market_slippage_bps: str = Field(min_length=1, max_length=128)
@@ -201,6 +225,12 @@ class TrainingRunSetupPayload(_StrictModel):
     random_seed: int | None = Field(default=None, ge=0, le=MAX_RANDOM_SEED)
     initial_equity: str = Field(min_length=1, max_length=128)
     max_leverage: str = Field(min_length=1, max_length=128)
+
+    @field_validator("max_leverage")
+    @classmethod
+    def _check_max_leverage(cls, value: str) -> str:
+        return _max_leverage_at_least_one(value)
+
     maker_fee_bps: str = Field(min_length=1, max_length=128)
     taker_fee_bps: str = Field(min_length=1, max_length=128)
     market_slippage_bps: str = Field(min_length=1, max_length=128)

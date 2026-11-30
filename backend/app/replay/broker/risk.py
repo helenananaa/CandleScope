@@ -174,8 +174,15 @@ def validate_order_risk(
     position: PositionState,
     account: Account,
     open_orders: Iterable[ReplayOrder],
+    one_way_leverage_booked_by_account: bool = False,
 ) -> str:
-    """Validate one request and return its conservative margin reservation."""
+    """Validate one request and return its conservative margin reservation.
+
+    ``one_way_leverage_booked_by_account`` is set for training brokers whose
+    contract account books ONE_WAY positions at the run leverage. There the
+    training layer sends that leverage, which can be below the broker's cap,
+    and a ONE_WAY position has no leverage of its own to differ from.
+    """
 
     target_position = position_for_order(
         config=config,
@@ -183,10 +190,11 @@ def validate_order_risk(
         position=position,
     )
     leverage = effective_order_leverage(request, config, target_position)
-    # Only HEDGE legs keep their own leverage. A ONE_WAY position has none to
-    # differ from; the training account books it at the run leverage.
     if (
-        config.position_mode is PositionMode.HEDGE
+        (
+            config.position_mode is PositionMode.HEDGE
+            or not one_way_leverage_booked_by_account
+        )
         and not request.reduce_only
         and Decimal(target_position.quantity) != 0
         and request.leverage is not None
@@ -363,6 +371,7 @@ def build_order_preview(
     position: PositionState,
     account: Account,
     orders: Iterable[ReplayOrder],
+    one_way_leverage_booked_by_account: bool = False,
 ) -> dict[str, object]:
     """Build an exact, read-only preview from the same risk inputs as placement."""
 
@@ -403,6 +412,7 @@ def build_order_preview(
         position=position,
         account=account,
         open_orders=open_orders,
+        one_way_leverage_booked_by_account=one_way_leverage_booked_by_account,
     )
     reference = order_reference_price(request, position.mark_price)
     estimated_fill = (

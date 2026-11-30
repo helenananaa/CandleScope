@@ -37,15 +37,25 @@ test("market random scope survives reload and older drafts retain range random b
   assert.equal(readHubDraft(storage, "draft")?.draft.randomScope, "RANGE");
 });
 
-test("the max-leverage edit flag survives reload and older drafts read as unedited", () => {
+test("the max-leverage edit flag survives reload and older drafts keep only chosen values", () => {
   let saved = "";
   const storage = { getItem: () => saved, setItem: (_key: string, value: string) => { saved = value; } };
   const draft = { ...createTrainingRunDraft(), maxLeverage: "1", maxLeverageEdited: true };
   writeHubDraft(storage, "draft", { draft, submission: null });
   assert.equal(readHubDraft(storage, "draft")?.draft.maxLeverageEdited, true);
   const { maxLeverageEdited: _omitted, ...older } = draft;
+  // Before the flag, any value but the old 3x default was the user's choice.
   saved = JSON.stringify({ version: 1, draft: older, submission: null });
-  assert.equal(readHubDraft(storage, "draft")?.draft.maxLeverageEdited, false);
+  assert.equal(readHubDraft(storage, "draft")?.draft.maxLeverageEdited, true);
+  assert.equal(readHubDraft(storage, "draft")?.draft.maxLeverage, "1");
+  // The old 3x default of a spot draft moves to the spot default.
+  saved = JSON.stringify({ version: 1, draft: { ...older, marketType: "spot", maxLeverage: "3" }, submission: null });
+  assert.deepEqual(
+    [readHubDraft(storage, "draft")?.draft.maxLeverage, readHubDraft(storage, "draft")?.draft.maxLeverageEdited],
+    ["1", false],
+  );
+  saved = JSON.stringify({ version: 1, draft: { ...older, marketType: "futures", maxLeverage: "3" }, submission: null });
+  assert.equal(readHubDraft(storage, "draft")?.draft.maxLeverage, "3");
   saved = JSON.stringify({ version: 1, draft: { ...draft, maxLeverageEdited: "yes" }, submission: null });
   assert.equal(readHubDraft(storage, "draft"), null);
 });

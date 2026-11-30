@@ -1,4 +1,4 @@
-import { createTrainingRunDraft, type TrainingRunDraft } from "./trainingHubModel.js";
+import { createTrainingRunDraft, defaultTrainingMaxLeverage, type TrainingRunDraft } from "./trainingHubModel.js";
 import { REPLAY_V2_ENUMS, type ReplayLaunchContext } from "./replayV2Types.js";
 import { REPLAY_POLICY_MUTATIONS } from "./replayIntegrityModel.js";
 
@@ -56,6 +56,15 @@ export function readHubDraft(storage: HubDraftStorage | null, key: string): Stor
       }
       // Restore only known fields; semantic validation still uses current capabilities.
       Object.assign(draft, { [field]: item });
+    }
+    if (raw.maxLeverageEdited === undefined) {
+      // Drafts saved before the edit flag used 3x for every market, so 3x was the
+      // untouched default and moves to the market's default; other values were chosen.
+      const untouched = draft.maxLeverage === "3";
+      Object.assign(draft, {
+        maxLeverageEdited: !untouched,
+        ...(untouched ? { maxLeverage: defaultTrainingMaxLeverage(draft.marketType) } : {}),
+      });
     }
     let submission: StoredHubDraft["submission"] = null;
     if ("submission" in value && value.submission && typeof value.submission === "object") {

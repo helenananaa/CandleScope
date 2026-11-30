@@ -488,6 +488,9 @@ class ConservativeBarBroker:
             position=self._position,
             account=self._account,
             orders=self.orders,
+            one_way_leverage_booked_by_account=(
+                self._execution_mode == TOUCH_OR_TAPE_EXECUTION_MODE
+            ),
         )
 
     def order_capacity(self, request: OrderCapacityRequest) -> Mapping[str, object]:
@@ -541,6 +544,9 @@ class ConservativeBarBroker:
             position=self._position,
             account=self._account,
             open_orders=self.open_orders,
+            one_way_leverage_booked_by_account=(
+                self._execution_mode == TOUCH_OR_TAPE_EXECUTION_MODE
+            ),
         )
         ledger = self._ledger.clone()
         if Decimal(reservation) > 0:

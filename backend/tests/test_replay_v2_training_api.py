@@ -1214,6 +1214,16 @@ async def test_v2_validation_and_catalog_drift_use_v2_error_envelopes(
         assert invalid.status_code == 422
         assert invalid.json()["protocol"] == "replay.v3"
         assert invalid.json()["error"]["code"] == "TRAINING_RUN_INVALID"
+        # Order leverage is at least 1x, so a run cannot start below it.
+        below_one = await _request(
+            app,
+            "POST",
+            "/api/v1/replay/runs",
+            json={**_setup_payload(payload), "max_leverage": "0.5"},
+        )
+        assert below_one.status_code == 422
+        assert below_one.json()["error"]["code"] == "TRAINING_RUN_INVALID"
+        assert "max_leverage must be at least 1" in below_one.text
 
         created = await _create_empty_run(app, service, payload)
         assert created.status_code == 201
