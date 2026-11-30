@@ -74,6 +74,9 @@ ProgressCallback = Callable[[str, int, int | None], None]
 CancellationCheck = Callable[[], bool]
 
 
+_UNRECORDED = object()
+
+
 class LocalDatasetError(ValueError):
     def __init__(self, message: str, *, code: str = "invalid_dataset") -> None:
         super().__init__(message)
@@ -1408,6 +1411,16 @@ class LocalDatasetService:
                     else None
                 ),
             }
+            if isinstance(calendar, ExchangeDateCalendar):
+                # D2i: whether the last week or month is final rests on this, kept with the revision.
+                try:
+                    following = calendar.next_expected_open(bars[-1].open_time_ms, "1d")
+                except ValueError:  # no session left in the known schedule
+                    following = None
+                receipt["calendar"]["session_after_data"] = (
+                    None if following is None
+                    else datetime.fromtimestamp(following / 1000, timezone.utc).date().isoformat()
+                )
         self._write_json(staging / "manifest.json", manifest)
         self._write_json(staging / "quality-report.json", quality)
         self._write_json(staging / "import-receipt.json", receipt)
@@ -2223,28 +2236,45 @@ class LocalDatasetService:
         A bucket past the schedule the revision was imported with stays open, so
         a later calendar does not change an immutable revision's bars.
         """
-        last_open = connection.execute("SELECT MAX(open_time_ms) FROM bars").fetchone()[0]
-        if last_open is None:
+        last = connection.execute(
+            "SELECT open_time_ms, is_closed FROM bars ORDER BY open_time_ms DESC LIMIT 1").fetchone()
+        if last is None:
             return None
-        bucket = plan.target.floor_ms(int(last_open))
-        calendar = calendar_by_id(plan.calendar_id)
-        bucket_end = plan.target.next_ms(bucket)
-        if bucket_end > LocalDatasetService._imported_schedule_end_ms(revision_dir, calendar):
+        last_open = int(last["open_time_ms"])
+        bucket = plan.target.floor_ms(last_open)
+        if not last["is_closed"]:  # an unconfirmed last day leaves its bucket unfinished
             return bucket
-        last_session = calendar.last_expected_open(bucket, bucket_end - 1, "1d")
-        return None if last_session is not None and last_session <= int(last_open) else bucket
+        bucket_end = plan.target.next_ms(bucket)
+        horizon_end, session_after = LocalDatasetService._imported_schedule(revision_dir)
+        if session_after is _UNRECORDED:  # revisions imported before D2i
+            calendar = calendar_by_id(plan.calendar_id)
+            horizon_end = calendar.known_end_ms if horizon_end is None else min(horizon_end, calendar.known_end_ms)
+            if bucket_end > horizon_end:
+                return bucket
+            last_session = calendar.last_expected_open(bucket, bucket_end - 1, "1d")
+            return None if last_session is not None and last_session <= last_open else bucket
+        if session_after is not None:
+            return None if session_after >= bucket_end else bucket
+        return None if horizon_end is not None and bucket_end <= horizon_end else bucket
 
     @staticmethod
-    def _imported_schedule_end_ms(revision_dir: Path, calendar: ExchangeDateCalendar) -> int:
-        """Exclusive end of the calendar schedule recorded when the revision was imported."""
+    def _imported_schedule(revision_dir: Path) -> tuple[int | None, Any]:
+        """The schedule facts recorded at import: its exclusive end, and the first session after the data."""
+        def midnight_ms(value: str) -> int:
+            day = date.fromisoformat(value)
+            return int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp() * 1000)
         try:
-            receipt = json.loads((revision_dir / "import-receipt.json").read_text(encoding="utf-8"))
-            known_through = date.fromisoformat(receipt["calendar"]["known_through"])
+            recorded = json.loads((revision_dir / "import-receipt.json").read_text(encoding="utf-8"))["calendar"]
         except (OSError, ValueError, KeyError, TypeError):
-            return calendar.known_end_ms
-        recorded = int(datetime(known_through.year, known_through.month, known_through.day,
-                                tzinfo=timezone.utc).timestamp() * 1000) + 86_400_000
-        return min(recorded, calendar.known_end_ms)
+            return None, _UNRECORDED
+        try:
+            horizon_end = midnight_ms(recorded["known_through"]) + 86_400_000
+        except (KeyError, TypeError, ValueError):
+            horizon_end = None
+        if "session_after_data" not in recorded:
+            return horizon_end, _UNRECORDED
+        following = recorded["session_after_data"]
+        return horizon_end, None if following is None else midnight_ms(following)
 
     def query(
         self,
