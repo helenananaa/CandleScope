@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  eventSymbolKey,
+  MAX_DATASET_EVENTS,
   parseEventCsvText,
   prepareEventCsv,
   suggestEventCsvMapping,
@@ -17,6 +19,7 @@ test("event CSV parser supports BOM, quoted commas, and quoted newlines", () => 
   assert.equal(document.rows[0]?.values.note, "first line, with comma\nsecond line");
   assert.deepEqual(suggestEventCsvMapping(document.headers), {
     time: "time",
+    symbol: null,
     price: null,
     kind: null,
     label: "title",
@@ -40,12 +43,13 @@ test("event CSV preparation is generic and retains every unmapped column", () =>
   );
   const prepared = prepareEventCsv(document, {
     time: "timestamp",
+    symbol: null,
     price: "price",
     kind: "type",
     label: "title",
     note: null,
     color: null,
-  }, "auto", "note");
+  }, "auto", "note", "BTCUSDT");
 
   assert.equal(prepared.rejected.length, 0);
   assert.equal(prepared.accepted[0]?.inputTimeMs, 1_704_067_200_000);
@@ -65,16 +69,64 @@ test("event CSV preparation rejects timezone guessing and invalid rows separatel
   );
   const prepared = prepareEventCsv(document, {
     time: "time",
+    symbol: null,
     price: "price",
     kind: null,
     label: null,
     note: null,
     color: "color",
-  }, "iso", "signal");
+  }, "iso", "signal", "BTCUSDT");
 
   assert.equal(prepared.accepted.length, 1);
   assert.equal(prepared.rejected.length, 3);
   assert.match(prepared.rejected[0]?.reason ?? "", /时区/);
   assert.match(prepared.rejected[1]?.reason ?? "", /价格/);
   assert.match(prepared.rejected[2]?.reason ?? "", /#RRGGBB/);
+});
+
+test("a symbol column keeps the dataset's rows and counts the others", () => {
+  const document = parseEventCsvText(
+    "股票代码,交易日期,score\n"
+    + "600519.SH,2024-01-02,0.9\n"
+    + "sz000858,2024-01-02,0.4\n"
+    + "sh600519,20240103,0.8\n"
+    + ",2024-01-04,0.7\n"
+    + "600519,2024-01-05,0.6\n",
+  );
+  const mapping = suggestEventCsvMapping(document.headers);
+  assert.equal(mapping.symbol, "股票代码");
+  assert.equal(mapping.time, "交易日期");
+  const prepared = prepareEventCsv(document, mapping, "auto", "signal", "SH600519");
+  assert.deepEqual(prepared.accepted.map((row) => row.inputTimeMs), [Date.UTC(2024, 0, 2), Date.UTC(2024, 0, 3)]);
+  assert.equal(prepared.accepted[0]?.extra.score, "0.9");
+  // Another stock and a bare code are other symbols; an empty symbol is a rejected row.
+  assert.equal(prepared.otherSymbols, 2);
+  assert.deepEqual(prepared.rejected.map((row) => row.rowNumber), [5]);
+});
+
+test("symbol keys ignore case and separators and read A-share exchange suffixes", () => {
+  for (const value of ["600519.SH", "sh600519", "SH600519", " 600519.ss "]) assert.equal(eventSymbolKey(value), "SH600519");
+  assert.equal(eventSymbolKey("btc-usdt"), eventSymbolKey("BTC/USDT"));
+  assert.equal(eventSymbolKey("600519"), "600519");
+});
+
+test("plain dates are UTC dates and impossible dates are rejected", () => {
+  const document = parseEventCsvText("time\n2024-01-02\n20240229\n2024-02-30\n20230229\n1704067200\n");
+  const mapping = { ...suggestEventCsvMapping(document.headers), time: "time" };
+  const auto = prepareEventCsv(document, mapping, "auto", "note", "X");
+  assert.deepEqual(auto.accepted.map((row) => row.inputTimeMs), [Date.UTC(2024, 0, 2), Date.UTC(2024, 1, 29), 1_704_067_200_000]);
+  assert.deepEqual(auto.rejected.map((row) => row.rowNumber), [4, 5]);
+  // ISO mode takes 2024-01-02 but not the compact form; seconds mode reads 8 digits as seconds and refuses dates.
+  assert.equal(prepareEventCsv(document, mapping, "iso", "note", "X").accepted.length, 1);
+  const seconds = prepareEventCsv(document, mapping, "s", "note", "X");
+  assert.equal(seconds.accepted[0]?.inputTimeMs, 20_240_229_000);
+  assert.deepEqual(seconds.rejected.map((row) => row.rowNumber), [2, 4]);
+});
+
+test("one dataset takes at most the event store's limit", () => {
+  const rows = Array.from({ length: MAX_DATASET_EVENTS + 1 }, (_, index) => `A,${1_704_067_200 + index}`);
+  const document = parseEventCsvText(`symbol,time\n${rows.join("\n")}\nB,1704067200\n`);
+  const mapping = suggestEventCsvMapping(document.headers);
+  assert.throws(() => prepareEventCsv(document, mapping, "auto", "note", "A"), /5000|5,000/);
+  assert.equal(prepareEventCsv(document, mapping, "auto", "note", "B").accepted.length, 1);
 });

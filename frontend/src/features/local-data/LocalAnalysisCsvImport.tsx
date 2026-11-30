@@ -40,11 +40,13 @@ interface LoadedEventCsv {
 interface ImportReport {
   imported: number;
   skipped: number;
+  otherSymbols: number;
   rejected: readonly EventCsvRejection[];
 }
 
 const MAPPING_LABEL_KEYS: Readonly<Record<keyof EventCsvMapping, MessageKey>> = {
   time: "local.csvTimeCol",
+  symbol: "local.csvSymbolCol",
   price: "local.csvPriceCol",
   kind: "local.csvKindCol",
   label: "local.csvLabelCol",
@@ -54,6 +56,7 @@ const MAPPING_LABEL_KEYS: Readonly<Record<keyof EventCsvMapping, MessageKey>> = 
 
 const EMPTY_MAPPING: EventCsvMapping = {
   time: null,
+  symbol: null,
   price: null,
   kind: null,
   label: null,
@@ -111,9 +114,9 @@ export default function LocalAnalysisCsvImport({
     setBusy(true);
     setReport(null);
     try {
-      const prepared = prepareEventCsv(loaded.document, mapping, timestampUnit, defaultKind);
+      const prepared = prepareEventCsv(loaded.document, mapping, timestampUnit, defaultKind, manifest.symbol);
       if (prepared.accepted.length === 0) {
-        setReport({ imported: 0, skipped: 0, rejected: prepared.rejected });
+        setReport({ imported: 0, skipped: 0, otherSymbols: prepared.otherSymbols, rejected: prepared.rejected });
         return;
       }
       const resolution = await resolveLocalEventTimes(
@@ -146,7 +149,7 @@ export default function LocalAnalysisCsvImport({
         });
       });
       const result = eventStore.importBatch(drafts);
-      setReport({ imported: result.imported, skipped: result.skipped, rejected });
+      setReport({ imported: result.imported, skipped: result.skipped, otherSymbols: prepared.otherSymbols, rejected });
     } catch (reason) {
       onError(reason instanceof Error ? describeError(reason, reason.message) : t("local.csvImportFailed"));
     } finally {
@@ -157,7 +160,7 @@ export default function LocalAnalysisCsvImport({
   useControlCommands(() => ({ id: "analysis-csv", title: "Analysis event CSV import", context: () => ({ datasetId: manifest.dataset_id, dataEpoch: manifest.data_epoch, fileHash: loaded?.hash, mapping, timestampUnit, resolutionMode, defaultKind, busy }),
     snapshot: () => ({ file: loaded ? { name: loaded.fileName, hash: loaded.hash, headers: loaded.document.headers, rows: loaded.document.rows.length } : null, mapping, timestampUnit, resolutionMode, defaultKind, busy, report, storageError }), commands: [
       command("load", "Load a staged CSV using the existing size, encoding and parser checks.", object({ fileRef: text(96) }), async ({ fileRef }) => loadFile(await readControlFile(fileRef)), { available: () => !busy }),
-      command("mapping", "Edit known event column mapping and alignment options.", object({ mapping: object({ time: nullable(text(128)), price: nullable(text(128)), kind: nullable(text(128)), label: nullable(text(128)), note: nullable(text(128)), color: nullable(text(128)) }), timestampUnit: choice(["auto", "s", "ms", "iso"]), resolutionMode: choice(["exact", "containing"]), defaultKind: choice(LOCAL_ANALYSIS_EVENT_KINDS) }), (input) => { setMapping(input.mapping); setTimestampUnit(input.timestampUnit); setResolutionMode(input.resolutionMode); setDefaultKind(input.defaultKind); }, { available: () => !busy && !!loaded }),
+      command("mapping", "Edit known event column mapping and alignment options.", object({ mapping: object({ time: nullable(text(128)), symbol: nullable(text(128)), price: nullable(text(128)), kind: nullable(text(128)), label: nullable(text(128)), note: nullable(text(128)), color: nullable(text(128)) }), timestampUnit: choice(["auto", "s", "ms", "iso"]), resolutionMode: choice(["exact", "containing"]), defaultKind: choice(LOCAL_ANALYSIS_EVENT_KINDS) }), (input) => { setMapping(input.mapping); setTimestampUnit(input.timestampUnit); setResolutionMode(input.resolutionMode); setDefaultKind(input.defaultKind); }, { available: () => !busy && !!loaded }),
       command("import", "Resolve each event time against the named data epoch and import with the existing hash-based deduplication.", empty, () => importEvents(), { available: () => !busy && !!loaded && !storageError }),
     ] }));
   return (
@@ -218,6 +221,11 @@ export default function LocalAnalysisCsvImport({
               ))}</tbody>
             </table>
           </div>
+          {mapping.symbol !== null && (
+            <p className="local-analysis-csv-hint" data-testid="local-analysis-csv-symbol-hint">
+              {t("local.csvSymbolHint", { symbol: manifest.symbol })}
+            </p>
+          )}
           <p className="local-analysis-csv-hint">{t("local.csvTzNote")}</p>
           <Button
             size="sm"
@@ -237,6 +245,7 @@ export default function LocalAnalysisCsvImport({
           title={t("local.csvImported", { count: report.imported })}
         >
           <span>{t("local.csvSkipped", { skipped: report.skipped, rejected: report.rejected.length })}</span>
+          {report.otherSymbols > 0 && <span> · {t("local.csvOtherSymbols", { count: report.otherSymbols })}</span>}
           {report.rejected.length > 0 && (
             <ul className="local-analysis-csv-rejected">{report.rejected.slice(0, 20).map((item) => (
               <li key={`${item.rowNumber}:${item.reason}`}>{t("local.csvRow", { row: item.rowNumber, reason: item.reason })}</li>

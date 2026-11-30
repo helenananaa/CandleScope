@@ -6,7 +6,9 @@ import {
 } from "./localAnalysisTypes.js";
 
 export const MAX_EVENT_CSV_BYTES = 16 * 1024 * 1024;
-export const MAX_EVENT_CSV_ROWS = 5_000;
+/** A file may hold events for many symbols; one dataset takes at most MAX_DATASET_EVENTS of them. */
+export const MAX_EVENT_CSV_ROWS = 200_000;
+export const MAX_DATASET_EVENTS = 5_000;
 
 export type EventCsvTimestampUnit = "auto" | "s" | "ms" | "iso";
 
@@ -22,6 +24,7 @@ export interface EventCsvDocument {
 
 export interface EventCsvMapping {
   time: string | null;
+  symbol: string | null;
   price: string | null;
   kind: string | null;
   label: string | null;
@@ -44,10 +47,13 @@ export interface EventCsvRejection {
 export interface PreparedEventCsv {
   accepted: readonly PreparedEventCsvRow[];
   rejected: readonly EventCsvRejection[];
+  /** Rows for other symbols, left out when a symbol column is mapped. */
+  otherSymbols: number;
 }
 
 const HEADER_ALIASES: Readonly<Record<keyof EventCsvMapping, readonly string[]>> = {
-  time: ["time", "timestamp", "datetime", "date", "event_time", "时间", "开单时间"],
+  time: ["time", "timestamp", "datetime", "date", "trade_date", "event_time", "时间", "日期", "交易日期", "开单时间"],
+  symbol: ["symbol", "ticker", "code", "ts_code", "instrument", "代码", "股票代码", "证券代码", "品种"],
   price: ["price", "entry_price", "open_price", "成交价", "价格", "开仓价"],
   kind: ["kind", "type", "event", "event_type", "类型", "事件类型"],
   label: ["label", "title", "name", "标题", "名称", "信号"],
@@ -179,9 +185,30 @@ export function suggestEventCsvMapping(headers: readonly string[]): EventCsvMapp
   return mapping;
 }
 
+/**
+ * A symbol's matching key. Case, spaces and separators are ignored, and an A-share code may name its
+ * exchange first or last: 600519.SH, sh600519 and SH600519 are one key. A bare code matches only itself.
+ */
+export function eventSymbolKey(value: string): string {
+  const key = value.trim().toUpperCase().replace(/[\s._\-/:]/g, "");
+  const suffixed = /^(\d{6})(SH|SS|SZ|BJ)$/.exec(key);
+  return suffixed ? `${suffixed[2] === "SS" ? "SH" : suffixed[2]}${suffixed[1]}` : key;
+}
+
+/** A plain date (2024-01-02, or 20240102 in auto mode) is a UTC calendar date: a daily bar's open on a trading calendar. */
+function parseDate(year: string, month: string, day: string): number {
+  const ms = Date.UTC(Number(year), Number(month) - 1, Number(day));
+  if (new Date(ms).toISOString().slice(0, 10) !== `${year}-${month}-${day}`) throw new Error(t("local.err.isoInvalid"));
+  return ms;
+}
+
 function parseTimestamp(value: string, unit: EventCsvTimestampUnit): number {
   const text = value.trim();
   if (!text) throw new Error(t("local.err.timeEmpty"));
+  const isoDate = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (isoDate && unit !== "s" && unit !== "ms") return parseDate(isoDate[1]!, isoDate[2]!, isoDate[3]!);
+  const compactDate = unit === "auto" ? /^(19\d{2}|20\d{2})(\d{2})(\d{2})$/.exec(text) : null;
+  if (compactDate) return parseDate(compactDate[1]!, compactDate[2]!, compactDate[3]!);
   const numeric = /^[+-]?\d+(?:\.\d+)?$/.test(text) ? Number(text) : null;
   if (unit !== "iso" && numeric !== null) {
     if (!Number.isFinite(numeric) || numeric <= 0) throw new Error(t("local.err.timeNotPositive"));
@@ -222,6 +249,7 @@ export function prepareEventCsv(
   mapping: EventCsvMapping,
   timestampUnit: EventCsvTimestampUnit,
   defaultKind: LocalAnalysisEventKind,
+  datasetSymbol: string,
 ): PreparedEventCsv {
   if (mapping.time === null || !document.headers.includes(mapping.time)) {
     throw new Error(t("local.err.needTimeCol"));
@@ -231,8 +259,21 @@ export function prepareEventCsv(
   const accepted: PreparedEventCsvRow[] = [];
   const rejected: EventCsvRejection[] = [];
   const mappedHeaders = new Set(selected);
+  const datasetKey = eventSymbolKey(datasetSymbol);
+  let otherSymbols = 0;
 
   for (const row of document.rows) {
+    if (mapping.symbol !== null) {
+      const symbol = (row.values[mapping.symbol] ?? "").trim();
+      if (!symbol) {
+        rejected.push({ rowNumber: row.rowNumber, reason: t("local.err.symbolEmpty") });
+        continue;
+      }
+      if (eventSymbolKey(symbol) !== datasetKey) {
+        otherSymbols += 1;
+        continue;
+      }
+    }
     try {
       const rawKind = mapping.kind === null ? "" : row.values[mapping.kind] ?? "";
       const resolvedKind = resolveKind(rawKind, defaultKind);
@@ -269,7 +310,10 @@ export function prepareEventCsv(
       });
     }
   }
-  return { accepted: Object.freeze(accepted), rejected: Object.freeze(rejected) };
+  if (accepted.length > MAX_DATASET_EVENTS) {
+    throw new Error(t("local.err.maxEvents", { count: MAX_DATASET_EVENTS }));
+  }
+  return { accepted: Object.freeze(accepted), rejected: Object.freeze(rejected), otherSymbols };
 }
 
 export async function sha256EventCsv(bytes: ArrayBuffer): Promise<string> {
