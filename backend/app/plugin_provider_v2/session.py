@@ -55,6 +55,7 @@ class ProviderStreamSession:
         self._on_message: MessageCallback | None = None
         self._on_health_change: HealthCallback | None = None
         self._running = False
+        self._refused: str | None = None
         self._task: asyncio.Task[None] | None = None
         self._closing: asyncio.Future[None] | None = None
         self._provider_stream_id: str | None = None
@@ -97,9 +98,16 @@ class ProviderStreamSession:
     def on_health_change(self, callback: HealthCallback) -> None:
         self._on_health_change = callback
 
+    def refuse_start(self, reason: str) -> None:
+        """Its provider is being removed: starting now would open a stream the
+        removal does not close, so ``start`` fails and the subscription with it."""
+        self._refused = reason
+
     async def start(self) -> None:
         if self._running:
             return
+        if self._refused is not None:
+            raise KeyError(self._refused)
         self._running = True
         self._task = asyncio.create_task(
             self._run(), name=f"provider_stream_{self._descriptor.key}"
@@ -158,6 +166,13 @@ class ProviderStreamSession:
             except asyncio.CancelledError:
                 break
             except Exception as exc:
+                if self._refused is not None:
+                    # The provider is being removed: not a feed failure, so no
+                    # retry and no health change that starts an HTTP fallback.
+                    logger.info(
+                        "Provider stream stopped (%s): %s", self._descriptor.key, exc
+                    )
+                    break
                 self._metrics.inc("stream_failures")
                 self._metrics.mark("last_failure_at")
                 self._consecutive_failures += 1
