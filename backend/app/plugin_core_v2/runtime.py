@@ -282,9 +282,12 @@ class CorePluginPlatform:
             self.root / "platform-grants-v2.json",
             audit_log=self.audit_log,
             available_restricted_permissions=(
-                ("accounts.read", "trade.simulate")
-                if self.paper_trading_enabled
-                else ()
+                "secrets.use",
+                *(
+                    ("accounts.read", "trade.simulate")
+                    if self.paper_trading_enabled
+                    else ()
+                ),
             ),
         )
         base_python = Path(sys.base_prefix) / (

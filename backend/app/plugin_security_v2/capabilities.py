@@ -436,6 +436,24 @@ class CapabilityHandleAuthority:
             reason=reason,
         )
 
+    def sibling_lease(
+        self, lease: CapabilityLease, permission_id: str
+    ) -> CapabilityLease | None:
+        """The live lease for ``permission_id`` minted with ``lease``'s activation."""
+        self._purge_expired()
+        return next(
+            (
+                item
+                for item in self._leases.values()
+                if item.permission_id == permission_id
+                and item.plugin_id == lease.plugin_id
+                and item.entrypoint_id == lease.entrypoint_id
+                and item.instance_id == lease.instance_id
+                and item.generation == lease.generation
+            ),
+            None,
+        )
+
     def revoke_handle(self, handle: str, *, trace_id: str | None = None) -> bool:
         fingerprint = _fingerprint(handle)
         lease = self._leases.pop(fingerprint, None)

@@ -323,7 +323,7 @@ D6 拆成五步（2026-11-30）。1.2 的插件层合并等 #351，不在 D6 里
 
 - **D6a 契约 v2 的声明和宿主适配。** 内容见下文。
 - **D6b 凭据和额度。** `credentials`（按声明注入请求头、查询参数）和 `quotas` 加到 `market-data-provider/2`。
-  沙箱 provider 只拿到凭据句柄，联网走宿主代理的 HTTPS（Q6）。凭据库沿用 D4。
+  沙箱 provider 只拿到凭据句柄，联网走宿主代理的 HTTPS（Q6）。凭据库沿用 D4。内容见下文「D6b 的决定」。
 - **D6c CCXT 连接器。** 按 §7.3 拆出边界，加版本检查：宿主声明能接受的版本范围和必需 schema，不满足就拒绝加载。
 - **D6d 本地 provider。** 导入的 CSV/Parquet 由一个本地 provider 提供，产出和其他来源一样的 SeriesRef（§7.4）。
   #169/#170 里本地导入 K 线的部分由 D6d 负责。#170 的指标结果持久化不在 D6。
@@ -391,6 +391,71 @@ D6a 改动的插件层文件（为 #351 的合并列出）：
   - `pluginLocalization.ts`、`PluginManagementSections.tsx`、`PluginDetail.tsx`
   - `__tests__/pluginPlatformParsers.test.ts`
 - 测试：`backend/tests/test_plugin_provider_v2.py`、`backend/tests/plugin_platform_bundle_testkit.py`
+
+**D6b 的决定。** §7.1 示例里的 `credentials` 和 `quotas` 以这里为准。D6b 拆成两步：
+
+- D6b1：契约、权限、网关注入、凭据库、额度。
+- D6b2：设置页「数据源」列出插件来源。D6b1 的状态接口已经在 `pluginSources` 里返回这些来源，
+  但现有设置页还不显示。
+
+D6b1 的内容：
+
+- **声明。** 只有 `market-data-provider/2` 能声明 `credentials`（1–4 个），每个包括：
+  - `id`：小写字母开头的驼峰 ID。
+  - `label`：设置页显示的名字。
+  - `domains`：1–8 个 key 可以发往的主机。
+  - `inject`：放进一个请求头（可加 `scheme`，例如 `Bearer`），或者一个查询参数。
+
+  一个插件里的 ID、请求头、查询参数都不能重复。插件自己设置的请求头和宿主传输层管的请求头
+  （`user-agent`、`cookie`、`proxy-*` 等）不能用。`authorization` 可以用。
+- **权限。** 声明了 key 的插件必须申请 `secrets.use`，scope 是
+  `{"credentials": [全部 key ID], "domains": [全部 key 主机]}`，这些主机也必须在 `network.connect` 的 scope 里。
+  - 宿主开放 `secrets.use`，但契约只允许它用于这些声明的 key。没声明 key 的插件申请它，清单校验就拒绝。
+  - 目前没有已发布的插件申请过 `secrets.use`，这条规则不影响现有插件。
+  - 和其他权限一样，`secrets.use` 由用户在插件详情里授予，按 scope 显示 key 和主机。
+- **注入。** 插件在一次 `network.http.request` 里写明要用哪些 key（SDK `HostHttpRequest(credentials=...)`）。网关依次检查：
+  - 同一次激活持有 `secrets.use` 租约，而且租约覆盖这个 key 和这个主机；
+  - 这个主机在 key 声明的 `domains` 里；
+  - 用户在设置页保存过这个 key。
+
+  检查通过后，网关把 key 加进请求头或查询参数。插件拿不到 key 的值。还有三条限制：
+  - 带 key 的请求不跟随重定向，因为重定向可能把 key 带到别处。
+  - 响应里原样或 URL 编码后出现的 key 替换成 `[redacted]`。经过其他编码的 key 不处理。
+  - 审计只记录 key ID。
+
+  没保存 key 时返回 `PLUGIN_CREDENTIAL_MISSING`。插件把这个错误码传回宿主，K 线读取失败，不会发出请求。
+- **凭据库。** 沿用 D4 的 `data-sources` 存储。
+  - 插件的 key 记在来源 `<插件 ID>:<交易所 ID>` 下，没有环境变量，长度 8–1024。8 个字符起，替换响应里的 key 时不会误伤普通短词。
+  - provider 注册时，宿主登记这个插件的来源；卸载或停用后撤销登记。
+  - 已保存的 key 留在库里，状态里显示为未注册（`registered: false`），只能删除。
+  - 重新安装后可以直接用这个 key，但仍要再授予 `secrets.use`。
+- **额度。** `quotas` 有两项，可以只写一项：
+  - `ratePerMinute`：限制宿主发起的读取（品种页、历史页、实时流打开），覆盖这个 provider 的所有市场和通道。各通道原有的 `ratePerMinute` 仍然生效。
+  - `realtimeSymbols`：同时开着实时流的品种上限。同一品种的不同周期只占一个名额。超过上限时打开失败，按实时流的原有规则重试。
+
+  provider 自己在后台轮询发出的请求，宿主不计入额度，由 provider 控制在剩余额度内。宿主只能限制自己发起的调用。
+- **参考实现。** SDK 示例 `keyed_fx_provider`，和 `mock_fx_provider` 是同一个外汇市场。
+  - 每页历史是一次带 `apiKey` 的 HTTPS 请求，key 放在 `x-api-key` 请求头里。
+  - 测试用一个假的传输层代替供应商。
+- **暂不做。**
+  - WebSocket 登录帧注入，等宿主托管 WSS（Q6）。
+  - 插件来源的「测试连接」：接口返回 `DATA_SOURCE_CHECK_UNSUPPORTED`。
+  - 进程内可信包（D7 Alpaca）读取 key 的接口，归 D7。
+
+D6b1 改动的插件层文件：
+
+- `backend/app/plugin_core_v2/`：`contracts.py`、`runtime.py`（开放 `secrets.use`）、`README_zh.md`
+- `backend/app/plugin_gateway_v2/`：新增 `credentials.py`；`network.py`、`runtime.py`、`__init__.py`
+- `backend/app/plugin_provider_v2/`：`runtime.py`、`session.py`
+- `backend/app/plugin_security_v2/`：`grants.py`、`capabilities.py`（`sibling_lease`）
+- `backend/app/data_sources/`：`registry.py`、`credentials.py`、`api.py`（不属于插件层，列出供参考）
+- `packages/candlescope-plugin-sdk/`：
+  - `src/candlescope_plugin_sdk/platform_v2/integration.py`
+  - 新增：`examples/keyed_fx_provider.py`、`examples/keyed-fx-provider.manifest.json`
+  - `docs/protocol-v2.md`、`tests/test_platform_v2_integration_gateway.py`
+- `frontend/src/features/plugins/`：`pluginPlatformParsers.ts`、`pluginPlatformTypes.ts`、
+  `__tests__/pluginPlatformParsers.test.ts`
+- 测试：新增 `backend/tests/test_plugin_provider_credentials.py`；`backend/tests/plugin_platform_bundle_testkit.py`
 
 ## 8. 凭据
 

@@ -432,8 +432,9 @@ header allowlist, canonical base64 bodies, and at most 128 KiB. The product Host
 additionally enforces exact lowercase DNS names, ports, methods, byte limits,
 redirect count, concurrency, rate, public-only DNS resolution, and a pinned
 resolved address for each hop. `Authorization`, cookies, response cookies, and
-arbitrary headers are not part of the contract. The sidecar and sandbox iframe
-retain no direct-egress authority.
+arbitrary headers are not part of the contract; a provider's own API keys reach
+a request only through Host-injected credentials (see "Provider credentials and
+quotas" below). The sidecar and sandbox iframe retain no direct-egress authority.
 
 User file selection never sends a path to the plugin. A trusted desktop user
 action gives the Host browser bytes or a native save destination; the Host mints
@@ -528,6 +529,39 @@ Market and `barBasis` calendars must both be registered. The data plane stays
 `candlescope.stream/1`. `platform_v2.examples.mock_fx_provider` is the
 reference v2 provider: synthetic FX bars on the Host's weekday calendar.
 
+### Provider credentials and quotas
+
+A `market-data-provider/2` may declare the user's keys it needs:
+
+```json
+"credentials": [
+  {"id": "keyId", "label": "API key ID", "domains": ["data.example.com"],
+   "inject": {"header": "x-api-key-id"}},
+  {"id": "token", "label": "Token", "domains": ["data.example.com"],
+   "inject": {"header": "authorization", "scheme": "Bearer"}},
+  {"id": "apiKey", "label": "API key", "domains": ["data.example.com"],
+   "inject": {"query": "apikey"}}
+]
+```
+
+Up to four keys, with IDs, headers, and query parameters unique within the
+plugin. A key goes to one header (optionally prefixed by a scheme) or one query
+parameter; headers the plugin or the Host transport sets are reserved. A plugin
+that declares keys requests `secrets.use` with scope
+`{"credentials": [<every key ID>], "domains": [<every key domain>]}`, and its
+`network.connect` scope must include those domains; `secrets.use` is refused
+anywhere else. The user saves the values in Settings → Data sources. The plugin
+names keys per request with `HostHttpRequest(..., credentials=("keyId",))`; the
+Host checks the activation's `secrets.use` lease and the host, adds the saved
+values, replaces any echo of them in the response with `[redacted]`, and does
+not follow redirects for that request. A missing key fails with
+`PLUGIN_CREDENTIAL_MISSING`.
+
+`quotas` states the vendor's limits: `ratePerMinute` paces every read the Host
+starts (symbol pages, history pages, stream opens) across the provider's
+markets and channels, and `realtimeSymbols` caps symbols with an open realtime
+stream. The provider keeps its own background polling within what remains.
+
 ## Phase 11A Paper-only accounts and orders
 
 A Paper broker declares one paired `account-provider/1` and `order-executor/1`
@@ -536,7 +570,7 @@ fixture accounts and initial balances. The executor declares symbols, tick/step,
 quantity/notional/position/rate/open-order limits, supported market/limit order
 types, and `candlescope.paper/1`. Phase 11A requires `accounts.read` and
 `trade.simulate`; `secrets.use`, `network.connect`, `trade.submit`, and
-`trade.cancel` remain unavailable.
+`trade.cancel` remain unavailable to Paper plugins.
 
 `OrderIntent` uses canonical decimal strings and carries broker/account,
 client-order and idempotency IDs, symbol/market, side/type, quantity, optional

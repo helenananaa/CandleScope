@@ -209,6 +209,20 @@ export type PluginMarketDataProviderContribution =
   | (ContributionBase & { kind: "market-data-provider/1"; configuration: PluginMarketDataProviderConfiguration })
   | (ContributionBase & { kind: "market-data-provider/2"; configuration: PluginMarketDataProviderConfiguration });
 
+/** A user's key a market-data-provider/2 needs; the Host adds it to requests (ADR-DATA-002 D6b). */
+export interface PluginProviderCredential {
+  id: string;
+  label: string;
+  domains: string[];
+  inject: { header: string; scheme?: string } | { query: string };
+}
+
+/** The vendor limits a market-data-provider/2 states. */
+export interface PluginProviderQuotas {
+  ratePerMinute?: number;
+  realtimeSymbols?: number;
+}
+
 export interface PluginMarketDataProviderConfiguration {
   exchange: string;
   dataPlane: "candlescope.stream/1";
@@ -218,6 +232,9 @@ export interface PluginMarketDataProviderConfiguration {
     finality: "explicit" | "inferred";
     timestamp: "exchange" | "provider" | "host";
   };
+  /** market-data-provider/2 only. */
+  credentials?: PluginProviderCredential[];
+  quotas?: PluginProviderQuotas;
 }
 
 export type PluginProviderContribution =

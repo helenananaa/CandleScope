@@ -12,6 +12,7 @@ from app.plugin_security_v2.capabilities import (
 )
 
 from .adapters import IntegrationCapabilityAdapters
+from .credentials import ProviderCredentialInjector
 from .endpoints import EndpointInvoker, PluginHttpEndpointGateway
 from .files import UserSelectedFileBroker
 from .network import HostHttpGateway, HttpTransport, Resolver
@@ -34,7 +35,11 @@ class PluginIntegrationGateway:
             network_kwargs["resolver"] = network_resolver
         if network_transport is not None:
             network_kwargs["transport"] = network_transport
-        self.network = HostHttpGateway(audit_log, **network_kwargs)
+        self.network = HostHttpGateway(
+            audit_log,
+            credentials=ProviderCredentialInjector(sibling_lease=authority.sibling_lease),
+            **network_kwargs,
+        )
         self.files = UserSelectedFileBroker(root / "file-gateway-v1", audit_log)
         self.endpoints = PluginHttpEndpointGateway(audit_log, invoke)
         self.adapters = IntegrationCapabilityAdapters(

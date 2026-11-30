@@ -66,6 +66,9 @@ MOCK_EXCHANGE_PROVIDER_MANIFEST = (
 MOCK_FX_PROVIDER_MANIFEST = (
     SDK_SOURCE / "platform_v2" / "examples" / "mock-fx-provider.manifest.json"
 )
+KEYED_FX_PROVIDER_MANIFEST = (
+    SDK_SOURCE / "platform_v2" / "examples" / "keyed-fx-provider.manifest.json"
+)
 PAPER_BROKER_MANIFEST = (
     SDK_SOURCE / "platform_v2" / "examples" / "paper-broker.manifest.json"
 )

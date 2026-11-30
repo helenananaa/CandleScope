@@ -44,6 +44,11 @@ from app.exchanges import (
     get_exchange_registry,
 )
 from app.exchanges.plugin import DefaultSymbolNormalizer
+from app.data_sources.registry import (
+    provider_sources,
+    register_plugin_sources,
+    unregister_plugin_sources,
+)
 from app.plugin_core_v2.contracts import MARKET_PROVIDER_KINDS, SYMBOL_PROVIDER_KINDS
 
 from .normalizer import ProviderNormalizer
@@ -150,6 +155,18 @@ class ProviderExchangePlugin:
             item["id"]: asyncio.Lock() for item in self._symbol_config["marketTypes"]
         }
         self._symbol_gate = _InvocationGate(rate_per_minute=600, max_concurrent=2)
+        # D6b quotas: one pace for every read the Host starts (symbol pages,
+        # history pages, stream opens) across markets and channels, and a cap
+        # on symbols with an open realtime stream. The provider keeps its own
+        # background polling within what is left.
+        quotas = self._market_config.get("quotas", {})
+        self._quota_gate = (
+            _InvocationGate(rate_per_minute=quotas["ratePerMinute"], max_concurrent=64)
+            if "ratePerMinute" in quotas
+            else None
+        )
+        self._realtime_symbol_limit: int | None = quotas.get("realtimeSymbols")
+        self._realtime_pending: dict[tuple[str, str], int] = {}
         self._channel_gates = {
             (channel["kind"], market_type): _InvocationGate(
                 rate_per_minute=channel["ratePerMinute"],
@@ -264,9 +281,11 @@ class ProviderExchangePlugin:
                 "limit": request.limit,
                 **({"cursor": cursor} if cursor is not None else {}),
             }
-            raw = await self._symbol_gate.run(
-                lambda payload=payload: self._invoke_checked(
-                    self._symbol_contribution, payload, timeout=30.0
+            raw = await self._within_quota(
+                lambda payload=payload: self._symbol_gate.run(
+                    lambda: self._invoke_checked(
+                        self._symbol_contribution, payload, timeout=30.0
+                    )
                 )
             )
             page = validate_provider_symbols_page(
@@ -442,12 +461,24 @@ class ProviderExchangePlugin:
         channel = self._channel_for(descriptor, require_realtime=True)
         provider_descriptor = self._provider_descriptor(descriptor)
 
+        symbol = (descriptor.market_type, provider_descriptor.symbol)
+
         async def invoke(payload: dict[str, Any]) -> dict[str, Any]:
-            if payload.get("operation") == "stream.open":
-                await self._require_symbol_series(descriptor)
-            return await self._invoke_market(
-                channel, payload, market_type=descriptor.market_type
-            )
+            if payload.get("operation") != "stream.open":
+                return await self._invoke_market(
+                    channel, payload, market_type=descriptor.market_type
+                )
+            await self._require_symbol_series(descriptor)
+            self._reserve_realtime_symbol(symbol)
+            try:
+                return await self._invoke_market(
+                    channel, payload, market_type=descriptor.market_type
+                )
+            finally:
+                # The session records the open stream before it next yields.
+                self._realtime_pending[symbol] -= 1
+                if not self._realtime_pending[symbol]:
+                    del self._realtime_pending[symbol]
 
         session = ProviderStreamSession(
             config=config,
@@ -458,6 +489,27 @@ class ProviderExchangePlugin:
         )
         self._sessions.add(session)
         return session
+
+    def _reserve_realtime_symbol(self, symbol: tuple[str, str]) -> None:
+        limit = self._realtime_symbol_limit
+        if limit is not None:
+            held = {
+                key
+                for key in (session.realtime_symbol for session in self._sessions)
+                if key is not None
+            } | set(self._realtime_pending)
+            if symbol not in held and len(held) >= limit:
+                raise ValueError(
+                    f"provider realtime quota allows {limit} symbols at once"
+                )
+        self._realtime_pending[symbol] = self._realtime_pending.get(symbol, 0) + 1
+
+    async def _within_quota(
+        self, callback: Callable[[], Awaitable[dict[str, Any]]]
+    ) -> dict[str, Any]:
+        if self._quota_gate is None:
+            return await callback()
+        return await self._quota_gate.run(callback)
 
     async def shutdown(self, reason: str) -> None:
         await asyncio.gather(
@@ -482,13 +534,19 @@ class ProviderExchangePlugin:
         gate = self._channel_gates[(channel["kind"], selected_market)]
         wait_ms = payload.get("waitMs", 0)
         effective_timeout = timeout or max(10.0, float(wait_ms) / 1_000 + 5.0)
-        return await gate.run(
-            lambda: self._invoke_checked(
-                self._market_contribution,
-                payload,
-                timeout=effective_timeout,
+
+        async def call() -> dict[str, Any]:
+            return await gate.run(
+                lambda: self._invoke_checked(
+                    self._market_contribution,
+                    payload,
+                    timeout=effective_timeout,
+                )
             )
-        )
+
+        if payload.get("operation") in {"history.read", "stream.open"}:
+            return await self._within_quota(call)
+        return await call()
 
     async def _invoke_checked(
         self, contribution: Any, payload: dict[str, Any], *, timeout: float
@@ -822,6 +880,8 @@ class PluginProviderRuntime:
                 registry.unregister(provider.id, expected_plugin=provider)
             raise
         self._plugins[plugin_id] = providers
+        # Keys the user can save for this plugin in Settings → Data sources.
+        register_plugin_sources(plugin_id, provider_sources(plugin_id, values))
 
     async def refresh_plugin_symbols(self, plugin_id: str) -> dict[str, int]:
         if self._symbol_refresher is None:
@@ -833,6 +893,7 @@ class PluginProviderRuntime:
 
     async def clear_plugin(self, plugin_id: str, *, reason: str) -> None:
         providers = self._plugins.pop(plugin_id, ())
+        unregister_plugin_sources(plugin_id)
         await asyncio.gather(
             *(provider.shutdown(reason) for provider in providers),
             return_exceptions=True,

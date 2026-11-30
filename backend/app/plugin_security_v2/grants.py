@@ -60,6 +60,10 @@ UNAVAILABLE_HIGH_RISK_PERMISSIONS = frozenset(
     {"secrets.use", "accounts.read", "trade.simulate", "trade.submit", "trade.cancel"}
 )
 PAPER_ONLY_PERMISSION_IDS = frozenset({"accounts.read", "trade.simulate"})
+# Restricted permissions a Host may enable: the paper ones, and secrets.use,
+# which the manifest contract limits to keys a market-data-provider/2 declares
+# (ADR-DATA-002 D6b).
+SELECTABLE_RESTRICTED_PERMISSION_IDS = PAPER_ONLY_PERMISSION_IDS | {"secrets.use"}
 
 _SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
 _PLUGIN_ID = re.compile(r"^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+$")
@@ -558,10 +562,10 @@ class GrantStore:
         self.audit_log = audit_log
         self.lock_timeout_seconds = lock_timeout_seconds
         available = frozenset(available_restricted_permissions)
-        if not available <= PAPER_ONLY_PERMISSION_IDS:
+        if not available <= SELECTABLE_RESTRICTED_PERMISSION_IDS:
             raise security_error(
                 "PLUGIN_PERMISSION_POLICY_INVALID",
-                "only Phase 11A paper permissions may be selectively enabled",
+                "only paper permissions and provider secrets.use may be selectively enabled",
             )
         self.available_restricted_permissions = available
 

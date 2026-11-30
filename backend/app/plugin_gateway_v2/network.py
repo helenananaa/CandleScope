@@ -16,13 +16,15 @@ from collections import defaultdict, deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urljoin, urlsplit, urlunsplit
 
 from candlescope_plugin_sdk.platform_v2 import HostCallRequest
 
 from app.plugin_security_v2.audit import AuditLog
 from app.plugin_security_v2.capabilities import CapabilityLease
 from app.plugin_security_v2.errors import PlatformSecurityError, security_error
+
+from .credentials import CredentialInjection, ProviderCredentialInjector
 
 
 MAX_HTTP_BODY_BYTES = 128 * 1024
@@ -35,6 +37,9 @@ _RESPONSE_HEADERS = frozenset(
     {"cache-control", "content-type", "etag", "last-modified"}
 )
 _HEADER_NAME = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
+_CREDENTIAL_ID = re.compile(r"^[a-z][A-Za-z0-9]{0,31}$")
+_PARAM_KEYS = frozenset({"method", "url", "headers", "bodyBase64"})
+_REDACTED = b"[redacted]"
 
 
 @dataclass(frozen=True, slots=True)
@@ -330,13 +335,35 @@ def _target(value: Any) -> _Target:
     return _Target(canonical, host, port, target)
 
 
-def _params(call: HostCallRequest) -> tuple[str, _Target, dict[str, str], bytes]:
+def _credential_ids(value: Any) -> tuple[str, ...]:
+    if (
+        not isinstance(value, list)
+        or not 1 <= len(value) <= 4
+        or not all(
+            isinstance(item, str) and _CREDENTIAL_ID.fullmatch(item) is not None
+            for item in value
+        )
+        or len(set(value)) != len(value)
+    ):
+        raise security_error(
+            "PLUGIN_NETWORK_PARAMS_INVALID",
+            "network request credentials must name 1 to 4 declared credential IDs",
+        )
+    return tuple(value)
+
+
+def _params(
+    call: HostCallRequest,
+) -> tuple[str, _Target, dict[str, str], bytes, tuple[str, ...]]:
     value = dict(call.params)
-    if set(value) != {"method", "url", "headers", "bodyBase64"}:
+    if set(value) not in (_PARAM_KEYS, _PARAM_KEYS | {"credentials"}):
         raise security_error(
             "PLUGIN_NETWORK_PARAMS_INVALID",
             "network request parameters have an invalid shape",
         )
+    credential_ids = (
+        _credential_ids(value["credentials"]) if "credentials" in value else ()
+    )
     method = value["method"]
     if not isinstance(method, str) or method.upper() not in {"GET", "POST"}:
         raise security_error(
@@ -396,14 +423,59 @@ def _params(call: HostCallRequest) -> tuple[str, _Target, dict[str, str], bytes]
         raise security_error(
             "PLUGIN_NETWORK_BODY_DENIED", "GET requests cannot contain a body"
         )
-    return method, target, headers, body
+    return method, target, headers, body, credential_ids
+
+
+def _with_credentials(
+    target: _Target,
+    headers: dict[str, str],
+    injections: tuple[CredentialInjection, ...],
+    *,
+    plugin_id: str,
+) -> tuple[str, dict[str, str]]:
+    """The request target and headers with the provider's keys added."""
+    path, _, query = target.target.partition("?")
+    present = {name for name, _value in parse_qsl(query, keep_blank_values=True)}
+    request_headers = dict(headers)
+    parameters: list[str] = []
+    for item in injections:
+        if item.header is not None:
+            if item.header in request_headers:
+                raise security_error(
+                    "PLUGIN_CREDENTIAL_CONFLICT",
+                    "the request already sets a header this credential uses",
+                    plugin_id=plugin_id,
+                )
+            request_headers[item.header] = item.value
+        else:
+            assert item.query is not None
+            if item.query in present:
+                raise security_error(
+                    "PLUGIN_CREDENTIAL_CONFLICT",
+                    "the request already sets a query parameter this credential uses",
+                    plugin_id=plugin_id,
+                )
+            present.add(item.query)
+            parameters.append(f"{quote(item.query, safe='')}={quote(item.value, safe='')}")
+    if not parameters:
+        return target.target, request_headers
+    joined = "&".join([query, *parameters] if query else parameters)
+    return f"{path}?{joined}", request_headers
+
+
+def _scrubbed(value: bytes, injections: tuple[CredentialInjection, ...]) -> bytes:
+    """A response with any echo of an injected key replaced."""
+    for item in injections:
+        for form in {item.secret, quote(item.secret, safe="")}:
+            value = value.replace(form.encode("ascii"), _REDACTED)
+    return value
 
 
 def network_required_scope(params: dict[str, Any]) -> dict[str, Any]:
     call = HostCallRequest(
         "scope-only", "network.http.request", params, _scope_context()
     )
-    method, target, _headers_value, _body = _params(call)
+    method, target, _headers_value, _body, _credentials = _params(call)
     return {
         "schemes": ["https"],
         "domains": [target.host],
@@ -428,8 +500,10 @@ class HostHttpGateway:
         clock: Callable[[], float] = time.monotonic,
         timeout_seconds: float = 10.0,
         max_global_concurrent: int = 32,
+        credentials: ProviderCredentialInjector | None = None,
     ) -> None:
         self.audit_log = audit_log
+        self.credentials = credentials
         self.resolver = resolver
         self.transport = transport or PinnedHttpsTransport()
         self.clock = clock
@@ -576,7 +650,13 @@ class HostHttpGateway:
     async def request(
         self, call: HostCallRequest, lease: CapabilityLease
     ) -> dict[str, Any]:
-        method, first_target, headers, body = _params(call)
+        method, first_target, headers, body, credential_ids = _params(call)
+        if credential_ids and self.credentials is None:
+            raise security_error(
+                "PLUGIN_CREDENTIAL_UNAVAILABLE",
+                "this Host does not inject provider credentials",
+                plugin_id=lease.plugin_id,
+            )
         max_request, max_response, max_redirects, max_concurrent, rate = (
             self._scope_limits(lease)
         )
@@ -592,6 +672,7 @@ class HostHttpGateway:
         target = first_target
         redirects = 0
         request_bytes = len(body)
+        injections: tuple[CredentialInjection, ...] = ()
         outcome = "error"
         status = 0
         response_bytes = 0
@@ -602,6 +683,15 @@ class HostHttpGateway:
                         "PLUGIN_NETWORK_SCOPE_DENIED",
                         "network target exceeds the granted origin scope",
                         plugin_id=lease.plugin_id,
+                    )
+                request_target, request_headers = target.target, headers
+                if credential_ids:
+                    assert self.credentials is not None
+                    injections = self.credentials.resolve(
+                        lease, credential_ids, target.host
+                    )
+                    request_target, request_headers = _with_credentials(
+                        target, headers, injections, plugin_id=lease.plugin_id
                     )
                 addresses = await asyncio.to_thread(
                     self.resolver, target.host, target.port
@@ -631,7 +721,12 @@ class HostHttpGateway:
                 raw_response = await asyncio.to_thread(
                     self.transport.request,
                     PinnedHttpRequest(
-                        method, target.host, target.port, target.target, headers, body
+                        method,
+                        target.host,
+                        target.port,
+                        request_target,
+                        request_headers,
+                        body,
                     ),
                     resolved_ip=parsed_addresses[0].compressed,
                     timeout_seconds=self.timeout_seconds,
@@ -660,14 +755,28 @@ class HostHttpGateway:
                         for key, value in response.headers
                         if key in _RESPONSE_HEADERS
                     }
+                    response_body = response.body
+                    if injections:
+                        filtered = {
+                            key: _scrubbed(value.encode("utf-8"), injections).decode("utf-8")
+                            for key, value in filtered.items()
+                        }
+                        response_body = _scrubbed(response_body, injections)
                     outcome = "allowed"
                     response_bytes = len(response.body)
                     return {
                         "status": status,
                         "headers": filtered,
-                        "bodyBase64": base64.b64encode(response.body).decode("ascii"),
+                        "bodyBase64": base64.b64encode(response_body).decode("ascii"),
                         "redirects": redirects,
                     }
+                if credential_ids:
+                    # A redirect could carry the key elsewhere; keyed requests stop here.
+                    raise security_error(
+                        "PLUGIN_NETWORK_REDIRECT_DENIED",
+                        "requests carrying provider credentials do not follow redirects",
+                        plugin_id=lease.plugin_id,
+                    )
                 if redirects >= max_redirects:
                     raise security_error(
                         "PLUGIN_NETWORK_REDIRECT_DENIED",
@@ -724,6 +833,7 @@ class HostHttpGateway:
                     "responseBytes": response_bytes,
                     "redirects": redirects,
                     "durationMicros": max(0, int((self.clock() - started) * 1_000_000)),
+                    **({"credentials": list(credential_ids)} if credential_ids else {}),
                 },
             )
 

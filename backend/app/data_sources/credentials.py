@@ -26,7 +26,14 @@ from typing import Any, Callable
 
 from app.host_credentials import CredentialVaultError, open_host_vault, vault_supported
 
-from .registry import DATA_SOURCES, CredentialField, credential_field
+from .registry import (
+    DATA_SOURCES,
+    CredentialField,
+    DataSource,
+    credential_field,
+    is_plugin_source_id,
+    plugin_sources,
+)
 
 NAMESPACE = "data-sources"
 INDEX_FILE = "credentials.json"
@@ -215,7 +222,10 @@ class DataSourceCredentials:
 
     def effective(self, source_id: str, field: CredentialField) -> str:
         """The value requests use: a saved key first, then the environment variable."""
-        return self.secret(source_id, field.id) or self._environment(field.environment)
+        saved = self.secret(source_id, field.id)
+        if saved or field.environment is None:
+            return saved or ""
+        return self._environment(field.environment)
 
     def save(self, source_id: str, field_id: str, value: Any) -> dict:
         found = credential_field(source_id, field_id)
@@ -254,12 +264,12 @@ class DataSourceCredentials:
                 pass  # The new key is saved; the old record is retried later.
         return self.field_status(source_id, field)
 
-    def remove(self, source_id: str, field_id: str) -> dict:
-        found = credential_field(source_id, field_id)
-        if found is None:
-            raise DataSourceCredentialError("DATA_SOURCE_FIELD_UNKNOWN")
-        _, field = found
+    def remove(self, source_id: str, field_id: str) -> None:
         key = _key(source_id, field_id)
+        # A key saved for a plugin that is no longer registered can still be removed.
+        if credential_field(source_id, field_id) is None and not (
+                is_plugin_source_id(source_id) and key in self._index["fields"]):
+            raise DataSourceCredentialError("DATA_SOURCE_FIELD_UNKNOWN")
         with self._lock:
             index = self._current_index()
             fields = dict(index["fields"])
@@ -278,7 +288,6 @@ class DataSourceCredentials:
                     self._cleanup_retired(self._open_vault())
                 except DataSourceCredentialError:
                     pass  # Already unused; the OS record is deleted on a later start or change.
-        return self.field_status(source_id, field)
 
     # -- status --------------------------------------------------------------
 
@@ -305,6 +314,52 @@ class DataSourceCredentials:
             "activeHint": hint,
         }
 
+    def _plugin_field_status(self, source_id: str, field_id: str, label: str | None) -> dict:
+        key = _key(source_id, field_id)
+        entry = self._index["fields"].get(key)
+        saved = self._secrets.get(key)
+        return {
+            "id": field_id,
+            "label": label,
+            "saved": entry is not None,
+            "savedHint": entry["hint"] if entry else None,
+            "savedAtMs": entry["updatedMs"] if entry else None,
+            "savedError": self._errors.get(key) if entry else None,
+            "active": "saved" if saved else None,
+            "activeHint": (entry["hint"] if entry else masked_hint(saved)) if saved else None,
+        }
+
+    def plugin_status(self) -> list[dict]:
+        """Registered provider plugins' keys, then keys saved for plugins no longer registered."""
+        registered: list[DataSource] = list(plugin_sources())
+        known = {source.id for source in registered}
+        result = [{
+            "id": source.id,
+            "pluginId": source.plugin_id,
+            "exchange": source.exchange,
+            "name": source.name,
+            "registered": True,
+            "quotas": dict(source.quotas) if source.quotas else None,
+            "fields": [self._plugin_field_status(source.id, field.id, field.label) for field in source.fields],
+        } for source in registered]
+        orphans: dict[str, list[str]] = {}
+        for key in sorted(self._index["fields"]):
+            source_id, _, field_id = key.rpartition(".")
+            if is_plugin_source_id(source_id) and source_id not in known:
+                orphans.setdefault(source_id, []).append(field_id)
+        for source_id, field_ids in orphans.items():
+            plugin_id, _, exchange = source_id.rpartition(":")
+            result.append({
+                "id": source_id,
+                "pluginId": plugin_id,
+                "exchange": exchange,
+                "name": exchange,
+                "registered": False,
+                "quotas": None,
+                "fields": [self._plugin_field_status(source_id, field_id, None) for field_id in field_ids],
+            })
+        return result
+
     def status(self) -> dict:
         return {
             "schemaVersion": 1,
@@ -320,6 +375,8 @@ class DataSourceCredentials:
                 "signupUrl": source.signup_url,
                 "fields": [self.field_status(source.id, field) for field in source.fields],
             } for source in DATA_SOURCES.values()],
+            # Keys contract v2 provider plugins declare (ADR-DATA-002 D6b).
+            "pluginSources": self.plugin_status(),
         }
 
 

@@ -64,6 +64,13 @@ class ProviderStreamSession:
         self._last_message_time = 0.0
 
     @property
+    def realtime_symbol(self) -> tuple[str, str] | None:
+        """(market, symbol) while the provider holds this stream open."""
+        if self._provider_stream_id is None:
+            return None
+        return (self._provider_descriptor.market_type, self._provider_descriptor.symbol)
+
+    @property
     def health(self) -> SessionHealth:
         return self._health
 
