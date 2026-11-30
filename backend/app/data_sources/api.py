@@ -81,7 +81,10 @@ async def save_credential(request: Request, source_id: str, field_id: str):
             # The turn is taken here, as the request arrives, not when a worker
             # thread gets to it: changes run in arrival order.
             turn = owner.admit_change()
-            await asyncio.to_thread(owner.save, source_id, field_id, payload["value"], turn=turn)
+            # Shielded: a cancelled handler must not drop the queued job, or its
+            # turn would never pass and every later change would wait for it.
+            await asyncio.shield(asyncio.to_thread(
+                owner.save, source_id, field_id, payload["value"], turn=turn))
         finally:
             payload.clear()
         return owner.status()
@@ -98,7 +101,7 @@ async def remove_credential(request: Request, source_id: str, field_id: str):
         if await _body(request):
             raise DataSourceCredentialError("DATA_SOURCE_REQUEST_INVALID")
         turn = owner.admit_change()
-        await asyncio.to_thread(owner.remove, source_id, field_id, turn=turn)
+        await asyncio.shield(asyncio.to_thread(owner.remove, source_id, field_id, turn=turn))
         return owner.status()
     except DataSourceCredentialError as exc:
         return _failure(exc.code)

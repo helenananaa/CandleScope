@@ -219,6 +219,12 @@ test("the status is read again until keys have loaded and no change is running",
     120_000, () => clock).start();
   assert.equal(limited, 4, "reads that each time out stop once the time budget has passed");
 
+  const starts: number[] = [];
+  clock = 0;
+  await statusFollower(async () => { starts.push(clock); clock += 119_500; return null; }, async (ms) => { clock += ms; },
+    120_000, () => clock).start();
+  assert.deepEqual(starts, [0], "no read starts after the budget, even after a slow one");
+
   let restarted = 0;
   let release!: () => void;
   const again = statusFollower(async () => { restarted += 1; return { ...settled, changing: true }; },

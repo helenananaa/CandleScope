@@ -2,6 +2,7 @@
 import asyncio
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import httpx
@@ -357,6 +358,42 @@ def api_fixture(tmp_path, monkeypatch, environment=None):
     monkeypatch.setattr("app.exchanges.plugins.twelvedata.credential_check.check_twelve_data_key", fake_check)
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 61235))
     return owner, vault, guard, transport, checked
+
+
+def test_a_cancelled_request_still_runs_its_queued_change(tmp_path, monkeypatch):
+    async def run():
+        owner, vault, guard, transport, _ = api_fixture(tmp_path, monkeypatch)
+        loop = asyncio.get_running_loop()
+        executor = ThreadPoolExecutor(max_workers=1)
+        loop.set_default_executor(executor)
+        busy = threading.Event()
+        blocker = loop.run_in_executor(None, busy.wait, 5)  # the only worker is busy
+        headers = guard.trusted_headers(user_action="data-sources.save")
+        try:
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as api:
+                request = asyncio.create_task(api.post(
+                    "/api/v1/data-sources/twelvedata/credentials/apiKey", json={"value": KEY}, headers=headers))
+                for _ in range(500):
+                    if owner._next_turn:
+                        break
+                    await asyncio.sleep(0.01)
+                assert owner._next_turn == 1  # admitted, its job queued behind the busy worker
+                request.cancel()
+                await asyncio.gather(request, return_exceptions=True)
+            busy.set()
+            await blocker
+            for _ in range(500):
+                if not owner.status()["changing"]:
+                    break
+                await asyncio.sleep(0.01)
+            # The queued save still ran, so its turn passed and later changes are not stuck.
+            assert owner.status()["changing"] is False
+            assert owner.secret("twelvedata", "apiKey") == KEY
+        finally:
+            busy.set()
+            executor.shutdown(wait=False)
+
+    asyncio.run(run())
 
 
 def test_routes_require_the_desktop_session_and_never_return_the_key(tmp_path, monkeypatch):

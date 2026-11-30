@@ -97,7 +97,7 @@ export function DataSourceSection({ source, vaultAvailable, mutate }: SourceProp
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<"saved" | "removed" | null>(null);
   const [result, setResult] = useState<DataSourceCheck | null>(null);
-  const submitting = useSavedKeyChange(field?.saved ?? false, field?.savedAtMs ?? null, setError, setDraft);
+  const draftState = useSavedKeyChange(field?.saved ?? false, field?.savedAtMs ?? null, setError, setDraft);
   if (!field) return null;
   const name = source.name;
   const site = SIGNUP_SITES[source.id];
@@ -114,7 +114,7 @@ export function DataSourceSection({ source, vaultAvailable, mutate }: SourceProp
     event.preventDefault();
     if (!field) return;
     const value = draft.trim();
-    submitting(draft);
+    draftState.submitted();
     setNotice(null); setResult(null);
     if (!validKeyInput(value)) { setError("CREDENTIAL_VALUE_INVALID"); return; }
     setBusy("save"); setError(null);
@@ -176,7 +176,7 @@ export function DataSourceSection({ source, vaultAvailable, mutate }: SourceProp
         <Input size="sm" type="password" autoComplete="off" spellCheck={false}
           value={draft} disabled={busy !== null}
           placeholder={t(field.saved ? "dataSources.keyPlaceholderReplace" : "dataSources.keyPlaceholder", { source: name })}
-          onChange={(event) => { setDraft(event.target.value); if (error === "CREDENTIAL_VALUE_INVALID") setError(null); }} />
+          onChange={(event) => { setDraft(event.target.value); draftState.typed(); if (error === "CREDENTIAL_VALUE_INVALID") setError(null); }} />
       </Field>
       <div className="st-form-actions">
         <Button type="submit" variant="primary" disabled={busy !== null || !draft.trim()}>

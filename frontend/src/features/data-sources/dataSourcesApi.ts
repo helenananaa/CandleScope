@@ -209,7 +209,8 @@ export function validateDataSourcesStatus(value: unknown): DataSourcesStatus {
  * Reads the status again, once a second, while saved keys are still loading or
  * a key change is still running (a failed read counts as not settled), and
  * stops once settled, when started again or stopped, or once `budgetMs` has
- * passed (each read is itself bounded by the request timeout).
+ * passed: no read starts after that (each read is itself bounded by the
+ * request timeout).
  */
 export function statusFollower(
   read: () => Promise<DataSourcesStatus | null>,
@@ -222,9 +223,9 @@ export function statusFollower(
     async start(): Promise<void> {
       const mine = ++run;
       const deadline = now() + budgetMs;
-      while (mine === run) {
+      while (mine === run && now() < deadline) {
         const next = await read();
-        if (mine !== run || (next && next.loaded && !next.changing) || now() >= deadline) return;
+        if (mine !== run || (next && next.loaded && !next.changing)) return;
         await wait(1000);
       }
     },
