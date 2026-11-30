@@ -35,6 +35,7 @@ import {
 
 type Busy = "uploading" | "scanning" | "importing" | null;
 const REQUIRED_ROLES = new Set(["symbol", "time", "open", "high", "low", "close"]);
+const BROWSE_ROWS = 100;
 
 function finished(job: LocalParquetBatchJob): boolean {
   return job.status !== "queued" && job.status !== "running";
@@ -58,6 +59,7 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
   const [uploaded, setUploaded] = useState({ current: 0, fraction: 0 });
   const [job, setJob] = useState<LocalParquetBatchJob | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [browse, setBrowse] = useState("");
   const abortRef = useRef<AbortController | null>(null);
   const folderRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
@@ -76,10 +78,10 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
   const watch = async (start: LocalParquetBatchJob, forBatch: string) => {
     let current = start;
     setJob(current);
+    // A closed form keeps watching, so the page still refreshes its library (and the revision it shows) when
+    // the job ends; a form opened meanwhile watches too, and only the first to see the end reports it.
     while (!finished(current)) {
       await waitResearchMs(500);
-      // A closed form stops watching; the job runs on and the next form picks it up.
-      if (!mountedRef.current) return;
       current = await getParquetBatchJob(current.job_id);
       setJob(current);
     }
@@ -169,6 +171,12 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
   const timezone = calendar?.timezone ?? draft.timezone;
   const symbols = scan?.symbols ?? null;
   const span = useMemo(() => (symbols ? batchTimeSpan(symbols) : null), [symbols]);
+  const browsed = useMemo(() => {
+    if (symbols === null) return null;
+    const filter = browse.trim().toUpperCase();
+    const matches = filter ? symbols.filter((item) => item.symbol.toUpperCase().includes(filter)) : symbols;
+    return { shown: matches.slice(0, BROWSE_ROWS), more: Math.max(0, matches.length - BROWSE_ROWS) };
+  }, [symbols, browse]);
   const listed = useMemo(
     () => (symbols && draft.mode === "list" ? matchBatchSymbols(draft.symbolText, symbols) : null),
     [symbols, draft.mode, draft.symbolText],
@@ -356,6 +364,21 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
           )}
           {symbols !== null && !rescanNeeded && (
             <>
+              {browsed !== null && (
+                <Disclosure summary={t("local.batch.browse")}>
+                  <Input size="sm" value={browse} placeholder={t("local.batch.browseFilter")} aria-label={t("local.batch.browseFilter")}
+                    data-testid="research-parquet-batch-browse" onChange={(event) => setBrowse(event.target.value)} />
+                  <ul className="local-analysis-csv-rejected" data-testid="research-parquet-batch-browse-list">
+                    {browsed.shown.map((item) => (
+                      <li key={item.symbol}>
+                        {item.symbol} · {t("local.rows", { count: formatResearchRows(item.rows) })}
+                        {item.first && item.last ? ` · ${item.first} – ${item.last}` : ""}
+                      </li>
+                    ))}
+                  </ul>
+                  {browsed.more > 0 && <p className="research-import-note">{t("local.batch.browseMore", { count: formatResearchRows(browsed.more) })}</p>}
+                </Disclosure>
+              )}
               <Field label={t("local.batch.symbols")}>
                 <SegmentedControl
                   label={t("local.batch.symbols")}

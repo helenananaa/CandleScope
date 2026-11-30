@@ -184,6 +184,11 @@ def test_rows_without_a_time_and_attached_contract_history_fail_their_symbol(tmp
     assert (summary["created"], summary["failed"]) == (1, 1)
     assert summary["failures"][0] == {"symbol": "SH600519", "code": "parquet_time_missing",
                                       "message": "1 rows have no value in date"}
+    assert summary["processed"] == 2
+    # A date range does not hide the row without a time.
+    ranged = import_parquet_batch(service, ["gaps.parquet"], [path], _options(
+        symbols=("sh600519",), start_date=days[3], end_date=days[-1]))
+    assert ranged["failures"][0]["code"] == "parquet_time_missing"
     manifest = service.list_datasets()[0]
     manifest_path = service.root / manifest["dataset_id"] / manifest["data_epoch"].removeprefix("sha256:") / "manifest.json"
     attached = {**json.loads(manifest_path.read_text()), "contract_history": {"bundle_hash": "x"}}
@@ -455,3 +460,28 @@ def test_the_runtime_removes_batches_left_by_an_earlier_process(tmp_path: Path) 
     runtime.start()
     assert not leftover.exists() and upload.exists()
     runtime.shutdown()
+
+
+def test_auto_integer_times_in_seconds_and_milliseconds_sort_as_read(tmp_path: Path) -> None:
+    service = LocalDatasetService(tmp_path / "local")
+    early, late = tmp_path / "s.parquet", tmp_path / "ms.parquet"
+    frame = {"symbol": ["BTCUSDT"], "open": [1.0], "high": [1.0], "low": [1.0], "close": [1.0]}
+    # 1704070800 s is an hour after 1704067200000 ms, though it is the smaller integer.
+    pq.write_table(pa.table({**frame, "time": pa.array([1_704_070_800], pa.int64())}), early)
+    pq.write_table(pa.table({**frame, "time": pa.array([1_704_067_200_000], pa.int64())}), late)
+    summary = import_parquet_batch(service, ["s.parquet", "ms.parquet"], [early, late], ParquetBatchOptions(
+        columns={"symbol": "symbol", "time": "time", "open": "open", "high": "high", "low": "low", "close": "close"},
+        interval="1h"))
+    assert (summary["created"], summary["failed"]) == (1, 0), summary["failures"]
+    (manifest,) = service.list_datasets()
+    assert (manifest["first_open_ms"], manifest["rows"]) == (1_704_067_200_000, 2)
+
+
+def test_discarding_a_batch_stops_its_timer(tmp_path: Path) -> None:
+    store = ParquetBatchStore(LocalDatasetService(tmp_path / "local"))
+    batch_id = store.create()["batch_id"]
+    timer = store._batches[batch_id].timer
+    assert timer is not None and timer.is_alive()
+    store.discard(batch_id)
+    timer.join(1)
+    assert not timer.is_alive()

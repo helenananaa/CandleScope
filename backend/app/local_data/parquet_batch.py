@@ -96,6 +96,7 @@ class _Batch:
     bytes: int
     touched: float
     in_use: bool = False
+    timer: threading.Timer | None = None
 
 
 class ParquetBatchStore:
@@ -115,6 +116,7 @@ class ParquetBatchStore:
         # Each batch has a timer, so an idle one goes even when nothing else touches the store.
         timer = threading.Timer(delay, self._expire, args=(batch_id,))
         timer.daemon = True
+        self._batches[batch_id].timer = timer
         timer.start()
 
     def _expire(self, batch_id: str) -> None:
@@ -209,6 +211,8 @@ class ParquetBatchStore:
     def _discard_locked(self, batch_id: str) -> None:
         batch = self._batches.pop(batch_id, None)
         if batch is not None:
+            if batch.timer is not None:
+                batch.timer.cancel()
             shutil.rmtree(batch.directory, ignore_errors=True)
 
     def _files(self, batch_id: str) -> tuple[list[str], list[Path]]:
@@ -491,6 +495,13 @@ def _sorted_by_text_time(pa: Any, part: Any, column: str, options: ParquetBatchO
     return part.take(pa.array(sorted(range(len(keys)), key=keys.__getitem__), pa.int64()))
 
 
+def _sorted_by_auto_integer_time(pa: Any, pc: Any, part: Any, column: str) -> Any:
+    """One symbol's rows ordered as auto-detected integer times read: seconds below 10^11, milliseconds above."""
+    values = part.column(column)
+    milliseconds = pc.if_else(pc.greater_equal(pc.abs(values), 100_000_000_000), values, pc.multiply(values, 1000))
+    return part.take(pc.sort_indices(milliseconds))
+
+
 def _read_chunks(selected: list[str], index: dict[str, tuple[set[str], int]]) -> list[list[str]]:
     """Symbols grouped so that each read decodes at most MAX_ROWS_PER_READ rows or SYMBOLS_PER_READ symbols."""
     chunks: list[list[str]] = []
@@ -646,7 +657,8 @@ def import_parquet_batch(
             spellings = sorted(set().union(*(index[symbol][0] for symbol in chunk)))
             condition = ds.field(symbol_column).isin(spellings)
             if range_condition is not None:
-                condition = condition & range_condition
+                # Rows without a time stay in, so their symbol fails instead of quietly losing them.
+                condition = condition & (range_condition | ds.field(time_column).is_null())
             table = dataset.to_table(columns=list(columns.values()), filter=condition)
             table = table.set_column(table.schema.get_field_index(symbol_column), symbol_column,
                                      _named_symbols(pa, pc, table.column(symbol_column), spellings))
@@ -665,15 +677,13 @@ def import_parquet_batch(
                 offset += rows
                 if rows and {part.column(symbol_column)[0].as_py(), part.column(symbol_column)[-1].as_py()} != {symbol}:
                     raise LocalDatasetError(f"Rows read for {symbol} belong to another symbol", code="import_internal_error")
+                summary["processed"] += 1
                 missing_times = part.column(time_column).null_count
                 if missing_times:
                     # The CSV importer skips a blank record, so a row without a time would vanish silently.
                     fail(symbol, "parquet_time_missing", f"{missing_times} rows have no value in {time_column}")
                     publish()
                     continue
-                if rows and text_time:
-                    part = _sorted_by_text_time(pa, part, time_column, options)
-                summary["processed"] += 1
                 if rows == 0:
                     summary["empty"] += 1
                     publish()
@@ -686,12 +696,6 @@ def import_parquet_batch(
                          f"{len(matches)} datasets already hold {name}; archive the extra ones and import again")
                     publish()
                     continue
-                times, unit, zone = _csv_time(pa, pc, part.column(time_column), types["time"], options)
-                csv_columns = {"time": times, **{role: part.column(columns[role]) for role in
-                                                 ("open", "high", "low", "close", "volume", "quote_volume")
-                                                 if role in columns}}
-                csv_path = staging / f"{uuid.uuid4().hex}.csv"
-                pcsv.write_csv(pa.table(csv_columns), csv_path)
                 previous = matches[0] if matches else None
                 if previous is not None and not (service.root / previous["dataset_id"]).is_dir():
                     # Moved to Trash during this batch: importing at its id would block restoring it.
@@ -702,7 +706,17 @@ def import_parquet_batch(
                          f"{name} has contract history attached, which a batch revision would drop; revise it on its own")
                     publish()
                     continue
+                csv_path = staging / f"{uuid.uuid4().hex}.csv"
                 try:
+                    if text_time:
+                        part = _sorted_by_text_time(pa, part, time_column, options)
+                    elif pa.types.is_integer(types["time"]) and options.timestamp_unit == "auto":
+                        part = _sorted_by_auto_integer_time(pa, pc, part, time_column)
+                    times, unit, zone = _csv_time(pa, pc, part.column(time_column), types["time"], options)
+                    csv_columns = {"time": times, **{role: part.column(columns[role]) for role in
+                                                     ("open", "high", "low", "close", "volume", "quote_volume")
+                                                     if role in columns}}
+                    pcsv.write_csv(pa.table(csv_columns), csv_path)
                     manifest = service.import_csv(csv_path, LocalImportOptions(
                         name=name, symbol=name, interval=interval.canonical, timezone_name=zone,
                         timestamp_unit=unit, volume_column="volume",

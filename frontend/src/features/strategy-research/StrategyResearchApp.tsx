@@ -883,7 +883,10 @@ export default function StrategyResearchApp({
     pageExportRef,
     header,
     runtimeMode: runtime.runtimeMode,
-    drawer,
+    // Rendered once below, beside the view: each view is its own layout (the imported workspace is keyed by
+    // dataset), so a drawer inside them would remount, losing an upload or a half-filled form, whenever the
+    // page binds another dataset.
+    drawer: null,
     script,
     result,
     extraSurfaces,
@@ -1009,5 +1012,10 @@ export default function StrategyResearchApp({
       />
     );
   })();
-  return view;
+  return (
+    <>
+      {view}
+      {state.source.libraryOpen && !state.result.replay ? drawer : null}
+    </>
+  );
 }
