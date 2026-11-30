@@ -565,11 +565,11 @@ parse rather than reading as a different number. A missing key fails with
 
 `quotas` states the vendor's limits: `ratePerMinute` paces the history pages
 and stream opens the Host starts across the provider's markets and channels.
-A call starts only when both its channel's own `ratePerMinute` and the quota
-allow it at that moment (nothing is reserved ahead), and a call waiting for the
-quota holds no channel slot, so
-`stream.poll` and `stream.close` (not counted) are not held up. Symbol pages
-are not counted either, so catalog refreshes finish.
+A channel starts calls in arrival order, and a call starts only when both the
+channel's own `ratePerMinute` and the quota allow it at that moment (nothing is
+reserved ahead). While a read waits for the quota, later `stream.poll` and
+`stream.close` calls (not counted) go ahead; waiting calls hold no channel
+slot. Symbol pages are not counted either, so catalog refreshes finish.
 `realtimeSymbols` caps symbols with an open realtime stream, counting a stream
 until its close completes. The provider keeps its own background polling
 within what remains.
