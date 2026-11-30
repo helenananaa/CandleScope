@@ -805,11 +805,80 @@ async def test_a_waiting_call_holds_no_channel_slot() -> None:
     waiting = asyncio.create_task(spaced.run(done))
     await asyncio.sleep(0.01)
     try:
-        assert not spaced._semaphore.locked()
+        assert spaced._running == 0
     finally:
         waiting.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await waiting
+
+
+@_async_test
+async def test_calls_start_in_arrival_order_on_a_single_slot_channel() -> None:
+    gate = _InvocationGate(rate_per_minute=1_200, max_concurrent=1)  # 50 ms
+    starts: list[str] = []
+
+    def call(name: str):
+        async def callback() -> dict[str, Any]:
+            starts.append(name)
+            return {}
+        return callback
+
+    await gate.run(call("poll 0"))
+    waiting = [asyncio.create_task(gate.run(call("close")))]
+    for index in range(1, 6):
+        await asyncio.sleep(0.01)  # newer polls keep arriving while the close waits
+        waiting.append(asyncio.create_task(gate.run(call(f"poll {index}"))))
+    await asyncio.gather(*waiting)
+    assert starts == ["poll 0", "close", *(f"poll {index}" for index in range(1, 6))]
+
+
+@_async_test
+async def test_a_cancelled_waiting_call_leaves_the_gate_usable() -> None:
+    gate = _InvocationGate(rate_per_minute=1_200, max_concurrent=1)  # 50 ms
+
+    async def done() -> dict[str, Any]:
+        return {}
+
+    await gate.run(done)
+    cancelled = asyncio.create_task(gate.run(done))
+    await asyncio.sleep(0.01)
+    cancelled.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await cancelled
+    assert not gate._waiting and gate._running == 0
+    assert await asyncio.wait_for(gate.run(done), timeout=1) == {}
+
+    # Cancelled after it was admitted but before it ran: its slot is given back.
+    admitted = asyncio.create_task(gate.run(done))
+    await asyncio.sleep(0)  # it waits for the pace
+    gate._pace.next_allowed = 0.0
+    gate._admit()
+    assert gate._running == 1
+    admitted.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await admitted
+    assert gate._running == 0 and not gate._waiting
+
+
+@_async_test
+async def test_one_timer_wakes_a_queued_channel() -> None:
+    gate = _InvocationGate(rate_per_minute=60_000, max_concurrent=1)  # 1 ms
+    admits = 0
+    real_admit = gate._admit
+
+    def counted() -> None:
+        nonlocal admits
+        admits += 1
+        real_admit()
+
+    gate._admit = counted  # type: ignore[method-assign]
+
+    async def done() -> dict[str, Any]:
+        return {}
+
+    await asyncio.gather(*(gate.run(done) for _ in range(100)))
+    # One admit per arrival, per finish and per interval, not per waiting call.
+    assert admits <= 3 * 100 + 5, admits
 
 
 @_async_test

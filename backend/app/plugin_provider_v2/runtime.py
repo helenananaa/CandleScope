@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 import weakref
+from collections import deque
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
@@ -67,15 +68,24 @@ class _Pace:
         self.interval = 60.0 / max(1, rate_per_minute)
         self.next_allowed = 0.0
 
-    async def ready(self) -> None:
-        while (delay := self.next_allowed - time.monotonic()) > 0:
-            await asyncio.sleep(delay)
-
 
 class _InvocationGate:
+    """Starts calls in arrival order, at most ``max_concurrent`` at a time and
+    one pace interval apart.
+
+    A call charged to a provider ``quota`` also waits for it; while it does,
+    later calls the quota does not charge go ahead. Both clocks are read and
+    advanced at the moment a call starts, never reserved ahead, so a late
+    wakeup cannot start two calls together. Waiting calls hold no slot, and
+    one timer per gate wakes it, not one per waiting call.
+    """
+
     def __init__(self, *, rate_per_minute: int, max_concurrent: int) -> None:
         self._pace = _Pace(rate_per_minute)
-        self._semaphore = asyncio.Semaphore(max(1, max_concurrent))
+        self._limit = max(1, max_concurrent)
+        self._running = 0
+        self._waiting: deque[tuple[asyncio.Future[None], _Pace | None]] = deque()
+        self._timer: asyncio.TimerHandle | None = None
 
     async def run(
         self,
@@ -83,26 +93,62 @@ class _InvocationGate:
         *,
         quota: _Pace | None = None,
     ) -> dict[str, Any]:
-        """Start ``callback`` in a free slot once this gate's spacing and, if
-        given, the provider ``quota`` both allow it. Both clocks are checked and
-        advanced together at the moment the call starts, never reserved ahead,
-        so a late wakeup cannot start two calls together. A waiting call holds
-        no slot: slots belong only to calls that are running."""
-        pace = self._pace
-        while True:
-            await pace.ready()
-            if quota is not None:
-                await quota.ready()
-            async with self._semaphore:
-                now = time.monotonic()
-                if pace.next_allowed <= now and (
-                    quota is None or quota.next_allowed <= now
-                ):
-                    pace.next_allowed = now + pace.interval
+        turn: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        entry = (turn, quota)
+        self._waiting.append(entry)
+        self._admit()
+        try:
+            await turn
+        except BaseException:
+            if turn.done() and not turn.cancelled():
+                self._finish()  # admitted, then cancelled before it ran
+            else:
+                self._waiting.remove(entry)
+            raise
+        try:
+            return await callback()
+        finally:
+            self._finish()
+
+    def _finish(self) -> None:
+        self._running -= 1
+        self._admit()
+
+    def _admit(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        while self._running < self._limit:
+            # A cancelled call leaves the queue when its task resumes.
+            live = [item for item in self._waiting if not item[0].done()]
+            if not live:
+                return
+            now = time.monotonic()
+            wake = self._pace.next_allowed
+            if wake <= now:
+                entry = next(
+                    (
+                        item
+                        for item in live
+                        if item[1] is None or item[1].next_allowed <= now
+                    ),
+                    None,
+                )
+                if entry is not None:
+                    self._waiting.remove(entry)
+                    turn, quota = entry
+                    self._pace.next_allowed = now + self._pace.interval
                     if quota is not None:
                         quota.next_allowed = now + quota.interval
-                    return await callback()
-            # Another call started first: wait again without the slot.
+                    self._running += 1
+                    turn.set_result(None)
+                    continue
+                # Every waiting call is charged and the quota is spent.
+                wake = min(item[1].next_allowed for item in live if item[1] is not None)
+            self._timer = asyncio.get_running_loop().call_later(
+                max(0.0, wake - now), self._admit
+            )
+            return
 
 
 class _ProviderProtocol:
