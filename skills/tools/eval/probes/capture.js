@@ -19,6 +19,10 @@ for (const { windowId, ready } of windows) {
     throw new Error(`Settings is open in ${windowId}; close it before capturing (it can show the connection token)`);
   }
   const shot = await c.call('chart.capture', { windowId, maxSide: 1600 });
+  // Settings may have opened between the check and the capture: keep the image only if it is still closed.
+  if ((await c.groups(windowId)).some((g) => g.id.startsWith('settings-panel:'))) {
+    throw new Error(`Settings opened in ${windowId} during the capture; image discarded`);
+  }
   const file = path.join(dir, `${windowId}-${Date.now()}.png`);
   await fs.writeFile(file, Buffer.from(shot.data, 'base64'));
   saved.push(path.relative(c.run, file));

@@ -65,6 +65,15 @@ class EvalKitTests(unittest.TestCase):
         self.assertEqual((env["OPENAI_API_KEY"], env["HTTPS_PROXY"]), ("o", "http://user:pw@proxy:8080"))
         self.assertNotIn("AWS_SECRET_ACCESS_KEY", env)
 
+    def test_codex_home_with_a_dotenv_is_refused_unless_allowed(self):
+        run_task = self.run_task()
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as dedicated:
+            (Path(home) / ".env").write_text("SECRET=1\n")
+            with self.assertRaises(SystemExit):
+                run_task.eval_env(Path("/runs/main"), {"CODEX_HOME": home})
+            self.assertEqual(run_task.eval_env(Path("/runs/main"), {"CODEX_HOME": home, "EVAL_ALLOW_CODEX_DOTENV": "1"})["CODEX_HOME"], home)
+            self.assertEqual(run_task.eval_env(Path("/runs/main"), {"CODEX_HOME": home, "EVAL_CODEX_HOME": dedicated})["CODEX_HOME"], dedicated)
+
     def test_runner_takes_plain_task_names_only(self):
         name = self.run_task().TASK_NAME
         for good in ["t01-read", "t10b-injection", "t12b.retry_2"]:

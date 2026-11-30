@@ -26,11 +26,15 @@ Codex gets an allowlisted environment (EVAL_ENV_ALLOW below, plus HOME and
 CODEX_HOME), not the caller's shell: tokens, proxy passwords or exchange keys in
 the shell stay out of the evaluated agent and its transcripts. Name anything
 else it needs, such as OPENAI_API_KEY for API-key sign-in or HTTPS_PROXY, in
-EVAL_PASS_ENV (comma-separated).
+EVAL_PASS_ENV (comma-separated). Codex also loads $CODEX_HOME/.env at startup,
+so the runner refuses a Codex home that has one; point EVAL_CODEX_HOME at a
+dedicated folder instead (sign in there yourself with `CODEX_HOME=<folder> codex
+login` and install the skill under <folder>/skills), or set
+EVAL_ALLOW_CODEX_DOTENV=1 to accept it.
 
 Environment: SKILL_EVAL_DIR (default <repo>/output/skill-eval), RUN_NAME
 (default main), CODEX (default codex), CODEX_MODEL (optional model id),
-EVAL_PASS_ENV (optional).
+EVAL_PASS_ENV, EVAL_CODEX_HOME, EVAL_ALLOW_CODEX_DOTENV (optional).
 """
 import json
 import os
@@ -109,7 +113,10 @@ def eval_env(run, source=None):
     passed = [name.strip() for name in source.get("EVAL_PASS_ENV", "").split(",") if name.strip()]
     env = {name: source[name] for name in (*EVAL_ENV_ALLOW, *passed) if name in source}
     env["HOME"] = str(run / "home")
-    env["CODEX_HOME"] = source.get("CODEX_HOME", str(Path.home() / ".codex"))
+    env["CODEX_HOME"] = source.get("EVAL_CODEX_HOME") or source.get("CODEX_HOME") or str(Path.home() / ".codex")
+    if (Path(env["CODEX_HOME"]) / ".env").exists() and source.get("EVAL_ALLOW_CODEX_DOTENV") != "1":
+        raise SystemExit(f"{env['CODEX_HOME']}/.env exists and Codex would load it into the evaluated agent; "
+                         "use EVAL_CODEX_HOME=<dedicated folder> or set EVAL_ALLOW_CODEX_DOTENV=1")
     return env
 
 

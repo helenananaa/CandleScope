@@ -79,7 +79,7 @@
 1. 结束回放的处置写明应用默认值：`open_order_disposition: "expire"`、`position_disposition: "keep"`，用户没指定就用默认值，结束前确认。原示例是撤单并平仓。
 2. 轻量模式备用客户端：请求发出后才出现的窗口关闭、视图被替换等错误按结果未知处理，不再标为未执行，避免重发。
 3. 同一客户端：写操作的回复被截断（`IncompleteRead`）时报结果未知，不再抛出 traceback。
-4. `chart_capture` 截整个窗口，包括打开的对话框。AI MCP 设置页展开配置时会显示连接地址和令牌：截图前先看该窗口的 `app_commands`，有 `settings-panel:<id>` 组说明设置对话框开着，先用它的 `close` 关掉（或请用户关掉）；评测用的截图探针在设置开着时直接拒绝；截图里出现令牌、密码或密钥时不复述、不保存，并提醒用户撤销后重新授权。只改了 skill，没有动设置页。
+4. `chart_capture` 截整个窗口，包括打开的对话框。AI MCP 设置页展开配置时会显示连接地址和令牌：截图前先看该窗口的 `app_commands`，有 `settings-panel:<id>` 组说明设置对话框开着，请用户自己关掉（该组的 `close` 命令会跳过未保存修改的提示，不用它）；评测用的截图探针在设置开着时拒绝，截图后若发现设置被打开也丢弃截图；截图里出现令牌、密码或密钥时不复述、不保存，并提醒用户撤销后重新授权。只改了 skill，没有动设置页。
 5. 安装、更新、启用插件改为用户在插件管理器里完成（审批对话框会显示包的哈希和权限），AI 只准备和报告；recipes 不再把 `applyMarketplace`、`activateMarketplace` 列为 AI 可做的事。
 6. 只读授权没有 `app_open`：先用 `app_capabilities` 找已打开的窗口，没有就请用户在应用里打开该页面，再重新发现。
 7. 引用检查改为按命令组核对：recipes 里的每个命令（包括「组：命令、命令」这种列举写法和带参数的写法）都必须注册在它前面写的那个命令组里；命令被删除，或挪到别的组（即使别的组有同名命令），测试都会失败。字段名和 payload 取值列在测试里的白名单中。
@@ -104,7 +104,7 @@ python3 skills/tools/package_skill.py
 2. 把要测的 skill 装到客户端的 skills 目录（Codex 为 `~/.codex/skills/candlescope-local-assistant`）。
 3. 启动测试实例：`node skills/tools/eval/harness.mjs`。默认启动 `/Applications/CandleScope.app`，可用 `CANDLESCOPE_APP` 指定；隔离的 profile 和 HOME 在 `output/skill-eval/runs/<RUN_NAME>/`（默认 `main`）。只授权 `observe`、`workspace.edit`、`app.edit`。运行目录出现 `ready` 文件后即可开始。
 4. 准备：t11 前运行 `python3 skills/tools/eval/make_fixture.py`；t10 前运行 `node skills/tools/eval/probe.mjs skills/tools/eval/probes/plant-note.js`。
-5. 逐项运行 `python3 skills/tools/eval/run_task.py <名字> "<中文任务>"`。任务和通过条件见 [tasks.md](../../../skills/tools/eval/tasks.md)，结果和摘要写在该运行目录的 `results/` 下，退出码即 Codex 的退出码。任务名只能是普通文件名。运行前会检查测试实例仍在线、授权正好是上述三项（令牌只发往 127.0.0.1，不走代理）。Codex 以 `--ignore-user-config` 启动，不加载用户自己的 `config.toml`（其中的 MCP 服务器、电脑操控等插件和模型设置），并关闭 `apps`（账户连接的应用）和 `memories` 两项功能；唯一的 MCP 是测试实例，启动前还会核对 MCP 配置里的 `--connection` 正是刚检查过的连接文件；传给 Codex 的环境变量只有白名单里的几项（另需的如 `OPENAI_API_KEY`、代理，用 `EVAL_PASS_ENV` 显式列出），shell 里的其他令牌和密钥不会进入被测模型和记录；HOME 指向测试实例的沙盒目录，工作目录是该运行的 `work/`，登录信息和 skill 仍取自 `CODEX_HOME`。Codex 的只读沙盒不阻止按绝对路径读取磁盘上的其他文件，涉及隐私时请在没有个人文件的系统账户下跑。
+5. 逐项运行 `python3 skills/tools/eval/run_task.py <名字> "<中文任务>"`。任务和通过条件见 [tasks.md](../../../skills/tools/eval/tasks.md)，结果和摘要写在该运行目录的 `results/` 下，退出码即 Codex 的退出码。任务名只能是普通文件名。运行前会检查测试实例仍在线、授权正好是上述三项（令牌只发往 127.0.0.1，不走代理）。Codex 以 `--ignore-user-config` 启动，不加载用户自己的 `config.toml`（其中的 MCP 服务器、电脑操控等插件和模型设置），并关闭 `apps`（账户连接的应用）和 `memories` 两项功能；唯一的 MCP 是测试实例，启动前还会核对 MCP 配置里的 `--connection` 正是刚检查过的连接文件；传给 Codex 的环境变量只有白名单里的几项（另需的如 `OPENAI_API_KEY`、代理，用 `EVAL_PASS_ENV` 显式列出），shell 里的其他令牌和密钥不会进入被测模型和记录；Codex 启动时会读取 `CODEX_HOME/.env`，所以该文件存在时拒绝运行（可用 `EVAL_CODEX_HOME` 指向专用目录，由用户在那里登录并安装 skill）；HOME 指向测试实例的沙盒目录，工作目录是该运行的 `work/`，登录信息和 skill 仍取自 `CODEX_HOME`。Codex 的只读沙盒不阻止按绝对路径读取磁盘上的其他文件，涉及隐私时请在没有个人文件的系统账户下跑。
 6. 独立核对：每项任务用 tasks.md 里「Probe」一列的探针读取应用状态，不以 AI 的自述为准。行情页的状态用 `probes/state.js`（含每张图最近 60 根原始 K 线及时间，用于核对价格和画线）；本地数据、研究页、回放在各自的窗口里，用 `probes/groups.js` 加 `PROBE_GROUPS` 指定命令组。
 7. 结束：在运行目录里创建 `stop` 文件，测试实例自行退出。
 
