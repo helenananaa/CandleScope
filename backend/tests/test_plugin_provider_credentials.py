@@ -363,6 +363,22 @@ async def test_gateway_masks_every_percent_encoding_of_the_key(tmp_path: Path) -
 
 
 @_async_test
+async def test_gateway_masks_json_escaped_echoes_of_the_key(tmp_path: Path) -> None:
+    slashed = KEY.replace("/", "\\/")  # PHP-style escaped slashes
+    unicode_lower = "".join(f"\\u{ord(char):04x}" for char in KEY)
+    unicode_mixed = "".join(f"\\u{ord(char):04X}" if index % 2 else char for index, char in enumerate(KEY))
+    body = ('{"a":"%s","b":"%s","c":"%s","d":"keep-me"}' % (slashed, unicode_lower, unicode_mixed)).encode()
+    assert json.loads(body)["a"] == json.loads(body)["b"] == json.loads(body)["c"] == KEY
+    transport = _Transport(PinnedHttpResponse(200, (), body))
+    gateway, _ = _gateway(tmp_path, transport)
+    result = await gateway.request(_call("https://fx.example.com/v1/bars"),
+                                   _lease("network.connect", _network_scope()))
+    returned = json.loads(base64.b64decode(result["bodyBase64"]))
+    assert returned["d"] == "keep-me"
+    assert all(KEY not in value and set(value) == {"\x7f"} for key, value in returned.items() if key != "d")
+
+
+@_async_test
 async def test_a_masked_number_fails_to_parse_instead_of_changing(tmp_path: Path) -> None:
     numeric = "12345678"
     body = json.dumps({"volume": 123456789, "note": f"key {numeric}"}).encode()
@@ -526,8 +542,9 @@ async def test_registered_provider_keys_are_listed_saved_and_removable_after_uni
             "fields": [{"id": "apiKey", "label": "API key", "declared": True, "saved": False, "savedHint": None,
                         "savedAtMs": None, "savedError": None, "active": None, "activeHint": None}],
         }]
-        with pytest.raises(DataSourceCredentialError, match="CREDENTIAL_VALUE_INVALID"):
-            owner.save(SOURCE, "apiKey", "short")
+        for invalid in ("short", 'abcd"efgh', "abcd\\efgh"):
+            with pytest.raises(DataSourceCredentialError, match="CREDENTIAL_VALUE_INVALID"):
+                owner.save(SOURCE, "apiKey", invalid)
         owner.save(SOURCE, "apiKey", KEY)
         [field] = owner.status()["pluginSources"][0]["fields"]
         assert (field["saved"], field["active"], field["activeHint"]) == (True, "saved", KEY[-4:])
@@ -1017,6 +1034,42 @@ async def test_a_closing_stream_keeps_its_realtime_slot_until_closed() -> None:
         await yen.stop()
     finally:
         release.set()
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
+@pytest.mark.parametrize("failure", ["raises", "invalid"])
+async def test_a_failed_close_keeps_the_realtime_slot_until_the_provider_stops(failure: str) -> None:
+    sidecar = _FxSidecar()
+
+    async def failing_close(contribution: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["operation"] == "stream.close" and payload["providerStreamId"] and sidecar.fail_close:
+            if failure == "raises":
+                raise RuntimeError("provider did not answer")
+            return {"closed": "maybe"}
+        return await sidecar.invoke(contribution, payload)
+
+    sidecar.fail_close = True  # type: ignore[attr-defined]
+    runtime = PluginProviderRuntime(invoke=failing_close)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(core_contributions(
+            PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=1))))
+        provider = registry.get_plugin("mock-fx")
+        config = IngestionConfig(proxy_mode="none")
+        euro = provider.create_stream_session(config, _fx_descriptor("EURUSD", "mock-ecn"))
+        await euro._open_provider_stream(resync=False)
+        await euro.stop()  # the close fails; the provider may still hold the stream
+        yen = provider.create_stream_session(config, _fx_descriptor("USDJPY", "mock-otc"))
+        with pytest.raises(ValueError, match="allows 1 symbols at once"):
+            await yen._open_provider_stream(resync=False)
+        await provider.shutdown("plugin restarted")
+        sidecar.fail_close = False  # type: ignore[attr-defined]
+        yen = provider.create_stream_session(config, _fx_descriptor("USDJPY", "mock-otc"))
+        await yen._open_provider_stream(resync=False)
+        await yen.stop()
+    finally:
         await runtime.stop()
         registry.unregister("mock-fx")
 

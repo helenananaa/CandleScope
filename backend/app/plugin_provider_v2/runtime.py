@@ -16,6 +16,7 @@ from candlescope_plugin_sdk.platform_v2 import (
     ProviderStreamDescriptor,
     ProviderSymbolsRequest,
     validate_provider_history_page,
+    validate_provider_stream_close,
     validate_provider_symbols_page,
 )
 
@@ -264,6 +265,9 @@ class ProviderExchangePlugin:
         )
         self._realtime_symbol_limit: int | None = quotas.get("realtimeSymbols")
         self._realtime_pending: dict[tuple[str, str], int] = {}
+        # Symbols whose stream.close failed: the provider may still hold the
+        # stream, so they keep their slot until the provider shuts down.
+        self._realtime_unclosed: set[tuple[str, str]] = set()
         self._channel_gates = {
             (channel["kind"], market_type): _InvocationGate(
                 rate_per_minute=channel["ratePerMinute"],
@@ -572,11 +576,20 @@ class ProviderExchangePlugin:
                 return await self._invoke_market(
                     channel, payload, market_type=descriptor.market_type
                 )
+            closed = False
             try:
-                return await self._invoke_market(
+                result = await self._invoke_market(
                     channel, payload, market_type=descriptor.market_type
                 )
+                if operation == "stream.close":
+                    validate_provider_stream_close(
+                        result, expected_provider_stream_id=payload.get("providerStreamId")
+                    )
+                    closed = True
+                return result
             finally:
+                if operation == "stream.close" and not closed:
+                    self._realtime_unclosed.add(symbol)
                 # An opened stream is recorded by the session before it next yields.
                 self._realtime_pending[symbol] -= 1
                 if not self._realtime_pending[symbol]:
@@ -599,7 +612,7 @@ class ProviderExchangePlugin:
                 key
                 for key in (session.realtime_symbol for session in self._sessions)
                 if key is not None
-            } | set(self._realtime_pending)
+            } | set(self._realtime_pending) | self._realtime_unclosed
             if symbol not in held and len(held) >= limit:
                 raise ValueError(
                     f"provider realtime quota allows {limit} symbols at once"
@@ -614,6 +627,7 @@ class ProviderExchangePlugin:
         self._sessions.clear()
         self._symbol_pages.clear()
         self._symbol_venues.clear()
+        self._realtime_unclosed.clear()
 
     async def _invoke_market(
         self,

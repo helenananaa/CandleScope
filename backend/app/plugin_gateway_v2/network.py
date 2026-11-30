@@ -465,15 +465,21 @@ def _with_credentials(
 _MASK = b"\x7f"
 
 
+def _hex_any_case(text: str) -> str:
+    return "".join(f"[{digit}{digit.lower()}]" if digit.isalpha() else digit for digit in text)
+
+
 def _secret_echo(secret: str) -> re.Pattern[bytes]:
-    """The key as sent or with any of its characters percent-encoded (either hex case)."""
+    """The key as sent, or with any of its characters percent-encoded or JSON
+    escapes (``\\uXXXX``, ``\\/``), in either hex case. Saved plugin keys
+    have no ``"`` or ``\\``, the characters JSON must escape."""
     parts = []
     for char in secret.encode("ascii"):
-        high, low = f"{char:02X}"
-        hexes = "".join(
-            f"[{digit}{digit.lower()}]" if digit.isalpha() else digit for digit in (high, low)
-        )
-        parts.append(f"(?:{re.escape(chr(char))}|%{hexes})")
+        forms = [re.escape(chr(char)), "%" + _hex_any_case(f"{char:02X}"),
+                 r"\\u" + _hex_any_case(f"{char:04X}")]
+        if chr(char) == "/":
+            forms.append(r"\\/")
+        parts.append(f"(?:{'|'.join(forms)})")
     return re.compile("".join(parts).encode("ascii"))
 
 
