@@ -9,8 +9,9 @@ import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+from .parquet_batch import ParquetBatchOptions
 from .service import LocalDatasetError, LocalDatasetService, LocalImportOptions
 
 MAX_RETAINED_IMPORT_JOBS = 200
@@ -28,6 +29,8 @@ class LocalImportJobManager:
         self._cancel_events: dict[str, threading.Event] = {}
         self._futures: dict[str, Future[None]] = {}
         self._upload_paths: dict[str, Path] = {}
+        # Work that never ran still releases what it holds, such as a staged Parquet batch.
+        self._releases: dict[str, Callable[[], None]] = {}
         self._closed = False
 
     @staticmethod
@@ -59,23 +62,100 @@ class LocalImportJobManager:
                 "error": None,
                 "cancel_requested": False,
             }
-            if sys.platform == "emscripten":
-                # Run after the submission lock has been released. Pyodide
-                # already owns a worker, and cannot start native pool threads.
-                future: Future[None] = Future()
-                def work() -> None:
-                    if future.set_running_or_notify_cancel():
-                        try:
-                            self._run(job_id, Path(upload_path), options)
-                        except BaseException as exc:
-                            future.set_exception(exc)
-                        else:
-                            future.set_result(None)
-                asyncio.get_running_loop().call_soon(work)
-            else:
-                future = self._executor.submit(self._run, job_id, Path(upload_path), options)
-            self._futures[job_id] = future
+            self._futures[job_id] = self._schedule(self._run, job_id, Path(upload_path), options)
             return dict(self._jobs[job_id])
+
+    def submit_parquet_batch(
+        self, names: list[str], paths: list[Path], release: Callable[[], None], options: ParquetBatchOptions,
+    ) -> dict[str, Any]:
+        """Import each chosen symbol of a staged Parquet batch (ADR-DATA-002 D2j); ``release`` returns the batch."""
+        with self._lock:
+            if self._closed:
+                release()
+                raise LocalDatasetError("Import worker is shutting down", code="job_unavailable")
+            self._prune_finished_locked()
+            job_id = f"job-{uuid.uuid4().hex}"
+            self._cancel_events[job_id] = threading.Event()
+            self._releases[job_id] = release
+            self._jobs[job_id] = {
+                "job_id": job_id,
+                "kind": "parquet_batch_import",
+                "status": "queued",
+                "stage": "queued",
+                "processed_rows": 0,
+                "total_rows": None,
+                "created_at": self._now(),
+                "started_at": None,
+                "finished_at": None,
+                "dataset": None,
+                "batch": None,
+                "error": None,
+                "cancel_requested": False,
+            }
+            self._futures[job_id] = self._schedule(self._run_batch, job_id, names, paths, options)
+            return dict(self._jobs[job_id])
+
+    def _schedule(self, work: Callable[..., None], *args: Any) -> Future[None]:
+        if sys.platform != "emscripten":
+            return self._executor.submit(work, *args)
+        # Run after the submission lock has been released. Pyodide
+        # already owns a worker, and cannot start native pool threads.
+        future: Future[None] = Future()
+
+        def run() -> None:
+            if future.set_running_or_notify_cancel():
+                try:
+                    work(*args)
+                except BaseException as exc:
+                    future.set_exception(exc)
+                else:
+                    future.set_result(None)
+
+        asyncio.get_running_loop().call_soon(run)
+        return future
+
+    def _run_batch(self, job_id: str, names: list[str], paths: list[Path], options: ParquetBatchOptions) -> None:
+        from .parquet_batch import _IMPORT_LOCK, import_parquet_batch
+
+        event = self._cancel_events[job_id]
+        with self._lock:
+            release = self._releases.pop(job_id, None)
+        try:
+            with _IMPORT_LOCK:
+                with self._lock:
+                    job = self._jobs[job_id]
+                    if event.is_set():
+                        self._finish_cancelled(job)
+                        return
+                    job.update(status="running", stage="importing", started_at=self._now())
+
+                def report(summary: dict[str, Any]) -> None:
+                    with self._lock:
+                        self._jobs[job_id].update(batch=summary, processed_rows=summary["rows"])
+
+                try:
+                    summary = import_parquet_batch(self.service, names, paths, options, report=report,
+                                                   cancelled=event.is_set)
+                except LocalDatasetError as exc:
+                    with self._lock:
+                        self._jobs[job_id].update(status="failed", stage="failed", finished_at=self._now(),
+                                                  error={"code": exc.code, "message": str(exc)})
+                except Exception:
+                    with self._lock:
+                        self._jobs[job_id].update(status="failed", stage="failed", finished_at=self._now(),
+                                                  error={"code": "import_internal_error",
+                                                         "message": "Import failed unexpectedly"})
+                else:
+                    with self._lock:
+                        job = self._jobs[job_id]
+                        job.update(batch=summary, processed_rows=summary["rows"], total_rows=summary["rows"])
+                        if summary["cancelled"]:
+                            self._finish_cancelled(job)
+                        else:
+                            job.update(status="completed", stage="completed", finished_at=self._now())
+        finally:
+            if release is not None:
+                release()
 
     def _prune_finished_locked(self) -> None:
         finished = sorted(
@@ -93,6 +173,7 @@ class LocalImportJobManager:
             self._cancel_events.pop(job_id, None)
             self._futures.pop(job_id, None)
             self._upload_paths.pop(job_id, None)
+            self._releases.pop(job_id, None)
 
     def _run(self, job_id: str, upload_path: Path, options: LocalImportOptions) -> None:
         event = self._cancel_events[job_id]
@@ -197,6 +278,9 @@ class LocalImportJobManager:
                 upload_path = self._upload_paths.pop(job_id, None)
                 if upload_path is not None:
                     upload_path.unlink(missing_ok=True)
+                release = self._releases.pop(job_id, None)
+                if release is not None:
+                    release()
             return dict(job)
 
     def shutdown(self) -> None:
@@ -208,5 +292,9 @@ class LocalImportJobManager:
         with self._lock:
             remaining = list(self._upload_paths.values())
             self._upload_paths.clear()
+            releases = list(self._releases.values())
+            self._releases.clear()
         for path in remaining:
             path.unlink(missing_ok=True)
+        for release in releases:
+            release()

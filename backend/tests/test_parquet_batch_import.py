@@ -1,0 +1,227 @@
+"""ADR-DATA-002 D2j: a long Parquet table imports one dataset per symbol."""
+from __future__ import annotations
+
+import time
+from datetime import date
+from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.api.v1 import local_data
+from app.data_engine.history.exchange_date_calendar import CN_A_SHARE_DAILY_CALENDAR_ID, build_cn_a_share_calendar
+from app.local_data.parquet_batch import (
+    ParquetBatchOptions,
+    ParquetBatchStore,
+    check_parquet_batch,
+    import_parquet_batch,
+    scan_parquet_files,
+)
+from app.local_data.service import LocalDatasetError, LocalDatasetService
+from tests.asgi_peer import PeerASGIApp
+from tests.test_local_data_api import _TRUSTED_HEADERS
+
+DAY_MS = 86_400_000
+COLUMNS = {"symbol": "symbol", "time": "date", "open": "open", "high": "high", "low": "low", "close": "close",
+           "volume": "volume_shares", "quote_volume": "amount_cny"}
+
+
+def _sessions(start: str, end: str) -> list[date]:
+    calendar = build_cn_a_share_calendar()
+    first = date.fromisoformat(start).toordinal() - date(1970, 1, 1).toordinal()
+    last = date.fromisoformat(end).toordinal() - date(1970, 1, 1).toordinal()
+    return [date.fromordinal(date(1970, 1, 1).toordinal() + opened // DAY_MS)
+            for opened in calendar.expected_opens(first * DAY_MS, last * DAY_MS + 1, "1d")]
+
+
+def _table(rows: dict[str, list[date]], *, dictionary: bool = False, bump: float = 0.0) -> pa.Table:
+    symbols, dates, prices = [], [], []
+    for symbol, days in rows.items():
+        for index, day in enumerate(days):
+            symbols.append(symbol)
+            dates.append(day)
+            prices.append(10.0 + index * 0.01 + bump)
+    symbol_array = pa.array(symbols)
+    if dictionary:
+        symbol_array = symbol_array.dictionary_encode()
+    return pa.table({
+        "symbol": symbol_array, "date": pa.array(dates, pa.date32()),
+        "open": prices, "high": [price + 0.5 for price in prices], "low": [price - 0.5 for price in prices],
+        "close": [price + 0.1 for price in prices], "volume_shares": pa.array([1_000_000] * len(prices), pa.int64()),
+        "amount_cny": [price * 1_000_000 for price in prices], "quality_flags": pa.array([0] * len(prices), pa.uint16()),
+    })
+
+
+def _write_years(root: Path, symbols: tuple[str, ...], **kwargs) -> tuple[list[str], list[Path]]:
+    names, paths = [], []
+    for year in ("2024", "2025"):
+        days = _sessions(f"{year}-01-01", f"{year}-03-31")
+        path = root / f"year={year}" / "part-000.parquet"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pq.write_table(_table({symbol: days for symbol in symbols}, **kwargs), path)
+        names.append(f"year={year}/part-000.parquet")
+        paths.append(path)
+    return names, paths
+
+
+def _options(**overrides) -> ParquetBatchOptions:
+    values = dict(columns=COLUMNS, calendar_id=CN_A_SHARE_DAILY_CALENDAR_ID, quote_asset="CNY")
+    return ParquetBatchOptions(**{**values, **overrides})
+
+
+def test_a_scan_lists_symbols_and_suggests_the_columns(tmp_path: Path) -> None:
+    names, paths = _write_years(tmp_path, ("sh600519", "sz000858"))
+    scan = scan_parquet_files(names, paths)
+    assert scan["mapping"] == COLUMNS
+    assert scan["files"] == 2 and scan["rows_without_symbol"] == 0
+    days = _sessions("2024-01-01", "2024-03-31") + _sessions("2025-01-01", "2025-03-31")
+    assert scan["symbols"] == [
+        {"symbol": symbol, "rows": len(days), "first": days[0].isoformat(), "last": days[-1].isoformat()}
+        for symbol in ("sh600519", "sz000858")
+    ]
+    assert scan["rows"] == 2 * len(days)
+
+
+def test_each_symbol_becomes_a_dataset_and_a_rerun_revises_only_changes(tmp_path: Path) -> None:
+    service = LocalDatasetService(tmp_path / "local")
+    names, paths = _write_years(tmp_path / "files", ("sh600519", "sz000858"))
+    first = import_parquet_batch(service, names, paths, _options())
+    assert (first["created"], first["failed"], first["processed"]) == (2, 0, 2)
+    manifests = {item["symbol"]: item for item in service.list_datasets()}
+    assert set(manifests) == {"SH600519", "SZ000858"}
+    moutai = manifests["SH600519"]
+    assert moutai["calendar_id"] == CN_A_SHARE_DAILY_CALENDAR_ID
+    assert moutai["instrument"] == {"base_asset": "SH600519", "quote_asset": "CNY", "volume_unit": "base_asset"}
+    assert moutai["rows"] == first["rows"] // 2
+    assert import_parquet_batch(service, names, paths, _options())["unchanged"] == 2
+    # New prices for every symbol in a fresh table revise both datasets in place.
+    names, paths = _write_years(tmp_path / "files2", ("sh600519", "sz000858"), bump=1.0)
+    again = import_parquet_batch(service, names, paths, _options(symbols=("sh600519",)))
+    assert (again["revised"], again["symbols"]) == (1, 1)
+    after = {item["symbol"]: item for item in service.list_datasets()}
+    assert len(after) == 2 and after["SH600519"]["dataset_id"] == moutai["dataset_id"]
+    assert after["SH600519"]["data_epoch"] != moutai["data_epoch"]
+
+
+def test_a_date_range_and_a_dictionary_symbol_column(tmp_path: Path) -> None:
+    service = LocalDatasetService(tmp_path / "local")
+    names, paths = _write_years(tmp_path / "files", ("sh600519", "sz000858"), dictionary=True)
+    summary = import_parquet_batch(service, names, paths, _options(
+        symbols=("sz000858",), start_date=date(2025, 1, 1), end_date=date(2025, 2, 28)))
+    assert summary["created"] == 1
+    manifest = service.list_datasets()[0]
+    days = _sessions("2025-01-01", "2025-02-28")
+    assert manifest["rows"] == len(days)
+    assert manifest["first_open_ms"] == (days[0].toordinal() - date(1970, 1, 1).toordinal()) * DAY_MS
+
+
+def test_a_symbol_that_fails_does_not_stop_the_others(tmp_path: Path) -> None:
+    service = LocalDatasetService(tmp_path / "local")
+    days = _sessions("2024-01-01", "2024-03-31")
+    path = tmp_path / "bars.parquet"
+    # sz000001 has a row on Saturday 2024-01-06, which the A-share calendar does not open.
+    pq.write_table(_table({"sh600519": days, "sz000001": sorted([*days, date(2024, 1, 6)])}), path)
+    summary = import_parquet_batch(service, ["bars.parquet"], [path], _options())
+    assert (summary["created"], summary["failed"]) == (1, 1)
+    failure = summary["failures"][0]
+    assert failure["symbol"] == "sz000001" and failure["code"] == "calendar_session_mismatch"
+    assert "2024-01-06" in failure["message"] and not failure["message"].startswith("Row")
+
+
+def test_files_of_another_table_and_unknown_symbols_are_refused(tmp_path: Path) -> None:
+    names, paths = _write_years(tmp_path, ("sh600519",))
+    other = tmp_path / "securities.parquet"
+    pq.write_table(pa.table({"symbol": ["sh600519"], "board": ["main"]}), other)
+    with pytest.raises(LocalDatasetError) as mismatch:
+        check_parquet_batch([*names, "securities.parquet"], [*paths, other], _options())
+    assert mismatch.value.code == "parquet_schema_mismatch" and "securities.parquet" in str(mismatch.value)
+    with pytest.raises(LocalDatasetError) as unknown:
+        check_parquet_batch(names, paths, _options(symbols=("sh600000",)))
+    assert unknown.value.code == "parquet_symbols_unknown" and "sh600000" in str(unknown.value)
+    with pytest.raises(LocalDatasetError, match="start date"):
+        check_parquet_batch(names, paths, _options(start_date=date(2025, 2, 1), end_date=date(2025, 1, 1)))
+
+
+def test_cancelling_keeps_the_symbols_already_imported(tmp_path: Path) -> None:
+    service = LocalDatasetService(tmp_path / "local")
+    names, paths = _write_years(tmp_path / "files", ("sh600519", "sz000858", "sh688981"))
+    calls = iter([False, True])
+    summary = import_parquet_batch(service, names, paths, _options(), cancelled=lambda: next(calls, True))
+    assert summary["cancelled"] and (summary["processed"], summary["created"]) == (1, 1)
+    assert [item["symbol"] for item in service.list_datasets()] == ["SH600519"]
+
+
+def test_timestamps_with_a_timezone_import_without_a_calendar(tmp_path: Path) -> None:
+    service = LocalDatasetService(tmp_path / "local")
+    start = 1_704_067_200_000
+    stamps = [start + index * 3_600_000 for index in range(5)] * 2
+    path = tmp_path / "hours.parquet"
+    pq.write_table(pa.table({
+        "ticker": ["BTCUSDT"] * 5 + ["ETHUSDT"] * 5,
+        "timestamp": pa.array(stamps, pa.timestamp("ms", tz="UTC")),
+        "open": [1.0] * 10, "high": [2.0] * 10, "low": [0.5] * 10, "close": [1.5] * 10,
+    }), path)
+    scan = scan_parquet_files(["hours.parquet"], [path])
+    assert scan["mapping"]["symbol"] == "ticker" and scan["mapping"]["time"] == "timestamp"
+    columns = {role: column for role, column in scan["mapping"].items() if column}
+    summary = import_parquet_batch(service, ["hours.parquet"], [path],
+                                   ParquetBatchOptions(columns=columns, interval="1h"))
+    assert summary["created"] == 2
+    manifest = next(item for item in service.list_datasets() if item["symbol"] == "ETHUSDT")
+    assert (manifest["first_open_ms"], manifest["rows"], manifest.get("instrument")) == (start, 5, None)
+
+
+def test_batches_expire_and_reject_non_parquet_files(tmp_path: Path) -> None:
+    store = ParquetBatchStore(LocalDatasetService(tmp_path / "local"))
+    batch_id = store.create()["batch_id"]
+    path = store.reserve_file(batch_id)
+    path.write_text("time,open\n")
+    with pytest.raises(LocalDatasetError) as invalid:
+        store.add_file(batch_id, "bars.csv", path)
+    assert invalid.value.code == "parquet_invalid" and not path.exists()
+    store._batches[batch_id].touched -= 7_200
+    store.create()
+    assert batch_id not in store._batches
+
+
+def _client(tmp_path: Path) -> TestClient:
+    app = FastAPI()
+    app.include_router(local_data.router, prefix="/api/v1")
+    service = LocalDatasetService(tmp_path / "local-data")
+    service.start()
+    app.state.local_data_service = service
+    return TestClient(PeerASGIApp(app, "127.0.0.1"), headers=_TRUSTED_HEADERS)
+
+
+def test_the_api_uploads_scans_and_imports_a_batch(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    names, paths = _write_years(tmp_path / "files", ("sh600519", "sz000858"))
+    assert "parquet-batch" in client.get("/api/v1/local/capabilities").json()["import_formats"]
+    batch_id = client.post("/api/v1/local/imports/parquet-batches").json()["batch_id"]
+    for name, path in zip(names, paths):
+        added = client.post(f"/api/v1/local/imports/parquet-batches/{batch_id}/files",
+                            params={"name": name}, content=path.read_bytes())
+        assert added.status_code == 201, added.text
+    scan = client.post(f"/api/v1/local/imports/parquet-batches/{batch_id}/scan", json={}).json()
+    assert [item["symbol"] for item in scan["symbols"]] == ["sh600519", "sz000858"]
+    refused = client.post(f"/api/v1/local/imports/parquet-batches/{batch_id}/jobs",
+                          json={"columns": {**scan["mapping"], "close": None}})
+    assert refused.status_code == 422 and refused.json()["detail"]["code"] == "parquet_columns"
+    started = client.post(f"/api/v1/local/imports/parquet-batches/{batch_id}/jobs", json={
+        "columns": scan["mapping"], "symbols": ["sz000858"],
+        "calendar_id": CN_A_SHARE_DAILY_CALENDAR_ID, "quote_asset": "CNY"})
+    assert started.status_code == 202, started.text
+    job = started.json()
+    deadline = time.monotonic() + 30
+    while job["status"] in {"queued", "running"} and time.monotonic() < deadline:
+        time.sleep(0.05)
+        job = client.get(f"/api/v1/local/imports/jobs/{job['job_id']}").json()
+    assert job["status"] == "completed", job
+    assert (job["kind"], job["batch"]["created"]) == ("parquet_batch_import", 1)
+    # The batch stays staged for more symbols until it is discarded.
+    assert client.post(f"/api/v1/local/imports/parquet-batches/{batch_id}/scan", json={}).status_code == 200
+    assert client.delete(f"/api/v1/local/imports/parquet-batches/{batch_id}").status_code == 200
+    assert client.post(f"/api/v1/local/imports/parquet-batches/{batch_id}/scan", json={}).status_code == 404
