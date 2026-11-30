@@ -19,7 +19,7 @@ function source(overrides: Partial<PluginDataSourceStatus> = {}): PluginDataSour
 
 function render(value: PluginDataSourceStatus, vaultAvailable = true) {
   setLocale("en");
-  return renderToStaticMarkup(<PluginDataSourceSection source={value} vaultAvailable={vaultAvailable} onStatus={() => undefined} />);
+  return renderToStaticMarkup(<PluginDataSourceSection source={value} vaultAvailable={vaultAvailable} mutate={(change) => change()} />);
 }
 
 test("a provider that needs a key names its plugin and limits and offers an empty key field", () => {
@@ -64,7 +64,23 @@ test("keys of a plugin that is off stay removable and say why they are unused", 
 test("an unreadable saved key keeps its code in technical details", () => {
   const html = render(source({ fields: [field({ saved: true, savedHint: "WXYZ", savedAtMs: 1, savedError: "CREDENTIAL_NOT_FOUND" })] }));
   assert.match(html, /couldn&#x27;t be read/);
+  assert.match(html, /Save the key again/);
   assert.match(html, /<details[^>]*>.*CREDENTIAL_NOT_FOUND/);
+});
+
+test("an unreadable key that can only be removed is not asked to be saved again", () => {
+  const html = render(source({ registered: false, quotas: null,
+    fields: [field({ declared: false, saved: true, savedHint: "WXYZ", savedAtMs: 1, savedError: "CREDENTIAL_NOT_FOUND" })] }));
+  assert.match(html, /couldn&#x27;t be read/);
+  assert.doesNotMatch(html, /Save the key again/);
+  assert.match(html, /Remove key/);
+});
+
+test("each key field is labelled by its key's name", () => {
+  const html = render(source({ fields: [field(), field({ id: "secret", label: "API secret" })] }));
+  const labels = [...html.matchAll(/<label class="ui-field-label" for="([^"]+)">([^<]+)</g)];
+  assert.deepEqual(labels.map((match) => match[2]), ["API key", "API secret"]);
+  for (const [, id] of labels) assert.match(html, new RegExp(`<input[^>]* id="${id}"`));
 });
 
 test("without a vault there is no key field", () => {

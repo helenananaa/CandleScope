@@ -11,7 +11,7 @@ import {
   maskedKey,
   removeDataSourceKey,
   saveDataSourceKey,
-  type DataSourcesStatus,
+  type KeyChange,
   type PluginDataSourceField,
   type PluginDataSourceStatus,
 } from "./dataSourcesApi.js";
@@ -41,11 +41,11 @@ interface KeyProps {
   source: PluginDataSourceStatus;
   field: PluginDataSourceField;
   vaultAvailable: boolean;
-  onStatus(status: DataSourcesStatus): void;
+  mutate: KeyChange;
 }
 
 /** One key: saved or not, and save / replace / remove. Plugin keys cannot be tested from here yet. */
-function PluginKeyField({ source, field, vaultAvailable, onStatus }: KeyProps) {
+function PluginKeyField({ source, field, vaultAvailable, mutate }: KeyProps) {
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState<"save" | "remove" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -53,7 +53,6 @@ function PluginKeyField({ source, field, vaultAvailable, onStatus }: KeyProps) {
   const label = field.label ?? field.id;
   // Keys the plugin no longer uses, or whose plugin is gone, can only be removed.
   const editable = vaultAvailable && source.registered && field.declared;
-  const inputId = `data-source-${source.id}-${field.id}`.replace(/[^A-Za-z0-9_-]/g, "-");
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -62,7 +61,7 @@ function PluginKeyField({ source, field, vaultAvailable, onStatus }: KeyProps) {
     if (!validPluginKeyInput(value)) { setError("CREDENTIAL_VALUE_INVALID"); return; }
     setBusy("save"); setError(null);
     try {
-      onStatus(await saveDataSourceKey(source.id, field.id, value));
+      await mutate(() => saveDataSourceKey(source.id, field.id, value));
       setDraft("");
       setNotice("saved");
     } catch (failure) { setError(errorCode(failure)); }
@@ -80,7 +79,7 @@ function PluginKeyField({ source, field, vaultAvailable, onStatus }: KeyProps) {
     if (!confirmed) return;
     setBusy("remove"); setError(null); setNotice(null);
     try {
-      onStatus(await removeDataSourceKey(source.id, field.id));
+      await mutate(() => removeDataSourceKey(source.id, field.id));
       setNotice("removed");
     } catch (failure) { setError(errorCode(failure)); }
     finally { setBusy(null); }
@@ -98,12 +97,12 @@ function PluginKeyField({ source, field, vaultAvailable, onStatus }: KeyProps) {
     </dl>
     {source.registered && !field.declared && <div className="st-group-desc">{t("dataSources.plugins.undeclared")}</div>}
     {field.savedError && <InlineAlert tone="warning">
-      {t("dataSources.savedUnreadable")}
+      {t(editable ? "dataSources.savedUnreadable" : "dataSources.plugins.unreadableUnused")}
       <Disclosure summary={t("plugin.techDetails")}><code>{field.savedError}</code></Disclosure>
     </InlineAlert>}
     {editable && <form onSubmit={(event) => { void save(event); }} autoComplete="off">
       <Field label={label}>
-        <Input id={inputId} size="sm" type="password" autoComplete="off" spellCheck={false} maxLength={1024}
+        <Input size="sm" type="password" autoComplete="off" spellCheck={false}
           value={draft} disabled={busy !== null}
           placeholder={t(field.saved ? "dataSources.keyPlaceholderReplace" : "dataSources.plugins.placeholder")}
           onChange={(event) => { setDraft(event.target.value); if (error === "CREDENTIAL_VALUE_INVALID") setError(null); }} />
@@ -136,11 +135,11 @@ function PluginKeyField({ source, field, vaultAvailable, onStatus }: KeyProps) {
 export interface PluginSourceProps {
   source: PluginDataSourceStatus;
   vaultAvailable: boolean;
-  onStatus(status: DataSourcesStatus): void;
+  mutate: KeyChange;
 }
 
 /** A data source plugin's keys (ADR-DATA-002 D6b): the plugin never sees them. */
-export function PluginDataSourceSection({ source, vaultAvailable, onStatus }: PluginSourceProps) {
+export function PluginDataSourceSection({ source, vaultAvailable, mutate }: PluginSourceProps) {
   const titleId = `data-source-${source.id}-title`.replace(/[^A-Za-z0-9_-]/g, "-");
   const { quotas } = source;
   return <section className="st-group" aria-labelledby={titleId}>
@@ -161,6 +160,6 @@ export function PluginDataSourceSection({ source, vaultAvailable, onStatus }: Pl
     </dl>}
     {!source.registered && <InlineAlert tone="warning">{t("dataSources.plugins.inactiveHint")}</InlineAlert>}
     {source.fields.map((field) => <PluginKeyField key={field.id} source={source} field={field}
-      vaultAvailable={vaultAvailable} onStatus={onStatus} />)}
+      vaultAvailable={vaultAvailable} mutate={mutate} />)}
   </section>;
 }

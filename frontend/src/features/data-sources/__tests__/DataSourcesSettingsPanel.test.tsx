@@ -17,7 +17,7 @@ function source(field: Partial<DataSourceField>): DataSourceStatus {
 
 function render(value: DataSourceStatus, vaultAvailable = true) {
   setLocale("en");
-  return renderToStaticMarkup(<DataSourceSection source={value} vaultAvailable={vaultAvailable} onStatus={() => undefined} />);
+  return renderToStaticMarkup(<DataSourceSection source={value} vaultAvailable={vaultAvailable} mutate={(change) => change()} />);
 }
 
 test("a saved key shows only its masked hint, with replace, test and remove", () => {

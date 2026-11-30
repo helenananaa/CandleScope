@@ -8,6 +8,7 @@ import {
   maskedKey,
   removeDataSourceKey,
   saveDataSourceKey,
+  serialQueue,
   validateDataSourcesStatus,
 } from "../dataSourcesApi.js";
 import { dataSourceErrorKey, validKeyInput, validPluginKeyInput } from "../dataSourceErrors.js";
@@ -170,4 +171,23 @@ test("plugin keys are checked like the local service checks them", () => {
     assert.equal(validPluginKeyInput(value), false, value);
   }
   assert.equal(validPluginKeyInput("x".repeat(1024)), true);
+});
+
+test("key changes run one at a time, so the last response is the newest status", async () => {
+  const serial = serialQueue();
+  const events: string[] = [];
+  let releaseFirst!: () => void;
+  const first = serial(async () => {
+    events.push("first start");
+    await new Promise<void>((resolve) => { releaseFirst = resolve; });
+    events.push("first end");
+    throw new Error("first failed");
+  });
+  const second = serial(async () => { events.push("second start"); return "second"; });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(events, ["first start"], "the second change waits for the first");
+  releaseFirst();
+  await assert.rejects(first, /first failed/);
+  assert.equal(await second, "second", "a failed change does not stop the next");
+  assert.deepEqual(events, ["first start", "first end", "second start"]);
 });

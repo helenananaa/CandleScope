@@ -34,7 +34,7 @@ test("a provider that uses the user's keys names them, its limits and where to a
     quotas: { ratePerMinute: 120, realtimeSymbols: 2 },
   })]);
   assert.match(html, /Uses your keys: API key\. Add them in Settings → Data sources\./);
-  assert.match(html, /120 requests per minute · 2 live symbols at once/);
+  assert.match(html, /CandleScope asks for data up to 120 times per minute · 2 live symbols at once/);
   assert.match(html, /never sees them/);
   assert.doesNotMatch(html, /no account, secrets or trading access/);
 });
@@ -42,5 +42,5 @@ test("a provider that uses the user's keys names them, its limits and where to a
 test("a keyless provider keeps the public-data hint and shows no key or limit lines", () => {
   const html = render([market("market-data-provider/1")]);
   assert.match(html, /public data · no account, secrets or trading access/);
-  assert.doesNotMatch(html, /Uses your keys|per minute ·|live symbols at once/);
+  assert.doesNotMatch(html, /Uses your keys|times per minute|live symbols at once/);
 });

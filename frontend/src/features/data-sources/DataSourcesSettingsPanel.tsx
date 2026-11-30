@@ -22,6 +22,8 @@ import {
   type DataSourceField,
   type DataSourceStatus,
   type DataSourcesStatus,
+  type KeyChange,
+  serialQueue,
 } from "./dataSourcesApi.js";
 import { dataSourceErrorKey, validKeyInput } from "./dataSourceErrors.js";
 import { PluginDataSourceSection } from "./PluginDataSourceSection.js";
@@ -81,11 +83,11 @@ function stateBadge(field: DataSourceField) {
 export interface SourceProps {
   source: DataSourceStatus;
   vaultAvailable: boolean;
-  onStatus(status: DataSourcesStatus): void;
+  mutate: KeyChange;
 }
 
 /** One source's key: what is in use, and save / test / remove. */
-export function DataSourceSection({ source, vaultAvailable, onStatus }: SourceProps) {
+export function DataSourceSection({ source, vaultAvailable, mutate }: SourceProps) {
   const field = source.fields[0];
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState<"save" | "check" | "remove" | null>(null);
@@ -112,7 +114,7 @@ export function DataSourceSection({ source, vaultAvailable, onStatus }: SourcePr
     if (!validKeyInput(value)) { setError("CREDENTIAL_VALUE_INVALID"); return; }
     setBusy("save"); setError(null);
     try {
-      onStatus(await saveDataSourceKey(source.id, field.id, value));
+      await mutate(() => saveDataSourceKey(source.id, field.id, value));
       setDraft("");
       setNotice("saved");
     } catch (failure) {
@@ -135,7 +137,7 @@ export function DataSourceSection({ source, vaultAvailable, onStatus }: SourcePr
     if (!confirmed) return;
     setBusy("remove"); setError(null); setNotice(null); setResult(null);
     try {
-      onStatus(await removeDataSourceKey(source.id, field.id));
+      await mutate(() => removeDataSourceKey(source.id, field.id));
       setNotice("removed");
     } catch (failure) { setError(errorCode(failure)); }
     finally { setBusy(null); }
@@ -166,7 +168,7 @@ export function DataSourceSection({ source, vaultAvailable, onStatus }: SourcePr
     </InlineAlert>}
     {vaultAvailable && <form onSubmit={(event) => { void save(event); }} autoComplete="off">
       <Field label={t("dataSources.keyLabel")}>
-        <Input id={inputId} size="sm" type="password" autoComplete="off" spellCheck={false} maxLength={256}
+        <Input size="sm" type="password" autoComplete="off" spellCheck={false}
           value={draft} disabled={busy !== null}
           placeholder={t(field.saved ? "dataSources.keyPlaceholderReplace" : "dataSources.keyPlaceholder", { source: name })}
           onChange={(event) => { setDraft(event.target.value); if (error === "CREDENTIAL_VALUE_INVALID") setError(null); }} />
@@ -202,18 +204,27 @@ export default function DataSourcesSettingsPanel() {
   const [status, setStatus] = useState<DataSourcesStatus | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const alive = useRef(true);
+  // Status reads and key changes run one at a time, so a slower, older
+  // response can never replace a newer status.
+  const [serial] = useState(serialQueue);
   const available = dataSourceSession() !== null;
+
+  const mutate = useCallback<KeyChange>(async (change) => {
+    const next = await serial(change);
+    if (alive.current) setStatus(next);
+    return next;
+  }, [serial]);
 
   const load = useCallback(async () => {
     try {
-      const next = await getDataSources();
+      const next = await serial(getDataSources);
       if (alive.current) { setStatus(next); setLoadError(null); }
       return next;
     } catch (failure) {
       if (alive.current) setLoadError(errorCode(failure));
       return null;
     }
-  }, []);
+  }, [serial]);
 
   useEffect(() => {
     alive.current = true;
@@ -243,12 +254,12 @@ export default function DataSourcesSettingsPanel() {
     </InlineAlert>}
     {status?.deletionPending && <div className="st-group-desc">{t("dataSources.deletionPending")}</div>}
     {status?.sources.map((source) => <DataSourceSection key={source.id} source={source}
-      vaultAvailable={status.vaultAvailable} onStatus={setStatus} />)}
+      vaultAvailable={status.vaultAvailable} mutate={mutate} />)}
     {status && status.pluginSources.length > 0 && <>
       <h3 className="st-sources-title">{t("dataSources.plugins.title")}</h3>
       <div className="st-group-desc">{t("dataSources.plugins.intro")}</div>
       {status.pluginSources.map((source) => <PluginDataSourceSection key={source.id} source={source}
-        vaultAvailable={status.vaultAvailable} onStatus={setStatus} />)}
+        vaultAvailable={status.vaultAvailable} mutate={mutate} />)}
     </>}
   </div>;
 }

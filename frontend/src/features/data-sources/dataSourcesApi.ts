@@ -60,6 +60,19 @@ export interface DataSourcesStatus {
   pluginSources: PluginDataSourceStatus[];
 }
 
+/** Runs one key change after the ones before it and shows the status it returns. */
+export type KeyChange = (change: () => Promise<DataSourcesStatus>) => Promise<DataSourcesStatus>;
+
+/** Runs work one piece at a time, in the order it was handed over; a failure does not stop the rest. */
+export function serialQueue(): <T>(work: () => Promise<T>) => Promise<T> {
+  let tail: Promise<unknown> = Promise.resolve();
+  return (work) => {
+    const run = tail.then(work);
+    tail = run.catch(() => undefined);
+    return run;
+  };
+}
+
 export interface CreditUsage { used: number | null; limit: number }
 
 export interface DataSourceCheck {
