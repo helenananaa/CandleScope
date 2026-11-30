@@ -10,7 +10,7 @@ import {
   saveDataSourceKey,
   validateDataSourcesStatus,
 } from "../dataSourcesApi.js";
-import { dataSourceErrorKey, validKeyInput } from "../dataSourceErrors.js";
+import { dataSourceErrorKey, validKeyInput, validPluginKeyInput } from "../dataSourceErrors.js";
 
 const KEY = "0123456789abcdef0123456789abWXYZ";
 const session = { apiBase: "http://127.0.0.1:8123/api/v2/plugins", sessionToken: "s".repeat(40), csrfToken: "c".repeat(40) };
@@ -132,4 +132,42 @@ test("keys are checked like the local service checks them, and codes map to mess
   assert.equal(dataSourceErrorKey("CREDENTIAL_VAULT_UNAVAILABLE"), "dataSources.vaultUnavailable");
   assert.equal(dataSourceErrorKey("DATA_SOURCES_NETWORK_UNAVAILABLE"), "dataSources.error.generic");
   assert.equal(dataSourceErrorKey("SOMETHING_NEW"), "dataSources.error.generic");
+});
+
+function pluginField(overrides: Record<string, unknown> = {}) {
+  return { id: "apiKey", label: "API key", declared: true, saved: true, savedHint: "WXYZ", savedAtMs: 1,
+    savedError: null, active: "saved", activeHint: "WXYZ", ...overrides };
+}
+function pluginSource(overrides: Record<string, unknown> = {}) {
+  return { id: "acme.fx:acme-fx", pluginId: "acme.fx", exchange: "acme-fx", name: "Acme FX", registered: true,
+    quotas: { ratePerMinute: 120, realtimeSymbols: 2 }, fields: [pluginField()], ...overrides };
+}
+
+test("plugin sources are read with the same hint rules, and an older service lists none", () => {
+  assert.deepEqual(validateDataSourcesStatus(status()).pluginSources, []);
+  const read = validateDataSourcesStatus({ ...status(), pluginSources: [pluginSource(), pluginSource({
+    id: "gone.fx:gone", pluginId: "gone.fx", exchange: "gone", name: "gone", registered: false, quotas: null,
+    fields: [pluginField({ label: null, declared: false, active: null, activeHint: null })],
+  })] });
+  assert.equal(read.pluginSources.length, 2);
+  assert.equal(read.pluginSources[1]?.fields[0]?.declared, false);
+  for (const bad of [
+    pluginSource({ fields: [pluginField({ savedHint: KEY })] }),
+    pluginSource({ fields: [pluginField({ activeHint: KEY })] }),
+    pluginSource({ fields: [pluginField({ active: "environment" })] }),
+    pluginSource({ fields: [pluginField({ declared: "yes" })] }),
+    pluginSource({ quotas: {} }),
+    pluginSource({ quotas: { ratePerMinute: 120, wsSymbols: 30 } }),
+    pluginSource({ registered: undefined }),
+  ]) {
+    assert.throws(() => validateDataSourcesStatus({ ...status(), pluginSources: [bad] }), /DATA_SOURCES_RESPONSE_INVALID/);
+  }
+});
+
+test("plugin keys are checked like the local service checks them", () => {
+  assert.equal(validPluginKeyInput("vk+Secret/0123456789=="), true);
+  for (const value of ["", "short", "with space", "é".repeat(12), "x".repeat(1025)]) {
+    assert.equal(validPluginKeyInput(value), false, value);
+  }
+  assert.equal(validPluginKeyInput("x".repeat(1024)), true);
 });

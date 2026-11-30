@@ -852,6 +852,26 @@ html[lang="ru"] .st-theme-label {
   flex-wrap: wrap;
   gap: 8px;
 }
+/* Keys a data source plugin declared, one block per key. */
+.st-sources-title {
+  margin: 8px 0 0;
+  font-size: var(--font-size-md);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.st-source-key {
+  display: grid;
+  gap: 8px;
+}
+.st-source-key + .st-source-key {
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+.st-source-key .st-kv,
+.st-source-key .st-group-desc,
+.st-source-key .st-form-actions {
+  margin: 0;
+}
 
 /* ── Settings → 交易所 ───────────────────────────────────── */
 .st-ex {

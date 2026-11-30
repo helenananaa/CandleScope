@@ -23,6 +23,33 @@ export interface DataSourceStatus {
   fields: DataSourceField[];
 }
 
+/** One key a data source plugin declared (ADR-DATA-002 D6b); plugin keys have no environment variable. */
+export interface PluginDataSourceField {
+  id: string;
+  /** The plugin's name for the key; null once the plugin no longer declares it. */
+  label: string | null;
+  /** False for a key the plugin no longer declares (removed by an update, or the plugin is gone): remove only. */
+  declared: boolean;
+  saved: boolean;
+  savedHint: string | null;
+  savedAtMs: number | null;
+  savedError: string | null;
+  active: "saved" | null;
+  activeHint: string | null;
+}
+
+export interface PluginDataSourceStatus {
+  /** `<plugin id>:<exchange>` */
+  id: string;
+  pluginId: string;
+  exchange: string;
+  name: string;
+  /** False for keys kept after their plugin was turned off or uninstalled: they can only be removed. */
+  registered: boolean;
+  quotas: { ratePerMinute?: number; realtimeSymbols?: number } | null;
+  fields: PluginDataSourceField[];
+}
+
 export interface DataSourcesStatus {
   schemaVersion: 1;
   vaultAvailable: boolean;
@@ -30,6 +57,7 @@ export interface DataSourcesStatus {
   loaded: boolean;
   deletionPending: boolean;
   sources: DataSourceStatus[];
+  pluginSources: PluginDataSourceStatus[];
 }
 
 export interface CreditUsage { used: number | null; limit: number }
@@ -128,16 +156,37 @@ function validField(value: unknown): value is DataSourceField {
     && hint(value.activeHint);
 }
 
+function validPluginField(value: unknown): value is PluginDataSourceField {
+  return record(value) && typeof value.id === "string" && nullableString(value.label)
+    && typeof value.declared === "boolean" && typeof value.saved === "boolean" && hint(value.savedHint) && nullableCount(value.savedAtMs)
+    && nullableCode(value.savedError) && (value.active === null || value.active === "saved") && hint(value.activeHint);
+}
+
+function validQuotas(value: unknown): boolean {
+  if (value === null) return true;
+  if (!record(value)) return false;
+  const keys = Object.keys(value);
+  return keys.length > 0 && keys.every((key) => (key === "ratePerMinute" || key === "realtimeSymbols") && count(value[key]));
+}
+
+function validPluginSource(value: unknown): value is PluginDataSourceStatus {
+  return record(value) && typeof value.id === "string" && typeof value.pluginId === "string"
+    && typeof value.exchange === "string" && typeof value.name === "string" && typeof value.registered === "boolean"
+    && validQuotas(value.quotas) && Array.isArray(value.fields) && value.fields.every(validPluginField);
+}
+
 export function validateDataSourcesStatus(value: unknown): DataSourcesStatus {
   if (!record(value) || value.schemaVersion !== 1 || typeof value.vaultAvailable !== "boolean"
     || !nullableCode(value.error) || typeof value.loaded !== "boolean" || typeof value.deletionPending !== "boolean"
     || !Array.isArray(value.sources)
     || !value.sources.every((source: unknown) => record(source) && typeof source.id === "string"
       && typeof source.name === "string" && typeof source.signupUrl === "string"
-      && Array.isArray(source.fields) && source.fields.every(validField))) {
+      && Array.isArray(source.fields) && source.fields.every(validField))
+    || (value.pluginSources !== undefined
+      && !(Array.isArray(value.pluginSources) && value.pluginSources.every(validPluginSource)))) {
     throw new DataSourceApiError("DATA_SOURCES_RESPONSE_INVALID");
   }
-  return value as unknown as DataSourcesStatus;
+  return { ...value, pluginSources: value.pluginSources ?? [] } as unknown as DataSourcesStatus;
 }
 
 function credits(value: unknown): value is CreditUsage {

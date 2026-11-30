@@ -31,8 +31,14 @@ export function dataSourceErrorKey(code: string): MessageKey {
 }
 
 const PRINTABLE = /^[\x21-\x7e]{4,256}$/;
+const PLUGIN_KEY = /^[\x21-\x7e]{8,1024}$/;
 
 /** What the backend accepts: 4–256 visible ASCII characters, no spaces. */
 export function validKeyInput(value: string): boolean {
   return PRINTABLE.test(value);
+}
+
+/** A plugin's key: 8–1,024 visible ASCII characters, no spaces. */
+export function validPluginKeyInput(value: string): boolean {
+  return PLUGIN_KEY.test(value);
 }

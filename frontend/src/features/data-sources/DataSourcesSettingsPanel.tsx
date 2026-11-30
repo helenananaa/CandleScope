@@ -24,6 +24,7 @@ import {
   type DataSourcesStatus,
 } from "./dataSourcesApi.js";
 import { dataSourceErrorKey, validKeyInput } from "./dataSourceErrors.js";
+import { PluginDataSourceSection } from "./PluginDataSourceSection.js";
 
 const DESCRIPTIONS: Record<string, MessageKey> = {
   twelvedata: "dataSources.twelvedata.description",
@@ -195,7 +196,7 @@ export function DataSourceSection({ source, vaultAvailable, onStatus }: SourcePr
   </section>;
 }
 
-/** Settings → Data sources: the user's own keys for built-in sources (desktop app only). */
+/** Settings → Data sources: the user's own keys for built-in sources and data source plugins (desktop app only). */
 export default function DataSourcesSettingsPanel() {
   useLocale();
   const [status, setStatus] = useState<DataSourcesStatus | null>(null);
@@ -243,5 +244,11 @@ export default function DataSourcesSettingsPanel() {
     {status?.deletionPending && <div className="st-group-desc">{t("dataSources.deletionPending")}</div>}
     {status?.sources.map((source) => <DataSourceSection key={source.id} source={source}
       vaultAvailable={status.vaultAvailable} onStatus={setStatus} />)}
+    {status && status.pluginSources.length > 0 && <>
+      <h3 className="st-sources-title">{t("dataSources.plugins.title")}</h3>
+      <div className="st-group-desc">{t("dataSources.plugins.intro")}</div>
+      {status.pluginSources.map((source) => <PluginDataSourceSection key={source.id} source={source}
+        vaultAvailable={status.vaultAvailable} onStatus={setStatus} />)}
+    </>}
   </div>;
 }

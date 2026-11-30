@@ -47,10 +47,13 @@ export function PermissionRows({ runtime, detail, reload }: {
 
 export function ProviderRows({ providers }: { providers: PluginProviderContribution[] }) {
   if (!providers.length) return null;
+  // Only a market-data-provider/2 can declare keys; the catalog parser enforces it.
+  const keyed = providers.some((provider) => "credentials" in provider.configuration
+    && Boolean(provider.configuration.credentials?.length));
   return (
     <>
       <h4>{t("plugin.host.providersTitle")}</h4>
-      <p>{t("plugin.host.providersHint")}</p>
+      <p>{t(keyed ? "plugin.host.providersKeyedHint" : "plugin.host.providersHint")}</p>
       <div className="plugin-provider-list">
         {providers.map((provider) => {
           if (provider.kind === "symbol-provider/1" || provider.kind === "symbol-provider/2") {
@@ -66,12 +69,20 @@ export function ProviderRows({ providers }: { providers: PluginProviderContribut
             );
           }
           const config = provider.configuration;
+          const keys = config.credentials ?? [];
+          const { quotas } = config;
+          const limits = [
+            quotas?.ratePerMinute !== undefined && t("plugin.host.providerQuotaRate", { count: quotas.ratePerMinute }),
+            quotas?.realtimeSymbols !== undefined && t("plugin.host.providerQuotaSymbols", { count: quotas.realtimeSymbols }),
+          ].filter(Boolean);
           return (
             <article key={provider.id} data-plugin-provider-exchange={config.exchange}>
               <div><strong>{t("plugin.host.exchangeMarketData", { exchange: config.exchange.toUpperCase() })}</strong><span>{config.dataPlane}</span></div>
               <p>
                 {t("plugin.host.sourceFinality", { quality: config.sourceQuality.quality, finality: config.sourceQuality.finality })}
               </p>
+              {keys.length > 0 && <p>{t("plugin.host.providerKeys", { keys: keys.map((item) => item.label).join(", ") })}</p>}
+              {limits.length > 0 && <p>{limits.join(" · ")}</p>}
               <ul>
                 {config.channels.map((channel) => (
                   <li key={channel.kind}>
