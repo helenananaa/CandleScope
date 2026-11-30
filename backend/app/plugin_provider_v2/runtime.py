@@ -132,7 +132,10 @@ class _InvocationGate:
         callback: Callable[[], Awaitable[dict[str, Any]]],
         *,
         quota: _Pace | None = None,
+        ready: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
+        """``ready`` runs when the call is handed its turn; if it raises, the
+        call gives the turn back without charging either clock."""
         loop = asyncio.get_running_loop()
         first = True
         while True:
@@ -153,6 +156,12 @@ class _InvocationGate:
                     self._waiting.remove(entry)
                 raise
             self._handoff = False
+            if ready is not None:
+                try:
+                    ready()
+                except BaseException:
+                    self._admit()
+                    raise
             now = time.monotonic()
             if self._pace.allows(now) and (quota is None or quota.allows(now)):
                 break
@@ -619,15 +628,21 @@ class ProviderExchangePlugin:
 
             def on_send() -> None:
                 nonlocal sent
-                if operation == "stream.open" and self._retired:
+                sent = True
+
+            def ready() -> None:
+                if self._retired:
                     # Retired while the open waited for its turn: a stream opened
                     # now might never be closed.
                     raise _ProviderRemoved()
-                sent = True
 
             try:
                 result = await self._invoke_market(
-                    channel, payload, market_type=descriptor.market_type, on_send=on_send
+                    channel,
+                    payload,
+                    market_type=descriptor.market_type,
+                    on_send=on_send,
+                    ready=ready if operation == "stream.open" else None,
                 )
                 if operation == "stream.close":
                     # Any valid reply means the stream is gone: `closed` is false
@@ -700,18 +715,13 @@ class ProviderExchangePlugin:
                 )
         self._realtime_pending[symbol] = self._realtime_pending.get(symbol, 0) + 1
 
-    def pending_closes(self) -> list[asyncio.Future[None]]:
-        """Stream closes still running, say after a cancelled shutdown."""
-        return [
-            closing
-            for closing in (session.pending_close for session in self._sessions)
-            if closing is not None
-        ]
-
     def retire(self) -> None:
         """Refuse new realtime streams: the provider is being removed, and a
-        stream opened while it shuts down would never be closed."""
+        stream opened while it shuts down would never be closed. A session made
+        before removal that has not started yet refuses to start."""
         self._retired = True
+        for session in self._sessions:
+            session.refuse_start(f"Exchange is being removed: {self.id}")
 
     async def shutdown(self, reason: str) -> None:
         await asyncio.gather(
@@ -731,6 +741,7 @@ class ProviderExchangePlugin:
         timeout: float | None = None,
         market_type: str | None = None,
         on_send: Callable[[], None] | None = None,
+        ready: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         selected_market = market_type or payload.get("descriptor", {}).get(
             "marketType", channel["marketTypes"][0]
@@ -747,7 +758,9 @@ class ProviderExchangePlugin:
             )
 
         charged = payload.get("operation") in {"history.read", "stream.open"}
-        return await gate.run(dispatch, quota=self._quota if charged else None)
+        return await gate.run(
+            dispatch, quota=self._quota if charged else None, ready=ready
+        )
 
     async def _invoke_checked(
         self, contribution: Any, payload: dict[str, Any], *, timeout: float
@@ -1003,8 +1016,9 @@ class PluginProviderRuntime:
         self._instance = instance
         self._invoke = invoke
         self._plugins: dict[str, tuple[ProviderExchangePlugin, ...]] = {}
-        # Stream closes a cancelled teardown left running, by plugin.
-        self._draining: dict[str, asyncio.Future[Any]] = {}
+        # Teardowns still running, by plugin. A cancelled caller leaves its
+        # teardown running, and a retry joins it.
+        self._teardowns: dict[str, asyncio.Future[None]] = {}
         self._symbol_refresher: SymbolRefresher | None = None
         self._symbol_evictor: SymbolEvictor | None = None
 
@@ -1099,40 +1113,41 @@ class PluginProviderRuntime:
         return counts
 
     async def clear_plugin(self, plugin_id: str, *, reason: str) -> None:
-        draining = self._draining.get(plugin_id)
-        if draining is not None:
-            # A retry after a cancelled teardown waits for the closes it left,
-            # so the caller does not stop the sidecar under them.
-            await asyncio.shield(draining)
-        providers = self._plugins.pop(plugin_id, ())
-        for provider in providers:
-            provider.retire()
+        teardown = self._teardowns.get(plugin_id)
+        if teardown is None:
+            providers = self._plugins.pop(plugin_id, ())
+            for provider in providers:
+                provider.retire()
+            teardown = asyncio.ensure_future(
+                self._tear_down(plugin_id, providers, reason)
+            )
+            self._teardowns[plugin_id] = teardown
+
+            def finished(done: asyncio.Future[None]) -> None:
+                if self._teardowns.get(plugin_id) is done:
+                    del self._teardowns[plugin_id]
+
+            teardown.add_done_callback(finished)
+        # Cancelling the caller does not stop the teardown: the sidecar's
+        # streams are closed and the keys go only once nothing needs them.
+        await asyncio.shield(teardown)
+
+    async def _tear_down(
+        self,
+        plugin_id: str,
+        providers: tuple[ProviderExchangePlugin, ...],
+        reason: str,
+    ) -> None:
         try:
             await asyncio.gather(
                 *(provider.shutdown(reason) for provider in providers),
                 return_exceptions=True,
             )
         finally:
-            # The keys go once no stream close needs them: after shutdown, or,
-            # when teardown is cancelled, after the closes it left running.
-            # Not if the plugin was registered again meanwhile.
-            def unregister_sources(_: object = None) -> None:
-                if plugin_id not in self._plugins:
-                    unregister_plugin_sources(plugin_id)
-
-            closes = [close for provider in providers for close in provider.pending_closes()]
-            if closes:
-                drain = asyncio.gather(*closes, return_exceptions=True)
-                self._draining[plugin_id] = drain
-
-                def drained(_: object) -> None:
-                    if self._draining.get(plugin_id) is drain:
-                        del self._draining[plugin_id]
-                    unregister_sources()
-
-                drain.add_done_callback(drained)
-            else:
-                unregister_sources()
+            # The keys go after the streams are closed (a stream close may still
+            # send a keyed request), unless the plugin was registered again.
+            if plugin_id not in self._plugins:
+                unregister_plugin_sources(plugin_id)
             registry = get_exchange_registry()
             for provider in providers:
                 removed = registry.unregister(provider.id, expected_plugin=provider)
@@ -1142,8 +1157,8 @@ class PluginProviderRuntime:
     async def stop(self) -> None:
         for plugin_id in tuple(self._plugins):
             await self.clear_plugin(plugin_id, reason="platform-stop")
-        for drain in tuple(self._draining.values()):
-            await asyncio.shield(drain)
+        for teardown in tuple(self._teardowns.values()):
+            await asyncio.shield(teardown)
 
     def registered_exchanges(self) -> tuple[str, ...]:
         return tuple(

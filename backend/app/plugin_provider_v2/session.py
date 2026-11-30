@@ -55,6 +55,7 @@ class ProviderStreamSession:
         self._on_message: MessageCallback | None = None
         self._on_health_change: HealthCallback | None = None
         self._running = False
+        self._refused: str | None = None
         self._task: asyncio.Task[None] | None = None
         self._closing: asyncio.Future[None] | None = None
         self._provider_stream_id: str | None = None
@@ -72,12 +73,6 @@ class ProviderStreamSession:
         if self._provider_stream_id is None and not closing:
             return None
         return (self._provider_descriptor.market_type, self._provider_descriptor.symbol)
-
-    @property
-    def pending_close(self) -> asyncio.Future[None] | None:
-        """A stream close still running, if any."""
-        closing = self._closing
-        return closing if closing is not None and not closing.done() else None
 
     @property
     def health(self) -> SessionHealth:
@@ -103,9 +98,16 @@ class ProviderStreamSession:
     def on_health_change(self, callback: HealthCallback) -> None:
         self._on_health_change = callback
 
+    def refuse_start(self, reason: str) -> None:
+        """Its provider is being removed: starting now would open a stream the
+        removal does not close, so ``start`` fails and the subscription with it."""
+        self._refused = reason
+
     async def start(self) -> None:
         if self._running:
             return
+        if self._refused is not None:
+            raise KeyError(self._refused)
         self._running = True
         self._task = asyncio.create_task(
             self._run(), name=f"provider_stream_{self._descriptor.key}"

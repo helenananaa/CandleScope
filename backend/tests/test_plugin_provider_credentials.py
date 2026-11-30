@@ -639,24 +639,34 @@ async def test_keys_stay_usable_while_the_plugin_closes_its_streams() -> None:
 
 
 @_async_test
-async def test_cancelled_teardown_still_unregisters_the_keys() -> None:
+async def test_a_cancelled_caller_leaves_the_teardown_running() -> None:
     runtime = PluginProviderRuntime(invoke=_never)
     registry = get_exchange_registry()
     try:
         runtime.register_plugin(_contributions())
         [provider] = runtime._plugins[PLUGIN]
         stuck = asyncio.Event()
+        shutdown = provider.shutdown
 
-        async def hanging(reason: str) -> None:
+        async def slow(reason: str) -> None:
             await stuck.wait()
+            await shutdown(reason)
 
-        provider.shutdown = hanging  # type: ignore[method-assign]
+        provider.shutdown = slow  # type: ignore[method-assign]
         clearing = asyncio.create_task(runtime.clear_plugin(PLUGIN, reason="disabled"))
         await asyncio.sleep(0.01)
         clearing.cancel()
         await asyncio.gather(clearing, return_exceptions=True)
-        assert plugin_sources(PLUGIN) == ()
         assert "keyed-fx" not in runtime.registered_exchanges()
+        assert [source.id for source in plugin_sources(PLUGIN)] == [SOURCE]  # still shutting down
+        stuck.set()
+        for _ in range(500):
+            if plugin_sources(PLUGIN) == ():
+                break
+            await asyncio.sleep(0.01)
+        assert plugin_sources(PLUGIN) == ()
+        with pytest.raises(KeyError):
+            registry.get_plugin("keyed-fx")
     finally:
         await runtime.stop()
         registry.unregister("keyed-fx")
@@ -713,6 +723,52 @@ async def test_cancelled_teardown_keeps_keys_until_running_closes_finish(monkeyp
 
 
 @_async_test
+async def test_a_teardown_cancelled_before_shutdown_starts_still_closes_streams() -> None:
+    sidecar = _FxSidecar()
+    runtime = PluginProviderRuntime(invoke=sidecar.invoke)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(core_contributions(
+            PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=2))))
+        provider = registry.get_plugin("mock-fx")
+        euro = provider.create_stream_session(IngestionConfig(proxy_mode="none"), _fx_descriptor("EURUSD", "mock-ecn"))
+        await euro._open_provider_stream(resync=False)
+        clearing = asyncio.create_task(runtime.clear_plugin(provider.plugin_id, reason="reconcile"))
+        await asyncio.sleep(0)  # the teardown is scheduled, its shutdown not started
+        clearing.cancel()
+        await asyncio.gather(clearing, return_exceptions=True)
+        # The next reconcile retries: it returns only once the stream is closed.
+        await asyncio.wait_for(runtime.clear_plugin(provider.plugin_id, reason="reconcile"), timeout=5)
+        assert [name for name, _ in sidecar.calls].count("stream.close") == 1
+        with pytest.raises(KeyError):
+            registry.get_plugin("mock-fx")
+    finally:
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
+async def test_a_session_made_before_removal_refuses_to_start() -> None:
+    sidecar = _FxSidecar()
+    runtime = PluginProviderRuntime(invoke=sidecar.invoke)
+    registry = get_exchange_registry()
+    try:
+        runtime.register_plugin(core_contributions(
+            PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=2))))
+        provider = registry.get_plugin("mock-fx")
+        # A subscription made the session, then paused before starting it.
+        session = provider.create_stream_session(
+            IngestionConfig(proxy_mode="none"), _fx_descriptor("EURUSD", "mock-ecn"))
+        await runtime.clear_plugin(provider.plugin_id, reason="disabled")
+        with pytest.raises(KeyError, match="being removed"):
+            await session.start()  # the subscription fails and ingress rolls it back
+        assert "stream.open" not in [name for name, _ in sidecar.calls]
+    finally:
+        await runtime.stop()
+        registry.unregister("mock-fx")
+
+
+@_async_test
 async def test_no_realtime_stream_opens_while_a_provider_is_removed() -> None:
     sidecar = _FxSidecar()
     runtime = PluginProviderRuntime(invoke=sidecar.invoke)
@@ -749,31 +805,46 @@ async def test_no_realtime_stream_opens_while_a_provider_is_removed() -> None:
 @_async_test
 async def test_an_open_waiting_its_turn_is_refused_once_removal_starts() -> None:
     sidecar = _FxSidecar()
-    runtime = PluginProviderRuntime(invoke=sidecar.invoke)
+    holding, release = asyncio.Event(), asyncio.Event()
+    opens = 0
+
+    async def invoke(contribution: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        nonlocal opens
+        if payload["operation"] == "stream.open":
+            opens += 1
+            if opens == 1:
+                holding.set()
+                await release.wait()  # holds the channel's only slot
+        return await sidecar.invoke(contribution, payload)
+
+    wire = _fx_with_quotas(realtimeSymbols=2, ratePerMinute=6_000)
+    wire["contributions"][1]["configuration"]["channels"][0]["maxConcurrent"] = 1
+    runtime = PluginProviderRuntime(invoke=invoke)
     registry = get_exchange_registry()
     try:
-        runtime.register_plugin(core_contributions(
-            PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=2))))
+        runtime.register_plugin(core_contributions(PluginManifest.from_wire(wire)))
         provider = registry.get_plugin("mock-fx")
-        waiting, admit = asyncio.Event(), asyncio.Event()
-        for gate in provider._channel_gates.values():
-            async def held(callback, *, quota=None, real_run=gate.run):
-                waiting.set()
-                await admit.wait()
-                return await real_run(callback, quota=quota)
-
-            gate.run = held  # type: ignore[method-assign]
-        session = provider.create_stream_session(
-            IngestionConfig(proxy_mode="none"), _fx_descriptor("EURUSD", "mock-ecn"))
-        opening = asyncio.create_task(session._open_provider_stream(resync=False))
-        await asyncio.wait_for(waiting.wait(), timeout=5)
-        provider.retire()  # removal starts while the open waits in the gate
-        admit.set()
+        config = IngestionConfig(proxy_mode="none")
+        euro = provider.create_stream_session(config, _fx_descriptor("EURUSD", "mock-ecn"))
+        yen = provider.create_stream_session(config, _fx_descriptor("USDJPY", "mock-otc"))
+        first = asyncio.create_task(euro._open_provider_stream(resync=False))
+        await asyncio.wait_for(holding.wait(), timeout=5)
+        waiting = asyncio.create_task(yen._open_provider_stream(resync=False))
+        await asyncio.sleep(0.05)  # the yen open waits in the gate for the slot
+        [gate] = {id(g): g for g in provider._channel_gates.values() if g._waiting}.values()
+        clocks = (gate._pace.next_allowed, provider._quota.next_allowed)
+        provider.retire()  # removal starts while the open waits for its turn
+        release.set()
+        await first
         with pytest.raises(ValueError, match="being removed"):
-            await opening
-        assert "stream.open" not in [name for name, _ in sidecar.calls]
-        assert provider._realtime_pending == {} and provider._realtime_unclosed == {}
+            await waiting
+        # Refused when handed its turn: it charged neither clock, so a close
+        # queued behind it is not delayed.
+        assert (gate._pace.next_allowed, provider._quota.next_allowed) == clocks
+        assert [name for name, _ in sidecar.calls].count("stream.open") == 1
+        assert provider._realtime_pending == {}
     finally:
+        release.set()
         await runtime.stop()
         registry.unregister("mock-fx")
 
@@ -889,14 +960,14 @@ async def test_the_rate_quota_paces_reads_the_host_starts() -> None:
             PluginManifest.from_wire(_fx_with_quotas(ratePerMinute=6_000))))
         provider = registry.get_plugin("mock-fx")
         for gate in provider._channel_gates.values():
-            async def observed(callback, *, quota=None, real_run=gate.run):
+            async def observed(callback, *, quota=None, ready=None, real_run=gate.run):
                 async def inside():
                     sidecar.inside_quota = quota is not None and quota is provider._quota
                     try:
                         return await callback()
                     finally:
                         sidecar.inside_quota = False
-                return await real_run(inside, quota=quota)
+                return await real_run(inside, quota=quota, ready=ready)
 
             gate.run = observed  # type: ignore[method-assign]
         await provider.list_symbols("forex")
