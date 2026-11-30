@@ -1655,9 +1655,13 @@ def create_core_plugin_router() -> APIRouter:
     async def uninstall(plugin_id: str, request: Request) -> dict[str, Any]:
         platform = await _guarded_legacy_platform(request)
         action = request.state.plugin_user_action
+        lock = platform.marketplace.cutover_lock
+        # Waiting for the lock can be cancelled: a request that goes away
+        # before its turn uninstalls nothing.
+        await lock.acquire()
 
         async def run() -> Any:
-            async with platform.marketplace.cutover_lock:
+            try:
                 await asyncio.to_thread(platform.assert_legacy_mutable, plugin_id)
                 await platform.revoke_live_authority(
                     scope_type="plugin",
@@ -1678,9 +1682,11 @@ def create_core_plugin_router() -> APIRouter:
                     raise
                 await platform.reconcile_plugin(plugin_id)
                 return result
+            finally:
+                lock.release()
 
-        # Once started, the uninstall runs to the end even if the request goes
-        # away, so the runtime never disagrees with the installer.
+        # Once it has the lock, the uninstall runs to the end even if the
+        # request goes away, so the runtime never disagrees with the installer.
         job = asyncio.ensure_future(run())
         job.add_done_callback(lambda done: done.cancelled() or done.exception())
         try:

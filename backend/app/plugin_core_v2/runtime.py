@@ -1843,15 +1843,17 @@ class CorePluginPlatform:
     async def remove_providers(self, plugin_id: str, *, reason: str) -> None:
         """Tear the plugin's providers down now, while its grants still hold:
         their stream closes may send requests that need its keys. Waits at most
-        ``PROVIDER_REMOVAL_GRACE_SECONDS``; the teardown then goes on without
-        holding up the change. Reconciling the plugin afterwards registers the
-        providers again if it is still active."""
-        async with self._reconcile_lock:
-            with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(
-                    self.providers.clear_plugin(plugin_id, reason=reason),
-                    timeout=PROVIDER_REMOVAL_GRACE_SECONDS,
-                )
+        ``PROVIDER_REMOVAL_GRACE_SECONDS`` in all, a wait for another reconcile
+        included; the teardown then goes on without holding up the change.
+        Reconciling the plugin afterwards registers the providers again if it
+        is still active."""
+
+        async def remove() -> None:
+            async with self._reconcile_lock:
+                await self.providers.clear_plugin(plugin_id, reason=reason)
+
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(remove(), timeout=PROVIDER_REMOVAL_GRACE_SECONDS)
 
     async def reconcile_plugin(self, plugin_id: str) -> None:
         async with self._reconcile_lock:
