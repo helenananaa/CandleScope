@@ -557,13 +557,16 @@ plugin names keys per request with
 `HostHttpRequest(..., credentials=("keyId",))`; the Host checks that the
 activation's `secrets.use` grant is still effective and covers that key on that
 host, adds the saved values, masks any echo of them in the response (as sent,
-or with any characters percent-encoded) with `*` of the same length, and does
-not follow redirects for that request. A missing key fails with
+or with any characters percent-encoded) with spaces of the same length, and
+does not follow redirects for that request. A missing key fails with
 `PLUGIN_CREDENTIAL_MISSING`.
 
 `quotas` states the vendor's limits: `ratePerMinute` paces the history pages
-and stream opens the Host starts across the provider's markets and channels,
-at dispatch; symbol pages are not counted, so catalog refreshes finish.
+and stream opens the Host starts across the provider's markets and channels.
+A call starts only when both its channel's own `ratePerMinute` and the quota
+allow it, and a call waiting for the quota holds no channel slot, so
+`stream.poll` and `stream.close` (not counted) are not held up. Symbol pages
+are not counted either, so catalog refreshes finish.
 `realtimeSymbols` caps symbols with an open realtime stream, counting a stream
 until its close completes. The provider keeps its own background polling
 within what remains.

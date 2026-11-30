@@ -421,7 +421,7 @@ D6b1 的内容：
 
   检查通过后，网关把 key 加进请求头或查询参数。插件拿不到 key 的值。还有三条限制：
   - 带 key 的请求不跟随重定向，因为重定向可能把 key 带到别处。
-  - 响应里原样出现，或任意字符被百分号编码（大小写不限）后出现的 key，换成等长的 `*`。响应长度不变，不会超出字节上限。经过其他编码（例如 base64）的 key 不处理。
+  - 响应里原样出现，或任意字符被百分号编码（大小写不限）后出现的 key，换成等长的空格。响应长度不变，不会超出字节上限；保存的 key 不含空格，所以遮盖结果不会恰好等于 key。经过其他编码（例如 base64）的 key 不处理。
   - 审计只记录 key ID。
 
   没保存 key 时返回 `PLUGIN_CREDENTIAL_MISSING`。插件把这个错误码传回宿主，K 线读取失败，不会发出请求。
@@ -430,10 +430,10 @@ D6b1 的内容：
   - provider 注册时，宿主登记这个插件的来源；卸载或停用后撤销登记。
   - 已保存的 key 留在库里，状态里显示为未注册（`registered: false`），只能删除。
     插件更新后不再声明的 key 也一样，显示为 `declared: false`。
-  - 卸载时宿主撤销这个插件的 `secrets.use`（key 保留）。重新安装后可以直接用这个 key，但要用户再授予一次。
+  - 卸载时宿主撤销这个插件的 `secrets.use`（key 保留）。重新安装后可以直接用这个 key，但要用户再授予一次。撤销只改已存的授权记录，不读插件文件、不启动插件，和移出注册表放在同一个可恢复事务里提交：插件坏了也能卸载，注册表写失败时授权跟着复原。
 - **额度。** `quotas` 有两项，可以只写一项：
   - `ratePerMinute`：限制宿主发起的历史页读取和实时流打开，覆盖这个 provider 的所有市场和通道。
-    在通道放行之后、真正发出调用时计速，排在繁忙通道后面的读取不会在通道空出来时扎堆发出。各通道原有的 `ratePerMinute` 仍然生效。
+    在真正发出调用的那一刻，同时按通道自己的 `ratePerMinute` 和这个额度排定时间，两者都满足才发出，谁也不会挤掉对方的间隔。等额度时不占通道的并发名额，所以不计额度的 `stream.poll` 和 `stream.close` 不会被排队的读取堵住。
     品种页不计入：目录刷新有自己的时限，低额度会让多页目录刷不完。
   - `realtimeSymbols`：同时开着实时流的品种上限。同一品种的不同周期只占一个名额，正在关闭的流在关闭完成前仍占名额。超过上限时打开失败，按实时流的原有规则重试。
 
@@ -451,8 +451,8 @@ D6b1 改动的插件层文件：
 - `backend/app/plugin_core_v2/`：`contracts.py`、`runtime.py`（开放 `secrets.use`）、`README_zh.md`
 - `backend/app/plugin_gateway_v2/`：新增 `credentials.py`；`network.py`、`runtime.py`、`__init__.py`
 - `backend/app/plugin_provider_v2/`：`runtime.py`、`session.py`
-- `backend/app/plugin_security_v2/`：`grants.py`、`capabilities.py`（`sibling_lease`）
-- `backend/app/plugin_installer_v2/`：`installer.py`（卸载时撤销 `secrets.use`）
+- `backend/app/plugin_security_v2/`：`grants.py`（开放 `secrets.use`；卸载用的 `_revoke_stored_locked`）、`capabilities.py`（`sibling_lease`）
+- `backend/app/plugin_installer_v2/`：`installer.py`（卸载在事务里撤销 `secrets.use`；事务日志接受 `uninstall`）
 - `backend/app/data_sources/`：`registry.py`、`credentials.py`、`api.py`（不属于插件层，列出供参考）
 - `packages/candlescope-plugin-sdk/`：
   - `src/candlescope_plugin_sdk/platform_v2/integration.py`

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import copy
 import json
 from functools import wraps
@@ -50,8 +51,9 @@ from app.plugin_gateway_v2.network import (
     PinnedHttpResponse,
 )
 from app.plugin_host.errors import PlatformHostRemoteError
-from app.plugin_installer_v2 import PlatformPluginInstaller
+from app.plugin_installer_v2 import PlatformPluginInstaller, PlatformInstallerError
 from app.plugin_provider_v2 import PluginProviderRuntime
+from app.plugin_provider_v2.runtime import _InvocationGate, _Pace
 from app.plugin_security_v2.audit import AuditLog
 from app.plugin_security_v2.capabilities import CapabilityHandleAuthority, CapabilityLease
 from app.plugin_security_v2.errors import PlatformSecurityError
@@ -329,7 +331,7 @@ async def test_gateway_adds_the_saved_key_and_scrubs_its_echoes(tmp_path: Path) 
     returned = base64.b64decode(result["bodyBase64"])
     assert KEY.encode() not in returned and quote(KEY, safe="").encode() not in returned
     assert json.loads(returned) == {
-        "echo": "*" * len(KEY), "url": "/v1/bars?key=" + "*" * len(quote(KEY, safe="")),
+        "echo": " " * len(KEY), "url": "/v1/bars?key=" + " " * len(quote(KEY, safe="")),
     }
     assert len(returned) == len(body)
     events = b"".join(path.read_bytes() for path in audit.directory.glob("*.json"))
@@ -348,7 +350,7 @@ async def test_gateway_masks_every_percent_encoding_of_the_key(tmp_path: Path) -
     result = await gateway.request(_call("https://fx.example.com/v1/bars"),
                                    _lease("network.connect", _network_scope()))
     returned = json.loads(base64.b64decode(result["bodyBase64"]))
-    assert returned == {"a": "*" * len(over), "b": "*" * len(mixed), "c": "keep-me"}
+    assert returned == {"a": " " * len(over), "b": " " * len(mixed), "c": "keep-me"}
     assert lower != quote(KEY, safe="")  # the lowercase form differs from quote()
 
 
@@ -636,19 +638,17 @@ async def test_the_rate_quota_paces_reads_the_host_starts() -> None:
         runtime.register_plugin(core_contributions(
             PluginManifest.from_wire(_fx_with_quotas(ratePerMinute=6_000))))
         provider = registry.get_plugin("mock-fx")
-        gate = provider._quota_gate
-        real_run = gate.run
+        for gate in provider._channel_gates.values():
+            async def observed(callback, *, quota=None, real_run=gate.run):
+                async def inside():
+                    sidecar.inside_quota = quota is not None and quota is provider._quota
+                    try:
+                        return await callback()
+                    finally:
+                        sidecar.inside_quota = False
+                return await real_run(inside, quota=quota)
 
-        async def observed(callback):
-            async def inside():
-                sidecar.inside_quota = True
-                try:
-                    return await callback()
-                finally:
-                    sidecar.inside_quota = False
-            return await real_run(inside)
-
-        gate.run = observed  # type: ignore[method-assign]
+            gate.run = observed  # type: ignore[method-assign]
         await provider.list_symbols("forex")
         await provider.fetch_history(TransportRequest(
             descriptor=_fx_descriptor("EURUSD", "mock-ecn"), limit=2,
@@ -697,6 +697,54 @@ async def test_reads_queued_behind_a_busy_channel_still_keep_the_quota_pace() ->
     finally:
         await runtime.stop()
         registry.unregister("mock-fx")
+
+
+@_async_test
+async def test_a_call_starts_only_when_its_channel_and_the_quota_both_allow_it() -> None:
+    quota = _Pace(1_200)  # 50 ms across the provider
+    paced = _InvocationGate(rate_per_minute=600, max_concurrent=8)  # 100 ms on this channel
+    other = _InvocationGate(rate_per_minute=60_000, max_concurrent=8)
+    loop = asyncio.get_running_loop()
+    starts: list[tuple[str, float]] = []
+
+    def call(name: str):
+        async def callback() -> dict[str, Any]:
+            starts.append((name, loop.time()))
+            return {}
+        return callback
+
+    # Another channel's read takes the first quota slot; this channel's two
+    # reads must still keep its own spacing between them.
+    await asyncio.gather(
+        other.run(call("other"), quota=quota),
+        paced.run(call("paced"), quota=quota),
+        paced.run(call("paced"), quota=quota),
+    )
+    paced_starts = [at for name, at in starts if name == "paced"]
+    every_start = sorted(at for _, at in starts)
+    assert paced_starts[1] - paced_starts[0] >= 0.09, starts
+    assert min(b - a for a, b in zip(every_start, every_start[1:])) >= 0.045, starts
+
+
+@_async_test
+async def test_a_call_waiting_for_the_quota_holds_no_channel_slot() -> None:
+    quota = _Pace(1)  # one charged call a minute
+    gate = _InvocationGate(rate_per_minute=60_000, max_concurrent=1)
+
+    async def done() -> dict[str, Any]:
+        return {}
+
+    await gate.run(done, quota=quota)
+    waiting = asyncio.create_task(gate.run(done, quota=quota))
+    await asyncio.sleep(0.01)
+    try:
+        # A poll or close is not charged and gets the only slot right away.
+        assert await asyncio.wait_for(gate.run(done), timeout=1) == {}
+        assert not waiting.done()
+    finally:
+        waiting.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await waiting
 
 
 @_async_test
@@ -847,3 +895,51 @@ async def test_an_installed_provider_reads_history_with_the_users_key(tmp_path: 
     }
     assert decisions == {"network.connect": "granted", "secrets.use": "revoked"}
     assert credentials_module.saved_secret(SOURCE, "apiKey") == KEY
+
+
+def _keyed_installer(tmp_path: Path) -> PlatformPluginInstaller:
+    fixture = build_mock_exchange_provider_bundle(
+        tmp_path / "bundle", manifest_path=KEYED_FX_PROVIDER_MANIFEST
+    )
+    root = tmp_path / "managed"
+    installer = PlatformPluginInstaller(
+        root=root, host_version="0.4.0",
+        grant_store=GrantStore(root / GRANT_STORE_FILE_NAME,
+                               audit_log=AuditLog(root / "audit-v2" / "events"),
+                               available_restricted_permissions=("secrets.use",)),
+    )
+    installer.install(fixture.bundle.path, expected_sha256=fixture.bundle.sha256)
+    for permission_id in ("network.connect", "secrets.use"):
+        installer.grant_permission(PLUGIN, permission_id)
+    return installer
+
+
+def _decisions(installer: PlatformPluginInstaller) -> dict[str, str]:
+    record = installer.grant_store.load().by_id()[PLUGIN]
+    return {item.permission_id: item.decision for item in record.permissions}
+
+
+def test_a_provider_whose_files_are_broken_can_still_be_uninstalled(tmp_path, monkeypatch) -> None:
+    installer = _keyed_installer(tmp_path)
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise PlatformInstallerError("installation files are damaged")
+
+    monkeypatch.setattr(installer, "_verify_installation", broken)
+    installer.uninstall(PLUGIN)
+    assert [item["pluginId"] for item in installer.list_plugins()] == []
+    assert _decisions(installer) == {"network.connect": "granted", "secrets.use": "revoked"}
+
+
+def test_a_failed_uninstall_keeps_the_key_approval(tmp_path, monkeypatch) -> None:
+    installer = _keyed_installer(tmp_path)
+
+    def disk_full(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(installer, "_commit_registry_change", disk_full)
+    with pytest.raises(OSError):
+        installer.uninstall(PLUGIN)
+    assert [item["pluginId"] for item in installer.list_plugins()] == [PLUGIN]
+    assert _decisions(installer) == {"network.connect": "granted", "secrets.use": "granted"}
+    assert not installer.state_transaction_path.exists()

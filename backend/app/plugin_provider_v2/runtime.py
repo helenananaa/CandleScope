@@ -60,25 +60,48 @@ SymbolRefresher = Callable[[str], Awaitable[dict[str, int]]]
 SymbolEvictor = Callable[[str], None]
 
 
+class _Pace:
+    """Minimum spacing between call starts."""
+
+    def __init__(self, rate_per_minute: int) -> None:
+        self.interval = 60.0 / max(1, rate_per_minute)
+        self.next_allowed = 0.0
+
+    async def ready(self) -> None:
+        while (delay := self.next_allowed - time.monotonic()) > 0:
+            await asyncio.sleep(delay)
+
+
 class _InvocationGate:
     def __init__(self, *, rate_per_minute: int, max_concurrent: int) -> None:
-        self._interval = 60.0 / max(1, rate_per_minute)
+        self._pace = _Pace(rate_per_minute)
         self._semaphore = asyncio.Semaphore(max(1, max_concurrent))
-        self._reservation_lock = asyncio.Lock()
-        self._next_allowed = 0.0
 
     async def run(
-        self, callback: Callable[[], Awaitable[dict[str, Any]]]
+        self,
+        callback: Callable[[], Awaitable[dict[str, Any]]],
+        *,
+        quota: _Pace | None = None,
     ) -> dict[str, Any]:
-        async with self._semaphore:
-            async with self._reservation_lock:
+        """Start ``callback`` in a free slot once this gate's spacing and, if
+        given, the provider ``quota`` both allow it. Waiting for the quota holds
+        no slot, so calls it does not charge keep this gate's capacity."""
+        while True:
+            if quota is not None:
+                await quota.ready()
+            async with self._semaphore:
+                # No await until both reservations are made: they are atomic.
                 now = time.monotonic()
-                allowed_at = max(now, self._next_allowed)
-                self._next_allowed = allowed_at + self._interval
-            delay = allowed_at - time.monotonic()
-            if delay > 0:
-                await asyncio.sleep(delay)
-            return await callback()
+                if quota is not None and quota.next_allowed > now:
+                    continue  # another charged call took the quota slot first
+                allowed_at = max(now, self._pace.next_allowed)
+                self._pace.next_allowed = allowed_at + self._pace.interval
+                if quota is not None:
+                    quota.next_allowed = allowed_at + quota.interval
+                delay = allowed_at - time.monotonic()
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                return await callback()
 
 
 class _ProviderProtocol:
@@ -160,10 +183,8 @@ class ProviderExchangePlugin:
         # symbols with an open realtime stream. The provider keeps its own
         # background polling within what is left.
         quotas = self._market_config.get("quotas", {})
-        self._quota_gate = (
-            _InvocationGate(rate_per_minute=quotas["ratePerMinute"], max_concurrent=64)
-            if "ratePerMinute" in quotas
-            else None
+        self._quota = (
+            _Pace(quotas["ratePerMinute"]) if "ratePerMinute" in quotas else None
         )
         self._realtime_symbol_limit: int | None = quotas.get("realtimeSymbols")
         self._realtime_pending: dict[tuple[str, str], int] = {}
@@ -509,13 +530,6 @@ class ProviderExchangePlugin:
                 )
         self._realtime_pending[symbol] = self._realtime_pending.get(symbol, 0) + 1
 
-    async def _within_quota(
-        self, callback: Callable[[], Awaitable[dict[str, Any]]]
-    ) -> dict[str, Any]:
-        if self._quota_gate is None:
-            return await callback()
-        return await self._quota_gate.run(callback)
-
     async def shutdown(self, reason: str) -> None:
         await asyncio.gather(
             *(session.invalidate(reason) for session in tuple(self._sessions)),
@@ -545,11 +559,8 @@ class ProviderExchangePlugin:
                 self._market_contribution, payload, timeout=effective_timeout
             )
 
-        if payload.get("operation") in {"history.read", "stream.open"}:
-            # Paced after channel admission, so reads queued behind a busy
-            # channel cannot burst past the provider quota once it frees up.
-            return await gate.run(lambda: self._within_quota(dispatch))
-        return await gate.run(dispatch)
+        charged = payload.get("operation") in {"history.read", "stream.open"}
+        return await gate.run(dispatch, quota=self._quota if charged else None)
 
     async def _invoke_checked(
         self, contribution: Any, payload: dict[str, Any], *, timeout: float

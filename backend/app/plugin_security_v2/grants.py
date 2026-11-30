@@ -971,6 +971,65 @@ class GrantStore:
             event.event_id,
         )
 
+    def _revoke_stored_locked(
+        self,
+        plugin_id: str,
+        permission_id: str,
+        *,
+        source: str = "installer",
+        trace_id: str | None = None,
+    ) -> bool:
+        """Revoke a granted permission from the stored record alone.
+
+        Uninstall uses this inside its own transaction, so it needs neither
+        the plugin's files nor a working plugin. The caller owns ``lock_path``.
+        Returns whether anything changed.
+        """
+
+        document = self.load()
+        record = document.by_id().get(plugin_id)
+        current = record.by_id().get(permission_id) if record is not None else None
+        if record is None or current is None or current.decision != "granted":
+            return False
+        replacement = replace(
+            current,
+            decision="revoked",
+            granted_scope=None,
+            decided_at=_utc_now(),
+            source=source,
+            confirmation_version=current.confirmation_version + 1,
+            inherited_from_bundle_sha256=None,
+        )
+        values = record.by_id()
+        values[permission_id] = replacement
+        updated = document.replace(
+            replace(
+                record,
+                updated_at=_utc_now(),
+                permissions=tuple(values[key] for key in sorted(values)),
+            )
+        )
+        self.audit_log.append(
+            category="permission",
+            action="revoked",
+            outcome="recorded",
+            trace_id=trace_id or f"grant-{uuid.uuid4().hex}",
+            plugin_id=plugin_id,
+            data={
+                "permissionId": permission_id,
+                "kind": replacement.kind,
+                "requestedScope": replacement.requested_scope,
+                "grantedScope": None,
+                "fromDecision": current.decision,
+                "toDecision": "revoked",
+                "fromRevision": document.revision,
+                "toRevision": updated.revision,
+                "bundleSha256": record.bundle_sha256,
+            },
+        )
+        atomic_write_json(self.path, updated.to_wire())
+        return True
+
     def _mutate_permission(
         self,
         manifest: PluginManifest,

@@ -476,9 +476,10 @@ def _secret_echo(secret: str) -> re.Pattern[bytes]:
 
 def _scrubbed(value: bytes, injections: tuple[CredentialInjection, ...]) -> bytes:
     """A response with any echo of an injected key masked, at the same length,
-    so the response stays within its byte limit."""
+    so the response stays within its byte limit. The mask is spaces, which a
+    saved key never contains, so a mask can never read as a key."""
     for item in injections:
-        value = _secret_echo(item.secret).sub(lambda match: b"*" * len(match.group()), value)
+        value = _secret_echo(item.secret).sub(lambda match: b" " * len(match.group()), value)
     return value
 
 
