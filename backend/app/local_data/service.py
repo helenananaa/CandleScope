@@ -1194,7 +1194,11 @@ class LocalDatasetService:
     def _require_calendar_session(
         calendar: ExchangeDateCalendar, open_ms: int, source_row: int
     ) -> None:
-        label = datetime.fromtimestamp(open_ms / 1000, timezone.utc).isoformat().replace("+00:00", "Z")
+        try:
+            label = datetime.fromtimestamp(open_ms / 1000, timezone.utc).isoformat().replace("+00:00", "Z")
+        except (OverflowError, OSError, ValueError):
+            # Far outside what a date can hold; the range check below still names the row.
+            label = f"{open_ms} ms"
         if open_ms >= calendar.known_end_ms:
             raise LocalDatasetError(
                 f"Row {source_row}: {label} is after {calendar.known_through.isoformat()}, "

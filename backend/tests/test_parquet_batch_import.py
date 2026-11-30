@@ -326,3 +326,85 @@ def test_the_api_uploads_scans_and_imports_a_batch(tmp_path: Path) -> None:
     assert client.post(f"/api/v1/local/imports/parquet-batches/{batch_id}/scan", json={}).status_code == 200
     assert client.delete(f"/api/v1/local/imports/parquet-batches/{batch_id}").status_code == 200
     assert client.post(f"/api/v1/local/imports/parquet-batches/{batch_id}/scan", json={}).status_code == 404
+
+
+def test_symbols_normalize_one_way_and_reads_match_their_symbol(tmp_path: Path) -> None:
+    service = LocalDatasetService(tmp_path / "local")
+    days = _sessions("2024-01-01", "2024-01-31")
+    path = tmp_path / "unicode.parquet"
+    # Arrow and Python upper-case "ß" differently; the import must still keep each symbol's own rows.
+    pq.write_table(_table({"ß": days[:5], "漢": days}), path)
+    scan = scan_parquet_files(["unicode.parquet"], [path])
+    names = {item["symbol"]: item["rows"] for item in scan["symbols"]}
+    assert sorted(names.values()) == [5, len(days)]
+    # Without a quote asset, so the symbols need not be ASCII asset codes.
+    summary = import_parquet_batch(service, ["unicode.parquet"], [path],
+                                   ParquetBatchOptions(columns=COLUMNS, interval="1d", symbols=tuple(names)))
+    assert (summary["created"], summary["failed"], summary["empty"]) == (2, 0, 0), summary["failures"]
+    assert sorted(item["rows"] for item in service.list_datasets()) == [5, len(days)]
+
+
+def test_naive_and_offset_text_times_follow_the_importer(tmp_path: Path) -> None:
+    service = LocalDatasetService(tmp_path / "local")
+    path = tmp_path / "mixed.parquet"
+    # In UTC the naive 04:00 comes before 00:00-05:00 (05:00 UTC), though its text sorts after.
+    pq.write_table(pa.table({
+        "symbol": ["BTCUSDT"] * 2, "time": ["2024-01-01T04:00:00", "2024-01-01T00:00:00-05:00"],
+        "open": [1.0] * 2, "high": [2.0] * 2, "low": [0.5] * 2, "close": [1.5] * 2,
+    }), path)
+    summary = import_parquet_batch(service, ["mixed.parquet"], [path], ParquetBatchOptions(
+        columns={"symbol": "symbol", "time": "time", "open": "open", "high": "high", "low": "low", "close": "close"},
+        interval="1h", timestamp_unit="iso"))
+    assert (summary["created"], summary["failed"]) == (1, 0), summary["failures"]
+    assert service.list_datasets()[0]["first_open_ms"] == 1_704_081_600_000
+
+
+def test_a_time_beyond_any_date_fails_only_its_symbol(tmp_path: Path) -> None:
+    service = LocalDatasetService(tmp_path / "local")
+    day_ms = [(day.toordinal() - date(1970, 1, 1).toordinal()) * DAY_MS for day in _sessions("2024-01-01", "2024-01-31")]
+    path = tmp_path / "ints.parquet"
+    pq.write_table(pa.table({
+        "symbol": ["sh600000"] * len(day_ms) + ["sh600519"] * 2,
+        "time": pa.array([*day_ms, day_ms[0], 1_000_000_000_000_000], pa.int64()),
+        "open": [1.0] * (len(day_ms) + 2), "high": [1.0] * (len(day_ms) + 2),
+        "low": [1.0] * (len(day_ms) + 2), "close": [1.0] * (len(day_ms) + 2),
+    }), path)
+    summary = import_parquet_batch(service, ["ints.parquet"], [path], _options(
+        columns={"symbol": "symbol", "time": "time", "open": "open", "high": "high", "low": "low", "close": "close"},
+        timestamp_unit="ms"))
+    assert (summary["created"], summary["failed"]) == (1, 1)
+    assert summary["failures"][0]["symbol"] == "SH600519"
+    assert summary["failures"][0]["code"] == "calendar_range_unavailable"
+
+
+def test_a_dataset_trashed_during_a_batch_stays_restorable(tmp_path: Path) -> None:
+    service = LocalDatasetService(tmp_path / "local")
+    names, paths = _write_years(tmp_path / "files", ("sh600519", "sz000858"))
+    import_parquet_batch(service, names, paths, _options())
+    later = next(item for item in service.list_datasets() if item["symbol"] == "SZ000858")
+    trashed: list[str] = []
+
+    def report(summary: dict) -> None:
+        if summary["processed"] == 1 and not trashed:
+            trashed.append(service.trash_dataset(later["dataset_id"])["trash_id"])
+
+    names, paths = _write_years(tmp_path / "files2", ("sh600519", "sz000858"), bump=1.0)
+    summary = import_parquet_batch(service, names, paths, _options(), report=report)
+    assert (summary["revised"], summary["created"]) == (1, 1)
+    fresh = next(item for item in service.list_datasets() if item["symbol"] == "SZ000858")
+    assert fresh["dataset_id"] != later["dataset_id"]
+    assert service.restore_trash(trashed[0])["dataset_id"] == later["dataset_id"]
+
+
+def test_the_runtime_removes_batches_left_by_an_earlier_process(tmp_path: Path) -> None:
+    from app.local_data.runtime import LocalDataRuntime
+
+    runtime = LocalDataRuntime(tmp_path / "local")
+    leftover = tmp_path / "local" / ".uploads" / "batch-0123"
+    leftover.mkdir(parents=True)
+    (leftover / "a.parquet").write_bytes(b"x")
+    upload = tmp_path / "local" / ".uploads" / "keep.csv"
+    upload.write_text("time\n")
+    runtime.start()
+    assert not leftover.exists() and upload.exists()
+    runtime.shutdown()

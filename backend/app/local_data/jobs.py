@@ -24,6 +24,8 @@ class LocalImportJobManager:
             max_workers=max_workers,
             thread_name_prefix="local-import",
         )
+        # Batch imports run one at a time on their own worker, so a waiting batch never holds a CSV import's thread.
+        self._batch_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="local-parquet-batch")
         self._lock = threading.Lock()
         self._jobs: dict[str, dict[str, Any]] = {}
         self._cancel_events: dict[str, threading.Event] = {}
@@ -92,12 +94,13 @@ class LocalImportJobManager:
                 "error": None,
                 "cancel_requested": False,
             }
-            self._futures[job_id] = self._schedule(self._run_batch, job_id, names, paths, options)
+            self._futures[job_id] = self._schedule(self._run_batch, job_id, names, paths, options,
+                                                   executor=self._batch_executor)
             return dict(self._jobs[job_id])
 
-    def _schedule(self, work: Callable[..., None], *args: Any) -> Future[None]:
+    def _schedule(self, work: Callable[..., None], *args: Any, executor: ThreadPoolExecutor | None = None) -> Future[None]:
         if sys.platform != "emscripten":
-            return self._executor.submit(work, *args)
+            return (executor or self._executor).submit(work, *args)
         # Run after the submission lock has been released. Pyodide
         # already owns a worker, and cannot start native pool threads.
         future: Future[None] = Future()
@@ -289,6 +292,7 @@ class LocalImportJobManager:
             for event in self._cancel_events.values():
                 event.set()
         self._executor.shutdown(wait=True, cancel_futures=True)
+        self._batch_executor.shutdown(wait=True, cancel_futures=True)
         with self._lock:
             remaining = list(self._upload_paths.values())
             self._upload_paths.clear()

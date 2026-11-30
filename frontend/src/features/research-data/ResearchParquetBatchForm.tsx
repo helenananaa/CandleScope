@@ -107,15 +107,22 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
           if (!mountedRef.current) return;
           if (found === null) {
             if (resumed.jobId !== null) update({ jobId: null, reported: true });
-          } else if (finished(found)) {
-            setJob(found);
           } else {
-            setBusy("importing");
+            // A job that finished while the form was closed still refreshes the library once.
+            if (!finished(found)) setBusy("importing");
             await watch(found);
             if (!mountedRef.current) return;
             setBusy("scanning");
           }
-          const scanned = await scanParquetBatch(resumed.batchId, resumed.columns ?? undefined);
+          let scanned: LocalParquetBatchScan;
+          try {
+            scanned = await scanParquetBatch(resumed.batchId, resumed.columns ?? undefined);
+          } catch (reason) {
+            if (resumed.columns === null || (reason instanceof LocalDataApiError && reason.code === "batch_not_found")) throw reason;
+            // A saved column choice that no longer scans still leaves the columns to correct.
+            scanned = await scanParquetBatch(resumed.batchId);
+            setError(researchLibraryErrorMessage(reason));
+          }
           if (!mountedRef.current) return;
           setScan(scanned);
           setColumns(resumed.columns ?? scanned.mapping);
@@ -247,6 +254,7 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
     if (batchId === null || columns === null) return;
     setError(null);
     setBusy("importing");
+    setJob(null);
     try {
       const started = await startParquetBatchImport(batchId, {
         columns,
@@ -412,13 +420,16 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
         </>
       )}
 
-      {summary !== null && (
+      {job !== null && (summary !== null || !finished(job)) && (
         <div className="local-import-progress" role="status" data-testid="research-parquet-batch-progress">
           <div>
-            <span>{t("local.batch.progress", { done: formatResearchRows(summary.processed), count: formatResearchRows(summary.symbols) })}</span>
-            <b>{t("local.rows", { count: formatResearchRows(summary.rows) })}</b>
+            {/* A queued job, or one still listing its symbols, has no summary yet but can be cancelled. */}
+            <span>{t("local.batch.progress", {
+              done: formatResearchRows(summary?.processed ?? 0), count: summary ? formatResearchRows(summary.symbols) : "…",
+            })}</span>
+            {summary && <b>{t("local.rows", { count: formatResearchRows(summary.rows) })}</b>}
           </div>
-          <progress value={summary.symbols > 0 ? summary.processed / summary.symbols : 0} />
+          {summary && summary.symbols > 0 ? <progress value={summary.processed / summary.symbols} /> : <progress />}
           {busy === "importing" && <Button size="sm" variant="ghost" onClick={cancel}>{t("local.cancelImport")}</Button>}
         </div>
       )}

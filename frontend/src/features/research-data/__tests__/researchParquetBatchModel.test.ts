@@ -29,6 +29,13 @@ test("a pasted list matches scanned symbols the way event files do", () => {
   assert.deepEqual(matchBatchSymbols("  ", symbols), { symbols: [], unknown: [] });
 });
 
+test("an exact scanned name wins, and an alias that fits two symbols is not guessed", () => {
+  const symbols = ["600519.SH", "SH600519"].map((symbol) => ({ symbol, rows: 1, first: null, last: null }));
+  assert.deepEqual(matchBatchSymbols("600519.sh", symbols), { symbols: ["600519.SH"], unknown: [] });
+  assert.deepEqual(matchBatchSymbols("sh600519", symbols), { symbols: ["SH600519"], unknown: [] });
+  assert.deepEqual(matchBatchSymbols("600519_SH", symbols), { symbols: [], unknown: ["600519_SH"] });
+});
+
 test("the time span covers every symbol and skips missing times", () => {
   assert.deepEqual(batchTimeSpan([
     { symbol: "a", rows: 1, first: "2001-01-02", last: "2020-12-31" },

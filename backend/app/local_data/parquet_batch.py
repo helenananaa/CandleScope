@@ -9,6 +9,7 @@ already holds that symbol with the same interval, calendar and units.
 
 from __future__ import annotations
 
+import logging
 import re
 import shutil
 import threading
@@ -18,6 +19,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .service import (
     CancellationCheck,
@@ -25,6 +27,8 @@ from .service import (
     LocalDatasetService,
     LocalImportOptions,
 )
+
+logger = logging.getLogger(__name__)
 
 MAX_BATCH_FILES = 2_000
 MAX_BATCH_BYTES = 16 * 1024**3
@@ -239,6 +243,12 @@ class ParquetBatchStore:
         return names, paths, finish
 
 
+def remove_staged_batches(root: Path) -> None:
+    """Delete every staged batch folder; batches live in memory, so none outlives its process."""
+    for stale in (root / ".uploads").glob(f"{BATCH_PREFIX}*"):
+        shutil.rmtree(stale, ignore_errors=True)
+
+
 def _suggest(names: list[str]) -> dict[str, str | None]:
     by_lower = {name.lower(): name for name in names}
     return {
@@ -380,12 +390,12 @@ def scan_parquet_files(
 
 
 
-def _symbol_name(raw: str) -> str:
-    """The dataset symbol for a value of the symbol column: trimmed and upper-case."""
-    return raw.strip().upper()
-
-
 def _normalized_symbols(pa: Any, pc: Any, column: Any) -> Any:
+    """Dataset symbols for a symbol column: trimmed and upper-case.
+
+    Every step that names a symbol uses this one Arrow function, so the index, the requested list and the
+    rows read agree even where Unicode case mapping differs from Python's.
+    """
     if pa.types.is_dictionary(column.type):
         column = pc.cast(column, pa.string())
     return pc.utf8_upper(pc.utf8_trim_whitespace(column))
@@ -403,29 +413,37 @@ def _symbol_index(paths: list[Path], symbol_column: str) -> dict[str, tuple[set[
         column = pq.read_table(path, columns=[symbol_column]).column(symbol_column)
         if pa.types.is_dictionary(column.type):
             column = pc.cast(column, pa.string())
-        for item in pc.value_counts(column).to_pylist():
-            raw = item["values"]
-            if raw is None or not raw.strip():
+        counted = pc.value_counts(column)
+        raws = counted.field("values")
+        for raw, name, count in zip(raws.to_pylist(), _normalized_symbols(pa, pc, raws).to_pylist(),
+                                    counted.field("counts").to_pylist()):
+            if raw is None or not name:
                 continue
-            spellings, rows = index.get(_symbol_name(raw), (set(), 0))
+            spellings, rows = index.get(name, (set(), 0))
             spellings.add(raw)
-            index[_symbol_name(raw)] = (spellings, rows + int(item["counts"]))
+            index[name] = (spellings, rows + int(count))
     return index
 
 
-ORDER_COLUMN = "__candlescope_order"
+def _sorted_by_text_time(pa: Any, part: Any, column: str, options: ParquetBatchOptions) -> Any:
+    """One symbol's rows in the order the CSV importer reads their text times.
 
-
-def _order_key(pa: Any, pc: Any, column: Any, time_type: Any) -> Any:
-    """Values that sort a symbol's rows by time; text times sort by the instant they name when they parse."""
-    if not (pa.types.is_string(time_type) or pa.types.is_large_string(time_type)):
-        return column
-    for target in (pa.int64(), pa.timestamp("ns", tz="UTC"), pa.timestamp("ns")):
+    Text such as 2024-01-01T00:00:00-05:00 does not sort as its instant does, so each row is parsed with the
+    importer's own rules. A value it cannot parse leaves the order as it is, and the importer reports that row.
+    """
+    try:
+        zone = ZoneInfo(options.timezone_name)
+    except (ZoneInfoNotFoundError, ValueError):
+        return part
+    keys: list[int] = []
+    for row, raw in enumerate(part.column(column).to_pylist(), start=1):
+        if raw is None:
+            return part
         try:
-            return pc.cast(column, target)
-        except (pa.ArrowInvalid, pa.ArrowNotImplementedError):
-            continue
-    return column
+            keys.append(LocalDatasetService._parse_time(raw, options.timestamp_unit, zone, row))
+        except LocalDatasetError:
+            return part
+    return part.take(pa.array(sorted(range(len(keys)), key=keys.__getitem__), pa.int64()))
 
 
 def _read_chunks(selected: list[str], index: dict[str, tuple[set[str], int]]) -> list[list[str]]:
@@ -504,7 +522,9 @@ def _selected_symbols(index: dict[str, tuple[set[str], int]], options: ParquetBa
     if options.symbols is None:
         selected = sorted(available)
     else:
-        requested = {_symbol_name(symbol) for symbol in options.symbols if symbol.strip()}
+        pa, pc, *_ = _pyarrow()
+        requested = {name for name in _normalized_symbols(pa, pc, pa.array(list(options.symbols), pa.string())).to_pylist()
+                     if name}
         unknown = sorted(requested - available)
         if unknown:
             raise LocalDatasetError(
@@ -587,8 +607,10 @@ def import_parquet_batch(
             table = dataset.to_table(columns=list(columns.values()), filter=condition)
             table = table.set_column(table.schema.get_field_index(symbol_column), symbol_column,
                                      _normalized_symbols(pa, pc, table.column(symbol_column)))
-            table = table.append_column(ORDER_COLUMN, _order_key(pa, pc, table.column(time_column), types["time"]))
-            table = table.sort_by([(symbol_column, "ascending"), (ORDER_COLUMN, "ascending")]).drop_columns([ORDER_COLUMN])
+            text_time = pa.types.is_string(types["time"]) or pa.types.is_large_string(types["time"])
+            # Text times are put in order per symbol below, by the instants the importer reads.
+            table = table.sort_by([(symbol_column, "ascending")] if text_time
+                                  else [(symbol_column, "ascending"), (time_column, "ascending")])
             counts = {item["values"]: item["counts"] for item in pc.value_counts(table.column(symbol_column)).to_pylist()}
             offset = 0
             for symbol in chunk:
@@ -598,6 +620,10 @@ def import_parquet_batch(
                 rows = counts.get(symbol, 0)
                 part = table.slice(offset, rows)
                 offset += rows
+                if rows and {part.column(symbol_column)[0].as_py(), part.column(symbol_column)[-1].as_py()} != {symbol}:
+                    raise LocalDatasetError(f"Rows read for {symbol} belong to another symbol", code="import_internal_error")
+                if rows and text_time:
+                    part = _sorted_by_text_time(pa, part, time_column, options)
                 summary["processed"] += 1
                 if rows == 0:
                     summary["empty"] += 1
@@ -618,6 +644,10 @@ def import_parquet_batch(
                 csv_path = staging / f"{uuid.uuid4().hex}.csv"
                 pcsv.write_csv(pa.table(csv_columns), csv_path)
                 previous = matches[0] if matches else None
+                if previous is not None and not (service.root / previous["dataset_id"]).is_dir():
+                    # Moved to Trash during this batch: importing at its id would block restoring it.
+                    existing.pop(key, None)
+                    previous = None
                 try:
                     manifest = service.import_csv(csv_path, LocalImportOptions(
                         name=name, symbol=name, interval=interval.canonical, timezone_name=zone,
@@ -629,6 +659,10 @@ def import_parquet_batch(
                     ))
                 except LocalDatasetError as exc:
                     fail(symbol, exc.code, str(exc))
+                except Exception:
+                    # One symbol's unexpected failure must not stop the others (ADR-DATA-002 D2j).
+                    logger.exception("Batch Parquet import of %s failed", symbol)
+                    fail(symbol, "import_internal_error", "Import failed unexpectedly")
                 else:
                     summary["rows"] += int(manifest["rows"])
                     if previous is None:
