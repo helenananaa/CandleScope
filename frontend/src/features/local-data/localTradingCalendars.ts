@@ -10,9 +10,10 @@ export const CN_A_SHARE_CALENDAR_ID = "cn.a-share.exchange-date.utc";
 export const CN_A_SHARE_RULES_START_MS = Date.UTC(1991, 9, 10);
 
 // Stock codes by exchange; funds, bonds and indices trade under other rules (backend `listing_board`).
+// Shanghai indices also use 000 codes (000001 is the composite), so 000 stocks need the SZ marker.
 const A_SHARE_STOCK_CODES: ReadonlyArray<readonly [string, readonly string[]]> = [
   ["SH", ["600", "601", "603", "605", "688", "689"]],
-  ["SZ", ["000", "001", "002", "003", "300", "301"]],
+  ["SZ", ["001", "002", "003", "300", "301"]],
   ["BJ", ["43", "83", "87", "920"]],
 ];
 
@@ -22,6 +23,7 @@ export function isAShareStockSymbol(symbol: string): boolean {
   if (!match) return false;
   const exchange = match[1] ?? match[3];
   const code = match[2]!;
+  if (code.startsWith("000")) return exchange === "SZ";
   return A_SHARE_STOCK_CODES.some(([venue, prefixes]) =>
     (exchange === undefined || exchange === venue) && prefixes.some((prefix) => code.startsWith(prefix)));
 }

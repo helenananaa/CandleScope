@@ -296,6 +296,11 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
         return self._path_snapshot(self._bar_snapshot(history_encoder))
 
     def _bar_snapshot(self, history_encoder) -> dict:
+        if isinstance(self.account, AShareCashAccount):
+            # Orders that ended unfilled (expired, cancelled, rejected) owe no more commission.
+            live = {order.order_id for order in self._live_orders()}
+            self.account.order_commission = {order_id: state for order_id, state
+                                             in self.account.order_commission.items() if order_id in live}
         return {
             **({"account_execution_receipts": deepcopy(self._account_execution_receipts)}
                if self._account_execution_receipts else {}),

@@ -916,7 +916,7 @@ class BacktestWorker:
                 )
                 instrument_quote = (manifest.get("instrument") or {}).get("quote_asset")
                 quote_asset = instrument_quote if config.get("exchange") == "local" else None
-                if quote_asset is None and ref.calendar_id == CN_A_SHARE_DAILY_CALENDAR_ID:
+                if instrument_quote is None and ref.calendar_id == CN_A_SHARE_DAILY_CALENDAR_ID:
                     quote_asset = "CNY"  # A-share imports are priced in yuan, with or without the market rules
                 if config.get("market_rules") is not None:
                     # ADR-DATA-002 D2h: the rules date fills by the calendar's UTC session labels, in yuan.

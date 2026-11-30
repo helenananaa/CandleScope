@@ -76,6 +76,13 @@ def test_a_partial_fill_rounds_down_to_whole_lots() -> None:
     assert engine.account.order_commission == {}  # the filled order leaves no commission state
 
 
+def test_checkpoints_drop_the_commission_state_of_ended_orders() -> None:
+    engine = _kernel()
+    engine.account.order_commission = {"gone": (D("0.25"), D("5"), True)}
+    engine.run((_bar(1, "2024-03-01"),), lambda _, event: [])
+    assert engine.snapshot()["account"]["order_commission"] == {}
+
+
 def test_shares_bought_today_sell_from_the_next_trading_day() -> None:
     engine = _kernel()
     # Two bars on 2024-03-04: the buy fills on the first, the sell is eligible on the second.
@@ -327,12 +334,12 @@ def test_run_comparisons_tell_market_rules_apart() -> None:
 
 
 def test_the_listing_board_sets_the_buy_quantities() -> None:
-    assert [listing_board(symbol) for symbol in ("SH600519", "600519.SH", "sz300750", "000001", "SH688981",
-                                                 "sh689009", "bj830799", "920118", "430047")] == [
-        "MAIN", "MAIN", "MAIN", "MAIN", "STAR", "STAR", "BEIJING", "BEIJING", "BEIJING"]
-    # Funds, bonds, indices and names without a code are not stocks.
-    assert [listing_board(symbol) for symbol in ("SH510300", "159915", "sh000001", "SZ600519", "sh113050",
-                                                 "Moutai")] == [None] * 6
+    assert [listing_board(symbol) for symbol in ("SH600519", "600519.SH", "sz300750", "sz000001", "002594",
+                                                 "SH688981", "sh689009", "bj830799", "920118", "430047")] == [
+        "MAIN", "MAIN", "MAIN", "MAIN", "MAIN", "STAR", "STAR", "BEIJING", "BEIJING", "BEIJING"]
+    # Funds, bonds, indices and names without a code are not stocks; 000001 alone may be the Shanghai index.
+    assert [listing_board(symbol) for symbol in ("SH510300", "159915", "sh000001", "000001", "SZ600519",
+                                                 "sh113050", "Moutai")] == [None] * 7
     engine = _kernel(market_board="STAR")
     engine.run((_bar(1, "2024-03-01"), _bar(2, "2024-03-04"), _bar(3, "2024-03-05"), _bar(4, "2024-03-06")),
                lambda _, event: {1: [_market("BUY", "100"), _market("BUY", "201")],

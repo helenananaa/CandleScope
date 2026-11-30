@@ -57,11 +57,12 @@ def session_day(event_time_ms: int) -> int:
     return int(event_time_ms) // DAY_MS
 
 
-# Stock codes by exchange and board; funds, bonds and indices trade under other rules.
+# Stock codes by exchange and board; funds, bonds and indices trade under other rules. Shanghai
+# indices also use 000 codes (000001 is the composite), so 000 stocks need the SZ marker.
 _STOCK_CODES = (
     ("SH", ("600", "601", "603", "605"), "MAIN"),
     ("SH", ("688", "689"), "STAR"),
-    ("SZ", ("000", "001", "002", "003", "300", "301"), "MAIN"),
+    ("SZ", ("001", "002", "003", "300", "301"), "MAIN"),
     ("BJ", ("43", "83", "87", "920"), "BEIJING"),
 )
 _SYMBOL = re.compile(r"(SH|SZ|BJ)?[._-]?(\d{6})(?:[._-]?(SH|SZ|BJ))?")
@@ -73,6 +74,8 @@ def listing_board(symbol: str) -> str | None:
     if match is None:
         return None
     exchange, code = match.group(1) or match.group(3), match.group(2)
+    if code.startswith("000"):
+        return "MAIN" if exchange == "SZ" else None
     return next((board for venue, prefixes, board in _STOCK_CODES
                  if code.startswith(prefixes) and exchange in {None, venue}), None)
 
