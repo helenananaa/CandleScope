@@ -18,6 +18,16 @@ BAR_TOUCH_OR_TAPE_HEDGE_MODEL_VERSION = "BAR_TOUCH_OR_TAPE_HEDGE_MARGIN_V4"
 AGG_TRADE_TOUCH_OR_TAPE_HEDGE_MODEL_VERSION = "AGG_TRADE_TOUCH_OR_TAPE_HEDGE_MARGIN_V4"
 PAPER_LINEAR_EXECUTION_MODE = "paper_linear_v1"
 TOUCH_OR_TAPE_EXECUTION_MODE = "touch_or_tape_v2"
+# Brokers of training runs whose contract account books ONE_WAY positions at
+# the run leverage (the active leverage cap), not at the broker's own cap.
+TOUCH_OR_TAPE_MODEL_VERSIONS = frozenset(
+    {
+        BAR_TOUCH_OR_TAPE_MODEL_VERSION,
+        AGG_TRADE_TOUCH_OR_TAPE_MODEL_VERSION,
+        BAR_TOUCH_OR_TAPE_HEDGE_MODEL_VERSION,
+        AGG_TRADE_TOUCH_OR_TAPE_HEDGE_MODEL_VERSION,
+    }
+)
 SUPPORTED_BROKER_MODEL_VERSIONS = frozenset(
     {
         BAR_BROKER_MODEL_VERSION,

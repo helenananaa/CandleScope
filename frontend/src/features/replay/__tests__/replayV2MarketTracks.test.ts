@@ -442,6 +442,21 @@ test("Phase 6 contract portfolio parser keeps account, ledger, and liquidation d
     assert.fail("contract portfolio did not survive parsing");
   }
   assert.equal(parsed.portfolio.margin_mode, "ISOLATED");
+  assert.equal(parsed.portfolio.leverage_cap, undefined);
+  const capped = parseReplayMarketTracksResponse({
+    ...payload,
+    portfolio: { ...contractPortfolio, leverage_cap: "2" },
+  });
+  assert.equal(
+    capped.portfolio.schema_version === "replay.training.portfolio.v2"
+      ? capped.portfolio.leverage_cap
+      : null,
+    "2",
+  );
+  assert.throws(() => parseReplayMarketTracksResponse({
+    ...payload,
+    portfolio: { ...contractPortfolio, leverage_cap: "2.0" },
+  }), /leverage_cap/);
   assert.equal(parsed.portfolio.ledger.reconciliation_delta, "0");
   assert.equal(parsed.portfolio.liquidations.length, 1);
   assert.equal(

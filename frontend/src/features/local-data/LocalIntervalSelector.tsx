@@ -7,6 +7,7 @@ import {
   getCommonLocalIntervals,
   resolveLocalIntervalSupport,
 } from "./localIntervalPolicy.js";
+import { findLocalImportCalendar } from "./localTradingCalendars.js";
 import type { LocalDatasetManifest } from "./localDataTypes.js";
 import { CALENDAR_ZONES, type CalendarZone } from "../../utils/calendarBasis.js";
 import { formatIntervalLabel, intervalWithAnchor, parseIntervalParts } from "../../utils/intervals.js";
@@ -28,6 +29,7 @@ export default function LocalIntervalSelector({
   const [anchorTime, setAnchorTime] = useState("");
   const [customEdited, setCustomEdited] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const tradingCalendar = findLocalImportCalendar(manifest.calendar_id) !== null;
   const common = useMemo(() => {
     const values = getCommonLocalIntervals(manifest);
     const active = resolveLocalIntervalSupport(manifest, interval);
@@ -67,7 +69,8 @@ export default function LocalIntervalSelector({
               title={support.message}
             >
               {formatIntervalLabel(value)}
-              {support.derived && !value.includes("~c1~") && <small>{support.factor}×</small>}
+              {/* Weeks and months of trading days hold a varying number of sessions. */}
+              {support.derived && !value.includes("~c1~") && !tradingCalendar && <small>{support.factor}×</small>}
             </Button>
           );
         })}

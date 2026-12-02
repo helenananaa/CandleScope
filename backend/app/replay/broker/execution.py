@@ -488,6 +488,9 @@ class ConservativeBarBroker:
             position=self._position,
             account=self._account,
             orders=self.orders,
+            one_way_leverage_booked_by_account=(
+                self._execution_mode == TOUCH_OR_TAPE_EXECUTION_MODE
+            ),
         )
 
     def order_capacity(self, request: OrderCapacityRequest) -> Mapping[str, object]:
@@ -541,6 +544,9 @@ class ConservativeBarBroker:
             position=self._position,
             account=self._account,
             open_orders=self.open_orders,
+            one_way_leverage_booked_by_account=(
+                self._execution_mode == TOUCH_OR_TAPE_EXECUTION_MODE
+            ),
         )
         ledger = self._ledger.clone()
         if Decimal(reservation) > 0:
@@ -1916,13 +1922,16 @@ class ConservativeBarBroker:
             )
             orders = (order,)
         elif normalized is CommandType.REPLACE_ORDER:
-            if set(values) != {
+            if set(values) - {"leverage"} != {
                 "order_id",
                 "client_order_id",
                 "quantity",
                 "limit_price",
                 "stop_price",
-            }:
+            } or (
+                "leverage" in values
+                and self.config.position_mode is PositionMode.HEDGE
+            ):
                 raise ReplayDomainError(
                     ReplayErrorCode.ORDER_REJECTED,
                     "replace_order payload is invalid",
@@ -1946,7 +1955,11 @@ class ConservativeBarBroker:
                         else str(values["stop_price"])
                     ),
                     position_side=existing.position_side,
-                    leverage=existing.leverage,
+                    leverage=(
+                        existing.leverage
+                        if values.get("leverage") is None
+                        else str(values["leverage"])
+                    ),
                 )
                 orders = self.replace_order(
                     str(values["order_id"]),

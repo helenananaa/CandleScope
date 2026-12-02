@@ -214,6 +214,11 @@ async def capabilities(request: Request) -> dict[str, Any]:
             "calendar_zones": ["UTC", "Asia/Shanghai", "America/New_York"],
             "calendar_source_rule": "continuous_fixed_source_dividing_one_hour",
             "calendar_max_aggregation_factor": 600_000,
+            # ADR-DATA-002 D2i: daily bars on an import calendar derive Monday
+            # weeks and calendar months from the sessions each bucket holds.
+            "import_calendar_source_interval": "1d",
+            "import_calendar_alignments": ["weekly_monday", "calendar_month"],
+            "import_calendar_rule": "buckets_hold_their_calendar_sessions",
         },
         "import_calendars": [
             {"calendar_id": calendar_id, "intervals": list(spec["intervals"]), "market": spec["market"]}

@@ -17,6 +17,8 @@ import type { ChartStrategyTesterStaleReason } from "../backtest/chart-tester/ch
 import { useLocale } from "../../i18n/useLocale.js";
 import type { StrategyResearchNetworkDiagnostics } from "./strategyResearchHostHealth.js";
 import type { ChartContextResolution } from "../backtest/backtestApi.js";
+import { useControlCommands } from "../app-control/useControlCommands.js";
+import { HOST_STRATEGY_RESULT_TABS, hostStrategyResultCommands, type HostStrategyResultTab } from "../app-control/hostStrategyResultCommands.js";
 
 export function StrategyResearchResultPanel({
   result,
@@ -36,7 +38,10 @@ export function StrategyResearchResultPanel({
   onOpenVersion,
   requestedTab,
   onOpenCompare,
+  controlScope = "strategy-research",
 }: {
+  /** The scope of this panel's `host-strategy-result:<scope>` control group; the page's host strategy uses the same one. */
+  controlScope?: string;
   /** A tab the page asks for (`?mode=` names one, ADR-BACKTEST-015 P5c4); a new nonce asks again. */
   requestedTab?: { tab: "details"; nonce: number } | undefined;
   /** Where the full comparison of runs opens (the run history). */
@@ -60,7 +65,7 @@ export function StrategyResearchResultPanel({
   dataResolution?: ChartContextResolution | null;
 }) {
   const locale = useLocale();
-  const [activeTab, setActiveTab] = useState<"overview" | "trades" | "details">(() => requestedTab && manager ? requestedTab.tab : "overview");
+  const [activeTab, setActiveTab] = useState<HostStrategyResultTab>(() => requestedTab && manager ? requestedTab.tab : "overview");
   const requestedNonce = requestedTab?.nonce;
   useEffect(() => {
     if (requestedTab && manager) setActiveTab(requestedTab.tab);
@@ -70,6 +75,9 @@ export function StrategyResearchResultPanel({
   // The research tools' details are this result's details tab (ADR-BACKTEST-015 P5c4).
   const openDetails = manager ? () => setActiveTab("details") : onOpenAdvanced;
   const [explanation, setExplanation] = useState<TradeExplanationSelection | null>(null);
+  const tabs: readonly HostStrategyResultTab[] = manager ? HOST_STRATEGY_RESULT_TABS : ["overview", "trades"];
+  useControlCommands(() => hostStrategyResultCommands({ scope: controlScope, result, runStatus, error, stale, staleReasons,
+    tab: activeTab, tabs, selectTab: setActiveTab }));
   if (error !== null) {
     return <InlineAlert tone="danger">{error}</InlineAlert>;
   }

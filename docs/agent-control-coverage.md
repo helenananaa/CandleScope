@@ -22,6 +22,7 @@
 | strategies:<scope>、native:<scope>:<mode> | 策略实例 CRUD、草稿/语言/模式/日期/账户、准备/启动/取消、保真模式、执行数据、附加上下文/库文件、历史选择、导出 | 引擎与数据能力、运行状态、数据 epoch、执行文件验证；ack 不证明引擎成功 |
 | 原生报告/比较/回放组 | 比较候选/指标、历史报告、表格分页/选择/图表定位、报告文件、增量回放创建/步进/播放/暂停/seek/快照/恢复 | 已列出的对象、回放 revision、当前模式和状态 |
 | host-strategy:<scope>、host-chart-strategy:<scope> | host 草稿/模板/源代码/保存/配置/运行/准备/观察、视图与高级研究；交易结果查询/定位 | 原 draft/session/attachment 归属、诊断、保存和运行生命周期 |
+| host-strategy-result:<scope> | 研究页（策略/回测窗口）结果：inspect 的 summary（总收益、净盈亏、已实现盈亏、最大回撤、交易次数、胜率等，按报告原值，比例不换算成百分数）；`tab` 切换概览/交易/详情；只读 `report {section, offset, limit}` 分页读取 trades/fills/orders/rejectedOrders/equity | 只读当前显示的结果和面板自己的标签状态；不运行、不保存策略；失败或未完成时不提供；带 runId、stale 与报告哈希 |
 | backtest、backtest-chart、python-studio | Run/Study/revision/review bridge、源/数据/范围/草稿、导出、导航；Python 模板/文件/ZIP/检查/冻结/烟测/信任确认 | READY/advancedEnabled/busy、快照身份；Python 信任独立授权，不通过通用 revision JSON 授予 |
 | research、research-panels、local-panels | 来源/模式/数据抽屉、周期与面板 | 当前数据源、提供数据运行时及 capability policy |
 | preparation:<id> | 检查/刷新/重试/取消/缓存释放、预算/预取/清理、打开结果 | 状态、STARTING/取消检查、服务端引用与所有权；只有取消可中断在途普通动作 |
