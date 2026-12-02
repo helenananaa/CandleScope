@@ -194,7 +194,9 @@ class ContinuousCreationJournal:
     def fail(self,key,*,revision,code,message):
         error=_wire({"code":_text(code,64),"message":str(message)[:256]},1024)
         with self.store._transaction():
-            row=self._expected(key,revision)
+            row=self._row(key);summary=_summary(row);_counter(revision)
+            # A waiting preparation can fail too: its connection was revoked.
+            if row["revision"]!=revision or waiting_code(summary) is None:row=self._expected(key,revision)
             self.store.db.execute("UPDATE creation_requests SET phase='FAILED',revision=revision+1,error_json=? WHERE request_key=?",(error,key))
             result=self._describe(self._row(key))
         self._notify(key,row["run_id"])

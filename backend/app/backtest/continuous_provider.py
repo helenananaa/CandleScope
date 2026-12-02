@@ -226,11 +226,17 @@ class ContinuousProviderFactory:
     @staticmethod
     def _external_binding(definition):
         """The stored connection binding of an external model's run; None for other runs."""
-        provider = definition.get("provider")
-        if not isinstance(provider, Mapping) or provider.get("language") != "external":
+        if not ContinuousProviderFactory.external_model(definition):
             return None
+        provider = definition["provider"]
         return {"strategy_revision_id": provider["strategy_revision_id"],
                 "external_connection_id": provider["external_connection_id"], **provider["external"]}
+
+    @staticmethod
+    def external_model(definition):
+        """Whether a run calls an external model."""
+        provider = definition.get("provider")
+        return isinstance(provider, Mapping) and provider.get("language") == "external"
 
     def waiting(self, definition):
         """Why this run's external model can't be called now (``continuous_waits``), or None."""

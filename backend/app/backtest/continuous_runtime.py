@@ -250,7 +250,7 @@ class _Actor:
                 raise  # Retain this actor/lease for an explicit cleanup retry.
             else:
                 if self.owner.actors.get(self.run_id) is self:self.owner.actors.pop(self.run_id)
-                for waits in self.owner.slot_waits:waits.slot_freed()
+                self.owner.slot_freed()
 
 
 class ModelWaits:
@@ -276,6 +276,11 @@ class ModelWaits:
             # The start itself then reports what is wrong.
             logger.exception("Could not read what an external model's run waits for")
             return None
+
+    def serves(self,definition):
+        """Whether this run calls an external model."""
+        external=getattr(self.factory,"external_model",None)
+        return external is not None and external(definition)
 
     def watch(self,key,definition):
         """Register before reading the reason, so a connection in between still wakes."""
@@ -353,6 +358,7 @@ class ContinuousStrategyRuntime:
         self.starts={}
         self.waits=ModelWaits(provider_factory,self._continue)
         self.slot_waits=[self.waits]  # The controller's waiting preparations join.
+        self.reserved=frozenset  # Slots the controller promised to preparations and repairs.
         self.last_failures={}
         self._failure_lock=threading.Lock()
 
@@ -361,6 +367,9 @@ class ContinuousStrategyRuntime:
         with self._failure_lock:
             self.last_failures[run_id]={"code":str(getattr(failure,"code",type(failure).__name__))[:64],"message":str(failure)[:256]}
             while len(self.last_failures)>64:self.last_failures.pop(next(iter(self.last_failures)))
+
+    def slot_freed(self):
+        for waits in self.slot_waits:waits.slot_freed()
 
     async def start_existing(self,run_id,*,retry_failed=False,expected_identity=None):
         if self.closed:raise BacktestError("CONTINUOUS_NOT_READY","Continuous runtime is closed")
@@ -376,6 +385,7 @@ class ContinuousStrategyRuntime:
             # A setup cancelled before its first coroutine step has no finally.
             if self.starts.get(run_id) is done:self.starts.pop(run_id)
             if not done.cancelled():done.exception()
+            if run_id not in self.actors:self.slot_freed()  # A start that ended without running.
         task.add_done_callback(finished)
         # Request/view cancellation does not own an already authorized backend run.
         return await asyncio.shield(task)
@@ -422,6 +432,7 @@ class ContinuousStrategyRuntime:
             if code in MODEL_CODES:
                 row=await run_storage(partial(self.store.wait,run_id,generation=row["generation"],
                     revision=row["revision"],code=code,retry_failed=retry_failed))
+                self.waits.slots.discard(run_id)
                 # Connections stay off until the next start: there is nothing to watch.
                 if code==CONNECTIONS_OFF:self.waits.forget(run_id)
                 return row
@@ -435,18 +446,25 @@ class ContinuousStrategyRuntime:
             self.waits.forget(run_id)
             raise
 
-    async def _continue(self,run_id):
-        """Start a waiting run again, or record why it still waits."""
+    def _slot_free(self,run_id):
+        return len((set(self.actors)|set(self.starts)|self.reserved())-{run_id})<self.max_active_runs
+
+    async def _continue(self,run_id,*,restored=False):
+        """Start a waiting run again, or record why it still waits; a ``restored`` run was active before."""
         if run_id in self.starts:await asyncio.gather(asyncio.shield(self.starts[run_id]),return_exceptions=True)
         description=await run_storage(self.store.describe,run_id)
         row=description["run"]
-        if waiting_code(row) is None:
+        if waiting_code(row) is None and not (restored and row["phase"] in {"CATCHING_UP","LIVE"}):
             if run_id not in self.starts:self.waits.forget(run_id)
             return row
+        identity={"generation":row["generation"],"revision":row["revision"]}
         try:
             held=await self._held(description)
             if held is not None:return held
             if self.closed or run_id in self.waits.held:return row
+            self.waits.wait_for_slot(run_id)  # Before the check: a slot freed after it still wakes.
+            if not self._slot_free(run_id):
+                return await run_storage(partial(self.store.wait,run_id,**identity,code=NO_FREE_SLOT))
             return await self.start_existing(run_id,expected_identity=(row["generation"],row["revision"]))
         except Exception as failure:
             current=await run_storage(self.store.summary,run_id)
@@ -454,10 +472,7 @@ class ContinuousStrategyRuntime:
             if (self.closed or isinstance(failure,ContinuousExecutionStopping)
                     or (current["generation"],current["revision"])!=(row["generation"],row["revision"])):return current
             self.record_failure(run_id,failure)
-            identity={"generation":row["generation"],"revision":row["revision"]}
-            if getattr(failure,"code",None)=="BUDGET_EXCEEDED":
-                self.waits.wait_for_slot(run_id)  # Before the commit: a slot freed meanwhile still wakes.
-                return await run_storage(partial(self.store.wait,run_id,**identity,code=NO_FREE_SLOT))
+            self.waits.forget(run_id)
             return await run_storage(partial(self.store.stop,run_id,**identity,phase="FAILED",
                 error={"code":str(getattr(failure,"code","CONTINUOUS_START_FAILED"))[:64],"message":str(failure)[:256]}))
 
@@ -481,14 +496,22 @@ class ContinuousStrategyRuntime:
         self.waits.forget(run_id)
         return row
 
+    async def _restore(self,row):
+        try:return await self.start_existing(row["id"],expected_identity=(row["generation"],row["revision"]))
+        except BacktestError as failure:
+            if failure.code!="BUDGET_EXCEEDED":raise
+            description=await run_storage(self.store.describe,row["id"])
+            if not self.waits.serves(description["definition"]):raise
+            # Over the limit, an external model's run waits too instead of staying live without an owner.
+            return await self._continue(row["id"],restored=True)
+
     async def restore_active(self):
         """Restore durable execution intent, leaving explicitly stopped runs alone."""
         if self.closed:raise BacktestError("CONTINUOUS_NOT_READY","Continuous runtime is closed")
         result={"started":[],"not_admitted":{},"waiting":{},"cancelled":[]}
         for row in await run_storage(self.store.restore_candidates):
             try:
-                current=await (self._continue(row["id"]) if waiting_code(row) is not None else
-                    self.start_existing(row["id"],expected_identity=(row["generation"],row["revision"])))
+                current=await (self._continue(row["id"]) if waiting_code(row) is not None else self._restore(row))
                 code=waiting_code(current)
                 if row["id"] in self.actors:result["started"].append(row["id"])
                 elif code is not None:result["waiting"][row["id"]]=code

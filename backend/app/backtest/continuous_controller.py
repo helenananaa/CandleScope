@@ -30,7 +30,7 @@ from .continuous_provider import ContinuousProviderFactory
 from .continuous_runtime import ContinuousStrategyRuntime, ModelWaits, WAKE_EVENTS
 from .continuous_store import ContinuousStrategyStore, _wire, MAX_DEFINITION_BYTES
 from .continuous_repairs import ContinuousRepairs
-from .continuous_waits import CONNECTIONS_OFF, MODEL_CODES, NO_FREE_SLOT, waiting_code
+from .continuous_waits import CONNECTIONS_OFF, CONNECTION_REVOKED, MODEL_CODES, NO_FREE_SLOT, waiting_code, waiting_error
 from .errors import BacktestError
 
 logger = logging.getLogger(__name__)
@@ -216,7 +216,7 @@ class _Preparation:
         finally:
             if not self.reserved.done():self.reserved.set_exception(BacktestError("CONTINUOUS_NOT_READY","Creation owner is stopping"))
             await finish_cleanup(self.cleanup())
-            if self.owner.jobs.get(self.key) is self:self.owner.jobs.pop(self.key)
+            self.owner._job_ended(self)
 
 
 class ContinuousStrategyController:
@@ -234,6 +234,8 @@ class ContinuousStrategyController:
         # Preparations that wait for their external model; waiting runs belong to the runtime.
         self.waits=ModelWaits(self.runtime.provider_factory,self._continue_preparation)
         self.runtime.slot_waits.append(self.waits)
+        self.runtime.reserved=self._reserved
+        self.admitting=set()
         self.closed=False
         self.resources_closed=False
         self.close_task=None
@@ -282,6 +284,16 @@ class ContinuousStrategyController:
             raise BacktestError("CONTINUOUS_NOT_READY","Market continuation requires the LIVE profile and its DataManager")
         if self.restore_task is not None and not self.restore_task.done():
             raise BacktestError("CONTINUOUS_NOT_READY","Profile restoration is in progress")
+
+    def _reserved(self):
+        """The slots promised to preparations and repairs, which start their run only later."""
+        runs={key if job.row is None else job.row["run_id"] for key,job in self.jobs.items()}|self.admitting
+        if self.repairs.job is not None:runs.add(self.repairs.job.run_id)
+        return runs
+
+    def _job_ended(self,job):
+        if self.jobs.get(job.key) is job:self.jobs.pop(job.key)
+        self.runtime.slot_freed()
 
     def _admit(self,key,definition,mode,from_ms,cutoff_ms):
         self._ready()
@@ -344,14 +356,19 @@ class ContinuousStrategyController:
         return await run_storage(self.store.creations.describe,key)
 
     async def _held(self,creation):
-        """Pause a preparation whose external model can't be called yet; True while it waits."""
+        """True when a preparation doesn't go on now: its external model can't be called, or never again."""
         key,definition=creation["request_key"],creation["definition"]
         self.waits.watch(key,definition)
         try:
             code=await self.waits.reason(definition)
+            if code==CONNECTION_REVOKED:
+                self.waits.forget(key)
+                await run_storage(partial(self.store.creations.fail,key,revision=creation["revision"],**waiting_error(code)))
+                return True
             if code not in MODEL_CODES:
                 self.waits.forget(key)
                 return False
+            self.waits.slots.discard(key)
             await run_storage(partial(self.store.creations.wait_preparation,key,revision=creation["revision"],code=code))
             # Connections stay off until the next start: there is nothing to watch.
             if code==CONNECTIONS_OFF:self.waits.forget(key)
@@ -365,15 +382,21 @@ class ContinuousStrategyController:
         journal=self.store.creations
         while not self.closed:
             restoring=self.restore_task is not None and not self.restore_task.done()
-            if restoring or self.jobs or self.actions or self.repairs.busy:
-                await asyncio.sleep(.25)
+            if restoring or key in self.jobs or key in self.actions:
+                await asyncio.sleep(.25)  # That owner decides whether it waits.
                 continue
             row=await run_storage(journal.describe,key)
             if waiting_code(row) is None:
-                if key in self.jobs:continue  # Its own job decides whether it waits.
+                if key in self.jobs or key in self.actions:continue
                 break
             try:
                 if await self._held(row):return
+                if self.jobs or self.actions or self.repairs.busy:
+                    if not self.actions:
+                        await run_storage(partial(journal.wait_preparation,key,revision=row["revision"],code=NO_FREE_SLOT))
+                    await asyncio.sleep(.25)
+                    continue
+                self.waits.wait_for_slot(key)  # Before the check: a slot freed after it still wakes.
                 await self.control(key,"resume",revision=row["revision"])
                 return
             except BacktestError as failure:
@@ -382,7 +405,6 @@ class ContinuousStrategyController:
                 if failure.code!="BUDGET_EXCEEDED" or self.jobs or self.actions or self.repairs.busy:
                     await asyncio.sleep(.25)
                     continue
-                self.waits.wait_for_slot(key)
                 await run_storage(partial(journal.wait_preparation,key,revision=row["revision"],code=NO_FREE_SLOT))
                 return
         self.waits.forget(key)
@@ -445,7 +467,7 @@ class ContinuousStrategyController:
             job.request_stop()
             if not job.task.done():await asyncio.shield(job.task)
             if not job.cleaned:await job.cleanup()
-            if self.jobs.get(key) is job:self.jobs.pop(key)
+            self._job_ended(job)
 
     async def control(self,key,action,*,revision,refresh_input=False,expected=None):
         self._ready()
@@ -501,11 +523,16 @@ class ContinuousStrategyController:
             if self.jobs or len(set(self.runtime.actors)|set(self.runtime.starts))>=self.runtime.max_active_runs:
                 raise BacktestError("BUDGET_EXCEEDED","Continuous preparation or execution capacity reached")
             mutation=self.store.creations.resume_preparation if action=="resume" else self.store.creations.retry_failed
-            row=await run_storage(mutation,key,revision=revision,**({"refresh_input":refresh_input} if action=="retry" else {}))
-            self._ready()
             # This control owns admission until its task yields to preparation.
-            job=_Preparation(self,key,row["definition"],row["mode"],row["from_ms"] if row["mode"]=="HISTORY_LIVE" else None,row["cutoff_ms"])
-            self.jobs[key]=job
+            self.admitting.add(key)
+            try:
+                row=await run_storage(mutation,key,revision=revision,**({"refresh_input":refresh_input} if action=="retry" else {}))
+                self._ready()
+                job=_Preparation(self,key,row["definition"],row["mode"],row["from_ms"] if row["mode"]=="HISTORY_LIVE" else None,row["cutoff_ms"])
+                self.jobs[key]=job
+            finally:
+                self.admitting.discard(key)
+                if key not in self.jobs:self.runtime.slot_freed()
             job.task=asyncio.create_task(job.serve())
             job.task.add_done_callback(lambda done:None if done.cancelled() else done.exception())
             return row
@@ -538,7 +565,7 @@ class ContinuousStrategyController:
             await self.runtime.cancel(run_id)
             cancelled.append(run_id)
         # A waiting preparation of it can't be called again: it fails instead of waiting on.
-        for key in tuple(self.waits.watched):self.waits.wake(key)
+        for key in {*self.waits.watched,*self.waits.slots}:self.waits.wake(key)
         return cancelled
 
     def _collect_cancelled(self,row):
@@ -593,8 +620,9 @@ class ContinuousStrategyController:
                 current=await run_storage(self.store.creations.describe,row["request_key"])
                 try:
                     if await self._held(current):
-                        result["waiting"][row["run_id"]]=waiting_code(
-                            await run_storage(self.store.creations.summary,row["request_key"]))
+                        current=await run_storage(self.store.creations.summary,row["request_key"])
+                        if waiting_code(current) is not None:result["waiting"][row["run_id"]]=waiting_code(current)
+                        else:result["not_admitted"][row["run_id"]]=current["error"]
                         continue
                     self._admit(row["request_key"],current["definition"],row["mode"],
                         row["from_ms"] if row["mode"]=="HISTORY_LIVE" else None,row["cutoff_ms"])

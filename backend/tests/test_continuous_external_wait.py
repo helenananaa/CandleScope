@@ -6,10 +6,12 @@ market transport is replaced. A restart closes every owner and opens the profile
 import asyncio
 from contextlib import asynccontextmanager
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
 
+from app.backtest import continuous_runtime as runtime_module
 from app.backtest.continuous_controller import ContinuousStrategyController
 from app.backtest.continuous_provider import ContinuousProviderFactory
 from app.backtest.continuous_results import KINDS
@@ -352,6 +354,121 @@ def test_a_waiting_run_takes_no_slot_and_never_displaces_a_running_one(profile):
     run(scenario)
 
 
+async def waiting_run_and_builtin(profile):
+    """A run that waits for its model, and the only slot taken by a builtin run."""
+    async with profile.start(on=True, restore=False, capacity=1) as start:
+        with profile.model(start):
+            run_id = await profile.create(start)
+    async with profile.start(on=False, capacity=1) as start:
+        builtin = (await builtin_run(start))["run_id"]
+        await settled(start.store, builtin, lambda row: row["phase"] == "LIVE")
+    return run_id, builtin
+
+
+async def builtin_run(start, key="builtin"):
+    return await start.owner.create(key, provider=spec(), execution=ACCOUNT, series=KEY, mode="HISTORY_LIVE", from_ms=START)
+
+
+def test_a_slot_freed_while_a_run_is_told_to_wait_for_it_is_not_lost(profile, monkeypatch):
+    async def scenario():
+        run_id, _builtin = await waiting_run_and_builtin(profile)
+        async with profile.start(on=True, capacity=1) as start:
+            told, go = threading.Event(), threading.Event()
+            original = start.store.wait
+
+            def wait(*args, code, **options):
+                if code == NO_FREE_SLOT:
+                    told.set()
+                    assert go.wait(10)
+                return original(*args, code=code, **options)
+            monkeypatch.setattr(start.store, "wait", wait)
+            with profile.model(start):
+                assert await asyncio.to_thread(told.wait, 10)
+                # The other run stops after the check and before the wait is committed.
+                await control(start, "pause", "builtin")
+                assert not start.owner.runtime.actors
+                go.set()
+                await settled(start.store, run_id, lambda row: row["phase"] == "LIVE")
+    run(scenario)
+
+
+@pytest.mark.parametrize("ends", ["starts", "fails"])
+def test_a_run_never_takes_the_slot_a_preparation_was_admitted_with(profile, monkeypatch, ends):
+    async def scenario():
+        async with profile.start(on=True, restore=False, capacity=1) as start:
+            with profile.model(start):
+                run_id = await profile.create(start)
+        async with profile.start(on=True, capacity=1) as start:
+            assert waiting_code(start.store.summary(run_id)) == MODEL_NOT_CONNECTED
+            hold = asyncio.Event()
+            original = start.owner._held
+
+            async def held(creation):
+                await hold.wait()
+                if ends == "fails":
+                    raise BacktestError("CONTINUOUS_INPUT_INVALID", "preparation ended")
+                return await original(creation)
+            monkeypatch.setattr(start.owner, "_held", held)
+            creation = await builtin_run(start)
+            with profile.model(start):
+                await settled(start.store, run_id, lambda row: waiting_code(row) == NO_FREE_SLOT)
+                assert not start.owner.runtime.actors and start.owner.jobs
+                hold.set()
+                if ends == "starts":
+                    await settled(start.store, creation["run_id"], lambda row: row["phase"] == "LIVE")
+                    assert waiting_code(start.store.summary(run_id)) == NO_FREE_SLOT
+                    await control(start, "cancel", "builtin")
+                # A preparation that ends without a run gives its slot back.
+                await settled(start.store, run_id, lambda row: row["phase"] == "LIVE")
+    run(scenario)
+
+
+def test_a_start_that_ends_without_running_gives_its_slot_back(profile, monkeypatch):
+    async def scenario():
+        run_id, builtin = await waiting_run_and_builtin(profile)
+        async with profile.start(on=True, capacity=1) as start:
+            await control(start, "pause", "builtin")
+            hold, begun = asyncio.Event(), asyncio.Event()
+
+            async def setup(_actor):
+                begun.set()
+                await hold.wait()
+                raise BacktestError("CONTINUOUS_SOURCE_GAP", "no stream")
+            with monkeypatch.context() as patch:
+                patch.setattr(runtime_module._Actor, "setup", setup)
+                resumed = asyncio.create_task(control(start, "resume", "builtin"))
+                await asyncio.wait_for(begun.wait(), 10)
+            with profile.model(start):
+                await settled(start.store, run_id, lambda row: waiting_code(row) == NO_FREE_SLOT)
+                hold.set()
+                with pytest.raises(BacktestError, match="no stream"):
+                    await resumed
+                await settled(start.store, run_id, lambda row: row["phase"] == "LIVE")
+                assert builtin not in start.owner.runtime.actors
+    run(scenario)
+
+
+def test_a_lower_limit_at_the_next_start_never_leaves_the_run_live_without_an_owner(profile, monkeypatch):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                run_id = await profile.create(start)
+                builtin = (await builtin_run(start))["run_id"]
+                await settled(start.store, builtin, lambda row: row["phase"] == "LIVE")
+        async with profile.start(on=True, restore=False, capacity=1) as start:
+            original = start.store.restore_candidates  # The builtin run is restored first.
+            monkeypatch.setattr(start.store, "restore_candidates",
+                                lambda: sorted(original(), key=lambda row: row["id"] != builtin))
+            start.result = await start.owner.restore()
+            assert start.result["started"] == [builtin]
+            assert start.result["waiting"] == {run_id: MODEL_NOT_CONNECTED} and start.result["not_admitted"] == {}
+            with profile.model(start):
+                await settled(start.store, run_id, lambda row: waiting_code(row) == NO_FREE_SLOT)
+                await control(start, "pause", "builtin")
+                await settled(start.store, run_id, lambda row: row["phase"] == "LIVE")
+    run(scenario)
+
+
 def test_connecting_while_the_start_is_still_deciding_is_not_lost(profile, monkeypatch):
     async def scenario():
         async with profile.start(on=True, restore=False) as start:
@@ -484,17 +601,46 @@ def test_pause_and_cancel_of_a_waiting_preparation(profile, monkeypatch, action)
     run(scenario)
 
 
-def test_a_waiting_preparation_of_a_revoked_connection_fails(profile, monkeypatch):
+def other_preparation():
+    """One that holds the preparation slot, for example until its history is complete."""
+    return SimpleNamespace(row={"run_id": "other"}, request_stop=lambda: None)
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_a_waiting_preparation_of_a_revoked_connection_fails_at_once(profile, monkeypatch, busy):
     async def scenario():
         async with profile.start(on=True, restore=False) as start:
             with profile.model(start):
                 await prepared_request(profile, start, monkeypatch)
         async with profile.start(on=True) as start:
             assert waiting_code(start.store.creations.describe("request")) == MODEL_NOT_CONNECTED
+            if busy:
+                # Another preparation, which may wait for its history for a long time.
+                start.owner.jobs["other"] = other_preparation()
+            calls = len(profile.calls)
             start.service.revoke_external_connection(profile.connection["connection_id"])
             await start.owner.cancel_external(profile.connection["connection_id"])
-            row = await creation_phase(start.owner, "FAILED")
-            assert "external connection is unavailable" in row["error"]["message"]
+            row = await preparation(start.store, lambda row: row["phase"] == "FAILED")
+            assert row["error"] == waiting_error(CONNECTION_REVOKED) and len(profile.calls) == calls
+            start.owner.jobs.pop("other", None)
+            # Retrying it fails the same way, also without market work.
+            await control(start, "retry")
+            await preparation(start.store, lambda row: row["phase"] == "FAILED")
+            assert len(profile.calls) == calls
+    run(scenario)
+
+
+def test_a_preparation_whose_model_connects_while_another_is_prepared_says_what_it_waits_for(profile, monkeypatch):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                row = await prepared_request(profile, start, monkeypatch)
+        async with profile.start(on=True) as start:
+            start.owner.jobs["other"] = other_preparation()
+            with profile.model(start):
+                await preparation(start.store, lambda row: waiting_code(row) == NO_FREE_SLOT)
+                start.owner.jobs.pop("other")
+                await settled(start.store, row["run_id"], lambda row: row["phase"] == "LIVE")
     run(scenario)
 
 

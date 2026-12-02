@@ -22,7 +22,7 @@ MESSAGES = {
     MODEL_NOT_CONNECTED: "The model program is not connected. The run continues once it connects.",
     NO_FREE_SLOT: "The limit of forward runs at the same time is reached. "
                   "The run continues by itself when another one stops.",
-    CONNECTION_REVOKED: "The model's connection was revoked, so this run was cancelled.",
+    CONNECTION_REVOKED: "The model's connection was revoked, so this run ended.",
 }
 
 
