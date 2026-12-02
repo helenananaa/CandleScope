@@ -35,10 +35,12 @@ MAX_BATCH_BYTES = 16 * 1024**3
 MAX_OPEN_BATCHES = 4
 BATCH_IDLE_SECONDS = 3_600
 SYMBOLS_PER_READ = 256
-# Rows decoded at once; a symbol with more rows than this is read on its own.
+# Rows decoded at once, and so the most one symbol may bring in.
 MAX_ROWS_PER_READ = 2_000_000
 # Rows a scan decodes at once.
 SCAN_BATCH_ROWS = 1_000_000
+# The CSV importer's own line between seconds and milliseconds for auto-detected times.
+AUTO_MILLISECONDS_FROM = 100_000_000_000
 MAX_REPORTED_FAILURES = 200
 BATCH_PREFIX = "batch-"
 _ROW_PREFIX = re.compile(r"^Row \d+: ")
@@ -368,6 +370,7 @@ def scan_parquet_files(
     # Text times give first and last dates only when every value parses one way; otherwise their text order
     # need not be their time order, and the bounds are left out.
     bound_types: set[str] = set()
+    unreadable: set[str] = set()
     ordered = True
     for path in paths:
         for batch in pq.ParquetFile(path).iter_batches(batch_size=SCAN_BATCH_ROWS, columns=[symbol_column, time_column]):
@@ -378,23 +381,29 @@ def scan_parquet_files(
             times, kind = _bound_times(pa, pc, batch.column(time_column))
             if kind is None:
                 ordered = False
-            else:
+            elif kind != "empty":
                 bound_types.add(kind)
             table = pa.table({"symbol": symbols, "time": times})
             without_symbol += table.column("symbol").null_count
             table = table.filter(pc.is_valid(table.column("symbol")))
             grouped = table.group_by("symbol").aggregate([("time", "min"), ("time", "max"), ([], "count_all")])
             for raw, first, last, count in zip(
-                grouped.column("symbol").to_pylist(), grouped.column("time_min").to_pylist(),
-                grouped.column("time_max").to_pylist(), grouped.column("count_all").to_pylist(),
+                grouped.column("symbol").to_pylist(), grouped.column("time_min"),
+                grouped.column("time_max"), grouped.column("count_all").to_pylist(),
             ):
                 symbol = _symbol_name(raw)
                 if not symbol:
                     without_symbol += count
                     continue
+                try:
+                    first, last = first.as_py(), last.as_py()
+                except (OverflowError, ValueError):
+                    # A time no date can hold: the symbol shows no bounds, and its import reports the row.
+                    first = last = None
+                    unreadable.add(symbol)
                 _merge_total(totals, symbol, first, last, count)
-    if not ordered or len(bound_types) > 1:
-        for total in totals.values():
+    for symbol, total in totals.items():
+        if not ordered or len(bound_types) > 1 or symbol in unreadable:
             total[1] = total[2] = None
     result["rows"] = rows
     result["rows_without_symbol"] = without_symbol
@@ -407,14 +416,26 @@ def scan_parquet_files(
 
 def _bound_times(pa: Any, pc: Any, column: Any) -> tuple[Any, str | None]:
     """Times whose minimum and maximum are the earliest and latest, with their kind; None when unknown."""
+    if pa.types.is_integer(column.type):
+        return _integer_bound_times(pc, column)
     if not (pa.types.is_string(column.type) or pa.types.is_large_string(column.type)):
         return column, str(column.type)
-    for target in (pa.int64(), pa.timestamp("ns", tz="UTC"), pa.timestamp("ns")):
+    for target in (pa.int64(), pa.timestamp("us", tz="UTC"), pa.timestamp("us")):
         try:
-            return pc.cast(column, target), str(target)
+            parsed = pc.cast(column, target)
         except (pa.ArrowInvalid, pa.ArrowNotImplementedError):
             continue
+        return _integer_bound_times(pc, parsed) if pa.types.is_integer(target) else (parsed, str(target))
     return column, None
+
+
+def _integer_bound_times(pc: Any, column: Any) -> tuple[Any, str | None]:
+    """Integer times as one kind, seconds or milliseconds; None when a column holds both."""
+    limits = pc.min_max(column).as_py()
+    if limits["min"] is None:
+        return column, "empty"
+    kinds = {"milliseconds" if abs(value) >= AUTO_MILLISECONDS_FROM else "seconds" for value in limits.values()}
+    return column, kinds.pop() if len(kinds) == 1 else None
 
 
 def _merge_total(totals: dict[str, list[Any]], symbol: str, first: Any, last: Any, count: int) -> None:
@@ -498,7 +519,8 @@ def _sorted_by_text_time(pa: Any, part: Any, column: str, options: ParquetBatchO
 def _sorted_by_auto_integer_time(pa: Any, pc: Any, part: Any, column: str) -> Any:
     """One symbol's rows ordered as auto-detected integer times read: seconds below 10^11, milliseconds above."""
     values = part.column(column)
-    milliseconds = pc.if_else(pc.greater_equal(pc.abs(values), 100_000_000_000), values, pc.multiply(values, 1000))
+    milliseconds = pc.if_else(pc.greater_equal(pc.abs(values), AUTO_MILLISECONDS_FROM), values,
+                              pc.multiply(values, 1000))
     return part.take(pc.sort_indices(milliseconds))
 
 
@@ -659,6 +681,16 @@ def import_parquet_batch(
             if range_condition is not None:
                 # Rows without a time stay in, so their symbol fails instead of quietly losing them.
                 condition = condition & (range_condition | ds.field(time_column).is_null())
+            if index[chunk[0]][1] > MAX_ROWS_PER_READ:
+                # An oversized symbol has a chunk of its own, and a date range may bring it within the limit.
+                found = dataset.count_rows(filter=condition)
+                if found > MAX_ROWS_PER_READ:
+                    summary["processed"] += 1
+                    fail(chunk[0], "parquet_symbol_too_large",
+                         f"{found:,} rows; a batch import takes at most {MAX_ROWS_PER_READ:,} rows per symbol. "
+                         "Choose a shorter date range")
+                    publish()
+                    continue
             table = dataset.to_table(columns=list(columns.values()), filter=condition)
             table = table.set_column(table.schema.get_field_index(symbol_column), symbol_column,
                                      _named_symbols(pa, pc, table.column(symbol_column), spellings))

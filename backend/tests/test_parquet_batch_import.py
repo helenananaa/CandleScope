@@ -485,3 +485,39 @@ def test_discarding_a_batch_stops_its_timer(tmp_path: Path) -> None:
     store.discard(batch_id)
     timer.join(1)
     assert not timer.is_alive()
+
+
+def test_a_symbol_over_the_row_limit_fails_unless_a_date_range_shortens_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.local_data import parquet_batch
+
+    service = LocalDatasetService(tmp_path / "local")
+    days = _sessions("2024-01-01", "2024-03-31")
+    path = tmp_path / "bars.parquet"
+    pq.write_table(_table({"sh600519": days, "sz000858": days[:5]}), path)
+    monkeypatch.setattr(parquet_batch, "MAX_ROWS_PER_READ", 20)
+    summary = import_parquet_batch(service, ["bars.parquet"], [path], _options())
+    assert (summary["created"], summary["failed"], summary["processed"]) == (1, 1, 2)
+    assert summary["failures"][0]["code"] == "parquet_symbol_too_large"
+    ranged = import_parquet_batch(service, ["bars.parquet"], [path], _options(
+        symbols=("sh600519",), start_date=days[0], end_date=days[9]))
+    assert (ranged["created"], ranged["failed"]) == (1, 0)
+
+
+def test_a_scan_survives_times_no_date_can_hold_and_mixed_epoch_units(tmp_path: Path) -> None:
+    far = tmp_path / "far.parquet"
+    pq.write_table(pa.table({
+        "symbol": ["GOOD", "FAR"], "time": pa.array([1_704_067_200_000, 400_000_000_000_000], pa.timestamp("ms", tz="UTC")),
+        "open": [1.0] * 2, "high": [1.0] * 2, "low": [1.0] * 2, "close": [1.0] * 2,
+    }), far)
+    symbols = {item["symbol"]: item for item in scan_parquet_files(["far.parquet"], [far])["symbols"]}
+    assert symbols["GOOD"]["first"] == "2024-01-01T00:00:00+00:00"
+    assert (symbols["FAR"]["first"], symbols["FAR"]["rows"]) == (None, 1)
+    mixed = tmp_path / "mixed-units.parquet"
+    pq.write_table(pa.table({
+        "symbol": ["BTCUSDT"] * 2, "time": pa.array([1_704_070_800, 1_704_067_200_000], pa.int64()),
+        "open": [1.0] * 2, "high": [1.0] * 2, "low": [1.0] * 2, "close": [1.0] * 2,
+    }), mixed)
+    (item,) = scan_parquet_files(["mixed-units.parquet"], [mixed])["symbols"]
+    assert (item["first"], item["last"], item["rows"]) == (None, None, 2)

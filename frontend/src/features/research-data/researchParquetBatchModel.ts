@@ -1,5 +1,6 @@
 /** ADR-DATA-002 D2j: choosing files and symbols for a batch Parquet import. */
 import { eventSymbolKey } from "../local-data/localAnalysisCsv.js";
+import { LocalDataApiError } from "../local-data/localDataApi.js";
 import type { LocalParquetBatchJob, LocalParquetBatchSymbol, LocalParquetColumns } from "../local-data/localDataTypes.js";
 
 export interface ParquetBatchFile {
@@ -52,6 +53,11 @@ export function batchTimeSpan(symbols: readonly LocalParquetBatchSymbol[]): { fi
     if (item.last !== null && (last === null || item.last > last)) last = item.last;
   }
   return { first, last };
+}
+
+/** Whether a failed status request is worth repeating: the network or the server failed, not the request itself. */
+export function batchPollFailedBriefly(reason: unknown): boolean {
+  return !(reason instanceof LocalDataApiError) || reason.status === 0 || reason.status >= 500;
 }
 
 export function formatBatchBytes(bytes: number): string {

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { batchTimeSpan, formatBatchBytes, matchBatchSymbols, parquetBatchFiles } from "../researchParquetBatchModel.js";
+import { LocalDataApiError } from "../../local-data/localDataApi.js";
+import {
+  batchPollFailedBriefly, batchTimeSpan, formatBatchBytes, matchBatchSymbols, parquetBatchFiles,
+} from "../researchParquetBatchModel.js";
 
 function file(name: string, path = ""): File {
   const item = new File(["x"], name);
@@ -43,6 +46,12 @@ test("the time span covers every symbol and skips missing times", () => {
     { symbol: "c", rows: 1, first: "1993-05-03", last: "2026-11-20" },
   ]), { first: "1993-05-03", last: "2026-11-20" });
   assert.deepEqual(batchTimeSpan([]), { first: null, last: null });
+});
+
+test("a dropped or failing status request is repeated, a refused one is not", () => {
+  assert.equal(batchPollFailedBriefly(new TypeError("Failed to fetch")), true);
+  assert.equal(batchPollFailedBriefly(new LocalDataApiError("down", 503, null)), true);
+  assert.equal(batchPollFailedBriefly(new LocalDataApiError("gone", 404, "job_not_found")), false);
 });
 
 test("batch sizes read in KB, MB and GB", () => {

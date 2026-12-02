@@ -21,6 +21,7 @@ import {
 import { CN_A_SHARE_CALENDAR_ID, findLocalImportCalendar, LOCAL_IMPORT_CALENDARS, localCalendarLabel } from "../local-data/localTradingCalendars.js";
 import { formatResearchRows, researchLibraryErrorMessage, waitResearchMs } from "./researchDataFormat.js";
 import {
+  batchPollFailedBriefly,
   batchTimeSpan,
   DEFAULT_PARQUET_BATCH_DRAFT,
   formatBatchBytes,
@@ -82,7 +83,14 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
     // the job ends; a form opened meanwhile watches too, and only the first to see the end reports it.
     while (!finished(current)) {
       await waitResearchMs(500);
-      current = await getParquetBatchJob(current.job_id);
+      try {
+        current = await getParquetBatchJob(current.job_id);
+      } catch (reason) {
+        // The job runs on in the backend, so a dropped request only delays the next look at it.
+        if (!batchPollFailedBriefly(reason)) throw reason;
+        await waitResearchMs(1_500);
+        continue;
+      }
       setJob(current);
     }
     if (current.status === "failed") setError(current.error?.message ?? t("local.importFailed"));
