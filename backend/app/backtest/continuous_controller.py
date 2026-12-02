@@ -477,7 +477,9 @@ class ContinuousStrategyController:
         if action in {"resume","retry"} and self.repairs.busy:
             raise BacktestError("BUDGET_EXCEEDED","History repair owns preparation and its execution slot")
         if self.actions:raise BacktestError("CONTINUOUS_NOT_READY","Creation control is draining")
-        if self.jobs and key not in self.jobs:
+        # Pausing a preparation that waits touches no input: it only stops continuing by itself.
+        waits=action=="pause" and (key in self.waits.tasks or self.waits.waits(key))
+        if self.jobs and key not in self.jobs and not waits:
             raise BacktestError("BUDGET_EXCEEDED","Another initialization owns preparation and cleanup")
         task=asyncio.create_task(self._control(key,action,revision,refresh_input,expected))
         self.actions[key]=task

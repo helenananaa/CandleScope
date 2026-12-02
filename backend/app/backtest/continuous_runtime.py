@@ -449,12 +449,12 @@ class ContinuousStrategyRuntime:
     def _slot_free(self,run_id):
         return len((set(self.actors)|set(self.starts)|self.reserved())-{run_id})<self.max_active_runs
 
-    async def _continue(self,run_id,*,restored=False):
-        """Start a waiting run again, or record why it still waits; a ``restored`` run was active before."""
+    async def _continue(self,run_id,*,restored=None):
+        """Start a waiting run again, or record why it still waits; ``restored`` is the identity of one to start."""
         if run_id in self.starts:await asyncio.gather(asyncio.shield(self.starts[run_id]),return_exceptions=True)
         description=await run_storage(self.store.describe,run_id)
         row=description["run"]
-        if waiting_code(row) is None and not (restored and row["phase"] in {"CATCHING_UP","LIVE"}):
+        if waiting_code(row) is None and (row["generation"],row["revision"])!=restored:
             if run_id not in self.starts:self.waits.forget(run_id)
             return row
         identity={"generation":row["generation"],"revision":row["revision"]}
@@ -497,13 +497,14 @@ class ContinuousStrategyRuntime:
         return row
 
     async def _restore(self,row):
-        try:return await self.start_existing(row["id"],expected_identity=(row["generation"],row["revision"]))
+        identity=(row["generation"],row["revision"])
+        try:return await self.start_existing(row["id"],expected_identity=identity)
         except BacktestError as failure:
             if failure.code!="BUDGET_EXCEEDED":raise
             description=await run_storage(self.store.describe,row["id"])
             if not self.waits.serves(description["definition"]):raise
-            # Over the limit, an external model's run waits too instead of staying live without an owner.
-            return await self._continue(row["id"],restored=True)
+            # Over the limit, an external model's run waits too instead of being left without an owner.
+            return await self._continue(row["id"],restored=identity)
 
     async def restore_active(self):
         """Restore durable execution intent, leaving explicitly stopped runs alone."""

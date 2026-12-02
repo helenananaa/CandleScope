@@ -469,6 +469,35 @@ def test_a_lower_limit_at_the_next_start_never_leaves_the_run_live_without_an_ow
     run(scenario)
 
 
+def test_a_created_run_that_never_started_waits_for_a_slot_at_the_next_start(profile, monkeypatch):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                with monkeypatch.context() as patch:
+                    async def never(_creation):
+                        return None
+                    patch.setattr(start.owner, "_start_committed", never)  # The app stops right after the commit.
+                    run_id = await profile.create(start, live=False)
+                    await settled(start.store, run_id, lambda row: True)
+                    async with asyncio.timeout(5):
+                        while start.owner.jobs:
+                            await asyncio.sleep(0.02)
+                assert start.store.summary(run_id)["revision"] == 1
+                builtin = (await builtin_run(start))["run_id"]
+                await settled(start.store, builtin, lambda row: row["phase"] == "LIVE")
+        async with profile.start(on=True, restore=False, capacity=1) as start:
+            original = start.store.restore_candidates
+            monkeypatch.setattr(start.store, "restore_candidates",
+                                lambda: sorted(original(), key=lambda row: row["id"] != builtin))
+            result = await start.owner.restore()
+            assert result["started"] == [builtin] and result["waiting"] == {run_id: MODEL_NOT_CONNECTED}
+            with profile.model(start):
+                await settled(start.store, run_id, lambda row: waiting_code(row) == NO_FREE_SLOT)
+                await control(start, "pause", "builtin")
+                await settled(start.store, run_id, lambda row: row["phase"] == "LIVE")
+    run(scenario)
+
+
 def test_connecting_while_the_start_is_still_deciding_is_not_lost(profile, monkeypatch):
     async def scenario():
         async with profile.start(on=True, restore=False) as start:
@@ -639,7 +668,16 @@ def test_a_preparation_whose_model_connects_while_another_is_prepared_says_what_
             start.owner.jobs["other"] = other_preparation()
             with profile.model(start):
                 await preparation(start.store, lambda row: waiting_code(row) == NO_FREE_SLOT)
+                # The user can still stop it from continuing by itself; its input stays untouched.
+                with pytest.raises(BacktestError, match="Another initialization"):
+                    await control(start, "cancel")
+                await control(start, "pause")
+                paused = start.store.creations.describe("request")
+                assert (paused["phase"], paused["error"]) == ("PAUSED", None)
                 start.owner.jobs.pop("other")
+                await asyncio.sleep(0.6)
+                assert start.store.creations.describe("request") == paused and not start.owner.waits.tasks
+                await control(start, "resume")
                 await settled(start.store, row["run_id"], lambda row: row["phase"] == "LIVE")
     run(scenario)
 
