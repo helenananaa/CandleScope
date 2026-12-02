@@ -1,0 +1,528 @@
+"""A forward run of an external model waits while its model can't be called, then continues.
+
+Real controller, financial SQLite, connection store and model client; only the public
+market transport is replaced. A restart closes every owner and opens the profile again.
+"""
+import asyncio
+from contextlib import asynccontextmanager
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from app.backtest.continuous_controller import ContinuousStrategyController
+from app.backtest.continuous_provider import ContinuousProviderFactory
+from app.backtest.continuous_results import KINDS
+from app.backtest.continuous_waits import (
+    CONNECTION_REVOKED, CONNECTIONS_OFF, MODEL_NOT_CONNECTED, NO_FREE_SLOT, waiting_code, waiting_error,
+)
+from app.backtest.errors import BacktestError
+from app.backtest.service import BacktestService
+from app.data_engine.data_manager import continuous_strategy as access_module
+from app.data_engine.data_manager.continuous_strategy import ContinuousStrategyAccess
+from tests.test_backtest_control_plane import _settings
+from tests.test_continuous_controller import creation_phase, market
+from tests.test_continuous_external import Model, editor
+from tests.test_continuous_provider import spec
+from tests.test_external_provider_contracts import manifest
+from tests.test_kline_revision_contract import storage as storage
+from tests.test_query_cache_fencing import KEY, START, STEP
+
+MARKET = {"exchange": KEY.exchange, "market_type": KEY.market_type, "symbol": KEY.symbol, "interval": KEY.interval}
+ACCOUNT = {"account_model": "SPOT_CASH_V1"}
+
+
+class Profile:
+    """One data folder across restarts, with connections on or off for each start."""
+
+    def __init__(self, tmp_path, storage, monkeypatch):
+        self.path = tmp_path
+        self.manager, self.active, self.calls = market(storage, monkeypatch, count=25)
+        self.now = [START + 10 * STEP]
+        self.connection = None
+        self.revision = None
+
+    @asynccontextmanager
+    async def start(self, *, on, restore=True, capacity=2):
+        service = BacktestService.start(_settings(self.path, BACKTEST_EXTERNAL_PROVIDER_ENABLED="1" if on else "0"), now_ms=1)
+        owner = None
+        try:
+            if on:
+                service.external.start()  # Ends every earlier client lease, as the runtime does.
+            if self.revision is None:
+                self.revision = str(service.create_strategy_revision(
+                    {"name": "model", "language": "EXTERNAL_PROVIDER", "source_text": manifest()})["revision_id"])
+                self.connection = service.external.create_forward(revision_id=self.revision, market=MARKET)
+            owner = await ContinuousStrategyController.open(
+                self.path / "continuous.db", self.manager, clock_ms=lambda: self.now[0], max_active_runs=capacity,
+                provider_factory=ContinuousProviderFactory(scratch_root=self.path, external=service.external))
+            started = SimpleNamespace(service=service, control=service.external, owner=owner, store=owner.store,
+                                      result=await owner.restore() if restore else None)
+            yield started
+        finally:
+            if owner is not None:
+                await owner.close()
+            service.shutdown()
+
+    def model(self, start):
+        return Model(start.control, self.connection)
+
+    async def create(self, start, key="request", *, mode="HISTORY_LIVE", live=True):
+        creation = await start.owner.create(
+            key, provider=editor(self.revision, self.connection["connection_id"]), execution=ACCOUNT, series=KEY,
+            mode=mode, warmup_bars=3, **({"from_ms": START} if mode == "HISTORY_LIVE" else {}))
+        if live:
+            await settled(start.store, creation["run_id"], lambda row: row["phase"] == "LIVE")
+        return creation["run_id"]
+
+
+async def settled(store, run_id, predicate):
+    """The first committed row of ``run_id`` that matches, also before it exists."""
+    async with asyncio.timeout(15):
+        while True:
+            try:
+                row = store.summary(run_id)
+            except BacktestError as failure:
+                if failure.code != "CONTINUOUS_RUN_NOT_FOUND":
+                    raise
+            else:
+                if predicate(row):
+                    return row
+            await asyncio.sleep(0.02)
+
+
+async def preparation(store, predicate, key="request"):
+    async with asyncio.timeout(15):
+        while True:
+            row = store.creations.describe(key)
+            if predicate(row):
+                return row
+            await asyncio.sleep(0.02)
+
+
+async def control(start, action, key="request"):
+    row = start.store.creations.describe(key)
+    return await start.owner.control(key, action, revision=row["revision"])
+
+
+def account(store, run_id):
+    engine = store.load(run_id)["checkpoint"]["engine"]
+    return {kind: engine["account"]["journal"] if kind == "ledger" else engine.get(kind, []) for kind in KINDS}
+
+
+@pytest.fixture
+def profile(tmp_path, storage, monkeypatch):
+    return Profile(tmp_path, storage, monkeypatch)
+
+
+def run(scenario):
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["HISTORY_LIVE", "LIVE_ONLY"])
+def test_a_run_waits_while_connections_are_off_and_then_equals_an_uninterrupted_run(
+        profile, storage, tmp_path_factory, monkeypatch, mode):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                run_id = await profile.create(start, mode=mode)
+                # A second bar proves that the checkpoint the run continues from is not its first.
+                profile.now[0] = START + 12 * STEP
+                start.owner.runtime.actors[run_id].wake.set()
+                before = await settled(start.store, run_id, lambda row: row["phase"] == "LIVE"
+                                       and row["event_time_ms"] == START + 12 * STEP - 1)
+        saved = None
+        async with profile.start(on=False) as start:
+            row = start.store.summary(run_id)
+            assert start.result["waiting"] == {run_id: CONNECTIONS_OFF} and start.result["started"] == []
+            assert (row["phase"], row["error"]) == ("PAUSED", waiting_error(CONNECTIONS_OFF))
+            assert "Markets → Settings → AI MCP" in row["error"]["message"]
+            assert (row["sequence"], row["generation"]) == (before["sequence"], before["generation"])
+            # Nothing runs for it: no stream, no slot, no model session.
+            assert not profile.active and not start.owner.runtime.actors and not start.owner.runtime.waits.watched
+            saved = start.store.load(run_id)["checkpoint"]
+        async with profile.start(on=False) as start:
+            # A second start with connections off changes nothing.
+            assert start.store.summary(run_id) == row
+        profile.now[0] = START + 20 * STEP
+        async with profile.start(on=True) as start:
+            # Connections are on, and the model program is not connected yet.
+            assert start.result["waiting"] == {run_id: MODEL_NOT_CONNECTED} and not profile.active
+            row = start.store.summary(run_id)
+            assert (row["phase"], row["error"]) == ("PAUSED", waiting_error(MODEL_NOT_CONNECTED))
+            assert start.store.load(run_id)["checkpoint"] == saved
+            with profile.model(start) as model:
+                row = await settled(start.store, run_id, lambda row: row["phase"] == "LIVE"
+                                    and row["event_time_ms"] == START + 20 * STEP - 1)
+                assert row["error"] is None and row["generation"] == before["generation"] + 1
+                # It continues from its checkpoint: the model is prepared once and no bar repeats.
+                assert [call for _id, call in model.calls].count("prepare") == 0
+                assert len([call for _id, call in model.calls if call in ("warmup", "step")]) == 8
+                assert profile.active and not start.owner.runtime.waits.watched
+                continued = account(start.store, run_id)
+                assert continued["fills"] and continued["ledger"]
+                await control(start, "cancel")
+        # The same bars, run without any restart.
+        profile.now[0] = START + 10 * STEP
+        async with profile.start(on=True) as start:
+            with profile.model(start):
+                other = await profile.create(start, "uninterrupted", mode=mode)
+                profile.now[0] = START + 12 * STEP
+                start.owner.runtime.actors[other].wake.set()
+                await settled(start.store, other, lambda row: row["event_time_ms"] == START + 12 * STEP - 1)
+                profile.now[0] = START + 20 * STEP
+                start.owner.runtime.actors[other].wake.set()
+                await settled(start.store, other, lambda row: row["event_time_ms"] == START + 20 * STEP - 1)
+                uninterrupted = account(start.store, other)
+                assert json.dumps(uninterrupted, sort_keys=True, default=str).replace(other, run_id) == json.dumps(
+                    continued, sort_keys=True, default=str)
+    run(scenario)
+
+
+def test_an_ordinary_restart_waits_for_the_model_program_instead_of_timing_out(profile):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                run_id = await profile.create(start)
+        profile.now[0] = START + 15 * STEP
+        async with profile.start(on=True) as start:
+            assert start.result["waiting"] == {run_id: MODEL_NOT_CONNECTED}
+            await asyncio.sleep(2.2)  # Longer than one model call may take.
+            assert waiting_code(start.store.summary(run_id)) == MODEL_NOT_CONNECTED
+            with profile.model(start):
+                await settled(start.store, run_id, lambda row: row["phase"] == "LIVE"
+                              and row["event_time_ms"] == START + 15 * STEP - 1)
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                # A model program that is already connected starts its run at once.
+                assert (await start.owner.restore())["started"] == [run_id]
+                await settled(start.store, run_id, lambda row: row["phase"] == "LIVE")
+    run(scenario)
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_pause_while_waiting_is_the_users_own_pause(profile, on):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                run_id = await profile.create(start)
+        async with profile.start(on=on) as start:
+            assert waiting_code(start.store.summary(run_id)) == (MODEL_NOT_CONNECTED if on else CONNECTIONS_OFF)
+            await control(start, "pause")
+            row = start.store.summary(run_id)
+            assert (row["phase"], row["error"]) == ("PAUSED", None) and not start.owner.runtime.waits.watched
+            await control(start, "pause")  # Already the user's own pause.
+            assert start.store.summary(run_id) == row
+        async with profile.start(on=True) as start:
+            assert start.result["started"] == [] and start.result["waiting"] == {}
+            with profile.model(start):
+                await asyncio.sleep(0.3)
+                assert start.store.summary(run_id) == row
+                await control(start, "resume")
+                await settled(start.store, run_id, lambda row: row["phase"] == "LIVE")
+    run(scenario)
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_cancel_while_waiting_ends_the_run(profile, on):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                run_id = await profile.create(start)
+                saved = account(start.store, run_id)
+        async with profile.start(on=on) as start:
+            await control(start, "cancel")
+            row = start.store.summary(run_id)
+            assert row["phase"] == "CANCELLED" and not start.owner.runtime.waits.watched
+        async with profile.start(on=True) as start:
+            with profile.model(start):
+                await asyncio.sleep(0.3)
+                assert start.store.summary(run_id) == row and account(start.store, run_id) == saved
+                assert start.result["started"] == [] and start.result["waiting"] == {}
+    run(scenario)
+
+
+def test_resume_and_retry_wait_too_while_the_model_cannot_be_called(profile):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                run_id = await profile.create(start)
+            # The model program is gone in the middle of the run: that is still a failure.
+            profile.now[0] = START + 12 * STEP
+            start.owner.runtime.actors[run_id].wake.set()
+            failed = await settled(start.store, run_id, lambda row: row["phase"] == "FAILED")
+            assert failed["error"]["code"] == "PROVIDER_TIMEOUT"
+        async with profile.start(on=False) as start:
+            assert start.store.summary(run_id) == failed and start.result["waiting"] == {}
+            await control(start, "retry")
+            assert start.store.summary(run_id)["error"] == waiting_error(CONNECTIONS_OFF)
+            await control(start, "resume")
+            assert start.store.summary(run_id)["error"] == waiting_error(CONNECTIONS_OFF)
+        async with profile.start(on=True) as start:
+            await control(start, "resume")
+            assert start.store.summary(run_id)["error"] == waiting_error(MODEL_NOT_CONNECTED)
+            with profile.model(start):
+                await settled(start.store, run_id, lambda row: row["phase"] == "LIVE"
+                              and row["event_time_ms"] == START + 12 * STEP - 1)
+    run(scenario)
+
+
+def test_revoking_a_connection_cancels_its_runs_and_they_never_wait(profile):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                run_id = await profile.create(start)
+            start.service.revoke_external_connection(profile.connection["connection_id"])
+            assert await start.owner.cancel_external(profile.connection["connection_id"]) == [run_id]
+            row = start.store.summary(run_id)
+            assert row["phase"] == "CANCELLED"
+        for on in (False, True):
+            async with profile.start(on=on) as start:
+                assert start.store.summary(run_id) == row
+                assert start.result["waiting"] == {} and start.result["cancelled"] == []
+    run(scenario)
+
+
+def test_revoking_a_connection_cancels_the_run_that_waits_for_its_model(profile):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                run_id = await profile.create(start)
+        async with profile.start(on=True) as start:
+            assert waiting_code(start.store.summary(run_id)) == MODEL_NOT_CONNECTED
+            start.service.revoke_external_connection(profile.connection["connection_id"])
+            assert await start.owner.cancel_external(profile.connection["connection_id"]) == [run_id]
+            assert start.store.summary(run_id)["phase"] == "CANCELLED" and not start.owner.runtime.waits.watched
+    run(scenario)
+
+
+@pytest.mark.parametrize("off_between", [False, True])
+def test_a_revocation_cut_off_before_it_cancelled_the_run_is_finished_at_the_next_start(profile, off_between):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                run_id = await profile.create(start)
+            start.control.revoke(profile.connection["connection_id"])  # The app stops before its runs are cancelled.
+        if off_between:
+            async with profile.start(on=False) as start:
+                # The connection store stays closed while connections are off.
+                assert waiting_code(start.store.summary(run_id)) == CONNECTIONS_OFF
+        async with profile.start(on=True) as start:
+            row = start.store.summary(run_id)
+            assert start.result["cancelled"] == [run_id] and not profile.active
+            assert (row["phase"], row["error"]) == ("CANCELLED", waiting_error(CONNECTION_REVOKED))
+    run(scenario)
+
+
+def test_a_run_whose_connection_is_unknown_fails_by_name_and_is_not_cancelled(profile):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                run_id = await profile.create(start)
+        async with profile.start(on=False) as start:
+            assert waiting_code(start.store.summary(run_id)) == CONNECTIONS_OFF
+        for name in ("connections.sqlite3", "connections.sqlite3-wal", "connections.sqlite3-shm"):
+            (profile.path / "external-providers" / name).unlink(missing_ok=True)
+        async with profile.start(on=True) as start:
+            row = await settled(start.store, run_id, lambda row: row["phase"] == "FAILED")
+            assert "external connection is unavailable" in row["error"]["message"]
+    run(scenario)
+
+
+def test_a_waiting_run_takes_no_slot_and_never_displaces_a_running_one(profile):
+    async def scenario():
+        async with profile.start(on=True, restore=False, capacity=1) as start:
+            with profile.model(start):
+                run_id = await profile.create(start)
+        async with profile.start(on=False, capacity=1) as start:
+            assert waiting_code(start.store.summary(run_id)) == CONNECTIONS_OFF
+            creation = await start.owner.create("builtin", provider=spec(), execution=ACCOUNT, series=KEY,
+                                                mode="HISTORY_LIVE", from_ms=START)
+            await settled(start.store, creation["run_id"], lambda row: row["phase"] == "LIVE")
+        async with profile.start(on=True, capacity=1) as start:
+            assert start.result["started"] == [creation["run_id"]]
+            with profile.model(start):
+                row = await settled(start.store, run_id, lambda row: waiting_code(row) == NO_FREE_SLOT)
+                assert row["error"] == waiting_error(NO_FREE_SLOT)
+                assert set(start.owner.runtime.actors) == {creation["run_id"]}
+                # It continues when the other run stops.
+                await control(start, "pause", "builtin")
+                await settled(start.store, run_id, lambda row: row["phase"] == "LIVE")
+                assert not start.owner.runtime.waits.slots
+    run(scenario)
+
+
+def test_connecting_while_the_start_is_still_deciding_is_not_lost(profile, monkeypatch):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                run_id = await profile.create(start)
+        async with profile.start(on=True, restore=False) as start:
+            factory = start.owner.runtime.provider_factory
+            original = factory.waiting
+            models = []
+
+            def waiting(definition):
+                code = original(definition)
+                if not models:
+                    # The model connects after the reason was read and before it is committed.
+                    models.append(profile.model(start).__enter__())
+                return code
+
+            monkeypatch.setattr(factory, "waiting", waiting)
+            try:
+                await start.owner.restore()
+                await settled(start.store, run_id, lambda row: row["phase"] == "LIVE")
+            finally:
+                models[0].__exit__(None, None, None)
+    run(scenario)
+
+
+def test_a_connection_during_the_users_pause_does_not_restart_the_run(profile, monkeypatch):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                run_id = await profile.create(start)
+        async with profile.start(on=True) as start:
+            runtime = start.owner.runtime
+            original = runtime._pause
+            models = []
+
+            async def pause(value):
+                models.append(profile.model(start).__enter__())  # Connects while the pause is applied.
+                await asyncio.sleep(0.1)
+                assert not runtime.starts and not runtime.actors
+                return await original(value)
+
+            monkeypatch.setattr(runtime, "_pause", pause)
+            try:
+                await control(start, "pause")
+                await asyncio.sleep(0.3)
+                row = start.store.summary(run_id)
+                assert (row["phase"], row["error"]) == ("PAUSED", None) and not runtime.actors
+            finally:
+                models[0].__exit__(None, None, None)
+    run(scenario)
+
+
+def test_a_failed_pause_leaves_the_run_waiting_for_its_model(profile, monkeypatch):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                run_id = await profile.create(start)
+        async with profile.start(on=True) as start:
+            models = []
+
+            async def pause(_run_id):
+                models.append(profile.model(start).__enter__())
+                await asyncio.sleep(0.1)
+                raise BacktestError("CONTINUOUS_COMMIT_CONFLICT", "changed")
+
+            monkeypatch.setattr(start.owner.runtime, "_pause", pause)
+            try:
+                with pytest.raises(BacktestError, match="changed"):
+                    await control(start, "pause")
+                await settled(start.store, run_id, lambda row: row["phase"] == "LIVE")
+            finally:
+                models[0].__exit__(None, None, None)
+    run(scenario)
+
+
+async def prepared_request(profile, start, monkeypatch):
+    """A creation that is reserved and not prepared when the app stops."""
+    from app.backtest import continuous_controller as module
+
+    async def stop_before_source(self):
+        self.request_stop()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module._Preparation, "subscribe", stop_before_source)
+        await profile.create(start, live=False)
+        async with asyncio.timeout(5):
+            while start.owner.jobs:
+                await asyncio.sleep(0.02)
+    return start.store.creations.describe("request")
+
+
+def test_a_run_still_preparing_waits_and_continues_too(profile, monkeypatch):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                row = await prepared_request(profile, start, monkeypatch)
+                assert row["phase"] == "REQUESTED"
+        async with profile.start(on=False) as start:
+            assert start.result["waiting"] == {row["run_id"]: CONNECTIONS_OFF} and start.result["preparing"] == []
+            waiting = start.store.creations.describe("request")
+            assert (waiting["phase"], waiting["error"]) == ("PAUSED", waiting_error(CONNECTIONS_OFF))
+            assert not start.owner.jobs and not profile.active
+            # Its view ends instead of waiting for a preparation that does not run.
+            assert (await start.owner.wait_initial("request"))["run"] is None
+        async with profile.start(on=True) as start:
+            waiting = await preparation(start.store, lambda row: waiting_code(row) == MODEL_NOT_CONNECTED)
+            assert not start.owner.jobs
+            with profile.model(start):
+                await settled(start.store, row["run_id"], lambda row: row["phase"] == "LIVE"
+                              and row["event_time_ms"] == START + 10 * STEP - 1)
+                assert start.store.creations.describe("request")["phase"] == "COMMITTED"
+    run(scenario)
+
+
+@pytest.mark.parametrize("action", ["pause", "cancel"])
+def test_pause_and_cancel_of_a_waiting_preparation(profile, monkeypatch, action):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                await prepared_request(profile, start, monkeypatch)
+        async with profile.start(on=True) as start:
+            assert waiting_code(start.store.creations.describe("request")) == MODEL_NOT_CONNECTED
+            await control(start, action)
+            row = start.store.creations.describe("request")
+            assert row["phase"] == {"pause": "PAUSED", "cancel": "CANCELLED"}[action] and waiting_code(row) is None
+            with profile.model(start):
+                await asyncio.sleep(0.5)
+                assert start.store.creations.describe("request") == row and not start.owner.jobs
+    run(scenario)
+
+
+def test_a_waiting_preparation_of_a_revoked_connection_fails(profile, monkeypatch):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                await prepared_request(profile, start, monkeypatch)
+        async with profile.start(on=True) as start:
+            assert waiting_code(start.store.creations.describe("request")) == MODEL_NOT_CONNECTED
+            start.service.revoke_external_connection(profile.connection["connection_id"])
+            await start.owner.cancel_external(profile.connection["connection_id"])
+            row = await creation_phase(start.owner, "FAILED")
+            assert "external connection is unavailable" in row["error"]["message"]
+    run(scenario)
+
+
+def test_views_show_the_reason_also_before_the_history_is_done(profile, monkeypatch):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                run_id = await profile.create(start)
+        # The app stopped while the run was still calculating its history.
+        async with profile.start(on=False, restore=False) as start:
+            with start.store._transaction():
+                start.store.db.execute("UPDATE creation_requests SET cutoff_ms=cutoff_ms+?", (STEP,))
+            await start.owner.restore()
+            owner = SimpleNamespace(continuous=start.owner, _closed=False, max_subscriptions=4, _subscriptions=set(),
+                                    heartbeat_seconds=1, service=start.service)
+            access = ContinuousStrategyAccess(owner)
+            try:
+                initial = await access.initial(run_id)
+                assert initial["initial_result_ready"] is False
+                assert initial["result"]["run"]["error"] == waiting_error(CONNECTIONS_OFF)
+                status = await access.status(run_id)
+                assert (status["run"]["phase"], status["run"]["error"]) == ("PAUSED", waiting_error(CONNECTIONS_OFF))
+                view = await access.subscribe(run_id)
+                packet = view.first
+                assert packet["type"] == "snapshot" and packet["run"]["error"] == waiting_error(CONNECTIONS_OFF)
+                view.close()
+            finally:
+                owner.continuous = None
+                await access.shutdown()
+    assert access_module.waiting_code is waiting_code
+    run(scenario)

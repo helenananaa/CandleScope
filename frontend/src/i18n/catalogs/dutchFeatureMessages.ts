@@ -686,6 +686,10 @@ export const continuousDutch: Record<keyof typeof continuousEnglish, string> = {
   "continuous.side": "Kant",
   "continuous.quantity": "Hoeveelheid",
   "continuous.price": "Prijs",
+  "continuous.waitingOff": "{reason} Deze run wacht. Zet ze aan en start CandleScope opnieuw; de run gaat vanzelf verder zodra het modelprogramma verbinding maakt.",
+  "continuous.waitingModel": "Deze run wacht tot het modelprogramma verbinding maakt. Daarna gaat hij vanzelf verder.",
+  "continuous.waitingSlot": "Deze run wacht: het maximale aantal gelijktijdige forward-runs is bereikt. Hij gaat vanzelf verder als een andere stopt.",
+  "continuous.connectionRevoked": "De verbinding van het model is ingetrokken, dus deze run is geannuleerd.",
   "continuous.phase": "Runstatus: {phase}",
   "continuous.pending": "Er wacht een opgeslagen aanmaakverzoek. Herstel het voordat je een andere run initialiseert.",
 };

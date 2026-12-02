@@ -686,6 +686,10 @@ export const continuousItalian: Record<keyof typeof continuousEnglish, string> =
   "continuous.side": "Lato",
   "continuous.quantity": "Quantità",
   "continuous.price": "Prezzo",
+  "continuous.waitingOff": "{reason} Questa esecuzione è in attesa. Attivale e riavvia CandleScope; l’esecuzione riprende da sola quando il programma del modello si connette.",
+  "continuous.waitingModel": "Questa esecuzione attende che il programma del modello si connetta. Poi riprende da sola.",
+  "continuous.waitingSlot": "Questa esecuzione è in attesa: è stato raggiunto il limite di esecuzioni prospettiche simultanee. Riprende da sola quando un’altra si ferma.",
+  "continuous.connectionRevoked": "La connessione del modello è stata revocata, quindi questa esecuzione è stata annullata.",
   "continuous.phase": "Stato dell’esecuzione: {phase}",
   "continuous.pending": "Una richiesta di creazione salvata è in sospeso. Recuperala prima di inizializzare un’altra esecuzione.",
 };

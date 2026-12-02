@@ -7,6 +7,7 @@ from functools import partial
 import json
 import time
 
+from app.backtest.continuous_waits import waiting_code
 from app.backtest.errors import BacktestError
 from app.core import config
 from app.core.async_cleanup import finish_cleanup
@@ -396,7 +397,9 @@ class ContinuousStrategySubscription:
         if self.cursor is None and creation is not None:
             head=await self.access._read_result(self.run_id)
             if (head["run"]["event_time_ms"]<creation["cutoff_ms"]
-                    and head["run"]["phase"] in {"PAUSED","CATCHING_UP","LIVE"}):
+                    and head["run"]["phase"] in {"PAUSED","CATCHING_UP","LIVE"}
+                    # A waiting run publishes its reason instead of looking like one that initializes.
+                    and waiting_code(head["run"]) is None):
                 if head["identity"]==self.last_initializing:return None
                 self.last_initializing=dict(head["identity"])
                 return {"schema":SCHEMA,"type":"initializing","profile":profile,"terminal":False,

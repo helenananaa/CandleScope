@@ -686,6 +686,10 @@ export const continuousGerman: Record<keyof typeof continuousEnglish, string> = 
   "continuous.side": "Seite",
   "continuous.quantity": "Menge",
   "continuous.price": "Preis",
+  "continuous.waitingOff": "{reason} Dieser Lauf wartet. Schalten Sie sie ein und starten Sie CandleScope neu; der Lauf geht von selbst weiter, sobald sich das Modellprogramm verbindet.",
+  "continuous.waitingModel": "Dieser Lauf wartet, bis sich das Modellprogramm verbindet. Danach geht er von selbst weiter.",
+  "continuous.waitingSlot": "Dieser Lauf wartet: Die Höchstzahl gleichzeitiger Vorwärtsläufe ist erreicht. Er geht von selbst weiter, wenn ein anderer stoppt.",
+  "continuous.connectionRevoked": "Die Verbindung des Modells wurde widerrufen, deshalb wurde dieser Lauf abgebrochen.",
   "continuous.phase": "Laufstatus: {phase}",
   "continuous.pending": "Eine gespeicherte Erstellungsanfrage steht aus. Stellen Sie sie wieder her, bevor Sie einen weiteren Lauf initialisieren.",
 };

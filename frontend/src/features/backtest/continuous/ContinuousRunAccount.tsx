@@ -5,6 +5,7 @@ import type { ContinuousObservation, ContinuousStrategyDataManager } from "../..
 import { sameCommit } from "./continuousView.js";
 import { repairProgress } from "./continuousRepairView.js";
 import ContinuousAccountView from "./ContinuousAccountView.js";
+import { forwardRunNotice } from "./forwardRunNotice.js";
 import { readContinuousAccountRows } from "./continuousAccountRows.js";
 
 const phases = { REQUESTED: "repair.preparing", PREPARING: "repair.preparing", READY: "repair.ready",
@@ -32,6 +33,7 @@ export default function ContinuousRunAccount({ manager, runId }: { manager: Cont
   const view = observation?.result?.identity.id === runId ? observation.result : null;
   const repair = observation?.repair?.run_id === runId ? observation.repair : null;
   const progress = repair ? repairProgress(repair) : null;
+  const notice = forwardRunNotice(view?.run);
   const repairStatus = repair?.phase === "COMMITTED" && view?.stale
     ? sameCommit(repair.base_identity, view.identity) ? "repair.updatingView" : "repair.revisedAgain"
     : repair ? phases[repair.phase] : "repair.preparing";
@@ -41,6 +43,7 @@ export default function ContinuousRunAccount({ manager, runId }: { manager: Cont
     {observation && <p role="status">{t(connections[observation.connection])}</p>}
     {view && observation && <>
       <p>{t("reader.identity", { id: view.identity.id })} · {t("continuous.phase", { phase: view.run.phase })}</p>
+      {notice && <p role="status" data-forward-run-notice>{notice}</p>}
       {!observation.initialReady && <p role="status">{t("reader.partial")}</p>}
       {view.stale && <p role="alert">{t("continuous.stale")}</p>}
       {repair && <section className="continuous-repair" aria-label={t("repair.title")} data-continuous-repair-phase={repair.phase}>

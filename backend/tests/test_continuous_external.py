@@ -323,7 +323,8 @@ def test_repair_revocation_and_trace_for_forward_runs(host_service, tmp_path):
             current = store.summary(run_id)
             return store.stop(run_id, generation=current["generation"], revision=current["revision"], phase="CANCELLED")
 
-        controller = SimpleNamespace(_ready=lambda: None, store=store, runtime=SimpleNamespace(cancel=cancel))
+        controller = SimpleNamespace(_ready=lambda: None, store=store, runtime=SimpleNamespace(cancel=cancel),
+                                     waits=SimpleNamespace(watched={}))
         revoked = ExternalProviderAccess(lambda: service, None, forward_runs=SimpleNamespace(
             require=store.summary, cancel_connection=cancel_connection)).revoke(connection["connection_id"])
         assert revoked == {"connection_id": connection["connection_id"], "revoked": True,

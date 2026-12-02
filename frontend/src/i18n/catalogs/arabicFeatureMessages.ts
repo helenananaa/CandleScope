@@ -686,6 +686,10 @@ export const continuousArabic: Record<keyof typeof continuousEnglish, string> = 
   "continuous.side": "الجانب",
   "continuous.quantity": "الكمية",
   "continuous.price": "السعر",
+  "continuous.waitingOff": "{reason} عملية التشغيل هذه في الانتظار. شغّل الاتصالات ثم أعد تشغيل CandleScope، وستُستأنف تلقائيًا عند اتصال برنامج النموذج.",
+  "continuous.waitingModel": "عملية التشغيل هذه تنتظر اتصال برنامج النموذج، ثم تُستأنف تلقائيًا.",
+  "continuous.waitingSlot": "عملية التشغيل هذه في الانتظار: بلغ عدد عمليات التشغيل الأمامية المتزامنة الحد الأقصى. ستُستأنف تلقائيًا عند توقف عملية أخرى.",
+  "continuous.connectionRevoked": "أُبطل اتصال النموذج، لذلك أُلغيت عملية التشغيل هذه.",
   "continuous.phase": "حالة التشغيل: {phase}",
   "continuous.pending": "طلب إنشاء محفوظ معلّق. استعده قبل بدء تشغيل آخر.",
 };

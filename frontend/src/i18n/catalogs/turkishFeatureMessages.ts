@@ -686,6 +686,10 @@ export const continuousTurkish: Record<keyof typeof continuousEnglish, string> =
   "continuous.side": "Yön",
   "continuous.quantity": "Miktar",
   "continuous.price": "Fiyat",
+  "continuous.waitingOff": "{reason} Bu çalıştırma bekliyor. Bağlantıları açıp CandleScope'u yeniden başlatın; model programı bağlanınca çalıştırma kendiliğinden sürer.",
+  "continuous.waitingModel": "Bu çalıştırma, model programının bağlanmasını bekliyor. Ardından kendiliğinden sürer.",
+  "continuous.waitingSlot": "Bu çalıştırma bekliyor: aynı anda yapılabilecek ileri çalıştırma sınırına ulaşıldı. Bir başkası durunca kendiliğinden sürer.",
+  "continuous.connectionRevoked": "Modelin bağlantısı iptal edildiği için bu çalıştırma da iptal edildi.",
   "continuous.phase": "Çalıştırma durumu: {phase}",
   "continuous.pending": "Kayıtlı bir oluşturma isteği bekliyor. Başka bir çalıştırma başlatmadan önce onu kurtarın.",
 };

@@ -686,6 +686,10 @@ export const continuousPolish: Record<keyof typeof continuousEnglish, string> = 
   "continuous.side": "Strona",
   "continuous.quantity": "Ilość",
   "continuous.price": "Cena",
+  "continuous.waitingOff": "{reason} Ten przebieg czeka. Włącz je i uruchom CandleScope ponownie; przebieg ruszy dalej sam, gdy program z modelem się połączy.",
+  "continuous.waitingModel": "Ten przebieg czeka na połączenie programu z modelem. Potem ruszy dalej sam.",
+  "continuous.waitingSlot": "Ten przebieg czeka: osiągnięto limit jednoczesnych przebiegów forward. Ruszy dalej sam, gdy inny się zatrzyma.",
+  "continuous.connectionRevoked": "Połączenie modelu unieważniono, więc ten przebieg anulowano.",
   "continuous.phase": "Stan przebiegu: {phase}",
   "continuous.pending": "Zapisane żądanie utworzenia oczekuje. Odzyskaj je przed zainicjowaniem kolejnego przebiegu.",
 };

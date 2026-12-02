@@ -155,7 +155,10 @@ export class ContinuousStrategyDataManager {
       return true;
     }
     if (packet.type === "preparation" || packet.type === "initializing") {
-      this.publish(entry, { creation: packet.creation ?? entry.state.creation, initialReady: false, connection: "connected", error: null });
+      // The account shown is an earlier commit; its run goes on, so a reason it waited for is over.
+      const shown = entry.state.result, run = packet.run;
+      const result = shown && run ? { ...shown, run: { ...shown.run, phase: run.phase, error: run.error ?? null } } : shown;
+      this.publish(entry, { result, creation: packet.creation ?? entry.state.creation, initialReady: false, connection: "connected", error: null });
       return true;
     }
     throw new StrategyRunStreamError("PROTOCOL_UNSUPPORTED", "Unexpected continuous strategy event");

@@ -7,6 +7,7 @@ App lifecycle/control wiring and public creation are separate from this owner.
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from functools import partial
 import logging
 import threading
@@ -19,6 +20,7 @@ from app.data_engine.series_identity import KlineSeriesIdentity
 from .continuous_bar_host import ContinuousBarHost,ContinuousExecutionStopping
 from .continuous_bar_source import ContinuousMarketBarSource
 from .continuous_source_identity import affects_protected_prefix
+from .continuous_waits import CONNECTIONS_OFF,CONNECTION_REVOKED,MODEL_CODES,NO_FREE_SLOT,waiting_code,waiting_error
 from .errors import BacktestError
 
 logger=logging.getLogger(__name__)
@@ -248,6 +250,96 @@ class _Actor:
                 raise  # Retain this actor/lease for an explicit cleanup retry.
             else:
                 if self.owner.actors.get(self.run_id) is self:self.owner.actors.pop(self.run_id)
+                for waits in self.owner.slot_waits:waits.slot_freed()
+
+
+class ModelWaits:
+    """Wakes what waits for its external model program or a slot, at most one continuation each.
+
+    Everything here runs on the owner's event loop. A model program's connection is
+    reported from any thread and only wakes; the continuation reads the committed state.
+    """
+    def __init__(self,factory,continue_one):
+        self.factory,self.continue_one=factory,continue_one
+        self.watched={}
+        self.slots=set()
+        self.tasks={}
+        self.held={}
+        self.closed=False
+
+    async def reason(self,definition):
+        """Why the model can't be called now; None when starting decides."""
+        waiting=getattr(self.factory,"waiting",None)
+        if waiting is None:return None
+        try:return await run_storage(waiting,definition)
+        except Exception:
+            # The start itself then reports what is wrong.
+            logger.exception("Could not read what an external model's run waits for")
+            return None
+
+    def watch(self,key,definition):
+        """Register before reading the reason, so a connection in between still wakes."""
+        listen=getattr(self.factory,"listen",None)
+        if self.closed or key in self.watched or listen is None:return
+        loop=asyncio.get_running_loop()
+        try:release=listen(definition,lambda:loop.call_soon_threadsafe(self.wake,key))
+        except Exception:
+            logger.exception("Could not watch an external model's connection")
+            return
+        if release is not None:self.watched[key]=release
+
+    def wait_for_slot(self,key):
+        if not self.closed:self.slots.add(key)
+
+    def slot_freed(self):
+        for key in tuple(self.slots):self.wake(key)
+
+    def waits(self,key):
+        return key in self.watched or key in self.slots
+
+    def forget(self,key):
+        self.slots.discard(key)
+        release=self.watched.pop(key,None)
+        if release is not None:release()
+
+    @contextmanager
+    def hold(self,key):
+        """No continuation starts while the user's own control of ``key`` is applied."""
+        self.held[key]=self.held.get(key,0)+1
+        try:yield
+        finally:
+            self.held[key]-=1
+            if not self.held[key]:
+                self.held.pop(key)
+                if self.waits(key):self.wake(key)
+
+    def wake(self,key):
+        if self.closed or key in self.held:return
+        running=self.tasks.get(key)
+        if running is not None:
+            # It may have read the old state: look once more after it.
+            running.add_done_callback(lambda _done:self.wake(key) if self.waits(key) else None)
+            return
+        task=self.tasks[key]=asyncio.create_task(self._continue(key))
+        def done(value):
+            if self.tasks.get(key) is value:self.tasks.pop(key)
+        task.add_done_callback(done)
+
+    async def _continue(self,key):
+        try:await self.continue_one(key)
+        except Exception:
+            if not self.closed:logger.exception("Could not continue a waiting forward run")
+
+    async def settled(self,key):
+        task=self.tasks.get(key)
+        if task is not None:await asyncio.gather(asyncio.shield(task),return_exceptions=True)
+
+    def request_stop(self):
+        self.closed=True
+        for key in (*self.watched,*self.slots):self.forget(key)
+
+    async def drain(self):
+        await asyncio.gather(*tuple(self.tasks.values()),return_exceptions=True)
 
 
 class ContinuousStrategyRuntime:
@@ -259,6 +351,8 @@ class ContinuousStrategyRuntime:
         self.closed=False
         self.actors={}
         self.starts={}
+        self.waits=ModelWaits(provider_factory,self._continue)
+        self.slot_waits=[self.waits]  # The controller's waiting preparations join.
         self.last_failures={}
         self._failure_lock=threading.Lock()
 
@@ -296,6 +390,10 @@ class ContinuousStrategyRuntime:
             if phase not in {"PAUSED","CATCHING_UP","LIVE"} and not (phase=="FAILED" and retry_failed is True):
                 raise BacktestError("CONTINUOUS_NOT_READY","Run requires explicit failure or repair resolution")
             if self.closed:raise ContinuousExecutionStopping()
+            # Before any stream or slot: a run whose model can't be called doesn't start.
+            held=await self._held(description,retry_failed=retry_failed)
+            if held is not None:return held
+            if self.closed:raise ContinuousExecutionStopping()
             actor=_Actor(self,run_id,description["definition"],retry_failed=retry_failed)
             self.actors[run_id]=actor
             await actor.setup()
@@ -314,8 +412,61 @@ class ContinuousStrategyRuntime:
         finally:
             self.starts.pop(run_id,None)
 
+    async def _held(self,description,*,retry_failed=False):
+        """The row of a run that doesn't start now: its model can't be called, or never again."""
+        row,definition=description["run"],description["definition"]
+        run_id=row["id"]
+        self.waits.watch(run_id,definition)
+        try:
+            code=await self.waits.reason(definition)
+            if code in MODEL_CODES:
+                row=await run_storage(partial(self.store.wait,run_id,generation=row["generation"],
+                    revision=row["revision"],code=code,retry_failed=retry_failed))
+                # Connections stay off until the next start: there is nothing to watch.
+                if code==CONNECTIONS_OFF:self.waits.forget(run_id)
+                return row
+            self.waits.forget(run_id)
+            if code==CONNECTION_REVOKED:
+                # A revocation cut off before it cancelled this run is finished here.
+                return await run_storage(partial(self.store.stop,run_id,generation=row["generation"],
+                    revision=row["revision"],phase="CANCELLED",error=waiting_error(code)))
+            return None
+        except BaseException:
+            self.waits.forget(run_id)
+            raise
+
+    async def _continue(self,run_id):
+        """Start a waiting run again, or record why it still waits."""
+        if run_id in self.starts:await asyncio.gather(asyncio.shield(self.starts[run_id]),return_exceptions=True)
+        description=await run_storage(self.store.describe,run_id)
+        row=description["run"]
+        if waiting_code(row) is None:
+            if run_id not in self.starts:self.waits.forget(run_id)
+            return row
+        try:
+            held=await self._held(description)
+            if held is not None:return held
+            if self.closed or run_id in self.waits.held:return row
+            return await self.start_existing(run_id,expected_identity=(row["generation"],row["revision"]))
+        except Exception as failure:
+            current=await run_storage(self.store.summary,run_id)
+            # Shutdown keeps the wait; a newer commit already decided this run.
+            if (self.closed or isinstance(failure,ContinuousExecutionStopping)
+                    or (current["generation"],current["revision"])!=(row["generation"],row["revision"])):return current
+            self.record_failure(run_id,failure)
+            identity={"generation":row["generation"],"revision":row["revision"]}
+            if getattr(failure,"code",None)=="BUDGET_EXCEEDED":
+                self.waits.wait_for_slot(run_id)  # Before the commit: a slot freed meanwhile still wakes.
+                return await run_storage(partial(self.store.wait,run_id,**identity,code=NO_FREE_SLOT))
+            return await run_storage(partial(self.store.stop,run_id,**identity,phase="FAILED",
+                error={"code":str(getattr(failure,"code","CONTINUOUS_START_FAILED"))[:64],"message":str(failure)[:256]}))
+
     async def pause(self,run_id):
+        with self.waits.hold(run_id):return await self._pause(run_id)
+
+    async def _pause(self,run_id):
         if self.closed:raise BacktestError("CONTINUOUS_NOT_READY","Continuous runtime is closed")
+        await self.waits.settled(run_id)
         if run_id in self.starts:await asyncio.shield(self.starts[run_id])
         actor=self.actors.get(run_id)
         if actor is not None:
@@ -323,35 +474,52 @@ class ContinuousStrategyRuntime:
             await finish_cleanup(asyncio.shield(actor.task))
         row=await run_storage(self.store.summary,run_id)
         if row["phase"]=="REPAIR_REQUIRED":return row
-        if row["phase"]=="PAUSED" and not await run_storage(self.store.creations.initial_start_pending,run_id):return row
-        return await run_storage(self.store.stop,run_id,generation=row["generation"],revision=row["revision"])
+        if (row["phase"]=="PAUSED" and waiting_code(row) is None
+                and not await run_storage(self.store.creations.initial_start_pending,run_id)):return row
+        # A waiting run becomes the user's own pause: it no longer continues by itself.
+        row=await run_storage(self.store.stop,run_id,generation=row["generation"],revision=row["revision"])
+        self.waits.forget(run_id)
+        return row
 
     async def restore_active(self):
         """Restore durable execution intent, leaving explicitly stopped runs alone."""
         if self.closed:raise BacktestError("CONTINUOUS_NOT_READY","Continuous runtime is closed")
-        result={"started":[],"not_admitted":{}}
+        result={"started":[],"not_admitted":{},"waiting":{},"cancelled":[]}
         for row in await run_storage(self.store.restore_candidates):
             try:
-                await self.start_existing(row["id"],expected_identity=(row["generation"],row["revision"]))
-                result["started"].append(row["id"])
+                current=await (self._continue(row["id"]) if waiting_code(row) is not None else
+                    self.start_existing(row["id"],expected_identity=(row["generation"],row["revision"])))
+                code=waiting_code(current)
+                if row["id"] in self.actors:result["started"].append(row["id"])
+                elif code is not None:result["waiting"][row["id"]]=code
+                elif current["phase"]=="CANCELLED":result["cancelled"].append(row["id"])
+                elif current["phase"]=="FAILED":result["not_admitted"][row["id"]]=current["error"]
+                else:result["started"].append(row["id"])
             except BacktestError as failure:
                 result["not_admitted"][row["id"]]={"code":failure.code,"message":str(failure)[:256]}
         return result
 
     async def cancel(self,run_id):
         """Explicit terminal stop preserves every committed financial result."""
+        with self.waits.hold(run_id):return await self._cancel(run_id)
+
+    async def _cancel(self,run_id):
         if self.closed:raise BacktestError("CONTINUOUS_NOT_READY","Continuous runtime is closed")
+        await self.waits.settled(run_id)
         if run_id in self.starts:await asyncio.shield(self.starts[run_id])
         actor=self.actors.get(run_id)
         if actor is not None:
             actor.request_stop()
             await finish_cleanup(asyncio.shield(actor.task))
         row=await run_storage(self.store.summary,run_id)
-        if row["phase"]=="CANCELLED":return row
-        return await run_storage(self.store.stop,run_id,generation=row["generation"],revision=row["revision"],phase="CANCELLED")
+        if row["phase"]!="CANCELLED":
+            row=await run_storage(self.store.stop,run_id,generation=row["generation"],revision=row["revision"],phase="CANCELLED")
+        self.waits.forget(run_id)
+        return row
 
     def _request_shutdown(self):
         self.closed=True
+        self.waits.request_stop()
         for actor in tuple(self.actors.values()):actor.request_stop()
         for task in tuple(self.starts.values()):task.cancel()
 
@@ -359,6 +527,7 @@ class ContinuousStrategyRuntime:
         self._request_shutdown()
         async def drain():
             await asyncio.gather(*tuple(self.starts.values()),return_exceptions=True)
+            await self.waits.drain()
             errors=[]
             for actor in tuple(self.actors.values()):
                 if self.actors.get(actor.run_id) is not actor:continue
@@ -386,4 +555,4 @@ class ContinuousStrategyRuntime:
     def diagnostics(self):
         with self._failure_lock:
             return {"closed":self.closed,"active":len(self.actors),"starting":len(self.starts),
-                "capacity":self.max_active_runs,"failures":dict(self.last_failures)}
+                "waiting":len(self.waits.watched),"capacity":self.max_active_runs,"failures":dict(self.last_failures)}
