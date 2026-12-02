@@ -7,6 +7,7 @@ import json
 import shutil
 import socket
 import uuid
+import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -843,6 +844,13 @@ def test_startup_cleanup_keeps_what_is_not_the_package(tmp_path):
         for _ in range(2)
     )
     (ambiguous / "two.txt").unlink()
+    # The same files in another archive do not make that build ambiguous.
+    repacked = tmp_path / "repacked.cspkg"
+    with zipfile.ZipFile(store._archive(builds[1].sha256)) as source:
+        with zipfile.ZipFile(repacked, "w") as target:
+            for name in reversed(source.namelist()):
+                target.writestr(zipfile.ZipInfo(name), source.read(name))
+    assert store.stage(repacked).sha256 != builds[1].sha256
     for item in (old, damaged):
         store.uninstall(
             item.manifest.id, expected_revision=store.snapshot()["revision"]

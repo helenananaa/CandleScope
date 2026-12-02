@@ -659,11 +659,12 @@ class PackageStore:
             return []
         with manifest.open("rb") as stream:
             digest = hashlib.sha256(stream.read(MAX_MANIFEST_BYTES + 1)).hexdigest()
-        found = [
-            item
-            for path in self.packages.glob("*.cspkg")
-            if (item := files(path)) and item["manifest.json"] == digest
-        ]
+        found = []
+        for path in self.packages.glob("*.cspkg"):
+            item = files(path)
+            # Repacked archives can hold the same files.
+            if item and item["manifest.json"] == digest and item not in found:
+                found.append(item)
         if len(found) < 2:
             return found
         # Builds can share a manifest. The tree's own build is complete in it.
