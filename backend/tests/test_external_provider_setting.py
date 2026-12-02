@@ -251,6 +251,26 @@ def test_the_offline_profile_has_no_switch_and_follows_only_the_environment(tmp_
     assert desktop_start(tmp_path, "1", mode="LOCAL_OFFLINE") is True
 
 
+def test_the_web_version_does_not_read_the_setting_while_importing(tmp_path):
+    """The web build keeps a memory snapshot of the import, so it must not touch the data directory."""
+    ExternalModelSetting(tmp_path / FILE_NAME, {}).save(True)
+    code = """
+import dotenv, sys
+dotenv.load_dotenv = lambda *_, **__: False
+sys.platform = sys.argv[1]
+opened = []
+sys.addaudithook(lambda event, args: opened.append(str(args[0])) if event == 'open' else None)
+from app.core.config import BACKTEST_SETTINGS
+print(BACKTEST_SETTINGS.external_provider_enabled, any(sys.argv[2] in path for path in opened))
+"""
+    environment = {key: item for key, item in os.environ.items() if key not in {ENVIRONMENT_VARIABLE, "CANDLESCOPE_RUNTIME_MODE"}}
+    environment["CANDLE_DATA_DIR"] = str(tmp_path)
+    for platform, expected in [("emscripten", "False False"), (sys.platform, "True True")]:
+        result = subprocess.run([sys.executable, "-c", code, platform, str(tmp_path)], env=environment, capture_output=True,
+                                text=True, timeout=60, cwd=Path(__file__).resolve().parents[1])
+        assert result.stdout.strip() == expected, result.stderr
+
+
 def test_each_desktop_start_follows_the_saved_choice_or_the_environment(tmp_path):
     assert desktop_start(tmp_path) is False
     assert not (tmp_path / "external-providers").exists()
