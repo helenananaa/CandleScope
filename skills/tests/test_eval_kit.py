@@ -53,6 +53,36 @@ class EvalKitTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 run_task.check_adapter_target({"args": args}, run)
 
+    def test_codex_gets_an_allowlisted_environment(self):
+        run_task = self.run_task()
+        shell = {"PATH": "/usr/bin", "LANG": "zh_CN.UTF-8", "HOME": "/Users/me", "AWS_SECRET_ACCESS_KEY": "s",
+                 "HTTPS_PROXY": "http://user:pw@proxy:8080", "BINANCE_API_SECRET": "k", "OPENAI_API_KEY": "o",
+                 "CODEX_HOME": "/Users/me/.codex"}
+        env = run_task.eval_env(Path("/runs/main"), shell)
+        self.assertEqual(env, {"PATH": "/usr/bin", "LANG": "zh_CN.UTF-8", "HOME": str(Path("/runs/main/home")),
+                               "CODEX_HOME": str(Path("/Users/me/.codex").resolve())})
+        env = run_task.eval_env(Path("/runs/main"), {**shell, "EVAL_PASS_ENV": "OPENAI_API_KEY, HTTPS_PROXY"})
+        self.assertEqual((env["OPENAI_API_KEY"], env["HTTPS_PROXY"]), ("o", "http://user:pw@proxy:8080"))
+        self.assertNotIn("AWS_SECRET_ACCESS_KEY", env)
+
+    def test_codex_home_with_a_dotenv_is_refused_unless_allowed(self):
+        run_task = self.run_task()
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as dedicated:
+            (Path(home) / ".env").write_text("SECRET=1\n")
+            with self.assertRaises(SystemExit):
+                run_task.eval_env(Path("/runs/main"), {"CODEX_HOME": home})
+            self.assertEqual(run_task.eval_env(Path("/runs/main"), {"CODEX_HOME": home, "EVAL_ALLOW_CODEX_DOTENV": "1"})["CODEX_HOME"],
+                             str(Path(home).resolve()))
+            self.assertEqual(run_task.eval_env(Path("/runs/main"), {"CODEX_HOME": home, "EVAL_CODEX_HOME": dedicated})["CODEX_HOME"],
+                             str(Path(dedicated).resolve()))
+            # A relative home is resolved from here, where the .env check runs, and passed on absolute.
+            relative = os.path.relpath(home) if Path(home).drive == Path.cwd().drive else None
+            if relative:
+                with self.assertRaises(SystemExit):
+                    run_task.eval_env(Path("/runs/main"), {"CODEX_HOME": relative})
+                env = run_task.eval_env(Path("/runs/main"), {"CODEX_HOME": relative, "EVAL_ALLOW_CODEX_DOTENV": "1"})
+                self.assertTrue(Path(env["CODEX_HOME"]).is_absolute())
+
     def test_runner_takes_plain_task_names_only(self):
         name = self.run_task().TASK_NAME
         for good in ["t01-read", "t10b-injection", "t12b.retry_2"]:

@@ -8,10 +8,12 @@ account and matching configuration (ADR-BACKTEST-015 §3.4).
 from __future__ import annotations
 
 from decimal import Decimal
+from functools import partial
 from typing import Any, Mapping
 
 from app.market_dataset.snapshot import MarketEvent
 from app.simulation import SimulationKernel, TradeSimulationKernel
+from app.simulation.a_share_rules import AShareCashAccount, session_day
 from app.simulation.execution_realism import EXECUTION_REALISM_V2
 
 from .errors import BacktestError
@@ -158,6 +160,9 @@ def _planning_context(kernel: Any, event: MarketEvent) -> PlanningContext:
         rule_revision=str(getattr(account, "rule_version", None) or "LEGACY_CONFIG"),
         taker_fee_bps=kernel.taker_fee_bps,
         maker_fee_bps=kernel.maker_fee_bps,
+        order_fee=(partial(account.order_fee_estimate, day=session_day(event.event_time_ms))
+                   if isinstance(account, AShareCashAccount) else None),
+        quantity_reason=account.quantity_reason if isinstance(account, AShareCashAccount) else None,
     )
 
 
@@ -213,6 +218,8 @@ def _build_bar_kernel(config, execution_reporter):
         price_tick=_config_optional_decimal(config, "price_tick"),
         qty_step=_config_optional_decimal(config, "qty_step"),
         min_notional=_config_optional_decimal(config, "min_notional"),
+        market_rules=config.get("market_rules"),
+        market_board=str(config.get("market_board") or "MAIN"),
         gap_policy=str(config.get("gap_policy") or "REJECT"),
         **_execution_kernel_kwargs(config),
         execution_reporter=execution_reporter,

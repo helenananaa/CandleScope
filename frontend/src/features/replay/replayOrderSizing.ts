@@ -9,6 +9,36 @@ function decimalParts(text: string): { units: bigint; scale: number } | null {
   return scale < 0 ? { units: units * 10n ** BigInt(-scale), scale: 0 } : { units, scale };
 }
 
+/** Order two plain decimal strings (digits with an optional fraction) exactly. */
+function comparePlainDecimals(a: string, b: string): number {
+  const [aWhole = "", aFraction = ""] = a.split(".");
+  const [bWhole = "", bFraction = ""] = b.split(".");
+  const wholeA = aWhole.replace(/^0+(?=\d)/, "");
+  const wholeB = bWhole.replace(/^0+(?=\d)/, "");
+  if (wholeA.length !== wholeB.length) return wholeA.length - wholeB.length;
+  if (wholeA !== wholeB) return wholeA < wholeB ? -1 : 1;
+  const width = Math.max(aFraction.length, bFraction.length);
+  const fractionA = aFraction.padEnd(width, "0");
+  const fractionB = bFraction.padEnd(width, "0");
+  return fractionA === fractionB ? 0 : fractionA < fractionB ? -1 : 1;
+}
+
+/**
+ * The leverage a ONE_WAY order is booked at: the smallest of the caps that
+ * apply (the account's active cap and the track rule's cap). Missing caps are
+ * skipped. Caps are compared as exact decimals at any
+ * precision and the winning cap's own text is returned, so a request carries
+ * the backend value.
+ */
+export function replayOneWayRunLeverage(caps: readonly unknown[]): string | null {
+  let best: string | null = null;
+  for (const cap of caps) {
+    if (typeof cap !== "string" || !/^\d+(?:\.\d+)?$/.test(cap) || !/[1-9]/.test(cap)) continue;
+    if (best === null || comparePlainDecimals(cap, best) < 0) best = cap;
+  }
+  return best;
+}
+
 /** Keep an explicit percentage tied to the freshly quoted submission side. */
 export function replayQuantityForShare(maximum: string, share: number, step: string): string | null {
   if (!Number.isFinite(share) || share < 0 || share > 1) return null;

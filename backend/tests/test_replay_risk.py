@@ -141,3 +141,30 @@ def test_reduce_only_can_close_position_below_minimum_notional() -> None:
     assert order.reduce_only is True
     broker.apply_bar(bar(2, 81))
     assert broker.position.quantity == "0"
+
+
+@pytest.mark.parametrize(
+    ("execution_mode", "accepted"),
+    [(PAPER_LINEAR_EXECUTION_MODE, False), (TOUCH_OR_TAPE_EXECUTION_MODE, True)],
+)
+def test_one_way_add_at_another_leverage_waits_for_an_account_that_books_it(
+    execution_mode: str,
+    accepted: bool,
+) -> None:
+    """A standalone ONE_WAY broker books positions at its own cap, so an add at
+    another leverage is refused. A training contract account books ONE_WAY
+    positions at the run leverage that its training layer sends."""
+
+    broker = make_broker(execution_mode=execution_mode)
+    broker.place_order(request(client_order_id="entry"), command_id="entry")
+    broker.apply_bar(bar(0, 100))
+    assert broker.position.quantity == "1"
+    add = replace(request(client_order_id="add"), leverage="1")
+    if accepted:
+        broker.place_order(add, command_id="add")
+        assert broker.orders[-1].status.value != "REJECTED"
+    else:
+        with pytest.raises(ReplayDomainError, match="set position leverage first"):
+            broker.place_order(add, command_id="add")
+        with pytest.raises(ReplayDomainError, match="set position leverage first"):
+            broker.preview_order(add)

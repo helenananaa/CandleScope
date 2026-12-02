@@ -415,6 +415,7 @@ test("create contract exposes all seven policies and explicit integrity allowlis
     forwardCacheMs: 86_400_000,
     initialEquity: "10000",
     maxLeverage: "3",
+    maxLeverageEdited: false,
     makerFeeBps: "2",
     takerFeeBps: "5",
     marketSlippageBps: "1",

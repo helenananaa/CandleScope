@@ -36,7 +36,7 @@ from app.replay.constants import (
     CommandType,
     StartPolicy,
 )
-from app.replay.broker.models import TOUCH_OR_TAPE_EXECUTION_MODE
+from app.replay.broker.models import TOUCH_OR_TAPE_EXECUTION_MODE, decimal_to_string
 from app.replay.canonical import canonical_sha256
 from app.replay.timing import collect_timings
 from app.replay.errors import ReplayDomainError, ReplayErrorCode
@@ -3950,6 +3950,16 @@ class TrainingRunService:
                 "orders require the selected market track to be READY and FULL",
                 status_code=409,
             )
+        if command.type in {
+            ReplayV2CommandType.PLACE_ORDER,
+            ReplayV2CommandType.EXECUTE_POSITION_INTENT,
+        }:
+            payload = order_rules_ops.one_way_order_payload(
+                payload=payload,
+                binding=binding,
+                portfolio=projection.get("portfolio"),
+                track_id=selected_track_id,
+            )
         if command.type is ReplayV2CommandType.SET_POSITION_LEVERAGE:
             if binding.get("position_mode") != "HEDGE":
                 raise TrainingRunError(
@@ -4128,15 +4138,27 @@ class TrainingRunService:
                     status_code=409,
                     details={"order_id": payload.get("order_id")},
                 )
-            replacement_payload = {
-                "side": existing.get("side"),
-                "position_side": existing.get("position_side"),
-                "leverage": existing.get("leverage"),
-                "quantity": payload.get("quantity"),
-                "reduce_only": existing.get("reduce_only"),
-                "limit_price": payload.get("limit_price"),
-                "stop_price": payload.get("stop_price"),
-            }
+            replacement_payload = order_rules_ops.one_way_order_payload(
+                payload={
+                    "side": existing.get("side"),
+                    "position_side": existing.get("position_side"),
+                    "leverage": existing.get("leverage"),
+                    "quantity": payload.get("quantity"),
+                    "reduce_only": existing.get("reduce_only"),
+                    "limit_price": payload.get("limit_price"),
+                    "stop_price": payload.get("stop_price"),
+                },
+                binding=binding,
+                portfolio=portfolio,
+                track_id=selected_track_id,
+            )
+            if (
+                binding.get("position_mode") != "HEDGE"
+                and replacement_payload.get("leverage") is not None
+            ):
+                # A ONE_WAY broker order keeps no leverage, so the replacement
+                # reserves at the run leverage only when it is sent along.
+                payload["leverage"] = replacement_payload["leverage"]
             self._assert_exact_account_order_filters(
                 payload=replacement_payload,
                 selected_track=selected,
@@ -4869,6 +4891,45 @@ class TrainingRunService:
                         f"{field_name} is outside the supported range",
                         status_code=422,
                     )
+            if command.type is ReplayV2CommandType.CHANGE_LEVERAGE_CAP:
+                # The broker reserves margin at most at the creation leverage,
+                # so a higher cap could be booked but never reserved. Order
+                # leverage is at least 1, so a lower cap would refuse every
+                # ONE_WAY opening.
+                creation_cap = Decimal(str(binding["adapter_config"]["max_leverage"]))
+                new_cap = Decimal(str(policy_payload["max_leverage"]))
+                if new_cap > creation_cap or new_cap < 1:
+                    raise TrainingRunError(
+                        "REPLAY_CONTROL_INVALID",
+                        "max_leverage must be between 1 and the run's creation leverage",
+                        status_code=422,
+                        details={
+                            "creation_leverage": decimal_to_string(
+                                creation_cap,
+                                field_name="creation leverage",
+                            ),
+                        },
+                    )
+                if binding.get("position_mode") != "HEDGE":
+                    # Resting ONE_WAY openings reserved margin at the current
+                    # run leverage; a fill after the change would be booked at
+                    # the new one, so they are canceled or filled first. The
+                    # check values nothing, so a run whose stored cap cannot be
+                    # valued (an old cap below 1x) can still fix it.
+                    repriced = order_rules_ops.one_way_orders_repriced_by_cap(
+                        binding=binding,
+                        portfolio=await self.store.leverage_cap_change_inputs(
+                            command.run_id
+                        ),
+                        leverage_cap=new_cap,
+                    )
+                    if repriced:
+                        raise TrainingRunError(
+                            "REPLAY_CONTROL_INVALID",
+                            "cancel resting opening orders before changing the leverage cap",
+                            status_code=409,
+                            details={"order_ids": repriced},
+                        )
             if command.type is ReplayV2CommandType.CHANGE_FUNDING_POLICY:
                 if integrity_mode is not IntegrityMode.SANDBOX:
                     raise TrainingRunError(

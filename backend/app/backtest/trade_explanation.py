@@ -659,6 +659,8 @@ def build_comparison_context(
             "fixedNotional": config.get("fixed_notional"),
             "equityPercent": config.get("equity_percent"),
             "leverage": config.get("leverage") or "1",
+            # ADR-DATA-002 D2h: only runs with market rules carry the key, so other hashes stay the same.
+            **({"marketRules": config["market_rules"]} if config.get("market_rules") else {}),
         },
         "costExecution": {
             key: (

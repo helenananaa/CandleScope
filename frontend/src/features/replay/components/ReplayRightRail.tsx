@@ -22,6 +22,7 @@ import {
   replayOrderSideCapacity,
   replayQuantityForShare,
   replayQuantityForStep as quantityForStep,
+  replayOneWayRunLeverage,
   replayOrderIsolatedAllocation,
 } from "../replayOrderSizing.js";
 import { replayOrderCtaState } from "../replayOrderCtaState.js";
@@ -270,6 +271,31 @@ function contractPortfolio(value: unknown): ReplayTrainingContractPortfolio | nu
     : null;
 }
 
+/** One key for an order-capacity context, shared by the advisory and the submission check. */
+function capacityContextKey(context: {
+  trackId: string;
+  allocation: unknown;
+  side: unknown;
+  orderType: string;
+  reduceOnly: boolean;
+  intent: unknown;
+  price: string;
+  leverage: string;
+  positionQuantity: number;
+}): string {
+  return JSON.stringify([
+    context.trackId,
+    context.allocation,
+    context.side,
+    context.orderType,
+    context.reduceOnly,
+    context.intent,
+    context.price,
+    context.leverage,
+    context.reduceOnly ? context.positionQuantity : null,
+  ]);
+}
+
 function finiteNumber(value: unknown): number | null {
   const parsed = typeof value === "number" ? value : Number(String(value ?? ""));
   return Number.isFinite(parsed) ? parsed : null;
@@ -474,7 +500,21 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
   const previewSide = replayOrderContextSide(positionQty, side, reduceOnly);
   const maxLeverage = Math.max(1, finiteNumber(config?.max_leverage) ?? 1);
   const [selectedLeverage, setLeverage] = useState(maxLeverage);
-  const leverage = Math.min(Math.max(1, selectedLeverage), maxLeverage);
+  // Only HEDGE legs carry their own leverage. A ONE_WAY position is booked at
+  // the run leverage (the active leverage cap, clamped by the track rule), so
+  // the ticket shows and sizes with it. ONE_WAY openings send it as well, so an
+  // order previewed before a leverage-cap change is refused instead of booked
+  // at the new cap.
+  const leverageSelectable = positionMode === "HEDGE";
+  // The booking the backend uses: the active cap (the creation cap when the
+  // portfolio reports none), clamped by the track rule. A legacy cap above the
+  // creation cap shows as booked; the backend then refuses openings until it is lowered.
+  const oneWayLeverage = replayOneWayRunLeverage([contract?.leverage_cap ?? config?.max_leverage, rule?.max_leverage]);
+  const leverage = leverageSelectable
+    ? Math.min(Math.max(1, selectedLeverage), maxLeverage)
+    : Math.max(1, oneWayLeverage === null ? maxLeverage : Number(oneWayLeverage));
+  // Requests carry the exact decimal the backend compares against.
+  const leverageText = leverageSelectable || oneWayLeverage === null ? String(leverage) : oneWayLeverage;
   const quantityStep = recordText(rule ?? {}, "quantity_step", "0.00000001");
   const quoteStep = recordText(rule ?? {}, "quote_step", "0.01");
   const markPrice = useMemo(() => {
@@ -581,20 +621,20 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
     sizeShareIntent,
     reduceOnly,
     price,
-    leverage,
+    leverageText,
     tradePlanDraft,
   ]);
-  const maxQuantityContextKey = JSON.stringify([
-    selectedTrackId,
-    isolatedAllocation,
-    previewSide,
+  const maxQuantityContextKey = capacityContextKey({
+    trackId: selectedTrackId,
+    allocation: isolatedAllocation,
+    side: previewSide,
     orderType,
     reduceOnly,
-    previewPositionIntent,
+    intent: previewPositionIntent,
     price,
-    leverage,
-    reduceOnly ? positionQty : null,
-  ]);
+    leverage: leverageText,
+    positionQuantity: positionQty,
+  });
   useEffect(() => {
     if (
       !viewerReady
@@ -620,8 +660,7 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
         stop_price: orderType === "STOP_MARKET" || orderType === "TAKE_PROFIT_MARKET"
           ? price
           : null,
-        leverage: String(leverage),
-        ...(positionMode === "HEDGE" ? { position_side: activePositionSide } : {}),
+        ...(positionMode === "HEDGE" ? { leverage: leverageText, position_side: activePositionSide } : reduceOnly ? {} : { leverage: leverageText }),
       };
       setCapacityState({
         key: maxQuantityContextKey,
@@ -680,6 +719,7 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
     capacityScheduler,
     cursorReady,
     leverage,
+    leverageText,
     maxQuantityContextKey,
     maxQuantitySizingKey,
     orderCapacity,
@@ -760,8 +800,7 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
         stop_price: orderType === "STOP_MARKET" || orderType === "TAKE_PROFIT_MARKET"
           ? price
           : null,
-        leverage: String(leverage),
-        ...(positionMode === "HEDGE" ? { position_side: activePositionSide } : {}),
+        ...(positionMode === "HEDGE" ? { leverage: leverageText, position_side: activePositionSide } : reduceOnly ? {} : { leverage: leverageText }),
       };
       setPreviewState({
         key: previewKey,
@@ -815,6 +854,7 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
     runtime.pendingCommand,
     cursorReady,
     leverage,
+    leverageText,
     orderType,
     positionMode,
     activePositionSide,
@@ -953,7 +993,9 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
       setNotice({ tone: "error", message: t("replay.paper.invalidInput") });
       return;
     }
-    if (leverage < 1 || leverage > maxLeverage) {
+    // Only a chosen HEDGE leg leverage is checked here; the backend validates
+    // the ONE_WAY run leverage, and reduce-only orders send none.
+    if (leverageSelectable && (leverage < 1 || leverage > maxLeverage)) {
       setNotice({ tone: "error", message: t("replay.paper.levRange", { max: maxLeverage }) });
       return;
     }
@@ -968,8 +1010,7 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
       reduce_only: reduceOnly,
       limit_price: orderType === "LIMIT" ? price : null,
       stop_price: orderType === "STOP_MARKET" || orderType === "TAKE_PROFIT_MARKET" ? price : null,
-      leverage: String(leverage),
-      ...(positionMode === "HEDGE" ? { position_side: targetPositionSide } : {}),
+      ...(positionMode === "HEDGE" ? { leverage: leverageText, position_side: targetPositionSide } : reduceOnly ? {} : { leverage: leverageText }),
     };
     const intent = previewPositionIntent;
     const planForSide = tradePlanEnabled && tradePlanEligible && !reduceOnly
@@ -991,8 +1032,7 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
       stop_price: orderType === "STOP_MARKET" || orderType === "TAKE_PROFIT_MARKET"
         ? price
         : null,
-      leverage: String(leverage),
-      ...(positionMode === "HEDGE" ? { position_side: targetPositionSide } : {}),
+      ...(positionMode === "HEDGE" ? { leverage: leverageText, position_side: targetPositionSide } : reduceOnly ? {} : { leverage: leverageText }),
     };
     const sideAllocation = replayOrderIsolatedAllocation({
       marginMode: contract?.margin_mode,
@@ -1010,17 +1050,17 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
       intent,
       reduceOnly ? targetPositionQty : null,
     ]);
-    const sideContextKey = JSON.stringify([
-      selectedTrackId,
-      sideAllocation,
-      sideForContext,
+    const sideContextKey = capacityContextKey({
+      trackId: selectedTrackId,
+      allocation: sideAllocation,
+      side: sideForContext,
       orderType,
       reduceOnly,
       intent,
       price,
-      leverage,
-      reduceOnly ? targetPositionQty : null,
-    ]);
+      leverage: leverageText,
+      positionQuantity: targetPositionQty,
+    });
     capacityScheduler.cancel();
     previewScheduler.cancel();
     capacityAdvisoryControllerRef.current?.abort();
@@ -1108,8 +1148,7 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
           intent: "OPEN",
           side: nextSide,
           quantity: order.quantity,
-          leverage: String(leverage),
-          ...(positionMode === "HEDGE" ? { position_side: targetPositionSide } : {}),
+          ...(positionMode === "HEDGE" ? { leverage: leverageText, position_side: targetPositionSide } : reduceOnly ? {} : { leverage: leverageText }),
         });
       } else {
         await viewer.actions.submitTrade("place_order", { ...order });
@@ -1210,18 +1249,22 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
               {" · "}
               {positionMode === "HEDGE" ? t("replay.paper.hedge") : t("replay.paper.oneWay")}
             </span>
-            <Select
-              size="sm"
-              className="replay-leverage-control"
-              value={String(leverage)}
-              title={t("replay.paper.levCap")}
-              aria-label={t("replay.paper.leverageMax", { max: maxLeverage })}
-              onChange={(event) => setLeverage(Math.min(maxLeverage, Math.max(1, Number(event.target.value) || 1)))}
-            >
-              {leverageOptions.map((value) => (
-                <option key={value} value={value}>{value}x</option>
-              ))}
-            </Select>
+            {leverageSelectable ? (
+              <Select
+                size="sm"
+                className="replay-leverage-control"
+                value={String(leverage)}
+                title={t("replay.paper.levCap")}
+                aria-label={t("replay.paper.leverageMax", { max: maxLeverage })}
+                onChange={(event) => setLeverage(Math.min(maxLeverage, Math.max(1, Number(event.target.value) || 1)))}
+              >
+                {leverageOptions.map((value) => (
+                  <option key={value} value={value}>{value}x</option>
+                ))}
+              </Select>
+            ) : (
+              <Badge title={t("replay.paper.levCap")}>{leverage}x</Badge>
+            )}
           </div>
           <div className="replay-ticket-balance">
             <Stat label={t("replay.wb.equity")} value={<>{formatDecimal(portfolio?.equity ?? store.account?.equity, 2)} <small>{settlementAsset}</small></>} />

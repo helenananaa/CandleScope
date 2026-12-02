@@ -24,15 +24,19 @@ PAIR = re.compile(r"`([a-z-]+)(?::<[^>]+>)?` `([A-Za-z]+)[ `]")
 TOKEN = re.compile(r"`([a-z][a-z-]*)((?::<[^>]+>)*)`|`([a-z][A-Za-z]+)(?:`| [{(])")
 NAME_SPAN = re.compile(r"`([a-z][A-Za-z]+)(?:`| [{(])")
 # Recipe identifiers that are fields, states, payload values or CLI verbs, not commands.
-# Any other identifier must be a command of a group its section names.
+# Any other identifier must be a command of a group its section names. A name that is also a
+# registered command goes in PAYLOAD_VALUES under its section instead, so it is not skipped elsewhere.
 FIELDS = {
     "active", "allowedMutations", "axisLineType", "backtest", "barCount", "baseInterval", "busy", "canSubmit",
-    "channels", "columns", "computing", "controlPending", "cooldownMode", "cross", "datasets", "download", "entities",
+    "channels", "columns", "computing", "controlPending", "cooldownMode", "cross", "download", "entities",
     "equity", "error", "evaluation", "exchange", "expiresMode", "fileRef", "final", "graphics", "id", "importing",
-    "indicators", "initialEquity", "integrityMode", "displayInterval", "left", "lineType", "loading", "marketReady", "marketType",
+    "initialEquity", "integrityMode", "left", "lineType", "loading", "marketReady", "marketType",
     "maxTriggerMode", "orders", "paneId", "params", "pine", "presets", "profit",
     "ready", "realtime", "requestedStartMs", "revision", "rules", "runStatus", "safe", "scope", "scopeKey", "strategy",
     "submitted", "symbol", "time", "timeDisclosurePolicy", "total", "tracks", "trades", "triggerOn", "vertical", "viewer",
+    # host-strategy-result: summary fields, report sections and result tabs
+    "summary", "totalReturn", "maxDrawdown", "netPnl", "realizedNetPnl", "tradeCount", "winRate", "quoteAsset",
+    "stale", "fills", "rejectedOrders", "overview", "details", "tabs",
 }
 # Bare spans with these names are commands in a recipe list, never group switches, although a
 # group of the same name exists (`source` on `host-strategy`, `export` on `watchlist`). Fixed
@@ -42,9 +46,10 @@ COMMANDS_NAMED_LIKE_GROUPS = {"export", "history", "settings", "source"}
 # section so that, say, a removed Alerts `delete` command is still caught.
 PAYLOAD_VALUES = {
     "Drawings": {"move", "resize", "delete"},
-    "Replay training": {"advance", "end", "pause", "play", "cancel", "preserve"},
-    "Strategies and backtests": {"bars"},  # a report section there, not the chart command
-    "Indicators": {"research"},  # a Pine security mode there, not the research group
+    "Replay training": {"advance", "end", "pause", "play", "cancel", "preserve", "displayInterval"},
+    "Strategies and backtests": {"bars", "fees"},  # a report section and a summary field there
+    "Indicators": {"research", "indicators"},  # a Pine security mode; the chart snapshot's indicator list
+    "Data: CSV import": {"datasets"},  # the data-library snapshot's dataset list
 }
 
 
@@ -177,6 +182,8 @@ class SkillMatchesApp(unittest.TestCase):
             unknown += [f"{title}: {where}" for where in unbound_commands(section, self.groups, values)]
         self.assertEqual(sorted(unknown), [])
         self.assertEqual(FIELDS - set(NAME_SPAN.findall(recipes)), set(), "stale FIELDS entries")
+        commands = set().union(*self.groups.values())
+        self.assertEqual(FIELDS & commands, set(), "FIELDS names a real command: scope it in PAYLOAD_VALUES")
         self.assertEqual(COMMANDS_NAMED_LIKE_GROUPS - set(self.groups), set(), "COMMANDS_NAMED_LIKE_GROUPS names no group")
         for prefix, names in PAYLOAD_VALUES.items():
             section = next(part for part in recipes.split("\n## ")[1:] if part.startswith(prefix))
