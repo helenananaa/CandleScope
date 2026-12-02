@@ -1025,6 +1025,132 @@ def test_data_manager_stream_leases_keep_prerequisite_until_last_dependent(monke
     asyncio.run(_run())
 
 
+@pytest.mark.parametrize("fail_derived", [False, True], ids=["release", "rollback"])
+def test_data_manager_same_consumer_owns_each_requested_interval(monkeypatch, fail_derived) -> None:
+    async def _run() -> None:
+        stopped = []
+
+        async def start(symbol, interval, on_market_event, **kwargs):
+            async def stop():
+                stopped.append(interval)
+
+            return SimpleNamespace(stop=stop)
+
+        dm = DataManager()
+        dm.set_ingestion_factory(SimpleNamespace(start=start))
+        route = {"exchange": "okx", "market_type": "spot"}
+        owner = {**route, "consumer_id": "socket:a"}
+        base = SeriesKey("BTC-USDT", "15m", **route)
+        base_target = (base.exchange, base.market_type, base.symbol, base.interval)
+        await dm.ensure_stream(base.symbol, base.interval, **owner)
+        await dm.ensure_stream(base.symbol, base.interval, **owner)
+
+        if fail_derived:
+            ensure = dm.coordinator.ensure_stream
+
+            async def fail_45m(symbol, interval, **kwargs):
+                if interval == "45m":
+                    return StreamInfo(
+                        key=SeriesKey(symbol, interval, **route),
+                        status=StreamStatus.ERROR,
+                        error="injected start failure",
+                    )
+                return await ensure(symbol, interval, **kwargs)
+
+            monkeypatch.setattr(dm.coordinator, "ensure_stream", fail_45m)
+            with pytest.raises(RuntimeError, match="injected start failure"):
+                await dm.ensure_stream(base.symbol, "45m", **owner)
+            last_interval = base.interval
+        else:
+            await dm.ensure_stream(base.symbol, "45m", **owner)
+            await dm.ensure_stream(base.symbol, "45m", **owner)
+            snapshot = dm.stream_lease_snapshot()
+            # 15m also leases OKX's 1m base; 45m is built from 15m.
+            assert snapshot["series_count"] == 3
+            assert snapshot["consumer_claims"] == 4
+            assert snapshot["unique_consumers"] == 1
+            assert len(dm.storage_intents.match(base)) == 2
+            await dm.release_stream(base.symbol, base.interval, **owner)
+            last_interval = "45m"
+
+        assert base.interval not in stopped
+        assert dm.get_stream_info(base.symbol, base.interval, **route) is not None
+        assert base_target in dm.bar_aggregator.get_targets()
+        assert len(dm.storage_intents.match(base)) == 1
+        assert dm.stream_lease_snapshot()["unique_consumers"] == 1
+
+        await dm.release_stream(base.symbol, last_interval, **owner)
+
+        assert base.interval in stopped
+        assert dm.get_stream_info(base.symbol, base.interval, **route) is None
+        assert dm.bar_aggregator.get_targets() == []
+        assert dm.storage_intents.snapshot()["intent_count"] == 0
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("rollback", [False, True], ids=["release", "rollback"])
+def test_data_manager_teardown_skips_reclaimed_prerequisite(monkeypatch, rollback) -> None:
+    async def _run() -> None:
+        stopping_hour = asyncio.Event()
+        finish_hour_stop = asyncio.Event()
+        started = []
+        stopped = []
+
+        async def start(symbol, interval, on_market_event, **kwargs):
+            started.append(interval)
+
+            async def stop():
+                if interval == "1h":
+                    stopping_hour.set()
+                    await finish_hour_stop.wait()
+                stopped.append(interval)
+
+            return SimpleNamespace(stop=stop)
+
+        dm = DataManager()
+        dm.set_ingestion_factory(SimpleNamespace(start=start))
+        symbol = "BTC-USDT"
+        route = {"exchange": "okx", "market_type": "spot"}
+        first = {**route, "consumer_id": "socket:a"}
+        second = {**route, "consumer_id": "socket:b"}
+        base_target = ("okx", "spot", symbol, "1m")
+
+        if rollback:
+            async def seed(symbol, interval, **kwargs):
+                if interval == "1h":
+                    raise RuntimeError("injected warm start failure")
+
+            async def ensure_then_rollback():
+                with pytest.raises(RuntimeError, match="injected warm start failure"):
+                    await dm.ensure_stream(symbol, "1h", **first)
+
+            monkeypatch.setattr(dm.warm_start, "seed_if_needed", seed)
+            teardown_task = asyncio.create_task(ensure_then_rollback())
+        else:
+            await dm.ensure_stream(symbol, "1h", **first)
+            teardown_task = asyncio.create_task(dm.release_stream(symbol, "1h", **first))
+
+        try:
+            await asyncio.wait_for(stopping_hour.wait(), timeout=5)
+            assert base_target not in dm.bar_aggregator.get_targets()
+            base_info = dm.get_stream_info(symbol, "1m", **route)
+            assert base_info is not None
+            assert await dm.ensure_stream(symbol, "1m", **second) is base_info
+        finally:
+            finish_hour_stop.set()
+            await teardown_task
+
+        assert started == ["1m", "1h"]
+        assert stopped == ["1h"]
+        assert dm.get_stream_info(symbol, "1m", **route) is base_info
+        assert base_target in dm.bar_aggregator.get_targets()
+        await dm.release_stream(symbol, "1m", **second)
+        assert stopped == ["1h", "1m"]
+
+    asyncio.run(_run())
+
+
 def test_data_manager_on_bar_event_preserves_exchange() -> None:
     async def _run() -> None:
         dm = DataManager()
