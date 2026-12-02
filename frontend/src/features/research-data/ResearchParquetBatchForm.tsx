@@ -96,8 +96,9 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
     if (current.status === "failed") setError(current.error?.message ?? t("local.importFailed"));
     const kept = keptParquetBatch();
     if (kept?.batchId === forBatch && !kept.reported) {
-      update(forBatch, { reported: true });
+      // Marked only once it worked, so a form opened later repeats a refresh that failed.
       await onImportedRef.current();
+      update(forBatch, { reported: true });
     }
   };
 
@@ -219,6 +220,7 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
     const controller = new AbortController();
     abortRef.current = controller;
     let created: string | null = null;
+    let staged = false;
     try {
       created = (await createParquetBatch()).batch_id;
       setBatchId(created);
@@ -233,18 +235,21 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
         sent += item.file.size;
         setUploaded({ current: Math.min(index + 2, files.length), fraction: totalBytes > 0 ? sent / totalBytes : 1 });
       }
+      // Every file has arrived, so from here the batch is kept even if the form closes or the scan fails.
+      staged = true;
+      setStagedFiles({ count: files.length, bytes: totalBytes });
+      keep({
+        batchId: created, files: files.length, bytes: totalBytes, columns: null, draft, jobId: null, reported: true,
+        starting: null,
+      });
       setBusy("scanning");
       const scanned = await scanParquetBatch(created, undefined, controller.signal);
       setScan(scanned);
       setColumns(scanned.mapping);
-      setStagedFiles({ count: files.length, bytes: totalBytes });
-      keep({
-        batchId: created, files: files.length, bytes: totalBytes, columns: scanned.mapping, draft, jobId: null, reported: true,
-        starting: null,
-      });
+      update(created, { columns: scanned.mapping });
     } catch (reason) {
-      // A batch that never finished uploading and scanning cannot be resumed, so it goes.
-      if (created !== null) {
+      // A batch that never finished uploading cannot be resumed, so it goes.
+      if (created !== null && !staged) {
         setBatchId(null);
         void discardParquetBatch(created).catch(() => undefined);
       }
@@ -256,12 +261,17 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
   };
 
   const rescan = async () => {
-    if (batchId === null || columns === null) return;
+    if (batchId === null) return;
     setError(null);
     setBusy("scanning");
     try {
       // The user's column choices stand; the scan only lists the symbols for the chosen symbol and time columns.
-      setScan(await scanParquetBatch(batchId, columns));
+      const scanned = await scanParquetBatch(batchId, columns ?? undefined);
+      setScan(scanned);
+      if (columns === null) {
+        setColumns(scanned.mapping);
+        update(batchId, { columns: scanned.mapping });
+      }
     } catch (reason) {
       setError(researchLibraryErrorMessage(reason));
     } finally {
@@ -490,7 +500,10 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
           )}
         </InlineAlert>
       )}
-      {batchId !== null && busy === null && scan !== null && (
+      {batchId !== null && busy === null && scan === null && (
+        <Button size="sm" onClick={() => { void rescan(); }}>{t("local.batch.rescan")}</Button>
+      )}
+      {batchId !== null && busy === null && (
         <p className="research-import-note">
           {t("local.batch.kept")}{" "}
           <Button size="sm" variant="ghost" onClick={() => { discard(); setFiles([]); }}>{t("local.batch.discard")}</Button>

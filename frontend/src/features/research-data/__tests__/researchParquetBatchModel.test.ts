@@ -45,6 +45,10 @@ test("the time span covers every symbol and skips missing times", () => {
     { symbol: "b", rows: 0, first: null, last: null },
     { symbol: "c", rows: 1, first: "1993-05-03", last: "2026-11-20" },
   ]), { first: "1993-05-03", last: "2026-11-20" });
+  assert.deepEqual(batchTimeSpan([
+    { symbol: "a", rows: 1, first: "999993600", last: "999993600" },
+    { symbol: "b", rows: 1, first: "1000080000", last: "1000080000" },
+  ]), { first: "999993600", last: "1000080000" });
   assert.deepEqual(batchTimeSpan([]), { first: null, last: null });
 });
 

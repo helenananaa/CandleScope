@@ -521,3 +521,46 @@ def test_a_scan_survives_times_no_date_can_hold_and_mixed_epoch_units(tmp_path: 
     }), mixed)
     (item,) = scan_parquet_files(["mixed-units.parquet"], [mixed])["symbols"]
     assert (item["first"], item["last"], item["rows"]) == (None, None, 2)
+
+
+@pytest.mark.parametrize("zone", [None, "UTC"])
+def test_times_finer_than_a_millisecond_fail_their_symbol(tmp_path: Path, zone: str | None) -> None:
+    service = LocalDatasetService(tmp_path / "local")
+    path = tmp_path / "fine.parquet"
+    pq.write_table(pa.table({
+        "symbol": ["EXACT", "FINE"], "time": pa.array([1_704_067_200_000_000, 1_704_067_200_000_001], pa.timestamp("us", tz=zone)),
+        "open": [1.0] * 2, "high": [1.0] * 2, "low": [1.0] * 2, "close": [1.0] * 2,
+    }), path)
+    summary = import_parquet_batch(service, ["fine.parquet"], [path], ParquetBatchOptions(
+        columns={"symbol": "symbol", "time": "time", "open": "open", "high": "high", "low": "low", "close": "close"},
+        interval="1h"))
+    assert (summary["created"], summary["failed"]) == (1, 1), summary["failures"]
+    assert (summary["failures"][0]["symbol"], summary["failures"][0]["code"]) == ("FINE", "parquet_time_precision")
+
+
+def test_a_cancel_before_a_read_stops_the_batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.local_data import parquet_batch
+
+    service = LocalDatasetService(tmp_path / "local")
+    path = tmp_path / "bars.parquet"
+    pq.write_table(_table({"sh600519": _sessions("2024-01-01", "2024-03-31")}), path)
+    # An oversized symbol is never read, so only the check before its chunk sees the cancel.
+    monkeypatch.setattr(parquet_batch, "MAX_ROWS_PER_READ", 5)
+    summary = import_parquet_batch(service, ["bars.parquet"], [path], _options(), cancelled=lambda: True)
+    assert summary["cancelled"] and (summary["processed"], summary["failed"]) == (0, 0)
+
+
+def test_dates_beyond_the_time_column_are_refused_or_open_ended(tmp_path: Path) -> None:
+    path = tmp_path / "ns.parquet"
+    pq.write_table(pa.table({
+        "symbol": ["BTCUSDT"], "time": pa.array([1_704_067_200_000_000_000], pa.timestamp("ns", tz="UTC")),
+        "open": [1.0], "high": [1.0], "low": [1.0], "close": [1.0],
+    }), path)
+    columns = {"symbol": "symbol", "time": "time", "open": "open", "high": "high", "low": "low", "close": "close"}
+    with pytest.raises(LocalDatasetError) as outside:
+        check_parquet_batch(["ns.parquet"], [path], ParquetBatchOptions(columns=columns, interval="1h", end_date=date(2500, 1, 1)))
+    assert outside.value.code == "parquet_range"
+    service = LocalDatasetService(tmp_path / "local")
+    summary = import_parquet_batch(service, ["ns.parquet"], [path], ParquetBatchOptions(
+        columns=columns, interval="1h", end_date=date.max))
+    assert (summary["created"], summary["failed"]) == (1, 0), summary["failures"]

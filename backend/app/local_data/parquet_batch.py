@@ -555,15 +555,24 @@ def _range_filter(ds: Any, pa: Any, time_column: str, time_type: Any, options: P
         if pa.types.is_date(time_type):
             return pa.scalar(day, type=time_type)
         moment = datetime(day.year, day.month, day.day, tzinfo=timezone.utc if time_type.tz else None)
-        return pa.scalar(moment, type=pa.timestamp("us", tz=time_type.tz)).cast(time_type)
+        try:
+            return pa.scalar(moment, type=pa.timestamp("us", tz=time_type.tz)).cast(time_type)
+        except pa.ArrowInvalid as exc:
+            raise LocalDatasetError(
+                f"{day.isoformat()} is outside the dates the time column can hold", code="parquet_range"
+            ) from exc
 
     field = ds.field(time_column)
     condition = None
     if options.start_date is not None:
         condition = field >= bound(options.start_date)
     if options.end_date is not None:
-        upper = (field <= bound(options.end_date) if pa.types.is_date(time_type)
-                 else field < bound(date.fromordinal(options.end_date.toordinal() + 1)))
+        if pa.types.is_date(time_type):
+            upper = field <= bound(options.end_date)
+        elif options.end_date == date.max:
+            upper = field.is_valid()
+        else:
+            upper = field < bound(date.fromordinal(options.end_date.toordinal() + 1))
         condition = upper if condition is None else condition & upper
     return condition
 
@@ -573,6 +582,12 @@ def _csv_time(pa: Any, pc: Any, column: Any, time_type: Any, options: ParquetBat
     if pa.types.is_date(time_type):
         return pc.cast(column, pa.string()), "iso", options.timezone_name
     if pa.types.is_timestamp(time_type):
+        finer = {"s": 1, "ms": 1, "us": 1_000, "ns": 1_000_000}[time_type.unit]
+        if finer > 1:
+            instants = pc.cast(column, pa.int64())
+            if pc.any(pc.not_equal(pc.multiply(pc.divide(instants, finer), finer), instants)).as_py():
+                # Bars are kept to the millisecond; cutting the rest off would import a different time.
+                raise LocalDatasetError("Times are finer than a millisecond", code="parquet_time_precision")
         if time_type.tz is None:
             return pc.strftime(column, format="%Y-%m-%dT%H:%M:%S"), "iso", options.timezone_name
         ticks = pc.cast(column, pa.int64())
@@ -676,6 +691,9 @@ def import_parquet_batch(
     publish()
     try:
         for chunk in _read_chunks(selected, index):
+            if cancelled is not None and cancelled():
+                summary["cancelled"] = True
+                return summary
             spellings = sorted(set().union(*(index[symbol][0] for symbol in chunk)))
             condition = ds.field(symbol_column).isin(spellings)
             if range_condition is not None:

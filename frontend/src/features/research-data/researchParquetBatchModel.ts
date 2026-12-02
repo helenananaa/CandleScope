@@ -44,13 +44,18 @@ export function matchBatchSymbols(text: string, symbols: readonly LocalParquetBa
   return { symbols: [...found].sort(), unknown };
 }
 
+/** Integer times are text in the scan and compare as numbers; dates and instants compare as they are written. */
+function timeBefore(left: string, right: string): boolean {
+  return /^-?\d+$/.test(left) && /^-?\d+$/.test(right) ? Number(left) < Number(right) : left < right;
+}
+
 /** The first and last times across the scanned symbols, as the scan reports them. */
 export function batchTimeSpan(symbols: readonly LocalParquetBatchSymbol[]): { first: string | null; last: string | null } {
   let first: string | null = null;
   let last: string | null = null;
   for (const item of symbols) {
-    if (item.first !== null && (first === null || item.first < first)) first = item.first;
-    if (item.last !== null && (last === null || item.last > last)) last = item.last;
+    if (item.first !== null && (first === null || timeBefore(item.first, first))) first = item.first;
+    if (item.last !== null && (last === null || timeBefore(last, item.last))) last = item.last;
   }
   return { first, last };
 }
