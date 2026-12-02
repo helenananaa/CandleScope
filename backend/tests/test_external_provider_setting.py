@@ -76,7 +76,7 @@ def test_an_invalid_environment_variable_still_fails_the_start(tmp_path):
 @pytest.mark.parametrize("content", [
     b"", b"{", b"true", b"[]", b"{}", b'{"enabled": 1}', b'{"enabled": "true"}', b'{"enabled": null}', b"\xff\xfe",
     b'{"enabled": false, "enabled": true}', b'{"enabled": true, "other": 1}', b'[["enabled", true]]',
-    b"[" * 200_000,
+    b"[" * 200_000, b'{"enabled": true}' + b" " * 300,
 ])
 def test_a_damaged_file_means_off_and_can_be_saved_again(tmp_path, content):
     (tmp_path / FILE_NAME).write_bytes(content)
@@ -205,7 +205,8 @@ def desktop_start(data_dir: Path, value: str | None = None, mode: str = "LIVE") 
     if endpoint.is_file():
         endpoint.unlink()
     code = """
-import sys, uvicorn
+import dotenv, sys, uvicorn
+dotenv.load_dotenv = lambda *_, **__: False  # a developer's .env may name a real profile
 from app.desktop_sidecar import serve
 from app.backtest.external_provider.startup import start_runtime
 from app.core.config import BACKTEST_SETTINGS, DATA_DIR, EXTERNAL_MODEL_SETTING

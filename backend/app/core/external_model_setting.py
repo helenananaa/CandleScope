@@ -15,6 +15,7 @@ from pathlib import Path
 
 ENVIRONMENT_VARIABLE = "BACKTEST_EXTERNAL_PROVIDER_ENABLED"
 FILE_NAME = "external_model_settings.json"
+_MAX_FILE = 256
 
 logger = logging.getLogger("candlescope.config")
 
@@ -31,15 +32,16 @@ class ExternalModelSetting:
     def saved(self) -> bool:
         """The saved choice. A missing or unreadable file means off."""
         try:
-            raw = self.path.read_text(encoding="utf-8")
+            with self.path.open("rb") as file:
+                raw = file.read(_MAX_FILE + 1)
         except FileNotFoundError:
             return False
-        except (OSError, UnicodeError):
+        except OSError:
             logger.warning("External model setting %s is unreadable; connections stay off", self.path)
             return False
         try:
             # As pairs: a repeated name or an extra one makes the file invalid.
-            value = json.loads(raw, object_pairs_hook=list)
+            value = json.loads(raw, object_pairs_hook=list) if len(raw) <= _MAX_FILE else None
         except (ValueError, RecursionError):
             value = None
         if value in ([("enabled", True)], [("enabled", False)]) and type(value[0][1]) is bool:
