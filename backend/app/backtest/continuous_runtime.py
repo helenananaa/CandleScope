@@ -325,10 +325,20 @@ class ModelWaits:
             # It may have read the old state: look once more after it.
             running.add_done_callback(lambda _done:self.wake(key) if self.waits(key) else None)
             return
-        task=self.tasks[key]=asyncio.create_task(self._continue(key))
+        self._own(key,self._continue(key))
+
+    def _own(self,key,continuation):
+        task=self.tasks[key]=asyncio.create_task(continuation)
         def done(value):
             if self.tasks.get(key) is value:self.tasks.pop(key)
+            if not value.cancelled():value.exception()
         task.add_done_callback(done)
+        return task
+
+    async def now(self,key,continuation):
+        """Run this continuation as the only one of ``key``; a wake meanwhile looks once more after it."""
+        while key in self.tasks:await self.settled(key)
+        return await asyncio.shield(self._own(key,continuation()))
 
     async def _continue(self,key):
         try:await self.continue_one(key)
@@ -461,8 +471,9 @@ class ContinuousStrategyRuntime:
         try:
             held=await self._held(description)
             if held is not None:return held
+            # Before the checks: a slot freed or the user's control ending after them still wakes.
+            self.waits.wait_for_slot(run_id)
             if self.closed or run_id in self.waits.held:return row
-            self.waits.wait_for_slot(run_id)  # Before the check: a slot freed after it still wakes.
             if not self._slot_free(run_id):
                 return await run_storage(partial(self.store.wait,run_id,**identity,code=NO_FREE_SLOT))
             return await self.start_existing(run_id,expected_identity=(row["generation"],row["revision"]))
@@ -475,6 +486,12 @@ class ContinuousStrategyRuntime:
             self.waits.forget(run_id)
             return await run_storage(partial(self.store.stop,run_id,**identity,phase="FAILED",
                 error={"code":str(getattr(failure,"code","CONTINUOUS_START_FAILED"))[:64],"message":str(failure)[:256]}))
+
+    async def resume(self,run_id,*,retry_failed=False):
+        """The user's own resume; a model that connects meanwhile is looked at after it."""
+        with self.waits.hold(run_id):
+            await self.waits.settled(run_id)
+            return await self.start_existing(run_id,retry_failed=retry_failed)
 
     async def pause(self,run_id):
         with self.waits.hold(run_id):return await self._pause(run_id)
@@ -504,7 +521,7 @@ class ContinuousStrategyRuntime:
             description=await run_storage(self.store.describe,row["id"])
             if not self.waits.serves(description["definition"]):raise
             # Over the limit, an external model's run waits too instead of being left without an owner.
-            return await self._continue(row["id"],restored=identity)
+            return await self.waits.now(row["id"],partial(self._continue,row["id"],restored=identity))
 
     async def restore_active(self):
         """Restore durable execution intent, leaving explicitly stopped runs alone."""
@@ -512,7 +529,8 @@ class ContinuousStrategyRuntime:
         result={"started":[],"not_admitted":{},"waiting":{},"cancelled":[]}
         for row in await run_storage(self.store.restore_candidates):
             try:
-                current=await (self._continue(row["id"]) if waiting_code(row) is not None else self._restore(row))
+                current=await (self.waits.now(row["id"],partial(self._continue,row["id"]))
+                    if waiting_code(row) is not None else self._restore(row))
                 code=waiting_code(current)
                 if row["id"] in self.actors:result["started"].append(row["id"])
                 elif code is not None:result["waiting"][row["id"]]=code

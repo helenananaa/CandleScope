@@ -267,11 +267,13 @@ class ContinuousCreationJournal:
 
     def cancel_preparation(self,key,*,revision):
         with self.store._transaction():
-            row=self._row(key);_summary(row);_counter(revision)
+            row=self._row(key);waits=waiting_code(_summary(row)) is not None;_counter(revision)
             if row["phase"]=="CANCELLED" and row["revision"]==revision:return self._describe(row)
             if row["phase"]=="COMMITTED" or row["revision"]!=revision:
                 raise fail("CONTINUOUS_COMMIT_CONFLICT","Cancel the committed account through its execution owner")
-            self.store.db.execute("UPDATE creation_requests SET phase='CANCELLED',revision=revision+1 WHERE request_key=?",(key,))
+            # A cancelled preparation no longer continues: the reason it waited for is over.
+            self.store.db.execute("UPDATE creation_requests SET phase='CANCELLED',revision=revision+1,"
+                "error_json=CASE WHEN ? THEN NULL ELSE error_json END WHERE request_key=?",(waits,key))
             result=self._describe(self._row(key))
         self._notify(key,row["run_id"])
         return result

@@ -473,12 +473,13 @@ class ContinuousStrategyController:
         self._ready()
         if action not in {"pause","resume","retry","cancel"}:raise BacktestError("CONTINUOUS_INPUT_INVALID","Unknown creation control")
         if type(refresh_input) is not bool:raise BacktestError("CONTINUOUS_INPUT_INVALID","Input refresh must be explicit")
+        # Pausing what waits touches no input: it only stops continuing by itself.
+        waits=bool(action=="pause" and self.jobs and key not in self.jobs) and await run_storage(self._waits_now,key)
+        self._ready()
         if action in {"resume","retry"}:self._live()
         if action in {"resume","retry"} and self.repairs.busy:
             raise BacktestError("BUDGET_EXCEEDED","History repair owns preparation and its execution slot")
         if self.actions:raise BacktestError("CONTINUOUS_NOT_READY","Creation control is draining")
-        # Pausing a preparation that waits touches no input: it only stops continuing by itself.
-        waits=action=="pause" and (key in self.waits.tasks or self.waits.waits(key))
         if self.jobs and key not in self.jobs and not waits:
             raise BacktestError("BUDGET_EXCEEDED","Another initialization owns preparation and cleanup")
         task=asyncio.create_task(self._control(key,action,revision,refresh_input,expected))
@@ -488,6 +489,10 @@ class ContinuousStrategyController:
             if not value.cancelled():value.exception()
         task.add_done_callback(done)
         return await asyncio.shield(task)
+
+    def _waits_now(self,key):
+        row=self.store.creations.summary(key)
+        return waiting_code(self.store.summary(row["run_id"]) if row["phase"]=="COMMITTED" else row) is not None
 
     async def _control(self,key,action,revision,refresh_input,expected=None):
         row=await run_storage(self.store.creations.describe,key)
@@ -518,7 +523,7 @@ class ContinuousStrategyController:
         if action in {"resume","retry"}:
             if row["phase"]=="COMMITTED":
                 if action=="retry" and refresh_input:raise BacktestError("CONTINUOUS_NOT_READY","Financial input repair requires separate authorization")
-                await self.runtime.start_existing(row["run_id"],retry_failed=action=="retry")
+                await self.runtime.resume(row["run_id"],retry_failed=action=="retry")
                 return await run_storage(self.store.creations.describe,key)
             # Admission before changing durable intent, including executor cleanup.
             self._ready()

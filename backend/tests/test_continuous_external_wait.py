@@ -498,6 +498,64 @@ def test_a_created_run_that_never_started_waits_for_a_slot_at_the_next_start(pro
     run(scenario)
 
 
+@pytest.mark.parametrize("by", ["restore", "resume"])
+def test_connecting_while_the_reason_changes_is_not_lost(profile, monkeypatch, by):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                run_id = await profile.create(start)
+        async with profile.start(on=False) as start:
+            assert waiting_code(start.store.summary(run_id)) == CONNECTIONS_OFF
+        async with profile.start(on=True, restore=False) as start:
+            begun, go = threading.Event(), threading.Event()
+            original = start.store.wait
+
+            def wait(*args, **options):
+                begun.set()
+                assert go.wait(10)
+                return original(*args, **options)
+            monkeypatch.setattr(start.store, "wait", wait)
+            starting = start.owner.runtime._start
+
+            async def start_after_the_reason_is_written(*args, **options):
+                if begun.is_set() and not go.is_set():
+                    go.set()
+                    await asyncio.sleep(0.3)
+                return await starting(*args, **options)
+            monkeypatch.setattr(start.owner.runtime, "_start", start_after_the_reason_is_written)
+            decided = asyncio.create_task(start.owner.restore() if by == "restore" else control(start, "resume"))
+            assert await asyncio.to_thread(begun.wait, 10)
+            # The model is read as not connected; it connects before that is written.
+            with profile.model(start):
+                await asyncio.sleep(0.2)
+                go.set()
+                await decided
+                await settled(start.store, run_id, lambda row: row["phase"] == "LIVE")
+                assert not start.owner.runtime.waits.watched and not start.owner.runtime.waits.slots
+    run(scenario)
+
+
+def test_a_waiting_run_can_be_paused_while_another_one_is_prepared(profile):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                run_id = await profile.create(start)
+        async with profile.start(on=True) as start:
+            start.owner.jobs["other"] = other_preparation()
+            try:
+                with pytest.raises(BacktestError, match="Another initialization"):
+                    await control(start, "cancel")
+                await control(start, "pause")
+            finally:
+                start.owner.jobs.pop("other")
+            row = start.store.summary(run_id)
+            assert (row["phase"], row["error"]) == ("PAUSED", None)
+            with profile.model(start):
+                await asyncio.sleep(0.3)
+                assert start.store.summary(run_id) == row
+    run(scenario)
+
+
 def test_connecting_while_the_start_is_still_deciding_is_not_lost(profile, monkeypatch):
     async def scenario():
         async with profile.start(on=True, restore=False) as start:
@@ -623,7 +681,7 @@ def test_pause_and_cancel_of_a_waiting_preparation(profile, monkeypatch, action)
             assert waiting_code(start.store.creations.describe("request")) == MODEL_NOT_CONNECTED
             await control(start, action)
             row = start.store.creations.describe("request")
-            assert row["phase"] == {"pause": "PAUSED", "cancel": "CANCELLED"}[action] and waiting_code(row) is None
+            assert row["phase"] == {"pause": "PAUSED", "cancel": "CANCELLED"}[action] and row["error"] is None
             with profile.model(start):
                 await asyncio.sleep(0.5)
                 assert start.store.creations.describe("request") == row and not start.owner.jobs
