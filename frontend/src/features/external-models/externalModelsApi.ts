@@ -79,13 +79,14 @@ export function saveExternalModels(enabled: boolean): Promise<ExternalModelsStat
 
 /**
  * Saves the choice and tells what the service holds afterwards. A reply can get
- * lost after the choice was saved, so a failure asks again before it counts.
+ * lost after the choice was saved, so that asks again. A refused save is final.
  */
 export async function applyExternalModels(enabled: boolean): Promise<{ status: ExternalModelsStatus | null; saved: boolean }> {
   try {
     return { status: await saveExternalModels(enabled), saved: true };
-  } catch {
+  } catch (error) {
+    const lost = error instanceof ExternalModelsApiError && error.code === "EXTERNAL_MODELS_NETWORK_UNAVAILABLE";
     const status = await getExternalModels().catch(() => null);
-    return { status, saved: status !== null && !status.environmentSet && status.saved === enabled };
+    return { status, saved: lost && status !== null && !status.environmentSet && status.saved === enabled };
   }
 }
