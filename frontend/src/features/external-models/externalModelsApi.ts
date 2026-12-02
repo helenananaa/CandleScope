@@ -22,6 +22,9 @@ export class ExternalModelsApiError extends Error {
   }
 }
 
+// No reply arrived, or only a part of a successful one.
+const LOST_REPLY = new Set(["EXTERNAL_MODELS_NETWORK_UNAVAILABLE", "EXTERNAL_MODELS_RESPONSE_INVALID"]);
+
 const CODE = /^[A-Z][A-Z0-9_]{1,79}$/;
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -85,7 +88,7 @@ export async function applyExternalModels(enabled: boolean): Promise<{ status: E
   try {
     return { status: await saveExternalModels(enabled), saved: true };
   } catch (error) {
-    const lost = error instanceof ExternalModelsApiError && error.code === "EXTERNAL_MODELS_NETWORK_UNAVAILABLE";
+    const lost = error instanceof ExternalModelsApiError && LOST_REPLY.has(error.code);
     const status = await getExternalModels().catch(() => null);
     return { status, saved: lost && status !== null && !status.environmentSet && status.saved === enabled };
   }

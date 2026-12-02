@@ -78,23 +78,24 @@ test("failures carry a code, and unexpected replies are refused", async () => {
 
 test("a lost reply is not a failed save when the service holds the choice, but a refused save is", async () => {
   await desktop(async () => {
-    const apply = async (enabled: boolean, read: () => Response) => {
-      globalThis.fetch = async (_url, init) => {
-        if (init?.method === "POST") throw new TypeError("reply lost");
-        return read();
-      };
+    const apply = async (enabled: boolean, read: () => Response,
+      save = (): Response => { throw new TypeError("reply lost"); }) => {
+      globalThis.fetch = async (_url, init) => init?.method === "POST" ? save() : read();
       return applyExternalModels(enabled);
     };
     assert.deepEqual(await apply(true, () => Response.json(status)), { status, saved: true });
+    // The connection dropped while the successful reply was being read.
+    assert.deepEqual(await apply(true, () => Response.json(status), () => new Response('{"schemaVersion": 1, "act')),
+      { status, saved: true });
     assert.deepEqual(await apply(false, () => Response.json(status)), { status, saved: false });
     const locked = { ...status, environmentSet: true };
     assert.deepEqual(await apply(true, () => Response.json(locked)), { status: locked, saved: false });
     assert.deepEqual(await apply(true, () => new Response("down", { status: 503 })), { status: null, saved: false });
     // The settings file can't be read or written: it reads as off, and "off" was not saved.
     const off = { ...status, saved: false };
-    globalThis.fetch = async (_url, init) => init?.method === "POST"
-      ? Response.json({ error: { code: "EXTERNAL_MODELS_SAVE_FAILED" } }, { status: 409 }) : Response.json(off);
-    assert.deepEqual(await applyExternalModels(false), { status: off, saved: false });
+    for (const refused of [Response.json({ error: { code: "EXTERNAL_MODELS_SAVE_FAILED" } }, { status: 409 }), new Response("", { status: 503 })]) {
+      assert.deepEqual(await apply(false, () => Response.json(off), () => refused), { status: off, saved: false });
+    }
     globalThis.fetch = async () => Response.json(status);
     assert.deepEqual(await applyExternalModels(true), { status, saved: true });
   });
