@@ -13,7 +13,7 @@ from datetime import datetime
 import pytest
 
 from app.data_engine.history.calendar import SessionCalendar
-from app.exchanges.plugins.twelvedata.calendar import TwelveDataUsEquityCalendar
+from app.exchanges.plugins.twelvedata.calendar import TwelveDataUsEquityCalendar, build_provider_date_calendar
 
 DAY = 86_400_000
 MINUTE = 60_000
@@ -92,6 +92,31 @@ def test_a_lookup_builds_days_of_sessions_not_ten_years(xnys, monkeypatch):
     at = ms("2026-11-30T14:30:00+00:00")  # Monday open, after Thanksgiving and a weekend
     assert xnys.previous_expected_open(at, "1m") == ms("2026-11-27T17:59:00+00:00")
     assert xnys.next_expected_open(ms("2026-11-27T17:59:00+00:00"), "1m") == at
+    assert spans and max(spans) <= 8 * DAY
+
+
+@pytest.mark.parametrize("interval", ["1m", "7h", "1d", "1w", "1M"])
+@pytest.mark.parametrize("point", POINTS)
+def test_weekday_calendar_neighbours_match_the_enumerated_opens(interval, point):
+    weekdays = build_provider_date_calendar(calendar_id="qa.weekdays")
+    at = ms(point)
+    assert weekdays.previous_expected_open(at, interval) == oracle_previous(weekdays, at, interval)
+    assert weekdays.next_expected_open(at, interval) == oracle_next(weekdays, at, interval)
+
+
+def test_a_weekday_calendar_lookup_builds_days_of_sessions_not_ten_years(monkeypatch):
+    weekdays = build_provider_date_calendar(calendar_id="qa.weekdays")
+    spans: list[int] = []
+    original = SessionCalendar._session_segments
+
+    def observed(self, start_ms, end_ms, **kwargs):
+        spans.append(end_ms - start_ms)
+        return original(self, start_ms, end_ms, **kwargs)
+
+    monkeypatch.setattr(SessionCalendar, "_session_segments", observed)
+    monday = ms("2026-11-30T00:00:00+00:00")
+    assert weekdays.previous_expected_open(monday, "1m") == ms("2026-11-27T23:59:00+00:00")
+    assert weekdays.next_expected_open(ms("2026-11-27T23:59:00+00:00"), "1m") == monday
     assert spans and max(spans) <= 8 * DAY
 
 
