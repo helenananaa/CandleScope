@@ -577,20 +577,23 @@ class PackageStore:
         path.mkdir(parents=True, exist_ok=True)
         return path
 
+    def _unchanged(self, target: Path, expected: str) -> bool:
+        self._check_path(target)
+        if not target.is_file():
+            return False
+        digest = hashlib.sha256()
+        with target.open("rb") as content:
+            while block := content.read(CHUNK):
+                digest.update(block)
+        return digest.hexdigest() == expected
+
     def release_materialization(self, root: Path, files: dict[str, str]) -> None:
         """Remove unchanged pinned code, preserving user-created or modified files."""
         if root.parent != self.root / "runs" or is_link(root):
             raise LifecycleError("not an owned execution tree")
         for name, expected in files.items():
             target = root / name
-            self._check_path(target)
-            if not target.is_file():
-                continue
-            digest = hashlib.sha256()
-            with target.open("rb") as content:
-                while block := content.read(CHUNK):
-                    digest.update(block)
-            if digest.hexdigest() == expected:
+            if self._unchanged(target, expected):
                 target.unlink()
         for path in sorted(
             {(root / name).parent for name in files},
@@ -656,10 +659,18 @@ class PackageStore:
             return []
         with manifest.open("rb") as stream:
             digest = hashlib.sha256(stream.read(MAX_MANIFEST_BYTES + 1)).hexdigest()
-        return [
+        found = [
             item
             for path in self.packages.glob("*.cspkg")
             if (item := files(path)) and item["manifest.json"] == digest
+        ]
+        if len(found) < 2:
+            return found
+        # Builds can share a manifest. The tree's own build is complete in it.
+        return [
+            item
+            for item in found
+            if all(self._unchanged(root / name, item[name]) for name in item)
         ]
 
     def activate(

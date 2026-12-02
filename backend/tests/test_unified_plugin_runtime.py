@@ -837,7 +837,12 @@ def test_startup_cleanup_keeps_what_is_not_the_package(tmp_path):
     )
     # Another build with the same manifest ships this file; this build does not.
     (mixed / "two.txt").write_text("same text")
-    ambiguous = store.materialize(builds[1].sha256)[0].rename(runs / uuid.uuid4().hex)
+    # Older trees carry no digest: the build that is complete in the tree owns it.
+    older, ambiguous = (
+        store.materialize(builds[1].sha256)[0].rename(runs / uuid.uuid4().hex)
+        for _ in range(2)
+    )
+    (ambiguous / "two.txt").unlink()
     for item in (old, damaged):
         store.uninstall(
             item.manifest.id, expected_revision=store.snapshot()["revision"]
@@ -856,7 +861,7 @@ def test_startup_cleanup_keeps_what_is_not_the_package(tmp_path):
     assert not clean.exists()
     assert (broken / "backend.py").exists()
     assert [p.name for p in mixed.rglob("*")] == ["two.txt"]
-    assert (ambiguous / "backend.py").exists()
+    assert not older.exists() and (ambiguous / "backend.py").exists()
     assert link.is_symlink() and (outside / "backend.py").exists()
 
 
