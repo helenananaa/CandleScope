@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
@@ -1366,13 +1367,10 @@ class TradeFlowService:
                         await self._persist_buckets(buckets, source=DataSource.ARCHIVE.value)
                         self._metrics["archive_bootstraps_applied"] += 1
                     continue
-                result = (
-                    self.engine.ingest_gap_fill(trade)
-                    if command.gap_fill
-                    else self.engine.ingest(trade)
-                )
+                resumed = not command.gap_fill and await self._resume_saved_minute(trade)
+                result = self.engine.ingest_gap_fill(trade) if command.gap_fill else self.engine.ingest(trade)
                 if result.accepted:
-                    await self._forward_result(result)
+                    await self._forward_result(result, resumed=resumed)
                 self._metrics["commands_processed"] += 1
             except Exception as exc:
                 self._metrics["command_errors"] += 1
@@ -1388,12 +1386,35 @@ class TradeFlowService:
             finally:
                 self._command_queue.task_done()
 
-    async def _forward_result(self, result: TradeFlowIngestResult) -> None:
+    async def _resume_saved_minute(self, trade: NormalizedAggTrade) -> bool:
+        """Continue the minute an earlier process left unfinished."""
+        if not self.engine.is_cold(trade.stream_identity):
+            return False
+        start = trade.trade_time_ms // BUCKET_INTERVAL_MS * BUCKET_INTERVAL_MS
+        try:
+            rows = await self.rollup_store.query_rollups(
+                exchange=trade.exchange,
+                market_type=trade.market_type,
+                symbol=trade.symbol,
+                start_ms=start,
+                end_ms=start,
+                limit=1,
+            )
+        except (sqlite3.Error, OSError, RuntimeError) as exc:
+            logger.warning("Failed to read provisional rollup for %s at %d: %s", trade.stream_identity, start, exc)
+            return False
+        if not rows or rows[0]["is_final"]:
+            return False
+        self.engine.restore_provisional_rollup(trade.stream_identity, rows[0])
+        return True
+
+    async def _forward_result(self, result: TradeFlowIngestResult, *, resumed: bool = False) -> None:
         assert result.trade is not None
         if result.is_gap_fill or result.detected_gap is not None:
             self._notify_continuity()
         if not result.is_gap_fill:
-            if result.detected_gap is not None:
+            # Subscribers of this process never saw the trades before a restart.
+            if result.detected_gap is not None and not resumed:
                 self.hub.mark_discontinuity(
                     missing_records=result.detected_gap.missing_count,
                 )
