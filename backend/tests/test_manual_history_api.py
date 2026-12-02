@@ -661,3 +661,18 @@ async def test_market_event_dispatch_continues_while_manual_create_waits_for_sql
                     await dm.release_stream("BTCUSDT", "5m", consumer_id=owner)
             assert dm.stream_lease_snapshot()["series_count"] == 0
             await dm.event_bus.close()
+
+
+def test_plan_endpoint_uses_runtime_history_policy(monkeypatch, tmp_path) -> None:
+    from app.data_engine.history import ExchangeHistoryPolicyResolver, HistoryAvailabilityService
+
+    app, _, _, dm = _runtime_app(monkeypatch, tmp_path)
+    listed_at = START_MS + 100_000
+    dm.set_history_policy(ExchangeHistoryPolicyResolver(
+        HistoryAvailabilityService(), symbol_lookup=lambda *_: {"listedAtMs": listed_at},
+    ))
+    response = TestClient(app).post(f"{_BASE}/plan", json=_SELECTION)
+    assert response.status_code == 200
+    target = response.json()["targets"][0]
+    assert target["boundary_reason"] == "listing"
+    assert target["effective_start_ms"] == ((listed_at + 59_999) // 60_000) * 60_000
