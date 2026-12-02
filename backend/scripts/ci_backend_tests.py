@@ -103,6 +103,7 @@ STAGES = {
     # Left out: test_generic_native_rows.py skips itself unless backend/native is built
     # (setup_native.py), so it would run no case here.
     "data": (
+        "test_a_share_market_rules.py",
         "test_append_batch_hub.py", "test_backfill_component_boundaries.py",
         "test_backfill_diagnostics.py", "test_backfill_dispatch_context.py",
         "test_backfill_event_audience.py",

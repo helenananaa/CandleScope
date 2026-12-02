@@ -97,6 +97,27 @@ test("rejected orders show funding reasons in summary and empty trade list", () 
   assert.doesNotMatch(normal, /chart-strategy-rejections/);
 });
 
+test("A-share runs name their market rules and explain lot refusals (ADR-DATA-002 D2h)", () => {
+  const aShare = structuredClone(result);
+  aShare.config = { ...aShare.config, market_rules: "CN_A_SHARE_V1" };
+  aShare.report.metrics.rejected_order_count = 3;
+  // A step mismatch, and a STAR order below the 200-share minimum.
+  aShare.report.rejected_orders = [{ reason: "ORDER_REJECTED_RULES", reason_code: "QTY_STEP_MISMATCH" }, { reason: "MIN_QTY" },
+    { reason: "ORDER_REJECTED_RISK", reason_code: "SIZING_BELOW_QUANTITY_STEP" }];
+  const context = renderToStaticMarkup(<ChartStrategyResultContextBar result={aShare} locale="en-US" stale={false} />);
+  assert.match(context, /data-testid="chart-strategy-market-rules"/);
+  assert.match(context, /100/);
+  const overview = renderToStaticMarkup(<ChartStrategyResultOverview result={aShare} stale={false} onOpenTrades={() => {}} />);
+  assert.match(overview, /其中 3 笔不是整手/);
+  const plain = renderToStaticMarkup(<ChartStrategyResultContextBar result={result} locale="en-US" stale={false} />);
+  assert.doesNotMatch(plain, /chart-strategy-market-rules/);
+  // Other runs refuse quantity steps too, but those are not share lots.
+  const stepped = structuredClone(aShare);
+  stepped.config = { ...stepped.config, market_rules: undefined };
+  const steppedOverview = renderToStaticMarkup(<ChartStrategyResultOverview result={stepped} stale={false} onOpenTrades={() => {}} />);
+  assert.doesNotMatch(steppedOverview, /不是整手/);
+});
+
 test("the overview lists the stock's suspensions in the run range", () => {
   const suspended = structuredClone(result);
   suspended.report.data_quality = {

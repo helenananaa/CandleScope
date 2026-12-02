@@ -21,7 +21,9 @@ import { command } from "../app-control/commandRegistry.js";
 import { choice, empty, nullable, number, object, optional, record, text } from "../app-control/commandSchema.js";
 import { StrategyConditionsEditor } from "../backtest/chart-tester/StrategyConditionsEditor.js";
 import { StrategyParametersEditor } from "../backtest/chart-tester/StrategyParametersEditor.js";
-import { DEFAULT_STRATEGY_RUN_SETTINGS, validStrategyRunSettings, type StrategyRunSettings } from "../../shared/strategyRunSettings.js";
+import {
+  DEFAULT_STRATEGY_RUN_SETTINGS, validStrategyRunSettings, type StrategyExecutionOverrides, type StrategyRunSettings,
+} from "../../shared/strategyRunSettings.js";
 import type { ChartSession } from "../chart-session/chartSessionTypes.js";
 import {
   diagnoseChartStrategyDraft,
@@ -69,6 +71,7 @@ export function StrategyResearchScriptPanel({
   draftId,
   barOnly,
   capitalAsset,
+  executionDefaults,
   runStatus,
   needsData,
   onDraftId,
@@ -91,6 +94,7 @@ export function StrategyResearchScriptPanel({
   draftId: string | null;
   barOnly: boolean;
   capitalAsset?: string | undefined;
+  executionDefaults?: StrategyExecutionOverrides | undefined;
   runStatus: string;
   needsData: boolean;
   onDraftId(draftId: string | null): void;
@@ -405,7 +409,7 @@ export function StrategyResearchScriptPanel({
           />
           <TabPanel tabsId={paneTabsId} value={pane} className="strategy-research-pane">
             {pane === "parameters" && <StrategyParametersEditor source={source} onChange={setSource} />}
-            {pane === "conditions" && onConfigure && <StrategyConditionsEditor settings={configuration} marketType={editorSession.marketType} capitalAsset={capitalAsset} preciseAvailable={!barOnly || !!marketBatchAvailable} preciseArchiveHint={sourceKind === "CURRENT_CHART" || sourceKind === "EXCHANGE_SERIES"}
+            {pane === "conditions" && onConfigure && <StrategyConditionsEditor settings={configuration} marketType={editorSession.marketType} capitalAsset={capitalAsset} executionDefaults={executionDefaults} preciseAvailable={!barOnly || !!marketBatchAvailable} preciseArchiveHint={sourceKind === "CURRENT_CHART" || sourceKind === "EXCHANGE_SERIES"}
               rangeFixed={sourceKind === "EXCHANGE_SERIES"} onChange={onConfigure} />}
             {openEditor && pane === "code" ? (
               <Suspense fallback={<p className="strategy-research-note">{t("strategy.scriptSlot")}</p>}>

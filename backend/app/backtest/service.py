@@ -1235,7 +1235,7 @@ class BacktestService:
             stored_payload.pop(name, None)
             if name in normalized_execution:
                 stored_payload[name] = normalized_execution[name]
-        for name in ("checkpoint_policy", "checkpoint_interval", "cost_sensitivity_mode"):
+        for name in ("checkpoint_policy", "checkpoint_interval", "cost_sensitivity_mode", "market_board"):
             if name in normalized_execution:
                 stored_payload[name] = normalized_execution[name]
         stored_payload["strategy_source"] = normalized_execution.get("strategy_source")
@@ -4904,6 +4904,12 @@ class BacktestService:
                 funding_mode=funding_mode, funding_rate=funding_rate, leverage=leverage,
                 realism=execution_realism.enabled, execution_config=execution_config,
                 pine=persisted_execution is not None and persisted_execution["base_revision_id"] == PINE_ENGINE_REVISION))
+        if payload.get("market_rules") is not None:
+            base_revision = (persisted_execution["base_revision_id"] if persisted_execution is not None
+                             else payload["strategy_revision_id"])
+            execution_config.update(_market_rules(
+                payload, fidelity=fidelity, account_model=account_model,
+                pine=base_revision in PINE_REVISION_IDS))
         if host_policy is not None:
             execution_config.update(host_policy.identity())
         if fidelity in DUAL_MODES:
@@ -5588,6 +5594,36 @@ def _provider_report_metadata(provider: object) -> dict[str, object]:
     value = report_metadata()
     return dict(value) if isinstance(value, Mapping) else {}
 
+
+
+# The engine and long/flat subset revisions: Pine strategies keep their own fills under market rules.
+PINE_REVISION_IDS = frozenset({PINE_ENGINE_REVISION, "pine-long-flat-v1"})
+
+
+def _market_rules(payload, *, fidelity, account_model, pine) -> dict[str, str]:
+    """ADR-DATA-002 D2h: A-share lots, costs and T+1 on a spot cash bar run (``app/simulation/a_share_rules``).
+
+    Builtin, Python and external strategies only: a Pine strategy keeps its own fills. The symbol's
+    listing board sets the buy quantities; the worker checks it against the dataset's symbol.
+    """
+    from app.simulation.a_share_rules import FIRST_TRADE_MS, MARKET_RULES, listing_board
+
+    if payload["market_rules"] != MARKET_RULES:
+        raise BacktestError("SCHEMA_UNKNOWN_FIELD", f"market_rules must be {MARKET_RULES}")
+    if (fidelity != "BAR_APPROX" or account_model != "SPOT_CASH_V1" or payload.get("account_rules") is not None
+            or pine):
+        raise BacktestError(
+            "FIDELITY_UNSUPPORTED",
+            "A-share market rules run builtin, Python and external strategies on spot cash bars, "
+            "without the practice account model")
+    if int(payload["start_time_ms"]) < FIRST_TRADE_MS:
+        raise BacktestError("FIDELITY_UNSUPPORTED", "A-share market rules start on 1991-10-10")
+    if payload.get("qty_step") is not None:
+        raise BacktestError("FIDELITY_UNSUPPORTED", "A-share market rules set the quantity step from the stock's board")
+    board = listing_board(str(payload.get("symbol") or ""))
+    if board is None:
+        raise BacktestError("FIDELITY_UNSUPPORTED", "A-share market rules need an A-share stock symbol, such as SH600519")
+    return {"market_rules": MARKET_RULES, "market_board": board}
 
 
 def _practice_account_rules(payload, *, fidelity, account_model, contract_data_mode, funding_mode, funding_rate,
