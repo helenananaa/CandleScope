@@ -82,6 +82,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
+from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from typing import Any, AsyncIterator, Protocol
 
@@ -260,7 +261,11 @@ class PriceStreamControllerLike(Protocol):
 class _StreamLease:
     """Consumer ownership for one backend stream entry."""
 
-    consumers: set[str] = field(default_factory=set)
+    claims: set[tuple[str, SeriesKey]] = field(default_factory=set)
+
+    @property
+    def consumers(self) -> set[str]:
+        return {consumer_id for consumer_id, _ in self.claims}
 
 
 class StreamCapacityError(RuntimeError):
@@ -2264,7 +2269,15 @@ class DataManager(DataManagerCore):
                 "Both 'symbol' and 'interval' must be provided together, "
                 f"or both omitted. Got symbol={symbol!r}, interval={interval!r}"
             )
-        consumer = ContinuityConsumer(self.source_gaps, ContinuityPolicy.resolve(continuity), event_types)
+        policy = ContinuityPolicy.resolve(continuity)
+        # A strict price feed does not wait for another symbol's candle gap.
+        if policy.mode == "strict" and event_types == {DataEventType.PRICE_UPDATED}:
+            async with aclosing(self.event_bus.subscribe_iter(key=key, event_types=event_types)) as events:
+                async for event in events:
+                    yield event
+            return
+
+        consumer = ContinuityConsumer(self.source_gaps, policy, event_types)
         async def recover(error) -> None:
             consumer.fail(error)
         events = self.event_bus.subscribe_iter(
@@ -2384,11 +2397,7 @@ class DataManager(DataManagerCore):
                 )
                 for key in empty_keys:
                     try:
-                        await self.coordinator.stop_stream(
-                            key.symbol, key.interval,
-                            exchange=key.exchange, market_type=key.market_type,
-                            **_stream_identity_kwargs(key),
-                        )
+                        await self._stop_unleased_stream(key)
                     except Exception:
                         logger.exception("Failed to stop rolled-back stream %s", key)
             await finish_cleanup(rollback())
@@ -2471,13 +2480,19 @@ class DataManager(DataManagerCore):
             consumer_id=consumer,
         )
         for key in empty_keys:
-            await self.coordinator.stop_stream(
-                key.symbol,
-                key.interval,
-                exchange=key.exchange,
-                market_type=key.market_type,
-                **_stream_identity_kwargs(key),
-            )
+            await self._stop_unleased_stream(key)
+
+    async def _stop_unleased_stream(self, key: SeriesKey) -> None:
+        if key in self._stream_leases:
+            return
+        # The coordinator removes the entry before its first suspension.
+        await self.coordinator.stop_stream(
+            key.symbol,
+            key.interval,
+            exchange=key.exchange,
+            market_type=key.market_type,
+            **_stream_identity_kwargs(key),
+        )
 
     async def stop_stream(
         self,
@@ -2547,6 +2562,7 @@ class DataManager(DataManagerCore):
 
     @staticmethod
     def _stream_plan_lease_keys(plan: Any) -> tuple[SeriesKey, ...]:
+        # The first key identifies the request that owns each claim.
         keys: list[SeriesKey] = [plan.requested]
         keys.extend(plan.aggregation_targets)
         keys.extend(plan.prerequisite_streams)
@@ -2581,6 +2597,7 @@ class DataManager(DataManagerCore):
         *,
         consumer_id: str,
     ) -> None:
+        claim = (consumer_id, keys[0])
         with self._storage_gc_guard:
             new_keys = tuple(key for key in keys if key not in self._stream_leases)
             maximum = self._stream_lease_limit()
@@ -2594,9 +2611,9 @@ class DataManager(DataManagerCore):
             changed = False
             for key in keys:
                 lease = self._stream_leases.setdefault(key, _StreamLease())
-                before = len(lease.consumers)
-                lease.consumers.add(consumer_id)
-                changed = changed or len(lease.consumers) != before
+                before = len(lease.claims)
+                lease.claims.add(claim)
+                changed = changed or len(lease.claims) != before
             if changed:
                 self._mark_storage_gc_protection_changed()
 
@@ -2612,6 +2629,7 @@ class DataManager(DataManagerCore):
         *,
         consumer_id: str,
     ) -> list[SeriesKey]:
+        claim = (consumer_id, keys[0])
         with self._storage_gc_guard:
             empty_keys: list[SeriesKey] = []
             changed = False
@@ -2619,15 +2637,19 @@ class DataManager(DataManagerCore):
                 lease = self._stream_leases.get(key)
                 if lease is None:
                     continue
-                before = len(lease.consumers)
-                lease.consumers.discard(consumer_id)
-                changed = changed or len(lease.consumers) != before
-                if not lease.consumers:
+                before = len(lease.claims)
+                lease.claims.discard(claim)
+                changed = changed or len(lease.claims) != before
+                if not lease.claims:
                     self._stream_leases.pop(key, None)
                     empty_keys.append(key)
             if changed:
                 self._mark_storage_gc_protection_changed()
             return empty_keys
+
+    @staticmethod
+    def _stream_storage_intent_source(consumer_id: str, requested: SeriesKey) -> str:
+        return f"stream:{consumer_id!r}:{requested}"
 
     def _register_stream_storage_intents(
         self,
@@ -2641,10 +2663,11 @@ class DataManager(DataManagerCore):
             focus_scope=focus_scope,
             subscription_tier=subscription_tier,
         )
+        source = self._stream_storage_intent_source(consumer_id, keys[0])
         for key in keys:
             self.storage_intents.register(
                 key,
-                source=f"stream:{consumer_id}",
+                source=source,
                 priority=priority,
                 storage_allowed=True,
                 frontend_cache_allowed=frontend_cache_allowed,
@@ -2661,8 +2684,9 @@ class DataManager(DataManagerCore):
         *,
         consumer_id: str,
     ) -> None:
+        source = self._stream_storage_intent_source(consumer_id, keys[0])
         for key in keys:
-            self.storage_intents.unregister(key, source=f"stream:{consumer_id}")
+            self.storage_intents.unregister(key, source=source)
 
     @staticmethod
     def _storage_intent_policy(
@@ -3856,7 +3880,7 @@ class DataManager(DataManagerCore):
             return {
                 "series_count": len(self._stream_leases),
                 "consumer_claims": sum(
-                    len(lease.consumers) for lease in self._stream_leases.values()
+                    len(lease.claims) for lease in self._stream_leases.values()
                 ),
                 "unique_consumers": len(unique_consumers),
                 "max_active_series": self._stream_lease_limit(),
