@@ -51,34 +51,37 @@ export default function ExternalModelsSettings() {
   const [failure, setFailure] = useState<"load" | "save" | null>(null);
   const available = externalModelsSession() !== null;
 
-  const alive = useRef(true);
+  // Only the newest request may show its answer.
+  const request = useRef(0);
 
   const load = useCallback(async () => {
+    const own = ++request.current;
     try {
       const next = await getExternalModels();
-      if (alive.current) { setStatus(next); setFailure(null); }
+      if (own === request.current) { setStatus(next); setFailure(null); }
     } catch {
-      if (alive.current) setFailure("load");
+      if (own === request.current) setFailure("load");
     }
   }, []);
 
   useEffect(() => {
-    alive.current = true;
     if (available) void load();
-    return () => { alive.current = false; };
+    return () => { request.current += 1; };
   }, [available, load]);
   // A local service that restarted by itself already follows the saved choice.
   useBackendRestored(() => { if (available) void load(); });
 
   async function change(enabled: boolean) {
+    const own = ++request.current;
+    const show = (next: ExternalModelsStatus) => { if (own === request.current) setStatus(next); };
     setBusy(true);
     setFailure(null);
     try {
-      setStatus(await saveExternalModels(enabled));
+      show(await saveExternalModels(enabled));
     } catch {
-      setFailure("save");
+      if (own === request.current) setFailure("save");
       // A lost reply may still have been saved: show what the service holds.
-      await getExternalModels().then(setStatus).catch(() => undefined);
+      await getExternalModels().then(show).catch(() => undefined);
     } finally {
       setBusy(false);
     }

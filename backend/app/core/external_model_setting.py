@@ -38,13 +38,14 @@ class ExternalModelSetting:
             logger.warning("External model setting %s is unreadable; connections stay off", self.path)
             return False
         try:
-            value = json.loads(raw)
+            # As pairs: a repeated name or an extra one makes the file invalid.
+            value = json.loads(raw, object_pairs_hook=list)
         except (ValueError, RecursionError):
             value = None
-        if not isinstance(value, dict) or type(value.get("enabled")) is not bool:
-            logger.warning("External model setting %s is invalid; connections stay off", self.path)
-            return False
-        return value["enabled"]
+        if value in ([("enabled", True)], [("enabled", False)]) and type(value[0][1]) is bool:
+            return value[0][1]
+        logger.warning("External model setting %s is invalid; connections stay off", self.path)
+        return False
 
     def save(self, enabled: bool) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)

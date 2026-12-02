@@ -75,6 +75,7 @@ def test_an_invalid_environment_variable_still_fails_the_start(tmp_path):
 
 @pytest.mark.parametrize("content", [
     b"", b"{", b"true", b"[]", b"{}", b'{"enabled": 1}', b'{"enabled": "true"}', b'{"enabled": null}', b"\xff\xfe",
+    b'{"enabled": false, "enabled": true}', b'{"enabled": true, "other": 1}', b'[["enabled", true]]',
     b"[" * 200_000,
 ])
 def test_a_damaged_file_means_off_and_can_be_saved_again(tmp_path, content):
@@ -198,7 +199,7 @@ def test_a_start_that_fails_without_connections_still_fails(tmp_path, monkeypatc
             desktop_runtime(tmp_path)
 
 
-def desktop_start(data_dir: Path, value: str | None = None) -> bool:
+def desktop_start(data_dir: Path, value: str | None = None, mode: str = "LIVE") -> bool:
     """Start the real sidecar module up to the server and the runtime; True when connections are on."""
     endpoint = data_dir / "external-providers" / "host-endpoint.json"
     if endpoint.is_file():
@@ -221,6 +222,7 @@ serve('127.0.0.1', 18079)
                "CANDLESCOPE_DESKTOP_ENDPOINT_FILE"}
     environment = {key: item for key, item in os.environ.items() if key not in ignored}
     environment["CANDLE_DATA_DIR"] = str(data_dir)
+    environment["CANDLESCOPE_RUNTIME_MODE"] = mode
     if value is not None:
         environment[ENVIRONMENT_VARIABLE] = value
     result = subprocess.run([sys.executable, "-c", code], env=environment, capture_output=True, text=True, timeout=60,
@@ -239,6 +241,13 @@ def test_the_desktop_app_starts_when_the_endpoint_file_cannot_be_written(tmp_pat
     ExternalModelSetting(tmp_path / FILE_NAME, {}).save(True)
     (tmp_path / "external-providers" / "host-endpoint.json").mkdir(parents=True)
     assert desktop_start(tmp_path) is False
+
+
+def test_the_offline_profile_has_no_switch_and_follows_only_the_environment(tmp_path):
+    ExternalModelSetting(tmp_path / FILE_NAME, {}).save(True)
+    assert desktop_start(tmp_path, mode="LOCAL_OFFLINE") is False
+    assert not (tmp_path / "external-providers").exists()
+    assert desktop_start(tmp_path, "1", mode="LOCAL_OFFLINE") is True
 
 
 def test_each_desktop_start_follows_the_saved_choice_or_the_environment(tmp_path):

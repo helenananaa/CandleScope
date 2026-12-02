@@ -653,12 +653,13 @@ REPLAY_IDLE_TTL_SECONDS = REPLAY_SETTINGS.idle_ttl_seconds
 # Backtest is a default-on research product and owns a database separate from
 # K-lines and replay. Environment overrides may still disable capabilities or
 # tighten the frozen resource ceilings for rollback and constrained hosts.
-# External model connections are off unless turned on in Settings → AI MCP.
+# External model connections are off unless turned on in Settings → AI MCP,
+# which the offline profile does not have: there only the variable counts.
 EXTERNAL_MODEL_SETTING = ExternalModelSetting(
     DATA_DIR / EXTERNAL_MODEL_SETTING_FILE, os.environ
 )
 BACKTEST_SETTINGS = load_backtest_settings(
-    EXTERNAL_MODEL_SETTING.apply(os.environ),
+    EXTERNAL_MODEL_SETTING.apply(os.environ) if RUNTIME_MODE == "LIVE" else os.environ,
     data_dir=DATA_DIR,
     klines_db_path=KLINES_DB_PATH,
     replay_db_path=REPLAY_DB_PATH,
