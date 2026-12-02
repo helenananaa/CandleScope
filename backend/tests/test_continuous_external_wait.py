@@ -548,7 +548,7 @@ def test_a_connection_while_the_storage_is_busy_is_not_lost(profile, monkeypatch
 
             async def storage(work, *args):
                 wanted = start.store.describe if at == "describe" else start.owner.runtime.provider_factory.waiting
-                if work == wanted and busy[0] < 2:
+                if getattr(work, "func", work) == wanted and busy[0] < 2:
                     busy[0] += 1
                     raise ExecutorBusyError("storage")
                 return await original(work, *args)
@@ -556,6 +556,67 @@ def test_a_connection_while_the_storage_is_busy_is_not_lost(profile, monkeypatch
             with profile.model(start):
                 await settled(start.store, run_id, lambda row: row["phase"] == "LIVE")
                 assert busy == [2] and not start.owner.runtime.waits.slots
+    run(scenario)
+
+
+def test_a_full_storage_at_the_start_neither_fails_nor_forgets_a_run(profile, monkeypatch):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                run_id = await profile.create(start)
+        async with profile.start(on=True, restore=False) as start:
+            busy, original = {}, runtime_module.run_storage
+
+            async def storage(work, *args):
+                name = getattr(getattr(work, "func", None), "__name__", "")
+                if name in ("waiting", "wait") and busy.setdefault(name, 0) < 2:
+                    busy[name] += 1
+                    raise ExecutorBusyError("storage")
+                return await original(work, *args)
+            monkeypatch.setattr(runtime_module, "run_storage", storage)
+            assert (await start.owner.restore())["waiting"] == {run_id: MODEL_NOT_CONNECTED}
+            assert busy == {"waiting": 2, "wait": 2}
+    run(scenario)
+
+
+def test_other_languages_never_ask_for_a_model(profile, monkeypatch):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            def waiting(_definition):
+                raise AssertionError("not an external model")
+            monkeypatch.setattr(start.owner.runtime.provider_factory, "waiting", waiting)
+            monkeypatch.setattr(start.owner.runtime.provider_factory, "listen", waiting)
+            creation = await builtin_run(start)
+            await settled(start.store, creation["run_id"], lambda row: row["phase"] == "LIVE")
+    run(scenario)
+
+
+def test_a_model_that_leaves_while_the_history_is_completed_is_waited_for_again(profile, monkeypatch):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            from app.backtest import continuous_controller as module
+            gap = [True]
+
+            def prepare(self, gaps=(), stream_unavailable=False):
+                return original(self, ((0, 2**62),) if gap[0] else gaps, stream_unavailable)
+            original = module._Preparation.prepare
+            monkeypatch.setattr(module._Preparation, "prepare", prepare)
+            with profile.model(start):
+                await profile.create(start, live=False)
+                waiting = await preparation(start.store, lambda row: (row["error"] or {}).get("code") == "CONTINUOUS_SOURCE_GAP")
+            # Its lease ends while the preparation still waits for its history.
+            ready = start.control.store.ready
+            monkeypatch.setattr(start.control.store, "ready", lambda *_args, **_options: False)
+            gap[0] = False
+            start.owner.jobs["request"].wake.set()
+            row = await preparation(start.store, lambda row: waiting_code(row) == MODEL_NOT_CONNECTED)
+            assert row["watch"] == waiting["watch"] and row["cutoff_ms"] == waiting["cutoff_ms"]
+            async with asyncio.timeout(5):
+                while start.owner.jobs:
+                    await asyncio.sleep(0.02)
+            monkeypatch.setattr(start.control.store, "ready", ready)
+            with profile.model(start):
+                await settled(start.store, row["run_id"], lambda row: row["phase"] == "LIVE")
     run(scenario)
 
 

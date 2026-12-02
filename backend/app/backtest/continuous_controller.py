@@ -27,7 +27,7 @@ from .continuous_grid import bar_grid
 from .continuous_definition import prepare_definition
 from .continuous_inputs import ContinuousInputs, ProfileLease, reject_path_links
 from .continuous_provider import ContinuousProviderFactory
-from .continuous_runtime import ContinuousStrategyRuntime, ModelWaits, WAKE_EVENTS
+from .continuous_runtime import ContinuousStrategyRuntime, ModelWaits, WAKE_EVENTS, _patient_storage
 from .continuous_store import ContinuousStrategyStore, _wire, MAX_DEFINITION_BYTES
 from .continuous_repairs import ContinuousRepairs
 from .continuous_waits import CONNECTIONS_OFF, CONNECTION_REVOKED, MODEL_CODES, NO_FREE_SLOT, failed_error, waiting_code, waiting_error
@@ -174,6 +174,12 @@ class _Preparation:
             self.demand_attempted=False
         self.cleaned=True
 
+    async def model_gone(self):
+        """The model program left while the history was completed: wait again, its input stays."""
+        if not self.owner.waits.serves(self.definition):return False
+        row=await run_storage(self.owner.store.creations.describe,self.key)
+        return row["phase"] in {"REQUESTED","WATCHED","READY"} and await self.owner._held(row)
+
     async def serve(self):
         try:
             self.row=await self.work(partial(self.owner.store.creations.reserve,self.key,
@@ -197,6 +203,7 @@ class _Preparation:
                 self.wake.clear()
                 if self.stopping:break
                 if self.subscription_lost:await self.subscribe()
+                if await self.model_gone():return
                 gaps=tuple((gap.start_ms,gap.end_ms) for gap in self.owner.manager.source_gaps.pending(self.market))
                 committed=await self.work(partial(self.prepare,gaps,self.stream_unavailable))
                 if committed:
@@ -367,13 +374,13 @@ class ContinuousStrategyController:
             else:error=waiting_error(code) if code==CONNECTION_REVOKED else None
             if error is not None:
                 self.waits.forget(key)
-                await run_storage(partial(self.store.creations.fail,key,revision=creation["revision"],**error))
+                await _patient_storage(partial(self.store.creations.fail,key,revision=creation["revision"],**error))
                 return True
             if code not in MODEL_CODES:
                 self.waits.forget(key)
                 return False
             self.waits.slots.discard(key)
-            await run_storage(partial(self.store.creations.wait_preparation,key,revision=creation["revision"],code=code))
+            await _patient_storage(partial(self.store.creations.wait_preparation,key,revision=creation["revision"],code=code))
             # Connections stay off until the next start: there is nothing to watch.
             if code==CONNECTIONS_OFF:self.waits.forget(key)
             return True

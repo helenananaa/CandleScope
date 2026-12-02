@@ -19,8 +19,12 @@ export function SavedContinuousAccounts({ manager }: { manager: ContinuousStrate
   const [runs, setRuns] = useState<ContinuousRun[]>([]), [selected, setSelected] = useState(remembered);
   const [error, setError] = useState<string | null>(null), [loading, setLoading] = useState(true);
   const [refresh, setRefresh] = useState(0);
-  const observed = useCallback((id: string, phase: string) => setRuns((list) =>
-    list.some((run) => run.id === id && run.phase !== phase) ? list.map((run) => run.id === id ? { ...run, phase } : run) : list), []);
+  const [shown, setShown] = useState<{ id: string; phase: string } | null>(null);
+  // The account's own state wins over a list read before it, also one that arrives later.
+  const observed = useCallback((id: string, phase: string) => {
+    setShown({ id, phase });
+    setRuns((list) => list.map((run) => run.id === id ? { ...run, phase } : run));
+  }, []);
   const selectedExists = runs.some((run) => run.id === selected);
   useEffect(() => {
     const abort = new AbortController(); setLoading(true); setError(null);
@@ -42,7 +46,7 @@ export function SavedContinuousAccounts({ manager }: { manager: ContinuousStrate
       setSelected(event.target.value);
       try { localStorage.setItem(SELECTION, event.target.value); }
       catch { setError(t("continuous.storage")); }
-    }}>{runs.map((run) => <option key={run.id} value={run.id}>{run.id} · {run.phase}</option>)}</select></label>}
+    }}>{runs.map((run) => <option key={run.id} value={run.id}>{run.id} · {run.id === selected && shown?.id === run.id ? shown.phase : run.phase}</option>)}</select></label>}
     {error && <p role="alert">{error}</p>}
     {selected && selectedExists && <ContinuousRunAccount key={selected} manager={manager} runId={selected} onPhase={observed} />}
   </section>;

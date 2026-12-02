@@ -29,6 +29,14 @@ WAKE_EVENTS={DataEventType.BAR_CLOSED,DataEventType.BAR_AMENDED,DataEventType.BA
     DataEventType.STREAM_STOPPED,DataEventType.STREAM_ERROR}
 
 
+async def _patient_storage(work):
+    """What waits isn't failed or forgotten because the shared storage executor is full for a moment."""
+    for _attempt in range(20):
+        try:return await run_storage(work)
+        except ExecutorBusyError:await asyncio.sleep(.25)
+    return await run_storage(work)
+
+
 class _Actor:
     def __init__(self, owner, run_id, definition, *, retry_failed):
         series=definition.get("source_series")
@@ -269,9 +277,8 @@ class ModelWaits:
 
     async def reason(self,definition):
         """Why the model can't be called now; None when it can. Raises what makes it never callable."""
-        waiting=getattr(self.factory,"waiting",None)
-        if waiting is None:return None
-        try:return await run_storage(waiting,definition)
+        if not self.serves(definition):return None
+        try:return await _patient_storage(partial(self.factory.waiting,definition))
         except (BacktestError,ExecutorBusyError):raise
         except Exception:
             # The start itself then reports what is wrong.
@@ -285,10 +292,9 @@ class ModelWaits:
 
     def watch(self,key,definition):
         """Register before reading the reason, so a connection in between still wakes."""
-        listen=getattr(self.factory,"listen",None)
-        if self.closed or key in self.watched or listen is None:return
+        if self.closed or key in self.watched or not self.serves(definition):return
         loop=asyncio.get_running_loop()
-        try:release=listen(definition,lambda:loop.call_soon_threadsafe(self.wake,key))
+        try:release=self.factory.listen(definition,lambda:loop.call_soon_threadsafe(self.wake,key))
         except Exception:
             logger.exception("Could not watch an external model's connection")
             return
@@ -450,10 +456,10 @@ class ContinuousStrategyRuntime:
                 self.waits.forget(run_id)
                 # Its binding no longer holds: it fails by name, also without a free slot.
                 self.record_failure(run_id,failure)
-                return await run_storage(partial(self.store.stop,run_id,generation=row["generation"],
+                return await _patient_storage(partial(self.store.stop,run_id,generation=row["generation"],
                     revision=row["revision"],phase="FAILED",error=failed_error(failure)))
             if code in MODEL_CODES:
-                row=await run_storage(partial(self.store.wait,run_id,generation=row["generation"],
+                row=await _patient_storage(partial(self.store.wait,run_id,generation=row["generation"],
                     revision=row["revision"],code=code,retry_failed=retry_failed))
                 self.waits.slots.discard(run_id)
                 # Connections stay off until the next start: there is nothing to watch.
@@ -462,7 +468,7 @@ class ContinuousStrategyRuntime:
             self.waits.forget(run_id)
             if code==CONNECTION_REVOKED:
                 # A revocation cut off before it cancelled this run is finished here.
-                return await run_storage(partial(self.store.stop,run_id,generation=row["generation"],
+                return await _patient_storage(partial(self.store.stop,run_id,generation=row["generation"],
                     revision=row["revision"],phase="CANCELLED",error=waiting_error(code)))
             return None
         except BaseException:
@@ -475,7 +481,7 @@ class ContinuousStrategyRuntime:
     async def _continue(self,run_id,*,restored=None):
         """Start a waiting run again, or record why it still waits; ``restored`` is the identity of one to start."""
         if run_id in self.starts:await asyncio.gather(asyncio.shield(self.starts[run_id]),return_exceptions=True)
-        description=await run_storage(self.store.describe,run_id)
+        description=await _patient_storage(partial(self.store.describe,run_id))
         row=description["run"]
         if waiting_code(row) is None and (row["generation"],row["revision"])!=restored:
             if run_id not in self.starts:self.waits.forget(run_id)
@@ -488,7 +494,7 @@ class ContinuousStrategyRuntime:
             self.waits.wait_for_slot(run_id)
             if self.closed or run_id in self.waits.held:return row
             if not self._slot_free(run_id):
-                return await run_storage(partial(self.store.wait,run_id,**identity,code=NO_FREE_SLOT))
+                return await _patient_storage(partial(self.store.wait,run_id,**identity,code=NO_FREE_SLOT))
             return await self.start_existing(run_id,expected_identity=(row["generation"],row["revision"]))
         except ExecutorBusyError:raise
         except Exception as failure:
