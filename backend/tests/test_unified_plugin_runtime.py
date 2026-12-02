@@ -791,10 +791,11 @@ async def test_startup_removes_code_left_by_killed_backends(tmp_path, monkeypatc
         store, bundle(tmp_path, assets={"backend.py": BACKEND, "lib/a/x.txt": "x"})
     )
     # A killed backend never releases its tree.
-    killed = [store.materialize(installed.sha256)[0] for _ in range(4)]
+    killed = [store.materialize(installed.sha256)[0] for _ in range(5)]
     (killed[0] / "user-note.txt").write_text("keep")
     (killed[1] / "backend.py").write_text("edited by the user")
-    (killed[3] / "backend.py").unlink()  # killed while the tree was being written
+    (killed[3] / "manifest.json").unlink()  # killed before the tree was complete
+    older = killed[4].rename(store.root / "runs" / uuid.uuid4().hex)  # older naming
     monkeypatch.setattr("app.plugin_lifecycle.store.MAX_RETAINED_PACKAGE_BYTES", 1)
     with pytest.raises(LifecycleError, match="budget exhausted"):
         store.materialize(installed.sha256)
@@ -803,7 +804,7 @@ async def test_startup_removes_code_left_by_killed_backends(tmp_path, monkeypatc
     runtime = UnifiedRuntime(SimpleNamespace(state=SimpleNamespace(log=[])), store)
     try:
         await runtime.prepare_startup()
-        assert not killed[2].exists() and not killed[3].exists()
+        assert not any(tree.exists() for tree in (killed[2], killed[3], older))
         assert [p.name for p in killed[0].rglob("*")] == ["user-note.txt"]
         assert [p.name for p in killed[1].rglob("*")] == ["backend.py"]
         await runtime.start()
@@ -815,42 +816,47 @@ async def test_startup_removes_code_left_by_killed_backends(tmp_path, monkeypatc
         await runtime.stop()
 
 
-@pytest.mark.anyio
-async def test_startup_cleanup_matches_each_tree_to_its_own_package(tmp_path):
+def test_startup_cleanup_keeps_what_is_not_the_package(tmp_path):
     store = PackageStore(tmp_path / "store")
     old = install(store, bundle(tmp_path, plugin_id="example.old"))
     damaged = install(store, bundle(tmp_path, plugin_id="example.damaged"))
-    trees = [store.materialize(item.sha256)[0] for item in (old, damaged)]
+    builds = [
+        install(
+            store,
+            bundle(
+                tmp_path,
+                plugin_id="example.build",
+                assets={"backend.py": BACKEND, name: "same text"},
+            ),
+        )
+        for name in ("one.txt", "two.txt")
+    ]
+    runs = store.root / "runs"
+    clean, broken, mixed = (
+        store.materialize(item.sha256)[0] for item in (old, damaged, builds[0])
+    )
+    # Another build with the same manifest ships this file; this build does not.
+    (mixed / "two.txt").write_text("same text")
+    ambiguous = store.materialize(builds[1].sha256)[0].rename(runs / uuid.uuid4().hex)
     for item in (old, damaged):
         store.uninstall(
             item.manifest.id, expected_revision=store.snapshot()["revision"]
         )
     store._archive(damaged.sha256).write_bytes(b"damaged")
-    # Looks like another package's file, but this tree's package has no such file.
-    other = install(
-        store,
-        bundle(
-            tmp_path,
-            plugin_id="example.other",
-            assets={"backend.py": BACKEND, "note.txt": "same text"},
-        ),
-    )
-    trees.append(store.materialize(other.sha256)[0])
-    trees.append(store.materialize(old.sha256)[0])
-    (trees[3] / "note.txt").write_text("same text")
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "backend.py").write_text(BACKEND)
-    link = store.root / "runs" / uuid.uuid4().hex
+    link = runs / uuid.uuid4().hex
     try:
         link.symlink_to(outside, target_is_directory=True)
     except OSError:
         pytest.skip("symlinks are unavailable")
 
     store.remove_interrupted_runs(store.run_trees())
-    assert not trees[0].exists() and not trees[2].exists()
-    assert [p.name for p in trees[3].rglob("*")] == ["note.txt"]
-    assert (trees[1] / "manifest.json").exists()
+    assert not clean.exists()
+    assert (broken / "backend.py").exists()
+    assert [p.name for p in mixed.rglob("*")] == ["two.txt"]
+    assert (ambiguous / "backend.py").exists()
     assert link.is_symlink() and (outside / "backend.py").exists()
 
 

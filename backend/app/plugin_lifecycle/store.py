@@ -23,7 +23,11 @@ from candlescope_plugin_sdk.unified import (
     Manifest,
     activation_order,
 )
-from candlescope_plugin_sdk.unified.manifest import identifier, version
+from candlescope_plugin_sdk.unified.manifest import (
+    MAX_MANIFEST_BYTES,
+    identifier,
+    version,
+)
 
 from app.plugin_security_v2.storage import (
     _fsync_directory,
@@ -46,6 +50,8 @@ MAX_RETAINED_PACKAGE_BYTES = 2 * 1024 * 1024 * 1024
 MAX_RETAINED_PACKAGES = 1024
 logger = logging.getLogger(__name__)
 _SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
+# An execution tree is named after its package digest.
+_RUN = re.compile(r"([0-9a-f]{16})-[0-9a-f]{16}")
 
 
 class LifecycleError(ValueError):
@@ -523,18 +529,13 @@ class PackageStore:
                     retained += path.stat().st_size
             if retained + verified.size > MAX_RETAINED_PACKAGE_BYTES:
                 raise LifecycleError("execution tree budget exhausted")
-            root = runs / uuid.uuid4().hex
+            root = runs / f"{verified.sha256[7:23]}-{uuid.uuid4().hex[:16]}"
             root.mkdir()
             try:
                 with zipfile.ZipFile(self._archive(digest)) as archive:
                     descriptor = loads_strict(archive.read("bundle.json"))
                     files = {}
-                    # The manifest goes first so that a half-written tree still
-                    # names its package for remove_interrupted_runs.
-                    for name, expected in sorted(
-                        descriptor["files"].items(),
-                        key=lambda item: item[0] != "manifest.json",
-                    ):
+                    for name, expected in descriptor["files"].items():
                         target = root / name
                         target.parent.mkdir(parents=True, exist_ok=True)
                         actual, size = hashlib.sha256(), 0
@@ -612,46 +613,54 @@ class PackageStore:
         """Remove the package code in trees that killed backends left behind.
 
         List the trees under the execution lock, before the first materialize.
-        Files that differ from the tree's own package are kept, as on a normal
-        stop. A tree without its package is kept whole.
+        Files that differ from the tree's package are kept, as on a normal stop.
+        A tree whose package is unknown is kept whole.
         """
         if not trees:
             return
-        with self._locked():
-            contents = []
-            for archive in self.packages.glob("*.cspkg"):
+        contents: dict[Path, dict[str, str] | None] = {}
+
+        def files(archive: Path) -> dict[str, str] | None:
+            if archive not in contents:
                 try:
                     digest = self._package("sha256:" + archive.stem).sha256
                     with zipfile.ZipFile(self._archive(digest)) as package:
-                        files = loads_strict(package.read("bundle.json"))["files"]
+                        entries = loads_strict(package.read("bundle.json"))["files"]
+                    contents[archive] = {
+                        name: entry["sha256"].removeprefix("sha256:")
+                        for name, entry in entries.items()
+                    }
                 except (OSError, ValueError) as exc:
                     logger.warning("Skipped plugin package %s: %s", archive.name, exc)
-                    continue
-                contents.append(
-                    {
-                        name: entry["sha256"].removeprefix("sha256:")
-                        for name, entry in files.items()
-                    }
-                )
+                    contents[archive] = None
+            return contents[archive]
+
+        with self._locked():
             for root in trees:
                 try:
-                    self._release_interrupted(root, contents)
+                    if named := _RUN.fullmatch(root.name):
+                        archives = self.packages.glob(named[1] + "*.cspkg")
+                        found = [item for path in archives if (item := files(path))]
+                    else:
+                        found = self._packages_by_manifest(root, files)
+                    if len(found) == 1:
+                        self.release_materialization(root, found[0])
                 except (OSError, LifecycleError) as exc:
                     logger.warning("Kept interrupted plugin run %s: %s", root.name, exc)
 
-    def _release_interrupted(self, root: Path, contents: list[dict[str, str]]) -> None:
+    def _packages_by_manifest(self, root: Path, files) -> list[dict[str, str]]:
+        """Identify a tree from a version that did not name trees after packages."""
         manifest = root / "manifest.json"
         self._check_path(manifest)
         if not manifest.is_file():
-            return
-        digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
-        for files in contents:
-            if files["manifest.json"] == digest:
-                # The manifest names the package, so it goes last: a locked file
-                # then leaves a tree the next startup can finish.
-                code = {name: files[name] for name in files if name != "manifest.json"}
-                self.release_materialization(root, code)
-                self.release_materialization(root, {"manifest.json": digest})
+            return []
+        with manifest.open("rb") as stream:
+            digest = hashlib.sha256(stream.read(MAX_MANIFEST_BYTES + 1)).hexdigest()
+        return [
+            item
+            for path in self.packages.glob("*.cspkg")
+            if (item := files(path)) and item["manifest.json"] == digest
+        ]
 
     def activate(
         self, digest: str, *, expected_revision: int, acknowledgement: str
