@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ExternalModelsApiError, externalModelsSession, getExternalModels, saveExternalModels } from "../externalModelsApi.js";
+import { applyExternalModels, ExternalModelsApiError, externalModelsSession, getExternalModels, saveExternalModels } from "../externalModelsApi.js";
 
 const session = { apiBase: "http://127.0.0.1:8123/api/v2/plugins", sessionToken: "s".repeat(40), csrfToken: "c".repeat(40) };
 const status = { schemaVersion: 1, active: false, saved: true, environmentVariable: "BACKTEST_EXTERNAL_PROVIDER_ENABLED",
@@ -73,5 +73,24 @@ test("failures carry a code, and unexpected replies are refused", async () => {
       assert.equal(await code(() => Response.json(value)), "EXTERNAL_MODELS_RESPONSE_INVALID");
     }
     assert.equal(await code(() => { throw new TypeError("offline"); }), "EXTERNAL_MODELS_NETWORK_UNAVAILABLE");
+  });
+});
+
+test("a lost reply is not a failed save when the service holds the choice", async () => {
+  await desktop(async () => {
+    const apply = async (enabled: boolean, read: () => Response) => {
+      globalThis.fetch = async (_url, init) => {
+        if (init?.method === "POST") throw new TypeError("reply lost");
+        return read();
+      };
+      return applyExternalModels(enabled);
+    };
+    assert.deepEqual(await apply(true, () => Response.json(status)), { status, saved: true });
+    assert.deepEqual(await apply(false, () => Response.json(status)), { status, saved: false });
+    const locked = { ...status, environmentSet: true };
+    assert.deepEqual(await apply(true, () => Response.json(locked)), { status: locked, saved: false });
+    assert.deepEqual(await apply(true, () => new Response("down", { status: 503 })), { status: null, saved: false });
+    globalThis.fetch = async () => Response.json(status);
+    assert.deepEqual(await applyExternalModels(true), { status, saved: true });
   });
 });

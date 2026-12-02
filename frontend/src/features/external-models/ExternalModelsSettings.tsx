@@ -4,7 +4,7 @@ import { Switch } from "../../components/ui/Field.js";
 import { useBackendRestored } from "../../desktop/backendConnection.js";
 import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
-import { externalModelsSession, getExternalModels, saveExternalModels, type ExternalModelsStatus } from "./externalModelsApi.js";
+import { applyExternalModels, externalModelsSession, getExternalModels, type ExternalModelsStatus } from "./externalModelsApi.js";
 
 export interface ExternalModelsSectionProps {
   /** Null while the setting is loading, or could not be read. */
@@ -73,18 +73,13 @@ export default function ExternalModelsSettings() {
 
   async function change(enabled: boolean) {
     const own = ++request.current;
-    const show = (next: ExternalModelsStatus) => { if (own === request.current) setStatus(next); };
     setBusy(true);
     setFailure(null);
-    try {
-      show(await saveExternalModels(enabled));
-    } catch {
-      if (own === request.current) setFailure("save");
-      // A lost reply may still have been saved: show what the service holds.
-      await getExternalModels().then(show).catch(() => undefined);
-    } finally {
-      setBusy(false);
-    }
+    const result = await applyExternalModels(enabled);
+    setBusy(false);
+    if (own !== request.current) return;
+    if (result.status) setStatus(result.status);
+    if (!result.saved) setFailure("save");
   }
 
   if (!available) return null;

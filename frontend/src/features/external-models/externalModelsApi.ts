@@ -76,3 +76,16 @@ export function getExternalModels(): Promise<ExternalModelsStatus> {
 export function saveExternalModels(enabled: boolean): Promise<ExternalModelsStatus> {
   return request({ enabled });
 }
+
+/**
+ * Saves the choice and tells what the service holds afterwards. A reply can get
+ * lost after the choice was saved, so a failure asks again before it counts.
+ */
+export async function applyExternalModels(enabled: boolean): Promise<{ status: ExternalModelsStatus | null; saved: boolean }> {
+  try {
+    return { status: await saveExternalModels(enabled), saved: true };
+  } catch {
+    const status = await getExternalModels().catch(() => null);
+    return { status, saved: status !== null && !status.environmentSet && status.saved === enabled };
+  }
+}

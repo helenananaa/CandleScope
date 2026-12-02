@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from app.core.config import BacktestSettings
 from app.core.external_model_setting import ExternalModelSetting
 
+from .control import ExternalStartError
 from .endpoint import publish
 
 if TYPE_CHECKING:
@@ -44,14 +45,14 @@ def usable_settings(settings: BacktestSettings, setting: ExternalModelSetting) -
 
 
 def start_runtime(settings: BacktestSettings, setting: ExternalModelSetting, **options: Any) -> BacktestRuntime:
-    """Start the runtime, without connections when the saved choice is what stops it."""
+    """Start the runtime, without connections when only their store stops it."""
     from app.backtest.runtime import BacktestRuntime
 
     usable = usable_settings(settings, setting)
     try:
         return BacktestRuntime.start(usable, **options)
-    except Exception:
-        if not usable.external_provider_enabled or setting.environment_set:
+    except ExternalStartError:
+        if setting.environment_set:
             raise
         logger.exception("External model connections stay off for this start: their data can't be opened")
     runtime = BacktestRuntime.start(replace(usable, external_provider_enabled=False), **options)

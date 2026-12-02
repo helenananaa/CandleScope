@@ -16,7 +16,7 @@ import pytest
 from app.api.v1.external_model_setting import router
 from app.backtest.external_provider.repository import ExternalConnectionRepository
 from app.backtest.external_provider.startup import publish_endpoint, start_runtime
-from app.backtest.runtime import BacktestRuntime
+from app.backtest.runtime import BacktestRuntime, BacktestWorker
 from app.core.config import load_backtest_settings
 from app.core.external_model_setting import ENVIRONMENT_VARIABLE, FILE_NAME, ExternalModelSetting
 from app.plugin_security_v2.management import LocalManagementGuard
@@ -188,15 +188,22 @@ def test_connections_are_reset_once_per_start_and_not_when_the_endpoint_cannot_b
     assert len(resets) == 1
 
 
-def test_a_start_that_fails_without_connections_still_fails(tmp_path, monkeypatch):
-    def refuse(*_, **__):
-        raise RuntimeError("unrelated")
+@pytest.mark.parametrize("saved", [True, False])
+def test_a_start_that_fails_for_another_reason_is_not_retried(tmp_path, monkeypatch, saved):
+    attempts = []
 
-    monkeypatch.setattr(BacktestRuntime, "start", refuse)
-    for saved in (True, False):
-        start(tmp_path)[0].save(saved)
-        with pytest.raises(RuntimeError, match="unrelated"):
-            desktop_runtime(tmp_path)
+    def fail_once(_worker):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise RuntimeError("unrelated")
+
+    monkeypatch.setattr(BacktestWorker, "start", fail_once)
+    start(tmp_path)[0].save(saved)
+    setting, settings = start(tmp_path)
+    publish_endpoint(settings, setting, host="127.0.0.1", port=18079)
+    with pytest.raises(RuntimeError, match="unrelated"):
+        start_runtime(settings, setting, local_data_dir=tmp_path / "local-data")
+    assert len(attempts) == 1 and setting.startup_failed is False
 
 
 def desktop_start(data_dir: Path, value: str | None = None, mode: str = "LIVE") -> bool:
