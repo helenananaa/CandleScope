@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { Button } from "../../../components/ui/index.js";
 import { t } from "../../../i18n/index.js";
 import { useLocale } from "../../../i18n/useLocale.js";
@@ -19,6 +19,8 @@ export function SavedContinuousAccounts({ manager }: { manager: ContinuousStrate
   const [runs, setRuns] = useState<ContinuousRun[]>([]), [selected, setSelected] = useState(remembered);
   const [error, setError] = useState<string | null>(null), [loading, setLoading] = useState(true);
   const [refresh, setRefresh] = useState(0);
+  const observed = useCallback((id: string, phase: string) => setRuns((list) =>
+    list.some((run) => run.id === id && run.phase !== phase) ? list.map((run) => run.id === id ? { ...run, phase } : run) : list), []);
   const selectedExists = runs.some((run) => run.id === selected);
   useEffect(() => {
     const abort = new AbortController(); setLoading(true); setError(null);
@@ -42,7 +44,7 @@ export function SavedContinuousAccounts({ manager }: { manager: ContinuousStrate
       catch { setError(t("continuous.storage")); }
     }}>{runs.map((run) => <option key={run.id} value={run.id}>{run.id} · {run.phase}</option>)}</select></label>}
     {error && <p role="alert">{error}</p>}
-    {selected && selectedExists && <ContinuousRunAccount key={selected} manager={manager} runId={selected} />}
+    {selected && selectedExists && <ContinuousRunAccount key={selected} manager={manager} runId={selected} onPhase={observed} />}
   </section>;
 }
 

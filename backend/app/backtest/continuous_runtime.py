@@ -13,14 +13,14 @@ import logging
 import threading
 
 from app.core.async_cleanup import finish_cleanup
-from app.core.bounded_executor import BoundedExecutor
+from app.core.bounded_executor import BoundedExecutor,ExecutorBusyError
 from app.core.executors import run_storage
 from app.data_engine.data_manager.models import DataEventType,SeriesKey
 from app.data_engine.series_identity import KlineSeriesIdentity
 from .continuous_bar_host import ContinuousBarHost,ContinuousExecutionStopping
 from .continuous_bar_source import ContinuousMarketBarSource
 from .continuous_source_identity import affects_protected_prefix
-from .continuous_waits import CONNECTIONS_OFF,CONNECTION_REVOKED,MODEL_CODES,NO_FREE_SLOT,waiting_code,waiting_error
+from .continuous_waits import CONNECTIONS_OFF,CONNECTION_REVOKED,MODEL_CODES,NO_FREE_SLOT,failed_error,waiting_code,waiting_error
 from .errors import BacktestError
 
 logger=logging.getLogger(__name__)
@@ -268,10 +268,11 @@ class ModelWaits:
         self.closed=False
 
     async def reason(self,definition):
-        """Why the model can't be called now; None when starting decides."""
+        """Why the model can't be called now; None when it can. Raises what makes it never callable."""
         waiting=getattr(self.factory,"waiting",None)
         if waiting is None:return None
         try:return await run_storage(waiting,definition)
+        except (BacktestError,ExecutorBusyError):raise
         except Exception:
             # The start itself then reports what is wrong.
             logger.exception("Could not read what an external model's run waits for")
@@ -341,9 +342,15 @@ class ModelWaits:
         return await asyncio.shield(self._own(key,continuation()))
 
     async def _continue(self,key):
-        try:await self.continue_one(key)
-        except Exception:
-            if not self.closed:logger.exception("Could not continue a waiting forward run")
+        while not self.closed and key not in self.held:
+            try:return await self.continue_one(key)
+            except ExecutorBusyError:
+                # No other wake may follow a model's connection: try again until it is read.
+                self.wait_for_slot(key)
+                await asyncio.sleep(.5)
+            except Exception:
+                if not self.closed:logger.exception("Could not continue a waiting forward run")
+                return
 
     async def settled(self,key):
         task=self.tasks.get(key)
@@ -438,7 +445,13 @@ class ContinuousStrategyRuntime:
         run_id=row["id"]
         self.waits.watch(run_id,definition)
         try:
-            code=await self.waits.reason(definition)
+            try:code=await self.waits.reason(definition)
+            except BacktestError as failure:
+                self.waits.forget(run_id)
+                # Its binding no longer holds: it fails by name, also without a free slot.
+                self.record_failure(run_id,failure)
+                return await run_storage(partial(self.store.stop,run_id,generation=row["generation"],
+                    revision=row["revision"],phase="FAILED",error=failed_error(failure)))
             if code in MODEL_CODES:
                 row=await run_storage(partial(self.store.wait,run_id,generation=row["generation"],
                     revision=row["revision"],code=code,retry_failed=retry_failed))
@@ -477,6 +490,7 @@ class ContinuousStrategyRuntime:
             if not self._slot_free(run_id):
                 return await run_storage(partial(self.store.wait,run_id,**identity,code=NO_FREE_SLOT))
             return await self.start_existing(run_id,expected_identity=(row["generation"],row["revision"]))
+        except ExecutorBusyError:raise
         except Exception as failure:
             current=await run_storage(self.store.summary,run_id)
             # Shutdown keeps the wait; a newer commit already decided this run.
@@ -484,8 +498,7 @@ class ContinuousStrategyRuntime:
                     or (current["generation"],current["revision"])!=(row["generation"],row["revision"])):return current
             self.record_failure(run_id,failure)
             self.waits.forget(run_id)
-            return await run_storage(partial(self.store.stop,run_id,**identity,phase="FAILED",
-                error={"code":str(getattr(failure,"code","CONTINUOUS_START_FAILED"))[:64],"message":str(failure)[:256]}))
+            return await run_storage(partial(self.store.stop,run_id,**identity,phase="FAILED",error=failed_error(failure)))
 
     async def resume(self,run_id,*,retry_failed=False):
         """The user's own resume; a model that connects meanwhile is looked at after it."""

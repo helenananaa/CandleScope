@@ -30,6 +30,10 @@ def waiting_error(code: str) -> dict[str, str]:
     return {"code": code, "message": MESSAGES[code]}
 
 
+def failed_error(failure: BaseException) -> dict[str, str]:
+    return {"code": str(getattr(failure, "code", "CONTINUOUS_START_FAILED"))[:64], "message": str(failure)[:256]}
+
+
 def waiting_code(row: Mapping[str, object]) -> str | None:
     """The code of a run or preparation that waits; None when the user paused it or it doesn't wait."""
     error = row["error"]

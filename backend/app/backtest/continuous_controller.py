@@ -30,7 +30,7 @@ from .continuous_provider import ContinuousProviderFactory
 from .continuous_runtime import ContinuousStrategyRuntime, ModelWaits, WAKE_EVENTS
 from .continuous_store import ContinuousStrategyStore, _wire, MAX_DEFINITION_BYTES
 from .continuous_repairs import ContinuousRepairs
-from .continuous_waits import CONNECTIONS_OFF, CONNECTION_REVOKED, MODEL_CODES, NO_FREE_SLOT, waiting_code, waiting_error
+from .continuous_waits import CONNECTIONS_OFF, CONNECTION_REVOKED, MODEL_CODES, NO_FREE_SLOT, failed_error, waiting_code, waiting_error
 from .errors import BacktestError
 
 logger = logging.getLogger(__name__)
@@ -287,7 +287,9 @@ class ContinuousStrategyController:
 
     def _reserved(self):
         """The slots promised to preparations and repairs, which start their run only later."""
-        runs={key if job.row is None else job.row["run_id"] for key,job in self.jobs.items()}|self.admitting
+        # A request key is no run's id, also when they read the same.
+        runs={("request",key) if job.row is None else job.row["run_id"] for key,job in self.jobs.items()}
+        runs.update(("request",key) for key in self.admitting)
         if self.repairs.job is not None:runs.add(self.repairs.job.run_id)
         return runs
 
@@ -360,10 +362,12 @@ class ContinuousStrategyController:
         key,definition=creation["request_key"],creation["definition"]
         self.waits.watch(key,definition)
         try:
-            code=await self.waits.reason(definition)
-            if code==CONNECTION_REVOKED:
+            try:code=await self.waits.reason(definition)
+            except BacktestError as failure:code,error=None,failed_error(failure)
+            else:error=waiting_error(code) if code==CONNECTION_REVOKED else None
+            if error is not None:
                 self.waits.forget(key)
-                await run_storage(partial(self.store.creations.fail,key,revision=creation["revision"],**waiting_error(code)))
+                await run_storage(partial(self.store.creations.fail,key,revision=creation["revision"],**error))
                 return True
             if code not in MODEL_CODES:
                 self.waits.forget(key)

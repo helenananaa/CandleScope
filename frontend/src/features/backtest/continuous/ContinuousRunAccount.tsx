@@ -21,7 +21,9 @@ function utc(value: number): string {
  * repair in progress. It has no execution, source, editor or chart commands; the saved-accounts
  * reader and the accounts page (beside practice accounts, ADR-BACKTEST-015 P6e) both show it.
  */
-export default function ContinuousRunAccount({ manager, runId }: { manager: ContinuousStrategyDataManager; runId: string }) {
+export default function ContinuousRunAccount({ manager, runId, onPhase }: {
+  manager: ContinuousStrategyDataManager; runId: string; onPhase?: (runId: string, phase: string) => void;
+}) {
   useLocale();
   const [observation, setObservation] = useState<(ContinuousObservation & { rows: ReturnType<typeof readContinuousAccountRows> }) | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -33,6 +35,9 @@ export default function ContinuousRunAccount({ manager, runId }: { manager: Cont
   const view = observation?.result?.identity.id === runId ? observation.result : null;
   const repair = observation?.repair?.run_id === runId ? observation.repair : null;
   const progress = repair ? repairProgress(repair) : null;
+  const phase = view?.run.phase;
+  // A list that names the run's state keeps to the state shown here.
+  useEffect(() => { if (phase) onPhase?.(runId, phase); }, [onPhase, phase, runId]);
   const notice = forwardRunNotice(view?.run);
   const repairStatus = repair?.phase === "COMMITTED" && view?.stale
     ? sameCommit(repair.base_identity, view.identity) ? "repair.updatingView" : "repair.revisedAgain"

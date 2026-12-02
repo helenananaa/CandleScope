@@ -243,7 +243,11 @@ class ContinuousProviderFactory:
         binding = self._external_binding(definition)
         if binding is None or self.external is None:
             return None
-        return self.external.forward_waiting(binding, definition["configuration"])
+        from .strategy.protocol import StrategyProviderError
+        try:
+            return self.external.forward_waiting(binding, definition["configuration"])
+        except StrategyProviderError as failure:
+            raise BacktestError(failure.code, str(failure)) from failure
 
     def listen(self, definition, connected):
         """Call ``connected`` on any thread when this run's model program connects; returns the release."""

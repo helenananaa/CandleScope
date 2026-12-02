@@ -20,6 +20,7 @@ from app.backtest.continuous_waits import (
 )
 from app.backtest.errors import BacktestError
 from app.backtest.service import BacktestService
+from app.core.bounded_executor import ExecutorBusyError
 from app.data_engine.data_manager import continuous_strategy as access_module
 from app.data_engine.data_manager.continuous_strategy import ContinuousStrategyAccess
 from tests.test_backtest_control_plane import _settings
@@ -532,6 +533,55 @@ def test_connecting_while_the_reason_changes_is_not_lost(profile, monkeypatch, b
                 await decided
                 await settled(start.store, run_id, lambda row: row["phase"] == "LIVE")
                 assert not start.owner.runtime.waits.watched and not start.owner.runtime.waits.slots
+    run(scenario)
+
+
+@pytest.mark.parametrize("at", ["describe", "reason"])
+def test_a_connection_while_the_storage_is_busy_is_not_lost(profile, monkeypatch, at):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                run_id = await profile.create(start)
+        async with profile.start(on=True) as start:
+            assert waiting_code(start.store.summary(run_id)) == MODEL_NOT_CONNECTED
+            busy, original = [0], runtime_module.run_storage
+
+            async def storage(work, *args):
+                wanted = start.store.describe if at == "describe" else start.owner.runtime.provider_factory.waiting
+                if work == wanted and busy[0] < 2:
+                    busy[0] += 1
+                    raise ExecutorBusyError("storage")
+                return await original(work, *args)
+            monkeypatch.setattr(runtime_module, "run_storage", storage)
+            with profile.model(start):
+                await settled(start.store, run_id, lambda row: row["phase"] == "LIVE")
+                assert busy == [2] and not start.owner.runtime.waits.slots
+    run(scenario)
+
+
+def test_a_binding_that_no_longer_holds_fails_by_name_also_without_a_free_slot(profile):
+    async def scenario():
+        run_id, builtin = await waiting_run_and_builtin(profile)
+        for name in ("connections.sqlite3", "connections.sqlite3-wal", "connections.sqlite3-shm"):
+            (profile.path / "external-providers" / name).unlink(missing_ok=True)
+        async with profile.start(on=True, capacity=1) as start:
+            assert start.result["started"] == [builtin] and start.result["waiting"] == {}
+            row = start.store.summary(run_id)
+            assert row["phase"] == "FAILED" and "external connection is unavailable" in row["error"]["message"]
+            assert start.result["not_admitted"] == {run_id: row["error"]}
+    run(scenario)
+
+
+def test_a_request_key_that_reads_like_a_runs_id_is_not_its_slot(profile):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            start.owner.jobs["run"] = SimpleNamespace(row=None, request_stop=lambda: None)
+            start.owner.admitting.add("other")
+            start.owner.runtime.max_active_runs = 2
+            assert not start.owner.runtime._slot_free("run") and not start.owner.runtime._slot_free("other")
+            start.owner.jobs.clear()
+            start.owner.admitting.clear()
+            assert start.owner.runtime._slot_free("run")
     run(scenario)
 
 

@@ -240,9 +240,10 @@ export default function ContinuousStrategyPanel(props: ContinuousStrategyPanelPr
     try {
       // Initial HTTP results may still be waiting. Read control metadata on the
       // explicit action so initialization remains pausable without opening WS early.
-      const latest = !view && reference.runId ? await manager.status(reference.runId) : null;
+      // The account shown before that is an earlier commit than the run being controlled.
+      const latest = reference.runId && (!view || !state.initialReady) ? await manager.status(reference.runId) : null;
       const response = await manager.control(reference.requestKey, { action, revision: latest?.creation?.revision ?? observed.revision,
-        ...(view ? { expected: view.identity } : latest?.identity ? { expected: latest.identity } : {}) });
+        ...(latest?.identity ? { expected: latest.identity } : view ? { expected: view.identity } : {}) });
       setCreation(response.creation);
     } catch (failure) { setError(String(failure)); }
     finally { setBusy(false); }
