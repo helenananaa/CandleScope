@@ -30,9 +30,10 @@ maintain Pyne or provide backward compatibility for old Pyne scripts or runtimes
   a fallback value hides a real failure.
 - Amounts in `backend/app/simulation`, `backend/app/replay/broker` and `backend/app/trading_accounts`
   stay `Decimal` until they are shown. Flag float arithmetic on them.
-- Timestamps are UTC epoch milliseconds unless the name says otherwise. Whether a range includes its end
-  depends on the type (`TimeRange` in `backend/app/data_engine/history` does), so check both sides when
-  ranges cross modules.
+- Timestamps are UTC epoch milliseconds in most of the backend, but seconds in chart bars (`BarData.time`)
+  and indicator output (`OutputPoint.timestamp`). Check the unit wherever the two meet.
+- Whether a range includes its end depends on the type (`TimeRange` in `backend/app/data_engine/history`
+  does), so check both sides when ranges cross modules.
 - Market history: a temporary failure must never be stored as "no data", and a closed bar must never be
   replaced by a less final one. Refusing a write must not repeat forever while the market streams normally.
 - Async code must release locks, slots, leases and waiters on every path, including cancellation.
