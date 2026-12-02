@@ -62,6 +62,7 @@ from app.core.config import (
     LIQUIDATION_DB_PATH,
     LIQUIDATION_ROLLUP_BACKEND,
     BACKTEST_SETTINGS,
+    EXTERNAL_MODEL_SETTING,
     LOCAL_DATA_DIR,
     REPLAY_AGG_TRADE_ARCHIVE_DIR,
     RESEARCH_DATA_LIBRARY_ENABLED,
@@ -108,6 +109,7 @@ if RUNTIME_MODE == "LIVE":
     from app.data_engine.storage import initialize_market_storage
     from app.readonly_accounts.api import router as readonly_accounts_router
     from app.data_sources.api import router as data_sources_router
+    from app.api.v1.external_model_setting import router as external_model_setting_router
 else:
     from app.api.v1.local_data import router as local_data_router
 
@@ -176,6 +178,7 @@ else:
     app.include_router(price_ws_router, prefix="/api/v1")
     app.include_router(readonly_accounts_router, prefix="/api/v1")
     app.include_router(data_sources_router, prefix="/api/v1")
+    app.include_router(external_model_setting_router, prefix="/api/v1")
     app.include_router(trading_accounts_router, prefix="/api/v1")
     app.include_router(create_core_plugin_router())
     if RESEARCH_DATA_LIBRARY_ENABLED:
@@ -688,6 +691,7 @@ async def _startup_event_impl() -> None:
             )
             app.state.backtest_runtime = backtest_runtime
             app.state.backtest_service = backtest_runtime.service
+            app.state.external_model_setting = EXTERNAL_MODEL_SETTING
             logger.info(
                 "Started backtest runtime at %s",
                 BACKTEST_SETTINGS.db_path,

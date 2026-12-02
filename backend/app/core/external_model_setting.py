@@ -1,0 +1,62 @@
+"""The saved on/off choice for external model connections (Settings → AI MCP).
+
+The choice is read once per backend start, so a change applies after a restart.
+An explicit BACKTEST_EXTERNAL_PROVIDER_ENABLED always decides instead of it.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import tempfile
+from collections.abc import Mapping
+from pathlib import Path
+
+ENVIRONMENT_VARIABLE = "BACKTEST_EXTERNAL_PROVIDER_ENABLED"
+FILE_NAME = "external_model_settings.json"
+
+logger = logging.getLogger("candlescope.config")
+
+
+class ExternalModelSetting:
+    def __init__(self, path: Path, environment: Mapping[str, str]) -> None:
+        self.path = path
+        self.environment_set = ENVIRONMENT_VARIABLE in environment
+
+    def saved(self) -> bool:
+        """The saved choice. A missing or unreadable file means off."""
+        try:
+            raw = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return False
+        except (OSError, UnicodeError):
+            logger.warning("External model setting %s is unreadable; connections stay off", self.path)
+            return False
+        try:
+            value = json.loads(raw)
+        except (ValueError, RecursionError):
+            value = None
+        if not isinstance(value, dict) or type(value.get("enabled")) is not bool:
+            logger.warning("External model setting %s is invalid; connections stay off", self.path)
+            return False
+        return value["enabled"]
+
+    def save(self, enabled: bool) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, name = tempfile.mkstemp(dir=self.path.parent)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as out:
+                json.dump({"enabled": enabled}, out)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(name, self.path)
+        finally:
+            Path(name).unlink(missing_ok=True)
+        logger.info("External model connections saved as %s for the next start", "on" if enabled else "off")
+
+    def apply(self, environment: Mapping[str, str]) -> Mapping[str, str]:
+        """The environment to start with: an explicit variable, or else the saved choice."""
+        if self.environment_set:
+            return environment
+        return {**environment, ENVIRONMENT_VARIABLE: "1" if self.saved() else "0"}

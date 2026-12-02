@@ -1,6 +1,6 @@
 export const externalProviderEnglish = {
   "research.external.title": "External strategy / model",
-  "research.external.disabled": "External model connections are not enabled.",
+  "research.external.disabled": "External model connections are off. Turn them on in the desktop app, in {market} → {settings} → {page}.",
   "research.external.boundary": "CandleScope handles market data, matching, accounts and the audit trail, and records the external model's actual decisions.",
   "research.external.registerExample": "Register example model",
   "research.external.model": "Model version",
@@ -17,4 +17,14 @@ export const externalProviderEnglish = {
   "research.external.smokeHelp": "For your own model, use the external SDK with this connection file. Connect first, then run the sample check and the full run.",
   "research.external.noConnection": "No connection matches the current model and data version.",
   "research.external.manifest": "Model manifest (JSON)",
+  "externalModels.title": "External model connections",
+  "externalModels.allow": "Let model programs connect",
+  "externalModels.description": "A program on this computer can connect with a private connection file and send trading decisions. CandleScope keeps control of data, orders and accounts.",
+  "externalModels.on": "On. In {research}, choose imported data and open “{panel}” to create a connection.",
+  "externalModels.restartOn": "Saved. Quit CandleScope and open it again to turn connections on.",
+  "externalModels.restartOff": "Saved. Connections stay on until you quit CandleScope and open it again.",
+  "externalModels.environmentOn": "The environment variable {variable} keeps connections on, so this switch is locked.",
+  "externalModels.environmentOff": "The environment variable {variable} keeps connections off, so this switch is locked.",
+  "externalModels.loadFailed": "Couldn't read this setting. Close Settings and try again.",
+  "externalModels.saveFailed": "Couldn't save this setting. Try again.",
 } as const;

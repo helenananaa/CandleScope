@@ -33,6 +33,14 @@ function errorText(reason: unknown): string {
   return reason instanceof Error ? describeError(reason, reason.message) : String(reason);
 }
 
+/** Connections are off in the running service: says where the switch is. */
+export function ExternalModelsOff() {
+  // This page's own Settings has no AI MCP category, so the path starts at the market page.
+  return <p>{t("research.external.disabled", {
+    market: t("ux.market"), settings: t("settings.title"), page: t("settings.category.ai"),
+  })}</p>;
+}
+
 export function ResearchExternalModel({ manager, dataset, interval, settings, savedRun, active, runBusy, onRunCreated }: {
   manager: StrategyDataManager;
   dataset: LocalDatasetManifest;
@@ -148,7 +156,7 @@ export function ResearchExternalModel({ manager, dataset, interval, settings, sa
     setSelection(current => ({ ...(current ?? savedModelSelection(savedRun, dataset, interval)), ...next }));
   }
 
-  if (revisions === null) return <p>{t("research.external.disabled")}</p>;
+  if (revisions === null) return <ExternalModelsOff />;
   if (revisions === undefined) return error ? <p role="alert">{error}</p> : <p role="status">{t("research.loading")}</p>;
 
   const matching = prepared ? connections.filter(connection => connection.scope.snapshot_hash === prepared.body.snapshot_hash
