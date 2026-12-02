@@ -87,6 +87,7 @@ export const ja = {
   "externalModels.on": "オンです。{research}でインポートしたデータを選び、「{panel}」を開くと接続を作成できます。",
   "externalModels.restartOn": "保存しました。CandleScope を終了して開き直すと、接続がオンになります。",
   "externalModels.restartOff": "保存しました。CandleScope を終了して開き直すまで、接続はオンのままです。",
+  "externalModels.startFailed": "起動時に保存済みの接続データを開けなかったため、接続をオンにできませんでした。このスイッチをオフにするか、CandleScope を終了して開き直してください。",
   "externalModels.environmentOn": "環境変数 {variable} で接続がオンに固定されているため、このスイッチは変更できません。",
   "externalModels.environmentOff": "環境変数 {variable} で接続がオフに固定されているため、このスイッチは変更できません。",
   "externalModels.loadFailed": "この設定を読み込めませんでした。設定を閉じてから、もう一度お試しください。",

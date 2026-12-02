@@ -1,6 +1,7 @@
-import { useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { InlineAlert } from "../../components/ui/Display.js";
 import { Switch } from "../../components/ui/Field.js";
+import { useBackendRestored } from "../../desktop/backendConnection.js";
 import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { externalModelsSession, getExternalModels, saveExternalModels, type ExternalModelsStatus } from "./externalModelsApi.js";
@@ -18,6 +19,7 @@ function stateNote(status: ExternalModelsStatus) {
     return <InlineAlert>{t(status.active ? "externalModels.environmentOn" : "externalModels.environmentOff",
       { variable: status.environmentVariable })}</InlineAlert>;
   }
+  if (status.startupFailed && status.saved) return <InlineAlert tone="warning">{t("externalModels.startFailed")}</InlineAlert>;
   if (status.restartRequired) {
     return <InlineAlert tone="warning">{t(status.saved ? "externalModels.restartOn" : "externalModels.restartOff")}</InlineAlert>;
   }
@@ -49,13 +51,24 @@ export default function ExternalModelsSettings() {
   const [failure, setFailure] = useState<"load" | "save" | null>(null);
   const available = externalModelsSession() !== null;
 
+  const alive = useRef(true);
+
+  const load = useCallback(async () => {
+    try {
+      const next = await getExternalModels();
+      if (alive.current) { setStatus(next); setFailure(null); }
+    } catch {
+      if (alive.current) setFailure("load");
+    }
+  }, []);
+
   useEffect(() => {
-    if (!available) return;
-    let alive = true;
-    void getExternalModels().then((next) => { if (alive) setStatus(next); })
-      .catch(() => { if (alive) setFailure("load"); });
-    return () => { alive = false; };
-  }, [available]);
+    alive.current = true;
+    if (available) void load();
+    return () => { alive.current = false; };
+  }, [available, load]);
+  // A local service that restarted by itself already follows the saved choice.
+  useBackendRestored(() => { if (available) void load(); });
 
   async function change(enabled: boolean) {
     setBusy(true);

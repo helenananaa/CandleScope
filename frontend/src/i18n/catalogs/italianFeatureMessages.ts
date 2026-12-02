@@ -1094,6 +1094,7 @@ export const nativeItalian: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.on": "Attivo. In {research}, scegli dati importati e apri «{panel}» per creare una connessione.",
   "externalModels.restartOn": "Salvato. Esci da CandleScope e riaprilo per attivare le connessioni.",
   "externalModels.restartOff": "Salvato. Le connessioni restano attive finché non esci da CandleScope e lo riapri.",
+  "externalModels.startFailed": "Non è stato possibile attivare le connessioni all’avvio, perché i loro dati salvati non si aprono. Disattiva questa opzione, oppure esci da CandleScope e riaprilo per riprovare.",
   "externalModels.environmentOn": "La variabile d’ambiente {variable} tiene attive le connessioni, quindi questo interruttore è bloccato.",
   "externalModels.environmentOff": "La variabile d’ambiente {variable} tiene disattivate le connessioni, quindi questo interruttore è bloccato.",
   "externalModels.loadFailed": "Impossibile leggere questa impostazione. Chiudi le Impostazioni e riprova.",

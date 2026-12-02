@@ -1094,6 +1094,7 @@ export const nativeRomanian: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.on": "Pornit. În {research}, alegeți date importate și deschideți „{panel}” pentru a crea o conexiune.",
   "externalModels.restartOn": "Salvat. Închideți CandleScope și deschideți-l din nou pentru a porni conexiunile.",
   "externalModels.restartOff": "Salvat. Conexiunile rămân pornite până când închideți CandleScope și îl deschideți din nou.",
+  "externalModels.startFailed": "Conexiunile nu au putut fi pornite la lansare, deoarece datele lor salvate nu au putut fi deschise. Opriți această opțiune sau închideți CandleScope și deschideți-l din nou.",
   "externalModels.environmentOn": "Variabila de mediu {variable} menține conexiunile pornite, așa că acest comutator este blocat.",
   "externalModels.environmentOff": "Variabila de mediu {variable} menține conexiunile oprite, așa că acest comutator este blocat.",
   "externalModels.loadFailed": "Această setare nu a putut fi citită. Închideți Setări și încercați din nou.",

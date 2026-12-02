@@ -4,7 +4,7 @@ import { ExternalModelsApiError, externalModelsSession, getExternalModels, saveE
 
 const session = { apiBase: "http://127.0.0.1:8123/api/v2/plugins", sessionToken: "s".repeat(40), csrfToken: "c".repeat(40) };
 const status = { schemaVersion: 1, active: false, saved: true, environmentVariable: "BACKTEST_EXTERNAL_PROVIDER_ENABLED",
-  environmentSet: false, restartRequired: true };
+  environmentSet: false, restartRequired: true, startupFailed: false };
 
 async function desktop(run: (setSession: (value: typeof session | null) => void) => Promise<void>) {
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");

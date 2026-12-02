@@ -11,6 +11,8 @@ export interface ExternalModelsStatus {
   /** The environment variable is set, so it decides and the saved choice is not used. */
   environmentSet: boolean;
   restartRequired: boolean;
+  /** The saved choice was on, but this start couldn't open the saved connections. */
+  startupFailed: boolean;
 }
 
 export class ExternalModelsApiError extends Error {
@@ -32,7 +34,7 @@ export function externalModelsSession() {
 
 function validateStatus(value: unknown): ExternalModelsStatus {
   if (!record(value) || value.schemaVersion !== 1
-    || ![value.active, value.saved, value.environmentSet, value.restartRequired].every((item) => typeof item === "boolean")
+    || ![value.active, value.saved, value.environmentSet, value.restartRequired, value.startupFailed].every((item) => typeof item === "boolean")
     || typeof value.environmentVariable !== "string" || !/^[A-Z][A-Z0-9_]{1,127}$/.test(value.environmentVariable)) {
     throw new ExternalModelsApiError("EXTERNAL_MODELS_RESPONSE_INVALID");
   }

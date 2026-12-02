@@ -23,6 +23,7 @@ export const externalProviderEnglish = {
   "externalModels.on": "On. In {research}, choose imported data and open “{panel}” to create a connection.",
   "externalModels.restartOn": "Saved. Quit CandleScope and open it again to turn connections on.",
   "externalModels.restartOff": "Saved. Connections stay on until you quit CandleScope and open it again.",
+  "externalModels.startFailed": "Connections couldn't be turned on when CandleScope started, because their saved data couldn't be opened. Turn this off, or quit CandleScope and open it again to retry.",
   "externalModels.environmentOn": "The environment variable {variable} keeps connections on, so this switch is locked.",
   "externalModels.environmentOff": "The environment variable {variable} keeps connections off, so this switch is locked.",
   "externalModels.loadFailed": "Couldn't read this setting. Close Settings and try again.",

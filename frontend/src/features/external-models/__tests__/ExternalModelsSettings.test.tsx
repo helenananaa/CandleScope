@@ -11,7 +11,7 @@ function render(status: Partial<ExternalModelsStatus> | null, options: { busy?: 
   setLocale("en");
   return renderToStaticMarkup(<ExternalModelsSection
     status={status && { schemaVersion: 1, active: false, saved: false, environmentVariable: "BACKTEST_EXTERNAL_PROVIDER_ENABLED",
-      environmentSet: false, restartRequired: false, ...status }}
+      environmentSet: false, restartRequired: false, startupFailed: false, ...status }}
     busy={options.busy ?? false} failure={options.failure ?? null} onChange={() => undefined} />);
 }
 
@@ -41,6 +41,13 @@ test("turning it off says that connections stay on until the restart", () => {
   const html = render({ active: true, restartRequired: true });
   assert.match(html, /aria-checked="false"/);
   assert.match(html, /Connections stay on until you quit CandleScope and open it again/);
+});
+
+test("a start that couldn't turn connections on says so, until the switch is turned off", () => {
+  const html = render({ saved: true, restartRequired: true, startupFailed: true });
+  assert.match(html, /couldn&#x27;t be turned on/);
+  assert.doesNotMatch(html, /disabled=""|Saved\. Quit/);
+  assert.doesNotMatch(render({ startupFailed: true }), /couldn&#x27;t be turned on/);
 });
 
 test("the environment variable locks the switch and shows what it decides", () => {

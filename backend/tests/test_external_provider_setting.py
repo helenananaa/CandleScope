@@ -14,6 +14,7 @@ import httpx
 import pytest
 
 from app.api.v1.external_model_setting import router
+from app.backtest.external_provider.startup import usable_settings
 from app.backtest.runtime import BacktestRuntime
 from app.core.config import load_backtest_settings
 from app.core.external_model_setting import ENVIRONMENT_VARIABLE, FILE_NAME, ExternalModelSetting
@@ -114,21 +115,66 @@ def test_off_starts_no_connection_store_and_on_does(tmp_path):
         runtime.shutdown()
 
 
+@pytest.fixture
+def damaged(tmp_path):
+    start(tmp_path)[0].save(True)
+    store = tmp_path / "external-providers" / "connections.sqlite3"
+    store.parent.mkdir()
+    store.write_bytes(b"not a database" * 1000)
+    return store
+
+
+def test_unusable_connection_data_keeps_the_saved_choice_off_for_this_start_only(tmp_path, damaged):
+    setting, settings = start(tmp_path)
+    assert settings.external_provider_enabled is True
+    content = damaged.read_bytes()
+    runtime = BacktestRuntime.start(usable_settings(settings, setting), local_data_dir=tmp_path / "local-data",
+                                    start_worker=False)
+    try:
+        assert runtime.service.capabilities()["flags"][ENVIRONMENT_VARIABLE] is False
+    finally:
+        runtime.shutdown()
+    assert setting.startup_failed is True and setting.saved() is True
+    assert damaged.read_bytes() == content, "the damaged data is left for the user"
+    damaged.unlink()
+    setting, settings = start(tmp_path)
+    assert usable_settings(settings, setting).external_provider_enabled is True and setting.startup_failed is False
+
+
+def test_unusable_connection_data_still_fails_an_explicit_environment_variable(tmp_path, damaged):
+    setting, settings = start(tmp_path, {ENVIRONMENT_VARIABLE: "1"})
+    assert usable_settings(settings, setting) is settings
+    with pytest.raises(Exception, match="not a database"):
+        BacktestRuntime.start(settings, local_data_dir=tmp_path / "local-data", start_worker=False)
+    assert setting.startup_failed is False
+
+
+def test_settings_that_are_off_are_not_probed(tmp_path):
+    setting, settings = start(tmp_path)
+    assert usable_settings(settings, setting) is settings
+    assert list(tmp_path.iterdir()) == []
+
+
 def desktop_start(data_dir: Path, value: str | None = None) -> bool:
     """Start the real sidecar module up to the server; True when it published the client endpoint."""
     endpoint = data_dir / "external-providers" / "host-endpoint.json"
-    endpoint.unlink(missing_ok=True)
+    if endpoint.is_file():
+        endpoint.unlink()
     code = """
 import sys, uvicorn
 from app.desktop_sidecar import serve
-from app.core.config import BACKTEST_SETTINGS
+from app.backtest.external_provider.startup import usable_settings
+from app.core.config import BACKTEST_SETTINGS, EXTERNAL_MODEL_SETTING
 def stop(*_, **__):
-    print('ON' if BACKTEST_SETTINGS.external_provider_enabled else 'OFF', flush=True)
+    print('ON' if usable_settings(BACKTEST_SETTINGS, EXTERNAL_MODEL_SETTING).external_provider_enabled else 'OFF', flush=True)
     sys.exit(0)
 uvicorn.Config = stop
 serve('127.0.0.1', 18079)
 """
-    environment = {key: item for key, item in os.environ.items() if key != ENVIRONMENT_VARIABLE}
+    # Inherited database paths would make the child publish beside a real profile.
+    ignored = {ENVIRONMENT_VARIABLE, "BACKTEST_ENABLED", "BACKTEST_DB_PATH", "REPLAY_DB_PATH", "KLINES_DB_PATH",
+               "CANDLESCOPE_DESKTOP_ENDPOINT_FILE"}
+    environment = {key: item for key, item in os.environ.items() if key not in ignored}
     environment["CANDLE_DATA_DIR"] = str(data_dir)
     if value is not None:
         environment[ENVIRONMENT_VARIABLE] = value
@@ -136,8 +182,18 @@ serve('127.0.0.1', 18079)
                             cwd=Path(__file__).resolve().parents[1])
     assert result.returncode == 0, result.stderr
     enabled = result.stdout.split()[-1] == "ON"
-    assert endpoint.exists() is enabled
+    assert endpoint.is_file() is enabled
     return enabled
+
+
+def test_the_desktop_app_starts_with_unusable_connection_data(tmp_path, damaged):
+    assert desktop_start(tmp_path) is False
+
+
+def test_the_desktop_app_starts_when_the_endpoint_file_cannot_be_written(tmp_path):
+    ExternalModelSetting(tmp_path / FILE_NAME, {}).save(True)
+    (tmp_path / "external-providers" / "host-endpoint.json").mkdir(parents=True)
+    assert desktop_start(tmp_path) is False
 
 
 def test_each_desktop_start_follows_the_saved_choice_or_the_environment(tmp_path):
@@ -178,7 +234,7 @@ def test_the_switch_is_saved_and_reports_the_restart(tmp_path):
         headers = guard.trusted_headers(user_action="external-models.save")
         async with client(app) as http:
             off = {"schemaVersion": 1, "active": False, "saved": False, "environmentVariable": ENVIRONMENT_VARIABLE,
-                   "environmentSet": False, "restartRequired": False}
+                   "environmentSet": False, "restartRequired": False, "startupFailed": False}
             assert (await http.get(BASE, headers=headers)).json() == off
             turned_on = (await http.post(BASE, json={"enabled": True}, headers=headers)).json()
             assert turned_on == {**off, "saved": True, "restartRequired": True}
@@ -252,6 +308,35 @@ def test_invalid_requests_and_failed_saves_change_nothing(tmp_path, monkeypatch)
             assert response.status_code == 409
             assert response.json()["error"]["code"] == "EXTERNAL_MODELS_SAVE_FAILED"
         assert list(tmp_path.iterdir()) == []
+    asyncio.run(run())
+
+
+def test_a_failed_start_is_reported_until_the_switch_is_turned_off(tmp_path, damaged):
+    async def run():
+        app, guard = api(tmp_path)
+        setting = app.state.external_model_setting
+        app.state.backtest_service.settings = usable_settings(app.state.backtest_service.settings, setting)
+        headers = guard.trusted_headers(user_action="external-models.save")
+        async with client(app) as http:
+            status = (await http.get(BASE, headers=headers)).json()
+            assert status["startupFailed"] is True and status["active"] is False and status["saved"] is True
+            status = (await http.post(BASE, json={"enabled": False}, headers=headers)).json()
+            assert status["saved"] is False and status["restartRequired"] is False
+        assert start(tmp_path)[1].external_provider_enabled is False
+    asyncio.run(run())
+
+
+def test_the_switch_works_when_the_plugin_platform_failed_to_start(tmp_path):
+    async def run():
+        app, guard = api(tmp_path)
+        app.state.plugin_platform_v2_management_guard = None
+        app.state.unified_management_guard = guard
+        headers = guard.trusted_headers(user_action="external-models.save")
+        async with client(app) as http:
+            assert (await http.get(BASE)).status_code == 403
+            partial = {key: value for key, value in headers.items() if key != "X-CandleScope-CSRF"}
+            assert (await http.post(BASE, json={"enabled": True}, headers=partial)).status_code == 403
+            assert (await http.post(BASE, json={"enabled": True}, headers=headers)).json()["saved"] is True
     asyncio.run(run())
 
 

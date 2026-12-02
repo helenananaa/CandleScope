@@ -1094,6 +1094,7 @@ export const nativeHungarian: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.on": "Bekapcsolva. A kapcsolat létrehozásához itt válasszon importált adatot: {research}, majd nyissa meg ezt: „{panel}”.",
   "externalModels.restartOn": "Mentve. A kapcsolatok bekapcsolásához lépjen ki a CandleScope-ból, majd nyissa meg újra.",
   "externalModels.restartOff": "Mentve. A kapcsolatok bekapcsolva maradnak, amíg ki nem lép a CandleScope-ból, és újra meg nem nyitja.",
+  "externalModels.startFailed": "A kapcsolatokat indításkor nem sikerült bekapcsolni, mert a mentett adataikat nem lehetett megnyitni. Kapcsolja ki ezt, vagy lépjen ki a CandleScope-ból, és nyissa meg újra.",
   "externalModels.environmentOn": "A(z) {variable} környezeti változó bekapcsolva tartja a kapcsolatokat, ezért ez a kapcsoló zárolva van.",
   "externalModels.environmentOff": "A(z) {variable} környezeti változó kikapcsolva tartja a kapcsolatokat, ezért ez a kapcsoló zárolva van.",
   "externalModels.loadFailed": "Nem sikerült beolvasni ezt a beállítást. Zárja be a Beállításokat, és próbálja újra.",

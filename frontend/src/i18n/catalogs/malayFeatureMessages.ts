@@ -1094,6 +1094,7 @@ export const nativeMalay: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.on": "Dihidupkan. Dalam {research}, pilih data yang diimport dan buka “{panel}” untuk mencipta sambungan.",
   "externalModels.restartOn": "Disimpan. Keluar daripada CandleScope dan buka semula untuk menghidupkan sambungan.",
   "externalModels.restartOff": "Disimpan. Sambungan kekal hidup sehingga anda keluar daripada CandleScope dan membukanya semula.",
+  "externalModels.startFailed": "Sambungan tidak dapat dihidupkan semasa mula kerana data sambungan yang disimpan tidak dapat dibuka. Matikan ini, atau keluar daripada CandleScope dan buka semula untuk mencuba lagi.",
   "externalModels.environmentOn": "Pemboleh ubah persekitaran {variable} mengekalkan sambungan hidup, jadi suis ini dikunci.",
   "externalModels.environmentOff": "Pemboleh ubah persekitaran {variable} mengekalkan sambungan mati, jadi suis ini dikunci.",
   "externalModels.loadFailed": "Tetapan ini tidak dapat dibaca. Tutup Tetapan dan cuba lagi.",

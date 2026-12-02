@@ -1094,6 +1094,7 @@ export const nativeArabic: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.on": "قيد التشغيل. في {research}، اختر بيانات مستوردة وافتح «{panel}» لإنشاء اتصال.",
   "externalModels.restartOn": "تم الحفظ. أنهِ CandleScope وافتحه من جديد لتشغيل الاتصالات.",
   "externalModels.restartOff": "تم الحفظ. تبقى الاتصالات قيد التشغيل حتى تنهي CandleScope وتفتحه من جديد.",
+  "externalModels.startFailed": "تعذّر تشغيل الاتصالات عند بدء CandleScope لأن بياناتها المحفوظة لم تُفتح. أوقف هذا الخيار، أو أنهِ CandleScope وافتحه من جديد للمحاولة مرة أخرى.",
   "externalModels.environmentOn": "متغير البيئة {variable} يُبقي الاتصالات قيد التشغيل، لذلك هذا المفتاح مقفل.",
   "externalModels.environmentOff": "متغير البيئة {variable} يُبقي الاتصالات متوقفة، لذلك هذا المفتاح مقفل.",
   "externalModels.loadFailed": "تعذّرت قراءة هذا الإعداد. أغلق الإعدادات وحاول مرة أخرى.",

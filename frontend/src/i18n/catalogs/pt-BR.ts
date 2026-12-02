@@ -353,6 +353,7 @@ export const ptBR = {
   "externalModels.on": "Ativado. Em {research}, escolha dados importados e abra “{panel}” para criar uma conexão.",
   "externalModels.restartOn": "Salvo. Saia do CandleScope e abra-o de novo para ativar as conexões.",
   "externalModels.restartOff": "Salvo. As conexões continuam activas até você sair do CandleScope e abri-lo de novo.",
+  "externalModels.startFailed": "Não foi possível ativar as conexões ao iniciar, porque os dados salvos não puderam ser abertos. Desative esta opção, ou saia do CandleScope e abra-o de novo para tentar outra vez.",
   "externalModels.environmentOn": "A variável de ambiente {variable} mantém as conexões ativadas, por isso esta opção está bloqueada.",
   "externalModels.environmentOff": "A variável de ambiente {variable} mantém as conexões desativadas, por isso esta opção está bloqueada.",
   "externalModels.loadFailed": "Não foi possível ler esta configuração. Feche as Configurações e tente novamente.",

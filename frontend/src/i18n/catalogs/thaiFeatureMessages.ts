@@ -1094,6 +1094,7 @@ export const nativeThai: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.on": "เปิดอยู่ ใน{research} ให้เลือกข้อมูลที่นำเข้า แล้วเปิด “{panel}” เพื่อสร้างการเชื่อมต่อ",
   "externalModels.restartOn": "บันทึกแล้ว ออกจาก CandleScope แล้วเปิดใหม่เพื่อเปิดการเชื่อมต่อ",
   "externalModels.restartOff": "บันทึกแล้ว การเชื่อมต่อจะยังเปิดอยู่จนกว่าคุณจะออกจาก CandleScope แล้วเปิดใหม่",
+  "externalModels.startFailed": "เปิดการเชื่อมต่อตอนเริ่มโปรแกรมไม่ได้ เพราะเปิดข้อมูลการเชื่อมต่อที่บันทึกไว้ไม่ได้ ให้ปิดสวิตช์นี้ หรือออกจาก CandleScope แล้วเปิดใหม่เพื่อลองอีกครั้ง",
   "externalModels.environmentOn": "ตัวแปรสภาพแวดล้อม {variable} กำหนดให้เปิดการเชื่อมต่อไว้ จึงเปลี่ยนสวิตช์นี้ไม่ได้",
   "externalModels.environmentOff": "ตัวแปรสภาพแวดล้อม {variable} กำหนดให้ปิดการเชื่อมต่อไว้ จึงเปลี่ยนสวิตช์นี้ไม่ได้",
   "externalModels.loadFailed": "อ่านการตั้งค่านี้ไม่ได้ ปิดการตั้งค่าแล้วลองอีกครั้ง",

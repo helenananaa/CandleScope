@@ -24,6 +24,9 @@ _MAX_BODY = 256
 async def _authorized(request: Request) -> tuple[ExternalModelSetting, bool]:
     state = request.app.state
     guard = getattr(state, "plugin_platform_v2_management_guard", None)
+    if not isinstance(guard, LocalManagementGuard):
+        # The same desktop session, when the plugin platform itself failed to start.
+        guard = getattr(state, "unified_management_guard", None)
     setting = getattr(state, "external_model_setting", None)
     service = getattr(state, "backtest_service", None)
     if not isinstance(guard, LocalManagementGuard) or not isinstance(setting, ExternalModelSetting) or service is None:
@@ -45,6 +48,7 @@ async def _status(setting: ExternalModelSetting, active: bool) -> dict:
         "environmentVariable": ENVIRONMENT_VARIABLE,
         "environmentSet": setting.environment_set,
         "restartRequired": not setting.environment_set and saved != active,
+        "startupFailed": setting.startup_failed,
     }
 
 
