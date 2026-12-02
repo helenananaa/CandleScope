@@ -785,6 +785,62 @@ def activate(ctx):
 
 
 @pytest.mark.anyio
+async def test_startup_removes_code_left_by_killed_backends(tmp_path, monkeypatch):
+    store = PackageStore(tmp_path / "store")
+    installed = install(
+        store, bundle(tmp_path, assets={"backend.py": BACKEND, "lib/a/x.txt": "x"})
+    )
+    # A killed backend never releases its tree.
+    killed = [store.materialize(installed.sha256)[0] for _ in range(3)]
+    (killed[0] / "user-note.txt").write_text("keep")
+    (killed[1] / "backend.py").write_text("edited by the user")
+    monkeypatch.setattr("app.plugin_lifecycle.store.MAX_RETAINED_PACKAGE_BYTES", 1)
+    with pytest.raises(LifecycleError, match="budget exhausted"):
+        store.materialize(installed.sha256)
+    monkeypatch.undo()
+
+    runtime = UnifiedRuntime(SimpleNamespace(state=SimpleNamespace(log=[])), store)
+    try:
+        await runtime.prepare_startup()
+        assert not killed[2].exists()
+        assert [p.name for p in killed[0].rglob("*")] == ["user-note.txt"]
+        assert [p.name for p in killed[1].rglob("*")] == ["backend.py"]
+        await runtime.start()
+        live = runtime.packages[installed.manifest.id]["root"]
+        # Its own running code survives another preparation.
+        await runtime.prepare_startup()
+        assert (live / "backend.py").read_text() == BACKEND
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_startup_cleanup_covers_uninstalled_and_damaged_packages(tmp_path):
+    store = PackageStore(tmp_path / "store")
+    old = install(store, bundle(tmp_path, plugin_id="example.old"))
+    damaged = install(store, bundle(tmp_path, plugin_id="example.damaged"))
+    trees = [store.materialize(item.sha256)[0] for item in (old, damaged)]
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "backend.py").write_text(BACKEND)
+    link = store.root / "runs" / uuid.uuid4().hex
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are unavailable")
+    for item in (old, damaged):
+        store.uninstall(
+            item.manifest.id, expected_revision=store.snapshot()["revision"]
+        )
+    store._archive(damaged.sha256).write_bytes(b"damaged")
+
+    store.remove_interrupted_runs()
+    assert not trees[0].exists()
+    assert (trees[1] / "manifest.json").exists()
+    assert link.is_symlink() and (outside / "backend.py").exists()
+
+
+@pytest.mark.anyio
 async def test_expired_session_is_unknown_not_falsely_reported_stopped(tmp_path):
     async with owner(tmp_path) as (runtime, _):
         install(

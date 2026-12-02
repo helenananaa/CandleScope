@@ -500,7 +500,9 @@ class UnifiedRuntime:
 
     async def prepare_startup(self, *, recovery_target=None, bundled=None):
         """Load only declared trusted startup hooks before the app builds services."""
-        self._lock_owner()
+        if self.owner_lock is None:
+            self._lock_owner()
+            await asyncio.to_thread(self.store.remove_interrupted_runs)
         await asyncio.to_thread(self.store.recover_marketplace)
         if recovery_target is not None:
             self.safe_mode = True

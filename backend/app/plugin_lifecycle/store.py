@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import logging
 import os
 import re
 import shutil
@@ -43,6 +44,7 @@ MAX_STATE_BYTES = 1024 * 1024
 MAX_SAFE_INTEGER = 9_007_199_254_740_991
 MAX_RETAINED_PACKAGE_BYTES = 2 * 1024 * 1024 * 1024
 MAX_RETAINED_PACKAGES = 1024
+logger = logging.getLogger(__name__)
 _SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
 
 
@@ -511,7 +513,7 @@ class PackageStore:
             runs = self.root / "runs"
             self._check_path(runs)
             runs.mkdir(exist_ok=True)
-            # Interrupted execution trees remain inert and count toward the budget.
+            # What remove_interrupted_runs had to keep stays inert and counts here.
             retained = 0
             for count, path in enumerate(runs.rglob("*"), 1):
                 self._check_path(path)
@@ -595,6 +597,43 @@ class PackageStore:
                 except OSError:
                     break
                 path = path.parent
+
+    def remove_interrupted_runs(self) -> None:
+        """Remove the package code that killed backends left behind.
+
+        Call only with the execution lock held and before the first materialize:
+        every tree then belongs to a backend that no longer exists. Files that
+        match no stored package are kept, as on a normal stop.
+        """
+        with self._locked():
+            runs = self.root / "runs"
+            self._check_path(runs)
+            trees = list(runs.iterdir()) if runs.is_dir() else []
+            if not trees:
+                return
+            contents = []
+            for archive in self.packages.glob("*.cspkg"):
+                try:
+                    digest = self._package("sha256:" + archive.stem).sha256
+                    with zipfile.ZipFile(self._archive(digest)) as package:
+                        files = loads_strict(package.read("bundle.json"))["files"]
+                except (OSError, ValueError) as exc:
+                    logger.warning("Skipped plugin package %s: %s", archive.name, exc)
+                    continue
+                contents.append(
+                    {
+                        name: entry["sha256"].removeprefix("sha256:")
+                        for name, entry in files.items()
+                    }
+                )
+            for root in trees:
+                try:
+                    for files in contents:
+                        if not root.is_dir():
+                            break
+                        self.release_materialization(root, files)
+                except (OSError, LifecycleError) as exc:
+                    logger.warning("Kept interrupted plugin run %s: %s", root.name, exc)
 
     def activate(
         self, digest: str, *, expected_revision: int, acknowledgement: str
