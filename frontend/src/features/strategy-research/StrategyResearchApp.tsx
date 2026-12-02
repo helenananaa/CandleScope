@@ -39,6 +39,7 @@ import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { ResearchDataDrawer } from "../research-data/ResearchDataDrawer.js";
 import type { ResearchSourceKind } from "../research-data/researchDataTypes.js";
+import { revisedByBatch } from "../research-data/researchParquetBatchModel.js";
 import { useResearchDataLibrary } from "../research-data/useResearchDataLibrary.js";
 import {
   EMPTY_LOCAL_ANALYSIS_SNAPSHOT,
@@ -176,6 +177,8 @@ export default function StrategyResearchApp({
   const pageExportRef = useRef<HTMLDivElement | null>(null);
   const { settings, setSettings, resolvedTheme } = useChartSettingsRuntime();
   const library = useResearchDataLibrary();
+  const libraryDatasetsRef = useRef(library.datasets);
+  useEffect(() => { libraryDatasetsRef.current = library.datasets; }, [library.datasets]);
   usePageControlBridge();
   useControlCommands(() => settingsCommands({ settings, setSettings, resolvedTheme }, "strategy-settings"));
   useControlCommands(() => libraryCommands(library));
@@ -581,12 +584,13 @@ export default function StrategyResearchApp({
         onSettingsImported={setSettings}
         onProjectRestored={(manifest) => { dispatchImportedSource(dispatch, runtime.state.source.source, manifest); setProjectRestoreRevision((revision) => revision + 1); }}
         onBatchImported={async () => {
-          // A batch can revise the dataset this page shows; keep the page on its newest revision.
+          // A batch can revise the dataset this page shows; a page on its newest revision moves to the next.
+          const before = libraryDatasetsRef.current;
           const loaded = await library.refresh();
           const current = runtime.state.source.source;
           if (current?.kind !== "IMPORTED_DATASET") return;
-          const revised = loaded.find((dataset) => dataset.dataset_id === current.datasetId);
-          if (revised !== undefined && revised.data_epoch !== current.dataEpoch) dispatchImportedSource(dispatch, current, revised);
+          const revised = revisedByBatch(current, before, loaded);
+          if (revised !== null) dispatchImportedSource(dispatch, current, revised);
         }}
         onMarketTradesImported={async (dataset) => {
           await library.refresh(dataset.dataset_id);

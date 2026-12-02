@@ -572,6 +572,8 @@ def test_exact_milliseconds_survive_a_column_without_a_zone(tmp_path: Path) -> N
     # A float timestamp of this instant is one millisecond short.
     assert service._parse_time("2004-01-15T00:00:00.001", "iso", ZoneInfo("UTC"), 2) == 1_074_124_800_001
     assert service._parse_time("1969-12-31T23:59:59.999", "iso", ZoneInfo("UTC"), 2) == -1
+    with pytest.raises(LocalDatasetError):
+        service._parse_time("2024-01-02T00:00:00.000500Z", "iso", ZoneInfo("UTC"), 2)
 
 
 def test_a_blank_text_time_fails_its_symbol(tmp_path: Path) -> None:

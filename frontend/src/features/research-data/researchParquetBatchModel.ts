@@ -63,6 +63,20 @@ export function batchTimeSpan(symbols: readonly LocalParquetBatchSymbol[]): { fi
   return { first, last };
 }
 
+/**
+ * The newest revision of the dataset a page shows, when the import is what replaced the one it shows. A page
+ * already on an older revision, such as a saved run's, stays there.
+ */
+export function revisedByBatch<T extends { dataset_id: string; data_epoch: string }>(
+  shown: { datasetId: string; dataEpoch: string },
+  before: readonly { dataset_id: string; data_epoch: string }[],
+  after: readonly T[],
+): T | null {
+  const wasNewest = before.some((item) => item.dataset_id === shown.datasetId && item.data_epoch === shown.dataEpoch);
+  const now = after.find((item) => item.dataset_id === shown.datasetId);
+  return wasNewest && now !== undefined && now.data_epoch !== shown.dataEpoch ? now : null;
+}
+
 /** Whether a failed status request is worth repeating: the network or the server failed, not the request itself. */
 export function batchPollFailedBriefly(reason: unknown): boolean {
   return !(reason instanceof LocalDataApiError) || reason.status === 0 || reason.status >= 500;

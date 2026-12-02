@@ -1138,8 +1138,12 @@ class LocalDatasetService:
                 parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
                 if parsed.tzinfo is None:
                     parsed = parsed.replace(tzinfo=timezone_info)
-                # Whole-number arithmetic: a float timestamp can land just below an exact millisecond.
-                return (parsed - _EPOCH) // timedelta(milliseconds=1)
+                # Whole-number arithmetic: a float timestamp can land just below an exact millisecond. A finer
+                # time is refused, as a finer number is below, rather than cut to a different time.
+                milliseconds, finer = divmod(parsed - _EPOCH, timedelta(milliseconds=1))
+                if finer:
+                    raise ValueError
+                return milliseconds
             number = Decimal(value)
             if not number.is_finite():
                 raise ValueError

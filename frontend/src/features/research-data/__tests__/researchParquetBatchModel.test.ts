@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { LocalDataApiError } from "../../local-data/localDataApi.js";
 import {
-  batchPollFailedBriefly, batchTimeSpan, formatBatchBytes, matchBatchSymbols, parquetBatchFiles,
+  batchPollFailedBriefly, batchTimeSpan, formatBatchBytes, matchBatchSymbols, parquetBatchFiles, revisedByBatch,
 } from "../researchParquetBatchModel.js";
 
 function file(name: string, path = ""): File {
@@ -42,6 +42,16 @@ test("an exact scanned name wins, and an alias that fits two symbols is not gues
 test("a scanned name with spaces is found whole; other spaces separate names", () => {
   const symbols = ["S&P 500", "AAPL", "MSFT"].map((symbol) => ({ symbol, rows: 1, first: null, last: null }));
   assert.deepEqual(matchBatchSymbols("s&p 500, AAPL MSFT\n", symbols), { symbols: ["AAPL", "MSFT", "S&P 500"], unknown: [] });
+});
+
+test("only a page on the newest revision follows a batch to the next one", () => {
+  const at = (dataset_id: string, data_epoch: string) => ({ dataset_id, data_epoch });
+  const before = [at("a", "a2"), at("b", "b1")];
+  const after = [at("a", "a3"), at("b", "b1"), at("c", "c1")];
+  assert.deepEqual(revisedByBatch({ datasetId: "a", dataEpoch: "a2" }, before, after), at("a", "a3"));
+  assert.equal(revisedByBatch({ datasetId: "a", dataEpoch: "a1" }, before, after), null);
+  assert.equal(revisedByBatch({ datasetId: "b", dataEpoch: "b1" }, before, after), null);
+  assert.equal(revisedByBatch({ datasetId: "a", dataEpoch: "a2" }, before, []), null);
 });
 
 test("the time span covers every symbol and skips missing times", () => {

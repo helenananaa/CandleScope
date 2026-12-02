@@ -298,7 +298,8 @@ export function ResearchParquetBatchForm({ onImported }: { onImported(): Promise
         ...(draft.quoteAsset.trim() ? { quote_asset: draft.quoteAsset.trim() } : {}),
       });
       // A form mounted while the backend checks the request joins the same job.
-      update(forBatch, { starting: request.catch(() => null) });
+      // The previous import's result goes, so it cannot show again if this one is refused.
+      update(forBatch, { starting: request.catch(() => null), jobId: null, reported: true });
       const started = await request;
       update(forBatch, { jobId: started.job_id, reported: false, starting: null });
       await watch(started, forBatch);
