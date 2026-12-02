@@ -502,7 +502,11 @@ class UnifiedRuntime:
         """Load only declared trusted startup hooks before the app builds services."""
         if self.owner_lock is None:
             self._lock_owner()
-            await asyncio.to_thread(self.store.remove_interrupted_runs)
+            # Listed under the lock: a cancelled startup releases it while the
+            # thread still runs, and must not remove a newer backend's code.
+            await asyncio.to_thread(
+                self.store.remove_interrupted_runs, self.store.run_trees()
+            )
         await asyncio.to_thread(self.store.recover_marketplace)
         if recovery_target is not None:
             self.safe_mode = True

@@ -529,7 +529,12 @@ class PackageStore:
                 with zipfile.ZipFile(self._archive(digest)) as archive:
                     descriptor = loads_strict(archive.read("bundle.json"))
                     files = {}
-                    for name, expected in descriptor["files"].items():
+                    # The manifest goes first so that a half-written tree still
+                    # names its package for remove_interrupted_runs.
+                    for name, expected in sorted(
+                        descriptor["files"].items(),
+                        key=lambda item: item[0] != "manifest.json",
+                    ):
                         target = root / name
                         target.parent.mkdir(parents=True, exist_ok=True)
                         actual, size = hashlib.sha256(), 0
@@ -598,19 +603,21 @@ class PackageStore:
                     break
                 path = path.parent
 
-    def remove_interrupted_runs(self) -> None:
-        """Remove the package code that killed backends left behind.
+    def run_trees(self) -> list[Path]:
+        runs = self.root / "runs"
+        self._check_path(runs)
+        return list(runs.iterdir()) if runs.is_dir() else []
 
-        Call only with the execution lock held and before the first materialize:
-        every tree then belongs to a backend that no longer exists. Files that
-        match no stored package are kept, as on a normal stop.
+    def remove_interrupted_runs(self, trees: list[Path]) -> None:
+        """Remove the package code in trees that killed backends left behind.
+
+        List the trees under the execution lock, before the first materialize.
+        Files that differ from the tree's own package are kept, as on a normal
+        stop. A tree without its package is kept whole.
         """
+        if not trees:
+            return
         with self._locked():
-            runs = self.root / "runs"
-            self._check_path(runs)
-            trees = list(runs.iterdir()) if runs.is_dir() else []
-            if not trees:
-                return
             contents = []
             for archive in self.packages.glob("*.cspkg"):
                 try:
@@ -628,12 +635,23 @@ class PackageStore:
                 )
             for root in trees:
                 try:
-                    for files in contents:
-                        if not root.is_dir():
-                            break
-                        self.release_materialization(root, files)
+                    self._release_interrupted(root, contents)
                 except (OSError, LifecycleError) as exc:
                     logger.warning("Kept interrupted plugin run %s: %s", root.name, exc)
+
+    def _release_interrupted(self, root: Path, contents: list[dict[str, str]]) -> None:
+        manifest = root / "manifest.json"
+        self._check_path(manifest)
+        if not manifest.is_file():
+            return
+        digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        for files in contents:
+            if files["manifest.json"] == digest:
+                # The manifest names the package, so it goes last: a locked file
+                # then leaves a tree the next startup can finish.
+                code = {name: files[name] for name in files if name != "manifest.json"}
+                self.release_materialization(root, code)
+                self.release_materialization(root, {"manifest.json": digest})
 
     def activate(
         self, digest: str, *, expected_revision: int, acknowledgement: str

@@ -791,9 +791,10 @@ async def test_startup_removes_code_left_by_killed_backends(tmp_path, monkeypatc
         store, bundle(tmp_path, assets={"backend.py": BACKEND, "lib/a/x.txt": "x"})
     )
     # A killed backend never releases its tree.
-    killed = [store.materialize(installed.sha256)[0] for _ in range(3)]
+    killed = [store.materialize(installed.sha256)[0] for _ in range(4)]
     (killed[0] / "user-note.txt").write_text("keep")
     (killed[1] / "backend.py").write_text("edited by the user")
+    (killed[3] / "backend.py").unlink()  # killed while the tree was being written
     monkeypatch.setattr("app.plugin_lifecycle.store.MAX_RETAINED_PACKAGE_BYTES", 1)
     with pytest.raises(LifecycleError, match="budget exhausted"):
         store.materialize(installed.sha256)
@@ -802,7 +803,7 @@ async def test_startup_removes_code_left_by_killed_backends(tmp_path, monkeypatc
     runtime = UnifiedRuntime(SimpleNamespace(state=SimpleNamespace(log=[])), store)
     try:
         await runtime.prepare_startup()
-        assert not killed[2].exists()
+        assert not killed[2].exists() and not killed[3].exists()
         assert [p.name for p in killed[0].rglob("*")] == ["user-note.txt"]
         assert [p.name for p in killed[1].rglob("*")] == ["backend.py"]
         await runtime.start()
@@ -815,11 +816,28 @@ async def test_startup_removes_code_left_by_killed_backends(tmp_path, monkeypatc
 
 
 @pytest.mark.anyio
-async def test_startup_cleanup_covers_uninstalled_and_damaged_packages(tmp_path):
+async def test_startup_cleanup_matches_each_tree_to_its_own_package(tmp_path):
     store = PackageStore(tmp_path / "store")
     old = install(store, bundle(tmp_path, plugin_id="example.old"))
     damaged = install(store, bundle(tmp_path, plugin_id="example.damaged"))
     trees = [store.materialize(item.sha256)[0] for item in (old, damaged)]
+    for item in (old, damaged):
+        store.uninstall(
+            item.manifest.id, expected_revision=store.snapshot()["revision"]
+        )
+    store._archive(damaged.sha256).write_bytes(b"damaged")
+    # Looks like another package's file, but this tree's package has no such file.
+    other = install(
+        store,
+        bundle(
+            tmp_path,
+            plugin_id="example.other",
+            assets={"backend.py": BACKEND, "note.txt": "same text"},
+        ),
+    )
+    trees.append(store.materialize(other.sha256)[0])
+    trees.append(store.materialize(old.sha256)[0])
+    (trees[3] / "note.txt").write_text("same text")
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "backend.py").write_text(BACKEND)
@@ -828,14 +846,10 @@ async def test_startup_cleanup_covers_uninstalled_and_damaged_packages(tmp_path)
         link.symlink_to(outside, target_is_directory=True)
     except OSError:
         pytest.skip("symlinks are unavailable")
-    for item in (old, damaged):
-        store.uninstall(
-            item.manifest.id, expected_revision=store.snapshot()["revision"]
-        )
-    store._archive(damaged.sha256).write_bytes(b"damaged")
 
-    store.remove_interrupted_runs()
-    assert not trees[0].exists()
+    store.remove_interrupted_runs(store.run_trees())
+    assert not trees[0].exists() and not trees[2].exists()
+    assert [p.name for p in trees[3].rglob("*")] == ["note.txt"]
     assert (trees[1] / "manifest.json").exists()
     assert link.is_symlink() and (outside / "backend.py").exists()
 
