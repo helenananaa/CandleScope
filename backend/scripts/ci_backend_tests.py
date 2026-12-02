@@ -132,7 +132,7 @@ STAGES = {
         "test_full_order_book_stream.py", "test_gap_audit_series.py",
         "test_gap_ledger_reconciliation_session_races.py",
         "test_history_boundary_repository.py", "test_history_planner.py",
-        "test_history_policy_integration.py", "test_imported_trading_calendar.py",
+        "test_history_policy_integration.py", "test_imported_trading_calendar.py", "test_calendar_weeks_months.py",
         "test_ingestion_delivery.py",
         "test_ingestion_normalizers.py", "test_interval_routing_phase3.py",
         "test_interval_semantics_phase3.py", "test_interval_work_plan.py",
