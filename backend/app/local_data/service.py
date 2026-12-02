@@ -14,7 +14,7 @@ import sqlite3
 import uuid
 import zipfile
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
@@ -57,6 +57,7 @@ if TYPE_CHECKING:
 DATASET_ID_RE = re.compile(r"^local-[0-9a-f]{32}$")
 EPOCH_RE = re.compile(r"^[0-9a-f]{64}$")
 SCHEMA_VERSION = 2
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 PROJECT_PACKAGE_SCHEMA_VERSION = 1
 MAX_PROJECT_PACKAGE_ENTRIES = 2_000
 MAX_PROJECT_PACKAGE_UNCOMPRESSED_BYTES = 2 * 1024 * 1024 * 1024
@@ -1137,7 +1138,8 @@ class LocalDatasetService:
                 parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
                 if parsed.tzinfo is None:
                     parsed = parsed.replace(tzinfo=timezone_info)
-                return int(parsed.timestamp() * 1000)
+                # Whole-number arithmetic: a float timestamp can land just below an exact millisecond.
+                return (parsed - _EPOCH) // timedelta(milliseconds=1)
             number = Decimal(value)
             if not number.is_finite():
                 raise ValueError

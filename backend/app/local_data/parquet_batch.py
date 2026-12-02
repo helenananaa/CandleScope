@@ -217,15 +217,15 @@ class ParquetBatchStore:
                 batch.timer.cancel()
             shutil.rmtree(batch.directory, ignore_errors=True)
 
-    def _files(self, batch_id: str) -> tuple[list[str], list[Path]]:
-        with self._lock:
-            batch = self._get_locked(batch_id)
-            if not batch.paths:
-                raise LocalDatasetError("Upload at least one Parquet file first", code="batch_empty")
-            return list(batch.names), list(batch.paths)
+    def _files_locked(self, batch_id: str) -> tuple[list[str], list[Path]]:
+        batch = self._get_locked(batch_id)
+        if not batch.paths:
+            raise LocalDatasetError("Upload at least one Parquet file first", code="batch_empty")
+        return list(batch.names), list(batch.paths)
 
     def scan(self, batch_id: str, columns: Mapping[str, str] | None = None) -> dict[str, Any]:
-        names, paths = self._files(batch_id)
+        with self._lock:
+            names, paths = self._files_locked(batch_id)
         return scan_parquet_files(names, paths, columns)
 
     def begin_import(
@@ -235,11 +235,10 @@ class ParquetBatchStore:
 
         The batch stays staged afterwards, so more symbols can be imported without uploading again.
         """
-        names, paths = self._files(batch_id)
-        check_parquet_batch(names, paths, options)
         with self._lock:
-            batch = self._get_locked(batch_id)
-            batch.in_use = True
+            names, paths = self._files_locked(batch_id)
+            # Lent before the check, so a file that arrives meanwhile is refused instead of left out.
+            self._batches[batch_id].in_use = True
 
         def finish() -> None:
             with self._lock:
@@ -248,6 +247,11 @@ class ParquetBatchStore:
                     current.in_use = False
                     current.touched = time.monotonic()
 
+        try:
+            check_parquet_batch(names, paths, options)
+        except BaseException:
+            finish()
+            raise
         return names, paths, finish
 
 
@@ -636,8 +640,18 @@ def check_parquet_batch(names: list[str], paths: list[Path], options: ParquetBat
     schemas = [pq.read_schema(path) for path in paths]
     columns = {role: column for role, column in options.columns.items() if column}
     types = _checked_columns(names, schemas, columns)
-    if parse_interval_spec(options.interval) is None:
+    interval = parse_interval_spec(options.interval)
+    if interval is None:
         raise LocalDatasetError(f"Unsupported interval: {options.interval}")
+    # What every symbol shares is checked once here; otherwise a typo would fail each symbol in turn.
+    try:
+        ZoneInfo(options.timezone_name)
+    except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+        raise LocalDatasetError(f"Unknown timezone: {options.timezone_name}", code="parquet_timezone") from exc
+    LocalDatasetService._import_calendar(options.calendar_id, interval)
+    if quote := (options.quote_asset or "").strip():
+        LocalDatasetService._import_instrument(LocalImportOptions(
+            name="A", symbol="A", interval=interval.canonical, base_asset="A", quote_asset=quote))
     if options.start_date and options.end_date and options.start_date > options.end_date:
         raise LocalDatasetError("The start date is after the end date", code="parquet_range")
     _range_filter(ds, pa, columns["time"], types["time"], options)
@@ -729,6 +743,9 @@ def import_parquet_batch(
                     raise LocalDatasetError(f"Rows read for {symbol} belong to another symbol", code="import_internal_error")
                 summary["processed"] += 1
                 missing_times = part.column(time_column).null_count
+                if text_time:
+                    trimmed = pc.utf8_trim_whitespace(part.column(time_column))
+                    missing_times += pc.sum(pc.equal(trimmed, "")).as_py() or 0
                 if missing_times:
                     # The CSV importer skips a blank record, so a row without a time would vanish silently.
                     fail(symbol, "parquet_time_missing", f"{missing_times} rows have no value in {time_column}")

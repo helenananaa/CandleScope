@@ -21,6 +21,7 @@ export function parquetBatchFiles(files: readonly File[]): ParquetBatchFile[] {
  * The scanned symbols a pasted list names. A name the scan lists (case ignored) is taken as it is; otherwise
  * it matches as event files match symbols, so an A-share code may put its exchange first or last (600519.SH
  * finds SH600519). An alias that fits more than one scanned symbol is left unmatched rather than guessed.
+ * Spaces separate names too, except where the text between line breaks and commas is itself a scanned name.
  */
 export function matchBatchSymbols(text: string, symbols: readonly LocalParquetBatchSymbol[]): {
   symbols: string[];
@@ -34,10 +35,12 @@ export function matchBatchSymbols(text: string, symbols: readonly LocalParquetBa
   }
   const found = new Set<string>();
   const unknown: string[] = [];
-  for (const entry of text.split(/[\s,;，；、]+/)) {
+  const entries = text.split(/[\r\n\t,;，；、]+/)
+    .flatMap((part) => (exact.has(part.trim().toUpperCase()) ? [part.trim()] : part.split(/\s+/)));
+  for (const entry of entries) {
     if (!entry) continue;
     const aliased = byKey.get(eventSymbolKey(entry)) ?? [];
-    const symbol = exact.get(entry.trim().toUpperCase()) ?? (aliased.length === 1 ? aliased[0] : undefined);
+    const symbol = exact.get(entry.toUpperCase()) ?? (aliased.length === 1 ? aliased[0] : undefined);
     if (symbol === undefined) unknown.push(entry);
     else found.add(symbol);
   }

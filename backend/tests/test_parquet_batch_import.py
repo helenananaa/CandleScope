@@ -5,6 +5,7 @@ import json
 import time
 from datetime import date
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -564,3 +565,57 @@ def test_dates_beyond_the_time_column_are_refused_or_open_ended(tmp_path: Path) 
     summary = import_parquet_batch(service, ["ns.parquet"], [path], ParquetBatchOptions(
         columns=columns, interval="1h", end_date=date.max))
     assert (summary["created"], summary["failed"]) == (1, 0), summary["failures"]
+
+
+def test_exact_milliseconds_survive_a_column_without_a_zone(tmp_path: Path) -> None:
+    service = LocalDatasetService(tmp_path / "local")
+    # A float timestamp of this instant is one millisecond short.
+    assert service._parse_time("2004-01-15T00:00:00.001", "iso", ZoneInfo("UTC"), 2) == 1_074_124_800_001
+    assert service._parse_time("1969-12-31T23:59:59.999", "iso", ZoneInfo("UTC"), 2) == -1
+
+
+def test_a_blank_text_time_fails_its_symbol(tmp_path: Path) -> None:
+    service = LocalDatasetService(tmp_path / "local")
+    path = tmp_path / "text.parquet"
+    pq.write_table(pa.table({
+        "symbol": ["GOOD", "BLANK", "BLANK"], "time": ["2024-01-01", "2024-01-01", "  "],
+        "open": [1.0, 1.0, None], "high": [1.0, 1.0, None], "low": [1.0, 1.0, None], "close": [1.0, 1.0, None],
+    }), path)
+    summary = import_parquet_batch(service, ["text.parquet"], [path], ParquetBatchOptions(
+        columns={"symbol": "symbol", "time": "time", "open": "open", "high": "high", "low": "low", "close": "close"},
+        interval="1d"))
+    assert (summary["created"], summary["failed"]) == (1, 1), summary["failures"]
+    assert (summary["failures"][0]["symbol"], summary["failures"][0]["code"]) == ("BLANK", "parquet_time_missing")
+
+
+@pytest.mark.parametrize("change", [
+    {"timezone_name": "Asia/Shanghia"}, {"calendar_id": "NO_SUCH"}, {"interval": "1h"}, {"quote_asset": "C N Y"},
+])
+def test_shared_options_are_checked_before_the_batch_runs(tmp_path: Path, change: dict[str, str]) -> None:
+    path = tmp_path / "bars.parquet"
+    pq.write_table(_table({"sh600519": _sessions("2024-01-01", "2024-01-31")}), path)
+    with pytest.raises(LocalDatasetError):
+        check_parquet_batch(["bars.parquet"], [path], _options(**change))
+
+
+def test_a_file_cannot_join_while_an_import_is_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.local_data import parquet_batch
+
+    store = ParquetBatchStore(LocalDatasetService(tmp_path / "local"))
+    batch_id = store.create()["batch_id"]
+    path = store.reserve_file(batch_id)
+    pq.write_table(_table({"sh600519": _sessions("2024-01-01", "2024-01-31")}), path)
+    store.add_file(batch_id, "bars.parquet", path)
+
+    def refuse(*_args: object) -> list[str]:
+        with pytest.raises(LocalDatasetError) as busy:
+            store.reserve_file(batch_id)
+        assert busy.value.code == "batch_in_use"
+        raise LocalDatasetError("no", code="parquet_range")
+
+    monkeypatch.setattr(parquet_batch, "check_parquet_batch", refuse)
+    with pytest.raises(LocalDatasetError) as refused:
+        store.begin_import(batch_id, _options())
+    assert refused.value.code == "parquet_range"
+    # A refused import gives the batch back.
+    store.reserve_file(batch_id)

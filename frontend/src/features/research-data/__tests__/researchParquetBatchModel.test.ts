@@ -39,6 +39,11 @@ test("an exact scanned name wins, and an alias that fits two symbols is not gues
   assert.deepEqual(matchBatchSymbols("600519_SH", symbols), { symbols: [], unknown: ["600519_SH"] });
 });
 
+test("a scanned name with spaces is found whole; other spaces separate names", () => {
+  const symbols = ["S&P 500", "AAPL", "MSFT"].map((symbol) => ({ symbol, rows: 1, first: null, last: null }));
+  assert.deepEqual(matchBatchSymbols("s&p 500, AAPL MSFT\n", symbols), { symbols: ["AAPL", "MSFT", "S&P 500"], unknown: [] });
+});
+
 test("the time span covers every symbol and skips missing times", () => {
   assert.deepEqual(batchTimeSpan([
     { symbol: "a", rows: 1, first: "2001-01-02", last: "2020-12-31" },
