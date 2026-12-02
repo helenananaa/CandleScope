@@ -19,9 +19,9 @@ maintain Pyne or provide backward compatibility for old Pyne scripts or runtimes
 
 ## Code Review Rules
 
-- Report a problem only with a concrete trigger (inputs, state, order of events) that a production
-  entry point can reach, and the wrong result it causes. Skip style, naming, refactors and "what if"
-  cases with no such trigger.
+- Report a problem only with a concrete trigger (inputs, state, order of events) that the shipped app, CI
+  or a build or release script can reach, and the wrong result it causes. Skip style, naming, refactors
+  and "what if" cases with no such trigger.
 - P0: data loss, a crossed security boundary, or wrong money in normal use. P1: a wrong result, hang or
   lost work that a normal user can hit. P2: the same in an unusual but realistic situation.
 - Defensive code is welcome where a value really can be wrong: user input, files, network, plugins,
