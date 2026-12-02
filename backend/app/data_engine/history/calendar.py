@@ -141,6 +141,28 @@ def containing_expected_open_ms(
     return None
 
 
+def last_expected_open_before_ms(calendar: TradingCalendar, before_ms: int, interval: str) -> int | None:
+    """Find the last expected open strictly before a cursor, including across closures."""
+    return _last_expected_open_through_ms(calendar, int(before_ms) - 1, interval)
+
+
+def _last_expected_open_through_ms(calendar: TradingCalendar, end_ms: int, interval: str) -> int | None:
+    start_ms = max(0, end_ms - _SEARCH_HORIZON_MS)
+    schedule_start = getattr(calendar, "schedule_start_ms", None)
+    if schedule_start is not None:
+        start_ms = max(start_ms, schedule_start(interval))
+    # Coarse opens do not move with the start of the range, so look near its
+    # end first. Intraday calendars narrow their own search.
+    width_ms = _interval_width_ms(interval)
+    window_ms = max(_NEIGHBOUR_WINDOW_MS, 2 * width_ms)
+    while width_ms >= _DAY_MS and start_ms < end_ms - window_ms:
+        found = calendar.last_expected_open(end_ms - window_ms, end_ms, interval)
+        if found is not None:
+            return found
+        window_ms *= _NEIGHBOUR_WINDOW_GROWTH
+    return calendar.last_expected_open(start_ms, end_ms, interval)
+
+
 def latest_closed_expected_open_ms(
     calendar: TradingCalendar,
     now_ms: int,
@@ -164,11 +186,7 @@ def latest_closed_expected_open_ms(
     # but third-party/always-open implementations need not align an arbitrary
     # wall-clock value first.  Resolve the initial candidate through the range
     # contract, then use strict stepping only between canonical opens.
-    candidate = calendar.last_expected_open(
-        max(0, edge_ms - _SEARCH_HORIZON_MS),
-        edge_ms,
-        interval,
-    )
+    candidate = _last_expected_open_through_ms(calendar, edge_ms, interval)
     while candidate is not None:
         bucket_end_ms = expected_bucket_end_ms(calendar, candidate, interval)
         if bucket_end_ms <= int(now_ms):
