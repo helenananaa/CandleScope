@@ -134,7 +134,7 @@ STAGES = {
         "test_history_boundary_repository.py", "test_history_planner.py",
         "test_history_policy_integration.py", "test_imported_trading_calendar.py", "test_calendar_weeks_months.py",
         "test_ingestion_delivery.py",
-        "test_ingestion_normalizers.py", "test_interval_routing_phase3.py",
+        "test_ingestion_normalizers.py", "test_parquet_batch_import.py", "test_interval_routing_phase3.py",
         "test_interval_semantics_phase3.py", "test_interval_work_plan.py",
         "test_kline_query_projection.py", "test_kline_repair.py", "test_liquidation_api.py",
         "test_liquidation_data_manager.py", "test_liquidation_runtime.py",

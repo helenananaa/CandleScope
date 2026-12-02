@@ -40,6 +40,7 @@ import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { ResearchDataDrawer } from "../research-data/ResearchDataDrawer.js";
 import type { ResearchSourceKind } from "../research-data/researchDataTypes.js";
+import { revisedByBatch } from "../research-data/researchParquetBatchModel.js";
 import { useResearchDataLibrary } from "../research-data/useResearchDataLibrary.js";
 import {
   EMPTY_LOCAL_ANALYSIS_SNAPSHOT,
@@ -178,6 +179,8 @@ export default function StrategyResearchApp({
   const pageExportRef = useRef<HTMLDivElement | null>(null);
   const { settings, setSettings, resolvedTheme } = useChartSettingsRuntime();
   const library = useResearchDataLibrary();
+  const libraryDatasetsRef = useRef(library.datasets);
+  useEffect(() => { libraryDatasetsRef.current = library.datasets; }, [library.datasets]);
   usePageControlBridge();
   useControlCommands(() => settingsCommands({ settings, setSettings, resolvedTheme }, "strategy-settings"));
   useControlCommands(() => libraryCommands(library));
@@ -582,6 +585,15 @@ export default function StrategyResearchApp({
         onRevisionActivated={handleRevisionActivated}
         onSettingsImported={setSettings}
         onProjectRestored={(manifest) => { dispatchImportedSource(dispatch, runtime.state.source.source, manifest); setProjectRestoreRevision((revision) => revision + 1); }}
+        onBatchImported={async () => {
+          // A batch can revise the dataset this page shows; a page on its newest revision moves to the next.
+          const before = libraryDatasetsRef.current;
+          const loaded = await library.refresh();
+          const current = runtime.state.source.source;
+          if (current?.kind !== "IMPORTED_DATASET") return;
+          const revised = revisedByBatch(current, before, loaded);
+          if (revised !== null) dispatchImportedSource(dispatch, current, revised);
+        }}
         onMarketTradesImported={async (dataset) => {
           await library.refresh(dataset.dataset_id);
           dispatchImportedSource(dispatch, runtime.state.source.source, dataset);
@@ -884,7 +896,10 @@ export default function StrategyResearchApp({
     pageExportRef,
     header,
     runtimeMode: runtime.runtimeMode,
-    drawer,
+    // Rendered once below, beside the view: each view is its own layout (the imported workspace is keyed by
+    // dataset), so a drawer inside them would remount, losing an upload or a half-filled form, whenever the
+    // page binds another dataset.
+    drawer: null,
     script,
     result,
     extraSurfaces,
@@ -1010,5 +1025,10 @@ export default function StrategyResearchApp({
       />
     );
   })();
-  return view;
+  return (
+    <>
+      {view}
+      {state.source.libraryOpen && !state.result.replay ? drawer : null}
+    </>
+  );
 }

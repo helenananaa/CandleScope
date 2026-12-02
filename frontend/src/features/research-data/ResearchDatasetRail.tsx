@@ -8,6 +8,8 @@ import type { LocalDatasetManifest, LocalImportJob } from "./researchDataApi.js"
 import { formatResearchRows } from "./researchDataFormat.js";
 import { ResearchMarketTradeImportForm } from "./ResearchMarketTradeImportForm.js";
 import { ResearchDataImportForm } from "./ResearchDataImportForm.js";
+import { ResearchParquetBatchForm } from "./ResearchParquetBatchForm.js";
+import { keptParquetBatch } from "./researchParquetBatchModel.js";
 import type { ResearchImportSubmitInput } from "./useResearchDataLibrary.js";
 import { browserHost } from "../../app/browserHost.js";
 
@@ -21,6 +23,7 @@ export function ResearchDatasetRail({
   onImport,
   onMarketTradesImported,
   onCancelImport,
+  onBatchImported,
   management,
   analysis,
 }: {
@@ -33,12 +36,19 @@ export function ResearchDatasetRail({
   onImport(input: ResearchImportSubmitInput): Promise<unknown>;
   onMarketTradesImported?(dataset: LocalDatasetManifest): Promise<void>;
   onCancelImport(): void;
+  /** Refreshes the library after a batch Parquet import; the desktop backend only. */
+  onBatchImported?(): Promise<unknown>;
   management: ReactNode;
   analysis: ReactNode;
 }) {
   useLocale();
   const downloads = browserHost() && onMarketTradesImported;
-  const [view, setView] = useState<"library" | "import" | "download">(datasets.length === 0 ? "import" : "library");
+  // The browser build has no Parquet reader, so batch imports need the desktop backend.
+  const batch = !browserHost() && onBatchImported;
+  // A batch upload in progress elsewhere on the page reopens on its own tab.
+  const [view, setView] = useState<"library" | "import" | "batch" | "download">(
+    batch && keptParquetBatch() !== null ? "batch" : datasets.length === 0 ? "import" : "library",
+  );
   const tabsId = useId();
   const selected = datasets.find((dataset) => dataset.dataset_id === selectedId) ?? null;
   return (
@@ -51,6 +61,7 @@ export function ResearchDatasetRail({
         tabs={[
           { value: "library", label: t("local.datasets"), badge: datasets.length },
           { value: "import", label: t("local.import") },
+          ...(batch ? [{ value: "batch" as const, label: t("local.batch.tab") }] : []),
           ...(downloads ? [{value:"download" as const, label:t("browser.download.tab")}] : []),
         ]}
       />
@@ -88,6 +99,11 @@ export function ResearchDatasetRail({
       {downloads && <div hidden={view !== "download"}>
         <TabPanel tabsId={tabsId} value="download" className="research-dataset-panel">
           <HistoryDownloadForm onImported={downloads} />
+        </TabPanel>
+      </div>}
+      {batch && <div hidden={view !== "batch"}>
+        <TabPanel tabsId={tabsId} value="batch" className="research-dataset-panel">
+          <ResearchParquetBatchForm onImported={batch} />
         </TabPanel>
       </div>}
       <div hidden={view !== "import"}>

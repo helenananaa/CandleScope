@@ -8,6 +8,7 @@ from typing import Any
 
 from .network_guard import OfflineNetworkGuard
 from .jobs import LocalImportJobManager
+from .parquet_batch import remove_staged_batches
 from .service import LocalDatasetService
 
 
@@ -85,6 +86,8 @@ class LocalDataRuntime:
         if self._started:
             return
         self.service.start()
+        # Staged Parquet batches belong to the process that uploaded them.
+        remove_staged_batches(self.service.root)
         self._started = True
 
     def shutdown(self) -> None:
@@ -92,6 +95,7 @@ class LocalDataRuntime:
             return
         self._shutdown = True
         self.jobs.shutdown()
+        remove_staged_batches(self.service.root)
 
 
 class LocalOfflineBoundary:

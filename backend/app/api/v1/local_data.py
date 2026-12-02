@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import date
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -23,6 +24,7 @@ from app.local_data import (
     LocalImportOptions,
 )
 from app.local_data.analysis_cache import bind_results, result_key
+from app.local_data.parquet_batch import ParquetBatchOptions, ParquetBatchStore
 from app.local_data.service import IMPORT_CALENDARS, MAX_EVENT_TIME_BATCH
 from app.local_data.indicator_compute import (
     LOCAL_INDICATOR_NAMES,
@@ -86,6 +88,40 @@ def _service(request: Request) -> LocalDatasetService:
     return service
 
 
+class ParquetBatchScanRequest(BaseModel):
+    columns: dict[str, str | None] | None = None
+
+
+class ParquetBatchImportRequest(BaseModel):
+    columns: dict[str, str | None]
+    # None imports every symbol in the files.
+    symbols: list[Annotated[str, Field(min_length=1, max_length=80)]] | None = Field(default=None, max_length=50_000)
+    start_date: date | None = None
+    end_date: date | None = None
+    interval: str = Field(default="1d", min_length=2, max_length=64)
+    timezone: str = Field(default="UTC", min_length=1, max_length=80)
+    timestamp_unit: Literal["auto", "s", "ms", "iso"] = "auto"
+    calendar_id: str | None = Field(default=None, max_length=80)
+    quote_asset: str | None = Field(default=None, max_length=32)
+
+
+def _batches(request: Request) -> ParquetBatchStore:
+    service = _service(request)
+    store = getattr(request.app.state, "local_parquet_batches", None)
+    if store is None or store.service is not service:
+        store = ParquetBatchStore(service)
+        request.app.state.local_parquet_batches = store
+    return store
+
+
+def _parquet_available() -> bool:
+    try:
+        import pyarrow.parquet  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
 def _jobs(request: Request) -> LocalImportJobManager:
     service = _service(request)
     manager = getattr(request.app.state, "local_import_jobs", None)
@@ -98,13 +134,15 @@ def _jobs(request: Request) -> LocalImportJobManager:
 def _translate_error(exc: LocalDatasetError) -> HTTPException:
     status = (
         404
-        if exc.code in {"dataset_not_found", "job_not_found"}
+        if exc.code in {"dataset_not_found", "job_not_found", "batch_not_found"}
         else 409
         if exc.code
         in {
             "dataset_corrupt",
             "dataset_revision_changed",
             "dataset_identity_conflict",
+            "batch_in_use",
+            "batch_limit",
         }
         else 422
     )
@@ -159,7 +197,7 @@ async def capabilities(request: Request) -> dict[str, Any]:
     return {
         "runtime_mode": _runtime_mode(request),
         "network_policy": _network_policy(request),
-        "import_formats": ["csv", "contract-history-v1"],
+        "import_formats": ["csv", "contract-history-v1", *(["parquet-batch"] if _parquet_available() else [])],
         "ohlc_only": True,
         "missing_volume_semantics": "unavailable_never_zero",
         "timestamp_units": ["auto", "s", "ms", "iso"],
@@ -579,6 +617,77 @@ async def create_import_job(
     finally:
         if not submitted:
             upload_path.unlink(missing_ok=True)
+
+
+@router.post("/imports/parquet-batches", status_code=201)
+async def create_parquet_batch(request: Request) -> dict[str, Any]:
+    """ADR-DATA-002 D2j: stage the files of a long Parquet table, then import one dataset per symbol."""
+    try:
+        return await asyncio.to_thread(_batches(request).create)
+    except LocalDatasetError as exc:
+        raise _translate_error(exc) from exc
+
+
+@router.post("/imports/parquet-batches/{batch_id}/files", status_code=201)
+async def add_parquet_batch_file(
+    batch_id: str,
+    request: Request,
+    name: Annotated[str, Query(min_length=1, max_length=500)],
+) -> dict[str, Any]:
+    store = _batches(request)
+    try:
+        path = store.reserve_file(batch_id)
+    except LocalDatasetError as exc:
+        raise _translate_error(exc) from exc
+    try:
+        await _receive_upload(request, path, empty_label="Parquet file")
+        return await asyncio.to_thread(store.add_file, batch_id, name, path)
+    except LocalDatasetError as exc:
+        raise _translate_error(exc) from exc
+    finally:
+        if path.exists() and not await asyncio.to_thread(store.holds, batch_id, path):
+            path.unlink(missing_ok=True)
+
+
+@router.post("/imports/parquet-batches/{batch_id}/scan")
+async def scan_parquet_batch(batch_id: str, body: ParquetBatchScanRequest, request: Request) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(_batches(request).scan, batch_id, body.columns)
+    except LocalDatasetError as exc:
+        raise _translate_error(exc) from exc
+
+
+@router.post("/imports/parquet-batches/{batch_id}/jobs", status_code=202)
+async def import_parquet_batch(batch_id: str, body: ParquetBatchImportRequest, request: Request) -> dict[str, Any]:
+    options = ParquetBatchOptions(
+        columns=body.columns,
+        symbols=tuple(body.symbols) if body.symbols is not None else None,
+        start_date=body.start_date,
+        end_date=body.end_date,
+        interval=body.interval,
+        timezone_name=body.timezone,
+        timestamp_unit=body.timestamp_unit,
+        calendar_id=(body.calendar_id or "").strip() or None,
+        quote_asset=body.quote_asset,
+    )
+    store = _batches(request)
+    try:
+        names, paths, finish = await asyncio.to_thread(store.begin_import, batch_id, options)
+    except LocalDatasetError as exc:
+        raise _translate_error(exc) from exc
+    try:
+        return _jobs(request).submit_parquet_batch(names, paths, finish, options)
+    except LocalDatasetError as exc:
+        raise _translate_error(exc) from exc
+
+
+@router.delete("/imports/parquet-batches/{batch_id}")
+async def discard_parquet_batch(batch_id: str, request: Request) -> dict[str, Any]:
+    try:
+        await asyncio.to_thread(_batches(request).discard, batch_id)
+    except LocalDatasetError as exc:
+        raise _translate_error(exc) from exc
+    return {"batch_id": batch_id, "discarded": True}
 
 
 @router.get("/imports/jobs")

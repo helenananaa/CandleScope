@@ -14,7 +14,7 @@ import sqlite3
 import uuid
 import zipfile
 from dataclasses import asdict, dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
@@ -58,6 +58,7 @@ if TYPE_CHECKING:
 DATASET_ID_RE = re.compile(r"^local-[0-9a-f]{32}$")
 EPOCH_RE = re.compile(r"^[0-9a-f]{64}$")
 SCHEMA_VERSION = 2
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 PROJECT_PACKAGE_SCHEMA_VERSION = 1
 MAX_PROJECT_PACKAGE_ENTRIES = 2_000
 MAX_PROJECT_PACKAGE_UNCOMPRESSED_BYTES = 2 * 1024 * 1024 * 1024
@@ -1148,7 +1149,12 @@ class LocalDatasetService:
                 parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
                 if parsed.tzinfo is None:
                     parsed = parsed.replace(tzinfo=timezone_info)
-                return int(parsed.timestamp() * 1000)
+                # Whole-number arithmetic: a float timestamp can land just below an exact millisecond. A finer
+                # time is refused, as a finer number is below, rather than cut to a different time.
+                milliseconds, finer = divmod(parsed - _EPOCH, timedelta(milliseconds=1))
+                if finer:
+                    raise ValueError
+                return milliseconds
             number = Decimal(value)
             if not number.is_finite():
                 raise ValueError
@@ -1205,7 +1211,11 @@ class LocalDatasetService:
     def _require_calendar_session(
         calendar: ExchangeDateCalendar, open_ms: int, source_row: int
     ) -> None:
-        label = datetime.fromtimestamp(open_ms / 1000, timezone.utc).isoformat().replace("+00:00", "Z")
+        try:
+            label = datetime.fromtimestamp(open_ms / 1000, timezone.utc).isoformat().replace("+00:00", "Z")
+        except (OverflowError, OSError, ValueError):
+            # Far outside what a date can hold; the range check below still names the row.
+            label = f"{open_ms} ms"
         if open_ms >= calendar.known_end_ms:
             raise LocalDatasetError(
                 f"Row {source_row}: {label} is after {calendar.known_through.isoformat()}, "
