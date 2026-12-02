@@ -69,6 +69,8 @@ IMPORT_CALENDARS: Mapping[str, Mapping[str, Any]] = {
     CN_A_SHARE_DAILY_CALENDAR_ID: {"intervals": ("1d",), "market": "CN_A_SHARE"},
 }
 
+# Event times resolved per request; each request checks the revision's payload hash once.
+MAX_EVENT_TIME_BATCH = 50_000
 ProgressCallback = Callable[[str, int, int | None], None]
 CancellationCheck = Callable[[], bool]
 
@@ -2375,8 +2377,8 @@ class LocalDatasetService:
         manifest, revision_dir = self._validated_revision_dir(dataset_id, data_epoch)
         if mode not in {"exact", "containing"}:
             raise LocalDatasetError("Event time mode must be exact or containing")
-        if not times_ms or len(times_ms) > 5_000:
-            raise LocalDatasetError("Event time batch must contain 1 to 5000 rows")
+        if not times_ms or len(times_ms) > MAX_EVENT_TIME_BATCH:
+            raise LocalDatasetError(f"Event time batch must contain 1 to {MAX_EVENT_TIME_BATCH} rows")
         if any(
             not isinstance(value, int) or isinstance(value, bool) or value <= 0
             for value in times_ms
@@ -2398,20 +2400,19 @@ class LocalDatasetService:
                     "WHERE open_time_ms = ?"
                 )
             else:
+                # The last candle opening at or before the time, then its close: one index
+                # step per event, where a close condition in SQL would scan back through a gap.
                 statement = (
                     "SELECT open_time_ms, close_time_ms FROM bars "
-                    "WHERE open_time_ms <= ? AND close_time_ms >= ? "
+                    "WHERE open_time_ms <= ? "
                     "ORDER BY open_time_ms DESC LIMIT 1"
                 )
             results: list[dict[str, Any]] = []
             matched = 0
             for index, input_time_ms in enumerate(times_ms):
-                parameters = (
-                    (input_time_ms,)
-                    if mode == "exact"
-                    else (input_time_ms, input_time_ms)
-                )
-                row = connection.execute(statement, parameters).fetchone()
+                row = connection.execute(statement, (input_time_ms,)).fetchone()
+                if row is not None and int(row["close_time_ms"]) < input_time_ms:
+                    row = None
                 if row is None:
                     results.append(
                         {

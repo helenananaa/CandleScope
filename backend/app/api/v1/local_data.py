@@ -23,7 +23,7 @@ from app.local_data import (
     LocalImportOptions,
 )
 from app.local_data.analysis_cache import bind_results, result_key
-from app.local_data.service import IMPORT_CALENDARS
+from app.local_data.service import IMPORT_CALENDARS, MAX_EVENT_TIME_BATCH
 from app.local_data.indicator_compute import (
     LOCAL_INDICATOR_NAMES,
     MAX_LOCAL_INDICATOR_BARS,
@@ -40,7 +40,7 @@ router = APIRouter(
 
 class ResolveEventTimesRequest(BaseModel):
     data_epoch: str = Field(min_length=8, max_length=80)
-    times_ms: list[int] = Field(min_length=1, max_length=5_000)
+    times_ms: list[int] = Field(min_length=1, max_length=MAX_EVENT_TIME_BATCH)
     mode: Literal["exact", "containing"]
 
 
