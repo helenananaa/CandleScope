@@ -1094,7 +1094,7 @@ export const nativeSwedish: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.on": "På. Välj importerade data i {research} och öppna ”{panel}” för att skapa en anslutning.",
   "externalModels.restartOn": "Sparat. Avsluta CandleScope och öppna det igen för att slå på anslutningarna.",
   "externalModels.restartOff": "Sparat. Anslutningarna är på tills du avslutar CandleScope och öppnar det igen.",
-  "externalModels.startFailed": "Anslutningarna kunde inte slås på vid start eftersom deras sparade data inte gick att öppna. Slå av detta, eller avsluta CandleScope och öppna det igen för att försöka på nytt.",
+  "externalModels.startFailed": "Anslutningarna kunde inte slås på vid start eftersom deras sparade filer inte gick att öppna eller skriva. Slå av detta, eller avsluta CandleScope och öppna det igen för att försöka på nytt.",
   "externalModels.environmentOn": "Miljövariabeln {variable} håller anslutningarna på, så reglaget är låst.",
   "externalModels.environmentOff": "Miljövariabeln {variable} håller anslutningarna avstängda, så reglaget är låst.",
   "externalModels.loadFailed": "Det gick inte att läsa inställningen. Stäng Inställningar och försök igen.",

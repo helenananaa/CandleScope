@@ -353,7 +353,7 @@ export const ko = {
   "externalModels.on": "켜져 있습니다. {research}에서 가져온 데이터를 선택하고 “{panel}”을 열면 연결을 만들 수 있습니다.",
   "externalModels.restartOn": "저장했습니다. CandleScope를 종료하고 다시 열면 연결이 켜집니다.",
   "externalModels.restartOff": "저장했습니다. CandleScope를 종료하고 다시 열 때까지 연결은 켜져 있습니다.",
-  "externalModels.startFailed": "시작할 때 저장된 연결 데이터를 열지 못해 연결을 켤 수 없었습니다. 이 스위치를 끄거나 CandleScope를 종료하고 다시 열어 보세요.",
+  "externalModels.startFailed": "시작할 때 저장된 연결 파일을 열거나 쓰지 못해 연결을 켤 수 없었습니다. 이 스위치를 끄거나 CandleScope를 종료하고 다시 열어 보세요.",
   "externalModels.environmentOn": "환경 변수 {variable} 때문에 연결이 켜진 상태로 고정되어 이 스위치를 바꿀 수 없습니다.",
   "externalModels.environmentOff": "환경 변수 {variable} 때문에 연결이 꺼진 상태로 고정되어 이 스위치를 바꿀 수 없습니다.",
   "externalModels.loadFailed": "이 설정을 읽지 못했습니다. 설정을 닫고 다시 시도하세요.",

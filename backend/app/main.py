@@ -598,11 +598,11 @@ async def _startup_event_impl() -> None:
             prepare_unified(app)
             await prepare_unified_startup(app)
             if BACKTEST_SETTINGS.enabled:
-                from app.backtest.external_provider.startup import usable_settings
-                from app.backtest.runtime import BacktestRuntime
+                from app.backtest.external_provider.startup import start_runtime
 
-                backtest_runtime = BacktestRuntime.start(
-                    usable_settings(BACKTEST_SETTINGS, EXTERNAL_MODEL_SETTING),
+                backtest_runtime = start_runtime(
+                    BACKTEST_SETTINGS,
+                    EXTERNAL_MODEL_SETTING,
                     local_data_service=local_runtime.service,
                     trade_archive_dir=REPLAY_AGG_TRADE_ARCHIVE_DIR,
                 )
@@ -681,12 +681,12 @@ async def _startup_event_impl() -> None:
             app.state.local_data_service = data_runtime.service
             app.state.local_import_jobs = data_runtime.jobs
         if BACKTEST_SETTINGS.enabled:
-            from app.backtest.external_provider.startup import usable_settings
-            from app.backtest.runtime import BacktestRuntime
+            from app.backtest.external_provider.startup import start_runtime
 
             data_runtime = getattr(app.state, "local_data_runtime")
-            backtest_runtime = BacktestRuntime.start(
-                usable_settings(BACKTEST_SETTINGS, EXTERNAL_MODEL_SETTING),
+            backtest_runtime = start_runtime(
+                BACKTEST_SETTINGS,
+                EXTERNAL_MODEL_SETTING,
                 start_worker=sys.platform != "emscripten",
                 local_data_service=data_runtime.service,
                 trade_archive_dir=REPLAY_AGG_TRADE_ARCHIVE_DIR,

@@ -1094,7 +1094,7 @@ export const nativeHebrew: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.on": "פעיל. ב־{research}, בחרו נתונים מיובאים ופתחו את „{panel}” כדי ליצור חיבור.",
   "externalModels.restartOn": "נשמר. צאו מ־CandleScope ופתחו שוב כדי להפעיל את החיבורים.",
   "externalModels.restartOff": "נשמר. החיבורים יישארו פעילים עד שתצאו מ־CandleScope ותפתחו שוב.",
-  "externalModels.startFailed": "לא ניתן היה להפעיל את החיבורים בעת ההפעלה, כי הנתונים השמורים שלהם לא נפתחו. כבו את המתג, או צאו מ־CandleScope ופתחו שוב כדי לנסות שוב.",
+  "externalModels.startFailed": "לא ניתן היה להפעיל את החיבורים בעת ההפעלה, כי לא ניתן היה לפתוח את הקבצים השמורים שלהם או לכתוב אליהם. כבו את המתג, או צאו מ־CandleScope ופתחו שוב כדי לנסות שוב.",
   "externalModels.environmentOn": "משתנה הסביבה {variable} משאיר את החיבורים פעילים, ולכן המתג הזה נעול.",
   "externalModels.environmentOff": "משתנה הסביבה {variable} משאיר את החיבורים כבויים, ולכן המתג הזה נעול.",
   "externalModels.loadFailed": "לא ניתן לקרוא את ההגדרה הזו. סגרו את ההגדרות ונסו שוב.",

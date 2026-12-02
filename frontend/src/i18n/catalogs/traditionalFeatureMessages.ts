@@ -591,7 +591,7 @@ export const nativeTraditional: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.on": "已開啟。在{research}中選擇匯入的資料，展開「{panel}」即可建立連線。",
   "externalModels.restartOn": "已儲存。結束 CandleScope 再重新開啟後，連線才會開啟。",
   "externalModels.restartOff": "已儲存。結束 CandleScope 再重新開啟之前，連線仍然開啟。",
-  "externalModels.startFailed": "啟動時無法開啟已儲存的連線資料，所以連線沒有開啟。可以關閉這個開關，或結束 CandleScope 再重新開啟重試。",
+  "externalModels.startFailed": "啟動時無法開啟或寫入已儲存的連線檔案，所以連線沒有開啟。可以關閉這個開關，或結束 CandleScope 再重新開啟重試。",
   "externalModels.environmentOn": "環境變數 {variable} 讓連線保持開啟，因此這個開關無法變更。",
   "externalModels.environmentOff": "環境變數 {variable} 讓連線保持關閉，因此這個開關無法變更。",
   "externalModels.loadFailed": "無法讀取此設定。請關閉設定後重試。",

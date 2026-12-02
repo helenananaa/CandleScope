@@ -1094,7 +1094,7 @@ export const nativeEuropeanPortuguese: Record<keyof typeof nativeEnglish, string
   "externalModels.on": "Ligado. Em {research}, escolha dados importados e abra «{panel}» para criar uma ligação.",
   "externalModels.restartOn": "Guardado. Saia do CandleScope e abra-o de novo para activar as ligações.",
   "externalModels.restartOff": "Guardado. As ligações continuam activas até sair do CandleScope e o abrir de novo.",
-  "externalModels.startFailed": "Não foi possível activar as ligações ao iniciar, porque os dados guardados não puderam ser abertos. Desligue esta opção, ou saia do CandleScope e abra-o de novo para tentar outra vez.",
+  "externalModels.startFailed": "Não foi possível activar as ligações ao iniciar, porque os ficheiros guardados não puderam ser abertos ou escritos. Desligue esta opção, ou saia do CandleScope e abra-o de novo para tentar outra vez.",
   "externalModels.environmentOn": "A variável de ambiente {variable} mantém as ligações activas, por isso este interruptor está bloqueado.",
   "externalModels.environmentOff": "A variável de ambiente {variable} mantém as ligações desligadas, por isso este interruptor está bloqueado.",
   "externalModels.loadFailed": "Não foi possível ler esta definição. Feche as Definições e tente novamente.",

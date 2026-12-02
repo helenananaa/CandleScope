@@ -1094,7 +1094,7 @@ export const nativeIndonesian: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.on": "Menyala. Di {research}, pilih data yang diimpor lalu buka “{panel}” untuk membuat koneksi.",
   "externalModels.restartOn": "Tersimpan. Keluar dari CandleScope lalu buka lagi untuk menyalakan koneksi.",
   "externalModels.restartOff": "Tersimpan. Koneksi tetap menyala sampai Anda keluar dari CandleScope dan membukanya lagi.",
-  "externalModels.startFailed": "Koneksi tidak dapat dinyalakan saat mulai karena data koneksi yang tersimpan tidak dapat dibuka. Matikan ini, atau keluar dari CandleScope lalu buka lagi untuk mencoba.",
+  "externalModels.startFailed": "Koneksi tidak dapat dinyalakan saat mulai karena file koneksi yang tersimpan tidak dapat dibuka atau ditulis. Matikan ini, atau keluar dari CandleScope lalu buka lagi untuk mencoba.",
   "externalModels.environmentOn": "Variabel lingkungan {variable} membuat koneksi tetap menyala, jadi sakelar ini terkunci.",
   "externalModels.environmentOff": "Variabel lingkungan {variable} membuat koneksi tetap mati, jadi sakelar ini terkunci.",
   "externalModels.loadFailed": "Pengaturan ini tidak dapat dibaca. Tutup Pengaturan lalu coba lagi.",

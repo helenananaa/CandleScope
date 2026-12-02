@@ -14,7 +14,8 @@ import httpx
 import pytest
 
 from app.api.v1.external_model_setting import router
-from app.backtest.external_provider.startup import usable_settings
+from app.backtest.external_provider.repository import ExternalConnectionRepository
+from app.backtest.external_provider.startup import publish_endpoint, start_runtime
 from app.backtest.runtime import BacktestRuntime
 from app.core.config import load_backtest_settings
 from app.core.external_model_setting import ENVIRONMENT_VARIABLE, FILE_NAME, ExternalModelSetting
@@ -30,6 +31,13 @@ def start(root: Path, environment: dict[str, str] | None = None):
     settings = load_backtest_settings(setting.apply(environment), data_dir=root,
                                       klines_db_path=root / "market.db", replay_db_path=root / "replay.db")
     return setting, settings
+
+
+def desktop_runtime(root: Path, environment: dict[str, str] | None = None):
+    """What the desktop sidecar does: publish the endpoint, then start the runtime."""
+    setting, settings = start(root, environment)
+    publish_endpoint(settings, setting, host="127.0.0.1", port=18079)
+    return setting, start_runtime(settings, setting, local_data_dir=root / "local-data", start_worker=False)
 
 
 def test_a_new_profile_is_off_and_writes_nothing(tmp_path):
@@ -92,22 +100,23 @@ def test_a_failed_save_keeps_the_old_choice_and_leaves_no_temporary_file(tmp_pat
 
 
 def test_off_starts_no_connection_store_and_on_does(tmp_path):
-    _, settings = start(tmp_path)
-    runtime = BacktestRuntime.start(settings, local_data_dir=tmp_path / "local-data", start_worker=False)
+    _, runtime = desktop_runtime(tmp_path)
     try:
         assert runtime.service.capabilities()["flags"][ENVIRONMENT_VARIABLE] is False
         assert not runtime.service.external.directory.exists()
     finally:
         runtime.shutdown()
     start(tmp_path)[0].save(True)
-    runtime = BacktestRuntime.start(start(tmp_path)[1], local_data_dir=tmp_path / "local-data", start_worker=False)
+    setting, runtime = desktop_runtime(tmp_path)
     try:
         assert runtime.service.capabilities()["flags"][ENVIRONMENT_VARIABLE] is True
         assert runtime.service.external.store.path.exists()
+        assert runtime.service.external.endpoint_file.is_file()
+        assert setting.startup_failed is False
     finally:
         runtime.shutdown()
     start(tmp_path)[0].save(False)
-    runtime = BacktestRuntime.start(start(tmp_path)[1], local_data_dir=tmp_path / "local-data", start_worker=False)
+    _, runtime = desktop_runtime(tmp_path)
     try:
         assert runtime.service.capabilities()["flags"][ENVIRONMENT_VARIABLE] is False
         assert runtime.service.external.waiting_reason("epc_any") == "EXTERNAL_PROVIDER_DISABLED"
@@ -125,11 +134,8 @@ def damaged(tmp_path):
 
 
 def test_unusable_connection_data_keeps_the_saved_choice_off_for_this_start_only(tmp_path, damaged):
-    setting, settings = start(tmp_path)
-    assert settings.external_provider_enabled is True
     content = damaged.read_bytes()
-    runtime = BacktestRuntime.start(usable_settings(settings, setting), local_data_dir=tmp_path / "local-data",
-                                    start_worker=False)
+    setting, runtime = desktop_runtime(tmp_path)
     try:
         assert runtime.service.capabilities()["flags"][ENVIRONMENT_VARIABLE] is False
     finally:
@@ -137,36 +143,75 @@ def test_unusable_connection_data_keeps_the_saved_choice_off_for_this_start_only
     assert setting.startup_failed is True and setting.saved() is True
     assert damaged.read_bytes() == content, "the damaged data is left for the user"
     damaged.unlink()
-    setting, settings = start(tmp_path)
-    assert usable_settings(settings, setting).external_provider_enabled is True and setting.startup_failed is False
+    setting, runtime = desktop_runtime(tmp_path)
+    try:
+        assert runtime.service.settings.external_provider_enabled is True and setting.startup_failed is False
+    finally:
+        runtime.shutdown()
 
 
 def test_unusable_connection_data_still_fails_an_explicit_environment_variable(tmp_path, damaged):
-    setting, settings = start(tmp_path, {ENVIRONMENT_VARIABLE: "1"})
-    assert usable_settings(settings, setting) is settings
     with pytest.raises(Exception, match="not a database"):
-        BacktestRuntime.start(settings, local_data_dir=tmp_path / "local-data", start_worker=False)
-    assert setting.startup_failed is False
+        desktop_runtime(tmp_path, {ENVIRONMENT_VARIABLE: "1"})
 
 
-def test_settings_that_are_off_are_not_probed(tmp_path):
-    setting, settings = start(tmp_path)
-    assert usable_settings(settings, setting) is settings
-    assert list(tmp_path.iterdir()) == []
+def test_a_host_that_publishes_no_endpoint_follows_only_the_environment(tmp_path):
+    start(tmp_path)[0].save(True)
+    for environment, expected in [({}, False), ({ENVIRONMENT_VARIABLE: "1"}, True)]:
+        setting, settings = start(tmp_path, environment)
+        runtime = start_runtime(settings, setting, local_data_dir=tmp_path / "local-data", start_worker=False)
+        try:
+            assert runtime.service.settings.external_provider_enabled is expected
+            assert runtime.service.external.directory.exists() is expected
+            assert setting.startup_failed is False
+        finally:
+            runtime.shutdown()
+
+
+def test_connections_are_reset_once_per_start_and_not_when_the_endpoint_cannot_be_written(tmp_path, monkeypatch):
+    start(tmp_path)[0].save(True)
+    resets = []
+    original = ExternalConnectionRepository.reset_client_leases
+    monkeypatch.setattr(ExternalConnectionRepository, "reset_client_leases",
+                        lambda store: (resets.append(1), original(store)))
+    desktop_runtime(tmp_path)[1].shutdown()
+    assert len(resets) == 1
+    endpoint = tmp_path / "external-providers" / "host-endpoint.json"
+    endpoint.unlink()
+    endpoint.mkdir()
+    setting, runtime = desktop_runtime(tmp_path)
+    try:
+        assert setting.startup_failed is True and runtime.service.settings.external_provider_enabled is False
+    finally:
+        runtime.shutdown()
+    assert len(resets) == 1
+
+
+def test_a_start_that_fails_without_connections_still_fails(tmp_path, monkeypatch):
+    def refuse(*_, **__):
+        raise RuntimeError("unrelated")
+
+    monkeypatch.setattr(BacktestRuntime, "start", refuse)
+    for saved in (True, False):
+        start(tmp_path)[0].save(saved)
+        with pytest.raises(RuntimeError, match="unrelated"):
+            desktop_runtime(tmp_path)
 
 
 def desktop_start(data_dir: Path, value: str | None = None) -> bool:
-    """Start the real sidecar module up to the server; True when it published the client endpoint."""
+    """Start the real sidecar module up to the server and the runtime; True when connections are on."""
     endpoint = data_dir / "external-providers" / "host-endpoint.json"
     if endpoint.is_file():
         endpoint.unlink()
     code = """
 import sys, uvicorn
 from app.desktop_sidecar import serve
-from app.backtest.external_provider.startup import usable_settings
-from app.core.config import BACKTEST_SETTINGS, EXTERNAL_MODEL_SETTING
+from app.backtest.external_provider.startup import start_runtime
+from app.core.config import BACKTEST_SETTINGS, DATA_DIR, EXTERNAL_MODEL_SETTING
 def stop(*_, **__):
-    print('ON' if usable_settings(BACKTEST_SETTINGS, EXTERNAL_MODEL_SETTING).external_provider_enabled else 'OFF', flush=True)
+    runtime = start_runtime(BACKTEST_SETTINGS, EXTERNAL_MODEL_SETTING, local_data_dir=DATA_DIR / 'local-data', start_worker=False)
+    print('ON' if runtime.service.settings.external_provider_enabled else 'OFF', flush=True)
+    runtime.shutdown()
     sys.exit(0)
 uvicorn.Config = stop
 serve('127.0.0.1', 18079)
@@ -182,7 +227,7 @@ serve('127.0.0.1', 18079)
                             cwd=Path(__file__).resolve().parents[1])
     assert result.returncode == 0, result.stderr
     enabled = result.stdout.split()[-1] == "ON"
-    assert endpoint.is_file() is enabled
+    assert endpoint.is_file() or not enabled
     return enabled
 
 
@@ -202,9 +247,10 @@ def test_each_desktop_start_follows_the_saved_choice_or_the_environment(tmp_path
     setting = ExternalModelSetting(tmp_path / FILE_NAME, {})
     setting.save(True)
     assert desktop_start(tmp_path) is True
-    assert desktop_start(tmp_path, "0") is False
+    endpoint = tmp_path / "external-providers" / "host-endpoint.json"
+    assert desktop_start(tmp_path, "0") is False and not endpoint.exists()
     setting.save(False)
-    assert desktop_start(tmp_path) is False
+    assert desktop_start(tmp_path) is False and not endpoint.exists()
     assert desktop_start(tmp_path, "1") is True
 
 
@@ -314,8 +360,9 @@ def test_invalid_requests_and_failed_saves_change_nothing(tmp_path, monkeypatch)
 def test_a_failed_start_is_reported_until_the_switch_is_turned_off(tmp_path, damaged):
     async def run():
         app, guard = api(tmp_path)
-        setting = app.state.external_model_setting
-        app.state.backtest_service.settings = usable_settings(app.state.backtest_service.settings, setting)
+        setting, runtime = desktop_runtime(tmp_path)
+        runtime.shutdown()
+        app.state.external_model_setting, app.state.backtest_service = setting, runtime.service
         headers = guard.trusted_headers(user_action="external-models.save")
         async with client(app) as http:
             status = (await http.get(BASE, headers=headers)).json()

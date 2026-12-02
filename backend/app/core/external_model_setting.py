@@ -23,8 +23,10 @@ class ExternalModelSetting:
     def __init__(self, path: Path, environment: Mapping[str, str]) -> None:
         self.path = path
         self.environment_set = ENVIRONMENT_VARIABLE in environment
-        # The saved choice was on, but this start couldn't open the connection data.
+        # The saved choice was on, but this start couldn't open or write the connection files.
         self.startup_failed = False
+        # This start told model programs where it listens (the desktop sidecar does).
+        self.endpoint_published = False
 
     def saved(self) -> bool:
         """The saved choice. A missing or unreadable file means off."""

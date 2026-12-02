@@ -1094,7 +1094,7 @@ export const nativePolish: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.on": "Włączone. W sekcji {research} wybierz zaimportowane dane i otwórz „{panel}”, aby utworzyć połączenie.",
   "externalModels.restartOn": "Zapisano. Zamknij CandleScope i otwórz ponownie, aby włączyć połączenia.",
   "externalModels.restartOff": "Zapisano. Połączenia pozostaną włączone, dopóki nie zamkniesz CandleScope i nie otworzysz ponownie.",
-  "externalModels.startFailed": "Nie udało się włączyć połączeń przy uruchamianiu, ponieważ nie można było otworzyć ich zapisanych danych. Wyłącz tę opcję albo zamknij CandleScope i otwórz ponownie.",
+  "externalModels.startFailed": "Nie udało się włączyć połączeń przy uruchamianiu, ponieważ nie można było otworzyć lub zapisać ich plików. Wyłącz tę opcję albo zamknij CandleScope i otwórz ponownie.",
   "externalModels.environmentOn": "Zmienna środowiskowa {variable} utrzymuje połączenia włączone, dlatego ten przełącznik jest zablokowany.",
   "externalModels.environmentOff": "Zmienna środowiskowa {variable} utrzymuje połączenia wyłączone, dlatego ten przełącznik jest zablokowany.",
   "externalModels.loadFailed": "Nie udało się odczytać tego ustawienia. Zamknij Ustawienia i spróbuj ponownie.",

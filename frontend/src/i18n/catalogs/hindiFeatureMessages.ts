@@ -1094,7 +1094,7 @@ export const nativeHindi: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.on": "चालू है। कनेक्शन बनाने के लिए {research} में आयात किया गया डेटा चुनें और “{panel}” खोलें।",
   "externalModels.restartOn": "सहेजा गया। कनेक्शन चालू करने के लिए CandleScope बंद करके फिर से खोलें।",
   "externalModels.restartOff": "सहेजा गया। CandleScope बंद करके फिर से खोलने तक कनेक्शन चालू रहेंगे।",
-  "externalModels.startFailed": "शुरू होते समय कनेक्शन चालू नहीं हो सके, क्योंकि उनका सहेजा गया डेटा खुल नहीं पाया। इसे बंद करें, या फिर से कोशिश करने के लिए CandleScope बंद करके फिर से खोलें।",
+  "externalModels.startFailed": "शुरू होते समय कनेक्शन चालू नहीं हो सके, क्योंकि उनकी सहेजी गई फ़ाइलें खोली या लिखी नहीं जा सकीं। इसे बंद करें, या फिर से कोशिश करने के लिए CandleScope बंद करके फिर से खोलें।",
   "externalModels.environmentOn": "एनवायरनमेंट वेरिएबल {variable} कनेक्शन चालू रखता है, इसलिए यह स्विच लॉक है।",
   "externalModels.environmentOff": "एनवायरनमेंट वेरिएबल {variable} कनेक्शन बंद रखता है, इसलिए यह स्विच लॉक है।",
   "externalModels.loadFailed": "यह सेटिंग पढ़ी नहीं जा सकी। सेटिंग्स बंद करके फिर से कोशिश करें।",

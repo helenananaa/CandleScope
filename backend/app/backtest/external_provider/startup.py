@@ -4,42 +4,22 @@ from __future__ import annotations
 
 import logging
 from dataclasses import replace
+from typing import TYPE_CHECKING, Any
 
 from app.core.config import BacktestSettings
 from app.core.external_model_setting import ExternalModelSetting
 
 from .endpoint import publish
-from .repository import ExternalConnectionRepository
+
+if TYPE_CHECKING:
+    from app.backtest.runtime import BacktestRuntime
 
 logger = logging.getLogger("candlescope.backtest.external_provider")
 
 
-def usable_settings(settings: BacktestSettings, setting: ExternalModelSetting) -> BacktestSettings:
-    """The settings for this start, with connections off when the saved choice can't be used.
-
-    An explicit environment variable keeps its strict failure.
-    """
-    if not settings.enabled or not settings.external_provider_enabled or setting.environment_set:
-        return settings
-    if not setting.startup_failed:
-        store = ExternalConnectionRepository(
-            settings.db_path.parent / "external-providers" / "connections.sqlite3",
-            max_record_bytes=settings.max_report_storage_bytes,
-        )
-        try:
-            store.open()
-            store.reset_client_leases()
-        except Exception:
-            logger.exception("External model connections stay off for this start: their data can't be opened")
-            setting.startup_failed = True
-        finally:
-            store.close()
-    return replace(settings, external_provider_enabled=False) if setting.startup_failed else settings
-
-
 def publish_endpoint(settings: BacktestSettings, setting: ExternalModelSetting, *, host: str, port: int) -> None:
     """Tell model programs where this start listens, when connections are on for it."""
-    if not usable_settings(settings, setting).external_provider_enabled:
+    if not settings.enabled or not settings.external_provider_enabled:
         return
     try:
         publish(settings.db_path.parent / "external-providers" / "host-endpoint.json", host=host, port=port)
@@ -48,3 +28,32 @@ def publish_endpoint(settings: BacktestSettings, setting: ExternalModelSetting, 
             raise
         logger.exception("External model connections stay off for this start: their endpoint file can't be written")
         setting.startup_failed = True
+    else:
+        setting.endpoint_published = True
+
+
+def usable_settings(settings: BacktestSettings, setting: ExternalModelSetting) -> BacktestSettings:
+    """The settings for this start, with connections off when the saved choice can't be used.
+
+    The saved choice counts only where the endpoint was published: without it no
+    model program can find this host. An explicit environment variable decides alone.
+    """
+    if not settings.external_provider_enabled or setting.environment_set or setting.endpoint_published:
+        return settings
+    return replace(settings, external_provider_enabled=False)
+
+
+def start_runtime(settings: BacktestSettings, setting: ExternalModelSetting, **options: Any) -> BacktestRuntime:
+    """Start the runtime, without connections when the saved choice is what stops it."""
+    from app.backtest.runtime import BacktestRuntime
+
+    usable = usable_settings(settings, setting)
+    try:
+        return BacktestRuntime.start(usable, **options)
+    except Exception:
+        if not usable.external_provider_enabled or setting.environment_set:
+            raise
+        logger.exception("External model connections stay off for this start: their data can't be opened")
+    runtime = BacktestRuntime.start(replace(usable, external_provider_enabled=False), **options)
+    setting.startup_failed = True
+    return runtime

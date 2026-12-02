@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { Button, Disclosure, Field, InlineAlert, Input, Select, Textarea } from "../../components/ui/index.js";
+import { useBackendRestored } from "../../desktop/backendConnection.js";
 import { t } from "../../i18n/index.js";
 import { describeError } from "../../i18n/serverErrors.js";
 import type { StrategyRunSettings } from "../../shared/strategyRunSettings.js";
@@ -57,6 +58,7 @@ export function ResearchExternalModel({ manager, dataset, interval, settings, sa
   const [draft, setDraft] = useState<{ model: PreparedModel; settings: StrategyRunSettings } | null>(null);
   const [connections, setConnections] = useState<ExternalProviderConnection[]>([]);
   const [refresh, setRefresh] = useState(0);
+  const [serviceStart, setServiceStart] = useState(0);
   const [name, setName] = useState("");
   const [manifest, setManifest] = useState("");
   const [busy, setBusy] = useState(false);
@@ -64,15 +66,19 @@ export function ResearchExternalModel({ manager, dataset, interval, settings, sa
   const [bindingError, setBindingError] = useState<string | null>(null);
   const action = useRef<AbortController | null>(null);
   useEffect(() => () => action.current?.abort(), []);
+  // A local service that restarted follows the choice saved in Settings.
+  useBackendRestored(() => setServiceStart(value => value + 1));
   useEffect(() => {
     const controller = new AbortController();
     void manager.externalModelRevisions(controller.signal).then(rows => {
-      if (!controller.signal.aborted) setRevisions(rows);
+      if (controller.signal.aborted) return;
+      setRevisions(rows);
+      setError(null);
     }).catch((reason: unknown) => {
       if (!controller.signal.aborted) setError(errorText(reason));
     });
     return () => controller.abort();
-  }, [manager]);
+  }, [manager, serviceStart]);
 
   const revision = revisions?.find(row => row.revision_id === revisionId) ?? revisions?.[0];
   const mode = revision?.output_modes.includes(outputMode) ? outputMode : revision?.output_modes[0];

@@ -1094,7 +1094,7 @@ export const nativeTurkish: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.on": "Açık. Bağlantı oluşturmak için {research} bölümünde içe aktarılan verileri seçin ve “{panel}” bölümünü açın.",
   "externalModels.restartOn": "Kaydedildi. Bağlantıları açmak için CandleScope'tan çıkıp yeniden açın.",
   "externalModels.restartOff": "Kaydedildi. CandleScope'tan çıkıp yeniden açana kadar bağlantılar açık kalır.",
-  "externalModels.startFailed": "Kayıtlı bağlantı verileri açılamadığı için başlangıçta bağlantılar açılamadı. Bunu kapatın veya yeniden denemek için CandleScope'tan çıkıp yeniden açın.",
+  "externalModels.startFailed": "Kayıtlı bağlantı dosyaları açılamadığı veya yazılamadığı için başlangıçta bağlantılar açılamadı. Bunu kapatın veya yeniden denemek için CandleScope'tan çıkıp yeniden açın.",
   "externalModels.environmentOn": "{variable} ortam değişkeni bağlantıları açık tutuyor, bu yüzden bu anahtar kilitli.",
   "externalModels.environmentOff": "{variable} ortam değişkeni bağlantıları kapalı tutuyor, bu yüzden bu anahtar kilitli.",
   "externalModels.loadFailed": "Bu ayar okunamadı. Ayarlar'ı kapatıp yeniden deneyin.",

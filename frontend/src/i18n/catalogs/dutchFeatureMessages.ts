@@ -1094,7 +1094,7 @@ export const nativeDutch: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.on": "Aan. Kies in {research} geïmporteerde gegevens en open ‘{panel}’ om een verbinding te maken.",
   "externalModels.restartOn": "Opgeslagen. Sluit CandleScope af en open het opnieuw om verbindingen aan te zetten.",
   "externalModels.restartOff": "Opgeslagen. Verbindingen blijven aan totdat je CandleScope afsluit en opnieuw opent.",
-  "externalModels.startFailed": "Verbindingen konden bij het starten niet worden aangezet, omdat de opgeslagen verbindingsgegevens niet konden worden geopend. Zet dit uit, of sluit CandleScope af en open het opnieuw.",
+  "externalModels.startFailed": "Verbindingen konden bij het starten niet worden aangezet, omdat de opgeslagen verbindingsbestanden niet konden worden geopend of geschreven. Zet dit uit, of sluit CandleScope af en open het opnieuw.",
   "externalModels.environmentOn": "De omgevingsvariabele {variable} houdt verbindingen aan, dus deze schakelaar is vergrendeld.",
   "externalModels.environmentOff": "De omgevingsvariabele {variable} houdt verbindingen uit, dus deze schakelaar is vergrendeld.",
   "externalModels.loadFailed": "Deze instelling kon niet worden gelezen. Sluit Instellingen en probeer het opnieuw.",

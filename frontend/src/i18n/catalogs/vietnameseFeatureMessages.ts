@@ -1094,7 +1094,7 @@ export const nativeVietnamese: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.on": "Đang bật. Trong {research}, chọn dữ liệu đã nhập rồi mở “{panel}” để tạo kết nối.",
   "externalModels.restartOn": "Đã lưu. Hãy thoát CandleScope rồi mở lại để bật kết nối.",
   "externalModels.restartOff": "Đã lưu. Kết nối vẫn bật cho đến khi bạn thoát CandleScope rồi mở lại.",
-  "externalModels.startFailed": "Không thể bật kết nối khi khởi động vì không mở được dữ liệu kết nối đã lưu. Hãy tắt mục này, hoặc thoát CandleScope rồi mở lại để thử lại.",
+  "externalModels.startFailed": "Không thể bật kết nối khi khởi động vì không mở hoặc không ghi được tệp kết nối đã lưu. Hãy tắt mục này, hoặc thoát CandleScope rồi mở lại để thử lại.",
   "externalModels.environmentOn": "Biến môi trường {variable} đang giữ kết nối ở trạng thái bật nên không thể đổi công tắc này.",
   "externalModels.environmentOff": "Biến môi trường {variable} đang giữ kết nối ở trạng thái tắt nên không thể đổi công tắc này.",
   "externalModels.loadFailed": "Không đọc được cài đặt này. Hãy đóng Cài đặt rồi thử lại.",

@@ -1094,7 +1094,7 @@ export const nativeGerman: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.on": "Eingeschaltet. Wählen Sie unter {research} importierte Daten und öffnen Sie „{panel}“, um eine Verbindung zu erstellen.",
   "externalModels.restartOn": "Gespeichert. Beenden Sie CandleScope und öffnen Sie es erneut, um die Verbindungen einzuschalten.",
   "externalModels.restartOff": "Gespeichert. Die Verbindungen bleiben an, bis Sie CandleScope beenden und erneut öffnen.",
-  "externalModels.startFailed": "Die Verbindungen konnten beim Start nicht eingeschaltet werden, weil sich die gespeicherten Verbindungsdaten nicht öffnen ließen. Schalten Sie dies aus, oder beenden Sie CandleScope und öffnen Sie es erneut.",
+  "externalModels.startFailed": "Die Verbindungen konnten beim Start nicht eingeschaltet werden, weil sich die gespeicherten Verbindungsdateien nicht öffnen oder schreiben ließen. Schalten Sie dies aus, oder beenden Sie CandleScope und öffnen Sie es erneut.",
   "externalModels.environmentOn": "Die Umgebungsvariable {variable} hält die Verbindungen eingeschaltet. Dieser Schalter ist deshalb gesperrt.",
   "externalModels.environmentOff": "Die Umgebungsvariable {variable} hält die Verbindungen ausgeschaltet. Dieser Schalter ist deshalb gesperrt.",
   "externalModels.loadFailed": "Diese Einstellung konnte nicht gelesen werden. Schließen Sie die Einstellungen und versuchen Sie es erneut.",

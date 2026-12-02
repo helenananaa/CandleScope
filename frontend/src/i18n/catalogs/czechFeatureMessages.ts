@@ -1094,7 +1094,7 @@ export const nativeCzech: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.on": "Zapnuto. V části {research} vyberte importovaná data a otevřete „{panel}“, kde připojení vytvoříte.",
   "externalModels.restartOn": "Uloženo. Připojení se zapnou, až CandleScope ukončíte a znovu otevřete.",
   "externalModels.restartOff": "Uloženo. Připojení zůstanou zapnutá, dokud CandleScope neukončíte a znovu neotevřete.",
-  "externalModels.startFailed": "Připojení se při spuštění nepodařilo zapnout, protože se nepodařilo otevřít jejich uložená data. Tuto volbu vypněte, nebo CandleScope ukončete a znovu otevřete.",
+  "externalModels.startFailed": "Připojení se při spuštění nepodařilo zapnout, protože se nepodařilo otevřít jejich uložené soubory nebo do nich zapsat. Tuto volbu vypněte, nebo CandleScope ukončete a znovu otevřete.",
   "externalModels.environmentOn": "Proměnná prostředí {variable} drží připojení zapnutá, proto je tento přepínač uzamčený.",
   "externalModels.environmentOff": "Proměnná prostředí {variable} drží připojení vypnutá, proto je tento přepínač uzamčený.",
   "externalModels.loadFailed": "Nastavení se nepodařilo načíst. Zavřete Nastavení a zkuste to znovu.",

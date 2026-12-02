@@ -331,7 +331,7 @@ export const zhCN = {
   "externalModels.on": "已开启。在{research}中选择导入的数据，展开“{panel}”即可创建连接。",
   "externalModels.restartOn": "已保存。退出 CandleScope 再重新打开后，连接才会开启。",
   "externalModels.restartOff": "已保存。退出 CandleScope 再重新打开之前，连接仍然开启。",
-  "externalModels.startFailed": "启动时无法打开已保存的连接数据，所以连接没有开启。可以关闭这个开关，或退出 CandleScope 再重新打开重试。",
+  "externalModels.startFailed": "启动时无法打开或写入已保存的连接文件，所以连接没有开启。可以关闭这个开关，或退出 CandleScope 再重新打开重试。",
   "externalModels.environmentOn": "环境变量 {variable} 让连接保持开启，因此这个开关不能更改。",
   "externalModels.environmentOff": "环境变量 {variable} 让连接保持关闭，因此这个开关不能更改。",
   "externalModels.loadFailed": "无法读取此设置。请关闭设置后重试。",
