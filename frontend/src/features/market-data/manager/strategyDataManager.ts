@@ -335,11 +335,14 @@ export class StrategyDataManager {
     });
   }
 
-  /** Recorded calls of an external model's run, oldest first, up to `limit`; `truncated` when there are more. */
-  loadExternalCalls(runId: string, limit = 10_000, signal?: AbortSignal) {
+  /**
+   * Recorded calls of an external model's run after a cursor, oldest first: whole pages until there are
+   * `limit` of them or none are left. `after` is where the next read continues.
+   */
+  loadExternalCalls(runId: string, start = 0, limit = 10_000, signal?: AbortSignal) {
     return this.operation(signal, async (owned) => {
       const items: Array<Record<string, unknown>> = [];
-      let after = 0, more = true;
+      let after = start, more = true;
       while (more && items.length < limit) {
         const page = await this.externalProviderApi().trace(runId, after, owned);
         owned.throwIfAborted();
@@ -348,7 +351,7 @@ export class StrategyDataManager {
         more = page.has_more && page.next_after > after;
         after = page.next_after;
       }
-      return { items: items.slice(0, limit), truncated: more };
+      return { items, after, more };
     });
   }
 

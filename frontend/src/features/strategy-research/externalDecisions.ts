@@ -7,6 +7,8 @@ export interface ExternalDecision {
   /** What the model asked for, in the page's language. */
   label: string;
   reason: string;
+  /** Orders are placed each time; a target or a signal stands until it changes. */
+  order: boolean;
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -14,7 +16,7 @@ function record(value: unknown): Record<string, unknown> {
 }
 
 function orderLabel(order: Record<string, unknown>): string {
-  return [order.side, order.qty, order.type, order.limit_price, order.stop_price].filter((part) => part !== undefined).join(" ");
+  return [order.side, order.qty, order.type, order.limit_price, order.stop_price, order.tif].filter((part) => part !== undefined).join(" ");
 }
 
 function decisionLabel(kind: unknown, payload: Record<string, unknown>): string {
@@ -34,11 +36,12 @@ export function externalDecisions(items: ReadonlyArray<Record<string, unknown>>)
     if (decision.kind === undefined || typeof timeMs !== "number") return [];
     const payload = record(decision.payload);
     return [{ cursor: Number(item.cursor), timeMs, label: decisionLabel(decision.kind, payload),
-      reason: typeof payload.reasonCode === "string" ? payload.reasonCode : "" }];
+      reason: typeof payload.reasonCode === "string" ? payload.reasonCode : "",
+      order: decision.kind === "ORDER_INTENT" }];
   });
 }
 
-/** The decisions that ask for something else than the one before. */
+/** Every order, and the targets and signals that differ from the one before. */
 export function changedDecisions(decisions: readonly ExternalDecision[]): ExternalDecision[] {
-  return decisions.filter((decision, index) => decision.label !== decisions[index - 1]?.label);
+  return decisions.filter((decision, index) => decision.order || decision.label !== decisions[index - 1]?.label);
 }

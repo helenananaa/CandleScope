@@ -34,15 +34,15 @@ function failure(reason: unknown): string {
   return reason instanceof Error ? describeError(reason, reason.message) : String(reason);
 }
 
-/** Decisions are recorded on every bar; only the ones that change what the model asks for are listed. */
-function ExternalDecisionList({ decisions, truncated, interval }: {
-  decisions: readonly ExternalDecision[]; truncated: boolean; interval: string | undefined;
+/** Decisions are recorded on every bar; the ones that repeat a standing target or signal are not listed. */
+function ExternalDecisionList({ decisions, more, interval }: {
+  decisions: readonly ExternalDecision[]; more: boolean; interval: string | undefined;
 }) {
   const locale = useLocale();
   const changes = changedDecisions(decisions);
   return <>
     <p className="strategy-research-note" role="status">
-      {t("research.external.decisions", { count: `${decisions.length}${truncated ? "+" : ""}`, changes: changes.length })}
+      {t("research.external.decisions", { count: `${decisions.length}${more ? "+" : ""}`, changes: changes.length })}
     </p>
     {changes.length > 0 && <div className="strategy-research-decisions" data-testid="strategy-research-external-decisions">
       <table>
@@ -72,7 +72,7 @@ export function StrategyResearchRunDetails({ result, manager, onRunCreated, onOp
   const report = result.report;
   const external = report.strategy?.external_provider !== undefined;
   const [trace, setTrace] = useState<unknown[] | null>(null);
-  const [decisions, setDecisions] = useState<{ items: ExternalDecision[]; truncated: boolean } | null>(null);
+  const [decisions, setDecisions] = useState<{ items: ExternalDecision[]; after: number; more: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [bridge, setBridge] = useState<Record<string, unknown> | null>(null);
@@ -172,10 +172,11 @@ export function StrategyResearchRunDetails({ result, manager, onRunCreated, onOp
     <section className="strategy-research-detail-section">
       <h4>{t("research.results.tab.trace")}</h4>
       <div className="strategy-research-detail-actions">
-        <Button size="sm" disabled={busy} onClick={() => act(async () => {
+        <Button size="sm" disabled={busy || decisions?.more === false} onClick={() => act(async () => {
           if (external) {
-            const calls = await manager.loadExternalCalls(runId);
-            setDecisions({ items: externalDecisions(calls.items), truncated: calls.truncated });
+            // Pressed again, it goes on from where the last read stopped.
+            const calls = await manager.loadExternalCalls(runId, decisions?.after);
+            setDecisions({ ...calls, items: [...decisions?.items ?? [], ...externalDecisions(calls.items)] });
           } else setTrace((await manager.loadSignalTrace(runId)).items);
         })}>
           {t("research.results.trace")}
@@ -184,7 +185,7 @@ export function StrategyResearchRunDetails({ result, manager, onRunCreated, onOp
           {t("research.run.export")}
         </Button>
       </div>
-      {decisions !== null && <ExternalDecisionList decisions={decisions.items} truncated={decisions.truncated} interval={result.chart.interval} />}
+      {decisions !== null && <ExternalDecisionList decisions={decisions.items} more={decisions.more} interval={result.chart.interval} />}
       {trace !== null && <>
         <p className="strategy-research-note" role="status">{t("research.notice.traceLoaded", { count: trace.length })}</p>
         <pre className="strategy-research-detail-readout" data-testid="strategy-research-signal-trace">{JSON.stringify(trace, null, 2)}</pre>

@@ -137,8 +137,8 @@ const DAY_MS = 86_400_000;
  */
 export function dateTime(value: number, locale: string, interval?: string): string {
   const date = { year: "numeric", month: "2-digit", day: "2-digit" } as const;
-  const wholeDay = (parseIntervalSeconds(interval) ?? 0) * 1_000 >= DAY_MS
-    && (value % DAY_MS === 0 || value % DAY_MS === DAY_MS - 1);
+  // A range that ends with its last bar ends one millisecond after that bar's open.
+  const wholeDay = (parseIntervalSeconds(interval) ?? 0) * 1_000 >= DAY_MS && [0, 1, DAY_MS - 1].includes(value % DAY_MS);
   return new Intl.DateTimeFormat(locale, wholeDay
     ? { ...date, timeZone: "UTC" }
     : { ...date, hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(value));

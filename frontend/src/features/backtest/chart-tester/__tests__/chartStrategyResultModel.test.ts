@@ -79,6 +79,7 @@ test("a time shows as a date only for bars of a day or longer that open and clos
   for (const interval of ["1d", "1w", "1M"]) {
     assert.equal(dateTime(open, "en-US", interval), "01/05/2024", interval);
     assert.equal(dateTime(close, "en-US", interval), "01/05/2024", interval);
+    assert.equal(dateTime(open + 1, "en-US", interval), "01/05/2024", "the end of a range that ends with this bar");
   }
   const local = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
   assert.equal(dateTime(open, "en-US", "1h"), local.format(open));
