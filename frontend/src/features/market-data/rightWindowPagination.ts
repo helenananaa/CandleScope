@@ -97,6 +97,8 @@ export async function readRightWindowPage({
     if (rows.length === 0 && reachedLatest) return { result, reachedLatest };
     if (result.all_rows_final !== true || result.renderable === false) return null;
     if (rows.length > 0) return { result, reachedLatest };
+    // An empty page that will be fetched again later is not a closure.
+    if (result.excluded_ranges?.some((range) => range.retry_at_ms != null)) return null;
     emptyThrough.set(cursor, plan.end);
   }
   return null;

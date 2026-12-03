@@ -350,9 +350,14 @@ export async function checkFrontendScriptEditor() {
     for (const action of ["run", "save"]) {
       flushSync(() => root.render(<IndicatorEditor key={action} indicator={pineIndicator}
         onPreview={submit} onSave={submit} onBack={() => {}} onToggleVisibility={() => {}} />));
-      await until(() => Boolean(host.querySelector(".monaco-editor")));
-      const model = monaco.editor.getModels().find(item => item.getValue() === originalScript);
+      // Until the languages are loaded, the editor shows the same text in a plain-text model.
+      const pineModel = () => monaco.editor.getEditors().map(item => item.getModel())
+        .find(item => item?.uri.path.endsWith(".pine") && item.getValue() === originalScript);
+      await until(() => Boolean(host.querySelector(".monaco-editor") && pineModel()));
+      const model = pineModel();
       assert(model, "Pine editor did not open its saved source");
+      // The editor reports changes only after its mount effects ran.
+      await new Promise(resolve => setTimeout(resolve, 200));
       flushSync(() => model.setValue(editedScript));
       const button = host.querySelector<HTMLButtonElement>(`.indicator-editor-${action}`);
       assert(button && !button.disabled, `Pine ${action} unavailable`);

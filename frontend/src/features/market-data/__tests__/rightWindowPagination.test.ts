@@ -111,14 +111,16 @@ test("pending or unverified forward results do not move the cursor", async () =>
     { ...verifiedEmpty, history_state: "pending", complete: false, retryable: true },
     unverified,
     { ...verifiedEmpty, renderable: false },
+    { ...verifiedEmpty, excluded_ranges: [{ start_ms: 30_660_000, end_ms: 60_600_000, retry_at_ms: 1 }] },
     { ...verifiedEmpty, reached_latest_closed_bar: true },
   ];
   const { next } = forwardWindow(600, async (start) => { starts.push(start); return answers.shift()!; });
   assert.equal(await next(), null);
   assert.equal(await next(), null);
   assert.equal(await next(), null);
+  assert.equal(await next(), null);
   assert.equal((await next())?.reachedLatest, true);
-  assert.deepEqual(starts, [660, 30_660, 30_660, 30_660, 30_660]);
+  assert.deepEqual(starts, [660, 30_660, 30_660, 30_660, 30_660, 30_660]);
 });
 
 test("replacing the window during a forward read fences the result and its cursor", async () => {
