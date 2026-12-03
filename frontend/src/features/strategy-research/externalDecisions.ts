@@ -4,11 +4,9 @@ import { t } from "../../i18n/index.js";
 export interface ExternalDecision {
   cursor: number;
   timeMs: number;
-  /** What the model asked for, in the page's language. */
-  label: string;
+  kind: string;
+  payload: Record<string, unknown>;
   reason: string;
-  /** Orders are placed each time; a target or a signal stands until it changes. */
-  order: boolean;
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -16,10 +14,13 @@ function record(value: unknown): Record<string, unknown> {
 }
 
 function orderLabel(order: Record<string, unknown>): string {
-  return [order.side, order.qty, order.type, order.limit_price, order.stop_price, order.tif].filter((part) => part !== undefined).join(" ");
+  return [order.side, order.qty, order.type, order.limit_price, order.stop_price, order.tif,
+    order.reduce_only ? "reduce_only" : undefined, order.oco_group ? `oco:${String(order.oco_group)}` : undefined,
+  ].filter((part) => part !== undefined).join(" ");
 }
 
-function decisionLabel(kind: unknown, payload: Record<string, unknown>): string {
+/** What the model asked for, in the page's language. */
+export function decisionLabel({ kind, payload }: Pick<ExternalDecision, "kind" | "payload">): string {
   if (kind === "TARGET_POSITION") return `${t("replay.shell.position")} ${String(payload.targetExposure)}`;
   if (kind === "SIGNAL") {
     if (payload.direction === "LONG") return t("report.long");
@@ -33,15 +34,17 @@ export function externalDecisions(items: ReadonlyArray<Record<string, unknown>>)
   return items.flatMap((item) => {
     const decision = record(record(item.reply).decision);
     const timeMs = record(record(item.payload).observation).event_time_ms;
-    if (decision.kind === undefined || typeof timeMs !== "number") return [];
+    if (typeof decision.kind !== "string" || typeof timeMs !== "number") return [];
     const payload = record(decision.payload);
-    return [{ cursor: Number(item.cursor), timeMs, label: decisionLabel(decision.kind, payload),
-      reason: typeof payload.reasonCode === "string" ? payload.reasonCode : "",
-      order: decision.kind === "ORDER_INTENT" }];
+    return [{ cursor: Number(item.cursor), timeMs, kind: decision.kind, payload,
+      reason: typeof payload.reasonCode === "string" ? payload.reasonCode : "" }];
   });
 }
 
 /** Every order, and the targets and signals that differ from the one before. */
 export function changedDecisions(decisions: readonly ExternalDecision[]): ExternalDecision[] {
-  return decisions.filter((decision, index) => decision.order || decision.label !== decisions[index - 1]?.label);
+  // An order is placed each time; a target or a signal stands until it changes.
+  const standing = (decision: ExternalDecision | undefined) => decision?.payload.targetExposure ?? decision?.payload.direction;
+  return decisions.filter((decision, index) => standing(decision) === undefined
+    || standing(decision) !== standing(decisions[index - 1]));
 }

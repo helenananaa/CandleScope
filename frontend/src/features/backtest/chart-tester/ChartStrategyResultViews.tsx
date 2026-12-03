@@ -387,7 +387,7 @@ export function ChartStrategyTradeList({
   ] }));
   const timeLabel = (value: string | number | undefined) => {
     const time = Number(value ?? Number.NaN);
-    return Number.isFinite(time) ? dateTime(time, locale, result.chart.interval) : null;
+    return Number.isFinite(time) ? dateTime(time, locale, result.run.fidelity_mode === "AGG_TRADE_EXECUTION" ? undefined : result.chart.interval) : null;
   };
   const onScroll = (event: UIEvent<HTMLDivElement>) => {
     setScrollTop(event.currentTarget.scrollTop);

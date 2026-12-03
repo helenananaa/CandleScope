@@ -4,7 +4,7 @@ import type { ExternalProviderIdentity, StrategyRevisionRecord } from "../../bac
 import { CN_A_SHARE_CALENDAR_ID } from "../../local-data/localTradingCalendars.js";
 import { StrategyDataManager, type StrategyDataApi } from "../../market-data/manager/strategyDataManager.js";
 import { setLocale } from "../../../i18n/index.js";
-import { changedDecisions, externalDecisions } from "../externalDecisions.js";
+import { changedDecisions, decisionLabel, externalDecisions } from "../externalDecisions.js";
 import { defaultExternalParameters } from "../externalModelDefaults.js";
 
 const DAY = 86_400_000;
@@ -25,7 +25,7 @@ test("decisions come from the calls that gave one, and only changes are listed",
     { cursor: 7, operation: "step", payload: { observation: { event_time_ms: 7 * DAY - 1 } }, reply: { error_code: "PROVIDER_TIMEOUT" } },
     { cursor: 8, operation: "step", payload: { observation: { event_time_ms: 8 * DAY - 1 } }, reply: null },
   ]);
-  assert.deepEqual(decisions.map((row) => row.label), ["Position 0", "Position 100", "Position 100", "Position 0"]);
+  assert.deepEqual(decisions.map(decisionLabel), ["Position 0", "Position 100", "Position 100", "Position 0"]);
   assert.deepEqual(changedDecisions(decisions).map((row) => [row.cursor, row.timeMs, row.reason]),
     [[3, 3 * DAY - 1, ""], [4, 4 * DAY - 1, "ENTER"], [6, 6 * DAY - 1, "EXIT"]]);
 });
@@ -37,14 +37,15 @@ test("signals and orders are read too", () => {
     step(2, "SIGNAL", { direction: "FLAT" }),
     step(3, "ORDER_INTENT", { side: "BUY", type: "LIMIT", qty: "100", limit_price: "9.5" }),
     step(4, "ORDER_INTENT", { intents: [{ side: "SELL", type: "MARKET", qty: "1" }, { side: "BUY", type: "MARKET", qty: "2" }] }),
-  ]).map((row) => row.label), ["Long", "Exit", "BUY 100 LIMIT 9.5", "SELL 1 MARKET; BUY 2 MARKET"]);
+  ]).map(decisionLabel), ["Long", "Exit", "BUY 100 LIMIT 9.5", "SELL 1 MARKET; BUY 2 MARKET"]);
 });
 
 test("an order placed again is listed again", () => {
   const order = { side: "BUY", type: "LIMIT", qty: "100", limit_price: "9.5" };
   const decisions = externalDecisions([step(1, "ORDER_INTENT", order), step(2, "ORDER_INTENT", order),
-    step(3, "ORDER_INTENT", { ...order, tif: "IOC" })]);
-  assert.deepEqual(changedDecisions(decisions).map((row) => row.label), ["BUY 100 LIMIT 9.5", "BUY 100 LIMIT 9.5", "BUY 100 LIMIT 9.5 IOC"]);
+    step(3, "ORDER_INTENT", { ...order, tif: "IOC", reduce_only: true, oco_group: "exit" })]);
+  assert.deepEqual(changedDecisions(decisions).map(decisionLabel),
+    ["BUY 100 LIMIT 9.5", "BUY 100 LIMIT 9.5", "BUY 100 LIMIT 9.5 IOC reduce_only oco:exit"]);
 });
 
 test("recorded calls are read page by page, up to the limit, and then from where that stopped", async () => {

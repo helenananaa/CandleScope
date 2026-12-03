@@ -58,6 +58,8 @@ test("each trade shows when it was entered and left; daily bars show their date 
   const html = renderToStaticMarkup(<RunResultTradeList result={result} locale="en-US" onLocateTrade={() => undefined} />);
   assert.match(html, /<small>01\/05\/2024<\/small>/);
   assert.match(html, /<small>02\/07\/2024<\/small>/);
+  const exact = renderToStaticMarkup(<RunResultTradeList result={{ ...result, fidelity: "AGG_TRADE_EXECUTION" }} locale="en-US" onLocateTrade={() => undefined} />);
+  assert.doesNotMatch(exact, /<small>\d\d\/\d\d\/\d{4}<\/small>/, "a fill matched on single trades keeps its time");
 });
 
 test("a run without trades explains why, naming rejections when there were any", () => {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Badge, Button, Disclosure, Field, InlineAlert, Input, Select, Textarea, buttonClassName } from "../../components/ui/index.js";
 import type { StrategyVersionDraft } from "../backtest/runResult/strategyRun.js";
 import { researchFidelityLabel } from "../backtest/research/researchLabels.js";
@@ -10,7 +10,7 @@ import { researchReplayHref } from "../backtest/research/backtestResearchAdvance
 import { researchStateLabel } from "../backtest/research/researchLabels.js";
 import { researchStateTone } from "../backtest/research/researchStateTone.js";
 import { dateTime } from "../backtest/chart-tester/chartStrategyResultModel.js";
-import { changedDecisions, externalDecisions, type ExternalDecision } from "./externalDecisions.js";
+import { changedDecisions, decisionLabel, externalDecisions, type ExternalDecision } from "./externalDecisions.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import type { StrategyDataManager } from "../market-data/manager/strategyDataManager.js";
 
@@ -48,7 +48,7 @@ function ExternalDecisionList({ decisions, more, interval }: {
       <table>
         <thead><tr><th>{t("trade.time")}</th><th>{t("local.kind.signal")}</th><th>{t("replay.integrity.reason")}</th></tr></thead>
         <tbody>{changes.map((decision) => <tr key={decision.cursor}>
-          <td>{dateTime(decision.timeMs, locale, interval)}</td><td>{decision.label}</td><td>{decision.reason || "—"}</td>
+          <td>{dateTime(decision.timeMs, locale, interval)}</td><td>{decisionLabel(decision)}</td><td>{decision.reason || "—"}</td>
         </tr>)}</tbody>
       </table>
     </div>}
@@ -86,6 +86,8 @@ export function StrategyResearchRunDetails({ result, manager, onRunCreated, onOp
     }, () => undefined);
     return () => controller.abort();
   }, [manager]);
+  const reading = useRef<AbortController | null>(null);
+  useEffect(() => () => reading.current?.abort(), []);
   const act = (operation: () => Promise<void>) => {
     if (busy) return;
     setBusy(true);
@@ -175,7 +177,7 @@ export function StrategyResearchRunDetails({ result, manager, onRunCreated, onOp
         <Button size="sm" disabled={busy || decisions?.more === false} onClick={() => act(async () => {
           if (external) {
             // Pressed again, it goes on from where the last read stopped.
-            const calls = await manager.loadExternalCalls(runId, decisions?.after);
+            const calls = await manager.loadExternalCalls(runId, decisions?.after, undefined, (reading.current = new AbortController()).signal);
             setDecisions({ ...calls, items: [...decisions?.items ?? [], ...externalDecisions(calls.items)] });
           } else setTrace((await manager.loadSignalTrace(runId)).items);
         })}>

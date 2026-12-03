@@ -60,6 +60,8 @@ export function RunResultTradeList({
   onSelectExplanation?(selection: TradeExplanationSelection): void;
 }) {
   const trades = result.trades;
+  // Fills matched on single trades keep their exact time.
+  const barInterval = result.fidelity === "AGG_TRADE_EXECUTION" ? undefined : result.interval;
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(224);
@@ -153,8 +155,8 @@ export function RunResultTradeList({
                 >
                   <span>{trade.id}</span>
                   <span>{t(trade.side === "LONG" ? "report.long" : "report.short")} {trade.qty}</span>
-                  <TradeSide price={trade.entry_price} time={dateTime(trade.entry_time_ms, locale, result.interval)} />
-                  <TradeSide price={trade.exit_price} time={dateTime(trade.exit_time_ms, locale, result.interval)} />
+                  <TradeSide price={trade.entry_price} time={dateTime(trade.entry_time_ms, locale, barInterval)} />
+                  <TradeSide price={trade.exit_price} time={dateTime(trade.exit_time_ms, locale, barInterval)} />
                   <span title={trade.net_pnl ?? "—"} className={signedClass(trade.net_pnl ?? "")}>{formatChartStrategyNumber(trade.net_pnl ?? "—")}</span>
                   <span title={trade.fees ?? "—"}>{trade.fees === null ? "—" : formatChartStrategyNumber(trade.fees)}</span>
                 </OptionButton>

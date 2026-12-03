@@ -339,7 +339,7 @@ export class StrategyDataManager {
    * Recorded calls of an external model's run after a cursor, oldest first: whole pages until there are
    * `limit` of them or none are left. `after` is where the next read continues.
    */
-  loadExternalCalls(runId: string, start = 0, limit = 10_000, signal?: AbortSignal) {
+  loadExternalCalls(runId: string, start = 0, limit = 2_000, signal?: AbortSignal) {
     return this.operation(signal, async (owned) => {
       const items: Array<Record<string, unknown>> = [];
       let after = start, more = true;
