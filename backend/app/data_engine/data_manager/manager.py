@@ -2462,12 +2462,17 @@ class DataManager(DataManagerCore):
             source=subscription_tier or focus_scope,
             detail={"focus_scope": focus_scope, "subscription_tier": subscription_tier},
         )
-        plan = self.stream_policy.plan(
+        identity = (
+            identity_from_mapping(exchange, series_identity)
+            if isinstance(series_identity, dict)
+            else resolve_kline_series_identity(exchange, series_identity)
+        )
+        requested = SeriesKey.create(
             symbol,
             interval,
             exchange=exchange,
             market_type=market_type,
-            series_identity=series_identity,
+            identity=identity,
         )
         consumer = self._stream_consumer_id(
             consumer_id,
@@ -2475,9 +2480,7 @@ class DataManager(DataManagerCore):
             subscription_tier=subscription_tier,
         )
         empty_keys = await self._apply_gc_protected(
-            self._detach_stream_protection,
-            self._stream_plan_lease_keys(plan),
-            consumer_id=consumer,
+            self._detach_held_streams, requested, consumer_id=consumer,
         )
         for key in empty_keys:
             await self._stop_unleased_stream(key)
@@ -2590,6 +2593,21 @@ class DataManager(DataManagerCore):
                 market_type=key.market_type, series_identity=key.identity,
             )
         return empty_keys
+
+    def _detach_held_streams(
+        self, requested: SeriesKey, *, consumer_id: str,
+    ) -> list[SeriesKey]:
+        """Detach what this request really holds, from its recorded claims.
+
+        Planning again could refuse: the request may have failed because its
+        market has no plan, or the market's rules may have changed since.
+        """
+        claim = (consumer_id, requested)
+        held = (key for key, lease in self._stream_leases.items() if claim in lease.claims)
+        # The requested series stops before the streams it was built from.
+        return self._detach_stream_protection(
+            tuple(dict.fromkeys((requested, *held))), consumer_id=consumer_id,
+        )
 
     def _register_stream_leases(
         self,
