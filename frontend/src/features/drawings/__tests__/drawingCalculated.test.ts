@@ -152,3 +152,14 @@ test("selection handles follow the scene projection, mapped back to the stored a
   assert.deepEqual(calculatedSelectionHandles(saved("fib-extension", 3), scene), [], "a stale scene with the wrong handle count shows none");
   assert.deepEqual(calculatedSelectionHandles(saved("anchored-vwap", 1), null), []);
 });
+
+test("Fibonacci extension drafts label valid log levels with the chart's price precision", () => {
+  const draft = calculatedDraftDecorations(saved("fib-extension", 3, {
+    dataPoints: [{ time: 50, price: 0.000003 }, { time: 75, price: 0.000002 }, { time: 100, price: 0.000001 }],
+  }), (point, isLevel) => point.price > 0 ? {
+    x: Number(point.time), y: Math.log10(point.price),
+    ...(isLevel ? { priceText: point.price.toFixed(10) } : {}),
+  } : null, []);
+  const labels = draft.flatMap(item => item.type === "line" && item.label ? [item.label.text] : []);
+  assert.deepEqual(labels, ["0 (0.0000010000)", "0.618 (0.0000003820)"]);
+});

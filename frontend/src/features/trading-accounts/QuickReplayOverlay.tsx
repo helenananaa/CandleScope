@@ -1,3 +1,4 @@
+import { hasScheduledMarketClosures } from "../market-data/klineSeriesIdentity.js";
 import { MAX_PLUGIN_CHART_BARS, observePluginBar, pluginProjectionRevision, usePluginChartSource } from "../plugins/unifiedChartContext.js";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ChartErrorBoundary } from "../../app/AppProviders.js";
@@ -490,6 +491,7 @@ export default function QuickReplayOverlay({
               ref={chartSurface.ref}
               drawingsEnabled={false}
               seriesStore={store}
+              sessionBased={hasScheduledMarketClosures(instrument)}
               backendSyntheticSource={capturedSyntheticSource({ ...instrument, interval: request.interval },
                 store.seriesKey, `quick:${request.accountId}:${trade.id}`, cursor * 1000)}
               symbol={trade.symbol}

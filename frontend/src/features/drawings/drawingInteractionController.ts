@@ -1555,10 +1555,11 @@ export function useDrawing({
   }, [getChartAdapter, interactionSurfaceMode]);
 
   const dataToScreen: DrawingDataToScreen = useCallback(
-    (dp: DrawingDataPoint) => {
+    (dp: DrawingDataPoint, priceLevel?: true) => {
       const adapter = getChartAdapter();
       if (!adapter?.isReady?.() || !dp) return null;
       try {
+        if (priceLevel && dp.price <= 0 && adapter.isLogarithmicPriceScale()) return null;
         let x = null;
         if (typeof adapter.dataPointToCoordinate === "function") {
           x = adapter.dataPointToCoordinate(dp);
@@ -1582,7 +1583,8 @@ export function useDrawing({
         }
         const y = adapter.priceToCoordinate?.(dp.price);
         if (x == null || y == null || !isFinite(x) || !isFinite(y)) return null;
-        return { x, y };
+        const priceText = priceLevel ? adapter.formatDrawingPrice(dp.price) : null;
+        return priceText == null ? { x, y } : { x, y, priceText };
       } catch {
         return null;
       }

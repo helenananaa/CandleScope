@@ -4,6 +4,7 @@ import test from "node:test";
 import { seriesKeyFor } from "../feed/fetchPlanner.js";
 import { buildChartDatasetKey } from "../../chart-session/chartDatasetKey.js";
 import {
+  hasScheduledMarketClosures,
   isLegacyKlineSeriesIdentity,
   klineSeriesIdentityField,
   klineSeriesIdentityQuery,
@@ -116,4 +117,12 @@ test("request bodies carry an identity field only for a non-default series (ADR-
       price_adjustment: "raw", session_variant: "regular", volume_semantics: "shares",
     },
   });
+});
+
+test("known stock and forex identities use scheduled sessions, not continuous crypto gaps", () => {
+  assert.equal(hasScheduledMarketClosures({ marketType: "stock" }), true);
+  assert.equal(hasScheduledMarketClosures({ marketType: "forex" }), true);
+  assert.equal(hasScheduledMarketClosures({ marketType: "cash", assetClass: "stock" }), true);
+  assert.equal(hasScheduledMarketClosures({ marketType: "spot", assetClass: "crypto" }), false);
+  assert.equal(hasScheduledMarketClosures({ marketType: "unknown" }), false);
 });

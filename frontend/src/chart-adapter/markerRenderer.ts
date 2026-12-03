@@ -61,13 +61,19 @@ export function flattenIndicatorMarkers(
     if (!group.data || !Array.isArray(group.data)) continue;
     for (const m of group.data) {
       if (m.time == null) continue;
-      allMarkers.push({
+      const marker = {
         time: m.time,
-        position: markerPosition(m.position),
         color: m.color || "#f59e0b",
         shape: markerShape(m.shape),
         text: m.text || "",
-      });
+      };
+      if (m.position === "atPrice") {
+        if (m.value !== undefined && Number.isFinite(m.value)) {
+          allMarkers.push({ ...marker, position: "atPriceMiddle", price: m.value });
+        }
+      } else {
+        allMarkers.push({ ...marker, position: markerPosition(m.position) });
+      }
     }
   }
   allMarkers.sort((a, b) => compareChartTimes(a.time, b.time));

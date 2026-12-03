@@ -89,7 +89,7 @@ import {
   materializeMainSeriesProjectionPatch,
   renderMainSeriesProjectionPatch,
 } from "../chart-adapter/projectionSeriesRenderer";
-import { createViewportController, logicalRangeForLatestBarPosition } from "../chart-adapter/viewportController";
+import { createViewportController, logicalRangeForLatestBarPosition, resolveContentLogicalRange } from "../chart-adapter/viewportController";
 import { ordinalSourceTimesChanged, refreshOrdinalTimeScale } from "../chart-adapter/ordinalTimeScaleRefresh";
 import {
   buildMainSeriesCrosshairValue,
@@ -299,6 +299,7 @@ export interface SingleChartPanesProps {
   seriesStore?: SeriesWindowView | null;
   backendSyntheticSource?: BackendSyntheticSource | null;
   contractVolume?: boolean;
+  sessionBased?: boolean;
   symbol: string;
   drawingKeyBase?: string;
   drawingsEnabled?: boolean;
@@ -858,6 +859,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
   seriesStore = null,
   backendSyntheticSource = null,
   contractVolume = false,
+  sessionBased = false,
   symbol,
   drawingKeyBase = "",
   drawingsEnabled = true,
@@ -1092,9 +1094,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
   const scrolledAwayFromLatestRef = useRef(false);
   const [scrolledAwayFromLatest, setScrolledAwayFromLatest] = useState(false);
   const refreshScrolledAwayFromLatest = useCallback(() => {
-    const range = chartRef.current?.timeScale().getVisibleLogicalRange();
-    const lastIndex = displayRowsRef.current.length - 1;
-    const away = Boolean(range && lastIndex > 0 && range.to < lastIndex - 2);
+    const away = viewportControllerRef.current?.isScrolledAwayFromLatest() ?? false;
     if (away !== scrolledAwayFromLatestRef.current) {
       scrolledAwayFromLatestRef.current = away;
       setScrolledAwayFromLatest(away);
@@ -1292,7 +1292,8 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       futureTimeAxisCoveragePendingRef.current = false;
       const chart = chartRef.current;
       const displayRows = displayRowsRef.current;
-      if (!chart || displayRows.length === 0) return;
+      const contentLastLogical = viewportControllerRef.current?.contentRange()?.to;
+      if (!chart || contentLastLogical === undefined) return;
       const visibleLogicalRange = chart.timeScale?.().getVisibleLogicalRange?.();
       const axisMode = surfaceAxisModeRef.current;
       const availableCount = axisMode === "time"
@@ -1303,7 +1304,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
         : futureTimeAxisDataRef.current.length;
       const nextCount = resolveFutureTimeAxisPointCount({
         allocatedCount: futureTimeAxisPointCountRef.current,
-        contentLastLogical: displayRows.length - 1,
+        contentLastLogical,
         currentCount: availableCount,
         visibleLogicalRange,
       });
@@ -1766,7 +1767,8 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     if (!indicatorReconcileReady) return [];
     return buildPaneDescriptors({
       dataTimeSet,
-      intervalSeconds: parseIntervalSeconds(interval),
+      // A closure is not missing data: a gap point there would add a column without a candle.
+      intervalSeconds: sessionBased ? null : parseIntervalSeconds(interval),
       mainOverlayLines,
       paneOrder: activePaneIds,
       subPanes: activeSubPanes,
@@ -1779,6 +1781,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     dataTimeSet,
     indicatorReconcileReady,
     interval,
+    sessionBased,
     mainOverlayLines,
     activePaneIds,
     activeSubPanes,
@@ -1971,7 +1974,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
           ? Math.min(1, Math.max(0, rawPosition))
           : 0.5;
         if (viewportControllerRef.current?.followLatest(
-          displayRows.length - 1,
+          undefined,
           { position },
         )) {
           boundSurfaceViewportAnchorRef.current = null;
@@ -2276,8 +2279,8 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
   }, [flushLeftHistoryDemand]);
 
   const jumpToLatest = useCallback(() => {
-    const lastIndex = displayRowsRef.current.length - 1;
-    if (lastIndex < 0) return;
+    const lastIndex = viewportControllerRef.current?.contentRange()?.to;
+    if (lastIndex === undefined) return;
     // Explicit follow-latest retires the remembered historical intent too;
     // revisiting this dataset must not resurrect it after late history arrives.
     const rememberedKey = buildSurfaceViewportCacheKey(datasetKeyRef.current, surfaceConfigKeyRef.current);
@@ -2292,7 +2295,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     followLatestDisabledRef.current = false;
     const rawPosition = Number(latestBarPositionRef.current);
     const position = Number.isFinite(rawPosition) ? Math.min(1, Math.max(0, rawPosition)) : 0.5;
-    viewportControllerRef.current?.followLatest(lastIndex, { position });
+    viewportControllerRef.current?.followLatest(undefined, { position });
     // Keep the requested anchor even when the controller queues this command
     // behind the tail of a pointer gesture. A new navigation clears it.
     if (!followLatestRef.current && surfaceAxisModeRef.current === "derived-ordinal") {
@@ -2522,7 +2525,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       ? Math.min(1, Math.max(0, rawPosition))
       : 0.5;
     const followed = viewportControllerRef.current?.followLatest(
-      displayRows.length - 1,
+      undefined,
       { position },
     ) ?? false;
     if (followed) boundSurfaceViewportAnchorRef.current = null;
@@ -2932,10 +2935,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     };
     viewportControllerRef.current = createViewportController({
       chartProvider: () => chartRef.current,
-      contentLogicalRangeProvider: () => {
-        const displayLength = displayRowsRef.current.length;
-        return displayLength > 0 ? { from: 0, to: displayLength - 1 } : null;
-      },
+      contentLogicalRangeProvider: () => resolveContentLogicalRange(chart.timeScale(), displayRowsRef.current),
     });
     mainSeriesRef.current = mainSeries;
     futureTimeAxisSeriesRef.current = futureTimeAxisSeries;
@@ -4904,6 +4904,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
         series: removedSeriesCount,
       });
     }
+    refreshScrolledAwayFromLatest();
     applyIndicatorPaneSeriesOrder(nextEntries);
     indicatorSeriesRef.current = nextEntries;
     const nextDrawingPaneDataAnchors = new Map<string, IndicatorSeriesEntry>();
@@ -4943,7 +4944,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     })) {
       setSeriesReady((prev) => prev + 1);
     }
-  }, [datasetKey, desiredMainPaneIndex, drawingEngineToolActive, indicatorDatasetOwned, indicatorReconcileReady, interval, materializeRuntimePaneLayout, paneDescriptors, seriesReady, showCrosshairDetails, usesDerivedAxis]);
+  }, [datasetKey, desiredMainPaneIndex, drawingEngineToolActive, indicatorDatasetOwned, indicatorReconcileReady, interval, materializeRuntimePaneLayout, paneDescriptors, refreshScrolledAwayFromLatest, seriesReady, showCrosshairDetails, usesDerivedAxis]);
 
   useEffect(() => {
     const chart = chartRef.current;

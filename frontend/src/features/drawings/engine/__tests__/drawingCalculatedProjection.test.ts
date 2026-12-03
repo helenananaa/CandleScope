@@ -59,13 +59,14 @@ function calculated(
   });
 }
 
-function project(entity: DrawingEntity, seriesData: DrawingFrameSnapshot["seriesData"], selectedId: string | null = null): DrawingScreenDisplayList {
+function project(entity: DrawingEntity, seriesData: DrawingFrameSnapshot["seriesData"], selectedId: string | null = null,
+  projectionAdapter = adapter): DrawingScreenDisplayList {
   const document: DrawingDocument = createDrawingDocument({ scopeKey: "calculated", entities: [entity] });
   const registry = createDrawingSceneRegistry(document.scopeKey);
   assert.equal(registry.reconcile(document).ok, true);
   const frame = frameWith(seriesData);
   const list = projectDrawingScene({
-    adapter,
+    adapter: projectionAdapter,
     document,
     frame,
     nodes: registry.getSnapshot().nodes,
@@ -186,4 +187,21 @@ test("range drawings with no bars in range say so instead of inventing values", 
     assert.deepEqual(spec.labels.map((label) => label.text), ["No bars in this range"], calcType);
     assert.equal(spec.handleCount, 2);
   }
+});
+
+test("a Fibonacci extension omits nonpositive log levels but projects and picks the rest", () => {
+  const logY = (price: number) => 80 * Math.log10(Math.abs(price));
+  const logAdapter = {
+    ...adapter,
+    isLogarithmicPriceScale: () => true,
+    projectDrawingFrameDataPoints: (_frame: DrawingFrameSnapshot, points: readonly CoordinateDataPoint[]) =>
+      new Float64Array(points.flatMap(point => [Number(point.time), logY(Number(point.price))])),
+  };
+  const list = project(calculated("log-extension", "fib-extension", [
+    { time: 100, price: 100 }, { time: 150, price: 10 }, { time: 200, price: 100 },
+  ]), [], null, logAdapter);
+  const spec = specOf(list);
+  assert.equal(spec.labels.some(label => label.text.startsWith("1.618 (")), false);
+  assert.equal(spec.labels.some(label => label.text.startsWith("0.618 (")), true);
+  assert.equal(hitTestDrawingScreenDisplayList(list, 240, logY(100 - 90 * 0.618))?.entityId, "log-extension");
 });

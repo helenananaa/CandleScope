@@ -546,6 +546,7 @@ export function useReplaySharedIndicatorRuntime(
     forceFull: false,
     interval,
     intervalSeconds: seriesStore.intervalSeconds,
+    seriesStore,
     structureRevision: indicatorStructureRevision,
   }), [
     indicatorBars,
@@ -553,7 +554,7 @@ export function useReplaySharedIndicatorRuntime(
     orderFlowEnabled,
     orderFlowProjection,
     indicatorStructureRevision,
-    seriesStore.intervalSeconds,
+    seriesStore,
   ]);
   const visibleOrderFlowPanes = useMemo(() => (
     projectedOrderFlowPanes.filter((pane) => (

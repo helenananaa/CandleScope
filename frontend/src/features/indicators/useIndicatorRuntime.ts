@@ -1347,7 +1347,7 @@ export function useIndicatorRuntime(
         );
         if (!queued?.length || !Array.isArray(indicator.lines)) return indicator;
         let lines = indicator.lines;
-        for (const update of queued) {
+        for (const [index, update] of queued.entries()) {
           const bar = update.bar;
           const resolveHistogramColor = (line: IndicatorLine, value: unknown) => (
             resolveRealtimeHistogramColor({
@@ -1379,6 +1379,7 @@ export function useIndicatorRuntime(
             candleUpColor: candleUpColorRef.current,
             indicator,
             lines,
+            preserveFullUpdate: index > 0,
             values: update.values,
           });
         }

@@ -1,3 +1,4 @@
+import { PriceScaleMode } from "lightweight-charts";
 import {
   captureSourceLineageFreehandStrokeBatch,
   dataPointToCoordinate as resolveDataPointCoordinate,
@@ -75,6 +76,11 @@ interface AdapterChart extends CoordinateChartBridge {
 }
 
 type AdapterSeries = MainSeriesHandle;
+
+export function isLogarithmicDrawingPriceScale(series: Pick<MainSeriesHandle, "priceScale"> | null | undefined): boolean {
+  return series?.priceScale().options().mode === PriceScaleMode.Logarithmic;
+}
+
 type AdapterPrimitive = Parameters<AdapterSeries["attachPrimitive"]>[0] & {
   _series?: AdapterSeries | null;
 };
@@ -637,6 +643,8 @@ export function createLightweightChartAdapter({
     hasSeries: () => !!getSeries(),
     usesOrdinalTime: () => usesOrdinalData(getSeriesData()),
     getMainSeries: getSeries,
+    formatDrawingPrice: (price: number) => getSeries()?.priceFormatter().format(price) ?? null,
+    isLogarithmicPriceScale: () => isLogarithmicDrawingPriceScale(getSeries()),
     getSeriesData,
     captureDrawingFrame,
     isDrawingFrameCurrent,

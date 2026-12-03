@@ -185,6 +185,7 @@ export function textAnnotationDraftDecorations(
       x: Math.min(Math.max(pointer.x, box.x), box.x + box.width),
       y: Math.min(Math.max(pointer.y, box.y), box.y + box.height),
     });
+    if (from.x === pointer.x && from.y === pointer.y) return Object.freeze(decorations);
     decorations.push(Object.freeze({
       type: "line", from, to: Object.freeze({ ...pointer }), color, lineWidth: 1,
       handles: Object.freeze([Object.freeze({ ...pointer })]),
