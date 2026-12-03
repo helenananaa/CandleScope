@@ -2672,7 +2672,8 @@ class DataManager(DataManagerCore):
 
     @staticmethod
     def _stream_storage_intent_source(consumer_id: str, requested: SeriesKey) -> str:
-        return f"stream:{consumer_id!r}:{requested}"
+        # The full identity: two different series can share one display name.
+        return f"stream:{consumer_id!r}:{requested!r}"
 
     def _register_stream_storage_intents(
         self,

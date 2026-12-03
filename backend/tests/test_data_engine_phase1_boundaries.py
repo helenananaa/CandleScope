@@ -866,6 +866,14 @@ def test_data_manager_release_clears_the_intents_of_a_force_stopped_base(monkeyp
         monkeypatch.setattr(dm.warm_start, "seed_if_needed", _done)
         await dm.ensure_stream("BTC-USDT", "45m", consumer_id="test:owner", **request)
         await dm.stop_stream(base.symbol, base.interval, **request)
+        # Another series with the same display name holds nothing here.
+        other = SeriesKey("BTC-USDT", "45m", exchange="binance", market_type="okx")
+        assert str(other) == str(SeriesKey("BTC-USDT", "45m", **request))
+        before = dm.storage_intents.snapshot()["intent_count"]
+        await dm.release_stream(
+            "BTC-USDT", "45m", exchange="binance", market_type="okx", consumer_id="test:owner",
+        )
+        assert dm.storage_intents.snapshot()["intent_count"] == before > 0
         await dm.release_stream("BTC-USDT", "45m", consumer_id="test:owner", **request)
         assert dm._stream_leases == {}
         assert dm.storage_intents.snapshot()["intent_count"] == 0
