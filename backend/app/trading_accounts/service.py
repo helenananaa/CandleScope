@@ -53,7 +53,7 @@ from .sessions import closed_between, market_calendar
 from .stats import TradeFacts, compute_stats, journal_tags
 from .journal_service import JournalService
 from .store import TradingStore
-from .trades import Trade, build_trades, signed_position
+from .trades import Trade, build_trades
 
 ZERO = Decimal("0")
 FRESH_PRICE_MS = 15_000
@@ -1099,7 +1099,6 @@ class TradingAccountService(JournalService):
         # and fills at the next open (ADR-DATA-002 D5a).
         waits_for_open = marketable and self._market_closed(instrument, series, now)
         marketable = marketable and not waits_for_open
-        book = self._buying_power(account, instrument, trades) if marketable else None
         if seed_cursor:
             self._seed_cursor(conn, instrument, series, reference, now)
         self.store.insert(conn, "orders", row)
@@ -1111,12 +1110,14 @@ class TradingAccountService(JournalService):
             siblings = [
                 _working_order(item) for item in working_rows if item["account_id"] == account_id
             ]
+            book = self._buying_power(account, instrument, trades)
             matcher = PracticeMatcher(
                 [*siblings, order], position, settings, buying_power=book,
                 new_fill_id=lambda: self.new_id("fil"),
                 new_order_id=lambda: self.new_id("ord"),
             )
-            if not matcher.execute(order, reference, now, liquidity="taker"):
+            # Immediate one-way orders keep the admission check above.
+            if not matcher.execute(order, reference, now, liquidity="taker", check_buying_power=not book.one_way):
                 reason, _ = matcher.result.cancelled[order.id]
                 raise conflict(reason, code="TRADING_" + reason.upper())
             self._persist_match(conn, account, instrument, series, matcher, now)
@@ -1354,9 +1355,8 @@ class TradingAccountService(JournalService):
                 feed.cursor, feed.status, feed.detail = cursor, status, detail
             return fills
 
-    def _buying_power(self, account: dict[str, Any], instrument: Instrument, trades: list[Trade]) -> PracticeBuyingPower | None:
-        if account["settings"].get("positionMode") != "HEDGE":
-            return None
+    def _buying_power(self, account: dict[str, Any], instrument: Instrument, trades: list[Trade]) -> PracticeBuyingPower:
+        one_way = account["settings"].get("positionMode") != "HEDGE"
         capital = self._balance(account["id"], trades)
         leverage = Decimal(account["settings"]["leverage"])
         marks_available = True
@@ -1365,26 +1365,30 @@ class TradingAccountService(JournalService):
         trade_ids = {}
         for trade in trades:
             key = (trade.exchange, trade.market_type, trade.symbol)
-            if key == instrument and trade.position_side:
+            if key == instrument and (one_way or trade.position_side):
                 committed_ms = max(committed_ms, trade.legs[-1].ts_ms)
             if not trade.open_qty:
                 continue
             if key == instrument:
                 quantities[trade.position_side] = trade.open_qty * trade.sign
                 trade_ids[trade.position_side] = trade.id
-                capital -= trade.open_qty * trade.sign * trade.avg_entry_price
+                cost = trade.remaining_cost if one_way else trade.open_qty * trade.avg_entry_price
+                capital -= trade.sign * cost
             else:
                 mark, _, _ = self._trade_mark(trade)
                 if mark is None:
-                    # No buying power from an account with incomplete collateral valuation.
-                    marks_available = False
-                    continue
-                capital += trade.unrealized_pnl(mark)
+                    if not one_way:
+                        # Hedge buying power requires marks for all collateral.
+                        marks_available = False
+                        continue
+                    mark = trade.avg_entry_price
+                else:
+                    capital += trade.unrealized_pnl(mark)
                 capital -= self._rules(key, account).margin(trade.open_qty, mark, leverage)
         rules = self._rules(instrument, account)
         return PracticeBuyingPower(capital if marks_available else None,
                                    leverage if rules.leveraged else Decimal(1), quantities, trade_ids, committed_ms,
-                                   margin_per_unit=rules.margin_per_unit)
+                                   margin_per_unit=rules.margin_per_unit, one_way=one_way)
 
     def _match_sessions(
         self, instrument: Instrument, rows: list[dict[str, Any]],
@@ -1399,10 +1403,23 @@ class TradingAccountService(JournalService):
                 continue
             trades = self._trades(account_id)
             book = self._buying_power(account, instrument, trades)
-            position = ZERO if book else signed_position(trades, *instrument)
+            working = [_working_order(row) for row in orders]
+            if book.one_way and any(order.reduce_only for order in working):
+                # An old bracket may have only its parent order recorded, and an old late
+                # fill may have become the first leg, and so the id, of the exit's trade.
+                entries = {}
+                for trade in trades:
+                    if (trade.exchange, trade.market_type, trade.symbol) == instrument:
+                        for leg in trade.legs:
+                            if leg.role in {"open", "add"}:
+                                entries[leg.order_id] = entries[leg.fill_id] = trade.id
+                for order in working:
+                    entry = (order.protection_trade_id or "").removesuffix("~r") or order.parent_id
+                    if entry:
+                        order.protection_trade_id = entries.get(entry, order.protection_trade_id)
             sessions.append((account, PracticeMatcher(
-                [_working_order(row) for row in orders],
-                position,
+                working,
+                ZERO,
                 self._settings(account, instrument),
                 buying_power=book, new_fill_id=lambda: self.new_id("fil"),
                 new_order_id=lambda: self.new_id("ord"),

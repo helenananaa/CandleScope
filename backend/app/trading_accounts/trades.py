@@ -80,7 +80,7 @@ class Trade:
 
     @property
     def avg_entry_price(self) -> Decimal | None:
-        if self.position_side and self.open_qty:
+        if self.open_qty:
             return self.remaining_cost / self.open_qty
         return self.entry_cost / self.entry_qty if self.entry_qty > 0 else None
 
@@ -93,10 +93,11 @@ class Trade:
         return self.realized_pnl - self.fees
 
     def unrealized_pnl(self, mark: Decimal | None) -> Decimal | None:
-        avg = self.avg_entry_price
-        if mark is None or avg is None or self.open_qty == 0:
+        if mark is None or self.open_qty == 0:
             return None
-        return (mark - avg) * self.open_qty * self.sign
+        if self.position_side:
+            return (mark - self.remaining_cost / self.open_qty) * self.open_qty * self.sign
+        return (mark * self.open_qty - self.remaining_cost) * self.sign
 
     def to_dict(self, *, mark: Decimal | None = None) -> dict[str, Any]:
         unrealized = self.unrealized_pnl(mark)
@@ -156,13 +157,19 @@ def build_trades(account_id: str, fills: Iterable[dict[str, Any]]) -> list[Trade
             if current is not None and current.sign != fill_sign:
                 closing = min(remaining, current.open_qty)
                 fee_part = fee * closing / qty
-                avg = current.avg_entry_price or price
-                current.realized_pnl += (price - avg) * closing * current.sign
+                if position_side:
+                    avg = current.remaining_cost / current.open_qty
+                    cost = avg * closing
+                    current.realized_pnl += (price - avg) * closing * current.sign
+                else:
+                    cost = current.remaining_cost if closing == current.open_qty else (
+                        current.remaining_cost * closing / current.open_qty
+                    )
+                    current.realized_pnl += (price * closing - cost) * current.sign
                 current.exit_qty += closing
                 current.exit_value += price * closing
                 current.fees += fee_part
-                if position_side:
-                    current.remaining_cost -= avg * closing
+                current.remaining_cost -= cost
                 current.open_qty -= closing
                 remaining -= closing
                 role = "close" if current.open_qty == 0 else "reduce"
@@ -197,8 +204,7 @@ def build_trades(account_id: str, fills: Iterable[dict[str, Any]]) -> list[Trade
             else:
                 role = "add"
             current.open_qty += remaining
-            if position_side:
-                current.remaining_cost += price * remaining
+            current.remaining_cost += price * remaining
             current.entry_qty += remaining
             current.entry_cost += price * remaining
             current.max_qty = max(current.max_qty, current.open_qty)
