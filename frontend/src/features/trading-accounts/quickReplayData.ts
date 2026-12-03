@@ -1,9 +1,10 @@
 import { validateKlineDomain } from "../../utils/klineDomainPolicy.js";
 import type { KlineApi } from "../market-data/klineContracts.js";
 import type { MarketDataManager } from "../market-data/manager/marketDataManager.js";
-import { toEpochSeconds } from "../market-data/marketDataTypes.js";
+import { toEpochSeconds, type MarketSeries } from "../market-data/marketDataTypes.js";
 import { hasFinalityEvidence } from "../market-data/quality/klineQualityPolicy.js";
 import type { KlineSeriesIdentityInput } from "../market-data/klineSeriesIdentity.js";
+import type { Trade } from "./tradingTypes.js";
 import type { ReplayBar } from "./quickReplayModel.js";
 
 const MAX_PAGES = 6;
@@ -26,6 +27,21 @@ function waitForRetry(ms: number, signal?: AbortSignal): Promise<void> {
     }, ms);
     signal?.addEventListener("abort", abort, { once: true });
   });
+}
+
+export function quickReplayInstrument({ exchange, marketType, symbol, identity }: Pick<
+  Trade, "exchange" | "marketType" | "symbol" | "identity"
+>): Omit<MarketSeries, "interval"> {
+  return {
+    exchange, marketType, symbol,
+    ...(identity?.provider_id !== undefined ? { providerId: identity.provider_id } : {}),
+    ...(identity?.venue !== undefined ? { venue: identity.venue } : {}),
+    ...(identity?.asset_class !== undefined ? { assetClass: identity.asset_class } : {}),
+    ...(identity?.series_variant !== undefined ? { seriesVariant: identity.series_variant } : {}),
+    ...(identity?.price_adjustment !== undefined ? { priceAdjustment: identity.price_adjustment } : {}),
+    ...(identity?.session_variant !== undefined ? { sessionVariant: identity.session_variant } : {}),
+    ...(identity?.volume_semantics !== undefined ? { volumeSemantics: identity.volume_semantics } : {}),
+  };
 }
 
 interface ReplayHistoryReader {

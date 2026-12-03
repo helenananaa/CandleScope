@@ -1,3 +1,4 @@
+import { t } from "../../i18n/index.js";
 import { validateKlineDomain } from "../../utils/klineDomainPolicy.js";
 import { assessKlineQuality, isKlineTailFresh } from "./quality/klineQualityPolicy.js";
 import { useCallback, useEffect, useRef } from "react";
@@ -689,6 +690,7 @@ export function useChartInitialLoad({
             pendingInitial,
             "initial-history-terminal",
           );
+          if (getFromCache(sym, intv).length === 0) setError(new Error(t("status.noMoreHistory")));
           setConnectionStatus("connected");
           setLoading(false);
         };

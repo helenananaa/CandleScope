@@ -138,12 +138,12 @@ class TrainingOrderService:
                 )
             if position_intent == "OPEN" and binding.get("position_mode") != "HEDGE":
                 if (
-                    payload.get("order_type") != "MARKET"
+                    payload.get("order_type") not in {"MARKET", "LIMIT"}
                     or payload.get("reduce_only") is not False
                 ):
                     raise TrainingRunError(
                         "REPLAY_CONTROL_INVALID",
-                        "OPEN preview is only available for non-reduce-only market orders",
+                        "OPEN preview is only available for non-reduce-only market or limit orders",
                         status_code=422,
                     )
                 position = selected.get("position")
@@ -439,12 +439,12 @@ class TrainingOrderService:
                 )
             if position_intent == "OPEN" and binding.get("position_mode") != "HEDGE":
                 if (
-                    payload.get("order_type") != "MARKET"
+                    payload.get("order_type") not in {"MARKET", "LIMIT"}
                     or payload.get("reduce_only") is not False
                 ):
                     raise TrainingRunError(
                         "REPLAY_CONTROL_INVALID",
-                        "OPEN capacity is only available for non-reduce-only market orders",
+                        "OPEN capacity is only available for non-reduce-only market or limit orders",
                         status_code=422,
                     )
                 position = selected.get("position")

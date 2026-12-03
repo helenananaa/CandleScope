@@ -79,6 +79,15 @@ async def remove_reference(request: Request, kind: str, key: str = Query(min_len
         return _error(failure)
 
 
+@router.delete("/continuous-run/pending")
+async def remove_pending_continuous_reference(request: Request, scope: str = Query(min_length=1, max_length=512),
+                                              request_key: str = Query(min_length=1, max_length=128)):
+    try:
+        return _reply(await asyncio.to_thread(_references(request).remove_pending_continuous, scope, request_key))
+    except BacktestError as failure:
+        return _error(failure)
+
+
 @router.post("/{kind}/import")
 async def import_references(request: Request, kind: str):
     try:

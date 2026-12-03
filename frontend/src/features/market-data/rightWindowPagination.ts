@@ -1,3 +1,4 @@
+import { hasVerifiedCoverage, isKlineResultRepairPending } from "./quality/klineQualityPolicy.js";
 import type { KlineFetchResult } from "./klineContracts.js";
 import type { KlineBar } from "./marketDataTypes.js";
 import { createIntervalTimeline } from "../../utils/intervalTimeline.js";
@@ -11,6 +12,7 @@ export interface RightWindowPagePlan {
 }
 
 function finiteNumber(value: unknown): number | null {
+  if (value == null) return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
 }
@@ -64,4 +66,38 @@ export function rightWindowPageRowsAreBounded(
     previousTime = time;
   }
   return true;
+}
+
+// Several empty pages can make up a market closure. A later action resumes
+// from the last verified page if the closure exceeds this budget.
+const RIGHT_WINDOW_PAGES_PER_ACTION = 12;
+const emptyThrough = new WeakMap<object, number>();
+
+export async function readRightWindowPage({
+  window, interval, ownsRequest, read,
+}: {
+  window: { readonly rightWindowToken: object | null; last(): KlineBar | null };
+  interval: string;
+  ownsRequest(): boolean;
+  read(plan: RightWindowPagePlan, current: () => boolean): Promise<KlineFetchResult>;
+}): Promise<{ result: KlineFetchResult; reachedLatest: boolean } | null> {
+  const cursor = window.rightWindowToken;
+  const last = window.last()?.time;
+  if (!cursor || last === undefined) return null;
+  const current = () => window.rightWindowToken === cursor && ownsRequest();
+  for (let page = 0; page < RIGHT_WINDOW_PAGES_PER_ACTION && current(); page += 1) {
+    const plan = planRightWindowPage(interval, Math.max(last, emptyThrough.get(cursor) ?? last));
+    if (!plan) return null;
+    const result = await read(plan, current);
+    const rows = result.data ?? [];
+    if (!current() || result.stale || result.active === false
+      || isKlineResultRepairPending(result) || !hasVerifiedCoverage(result, "range")
+      || !rightWindowPageRowsAreBounded(rows, plan)) return null;
+    const reachedLatest = rightWindowPageReachedLatest(result, plan);
+    if (rows.length === 0 && reachedLatest) return { result, reachedLatest };
+    if (result.all_rows_final !== true || result.renderable === false) return null;
+    if (rows.length > 0) return { result, reachedLatest };
+    emptyThrough.set(cursor, plan.end);
+  }
+  return null;
 }

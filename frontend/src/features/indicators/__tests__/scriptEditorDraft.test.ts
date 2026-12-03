@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createScriptEditorDraft, editScriptEditorSource, scriptEditorSource, switchScriptEditorLanguage } from "../scriptEditorDraft.js";
+import { pineParamsForEditedSource, createScriptEditorDraft, editScriptEditorSource, scriptEditorSource, switchScriptEditorLanguage } from "../scriptEditorDraft.js";
 
 test("new draft waits for the selected runtime's starter, including late discovery", () => {
   const draft = createScriptEditorDraft("", false);
@@ -32,4 +32,26 @@ test("saved and forked source is never replaced by the runtime's starter", () =>
 test("editing before discovery preserves the user's source", () => {
   const draft = editScriptEditorSource(createScriptEditorDraft("", false), "", "plot(close)");
   assert.equal(scriptEditorSource(draft, "pyne", "starter from late catalog"), "plot(close)");
+});
+
+test("Pine draft drops numeric overrides after inputs are removed or inserted", () => {
+  const first = 'length = input.int(20, "Length")';
+  const second = 'source = input(close, "Source")';
+  const plot = "plot(close)";
+  const previous = [first, second, plot].join("\n");
+  const params = { "1": 10, "2": "open", __pineHost: { live: true }, __pineAlerts: true };
+  const host = { __pineHost: { live: true }, __pineAlerts: true };
+  assert.deepEqual(pineParamsForEditedSource(previous, [first, plot].join("\n"), params), host);
+  assert.deepEqual(pineParamsForEditedSource(previous, [second, previous].join("\n"), params), host);
+  assert.deepEqual(pineParamsForEditedSource(previous, previous, params), params);
+  assert.deepEqual(pineParamsForEditedSource(previous, previous.replace(plot, "plot(source)"), params), params);
+  assert.deepEqual(pineParamsForEditedSource(plot, "plot(open)", params), host);
+});
+
+test("Pine draft compares through the closing line of real multiline input calls", () => {
+  const prefix = 'length = input.int(\n  20, "Length (input.fake))"\n) // end\n';
+  const params = { "1": 10 };
+  assert.deepEqual(pineParamsForEditedSource(prefix + 'plot(close) // input.fake()',
+    prefix + 'plot(open, title="input()")', params), params);
+  assert.deepEqual(pineParamsForEditedSource(prefix, prefix.replace("// end", "// changed"), params), {});
 });
