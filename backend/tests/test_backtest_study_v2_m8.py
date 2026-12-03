@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -238,6 +239,47 @@ def test_oos_aggregation_accepts_test_runs_only() -> None:
         )
 
 
+@pytest.mark.parametrize(("segments", "equity"), [
+    ([("10000", ["11000"], 1)], ["1.1"]),
+    ([("10000", ["9000", "10500"], 2), ("20000", ["22000", "24000"], 2)],
+     ["0.9", "1.05", "1.155", "1.26"]),
+    ([("10000", ["11000"], 1), ("5000", ["5000", "5000"], 0), ("20000", ["18000"], 1)],
+     ["1.1", "1.1", "1.1", "0.99"]),
+])
+def test_oos_chains_each_daily_close_from_its_sealed_initial_balance(segments, equity):
+    result = _chained_oos(segments)
+    assert [Decimal(point["equity"]) for point in result["equity"]] == list(map(Decimal, equity))
+    assert Decimal(result["summary"]["total_return"]) == Decimal(equity[-1]) - 1
+    assert verify_oos_report(result)
+
+
+def test_oos_does_not_compound_after_a_fold_lost_everything():
+    lost = ("10000", ["-5000"], 1)
+    assert Decimal(_chained_oos([lost])["summary"]["total_return"]) == Decimal("-1.5")
+    with pytest.raises(BacktestError, match="exhausted"):
+        _chained_oos([lost, ("10000", ["-5000"], 1)])
+
+
+def _chained_oos(segments):
+    identity = _identity()
+    windows = walk_forward_folds_v2(start_ms=0, end_ms=20 * DAY, train_ms=4 * DAY,
+                                    test_ms=2 * DAY, step_ms=4 * DAY)
+    inputs = []
+    for ordinal, ((balance, closes, trades), fold) in enumerate(zip(segments, windows), 1):
+        receipt = build_selection_receipt(identity=identity, fold=fold,
+            candidates=[_candidate(1, 24, _report(total_return="0.1"))],
+            objective="NET_RETURN", constraints={"min_closed_trades": 1})
+        report = _report(total_return=str(Decimal(closes[-1]) / Decimal(balance) - 1), trade_count=trades)
+        report["account"]["initial_balance"] = balance
+        report["performance"]["equity_daily"] = [
+            {"event_time_ms": (ordinal * 3 + index) * DAY, "date": f"2024-01-{ordinal * 3 + index:02}", "equity": close}
+            for index, close in enumerate(closes)
+        ]
+        inputs.append({"ordinal": ordinal, "run_role": "TEST", "test_run_id": f"test-{ordinal}",
+                       "report": report, "receipt": receipt})
+    return build_oos_report(identity=identity, folds=inputs, seed=7)
+
+
 def _study_payload() -> dict[str, object]:
     return {
         "name": "RSI24 V2",
@@ -430,7 +472,7 @@ def test_schema_v3_additive_migration_and_v2_plan_are_idempotent(
     still_current.close()
 
 
-def test_v2_state_machine_recovers_without_duplicate_test_run(tmp_path: Path) -> None:
+def test_v2_state_machine_recovers_without_duplicate_test_run(tmp_path: Path, monkeypatch) -> None:
     service = BacktestService.start(
         load_backtest_settings(
             {
@@ -512,6 +554,14 @@ def test_v2_state_machine_recovers_without_duplicate_test_run(tmp_path: Path) ->
     recovered = restarted.get_study(study_id)
     assert recovered["state"] == "COMPLETED"
     assert len(restarted.list_runs()) == 3
+    frozen = restarted.repository.get_oos_report(study_id)
+
+    def unexpected_rebuild(**_):
+        pytest.fail("a sealed OOS report should not be rebuilt")
+
+    monkeypatch.setattr("app.backtest.service.build_oos_report", unexpected_rebuild)
+    restarted._seal_study_v2_oos(study_id, config={"seed": 9}, identity=_identity())
+    assert restarted.repository.get_oos_report(study_id) == frozen
     restarted.shutdown()
 
 

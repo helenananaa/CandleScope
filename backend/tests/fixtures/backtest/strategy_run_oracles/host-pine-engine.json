@@ -2,7 +2,7 @@
   "description": "Host BAR_APPROX kernel, Pine engine provider (pine-engine-chart-v1)",
   "digests": {
     "decision_hash": "ed2c6ad91dc999243763f3cc4359cfd31692935811efe757796719f8bed65e29",
-    "equity_curve": "sha256:24600fed5ac6f7a86f36337fd7802236995bf7171b6e167a28837c9d01cf8eb1",
+    "equity_curve": "sha256:7404b8a9957fd939cb5cbf18ecde7c90e96e046b2f6f0182f97a162cf9dce53e",
     "fill_hash": "fc163184cb350e7574600a4e0f1bbe4b50ca28f830ac5ae7a63d7dfe47f752d5",
     "ledger_hash": "c98ae40ec215651446a13fdf0ded481fd703468331a47757573aed5bcd5e4c28",
     "orders": "sha256:c341af87b3a8b11a3c080d543c6d8bbc2f26fb74abe312f52e3661cea1448752"

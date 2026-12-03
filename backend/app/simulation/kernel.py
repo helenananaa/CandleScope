@@ -629,8 +629,10 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
             if not accept(event):
                 continue
             self._market_event_count += 1
-            account.mark = _bar_decimal(event, "close")
+            close = _bar_decimal(event, "close")
+            account.mark = close
             match(event)
+            account.mark = close
             intents = strategy((event,), event)
             from .chart_decisions import decision_plans
             for plan in decision_plans(intents):
@@ -685,16 +687,20 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                 if isinstance(self.account, LinearPerpetualAccountV2)
                 else event
             )
-            if isinstance(self.account, LinearPerpetualAccountV2):
+            account_v2 = isinstance(self.account, LinearPerpetualAccountV2)
+            if account_v2:
                 self.account.validate_ready()
             else:
-                self.account.mark = _bar_decimal(event, "close")
+                close = _bar_decimal(event, "close")
+                self.account.mark = close
             if self.funding_rate != 0 and self.market_observer is not None:
                 self.market_observer(market_event)
             self._apply_funding(market_event)
             if self.market_observer is not None:
                 self.market_observer(market_event)
             self._match(market_event)
+            if not account_v2:
+                self.account.mark = close
             intents = strategy((market_event,), market_event)
             if self._market_event_count <= warmup_events:
                 intents = []
@@ -931,7 +937,7 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
     ) -> None:
         if not intents:
             return
-        normalized = [dict(intent) for intent in intents]
+        normalized = [execution_intent(intent) for intent in intents]
         limits = [
             item
             for item in normalized
@@ -1421,6 +1427,18 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                     )
                 )
             self._next_funding_time_ms += self.funding_interval_ms
+
+
+def execution_intent(intent: Mapping[str, object]) -> dict[str, object]:
+    # Adapt SDK prices only on the execution copy, leaving the recorded decision intact.
+    result = dict(intent)
+    for wire, kernel in (("limitPrice", "limit_price"), ("stopPrice", "stop_price")):
+        if wire in result:
+            price = result.pop(wire)
+            if kernel in result and result[kernel] != price:
+                raise MarketDatasetError(f"conflicting {wire} and {kernel}", code="PROVIDER_PROTOCOL_VIOLATION")
+            result[kernel] = price
+    return result
 
 
 def reject_intent(

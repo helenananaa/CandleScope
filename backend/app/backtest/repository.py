@@ -1052,19 +1052,39 @@ class BacktestRepository:
         self.connection.commit()
 
     @_locked
-    def expire_leases(self, now_ms: int) -> list[str]:
-        rows = self.connection.execute(
-            "SELECT run_id FROM backtest_job_leases WHERE expires_at_ms < ?",
-            (now_ms,),
-        ).fetchall()
-        expired = [str(row["run_id"]) for row in rows]
-        if expired:
-            self.connection.execute(
-                "DELETE FROM backtest_job_leases WHERE expires_at_ms < ?",
+    def recover_expired_leases(self, now_ms: int, *, recover_orphans: bool) -> tuple[list[str], list[tuple[str, int]]]:
+        connection = self.connection
+        recovered = []
+        with connection:
+            # Fence the old generation before another worker can claim the run.
+            connection.execute("BEGIN IMMEDIATE")
+            expired = connection.execute(
+                """SELECT runs.run_id, runs.state, runs.generation, leases.generation AS lease_generation
+                   FROM backtest_job_leases AS leases JOIN backtest_runs AS runs ON runs.run_id = leases.run_id
+                   WHERE leases.expires_at_ms < ?""",
                 (now_ms,),
-            )
-            self.connection.commit()
-        return expired
+            ).fetchall()
+            if recover_orphans:
+                expired.extend(connection.execute(
+                    """SELECT run_id, state, generation, NULL AS lease_generation FROM backtest_runs
+                       WHERE state = 'RUNNING' AND NOT EXISTS (
+                           SELECT 1 FROM backtest_job_leases WHERE run_id = backtest_runs.run_id
+                       )""",
+                ).fetchall())
+            for row in expired:
+                generation = row["generation"]
+                if (row["state"] in {"QUEUED", "PREPARING", "RUNNING", "COMPLETING"}
+                        and row["lease_generation"] in (None, generation)):
+                    connection.execute(
+                        """UPDATE backtest_runs SET state = 'QUEUED', updated_at_ms = ?,
+                           failure_code = NULL, generation = generation + 1 WHERE run_id = ?""",
+                        (now_ms, row["run_id"]),
+                    )
+                    recovered.append((row["run_id"], generation))
+            connection.execute("DELETE FROM backtest_job_leases WHERE expires_at_ms < ?", (now_ms,))
+        for run_id, _ in recovered:
+            self.run_updates.notify(run_id)
+        return [row["run_id"] for row in expired], recovered
 
     @_locked
     def claim_next_queued(
@@ -1079,10 +1099,6 @@ class BacktestRepository:
         connection = self.connection
         try:
             connection.execute("BEGIN IMMEDIATE")
-            connection.execute(
-                "DELETE FROM backtest_job_leases WHERE expires_at_ms < ?",
-                (now_ms,),
-            )
             excluded = " AND runs.run_id NOT IN (SELECT value FROM json_each(?))" if excluded_run_ids else ""
             excluded_parameters = (json.dumps(excluded_run_ids),) if excluded_run_ids else ()
             row = connection.execute(

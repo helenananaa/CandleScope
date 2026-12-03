@@ -346,6 +346,8 @@ def _run_bar_scenarios(replays, events, by_sequence):
                 if prices is None:
                     prices = _SharedBarPrices(market_event)
                 replay._match(market_event, _prices=prices)
+                if not account_v2:
+                    replay.account.mark = close
             replay._decision_count += 1
             if intents:
                 replay._enqueue_many(intents, current_sequence=market_event.sequence)
