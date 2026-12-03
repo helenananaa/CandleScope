@@ -435,7 +435,7 @@ class ContinuousStrategyRuntime:
             await actor.setup()
             if self.waits.serves(description["definition"]):
                 # The stream may have taken a while: the model must still be there before the first call.
-                held=await self._held(await run_storage(self.store.describe,run_id),retry_failed=retry_failed)
+                held=await self._held(await _patient_storage(partial(self.store.describe,run_id)),retry_failed=retry_failed)
                 if held is not None:
                     await finish_cleanup(actor.cleanup())
                     self.actors.pop(run_id)

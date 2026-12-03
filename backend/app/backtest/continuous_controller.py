@@ -593,6 +593,9 @@ class ContinuousStrategyController:
             cancelled.append(run_id)
         # A waiting preparation of it can't be called again: it fails instead of waiting on.
         for key in {*self.waits.watched,*self.waits.slots}:self.waits.wake(key)
+        # One that is still completing its history looks at its connection too.
+        for job in self.jobs.values():
+            if self.waits.serves(job.definition):job.wake.set()
         return cancelled
 
     def _collect_cancelled(self,row):

@@ -687,6 +687,26 @@ def test_a_live_only_run_looks_at_its_model_after_its_source_is_registered(profi
     run(scenario)
 
 
+def test_revoking_ends_a_preparation_that_waits_for_its_history(profile, monkeypatch):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            from app.backtest import continuous_controller as module
+            original = module._Preparation.prepare
+            monkeypatch.setattr(module._Preparation, "prepare",
+                                lambda self, gaps=(), stream_unavailable=False: original(self, ((0, 2**62),), stream_unavailable))
+            with profile.model(start):
+                await profile.create(start, live=False)
+                await preparation(start.store, lambda row: (row["error"] or {}).get("code") == "CONTINUOUS_SOURCE_GAP")
+            start.service.revoke_external_connection(profile.connection["connection_id"])
+            await start.owner.cancel_external(profile.connection["connection_id"])
+            row = await preparation(start.store, lambda row: row["phase"] == "FAILED")
+            assert row["error"] == waiting_error(CONNECTION_REVOKED)
+            async with asyncio.timeout(5):
+                while start.owner.jobs:
+                    await asyncio.sleep(0.02)
+    run(scenario)
+
+
 def test_a_restored_preparation_over_the_limit_waits_for_a_slot(profile, monkeypatch):
     async def scenario():
         async with profile.start(on=True, restore=False, capacity=1) as start:
@@ -930,7 +950,7 @@ def test_pause_and_cancel_of_a_waiting_preparation(profile, monkeypatch, action)
 
 def other_preparation():
     """One that holds the preparation slot, for example until its history is complete."""
-    return SimpleNamespace(row={"run_id": "other"}, request_stop=lambda: None)
+    return SimpleNamespace(row={"run_id": "other"}, definition={}, request_stop=lambda: None)
 
 
 @pytest.mark.parametrize("busy", [False, True])
