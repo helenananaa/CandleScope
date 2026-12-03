@@ -682,6 +682,33 @@ def test_many_wakes_during_one_continuation_look_once_more():
     run(scenario)
 
 
+def test_a_model_that_leaves_while_its_stream_is_set_up_is_waited_for_again(profile, monkeypatch):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                run_id = await profile.create(start)
+        async with profile.start(on=True) as start:
+            ready, setup = start.control.store.ready, runtime_module._Actor.setup
+
+            async def leaves(self):
+                monkeypatch.setattr(start.control.store, "ready", lambda *_args, **_options: False)
+                await setup(self)
+            monkeypatch.setattr(runtime_module._Actor, "setup", leaves)
+            before = start.store.summary(run_id)
+            with profile.model(start):
+                async with asyncio.timeout(10):
+                    while start.control.store.ready is ready or run_id in start.owner.runtime.actors or start.owner.runtime.starts:
+                        await asyncio.sleep(0.02)
+                row = start.store.summary(run_id)
+                assert waiting_code(row) == MODEL_NOT_CONNECTED and row["generation"] == before["generation"]
+                assert not profile.active and run_id in start.owner.runtime.waits.watched
+                monkeypatch.setattr(runtime_module._Actor, "setup", setup)
+                monkeypatch.setattr(start.control.store, "ready", ready)
+                start.owner.runtime.waits.wake(run_id)
+                await settled(start.store, run_id, lambda row: row["phase"] == "LIVE")
+    run(scenario)
+
+
 def test_a_binding_that_no_longer_holds_fails_by_name_also_without_a_free_slot(profile):
     async def scenario():
         run_id, builtin = await waiting_run_and_builtin(profile)

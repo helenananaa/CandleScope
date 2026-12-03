@@ -433,6 +433,14 @@ class ContinuousStrategyRuntime:
             actor=_Actor(self,run_id,description["definition"],retry_failed=retry_failed)
             self.actors[run_id]=actor
             await actor.setup()
+            if self.waits.serves(description["definition"]):
+                # The stream may have taken a while: the model must still be there before the first call.
+                held=await self._held(await run_storage(self.store.describe,run_id),retry_failed=retry_failed)
+                if held is not None:
+                    await finish_cleanup(actor.cleanup())
+                    self.actors.pop(run_id)
+                    return held
+                if self.closed:raise ContinuousExecutionStopping()
             actor.task=asyncio.create_task(actor.serve())
             actor.task.add_done_callback(lambda done:None if done.cancelled() else done.exception())
             return await run_storage(self.store.summary,run_id)
