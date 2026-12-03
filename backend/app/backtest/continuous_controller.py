@@ -118,6 +118,10 @@ class _Preparation:
                 self.owner.inputs.check_published(row["dataset_id"])
                 row=journal.freeze_input(self.key,revision=row["revision"],
                     descriptor=frozen.descriptor,proof=frozen.proof.to_dict())
+                if self.owner.waits.serves(self.definition):
+                    # Its model may have left meanwhile: look again before the first call.
+                    self.owner.loop.call_soon_threadsafe(self.wake.set)
+                    return False
             if self.stopping:raise ContinuousExecutionStopping()
             if row["phase"]!="READY":return row["phase"]=="COMMITTED"
             context=journal.creation_context(self.key)
@@ -646,6 +650,13 @@ class ContinuousStrategyController:
                         row["from_ms"] if row["mode"]=="HISTORY_LIVE" else None,row["cutoff_ms"])
                     result["preparing"].append(row["run_id"])
                 except BacktestError as failure:
+                    if failure.code=="BUDGET_EXCEEDED" and self.waits.serves(current["definition"]):
+                        # Like a committed external run: it continues when a slot is free.
+                        await _patient_storage(partial(self.store.creations.wait_preparation,row["request_key"],
+                            revision=current["revision"],code=NO_FREE_SLOT))
+                        result["waiting"][row["run_id"]]=NO_FREE_SLOT
+                        self.waits.wake(row["request_key"])
+                        continue
                     result["not_admitted"][row["run_id"]]={"code":failure.code,"message":str(failure)[:256]}
         self.repairs.automatic.start()
         return result

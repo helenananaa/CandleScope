@@ -272,6 +272,7 @@ class ModelWaits:
         self.watched={}
         self.slots=set()
         self.tasks={}
+        self.again=set()
         self.held={}
         self.closed=False
 
@@ -327,10 +328,9 @@ class ModelWaits:
 
     def wake(self,key):
         if self.closed or key in self.held:return
-        running=self.tasks.get(key)
-        if running is not None:
+        if key in self.tasks:
             # It may have read the old state: look once more after it.
-            running.add_done_callback(lambda _done:self.wake(key) if self.waits(key) else None)
+            self.again.add(key)
             return
         self._own(key,self._continue(key))
 
@@ -339,6 +339,9 @@ class ModelWaits:
         def done(value):
             if self.tasks.get(key) is value:self.tasks.pop(key)
             if not value.cancelled():value.exception()
+            if key in self.again:
+                self.again.discard(key)
+                if self.waits(key):self.wake(key)
         task.add_done_callback(done)
         return task
 

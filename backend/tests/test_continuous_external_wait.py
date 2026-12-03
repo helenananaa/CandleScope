@@ -370,6 +370,12 @@ async def builtin_run(start, key="builtin"):
     return await start.owner.create(key, provider=spec(), execution=ACCOUNT, series=KEY, mode="HISTORY_LIVE", from_ms=START)
 
 
+async def builtin_run_live(start):
+    run_id = (await builtin_run(start))["run_id"]
+    await settled(start.store, run_id, lambda row: row["phase"] == "LIVE")
+    return run_id
+
+
 def test_a_slot_freed_while_a_run_is_told_to_wait_for_it_is_not_lost(profile, monkeypatch):
     async def scenario():
         run_id, _builtin = await waiting_run_and_builtin(profile)
@@ -617,6 +623,62 @@ def test_a_model_that_leaves_while_the_history_is_completed_is_waited_for_again(
             monkeypatch.setattr(start.control.store, "ready", ready)
             with profile.model(start):
                 await settled(start.store, row["run_id"], lambda row: row["phase"] == "LIVE")
+    run(scenario)
+
+
+def test_a_model_that_leaves_while_the_history_is_frozen_is_waited_for_again(profile, monkeypatch):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            from app.backtest.continuous_bar_source import ContinuousMarketBarSource
+            ready, freeze = start.control.store.ready, ContinuousMarketBarSource.freeze_initial
+
+            def leaves(self, *args, **options):
+                monkeypatch.setattr(start.control.store, "ready", lambda *_args, **_options: False)
+                return freeze(self, *args, **options)
+            monkeypatch.setattr(ContinuousMarketBarSource, "freeze_initial", leaves)
+            with profile.model(start):
+                await profile.create(start, live=False)
+                row = await preparation(start.store, lambda row: waiting_code(row) == MODEL_NOT_CONNECTED)
+                assert row["input"] is not None  # The frozen history is kept.
+                monkeypatch.setattr(ContinuousMarketBarSource, "freeze_initial", freeze)
+                monkeypatch.setattr(start.control.store, "ready", ready)
+                start.owner.waits.wake("request")
+                await settled(start.store, row["run_id"], lambda row: row["phase"] == "LIVE")
+    run(scenario)
+
+
+def test_a_restored_preparation_over_the_limit_waits_for_a_slot(profile, monkeypatch):
+    async def scenario():
+        async with profile.start(on=True, restore=False, capacity=1) as start:
+            with profile.model(start):
+                row = await prepared_request(profile, start, monkeypatch)
+                await builtin_run_live(start)
+        async with profile.start(on=True, restore=False, capacity=1) as start:
+            with profile.model(start):
+                result = await start.owner.restore()
+                assert result["waiting"] == {row["run_id"]: NO_FREE_SLOT} and result["not_admitted"] == {}
+                await preparation(start.store, lambda row: waiting_code(row) == NO_FREE_SLOT)
+                await control(start, "pause", "builtin")
+                await settled(start.store, row["run_id"], lambda row: row["phase"] == "LIVE")
+    run(scenario)
+
+
+def test_many_wakes_during_one_continuation_look_once_more():
+    async def scenario():
+        calls, go = [], asyncio.Event()
+
+        async def continue_one(key):
+            calls.append(key)
+            await go.wait()
+        waits = runtime_module.ModelWaits(None, continue_one)
+        waits.wait_for_slot("run")
+        for _ in range(65):
+            waits.wake("run")
+        await asyncio.sleep(0)
+        go.set()
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert calls == ["run", "run"] and not waits.tasks and not waits.again
     run(scenario)
 
 
