@@ -62,6 +62,11 @@ test("draft diagnostics accept Python floor division and Pine colour literals", 
   ), []);
 });
 
+test("draft diagnostics ignore delimiters inside Pine triple-quoted strings", () => {
+  const source = 'strategy("x")\nnote = """first [\nsecond (\n"""\n';
+  assert.deepEqual(diagnoseChartStrategyDraft(source, { language: "pine" }), []);
+});
+
 test("draft diagnostics still detect unbalanced delimiters in both languages", () => {
   assert.equal(diagnoseChartStrategyDraft("value = (amount // 2]", { language: "python" })[0]?.variable, "]");
   assert.equal(diagnoseChartStrategyDraft("plot(close, color=#FF0000]", { language: "pine" })[0]?.variable, "]");

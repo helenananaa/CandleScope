@@ -65,7 +65,7 @@ export function createChartStrategyDraftEditor(
 
   function flush(language?: StrategyDraftLanguage) {
     clearTimeout(timer);
-    if (localSource === null || pending?.source === localSource) {
+    if (localSource === null || (!language && pending?.source === localSource)) {
       return language ? store.update(id, { language }) : pending?.operation ?? null;
     }
     const submitted = localSource;
@@ -103,6 +103,8 @@ export function createChartStrategyDraftEditor(
     },
     setCursor(next: StrategyDraftCursor) { cursor = next; },
     flush,
+    /** Also writes the text of a failed save that an earlier editor left in the store. */
+    retry() { return flush() ?? (view.saveState === "ERROR" && view.record ? store.update(id, { cursor }) : null); },
     close() { closed = true; unsubscribe(); void flush()?.catch(() => undefined); },
   };
 }

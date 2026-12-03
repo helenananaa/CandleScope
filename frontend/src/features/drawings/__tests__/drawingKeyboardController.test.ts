@@ -2,16 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { handleDrawingEscape, subscribeDrawingKeyboard } from "../drawingKeyboardController.js";
-import { trackDrawingKeyboardPress } from "../drawingKeyboardOwnership.js";
+import { trackDrawingKeyboardOwner } from "../drawingKeyboardOwnership.js";
 import { partialMock, structuralMock } from "../../../test/testHelpers.js";
 
 function chartSurface(ownerDocument: Document) {
   const container = partialMock<HTMLElement>({ ownerDocument });
   const surface = structuralMock<HTMLElement>(new EventTarget());
-  const cleanup = trackDrawingKeyboardPress(container, surface);
+  const cleanup = trackDrawingKeyboardOwner(container, surface);
   return {
     container,
     press() { surface.dispatchEvent(Object.assign(new Event("pointerdown"), { button: 0 })); },
+    focus() { surface.dispatchEvent(new Event("focusin")); },
     cleanup,
   };
 }
@@ -59,6 +60,20 @@ test("Delete and Backspace only remove the note in the last pressed chart", () =
     chartA.cleanup();
     chartB.cleanup();
   }
+});
+
+test("moving the focus to another chart moves the drawing keys with it", () => {
+  const document = structuralMock<Document>(new EventTarget());
+  const chartA = chartSurface(document);
+  const chartB = chartSurface(document);
+  const a = drawingHost(chartA.container);
+  chartB.press();
+  chartA.focus();
+  pressKey(document, "Delete");
+  assert.equal(a.drawings.size, 0);
+  a.cleanup?.();
+  chartA.cleanup();
+  chartB.cleanup();
 });
 
 test("a standalone chart can delete without a prior press, including in a detached document", () => {

@@ -624,12 +624,12 @@ export function CandleScopeStrategyTesterPanel({
   }, [activeDraft, cellScope, currentAttachment, onEntryStateChange, onRunRequest, session, source, pythonTrustedConfirmed]);
 
   const retrySave = useCallback(() => {
-    void editorRef.current?.flush()?.catch(() => undefined);
+    void editorRef.current?.retry()?.catch(() => undefined);
   }, []);
 
   const persistCurrentDraft = useCallback(async () => {
     if (!activeDraft) throw new Error("DRAFT_UNAVAILABLE");
-    const record = await (editorRef.current?.flush() ?? draftStore.waitForSave(activeDraft.id));
+    const record = await (editorRef.current?.retry() ?? draftStore.waitForSave(activeDraft.id));
     if (!record) throw new Error("DRAFT_UNAVAILABLE");
     return record;
   }, [activeDraft, draftStore]);

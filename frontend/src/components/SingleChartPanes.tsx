@@ -271,7 +271,7 @@ import type {
   DrawingStylePatch,
 } from "../features/drawings/drawingInteractionController.js";
 import type { SelectedDrawingMeta } from "../features/drawings/drawingSelectionController.js";
-import { trackDrawingKeyboardPress } from "../features/drawings/drawingKeyboardOwnership.js";
+import { trackDrawingKeyboardOwner } from "../features/drawings/drawingKeyboardOwnership.js";
 import type { DrawingToolId, FibonacciLevel } from "../features/drawings/drawingTypes.js";
 import type { IndicatorSubPane } from "../features/indicators/indicatorPaneProjection.js";
 import type {
@@ -952,7 +952,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
   useLayoutEffect(() => {
     const container = containerRef.current;
     const surface = container?.closest<HTMLElement>("[data-chart-cell-id]") ?? wrapperRef.current;
-    if (container && surface) return trackDrawingKeyboardPress(container, surface);
+    if (container && surface) return trackDrawingKeyboardOwner(container, surface);
   }, []);
   const cursorOverlayRef = useRef<HTMLDivElement | null>(null);
   const cursorOverlayGeometryCache = useMemo(

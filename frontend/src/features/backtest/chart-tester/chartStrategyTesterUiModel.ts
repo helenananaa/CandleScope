@@ -67,7 +67,7 @@ function maskChartStrategyNonCode(source: string, language: StrategyDraftLanguag
       offset += 1;
       continue;
     }
-    const delimiterLength = language === "python" && source.startsWith(character.repeat(3), offset) ? 3 : 1;
+    const delimiterLength = source.startsWith(character.repeat(3), offset) ? 3 : 1;
     for (let index = 0; index < delimiterLength; index += 1) masked[offset + index] = " ";
     offset += delimiterLength;
     while (offset < source.length) {

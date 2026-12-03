@@ -177,6 +177,54 @@ test("only the creating editor can retry its failed initial source", async () =>
   assert.deepEqual(writes, ["new draft", "new draft"]);
 });
 
+test("a save that failed while its editor closed can be retried from a new editor", async () => {
+  let fail = false;
+  const { store, writes } = trackedDraftStore(async () => {
+    if (fail) throw new Error("disk unavailable");
+  });
+  const initial = await store.save(draft("original"));
+  const first = createChartStrategyDraftEditor(store, initial.id, () => {});
+  await store.load(initial.id);
+  fail = true;
+  first.edit("edited");
+  first.close();
+  await store.recent();
+
+  fail = false;
+  const reopened = createChartStrategyDraftEditor(store, initial.id, () => {});
+  await store.load(initial.id);
+  assert.equal(reopened.source, "edited");
+  assert.equal((await reopened.retry())?.source, "edited");
+  reopened.close();
+  assert.equal(store.snapshot(initial.id).saveState, "SAVED");
+  assert.deepEqual(writes, ["original", "edited", "edited"]);
+});
+
+test("a language change during a failing save leaves nothing unsaved", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const writing = deferred();
+  const release = deferred();
+  let attempts = 0;
+  const { store } = trackedDraftStore(async (source) => {
+    if (source !== "edited" || ++attempts > 1) return;
+    writing.resolve();
+    await release.promise;
+    throw new Error("disk unavailable");
+  });
+  const initial = await store.save(draft("original"));
+  const editor = createChartStrategyDraftEditor(store, initial.id, () => {});
+  await store.load(initial.id);
+  editor.edit("edited");
+  context.mock.timers.tick(550);
+  await writing.promise;
+  const switched = editor.flush("python");
+  release.resolve();
+  assert.equal((await switched)?.source, "edited");
+  await store.save({ ...draft("peer text"), id: initial.id });
+  assert.equal(editor.source, "peer text");
+  editor.close();
+});
+
 test("adapter failures become an explicit ERROR state", async () => {
   const adapter: StrategyDraftStoreAdapter = {
     load: async () => null,
