@@ -48,10 +48,18 @@ test("Pine draft drops numeric overrides after inputs are removed or inserted", 
   assert.deepEqual(pineParamsForEditedSource(plot, "plot(open)", params), host);
 });
 
+test("Pine draft keeps overrides when only a title or comment above the inputs changes", () => {
+  const source = (title: string, option: string) => `indicator("${title}")\nmode = input.string("a", options=["a", "${option}"])\nplot(close)`;
+  const params = { "1": "b" };
+  assert.deepEqual(pineParamsForEditedSource(source("Old", "b"), source("A longer name", "b"), params), params);
+  assert.deepEqual(pineParamsForEditedSource(source("Old", "b"), source("Old", "c"), params), {});
+});
+
 test("Pine draft compares through the closing line of real multiline input calls", () => {
   const prefix = 'length = input.int(\n  20, "Length (input.fake))"\n) // end\n';
   const params = { "1": 10 };
   assert.deepEqual(pineParamsForEditedSource(prefix + 'plot(close) // input.fake()',
     prefix + 'plot(open, title="input()")', params), params);
-  assert.deepEqual(pineParamsForEditedSource(prefix, prefix.replace("// end", "// changed"), params), {});
+  assert.deepEqual(pineParamsForEditedSource(prefix, prefix.replace("// end", "// changed"), params), params);
+  assert.deepEqual(pineParamsForEditedSource(prefix, prefix.replace("20,", "30,"), params), {});
 });

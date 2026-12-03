@@ -127,7 +127,7 @@ test("a definite POST refusal releases the first reference so corrected settings
   const refs = backendContinuousReferences(server, null);
   const scope = "cell";
   await refs.activate(scope, reference);
-  t.mock.method(globalThis, "fetch", async () => wireError("CONTINUOUS_INPUT_INVALID", 400));
+  t.mock.method(globalThis, "fetch", async () => wireError("BUNDLE_STATIC_DIAGNOSTIC", 400));
   const refused = await forwardApi.create(reference.requestKey, createBody, signal).catch((error: unknown) => error);
   assert.equal(await discardRefusedContinuousReference(refs, scope, reference, "create", refused), true);
   const reloaded = backendContinuousReferences(server, null);

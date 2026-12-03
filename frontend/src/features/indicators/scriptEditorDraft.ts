@@ -27,10 +27,12 @@ export function switchScriptEditorLanguage(
   return { initialSource: null, sources: { ...sources, [nextLanguage]: sources[nextLanguage] ?? nextStarter } };
 }
 
-function pineInputPrefix(source: string): string {
+/** The code up to the last input, and the exact text of every input: equal means equal input numbers. */
+function pineInputSignature(source: string): string {
   const code = source.replace(/\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g,
     (token) => token.replace(/[^\n]/g, " "));
   const calls = /(?<![\w.])input(?:\.\w+)?\s*\(/g;
+  const inputs: string[] = [];
   let end = 0;
   for (const call of code.matchAll(calls)) {
     let offset = call.index + call[0].length;
@@ -39,17 +41,18 @@ function pineInputPrefix(source: string): string {
       if (code[offset] === "(") depth += 1;
       if (code[offset] === ")") depth -= 1;
     }
+    inputs.push(source.slice(call.index, offset));
     const lineEnd = code.indexOf("\n", offset);
     end = Math.max(end, lineEnd < 0 ? code.length : lineEnd);
   }
-  return source.slice(0, end);
+  return inputs.length ? [code.slice(0, end).replace(/\s+/g, " ").trim(), ...inputs].join("\n") : "";
 }
 
 export function pineParamsForEditedSource(
   previous: string, source: string, params: IndicatorParams,
 ): IndicatorParams {
   if (previous === source) return params;
-  const prefix = pineInputPrefix(source);
-  if (prefix && prefix === pineInputPrefix(previous)) return params;
+  const signature = pineInputSignature(source);
+  if (signature && signature === pineInputSignature(previous)) return params;
   return Object.fromEntries(Object.entries(params).filter(([key]) => !/^\d+$/.test(key)));
 }
