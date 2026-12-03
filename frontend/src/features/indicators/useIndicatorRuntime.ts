@@ -526,9 +526,9 @@ function buildHostedCatchupSignature({
   return [exchange, marketType, symbol, interval, start, end, indicatorSig].join("::");
 }
 
-function latestLineTime(indicator: IndicatorDefinition): number | null {
+function latestLineTime(lines: readonly IndicatorLine[]): number | null {
   let latest: number | null = null;
-  for (const line of indicator?.lines || []) {
+  for (const line of lines) {
     for (const point of line?.data || []) {
       const time = normalizeRangeBoundary(point?.time);
       if (!time) continue;
@@ -549,7 +549,7 @@ function resolveMissingHostedRightRange(
 
   let start: number | null = null;
   for (const indicator of hostedIndicators) {
-    const lastIndicatorTime = latestLineTime(indicator);
+    const lastIndicatorTime = latestLineTime(indicator?.lines || []);
     if (!lastIndicatorTime) continue;
     const candidateStart = nextIndicatorBarTime(
       lastIndicatorTime,
@@ -1135,6 +1135,17 @@ export function useIndicatorRuntime(
     });
   }, [runtimeContextRef]);
 
+  // Values can wait in the queue as long as the chart is hidden; a result that arrives later wins.
+  const discardCoveredRealtimeValues = useCallback((
+    indicatorId: string,
+    range: IndicatorRange | null | undefined,
+    lines: IndicatorLine[],
+  ) => {
+    const start = range ? normalizeRangeBoundary(range.start) : null;
+    const end = range ? normalizeRangeBoundary(range.end) : latestLineTime(lines);
+    if (end !== null) realtimeIndicatorBatcherRef.current?.discard(indicatorId, start ?? 0, end);
+  }, []);
+
   const applyWsSnapshot = useCallback((indicatorId: string, payload: IndicatorSnapshotMessage) => {
     const currentIndicator = activeIndicatorsRef.current.find(item => item.id === indicatorId);
     if (!currentIndicator) return;
@@ -1154,6 +1165,7 @@ export function useIndicatorRuntime(
     const dataRevision = normalizeIndicatorRevision(payload);
     if (dataRevision) seriesRevisionRef.current = dataRevision;
     if (!error) {
+      discardCoveredRealtimeValues(indicatorId, payload.range, normalized.lines);
       indicatorResults.snapshot(
         indicator,
         getIndicatorCacheContext(),
@@ -1198,6 +1210,7 @@ export function useIndicatorRuntime(
     calculationKey,
     calculationSessions,
     ownedCalculation,
+    discardCoveredRealtimeValues,
     getIndicatorCacheContext,
     reapplyProvisionalIndicatorPreview,
     indicatorResults,
@@ -1214,6 +1227,7 @@ export function useIndicatorRuntime(
     const dataRevision = normalizeIndicatorRevision(payload);
     if (dataRevision) seriesRevisionRef.current = dataRevision;
     if (payload?.ok !== false) {
+      discardCoveredRealtimeValues(indicatorId, payload.range, normalized.lines);
       indicatorResults.patch(indicator, getIndicatorCacheContext(), normalized, {
         range: payload?.range,
         revision: dataRevision,
@@ -1255,6 +1269,7 @@ export function useIndicatorRuntime(
     calculationKey,
     calculationSessions,
     ownedCalculation,
+    discardCoveredRealtimeValues,
     getIndicatorCacheContext,
     markHostedSubscriptionReady,
     reapplyProvisionalIndicatorPreview,
@@ -1281,6 +1296,7 @@ export function useIndicatorRuntime(
     if (dataRevision) seriesRevisionRef.current = dataRevision;
     const resolvedEmpty = isResolvedIndicatorRangeEmpty(payload);
     if (payload?.ok !== false || resolvedEmpty) {
+      discardCoveredRealtimeValues(indicatorId, range, normalized.lines);
       indicatorResults.replaceRange(indicator, getIndicatorCacheContext(), normalized, range, {
         revision: dataRevision,
         ...(payload.seed !== undefined ? { seed: payload.seed } : {}),
@@ -1317,6 +1333,7 @@ export function useIndicatorRuntime(
     calculationKey,
     calculationSessions,
     ownedCalculation,
+    discardCoveredRealtimeValues,
     getIndicatorCacheContext,
     reapplyProvisionalIndicatorPreview,
     indicatorResults,

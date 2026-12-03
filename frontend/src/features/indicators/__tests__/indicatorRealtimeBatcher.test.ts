@@ -246,6 +246,22 @@ test("one deferred frame delivers closed and forming indicator values after rest
   assert.deepEqual(batches[1], [update(300, 6)]);
 });
 
+test("a result that covers queued values removes them before the chart is shown again", () => {
+  const frame = manualScheduler();
+  const batches: Array<readonly IndicatorRealtimeValueUpdate[]> = [];
+  const batcher = createIndicatorRealtimeValueBatcher({
+    scheduler: frame.scheduler,
+    onFlush: (updates) => batches.push(updates),
+  });
+  batcher.enqueue(update(100, 1, true));
+  batcher.enqueue(update(200, 2, true));
+  batcher.enqueue(update(300, 3, true));
+  batcher.enqueue(update(200, 4, true, "other"));
+  batcher.discard("vol", 100, 200);
+  frame.flush();
+  assert.deepEqual(batches, [[update(300, 3, true), update(200, 4, true, "other")]]);
+});
+
 test("clearing or disposing cancels a frame first requested while hidden", () => {
   for (const action of ["clear", "dispose"] as const) {
     const frame = manualScheduler();
