@@ -108,6 +108,7 @@ class _Preparation:
         if row["phase"]=="REQUESTED":
             point=self.source.register(row["run_id"],from_ms=row["from_ms"])
             row=journal.register_watch(self.key,revision=row["revision"],receipt=point.to_dict())
+            if row["phase"]=="READY" and self.look_again():return False
         try:
             if stream_unavailable or any(start<=row["cutoff_ms"] and end>=row["from_ms"] for start,end in gaps):
                 raise BacktestError("CONTINUOUS_SOURCE_GAP","Wait for Manager source continuity")
@@ -118,10 +119,7 @@ class _Preparation:
                 self.owner.inputs.check_published(row["dataset_id"])
                 row=journal.freeze_input(self.key,revision=row["revision"],
                     descriptor=frozen.descriptor,proof=frozen.proof.to_dict())
-                if self.owner.waits.serves(self.definition):
-                    # Its model may have left meanwhile: look again before the first call.
-                    self.owner.loop.call_soon_threadsafe(self.wake.set)
-                    return False
+                if self.look_again():return False
             if self.stopping:raise ContinuousExecutionStopping()
             if row["phase"]!="READY":return row["phase"]=="COMMITTED"
             context=journal.creation_context(self.key)
@@ -178,10 +176,16 @@ class _Preparation:
             self.demand_attempted=False
         self.cleaned=True
 
+    def look_again(self):
+        """An external model may have left while its input was completed: look again before its first call."""
+        if not self.owner.waits.serves(self.definition):return False
+        self.owner.loop.call_soon_threadsafe(self.wake.set)
+        return True
+
     async def model_gone(self):
         """The model program left while the history was completed: wait again, its input stays."""
         if not self.owner.waits.serves(self.definition):return False
-        row=await run_storage(self.owner.store.creations.describe,self.key)
+        row=await _patient_storage(partial(self.owner.store.creations.describe,self.key))
         return row["phase"] in {"REQUESTED","WATCHED","READY"} and await self.owner._held(row)
 
     async def serve(self):
@@ -406,12 +410,13 @@ class ContinuousStrategyController:
                 break
             try:
                 if await self._held(row):return
-                if self.jobs or self.actions or self.repairs.busy:
-                    if not self.actions:
-                        await run_storage(partial(journal.wait_preparation,key,revision=row["revision"],code=NO_FREE_SLOT))
+                self.waits.wait_for_slot(key)  # Before the check: a slot freed after it still wakes.
+                if self.jobs or self.repairs.busy:
+                    await run_storage(partial(journal.wait_preparation,key,revision=row["revision"],code=NO_FREE_SLOT))
+                    return
+                if self.actions:
                     await asyncio.sleep(.25)
                     continue
-                self.waits.wait_for_slot(key)  # Before the check: a slot freed after it still wakes.
                 await self.control(key,"resume",revision=row["revision"])
                 return
             except BacktestError as failure:

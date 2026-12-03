@@ -647,6 +647,46 @@ def test_a_model_that_leaves_while_the_history_is_frozen_is_waited_for_again(pro
     run(scenario)
 
 
+def test_a_preparation_behind_another_one_waits_without_asking_again(profile, monkeypatch):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            with profile.model(start):
+                row = await prepared_request(profile, start, monkeypatch)
+        async with profile.start(on=True) as start:
+            start.owner.jobs["other"] = other_preparation()
+            asked, original = [], start.owner.runtime.provider_factory.waiting
+            with profile.model(start):
+                await preparation(start.store, lambda row: waiting_code(row) == NO_FREE_SLOT)
+                monkeypatch.setattr(start.owner.runtime.provider_factory, "waiting",
+                                    lambda definition: asked.append(1) or original(definition))
+                await asyncio.sleep(0.7)
+                assert not asked and not start.owner.waits.tasks
+                start.owner.jobs.pop("other")
+                start.owner.runtime.slot_freed()
+                await settled(start.store, row["run_id"], lambda row: row["phase"] == "LIVE")
+    run(scenario)
+
+
+def test_a_live_only_run_looks_at_its_model_after_its_source_is_registered(profile, monkeypatch):
+    async def scenario():
+        async with profile.start(on=True, restore=False) as start:
+            from app.backtest.continuous_bar_source import ContinuousMarketBarSource
+            ready, register = start.control.store.ready, ContinuousMarketBarSource.register
+
+            def leaves(self, *args, **options):
+                monkeypatch.setattr(start.control.store, "ready", lambda *_args, **_options: False)
+                return register(self, *args, **options)
+            monkeypatch.setattr(ContinuousMarketBarSource, "register", leaves)
+            with profile.model(start):
+                await profile.create(start, mode="LIVE_ONLY", live=False)
+                row = await preparation(start.store, lambda row: waiting_code(row) == MODEL_NOT_CONNECTED)
+                monkeypatch.setattr(ContinuousMarketBarSource, "register", register)
+                monkeypatch.setattr(start.control.store, "ready", ready)
+                start.owner.waits.wake("request")
+                await settled(start.store, row["run_id"], lambda row: row["phase"] == "LIVE")
+    run(scenario)
+
+
 def test_a_restored_preparation_over_the_limit_waits_for_a_slot(profile, monkeypatch):
     async def scenario():
         async with profile.start(on=True, restore=False, capacity=1) as start:
@@ -933,6 +973,7 @@ def test_a_preparation_whose_model_connects_while_another_is_prepared_says_what_
                 paused = start.store.creations.describe("request")
                 assert (paused["phase"], paused["error"]) == ("PAUSED", None)
                 start.owner.jobs.pop("other")
+                start.owner.runtime.slot_freed()
                 await asyncio.sleep(0.6)
                 assert start.store.creations.describe("request") == paused and not start.owner.waits.tasks
                 await control(start, "resume")
