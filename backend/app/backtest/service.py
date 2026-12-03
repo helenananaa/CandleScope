@@ -1578,33 +1578,10 @@ class BacktestService:
         )
         return self.get_run(run_id)
 
-    def recover_expired_leases(self, *, now_ms: int) -> list[str]:
-        expired = self.repository.expire_leases(now_ms)
-        for run_id in expired:
-            record = self.repository.get_run_by_id(run_id)
-            if record is None:
-                continue
-            state = RunState(record["state"])
-            if state in {
-                RunState.QUEUED,
-                RunState.PREPARING,
-                RunState.RUNNING,
-                RunState.COMPLETING,
-            }:
-                recovered = self.repository.compare_and_set_run_state(
-                    run_id,
-                    expected_state=state.value,
-                    expected_generation=int(record["generation"]),
-                    state=RunState.QUEUED.value,
-                    updated_at_ms=now_ms,
-                    generation=int(record["generation"]) + 1,
-                )
-                if recovered:
-                    self._audit(
-                        run_id,
-                        "lease_expired",
-                        {"generation": record["generation"]},
-                    )
+    def recover_expired_leases(self, *, now_ms: int, recover_orphans: bool = False) -> list[str]:
+        expired, recovered = self.repository.recover_expired_leases(now_ms, recover_orphans=recover_orphans)
+        for run_id, generation in recovered:
+            self._audit(run_id, "lease_expired", {"generation": generation})
         return expired
 
     def requeue_interrupted_run(
@@ -2611,6 +2588,12 @@ class BacktestService:
         identity: Mapping[str, Any],
     ) -> None:
         existing = self.repository.get_oos_report(study_id)
+        if existing is not None:
+            report = json.loads(existing["report_json"])
+            if (not verify_oos_report(report) or existing["report_hash"] != report["hashes"]["report"]
+                    or report["studyIdentityHash"] != "sha256:" + sha256_hex(identity)):
+                raise BacktestError("HASH_MISMATCH", "stored OOS report changed")
+            return
         fold_inputs: list[dict[str, Any]] = []
         for fold in self.repository.list_study_folds(study_id):
             test_run_id = str(fold.get("test_run_id") or "")
@@ -2636,10 +2619,6 @@ class BacktestService:
         )
         if not verify_oos_report(report):
             raise BacktestError("HASH_MISMATCH", "OOS report hash failed self-check")
-        if existing is not None:
-            if existing["report_hash"] != report["hashes"]["report"]:
-                raise BacktestError("HASH_MISMATCH", "stored OOS report changed")
-            return
         self.repository.save_oos_report(
             study_id,
             report_schema=OOS_REPORT_SCHEMA,

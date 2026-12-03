@@ -736,18 +736,19 @@ class BacktestWorker:
             enforce_registered_revisions=True,
         )
         try:
-            service.recover_expired_leases(now_ms=_now_ms())
+            service.recover_expired_leases(now_ms=_now_ms(), recover_orphans=True)
             # Default-off profiles without external jobs keep the original
             # claim path; no repeated external JSON/status query while idle.
             external_queue_guard = self.settings.external_provider_enabled or bool(service.repository.queued_provider_connections())
-            next_study_reconcile = 0.0
+            next_reconcile = 0.0
             while not self._stop.is_set():
                 try:
                     now = time.monotonic()
-                    if slot == 0 and now >= next_study_reconcile:
+                    if now >= next_reconcile:
                         service.recover_expired_leases(now_ms=_now_ms())
-                        self._reconcile_studies(service)
-                        next_study_reconcile = now + 1.0
+                        if slot == 0:
+                            self._reconcile_studies(service)
+                        next_reconcile = now + 1.0
                     record = service.repository.claim_next_queued(
                         owner=owner,
                         now_ms=_now_ms(),

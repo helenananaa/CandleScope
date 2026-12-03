@@ -112,6 +112,22 @@ def test_shares_bought_today_sell_from_the_next_trading_day() -> None:
     assert not engine.rejected
 
 
+def test_a_share_bracket_with_pending_buy_still_observes_lots_and_t_plus_one():
+    from dataclasses import replace
+
+    engine = _kernel()
+    events = (_bar(1, "2024-03-01"), _bar(2, "2024-03-04"),
+              _bar(3, "2024-03-04", "9", hour=4), _bar(4, "2024-03-05", "9"), _bar(5, "2024-03-06", "9"))
+    events = (*events[:3], replace(events[3], payload={**events[3].payload, "volume": "99"}), events[4])
+    bracket = [_market("BUY", "100"),
+               {"side": "SELL", "qty": "100", "type": "STOP", "stop_price": "9", "reduce_only": True}]
+    engine.run(events, lambda _, event: bracket if event.sequence == 1 else [])
+    assert not engine.rejected
+    assert [(fill.side, fill.sequence, fill.qty) for fill in engine.fills] == [
+        ("BUY", 2, D(100)), ("SELL", 5, D(100)),
+    ]
+
+
 def test_earlier_shares_stay_sellable_on_a_day_with_a_new_buy() -> None:
     engine = _kernel()
     events = (_bar(1, "2024-03-01"), _bar(2, "2024-03-04"), _bar(3, "2024-03-05"),
