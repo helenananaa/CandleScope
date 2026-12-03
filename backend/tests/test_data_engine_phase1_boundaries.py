@@ -849,6 +849,30 @@ def test_data_manager_release_follows_the_recorded_claims_not_the_rules_of_today
     asyncio.run(_run())
 
 
+def test_data_manager_release_clears_the_intents_of_a_force_stopped_base(monkeypatch) -> None:
+    async def _run() -> None:
+        dm = DataManager()
+        request = dict(exchange="okx", market_type="spot")
+        base = dm.stream_policy.plan("BTC-USDT", "45m", **request).prerequisite_streams[0]
+
+        async def _ensure_stream(symbol, interval, **kwargs):
+            return StreamInfo(key=SeriesKey(symbol, interval, **kwargs), status=StreamStatus.ACTIVE)
+
+        async def _done(*args, **kwargs) -> None:
+            return None
+
+        monkeypatch.setattr(dm.coordinator, "ensure_stream", _ensure_stream)
+        monkeypatch.setattr(dm.coordinator, "stop_stream", _done)
+        monkeypatch.setattr(dm.warm_start, "seed_if_needed", _done)
+        await dm.ensure_stream("BTC-USDT", "45m", consumer_id="test:owner", **request)
+        await dm.stop_stream(base.symbol, base.interval, **request)
+        await dm.release_stream("BTC-USDT", "45m", consumer_id="test:owner", **request)
+        assert dm._stream_leases == {}
+        assert dm.storage_intents.snapshot()["intent_count"] == 0
+
+    asyncio.run(_run())
+
+
 @pytest.mark.parametrize("interval,width_ms", [("1s", 1000), ("1m", 60_000)])
 def test_data_manager_stream_leases_reuse_upstream_until_last_consumer(interval, width_ms) -> None:
     async def _run() -> None:

@@ -2603,10 +2603,15 @@ class DataManager(DataManagerCore):
         market has no plan, or the market's rules may have changed since.
         """
         claim = (consumer_id, requested)
-        held = (key for key, lease in self._stream_leases.items() if claim in lease.claims)
         # The requested series stops before the streams it was built from.
+        keys = [requested]
+        keys.extend(key for key, lease in self._stream_leases.items() if claim in lease.claims)
+        # A forced stop drops the lease of a series but not its storage intent.
+        keys.extend(self.storage_intents.keys_for(
+            self._stream_storage_intent_source(consumer_id, requested),
+        ))
         return self._detach_stream_protection(
-            tuple(dict.fromkeys((requested, *held))), consumer_id=consumer_id,
+            tuple(dict.fromkeys(keys)), consumer_id=consumer_id,
         )
 
     def _register_stream_leases(
