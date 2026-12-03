@@ -2590,7 +2590,8 @@ class BacktestService:
         existing = self.repository.get_oos_report(study_id)
         if existing is not None:
             report = json.loads(existing["report_json"])
-            if not verify_oos_report(report) or existing["report_hash"] != report["hashes"]["report"]:
+            if (not verify_oos_report(report) or existing["report_hash"] != report["hashes"]["report"]
+                    or report["studyIdentityHash"] != "sha256:" + sha256_hex(identity)):
                 raise BacktestError("HASH_MISMATCH", "stored OOS report changed")
             return
         fold_inputs: list[dict[str, Any]] = []

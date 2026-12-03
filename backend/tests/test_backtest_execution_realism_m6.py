@@ -160,6 +160,17 @@ def test_gtc_tape_stop_keeps_its_trigger_across_prints_and_checkpoint(side, trig
     assert resumed.run(events[2:], strategy) == full
 
 
+def test_tape_stop_limit_remembers_trigger_when_an_earlier_order_uses_all_print_capacity():
+    events = (_trade(1), _trade(2, qty="1"), _trade(3))
+    events = (events[0], replace(events[1], payload={**events[1].payload, "price": "110"}),
+              replace(events[2], payload={**events[2].payload, "price": "99"}))
+    orders = [{"side": "BUY", "type": "MARKET", "qty": "1"},
+              {"side": "BUY", "type": "STOP_LIMIT", "qty": "1", "stop_price": "105", "limit_price": "100"}]
+    result = _trade_v2(participation_rate="1").run(events, lambda _, event: orders if event.sequence == 1 else [])
+    assert [(fill["sequence"], fill["order_id"], fill["price"]) for fill in result.fills] == [
+        (2, "ord-1", Decimal("110")), (3, "ord-2", Decimal("100"))]
+
+
 def test_ioc_expires_remainder_after_first_eligible_event() -> None:
     result = _trade_v2().run(
         (_trade(1), _trade(2), _trade(3)),

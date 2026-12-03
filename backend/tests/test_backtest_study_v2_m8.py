@@ -560,8 +560,11 @@ def test_v2_state_machine_recovers_without_duplicate_test_run(tmp_path: Path, mo
         pytest.fail("a sealed OOS report should not be rebuilt")
 
     monkeypatch.setattr("app.backtest.service.build_oos_report", unexpected_rebuild)
-    restarted._seal_study_v2_oos(study_id, config={"seed": 9}, identity=_identity())
+    identity = json.loads(frozen["report_json"])["studyIdentity"]
+    restarted._seal_study_v2_oos(study_id, config={"seed": 9}, identity=identity)
     assert restarted.repository.get_oos_report(study_id) == frozen
+    with pytest.raises(BacktestError, match="stored OOS report changed"):
+        restarted._seal_study_v2_oos(study_id, config={"seed": 9}, identity={**identity, "seed": 8})
     restarted.shutdown()
 
 

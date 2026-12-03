@@ -1067,7 +1067,7 @@ class BacktestRepository:
             if recover_orphans:
                 expired.extend(connection.execute(
                     """SELECT run_id, state, generation, NULL AS lease_generation FROM backtest_runs
-                       WHERE state = 'RUNNING' AND NOT EXISTS (
+                       WHERE state IN ('PREPARING', 'RUNNING', 'COMPLETING') AND NOT EXISTS (
                            SELECT 1 FROM backtest_job_leases WHERE run_id = backtest_runs.run_id
                        )""",
                 ).fetchall())

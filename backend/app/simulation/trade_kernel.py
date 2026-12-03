@@ -837,7 +837,8 @@ class TradeSimulationKernel:
             if order.status not in {"OPEN", "PARTIAL"}:
                 continue
             # A trigger belongs to the print even when earlier orders took all its capacity.
-            if (realism and order.type == "STOP" and self._order_tif.get(order.order_id) == "GTC"
+            if (realism and (order.type == "STOP" or (order.type == "STOP_LIMIT" and remaining <= 0))
+                    and self._order_tif.get(order.order_id) == "GTC"
                     and not order.activated and _print_triggers_stop(order, price)):
                 order.activated = True
             if remaining <= 0:

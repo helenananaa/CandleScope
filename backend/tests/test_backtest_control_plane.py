@@ -107,7 +107,8 @@ def test_expired_lease_returns_running_run_to_queue(tmp_path: Path) -> None:
     service.shutdown()
 
 
-def test_worker_startup_recovers_orphan_without_claiming_live_run(tmp_path, monkeypatch):
+@pytest.mark.parametrize("state", ["PREPARING", "RUNNING", "COMPLETING"])
+def test_worker_startup_recovers_orphan_without_claiming_live_run(tmp_path, monkeypatch, state):
     from app.backtest.runtime import BacktestRuntime, BacktestWorker, _now_ms
 
     settings = _settings(tmp_path, BACKTEST_MAX_ACTIVE_RUNS="2")
@@ -117,7 +118,7 @@ def test_worker_startup_recovers_orphan_without_claiming_live_run(tmp_path, monk
     orphan = api.create_run(_payload(), idempotency_key="orphan", now_ms=3)["run_id"]
     assert other.repository.claim_next_queued(owner="live-worker", now_ms=_now_ms(), lease_ms=60_000)["run_id"] == live
     for run_id in (live, orphan):
-        api.repository.update_run_state(run_id, state="RUNNING", updated_at_ms=4)
+        api.repository.update_run_state(run_id, state=state, updated_at_ms=4)
 
     claimed = threading.Event()
     release = threading.Event()
@@ -134,7 +135,7 @@ def test_worker_startup_recovers_orphan_without_claiming_live_run(tmp_path, monk
     try:
         assert claimed.wait(3)
         assert claims == [(orphan, 2)]
-        assert api.get_run(live)["state"] == "RUNNING"
+        assert api.get_run(live)["state"] == state
         assert api.get_run(live)["generation"] == 1
         assert other.repository.renew_lease(live, owner="live-worker", generation=1, expires_at_ms=_now_ms() + 60_000)
     finally:

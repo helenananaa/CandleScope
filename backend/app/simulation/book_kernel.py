@@ -167,7 +167,7 @@ class BookAssistedKernel(TradeSimulationKernel):
                 continue
             if order.status not in {"OPEN", "PARTIAL"}:
                 continue
-            if (order.type == "STOP" or (remaining > 0 and order.type == "STOP_LIMIT")) and _print_triggers_stop(order, print_price):
+            if order.type in {"STOP", "STOP_LIMIT"} and _print_triggers_stop(order, print_price):
                 order.activated = True
             if remaining <= 0:
                 continue
