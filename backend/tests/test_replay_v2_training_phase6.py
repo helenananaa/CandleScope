@@ -1501,6 +1501,105 @@ async def _risk_service(
     return service
 
 
+@pytest.mark.parametrize(
+    ("secondary_side", "crash_price", "breached"),
+    [("BUY", "23", False), ("SELL", "53", True)],
+    ids=("warm-profit", "warm-loss"),
+)
+async def test_cross_liquidation_counts_closed_warm_track_cash(
+    tmp_path, monkeypatch, secondary_side, crash_price, breached
+) -> None:
+    from app.replay.training.persistence.liquidation import liquidation_risk_state
+    from app.replay.training.tape_phases import TapeRiskBoundary, require_safe_prices
+
+    prices = ["100", "101", "102", "103", "104", "125", crash_price] + [crash_price] * 13
+    service = await _risk_service(
+        tmp_path / "warm-cash.db", symbols=("BTCUSDT", "ETHUSDT"), bar_prices=prices,
+    )
+    try:
+        created = await service.training.create_run(
+            _sandbox_request(await _request(service), initial_equity="100")
+        )
+        run = created["run"]["run_id"]
+        primary = session = created["run"]["adapter_session_id"]
+
+        async def send(cid, kind, payload):
+            return await _send(
+                service, run_id=run, session_id=session, command_id=cid,
+                command_type=kind, payload=payload,
+            )
+
+        await _acquire(service, run_id=run, selected_session_id=primary, command_id="acquire")
+        await _add_track(service, run_id=run, selected_session_id=primary,
+                         symbol="ETHUSDT", tier="WARM", command_id="add-eth")
+        selected = await send(
+            "select-eth", ReplayV2CommandType.SELECT_TRACK,
+            {"track_id": "track-2", "expected_viewer_revision": 0},
+        )
+        session = selected["session_id"]
+        await send(
+            "open-eth", ReplayV2CommandType.EXECUTE_POSITION_INTENT,
+            {"intent": "OPEN", "side": secondary_side, "quantity": "2", "leverage": "3"},
+        )
+        await send("move-eth", ReplayV2CommandType.STEP_BASE, {"count": 2})
+        await send("close-eth", ReplayV2CommandType.CLOSE_POSITION, {"quantity": None})
+        await send(
+            "select-btc", ReplayV2CommandType.SELECT_TRACK,
+            {"track_id": "track-1", "expected_viewer_revision": 1},
+        )
+        session = primary
+        await send(
+            "open-btc", ReplayV2CommandType.EXECUTE_POSITION_INTENT,
+            {"intent": "OPEN", "side": "BUY", "quantity": "1", "leverage": "3"},
+        )
+        projection = await service.training.get_market_tracks(run)
+        assert projection["tracks"][1]["subscription_tier"] == "WARM"
+
+        def envelope(connection):
+            try:
+                require_safe_prices(
+                    service.training.store, connection, run,
+                    {"track-1": [str(Decimal(crash_price) + Decimal("0.5"))]},
+                )
+            except TapeRiskBoundary:
+                return False
+            return True
+
+        fast_safe = await service.store.run_extension_read(envelope)
+        assert fast_safe is not breached
+
+        async def defer(*args, **kwargs):
+            pass
+
+        with monkeypatch.context() as deferred:
+            deferred.setattr(service.training._ordered_playback, "_reconcile_liquidations", defer)
+            await send("drop-btc", ReplayV2CommandType.STEP_BASE, {"count": 1})
+        portfolio = (await service.training.get_market_tracks(run))["portfolio"]
+        cases = await service.training.store.pending_liquidations(run)
+        assert bool(cases) is not fast_safe
+        equity = await service.store.run_extension_read(
+            lambda c: c.execute(
+                "SELECT current_equity FROM replay_training_run WHERE run_id=?", (run,)
+            ).fetchone()[0]
+        )
+        assert equity == portfolio["equity"]
+        risk = await service.store.run_extension_read(
+            lambda c: liquidation_risk_state(c, run_id=run)
+        )
+        assert risk["equity"] == Decimal(equity)
+        assert risk["breached"] is breached
+        if breached:
+            assert cases[0]["account_equity_before"] == equity
+            await service.training._ordered_playback._reconcile_liquidations(
+                run_id=run, client_instance_id="phase5-browser", command_id="settle-drop",
+            )
+            final = (await service.training.get_market_tracks(run))["portfolio"]
+            assert final["liquidations"][0]["state"] == "COMPLETED"
+            assert final["positions"] == []
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
 async def test_simulated_liquidation_closes_normally_and_stays_distinct(
     tmp_path: Path,
 ) -> None:

@@ -261,7 +261,7 @@ class TrainingReviewService:
 
     async def training_results(self, run_id: str, *, limit: int) -> dict[str, object]:
         normalized = service_validation_ops.identifier(run_id, field_name="run_id")
-        projection = await self.store.training_results(normalized, limit=limit)
+        projection, single_market = await self.store.training_results(normalized, limit=limit)
         binding = await self.store.run_binding(normalized)
         broker_report = await self.replay_service.report(
             str(binding["adapter_session_id"])
@@ -270,27 +270,27 @@ class TrainingReviewService:
             broker_report.get("report"),
             field_name="broker report",
         )
-        summary = service_validation_ops._stored_mapping(
+        summary = dict(service_validation_ops._stored_mapping(
             projection.get("summary"),
             field_name="training-results summary",
-        )
-        realized_pnl = Decimal(str(report.get("realized_pnl", "0")))
-        fees_paid = Decimal(str(report.get("fees_paid", "0")))
+        ))
+        # One market's drawdown says nothing about a portfolio's.
+        summary["max_drawdown"] = report.get("max_drawdown", "0") if single_market else None
+        if "fees_paid" not in summary:
+            realized_pnl = Decimal(str(report.get("realized_pnl", "0")))
+            fees_paid = Decimal(str(report.get("fees_paid", "0")))
+            summary.update(
+                profit_factor=report.get("profit_factor"),
+                fees_paid=decimal_to_string(
+                    fees_paid, field_name="training results fees paid",
+                ),
+                net_realized_pnl=decimal_to_string(
+                    realized_pnl - fees_paid, field_name="training results net realized pnl",
+                ),
+            )
         return {
             **projection,
-            "summary": {
-                **dict(summary),
-                "max_drawdown": report.get("max_drawdown", "0"),
-                "profit_factor": report.get("profit_factor"),
-                "fees_paid": decimal_to_string(
-                    fees_paid,
-                    field_name="training results fees paid",
-                ),
-                "net_realized_pnl": decimal_to_string(
-                    realized_pnl - fees_paid,
-                    field_name="training results net realized pnl",
-                ),
-            },
+            "summary": summary,
             "data_fidelity": broker_report.get("data_fidelity"),
             "execution_fidelity": broker_report.get("execution_fidelity"),
         }

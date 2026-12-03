@@ -554,6 +554,7 @@ class TrainingMarketRepository:
             account = connection.execute(
                 """
                 SELECT account.*, run.settlement_asset, run.integrity_mode,
+                       run.position_mode,
                        run.adapter_session_id, run.time_disclosure_policy,
                        run.active_rule_revision,
                        COALESCE(integrity.revealed, 0) AS revealed,
@@ -671,10 +672,10 @@ class TrainingMarketRepository:
                 old_policy = connection.execute(
                     """
                     SELECT * FROM replay_training_fee_policy
-                    WHERE run_id = ?
+                    WHERE run_id = ? AND effective_virtual_time_ms <= ?
                     ORDER BY effective_virtual_time_ms DESC, revision DESC LIMIT 1
                     """,
-                    (run_id,),
+                    (run_id, virtual_time_ms),
                 ).fetchone()
                 if old_policy is None:
                     raise TypeError("active fee policy is missing")
@@ -702,6 +703,23 @@ class TrainingMarketRepository:
                     "taker_fee_bps": str(payload["taker_fee_bps"]),
                     "fidelity": CONFIGURED_FEE_FIDELITY,
                 }
+                if account["position_mode"] == "HEDGE":
+                    # Fee changes saved before 1.1 have no extension of their own.
+                    hedge_terms = connection.execute(
+                        """
+                        SELECT extension.account_tier, extension.liquidation_fee_bps
+                        FROM replay_training_fee_policy_extension AS extension
+                        JOIN replay_training_fee_policy AS policy USING (run_id, revision)
+                        WHERE run_id = ? AND policy.effective_virtual_time_ms <= ?
+                        ORDER BY policy.effective_virtual_time_ms DESC, revision DESC LIMIT 1
+                        """,
+                        (run_id, virtual_time_ms),
+                    ).fetchone()
+                    policy.update(
+                        policy_version="RUN_CONFIGURED_FEE_V1",
+                        account_tier=hedge_terms["account_tier"],
+                        liquidation_fee_bps=hedge_terms["liquidation_fee_bps"],
+                    )
                 policy_hash = canonical_sha256(policy)
                 connection.execute(
                     """
@@ -723,6 +741,32 @@ class TrainingMarketRepository:
                         now_ms,
                     ),
                 )
+                if account["position_mode"] == "HEDGE":
+                    extension = {
+                        "schema_version": "replay.training.fee-policy-extension.v1",
+                        "run_id": run_id,
+                        "revision": revision,
+                        "policy_version": policy["policy_version"],
+                        "account_tier": policy["account_tier"],
+                        "liquidation_fee_bps": policy["liquidation_fee_bps"],
+                        "source_kind": "CONFIGURED",
+                        "source_id": command_id,
+                        "source_event_sequence": 0,
+                    }
+                    connection.execute(
+                        """
+                        INSERT INTO replay_training_fee_policy_extension(
+                            run_id, revision, policy_version, account_tier,
+                            liquidation_fee_bps, source_kind, source_id,
+                            source_event_sequence, component_hash, created_at_ms
+                        ) VALUES (?, ?, ?, ?, ?, 'CONFIGURED', ?, 0, ?, ?)
+                        """,
+                        (
+                            run_id, revision, policy["policy_version"], policy["account_tier"],
+                            policy["liquidation_fee_bps"], command_id,
+                            canonical_sha256(extension), now_ms,
+                        ),
+                    )
                 new_value = {
                     "maker_fee_bps": str(payload["maker_fee_bps"]),
                     "taker_fee_bps": str(payload["taker_fee_bps"]),

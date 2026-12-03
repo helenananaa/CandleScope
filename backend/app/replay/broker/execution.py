@@ -30,7 +30,9 @@ from .models import (
     AGG_TRADE_TOUCH_OR_TAPE_HEDGE_MODEL_VERSION,
     AGG_TRADE_TOUCH_OR_TAPE_MODEL_VERSION,
     AGG_TRADE_TAPE_MODEL_VERSION,
+    BAR_TOUCH_OR_TAPE_HEDGE_LEGACY_MODEL_VERSION,
     BAR_TOUCH_OR_TAPE_HEDGE_MODEL_VERSION,
+    BAR_TOUCH_OR_TAPE_LEGACY_MODEL_VERSION,
     BAR_TOUCH_OR_TAPE_MODEL_VERSION,
     BROKER_MODEL_VERSION,
     PAPER_LINEAR_EXECUTION_MODE,
@@ -2580,7 +2582,11 @@ class ConservativeBarBroker:
                 if isinstance(self._bar_builder, TradeReplayBarBuilder)
                 else {
                     BROKER_MODEL_VERSION: PAPER_LINEAR_EXECUTION_MODE,
+                    BAR_TOUCH_OR_TAPE_LEGACY_MODEL_VERSION: TOUCH_OR_TAPE_EXECUTION_MODE,
                     BAR_TOUCH_OR_TAPE_MODEL_VERSION: TOUCH_OR_TAPE_EXECUTION_MODE,
+                    BAR_TOUCH_OR_TAPE_HEDGE_LEGACY_MODEL_VERSION: (
+                        TOUCH_OR_TAPE_EXECUTION_MODE
+                    ),
                     BAR_TOUCH_OR_TAPE_HEDGE_MODEL_VERSION: (
                         TOUCH_OR_TAPE_EXECUTION_MODE
                     ),
@@ -3248,11 +3254,17 @@ class ConservativeBarBroker:
             reason = FillReason.TAKE_PROFIT_TRIGGER
         if not touched:
             return None
-        conservative_reference = (
-            max(open_price, stop)
-            if order.side is OrderSide.BUY
-            else min(open_price, stop)
-        )
+        if reason is FillReason.TAKE_PROFIT_TRIGGER and self._model_version in {
+            BAR_TOUCH_OR_TAPE_MODEL_VERSION,
+            BAR_TOUCH_OR_TAPE_HEDGE_MODEL_VERSION,
+        }:
+            conservative_reference = stop
+        else:
+            conservative_reference = (
+                max(open_price, stop)
+                if order.side is OrderSide.BUY
+                else min(open_price, stop)
+            )
         return (
             adverse_market_price(
                 decimal_to_string(

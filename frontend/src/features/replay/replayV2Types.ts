@@ -979,7 +979,7 @@ export interface ReplayTrainingResultsResponse {
     readonly average_loss: string;
     readonly payoff_ratio: string | null;
     readonly profit_factor: string | null;
-    readonly max_drawdown: string;
+    readonly max_drawdown: string | null;
     readonly average_mae: string;
     readonly average_mfe: string;
     readonly average_r_multiple: string | null;
@@ -4153,10 +4153,9 @@ export function parseReplayTrainingResultsResponse(
     profit_factor: summary.profit_factor === null
       ? null
       : canonicalDecimal(summary.profit_factor, "training results.summary.profit_factor"),
-    max_drawdown: canonicalDecimal(
-      summary.max_drawdown,
-      "training results.summary.max_drawdown",
-    ),
+    max_drawdown: summary.max_drawdown === null
+      ? null
+      : canonicalDecimal(summary.max_drawdown, "training results.summary.max_drawdown"),
     average_mae: canonicalDecimal(summary.average_mae, "training results.summary.average_mae"),
     average_mfe: canonicalDecimal(summary.average_mfe, "training results.summary.average_mfe"),
     average_r_multiple: summary.average_r_multiple === null

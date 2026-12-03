@@ -5,13 +5,14 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Mapping, Sequence
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 from app.data_engine.interval_policy import parse_interval_ms
 from app.replay.broker.models import decimal_to_string
 from app.replay.canonical import canonical_json, canonical_sha256
 from app.replay.storage.sqlite_store import ReplaySQLiteStore
 
+from ..account import CONTRACT_ACCOUNT_MODEL
 from ..errors import TrainingRunError
 from ..prepared_display import uses_prepared_base_history
 from ..models import (
@@ -886,7 +887,9 @@ class TrainingRunRepository:
             "next_cursor": next_cursor,
         }
 
-    async def training_results(self, run_id: str, *, limit: int) -> dict[str, object]:
+    async def training_results(
+        self, run_id: str, *, limit: int
+    ) -> tuple[dict[str, object], bool]:
         if (
             isinstance(limit, bool)
             or not isinstance(limit, int)
@@ -905,13 +908,18 @@ class TrainingRunRepository:
             tuple[sqlite3.Row, ...],
             tuple[sqlite3.Row, ...],
             tuple[sqlite3.Row, ...],
+            Decimal | None,
+            Decimal | None,
         ]:
             run = connection.execute(
                 """
-                SELECT r.run_id, r.time_disclosure_policy,
-                       COALESCE(i.revealed, 0) AS revealed
+                SELECT r.run_id, r.time_disclosure_policy, a.account_model,
+                       COALESCE(i.revealed, 0) AS revealed,
+                       (SELECT COUNT(*) FROM replay_training_market_track AS track
+                        WHERE track.run_id = r.run_id) AS track_count
                 FROM replay_training_run AS r
                 LEFT JOIN replay_training_integrity AS i USING(run_id)
+                LEFT JOIN replay_training_contract_account AS a USING(run_id)
                 WHERE r.run_id = ?
                 """,
                 (run_id,),
@@ -966,10 +974,33 @@ class TrainingRunRepository:
                     (run_id,),
                 ).fetchall()
             )
-            return run, rows, plans, metrics
+            fees = realized = None
+            if run["account_model"] == CONTRACT_ACCOUNT_MODEL:
+                fees = sum(
+                    (Decimal(row["configured_fee"]) for row in connection.execute(
+                        "SELECT configured_fee FROM replay_training_contract_fill WHERE run_id=?",
+                        (run_id,),
+                    )),
+                    Decimal(0),
+                )
+                # A fork inherits the ledger and the fills, but no trade rows.
+                realized = sum(
+                    (Decimal(row["cash_delta"]) for row in connection.execute(
+                        "SELECT cash_delta FROM replay_training_contract_ledger "
+                        "WHERE run_id=? AND kind='BROKER_REALIZED_PNL'",
+                        (run_id,),
+                    )),
+                    Decimal(0),
+                )
+            return run, rows, plans, metrics, fees, realized
 
-        run, rows, plan_rows, metric_rows = await self.base_store.run_extension_read(
-            read
+        def read_snapshot(connection: sqlite3.Connection):
+            with connection:
+                connection.execute("BEGIN")
+                return read(connection)
+
+        run, rows, plan_rows, metric_rows, fees, realized = await self.base_store.run_extension_read(
+            read_snapshot
         )
         previous_plan_hash = "sha256:" + ("0" * 64)
         for expected_sequence, plan_row in enumerate(plan_rows, start=1):
@@ -1128,6 +1159,24 @@ class TrainingRunRepository:
         winners = [value for value in pnls if value > 0]
         losers = [value for value in pnls if value < 0]
         count = len(pnls)
+        contract_metrics = {}
+        if fees is not None:
+            with localcontext() as context:
+                context.prec = 60
+                profit_factor = (
+                    sum(winners, Decimal(0)) / -sum(losers, Decimal(0)) if losers else None
+                )
+            contract_metrics = {
+                "fees_paid": decimal_to_string(fees, field_name="training results fees paid"),
+                "net_realized_pnl": decimal_to_string(
+                    realized - fees, field_name="training results net realized pnl",
+                ),
+                "profit_factor": (
+                    None if profit_factor is None else decimal_to_string(
+                        profit_factor, field_name="training profit factor",
+                    )
+                ),
+            }
         average_win = (
             Decimal(0) if not winners else sum(winners, Decimal(0)) / len(winners)
         )
@@ -1155,6 +1204,7 @@ class TrainingRunRepository:
                     sum(pnls, Decimal(0)),
                     field_name="training gross realized pnl",
                 ),
+                **contract_metrics,
                 "average_win": decimal_to_string(average_win, field_name="average win"),
                 "average_loss": decimal_to_string(
                     average_loss,
@@ -1193,7 +1243,7 @@ class TrainingRunRepository:
             "items": items,
             "returned_count": len(items),
             "truncated": len(items) < len(metric_rows),
-        }
+        }, int(run["track_count"]) == 1
 
     async def deletion_target(self, run_id: str) -> tuple[str, tuple[str, ...]]:
         """Return the archive kind and replay sessions that a delete would remove."""

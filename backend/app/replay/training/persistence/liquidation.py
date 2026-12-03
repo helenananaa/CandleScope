@@ -126,6 +126,31 @@ def append_insurance_posting(
     return posting_hash
 
 
+def _track_equity_delta(track: sqlite3.Row, initial: Decimal) -> Decimal:
+    account = json.loads(str(track["account_json"]))
+    if account == {}:
+        return Decimal(0)
+    # Dormant markets keep their realized cash but contribute no mark value.
+    balance = "equity" if track["subscription_tier"] == "FULL" else "cash_balance"
+    return Decimal(str(account[balance])) - initial
+
+
+def _reserved_opening_margin(track: sqlite3.Row) -> Decimal:
+    orders = json.loads(str(track["open_orders_json"]))
+    if not isinstance(orders, list):
+        raise TypeError("liquidation open-order projection is invalid")
+    return sum(
+        (
+            Decimal(str(order.get("reserved_margin", "0")))
+            for order in orders
+            if isinstance(order, Mapping)
+            and order.get("status") in {"OPEN", "PARTIALLY_FILLED"}
+            and order.get("reduce_only") is not True
+        ),
+        Decimal(0),
+    )
+
+
 def liquidation_risk_state(
     connection: sqlite3.Connection,
     *,
@@ -150,9 +175,9 @@ def liquidation_risk_state(
             """
             SELECT track_id, stable_ordinal, account_json, open_orders_json,
                    position_json, virtual_time_ms, source_sequence, symbol,
-                   adapter_session_id
+                   adapter_session_id, subscription_tier
             FROM replay_training_market_track
-            WHERE run_id = ? AND subscription_tier = 'FULL'
+            WHERE run_id = ?
             ORDER BY stable_ordinal, track_id
             """,
             (run_id,),
@@ -161,22 +186,9 @@ def liquidation_risk_state(
     tracks = {str(row["track_id"]): row for row in track_rows}
     reserved = Decimal(0)
     for track in track_rows:
-        raw_account = json.loads(str(track["account_json"]))
-        if isinstance(raw_account, Mapping) and raw_account.get("equity") is not None:
-            equity += Decimal(str(raw_account["equity"])) - initial
-        raw_orders = json.loads(str(track["open_orders_json"]))
-        if not isinstance(raw_orders, list):
-            raise TypeError("liquidation open-order projection is invalid")
-        reserved += sum(
-            (
-                Decimal(str(order.get("reserved_margin", "0")))
-                for order in raw_orders
-                if isinstance(order, Mapping)
-                and order.get("status") in {"OPEN", "PARTIALLY_FILLED"}
-                and order.get("reduce_only") is not True
-            ),
-            Decimal(0),
-        )
+        equity += _track_equity_delta(track, initial)
+        if track["subscription_tier"] == "FULL":
+            reserved += _reserved_opening_margin(track)
     leg_rows = tuple(
         connection.execute(
             """
@@ -216,7 +228,11 @@ def liquidation_risk_state(
             )
         else:
             current_quantity = abs(Decimal(str(current_position.get("quantity", "0"))))
-        if quantity <= 0 or current_quantity <= 0:
+        if current_quantity <= 0:
+            continue
+        if track["subscription_tier"] != "FULL":
+            raise TypeError("liquidation leg lost its FULL market track")
+        if quantity <= 0:
             continue
         rule = InstrumentRule.from_mapping(json.loads(str(row["rule_json"])))
         initial_margin = Decimal(str(row["initial_margin"]))
@@ -1014,18 +1030,24 @@ def detect_contract_liquidations(
         raise TypeError("isolated margin allocation is invalid")
     if account["position_mode"] == "HEDGE" and account["margin_mode"] == "ISOLATED":
         isolated = isolated_wallet_ops.read(connection, run_id, initialize=True)
-    tracks = tuple(
+    track_rows = tuple(
         connection.execute(
             """
             SELECT * FROM replay_training_market_track
-            WHERE run_id = ? AND (subscription_tier = 'FULL' OR ?)
+            WHERE run_id = ?
             ORDER BY stable_ordinal, track_id
             """,
-            (run_id, include_dormant),
+            (run_id,),
         ).fetchall()
+    )
+    tracks = tuple(
+        row for row in track_rows
+        if row["subscription_tier"] == "FULL" or include_dormant
     )
     initial = Decimal(str(account["initial_equity"]))
     equity = initial + Decimal(str(account["overlay_cash"]))
+    for track in track_rows:
+        equity += _track_equity_delta(track, initial)
     positions: list[
         tuple[
             sqlite3.Row,
@@ -1049,10 +1071,7 @@ def detect_contract_liquidations(
     total_maintenance = Decimal(0)
     rules = load_track_rules(connection, run_id, effective=False, include_dormant=include_dormant)
     for track in tracks:
-        track_account = json.loads(str(track["account_json"]))
         position = json.loads(str(track["position_json"]))
-        if isinstance(track_account, dict) and "equity" in track_account:
-            equity += Decimal(str(track_account["equity"])) - initial
         if not isinstance(position, dict):
             continue
         legs: tuple[tuple[str | None, dict[str, object]], ...]
@@ -1112,7 +1131,13 @@ def detect_contract_liquidations(
 
     total_initial_margin = Decimal(0)
     total_unrealized = Decimal(0)
-    total_reserved_margin = Decimal(0)
+    total_reserved_margin = sum(
+        (
+            _reserved_opening_margin(track) for track in tracks
+            if track["subscription_tier"] == "FULL"
+        ),
+        Decimal(0),
+    )
     hedge_accounting_totals = (
         account_marks_ops.hedge_accounting_totals_by_leg(connection, run_id=run_id)
         if str(account["position_mode"]) == "HEDGE"
@@ -1179,7 +1204,6 @@ def detect_contract_liquidations(
             ),
             Decimal(0),
         )
-        total_reserved_margin += reserved_margin
         risk_tier, _active_tier = rule.active_maintenance_tier(
             notional,
             extend_last_tier=True,
