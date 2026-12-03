@@ -336,7 +336,22 @@ class ContinuousStrategyRuntime:
                 result["started"].append(row["id"])
             except BacktestError as failure:
                 result["not_admitted"][row["id"]]={"code":failure.code,"message":str(failure)[:256]}
+            except Exception as failure:
+                if self.closed:raise  # Shutdown stops streams too; the run keeps its phase for the next start.
+                result["not_admitted"][row["id"]]=await self._fail_restore(row,failure)
         return result
+
+    async def _fail_restore(self,row,failure):
+        """One run that can't start leaves the others; it stops visibly, and the user's retry continues it."""
+        self.record_failure(row["id"],failure)
+        error={"code":str(getattr(failure,"code","CONTINUOUS_START_FAILED"))[:64],"message":str(failure)[:256]}
+        try:
+            await run_storage(partial(self.store.stop,row["id"],generation=row["generation"],revision=row["revision"],
+                phase="FAILED",error=error))
+        except Exception:
+            # A newer commit, such as the user's own pause, already decided this run.
+            logger.exception("Could not record why a forward run was not restored")
+        return error
 
     async def cancel(self,run_id):
         """Explicit terminal stop preserves every committed financial result."""
