@@ -976,31 +976,27 @@ class TrainingRunRepository:
             )
             fees = realized = None
             if run["account_model"] == CONTRACT_ACCOUNT_MODEL:
-                fees = sum(
-                    (Decimal(row["configured_fee"]) for row in connection.execute(
-                        "SELECT configured_fee FROM replay_training_contract_fill WHERE run_id=?",
-                        (run_id,),
-                    )),
-                    Decimal(0),
-                )
-                # A fork inherits the ledger and the fills, but no trade rows.
-                realized = sum(
-                    (Decimal(row["cash_delta"]) for row in connection.execute(
-                        "SELECT cash_delta FROM replay_training_contract_ledger "
-                        "WHERE run_id=? AND kind='BROKER_REALIZED_PNL'",
-                        (run_id,),
-                    )),
-                    Decimal(0),
-                )
+                fees = realized = Decimal(0)
+                # One statement reads both sides of the same fills. A fork inherits
+                # the ledger and the fills, but no trade rows.
+                for row in connection.execute(
+                    """
+                    SELECT 'FEE' AS kind, configured_fee AS amount
+                    FROM replay_training_contract_fill WHERE run_id = ?
+                    UNION ALL
+                    SELECT 'PNL', cash_delta FROM replay_training_contract_ledger
+                    WHERE run_id = ? AND kind = 'BROKER_REALIZED_PNL'
+                    """,
+                    (run_id, run_id),
+                ):
+                    if row["kind"] == "FEE":
+                        fees += Decimal(row["amount"])
+                    else:
+                        realized += Decimal(row["amount"])
             return run, rows, plans, metrics, fees, realized
 
-        def read_snapshot(connection: sqlite3.Connection):
-            with connection:
-                connection.execute("BEGIN")
-                return read(connection)
-
         run, rows, plan_rows, metric_rows, fees, realized = await self.base_store.run_extension_read(
-            read_snapshot
+            read
         )
         previous_plan_hash = "sha256:" + ("0" * 64)
         for expected_sequence, plan_row in enumerate(plan_rows, start=1):

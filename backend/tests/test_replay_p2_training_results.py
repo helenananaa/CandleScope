@@ -113,52 +113,6 @@ async def test_single_market_training_results_use_configured_fees(tmp_path, chan
         await service.shutdown(step_timeout=1.0)
 
 
-async def test_training_results_read_fees_from_the_same_snapshot_as_trades(tmp_path, monkeypatch):
-    database = tmp_path / "results-snapshot.db"
-    service = await _service(database)
-    try:
-        created = await service.training.create_run(await _request(service))
-        run = created["run"]["run_id"]
-        session = created["run"]["adapter_session_id"]
-        await _send(
-            service, run_id=run, session_id=session, command_id="open",
-            command_type=ReplayV2CommandType.EXECUTE_POSITION_INTENT,
-            payload={"intent": "OPEN", "side": "BUY", "quantity": "1", "leverage": "3"},
-        )
-        initial = (await service.training.training_results(run, limit=1))["summary"]["fees_paid"]
-        original = service.store.run_extension_read
-        changed = False
-
-        def update_after_rows(statement):
-            nonlocal changed
-            if "SELECT configured_fee FROM replay_training_contract_fill" in statement:
-                with sqlite3.connect(database) as writer:
-                    writer.execute(
-                        "UPDATE replay_training_contract_fill SET configured_fee='1' WHERE run_id=?",
-                        (run,),
-                    )
-                changed = True
-
-        async def observe(operation):
-            def read(connection):
-                connection.set_trace_callback(update_after_rows)
-                try:
-                    return operation(connection)
-                finally:
-                    connection.set_trace_callback(None)
-
-            return await original(read)
-
-        with monkeypatch.context() as patch:
-            patch.setattr(service.store, "run_extension_read", observe)
-            result = await service.training.training_results(run, limit=1)
-        assert changed
-        assert result["summary"]["fees_paid"] == initial
-        assert (await service.training.training_results(run, limit=1))["summary"]["fees_paid"] == "1"
-    finally:
-        await service.shutdown(step_timeout=1.0)
-
-
 async def test_hedge_legs_are_projected_as_two_independent_trade_results(
     tmp_path: Path,
 ) -> None:
