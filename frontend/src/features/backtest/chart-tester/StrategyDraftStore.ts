@@ -340,6 +340,22 @@ export class StrategyDraftStore {
   }
 
   save(input: SaveStrategyDraftInput): Promise<StrategyDraftRecord> {
+    return this.write(input);
+  }
+
+  update(id: string, changes: Partial<Omit<SaveStrategyDraftInput, "id">>): Promise<StrategyDraftRecord> {
+    return this.write({ ...changes, id });
+  }
+
+  async waitForSave(id: string): Promise<StrategyDraftRecord | null> {
+    const pending = this.pending.get(id);
+    if (pending) return pending;
+    const view = this.snapshot(id);
+    if (view.error !== null) throw new Error(view.error);
+    return view.record;
+  }
+
+  private write(input: Pick<SaveStrategyDraftInput, "id"> & Partial<SaveStrategyDraftInput>): Promise<StrategyDraftRecord> {
     const previous = this.pending.get(input.id);
     const ready = previous
       ? previous.then(() => undefined, () => undefined)
@@ -348,13 +364,10 @@ export class StrategyDraftStore {
       const current = this.views.get(input.id)?.record ?? normalizeRecord(await this.adapter.load(input.id));
       const now = this.now();
       const candidate = normalizeRecord({
+        ...current,
+        ...input,
         schemaVersion: STRATEGY_DRAFT_SCHEMA_VERSION,
-        id: input.id,
         revision: (current?.revision ?? -1) + 1,
-        displayName: input.displayName,
-        language: input.language,
-        source: input.source,
-        cursor: input.cursor,
         createdAt: current?.createdAt ?? now,
         updatedAt: now,
       });

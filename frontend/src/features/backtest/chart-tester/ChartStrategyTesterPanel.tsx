@@ -40,7 +40,6 @@ import { StrategyParametersEditor } from "./StrategyParametersEditor.js";
 import { validStrategyRunSettings, type StrategyRunSettings } from "../../../shared/strategyRunSettings.js";
 import { useLocale } from "../../../i18n/useLocale.js";
 import {
-  pendingStrategyDraftSave,
   type StrategyDraftAutoSaveState,
   type StrategyDraftCursor,
   type StrategyDraftRecord,
@@ -48,6 +47,7 @@ import {
 } from "./StrategyDraftStore.js";
 import {
   openPythonStrategyDraft,
+  createChartStrategyDraftEditor,
   createChartStrategyDraftId,
   strategyDraftContentRevision,
 } from "./chartStrategyTesterDrafts.js";
@@ -426,7 +426,7 @@ export function CandleScopeStrategyTesterPanel({
   const forward = forwardSupport(activeDraft?.language, currentAttachment?.signalChart);
   const [source, setSource] = useState("");
   const [pythonApproval, setPythonApproval] = useState<string | null>(null);
-  const approvalKey = JSON.stringify([draft?.id, source]);
+  const approvalKey = JSON.stringify([activeDraft?.id, activeDraft?.language, source]);
   const pythonTrustedConfirmed = pythonApproval === approvalKey;
   const [cursor, setCursor] = useState<StrategyDraftCursor | null>(null);
   const [saveState, setSaveState] = useState<StrategyDraftAutoSaveState>("IDLE");
@@ -439,14 +439,17 @@ export function CandleScopeStrategyTesterPanel({
   const [retiredDrafts, setRetiredDrafts] = useState<RetiredStrategyDraft[]>([]);
   const [retiredDeleteFailed, setRetiredDeleteFailed] = useState(false);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
-  const pendingSaveRef = useRef<{
-    draft: StrategyDraftRecord | null;
-    source: string;
-    cursor: StrategyDraftCursor | null;
-  }>({ draft: null, source: "", cursor: null });
-  useLayoutEffect(() => {
-    pendingSaveRef.current = { draft: activeDraft, source, cursor };
-  }, [activeDraft, cursor, source]);
+  const editorRef = useRef<ReturnType<typeof createChartStrategyDraftEditor> | null>(null);
+  const failedCreation = useRef<StrategyDraftRecord | null>(null);
+  const editSource = useCallback((value: string) => {
+    if (!editorRef.current?.edit(value)) return;
+    setRunReady(false);
+    onSourceDirty();
+  }, [onSourceDirty]);
+  const moveCursor = useCallback((value: StrategyDraftCursor) => {
+    editorRef.current?.setCursor(value);
+    setCursor(value);
+  }, []);
 
   useEffect(() => () => resizeCleanupRef.current?.(), []);
   useEffect(() => {
@@ -458,60 +461,33 @@ export function CandleScopeStrategyTesterPanel({
     const timer = window.setTimeout(() => setActiveTab("overview"), 0);
     return () => window.clearTimeout(timer);
   }, [resultCacheKey]);
-  useEffect(() => {
-    const flushPending = () => {
-      const input = pendingStrategyDraftSave(pendingSaveRef.current);
-      if (!input) return;
-      void draftStore.save(input).catch(() => undefined);
-    };
-    window.addEventListener("beforeunload", flushPending);
-    return () => {
-      window.removeEventListener("beforeunload", flushPending);
-      flushPending();
-    };
-  }, [draftStore]);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     const draftId = currentAttachment?.strategyDraftId;
+    setPythonApproval(null);
     if (!draftId) return undefined;
-    let cancelled = false;
-    void draftStore.load(draftId).then((view) => {
-      if (cancelled || !view.record) return;
+    const unsaved = failedCreation.current?.id === draftId ? failedCreation.current : null;
+    if (unsaved) failedCreation.current = null;
+    const editor = createChartStrategyDraftEditor(draftStore, draftId, (view, text, position) => {
       setDraft(view.record);
-      setSource(view.record.source);
-      setCursor(view.record.cursor);
-      setIssues(diagnoseChartStrategyDraft(view.record.source));
+      setSource(text);
+      setCursor(position);
       setSaveState(view.saveState);
-    });
-    const unsubscribe = draftStore.subscribe((id, view) => {
-      if (id !== draftId || !view.record) return;
-      setDraft(view.record);
-      setSaveState(view.saveState);
-    });
+      const key = JSON.stringify([view.record?.id, view.record?.language, text]);
+      setPythonApproval((approval) => approval === key ? approval : null);
+    }, unsaved?.source);
+    editorRef.current = editor;
+    const flush = () => { void editor.flush()?.catch(() => undefined); };
+    window.addEventListener("beforeunload", flush);
     return () => {
-      cancelled = true;
-      unsubscribe();
+      window.removeEventListener("beforeunload", flush);
+      editorRef.current = null;
+      editor.close();
     };
-  }, [currentAttachment?.strategyDraftId, draftStore]);
-
-  useEffect(() => {
-    if (!activeDraft
-      || pendingStrategyDraftSave({ draft: activeDraft, source, cursor }) === null) return undefined;
-    const timer = window.setTimeout(() => {
-      void draftStore.save({
-        id: activeDraft.id,
-        displayName: activeDraft.displayName,
-        language: activeDraft.language,
-        source,
-        cursor,
-      }).catch(() => undefined);
-    }, 550);
-    return () => window.clearTimeout(timer);
-  }, [activeDraft, cursor, draftStore, source]);
+  }, [cellScope, currentAttachment?.strategyDraftId, draftStore]);
 
   useEffect(() => {
     if (!activeDraft) return undefined;
-    const timer = window.setTimeout(() => setIssues(diagnoseChartStrategyDraft(source)), 320);
+    const timer = window.setTimeout(() => setIssues(diagnoseChartStrategyDraft(source, { language: activeDraft.language })), 320);
     return () => window.clearTimeout(timer);
   }, [activeDraft, source]);
 
@@ -566,20 +542,22 @@ export function CandleScopeStrategyTesterPanel({
   const attachRecord = useCallback((
     record: StrategyDraftRecord,
     shouldFocus: boolean,
-    nextSaveState: StrategyDraftAutoSaveState = "SAVED",
     restoredAttachment?: ChartStrategyAttachmentRecord,
   ) => {
     const nextAttachment = restoredAttachment ?? attachmentForDraft(record, session);
-    setDraft(record);
-    setSource(record.source);
-    setCursor(record.cursor);
-    setIssues(diagnoseChartStrategyDraft(record.source));
-    setSaveState(nextSaveState);
     setActiveTab("script");
     setFocusOnMount(shouldFocus);
     setRunReady(false);
     onAttachmentChange(nextAttachment);
   }, [onAttachmentChange, session]);
+
+  const changeLanguage = (language: StrategyDraftRecord["language"]) => {
+    const editor = editorRef.current;
+    setPythonApproval(null);
+    void editor?.flush(language)?.then((record) => {
+      if (editorRef.current === editor) attachRecord(record, false);
+    }, () => undefined);
+  };
 
   const createDraft = useCallback(async (
     displayName: string,
@@ -599,7 +577,10 @@ export function CandleScopeStrategyTesterPanel({
       attachRecord(record, shouldFocus);
     } catch {
       const failed = draftStore.snapshot(id);
-      if (failed.record) attachRecord(failed.record, shouldFocus, "ERROR");
+      if (failed.record) {
+        failedCreation.current = failed.record;
+        attachRecord(failed.record, shouldFocus);
+      }
     }
   }, [attachRecord, draftStore]);
 
@@ -614,7 +595,7 @@ export function CandleScopeStrategyTesterPanel({
       setActiveTab("settings");
       return;
     }
-    const nextIssues = diagnoseChartStrategyDraft(source, { requireSource: true });
+    const nextIssues = diagnoseChartStrategyDraft(source, { language: activeDraft.language, requireSource: true });
     setIssues(nextIssues);
     setRunReady(false);
     if (nextIssues[0]) {
@@ -643,32 +624,25 @@ export function CandleScopeStrategyTesterPanel({
   }, [activeDraft, cellScope, currentAttachment, onEntryStateChange, onRunRequest, session, source, pythonTrustedConfirmed]);
 
   const retrySave = useCallback(() => {
-    if (!activeDraft) return;
-    void draftStore.save({
-      id: activeDraft.id,
-      displayName: activeDraft.displayName,
-      language: activeDraft.language,
-      source,
-      cursor,
-    }).catch(() => undefined);
-  }, [activeDraft, cursor, draftStore, source]);
+    void editorRef.current?.flush()?.catch(() => undefined);
+  }, []);
 
   const persistCurrentDraft = useCallback(async () => {
     if (!activeDraft) throw new Error("DRAFT_UNAVAILABLE");
-    const input = pendingStrategyDraftSave({ draft: activeDraft, source, cursor });
-    if (!input && draftStore.snapshot(activeDraft.id).saveState === "SAVED") return activeDraft;
-    return draftStore.save(input ?? { id: activeDraft.id, displayName: activeDraft.displayName,
-      language: activeDraft.language, source, cursor });
-  }, [activeDraft, cursor, draftStore, source]);
+    const record = await (editorRef.current?.flush() ?? draftStore.waitForSave(activeDraft.id));
+    if (!record) throw new Error("DRAFT_UNAVAILABLE");
+    return record;
+  }, [activeDraft, draftStore]);
 
   async function detachStrategy() {
     if (!currentAttachment || !activeDraft) throw new Error(t("continuous.draftUnavailable"));
     const context = attachmentContext.current;
-    const edit = pendingSaveRef.current;
+    const editor = editorRef.current;
+    const edit = editor?.source;
+    const position = editor?.cursor;
     await persistCurrentDraft();
-    const latest = pendingSaveRef.current;
     if (!context || attachmentContext.current !== context) return;
-    if (edit.source !== latest.source || edit.cursor !== latest.cursor) throw new Error(t("continuous.detachChanged"));
+    if (edit !== editor?.source || position !== editor?.cursor) throw new Error(t("continuous.detachChanged"));
     if (!saveDetachedChartStrategy(cellScope, currentAttachment)) throw new Error(t("continuous.storage"));
     setDetachedAttachment(currentAttachment);
     setRestoreError(false);
@@ -690,7 +664,7 @@ export function CandleScopeStrategyTesterPanel({
         return;
       }
       setPythonApproval(null);
-      attachRecord(view.record, false, view.saveState, detachedAttachment);
+      attachRecord(view.record, false, detachedAttachment);
     } catch {
       if (attachmentContext.current === context) setRestoreError(true);
     } finally {
@@ -764,7 +738,7 @@ export function CandleScopeStrategyTesterPanel({
       command("createDraft", "Create a persisted host strategy draft using the UI draft store.", object({ name: text(128), source: text(48000, 0) }), ({ name, source }) => createDraft(name, source, false), { available: () => !runBusy && active }),
       command("template", "Create a draft from a known host template.", object({ templateId: text(128) }), ({ templateId }) => { const item = CHART_STRATEGY_TEMPLATES.find((item) => item.id === templateId); if (!item) throw new Error("TEMPLATE_UNAVAILABLE"); return createDraft(item.displayName, item.source, false); }, { available: () => !runBusy && active }),
       command("selectDraft", "Attach a listed recent host draft.", object({ draftId: text(128) }), ({ draftId }) => { const item = recentDrafts.find((item) => item.id === draftId); if (!item) throw new Error("DRAFT_UNAVAILABLE"); attachRecord(item, false); }, { available: () => !runBusy && active }),
-      command("source", "Edit source through autosave and invalidate the previous run input.", object({ source: text(48000, 0) }), ({ source }) => { setSource(source); setRunReady(false); onSourceDirty(); }, { available: () => !!activeDraft && !runBusy && active }),
+      command("source", "Edit source through autosave and invalidate the previous run input.", object({ source: text(48000, 0) }), ({ source }) => editSource(source), { available: () => !!activeDraft && !runBusy && active }),
       command("save", "Retry saving the current host draft.", empty, retrySave, { available: () => !!activeDraft }),
       command("configure", "Edit validated host run settings while preserving draft attachment identity.", object({ rangeMode: choice(["ALL_AVAILABLE", "CUSTOM"]), customRange: nullable(object({ startMs: number(0, 1e15, true), endMs: number(0, 1e15, true) })), parameters: optional(record), fidelityPreference: optional(choice(["FAST", "PRECISE"])), autoRun: optional(bool), executionOverrides: optional(object({ initialBalance: text(64), equityPercent: text(64), leverage: text(64), feeBps: text(64), slippageBps: text(64) })) }), (value) => { if (!currentAttachment || !validStrategyRunSettings(value)) throw new Error("RUN_SETTINGS_INVALID"); const { executionOverrides: _previous, ...base } = currentAttachment; void _previous; onAttachmentChange({ ...base, ...value }); }, { available: () => !!activeDraft && !runBusy && active }),
       command("run", "Run the current draft using the UI diagnostics/session ownership path.", empty, run, { available: () => !!activeDraft && !runBusy && active }),
@@ -1035,22 +1009,15 @@ export function CandleScopeStrategyTesterPanel({
                   issues={visibleIssues}
                   focusIssue={focusIssue}
                   focusOnMount={focusOnMount}
-                  onSourceChange={(value) => {
-                    setSource(value);
-                    setRunReady(false);
-                    onSourceDirty();
-                  }}
-                  onCursorChange={setCursor}
+                  onSourceChange={editSource}
+                  onCursorChange={moveCursor}
                   onRun={run}
                 />
               </Suspense>
             </section>
             <aside className="chart-strategy-problems" aria-label={t("chartTester.problemsAria")}>
-              <StrategyLanguageControls language={activeDraft.language} languageFixed={liveFollow} confirmed={pythonTrustedConfirmed} onConfirm={(value) => setPythonApproval(value ? approvalKey : null)} onLanguage={(language) => {
-                setPythonApproval(null);
-                void draftStore.save({ ...activeDraft, language, source, cursor }).then((record) => attachRecord(record, false));
-              }} />
-              <StrategyParametersEditor source={source} onChange={(value) => { setSource(value); setRunReady(false); onSourceDirty(); }} />
+              <StrategyLanguageControls language={activeDraft.language} languageFixed={liveFollow} confirmed={pythonTrustedConfirmed} onConfirm={(value) => setPythonApproval(value ? approvalKey : null)} onLanguage={changeLanguage} />
+              <StrategyParametersEditor source={source} onChange={editSource} />
               <div className="chart-strategy-problems-head">{t("chartTester.problems")}</div>
               <div className="chart-strategy-problems-body">
                 {runState.status === "NEEDS_DATA" && resolution && (
@@ -1239,19 +1206,16 @@ export function CandleScopeStrategyTesterPanel({
               onAttachmentChange({ ...currentAttachment, parameters: { ...currentAttachment.parameters, [name]: value } });
             },
             literalParameters(disabled: boolean) {
-              return <StrategyParametersEditor source={source} disabled={disabled}
-                onChange={(value) => { setSource(value); setRunReady(false); onSourceDirty(); }} />;
+              return <StrategyParametersEditor source={source} disabled={disabled} onChange={editSource} />;
             },
           } : {})}
           {...(currentAttachment?.initialization ? { initialization: currentAttachment.initialization,
             ...(currentAttachment.executionOverrides ? { initialExecution: currentAttachment.executionOverrides } : {}),
             ...(currentAttachment.customRange ? { initialFromMs: currentAttachment.customRange.startMs } : {}) } : {})}
           editor={(initialize) => activeDraft ? <>
-            <StrategyLanguageControls language={activeDraft.language} languageFixed={liveFollow} confirmed={pythonTrustedConfirmed} onConfirm={(value) => setPythonApproval(value ? approvalKey : null)} onLanguage={(language) => {
-              setPythonApproval(null); void draftStore.save({ ...activeDraft, language, source, cursor }).then((record) => attachRecord(record, false));
-            }} />
+            <StrategyLanguageControls language={activeDraft.language} languageFixed={liveFollow} confirmed={pythonTrustedConfirmed} onConfirm={(value) => setPythonApproval(value ? approvalKey : null)} onLanguage={changeLanguage} />
             <StrategyScriptWorkspace source={source} language={activeDraft.language} cursor={cursor} issues={visibleIssues} focusIssue={focusIssue}
-              focusOnMount={false} onSourceChange={(value) => { setSource(value); setRunReady(false); onSourceDirty(); }} onCursorChange={setCursor} onRun={initialize} />
+              focusOnMount={false} onSourceChange={editSource} onCursorChange={moveCursor} onRun={initialize} />
           </> : null} />
       </Suspense>}
     </section>

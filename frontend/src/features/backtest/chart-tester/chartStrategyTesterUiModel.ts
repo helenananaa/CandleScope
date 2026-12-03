@@ -51,12 +51,12 @@ function lineAndColumn(source: string, offset: number): { line: number; column: 
   return { line: before.length, column: (before.at(-1)?.length ?? 0) + 1 };
 }
 
-function maskChartStrategyNonCode(source: string): string {
+function maskChartStrategyNonCode(source: string, language: StrategyDraftLanguage): string {
   const masked = source.split("");
   let offset = 0;
   while (offset < source.length) {
     const character = source[offset]!;
-    if (character === "#" || (character === "/" && source[offset + 1] === "/")) {
+    if (language === "python" ? character === "#" : character === "/" && source[offset + 1] === "/") {
       while (offset < source.length && source[offset] !== "\n") {
         masked[offset] = " ";
         offset += 1;
@@ -67,7 +67,7 @@ function maskChartStrategyNonCode(source: string): string {
       offset += 1;
       continue;
     }
-    const delimiterLength = source.slice(offset, offset + 3) === character.repeat(3) ? 3 : 1;
+    const delimiterLength = language === "python" && source.startsWith(character.repeat(3), offset) ? 3 : 1;
     for (let index = 0; index < delimiterLength; index += 1) masked[offset + index] = " ";
     offset += delimiterLength;
     while (offset < source.length) {
@@ -76,12 +76,14 @@ function maskChartStrategyNonCode(source: string): string {
         offset += 1;
         continue;
       }
-      if (delimiterLength === 1 && source[offset] === "\\") {
+      if (source[offset] === "\\") {
         masked[offset] = " ";
-        if (offset + 1 < source.length && source[offset + 1] !== "\n") {
-          masked[offset + 1] = " ";
-          offset += 2;
-        } else {
+        offset += 1;
+        if (offset < source.length && source[offset] !== "\n") {
+          const continuedCrLf = language === "python" && source.startsWith("\r\n", offset);
+          masked[offset] = " ";
+          offset += continuedCrLf ? 2 : 1;
+        } else if (language === "python" && source[offset] === "\n") {
           offset += 1;
         }
         continue;
@@ -100,7 +102,7 @@ function maskChartStrategyNonCode(source: string): string {
 
 export function diagnoseChartStrategyDraft(
   source: string,
-  options: { requireSource?: boolean } = {},
+  options: { language: StrategyDraftLanguage; requireSource?: boolean },
 ): ChartStrategyDraftIssue[] {
   if (!source.trim()) {
     return options.requireSource
@@ -108,7 +110,7 @@ export function diagnoseChartStrategyDraft(
       : [];
   }
   const issues: ChartStrategyDraftIssue[] = [];
-  const code = maskChartStrategyNonCode(source);
+  const code = maskChartStrategyNonCode(source, options.language);
   const declarations = new Set(
     [...code.matchAll(/^\s*([A-Za-z_]\w*)\s*=/gm)].map((match) => match[1]!),
   );
