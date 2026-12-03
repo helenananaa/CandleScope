@@ -127,11 +127,7 @@ class StrategyHostAdapter:
                 # the exchange as a whole.
                 outputs, error = self._worker.call(invoke, self.step_timeout_s * len(frames))
         except TimeoutError:
-            self._closed = True
-            abort = getattr(self.session.provider, "abort", None)
-            if callable(abort):
-                abort()
-            raise StrategyProviderError("PROVIDER_TIMEOUT", "provider step exceeded budget")
+            raise self._timed_out()
         return [output if self._objects or output is None else output.to_wire()
                 for output in outputs], error
 
@@ -157,12 +153,17 @@ class StrategyHostAdapter:
                 assert self._worker is not None
                 output = self._worker.call(invoke, self.step_timeout_s)
         except TimeoutError:
-            self._closed = True
-            abort = getattr(self.session.provider, "abort", None)
-            if callable(abort):
-                abort()
-            raise StrategyProviderError("PROVIDER_TIMEOUT", "provider step exceeded budget")
+            raise self._timed_out()
         return output if self._objects or output is None else output.to_wire()
+
+    def _timed_out(self) -> StrategyProviderError:
+        self._closed = True
+        provider = self.session.provider
+        abort = getattr(provider, "abort", None)
+        if callable(abort):
+            abort()
+        # A provider that keeps its own deadline says what ran out, whichever timer fires first.
+        return StrategyProviderError("PROVIDER_TIMEOUT", getattr(provider, "timeout_message", "provider step exceeded budget"))
 
     def reject_host_write(self, attempt: str) -> None:
         raise StrategyProviderError(

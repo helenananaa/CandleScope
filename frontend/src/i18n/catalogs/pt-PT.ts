@@ -4250,6 +4250,8 @@ export const ptPT = {
   "serverError.code.libraryRangeInvalid": "Escolha um intervalo UTC já terminado que comece e acabe em minutos exatos.",
   "serverError.code.libraryRangeTooLarge": "O intervalo excede a capacidade da biblioteca. Escolha um mais curto.",
   "serverError.code.libraryDownloadEnded": "Esta transferência já terminou. Envie novamente o mesmo intervalo para ver os dados guardados.",
+  "serverError.externalModel.timeout": "O modelo não respondeu a tempo. Verifique se o programa dele ainda está em execução e execute de novo.",
+  "serverError.externalModel.failed": "O programa do modelo falhou. Veja o erro na janela dele; os parâmetros podem estar errados.",
   "local.qualityStatus.accepted": "Aceite",
   "local.qualityStatus.acceptedWithGaps": "Aceite com lacunas",
   "local.sourceBars": "{count} velas de origem",

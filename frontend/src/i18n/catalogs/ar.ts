@@ -4250,6 +4250,8 @@ export const ar = {
   "serverError.code.libraryRangeInvalid": "اختر فترة UTC انتهت وتبدأ وتنتهي عند دقائق كاملة.",
   "serverError.code.libraryRangeTooLarge": "الفترة أكبر مما تتسع له المكتبة. اختر فترة أقصر.",
   "serverError.code.libraryDownloadEnded": "انتهى هذا التنزيل. أرسل الفترة نفسها مجددًا لعرض البيانات المحفوظة.",
+  "serverError.externalModel.timeout": "لم يُجب النموذج في الوقت المحدد. تأكد من أن برنامجه لا يزال يعمل ثم أعد التشغيل.",
+  "serverError.externalModel.failed": "حدث خطأ في برنامج النموذج. اطّلع على الخطأ في نافذته، فقد تكون المعلمات غير صحيحة.",
   "local.qualityStatus.accepted": "مقبول",
   "local.qualityStatus.acceptedWithGaps": "مقبول مع فجوات",
   "local.sourceBars": "{count} شمعة مصدر",

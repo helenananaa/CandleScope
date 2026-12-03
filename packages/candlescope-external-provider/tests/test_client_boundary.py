@@ -85,6 +85,15 @@ def packet(client, operation, cursor, *, state=None, observation=None):
     return call
 
 
+def test_example_takes_any_positive_quantity():
+    model = RollingMeanModel()
+    model.prepare({"parameters": {"quantity": "100"}})  # one lot of an A-share
+    assert model.quantity == "100"
+    for quantity in ("0", "-1", "NaN", "Infinity"):
+        with pytest.raises(ValueError, match="quantity must be positive"):
+            model.prepare({"parameters": {"quantity": quantity}})
+
+
 def test_example_restores_causal_warmup_state_and_never_reads_future_bars(tmp_path):
     parsed = manifest()
     client = ExternalClient(document(tmp_path, parsed), parsed, RollingMeanModel)

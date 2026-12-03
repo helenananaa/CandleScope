@@ -1087,6 +1087,7 @@ export const nativeIndonesian: Record<keyof typeof nativeEnglish, string> = {
   "research.external.command": "Jalankan klien contoh ini di terminal",
   "research.external.smokeHelp": "Untuk model Anda sendiri, gunakan SDK eksternal dengan file koneksi ini. Hubungkan terlebih dahulu, lalu jalankan pemeriksaan sampel dan run lengkap.",
   "research.external.noConnection": "Tidak ada koneksi yang cocok dengan model dan versi data saat ini.",
+  "research.external.decisions": "Model memberi {count} keputusan; di bawah ini {changes} yang berubah.",
   "research.external.manifest": "Manifest model (JSON)",
   "externalModels.title": "Koneksi model eksternal",
   "externalModels.allow": "Izinkan program model terhubung",

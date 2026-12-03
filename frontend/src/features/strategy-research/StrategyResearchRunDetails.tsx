@@ -9,9 +9,12 @@ import type { ChartStrategyResultBundle } from "../backtest/chart-tester/chartSt
 import { researchReplayHref } from "../backtest/research/backtestResearchAdvancedModel.js";
 import { researchStateLabel } from "../backtest/research/researchLabels.js";
 import { researchStateTone } from "../backtest/research/researchStateTone.js";
+import { dateTime } from "../backtest/chart-tester/chartStrategyResultModel.js";
+import { changedDecisions, externalDecisions, type ExternalDecision } from "./externalDecisions.js";
+import { useLocale } from "../../i18n/useLocale.js";
 import type { StrategyDataManager } from "../market-data/manager/strategyDataManager.js";
 
-type DetailsManager = Pick<StrategyDataManager, "loadBacktestCapabilities" | "exportRun" | "loadSignalTrace"
+type DetailsManager = Pick<StrategyDataManager, "loadBacktestCapabilities" | "exportRun" | "loadSignalTrace" | "loadExternalCalls"
   | "createReviewBridge" | "revealReviewBridge" | "deriveRun" | "loadRunStatus" | "listStrategyVersionNames"
   | "nameStrategyVersion" | "loadStrategyVersionDraft">;
 
@@ -31,6 +34,27 @@ function failure(reason: unknown): string {
   return reason instanceof Error ? describeError(reason, reason.message) : String(reason);
 }
 
+/** Decisions are recorded on every bar; only the ones that change what the model asks for are listed. */
+function ExternalDecisionList({ decisions, truncated, interval }: {
+  decisions: readonly ExternalDecision[]; truncated: boolean; interval: string | undefined;
+}) {
+  const locale = useLocale();
+  const changes = changedDecisions(decisions);
+  return <>
+    <p className="strategy-research-note" role="status">
+      {t("research.external.decisions", { count: `${decisions.length}${truncated ? "+" : ""}`, changes: changes.length })}
+    </p>
+    {changes.length > 0 && <div className="strategy-research-decisions" data-testid="strategy-research-external-decisions">
+      <table>
+        <thead><tr><th>{t("trade.time")}</th><th>{t("local.kind.signal")}</th><th>{t("replay.integrity.reason")}</th></tr></thead>
+        <tbody>{changes.map((decision) => <tr key={decision.cursor}>
+          <td>{dateTime(decision.timeMs, locale, interval)}</td><td>{decision.label}</td><td>{decision.reason || "—"}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>}
+  </>;
+}
+
 /**
  * A fixed run's details in the research workspace (ADR-BACKTEST-015 P5c): its recorded strategy
  * decisions, data quality and fill model, the server's export, and a blind review in training replay.
@@ -46,7 +70,9 @@ export function StrategyResearchRunDetails({ result, manager, onRunCreated, onOp
 }) {
   const runId = result.run.run_id;
   const report = result.report;
+  const external = report.strategy?.external_provider !== undefined;
   const [trace, setTrace] = useState<unknown[] | null>(null);
+  const [decisions, setDecisions] = useState<{ items: ExternalDecision[]; truncated: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [bridge, setBridge] = useState<Record<string, unknown> | null>(null);
@@ -146,13 +172,19 @@ export function StrategyResearchRunDetails({ result, manager, onRunCreated, onOp
     <section className="strategy-research-detail-section">
       <h4>{t("research.results.tab.trace")}</h4>
       <div className="strategy-research-detail-actions">
-        <Button size="sm" disabled={busy} onClick={() => act(async () => setTrace((await manager.loadSignalTrace(runId)).items))}>
+        <Button size="sm" disabled={busy} onClick={() => act(async () => {
+          if (external) {
+            const calls = await manager.loadExternalCalls(runId);
+            setDecisions({ items: externalDecisions(calls.items), truncated: calls.truncated });
+          } else setTrace((await manager.loadSignalTrace(runId)).items);
+        })}>
           {t("research.results.trace")}
         </Button>
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => act(async () => download(`${runId}.backtest.json`, await manager.exportRun(runId)))}>
           {t("research.run.export")}
         </Button>
       </div>
+      {decisions !== null && <ExternalDecisionList decisions={decisions.items} truncated={decisions.truncated} interval={result.chart.interval} />}
       {trace !== null && <>
         <p className="strategy-research-note" role="status">{t("research.notice.traceLoaded", { count: trace.length })}</p>
         <pre className="strategy-research-detail-readout" data-testid="strategy-research-signal-trace">{JSON.stringify(trace, null, 2)}</pre>

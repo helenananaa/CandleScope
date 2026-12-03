@@ -4250,6 +4250,8 @@ export const sv = {
   "serverError.code.libraryRangeInvalid": "Välj ett avslutat UTC-intervall som börjar och slutar på hela minuter.",
   "serverError.code.libraryRangeTooLarge": "Intervallet är större än biblioteket rymmer. Välj ett kortare.",
   "serverError.code.libraryDownloadEnded": "Den här nedladdningen har avslutats. Skicka samma intervall igen för att se sparade data.",
+  "serverError.externalModel.timeout": "Modellen svarade inte i tid. Kontrollera att dess program fortfarande körs och kör igen.",
+  "serverError.externalModel.failed": "Modellprogrammet misslyckades. Se felet i dess fönster; parametrarna kan vara fel.",
   "local.qualityStatus.accepted": "Godkänd",
   "local.qualityStatus.acceptedWithGaps": "Godkänd med luckor",
   "local.sourceBars": "{count} källstaplar",

@@ -46,7 +46,9 @@ contract. Order prices use `limit_price` / `stop_price`; Host owns order IDs,
 eligibility, risk checks and fills.
 
 The supplied example keeps three past closes and emits a small long target when
-the current close exceeds their mean, otherwise zero. Its artifact hash is the
+the current close exceeds their mean, otherwise zero. Its only parameter,
+`quantity`, is that target; it defaults to 0.001, so an A-share run needs at least
+`{"quantity": "100"}`. Its artifact hash is the
 actual example source file hash, and runtime identity includes this SDK and the
 running Python version. These are frozen declarations, not Host attestation of
 external code, training data, network behavior or hardware.

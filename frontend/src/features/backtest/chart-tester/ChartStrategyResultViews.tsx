@@ -140,8 +140,8 @@ export function ChartStrategyResultContextBar({
     ? t("chartTester.settings.allAvailable")
     : t("chartTester.settings.selectedRange");
   const rangeBounds = t("chartTester.settings.dateAbsolute", {
-    start: dateTime(config.start_time_ms, locale),
-    end: dateTime(config.end_time_ms, locale),
+    start: dateTime(config.start_time_ms, locale, chart.interval),
+    end: dateTime(config.end_time_ms, locale, chart.interval),
   });
   const fee = t("chartTester.result.feeValue", {
     source: String(config.fee_source ?? "—"),
@@ -325,6 +325,11 @@ export function ChartStrategyResultOverview({
   );
 }
 
+/** Where a trade was entered or left: its price, with the time below. */
+export function TradeSide({ price, time }: { price: string | undefined; time: string | null }) {
+  return <span title={`${price ?? "—"} · ${time ?? "—"}`}>{formatChartStrategyNumber(price, "price")}{time && <small>{time}</small>}</span>;
+}
+
 export function ChartStrategyTradeList({
   active = true,
   onReviewTrade,
@@ -380,6 +385,10 @@ export function ChartStrategyTradeList({
     command("rows", "Read a bounded trade report page.", object({ offset: number(0, 1e9, true), limit: number(1, 500, true) }), ({ offset, limit }) => trades.slice(offset, offset + limit), { readOnly: true }),
     command("select", "Select a trade and navigate the chart using the existing review callback.", object({ index: number(0, 1e9, true) }), ({ index }) => { if (!trades[index]) throw new Error("TRADE_UNAVAILABLE"); selectTrade(index); }, { available: () => active }),
   ] }));
+  const timeLabel = (value: string | number | undefined) => {
+    const time = Number(value ?? Number.NaN);
+    return Number.isFinite(time) ? dateTime(time, locale, result.chart.interval) : null;
+  };
   const onScroll = (event: UIEvent<HTMLDivElement>) => {
     setScrollTop(event.currentTarget.scrollTop);
     setViewportHeight(event.currentTarget.clientHeight);
@@ -417,7 +426,6 @@ export function ChartStrategyTradeList({
             {visible.map((trade, offset) => {
               const absoluteIndex = window.start + offset;
               const tradeId = trade.trade_id ?? `trade-${absoluteIndex + 1}`;
-              const entryTime = Number(trade.entry_time_ms);
               return (
                 <OptionButton
                   key={`${tradeId}:${absoluteIndex}`}
@@ -449,8 +457,8 @@ export function ChartStrategyTradeList({
                 >
                   <span>{tradeId}</span>
                   <span>{trade.side ?? "—"}</span>
-                  <span title={`${trade.entry_price ?? "—"} · ${Number.isFinite(entryTime) ? dateTime(entryTime, locale) : "—"}`}>{formatChartStrategyNumber(trade.entry_price, "price")}</span>
-                  <span title={trade.exit_price ?? "—"}>{formatChartStrategyNumber(trade.exit_price, "price")}</span>
+                  <TradeSide price={trade.entry_price} time={timeLabel(trade.entry_time_ms)} />
+                  <TradeSide price={trade.exit_price} time={timeLabel(trade.exit_time_ms)} />
                   <span title={trade.net_pnl ?? "—"} className={signedClass(trade.net_pnl ?? "")}>{formatChartStrategyNumber(trade.net_pnl)}</span>
                   <span title={trade.fees ?? "—"}>{formatChartStrategyNumber(trade.fees)}</span>
                 </OptionButton>

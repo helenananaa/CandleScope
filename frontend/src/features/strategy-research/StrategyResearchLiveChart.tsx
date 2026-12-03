@@ -33,7 +33,7 @@ export default function StrategyResearchLiveChart({ session, result, focusReques
   const frozen = useMemo(() => result ? createRunResultSource({ sourceId: `research-result:${result.run.run_id}`, session,
     runId: result.run.run_id, configHash: result.run.config_hash, reportHash: result.reportHash, chartHash: result.chartHash, bars: result.chart.bars.map((bar) => ({ ...bar })) }) : null, [result, session]);
   useEffect(() => () => frozen?.dispose(), [frozen]);
-  useEffect(() => { if (focusRequest) surface.ref.current?.setLinkedVisibleTimeAnchor(focusRequest.time); }, [focusRequest, surface.ref]);
+  useEffect(() => { if (focusRequest) surface.ref.current?.centerVisibleTime(focusRequest.time); }, [focusRequest, surface.ref]);
   const source = frozen ?? live;
   const seriesStore = source.marketData.view.seriesStore;
   const chartReady = source.marketData.status.activeChartReady && !!seriesStore;

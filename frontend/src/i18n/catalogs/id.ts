@@ -4250,6 +4250,8 @@ export const id = {
   "serverError.code.libraryRangeInvalid": "Pilih rentang UTC yang sudah berakhir dan dimulai serta berakhir pada menit penuh.",
   "serverError.code.libraryRangeTooLarge": "Rentang melebihi kapasitas pustaka. Pilih rentang yang lebih pendek.",
   "serverError.code.libraryDownloadEnded": "Unduhan ini sudah selesai. Kirim rentang yang sama lagi untuk melihat data yang tersimpan.",
+  "serverError.externalModel.timeout": "Model tidak menjawab tepat waktu. Pastikan programnya masih berjalan, lalu jalankan lagi.",
+  "serverError.externalModel.failed": "Program model gagal. Lihat kesalahan di jendelanya; parameternya mungkin salah.",
   "local.qualityStatus.accepted": "Diterima",
   "local.qualityStatus.acceptedWithGaps": "Diterima dengan celah",
   "local.sourceBars": "{count} candle sumber",

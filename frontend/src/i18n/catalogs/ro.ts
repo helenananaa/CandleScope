@@ -4250,6 +4250,8 @@ export const ro = {
   "serverError.code.libraryRangeInvalid": "Alegeți un interval UTC încheiat, care începe și se termină la minute întregi.",
   "serverError.code.libraryRangeTooLarge": "Intervalul depășește capacitatea bibliotecii. Alegeți unul mai scurt.",
   "serverError.code.libraryDownloadEnded": "Această descărcare s-a încheiat. Trimiteți din nou același interval pentru a vedea datele salvate.",
+  "serverError.externalModel.timeout": "Modelul nu a răspuns la timp. Verificați că programul lui încă rulează, apoi rulați din nou.",
+  "serverError.externalModel.failed": "Programul modelului a eșuat. Vedeți eroarea în fereastra lui; parametrii pot fi greșiți.",
   "local.qualityStatus.accepted": "Acceptat",
   "local.qualityStatus.acceptedWithGaps": "Acceptat cu lipsuri",
   "local.sourceBars": "{count} lumânări sursă",

@@ -1087,6 +1087,7 @@ export const nativeRussian: Record<keyof typeof nativeEnglish, string> = {
   "research.external.command": "Запустите этот пример клиента в терминале",
   "research.external.smokeHelp": "Для своей модели используйте внешний SDK с этим файлом подключения. Сначала подключитесь, затем запустите проверку на выборке и полный запуск.",
   "research.external.noConnection": "Нет подключения, соответствующего текущей модели и версии данных.",
+  "research.external.decisions": "Число решений модели: {count}. Ниже те, что что-то меняют: {changes}.",
   "research.external.manifest": "Манифест модели (JSON)",
   "externalModels.title": "Подключения внешних моделей",
   "externalModels.allow": "Разрешить программам с моделями подключаться",

@@ -1087,6 +1087,7 @@ export const nativeHindi: Record<keyof typeof nativeEnglish, string> = {
   "research.external.command": "यह उदाहरण क्लाइंट टर्मिनल में चलाएँ",
   "research.external.smokeHelp": "अपने मॉडल के लिए इस कनेक्शन फ़ाइल के साथ बाहरी SDK इस्तेमाल करें। पहले कनेक्ट करें, फिर नमूना जाँच और पूरा रन चलाएँ।",
   "research.external.noConnection": "मौजूदा मॉडल और डेटा संस्करण से कोई कनेक्शन मेल नहीं खाता।",
+  "research.external.decisions": "मॉडल ने {count} फ़ैसले दिए; नीचे वे {changes} हैं जिनमें बदलाव है।",
   "research.external.manifest": "मॉडल मैनिफ़ेस्ट (JSON)",
   "externalModels.title": "बाहरी मॉडल कनेक्शन",
   "externalModels.allow": "मॉडल प्रोग्रामों को जुड़ने दें",

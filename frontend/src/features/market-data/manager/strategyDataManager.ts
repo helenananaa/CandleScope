@@ -335,6 +335,23 @@ export class StrategyDataManager {
     });
   }
 
+  /** Recorded calls of an external model's run, oldest first, up to `limit`; `truncated` when there are more. */
+  loadExternalCalls(runId: string, limit = 10_000, signal?: AbortSignal) {
+    return this.operation(signal, async (owned) => {
+      const items: Array<Record<string, unknown>> = [];
+      let after = 0, more = true;
+      while (more && items.length < limit) {
+        const page = await this.externalProviderApi().trace(runId, after, owned);
+        owned.throwIfAborted();
+        items.push(...page.items);
+        // A page that does not move on would be read forever.
+        more = page.has_more && page.next_after > after;
+        after = page.next_after;
+      }
+      return { items: items.slice(0, limit), truncated: more };
+    });
+  }
+
   /**
    * A blind review of a completed run in training replay (ADR-BACKTEST-001): the server creates a
    * training session over the run's window that shares only the fixed data and a read-only result.

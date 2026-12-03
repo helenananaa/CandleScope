@@ -4250,6 +4250,8 @@ export const tr = {
   "serverError.code.libraryRangeInvalid": "Bitmiş ve tam dakikalarda başlayıp biten bir UTC aralığı seçin.",
   "serverError.code.libraryRangeTooLarge": "Aralık kütüphanenin kapasitesini aşıyor. Daha kısa bir aralık seçin.",
   "serverError.code.libraryDownloadEnded": "Bu indirme sona erdi. Kayıtlı verileri görmek için aynı aralığı yeniden gönderin.",
+  "serverError.externalModel.timeout": "Model zamanında yanıt vermedi. Programının hâlâ çalıştığını kontrol edip yeniden çalıştırın.",
+  "serverError.externalModel.failed": "Model programı hata verdi. Hatayı programın penceresinde görün; parametreler yanlış olabilir.",
   "local.qualityStatus.accepted": "Kabul edildi",
   "local.qualityStatus.acceptedWithGaps": "Boşluklarla kabul edildi",
   "local.sourceBars": "{count} kaynak mum",

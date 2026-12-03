@@ -4250,6 +4250,8 @@ export const he = {
   "serverError.code.libraryRangeInvalid": "בחרו טווח UTC שהסתיים ושמתחיל ומסתיים בדקות שלמות.",
   "serverError.code.libraryRangeTooLarge": "הטווח גדול ממה שהספרייה יכולה להכיל. בחרו טווח קצר יותר.",
   "serverError.code.libraryDownloadEnded": "ההורדה הזו הסתיימה. שלחו שוב את אותו טווח כדי לראות את הנתונים השמורים.",
+  "serverError.externalModel.timeout": "המודל לא ענה בזמן. ודאו שהתוכנית שלו עדיין פועלת והריצו שוב.",
+  "serverError.externalModel.failed": "תוכנית המודל נכשלה. ראו את השגיאה בחלון שלה; ייתכן שהפרמטרים שגויים.",
   "local.qualityStatus.accepted": "התקבל",
   "local.qualityStatus.acceptedWithGaps": "התקבל עם פערים",
   "local.sourceBars": "{count} נרות מקור",

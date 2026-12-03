@@ -1,4 +1,5 @@
 import { getNumberLocale } from "../../../i18n/index.js";
+import { parseIntervalSeconds } from "../../../utils/intervals.js";
 import type { ExportScope } from "../../export/exportTypes.js";
 import type { BacktestReport } from "../backtestTypes.js";
 
@@ -128,16 +129,19 @@ export function formatChartStrategyNumber(value: unknown, kind: "amount" | "pric
       : { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(number);
 }
 
-/** Bar-time label shared by the tester's result views. */
-export function dateTime(value: number, locale: string): string {
-  return new Intl.DateTimeFormat(locale, {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(new Date(value));
+const DAY_MS = 86_400_000;
+
+/**
+ * Bar-time label shared by the tester's result views. A day or longer bar that opens and closes at
+ * UTC midnight is shown as its date: in the reader's time zone its close could be the next day.
+ */
+export function dateTime(value: number, locale: string, interval?: string): string {
+  const date = { year: "numeric", month: "2-digit", day: "2-digit" } as const;
+  const wholeDay = (parseIntervalSeconds(interval) ?? 0) * 1_000 >= DAY_MS
+    && (value % DAY_MS === 0 || value % DAY_MS === DAY_MS - 1);
+  return new Intl.DateTimeFormat(locale, wholeDay
+    ? { ...date, timeZone: "UTC" }
+    : { ...date, hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(value));
 }
 
 /** CSS tone for a signed money value. */

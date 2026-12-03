@@ -1087,6 +1087,7 @@ export const nativeTurkish: Record<keyof typeof nativeEnglish, string> = {
   "research.external.command": "Bu örnek istemciyi bir terminalde çalıştırın",
   "research.external.smokeHelp": "Kendi modeliniz için harici SDK'yı bu bağlantı dosyasıyla kullanın. Önce bağlanın, ardından örnek denetimi ve tam çalıştırmayı yapın.",
   "research.external.noConnection": "Güncel model ve veri sürümüyle eşleşen bağlantı yok.",
+  "research.external.decisions": "Model {count} karar verdi; değişiklik getiren {changes} tanesi aşağıda.",
   "research.external.manifest": "Model manifesti (JSON)",
   "externalModels.title": "Harici model bağlantıları",
   "externalModels.allow": "Model programlarının bağlanmasına izin ver",

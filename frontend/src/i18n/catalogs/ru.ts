@@ -4251,6 +4251,8 @@ export const ru = {
   "serverError.code.libraryRangeInvalid": "Выберите завершившийся интервал UTC, который начинается и заканчивается на целой минуте.",
   "serverError.code.libraryRangeTooLarge": "Интервал больше, чем вмещает библиотека. Выберите более короткий.",
   "serverError.code.libraryDownloadEnded": "Эта загрузка уже завершилась. Отправьте тот же интервал ещё раз, чтобы увидеть сохранённые данные.",
+  "serverError.externalModel.timeout": "Модель не ответила вовремя. Проверьте, что её программа ещё работает, и запустите снова.",
+  "serverError.externalModel.failed": "В программе модели произошла ошибка. Посмотрите её в окне программы; параметры могут быть неверными.",
   "local.qualityStatus.accepted": "Принято",
   "local.qualityStatus.acceptedWithGaps": "Принято с пропусками",
   "local.sourceBars": "Исходных свечей: {count}",

@@ -4250,6 +4250,8 @@ export const hi = {
   "serverError.code.libraryRangeInvalid": "ऐसी UTC अवधि चुनें जो खत्म हो चुकी हो और पूरे मिनट पर शुरू और खत्म हो।",
   "serverError.code.libraryRangeTooLarge": "अवधि लाइब्रेरी की क्षमता से अधिक है। छोटी अवधि चुनें।",
   "serverError.code.libraryDownloadEnded": "यह डाउनलोड खत्म हो चुका है। सहेजा गया डेटा देखने के लिए वही अवधि फिर से भेजें।",
+  "serverError.externalModel.timeout": "मॉडल ने समय पर उत्तर नहीं दिया। जाँचें कि उसका प्रोग्राम चल रहा है, फिर दोबारा चलाएँ।",
+  "serverError.externalModel.failed": "मॉडल प्रोग्राम में त्रुटि हुई। उसकी विंडो में त्रुटि देखें; पैरामीटर ग़लत हो सकते हैं।",
   "local.qualityStatus.accepted": "स्वीकृत",
   "local.qualityStatus.acceptedWithGaps": "अंतराल सहित स्वीकृत",
   "local.sourceBars": "{count} स्रोत कैंडल",

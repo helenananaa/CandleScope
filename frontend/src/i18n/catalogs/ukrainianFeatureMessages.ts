@@ -1087,6 +1087,7 @@ export const nativeUkrainian: Record<keyof typeof nativeEnglish, string> = {
   "research.external.command": "Запустіть цей приклад клієнта в терміналі",
   "research.external.smokeHelp": "Для власної моделі використовуйте зовнішній SDK із цим файлом підключення. Спочатку підключіться, потім запустіть пробну перевірку й повний запуск.",
   "research.external.noConnection": "Жодне підключення не відповідає поточній версії моделі й даних.",
+  "research.external.decisions": "Кількість рішень моделі: {count}. Нижче ті, що щось змінюють: {changes}.",
   "research.external.manifest": "Маніфест моделі (JSON)",
   "externalModels.title": "Підключення зовнішніх моделей",
   "externalModels.allow": "Дозволити програмам із моделями підключатися",

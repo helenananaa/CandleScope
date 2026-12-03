@@ -1087,6 +1087,7 @@ export const nativeCzech: Record<keyof typeof nativeEnglish, string> = {
   "research.external.command": "Spusťte tohoto ukázkového klienta v terminálu",
   "research.external.smokeHelp": "Pro vlastní model použijte externí SDK s tímto souborem připojení. Nejdříve se připojte, pak spusťte zkušební kontrolu a úplný běh.",
   "research.external.noConnection": "Aktuální verzi modelu a dat neodpovídá žádné připojení.",
+  "research.external.decisions": "Počet rozhodnutí modelu: {count}. Níže jsou ta, která něco mění: {changes}.",
   "research.external.manifest": "Manifest modelu (JSON)",
   "externalModels.title": "Připojení externích modelů",
   "externalModels.allow": "Povolit připojení programů s modely",

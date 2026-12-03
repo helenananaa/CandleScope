@@ -50,6 +50,16 @@ test("the trade list renders one row per round trip with the family's own costs"
   assert.match(native, /<span title="—">—<\/span>/, "native runs report no per-trade fees");
 });
 
+test("each trade shows when it was entered and left; daily bars show their date in every time zone", () => {
+  const base = fixture("host-bar-builtin");
+  const day = (date: string) => Date.parse(`${date}T23:59:59.999Z`);
+  const result = { ...base, interval: "1d", trades: base.trades.slice(0, 1).map((trade) => ({ ...trade,
+    entry_time_ms: day("2024-01-05"), exit_time_ms: day("2024-02-07") })) };
+  const html = renderToStaticMarkup(<RunResultTradeList result={result} locale="en-US" onLocateTrade={() => undefined} />);
+  assert.match(html, /<small>01\/05\/2024<\/small>/);
+  assert.match(html, /<small>02\/07\/2024<\/small>/);
+});
+
 test("a run without trades explains why, naming rejections when there were any", () => {
   const base = fixture("host-bar-builtin");
   const empty = { ...base, trades: [], summary: { ...base.summary, trade_count: 0, winning_trades: 0 } };

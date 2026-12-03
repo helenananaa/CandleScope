@@ -98,9 +98,9 @@ export function StrategyResearchResultPanel({
         <h3>{t("strategy.resultSlot")}</h3>
         <p role="status">{t(runStatus === "NEEDS_DATA"
           ? "chartTester.status.needs_data"
-          : runStatus === "RUNNING" || runStatus === "QUEUED" || runStatus === "RESOLVING"
-            ? "chartTester.overview.pendingDetail"
-            : "chartTester.placeholder.trades")}</p>
+          : runStatus === "RUNNING" || runStatus === "RESOLVING" ? "chartTester.status.running"
+          : runStatus === "QUEUED" ? "chartTester.status.queued"
+          : "chartTester.placeholder.trades")}</p>
         {runStatus === "NEEDS_DATA" && dataResolution && <>
           <p>{t("chartTester.status.needsDataDetail", { bars: dataResolution.materialize.estimated_bars ?? t("chartTester.unknown") })}</p>
           <p>{t("chartTester.settings.dateAbsolute", {

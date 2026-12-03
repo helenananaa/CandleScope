@@ -1087,6 +1087,7 @@ export const nativeThai: Record<keyof typeof nativeEnglish, string> = {
   "research.external.command": "รันไคลเอนต์ตัวอย่างนี้ในเทอร์มินัล",
   "research.external.smokeHelp": "สำหรับโมเดลของคุณเอง ให้ใช้ SDK ภายนอกกับไฟล์การเชื่อมต่อนี้ เชื่อมต่อก่อน แล้วรันการตรวจตัวอย่างและการรันเต็ม",
   "research.external.noConnection": "ไม่มีการเชื่อมต่อที่ตรงกับโมเดลและเวอร์ชันข้อมูลปัจจุบัน",
+  "research.external.decisions": "โมเดลให้การตัดสินใจ {count} ครั้ง ด้านล่างคือ {changes} ครั้งที่มีการเปลี่ยนแปลง",
   "research.external.manifest": "Manifest ของโมเดล (JSON)",
   "externalModels.title": "การเชื่อมต่อโมเดลภายนอก",
   "externalModels.allow": "อนุญาตให้โปรแกรมโมเดลเชื่อมต่อ",

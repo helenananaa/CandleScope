@@ -8,6 +8,7 @@ import {
   chartStrategyWinRate,
   chartStrategyMaxDrawdown,
   chartStrategyDrawdownDetailKey,
+  dateTime,
   sampledReportDrawdown,
 } from "../chartStrategyResultModel.js";
 import type { BacktestReport } from "../../backtestTypes.js";
@@ -70,4 +71,18 @@ test("invalid or insufficient legacy equity never becomes a false zero drawdown"
     [{ event_time_ms: 1, equity: "0" }, { event_time_ms: 2, equity: "0" }]]) {
     assert.equal(chartStrategyMaxDrawdown({ equity_curve } as unknown as BacktestReport), "—");
   }
+});
+
+test("a time shows as a date only for bars of a day or longer that open and close at UTC midnight", () => {
+  const open = Date.parse("2024-01-05T00:00:00Z");
+  const close = Date.parse("2024-01-05T23:59:59.999Z");
+  for (const interval of ["1d", "1w", "1M"]) {
+    assert.equal(dateTime(open, "en-US", interval), "01/05/2024", interval);
+    assert.equal(dateTime(close, "en-US", interval), "01/05/2024", interval);
+  }
+  const local = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+  assert.equal(dateTime(open, "en-US", "1h"), local.format(open));
+  assert.equal(dateTime(open, "en-US"), local.format(open));
+  const newYorkOpen = Date.parse("2024-01-05T14:30:00Z");
+  assert.equal(dateTime(newYorkOpen, "en-US", "1d"), local.format(newYorkOpen), "another market's session keeps its time");
 });

@@ -4250,6 +4250,8 @@ export const ms = {
   "serverError.code.libraryRangeInvalid": "Pilih julat UTC yang telah tamat serta bermula dan berakhir pada minit penuh.",
   "serverError.code.libraryRangeTooLarge": "Julat melebihi kapasiti pustaka. Pilih julat yang lebih pendek.",
   "serverError.code.libraryDownloadEnded": "Muat turun ini telah tamat. Hantar julat yang sama sekali lagi untuk melihat data yang disimpan.",
+  "serverError.externalModel.timeout": "Model tidak menjawab tepat pada masanya. Pastikan programnya masih berjalan, kemudian jalankan semula.",
+  "serverError.externalModel.failed": "Program model gagal. Lihat ralat dalam tetingkapnya; parameternya mungkin salah.",
   "local.qualityStatus.accepted": "Diterima",
   "local.qualityStatus.acceptedWithGaps": "Diterima dengan jurang",
   "local.sourceBars": "{count} lilin sumber",

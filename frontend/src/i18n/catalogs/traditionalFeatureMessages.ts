@@ -584,6 +584,7 @@ export const nativeTraditional: Record<keyof typeof nativeEnglish, string> = {
   "research.external.command": "在終端機執行此範例用戶端",
   "research.external.smokeHelp": "自有模型可透過外部 SDK 讀取此連線檔案。先連線，再執行樣本檢查和正式執行。",
   "research.external.noConnection": "沒有與目前模型和資料版本相符的連線。",
+  "research.external.decisions": "模型給出了 {count} 個決定，下面列出有變化的 {changes} 個。",
   "research.external.manifest": "模型清單（JSON）",
   "externalModels.title": "外部模型連線",
   "externalModels.allow": "允許模型程式連線",

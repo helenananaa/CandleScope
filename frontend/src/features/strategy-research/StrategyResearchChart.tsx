@@ -188,7 +188,7 @@ function StrategyResearchChartPanes({
     let active = true;
     void focusTime(focusRequest.time).then((available) => {
       if (active && available) {
-        chartSurfaceRef.current?.setLinkedVisibleTimeAnchor(focusRequest.time);
+        chartSurfaceRef.current?.centerVisibleTime(focusRequest.time);
       }
     });
     return () => { active = false; };
