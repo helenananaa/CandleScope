@@ -718,15 +718,16 @@ class TradingAccountService(JournalService):
                  FROM orders
                 WHERE account_id = ? AND exchange = ? AND market_type = ? AND symbol = ?
                   AND side = ? AND reduce_only = 1 AND type IN ('stop', 'limit')
-                  AND created_at_ms BETWEEN ? AND ?
+                  AND created_at_ms <= ?
                 ORDER BY created_at_ms, id""",
             (trade.account_id, trade.exchange, trade.market_type, trade.symbol,
-             "sell" if trade.direction == "long" else "buy", trade.opened_at_ms, upper),
+             "sell" if trade.direction == "long" else "buy", upper),
         )
         entry_orders = {leg.order_id for leg in trade.legs if leg.role in {"open", "add"}}
         protection_orders = []
         for order in orders:
-            start = order["created_at_ms"]
+            # The exit of a late entry works from before the ledger time of its fill.
+            start = max(order["created_at_ms"], trade.opened_at_ms)
             if order["parent_id"] is not None:
                 if order["parent_id"] not in entry_orders:
                     continue

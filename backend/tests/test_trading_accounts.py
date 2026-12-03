@@ -727,6 +727,16 @@ def test_saved_one_way_stop_follows_a_trade_that_an_old_late_fill_renamed(servic
     assert service.store.order(stop)["status"] == "filled"
 
 
+def test_exit_of_a_late_entry_stays_in_the_history_of_its_trade(service):
+    account = one_way_account(service)
+    entry = practice_order(service, account, INSTRUMENT, "buy", 1, bracketStop="90")
+    position, = service.account_summary(account)["positions"]
+    with service.store.transaction() as conn:
+        conn.execute("UPDATE orders SET created_at_ms = created_at_ms - 60000 WHERE parent_id = ?", (entry,))
+    shown, = service.trade_detail(account, position["id"])["protectionOrders"]
+    assert (shown["kind"], shown["activeFromMs"]) == ("stopLoss", service.test_clock.now)
+
+
 def test_one_way_exit_of_a_late_entry_works_from_the_candle_that_filled_it():
     book = PracticeBuyingPower(D("10000"), D(1), {}, {}, committed_ms=300_000, one_way=True)
     entry = WorkingOrder(id="entry", side="buy", type="limit", qty=D(1), created_at_ms=0, limit_price=D(100),
