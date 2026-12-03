@@ -3,15 +3,18 @@ import { Badge, InlineAlert } from "../../components/ui/Display.js";
 import { EmptyState } from "../../components/ui/EmptyState.js";
 import { Checkbox, Field, Select, Textarea } from "../../components/ui/Field.js";
 import { Icon } from "../../components/icons/Icon.js";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import type { AiControlMode, AiControlStatus } from "./aiControlTypes.js";
 import { aiControlAccessCopy } from "./aiControlAccessCopy.js";
 import { workflowConnectionConfig } from "./workflowConnectionConfig.js";
 
-/** Settings → AI MCP: lets a local AI client read or drive the open charts (desktop app only). */
-export default function AiControlSettingsPanel() {
+/**
+ * Settings → AI MCP: lets a local AI client read or drive the open charts (desktop app only).
+ * `children` are the other local-program settings of this page, shown before the activity lists.
+ */
+export default function AiControlSettingsPanel({ children }: { children?: ReactNode }) {
   useLocale();
   const bridge = globalThis.window?.candlescopeDesktop;
   const [status, setStatus] = useState<AiControlStatus | null>(null);
@@ -109,6 +112,8 @@ export default function AiControlSettingsPanel() {
       <Textarea className="st-code" readOnly rows={10} aria-label={t("aiControl.workflowConfiguration")} value={workflowConfiguration} />
       {!status.workflow.adapterAvailable && <InlineAlert tone="danger">{t("aiControl.workflowAdapterMissing")}</InlineAlert>}
     </section>}
+
+    {children}
 
     <section className="st-group">
       <div className="st-group-title">{t("aiControl.views", { count: status?.views.length ?? 0 })}</div>

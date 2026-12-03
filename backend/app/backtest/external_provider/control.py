@@ -27,6 +27,10 @@ from .sample import command, descriptor
 from .wire import digest, encode
 
 
+class ExternalStartError(RuntimeError):
+    """The connection store can't be opened when the Host starts."""
+
+
 class ExternalProviderControl:
     def __init__(self, settings: BacktestSettings, revisions: BacktestRepository) -> None:
         self.settings = settings
@@ -44,6 +48,14 @@ class ExternalProviderControl:
     def open(self) -> None:
         self.require_enabled()
         self.store.open()
+
+    def start(self) -> None:
+        """Open the store for a new Host start; earlier client leases end here."""
+        try:
+            self.open()
+            self.store.reset_client_leases()
+        except Exception as failure:
+            raise ExternalStartError(str(failure)) from failure
 
     def close(self) -> None:
         self.store.close()

@@ -144,8 +144,7 @@ class BacktestRuntime:
         )
         try:
             if settings.external_provider_enabled:
-                service.external.open()
-                service.external.store.reset_client_leases()
+                service.external.start()
             if start_worker:
                 runtime.worker.start()
         except BaseException:
