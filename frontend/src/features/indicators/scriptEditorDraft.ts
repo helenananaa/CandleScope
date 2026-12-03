@@ -27,12 +27,11 @@ export function switchScriptEditorLanguage(
   return { initialSource: null, sources: { ...sources, [nextLanguage]: sources[nextLanguage] ?? nextStarter } };
 }
 
-/** The code up to the last input, and the exact text of every input: equal means equal input numbers. */
+/** The code up to the last input, without comments and the title: equal means equal inputs. */
 function pineInputSignature(source: string): string {
   const code = source.replace(/\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g,
     (token) => token.replace(/[^\n]/g, " "));
   const calls = /(?<![\w.])input(?:\.\w+)?\s*\(/g;
-  const inputs: string[] = [];
   let end = 0;
   for (const call of code.matchAll(calls)) {
     let offset = call.index + call[0].length;
@@ -41,11 +40,13 @@ function pineInputSignature(source: string): string {
       if (code[offset] === "(") depth += 1;
       if (code[offset] === ")") depth -= 1;
     }
-    inputs.push(source.slice(call.index, offset));
     const lineEnd = code.indexOf("\n", offset);
     end = Math.max(end, lineEnd < 0 ? code.length : lineEnd);
   }
-  return inputs.length ? [code.slice(0, end).replace(/\s+/g, " ").trim(), ...inputs].join("\n") : "";
+  return source.slice(0, end)
+    .replace(/\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, (token) => token.startsWith("//") ? "" : token)
+    .replace(/^(\s*indicator\s*\(\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/m, "$1")
+    .replace(/\s+/g, " ").trim();
 }
 
 export function pineParamsForEditedSource(

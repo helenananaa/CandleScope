@@ -53,6 +53,8 @@ test("Pine draft keeps overrides when only a title or comment above the inputs c
   const params = { "1": "b" };
   assert.deepEqual(pineParamsForEditedSource(source("Old", "b"), source("A longer name", "b"), params), params);
   assert.deepEqual(pineParamsForEditedSource(source("Old", "b"), source("Old", "c"), params), {});
+  const constant = (value: string) => `ALT = "${value}"\nmode = input.string("a", options=["a", ALT])`;
+  assert.deepEqual(pineParamsForEditedSource(constant("b"), constant("c"), params), {});
 });
 
 test("Pine draft compares through the closing line of real multiline input calls", () => {
