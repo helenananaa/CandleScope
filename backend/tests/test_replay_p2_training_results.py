@@ -12,11 +12,105 @@ from app.replay.training.models import (
     TrainingCursor,
 )
 from tests.fixtures.replay.hedge_input_fakes import prepare_hedge_request
-from tests.test_replay_v2_training_phase5 import _command, _request, _service
-from tests.test_replay_v2_training_phase6 import _risk_service
+from tests.test_replay_v2_training_phase5 import _acquire, _add_track, _command, _request, _service
+from tests.test_replay_v2_training_phase6 import _risk_service, _sandbox_request, _send
 
 
 pytestmark = pytest.mark.anyio
+
+
+async def test_training_results_summary_does_not_follow_the_selected_market(tmp_path):
+    service = await _service(tmp_path / "multi-results.db")
+    try:
+        created = await service.training.create_run(await _request(service))
+        run = created["run"]["run_id"]
+        session = created["run"]["adapter_session_id"]
+        mode = ReplayV2CommandType
+        await _acquire(service, run_id=run, selected_session_id=session, command_id="acquire")
+        await _add_track(service, run_id=run, selected_session_id=session,
+                         symbol="ETHUSDT", tier="FULL", command_id="add-eth")
+
+        async def send(cid, kind, payload):
+            return await _send(service, run_id=run, session_id=session, command_id=cid,
+                               command_type=kind, payload=payload)
+
+        for j, side in enumerate(("BUY", "SELL")):
+            if j:
+                selected = await send("select-eth", mode.SELECT_TRACK,
+                                      {"track_id": "track-2", "expected_viewer_revision": 0})
+                session = selected["session_id"]
+            await send(f"open-{j}", mode.EXECUTE_POSITION_INTENT,
+                       {"intent": "OPEN", "side": side, "quantity": "1", "leverage": "3"})
+            await send(f"step-{j}", mode.STEP_BASE, {"count": 2})
+            await send(f"close-{j}", mode.CLOSE_POSITION, {"quantity": None})
+        eth = await service.training.training_results(run, limit=2)
+        await send("select-btc", mode.SELECT_TRACK,
+                   {"track_id": "track-1", "expected_viewer_revision": 1})
+        btc = await service.training.training_results(run, limit=1)
+
+        summary = eth["summary"]
+        assert btc["summary"] == summary
+        assert btc["truncated"] is True
+        assert summary["max_drawdown"] is None
+        assert summary["trade_count"] == 2
+        assert summary["win_rate"] == "0.5"
+        pnls = sorted(Decimal(item["gross_realized_pnl"]) for item in eth["items"])
+        assert pnls[0] < 0 < pnls[1]
+        assert Decimal(summary["average_win"]) == pnls[1]
+        assert Decimal(summary["average_loss"]) == pnls[0]
+        assert Decimal(summary["profit_factor"]).quantize(Decimal("0.000001")) == (
+            pnls[1] / -pnls[0]
+        ).quantize(Decimal("0.000001"))
+        portfolio = (await service.training.get_market_tracks(run))["portfolio"]
+        assert summary["fees_paid"] == portfolio["fees_paid"]
+        assert Decimal(summary["gross_realized_pnl"]) == sum(pnls)
+        assert Decimal(summary["net_realized_pnl"]) == sum(pnls) - Decimal(summary["fees_paid"])
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+@pytest.mark.parametrize("change_fee", [False, True])
+async def test_single_market_training_results_use_configured_fees(tmp_path, change_fee):
+    service = await _service(tmp_path / "results-fees.db")
+    try:
+        created = await service.training.create_run(_sandbox_request(await _request(service)))
+        run = created["run"]["run_id"]
+        session = created["run"]["adapter_session_id"]
+        mode = ReplayV2CommandType
+        await _acquire(service, run_id=run, selected_session_id=session, command_id="acquire")
+
+        async def send(cid, kind, payload):
+            return await _send(service, run_id=run, session_id=session, command_id=cid,
+                               command_type=kind, payload=payload)
+
+        if change_fee:
+            await send("fees", mode.CHANGE_FEE_POLICY, {
+                "maker_fee_bps": "4", "taker_fee_bps": "10", "reason": "new fee schedule",
+            })
+        for cid in ("open", "still-open"):
+            await send(cid, mode.EXECUTE_POSITION_INTENT,
+                       {"intent": "OPEN", "side": "BUY", "quantity": "1", "leverage": "3"})
+            if cid == "open":
+                await send("step", mode.STEP_BASE, {"count": 2})
+                await send("close", mode.CLOSE_POSITION, {"quantity": None})
+
+        report = (await service.report(session))["report"]
+        summary = (await service.training.training_results(run, limit=100))["summary"]
+        portfolio = (await service.training.get_market_tracks(run))["portfolio"]
+        assert len(report["fills"]) == 3
+        assert summary["trade_count"] == 1
+        assert summary["max_drawdown"] == report["max_drawdown"]
+        assert summary["gross_realized_pnl"] == report["realized_pnl"]
+        assert Decimal(summary["fees_paid"]) == Decimal(portfolio["fees_paid"])
+        assert Decimal(summary["net_realized_pnl"]) == (
+            Decimal(report["realized_pnl"]) - Decimal(portfolio["fees_paid"])
+        )
+        if change_fee:
+            assert Decimal(summary["fees_paid"]) > Decimal(report["fees_paid"])
+        else:
+            assert summary["fees_paid"] == report["fees_paid"]
+    finally:
+        await service.shutdown(step_timeout=1.0)
 
 
 async def test_hedge_legs_are_projected_as_two_independent_trade_results(

@@ -345,6 +345,24 @@ def portfolio_projection(
     }
 
 
+def other_track_cash_delta(
+    connection: sqlite3.Connection,
+    *,
+    run_id: str,
+    track_id: str,
+    initial_equity: Decimal,
+) -> Decimal:
+    delta = Decimal(0)
+    for row in connection.execute(
+        "SELECT account_json FROM replay_training_market_track WHERE run_id=? AND track_id<>?",
+        (run_id, track_id),
+    ):
+        account = json.loads(row["account_json"])
+        if account != {}:
+            delta += Decimal(account["cash_balance"]) - initial_equity
+    return delta
+
+
 def contract_current_equity(
     connection: sqlite3.Connection,
     *,

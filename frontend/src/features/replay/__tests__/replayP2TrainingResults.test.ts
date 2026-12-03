@@ -159,3 +159,12 @@ test("training results parser keeps MAE MFE R duration and review linkage strict
     summary: { ...trainingResults().summary, planned_trade_count: 2 },
   }), /counters are inconsistent/);
 });
+
+test("training results can omit the drawdown value for a multi-market run", () => {
+  const payload = trainingResults();
+  const parsed = parseReplayTrainingResultsResponse({
+    ...payload,
+    summary: { ...payload.summary, max_drawdown: null },
+  });
+  assert.equal(parsed.summary.max_drawdown, null);
+});

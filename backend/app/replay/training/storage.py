@@ -1248,6 +1248,7 @@ class TrainingRunStore:
                               ON extension.run_id = policy.run_id
                              AND extension.revision = policy.revision
                             WHERE policy.run_id = ? AND policy.effective_virtual_time_ms <= ?
+                              AND extension.source_kind = 'PUBLIC'
                             ORDER BY policy.effective_virtual_time_ms DESC,
                                      policy.revision DESC LIMIT 1
                             """,
@@ -2823,7 +2824,9 @@ class TrainingRunStore:
     ) -> dict[str, object]:
         return await self._runs.account_record_page(run_id, record_type=record_type, order_scope=order_scope, track_id=track_id, cursor=cursor, limit=limit)
 
-    async def training_results(self, run_id: str, *, limit: int) -> dict[str, object]:
+    async def training_results(
+        self, run_id: str, *, limit: int
+    ) -> tuple[dict[str, object], bool]:
         return await self._runs.training_results(run_id, limit=limit)
 
     async def deletion_target(self, run_id: str) -> tuple[str, tuple[str, ...]]:
@@ -4206,7 +4209,13 @@ class TrainingRunStore:
             "run_id": run_id,
             "track_id": plan["track_id"],
             "initial_equity": initial_equity,
-            "base_equity": initial_equity + Decimal(account_basis["overlay_cash"]),
+            "base_equity": (
+                initial_equity + Decimal(account_basis["overlay_cash"])
+                + portfolio_ops.other_track_cash_delta(
+                    connection, run_id=run_id, track_id=plan["track_id"],
+                    initial_equity=initial_equity,
+                )
+            ),
             "dirty": False,
             "mark": connection.execute(
                 "SELECT public_price FROM replay_training_market_track "
