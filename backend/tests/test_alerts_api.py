@@ -8,9 +8,12 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from candlescope_plugin_sdk import ExecuteBatchResult, RenderOutput
 
 from app.alerts.facade import AlertFacade
 from app.api.v1.alerts import router as alerts_router
+from app.indicator.pine_alerts import PineAlerts
+from tests.test_pine_host_completion import request as pine_request
 
 
 def _client(path: Path, *, manual_trigger: bool = False) -> TestClient:
@@ -91,6 +94,34 @@ def test_alert_rule_crud_and_enabled_patch(tmp_path: Path) -> None:
     assert missing.status_code == 404
 
 
+@pytest.mark.parametrize('max_triggers', [None, 3])
+def test_alert_api_preserves_null_and_omitted_limits(tmp_path: Path, max_triggers: int | None) -> None:
+    client = _client(tmp_path / 'alerts.json')
+    path = '/api/v1/alerts/rules'
+    payload = _rule_payload()
+    del payload['maxTriggers']
+    defaults = client.post(path, json=payload)
+    assert defaults.status_code == 200
+    assert (defaults.json()['maxTriggers'], defaults.json()['expiresAt']) == (1, None)
+
+    expiry = 1_900_000_000_000
+    created = client.post(path, json={**payload, 'maxTriggers': max_triggers, 'expiresAt': expiry})
+    assert created.status_code == 200
+    assert (created.json()['maxTriggers'], created.json()['expiresAt']) == (max_triggers, expiry)
+    rule_url = f"{path}/{created.json()['id']}"
+
+    omitted = client.put(rule_url, json={**payload, 'name': 'Renamed'})
+    assert omitted.status_code == 200
+    assert (omitted.json()['maxTriggers'], omitted.json()['expiresAt']) == (max_triggers, expiry)
+
+    never = client.put(rule_url, json={'expiresAt': None})
+    assert never.status_code == 200
+    assert (never.json()['maxTriggers'], never.json()['expiresAt']) == (max_triggers, None)
+    unlimited = client.put(rule_url, json={'maxTriggers': None})
+    assert unlimited.status_code == 200
+    assert (unlimited.json()['maxTriggers'], unlimited.json()['expiresAt']) == (None, None)
+
+
 def test_alert_rule_validation_rejects_empty_expression(tmp_path: Path) -> None:
     client = _client(tmp_path / "alerts.json")
     payload = _rule_payload()
@@ -100,6 +131,41 @@ def test_alert_rule_validation_rejects_empty_expression(tmp_path: Path) -> None:
 
     assert response.status_code == 400
     assert "expression" in response.json()["detail"]
+
+
+@pytest.mark.parametrize('condition, location', [
+    ({'left': 'pineAlert', 'comparator': '==', 'right': {'type': 'number', 'value': 1}}, 'left'),
+    ({'left': 'close', 'comparator': '>', 'right': {'type': 'field', 'value': 'pineAlert'}}, 'right.value'),
+])
+def test_alert_create_rejects_pine_operands(tmp_path: Path, condition: dict, location: str) -> None:
+    client = _client(tmp_path / 'alerts.json')
+    payload = {**_rule_payload(), 'expression': {'op': 'AND', 'children': [condition]}}
+    response = client.post('/api/v1/alerts/rules', json=payload)
+    assert response.status_code == 400
+    assert response.json()['detail'] == f'Unsupported alert value field at expression.children[0].{location}: pineAlert'
+
+
+def test_pine_observer_creates_a_rule_that_alert_api_can_update(tmp_path: Path) -> None:
+    client = _client(tmp_path / 'alerts.json')
+    facade = client.app.state.alert_facade
+    observer = PineAlerts(lambda: facade)
+    request = pine_request(options={'pineAlerts': True}, transport='websocket.snapshot')
+    result = ExecuteBatchResult(ok=True, output=RenderOutput(), meta={})
+    asyncio.run(observer.observe(request, result))
+
+    rule_id = result.meta['pineAlertRuleId']
+    rule_url = f'/api/v1/alerts/rules/{rule_id}'
+    response = client.get(rule_url)
+    assert response.status_code == 200
+    rule = response.json()
+    assert rule['id'].startswith('pine-') and rule['expression']['left'] == 'pineAlert'
+    updated = client.put(rule_url, json={'name': 'My Pine alert'})
+    assert updated.status_code == 200
+    assert updated.json()['name'] == 'My Pine alert'
+    assert updated.json()['afterTrigger'] == 'keep'
+    asyncio.run(observer.observe(request, result))
+    assert result.meta['pineAlertStatus'] == 'armed'
+    assert len(facade.list_rules()) == 1
 
 
 def test_alert_rule_rejects_enabled_unimplemented_channel(tmp_path: Path) -> None:
@@ -306,10 +372,10 @@ async def test_slow_api_write_allows_other_requests_and_drains_after_cancellatio
     facade = app.state.alert_facade = AlertFacade(store_path=tmp_path / "alerts.json")
     entered, resume = threading.Event(), threading.Event()
     original = facade.save_rule
-    def slow_save(payload):
+    def slow_save(payload, **kwargs):
         entered.set()
         assert resume.wait(3)
-        return original(payload)
+        return original(payload, **kwargs)
     monkeypatch.setattr(facade, "save_rule", slow_save)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         pending = asyncio.create_task(client.post("/api/v1/alerts/rules", json=_rule_payload()))

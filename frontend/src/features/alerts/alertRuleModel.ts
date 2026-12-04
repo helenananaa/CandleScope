@@ -41,7 +41,7 @@ const SOURCE_LABEL_KEYS: Record<string, MessageKey> = {
   volume: "alert.field.volume",
 };
 
-export const ALERT_SOURCE_OPTIONS = [
+const ALERT_SOURCE_OPTIONS = [
   { value: "close" },
   { value: "last" },
   { value: "open" },
@@ -51,7 +51,6 @@ export const ALERT_SOURCE_OPTIONS = [
   { value: "rsi" },
   { value: "macdHist" },
   { value: "ma20" },
-  { value: "pineAlert" },
 ] as const;
 
 const COMPARATOR_LABEL_KEYS: Record<string, MessageKey> = {
@@ -178,6 +177,13 @@ export function labelForSource(value: unknown): string {
   if (SOURCE_FIXED_LABELS[key]) return SOURCE_FIXED_LABELS[key]!;
   const indicator = key.startsWith(ALERT_INDICATOR_FIELD_PREFIX) ? parseAlertIndicatorField(key) : null;
   return indicator ? alertIndicatorFieldLabel(indicator) : (key || "?");
+}
+
+export function alertPriceSourceOptions(current: string, indicatorsOnly = false): { value: string; label: string }[] {
+  const options = indicatorsOnly ? [] : ALERT_SOURCE_OPTIONS.filter(({ value }) => !isAlertIndicatorField(value));
+  const choices: { value: string; label: string }[] = options.map(({ value }) => ({ value, label: labelForSource(value) }));
+  if (current === "pineAlert") choices.push({ value: current, label: labelForSource(current) });
+  return choices;
 }
 
 /** Indicator fields an expression references, in first-use order. */

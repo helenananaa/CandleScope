@@ -69,7 +69,7 @@ async def create_alert_rule(request: Request, payload: AlertRulePayload) -> dict
     try:
         data = dump_model(payload)
         data.pop("id", None)
-        rule = await run_storage(_get_facade(request).save_rule, data)
+        rule = await run_storage(_get_facade(request).save_rule, data, allow_pine_alert=False)
         await _sync_runtime_rule(request, rule)
         return rule
     except ValueError as exc:
@@ -92,7 +92,7 @@ async def update_alert_rule(request: Request, rule_id: str, payload: AlertRulePa
     try:
         if await run_storage(_get_facade(request).get_rule, rule_id) is None:
             raise HTTPException(status_code=404, detail=f"Alert rule '{rule_id}' not found")
-        data = dump_model(payload)
+        data = payload.model_dump(exclude_unset=True)
         data["id"] = rule_id
         rule = await run_storage(_get_facade(request).save_rule, data)
         await _sync_runtime_rule(request, rule)

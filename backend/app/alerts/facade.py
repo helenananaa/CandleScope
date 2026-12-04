@@ -72,8 +72,8 @@ class AlertFacade:
     def get_rule(self, rule_id: str) -> dict[str, Any] | None:
         return self.store.get_rule(rule_id)
 
-    def save_rule(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return self.store.upsert_rule(payload)
+    def save_rule(self, payload: dict[str, Any], *, allow_pine_alert: bool = True) -> dict[str, Any]:
+        return self.store.upsert_rule(payload, allow_pine_alert=allow_pine_alert)
 
     def set_enabled(self, rule_id: str, enabled: bool) -> dict[str, Any] | None:
         return self.store.set_enabled(rule_id, enabled)

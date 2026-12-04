@@ -676,6 +676,9 @@ def _script_runtime_request(
         pine_options["pineLiveUpdate"] = bool(meta.get("pineLiveUpdate"))
         pine_options["pineLiveBarTime"] = int(meta.get("pineLiveBarTime") or 0)
         pine_options["pineLeaseId"] = meta.get("streamConsumerId")
+        if transport == "websocket.snapshot" and bars:
+            # The snapshot input window slides even while its Pine session stays open.
+            pine_options["pineRequestOrigin"] = meta.setdefault("pineRequestOrigin", int(bars[0].time))
     return IndicatorRuntimeRequest(
         language=str(meta.get("language") or "pine"),
         source=str(meta.get("script") or ""),
