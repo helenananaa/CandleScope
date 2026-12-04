@@ -105,6 +105,22 @@ def expected_bucket_end_ms(
     return resolved if resolved > int(open_ms) else natural_end_ms
 
 
+def bounded_query_pages(
+    calendar: TradingCalendar, interval: str, start_ms: int, end_ms: int, row_limit: int,
+) -> Iterable[tuple[int, int, int]]:
+    count = calendar.count_expected(start_ms, end_ms, interval)
+    if count == 0:
+        return
+    if count <= row_limit:
+        yield start_ms, end_ms, count
+        return
+    # Split on a second boundary so successive queries read disjoint bars from the cache.
+    split = ((start_ms + end_ms) // 2000 + 1) * 1000
+    assert start_ms < split <= end_ms
+    yield from bounded_query_pages(calendar, interval, start_ms, split - 1, row_limit)
+    yield from bounded_query_pages(calendar, interval, split, end_ms, row_limit)
+
+
 def containing_expected_open_ms(
     calendar: TradingCalendar,
     timestamp_ms: int,
@@ -516,16 +532,12 @@ class SessionCalendar:
         return result
 
     # Neighbour lookups (next/previous open) search a ten-year horizon, and
-    # history walks call them once per bar. Building ten years of intraday
-    # sessions costs milliseconds per call, so the search starts near the
-    # edge it looks from and widens only when that window has no open.
+    # history walks call them once per bar. Search near the relevant edge
+    # and widen only when no open can be found there.
     def _first_grid_open(self, start_ms: int, end_ms: int, interval: str) -> int | None:
         """First session-grid open in ``[start_ms, end_ms]``."""
         if end_ms < start_ms:
             return None
-        width_ms = _interval_width_ms(interval)
-        if is_monthly_interval(interval) or width_ms >= _DAY_MS:
-            return next(iter(SessionCalendar.expected_opens(self, start_ms, end_ms, interval)), None)
         window_ms = _NEIGHBOUR_WINDOW_MS
         while True:
             # Every window starts at start_ms, where the full range is cut too;
@@ -541,12 +553,16 @@ class SessionCalendar:
         if end_ms < start_ms:
             return None
         width_ms = _interval_width_ms(interval)
-        if is_monthly_interval(interval) or width_ms >= _DAY_MS:
-            candidates = self._coarse_expected_opens(start_ms, end_ms, interval, width_ms)
-            return candidates[-1] if candidates else None
+        coarse = is_monthly_interval(interval) or width_ms >= _DAY_MS
         window_ms = _NEIGHBOUR_WINDOW_MS
         while True:
             low_ms = max(start_ms, end_ms - window_ms + 1)
+            if coarse:
+                candidates = self._coarse_expected_opens(low_ms, end_ms, interval, width_ms)
+                if candidates or low_ms == start_ms:
+                    return candidates[-1] if candidates else None
+                window_ms *= _NEIGHBOUR_WINDOW_GROWTH
+                continue
             for session_start, session_end in reversed(self._session_segments(low_ms, end_ms)):
                 if session_start <= low_ms and low_ms > start_ms:
                     # Cut by this window: abutting earlier sessions merge

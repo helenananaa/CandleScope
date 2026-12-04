@@ -8,6 +8,7 @@ from candlescope_plugin_sdk import AnalyzeRequest, Bar, ExecuteBatchRequest, Mar
 from candlescope_plugin_pine_compat import PineCompatRuntimePlugin
 from candlescope_plugin_pine_compat.session_requests import CONTRACT, observation_clock
 from app.indicator.pine_host_inputs import requested_data
+from tests.test_pine_host_inputs import _LocalCandles
 
 
 def test_observation_negotiation_validates_exact_clocks_and_preserves_old_core_fallback():
@@ -34,7 +35,7 @@ def fixture():
     requirements=plugin.analyze(AnalyzeRequest(source=source,context=request.context)).meta["hostRequirements"]
     def compute(value,clock,*,raw=None):
         value=replace(value,options={**value.options,"pineExecutionTimeMs":clock,"pineRevealedBoundaryMs":clock})
-        supplied=requested_data(value,requirements,SimpleNamespace(query=lambda *a,**k:SimpleNamespace(bars=remote,missing_ranges=[])))
+        supplied=requested_data(value,requirements,_LocalCandles(remote))
         assert supplied["pineRequestObservation"]=={"contract":CONTRACT,"observedAtMs":clock}
         return plugin.execute_batch(replace(value,options={**value.options,**supplied,**(raw or {})}))
     return plugin,request,chart,remote,compute
@@ -106,7 +107,7 @@ def test_new_confirmed_higher_timeframe_row_can_open_before_the_current_chart_ba
     requirements=plugin.analyze(AnalyzeRequest(source=source,context=request.context)).meta["hostRequirements"]
     def compute(clock):
         value=replace(request,options={**request.options,"pineExecutionTimeMs":clock,"pineRevealedBoundaryMs":clock})
-        supplied=requested_data(value,requirements,SimpleNamespace(query=lambda *a,**k:SimpleNamespace(bars=remote,missing_ranges=[])))
+        supplied=requested_data(value,requirements,_LocalCandles(remote))
         return plugin.execute_batch(replace(value,options={**value.options,**supplied}))
     assert values(compute(2459999))==[6,10]
     later=compute(2699999)

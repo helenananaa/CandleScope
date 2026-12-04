@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import time
 import uuid
+from collections import OrderedDict
 from typing import Any
 
 from app.indicator.history_worker import run_builtin_history_range
@@ -663,6 +665,27 @@ def _pine_snapshot_session_id(meta: dict[str, Any]) -> str:
     return session_id
 
 
+# The snapshot window slides while a Pine session stays open, and a reconnect
+# reuses the session. Its requested rows must keep starting at the same bar.
+_PINE_REQUEST_ORIGINS: OrderedDict[tuple[str, str], tuple[str, int]] = OrderedDict()
+_PINE_REQUEST_ORIGIN_LIMIT = 256
+
+
+def _pine_request_origin(meta: dict[str, Any], pine_options: dict[str, Any], first_time: int) -> int:
+    # An edited script or input starts a new calculation, so it starts from the current window.
+    # Turning alerts on or off only changes notifications.
+    params = {key: value for key, value in (meta.get("params") or {}).items() if key != "__pineAlerts"}
+    calculation = hashlib.sha256(json.dumps([meta.get("script"), params], sort_keys=True, default=str).encode()).hexdigest()
+    key = (pine_options["pineSessionId"], str(pine_options["pineSessionEpoch"]))
+    kept, origin = _PINE_REQUEST_ORIGINS.pop(key, (calculation, first_time))
+    # A window reaching further back resets the session anyway; follow it.
+    origin = min(origin, first_time) if kept == calculation else first_time
+    _PINE_REQUEST_ORIGINS[key] = (calculation, origin)
+    while len(_PINE_REQUEST_ORIGINS) > _PINE_REQUEST_ORIGIN_LIMIT:
+        _PINE_REQUEST_ORIGINS.popitem(last=False)
+    return origin
+
+
 def _script_runtime_request(
     meta: dict[str, Any],
     bars: list[Any],
@@ -676,6 +699,8 @@ def _script_runtime_request(
         pine_options["pineLiveUpdate"] = bool(meta.get("pineLiveUpdate"))
         pine_options["pineLiveBarTime"] = int(meta.get("pineLiveBarTime") or 0)
         pine_options["pineLeaseId"] = meta.get("streamConsumerId")
+        if transport == "websocket.snapshot" and bars:
+            pine_options["pineRequestOrigin"] = _pine_request_origin(meta, pine_options, int(bars[0].time))
     return IndicatorRuntimeRequest(
         language=str(meta.get("language") or "pine"),
         source=str(meta.get("script") or ""),
