@@ -4026,6 +4026,15 @@ class DataManager(DataManagerCore):
                 )
             return sealed
 
+    def settle_manual_history_job(
+        self, repository: Any, transition: Any, job_id: str, **kwargs: Any
+    ) -> Any:
+        """Release transient job floors and refresh the mirror under the GC guard."""
+        with self._storage_gc_guard:
+            job = transition(job_id, **kwargs)
+            self.reload_durable_protections(repository=repository)
+            return job
+
     def release_manual_history_collection(
         self,
         repository: Any,
