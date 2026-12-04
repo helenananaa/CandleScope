@@ -40,7 +40,7 @@ export type StrategyDataApi = ChartStrategyRunApi & Pick<BacktestApiClient, "str
     | "getStrategyRun" | "getStrategyRunResult" | "cancelStrategyRun" | "strategyRunCapabilities" | "watchStrategyRun"
     | "compareRecentRun" | "getSelectedVersion"
     | "getStrategyVersion" | "getStrategyVersionDraft" | "strategyVersionNames" | "nameStrategyVersion" | "unnameStrategyVersion"
-    | "getStrategyReference" | "listStrategyReferences" | "putStrategyReference" | "removeStrategyReference" | "importStrategyReferences"
+    | "getStrategyReference" | "listStrategyReferences" | "putStrategyReference" | "removeStrategyReference" | "removePendingContinuousReference" | "importStrategyReferences"
     | "holdStrategyFollow" | "renewStrategyFollow" | "releaseStrategyFollow"
     | "createStrategyExperiment" | "getStrategyExperiment" | "listStrategyExperiments" | "cancelStrategyExperiment"
     | "retryStrategyExperimentMember" | "watchStrategyExperiment" | "revealStrategyExperimentHoldout" | "adoptStrategyStudy"
@@ -669,6 +669,13 @@ export class StrategyDataManager {
     return this.operation(signal, (owned) => {
       if (!this.api.removeStrategyReference) unavailable();
       return this.api.removeStrategyReference(kind, key, owned);
+    });
+  }
+
+  removePendingContinuousReference(scope: string, requestKey: string, signal?: AbortSignal): Promise<void> {
+    return this.operation(signal, (owned) => {
+      if (!this.api.removePendingContinuousReference) unavailable();
+      return this.api.removePendingContinuousReference(scope, requestKey, owned);
     });
   }
 

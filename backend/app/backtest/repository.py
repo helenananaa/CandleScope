@@ -269,6 +269,17 @@ class BacktestRepository:
         self.connection.commit()
         return cursor.rowcount == 1
 
+    @_locked
+    def delete_pending_continuous_reference(self, scope: str, archive: str, request_key: str) -> int:
+        # Match and delete in one statement so a newer selection or committed run survives.
+        cursor = self.connection.execute(
+            "DELETE FROM backtest_strategy_references WHERE kind = 'continuous-run' "
+            "AND ref_key IN (?, ?) AND json_extract(value_json, '$.requestKey') = ? "
+            "AND json_type(value_json, '$.runId') = 'null'",
+            (scope, archive, request_key))
+        self.connection.commit()
+        return cursor.rowcount
+
     # -- strategy versions (ADR-BACKTEST-015 P3b) -------------------------------
 
     @_locked

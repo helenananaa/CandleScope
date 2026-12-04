@@ -67,6 +67,7 @@ class ContinuousStrategyAccess:
         self.pending=set()
         self.operations=set()
         self.initial_waiters=set()
+        self.creating=[]
         self.ensures={}
         self.subscriptions=set()
 
@@ -156,7 +157,11 @@ class ContinuousStrategyAccess:
     async def create(self,key,**kwargs):
         controller=self.controller()
         if not hasattr(controller,"create"):raise BacktestError("CONTINUOUS_NOT_READY","Continuous creation controller is unavailable")
-        row=await self._command(controller.create,key,**kwargs)
+        async def apply():
+            self.creating.append(key)
+            try:return await controller.create(key,**kwargs)
+            finally:self.creating.remove(key)
+        row=await self._command(apply)
         return {field:row[field] for field in CREATION_FIELDS}
 
     async def control(self,key,action,*,expected=None,**kwargs):
@@ -273,7 +278,13 @@ class ContinuousStrategyAccess:
 
     async def request(self,key):
         async def read():
-            row=await self.work(self.controller().store.creations.summary,key)
+            # Before its reservation a running create is not in the journal yet.
+            creating=key in self.creating
+            try:row=await self.work(self.controller().store.creations.summary,key)
+            except BacktestError as failure:
+                if creating and failure.code=="CONTINUOUS_CREATION_NOT_FOUND":
+                    raise BacktestError("CONTINUOUS_NOT_READY","Creation is still starting") from None
+                raise
             return {field:row[field] for field in CREATION_FIELDS}
         return await self._command(read)
 

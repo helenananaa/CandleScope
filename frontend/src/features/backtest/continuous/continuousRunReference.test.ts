@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  activateContinuousReference, backendContinuousReferences, CONTINUOUS_REFERENCE_IMPORT_MARKER, continuousArchiveScope, continuousReferenceKey,
+  discardRefusedContinuousReference, activateContinuousReference, backendContinuousReferences, CONTINUOUS_REFERENCE_IMPORT_MARKER, continuousArchiveScope, continuousReferenceKey,
   listContinuousReferences, parseContinuousReference, readContinuousReference, saveContinuousReference, type ContinuousRunReference,
 } from "./continuousRunReference.js";
+import { createContinuousApi } from "./continuousApi.js";
+import type { ContinuousCreate } from "./continuousTypes.js";
 import { loadChartStrategyPanelPreferences, saveChartStrategyPanelPreferences } from "../chart-tester/chartStrategyPanelPreferences.js";
 function storage(): Storage {
   const values = new Map<string, string>();
@@ -54,6 +56,12 @@ function backend(options: { importFails?: boolean } = {}) {
       return [...values].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value }));
     },
     async saveStrategyReference(_kind: "continuous-run", key: string, value: unknown) { calls.push(`put:${key}`); values.set(key, value); },
+    async removePendingContinuousReference(scope: string, key: string) {
+      for (const entry of [scope, continuousArchiveScope(scope, key)]) {
+        const value = values.get(entry) as ContinuousRunReference | undefined;
+        if (value?.requestKey === key && value.runId === null) values.delete(entry);
+      }
+    },
     async importStrategyReferences(_kind: "continuous-run", entries: Array<{ key: string; value: unknown }>) {
       calls.push(`import:${entries.length}`);
       if (options.importFails) throw new Error("backend unreachable");
@@ -105,4 +113,69 @@ test("a forward run on the practice account model keeps its leverage; older refe
   assert.equal(readContinuousReference(saved, "cell/practice")!.settings.leverage, "10");
   assert.equal(parseContinuousReference(JSON.parse(JSON.stringify(reference))).settings.leverage, undefined);
   assert.throws(() => parseContinuousReference({ ...practice, settings: { ...practice.settings, leverage: 10 } }), /INVALID/);
+});
+
+const wireError = (code: string, status: number) => new Response(
+  JSON.stringify({ error: { code, message: "refused" } }), { status },
+);
+const forwardApi = createContinuousApi("http://local.test/continuous");
+const createBody = { mode: "HISTORY_LIVE" } as ContinuousCreate;
+const signal = new AbortController().signal;
+
+test("a definite POST refusal releases the first reference so corrected settings can start a run", async (t) => {
+  const server = backend();
+  const refs = backendContinuousReferences(server, null);
+  const scope = "cell";
+  await refs.activate(scope, reference);
+  t.mock.method(globalThis, "fetch", async () => wireError("BUNDLE_STATIC_DIAGNOSTIC", 400));
+  const refused = await forwardApi.create(reference.requestKey, createBody, signal).catch((error: unknown) => error);
+  assert.equal(await discardRefusedContinuousReference(refs, scope, reference, "create", refused), true);
+  const reloaded = backendContinuousReferences(server, null);
+  assert.equal(await reloaded.read(scope), null);
+  assert.deepEqual(await reloaded.list(scope), []);
+
+  const corrected = { ...reference, requestKey: "chart/corrected", settings: { ...reference.settings, from: "2026-11-29T00:00" } };
+  await reloaded.activate(scope, corrected);
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    assert.equal((init.headers as Record<string, string>)["Idempotency-Key"], corrected.requestKey);
+    return new Response(JSON.stringify({ creation: { run_id: "cs_started" } }), { status: 202 });
+  });
+  const result = await forwardApi.create(corrected.requestKey, createBody, signal);
+  await reloaded.activate(scope, { ...corrected, runId: result.creation.run_id });
+  assert.equal((await refs.read(scope))?.runId, "cs_started");
+  assert.equal((await refs.read(scope))?.settings.from, corrected.settings.from);
+});
+
+test("Recover not found drops its archived pending key without replacing a newer selection", async (t) => {
+  const server = backend();
+  const refs = backendContinuousReferences(server, null);
+  await refs.activate("cell", reference);
+  t.mock.method(globalThis, "fetch", async () => wireError("CONTINUOUS_CREATION_NOT_FOUND", 404));
+  const missing = await forwardApi.request(reference.requestKey, signal).catch((error: unknown) => error);
+  const newer = { ...reference, requestKey: "chart/new", runId: "cs_new" };
+  await refs.activate("cell", newer);
+  assert.equal(await discardRefusedContinuousReference(refs, "cell", reference, "recover", missing), true);
+  assert.deepEqual(await refs.read("cell"), newer);
+  assert.deepEqual(await refs.list("cell"), [newer]);
+});
+
+test("timeouts, server errors and ambiguous client errors retain the pending reference", async (t) => {
+  const refs = backendContinuousReferences(backend(), null);
+  await refs.activate("cell", reference);
+  for (const fetch of [
+    async () => { throw new DOMException("Timed out", "TimeoutError"); },
+    async () => { throw new TypeError("Failed to fetch"); },
+    async () => wireError("CONTINUOUS_INPUT_INVALID", 503),
+    async () => wireError("CONTINUOUS_COMMIT_CONFLICT", 409),
+    async () => wireError("BUDGET_EXCEEDED", 429),
+  ]) {
+    t.mock.method(globalThis, "fetch", fetch);
+    const error = await forwardApi.create(reference.requestKey, createBody, signal).catch((failure: unknown) => failure);
+    assert.equal(await discardRefusedContinuousReference(refs, "cell", reference, "create", error), false);
+    assert.deepEqual(await refs.read("cell"), reference);
+  }
+  t.mock.method(globalThis, "fetch", async () => wireError("CONTINUOUS_CREATION_NOT_FOUND", 404));
+  const missing = await forwardApi.request(reference.requestKey, signal).catch((error: unknown) => error);
+  assert.equal(await discardRefusedContinuousReference(refs, "cell", reference, "recover", missing), true);
+  assert.equal(await refs.read("cell"), null);
 });

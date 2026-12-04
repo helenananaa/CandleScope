@@ -20,8 +20,9 @@ import type { ChartDataCommitMeta } from "../market-data/useChartDataRuntime.js"
 import type { ChartTimeOutcomes } from "../market-data/chartTimeShortcuts.js";
 import { useGoToDateHotkey } from "../market-data/useGoToDateHotkey.js";
 import { useMarketDataWorkspaceResources } from "../market-data/marketDataWorkspaceContext.js";
+import { isLegacyKlineSeriesIdentity, klineSeriesIdentityKey } from "../market-data/klineSeriesIdentity.js";
 import { SeriesWindowStore } from "../market-data/window/seriesWindowStore.js";
-import { createManagedReplayHistoryReader, loadReplayBars, ReplayHistoryPendingError } from "./quickReplayData.js";
+import { createManagedReplayHistoryReader, loadReplayBars, quickReplayInstrument, ReplayHistoryPendingError } from "./quickReplayData.js";
 import {
   STANDARD_STEPS,
   initialCursor,
@@ -119,11 +120,12 @@ export default function QuickReplayOverlay({
   const [showOutcome, setShowOutcome] = useState(false);
   const stepSec = Math.min(stepSeconds(step, intervalSec), intervalSec);
   const chartSurface = useChartSurfaceRuntime();
-  const instrument = useMemo(() => ({
-    exchange: trade.exchange,
-    marketType: trade.marketType,
-    symbol: trade.symbol,
-  }), [trade.exchange, trade.marketType, trade.symbol]);
+  const { exchange, marketType, symbol, identity } = trade;
+  const instrument = useMemo(() => quickReplayInstrument({ exchange, marketType, symbol, ...(identity ? { identity } : {}) }),
+    [exchange, marketType, symbol, identity]);
+  const semanticKey = isLegacyKlineSeriesIdentity(exchange, instrument) ? null : klineSeriesIdentityKey(exchange, instrument);
+  const identitySuffix = semanticKey ? `:${semanticKey}` : "";
+  const replaySeriesKey = `quick-replay:${trade.id}:${request.interval}${identitySuffix}`;
 
   const fineRequest = useMemo(() => ({
     reader: historyReader,
@@ -205,8 +207,8 @@ export default function QuickReplayOverlay({
   const store = useMemo(() => new SeriesWindowStore({
     maxBars: 40_000,
     intervalSeconds: intervalSec,
-    seriesKey: `quick-replay:${trade.id}:${request.interval}`,
-  }), [intervalSec, request.interval, trade.id]);
+    seriesKey: replaySeriesKey,
+  }), [intervalSec, replaySeriesKey]);
   const shown = useMemo(
     () => visibleBars(chartBars, fineBars, cursor, intervalSec, stepSec),
     [chartBars, cursor, fineBars, intervalSec, stepSec],
@@ -224,7 +226,7 @@ export default function QuickReplayOverlay({
   usePluginChartSource(pluginChartId ?? "", pluginChartId && !loading && !loadFailed && !timeOutsideHistory && shown.length ? {
     observe: () => ({
       mode: "quick-replay", runId: `${request.accountId}:${trade.id}`, trackId: trade.symbol,
-      seriesId: JSON.stringify([instrument.exchange, instrument.marketType, instrument.symbol, request.interval]),
+      seriesId: JSON.stringify([exchange, marketType, symbol, request.interval, ...(semanticKey ? [semanticKey] : [])]),
       symbol: instrument.symbol, interval: request.interval,
       dataRevision: `${step}:${pluginProjectionRevision(shown)}`,
       visibleThroughMs: cursor * 1000,
@@ -270,7 +272,7 @@ export default function QuickReplayOverlay({
     candleUpColor: style.upColor,
     candleDownColor: style.downColor,
     chartDataMeta: dataMeta,
-    datasetKey: `quick-replay:${trade.exchange}:${trade.marketType}:${trade.symbol}:${request.interval}`,
+    datasetKey: `quick-replay:${exchange}:${marketType}:${symbol}:${request.interval}${identitySuffix}`,
     exchange: trade.exchange,
     interval: request.interval,
     marketType: trade.marketType,
@@ -447,7 +449,7 @@ export default function QuickReplayOverlay({
     if (!text) return;
     try {
       await api.createEntry(request.accountId, {
-        ...instrument,
+        exchange, marketType, symbol,
         kind: "quick",
         body: text,
         tradeId: trade.id,
@@ -498,7 +500,7 @@ export default function QuickReplayOverlay({
               interval={request.interval}
               loading={loading}
               dataMeta={dataMeta}
-              datasetKey={`quick-replay:${trade.id}:${request.interval}`}
+              datasetKey={replaySeriesKey}
               upColor={style.upColor}
               downColor={style.downColor}
               {...(style.chartType === undefined ? {} : { chartType: normalizeMainChartType(style.chartType) })}
