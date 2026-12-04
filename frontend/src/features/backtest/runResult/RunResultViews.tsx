@@ -39,7 +39,8 @@ export function RunResultSummary({ result, locale, pricePrecision }: { result: R
       {position && (
         <ResultMetric label={t("replay.shell.position")}
           value={`${t(position.side === "LONG" ? "report.long" : "report.short")} ${position.qty}`}
-          rawValue={position.qty} detail={position.avg_price ? `@ ${formatChartStrategyNumber(position.avg_price, "price", pricePrecision)}` : ""} />
+          rawValue={position.qty} detail={position.avg_price ? `@ ${formatChartStrategyNumber(position.avg_price, "price", pricePrecision)}` : ""}
+          detailTitle={position.avg_price ? `@ ${position.avg_price}` : ""} />
       )}
     </div>
   );

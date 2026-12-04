@@ -83,6 +83,6 @@ test("given the chart's precision, prices drop slippage digits and only net prof
   const summary = renderToStaticMarkup(<RunResultSummary result={result} locale="en-US" pricePrecision={2} />);
   assert.match(summary, /title="14538.08" class="positive">/);
   assert.match(summary, /<strong title="1">1<\/strong>/);
-  assert.ok(summary.includes("@ 11.27<"));
+  assert.ok(summary.includes('title="@ 11.271127">@ 11.27<'));
   assert.equal((summary.match(/class="positive"/g) ?? []).length, 1);
 });

@@ -188,14 +188,14 @@ export function ChartStrategyResultContextBar({
 }
 
 /** `signed` marks a profit or loss: it takes the up or down colour. Counts, rates and balances do not. */
-export function ResultMetric({ label, value, detail = "", rawValue = value, signed = false }: {
-  label: string; value: string; detail?: string; rawValue?: string; signed?: boolean;
+export function ResultMetric({ label, value, detail = "", detailTitle = detail, rawValue = value, signed = false }: {
+  label: string; value: string; detail?: string; detailTitle?: string; rawValue?: string; signed?: boolean;
 }) {
   return (
     <div className="chart-strategy-result-metric">
       <span>{label}</span>
       <strong title={rawValue} className={signed ? signedClass(rawValue) : undefined}>{value}</strong>
-      {detail && <small title={detail}>{detail}</small>}
+      {detail && <small title={detailTitle}>{detail}</small>}
     </div>
   );
 }
