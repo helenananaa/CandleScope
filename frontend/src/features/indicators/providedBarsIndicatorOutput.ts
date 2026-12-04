@@ -56,6 +56,9 @@ function clampFills(
     ...(item.data === undefined
       ? {}
       : { data: clampAnnotationPoints(item.data, visibleThroughSeconds) }),
+    ...(item.colorData === undefined
+      ? {}
+      : { colorData: item.colorData.filter((point) => point.time <= visibleThroughSeconds) }),
   }));
 }
 
@@ -203,7 +206,9 @@ function clipToSourceBars(
     outputState: {
       ...output.outputState,
       markers: optionalAnnotations(output.outputState.markers),
-      fills: optionalAnnotations(output.outputState.fills),
+      fills: optionalAnnotations(output.outputState.fills).map(item => ({ ...item,
+        ...(item.colorData === undefined ? {} : { colorData: item.colorData.filter(contains) }),
+      })),
       hlines: optionalAnnotations(output.outputState.hlines),
       bgcolors: optionalAnnotations(output.outputState.bgcolors).map(item => ({ ...item,
         ...(item.regions === undefined ? {} : { regions: annotations(item.regions) }),
