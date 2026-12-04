@@ -168,8 +168,8 @@ export function StrategyResearchResultPanel({
         {...(onOpenCompare ? { onOpenCompare } : {})}
       /> : CHART_RUN_RESULT_VIEWS_ENABLED && sharedResult?.run.runId === result.run.run_id
         ? <div className="chart-strategy-result-overview" data-testid="run-result-views">
-          <RunResultSummary result={sharedResult.result} locale={locale} pricePrecision={chartStrategyPricePrecision(result.chart.bars)} />
-          <RunResultTradeList result={sharedResult.result} locale={locale} pricePrecision={chartStrategyPricePrecision(result.chart.bars)}
+          <RunResultSummary result={sharedResult.result} locale={locale} pricePrecision={chartStrategyPricePrecision(result.chart)} />
+          <RunResultTradeList result={sharedResult.result} locale={locale} pricePrecision={chartStrategyPricePrecision(result.chart)}
             onLocateTrade={(timeMs) => { if (!stale) onLocateTrade?.(timeMs); }} onSelectExplanation={setExplanation} />
         </div>
         : <ChartStrategyTradeList

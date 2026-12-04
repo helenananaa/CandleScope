@@ -2,7 +2,7 @@ import { getNumberLocale } from "../../../i18n/index.js";
 import { parseIntervalSeconds } from "../../../utils/intervals.js";
 import type { ExportScope } from "../../export/exportTypes.js";
 import { seriesPricePrecision } from "../../../chart-adapter/mainSeriesPriceFormat.js";
-import type { BacktestChartBar, BacktestReport } from "../backtestTypes.js";
+import type { BacktestChartBar, BacktestChartData, BacktestReport } from "../backtestTypes.js";
 
 export const CHART_STRATEGY_TRADE_ROW_HEIGHT = 38;
 export const CHART_STRATEGY_TRADE_OVERSCAN_ROWS = 6;
@@ -136,9 +136,13 @@ export function formatChartStrategyNumber(value: unknown, kind: "amount" | "pric
 
 const barPrecision = new WeakMap<readonly BacktestChartBar[], number>();
 
-/** The precision the chart shows for a run's bars, or undefined when the run carries none. Scanned once per bar list. */
-export function chartStrategyPricePrecision(bars: readonly BacktestChartBar[] | undefined): number | undefined {
-  if (!bars?.length) return undefined;
+/**
+ * The precision the chart shows for a run's bars. Undefined when the run carries no bars, or only its newest
+ * ones (a truncated chart): earlier fills may need digits those bars lack. Scanned once per bar list.
+ */
+export function chartStrategyPricePrecision(chart: Pick<BacktestChartData, "bars" | "truncated"> | undefined): number | undefined {
+  const bars = chart?.bars;
+  if (!bars?.length || chart?.truncated) return undefined;
   let precision = barPrecision.get(bars);
   if (precision === undefined) {
     precision = seriesPricePrecision(bars);

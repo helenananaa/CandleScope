@@ -312,7 +312,7 @@ export function ChartStrategyResultOverview({
         <aside className="chart-strategy-latest-trade">
           <strong>{latest ? t("chartTester.result.latestTrade", {
             side: tradeSideLabel(latest.side),
-            price: formatChartStrategyNumber(latest.exit_price ?? latest.entry_price, "price", chartStrategyPricePrecision(chart.bars)),
+            price: formatChartStrategyNumber(latest.exit_price ?? latest.entry_price, "price", chartStrategyPricePrecision(chart)),
           }) : t("chartTester.result.zeroTrades")}</strong>
           <span>{latest
             ? t("chartTester.result.latestTradeDetail")
@@ -359,7 +359,7 @@ export function ChartStrategyTradeList({
 }) {
   const { report } = result;
   const trades = report.trades ?? [];
-  const pricePrecision = useMemo(() => chartStrategyPricePrecision(result.chart.bars), [result.chart.bars]);
+  const pricePrecision = chartStrategyPricePrecision(result.chart);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(224);
