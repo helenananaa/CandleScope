@@ -10,13 +10,19 @@ const scope = globalThis as Record<string, unknown>;
 scope.window = globalThis;
 scope.IS_REACT_ACT_ENVIRONMENT = true;
 scope.HTMLIFrameElement ??= class {};
-scope.requestAnimationFrame = (run: () => void) => setTimeout(run, 0);
+// Frames run only when a test waits, so each release timer starts before the wait's own timer
+// and fires first however slowly the runner schedules callbacks.
+const frames: (() => void)[] = [];
+scope.requestAnimationFrame = (run: () => void) => frames.push(run);
 scope.candlescopeDesktop = { reportControlCaptureGuard: (shown: boolean) => new Promise((resolve, reject) => {
   reports.push({ shown, answer: (ok) => (ok ? resolve({ ok: true }) : reject(new Error("CONTROL_IPC"))) });
 }) };
 const sent = () => reports.map((row) => row.shown);
 const answerAll = () => { for (const row of reports) row.answer(true); };
-const wait = (ms: number) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)); });
+const wait = (ms: number) => act(async () => {
+  while (frames.length) for (const run of frames.splice(0)) run();
+  await new Promise((resolve) => setTimeout(resolve, ms));
+});
 
 async function mountReveal(onError?: () => void) {
   const probe: { shown: boolean; set: (value: boolean | ((value: boolean) => boolean)) => void } = { shown: false, set: () => {} };
