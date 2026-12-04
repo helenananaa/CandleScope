@@ -41,6 +41,7 @@ from app.core.operator_origin import (
 )
 from app.backtest.snapshot_validation import bind_external_snapshot_symbol, require_contract_snapshot, require_declared_snapshot
 from app.backtest.chart_book import DUAL_MODES
+from app.data_engine.interval_policy import parse_interval_ms
 from app.backtest.errors import BacktestError
 from app.backtest.reports import export_bundle
 from app.backtest.runtime import BacktestRuntime
@@ -693,10 +694,14 @@ async def create_review_bridge(
             )
 
             market, interval = _review_market(request, service.get_run(run_id))
+            # A restarted app may not have this symbol's metadata cached yet.
+            await replay_service.prepare_instrument_metadata(**market)
             instrument = training._authoritative_instrument_identity(**market)
             market_identity = (market["exchange"], market["market_type"], market["symbol"])
             launch_context = ReplayLaunchContext.direct_hub(**market, display_interval=interval)
-            window_ms = payload.end_time_ms - payload.start_time_ms
+            # Backtest windows end on the last bar's final millisecond; Replay counts whole bars.
+            interval_ms = parse_interval_ms(interval)
+            window_ms = (payload.end_time_ms + 1 - payload.start_time_ms) // interval_ms * interval_ms
             setup = TrainingRunSetupRequest.from_dict(
                 {
                     "protocol": "replay.v3",

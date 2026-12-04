@@ -293,7 +293,8 @@ def test_review_bridge_stays_blind_until_bound_training_run_ends(
 
 
 _REVIEW_START = START_MS + 30 * INTERVAL_MS
-_REVIEW_END = _REVIEW_START + 10 * INTERVAL_MS
+# The UI sends the backtest's inclusive end.
+_REVIEW_END = _REVIEW_START + 10 * INTERVAL_MS - 1
 _REVIEW_WINDOW = {"start_time_ms": _REVIEW_START, "end_time_ms": _REVIEW_END}
 _REVIEW_CRYPTO = FixtureIdentity("binance", "spot", "BTCUSDT")
 _REVIEW_STOCK = FixtureIdentity("twelvedata", "stock", "AAPL:NASDAQ")
