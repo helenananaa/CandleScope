@@ -54,14 +54,18 @@ def requested_data(request, requirements, data_manager):
             asof = min(asof, request.options.get("pineExecutionTimeMs", int(time.time() * 1000)))
     try:
         contexts = requested_contexts(request, requests)
-        from app.data_preparation.native_lookback import MAX_BARS
-        from app.data_preparation.native_plan import requested_lookbacks
-
-        libraries = request.options.get("pineLibrarySources", {})
-        lookbacks = requested_lookbacks("\n".join([request.source, *libraries.values()]),
-            symbol=chart_pine_symbol(request.context), interval=request.context.interval, explicit=True)
     except ValueError as exc:
         return {"pineRequestError": str(exc)}
+    from app.data_preparation.models import PreparationError
+    from app.data_preparation.native_plan import requested_lookbacks
+
+    libraries = request.options.get("pineLibrarySources", {})
+    try:
+        lookbacks = requested_lookbacks("\n".join([request.source, *libraries.values()]),
+            symbol=chart_pine_symbol(request.context), interval=request.context.interval)
+    except PreparationError:
+        # A dynamic context or a lookback past the planner's cap: no finite bound covers every call.
+        lookbacks = {}
     supplied, symbol_metadata, symbol_profiles = {}, {}, {}
     total = 0
     for symbol, timeframe, market_type in contexts:
@@ -102,8 +106,10 @@ def requested_data(request, requirements, data_manager):
             calendar = data_manager.series_calendar(ticker, interval.canonical, **market) or AlwaysOpenCalendar()
             start_ms = interval.floor_ms(origin * 1000)
             lookback = lookbacks.get((symbol, timeframe))
-            # Include the last completed bar at chart origin as well as its expression history.
-            warmup = MAX_BARS if lookback is None else lookback + 1
+            # Beyond the expression history: the last confirmed bar at the chart origin, plus one
+            # because a UTC floor can land inside a session-aligned candle still forming there.
+            # Unknown lookbacks keep one full query page, the most a context had before.
+            warmup = data_manager.query_row_limit if lookback is None else lookback + 2
             prior = data_manager.query(ticker, interval.canonical, end_ms=start_ms - 1,
                                        limit=warmup, auto_backfill=False, **market)
             if prior.bars:

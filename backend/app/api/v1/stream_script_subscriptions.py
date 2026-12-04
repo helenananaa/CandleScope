@@ -916,8 +916,10 @@ async def handle_script_indicator_subscribe(
         if meta.get("_disposed"):
             return
         meta["_disposed"] = True
-        await unsubscribe_client(client_id, originating_task=asyncio.current_task())
-        queue_message(queue, {"type": "resync_required"})
+        try:
+            await unsubscribe_client(client_id, originating_task=asyncio.current_task())
+        finally:
+            queue_message(queue, {"type": "resync_required"})
 
     realtime_handle = dm.subscribe(
         callback=_on_data_event,

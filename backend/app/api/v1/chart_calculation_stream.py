@@ -62,10 +62,13 @@ async def handle_chart_calculation_subscribe(*, dm, service, meta, reference, cl
         chart.invalidate()
         pending.clear()
         entry['_disposed'] = True
-        await unsubscribe_client(client_id, originating_task=asyncio.current_task())
-        await queue_critical(queue, build_ws_error_payload('INDICATOR_CALCULATION_SOURCE_CHANGED',
-            'Chart source delivery requires recovery.', client_id=client_id,
-            detail=_error.to_dict() if isinstance(_error, ConsumerRecoveryRequired) else None))
+        try:
+            await unsubscribe_client(client_id, originating_task=asyncio.current_task())
+        finally:
+            # Another consumer's cleanup can cancel a shared recovery task; still notify.
+            await queue_critical(queue, build_ws_error_payload('INDICATOR_CALCULATION_SOURCE_CHANGED',
+                'Chart source delivery requires recovery.', client_id=client_id,
+                detail=_error.to_dict() if isinstance(_error, ConsumerRecoveryRequired) else None))
 
     async def pump():
         nonlocal source_waiting

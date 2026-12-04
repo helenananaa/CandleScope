@@ -41,20 +41,27 @@ def _provider(query):
     return SimpleNamespace(query=query, query_row_limit=10_000, series_calendar=lambda *_a, **_kw: None)
 
 
-@pytest.mark.parametrize('expression,available,limit', [
-    ('ta.sma(close, 50)', 60, 50),
-    ('ta.ema(close, 50)', 5_100, 5_000),
-    ('ta.ema(close, 50)', 60, 5_000),
-    ('close', 60, 1),
+def _daily(expression, symbol='"BINANCE:ETHUSDT"'):
+    return f'plot(request.security({symbol}, "D", {expression}))'
+
+
+@pytest.mark.parametrize('calls,available,limit', [
+    (_daily('ta.sma(close, 50)'), 60, 51),
+    (_daily('ta.ema(close, 50)'), 10_100, 10_000),
+    (_daily('ta.ema(close, 50)'), 60, 10_000),
+    (_daily('ta.sma(close, 6000)'), 6_100, 10_000),
+    (_daily('close'), 60, 2),
+    # A dynamic call can resolve to the same context as the literal one.
+    (_daily('close') + '\n' + _daily('ta.sma(close, 50)', 'input.symbol("BINANCE:ETHUSDT")'), 60, 10_000),
 ])
-def test_daily_requested_history_warms_up_before_the_first_minute(expression, available, limit):
+def test_daily_requested_history_warms_up_before_the_first_minute(calls, available, limit):
     day = 86_400
     bucket = 20_000 * day
     origin = Bar(time=bucket + day - 120, open=1, high=1, low=1, close=1, volume=1)
     remote = [replace(origin, time=bucket + i * day) for i in range(-available, 1)]
     data = _LocalCandles(remote)
     request = ExecuteBatchRequest(
-        source=f'//@version=6\nindicator("Warmup")\nplot(request.security("BINANCE:ETHUSDT", "D", {expression}))',
+        source=f'//@version=6\nindicator("Warmup")\n{calls}',
         context=MarketContext('binance', 'spot', 'BTCUSDT', '1m'), bars=(origin,),
     )
     requirements = _requested_markets('BINANCE:ETHUSDT', timeframe='D')

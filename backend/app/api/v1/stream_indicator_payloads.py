@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import time
 import uuid
+from collections import OrderedDict
 from typing import Any
 
 from app.indicator.history_worker import run_builtin_history_range
@@ -663,6 +664,22 @@ def _pine_snapshot_session_id(meta: dict[str, Any]) -> str:
     return session_id
 
 
+# The snapshot window slides while a Pine session stays open, and a reconnect
+# reuses the session. Its requested rows must keep starting at the same bar.
+_PINE_REQUEST_ORIGINS: OrderedDict[tuple[str, str], int] = OrderedDict()
+_PINE_REQUEST_ORIGIN_LIMIT = 256
+
+
+def _pine_request_origin(session_id: str, epoch: Any, first_time: int) -> int:
+    key = (session_id, str(epoch))
+    # A window reaching further back resets the session anyway; follow it.
+    origin = min(_PINE_REQUEST_ORIGINS.pop(key, first_time), first_time)
+    _PINE_REQUEST_ORIGINS[key] = origin
+    while len(_PINE_REQUEST_ORIGINS) > _PINE_REQUEST_ORIGIN_LIMIT:
+        _PINE_REQUEST_ORIGINS.popitem(last=False)
+    return origin
+
+
 def _script_runtime_request(
     meta: dict[str, Any],
     bars: list[Any],
@@ -677,8 +694,8 @@ def _script_runtime_request(
         pine_options["pineLiveBarTime"] = int(meta.get("pineLiveBarTime") or 0)
         pine_options["pineLeaseId"] = meta.get("streamConsumerId")
         if transport == "websocket.snapshot" and bars:
-            # The snapshot input window slides even while its Pine session stays open.
-            pine_options["pineRequestOrigin"] = meta.setdefault("pineRequestOrigin", int(bars[0].time))
+            pine_options["pineRequestOrigin"] = _pine_request_origin(
+                pine_options["pineSessionId"], pine_options["pineSessionEpoch"], int(bars[0].time))
     return IndicatorRuntimeRequest(
         language=str(meta.get("language") or "pine"),
         source=str(meta.get("script") or ""),
