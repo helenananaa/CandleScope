@@ -105,17 +105,25 @@ def test_large_requested_history_appends_across_the_query_cap(ordered):
 
     incomplete = _LocalCandles(remote, gap_ms=(origin.time - 60) * 1000)
     pending = _LocalCandles(remote, gap_ms=(origin.time + 60) * 1000, pending=True)
-    for data in (incomplete, pending):
+    pending_warmup = _LocalCandles(remote, gap_ms=(origin.time - 60) * 1000, pending=True)
+    for data in (incomplete, pending, pending_warmup):
         assert requested_data(request, requirements, data).get('pineRequestError') == (
             'Prepare complete local data for BINANCE:ETHUSDT / 1 first.')
 
 
-def test_paged_requested_markets_share_one_budget():
+def test_requested_history_past_the_budget_reads_the_newest_page():
     seed = Bar(time=1_700_000_040, open=1, high=1, low=1, close=1, volume=1)
-    remote = [replace(seed, time=seed.time + index * 60) for index in range(50_001)]
+    remote = [replace(seed, time=seed.time + index * 60) for index in range(95_001)]
+    markets = _requested_markets('BINANCE:ETHUSDT', 'BINANCE:SOLUSDT')
+    shorter = remote[:60_001]
     request = ExecuteBatchRequest(source='', context=MarketContext('binance', 'spot', 'BTCUSDT', '1m'),
-                                  bars=(remote[350], remote[-1]))
-    result = requested_data(request, _requested_markets('BINANCE:ETHUSDT', 'BINANCE:SOLUSDT'), _LocalCandles(remote))
+                                  bars=(shorter[350], shorter[-1]))
+    bars = requested_data(request, markets, _LocalCandles(shorter))['pineRequestBars']
+    assert len(bars['BINANCE:ETHUSDT:1']) == 60_001
+    assert [row['time'] // 1000 for row in bars['BINANCE:SOLUSDT:1'][::9_999]] == [
+        bar.time for bar in shorter[-10_000::9_999]]
+    request = replace(request, bars=(remote[350], remote[-1]))
+    result = requested_data(request, markets, _LocalCandles(remote))
     assert result.get('pineRequestError') == 'Requested contexts exceed the combined 100000-bar budget.'
 
 

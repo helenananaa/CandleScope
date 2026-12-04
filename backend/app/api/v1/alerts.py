@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from app.alerts.facade import AlertFacade
+from app.alerts.validation import validate_alert_expression
 from app.alerts.models import (
     AlertAcknowledgedPatch,
     AlertDispatchReceiptPayload,
@@ -87,14 +88,25 @@ async def get_alert_rule(request: Request, rule_id: str) -> dict:
     return rule
 
 
+def _reads_pine_alert(rule: dict) -> bool:
+    try:
+        validate_alert_expression(rule.get("expression"), allow_pine_alert=False)
+    except ValueError:
+        return True
+    return False
+
+
 @router.put("/rules/{rule_id}")
 async def update_alert_rule(request: Request, rule_id: str, payload: AlertRulePayload) -> dict:
     try:
-        if await run_storage(_get_facade(request).get_rule, rule_id) is None:
+        existing = await run_storage(_get_facade(request).get_rule, rule_id)
+        if existing is None:
             raise HTTPException(status_code=404, detail=f"Alert rule '{rule_id}' not found")
         data = payload.model_dump(exclude_unset=True)
         data["id"] = rule_id
-        rule = await run_storage(_get_facade(request).save_rule, data)
+        # Only a rule that already reads a Pine alert may keep one: no producer owns a new one.
+        rule = await run_storage(_get_facade(request).save_rule, data,
+                                 allow_pine_alert=_reads_pine_alert(existing))
         await _sync_runtime_rule(request, rule)
         return rule
     except ValueError as exc:

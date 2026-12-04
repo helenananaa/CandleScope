@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import time
 import uuid
 from collections import OrderedDict
@@ -666,12 +667,15 @@ def _pine_snapshot_session_id(meta: dict[str, Any]) -> str:
 
 # The snapshot window slides while a Pine session stays open, and a reconnect
 # reuses the session. Its requested rows must keep starting at the same bar.
-_PINE_REQUEST_ORIGINS: OrderedDict[tuple[str, str], int] = OrderedDict()
+_PINE_REQUEST_ORIGINS: OrderedDict[tuple[str, str, str], int] = OrderedDict()
 _PINE_REQUEST_ORIGIN_LIMIT = 256
 
 
-def _pine_request_origin(session_id: str, epoch: Any, first_time: int) -> int:
-    key = (session_id, str(epoch))
+def _pine_request_origin(meta: dict[str, Any], pine_options: dict[str, Any], first_time: int) -> int:
+    # An edited script or input starts a new calculation, so it starts from the current window.
+    calculation = json.dumps([meta.get("script"), meta.get("params")], sort_keys=True, default=str)
+    key = (pine_options["pineSessionId"], str(pine_options["pineSessionEpoch"]),
+           hashlib.sha256(calculation.encode()).hexdigest())
     # A window reaching further back resets the session anyway; follow it.
     origin = min(_PINE_REQUEST_ORIGINS.pop(key, first_time), first_time)
     _PINE_REQUEST_ORIGINS[key] = origin
@@ -694,8 +698,7 @@ def _script_runtime_request(
         pine_options["pineLiveBarTime"] = int(meta.get("pineLiveBarTime") or 0)
         pine_options["pineLeaseId"] = meta.get("streamConsumerId")
         if transport == "websocket.snapshot" and bars:
-            pine_options["pineRequestOrigin"] = _pine_request_origin(
-                pine_options["pineSessionId"], pine_options["pineSessionEpoch"], int(bars[0].time))
+            pine_options["pineRequestOrigin"] = _pine_request_origin(meta, pine_options, int(bars[0].time))
     return IndicatorRuntimeRequest(
         language=str(meta.get("language") or "pine"),
         source=str(meta.get("script") or ""),

@@ -143,6 +143,10 @@ def test_alert_create_rejects_pine_operands(tmp_path: Path, condition: dict, loc
     response = client.post('/api/v1/alerts/rules', json=payload)
     assert response.status_code == 400
     assert response.json()['detail'] == f'Unsupported alert value field at expression.children[0].{location}: pineAlert'
+    created = client.post('/api/v1/alerts/rules', json=_rule_payload())
+    assert created.status_code == 200
+    updated = client.put(f"/api/v1/alerts/rules/{created.json()['id']}", json={'expression': payload['expression']})
+    assert updated.status_code == 400
 
 
 def test_pine_observer_creates_a_rule_that_alert_api_can_update(tmp_path: Path) -> None:
