@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { ChartWorkspaceRuntime } from "../chart-workspace/useChartWorkspaceRuntime.js";
 import { AppControlController } from "./controlController.js";
 import { appCommandRegistry } from "./commandRegistry.js";
+import { clearInheritedCaptureGuard } from "./captureGuard.js";
 
 export function useAppControl(workspace: ChartWorkspaceRuntime, windowId: string): AppControlController {
   const latest = useRef(workspace);
@@ -23,6 +24,7 @@ export function useAppControl(workspace: ChartWorkspaceRuntime, windowId: string
         .catch((error: unknown) => reply({ state: "failed", code: "CONTROL_ERROR", message: error instanceof Error ? error.message : String(error) }, true));
     });
     bridge.controlReady?.();
+    clearInheritedCaptureGuard();
     return () => { unsubscribe(); controller.dispose(); };
   }, [controller, windowId]);
   return controller;

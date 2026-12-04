@@ -3,6 +3,7 @@ import { Badge, InlineAlert } from "../../components/ui/Display.js";
 import { EmptyState } from "../../components/ui/EmptyState.js";
 import { Checkbox, Field, Select, Textarea } from "../../components/ui/Field.js";
 import { Icon } from "../../components/icons/Icon.js";
+import { useCaptureGuardedReveal } from "../app-control/captureGuard.js";
 import { useEffect, useState, type ReactNode } from "react";
 import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
@@ -22,7 +23,8 @@ export default function AiControlSettingsPanel({ children }: { children?: ReactN
   const [grant, setGrant] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [showConfiguration, setShowConfiguration] = useState(false);
+  // The configuration holds the bearer token: desktop captures of this window are refused while it is shown.
+  const [showConfiguration, setShowConfiguration] = useCaptureGuardedReveal(() => setError(t("aiControl.failed")));
   const [workflows, setWorkflows] = useState(false);
   const [format, setFormat] = useState<"json" | "toml">("json");
   const [workflowCopied, setWorkflowCopied] = useState(false);
@@ -33,13 +35,15 @@ export default function AiControlSettingsPanel({ children }: { children?: ReactN
     const refresh = () => { void bridge.aiControlStatus!().then((value) => {
       if (!alive) return;
       setStatus(value);
+      // Access ended elsewhere (another window, the CLI): the token left the page, so stop refusing captures.
+      if (!value.endpoint || !value.token) setShowConfiguration(false);
       // Start from the active grant so reopening Settings keeps workflow tools selected.
       if (first) { first = false; setWorkflows(!!value.workflow?.enabled); }
     })
       .catch(() => { if (alive) setError(t("aiControl.failed")); }); };
     refresh(); const timer = setInterval(refresh, 2000);
     return () => { alive = false; clearInterval(timer); };
-  }, [bridge]);
+  }, [bridge, setShowConfiguration]);
   async function change(mode: AiControlMode) {
     if (!bridge?.aiControlSetMode) return;
     setBusy(true); setError(null); setCopied(false); setShowConfiguration(false);

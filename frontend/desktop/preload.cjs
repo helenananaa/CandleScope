@@ -17,6 +17,7 @@ const channels = {
   controlResult: "candlescope:control:result",
   controlReady: "candlescope:control:ready",
   controlFile: "candlescope:control:file",
+  controlCaptureGuard: "candlescope:control:capture-guard",
   managementSession: "candlescope:desktop:management-session",
   extensionDiagnostics: "candlescope:desktop:extension-diagnostics",
   openAppPage: "candlescope:desktop:open-app-page",
@@ -71,6 +72,8 @@ contextBridge.exposeInMainWorld("candlescopeDesktop", Object.freeze({
   sendControlResult: (payload) => ipcRenderer.send(channels.controlResult, payload),
   controlReady: () => ipcRenderer.send(channels.controlReady),
   controlFile: (operation, input) => ipcRenderer.invoke(channels.controlFile, operation, input),
+  // Resolves once window captures are refused; render a secret only after that.
+  reportControlCaptureGuard: (shown) => ipcRenderer.invoke(channels.controlCaptureGuard, shown === true),
   apiBase: `http://127.0.0.1:${backendPort}/api/v1`,
   // The endpoint survives backend restarts; its state arrives as events.
   backendStatus: endpoint.backendStatus ?? null,
