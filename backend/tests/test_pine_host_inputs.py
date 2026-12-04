@@ -105,8 +105,7 @@ def test_large_requested_history_appends_across_the_query_cap(ordered):
 
     incomplete = _LocalCandles(remote, gap_ms=(origin.time - 60) * 1000)
     pending = _LocalCandles(remote, gap_ms=(origin.time + 60) * 1000, pending=True)
-    pending_warmup = _LocalCandles(remote, gap_ms=(origin.time - 60) * 1000, pending=True)
-    for data in (incomplete, pending, pending_warmup):
+    for data in (incomplete, pending):
         assert requested_data(request, requirements, data).get('pineRequestError') == (
             'Prepare complete local data for BINANCE:ETHUSDT / 1 first.')
 
@@ -123,8 +122,10 @@ def test_requested_history_past_the_budget_reads_the_newest_page():
     assert [row['time'] // 1000 for row in bars['BINANCE:SOLUSDT:1'][::9_999]] == [
         bar.time for bar in shorter[-10_000::9_999]]
     request = replace(request, bars=(remote[350], remote[-1]))
-    result = requested_data(request, markets, _LocalCandles(remote))
-    assert result.get('pineRequestError') == 'Requested contexts exceed the combined 100000-bar budget.'
+    bars = requested_data(request, markets, _LocalCandles(remote))['pineRequestBars']
+    assert len(bars['BINANCE:ETHUSDT:1']) == 95_001
+    assert bars['BINANCE:SOLUSDT:1'][0]['time'] // 1000 == remote[-4_999].time
+    assert len(bars['BINANCE:SOLUSDT:1']) == 4_999
 
 
 @pytest.mark.anyio

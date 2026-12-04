@@ -40,3 +40,4 @@ def test_pine_reconnect_keeps_the_requested_history_origin():
     assert origin(window(60, 720)) == 60
     assert origin(window(720), params={"__pineSessionEpoch": "restart"}) == 720
     assert origin(window(720), script="plot(open)") == 720
+    assert origin(window(780), params={"__pineAlerts": True}) == 60

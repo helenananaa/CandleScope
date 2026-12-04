@@ -673,7 +673,9 @@ _PINE_REQUEST_ORIGIN_LIMIT = 256
 
 def _pine_request_origin(meta: dict[str, Any], pine_options: dict[str, Any], first_time: int) -> int:
     # An edited script or input starts a new calculation, so it starts from the current window.
-    calculation = json.dumps([meta.get("script"), meta.get("params")], sort_keys=True, default=str)
+    # Turning alerts on or off only changes notifications.
+    params = {key: value for key, value in (meta.get("params") or {}).items() if key != "__pineAlerts"}
+    calculation = json.dumps([meta.get("script"), params], sort_keys=True, default=str)
     key = (pine_options["pineSessionId"], str(pine_options["pineSessionEpoch"]),
            hashlib.sha256(calculation.encode()).hexdigest())
     # A window reaching further back resets the session anyway; follow it.

@@ -112,16 +112,14 @@ def requested_data(request, requirements, data_manager):
             warmup = data_manager.query_row_limit if lookback is None else lookback + 2
             prior = data_manager.query(ticker, interval.canonical, end_ms=start_ms - 1,
                                        limit=warmup, auto_backfill=False, **market)
-            if not prior.bars and prior.history_state == "pending":
-                return {"pineRequestError": f"Prepare complete local data for {symbol} / {timeframe} first."}
             if prior.bars:
                 start_ms = prior.bars[0].time * 1000
-            pages = list(bounded_query_pages(
-                calendar, interval.canonical, start_ms, asof - 1, data_manager.query_row_limit))
-            if total + sum(count for *_, count in pages) > 100_000:
-                # Too long for a fixed start: read the newest page as before. That start moves
-                # with each new bar, so the Pine session restarts on every bar.
-                pages = [(None, asof - 1, data_manager.query_row_limit)]
+            pages = bounded_query_pages(
+                calendar, interval.canonical, start_ms, asof - 1, data_manager.query_row_limit)
+            if total + calendar.count_expected(start_ms, asof - 1, interval.canonical) > 100_000:
+                # Too long for a fixed start: read the newest rows the budget leaves, as before.
+                # That start moves with each new bar, so the Pine session restarts on every bar.
+                pages = [(None, asof - 1, min(data_manager.query_row_limit, max(1, 100_000 - total)))]
             for first, last_ms, page_count in pages:
                 result = data_manager.query(ticker, interval.canonical, start_ms=first, end_ms=last_ms,
                                             limit=page_count, auto_backfill=False, **market)
