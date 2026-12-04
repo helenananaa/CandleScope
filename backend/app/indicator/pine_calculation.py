@@ -86,6 +86,7 @@ class PineCalculationRuntime:
             previous_commit = None if rebuild else self._chart_commit
             bound = replace(request, options={**request.options, 'pineSessionId': self.owner.plan.owner_id,
                 'pineSessionEpoch': epoch, 'pineLeaseId': self.owner.plan.owner_id, 'pineChartCommit': commit,
+                'pineRequestOrigin': self.owner.plan.start,
                 **({'pineExpectedChartCommit': previous_commit} if previous_commit else {})})
             await self.service.execute(bound, legacy=removed_in_process_runtime, adapt_sidecar=capture, notify_result=False)
             if receipt is not None and not receipt.ok:

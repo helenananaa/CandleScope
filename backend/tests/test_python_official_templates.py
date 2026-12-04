@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
+
+import pytest
 
 from app.backtest.service import BacktestService
 from app.backtest.strategy.python_bundle import inspect_directory
 from app.backtest.strategy.python_provider import PythonHostProvider
 from app.core.config import load_backtest_settings
 from app.market_dataset.snapshot import MarketEvent
+from app.simulation import SimulationKernel
 
 TEMPLATES = (
     Path(__file__).resolve().parents[2]
@@ -119,3 +123,72 @@ def test_catalog_templates_have_committed_goldens() -> None:
         assert payload["decision_hash"]
         inspected = inspect_directory(TEMPLATES / name)
         assert inspected["bundle_hash"] == payload["bundle_hash"]
+
+
+@pytest.mark.parametrize("continuous", [False, True])
+def test_order_intents_template_fills_limit_stop_and_stop_limit(tmp_path, monkeypatch, continuous):
+    from app.backtest.continuous_bar_host import ContinuousBarHost
+    from app.backtest.continuous_store import ContinuousStrategyStore
+    from app.backtest.models import ENGINE_VERSION
+
+    monkeypatch.setenv("BACKTEST_PYTHON_TRUSTED_LOCAL_ENABLED", "1")
+    monkeypatch.setenv("BACKTEST_COLOCATED_BAR_ENABLED", "0")
+    service = BacktestService.start(_settings(tmp_path), now_ms=1)
+    bundle = service.create_python_strategy_bundle(directory=str(TEMPLATES / "order_intents"), now_ms=2)
+    revision = service.create_python_strategy_revision(bundle["bundle_id"], now_ms=3)
+    row = service.create_run({
+        "strategy_revision_id": revision["revision_id"],
+        "dataset_id": "local-0123456789abcdef0123456789abcdef",
+        "data_epoch": "sha256:" + "ab" * 32,
+        "snapshot_hash": "sha256:" + "cd" * 32,
+        "fidelity_mode": "BAR_APPROX", "start_time_ms": 1, "end_time_ms": 2,
+        "output_mode": "ORDER_INTENT", "parameters": {},
+    }, idempotency_key="priced-orders", now_ms=4)
+
+    def provider(_=None):
+        return PythonHostProvider(TEMPLATES / "order_intents")
+
+    events = tuple(replace(event, payload={**event.payload, "low": "9"}) for event in _events()[:5])
+    try:
+        if continuous:
+            config = json.loads(row["config_json"])
+            definition = {"engine_version": ENGINE_VERSION, "configuration": config,
+                          "input_plan": {"roles": ["BARS"], "parameters": config["parameters"]},
+                          "market": {"venue": "local", "symbol": str(row["dataset_id"])}}
+            store = ContinuousStrategyStore(tmp_path / "continuous.db")
+            ContinuousBarHost.create_run(store, "priced", definition=definition, mode="HISTORY_LIVE",
+                                         data_revision="r1", event_time_ms=0, provider_factory=provider)
+            host = ContinuousBarHost.resume(store, "priced", provider)
+            try:
+                host.apply_batch(events, data_revision="r1", revealed_through_ms=events[-1].event_time_ms,
+                                 coverage_complete=True)
+                result = host.kernel.result()
+                fills, rejected = result.fills, result.rejected
+            finally:
+                host.close()
+                store.close()
+        else:
+            completed = service.execute_bar_run(row["run_id"], events=events, provider=provider(), now_ms=5)
+            assert completed["state"] == "COMPLETED", completed.get("error")
+            fills, rejected = completed["result"]["fills"], completed["result"]["rejected"]
+        assert rejected == []
+        assert [(fill["sequence"], fill["reason"]) for fill in fills] == [
+            (2, "NEXT_BAR_OPEN"), (3, "LIMIT_TOUCH"), (4, "STOP_TRIGGER"), (5, "LIMIT_THROUGH"),
+        ]
+    finally:
+        service.shutdown()
+
+
+@pytest.mark.parametrize(("wire", "host"), [("limitPrice", "limit_price"), ("stopPrice", "stop_price")])
+def test_conflicting_python_order_prices_are_invalid_output(wire, host):
+    from app.backtest.strategy.python_provider import _to_host_output
+    from app.backtest.strategy.host_planner import HostOrderPlanner
+    from app.market_dataset.snapshot import MarketDatasetError
+
+    event = _events()[0]
+    output = _to_host_output(event.sequence, {"kind": "ORDER_INTENT", "payload": {
+        "side": "BUY", "type": "STOP_LIMIT", "quantity": "1", "limitPrice": "10", "stopPrice": "10", host: "11",
+    }})
+    with pytest.raises(MarketDatasetError, match=wire) as exc:
+        SimulationKernel().run([event], lambda *_: HostOrderPlanner().plan(output))
+    assert exc.value.code == "PROVIDER_PROTOCOL_VIOLATION"

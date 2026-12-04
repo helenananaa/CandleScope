@@ -73,7 +73,10 @@ export function visibleBars(
     else break;
   }
   if (stepSec >= intervalSec || !fineBars) return out;
-  const formingStart = floorTo(cursorSec, intervalSec);
+  // Stock bars start with the session, not on a full UTC hour.
+  const next = chartBars[out.length];
+  const phase = (chartBars.at(-1)?.time ?? 0) % intervalSec;
+  const formingStart = next && next.time <= cursorSec ? next.time : floorTo(cursorSec - phase, intervalSec) + phase;
   if (formingStart === cursorSec) return out;
   let partial: ReplayBar | null = null;
   for (const bar of fineBars) {

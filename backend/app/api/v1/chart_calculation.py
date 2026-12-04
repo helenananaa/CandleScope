@@ -17,7 +17,7 @@ from candlescope_plugin_sdk import ExecuteBatchResult
 from app.core import config
 from app.core.async_cleanup import finish_cleanup
 from app.core.executors import run_indicator, run_storage
-from app.data_engine.history.calendar import AlwaysOpenCalendar
+from app.data_engine.history.calendar import AlwaysOpenCalendar, bounded_query_pages
 from app.indicator.calculation_contract import check_reference, projection_position
 from app.indicator.calculation_owner import CalculationOwnerError, RuntimeTailReset
 from app.indicator.chart_source import ChartSource
@@ -37,21 +37,6 @@ logger = logging.getLogger(__name__)
 def _snapshot_payload(client_id, meta, output):
     return _build_plugin_snapshot_from_payload(client_id,meta,
         serialize_plugin_runtime_result(ExecuteBatchResult(ok=True,output=output)))
-
-
-def _chart_query_pages(calendar, interval, start_ms, end_ms, row_limit):
-    count = calendar.count_expected(start_ms, end_ms, interval)
-    if count == 0:
-        return
-    if count <= row_limit:
-        yield start_ms, end_ms, count
-        return
-    # DataManager's cache uses whole seconds, so disjoint millisecond ranges
-    # must split on a second boundary to keep their BARs disjoint as well.
-    split = ((start_ms + end_ms) // 2000 + 1) * 1000
-    assert start_ms < split <= end_ms
-    yield from _chart_query_pages(calendar, interval, start_ms, split - 1, row_limit)
-    yield from _chart_query_pages(calendar, interval, split, end_ms, row_limit)
 
 
 class ChartCalculation:
@@ -238,7 +223,7 @@ class ChartCalculation:
         calendar = _indicator_history_calendar(self.dm, self.meta) or AlwaysOpenCalendar()
         rows, missing = [], []
         read_through = acquisition.proof.from_ms - 1
-        for first, last, count in _chart_query_pages(
+        for first, last, count in bounded_query_pages(
             calendar, self.meta['interval'], compute_start, end_ms, limit,
         ):
             page = await query(first, last, count)

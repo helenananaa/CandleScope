@@ -52,8 +52,8 @@ def normalize_after_trigger(value: Any) -> str:
     return normalized
 
 
-def _validate_value_field(field: str, path: str) -> None:
-    if field in VALID_VALUE_FIELDS:
+def _validate_value_field(field: str, path: str, *, allow_pine_alert: bool) -> None:
+    if field in VALID_VALUE_FIELDS and (field != "pineAlert" or allow_pine_alert):
         return
     if field.startswith(INDICATOR_FIELD_PREFIX):
         try:
@@ -64,7 +64,7 @@ def _validate_value_field(field: str, path: str) -> None:
     raise ValueError(f"Unsupported alert value field at {path}: {field or '<empty>'}")
 
 
-def validate_alert_expression(expression: Any) -> None:
+def validate_alert_expression(expression: Any, *, allow_pine_alert: bool = True) -> None:
     """Validate the recursive expression contract shared with the frontend."""
     count = 0
 
@@ -100,7 +100,7 @@ def validate_alert_expression(expression: Any) -> None:
             raise ValueError(f"Unsupported alert operator at {path}: {raw_op}")
 
         left = str(node.get("left") or "").strip()
-        _validate_value_field(left, f"{path}.left")
+        _validate_value_field(left, f"{path}.left", allow_pine_alert=allow_pine_alert)
         comparator = str(node.get("comparator") or node.get("operator") or "").strip()
         if comparator not in VALID_COMPARATORS:
             raise ValueError(
@@ -129,7 +129,7 @@ def validate_alert_expression(expression: Any) -> None:
             return
         if right_type in {"field", "indicator"}:
             field = str(right.get("value") or right.get("field") or "").strip()
-            _validate_value_field(field, f"{path}.right.value")
+            _validate_value_field(field, f"{path}.right.value", allow_pine_alert=allow_pine_alert)
             return
         raise ValueError(f"Unsupported alert right-hand type at {path}.right: {right_type or '<empty>'}")
 

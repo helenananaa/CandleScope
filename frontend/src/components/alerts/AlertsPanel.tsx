@@ -30,7 +30,7 @@ import {
 import {
   ALERT_COMPARATOR_OPTIONS,
   ALERT_RIGHT_TYPE_OPTIONS,
-  ALERT_SOURCE_OPTIONS,
+  alertPriceSourceOptions,
   buildAlertPayloadFromDraft,
   createDefaultAlertDraft,
   createDraftFromRule,
@@ -239,9 +239,6 @@ interface ConditionCardProps {
   canDelete: boolean;
 }
 
-const PRICE_SOURCE_OPTIONS = ALERT_SOURCE_OPTIONS
-  .filter((item) => !isAlertIndicatorField(item.value));
-
 /** Aliases display as their canonical key; the stored value changes only on edit. */
 function sourceSelectValue(value: string): string {
   return isAlertIndicatorField(value) ? canonicalAlertField(value) : value;
@@ -253,11 +250,8 @@ function ConditionCard({ node, index, onAction, canDelete }: ConditionCardProps)
   const isPercentComparator = PERCENT_CHANGE_COMPARATORS.has(node.comparator);
   const leftIndicators = useAlertIndicatorOptions(node.left);
   const rightIndicators = useAlertIndicatorOptions(node.rightValue);
-  const priceChoices = PRICE_SOURCE_OPTIONS.map((item) => ({ value: item.value as string, label: labelForSource(item.value) }));
-  const leftChoices = [...priceChoices, ...leftIndicators];
-  const sourceChoices = node.rightType === "indicator"
-    ? rightIndicators
-    : [...priceChoices, ...rightIndicators];
+  const leftChoices = [...alertPriceSourceOptions(node.left), ...leftIndicators];
+  const sourceChoices = [...alertPriceSourceOptions(node.rightValue, node.rightType === "indicator"), ...rightIndicators];
   const rightIsIndicator = node.rightType !== "number" && !isRangeComparator && !isPercentComparator
     && isAlertIndicatorField(node.rightValue);
   const updateComparator = (value: AlertComparator) => {

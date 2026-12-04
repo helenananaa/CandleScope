@@ -158,12 +158,12 @@ def _serve(host: str, port: int) -> None:
         except BaseException:
             sock.close()
             raise
-    from app.core.config import BACKTEST_SETTINGS
+    from app.core.config import BACKTEST_SETTINGS, EXTERNAL_MODEL_SETTING
     if BACKTEST_SETTINGS.enabled and BACKTEST_SETTINGS.external_provider_enabled:
-        from app.backtest.external_provider.endpoint import publish
         try:
-            publish(BACKTEST_SETTINGS.db_path.parent / "external-providers" / "host-endpoint.json",
-                    host="::1" if ":" in host else "127.0.0.1", port=port)
+            from app.backtest.external_provider.startup import publish_endpoint
+            publish_endpoint(BACKTEST_SETTINGS, EXTERNAL_MODEL_SETTING,
+                             host="::1" if ":" in host else "127.0.0.1", port=port)
         except BaseException:
             if sock is not None:
                 sock.close()

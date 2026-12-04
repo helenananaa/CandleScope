@@ -47,6 +47,7 @@ from app.core.operator_origin import is_trusted_operator_origin, origin_from
 from app.data_engine.data_manager.replay import optional_replay_service_from_state
 from app.replay.constants import (
     REPLAY_PROTOCOL,
+    CommandType,
     QualityMode,
 )
 from app.replay.errors import ReplayDomainError, ReplayErrorCode
@@ -719,6 +720,20 @@ async def rehydrate_replay_v2_data_segment(
     return await _training_service(request).segments.rehydrate(normalized)
 
 
+_RUN_ROUTE_TRADING_COMMANDS = frozenset(
+    {
+        CommandType.PLACE_ORDER,
+        CommandType.REPLACE_ORDER,
+        CommandType.CANCEL_ORDER,
+        CommandType.CANCEL_ORDERS,
+        CommandType.CLOSE_POSITION,
+        CommandType.EXECUTE_POSITION_INTENT,
+        CommandType.SET_POSITION_PROTECTION,
+        CommandType.SET_POSITION_LEVERAGE,
+    }
+)
+
+
 @router.post(
     "/runs/session/{session_id}/commands",
     dependencies=[Depends(_training_service), Depends(enforce_replay_request_limit)],
@@ -730,6 +745,15 @@ async def command_replay_adapter_session(
 ) -> dict[str, object]:
     owned_session_id = await _owned_adapter_session_id(request, session_id)
     command = ReplayCommand.from_dict(payload.model_dump(mode="json"))
+    if command.type in _RUN_ROUTE_TRADING_COMMANDS:
+        # The run command route owns the shared account and the run leverage;
+        # sending orders straight to the adapter would skip both.
+        raise TrainingRunError(
+            "REPLAY_CONTROL_INVALID",
+            "orders and positions of a training run go through its run command route",
+            status_code=409,
+            details={"command": command.type.value},
+        )
     return await _service(request).command(owned_session_id, command)
 
 

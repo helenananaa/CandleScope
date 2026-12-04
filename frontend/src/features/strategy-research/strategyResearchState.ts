@@ -63,6 +63,18 @@ export const EMPTY_STRATEGY_RESEARCH_STATE: StrategyResearchState = {
   result: { runId: null, stale: false, staleReason: null },
 };
 
+/**
+ * Whether changed inputs make the selected result stale. Only the result on screen is judged: right after a
+ * new run is selected, the previous run's result is still shown until the new one loads.
+ */
+export function selectedResultInputStale(
+  result: StrategyResearchState["result"],
+  inputStale: boolean,
+  shownRunId: string | null,
+): boolean {
+  return inputStale && !result.stale && result.runId !== null && shownRunId === result.runId;
+}
+
 export function strategyResearchReducer(
   state: StrategyResearchState,
   action: StrategyResearchAction,

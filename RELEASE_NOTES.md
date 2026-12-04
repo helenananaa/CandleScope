@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Turn on external model connections in Settings (desktop).** **Settings → AI MCP → External model connections** lets a program on this computer connect with a private connection file and send trading decisions to a strategy run. CandleScope keeps control of data, orders and accounts. It is off by default, and a change takes effect after you quit CandleScope and open it again. Until now it needed the `BACKTEST_EXTERNAL_PROVIDER_ENABLED` environment variable, which still wins if it is set.
+- **A forward run of an external model waits for its model.** When CandleScope starts and the model can't be called, because connections are off or the model program hasn't connected yet, the run now shows as paused with the reason, and continues from where it stopped once the model connects. Before, it failed and had to be retried by hand.
+- **Fixed: replay training could book a position at a higher leverage than the order asked for.** In one-way position mode a position always uses the run's max leverage; an order sent with a lower leverage was filled at the run's leverage anyway (a spot 1× buy in a default 3× run showed 3×). Such an order is now refused with the run's leverage in the message, and the order ticket shows that leverage instead of a selector. Hedge mode keeps per-side leverage. New spot and stock runs (and other markets that are not futures, swaps or options) start at 1× max leverage, and futures stay at 3×. You can still raise it in the setup. A leverage-cap change during a run now stays between 1× and the run's starting max leverage, and it waits until resting opening orders fill or are canceled.
+
 ## 1.0.1 (2026-11-26)
 
 A patch release for 1.0.0. Install it over 1.0.0: your data and settings carry over, and nothing in the data folder changes format, so 1.0.0 still opens it.

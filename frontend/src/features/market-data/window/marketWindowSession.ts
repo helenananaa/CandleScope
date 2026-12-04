@@ -10,6 +10,7 @@ import { createWindowDelta, WINDOW_DELTA_TYPES } from "./windowDeltas.js";
 /** Synchronous live view. capture() is the stable input for asynchronous work. */
 export type MarketWindowReader = SeriesWindowView & {
   readonly commitState: WindowCommitState;
+  readonly rightWindowToken: object | null;
   subscribe(listener: (delta: WindowDelta, reader: SeriesWindowView) => void): () => boolean;
   capture(options?: SeriesCaptureOptions): StableSeriesSnapshot;
 };
@@ -208,6 +209,7 @@ export class MarketWindowSession {
         get version() { return store.version; },
         get axisRevision() { return store.axisRevision; },
         get rightTruncated() { return store.rightTruncated; },
+        get rightWindowToken() { return store.rightWindowToken; },
         get barCount() { return store.barCount; },
         get segments() { return store.segments; },
         get commitState() { return owned.state; },

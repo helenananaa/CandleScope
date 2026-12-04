@@ -17,6 +17,7 @@ from .continuous_grid import bar_grid
 from .continuous_store import ContinuousStrategyStore
 from .continuous_source_identity import affects_protected_prefix, source_owner
 from .errors import BacktestError
+from .external_provider.forward import ForwardExternalProvider
 from .models import ENGINE_VERSION
 from .host_bar import (_build_bar_kernel, _new_host_planner, _pine_account_view, _planning_context, _strategy_execution_reporter,
                        _strategy_observation_features, _assert_strategy_frame_inputs, _declared_feature_names)
@@ -44,7 +45,7 @@ def error(code, message):
 
 
 class ContinuousBarHost:
-    def __init__(self, run_id, definition, provider_factory: ProviderFactory, *, step_timeout_s=2):
+    def __init__(self, run_id, definition, provider_factory: ProviderFactory, *, step_timeout_s=2, retry_checkpoint=None):
         if (not isinstance(definition, Mapping) or definition.get("engine_version") != ENGINE_VERSION
                 or any(not isinstance(definition.get(key), Mapping) for key in ("configuration", "input_plan", "market"))):
             raise error("CONTINUOUS_INPUT_INVALID", "A fixed engine, configuration, input plan and market are required")
@@ -79,6 +80,8 @@ class ContinuousBarHost:
         self.bar_step_ms = (bar_grid(series[3]).step_ms if isinstance(series, list) and len(series) > 3
                             else MARKET_BAR_STEP_MS)
         provider = provider_factory(definition)
+        if retry_checkpoint is not None and isinstance(provider, ForwardExternalProvider):
+            provider.retry_after_cursor = retry_checkpoint["provider"]["cursor"]
         # A provider that waits on outside work (an external model, B-333c) stops when the host stops.
         bind_control = getattr(provider, "bind_control", None)
         if callable(bind_control):
@@ -180,11 +183,13 @@ class ContinuousBarHost:
     @classmethod
     def resume(cls, store: ContinuousStrategyStore, run_id, provider_factory: ProviderFactory, *, retry_failed=False):
         saved = store.load(run_id)
-        if saved["run"]["phase"] not in {"PAUSED","CATCHING_UP","LIVE"} and not (retry_failed is True and saved["run"]["phase"] == "FAILED"):
+        retry = retry_failed is True and saved["run"]["phase"] == "FAILED"
+        if saved["run"]["phase"] not in {"PAUSED","CATCHING_UP","LIVE"} and not retry:
             raise error("CONTINUOUS_NOT_READY","Repair or failure requires explicit resolution")
-        host = cls(run_id, saved["definition"], provider_factory)
+        state = saved["checkpoint"]
+        host = cls(run_id, saved["definition"], provider_factory,
+                   retry_checkpoint=state["provider"] if retry else None)
         try:
-            state = saved["checkpoint"]
             host.kernel.restore(state["engine"])
             host.session.restore(state["provider"])
             host.planner.restore(state["planner"])

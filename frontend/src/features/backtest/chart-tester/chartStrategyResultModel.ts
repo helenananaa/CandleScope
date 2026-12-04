@@ -1,6 +1,8 @@
 import { getNumberLocale } from "../../../i18n/index.js";
+import { parseIntervalSeconds } from "../../../utils/intervals.js";
 import type { ExportScope } from "../../export/exportTypes.js";
-import type { BacktestReport } from "../backtestTypes.js";
+import { seriesPricePrecision } from "../../../chart-adapter/mainSeriesPriceFormat.js";
+import type { BacktestChartBar, BacktestChartData, BacktestReport } from "../backtestTypes.js";
 
 export const CHART_STRATEGY_TRADE_ROW_HEIGHT = 38;
 export const CHART_STRATEGY_TRADE_OVERSCAN_ROWS = 6;
@@ -57,17 +59,22 @@ export function chartStrategyWinRate(value: unknown, locale: string): string {
     : "—";
 }
 
-export function chartStrategyMaxDrawdown(report: BacktestReport): string {
+/** The maximum drawdown as a ratio (0.12 is 12%), read from the same fields as the overview; null when the report has none. */
+export function chartStrategyMaxDrawdownRatio(report: BacktestReport): number | null {
   const risk = report.performance?.risk ?? {};
   const metric = risk.max_drawdown ?? risk.max_drawdown_percent ?? risk.maximum_drawdown;
   const raw = metric === undefined || metric === null
     ? sampledReportDrawdown(report)?.maximum
     : chartStrategyMetricValue(metric);
-  if (raw === undefined || raw === "—") return "—";
+  if (raw === undefined || raw === "—") return null;
   const value = Number(raw);
-  if (!Number.isFinite(value)) return "—";
-  return formatChartStrategyNumber(risk.max_drawdown_percent != null && risk.max_drawdown == null
-    ? value / 100 : value, "percent");
+  if (!Number.isFinite(value)) return null;
+  return risk.max_drawdown_percent != null && risk.max_drawdown == null ? value / 100 : value;
+}
+
+export function chartStrategyMaxDrawdown(report: BacktestReport): string {
+  const ratio = chartStrategyMaxDrawdownRatio(report);
+  return ratio === null ? "—" : formatChartStrategyNumber(ratio, "percent");
 }
 
 /** Older reports have sampled event equity but no v2 performance block. */
@@ -112,27 +119,51 @@ export function chartStrategyResultIncludedInExportScope(scope: ExportScope): bo
   return scope === "page";
 }
 
-export function formatChartStrategyNumber(value: unknown, kind: "amount" | "price" | "percent" = "amount"): string {
+/** `precision` is the chart's price precision; fill prices carry slippage and float digits past it. */
+export function formatChartStrategyNumber(value: unknown, kind: "amount" | "price" | "percent" = "amount", precision?: number): string {
   const raw = chartStrategyMetricValue(value);
   const number = Number(raw);
   if (!Number.isFinite(number)) return raw;
+  const fixed = kind === "price" && precision !== undefined && Number.isInteger(precision) && precision >= 0 && precision <= 8
+    // A real price below the chart's last digit keeps its digits rather than reading as zero.
+    && (number === 0 || Number(number.toFixed(precision)) !== 0);
   return new Intl.NumberFormat(getNumberLocale(), kind === "price"
-    ? { maximumSignificantDigits: 8 }
+    ? fixed ? { minimumFractionDigits: precision, maximumFractionDigits: precision } : { maximumSignificantDigits: 8 }
     : kind === "percent"
       ? { style: "percent", minimumFractionDigits: 2, maximumFractionDigits: 2 }
       : { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(number);
 }
 
-/** Bar-time label shared by the tester's result views. */
-export function dateTime(value: number, locale: string): string {
-  return new Intl.DateTimeFormat(locale, {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(new Date(value));
+const barPrecision = new WeakMap<readonly BacktestChartBar[], number>();
+
+/**
+ * The precision the chart shows for a run's bars. Undefined when the run carries no bars, or only its newest
+ * ones (a truncated chart): earlier fills may need digits those bars lack. Scanned once per bar list.
+ */
+export function chartStrategyPricePrecision(chart: Pick<BacktestChartData, "bars" | "truncated"> | undefined): number | undefined {
+  const bars = chart?.bars;
+  if (!bars?.length || chart?.truncated) return undefined;
+  let precision = barPrecision.get(bars);
+  if (precision === undefined) {
+    precision = seriesPricePrecision(bars);
+    barPrecision.set(bars, precision);
+  }
+  return precision;
+}
+
+const DAY_MS = 86_400_000;
+
+/**
+ * Bar-time label shared by the tester's result views. A day or longer bar that opens and closes at
+ * UTC midnight is shown as its date: in the reader's time zone its close could be the next day.
+ */
+export function dateTime(value: number, locale: string, interval?: string): string {
+  const date = { year: "numeric", month: "2-digit", day: "2-digit" } as const;
+  // A range that ends with its last bar ends one millisecond after that bar's open.
+  const wholeDay = (parseIntervalSeconds(interval) ?? 0) * 1_000 >= DAY_MS && [0, 1, DAY_MS - 1].includes(value % DAY_MS);
+  return new Intl.DateTimeFormat(locale, wholeDay
+    ? { ...date, timeZone: "UTC" }
+    : { ...date, hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(value));
 }
 
 /** CSS tone for a signed money value. */

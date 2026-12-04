@@ -22,6 +22,8 @@ class LocalResamplePlan:
     target: IntervalSpec
     factor: int
     derived: bool
+    # ADR-DATA-002 D2i: weeks and months of a trading calendar's daily bars.
+    calendar_id: str | None = None
 
 
 def resolve_local_resample_plan(
@@ -86,3 +88,48 @@ def resolve_local_resample_plan(
             code="interval_resample_factor_too_large",
         )
     return LocalResamplePlan(source=source, target=target, factor=factor, derived=True)
+
+
+_CALENDAR_BUCKETS = (IntervalAlignment.WEEKLY_MONDAY, IntervalAlignment.CALENDAR_MONTH)
+
+
+def resolve_calendar_resample_plan(
+    source_interval: str,
+    target_interval: str,
+    *,
+    calendar_id: str,
+    alignment_offset_ms: int,
+) -> LocalResamplePlan:
+    """Weekly and monthly bars from daily bars on a trading calendar (ADR-DATA-002 D2i).
+
+    A bucket holds the sessions it has; a fixed multi-day grid would ignore
+    closures, so only Monday weeks and calendar months are derived.
+    """
+    source = parse_interval_spec(source_interval)
+    target = parse_interval_spec(target_interval)
+    if source is None:
+        raise LocalResamplingError(
+            f"Dataset source interval is invalid: {source_interval}",
+            code="dataset_corrupt",
+        )
+    if target is None:
+        raise LocalResamplingError(
+            f"Unsupported interval: {target_interval}",
+            code="interval_not_available",
+        )
+    if source.signature == target.signature:
+        return LocalResamplePlan(source=source, target=source, factor=1, derived=False)
+    if source.canonical != "1d" or alignment_offset_ms != 0 or target.alignment not in _CALENDAR_BUCKETS:
+        raise LocalResamplingError(
+            f"Cannot derive {target.canonical} from {source.canonical}: "
+            "daily bars on a trading calendar give weekly (1w) and monthly (1M) bars only",
+        )
+    factor = (target.maximum_ms + source.nominal_ms - 1) // source.nominal_ms
+    if factor > MAX_LOCAL_RESAMPLE_FACTOR:
+        raise LocalResamplingError(
+            f"Cannot derive {target.canonical} from {source.canonical}: "
+            f"aggregation factor {factor} exceeds the local safety limit "
+            f"of {MAX_LOCAL_RESAMPLE_FACTOR}",
+            code="interval_resample_factor_too_large",
+        )
+    return LocalResamplePlan(source=source, target=target, factor=factor, derived=True, calendar_id=calendar_id)

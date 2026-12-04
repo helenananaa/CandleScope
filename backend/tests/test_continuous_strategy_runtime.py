@@ -11,6 +11,7 @@ import pytest
 from app.backtest.continuous_runtime import ContinuousStrategyRuntime
 from app.backtest.errors import BacktestError
 from app.data_engine.data_manager.models import BarData,DataEvent,DataEventType
+from app.data_engine.interval_resolution import IntervalPurpose,IntervalResolutionError,IntervalResolutionErrorCode
 from app.data_engine.ingestion.models import DataSource,RawMessage,StreamDescriptor,StreamType
 from app.data_engine.storage import klines_repo,kline_sources
 from app.exchanges.ccxt_ext.fork_kline import SPOT_SCHEMA,normalize_fork_kline
@@ -39,6 +40,18 @@ def leases(monkeypatch,manager):
     monkeypatch.setattr(manager.bars,"ensure_stream",acquire)
     monkeypatch.setattr(manager,"release_stream",release)
     return active,calls
+
+
+def unplannable(monkeypatch,manager,symbol):
+    """The market of this symbol has no declared bar boundaries."""
+    plan=manager.stream_policy.plan
+    def refuse(requested,interval,*,exchange="binance",market_type="spot",**kwargs):
+        if requested==symbol:
+            raise IntervalResolutionError(IntervalResolutionErrorCode.NATIVE_BASIS_UNKNOWN,
+                "Native candle boundaries have not been declared",exchange=exchange,
+                market_type=market_type,interval=interval,purpose=IntervalPurpose.REALTIME)
+        return plan(requested,interval,exchange=exchange,market_type=market_type,**kwargs)
+    monkeypatch.setattr(manager.stream_policy,"plan",refuse)
 
 
 def test_backend_execution_survives_view_close_and_resumes_only_new_input(storage,tmp_path,monkeypatch):
@@ -342,6 +355,25 @@ def test_failed_transport_release_retains_owner_and_shutdown_reports_then_retrie
             assert runtime.diagnostics()["failures"]["cs_source"]["message"]=="release-failed"
             await runtime.shutdown()
             assert not active and not runtime.actors and len(attempts)==2
+        finally:await runtime.shutdown();await manager.event_bus.close()
+    try:asyncio.run(scenario())
+    finally:source.close();store.close();service.shutdown()
+
+
+def test_start_on_a_market_without_bar_boundaries_frees_its_execution_slot(storage,tmp_path,monkeypatch):
+    service,_,definition,factory,store,manager,source,receipt=source_setup(storage,tmp_path,monkeypatch)
+    create_frozen(source,receipt,definition,factory,store)
+    runtime=ContinuousStrategyRuntime(store,manager,source.local_datasets,factory,
+        clock_ms=lambda:END+1,max_active_runs=1)
+    async def scenario():
+        try:
+            with monkeypatch.context() as broken:
+                unplannable(broken,manager,KEY.symbol)
+                with pytest.raises(IntervalResolutionError):await runtime.start_existing("cs_source")
+                assert not runtime.actors and not runtime.starts and not manager._stream_leases
+            leases(monkeypatch,manager)
+            await runtime.start_existing("cs_source")
+            await wait_row(store,"cs_source",lambda row:row["phase"]=="LIVE")
         finally:await runtime.shutdown();await manager.event_bus.close()
     try:asyncio.run(scenario())
     finally:source.close();store.close();service.shutdown()

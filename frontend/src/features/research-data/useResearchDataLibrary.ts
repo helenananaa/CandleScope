@@ -57,6 +57,7 @@ export function useResearchDataLibrary() {
       if (candidate && loaded.some((dataset) => dataset.dataset_id === candidate)) return candidate;
       return loaded[0]?.dataset_id ?? null;
     });
+    return loaded;
   }, []);
 
   useEffect(() => {

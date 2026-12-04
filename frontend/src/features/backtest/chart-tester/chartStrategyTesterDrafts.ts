@@ -4,6 +4,10 @@ import {
   StrategyDraftStore,
   createLocalStorageStrategyDraftAdapter,
   createMemoryStrategyDraftAdapter,
+  type StrategyDraftCursor,
+  type StrategyDraftLanguage,
+  type StrategyDraftRecord,
+  type StrategyDraftView,
 } from "./StrategyDraftStore.js";
 import { createBackendStrategyDraftAdapter, createStrategyDraftClient } from "./strategyDraftBackend.js";
 
@@ -42,6 +46,67 @@ export function strategyDraftContentRevision(source: string): number {
     hash = Math.imul(hash, 0x01000193);
   }
   return hash >>> 0;
+}
+
+export function createChartStrategyDraftEditor(
+  store: StrategyDraftStore,
+  id: string,
+  publish: (view: StrategyDraftView, source: string, cursor: StrategyDraftCursor | null) => void,
+  unsavedSource?: string,
+) {
+  let view = store.snapshot(id);
+  let localSource = unsavedSource ?? null;
+  let cursor = view.record?.cursor ?? null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let pending: { source: string; operation: Promise<StrategyDraftRecord> } | null = null;
+  let closed = false;
+  const source = () => localSource ?? view.record?.source ?? "";
+  const notify = () => { if (!closed) publish(view, source(), cursor); };
+
+  function flush(language?: StrategyDraftLanguage) {
+    clearTimeout(timer);
+    if (localSource === null || (!language && pending?.source === localSource)) {
+      return language ? store.update(id, { language }) : pending?.operation ?? null;
+    }
+    const submitted = localSource;
+    const operation = store.update(id, { source: submitted, cursor, ...(language ? { language } : {}) });
+    pending = { source: submitted, operation };
+    // A store notification can be for an older save or another editor's save.
+    void operation.then(() => {
+      if (pending?.operation !== operation) return;
+      pending = null;
+      if (localSource === submitted) {
+        localSource = null;
+        notify();
+      }
+    }, () => { if (pending?.operation === operation) pending = null; });
+    return operation;
+  }
+  const unsubscribe = store.subscribe((changedId, next) => {
+    if (changedId !== id) return;
+    if (!view.record && next.record) cursor = next.record.cursor;
+    view = next;
+    notify();
+  });
+  notify();
+  void store.load(id);
+  return {
+    get source() { return source(); },
+    get cursor() { return cursor; },
+    edit(next: string) {
+      if (next === source()) return false;
+      localSource = !pending && view.saveState === "SAVED" && next === view.record?.source ? null : next;
+      clearTimeout(timer);
+      if (localSource !== null) timer = setTimeout(() => { void flush()?.catch(() => undefined); }, 550);
+      notify();
+      return true;
+    },
+    setCursor(next: StrategyDraftCursor) { cursor = next; },
+    flush,
+    /** Also writes the text of a failed save that an earlier editor left in the store. */
+    retry() { return flush() ?? (view.saveState === "ERROR" && view.record ? store.update(id, { cursor }) : null); },
+    close() { closed = true; unsubscribe(); void flush()?.catch(() => undefined); },
+  };
 }
 
 /** Preserve an existing Python program when entering from the strategy language menu. */

@@ -322,3 +322,52 @@ def test_closing_the_data_manager_interrupts_an_admitted_smoke(fixture):
         assert not journal.live_sessions(connection_id)
     finally:
         host.close()
+
+
+def test_a_model_with_weeks_of_daily_history_passes_its_smoke(fixture, tmp_path, monkeypatch):
+    settings, local_root, _, example = fixture
+    day = 86_400_000
+    csv = tmp_path / "daily.csv"
+    csv.write_text("time,open,high,low,close,volume\n" + "\n".join(
+        f"{index * day},{10 + index},{10 + index},{10 + index},{10 + index},1" for index in range(40)
+    ))
+    daily = LocalDatasetService(local_root).import_csv(
+        csv, LocalImportOptions(name="daily model", symbol="LTCUSDT", interval="1d", timestamp_unit="ms")
+    )
+    long_history = {**example, "provider_id": "test.long_history", "warmup_bars": 20}
+    calls = []
+
+    class LongHistory:
+        def prepare(self, context): self.seen = 0
+        def warmup(self, observation): self.seen += 1; calls.append("warmup")
+        def step(self, observation):
+            calls.append("step")
+            return {"sequence": observation["sequence"], "kind": "TARGET_POSITION", "payload": {"targetExposure": "0"}}
+        def on_execution_report(self, report): pass
+        def snapshot(self): return {"seen": self.seen}
+        def restore(self, state): self.seen = state["seen"]
+        def close(self): pass
+
+    client_module = importlib.import_module("candlescope_external_provider.client")
+    host = LocalHost(settings, local_root)
+    stopped, thread = threading.Event(), None
+    try:
+        selected, binding = select(host, (settings, local_root, daily, long_history), interval="1d", end_time_ms=40 * day)
+        client = client_module.ExternalClient(Path(binding["connection_file"]), long_history, LongHistory)
+        thread = threading.Thread(target=client.run, args=(stopped,))
+        thread.start()
+        wait_until(lambda: host.runtime.service.external.store.ready(binding["connection_id"], now_ms=int(time.time() * 1000)))
+        smoke = host.request("POST", "/provider-connections/" + binding["connection_id"] + "/smoke", selected)
+        # Bounded by the declared warmup plus three bars, not by a span of days.
+        assert (smoke["warmupBars"], smoke["evaluationBars"]) == (20, 3)
+        assert (calls.count("warmup"), calls.count("step")) == (20, 3)
+        created = host.request("POST", "/runs", {**selected, "external_connection_id": binding["connection_id"], "warmup_bars": 20,
+                                                 "parameters": {}, "output_mode": "TARGET_POSITION"},
+                               headers={"Idempotency-Key": "long-history"})
+        _, report = completed(host, created["run_id"])
+        assert report["strategy"]["external_provider"]["decision_count"] == 20
+    finally:
+        stopped.set()
+        if thread is not None:
+            thread.join(timeout=5)
+        host.close()

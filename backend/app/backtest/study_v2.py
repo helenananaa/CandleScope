@@ -370,14 +370,18 @@ def build_oos_report(
             raise BacktestError(
                 "DATA_QUALITY_FAILED", "test report has no daily equity"
             )
-        first = _decimal(daily[0]["equity"])
-        if first <= 0:
+        initial = _decimal((report.get("account") or {}).get("initial_balance"))
+        if initial <= 0:
             raise BacktestError(
-                "DATA_QUALITY_FAILED", "test equity starts non-positive"
+                "DATA_QUALITY_FAILED", "test initial balance is non-positive"
             )
         segment_start = previous_equity
+        if segment_start <= 0:
+            raise BacktestError(
+                "DATA_QUALITY_FAILED", "test equity is exhausted before the last fold"
+            )
         for point in daily:
-            normalized = segment_start * _decimal(point["equity"]) / first
+            normalized = segment_start * _decimal(point["equity"]) / initial
             wire = {
                 "event_time_ms": int(point["event_time_ms"]),
                 "date": str(point["date"]),

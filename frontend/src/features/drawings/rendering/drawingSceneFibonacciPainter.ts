@@ -10,8 +10,7 @@ interface BitmapPoint {
 
 interface FibonacciLevelPaint {
   readonly color: string;
-  readonly level: number;
-  readonly logicalPrice: number;
+  readonly labelText: string;
   readonly start: BitmapPoint;
   readonly end: BitmapPoint;
   readonly y: number;
@@ -77,9 +76,7 @@ export function drawFibonacciSceneEntity(
     || !Number.isFinite(verticalPixelRatio)
     || verticalPixelRatio <= 0
     || !Number.isFinite(spec.lineWidthCssPx)
-    || spec.lineWidthCssPx <= 0
-    || !Number.isFinite(spec.startPrice)
-    || !Number.isFinite(spec.endPrice)) return;
+    || spec.lineWidthCssPx <= 0) return;
 
   const trend = pointPair(
     entity,
@@ -92,7 +89,6 @@ export function drawFibonacciSceneEntity(
 
   const levelData: FibonacciLevelPaint[] = [];
   for (const level of spec.levelLines) {
-    if (!Number.isFinite(level.level) || !Number.isFinite(level.logicalPrice)) return;
     const line = pointPair(
       entity,
       list,
@@ -103,8 +99,7 @@ export function drawFibonacciSceneEntity(
     if (!line) return;
     levelData.push(Object.freeze({
       color: level.color,
-      level: level.level,
-      logicalPrice: level.logicalPrice,
+      labelText: level.labelText,
       start: line[0],
       end: line[1],
       y: line[0].y,
@@ -153,7 +148,7 @@ export function drawFibonacciSceneEntity(
     context.lineTo(level.end.x, level.end.y);
     context.stroke();
     context.fillText(
-      `${level.level} (${level.logicalPrice.toFixed(2)})`,
+      level.labelText,
       minX + 4 * horizontalPixelRatio,
       level.y - 2 * verticalPixelRatio,
     );

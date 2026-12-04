@@ -39,6 +39,10 @@ import type {
   LocalMarketTradeImportInput,
   LocalImportJob,
   LocalIndicatorName,
+  LocalParquetBatch,
+  LocalParquetBatchImportInput,
+  LocalParquetBatchJob,
+  LocalParquetBatchScan,
   LocalRevisionComparison,
   LocalRevisionDetails,
   LocalTrashEntry,
@@ -237,11 +241,27 @@ export function createLocalImportJob(
     calendar_id: input.calendarId,
     ...Object.fromEntries(Object.entries(input.columns ?? {}).filter(([, value]) => value).map(([key, value]) => [`${key}_column`, value])),
   });
+  return uploadWithProgress(url, input.file, "text/csv", expectImportJob, options);
+}
+
+/** POST a file body, reporting upload progress; ``parse`` checks the JSON response. */
+function uploadWithProgress<T>(
+  url: string,
+  body: Blob,
+  contentType: string,
+  parse: (payload: unknown) => T,
+  options: { signal?: AbortSignal; onUploadProgress?: (fraction: number) => void },
+): Promise<T> {
   return new Promise((resolve, reject) => {
+    // A signal aborted before this call never fires its listener, so it is checked first.
+    if (options.signal?.aborted) {
+      reject(new DOMException("Upload aborted", "AbortError"));
+      return;
+    }
     const xhr = new XMLHttpRequest();
     const abort = () => xhr.abort();
     xhr.open("POST", url);
-    xhr.setRequestHeader("Content-Type", "text/csv");
+    xhr.setRequestHeader("Content-Type", contentType);
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) options.onUploadProgress?.(event.loaded / event.total);
     };
@@ -253,9 +273,9 @@ export function createLocalImportJob(
       try { payload = JSON.parse(xhr.responseText); } catch { /* handled below */ }
       if (xhr.status >= 200 && xhr.status < 300) {
         try {
-          resolve(expectImportJob(payload));
+          resolve(parse(payload));
         } catch (reason) {
-          reject(reason instanceof Error ? reason : new TypeError("Local import job response is invalid"));
+          reject(reason instanceof Error ? reason : new TypeError("Local upload response is invalid"));
         }
         return;
       }
@@ -267,8 +287,80 @@ export function createLocalImportJob(
       ));
     };
     options.signal?.addEventListener("abort", abort, { once: true });
-    xhr.send(input.file);
+    xhr.send(body);
   });
+}
+
+function expectParquetBatch(value: unknown): LocalParquetBatch {
+  if (!isJsonRecord(value) || typeof value.batch_id !== "string" || typeof value.files !== "number"
+    || typeof value.bytes !== "number") {
+    throw new TypeError("Parquet batch response is invalid");
+  }
+  return value as unknown as LocalParquetBatch;
+}
+
+function expectParquetBatchJob(value: unknown): LocalParquetBatchJob {
+  if (!isJsonRecord(value) || typeof value.job_id !== "string" || value.kind !== "parquet_batch_import"
+    || !["queued", "running", "completed", "failed", "cancelled"].includes(String(value.status))
+    || (value.batch !== null && !isJsonRecord(value.batch))) {
+    throw new TypeError("Parquet batch job response is invalid");
+  }
+  return value as unknown as LocalParquetBatchJob;
+}
+
+/** ADR-DATA-002 D2j: stage the files of a long Parquet table. */
+export async function createParquetBatch(): Promise<LocalParquetBatch> {
+  return expectParquetBatch(await responseJson(await fetch(localUrl("/imports/parquet-batches"), { method: "POST" })));
+}
+
+export function uploadParquetBatchFile(
+  batchId: string,
+  file: Blob,
+  name: string,
+  options: { signal?: AbortSignal; onUploadProgress?: (fraction: number) => void } = {},
+): Promise<LocalParquetBatch> {
+  return uploadWithProgress(
+    localUrl(`/imports/parquet-batches/${encodeURIComponent(batchId)}/files`, { name }),
+    file, "application/octet-stream", expectParquetBatch, options,
+  );
+}
+
+export async function scanParquetBatch(
+  batchId: string, columns?: Partial<Record<string, string | null>>, signal?: AbortSignal,
+): Promise<LocalParquetBatchScan> {
+  const payload = await responseJson(await fetch(localUrl(`/imports/parquet-batches/${encodeURIComponent(batchId)}/scan`), {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(columns === undefined ? {} : { columns }),
+    ...(signal ? { signal } : {}),
+  }));
+  if (!isJsonRecord(payload) || !Array.isArray(payload.columns) || !isJsonRecord(payload.mapping)
+    || (payload.symbols !== null && !Array.isArray(payload.symbols))) {
+    throw new TypeError("Parquet batch scan response is invalid");
+  }
+  return payload as unknown as LocalParquetBatchScan;
+}
+
+export async function startParquetBatchImport(
+  batchId: string, input: LocalParquetBatchImportInput,
+): Promise<LocalParquetBatchJob> {
+  return expectParquetBatchJob(await responseJson(await fetch(
+    localUrl(`/imports/parquet-batches/${encodeURIComponent(batchId)}/jobs`),
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) },
+  )));
+}
+
+export async function getParquetBatchJob(jobId: string): Promise<LocalParquetBatchJob> {
+  return expectParquetBatchJob(await responseJson(await fetch(localUrl(`/imports/jobs/${encodeURIComponent(jobId)}`))));
+}
+
+export async function cancelParquetBatchJob(jobId: string): Promise<LocalParquetBatchJob> {
+  return expectParquetBatchJob(await responseJson(await fetch(
+    localUrl(`/imports/jobs/${encodeURIComponent(jobId)}`), { method: "DELETE" },
+  )));
+}
+
+export async function discardParquetBatch(batchId: string): Promise<void> {
+  await responseJson(await fetch(localUrl(`/imports/parquet-batches/${encodeURIComponent(batchId)}`), { method: "DELETE" }));
 }
 
 export async function getLocalImportJob(jobId: string): Promise<LocalImportJob> {

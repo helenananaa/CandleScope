@@ -1,3 +1,4 @@
+import { hasScheduledMarketClosures } from "../market-data/klineSeriesIdentity.js";
 import { MAX_PLUGIN_CHART_BARS, observePluginBar, pluginProjectionRevision, usePluginChartSource } from "../plugins/unifiedChartContext.js";
 import { PanelToggle } from "../../app/PanelToggle.js";
 import { OverlayLayer } from "../../components/ui/Overlays.js";
@@ -699,12 +700,13 @@ export default function ReplayTrainingPageShell({
   const displayedSymbol = review !== null && typeof reviewSelectedTrack?.symbol === "string"
     ? reviewSelectedTrack.symbol
     : activeSelectedTrack?.symbol ?? config?.symbol ?? "--";
-  const displayedSyntheticSource = replaySyntheticSource({
-    market: { symbol: displayedSymbol, interval: displayedInterval,
+  const displayedMarket = { symbol: displayedSymbol, interval: displayedInterval,
       exchange: typeof reviewSelectedTrack?.exchange === "string" ? reviewSelectedTrack.exchange
         : activeSelectedTrack?.exchange ?? config?.exchange ?? "",
       marketType: typeof reviewSelectedTrack?.market_type === "string" ? reviewSelectedTrack.market_type
-        : activeSelectedTrack?.market_type ?? config?.market_type ?? "" },
+        : activeSelectedTrack?.market_type ?? config?.market_type ?? "" };
+  const displayedSyntheticSource = replaySyntheticSource({
+    market: displayedMarket,
     seriesKey: displayedSeriesStore.seriesKey,
     sessionId: review === null ? runtime.store.sessionId : reviewIndicatorBinding?.sessionId ?? null,
     trackId: review === null ? viewer.viewerState?.selected_track_id ?? null : reviewIndicatorBinding?.trackId ?? null,
@@ -1082,6 +1084,7 @@ export default function ReplayTrainingPageShell({
       ref={chartSurfaceRef}
       seriesStore={displayedSeriesStore}
       backendSyntheticSource={displayedSyntheticSource}
+      sessionBased={hasScheduledMarketClosures(displayedMarket)}
       symbol={displayedSymbol}
       drawingKeyBase={drawingScopeBase}
       {...(cell ? { drawingsHidden: cell.drawingsHidden } : {})}

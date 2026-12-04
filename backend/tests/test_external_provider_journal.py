@@ -188,13 +188,20 @@ def test_authorized_invalid_output_fails_promptly_and_different_invalid_retry_is
 @pytest.mark.parametrize("operation,result", [("close", {"decision": None, "model_state": {}}),
     ("prepare", {"error": {"code": "PROVIDER_TIMEOUT", "message": "bounded model timeout"}})])
 def test_closed_or_failed_session_does_not_accept_new_calls(connected, operation, result):
-    _, journal, _, _ = connected
+    _, journal, connection_id, _ = connected
     queue(journal, operation=operation)
     packet = poll(connected)
     completed = submit(connected, packet, result=result)
     assert submit(connected, packet, result=result) == completed
     with pytest.raises(StrategyProviderError, match="serialized"):
         queue(journal, 2)
+    assert poll(connected) is None
+    context = {"dataset_id": "local_one"}
+    journal.start(connection_id, "run_one", host_generation=2, context=context)
+    assert journal.start_next(connection_id, "run_one", context=context) == 3
+    assert queue(journal, operation=operation, generation=3) == completed
+    with pytest.raises(StrategyProviderError, match="serialized"):
+        queue(journal, 2, generation=3)
     assert poll(connected) is None
 
 

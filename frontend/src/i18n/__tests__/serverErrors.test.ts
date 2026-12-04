@@ -3,6 +3,7 @@ import { LOCALES as lazyTestLocales, loadLocaleCatalog } from "../registry.js";
 test.before(async () => { await Promise.all(lazyTestLocales.map(loadLocaleCatalog)); });
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { setLocale } from "../index.js";
 import { describeError, serverErrorKind } from "../serverErrors.js";
@@ -113,4 +114,20 @@ test("a message that repeats its code drops it, and a bare HTTP status adds no d
   assert.doesNotMatch(repeated, /DATA_SNAPSHOT_MISMATCH/);
   // An uncoded failure of the backtest service: the client names it, the summary says what it means.
   assert.equal(describeError(new HttpError(503, "BACKTEST_API_UNAVAILABLE: HTTP 503", "BACKTEST_API_UNAVAILABLE"), "fallback"), "该功能当前不可用");
+});
+
+test("an external model's failures say what to check, and a cancelled run only that it was cancelled", () => {
+  setLocale("zh-CN");
+  const provider = readFileSync(new URL("../../../../backend/app/backtest/external_provider/provider.py", import.meta.url), "utf8");
+  for (const [code, message, text] of [
+    ["PROVIDER_TIMEOUT", "external model call exceeded the Host step budget", "模型没有按时回答。请确认模型程序还在运行，再重新运行。"],
+    ["PROVIDER_CRASH_UNRECOVERABLE", "external model reported a bounded execution failure", "模型程序出错了。请查看模型程序窗口里的报错，例如参数是否正确。"],
+  ] as const) {
+    assert.ok(provider.includes(message), "the backend still sends this text");
+    assert.equal(describeError(new CodedError(code, message), "fallback"), text);
+    assert.equal(describeError(new CodedError(code, `${code}: ${message}`), "fallback"), text);
+  }
+  assert.equal(describeError(new CodedError("PROVIDER_TIMEOUT", "provider step exceeded budget"), "fallback"),
+    "请求超时，请重试（provider step exceeded budget）", "other strategies keep their own text");
+  assert.equal(describeError(new CodedError("RUN_CANCELLED", "The strategy run was cancelled"), "fallback"), "已取消");
 });

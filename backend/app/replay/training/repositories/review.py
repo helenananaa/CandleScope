@@ -1400,7 +1400,10 @@ class TrainingReviewRepository:
             # different contract fees). Applying it to both the base and P&L
             # invents a lower minimum after every negative fee correction, or
             # hides a real minimum when the correction is positive.
-            equity = cash + pnl + overlay
+            equity = cash + pnl + overlay + portfolio_ops.other_track_cash_delta(
+                connection, run_id=run_id, track_id="track-1",
+                initial_equity=Decimal(row["initial_equity"]),
+            )
             return prior is None or equity < prior
 
         return await self.base_store.run_extension_read(read)

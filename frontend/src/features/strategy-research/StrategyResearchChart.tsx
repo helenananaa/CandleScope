@@ -1,3 +1,4 @@
+import { findLocalImportCalendar } from "../local-data/localTradingCalendars.js";
 import { formatIntervalLabel } from "../../utils/intervals.js";
 import { Button, InlineAlert } from "../../components/ui/index.js";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
@@ -66,6 +67,7 @@ import {
   importedChartDatasetKey,
   importedDrawingKeyBase,
 } from "./importedDatasetSource.js";
+import { floorIntervalTime } from "../../utils/intervalTimeline.js";
 
 
 export function ImportedDatasetIntervalStrip({
@@ -186,13 +188,18 @@ function StrategyResearchChartPanes({
   useEffect(() => {
     if (focusRequest === null) return undefined;
     let active = true;
+    let unsubscribe = () => {};
     void focusTime(focusRequest.time).then((available) => {
-      if (active && available) {
-        chartSurfaceRef.current?.setLinkedVisibleTimeAnchor(focusRequest.time);
-      }
+      const surface = chartSurfaceRef.current;
+      if (!active || !available || !surface) return;
+      // A fill can be stamped inside its bar, and bars just loaded are centred only once painted.
+      const barTime = floorIntervalTime(interval, focusRequest.time) ?? focusRequest.time;
+      const position = () => { if (surface.centerVisibleTime(barTime)) unsubscribe(); };
+      unsubscribe = surface.subscribeLinkedViewportReady(position);
+      position();
     });
-    return () => { active = false; };
-  }, [chartSurfaceRef, focusRequest, focusTime]);
+    return () => { active = false; unsubscribe(); };
+  }, [chartSurfaceRef, focusRequest, focusTime, interval]);
 
   return (
     <div
@@ -219,6 +226,7 @@ function StrategyResearchChartPanes({
           interval: source.session.interval,
           datasetKey: source.datasetKey,
           drawingKeyBase: importedDrawingKeyBase(manifest),
+          sessionBased: findLocalImportCalendar(manifest.calendar_id) !== null,
           onCrosshairMove,
           ...researchChartAppearance(settings, resolvedTheme),
           timezone: settings.timezone ?? manifest.timezone,

@@ -9,11 +9,13 @@ must stay those of the full-horizon enumeration.
 from __future__ import annotations
 
 from datetime import datetime
+from time import perf_counter
 
 import pytest
 
-from app.data_engine.history.calendar import SessionCalendar
-from app.exchanges.plugins.twelvedata.calendar import TwelveDataUsEquityCalendar
+from app.data_engine.history.calendar import SessionCalendar, _SEARCH_HORIZON_MS
+from app.data_engine.history.exchange_date_calendar import build_cn_a_share_calendar
+from app.exchanges.plugins.twelvedata.calendar import TwelveDataUsEquityCalendar, build_provider_date_calendar
 
 DAY = 86_400_000
 MINUTE = 60_000
@@ -95,6 +97,31 @@ def test_a_lookup_builds_days_of_sessions_not_ten_years(xnys, monkeypatch):
     assert spans and max(spans) <= 8 * DAY
 
 
+@pytest.mark.parametrize("interval", ["1m", "7h", "1d", "1w", "1M"])
+@pytest.mark.parametrize("point", POINTS)
+def test_weekday_calendar_neighbours_match_the_enumerated_opens(interval, point):
+    weekdays = build_provider_date_calendar(calendar_id="qa.weekdays")
+    at = ms(point)
+    assert weekdays.previous_expected_open(at, interval) == oracle_previous(weekdays, at, interval)
+    assert weekdays.next_expected_open(at, interval) == oracle_next(weekdays, at, interval)
+
+
+def test_a_weekday_calendar_lookup_builds_days_of_sessions_not_ten_years(monkeypatch):
+    weekdays = build_provider_date_calendar(calendar_id="qa.weekdays")
+    spans: list[int] = []
+    original = SessionCalendar._session_segments
+
+    def observed(self, start_ms, end_ms, **kwargs):
+        spans.append(end_ms - start_ms)
+        return original(self, start_ms, end_ms, **kwargs)
+
+    monkeypatch.setattr(SessionCalendar, "_session_segments", observed)
+    monday = ms("2026-11-30T00:00:00+00:00")
+    assert weekdays.previous_expected_open(monday, "1m") == ms("2026-11-27T23:59:00+00:00")
+    assert weekdays.next_expected_open(ms("2026-11-27T23:59:00+00:00"), "1m") == monday
+    assert spans and max(spans) <= 8 * DAY
+
+
 def test_a_closure_longer_than_the_first_window_is_crossed():
     calendar = SessionCalendar(
         calendar_id="qa.long-closure", timezone_name="UTC",
@@ -142,3 +169,50 @@ def test_twelve_data_schedule_bounds_are_unchanged(xnys):
         xnys.previous_expected_open(ms("2005-01-03T15:00:00+00:00"), "1m")
     with pytest.raises(ValueError, match="available only"):
         xnys.last_expected_open(ms("1999-12-01T00:00:00+00:00"), ms("2000-01-05T00:00:00+00:00"), "1m")
+
+
+@pytest.mark.parametrize("interval", ["1d", "1w", "1M"])
+def test_coarse_neighbours_match_the_full_horizon(xnys, interval):
+    weekdays = {day: (("09:00", "17:00"),) for day in range(5)}
+    points = POINTS + ["2026-02-27T09:00:00+00:00", "2026-03-15T09:00:00+00:00",
+                       "2026-03-30T09:00:00+00:00", "2026-04-28T09:00:00+00:00"]
+    calendar_points = [
+        (xnys, points + ["2000-01-01T00:00:00+00:00", "2045-12-31T00:00:00+00:00"]),
+        (SessionCalendar(calendar_id="qa.weekdays", timezone_name="UTC", weekly_sessions=weekdays), points),
+        (SessionCalendar(calendar_id="qa.closure", timezone_name="UTC", weekly_sessions=weekdays,
+                         holidays=[f"2026-03-{day:02d}" for day in range(2, 28)]), points),
+        (SessionCalendar(calendar_id="qa.futures", timezone_name="America/New_York",
+                         weekly_sessions={day: (("18:00", "17:00"),) for day in (6, 0, 1, 2, 3)}), points),
+        (SessionCalendar(calendar_id="qa.finite", timezone_name="UTC", weekly_sessions={},
+                         overrides={"2026-03-01": (("09:00", "17:00"),), "2026-04-01": (("09:00", "17:00"),)}), points),
+    ]
+    for calendar, samples in calendar_points:
+        for point in samples:
+            at = ms(point)
+            assert calendar.previous_expected_open(at, interval) == oracle_previous(
+                calendar, at, interval, reach=_SEARCH_HORIZON_MS + 1,
+            ), (calendar.calendar_id, point)
+            assert calendar.next_expected_open(at, interval) == oracle_next(
+                calendar, at, interval, reach=_SEARCH_HORIZON_MS + 1,
+            ), (calendar.calendar_id, point)
+
+    a_shares = build_cn_a_share_calendar()
+    at = ms("2024-02-14T00:00:00+00:00")  # Lunar New Year closure
+    assert a_shares.previous_expected_open(at, interval) == oracle_previous(a_shares, at, interval, reach=_SEARCH_HORIZON_MS + 1)
+    assert a_shares.next_expected_open(at, interval) == oracle_next(a_shares, at, interval, reach=a_shares.known_end_ms - at - 1)
+    assert a_shares.previous_expected_open(ms("1990-12-01T00:00:00+00:00"), interval) is None
+    with pytest.raises(ValueError, match="known only through"):
+        a_shares.next_expected_open(a_shares.known_end_ms - 1, interval)
+
+
+def test_daily_twelve_data_round_trip_stays_under_half_a_second(xnys):
+    edge = ms("2026-11-30T00:00:00+00:00")
+    at = edge
+    started = perf_counter()
+    for _ in range(500):
+        at = xnys.previous_expected_open(at, "1d")
+    for _ in range(500):
+        at = xnys.next_expected_open(at, "1d")
+    elapsed = perf_counter() - started
+    assert at == edge
+    assert elapsed < 0.5, f"Daily round trip took {elapsed:.3f} s"

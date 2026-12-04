@@ -41,6 +41,13 @@ export function formatDrawingPositionPrice(price: number): string {
   return price.toFixed(8);
 }
 
+export function formatDrawingLevelPrice(price: number, chartText?: string | null): string {
+  if (chartText != null) return chartText;
+  const absolute = Math.abs(price);
+  if (absolute >= 100 && absolute < 1_000) return price.toFixed(2);
+  return (price < 0 ? "-" : "") + formatDrawingPositionPrice(absolute);
+}
+
 export function drawingPositionPnlPercent(
   entryPrice: number,
   price: number,

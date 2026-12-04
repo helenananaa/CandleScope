@@ -5,9 +5,11 @@
   --strategy-link: var(--text-accent);
   --strategy-accent: var(--text-info);
   --strategy-success: var(--text-success);
-  --strategy-positive: var(--text-success);
+  /* Profit and loss follow the user's up/down colours, mixed toward the text colour so the default and
+     common palettes stay above 4.5:1 on every surface, hover included, in both themes. */
+  --strategy-positive: color-mix(in srgb, var(--candle-up) 45%, var(--text-primary));
   --strategy-error: var(--text-danger);
-  --strategy-negative: var(--text-danger);
+  --strategy-negative: color-mix(in srgb, var(--candle-down) 45%, var(--text-primary));
   --strategy-warning: var(--text-warning);
 }
 

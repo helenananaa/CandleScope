@@ -1,4 +1,4 @@
-import { createTrainingRunDraft, type TrainingRunDraft } from "./trainingHubModel.js";
+import { createTrainingRunDraft, withUntouchedLeverageDefault, type TrainingRunDraft } from "./trainingHubModel.js";
 import { REPLAY_V2_ENUMS, type ReplayLaunchContext } from "./replayV2Types.js";
 import { REPLAY_POLICY_MUTATIONS } from "./replayIntegrityModel.js";
 
@@ -46,6 +46,10 @@ export function readHubDraft(storage: HubDraftStorage | null, key: string): Stor
         if (typeof item !== "string" || !enums[field]!.includes(item)) return null;
       } else if (typeof base === "string") {
         if (typeof item !== "string" || item.length > 4096) return null;
+      } else if (typeof base === "boolean") {
+        // Drafts saved before a flag existed keep its default.
+        if (item === undefined) continue;
+        if (typeof item !== "boolean") return null;
       } else if (!(["requestedStartMs", "randomRangeStartMs", "randomRangeEndMs", "visibleHistoryLookbackMs"].includes(field) && item === null)
         && (typeof item !== "number" || !Number.isSafeInteger(item))) {
         return null;
@@ -61,7 +65,15 @@ export function readHubDraft(storage: HubDraftStorage | null, key: string): Stor
         submission = { identity: saved.identity, key: saved.key };
       }
     }
-    return { draft, submission };
+    if (raw.maxLeverageEdited === undefined) {
+      // Drafts saved before the edit flag used 3x for every market, so 3x was the
+      // untouched default; other values were chosen.
+      Object.assign(draft, { maxLeverageEdited: draft.maxLeverage !== "3" });
+    }
+    // An untouched leverage is the market's default, except while a saved submission
+    // is pending: a retry must match the submitted request to reconnect to that
+    // preparation instead of starting another.
+    return { draft: submission === null ? withUntouchedLeverageDefault(draft) : draft, submission };
   } catch { return null; }
 }
 

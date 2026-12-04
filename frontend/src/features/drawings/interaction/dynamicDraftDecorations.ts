@@ -3,6 +3,7 @@
  * Split from drawingInteractionController.ts; the controller re-exports these.
  */
 import type { DrawingFrameThemePalette } from "../../../chart-adapter/drawingFrameSnapshot.js";
+import { formatDrawingLevelPrice } from "../drawingPositionPresentation.js";
 import { DEFAULT_DRAWING_POSITION_THEME_PALETTE } from "../drawingPositionColors.js";
 import { serializeDrawingPrimitive } from "../drawingPersistence.js";
 import type {
@@ -109,37 +110,27 @@ export function dynamicDecorationsForSavedDrawingDraft(
     if (saved.type === "fibonacci") {
       const minX = Math.min(first.x, last.x);
       const maxX = Math.max(first.x, last.x);
-      const startY = saved.inverted ? last.y : first.y;
-      const endY = saved.inverted ? first.y : last.y;
-      const firstPrice = saved.dataPoints[0]?.price;
-      const lastPrice = saved.dataPoints.at(-1)?.price;
-      const hasPrices = typeof firstPrice === "number"
-        && Number.isFinite(firstPrice)
-        && typeof lastPrice === "number"
-        && Number.isFinite(lastPrice);
-      const startPrice = saved.inverted ? lastPrice : firstPrice;
-      const endPrice = saved.inverted ? firstPrice : lastPrice;
+      const firstPoint = saved.dataPoints[0]!;
+      const lastPoint = saved.dataPoints.at(-1)!;
+      const startPrice = saved.inverted ? lastPoint.price : firstPoint.price;
+      const endPrice = saved.inverted ? firstPoint.price : lastPoint.price;
       const levels = (saved.levels ?? DEFAULT_FIBONACCI_RENDER_LEVELS)
         .flatMap((level) => {
           if (!level.enabled || !Number.isFinite(level.level)) return [];
-          const y = startY + (endY - startY) * level.level;
-          const logicalPrice = hasPrices
-            ? (startPrice as number) + ((endPrice as number) - (startPrice as number)) * level.level
-            : null;
+          const logicalPrice = startPrice + (endPrice - startPrice) * level.level;
+          const projectedLevel = dataToScreen({ ...firstPoint, price: logicalPrice }, true);
+          if (!projectedLevel) return [];
+          const { y } = projectedLevel;
           return [Object.freeze({
             color: level.color,
             line: Object.freeze([
               Object.freeze({ x: minX, y }),
               Object.freeze({ x: maxX, y }),
             ] as const),
-            ...(logicalPrice === null
-              ? {}
-              : {
-                  label: Object.freeze({
-                    anchor: Object.freeze({ x: minX + 4, y: y - 2 }),
-                    text: `${level.level} (${logicalPrice.toFixed(2)})`,
-                  }),
-                }),
+            label: Object.freeze({
+              anchor: Object.freeze({ x: minX + 4, y: y - 2 }),
+              text: `${level.level} (${formatDrawingLevelPrice(logicalPrice, projectedLevel.priceText)})`,
+            }),
           })];
         })
         .sort((left, right) => left.line[0].y - right.line[0].y);
@@ -320,7 +311,9 @@ export function dynamicSelectionHandlesForSavedDrawing(
     const target = saved.type === "text" && saved.target && !saved.priceLabel
       ? dataToScreen(saved.target)
       : null;
-    return target
+    const hasLeader = target && (target.x < screenBox.x || target.x > screenBox.x + screenBox.width
+      || target.y < screenBox.y || target.y > screenBox.y + screenBox.height);
+    return hasLeader
       ? Object.freeze([...handles, Object.freeze({
           point: Object.freeze({ x: target.x, y: target.y }),
           hit: Object.freeze({ zone: "target", pointIndex: 1 }),

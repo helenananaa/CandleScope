@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import replace
 
 import pytest
 
+from app.replay.broker.execution import BROKER_STATE_HASH_SCHEMA_VERSION
 from app.replay.broker.models import (
+    FillReason,
     OrderCapacityRequest,
     OrderSide,
     OrderStatus,
@@ -14,8 +17,11 @@ from app.replay.broker.models import (
     PositionSide,
     TOUCH_OR_TAPE_EXECUTION_MODE,
 )
+from app.replay.canonical import canonical_sha256
 from app.replay.errors import ReplayDomainError, ReplayErrorCode
+from app.replay.training.models import ReplayV2CommandType
 from tests.fixtures.replay.broker_fakes import CONFIG, bar, make_broker, request
+from tests.test_replay_v2_training_phase5 import _acquire, _command, _request, _service
 
 
 def _long_broker(*, touch: bool = False):
@@ -253,6 +259,127 @@ def test_hedge_mode_keeps_long_and_short_legs_independent_across_restore() -> No
             quantity=None,
             command_id="ambiguous-close",
         )
+
+
+@pytest.mark.parametrize(
+    ("position_mode", "position_side", "old_model", "checkpoint_hash", "filled_hash"),
+    (
+        (
+            PositionMode.ONE_WAY, None, "BAR_TOUCH_OR_TAPE_V2",
+            "sha256:02bb9d4b4b7ad344c6b2fc08263dffc539ac16c3e30a585addd33f4d76e39cde",
+            "sha256:72d7f5c6ffe4aef7fd5310872a8d861ce083796beb84f6cc321f09cc5ab283e3",
+        ),
+        (
+            PositionMode.HEDGE, PositionSide.LONG, "BAR_TOUCH_OR_TAPE_HEDGE_MARGIN_V4",
+            "sha256:a61388db3a10b5559a3c352b43e83140cd1dbe0c4a5fc5b4ec2624a29bc5bdd0",
+            "sha256:242ad3d034cdd4e2aa71181887106a446fb025e6da79fa47d3037ee1b6060ab9",
+        ),
+    ),
+    ids=("one-way", "hedge"),
+)
+def test_old_bar_take_profit_checkpoint_replays_with_original_hash(
+    position_mode, position_side, old_model, checkpoint_hash, filled_hash
+) -> None:
+    config = replace(CONFIG, position_mode=position_mode)
+    old = make_broker(config=config, execution_mode=TOUCH_OR_TAPE_EXECUTION_MODE)
+    empty = old.snapshot()
+    empty.pop("state_hash")
+    empty["model_version"] = old_model
+    old.restore({
+        **empty,
+        "state_hash": canonical_sha256({
+            "schema_version": BROKER_STATE_HASH_SCHEMA_VERSION,
+            "state": empty,
+        }),
+    })
+    old.execute_position_intent(
+        intent="OPEN", side="BUY", quantity="1",
+        position_side=position_side, command_id="open",
+    )
+    old.set_position_protection(
+        quantity=None, stop_loss_price=None, take_profit_price="111",
+        position_side=position_side, command_id="protect",
+    )
+    checkpoint = old.snapshot()
+    assert checkpoint["state_hash"] == checkpoint_hash
+    trigger_bar = replace(bar(0, 101), high="113")
+    historical_fill, = old.apply_bar(trigger_bar).fills
+    assert historical_fill.price == "100.9"
+    assert historical_fill.model_version == old_model
+
+    restored = make_broker(config=config, execution_mode=TOUCH_OR_TAPE_EXECUTION_MODE)
+    assert restored.model_version != old_model
+    restored.restore(checkpoint)
+    assert restored.state_hash == checkpoint_hash
+    assert restored.apply_bar(trigger_bar).fills == (historical_fill,)
+    assert restored.state_hash == filled_hash
+    restored.restore(old.snapshot())
+    assert restored.state_hash == filled_hash
+
+
+def test_bar_take_profit_closes_only_the_protected_hedge_leg() -> None:
+    broker = make_broker(
+        config=replace(CONFIG, position_mode=PositionMode.HEDGE),
+        execution_mode=TOUCH_OR_TAPE_EXECUTION_MODE,
+    )
+    for side, leg in (("BUY", PositionSide.LONG), ("SELL", PositionSide.SHORT)):
+        broker.execute_position_intent(
+            intent="OPEN", side=side, quantity="1", position_side=leg, command_id=side,
+        )
+    broker.set_position_protection(
+        quantity=None, stop_loss_price=None, take_profit_price="111",
+        position_side=PositionSide.LONG, command_id="protect-long",
+    )
+
+    fill, = broker.apply_bar(replace(bar(0, 101), high="113")).fills
+    assert fill.reason is FillReason.TAKE_PROFIT_TRIGGER
+    assert fill.price == "110.9"
+    assert fill.position_side is PositionSide.LONG
+    assert broker.position.short.quantity == "-1"
+
+
+@pytest.mark.anyio
+async def test_bar_take_profit_fill_survives_service_restart(tmp_path) -> None:
+    database = tmp_path / "take-profit-restart.db"
+    service = await _service(database)
+    try:
+        created = await service.training.create_run(await _request(service))
+        run_id = created["run"]["run_id"]
+        session_id = created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run_id, selected_session_id=session_id,
+                       command_id="acquire")
+        for command_id, kind, payload in (
+            ("open", ReplayV2CommandType.EXECUTE_POSITION_INTENT,
+             {"intent": "OPEN", "side": "BUY", "quantity": "1", "leverage": "3"}),
+            ("protect", ReplayV2CommandType.SET_POSITION_PROTECTION,
+             {"quantity": None, "stop_loss_price": None, "take_profit_price": "105"}),
+            ("step", ReplayV2CommandType.STEP_BASE, {"count": 1}),
+        ):
+            await service.training.command(
+                run_id, _command(run_id, command_id, kind,
+                                 await service.get_session(session_id), payload),
+            )
+        fill = (await service.report(session_id))["report"]["fills"][-1]
+        assert fill["reason"] == "TAKE_PROFIT_TRIGGER"
+        assert fill["price"] == "104.9895"
+        before = (await service.get_session(session_id))["snapshot"]
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+    # Recover from before the fill so restart must replay and verify it.
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "UPDATE replay_checkpoint SET active=0 WHERE session_id=? AND source_sequence>=?",
+            (session_id, fill["source_sequence"]),
+        )
+
+    restarted = await _service(database)
+    try:
+        after = (await restarted.get_session(session_id))["snapshot"]
+        assert after["components"]["state_hash"] == before["components"]["state_hash"]
+        assert after["components"]["model_version"] == before["components"]["model_version"]
+    finally:
+        await restarted.shutdown(step_timeout=1.0)
 
 
 def test_replace_order_is_atomic_and_preserves_execution_semantics() -> None:

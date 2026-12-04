@@ -1,4 +1,4 @@
-import { arrowHeadScreenGeometry } from "../geometry/drawingToolGeometry.js";
+import { arrowHeadScreenGeometry, clipParametricLine } from "../geometry/drawingToolGeometry.js";
 import { accumulateDrawingPerfFrameWork } from "../performance/drawingPerfCounters.js";
 import type {
   AxisLineType,
@@ -81,6 +81,7 @@ export type DynamicOverlayDecoration =
       arrowEnd?: boolean;
       handles?: readonly ScreenPoint[];
       label?: Readonly<{
+        align?: "left" | "right";
         anchor: ScreenPoint;
         text: string;
       }>;
@@ -302,29 +303,6 @@ function adjustAlpha(color: string, alpha: number): string {
   return [red, green, blue].every(Number.isFinite)
     ? `rgba(${red},${green},${blue},${normalizedAlpha})`
     : color;
-}
-
-function extendDynamicLine(
-  from: ScreenPoint,
-  to: ScreenPoint,
-  extension: BasicLineToolId | undefined,
-  rect: DrawingOverlayPlotRect,
-): readonly [ScreenPoint, ScreenPoint] {
-  if (!extension || extension === "line-segment") return [from, to];
-  const dx = to.x - from.x;
-  const dy = to.y - from.y;
-  const distance = Math.hypot(dx, dy);
-  if (!Number.isFinite(distance) || distance <= Number.EPSILON) return [from, to];
-  const length = Math.hypot(rect.width, rect.height) * 2;
-  const ux = dx / distance;
-  const uy = dy / distance;
-  if (extension === "line-ray") {
-    return [from, { x: from.x + ux * length, y: from.y + uy * length }];
-  }
-  return [
-    { x: from.x - ux * length, y: from.y - uy * length },
-    { x: from.x + ux * length, y: from.y + uy * length },
-  ];
 }
 
 function fallbackAngleLabelWidth(text: string): number {
@@ -642,30 +620,34 @@ export function createDynamicOverlayController({
         }
       } else if (item.type === "line") {
         if (!finitePoint(item.from) || !finitePoint(item.to)) continue;
-        const [from, to] = extendDynamicLine(
-          item.from,
-          item.to,
-          item.extension,
-          layout.rect,
-        );
-        const head = item.arrowEnd && (!item.extension || item.extension === "line-segment")
-          ? arrowHeadScreenGeometry(from, to, item.lineWidth)
-          : null;
+        const { rect } = layout;
+        const start = { x: item.from.x - rect.x, y: item.from.y - rect.y };
+        const end = { x: item.to.x - rect.x, y: item.to.y - rect.y };
+        const unbounded = item.extension === "line-ray" || item.extension === "line-infinite";
+        const segment = unbounded
+          ? clipParametricLine(start, end, rect.width, rect.height, item.extension)
+            ?? clipParametricLine(start, end, rect.width, rect.height, item.extension, item.lineWidth / 2)
+          : [start, end] as const;
+        if (!segment) continue;
+        const [from, to] = segment;
+        const head = item.arrowEnd && !unbounded ? arrowHeadScreenGeometry(from, to, item.lineWidth) : null;
         const shaftEnd = head?.shaftEnd ?? to;
         context.strokeStyle = item.color;
         context.lineWidth = item.lineWidth;
         context.setLineDash(item.dashed ? [6, 4] : []);
         context.beginPath();
-        context.moveTo(from.x - layout.rect.x, from.y - layout.rect.y);
-        context.lineTo(shaftEnd.x - layout.rect.x, shaftEnd.y - layout.rect.y);
+        context.lineCap = unbounded ? "butt" : "round";
+        context.moveTo(from.x, from.y);
+        context.lineTo(shaftEnd.x, shaftEnd.y);
         context.stroke();
+        context.lineCap = "round";
         context.setLineDash([]);
         if (head) {
           context.fillStyle = item.color;
           context.beginPath();
-          context.moveTo(head.tip.x - layout.rect.x, head.tip.y - layout.rect.y);
-          context.lineTo(head.left.x - layout.rect.x, head.left.y - layout.rect.y);
-          context.lineTo(head.right.x - layout.rect.x, head.right.y - layout.rect.y);
+          context.moveTo(head.tip.x, head.tip.y);
+          context.lineTo(head.left.x, head.left.y);
+          context.lineTo(head.right.x, head.right.y);
           context.closePath();
           context.fill();
         }
@@ -675,7 +657,7 @@ export function createDynamicOverlayController({
           && item.label.text.length > 0) {
           context.fillStyle = item.color;
           context.font = "11px sans-serif";
-          context.textAlign = "left";
+          context.textAlign = item.label.align ?? "left";
           context.textBaseline = "bottom";
           context.fillText(
             item.label.text,

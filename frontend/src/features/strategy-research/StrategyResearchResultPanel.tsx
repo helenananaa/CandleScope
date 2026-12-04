@@ -12,11 +12,14 @@ import {
   TradeExplanationPopover,
   type TradeExplanationSelection,
 } from "../backtest/chart-tester/ChartStrategyResultViews.js";
+import { chartStrategyPricePrecision } from "../backtest/chart-tester/chartStrategyResultModel.js";
 import type { ChartStrategyResultBundle } from "../backtest/chart-tester/chartStrategyResultCache.js";
 import type { ChartStrategyTesterStaleReason } from "../backtest/chart-tester/chartStrategyTesterState.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import type { StrategyResearchNetworkDiagnostics } from "./strategyResearchHostHealth.js";
 import type { ChartContextResolution } from "../backtest/backtestApi.js";
+import { useControlCommands } from "../app-control/useControlCommands.js";
+import { HOST_STRATEGY_RESULT_TABS, hostStrategyResultCommands, type HostStrategyResultTab } from "../app-control/hostStrategyResultCommands.js";
 
 export function StrategyResearchResultPanel({
   result,
@@ -36,7 +39,10 @@ export function StrategyResearchResultPanel({
   onOpenVersion,
   requestedTab,
   onOpenCompare,
+  controlScope = "strategy-research",
 }: {
+  /** The scope of this panel's `host-strategy-result:<scope>` control group; the page's host strategy uses the same one. */
+  controlScope?: string;
   /** A tab the page asks for (`?mode=` names one, ADR-BACKTEST-015 P5c4); a new nonce asks again. */
   requestedTab?: { tab: "details"; nonce: number } | undefined;
   /** Where the full comparison of runs opens (the run history). */
@@ -60,7 +66,7 @@ export function StrategyResearchResultPanel({
   dataResolution?: ChartContextResolution | null;
 }) {
   const locale = useLocale();
-  const [activeTab, setActiveTab] = useState<"overview" | "trades" | "details">(() => requestedTab && manager ? requestedTab.tab : "overview");
+  const [activeTab, setActiveTab] = useState<HostStrategyResultTab>(() => requestedTab && manager ? requestedTab.tab : "overview");
   const requestedNonce = requestedTab?.nonce;
   useEffect(() => {
     if (requestedTab && manager) setActiveTab(requestedTab.tab);
@@ -70,6 +76,9 @@ export function StrategyResearchResultPanel({
   // The research tools' details are this result's details tab (ADR-BACKTEST-015 P5c4).
   const openDetails = manager ? () => setActiveTab("details") : onOpenAdvanced;
   const [explanation, setExplanation] = useState<TradeExplanationSelection | null>(null);
+  const tabs: readonly HostStrategyResultTab[] = manager ? HOST_STRATEGY_RESULT_TABS : ["overview", "trades"];
+  useControlCommands(() => hostStrategyResultCommands({ scope: controlScope, result, runStatus, error, stale, staleReasons,
+    tab: activeTab, tabs, selectTab: setActiveTab }));
   if (error !== null) {
     return <InlineAlert tone="danger">{error}</InlineAlert>;
   }
@@ -90,9 +99,9 @@ export function StrategyResearchResultPanel({
         <h3>{t("strategy.resultSlot")}</h3>
         <p role="status">{t(runStatus === "NEEDS_DATA"
           ? "chartTester.status.needs_data"
-          : runStatus === "RUNNING" || runStatus === "QUEUED" || runStatus === "RESOLVING"
-            ? "chartTester.overview.pendingDetail"
-            : "chartTester.placeholder.trades")}</p>
+          : runStatus === "RUNNING" || runStatus === "RESOLVING" ? "chartTester.status.running"
+          : runStatus === "QUEUED" ? "chartTester.status.queued"
+          : "chartTester.placeholder.trades")}</p>
         {runStatus === "NEEDS_DATA" && dataResolution && <>
           <p>{t("chartTester.status.needsDataDetail", { bars: dataResolution.materialize.estimated_bars ?? t("chartTester.unknown") })}</p>
           <p>{t("chartTester.settings.dateAbsolute", {
@@ -159,8 +168,8 @@ export function StrategyResearchResultPanel({
         {...(onOpenCompare ? { onOpenCompare } : {})}
       /> : CHART_RUN_RESULT_VIEWS_ENABLED && sharedResult?.run.runId === result.run.run_id
         ? <div className="chart-strategy-result-overview" data-testid="run-result-views">
-          <RunResultSummary result={sharedResult.result} locale={locale} />
-          <RunResultTradeList result={sharedResult.result} locale={locale}
+          <RunResultSummary result={sharedResult.result} locale={locale} pricePrecision={chartStrategyPricePrecision(result.chart)} />
+          <RunResultTradeList result={sharedResult.result} locale={locale} pricePrecision={chartStrategyPricePrecision(result.chart)}
             onLocateTrade={(timeMs) => { if (!stale) onLocateTrade?.(timeMs); }} onSelectExplanation={setExplanation} />
         </div>
         : <ChartStrategyTradeList

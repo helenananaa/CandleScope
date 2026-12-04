@@ -80,7 +80,10 @@ Exchange history downloads happen in the data workbench (`panels:<cellId>` `show
 
 **Backtest on an imported dataset (research pages):**
 - Open `strategy` or `backtest`, select the dataset (`research` `selectDataset` or `data-library` `select`), rediscover. `host-strategy:<scope>` gives `template`, `source`, `configure`, `run`. Inspect `runStatus` until `COMPLETED`.
-- In CandleScope 1.0.1 this page has **no command that returns the result summary** (return, drawdown, trade count), and the result tabs (概览/交易/详情) can't be switched by command. Use `chart_capture` if the Overview tab is visible. Otherwise tell the user which tab to open and capture again, or offer the chart route above. Don't invent the numbers.
+- Read results: rediscover, then inspect `host-strategy-result:<scope>` (same scope as `host-strategy`). `summary` has `totalReturn`, `maxDrawdown`, `netPnl`, `realizedNetPnl`, `tradeCount`, `winRate`, `fees`. Values are as reported: ratios stay ratios (0.042 = 4.2%), amounts are decimal strings in `quoteAsset`, and `{value: null, reason}` means the report has no figure, so say so. Check `summary.runId` is the run you started and `stale` is false.
+  - `host-strategy-result:<scope>` `report {section, offset, limit}` pages `trades`, `fills`, `orders`, `rejectedOrders` or `equity` (at most 500 rows; `total` is the full count).
+  - `host-strategy-result:<scope>` `tab {tab}` shows `overview`, `trades` or `details` to the user (only the tabs listed in `tabs`).
+- Builds without `host-strategy-result` (CandleScope 1.0.1): no command returns the summary or switches the result tabs. Use `chart_capture` if the Overview tab is visible. Otherwise tell the user which tab to open and capture again, or offer the chart route above. Don't invent the numbers.
 
 General:
 - Languages: Pine and Python strategies only. Retired Pyne is rejected; do not translate it.

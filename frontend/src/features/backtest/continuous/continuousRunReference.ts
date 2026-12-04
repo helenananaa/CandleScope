@@ -1,3 +1,5 @@
+import { isDefiniteContinuousCreationFailure } from "./continuousApi.js";
+
 export interface ContinuousRunSettings {
   from: string; balance: string; percent: string; fee: string; slippage: string; output: "SIGNAL" | "TARGET_POSITION" | "ORDER_INTENT";
   /** The account's leverage on the practice account model (ADR-BACKTEST-015 P6e); absent on older references. */
@@ -68,12 +70,14 @@ export interface ContinuousReferenceStore {
   activate(scope: string, value: ContinuousRunReference): Promise<void>;
   /** Archive a request without selecting it. */
   archive(scope: string, value: ContinuousRunReference): Promise<void>;
+  discardPending(scope: string, requestKey: string): Promise<void>;
 }
 
 interface ReferenceManager {
   loadStrategyReference(kind: typeof KIND, key: string): Promise<unknown>;
   listStrategyReferences(kind: typeof KIND, prefix?: string): Promise<Array<{ key: string; value: unknown }>>;
   saveStrategyReference(kind: typeof KIND, key: string, value: unknown): Promise<void>;
+  removePendingContinuousReference(scope: string, requestKey: string): Promise<void>;
   importStrategyReferences(kind: typeof KIND, entries: Array<{ key: string; value: unknown }>): Promise<unknown>;
 }
 
@@ -141,5 +145,29 @@ export function backendContinuousReferences(manager: ReferenceManager, legacy: S
       await imported();
       await manager.saveStrategyReference(KIND, archiveKey(scope, value), value);
     },
+    async discardPending(scope, requestKey) {
+      const done = await imported();
+      await manager.removePendingContinuousReference(scope, requestKey);
+      if (!done && legacy) {
+        for (const entry of [scope, continuousArchiveScope(scope, requestKey)]) {
+          if (isPendingContinuousReference(readContinuousReference(legacy, entry), requestKey)) {
+            legacy.removeItem(continuousReferenceKey(entry));
+          }
+        }
+      }
+    },
   };
+}
+
+export function isPendingContinuousReference(reference: ContinuousRunReference | null, requestKey: string): boolean {
+  return reference?.requestKey === requestKey && reference.runId === null;
+}
+
+export async function discardRefusedContinuousReference(
+  store: ContinuousReferenceStore, scope: string, reference: ContinuousRunReference,
+  operation: "create" | "recover", error: unknown,
+): Promise<boolean> {
+  if (reference.runId !== null || !isDefiniteContinuousCreationFailure(operation, error)) return false;
+  await store.discardPending(scope, reference.requestKey);
+  return true;
 }

@@ -17,6 +17,8 @@ from app.data_engine.storage.raw_trade_archive import (
     RawAggTradeCursor,
     RawAggTradeDatasetRef,
 )
+from app.data_engine.history.exchange_date_calendar import CN_A_SHARE_DAILY_CALENDAR_ID
+from app.simulation.a_share_rules import listing_board
 from app.data_engine.history.expected_bars import FIXED_UTC_CALENDAR_ID, calendar_by_id, follows
 from app.data_engine.interval_policy import parse_interval_spec
 from app.local_data.service import LocalDatasetError, LocalDatasetService
@@ -39,6 +41,7 @@ from app.simulation.contract_accounting import merge_contract_timeline
 from .identity import canonical_json
 
 from .errors import BacktestError
+from .quick_presets import a_share_dataset
 from .chart_book import BOOK_MODES, DUAL_MODES
 from .chart_context import ChartBacktestContextResolver
 from .service import BacktestService
@@ -141,8 +144,7 @@ class BacktestRuntime:
         )
         try:
             if settings.external_provider_enabled:
-                service.external.open()
-                service.external.store.reset_client_leases()
+                service.external.start()
             if start_worker:
                 runtime.worker.start()
         except BaseException:
@@ -734,18 +736,19 @@ class BacktestWorker:
             enforce_registered_revisions=True,
         )
         try:
-            service.recover_expired_leases(now_ms=_now_ms())
+            service.recover_expired_leases(now_ms=_now_ms(), recover_orphans=True)
             # Default-off profiles without external jobs keep the original
             # claim path; no repeated external JSON/status query while idle.
             external_queue_guard = self.settings.external_provider_enabled or bool(service.repository.queued_provider_connections())
-            next_study_reconcile = 0.0
+            next_reconcile = 0.0
             while not self._stop.is_set():
                 try:
                     now = time.monotonic()
-                    if slot == 0 and now >= next_study_reconcile:
+                    if now >= next_reconcile:
                         service.recover_expired_leases(now_ms=_now_ms())
-                        self._reconcile_studies(service)
-                        next_study_reconcile = now + 1.0
+                        if slot == 0:
+                            self._reconcile_studies(service)
+                        next_reconcile = now + 1.0
                     record = service.repository.claim_next_queued(
                         owner=owner,
                         now_ms=_now_ms(),
@@ -911,6 +914,19 @@ class BacktestWorker:
                     source="local_immutable",
                     retention_policy="user_local",
                 )
+                instrument_quote = (manifest.get("instrument") or {}).get("quote_asset")
+                quote_asset = instrument_quote if config.get("exchange") == "local" else None
+                if instrument_quote is None and ref.calendar_id == CN_A_SHARE_DAILY_CALENDAR_ID:
+                    quote_asset = "CNY"  # A-share imports are priced in yuan, with or without the market rules
+                if config.get("market_rules") is not None:
+                    # ADR-DATA-002 D2h: the rules date fills by the calendar's UTC session labels, in yuan.
+                    if not a_share_dataset(ref.calendar_id, instrument_quote, str(manifest["symbol"])):
+                        raise BacktestError("FIDELITY_UNSUPPORTED",
+                                            "A-share market rules need a CNY A-share stock dataset on the A-share calendar")
+                    if listing_board(str(manifest["symbol"])) != config.get("market_board"):
+                        raise BacktestError("FIDELITY_UNSUPPORTED",
+                                            "The run's symbol and the dataset's symbol are on different A-share boards")
+                    quote_asset = "CNY"
                 snapshot = self.pinned_bar_snapshots.open(ref)
                 market_events = (
                     tuple(snapshot.events)
@@ -936,8 +952,7 @@ class BacktestWorker:
                     snapshot_evidence={
                         "quality": {
                             **snapshot.quality,
-                            **({"quote_asset": manifest["instrument"]["quote_asset"]}
-                               if config.get("exchange") == "local" and manifest.get("instrument", {}).get("quote_asset") else {}),
+                            **({"quote_asset": quote_asset} if quote_asset else {}),
                         },
                         "contract_coverage": snapshot.quality.get(
                             "contract_data",

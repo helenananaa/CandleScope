@@ -25,7 +25,9 @@ import {
 import { visibleCellIds } from "../chartWorkspaceLayout.js";
 import {
   createDefaultChartWorkspace,
+  loadChartWorkspace,
   normalizeChartWorkspaceWithDiagnostics,
+  saveChartWorkspace,
 } from "../chartWorkspaceStorage.js";
 import {
   DEFAULT_CHART_LINK_GROUP_ID,
@@ -148,6 +150,53 @@ test("one-step undo restores overwritten legacy cell state but preserves later s
   assert.deepEqual(visible(restored), ["cell-1"]);
   assert.equal(cellOf(restored, "cell-1").session.interval, "5m");
   assert.deepEqual(cellOf(restored, "cell-2"), previousCellTwo);
+});
+
+test("undo and redo keep reused cell state without reviving deleted link groups", () => {
+  const initial = normalizeChartWorkspaceWithDiagnostics(createDefaultChartWorkspace()).document;
+  const twoCharts = splitChartWorkspaceDocument(initial, "cell-1", "columns", "copy").document;
+  const defaultGroup = twoCharts.linkGroups[DEFAULT_CHART_LINK_GROUP_ID]!;
+  const group = { ...defaultGroup, id: "group-2", name: "Independent charts" };
+  const originalCell = cellOf(twoCharts, "cell-2");
+  originalCell.linkGroupId = group.id;
+  originalCell.indicators = [{ id: "saved-indicator", params: { length: 21 } }];
+  twoCharts.linkGroups[group.id] = group;
+  cellOf(twoCharts, "cell-1").session.interval = "5m";
+
+  const closed = closeChartWorkspaceDocument(twoCharts, "cell-2").document;
+  const split = splitChartWorkspaceDocument(closed, "cell-1", "columns", "copy");
+  const history = recordChartWorkspaceLayoutEdit(createEmptyChartWorkspaceLayoutHistory(), closed, split);
+  const linkedUndo = undoChartWorkspaceLayoutEdit(split.document, history);
+  assert.ok(linkedUndo);
+  assert.deepEqual(cellOf(linkedUndo.document, "cell-2"), originalCell);
+
+  const withoutGroup = { ...split.document, linkGroups: { [defaultGroup.id]: defaultGroup } };
+  const undo = undoChartWorkspaceLayoutEdit(withoutGroup, history);
+  assert.ok(undo);
+  assert.deepEqual(visible(undo.document), ["cell-1"]);
+  const saved = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => saved.get(key) ?? null,
+    setItem: (key: string, value: string) => { saved.set(key, value); },
+  };
+  saveChartWorkspace(undo.document, storage);
+  const reloaded = loadChartWorkspace(storage);
+  assert.equal(cellOf(reloaded, "cell-1").session.interval, "5m");
+  assert.deepEqual(cellOf(reloaded, "cell-2"), { ...originalCell, linkGroupId: null });
+
+  const redo = redoChartWorkspaceLayoutEdit(undo.document, undo.history);
+  assert.ok(redo);
+  assert.deepEqual(visible(redo.document), ["cell-1", "cell-2"]);
+  assert.deepEqual(cellOf(redo.document, "cell-2"), cellOf(split.document, "cell-2"));
+
+  // The copied cell also has a group in the redo snapshot. Remove it after undo.
+  const redoWithoutGroup = redoChartWorkspaceLayoutEdit({
+    ...undo.document,
+    linkGroups: { [group.id]: group },
+    cells: Object.fromEntries(Object.entries(undo.document.cells).map(([id, cell]) => [id, { ...cell, linkGroupId: null }])),
+  }, undo.history);
+  assert.ok(redoWithoutGroup);
+  assert.deepEqual(cellOf(redoWithoutGroup.document, "cell-2"), { ...cellOf(split.document, "cell-2"), linkGroupId: null });
 });
 
 test("reset keeps the current active chart as the sole mounted cell", () => {

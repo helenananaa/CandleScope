@@ -5,6 +5,26 @@ import type { ContinuousApi, ContinuousPacket } from "./continuousTypes.js";
 const MAX_BYTES = 1024 * 1024;
 function fail(code: string, message: string): never { throw new StrategyRunStreamError(code, message); }
 
+class ContinuousHttpError extends StrategyRunStreamError {
+  constructor(code: string, message: string, readonly status: number) { super(code, message); }
+}
+
+// Only route validation and creation preflight refusals prove non-creation.
+const createRefusalStatus = new Map([
+  ["CONTINUOUS_INPUT_INVALID", 400], ["FIDELITY_UNSUPPORTED", 400],
+  ["CONTINUOUS_LIVE_BARS_UNAVAILABLE", 400], ["CONTINUOUS_MARKET_SESSIONS_UNSUPPORTED", 400],
+  ["SCHEMA_UNKNOWN_FIELD", 400], ["SPOT_ACCOUNT_CONFIG_INVALID", 400],
+  ["PINE_HOST_LIBRARIES_INVALID", 400], ["PROVIDER_PROTOCOL_VIOLATION", 400], ["BUNDLE_STATIC_DIAGNOSTIC", 400],
+  ["TRUSTED_ORIGIN_REQUIRED", 403], ["REQUEST_TOO_LARGE", 413], ["REQUEST_FIELDS_INVALID", 422],
+]);
+
+export function isDefiniteContinuousCreationFailure(operation: "create" | "recover", error: unknown): boolean {
+  if (!(error instanceof ContinuousHttpError)) return false;
+  return operation === "recover"
+    ? error.status === 404 && error.code === "CONTINUOUS_CREATION_NOT_FOUND"
+    : createRefusalStatus.get(error.code) === error.status;
+}
+
 async function read<T>(response: Response): Promise<T> {
   const reader = response.body?.getReader();
   if (!reader) return fail("CONTINUOUS_RESPONSE_INVALID", "Missing strategy response");
@@ -21,8 +41,8 @@ async function read<T>(response: Response): Promise<T> {
     wire += decoder.decode();
   } finally { await reader.cancel(); reader.releaseLock(); }
   const value = JSON.parse(wire) as { error?: { code?: unknown; message?: unknown } };
-  if (!response.ok) fail(typeof value.error?.code === "string" ? value.error.code : "CONTINUOUS_HTTP_FAILED",
-    typeof value.error?.message === "string" ? value.error.message : `Strategy HTTP ${response.status}`);
+  if (!response.ok) throw new ContinuousHttpError(typeof value.error?.code === "string" ? value.error.code : "CONTINUOUS_HTTP_FAILED",
+    typeof value.error?.message === "string" ? value.error.message : `Strategy HTTP ${response.status}`, response.status);
   return value as T;
 }
 

@@ -54,6 +54,11 @@ from app.data_engine.data_manager.stream_policy import StreamEnsurePlanner
 from app.data_engine.data_manager.subscriptions import SubscriptionService, SubscriptionTier
 from app.data_engine.ingestion.models import DataSource, MarketEvent, StreamType
 from app.data_engine.history import AlwaysOpenCalendar, SessionCalendar
+from app.data_engine.interval_resolution import (
+    IntervalPurpose,
+    IntervalResolutionError,
+    IntervalResolutionErrorCode,
+)
 from app.data_engine.series_identity import KlineSeriesIdentity
 
 
@@ -779,6 +784,103 @@ def test_data_manager_failed_start_rolls_back_all_targets_before_best_effort_sto
     asyncio.run(_run())
 
 
+@pytest.mark.parametrize("acquired", [False, True])
+def test_data_manager_release_follows_the_recorded_claims_not_the_rules_of_today(
+    monkeypatch, acquired,
+) -> None:
+    """A market without a plan frees nothing it never held and everything it did."""
+    async def _run() -> None:
+        dm = DataManager()
+        plan = dm.stream_policy.plan(
+            "BTC-USDT", "45m", exchange="okx", market_type="spot",
+        )
+        expected_keys = list(dm._stream_plan_lease_keys(plan))
+        assert len(expected_keys) > 1
+        stop_calls: list[SeriesKey] = []
+
+        async def _ensure_stream(symbol, interval, *, exchange, market_type):
+            return StreamInfo(
+                key=SeriesKey(symbol, interval, exchange=exchange, market_type=market_type),
+                status=StreamStatus.ACTIVE,
+            )
+
+        async def _stop_stream(symbol, interval, *, exchange, market_type):
+            stop_calls.append(
+                SeriesKey(symbol, interval, exchange=exchange, market_type=market_type),
+            )
+
+        async def _seed(*args, **kwargs) -> None:
+            return None
+
+        monkeypatch.setattr(dm.coordinator, "ensure_stream", _ensure_stream)
+        monkeypatch.setattr(dm.coordinator, "stop_stream", _stop_stream)
+        monkeypatch.setattr(dm.warm_start, "seed_if_needed", _seed)
+        request = dict(exchange="okx", market_type="spot", consumer_id="test:owner")
+        # Another consumer's base stream must outlive this release.
+        await dm.ensure_stream("BTC-USDT", "15m", **{**request, "consumer_id": "test:other"})
+        kept = set(dm._stream_leases)
+        if acquired:
+            await dm.ensure_stream("BTC-USDT", "45m", **request)
+
+        def _refuse(*args, **kwargs):
+            raise IntervalResolutionError(
+                IntervalResolutionErrorCode.NATIVE_BASIS_UNKNOWN,
+                "Native candle boundaries have not been declared",
+                exchange="okx", market_type="spot", interval="45m",
+                purpose=IntervalPurpose.REALTIME,
+            )
+
+        monkeypatch.setattr(dm.stream_policy, "plan", _refuse)
+        if not acquired:
+            with pytest.raises(IntervalResolutionError):
+                await dm.ensure_stream("BTC-USDT", "45m", **request)
+
+        await dm.release_stream("BTC-USDT", "45m", **request)
+
+        assert stop_calls == ([key for key in expected_keys if key not in kept] if acquired else [])
+        assert set(dm._stream_leases) == kept
+        assert all(
+            lease.consumers == {"test:other"} for lease in dm._stream_leases.values()
+        )
+        await dm.release_stream("BTC-USDT", "15m", **{**request, "consumer_id": "test:other"})
+        assert dm._stream_leases == {} and dm.bar_aggregator.get_targets() == []
+        assert dm.storage_intents.snapshot()["intent_count"] == 0
+
+    asyncio.run(_run())
+
+
+def test_data_manager_release_clears_the_intents_of_a_force_stopped_base(monkeypatch) -> None:
+    async def _run() -> None:
+        dm = DataManager()
+        request = dict(exchange="okx", market_type="spot")
+        base = dm.stream_policy.plan("BTC-USDT", "45m", **request).prerequisite_streams[0]
+
+        async def _ensure_stream(symbol, interval, **kwargs):
+            return StreamInfo(key=SeriesKey(symbol, interval, **kwargs), status=StreamStatus.ACTIVE)
+
+        async def _done(*args, **kwargs) -> None:
+            return None
+
+        monkeypatch.setattr(dm.coordinator, "ensure_stream", _ensure_stream)
+        monkeypatch.setattr(dm.coordinator, "stop_stream", _done)
+        monkeypatch.setattr(dm.warm_start, "seed_if_needed", _done)
+        await dm.ensure_stream("BTC-USDT", "45m", consumer_id="test:owner", **request)
+        await dm.stop_stream(base.symbol, base.interval, **request)
+        # Another series with the same display name holds nothing here.
+        other = SeriesKey("BTC-USDT", "45m", exchange="binance", market_type="okx")
+        assert str(other) == str(SeriesKey("BTC-USDT", "45m", **request))
+        before = dm.storage_intents.snapshot()["intent_count"]
+        await dm.release_stream(
+            "BTC-USDT", "45m", exchange="binance", market_type="okx", consumer_id="test:owner",
+        )
+        assert dm.storage_intents.snapshot()["intent_count"] == before > 0
+        await dm.release_stream("BTC-USDT", "45m", consumer_id="test:owner", **request)
+        assert dm._stream_leases == {}
+        assert dm.storage_intents.snapshot()["intent_count"] == 0
+
+    asyncio.run(_run())
+
+
 @pytest.mark.parametrize("interval,width_ms", [("1s", 1000), ("1m", 60_000)])
 def test_data_manager_stream_leases_reuse_upstream_until_last_consumer(interval, width_ms) -> None:
     async def _run() -> None:
@@ -1021,6 +1123,132 @@ def test_data_manager_stream_leases_keep_prerequisite_until_last_dependent(monke
             dm.get_stream_info("BTC-USDT", "1m", exchange="okx", market_type="spot")
             is None
         )
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("fail_derived", [False, True], ids=["release", "rollback"])
+def test_data_manager_same_consumer_owns_each_requested_interval(monkeypatch, fail_derived) -> None:
+    async def _run() -> None:
+        stopped = []
+
+        async def start(symbol, interval, on_market_event, **kwargs):
+            async def stop():
+                stopped.append(interval)
+
+            return SimpleNamespace(stop=stop)
+
+        dm = DataManager()
+        dm.set_ingestion_factory(SimpleNamespace(start=start))
+        route = {"exchange": "okx", "market_type": "spot"}
+        owner = {**route, "consumer_id": "socket:a"}
+        base = SeriesKey("BTC-USDT", "15m", **route)
+        base_target = (base.exchange, base.market_type, base.symbol, base.interval)
+        await dm.ensure_stream(base.symbol, base.interval, **owner)
+        await dm.ensure_stream(base.symbol, base.interval, **owner)
+
+        if fail_derived:
+            ensure = dm.coordinator.ensure_stream
+
+            async def fail_45m(symbol, interval, **kwargs):
+                if interval == "45m":
+                    return StreamInfo(
+                        key=SeriesKey(symbol, interval, **route),
+                        status=StreamStatus.ERROR,
+                        error="injected start failure",
+                    )
+                return await ensure(symbol, interval, **kwargs)
+
+            monkeypatch.setattr(dm.coordinator, "ensure_stream", fail_45m)
+            with pytest.raises(RuntimeError, match="injected start failure"):
+                await dm.ensure_stream(base.symbol, "45m", **owner)
+            last_interval = base.interval
+        else:
+            await dm.ensure_stream(base.symbol, "45m", **owner)
+            await dm.ensure_stream(base.symbol, "45m", **owner)
+            snapshot = dm.stream_lease_snapshot()
+            # 15m also leases OKX's 1m base; 45m is built from 15m.
+            assert snapshot["series_count"] == 3
+            assert snapshot["consumer_claims"] == 4
+            assert snapshot["unique_consumers"] == 1
+            assert len(dm.storage_intents.match(base)) == 2
+            await dm.release_stream(base.symbol, base.interval, **owner)
+            last_interval = "45m"
+
+        assert base.interval not in stopped
+        assert dm.get_stream_info(base.symbol, base.interval, **route) is not None
+        assert base_target in dm.bar_aggregator.get_targets()
+        assert len(dm.storage_intents.match(base)) == 1
+        assert dm.stream_lease_snapshot()["unique_consumers"] == 1
+
+        await dm.release_stream(base.symbol, last_interval, **owner)
+
+        assert base.interval in stopped
+        assert dm.get_stream_info(base.symbol, base.interval, **route) is None
+        assert dm.bar_aggregator.get_targets() == []
+        assert dm.storage_intents.snapshot()["intent_count"] == 0
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("rollback", [False, True], ids=["release", "rollback"])
+def test_data_manager_teardown_skips_reclaimed_prerequisite(monkeypatch, rollback) -> None:
+    async def _run() -> None:
+        stopping_hour = asyncio.Event()
+        finish_hour_stop = asyncio.Event()
+        started = []
+        stopped = []
+
+        async def start(symbol, interval, on_market_event, **kwargs):
+            started.append(interval)
+
+            async def stop():
+                if interval == "1h":
+                    stopping_hour.set()
+                    await finish_hour_stop.wait()
+                stopped.append(interval)
+
+            return SimpleNamespace(stop=stop)
+
+        dm = DataManager()
+        dm.set_ingestion_factory(SimpleNamespace(start=start))
+        symbol = "BTC-USDT"
+        route = {"exchange": "okx", "market_type": "spot"}
+        first = {**route, "consumer_id": "socket:a"}
+        second = {**route, "consumer_id": "socket:b"}
+        base_target = ("okx", "spot", symbol, "1m")
+
+        if rollback:
+            async def seed(symbol, interval, **kwargs):
+                if interval == "1h":
+                    raise RuntimeError("injected warm start failure")
+
+            async def ensure_then_rollback():
+                with pytest.raises(RuntimeError, match="injected warm start failure"):
+                    await dm.ensure_stream(symbol, "1h", **first)
+
+            monkeypatch.setattr(dm.warm_start, "seed_if_needed", seed)
+            teardown_task = asyncio.create_task(ensure_then_rollback())
+        else:
+            await dm.ensure_stream(symbol, "1h", **first)
+            teardown_task = asyncio.create_task(dm.release_stream(symbol, "1h", **first))
+
+        try:
+            await asyncio.wait_for(stopping_hour.wait(), timeout=5)
+            assert base_target not in dm.bar_aggregator.get_targets()
+            base_info = dm.get_stream_info(symbol, "1m", **route)
+            assert base_info is not None
+            assert await dm.ensure_stream(symbol, "1m", **second) is base_info
+        finally:
+            finish_hour_stop.set()
+            await teardown_task
+
+        assert started == ["1m", "1h"]
+        assert stopped == ["1h"]
+        assert dm.get_stream_info(symbol, "1m", **route) is base_info
+        assert base_target in dm.bar_aggregator.get_targets()
+        await dm.release_stream(symbol, "1m", **second)
+        assert stopped == ["1h", "1m"]
 
     asyncio.run(_run())
 

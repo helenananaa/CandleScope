@@ -216,3 +216,24 @@ test("repair status shares account observation; late submit response cannot rewi
   assert.equal(observed!.repair!.phase, "COMMITTED");
   release(); manager.dispose(); await until(() => manager.diagnostics().operations === 0);
 });
+
+test("a run that goes on before its history is done no longer shows the reason it waited for", async () => {
+  const waiting = page(1);
+  waiting.run.phase = "PAUSED"; waiting.run.error = { code: "EXTERNAL_CONNECTION", message: "waiting" };
+  let accept: ((packet: ContinuousPacket) => void) | undefined;
+  let observed: ContinuousObservation | undefined;
+  const manager = new StrategyDataManager(undefined, fixture({
+    async initial() { return { creation, initial_result_ready: false, result: waiting }; },
+    async stream(_id, _after, signal, next) { accept = next; await pending(signal); },
+  }));
+  const release = manager.continuous.observe("one", (value) => { observed = value; });
+  await until(() => accept !== undefined);
+  assert.equal(observed!.result!.run.phase, "PAUSED");
+  const running = page(2); running.run.phase = "CATCHING_UP"; running.run.error = null;
+  accept!({ protocol: "continuous.v1", type: "initializing", creation, run: running.run, identity: running.identity, complete: true });
+  assert.equal(observed!.result!.run.phase, "CATCHING_UP"); assert.equal(observed!.result!.run.error, null);
+  // The account shown stays the committed one.
+  assert.deepEqual(observed!.result!.identity, waiting.identity);
+  assert.deepEqual(manager.continuous.rows("one", "fills", waiting.identity), ["first"]);
+  release(); manager.dispose();
+});

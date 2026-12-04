@@ -27,6 +27,29 @@ def test_parts_match_original_wire_and_host_with_detached_payload(value):
     assert "mutated" not in next_args[2].values()
 
 
+def test_fused_priced_order_preserves_receipt_and_fills(monkeypatch):
+    from app.backtest.strategy.host_planner import HostOrderPlanner
+    from app.simulation.kernel import SimulationKernel
+
+    results = []
+    for fused in (False, True):
+        monkeypatch.setenv("BACKTEST_FUSED_OUTPUT_ENABLED", str(int(fused)))
+        runner, _, adapter, _, observe = pipeline(monkeypatch, True, True)
+        runner._strategy.step = lambda obs: (
+            OrderIntent("BUY", "STOP_LIMIT", "1", limit_price="99", stop_price="101")
+            if obs.sequence == 1 else None
+        )
+        planner = HostOrderPlanner()
+        try:
+            result = SimulationKernel().run([row(1), row(2)],
+                lambda _, event: planner.plan(observe(event, "EVALUATION")))
+            assert [(fill["sequence"], str(fill["price"])) for fill in result.fills] == [(2, "99")]
+            results.append((result.decision_hash, runner.close()))
+        finally:
+            adapter.close()
+    assert results[0] == results[1]
+
+
 @pytest.mark.parametrize("bound", [False, True])
 @pytest.mark.parametrize("variant", ["normal", "unicode", "del", "subclass", "changed_method", "exception"])
 def test_fused_and_old_output_chains_match(monkeypatch, bound, variant):
