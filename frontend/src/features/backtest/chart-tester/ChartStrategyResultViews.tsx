@@ -37,7 +37,15 @@ import {
   chartStrategyWinRate,
   dateTime,
   signedClass,
+  chartStrategyPricePrecision,
 } from "./chartStrategyResultModel.js";
+
+/** A trade's side in the reader's language; report trades carry LONG or SHORT. */
+function tradeSideLabel(side: string | undefined): string {
+  if (side === "LONG") return t("report.long");
+  if (side === "SHORT") return t("report.short");
+  return side ?? "—";
+}
 
 function fidelityLabel(value: string): string {
   if (value === "BAR_APPROX") return t("chartTester.result.fidelityFast");
@@ -179,11 +187,14 @@ export function ChartStrategyResultContextBar({
   );
 }
 
-export function ResultMetric({ label, value, detail = "", rawValue = value }: { label: string; value: string; detail?: string; rawValue?: string }) {
+/** `signed` marks a profit or loss: it takes the up or down colour. Counts, rates and balances do not. */
+export function ResultMetric({ label, value, detail = "", rawValue = value, signed = false }: {
+  label: string; value: string; detail?: string; rawValue?: string; signed?: boolean;
+}) {
   return (
     <div className="chart-strategy-result-metric">
       <span>{label}</span>
-      <strong title={rawValue} className={signedClass(rawValue)}>{value}</strong>
+      <strong title={rawValue} className={signed ? signedClass(rawValue) : undefined}>{value}</strong>
       {detail && <small title={detail}>{detail}</small>}
     </div>
   );
@@ -235,6 +246,7 @@ export function ChartStrategyResultOverview({
           label={t("chartTester.result.realizedPnl")}
           value={`${formatChartStrategyNumber(report.metrics.realized_net_pnl)} ${quote}`}
           rawValue={chartStrategyMetricValue(report.metrics.realized_net_pnl)}
+          signed
           detail={report.report_label === "APPROXIMATE" ? t("chartTester.result.fidelityFast") : report.report_label}
         />
         <ResultMetric
@@ -273,7 +285,7 @@ export function ChartStrategyResultOverview({
           </div>
           {directComparison && (
             <div className="chart-strategy-run-comparison-grid">
-              <ResultMetric label={t("chartTester.compare.netPnlDelta")} value={formatChartStrategyNumber(netPnlDelta)} rawValue={netPnlDelta ?? "—"} />
+              <ResultMetric label={t("chartTester.compare.netPnlDelta")} value={formatChartStrategyNumber(netPnlDelta)} rawValue={netPnlDelta ?? "—"} signed />
               <ResultMetric label={t("chartTester.compare.drawdownDelta")} value={maxDrawdownDelta ?? "—"} />
               <ResultMetric label={t("chartTester.compare.tradeCountDelta")} value={tradeCountDelta ?? "—"} />
               <ResultMetric
@@ -299,8 +311,8 @@ export function ChartStrategyResultOverview({
         </section>
         <aside className="chart-strategy-latest-trade">
           <strong>{latest ? t("chartTester.result.latestTrade", {
-            side: latest.side ?? "—",
-            price: formatChartStrategyNumber(latest.exit_price ?? latest.entry_price, "price"),
+            side: tradeSideLabel(latest.side),
+            price: formatChartStrategyNumber(latest.exit_price ?? latest.entry_price, "price", chartStrategyPricePrecision(chart.bars)),
           }) : t("chartTester.result.zeroTrades")}</strong>
           <span>{latest
             ? t("chartTester.result.latestTradeDetail")
@@ -326,8 +338,8 @@ export function ChartStrategyResultOverview({
 }
 
 /** Where a trade was entered or left: its price, with the time below. */
-export function TradeSide({ price, time }: { price: string | undefined; time: string | null }) {
-  return <span title={`${price ?? "—"} · ${time ?? "—"}`}>{formatChartStrategyNumber(price, "price")}{time && <small>{time}</small>}</span>;
+export function TradeSide({ price, time, precision }: { price: string | undefined; time: string | null; precision?: number | undefined }) {
+  return <span title={`${price ?? "—"} · ${time ?? "—"}`}>{formatChartStrategyNumber(price, "price", precision)}{time && <small>{time}</small>}</span>;
 }
 
 export function ChartStrategyTradeList({
@@ -347,6 +359,7 @@ export function ChartStrategyTradeList({
 }) {
   const { report } = result;
   const trades = report.trades ?? [];
+  const pricePrecision = useMemo(() => chartStrategyPricePrecision(result.chart.bars), [result.chart.bars]);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(224);
@@ -456,9 +469,9 @@ export function ChartStrategyTradeList({
                   }}
                 >
                   <span>{tradeId}</span>
-                  <span>{trade.side ?? "—"}</span>
-                  <TradeSide price={trade.entry_price} time={timeLabel(trade.entry_time_ms)} />
-                  <TradeSide price={trade.exit_price} time={timeLabel(trade.exit_time_ms)} />
+                  <span>{tradeSideLabel(trade.side)}</span>
+                  <TradeSide price={trade.entry_price} time={timeLabel(trade.entry_time_ms)} precision={pricePrecision} />
+                  <TradeSide price={trade.exit_price} time={timeLabel(trade.exit_time_ms)} precision={pricePrecision} />
                   <span title={trade.net_pnl ?? "—"} className={signedClass(trade.net_pnl ?? "")}>{formatChartStrategyNumber(trade.net_pnl)}</span>
                   <span title={trade.fees ?? "—"}>{formatChartStrategyNumber(trade.fees)}</span>
                 </OptionButton>

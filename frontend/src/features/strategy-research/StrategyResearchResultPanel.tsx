@@ -12,6 +12,7 @@ import {
   TradeExplanationPopover,
   type TradeExplanationSelection,
 } from "../backtest/chart-tester/ChartStrategyResultViews.js";
+import { chartStrategyPricePrecision } from "../backtest/chart-tester/chartStrategyResultModel.js";
 import type { ChartStrategyResultBundle } from "../backtest/chart-tester/chartStrategyResultCache.js";
 import type { ChartStrategyTesterStaleReason } from "../backtest/chart-tester/chartStrategyTesterState.js";
 import { useLocale } from "../../i18n/useLocale.js";
@@ -167,8 +168,8 @@ export function StrategyResearchResultPanel({
         {...(onOpenCompare ? { onOpenCompare } : {})}
       /> : CHART_RUN_RESULT_VIEWS_ENABLED && sharedResult?.run.runId === result.run.run_id
         ? <div className="chart-strategy-result-overview" data-testid="run-result-views">
-          <RunResultSummary result={sharedResult.result} locale={locale} />
-          <RunResultTradeList result={sharedResult.result} locale={locale}
+          <RunResultSummary result={sharedResult.result} locale={locale} pricePrecision={chartStrategyPricePrecision(result.chart.bars)} />
+          <RunResultTradeList result={sharedResult.result} locale={locale} pricePrecision={chartStrategyPricePrecision(result.chart.bars)}
             onLocateTrade={(timeMs) => { if (!stale) onLocateTrade?.(timeMs); }} onSelectExplanation={setExplanation} />
         </div>
         : <ChartStrategyTradeList

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setLocale } from "../../../../i18n/index.js";
-import { formatChartStrategyNumber } from "../chartStrategyResultModel.js";
+import { chartStrategyPricePrecision, formatChartStrategyNumber } from "../chartStrategyResultModel.js";
 
 test("result formatting uses ratio units and preserves missing metrics", () => {
   setLocale("zh-CN");
@@ -13,4 +13,15 @@ test("result formatting uses ratio units and preserves missing metrics", () => {
   assert.equal(formatChartStrategyNumber(null), "—");
   assert.equal(formatChartStrategyNumber({ value: null, reason: "NO_TRADES" }, "percent"), "—");
   assert.equal(formatChartStrategyNumber({ value: "0.5" }, "percent"), "50.00%");
+});
+
+test("prices can follow the chart's precision; fills keep slippage digits otherwise", () => {
+  setLocale("zh-CN");
+  assert.equal(formatChartStrategyNumber("9.230923", "price", 2), "9.23");
+  assert.equal(formatChartStrategyNumber("9.230923", "price"), "9.230923");
+  assert.equal(formatChartStrategyNumber("11", "price", 2), "11.00");
+  assert.equal(formatChartStrategyNumber("9.230923", "price", 9), "9.230923");
+  assert.equal(chartStrategyPricePrecision([{ time: 1, open: 12.22, high: 12.25, low: 11.91, close: 12.2, volume: 1 }]), 2);
+  assert.equal(chartStrategyPricePrecision([]), undefined);
+  assert.equal(chartStrategyPricePrecision(undefined), undefined);
 });

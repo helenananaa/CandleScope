@@ -21,13 +21,14 @@ import type { StrategyTradeFocus } from "../chart-tester/strategyTradeReview.js"
 import type { TradeExplanationV1 } from "../backtestTypes.js";
 import type { RunResult } from "./runResult.js";
 
-export function RunResultSummary({ result, locale }: { result: RunResult; locale: string }) {
+/** `pricePrecision` is the chart's price precision, when the run's bars are known. */
+export function RunResultSummary({ result, locale, pricePrecision }: { result: RunResult; locale: string; pricePrecision?: number | undefined }) {
   const { summary, open_position: position } = result;
   const winRate = runResultWinRate(result);
   return (
     <div className="chart-strategy-result-metrics" data-testid="run-result-summary" data-authority={result.authority}>
       <ResultMetric label={t("chartTester.result.netPnl")} value={formatChartStrategyNumber(summary.net_profit ?? "—")}
-        rawValue={summary.net_profit ?? "—"} />
+        rawValue={summary.net_profit ?? "—"} signed />
       <ResultMetric label={t("report.equity")} value={formatChartStrategyNumber(summary.final_equity ?? "—")}
         rawValue={summary.final_equity ?? "—"}
         detail={t(result.authority === "SCRIPT" ? "native.equity" : "native.external.equity")} />
@@ -38,7 +39,7 @@ export function RunResultSummary({ result, locale }: { result: RunResult; locale
       {position && (
         <ResultMetric label={t("replay.shell.position")}
           value={`${t(position.side === "LONG" ? "report.long" : "report.short")} ${position.qty}`}
-          rawValue={position.qty} detail={position.avg_price ? `@ ${formatChartStrategyNumber(position.avg_price, "price")}` : ""} />
+          rawValue={position.qty} detail={position.avg_price ? `@ ${formatChartStrategyNumber(position.avg_price, "price", pricePrecision)}` : ""} />
       )}
     </div>
   );
@@ -51,9 +52,11 @@ export function RunResultTradeList({
   onLocateTrade,
   onReviewTrade,
   onSelectExplanation,
+  pricePrecision,
 }: {
   result: RunResult;
   locale: string;
+  pricePrecision?: number | undefined;
   active?: boolean;
   onLocateTrade(timeMs: number): void;
   onReviewTrade?(trade: StrategyTradeFocus | null): void;
@@ -155,8 +158,8 @@ export function RunResultTradeList({
                 >
                   <span>{trade.id}</span>
                   <span>{t(trade.side === "LONG" ? "report.long" : "report.short")} {trade.qty}</span>
-                  <TradeSide price={trade.entry_price} time={dateTime(trade.entry_time_ms, locale, barInterval)} />
-                  <TradeSide price={trade.exit_price} time={dateTime(trade.exit_time_ms, locale, barInterval)} />
+                  <TradeSide price={trade.entry_price} time={dateTime(trade.entry_time_ms, locale, barInterval)} precision={pricePrecision} />
+                  <TradeSide price={trade.exit_price} time={dateTime(trade.exit_time_ms, locale, barInterval)} precision={pricePrecision} />
                   <span title={trade.net_pnl ?? "—"} className={signedClass(trade.net_pnl ?? "")}>{formatChartStrategyNumber(trade.net_pnl ?? "—")}</span>
                   <span title={trade.fees ?? "—"}>{trade.fees === null ? "—" : formatChartStrategyNumber(trade.fees)}</span>
                 </OptionButton>

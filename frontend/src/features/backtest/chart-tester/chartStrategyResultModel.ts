@@ -1,7 +1,8 @@
 import { getNumberLocale } from "../../../i18n/index.js";
 import { parseIntervalSeconds } from "../../../utils/intervals.js";
 import type { ExportScope } from "../../export/exportTypes.js";
-import type { BacktestReport } from "../backtestTypes.js";
+import { seriesPricePrecision } from "../../../chart-adapter/mainSeriesPriceFormat.js";
+import type { BacktestChartBar, BacktestReport } from "../backtestTypes.js";
 
 export const CHART_STRATEGY_TRADE_ROW_HEIGHT = 38;
 export const CHART_STRATEGY_TRADE_OVERSCAN_ROWS = 6;
@@ -118,15 +119,22 @@ export function chartStrategyResultIncludedInExportScope(scope: ExportScope): bo
   return scope === "page";
 }
 
-export function formatChartStrategyNumber(value: unknown, kind: "amount" | "price" | "percent" = "amount"): string {
+/** `precision` is the chart's price precision; fill prices carry slippage and float digits past it. */
+export function formatChartStrategyNumber(value: unknown, kind: "amount" | "price" | "percent" = "amount", precision?: number): string {
   const raw = chartStrategyMetricValue(value);
   const number = Number(raw);
   if (!Number.isFinite(number)) return raw;
+  const fixed = kind === "price" && precision !== undefined && Number.isInteger(precision) && precision >= 0 && precision <= 8;
   return new Intl.NumberFormat(getNumberLocale(), kind === "price"
-    ? { maximumSignificantDigits: 8 }
+    ? fixed ? { minimumFractionDigits: precision, maximumFractionDigits: precision } : { maximumSignificantDigits: 8 }
     : kind === "percent"
       ? { style: "percent", minimumFractionDigits: 2, maximumFractionDigits: 2 }
       : { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(number);
+}
+
+/** The precision the chart shows for a run's bars, or undefined when the run carries none. */
+export function chartStrategyPricePrecision(bars: readonly BacktestChartBar[] | undefined): number | undefined {
+  return bars?.length ? seriesPricePrecision(bars) : undefined;
 }
 
 const DAY_MS = 86_400_000;
