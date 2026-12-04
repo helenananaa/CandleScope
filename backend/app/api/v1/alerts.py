@@ -12,7 +12,6 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from app.alerts.facade import AlertFacade
-from app.alerts.validation import validate_alert_expression
 from app.alerts.models import (
     AlertAcknowledgedPatch,
     AlertDispatchReceiptPayload,
@@ -89,11 +88,8 @@ async def get_alert_rule(request: Request, rule_id: str) -> dict:
 
 
 def _reads_pine_alert(rule: dict) -> bool:
-    try:
-        validate_alert_expression(rule.get("expression"), allow_pine_alert=False)
-    except ValueError:
-        return True
-    return False
+    # Operands are plain strings in the stored expression.
+    return '"pineAlert"' in json.dumps(rule.get("expression"))
 
 
 @router.put("/rules/{rule_id}")

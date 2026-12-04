@@ -667,7 +667,7 @@ def _pine_snapshot_session_id(meta: dict[str, Any]) -> str:
 
 # The snapshot window slides while a Pine session stays open, and a reconnect
 # reuses the session. Its requested rows must keep starting at the same bar.
-_PINE_REQUEST_ORIGINS: OrderedDict[tuple[str, str, str], int] = OrderedDict()
+_PINE_REQUEST_ORIGINS: OrderedDict[tuple[str, str], tuple[str, int]] = OrderedDict()
 _PINE_REQUEST_ORIGIN_LIMIT = 256
 
 
@@ -675,12 +675,12 @@ def _pine_request_origin(meta: dict[str, Any], pine_options: dict[str, Any], fir
     # An edited script or input starts a new calculation, so it starts from the current window.
     # Turning alerts on or off only changes notifications.
     params = {key: value for key, value in (meta.get("params") or {}).items() if key != "__pineAlerts"}
-    calculation = json.dumps([meta.get("script"), params], sort_keys=True, default=str)
-    key = (pine_options["pineSessionId"], str(pine_options["pineSessionEpoch"]),
-           hashlib.sha256(calculation.encode()).hexdigest())
+    calculation = hashlib.sha256(json.dumps([meta.get("script"), params], sort_keys=True, default=str).encode()).hexdigest()
+    key = (pine_options["pineSessionId"], str(pine_options["pineSessionEpoch"]))
+    kept, origin = _PINE_REQUEST_ORIGINS.pop(key, (calculation, first_time))
     # A window reaching further back resets the session anyway; follow it.
-    origin = min(_PINE_REQUEST_ORIGINS.pop(key, first_time), first_time)
-    _PINE_REQUEST_ORIGINS[key] = origin
+    origin = min(origin, first_time) if kept == calculation else first_time
+    _PINE_REQUEST_ORIGINS[key] = (calculation, origin)
     while len(_PINE_REQUEST_ORIGINS) > _PINE_REQUEST_ORIGIN_LIMIT:
         _PINE_REQUEST_ORIGINS.popitem(last=False)
     return origin
