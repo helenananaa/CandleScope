@@ -40,6 +40,7 @@ from app.core.operator_origin import (
     origin_from,
 )
 from app.backtest.snapshot_validation import bind_external_snapshot_symbol, require_contract_snapshot, require_declared_snapshot
+from app.backtest.chart_book import DUAL_MODES
 from app.backtest.errors import BacktestError
 from app.backtest.reports import export_bundle
 from app.backtest.runtime import BacktestRuntime
@@ -645,6 +646,28 @@ async def derive_run(
 _REVIEW_MARKET_KEYS = ("exchange", "market_type", "symbol")
 
 
+def _review_market(request: Request, run: dict[str, object]) -> tuple[dict[str, str], str]:
+    local_data = _runtime(request).local_data
+    dataset_id = str(run["dataset_id"])
+    config = json.loads(str(run["config_json"]))
+    # Trade runs pin the archive epoch rather than the chart dataset revision.
+    trade_archive = run["fidelity_mode"] in {"AGG_TRADE_TAPE", "AGG_TRADE_EXECUTION"}
+    if trade_archive:
+        manifest = local_data.get_manifest(dataset_id)
+    else:
+        manifest = local_data.revision_details(dataset_id, str(run["data_epoch"]))["manifest"]
+    if manifest.get("source") != "host_chart_snapshot":
+        raise LookupError(dataset_id)
+    market = {key: manifest[key] for key in _REVIEW_MARKET_KEYS}
+    if trade_archive:
+        market.update(exchange=config["exchange"], market_type=config["market_type"])
+    interval = (
+        config["signal_interval"] if run["fidelity_mode"] in DUAL_MODES
+        else config.get("interval") or manifest["interval"]
+    )
+    return market, interval
+
+
 @router.post("/runs/{run_id}/review-bridge")
 async def create_review_bridge(
     request: Request, run_id: str, payload: ReviewBridgeRequest
@@ -669,10 +692,10 @@ async def create_review_bridge(
                 TrainingRunSetupRequest,
             )
 
-            config = json.loads(str(service.get_run(run_id)["config_json"]))
-            market = {key: config[key] for key in _REVIEW_MARKET_KEYS}
+            market, interval = _review_market(request, service.get_run(run_id))
+            instrument = training._authoritative_instrument_identity(**market)
             market_identity = (market["exchange"], market["market_type"], market["symbol"])
-            launch_context = ReplayLaunchContext.direct_hub(**market, display_interval=config["interval"])
+            launch_context = ReplayLaunchContext.direct_hub(**market, display_interval=interval)
             window_ms = payload.end_time_ms - payload.start_time_ms
             setup = TrainingRunSetupRequest.from_dict(
                 {
@@ -680,7 +703,7 @@ async def create_review_bridge(
                     "name": f"Backtest blind review {run_id[-8:]}",
                     "source_kind": "BAR",
                     "start_mode": "MANUAL",
-                    "settlement_asset": "USDT",
+                    "settlement_asset": instrument["settlement_asset"],
                     "requested_start_ms": payload.start_time_ms,
                     "indicator_warmup_bars": 24,
                     "visible_history_lookback": {
@@ -777,11 +800,23 @@ async def reveal_review_bridge(request: Request, bridge_id: str) -> dict[str, An
                 "IDENTITY_MUTATION",
                 "complete the blind TrainingRun before revealing strategy orders",
             )
-        config = json.loads(str(service.get_run(str(bridge["runId"]))["config_json"]))
-        market = tuple(config[key] for key in _REVIEW_MARKET_KEYS)
-        tracks = (await training.get_market_tracks(training_run_id))["tracks"]
-        if {tuple(track[key] for key in _REVIEW_MARKET_KEYS) for track in tracks} != {market}:
+        market, interval = _review_market(request, service.get_run(str(bridge["runId"])))
+        markets = await training.get_market_tracks(training_run_id)
+        primary = next((track for track in markets["tracks"] if track["stable_ordinal"] == 1), None)
+        if (
+            primary is None
+            or any(primary[key] != market[key] for key in _REVIEW_MARKET_KEYS)
+            or markets["launch_context"]["display_interval"] != interval
+        ):
             raise BacktestError("IDENTITY_MUTATION", "TrainingRun identity does not match bridge")
+        # Account history still includes orders and fills from removed tracks.
+        for record_type in ("ORDERS", "FILLS"):
+            page = {"record_type": record_type, "order_scope": "ALL", "cursor": None, "limit": 1}
+            total = await training.account_record_page(training_run_id, track_id=None, **page)
+            if total["total_count"]:
+                own = await training.account_record_page(training_run_id, track_id=primary["track_id"], **page)
+                if own["total_count"] != total["total_count"]:
+                    raise BacktestError("IDENTITY_MUTATION", "TrainingRun identity does not match bridge")
         human_results = await training.training_results(training_run_id, limit=2_000)
         if human_results.get("truncated"):
             raise BacktestError(
