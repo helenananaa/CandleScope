@@ -530,14 +530,15 @@ export function buildFillRenderEntries(
     const fillColor = perBar ? fallbackColor : firstPoint.color;
     if (!perBar && visibleFillColor(fillColor) === "transparent") continue;
 
-    // Area point styles split bands at the shared bar, without adding series per run.
-    const upperData = sharedPoints.map(({ first, second, color }) => ({
+    // The chart paints a segment with its left point's style. As in Pine, the bar ending a segment owns its color.
+    const upperData = sharedPoints.map(({ first, second, color }, index) => ({
       time: first.time,
       value: Math.max(first.value, second.value),
-      ...(perBar ? { topColor: color } : {}),
+      ...(perBar ? { topColor: sharedPoints[index + 1]?.color ?? color } : {}),
     }));
-    const lowerData = sharedPoints.map(({ first, second, color }) => {
-      const maskColor = color === "transparent" ? "transparent" : backgroundColor;
+    const lowerData = sharedPoints.map(({ first, second, color }, index) => {
+      const segmentColor = sharedPoints[index + 1]?.color ?? color;
+      const maskColor = segmentColor === "transparent" ? "transparent" : backgroundColor;
       return {
         time: first.time,
         value: Math.min(first.value, second.value),

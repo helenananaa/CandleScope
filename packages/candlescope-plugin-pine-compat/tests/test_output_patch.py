@@ -105,8 +105,17 @@ def assert_same(patched, full):
         assert full.meta["outputUpdate"]["schema"] == "render.update-range/1"
         assert full.meta["outputUpdate"]["mode"] == "snapshot"
     full = replace(full, meta={key: value for key, value in full.meta.items() if key != "outputUpdate"})
+    if patched.ok and patched.output.collections.fills:
+        # An explicit incremental clear is equivalent to an absent snapshot color.
+        collections = patched.output.collections
+        fills = tuple(
+            {**fill, "colorData": [point for point in fill["colorData"] if point["color"] != "transparent"]}
+            if "colorData" in fill else fill
+            for fill in collections.fills
+        )
+        patched = replace(patched, output=replace(patched.output, collections=replace(collections, fills=fills)))
     assert patched == full
-    # Byte-identical wire, key order included.
+    # Byte-identical wire after removing transport-only differences.
     assert json.dumps(patched.to_wire()) == json.dumps(full.to_wire())
 
 

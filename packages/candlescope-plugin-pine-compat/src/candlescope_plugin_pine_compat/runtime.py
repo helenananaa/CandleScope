@@ -709,7 +709,7 @@ def _infer_pane(source: str, render_hints: Mapping[str, Any] | None) -> str:
     overlay = False
     for token in tokens:
         if depth == 0 and token in {",", ")"}:
-            overlay = overlay or argument == ["overlay", "=", "true"]
+            overlay = overlay or argument[:3] == ["overlay", "=", "true"]
             if token == ")":
                 return "main" if overlay else "separate"
             argument.clear()
@@ -1384,26 +1384,39 @@ def _normalize_output(
             raise BridgeError("PINE_RUNTIME_OUTPUT_INVALID", f"Fill {item_id} colors must be an array")
         record_id = f"pine-fill-{item_id}"
         color_data = resume("fills", record_id, "colorData")
+        prior = earlier.get(("fills", record_id))
+        prior_colors = prior.get("colorData", []) if prior is not None else []
+        replaced_times = {
+            point["time"] for point in prior_colors[len(color_data):]
+            if point["color"] != "transparent"
+        }
         # The first fill color becomes the fallback for the rest of the fill.
-        fallback_color = color_data[0]["color"] if color_data else "rgba(59,130,246,0.12)"
+        default_color = "rgba(59,130,246,0.12)"
+        fallback_color = next((point["color"] for point in color_data if point["color"] != "transparent"), None)
         for value_index in range(start, len(color_values)):
             value = color_values[value_index]
             if value_index >= len(host_times) or not _visible_source_index(
                 value_index, len(host_times), settings["showLast"]
             ):
                 continue
-            color = "transparent" if value is None else _css_color(value, fallback_color)
-            if not color_data:
+            timestamp = host_times[value_index]
+            if value is None:
+                # Only a patch can clear a fill color sent for this bar.
+                if timestamp in replaced_times:
+                    color_data.append({"time": timestamp, "color": "transparent"})
+                continue
+            color = _css_color(value, fallback_color or default_color)
+            if fallback_color is None:
                 fallback_color = color
-            color_data.append({"time": host_times[value_index], "color": color})
-        if color_values and not color_data:
+            color_data.append({"time": timestamp, "color": color})
+        if color_values and fallback_color is None:
             continue
         fill = {
             "id": record_id,
             "plot1_id": endpoint_ids[0],
             "plot2_id": endpoint_ids[1],
             "title": settings["title"],
-            "color": fallback_color,
+            "color": fallback_color or default_color,
             "fillGaps": fill_gaps,
             "pane": settings["pane"],
         }
