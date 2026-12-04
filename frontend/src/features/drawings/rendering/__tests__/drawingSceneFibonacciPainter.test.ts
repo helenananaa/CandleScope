@@ -106,12 +106,10 @@ function fibonacciFixture(selected = true): {
       lineWidthCssPx: 2,
       selected,
       trendPointOffset: 0,
-      startPrice: 100,
-      endPrice: 200,
       levelLines: [
-        { color: "#f44336", level: 1, logicalPrice: 200, pointOffset: 2 },
-        { color: "#787b86", level: 0, logicalPrice: 100, pointOffset: 4 },
-        { color: "#4caf50", level: 0.5, logicalPrice: 150.125, pointOffset: 6 },
+        { color: "#f44336", labelText: "1 (200.00)", pointOffset: 2 },
+        { color: "#787b86", labelText: "0 (100.00)", pointOffset: 4 },
+        { color: "#4caf50", labelText: "0.5 (0.0000015000)", pointOffset: 6 },
       ],
     },
     pointOffset: 1,
@@ -178,7 +176,7 @@ for (const ratio of [1, 1.5, 2]) {
     assert.ok(findCall(calls, "fillStyle", ["#f44336"]), "second band uses lower band's color");
     assert.ok(findCall(calls, "font", [`${11 * ratio}px sans-serif`]));
     assert.ok(findCall(calls, "fillText", ["0 (100.00)", 14 * ratio, 18 * ratio]));
-    assert.ok(findCall(calls, "fillText", ["0.5 (150.13)", 14 * ratio, 48 * ratio]));
+    assert.ok(findCall(calls, "fillText", ["0.5 (0.0000015000)", 14 * ratio, 48 * ratio]));
     assert.ok(findCall(calls, "fillText", ["1 (200.00)", 14 * ratio, 78 * ratio]));
     assert.deepEqual(
       calls.filter((call) => call.name === "arc").map((call) => call.values),

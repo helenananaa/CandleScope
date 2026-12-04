@@ -6,6 +6,7 @@ import {
   createDynamicOverlayController,
   type DynamicAngleOverlayDecoration,
 } from "../dynamicOverlayController.js";
+import { dynamicDecorationsForSavedDrawingDraft } from "../dynamicDraftDecorations.js";
 import { buildDynamicPositionOverlayDecoration } from "../dynamicPositionOverlay.js";
 
 function fixture() {
@@ -243,7 +244,7 @@ test("dynamic overlay paints full axis lines, ellipse drafts, and extended rays"
   assert.equal(ellipses.length, 1);
   assert.deepEqual(ellipses[0]?.slice(0, 4), [30, 15, 20, 10]);
   assert.deepEqual(moves.at(-1), [10, 30]);
-  assert.equal((lines.at(-1)?.[0] ?? 0) > 100, true);
+  assert.deepEqual(lines.at(-1), [100, 30]);
 });
 
 test("dynamic line decorations paint labels", () => {
@@ -491,4 +492,53 @@ test("whole-stroke preview uses pane-local coordinates and preserves highlighter
   assert.equal(context.lineCap, "square");
   assert.equal(context.lineJoin, "bevel");
   controller.dispose();
+});
+
+test("Fibonacci draft uses the price scale for levels and skips unprojectable prices", () => {
+  const [draft] = dynamicDecorationsForSavedDrawingDraft({
+    id: "log-fib", type: "fibonacci", dataPoints: [{ time: 20, price: 10 }, { time: 180, price: 100 }],
+    levels: [
+      { level: 0.5, color: "#0af", enabled: true },
+      { level: -1, color: "#0af", enabled: true },
+    ],
+  }, point => point.price <= 0 ? null : { x: Number(point.time), y: Math.log10(point.price) * 70 });
+  assert.ok(draft?.type === "fibonacci");
+  assert.equal(draft.levels.length, 1);
+  assert.equal(draft.levels[0]?.line[0].y, Math.log10(55) * 70);
+});
+
+test("Fibonacci previews use chart price text or a drawing-precision fallback", () => {
+  for (const [price, chartText, expected] of [
+    [0.0000015, "0.0000015000", "0.0000015000"],
+    [0.0000015, undefined, "0.00000150"],
+    [150, undefined, "150.00"],
+  ] as const) {
+    const [draft] = dynamicDecorationsForSavedDrawingDraft({
+      id: "formatted-fib", type: "fibonacci", dataPoints: [{ time: 20, price }, { time: 180, price }],
+      levels: [{ level: 0.5, color: "#0af", enabled: true }],
+    }, (point, priceLevel) => ({
+      x: Number(point.time), y: point.price,
+      ...(priceLevel && chartText !== undefined ? { priceText: chartText } : {}),
+    }));
+    assert.ok(draft?.type === "fibonacci");
+    assert.equal(draft.levels[0]?.label?.text, `0.5 (${expected})`);
+  }
+});
+
+test("the drag preview clips distant rays and infinite lines in pane-local coordinates", () => {
+  const { canvas, moves, lines } = fixture();
+  const frames: Array<() => void> = [];
+  const controller = createDynamicOverlayController({
+    canvas,
+    getPlotRect: () => ({ x: 20, y: 10, width: 1000, height: 600, dpr: 1 }),
+    requestFrame(callback) { frames.push(callback); return callback; },
+    cancelFrame() {},
+  });
+  controller.render({ decorations: [
+    { type: "line", extension: "line-ray", from: { x: -2980, y: 310 }, to: { x: -2974, y: 310 }, color: "#fff", lineWidth: 2 },
+    { type: "line", extension: "line-infinite", from: { x: 21, y: -2984 }, to: { x: 20, y: -2990 }, color: "#fff", lineWidth: 2 },
+  ] });
+  frames.shift()?.();
+  assert.deepEqual(moves, [[0, 300], [600, 600]]);
+  assert.deepEqual(lines, [[1000, 300], [500, 0]]);
 });

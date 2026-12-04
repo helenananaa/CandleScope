@@ -1,3 +1,4 @@
+import { hasScheduledMarketClosures } from "../../features/market-data/klineSeriesIdentity.js";
 import type { ChartWorkspaceProps } from "../ChartWorkspace.js";
 import type { AppShellViewModelContext } from "../appShellContracts.js";
 import { isMarketMetricId } from "../../features/advanced-market-data/marketMetricSelectionTypes.js";
@@ -112,6 +113,7 @@ export function buildChartWorkspaceViewModel({
       advancedMarketData: advancedMarketView,
       chartProps: {
         seriesStore: marketView.seriesStore,
+        sessionBased: hasScheduledMarketClosures(sessionView),
         contractVolume: sessionView.volumeSemantics === "contract_count",
         symbol,
         drawingKeyBase: chartStorageKeyBase,

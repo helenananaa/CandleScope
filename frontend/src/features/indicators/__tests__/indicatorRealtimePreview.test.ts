@@ -268,3 +268,17 @@ test("an identical realtime value preserves line and data references", () => {
   assert.strictEqual(lines[0], volumeLine);
   assert.strictEqual(lines[0]?.data, volumeLine.data);
 });
+
+test("a forming value cannot turn a batched historical close correction into a tail-only paint", () => {
+  const options = { indicator, candleDownColor: "#down", candleUpColor: "#up" };
+  const afterClose = applyRealtimeIndicatorValuesToLines({
+    ...options, lines: [volumeLine], barTime: 100, values: { volume: 11 },
+  });
+  assert.equal(afterClose[0]?.renderUpdate, "full");
+  const forming = {
+    ...options, lines: afterClose, barTime: 200, values: { volume: 22 }, preserveFullUpdate: true,
+  };
+  const afterForming = applyRealtimeIndicatorValuesToLines(forming);
+  assert.deepEqual(afterForming[0]?.data.map(point => point.value), [11, 22]);
+  assert.equal(afterForming[0]?.renderUpdate, "full");
+});

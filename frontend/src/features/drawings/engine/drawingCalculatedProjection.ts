@@ -21,6 +21,7 @@ import type { CalculatedDrawingRenderEntity } from "../rendering/drawingRenderDe
  */
 export interface CalculatedProjectionContext {
   readonly seriesData: readonly unknown[];
+  readonly logarithmic?: boolean;
   /** Null means the frame could not project; the caller retries later. */
   project(points: readonly Readonly<{ time: number; price: number }>[]): Float64Array | null;
   formatPrice(price: number): string;
@@ -156,7 +157,8 @@ function projectFibExtension(entity: CalculatedDrawingRenderEntity, context: Cal
   const anchors = timedAnchors(entity);
   if (!anchors || anchors.length !== 3) return null;
   const [a, b, c] = anchors as [typeof anchors[0], typeof anchors[0], typeof anchors[0]];
-  const levels = fibExtensionLevels(a.price, b.price, c.price);
+  const levels = fibExtensionLevels(a.price, b.price, c.price)
+    .filter(({ price }) => !context.logarithmic || price > 0);
   const projected = context.project([a, b, c, ...levels.map((level) => ({ time: c.time, price: level.price }))]);
   if (!projected) return CALCULATED_PROJECTION_FAILED;
   const screenA = pointAt(projected, 0);

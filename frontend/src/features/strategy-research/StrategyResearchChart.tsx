@@ -1,3 +1,4 @@
+import { findLocalImportCalendar } from "../local-data/localTradingCalendars.js";
 import { formatIntervalLabel } from "../../utils/intervals.js";
 import { Button, InlineAlert } from "../../components/ui/index.js";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
@@ -225,6 +226,7 @@ function StrategyResearchChartPanes({
           interval: source.session.interval,
           datasetKey: source.datasetKey,
           drawingKeyBase: importedDrawingKeyBase(manifest),
+          sessionBased: findLocalImportCalendar(manifest.calendar_id) !== null,
           onCrosshairMove,
           ...researchChartAppearance(settings, resolvedTheme),
           timezone: settings.timezone ?? manifest.timezone,

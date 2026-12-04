@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { SeriesWindowStore } from "../../market-data/window/seriesWindowStore.js";
 import type { KlineBar } from "../../market-data/marketDataTypes.js";
 import { createKlineOrderFlowProjectionMemo } from "../klineOrderFlowProjection.js";
 
@@ -135,4 +136,26 @@ test("monthly CVD treats leap-month successors as contiguous and real month gaps
   });
   assert.deepEqual(cvdValues(gap), [3]);
   assert.match(gap[0]?.statusText || "", /1 处时间缺口/);
+});
+
+test("different stores with the same axis and revision rebuild both flow panes", () => {
+  const projection = createKlineOrderFlowProjectionMemo();
+  const a = new SeriesWindowStore({ seriesKey: "A", intervalSeconds: 60 });
+  const b = new SeriesWindowStore({ seriesKey: "B", intervalSeconds: 60 });
+  a.replace([bar(60, 2), bar(120, 3)]);
+  b.replace([bar(60, -4), bar(120, 1)]);
+  const project = (seriesStore: SeriesWindowStore) => {
+    const input = { seriesStore, bars: seriesStore.snapshot(), enabled: true,
+      forceFull: false, intervalSeconds: 60, structureRevision: 0 };
+    return projection.project(input);
+  };
+  project(a);
+  const panes = project(b);
+  const delta = panes.find(pane => pane.id === "trade-flow-delta");
+  assert.deepEqual(cvdValues(panes), [-4, -3]);
+  assert.deepEqual(delta?.lines[0]?.data.map(point => point.value), [-4, 1]);
+  b.applyTick(bar(120, 5));
+  const updated = project(b);
+  assert.deepEqual(cvdValues(updated), [-4, 1]);
+  assert.strictEqual(updated[0]?.lines[0]?.data[0], panes[0]?.lines[0]?.data[0]);
 });

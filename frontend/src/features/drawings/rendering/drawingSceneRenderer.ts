@@ -37,8 +37,6 @@ function drawLine(
   list: DrawingScreenDisplayList,
   horizontalPixelRatio: number,
   verticalPixelRatio: number,
-  bitmapWidth: number,
-  bitmapHeight: number,
 ): void {
   const spec = entity.renderSpec;
   if (!spec || spec.op !== "line") return;
@@ -55,19 +53,13 @@ function drawLine(
   let y1 = ay;
   let x2 = bx;
   let y2 = by;
-  if (spec.lineType !== "line-segment") {
-    const deltaX = bx - ax;
-    const deltaY = by - ay;
-    const length = Math.sqrt(deltaX * deltaX + deltaY * deltaY) || 1;
-    const unitX = deltaX / length;
-    const unitY = deltaY / length;
-    const extension = Math.sqrt(bitmapWidth * bitmapWidth + bitmapHeight * bitmapHeight) * 2;
-    x2 = ax + unitX * extension;
-    y2 = ay + unitY * extension;
-    if (spec.lineType === "line-infinite") {
-      x1 = ax - unitX * extension;
-      y1 = ay - unitY * extension;
-    }
+  const unbounded = spec.lineType !== "line-segment";
+  if (unbounded) {
+    const mainIndex = (entity.pointOffset + spec.mainPointOffset) * 2;
+    x1 = list.points[mainIndex]! * horizontalPixelRatio;
+    y1 = list.points[mainIndex + 1]! * verticalPixelRatio;
+    x2 = list.points[mainIndex + 2]! * horizontalPixelRatio;
+    y2 = list.points[mainIndex + 3]! * verticalPixelRatio;
   }
 
   // Geometry is computed in CSS px so the head keeps its size at any DPR.
@@ -84,7 +76,7 @@ function drawLine(
   }
 
   context.save();
-  context.lineCap = "round";
+  context.lineCap = unbounded ? "butt" : "round";
   context.lineJoin = "round";
   context.lineWidth = scaledWidth;
   context.strokeStyle = spec.strokeColor;
@@ -563,8 +555,6 @@ export class DrawingSceneRenderer implements PrimitivePaneRenderer {
               plan,
               horizontalPixelRatio,
               verticalPixelRatio,
-              scope.bitmapSize.width,
-              scope.bitmapSize.height,
             );
           } else if (op === "axis-line") {
             drawAxisLine(

@@ -67,6 +67,7 @@ interface FrameTask {
   callback: () => void;
   cellId: string;
   createdAt: number;
+  deferWhileHidden: boolean;
   key: string;
   lane: Extract<ChartWorkLane, "indicator-preview" | "candle-display">;
   sequence: number;
@@ -216,10 +217,11 @@ export class ChartWorkScheduler {
     lane: FrameTask["lane"],
     key: string,
     callback: () => void,
+    deferWhileHidden = lane === "candle-display",
   ): boolean {
     if (this.disposed) return false;
     const state = this.ensureCell(cellId);
-    if (lane !== "candle-display" && (state.diagnostics.tier === "hidden" || state.diagnostics.tier === "minimized")) {
+    if (!deferWhileHidden && (state.diagnostics.tier === "hidden" || state.diagnostics.tier === "minimized")) {
       state.diagnostics.dropped += 1;
       return false;
     }
@@ -229,6 +231,7 @@ export class ChartWorkScheduler {
       callback,
       cellId,
       createdAt: previous?.createdAt ?? this.now(),
+      deferWhileHidden,
       key,
       lane,
       sequence: previous?.sequence ?? this.nextSequence++,
@@ -248,7 +251,8 @@ export class ChartWorkScheduler {
       request: (callback) => {
         this.nextFrameHandle += 1;
         const handle = this.nextFrameHandle;
-        this.enqueueFrame(cellId, lane, `frame-${handle}`, callback);
+        // A frame handle must remain pending until it runs or is cancelled.
+        this.enqueueFrame(cellId, lane, `frame-${handle}`, callback, true);
         return handle;
       },
       cancel: (handle) => {
@@ -257,6 +261,7 @@ export class ChartWorkScheduler {
         if (!task) return;
         this.frameQueue.delete(taskKey);
         this.incrementPending(this.ensureCell(cellId), lane, -1);
+        this.reconcileFrame();
       },
     };
   }
@@ -399,7 +404,7 @@ export class ChartWorkScheduler {
     const state = this.cells.get(cellId);
     if (!state) return;
     for (const [key, task] of this.frameQueue) {
-      if (task.cellId !== cellId || (!all && task.lane === "candle-display")) continue;
+      if (task.cellId !== cellId || (!all && task.deferWhileHidden)) continue;
       this.frameQueue.delete(key);
       state.diagnostics.dropped += 1;
       this.incrementPending(state, task.lane, -1);
@@ -460,10 +465,6 @@ export class ChartWorkScheduler {
       this.frameQueue.delete(taskKey);
       const state = this.cells.get(task.cellId)!;
       this.incrementPending(state, task.lane, -1);
-      if (state.diagnostics.tier === "hidden" || state.diagnostics.tier === "minimized") {
-        state.diagnostics.dropped += 1;
-        continue;
-      }
       const waitMs = Math.max(0, this.now() - task.createdAt);
       task.callback();
       this.recordCommit(state, task.lane, waitMs);

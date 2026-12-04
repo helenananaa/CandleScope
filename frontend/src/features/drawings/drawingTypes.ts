@@ -728,7 +728,8 @@ export type ScreenToDrawingData = (
   options?: DrawingCoordinateOptions,
 ) => DrawingDataPoint | null;
 
-export type DrawingDataToScreen = (dataPoint: DrawingDataPoint) => ScreenPoint | null;
+export type DrawingDataToScreen = (dataPoint: DrawingDataPoint, priceLevel?: true) =>
+  (ScreenPoint & { priceText?: string }) | null;
 
 export interface ActiveDrawingMovePayload extends Record<string, unknown> {
   tool?: DrawingToolId | null;

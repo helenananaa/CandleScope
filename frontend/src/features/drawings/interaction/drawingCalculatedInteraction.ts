@@ -1,4 +1,5 @@
 import { CALCULATED_ANCHOR_COUNT, isCalculatedToolId, nextDrawingId } from "../drawingModel.js";
+import { formatDrawingLevelPrice } from "../drawingPositionPresentation.js";
 import { normalizeSavedDrawingItemStrict } from "../drawingPersistence.js";
 import type {
   CalculatedToolId,
@@ -116,8 +117,22 @@ export function calculatedDraftDecorations(
       const [pa, pb, pc] = saved.dataPoints as [DrawingDataPoint, DrawingDataPoint, DrawingDataPoint];
       const length = Math.max(48, Math.abs(b.x - a.x));
       for (const level of fibExtensionLevels(pa.price, pb.price, pc.price)) {
-        const point = typeof pc.time === "number" ? project(pc.time, level.price) : null;
-        if (finitePoint(point)) decorations.push(line({ x: c.x, y: point.y }, { x: c.x + length, y: point.y }, color, width, level.ratio === 0));
+        const point = dataToScreen({ ...pc, price: level.price }, true);
+        if (!finitePoint(point)) continue;
+        const end = { x: c.x + length, y: point.y };
+        decorations.push(Object.freeze({
+          type: "line",
+          from: { x: c.x, y: point.y },
+          to: end,
+          color,
+          lineWidth: width,
+          dashed: level.ratio === 0,
+          label: {
+            anchor: { x: end.x - 3, y: end.y - 3 },
+            align: "right" as const,
+            text: `${level.ratio} (${formatDrawingLevelPrice(level.price, point.priceText)})`,
+          },
+        }));
       }
       break;
     }

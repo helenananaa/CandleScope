@@ -41,7 +41,7 @@ export function projectStrokeForDrag(
         const y = point && adapter?.priceToCoordinate(point.price);
         return point && typeof y === "number" ? { x: point.x, y } : null;
       })
-    : saved.dataPoints.map(dataToScreen);
+    : saved.dataPoints.map(point => dataToScreen(point));
   if (points.length < 2 || points.some((p) => !p || !Number.isFinite(p.x) || !Number.isFinite(p.y))) return null;
   return points as ScreenPoint[];
 }
