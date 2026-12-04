@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from dataclasses import replace
 from pathlib import Path
 
@@ -16,7 +17,11 @@ from app.core.config import load_backtest_settings
 from app.market_dataset.snapshot import MarketEvent
 from app.replay.service import ReplayService
 from app.replay.storage import ReplaySQLiteStore
+from app.replay.training.commands import ReplayV2Command
 from app.replay.training.errors import TrainingRunError
+from app.replay.training.models import (
+    ReplayV2CommandType, TrainingCursor, TrainingRunMarketSelectionRequest,
+)
 from tests.fixtures.replay.fakes import FixtureIdentity, make_bar
 from tests.fixtures.replay.service_fakes import (
     INTERVAL_MS, START_MS, SessionIdFactory, replay_repository, replay_settings,
@@ -285,28 +290,37 @@ def test_review_bridge_stays_blind_until_bound_training_run_ends(
     service.shutdown()
 
 
-@pytest.mark.anyio
-@pytest.mark.parametrize("fail_binding", [False, True], ids=["opens-replay", "cleans-up"])
-async def test_review_bridge_route_binds_real_training_admission(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_binding: bool
-) -> None:
-    service = _service(tmp_path, bridge=True)
+_REVIEW_START = START_MS + 30 * INTERVAL_MS
+_REVIEW_END = _REVIEW_START + 10 * INTERVAL_MS
+_REVIEW_WINDOW = {"start_time_ms": _REVIEW_START, "end_time_ms": _REVIEW_END}
+
+
+def _completed_review_backtest(service: BacktestService, **market: str) -> str:
     revision = _revision(service)
-    start = START_MS + 30 * INTERVAL_MS
-    end = start + 10 * INTERVAL_MS
-    payload = {**_payload(str(revision["revision_id"])), "start_time_ms": start, "end_time_ms": end}
+    payload = {
+        **_payload(str(revision["revision_id"])), **_REVIEW_WINDOW,
+        "exchange": "binance", "market_type": "spot", "symbol": "BTCUSDT", "interval": "5m",
+        **market,
+    }
     service.smoke_strategy_revision(str(revision["revision_id"]), payload, now_ms=3)
     run = service.create_run(payload, idempotency_key="bridge-route", now_ms=4)
     run_id = str(run["run_id"])
     service.execute_bar_run(
         run_id,
-        events=tuple(replace(event, event_time_ms=start + event.event_time_ms) for event in _events()),
+        events=tuple(replace(event, event_time_ms=_REVIEW_START + event.event_time_ms) for event in _events()),
         provider=BuiltinRsiWilderLongShortProvider(),
         now_ms=5,
     )
+    return run_id
+
+
+@pytest.fixture
+async def review_bridge_api(tmp_path: Path, anyio_backend):
+    service = _service(tmp_path, bridge=True)
     repo = replay_repository()
-    repo.add_rows(FixtureIdentity("binance", "spot", "BTCUSDT"), "1m",
-                  [make_bar(START_MS + i * INTERVAL_MS) for i in range(64)])
+    for symbol in ("BTCUSDT", "ETHUSDT"):
+        repo.add_rows(FixtureIdentity("binance", "spot", symbol), "1m",
+                      [make_bar(START_MS + i * INTERVAL_MS) for i in range(64)])
     stamp = START_MS + 65 * INTERVAL_MS
     path = tmp_path / "replay.db"
     replay = ReplayService(
@@ -323,32 +337,131 @@ async def test_review_bridge_route_binds_real_training_admission(
         app.include_router(router, prefix="/api/v1")
         app.state.backtest_service = service
         app.state.replay_service = replay
-        attempted = []
-        if fail_binding:
-            def reject_binding(bridge_id, training_run_id):
-                attempted.append((bridge_id, training_run_id))
-                raise RuntimeError("review bridge TrainingRun binding is immutable")
-            monkeypatch.setattr(service.repository, "bind_review_bridge_training_run", reject_binding)
-
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            response = await client.post(f"/api/v1/backtests/runs/{run_id}/review-bridge",
-                                         json={"start_time_ms": start, "end_time_ms": end})
-        body = response.json()
-        if fail_binding:
-            assert response.status_code == 400 and body["error"]["code"] == "REPLAY_TRAINING_UNAVAILABLE"
-            [(bridge_id, training_run_id)] = attempted
-            assert service.repository.get_review_bridge(bridge_id) is None
-            with pytest.raises(TrainingRunError, match="does not exist"):
-                await replay.training.get_run(training_run_id)
-        else:
-            assert response.status_code == 200, body
-            training_run_id = body["trainingRun"]["run_id"]
-            assert body["trainingRunId"] == training_run_id
-            assert body["trainingRun"] == await replay.training.get_run(training_run_id)
-            assert body["trainingRun"]["state"] == "AWAITING_MARKET"
-            stored = service.get_review_bridge(body["bridgeId"])
-            assert stored["trainingRunId"] == training_run_id
-            assert stored["state"] == "BLINDED" and stored["strategyProjection"] is None
+            yield service, replay, client
     finally:
         await replay.shutdown(step_timeout=1.0)
         service.shutdown()
+
+
+@pytest.mark.anyio
+async def test_review_bridge_route_binds_backtest_market(review_bridge_api) -> None:
+    service, replay, client = review_bridge_api
+    run_id = _completed_review_backtest(service)
+    response = await client.post(f"/api/v1/backtests/runs/{run_id}/review-bridge", json=_REVIEW_WINDOW)
+    body = response.json()
+    assert response.status_code == 200, body
+    training_run = body["trainingRun"]
+    training_run_id = training_run["run_id"]
+    assert training_run["state"] == "PAUSED"
+    assert training_run == await replay.training.get_run(training_run_id)
+    tracks = await replay.training.get_market_tracks(training_run_id)
+    [track] = tracks["tracks"]
+    assert (track["exchange"], track["market_type"], track["symbol"]) == ("binance", "spot", "BTCUSDT")
+    assert tracks["viewer_state"]["display_interval"] == "5m"
+    assert body["trainingRunId"] == training_run_id
+    stored = service.get_review_bridge(body["bridgeId"])
+    assert stored["trainingRunId"] == training_run_id
+    assert stored["state"] == "BLINDED" and stored["strategyProjection"] is None
+
+
+@pytest.mark.anyio
+async def test_review_bridge_reveal_refuses_mismatched_market(review_bridge_api) -> None:
+    service, replay, client = review_bridge_api
+    run_id = _completed_review_backtest(service)
+    created = await client.post(f"/api/v1/backtests/runs/{run_id}/review-bridge", json=_REVIEW_WINDOW)
+    assert created.status_code == 200, created.text
+    setup = await replay.training.store.get_run_setup(created.json()["trainingRunId"], require_awaiting_market=False)
+    legacy = await replay.training.create_empty_run(setup)
+    training_run_id = legacy["run"]["run_id"]
+    catalog = await replay.training.market_catalog(training_run_id)
+    selected = await replay.training.select_initial_market(training_run_id, TrainingRunMarketSelectionRequest(
+        catalog_epoch=catalog["catalog_epoch"], exchange="binance", market_type="spot", symbol="ETHUSDT",
+        base_interval="1m", display_interval="5m",
+    ))
+    session_id = selected["run"]["adapter_session_id"]
+    for command, payload in (
+        (ReplayV2CommandType.ACQUIRE_CONTROLLER, {"takeover": False}),
+        (ReplayV2CommandType.END, {"open_order_disposition": "expire", "position_disposition": "keep"}),
+    ):
+        snapshot = (await replay.get_session(session_id))["snapshot"]
+        await replay.training.command(training_run_id, ReplayV2Command(
+            protocol="replay.v3", run_id=training_run_id, command_id=command.value,
+            client_instance_id="review-test", expected_revision=snapshot["revision"],
+            expected_cursor=TrainingCursor(
+                virtual_time_ms=snapshot["cursor"]["virtual_time_ms"],
+                source_sequence=snapshot["cursor"]["source_sequence"], revision=snapshot["revision"],
+            ),
+            type=command, payload=payload,
+        ))
+    assert (await replay.training.get_run(training_run_id))["state"] == "ENDED"
+    bridge_id = service.create_review_bridge(run_id, _REVIEW_WINDOW)["bridgeId"]
+    service.bind_review_bridge_training_run(bridge_id, training_run_id)
+    response = await client.post(f"/api/v1/backtests/review-bridges/{bridge_id}/reveal")
+    assert response.status_code == 400 and response.json()["error"]["code"] == "IDENTITY_MUTATION"
+    stored = service.get_review_bridge(bridge_id)
+    assert stored["state"] == "BLINDED" and stored["comparison"] is None
+
+
+@pytest.mark.anyio
+async def test_review_bridge_route_refuses_imported_dataset_without_artifacts(review_bridge_api) -> None:
+    service, replay, client = review_bridge_api
+    run_id = _completed_review_backtest(service, exchange="local", dataset_id="imported-btc")
+    response = await client.post(f"/api/v1/backtests/runs/{run_id}/review-bridge", json=_REVIEW_WINDOW)
+    assert response.status_code == 400 and response.json()["error"]["code"] == "REPLAY_TRAINING_UNAVAILABLE"
+    assert (await replay.training.list_runs(
+        limit=10, cursor=None, state=None, source_kind=None, compatibility=None,
+    ))["items"] == []
+    assert service.repository.connection.execute("SELECT COUNT(*) FROM backtest_review_bridges").fetchone()[0] == 0
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failed_cleanup", ["none", "bridge", "training", "both"])
+async def test_review_bridge_route_cleans_up_binding_failure(
+    review_bridge_api, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, failed_cleanup: str,
+) -> None:
+    service, replay, client = review_bridge_api
+    run_id = _completed_review_backtest(service)
+    attempted = []
+    cleanup_attempts = []
+    delete_bridge = service.repository.delete_review_bridge
+    delete_training = replay.training.delete_run
+    bridge_error = sqlite3.OperationalError("bridge database is locked")
+    training_error = TrainingRunError("TRAINING_RUN_BUSY", "training archive is busy")
+
+    def reject_binding(bridge_id, training_run_id):
+        attempted.append((bridge_id, training_run_id))
+        raise RuntimeError("review bridge TrainingRun binding is immutable")
+
+    def cleanup_bridge(bridge_id):
+        cleanup_attempts.append(("bridge", bridge_id))
+        if failed_cleanup in {"bridge", "both"}:
+            raise bridge_error
+        delete_bridge(bridge_id)
+
+    async def cleanup_training(training_run_id):
+        cleanup_attempts.append(("training", training_run_id))
+        if failed_cleanup in {"training", "both"}:
+            raise training_error
+        await delete_training(training_run_id)
+
+    monkeypatch.setattr(service.repository, "bind_review_bridge_training_run", reject_binding)
+    monkeypatch.setattr(service.repository, "delete_review_bridge", cleanup_bridge)
+    monkeypatch.setattr(replay.training, "delete_run", cleanup_training)
+    response = await client.post(f"/api/v1/backtests/runs/{run_id}/review-bridge", json=_REVIEW_WINDOW)
+    assert response.status_code == 400
+    assert response.json()["error"] == {
+        "code": "REPLAY_TRAINING_UNAVAILABLE", "message": "TrainingRun creation failed: RuntimeError", "details": {},
+    }
+    [(bridge_id, training_run_id)] = attempted
+    assert cleanup_attempts == [("bridge", bridge_id), ("training", training_run_id)]
+    logged_errors = [record.exc_info[1] for record in caplog.records if record.exc_info]
+    if failed_cleanup in {"bridge", "both"}:
+        assert bridge_error in logged_errors
+    else:
+        assert service.repository.get_review_bridge(bridge_id) is None
+    if failed_cleanup in {"training", "both"}:
+        assert training_error in logged_errors
+    else:
+        with pytest.raises(TrainingRunError, match="does not exist"):
+            await replay.training.get_run(training_run_id)

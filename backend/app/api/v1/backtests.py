@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
 from app.backtest.request_contracts import (
     RunCreateRequest,
@@ -48,6 +49,7 @@ from .external_providers import router as external_provider_router
 from .continuous_strategies import router as continuous_router
 
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/backtests", tags=["backtests"])
 router.include_router(native_router)
 router.include_router(external_router)
@@ -640,6 +642,9 @@ async def derive_run(
         return _error(exc)
 
 
+_REVIEW_MARKET_KEYS = ("exchange", "market_type", "symbol")
+
+
 @router.post("/runs/{run_id}/review-bridge")
 async def create_review_bridge(
     request: Request, run_id: str, payload: ReviewBridgeRequest
@@ -658,8 +663,16 @@ async def create_review_bridge(
             )
         training_run_id = None
         try:
-            from app.replay.training.models import TrainingRunSetupRequest
+            from app.replay.training.models import (
+                ReplayLaunchContext,
+                TrainingRunMarketSelectionRequest,
+                TrainingRunSetupRequest,
+            )
 
+            config = json.loads(str(service.get_run(run_id)["config_json"]))
+            market = {key: config[key] for key in _REVIEW_MARKET_KEYS}
+            market_identity = (market["exchange"], market["market_type"], market["symbol"])
+            launch_context = ReplayLaunchContext.direct_hub(**market, display_interval=config["interval"])
             window_ms = payload.end_time_ms - payload.start_time_ms
             setup = TrainingRunSetupRequest.from_dict(
                 {
@@ -692,17 +705,40 @@ async def create_review_bridge(
                     "funding_interval_ms": None,
                     "allow_rule_changes": False,
                     "allowed_mutations": [],
-                    "market_selection_hint": None,
+                    "market_selection_hint": launch_context.to_dict(),
                 }
             )
-            admission = await training.create_empty_run(setup)
-            training_run = admission["run"]
-            training_run_id = training_run["run_id"]
+            admission = await training.create_empty_run(setup, _market_identity=market_identity)
+            training_run_id = admission["run"]["run_id"]
+            catalog = await training.market_catalog(training_run_id)
+            entry = next(
+                (entry for entry in catalog["entries"]
+                 if all(entry["identity"][key] == market[key] for key in _REVIEW_MARKET_KEYS)),
+                None,
+            )
+            if entry is None:
+                raise LookupError(market_identity)
+            selected = await training.select_initial_market(
+                training_run_id,
+                TrainingRunMarketSelectionRequest(
+                    catalog_epoch=catalog["catalog_epoch"],
+                    **market,
+                    base_interval=entry["selected_base_interval"],
+                    display_interval=launch_context.display_interval,
+                ),
+            )
+            training_run = selected["run"]
             bound = service.bind_review_bridge_training_run(bridge_id, training_run_id)
         except Exception as exc:
-            service.repository.delete_review_bridge(bridge_id)
+            try:
+                service.repository.delete_review_bridge(bridge_id)
+            except Exception:
+                logger.exception("Failed to delete blind review bridge %s", bridge_id)
             if training_run_id is not None:
-                await training.delete_run(training_run_id)
+                try:
+                    await training.delete_run(training_run_id)
+                except Exception:
+                    logger.exception("Failed to delete blind review TrainingRun %s", training_run_id)
             raise BacktestError(
                 "REPLAY_TRAINING_UNAVAILABLE",
                 f"TrainingRun creation failed: {type(exc).__name__}",
@@ -741,6 +777,11 @@ async def reveal_review_bridge(request: Request, bridge_id: str) -> dict[str, An
                 "IDENTITY_MUTATION",
                 "complete the blind TrainingRun before revealing strategy orders",
             )
+        config = json.loads(str(service.get_run(str(bridge["runId"]))["config_json"]))
+        market = tuple(config[key] for key in _REVIEW_MARKET_KEYS)
+        tracks = (await training.get_market_tracks(training_run_id))["tracks"]
+        if {tuple(track[key] for key in _REVIEW_MARKET_KEYS) for track in tracks} != {market}:
+            raise BacktestError("IDENTITY_MUTATION", "TrainingRun identity does not match bridge")
         human_results = await training.training_results(training_run_id, limit=2_000)
         if human_results.get("truncated"):
             raise BacktestError(
