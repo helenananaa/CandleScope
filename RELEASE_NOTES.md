@@ -19,16 +19,16 @@ This release brings stocks and other markets that close into replay, practice ac
 **A-share research on imported data**
 
 - When you import daily A-share data, you can choose the Shanghai exchange calendar. Holidays are then not gaps, and a missing trading day counts as a suspension: backtests run across it, nothing fills on suspended days, and the result (including Pine reports) lists the suspensions.
-- Python strategy and external model backtests on such data can use A-share rules: board lots (100 shares on the main board and ChiNext, at least 200 on STAR), a minimum commission of 5 yuan per order, stamp duty on sales at the rate of the trade date, and T+1. Results are in CNY. Pine backtests use the calendar and suspensions but not these rules.
+- Python strategy and external model backtests on such data can use A-share rules: board lots (100 shares on the main board and ChiNext, at least 200 on STAR), commission with a minimum of 5 yuan per order (when the commission rate is above zero), stamp duty at the rate of the trade date (charged on both sides before 2008-09-19, on sales only since), and T+1. Results are in CNY. Pine backtests use the calendar and suspensions but not these rules.
 - Weekly and monthly bars on the trading calendar.
 - **Parquet batch import** (desktop): pick a folder of Parquet files and import many stocks at once, one dataset per stock.
 - Event CSV files can hold many stocks: map a symbol column and only the current stock's rows are imported. Plain dates such as `2024-01-02` are accepted.
-- Bar backtests are limited to 200,000 bars instead of 365 days, so a whole daily history fits in one run. Trade, order book and fixed-funding backtests keep the 365-day limit.
+- Bar backtests are limited to 200,000 bars instead of 365 days, so a whole daily history fits in one run. Trade, order book, fixed-funding and historical contract data backtests keep the 365-day limit.
 
 **Strategies and external models**
 
-- Chart strategies keep following live bars. After each bar close, a Pine strategy runs only the new bars instead of the whole history, unless it uses `request.security()`, `barstate.islast`, `last_bar_index`, `timenow` or `calc_bars_count`.
-- Forward runs follow any whole-minute interval of their chart, such as 5m, 1h or 1d (before, only 1m), and can run Pine strategies that place orders at bar close. A Pine strategy in the chart's strategy list has a **Forward tracking** button. Forward runs still need a market that trades around the clock with a live feed, so they are not available for stocks.
+- Chart strategies keep following live bars. After each bar close, a Pine strategy runs only the new bars when it can, instead of the whole history. Scripts that read other markets or the last bar (`request.security()`, `barstate.islast`, `last_bar_index`, `timenow`), and runs with Bar Magnifier, still run the whole history.
+- Forward runs follow any whole-minute interval of their chart, such as 5m, 1h or 1d (before, only 1m), and can run Pine strategies that place orders at bar close. A Pine strategy in the chart's strategy list has a **Forward tracking** button. Forward runs still need a market that trades around the clock with a live feed (spot, or Binance USD-M futures), so they are not available for stocks; a Pine forward run can't use `request.*` data or `strategy.risk` rules.
 - **Settings → AI MCP → External model connections** turns on connections from a model program on this computer. The program connects with a private connection file and sends trading decisions to a strategy run; CandleScope keeps control of data, orders and accounts. It is off by default and takes effect after you quit CandleScope and open it again. The `BACKTEST_EXTERNAL_PROVIDER_ENABLED` environment variable still wins if it is set.
 - External models can also run as forward runs. When the model can't be called, because connections are off or the model program hasn't connected yet, the run shows as paused with the reason and continues from where it stopped once the model connects.
 - External model results show a signal trace (each change of position, with its reason), readable errors, buy and sell dates, and the trade centred on the chart when you click it. The quick check before a run reads the history the model declares instead of only 7 days.
@@ -100,12 +100,12 @@ This release brings stocks and other markets that close into replay, practice ac
 
 1.0.1 still opens a data folder that 1.1.0 has opened. It doesn't know about what 1.1.0 adds, so things you make with new features, such as stock orders in a practice account, A-share rule backtests or Pine forward runs, may be missing or look wrong in 1.0.1. It also still has the bugs fixed above, including the startup cleanup that can delete stored bars.
 
-Before you start 1.0.1, quit CandleScope and copy the whole data folder somewhere safe: `~/Library/Application Support/CandleScope Replay/data` on macOS, or `%APPDATA%\CandleScope Replay\data` on Windows. To return to 1.1.0 with your data as it was, put that copy back.
+Before you start 1.0.1, quit CandleScope and copy the whole profile folder somewhere safe: `~/Library/Application Support/CandleScope Replay` on macOS, or `%APPDATA%\CandleScope Replay` on Windows. It holds the data folder, strategy drafts and chart workspaces. To return to 1.1.0 with your work as it was, put that copy back.
 
 Only the practice account database changes format. To put it back as it was before 1.1.0 first opened it:
 
 1. Quit CandleScope.
-2. Open the data folder.
+2. Open the `data` folder inside the profile folder.
 3. Move `trading-accounts.sqlite3` and any `trading-accounts.sqlite3-wal` and `trading-accounts.sqlite3-shm` files into another folder, and keep them. Then rename the `trading-accounts.sqlite3.pre-trading-accounts-v…-to-v5.sqlite` copy to `trading-accounts.sqlite3`. If there are several, use the oldest. The app never replaces a copy, so a later upgrade does not refresh it.
 4. Start 1.0.1.
 
