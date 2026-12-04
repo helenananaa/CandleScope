@@ -686,6 +686,10 @@ export const continuousHindi: Record<keyof typeof continuousEnglish, string> = {
   "continuous.side": "पक्ष",
   "continuous.quantity": "मात्रा",
   "continuous.price": "कीमत",
+  "continuous.waitingOff": "{reason} यह रन प्रतीक्षा में है। इन्हें चालू करके CandleScope फिर से शुरू करें; मॉडल प्रोग्राम के जुड़ते ही रन अपने आप जारी रहेगा।",
+  "continuous.waitingModel": "यह रन मॉडल प्रोग्राम के जुड़ने की प्रतीक्षा कर रहा है। इसके बाद यह अपने आप जारी रहेगा।",
+  "continuous.waitingSlot": "यह रन प्रतीक्षा में है: एक साथ चलने वाले फ़ॉरवर्ड रन की सीमा पूरी हो गई है। कोई दूसरा रन रुकने पर यह अपने आप जारी रहेगा।",
+  "continuous.connectionRevoked": "मॉडल का कनेक्शन रद्द कर दिया गया, इसलिए यह रन रद्द हो गया।",
   "continuous.phase": "रन स्थिति: {phase}",
   "continuous.pending": "बनाने का एक सहेजा गया अनुरोध लंबित है। दूसरा रन आरंभ करने से पहले उसे बहाल करें।",
 };

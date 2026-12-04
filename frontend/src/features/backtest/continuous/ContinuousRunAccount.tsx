@@ -5,6 +5,7 @@ import type { ContinuousObservation, ContinuousStrategyDataManager } from "../..
 import { sameCommit } from "./continuousView.js";
 import { repairProgress } from "./continuousRepairView.js";
 import ContinuousAccountView from "./ContinuousAccountView.js";
+import { forwardRunNotice } from "./forwardRunNotice.js";
 import { readContinuousAccountRows } from "./continuousAccountRows.js";
 
 const phases = { REQUESTED: "repair.preparing", PREPARING: "repair.preparing", READY: "repair.ready",
@@ -20,7 +21,9 @@ function utc(value: number): string {
  * repair in progress. It has no execution, source, editor or chart commands; the saved-accounts
  * reader and the accounts page (beside practice accounts, ADR-BACKTEST-015 P6e) both show it.
  */
-export default function ContinuousRunAccount({ manager, runId }: { manager: ContinuousStrategyDataManager; runId: string }) {
+export default function ContinuousRunAccount({ manager, runId, onPhase }: {
+  manager: ContinuousStrategyDataManager; runId: string; onPhase?: (runId: string, phase: string) => void;
+}) {
   useLocale();
   const [observation, setObservation] = useState<(ContinuousObservation & { rows: ReturnType<typeof readContinuousAccountRows> }) | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -32,6 +35,10 @@ export default function ContinuousRunAccount({ manager, runId }: { manager: Cont
   const view = observation?.result?.identity.id === runId ? observation.result : null;
   const repair = observation?.repair?.run_id === runId ? observation.repair : null;
   const progress = repair ? repairProgress(repair) : null;
+  const phase = view?.run.phase;
+  // A list that names the run's state keeps to the state shown here.
+  useEffect(() => { if (phase) onPhase?.(runId, phase); }, [onPhase, phase, runId]);
+  const notice = forwardRunNotice(view?.run);
   const repairStatus = repair?.phase === "COMMITTED" && view?.stale
     ? sameCommit(repair.base_identity, view.identity) ? "repair.updatingView" : "repair.revisedAgain"
     : repair ? phases[repair.phase] : "repair.preparing";
@@ -41,6 +48,7 @@ export default function ContinuousRunAccount({ manager, runId }: { manager: Cont
     {observation && <p role="status">{t(connections[observation.connection])}</p>}
     {view && observation && <>
       <p>{t("reader.identity", { id: view.identity.id })} · {t("continuous.phase", { phase: view.run.phase })}</p>
+      {notice && <p role="status" data-forward-run-notice>{notice}</p>}
       {!observation.initialReady && <p role="status">{t("reader.partial")}</p>}
       {view.stale && <p role="alert">{t("continuous.stale")}</p>}
       {repair && <section className="continuous-repair" aria-label={t("repair.title")} data-continuous-repair-phase={repair.phase}>

@@ -686,6 +686,10 @@ export const continuousIndonesian: Record<keyof typeof continuousEnglish, string
   "continuous.side": "Sisi",
   "continuous.quantity": "Kuantitas",
   "continuous.price": "Harga",
+  "continuous.waitingOff": "{reason} Run ini sedang menunggu. Nyalakan, lalu mulai ulang CandleScope; run berlanjut sendiri setelah program modelnya terhubung.",
+  "continuous.waitingModel": "Run ini sedang menunggu program modelnya terhubung. Setelah itu run berlanjut sendiri.",
+  "continuous.waitingSlot": "Run ini sedang menunggu: batas run forward yang berjalan bersamaan sudah tercapai. Run berlanjut sendiri saat run lain berhenti.",
+  "continuous.connectionRevoked": "Koneksi model dicabut, jadi run ini dibatalkan.",
   "continuous.phase": "Status run: {phase}",
   "continuous.pending": "Ada permintaan pembuatan tersimpan yang tertunda. Pulihkan sebelum menginisialisasi run lain.",
 };

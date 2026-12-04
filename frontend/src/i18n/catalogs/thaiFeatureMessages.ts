@@ -686,6 +686,10 @@ export const continuousThai: Record<keyof typeof continuousEnglish, string> = {
   "continuous.side": "ฝั่ง",
   "continuous.quantity": "จำนวน",
   "continuous.price": "ราคา",
+  "continuous.waitingOff": "{reason} การรันนี้กำลังรอ เปิดการเชื่อมต่อแล้วเริ่ม CandleScope ใหม่ การรันจะทำต่อเองเมื่อโปรแกรมโมเดลเชื่อมต่อ",
+  "continuous.waitingModel": "การรันนี้กำลังรอให้โปรแกรมโมเดลเชื่อมต่อ จากนั้นจะทำต่อเอง",
+  "continuous.waitingSlot": "การรันนี้กำลังรอ: จำนวนการรันไปข้างหน้าพร้อมกันถึงขีดจำกัดแล้ว จะทำต่อเองเมื่อการรันอื่นหยุด",
+  "continuous.connectionRevoked": "การเชื่อมต่อของโมเดลถูกเพิกถอน การรันนี้จึงถูกยกเลิก",
   "continuous.phase": "สถานะการรัน: {phase}",
   "continuous.pending": "มีคำขอสร้างที่บันทึกไว้รอดำเนินการ กู้คืนคำขอก่อนเริ่มการรันอื่น",
 };

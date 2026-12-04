@@ -18,6 +18,7 @@ import ContinuousParameterEditor from "./ContinuousParameterEditor.js";
 import ContinuousAutoRepairSetting from "./ContinuousAutoRepairSetting.js";
 import ContinuousRepairPanel from "./ContinuousRepairPanel.js";
 import ContinuousAccountView from "./ContinuousAccountView.js";
+import { forwardRunNotice } from "./forwardRunNotice.js";
 import { forwardBarOpenMs, forwardIntervalMs, MINUTE_MS } from "./forwardInterval.js";
 import { forwardSupport, pineForwardInputs } from "./forwardPine.js";
 import { readContinuousAccountRows } from "./continuousAccountRows.js";
@@ -296,6 +297,7 @@ export default function ContinuousStrategyPanel(props: ContinuousStrategyPanelPr
   }
   const phase = view?.run.phase ?? observed?.phase;
   const failure = object(view?.run.error ?? observed?.error);
+  const notice = forwardRunNotice({ phase, error: failure });
   return <div className="continuous-strategy" data-continuous-strategy>
     <p>{t("continuous.hint")}</p><p>{t("continuous.scopeHint")}</p><p>{t("continuous.support")}</p>
     {savedRuns.length > 0 && <label>{t("continuous.savedRuns")}<select disabled={busy || storageFailed} value={reference?.requestKey ?? ""} onChange={(event) => {
@@ -348,7 +350,8 @@ export default function ContinuousStrategyPanel(props: ContinuousStrategyPanelPr
     </div>}
     {error && <p role="alert">{error}</p>}
     {state.error && <p role="alert">{state.error.message}</p>}
-    {typeof failure.message === "string" && <p role="alert">{failure.message}</p>}
+    {notice ? <p role="status" data-forward-run-notice>{notice}</p>
+      : typeof failure.message === "string" && <p role="alert">{failure.message}</p>}
     {reference?.runId && <p role="status">{t(connectionMessages[state.connection])} · {t("continuous.phase", { phase: phase ?? "…" })}</p>}
     {reference?.runId && !state.initialReady && <p role="status">{t("continuous.initializing")}</p>}
     {(view?.stale || phase === "REPAIR_REQUIRED") && <p role="alert">{t("continuous.stale")}</p>}

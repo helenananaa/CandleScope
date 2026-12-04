@@ -686,6 +686,10 @@ export const continuousCzech: Record<keyof typeof continuousEnglish, string> = {
   "continuous.side": "Strana",
   "continuous.quantity": "Množství",
   "continuous.price": "Cena",
+  "continuous.waitingOff": "{reason} Tento běh čeká. Zapněte je a restartujte CandleScope; běh bude pokračovat sám, jakmile se program s modelem připojí.",
+  "continuous.waitingModel": "Tento běh čeká, až se program s modelem připojí. Potom bude sám pokračovat.",
+  "continuous.waitingSlot": "Tento běh čeká: byl dosažen limit současně spuštěných dopředných běhů. Bude sám pokračovat, až se jiný zastaví.",
+  "continuous.connectionRevoked": "Připojení modelu bylo odvoláno, proto byl tento běh zrušen.",
   "continuous.phase": "Stav běhu: {phase}",
   "continuous.pending": "Uložený požadavek na vytvoření čeká. Obnovte jej, než inicializujete další běh.",
 };

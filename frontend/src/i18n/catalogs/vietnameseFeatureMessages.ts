@@ -686,6 +686,10 @@ export const continuousVietnamese: Record<keyof typeof continuousEnglish, string
   "continuous.side": "Chiều",
   "continuous.quantity": "Số lượng",
   "continuous.price": "Giá",
+  "continuous.waitingOff": "{reason} Lần chạy này đang chờ. Hãy bật kết nối rồi khởi động lại CandleScope; lần chạy sẽ tự tiếp tục khi chương trình mô hình kết nối.",
+  "continuous.waitingModel": "Lần chạy này đang chờ chương trình mô hình kết nối. Sau đó nó sẽ tự tiếp tục.",
+  "continuous.waitingSlot": "Lần chạy này đang chờ: đã đạt giới hạn số lần chạy tiến cùng lúc. Nó sẽ tự tiếp tục khi một lần chạy khác dừng.",
+  "continuous.connectionRevoked": "Kết nối của mô hình đã bị thu hồi nên lần chạy này đã bị hủy.",
   "continuous.phase": "Trạng thái lần chạy: {phase}",
   "continuous.pending": "Một yêu cầu tạo đã lưu đang chờ. Khôi phục nó trước khi khởi tạo lần chạy khác.",
 };

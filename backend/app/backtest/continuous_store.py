@@ -17,6 +17,7 @@ from collections.abc import Mapping
 
 from app.core.committed_updates import committed_updates_for
 from app.core.pre_migration_copy import keep_pre_migration_copy
+from .continuous_waits import WAITING_CODES, waiting_error
 from .errors import BacktestError
 
 SCHEMA = 5
@@ -306,13 +307,18 @@ class ContinuousStrategyStore:
         return listed
 
     def restore_candidates(self):
-        """One SQLite read for active runs and the committed-before-start window."""
+        """One SQLite read for active runs, the committed-before-start window and waiting runs.
+
+        Waiting runs come last: they take only the slots that running ones leave.
+        """
         with self.lock:
             if self.closed:raise fail("CONTINUOUS_STORE_CLOSED","Continuous strategy store is closed")
             columns=",".join("r."+name for name in SUMMARY_COLUMNS.split(","))
+            waiting="(r.phase='PAUSED' AND json_extract(r.error_json,'$.code') IN ("+",".join("?"*len(WAITING_CODES))+"))"
             return [_summary(row) for row in self.db.execute("SELECT "+columns+" FROM runs r WHERE "
-                "r.phase IN ('CATCHING_UP','LIVE') OR (r.phase='PAUSED' AND r.generation=1 AND r.revision=1 AND "
-                "EXISTS(SELECT 1 FROM creation_requests c WHERE c.run_id=r.id AND c.phase='COMMITTED')) ORDER BY r.id")]
+                "r.phase IN ('CATCHING_UP','LIVE') OR "+waiting+" OR (r.phase='PAUSED' AND r.generation=1 AND r.revision=1 AND "
+                "EXISTS(SELECT 1 FROM creation_requests c WHERE c.run_id=r.id AND c.phase='COMMITTED')) "
+                "ORDER BY COALESCE("+waiting+",0),r.id",WAITING_CODES*2)]
 
     def find_created(self, run_id, *, definition, mode, data_revision, event_time_ms, creation_request=None):
         """Resolve an uncertain create before preparing/executing a provider."""
@@ -433,6 +439,20 @@ class ContinuousStrategyStore:
             if row["phase"] not in {"CATCHING_UP","LIVE"}:
                 raise fail("CONTINUOUS_NOT_READY", "Execution cannot defer a stopped or repair-required run")
             self.db.execute("UPDATE runs SET revision=revision+1,phase='CATCHING_UP',error_json=?,updated_at_ms=? WHERE id=?",
+                            (error_json,int(time.time()*1000),run_id))
+        self.updates.notify(run_id)
+        return self.summary(run_id)
+
+    def wait(self, run_id, *, generation, revision, code, retry_failed=False):
+        """Pause with the reason the run continues from by itself (``continuous_waits``)."""
+        error_json = _wire(waiting_error(code),4096)
+        with self._transaction():
+            row = self._expected(run_id,generation,revision)
+            if row["phase"] not in {"PAUSED","CATCHING_UP","LIVE"} and not (retry_failed is True and row["phase"]=="FAILED"):
+                raise fail("CONTINUOUS_NOT_READY","Repair, failure or cancellation requires explicit resolution")
+            if (row["phase"],row["error_json"]) == ("PAUSED",error_json):
+                return _summary(row)
+            self.db.execute("UPDATE runs SET revision=revision+1,phase='PAUSED',error_json=?,updated_at_ms=? WHERE id=?",
                             (error_json,int(time.time()*1000),run_id))
         self.updates.notify(run_id)
         return self.summary(run_id)

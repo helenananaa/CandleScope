@@ -686,6 +686,10 @@ export const continuousMalay: Record<keyof typeof continuousEnglish, string> = {
   "continuous.side": "Sisi",
   "continuous.quantity": "Kuantiti",
   "continuous.price": "Harga",
+  "continuous.waitingOff": "{reason} Larian ini sedang menunggu. Hidupkannya, kemudian mulakan semula CandleScope; larian bersambung sendiri apabila program modelnya bersambung.",
+  "continuous.waitingModel": "Larian ini sedang menunggu program modelnya bersambung. Selepas itu larian bersambung sendiri.",
+  "continuous.waitingSlot": "Larian ini sedang menunggu: had larian hadapan serentak telah dicapai. Larian bersambung sendiri apabila larian lain berhenti.",
+  "continuous.connectionRevoked": "Sambungan model telah dibatalkan, jadi larian ini dihentikan.",
   "continuous.phase": "Keadaan larian: {phase}",
   "continuous.pending": "Permintaan penciptaan tersimpan sedang tertangguh. Pulihkannya sebelum memulakan larian lain.",
 };

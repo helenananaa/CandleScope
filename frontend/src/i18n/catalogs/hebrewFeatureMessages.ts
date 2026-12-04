@@ -686,6 +686,10 @@ export const continuousHebrew: Record<keyof typeof continuousEnglish, string> = 
   "continuous.side": "צד",
   "continuous.quantity": "כמות",
   "continuous.price": "מחיר",
+  "continuous.waitingOff": "{reason} ההרצה הזו ממתינה. הפעילו את החיבורים והפעילו מחדש את CandleScope; היא תמשיך מעצמה כשתוכנת המודל תתחבר.",
+  "continuous.waitingModel": "ההרצה הזו ממתינה שתוכנת המודל תתחבר, ואז תמשיך מעצמה.",
+  "continuous.waitingSlot": "ההרצה הזו ממתינה: הושג המספר המרבי של הרצות קדימה בו־זמנית. היא תמשיך מעצמה כשהרצה אחרת תיעצר.",
+  "continuous.connectionRevoked": "חיבור המודל בוטל, ולכן ההרצה הזו בוטלה.",
   "continuous.phase": "מצב ההרצה: {phase}",
   "continuous.pending": "בקשת יצירה שמורה ממתינה. שחזרו אותה לפני התחלת הרצה אחרת.",
 };

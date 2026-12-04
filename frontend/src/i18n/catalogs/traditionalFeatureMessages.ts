@@ -265,6 +265,10 @@ export const continuousTraditional: Record<keyof typeof continuousEnglish, strin
   "continuous.side": "方向",
   "continuous.quantity": "數量",
   "continuous.price": "價格",
+  "continuous.waitingOff": "{reason}這個執行正在等待。開啟後重新啟動 CandleScope，模型程式連線後會自動繼續。",
+  "continuous.waitingModel": "這個執行正在等待模型程式連線，連線後會自動繼續。",
+  "continuous.waitingSlot": "這個執行正在等待：同時執行的前向執行已達上限。其他前向執行停止後會自動繼續。",
+  "continuous.connectionRevoked": "模型的連線已撤銷，這個執行已取消。",
   "continuous.phase": "執行狀態：{phase}",
   "continuous.pending": "有已儲存的建立請求待確認，請先還原，再初始化其他執行。",
 };

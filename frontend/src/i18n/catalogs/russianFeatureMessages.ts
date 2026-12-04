@@ -686,6 +686,10 @@ export const continuousRussian: Record<keyof typeof continuousEnglish, string> =
   "continuous.side": "Сторона",
   "continuous.quantity": "Количество",
   "continuous.price": "Цена",
+  "continuous.waitingOff": "{reason} Этот запуск ждёт. Включите их и перезапустите CandleScope: запуск продолжится сам, когда подключится программа с моделью.",
+  "continuous.waitingModel": "Этот запуск ждёт подключения программы с моделью. Затем он продолжится сам.",
+  "continuous.waitingSlot": "Этот запуск ждёт: достигнут предел одновременных форвардных запусков. Он продолжится сам, когда остановится другой.",
+  "continuous.connectionRevoked": "Подключение модели отозвано, поэтому этот запуск отменён.",
   "continuous.phase": "Состояние запуска: {phase}",
   "continuous.pending": "Сохранённый запрос создания ожидает. Восстановите его, прежде чем инициализировать другой запуск.",
 };

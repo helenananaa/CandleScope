@@ -686,6 +686,10 @@ export const continuousSwedish: Record<keyof typeof continuousEnglish, string> =
   "continuous.side": "Sida",
   "continuous.quantity": "Kvantitet",
   "continuous.price": "Pris",
+  "continuous.waitingOff": "{reason} Den här körningen väntar. Slå på dem och starta om CandleScope; körningen fortsätter av sig själv när modellprogrammet ansluter.",
+  "continuous.waitingModel": "Den här körningen väntar på att modellprogrammet ska ansluta. Sedan fortsätter den av sig själv.",
+  "continuous.waitingSlot": "Den här körningen väntar: gränsen för samtidiga framåtkörningar är nådd. Den fortsätter av sig själv när en annan stoppas.",
+  "continuous.connectionRevoked": "Modellens anslutning återkallades, så den här körningen avbröts.",
   "continuous.phase": "Körningens läge: {phase}",
   "continuous.pending": "En sparad skapandebegäran väntar. Återställ den innan du initierar en ny körning.",
 };

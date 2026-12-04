@@ -686,6 +686,10 @@ export const continuousFrench: Record<keyof typeof continuousEnglish, string> = 
   "continuous.side": "Côté",
   "continuous.quantity": "Quantité",
   "continuous.price": "Prix",
+  "continuous.waitingOff": "{reason} Cette exécution est en attente. Activez-les, puis redémarrez CandleScope ; elle reprendra d’elle-même dès que le programme du modèle se connectera.",
+  "continuous.waitingModel": "Cette exécution attend la connexion du programme du modèle. Elle reprendra ensuite d’elle-même.",
+  "continuous.waitingSlot": "Cette exécution est en attente : la limite d’exécutions prospectives simultanées est atteinte. Elle reprendra d’elle-même lorsqu’une autre s’arrêtera.",
+  "continuous.connectionRevoked": "La connexion du modèle a été révoquée : cette exécution a été annulée.",
   "continuous.phase": "État de l’exécution : {phase}",
   "continuous.pending": "Une demande de création enregistrée est en attente. Récupérez-la avant d’initialiser une autre exécution.",
 };

@@ -686,6 +686,10 @@ export const continuousRomanian: Record<keyof typeof continuousEnglish, string> 
   "continuous.side": "Parte",
   "continuous.quantity": "Cantitate",
   "continuous.price": "Preț",
+  "continuous.waitingOff": "{reason} Această rulare așteaptă. Porniți-le și reporniți CandleScope; rularea continuă singură când programul modelului se conectează.",
+  "continuous.waitingModel": "Această rulare așteaptă conectarea programului modelului. Apoi continuă singură.",
+  "continuous.waitingSlot": "Această rulare așteaptă: s-a atins limita de rulări prospective simultane. Continuă singură când alta se oprește.",
+  "continuous.connectionRevoked": "Conexiunea modelului a fost revocată, așa că această rulare a fost anulată.",
   "continuous.phase": "Starea rulării: {phase}",
   "continuous.pending": "O cerere de creare salvată este în așteptare. Recuperați-o înainte de a inițializa altă rulare.",
 };

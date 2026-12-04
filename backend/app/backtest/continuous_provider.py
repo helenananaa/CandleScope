@@ -223,6 +223,39 @@ class ContinuousProviderFactory:
             raise BacktestError(failure.code, str(failure)) from failure
         return {key: binding[key] for key in EXTERNAL_BINDING}
 
+    @staticmethod
+    def _external_binding(definition):
+        """The stored connection binding of an external model's run; None for other runs."""
+        if not ContinuousProviderFactory.external_model(definition):
+            return None
+        provider = definition["provider"]
+        return {"strategy_revision_id": provider["strategy_revision_id"],
+                "external_connection_id": provider["external_connection_id"], **provider["external"]}
+
+    @staticmethod
+    def external_model(definition):
+        """Whether a run calls an external model."""
+        provider = definition.get("provider")
+        return isinstance(provider, Mapping) and provider.get("language") == "external"
+
+    def waiting(self, definition):
+        """Why this run's external model can't be called now (``continuous_waits``), or None."""
+        binding = self._external_binding(definition)
+        if binding is None or self.external is None:
+            return None
+        from .strategy.protocol import StrategyProviderError
+        try:
+            return self.external.forward_waiting(binding, definition["configuration"])
+        except StrategyProviderError as failure:
+            raise BacktestError(failure.code, str(failure)) from failure
+
+    def listen(self, definition, connected):
+        """Call ``connected`` on any thread when this run's model program connects; returns the release."""
+        binding = self._external_binding(definition)
+        if binding is None or self.external is None:
+            return None
+        return self.external.store.updates.listen_commits(str(binding["external_connection_id"]), connected)
+
     def __call__(self, definition):
         if not isinstance(definition, Mapping):
             _invalid("A continuing run definition is required")
@@ -238,10 +271,9 @@ class ContinuousProviderFactory:
             return PineEngineProvider()
         if prepared["language"] == "external":
             from .strategy.protocol import StrategyProviderError
-            binding = {"strategy_revision_id": prepared["strategy_revision_id"],
-                       "external_connection_id": prepared["external_connection_id"], **prepared["external"]}
             try:
-                return self._external().build_forward_provider(binding, definition["configuration"])
+                return self._external().build_forward_provider(self._external_binding(definition),
+                                                               definition["configuration"])
             except StrategyProviderError as failure:
                 raise BacktestError(failure.code, str(failure)) from failure
         return _OwnedEditorProvider(prepared, inspected, scratch_root=self.scratch_root)

@@ -686,6 +686,10 @@ export const continuousHungarian: Record<keyof typeof continuousEnglish, string>
   "continuous.side": "Oldal",
   "continuous.quantity": "Mennyiség",
   "continuous.price": "Ár",
+  "continuous.waitingOff": "{reason} Ez a futtatás várakozik. Kapcsolja be őket, majd indítsa újra a CandleScope-ot; a futtatás magától folytatódik, amint a modellprogram csatlakozik.",
+  "continuous.waitingModel": "Ez a futtatás a modellprogram csatlakozására vár. Utána magától folytatódik.",
+  "continuous.waitingSlot": "Ez a futtatás várakozik: elérte az egyidejű előretekintő futtatások korlátját. Magától folytatódik, ha egy másik leáll.",
+  "continuous.connectionRevoked": "A modell kapcsolatát visszavonták, ezért ez a futtatás megszakadt.",
   "continuous.phase": "Futtatás állapota: {phase}",
   "continuous.pending": "Egy mentett létrehozási kérés függőben van. Állítsa helyre, mielőtt újabb futtatást inicializál.",
 };
