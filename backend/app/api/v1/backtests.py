@@ -645,15 +645,18 @@ async def create_review_bridge(
     request: Request, run_id: str, payload: ReviewBridgeRequest
 ) -> dict[str, Any]:
     try:
-        bridge = _service(request).create_review_bridge(run_id, payload.model_dump())
+        service = _service(request)
+        bridge = service.create_review_bridge(run_id, payload.model_dump())
+        bridge_id = str(bridge["bridgeId"])
         replay_service = getattr(request.app.state, "replay_service", None)
         training = getattr(replay_service, "training", None)
         if training is None:
-            _service(request).repository.delete_review_bridge(str(bridge["bridgeId"]))
+            service.repository.delete_review_bridge(bridge_id)
             raise BacktestError(
                 "REPLAY_TRAINING_UNAVAILABLE",
                 "Replay TrainingRun runtime is unavailable; start replay before creating the bridge",
             )
+        training_run_id = None
         try:
             from app.replay.training.models import TrainingRunSetupRequest
 
@@ -692,13 +695,14 @@ async def create_review_bridge(
                     "market_selection_hint": None,
                 }
             )
-            training_run = await training.create_empty_run(setup)
-            training_run_id = str(training_run["run_id"])
-            bound = _service(request).bind_review_bridge_training_run(
-                str(bridge["bridgeId"]), training_run_id
-            )
+            admission = await training.create_empty_run(setup)
+            training_run = admission["run"]
+            training_run_id = training_run["run_id"]
+            bound = service.bind_review_bridge_training_run(bridge_id, training_run_id)
         except Exception as exc:
-            _service(request).repository.delete_review_bridge(str(bridge["bridgeId"]))
+            service.repository.delete_review_bridge(bridge_id)
+            if training_run_id is not None:
+                await training.delete_run(training_run_id)
             raise BacktestError(
                 "REPLAY_TRAINING_UNAVAILABLE",
                 f"TrainingRun creation failed: {type(exc).__name__}",

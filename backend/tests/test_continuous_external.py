@@ -53,7 +53,7 @@ def now():
 class Model:
     """An outside client answering every active session on its connection, as the SDK client does."""
 
-    def __init__(self, control, connection):
+    def __init__(self, control, connection, *, reply_at_bar_11=None):
         self.store = ExternalConnectionRepository(control.store.path)
         self.store.open()
         self.connection_id = connection["connection_id"]
@@ -62,6 +62,8 @@ class Model:
         self.generation = control.store.connect(self.connection_id, token=self.token, client_id="model",
                                                 now_ms=now())["client_generation"]
         self.calls = []
+        self.bar_11_calls = []
+        self.reply_at_bar_11 = reply_at_bar_11
         self.stopped = threading.Event()
         self.failure = None
         self.thread = threading.Thread(target=self.serve, daemon=True)
@@ -96,10 +98,15 @@ class Model:
                     target = "1" if Decimal(observation["bar"]["close"]) > 104 else "0"
                     decision = {"sequence": observation["sequence"], "kind": "TARGET_POSITION",
                                 "payload": {"targetExposure": target}}
+                result = {"decision": decision, "model_state": state}
+                if packet["operation"] == "step" and observation["sequence"] == 11:
+                    self.bar_11_calls.append(packet)
+                    if self.reply_at_bar_11 is not None:
+                        result, self.reply_at_bar_11 = self.reply_at_bar_11, None
                 self.journal.submit(self.connection_id, token=self.token, client_id="model",
                                     client_generation=self.generation, now_ms=now(),
                                     **{key: packet[key] for key in ("run_id", "host_generation", "cursor", "call_id", "input_hash")},
-                                    result={"decision": decision, "model_state": state})
+                                    result=result)
         except BaseException as exc:  # noqa: BLE001 - surfaced by __exit__
             self.failure = exc
 
@@ -188,6 +195,73 @@ def test_forward_external_run_restarts_and_equals_the_fixed_host_run(host_servic
             assert trace["last_completed_cursor"] == len(forward_calls)
             assert sum(item["reply"].get("decision") is not None for item in trace["items"]) == 22
             assert continuous_material(definition)["language"] == "external"
+        finally:
+            if host is not None:
+                host.close()
+            store.close()
+
+
+@pytest.mark.parametrize("reply,error_code", [
+    ({"error": {"code": "PROVIDER_TIMEOUT", "message": "model timed out ⏱"}}, "PROVIDER_TIMEOUT"),
+    ({"decision": {"sequence": 12, "kind": "TARGET_POSITION", "payload": {"targetExposure": "1"}},
+      "model_state": {"bars": 999}}, "PROVIDER_PROTOCOL_VIOLATION"),
+], ids=["model-error", "host-rejected-reply"])
+@pytest.mark.parametrize("checkpoint_bar", [10, 9], ids=["next-bar", "mid-batch"])
+def test_forward_external_retry_reasks_failed_bar_from_committed_state(
+    host_service, tmp_path, reply, error_code, checkpoint_bar,
+):
+    service, revision_id = host_service
+    control = service.external
+    connection = control.create_forward(revision_id=revision_id, market=MARKET)
+    _, configuration = reference_run(service)
+    factory = ContinuousProviderFactory(external=control)
+    store = ContinuousStrategyStore(tmp_path / "continuous.db")
+    run_id = "cs_external_retry"
+    bars = events()
+    host = None
+
+    def used_bytes():
+        with control.store._read() as db:
+            return db.execute("SELECT logical_bytes FROM external_provider_usage").fetchone()[0]
+
+    with Model(control, connection, reply_at_bar_11=reply) as model:
+        try:
+            definition = forward_definition(factory, revision_id, connection["connection_id"], configuration)
+            ContinuousBarHost.create_run(store, run_id, definition=definition, mode="HISTORY_LIVE",
+                                         data_revision="r1", event_time_ms=0, provider_factory=factory)
+            host = ContinuousBarHost.resume(store, run_id, factory)
+            apply(host, bars[:checkpoint_bar])
+            saved = store.load(run_id)["checkpoint"]
+            with pytest.raises(StrategyProviderError, match=error_code):
+                apply(host, bars[checkpoint_bar:11])
+            assert store.summary(run_id)["phase"] == "FAILED"
+            assert store.load(run_id)["checkpoint"] == saved
+            failed = session(control, run_id)
+            assert failed["status"] == "FAILED"
+            after_failure = used_bytes()
+            with control.store._read() as db:
+                failed_bytes = db.execute(
+                    """SELECT length(CAST(payload_json AS BLOB)) + length(CAST(reply_json AS BLOB)) + 640
+                       FROM external_provider_calls WHERE run_id = ? AND cursor = ?""",
+                    (run_id, model.bar_11_calls[0]["cursor"]),
+                ).fetchone()[0]
+            with pytest.raises(BacktestError, match="CONTINUOUS_NOT_READY"):
+                ContinuousBarHost.resume(store, run_id, factory)
+            assert session(control, run_id) == failed
+
+            host = ContinuousBarHost.resume(store, run_id, factory, retry_failed=True)
+            assert host.row["sequence"] == checkpoint_bar
+            assert session(control, run_id) == {"host_generation": failed["host_generation"] + 1, "status": "ACTIVE"}
+            assert used_bytes() == after_failure - failed_bytes
+            apply(host, bars[checkpoint_bar:11], caught_up=True)
+            assert store.summary(run_id)["sequence"] == 11
+            assert store.summary(run_id)["phase"] == "LIVE"
+            first, retry = model.bar_11_calls
+            assert first["cursor"] == retry["cursor"] and first["input_hash"] == retry["input_hash"]
+            assert first["call_id"] != retry["call_id"]
+            assert first["bootstrap"] == retry["bootstrap"]
+            assert retry["bootstrap"]["model_state"] == {"bars": 10}
+            assert sum(operation in ("step", "warmup") for _, operation in model.calls) == 12
         finally:
             if host is not None:
                 host.close()

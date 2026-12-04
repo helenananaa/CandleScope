@@ -43,6 +43,7 @@ class ForwardExternalProvider(ExternalDecisionProvider):
 
     def __init__(self, journal, *, connection_id: str, step_timeout_s: float) -> None:
         super().__init__(journal, connection_id=connection_id, host_generation=1, step_timeout_s=step_timeout_s)
+        self.retry_after_cursor: int | None = None
 
     def bind_control(self, check_control) -> None:
         """Stop waiting for the model when the forward Host stops."""
@@ -54,7 +55,8 @@ class ForwardExternalProvider(ExternalDecisionProvider):
         run_id = context.get("runId")
         if type(run_id) is not str:
             raise StrategyProviderError("PROVIDER_PROTOCOL_VIOLATION", "external prepare requires a Host run identity")
-        self.host_generation = self.journal.start_next(self.connection_id, run_id, context=context)
+        self.host_generation = self.journal.start_next(self.connection_id, run_id, context=context,
+                                                       retry_after_cursor=self.retry_after_cursor)
         self.run_id = run_id
         # Replays the recorded prepare reply after the first Host start.
         self._call("prepare", {"context": context})
