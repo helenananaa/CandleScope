@@ -187,8 +187,8 @@
 .chart-strategy-result-metric small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chart-strategy-result-metric span { color: var(--text-muted); font-size: var(--font-size-xs); }
 .chart-strategy-result-metric strong { margin-top: 8px; color: var(--text-primary); font: 700 16px/1.1 var(--font-mono); }
-.chart-strategy-result-metric strong.positive { color: var(--strategy-success); }
-.chart-strategy-result-metric strong.negative { color: var(--strategy-error); }
+.chart-strategy-result-metric strong.positive { color: var(--strategy-positive); }
+.chart-strategy-result-metric strong.negative { color: var(--strategy-negative); }
 .chart-strategy-result-metric small { margin-top: 5px; color: var(--text-muted); font-size: var(--font-size-xs); }
 
 .chart-strategy-run-comparison {
@@ -299,8 +299,8 @@
 .chart-strategy-trade-row.selected { background: color-mix(in srgb, var(--accent-blue) 12%, transparent); box-shadow: inset 2px 0 var(--accent-blue); }
 .chart-strategy-trade-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chart-strategy-trade-row small { display: block; margin-top: 4px; color: var(--text-muted); font-size: var(--font-size-xs); }
-.chart-strategy-trade-row span.positive { color: var(--strategy-success); }
-.chart-strategy-trade-row span.negative { color: var(--strategy-error); }
+.chart-strategy-trade-row span.positive { color: var(--strategy-positive); }
+.chart-strategy-trade-row span.negative { color: var(--strategy-negative); }
 .chart-strategy-result-empty { display: grid; min-height: 180px; place-content: center; gap: 7px; text-align: center; }
 .chart-strategy-result-empty strong { font-size: 13px; }
 .chart-strategy-result-empty span { color: var(--text-secondary); font-size: var(--font-size-xs); }

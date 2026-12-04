@@ -71,3 +71,18 @@ test("a run without trades explains why, naming rejections when there were any",
     result={{ ...empty, rejections: [{ time_ms: null, bar_time_ms: null, side: "BUY", reason: "SPOT_INSUFFICIENT_CASH", order_id: null, explanation: null }] }} />);
   assert.ok(rejected.includes(t("chartTester.result.rejectedNoTrades")));
 });
+
+test("given the chart's precision, prices drop slippage digits and only net profit takes a sign colour", () => {
+  const base = fixture("host-bar-builtin");
+  const result = { ...base, trades: base.trades.slice(0, 1).map((trade) => ({ ...trade, entry_price: "9.230923", exit_price: "10.648935" })),
+    open_position: base.open_position && { ...base.open_position, avg_price: "11.271127" },
+    summary: { ...base.summary, net_profit: "14538.08", trade_count: 1 } };
+  const list = renderToStaticMarkup(<RunResultTradeList result={result} locale="en-US" pricePrecision={2} onLocateTrade={() => undefined} />);
+  assert.match(list, />9\.23<small>/);
+  assert.match(list, />10\.65<small>/);
+  const summary = renderToStaticMarkup(<RunResultSummary result={result} locale="en-US" pricePrecision={2} />);
+  assert.match(summary, /title="14538.08" class="positive">/);
+  assert.match(summary, /<strong title="1">1<\/strong>/);
+  assert.ok(summary.includes('title="@ 11.271127">@ 11.27<'));
+  assert.equal((summary.match(/class="positive"/g) ?? []).length, 1);
+});

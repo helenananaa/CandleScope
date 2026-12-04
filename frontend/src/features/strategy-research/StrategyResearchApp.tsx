@@ -107,7 +107,7 @@ import {
 } from "./strategyResearchLaunch.js";
 import type { BacktestResultReplayCursor } from "../backtest/backtestTypes.js";
 import { DEFAULT_REPLAY_DISPLAY, replayDisplayKey, type ReplayDisplay } from "./strategyResultReplayDisplay.js";
-import type { StrategyResearchState } from "./strategyResearchState.js";
+import { selectedResultInputStale, type StrategyResearchState } from "./strategyResearchState.js";
 
 class StrategyResearchDrawerBoundary extends Component<
   { children: ReactNode; fallback: ReactNode },
@@ -483,7 +483,10 @@ export default function StrategyResearchApp({
     link?.entry.kind === "run" && link.compareRunId ? [link.compareRunId, link.entry.runId] : null);
   const [historyOpen, setHistoryOpen] = useState(() => historyCompare !== null || link?.entry.kind === "study");
   const [accountsOpen, setAccountsOpen] = useState(false);
-  useEffect(() => { if (researchRun.inputStale && !state.result.stale) dispatch({ type: "result/invalidate" }); }, [dispatch, researchRun.inputStale, state.result.stale]);
+  const shownRunId = researchRun.result?.run.run_id ?? null;
+  useEffect(() => {
+    if (selectedResultInputStale(state.result, researchRun.inputStale, shownRunId)) dispatch({ type: "result/invalidate" });
+  }, [dispatch, researchRun.inputStale, shownRunId, state.result]);
   // ADR-BACKTEST-015 P5c4: one workspace. The research tools' features are its fields, and `?mode=` opens
   // the field it names. A link to a run, study or launch context still opens the research tool until P5d.
   const [openingMode] = useState<StrategyResearchMode | null>(() => initialMode !== undefined

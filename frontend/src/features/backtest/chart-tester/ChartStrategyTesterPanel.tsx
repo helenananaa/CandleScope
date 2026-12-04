@@ -86,6 +86,7 @@ import {
 
 import {
   chartStrategyMaxDrawdown,
+  chartStrategyPricePrecision,
   chartStrategyMetricValue,
   chartStrategyWinRate,
   formatChartStrategyNumber,
@@ -1165,8 +1166,9 @@ export function CandleScopeStrategyTesterPanel({
         <div hidden={!currentAttachment || activeTab !== "trades"}>{result && sharedResult && sharedRunId === result.run.run_id
             ? <div className="chart-strategy-result-overview" data-testid="run-result-views">
               <ContractPriceNotice market={session} />
-              <RunResultSummary result={sharedResult.result} locale={locale} />
+              <RunResultSummary result={sharedResult.result} locale={locale} pricePrecision={chartStrategyPricePrecision(result.chart)} />
               <RunResultTradeList key={result.run.run_id} result={sharedResult.result} locale={locale}
+                pricePrecision={chartStrategyPricePrecision(result.chart)}
                 active={active && activeTab === "trades"} onLocateTrade={onLocateTrade}
                 {...(onReviewTrade ? { onReviewTrade } : {})} onSelectExplanation={onSelectExplanation} />
             </div>

@@ -1,7 +1,8 @@
 import { getNumberLocale } from "../../../i18n/index.js";
 import { parseIntervalSeconds } from "../../../utils/intervals.js";
 import type { ExportScope } from "../../export/exportTypes.js";
-import type { BacktestReport } from "../backtestTypes.js";
+import { seriesPricePrecision } from "../../../chart-adapter/mainSeriesPriceFormat.js";
+import type { BacktestChartBar, BacktestChartData, BacktestReport } from "../backtestTypes.js";
 
 export const CHART_STRATEGY_TRADE_ROW_HEIGHT = 38;
 export const CHART_STRATEGY_TRADE_OVERSCAN_ROWS = 6;
@@ -118,15 +119,36 @@ export function chartStrategyResultIncludedInExportScope(scope: ExportScope): bo
   return scope === "page";
 }
 
-export function formatChartStrategyNumber(value: unknown, kind: "amount" | "price" | "percent" = "amount"): string {
+/** `precision` is the chart's price precision; fill prices carry slippage and float digits past it. */
+export function formatChartStrategyNumber(value: unknown, kind: "amount" | "price" | "percent" = "amount", precision?: number): string {
   const raw = chartStrategyMetricValue(value);
   const number = Number(raw);
   if (!Number.isFinite(number)) return raw;
+  const fixed = kind === "price" && precision !== undefined && Number.isInteger(precision) && precision >= 0 && precision <= 8
+    // A real price below the chart's last digit keeps its digits rather than reading as zero.
+    && (number === 0 || Number(number.toFixed(precision)) !== 0);
   return new Intl.NumberFormat(getNumberLocale(), kind === "price"
-    ? { maximumSignificantDigits: 8 }
+    ? fixed ? { minimumFractionDigits: precision, maximumFractionDigits: precision } : { maximumSignificantDigits: 8 }
     : kind === "percent"
       ? { style: "percent", minimumFractionDigits: 2, maximumFractionDigits: 2 }
       : { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(number);
+}
+
+const barPrecision = new WeakMap<readonly BacktestChartBar[], number>();
+
+/**
+ * The precision the chart shows for a run's bars. Undefined when the run carries no bars, or only its newest
+ * ones (a truncated chart): earlier fills may need digits those bars lack. Scanned once per bar list.
+ */
+export function chartStrategyPricePrecision(chart: Pick<BacktestChartData, "bars" | "truncated"> | undefined): number | undefined {
+  const bars = chart?.bars;
+  if (!bars?.length || chart?.truncated) return undefined;
+  let precision = barPrecision.get(bars);
+  if (precision === undefined) {
+    precision = seriesPricePrecision(bars);
+    barPrecision.set(bars, precision);
+  }
+  return precision;
 }
 
 const DAY_MS = 86_400_000;
