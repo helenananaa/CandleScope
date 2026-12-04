@@ -177,6 +177,56 @@ test("buildFillRenderEntries only uses shared clipped line times", () => {
   assert.deepEqual(entry.lowerData, [{ time: 10, value: 1 }]);
 });
 
+function coloredFill(colors?: Array<string | null>) {
+  const fill = { plot1_id: "upper", plot2_id: "lower", color: "red" };
+  const colorData = colors?.flatMap((color, index) => color === null ? [] : [{ time: index + 1, color }]);
+  const lines = [
+    { id: "upper", data: [1, 2, 3, 4, 5].map(time => ({ time, value: time + 2 })) },
+    { id: "lower", data: [1, 2, 3, 4, 5].map(time => ({ time, value: time })) },
+  ];
+  return buildFillRenderEntries([{ ...fill, ...(colorData ? { colorData } : {}) }], lines, "#000");
+}
+
+test("alternating fill colors share one area pair and paint the segments ending at their bars", () => {
+  const colors = ["red", "green", "red", "green", "red"];
+  const payload = coloredFill(colors);
+  assert.equal(payload.entries.length, 1);
+  assert.deepEqual(payload.entries[0]?.upperData, [
+    { time: 1, value: 3, topColor: "green" },
+    { time: 2, value: 4, topColor: "red" },
+    { time: 3, value: 5, topColor: "green" },
+    { time: 4, value: 6, topColor: "red" },
+    { time: 5, value: 7, topColor: "red" },
+  ]);
+});
+
+test("one fill color change updates the data signature at the boundary bar", () => {
+  const payload = coloredFill(["red", "red", "green", "green", "green"]);
+  assert.deepEqual(payload.entries[0]?.upperData.map(point => point.topColor), [
+    "red", "green", "green", "green", "green",
+  ]);
+  const moved = coloredFill(["red", "green", "green", "green", "green"]);
+  assert.notEqual(payload.signature, moved.signature);
+  assert.equal(payload.structureSignature, moved.structureSignature);
+});
+
+test("na and transparent fill bars leave a gap without painting the lower mask", () => {
+  const payload = coloredFill(["red", null, "rgba(0,0,0,0.000)", "#ff000000", "green"]);
+  const entry = mustBeDefined(payload.entries[0]);
+  assert.deepEqual(entry.upperData.map(point => point.topColor), [
+    "transparent", "transparent", "transparent", "green", "green",
+  ]);
+  assert.deepEqual(entry.lowerData.map(point => [point.topColor, point.bottomColor]), [
+    ["transparent", "transparent"], ["transparent", "transparent"], ["transparent", "transparent"],
+    ["#000", "#000"], ["#000", "#000"],
+  ]);
+  assert.deepEqual(coloredFill([null, null, null, null, null]).entries, []);
+});
+
+test("constant per-bar fill color preserves the legacy entries and signatures", () => {
+  assert.deepEqual(coloredFill(["red", "red", "red", "red", "red"]), coloredFill());
+});
+
 test("buildFillRenderEntries aligns and sorts separate ordinal time objects by order", () => {
   const upperAtTwo = ordinal(2, 200);
   const upperAtOne = ordinal(1, 100);
