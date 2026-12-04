@@ -28,7 +28,7 @@ This release brings stocks and other markets that close into replay, practice ac
 **Strategies and external models**
 
 - Chart strategies keep following live bars. After each bar close, a Pine strategy runs only the new bars when it can, instead of the whole history. Scripts that read other markets or the last bar (`request.security()`, `barstate.islast`, `last_bar_index`, `timenow`), and runs with Bar Magnifier, still run the whole history.
-- Forward runs follow any whole-minute interval of their chart, such as 5m, 1h or 1d (before, only 1m), and can run Pine strategies that place orders at bar close. A Pine strategy in the chart's strategy list has a **Forward tracking** button. Forward runs still need a market that trades around the clock with a live feed (spot, or Binance USD-M futures), so they are not available for stocks; a Pine forward run can't use `request.*` data or `strategy.risk` rules.
+- Forward runs follow any whole-minute interval of their chart, such as 5m, 1h or 1d (before, only 1m), and can run Pine strategies that send their orders when a bar closes. A Pine strategy in the chart's strategy list has a **Forward tracking** button. Forward runs still need a market that trades around the clock with a live feed (spot, or Binance USD-M futures), so they are not available for stocks; a Pine forward run can't use `request.*` data, `strategy.risk` rules or `process_orders_on_close`.
 - **Settings → AI MCP → External model connections** turns on connections from a model program on this computer. The program connects with a private connection file and sends trading decisions to a strategy run; CandleScope keeps control of data, orders and accounts. It is off by default and takes effect after you quit CandleScope and open it again. The `BACKTEST_EXTERNAL_PROVIDER_ENABLED` environment variable still wins if it is set.
 - External models can also run as forward runs. When the model can't be called, because connections are off or the model program hasn't connected yet, the run shows as paused with the reason and continues from where it stopped once the model connects.
 - External model results show a signal trace (each change of position, with its reason), readable errors, buy and sell dates, and the trade centred on the chart when you click it. The quick check before a run reads the history the model declares instead of only 7 days.
@@ -105,8 +105,8 @@ Before you start 1.0.1, quit CandleScope and copy the whole profile folder somew
 Only the practice account database changes format. To put it back as it was before 1.1.0 first opened it:
 
 1. Quit CandleScope.
-2. Open the `data` folder inside the profile folder.
-3. Move `trading-accounts.sqlite3` and any `trading-accounts.sqlite3-wal` and `trading-accounts.sqlite3-shm` files into another folder, and keep them. Then rename the `trading-accounts.sqlite3.pre-trading-accounts-v…-to-v5.sqlite` copy to `trading-accounts.sqlite3`. If there are several, use the oldest. The app never replaces a copy, so a later upgrade does not refresh it.
+2. Open the `data` folder inside the profile folder and look for a `trading-accounts.sqlite3.pre-trading-accounts-v…-to-v5.sqlite` copy. If there is none, your practice accounts were made in 1.1.0 and there is nothing older to restore: leave the files as they are.
+3. Move `trading-accounts.sqlite3` and any `trading-accounts.sqlite3-wal` and `trading-accounts.sqlite3-shm` files into another folder, and keep them. Then rename the copy to `trading-accounts.sqlite3`. If there are several, use the oldest. The app never replaces a copy, so a later upgrade does not refresh it.
 4. Start 1.0.1.
 
 Practice orders and fills made after 1.1.0 first opened the folder then exist only in the files you moved aside.
