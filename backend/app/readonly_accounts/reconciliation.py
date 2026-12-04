@@ -317,7 +317,9 @@ def reconcile_account(data, *, now_ms=None, include_evidence=False):
                 and all(row['status'] == 'matched' for row in cash) and unmatched == 0 and assigned == len(funding))
     return {'schemaVersion': 1, 'status': 'matched' if complete else 'partial', 'generatedMs': now,
             'lastReadMs': latest, 'historyReady': history_ready, 'current': current,
-            'fees': fees, 'cash': cash[:LIMIT], 'positions': positions[:LIMIT], 'funding': funding[:LIMIT],
+            'fees': fees, 'cash': cash[:LIMIT],
+            'positions': positions if include_evidence else positions[:LIMIT],
+            'funding': funding if include_evidence else funding[:LIMIT],
             'counts': {'positions': len(positions), 'matchedPositions': matched, 'unmatchedFills': unmatched,
                        'funding': len(funding), 'assignedFunding': assigned, 'cash': len(cash)},
             'truncated': any(len(rows)>LIMIT for rows in [cash, positions, funding]) or fees['issueCount']>LIMIT,
