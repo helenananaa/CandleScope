@@ -21,7 +21,12 @@ test("prices can follow the chart's precision; fills keep slippage digits otherw
   assert.equal(formatChartStrategyNumber("9.230923", "price"), "9.230923");
   assert.equal(formatChartStrategyNumber("11", "price", 2), "11.00");
   assert.equal(formatChartStrategyNumber("9.230923", "price", 9), "9.230923");
+  assert.equal(formatChartStrategyNumber("0", "price", 2), "0.00");
+  assert.equal(formatChartStrategyNumber("0.0000000011", "price", 8), "0.0000000011");
   assert.equal(chartStrategyPricePrecision([{ time: 1, open: 12.22, high: 12.25, low: 11.91, close: 12.2, volume: 1 }]), 2);
   assert.equal(chartStrategyPricePrecision([]), undefined);
+  const bars = [{ time: 1, open: 0.953, high: 0.96, low: 0.95, close: 0.951, volume: 1 }];
+  assert.equal(chartStrategyPricePrecision(bars), 3);
+  assert.equal(chartStrategyPricePrecision(bars), 3);
   assert.equal(chartStrategyPricePrecision(undefined), undefined);
 });

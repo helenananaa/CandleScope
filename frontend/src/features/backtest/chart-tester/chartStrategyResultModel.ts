@@ -124,7 +124,9 @@ export function formatChartStrategyNumber(value: unknown, kind: "amount" | "pric
   const raw = chartStrategyMetricValue(value);
   const number = Number(raw);
   if (!Number.isFinite(number)) return raw;
-  const fixed = kind === "price" && precision !== undefined && Number.isInteger(precision) && precision >= 0 && precision <= 8;
+  const fixed = kind === "price" && precision !== undefined && Number.isInteger(precision) && precision >= 0 && precision <= 8
+    // A real price below the chart's last digit keeps its digits rather than reading as zero.
+    && (number === 0 || Number(number.toFixed(precision)) !== 0);
   return new Intl.NumberFormat(getNumberLocale(), kind === "price"
     ? fixed ? { minimumFractionDigits: precision, maximumFractionDigits: precision } : { maximumSignificantDigits: 8 }
     : kind === "percent"
@@ -132,9 +134,17 @@ export function formatChartStrategyNumber(value: unknown, kind: "amount" | "pric
       : { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(number);
 }
 
-/** The precision the chart shows for a run's bars, or undefined when the run carries none. */
+const barPrecision = new WeakMap<readonly BacktestChartBar[], number>();
+
+/** The precision the chart shows for a run's bars, or undefined when the run carries none. Scanned once per bar list. */
 export function chartStrategyPricePrecision(bars: readonly BacktestChartBar[] | undefined): number | undefined {
-  return bars?.length ? seriesPricePrecision(bars) : undefined;
+  if (!bars?.length) return undefined;
+  let precision = barPrecision.get(bars);
+  if (precision === undefined) {
+    precision = seriesPricePrecision(bars);
+    barPrecision.set(bars, precision);
+  }
+  return precision;
 }
 
 const DAY_MS = 86_400_000;
