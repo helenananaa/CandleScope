@@ -417,7 +417,7 @@ export function StrategyResearchScriptPanel({
                   source={source}
                   language={draft.language}
                   cursor={cursor}
-                  issues={diagnoseChartStrategyDraft(source)}
+                  issues={diagnoseChartStrategyDraft(source, { language: draft.language })}
                   focusIssue={null}
                   focusOnMount={false}
                   onSourceChange={setSource}

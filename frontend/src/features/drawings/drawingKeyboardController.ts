@@ -17,9 +17,11 @@ import { EMPTY_SELECTED_TEXT_UI } from "./drawingSelectionController.js";
 import type { SelectedTextUi } from "./drawingSelectionController.js";
 import type { DrawingPrimitive } from "./drawingTypes.js";
 import type { DrawingCommand } from "./core/drawingCommands.js";
+import { ownsDrawingKeyboard } from "./drawingKeyboardOwnership.js";
 
 export interface UseDrawingKeyboardOptions {
   active: boolean;
+  chartContainerRef: MutableRefObject<HTMLElement | null>;
   anchorDataRef: MutableRefObject<unknown | null>;
   beforeTerminalMutation(): boolean;
   selectedIdRef: MutableRefObject<string | null>;
@@ -81,8 +83,9 @@ export function handleDrawingEscape({
   else if (hasSelection) deselectAll();
 }
 
-export function useDrawingKeyboard({
+export function subscribeDrawingKeyboard({
   active,
+  chartContainerRef,
   anchorDataRef,
   beforeTerminalMutation,
   selectedIdRef,
@@ -101,69 +104,74 @@ export function useDrawingKeyboard({
   pathDraftKey,
   deleteSelected = null,
   exitObjectEditing = null,
-}: UseDrawingKeyboardOptions): void {
-  useEffect(() => {
-    if (!active) return undefined;
+}: UseDrawingKeyboardOptions): (() => void) | undefined {
+  const container = chartContainerRef.current;
+  if (!active || !container) return undefined;
+  const document = container.ownerDocument;
+  const elementClass = document.defaultView?.Element;
 
-    const handleKeyDown = (e: KeyboardEvent): void => {
-      // Don't intercept if editing text
-      if (editingTextIdRef.current || e.defaultPrevented) return;
+  const handleKeyDown = (e: KeyboardEvent): void => {
+    // Don't intercept if editing text
+    if (editingTextIdRef.current || e.defaultPrevented || !ownsDrawingKeyboard(container)) return;
 
-      if ((e.key === "Escape" || e.key === "Backspace" || e.key === "Enter") && !hasOpenOverlay()
-        && !(e.target instanceof Element && e.target.closest('dialog, input, textarea, select, [contenteditable="true"]'))
-        && pathDraftKey?.(e.key)) {
+    if ((e.key === "Escape" || e.key === "Backspace" || e.key === "Enter") && !hasOpenOverlay()
+      && !(elementClass && e.target instanceof elementClass && e.target.closest('dialog, input, textarea, select, [contenteditable="true"]'))
+      && pathDraftKey?.(e.key)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+
+    if (e.key === "Escape") {
+      // Editors own their Escape, and an open drawer or dialog closes first; closing a panel must not also exit the tool.
+      if (hasOpenOverlay()) return;
+      if (elementClass && e.target instanceof elementClass && e.target.closest('dialog, input, textarea, select, [contenteditable="true"]')) return;
+      handleDrawingEscape({
+        exitObjectEditing: () => exitObjectEditing?.() === true,
+        hasActiveFreehandStroke: hasActiveFreehandStroke?.() === true,
+        cancelActiveFreehandStroke: () => cancelActiveFreehandStroke?.() !== false,
+        hasActiveInteractionGesture: hasActiveInteractionGesture?.() === true,
+        cancelActiveInteractionGesture: () => cancelActiveInteractionGesture?.() !== false,
+        hasAnchor: anchorDataRef.current !== null,
+        hasSelection: selectedIdRef.current !== null,
+        removePreview,
+        deselectAll,
+        preventDefault: () => e.preventDefault(),
+      });
+    }
+    if ((e.key === "Delete" || e.key === "Backspace") && selectedIdRef.current) {
+      // Don't delete if focused on an input
+      if (document.activeElement?.tagName === "INPUT" || document.activeElement?.tagName === "TEXTAREA") return;
+      if (deleteSelected) {
+        deleteSelected();
         e.preventDefault();
-        e.stopPropagation();
         return;
       }
+      // This terminal barrier retires transient credentials and verifies the
+      // rendered symbol owns the active document before detach can happen.
+      if (!beforeTerminalMutation()) return;
 
-      if (e.key === "Escape") {
-        // Editors own their Escape, and an open drawer or dialog closes first; closing a panel must not also exit the tool.
-        if (hasOpenOverlay()) return;
-        if (e.target instanceof Element && e.target.closest('dialog, input, textarea, select, [contenteditable="true"]')) return;
-        handleDrawingEscape({
-          exitObjectEditing: () => exitObjectEditing?.() === true,
-          hasActiveFreehandStroke: hasActiveFreehandStroke?.() === true,
-          cancelActiveFreehandStroke: () => cancelActiveFreehandStroke?.() !== false,
-          hasActiveInteractionGesture: hasActiveInteractionGesture?.() === true,
-          cancelActiveInteractionGesture: () => cancelActiveInteractionGesture?.() !== false,
-          hasAnchor: anchorDataRef.current !== null,
-          hasSelection: selectedIdRef.current !== null,
-          removePreview,
-          deselectAll,
-          preventDefault: () => e.preventDefault(),
-        });
+      const id = selectedIdRef.current;
+      const idx = primitivesRef.current.findIndex((p) => p.id === id);
+      if (idx >= 0) {
+        const primitive = primitivesRef.current[idx];
+        if (!primitive) return;
+        if (primitive._series && detachPrim(primitive) === false) return;
+        primitivesRef.current.splice(idx, 1);
+        if (persistDrawings([Object.freeze({ type: "delete", id })]) === false) return;
       }
-      if ((e.key === "Delete" || e.key === "Backspace") && selectedIdRef.current) {
-        // Don't delete if focused on an input
-        if (document.activeElement?.tagName === "INPUT" || document.activeElement?.tagName === "TEXTAREA") return;
-        if (deleteSelected) {
-          deleteSelected();
-          e.preventDefault();
-          return;
-        }
-        // This terminal barrier retires transient credentials and verifies the
-        // rendered symbol owns the active document before detach can happen.
-        if (!beforeTerminalMutation()) return;
+      selectedIdRef.current = null;
+      setSelectedPrimId(null);
+      setSelectedTextUi(EMPTY_SELECTED_TEXT_UI);
+    }
+  };
 
-        const id = selectedIdRef.current;
-        const idx = primitivesRef.current.findIndex((p) => p.id === id);
-        if (idx >= 0) {
-          const primitive = primitivesRef.current[idx];
-          if (!primitive) return;
-          if (primitive._series && detachPrim(primitive) === false) return;
-          primitivesRef.current.splice(idx, 1);
-          if (persistDrawings([Object.freeze({ type: "delete", id })]) === false) return;
-        }
-        selectedIdRef.current = null;
-        setSelectedPrimId(null);
-        setSelectedTextUi(EMPTY_SELECTED_TEXT_UI);
-      }
-    };
+  document.addEventListener("keydown", handleKeyDown);
+  return () => document.removeEventListener("keydown", handleKeyDown);
+}
 
-    document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [active, anchorDataRef, beforeTerminalMutation, selectedIdRef, editingTextIdRef, primitivesRef, removePreview, deselectAll, detachPrim, persistDrawings, setSelectedPrimId, setSelectedTextUi, hasActiveFreehandStroke, cancelActiveFreehandStroke, hasActiveInteractionGesture, cancelActiveInteractionGesture, pathDraftKey, deleteSelected, exitObjectEditing]);
+export function useDrawingKeyboard(options: UseDrawingKeyboardOptions): void {
+  useEffect(() => subscribeDrawingKeyboard(options), [options]);
 }
 
 export default useDrawingKeyboard;

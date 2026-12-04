@@ -687,11 +687,13 @@ export default function IndicatorPanel({
 
   const paneText = (panes: readonly string[]) => panes.map((pane) => (pane === "main" ? t("indicator.mainPane") : t("indicator.subPane"))).join(" · ");
   const libraryTab: "presets" | "active" = tab === "active" ? "active" : "presets";
+  // Closing unmounts the editor and drops its unsaved script, so only its own buttons may close it.
+  const editing = tab === "editor" && editingIndicator !== null;
 
   return (
-    <OverlayLayer kind="drawer" side="right" onClose={onClose} closeOnEscape={!(tab === "editor" && editingIndicator)}>
+    <OverlayLayer kind="drawer" side="right" onClose={onClose} closeOnEscape={!editing}>
     <div className={`indicator-panel-overlay right-drawer-overlay ${isResizing ? "is-resizing" : ""}`}
-      onClick={(event) => { if (event.target === event.currentTarget && !isResizing) onClose(); }}
+      onClick={(event) => { if (event.target === event.currentTarget && !isResizing && !editing) onClose(); }}
     >
       <div
         className="indicator-panel"

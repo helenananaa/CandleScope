@@ -4742,6 +4742,7 @@ export function useDrawing({
 
   useDrawingKeyboard({
     active: isLineTool || isFibTool || isShapeTool || isPenTool || isHighlighterTool || isEraserTool || isTextTool || isPositionTool || !!selectedPrimId || !!editingTextId,
+    chartContainerRef,
     anchorDataRef,
     selectedIdRef,
     editingTextIdRef,
