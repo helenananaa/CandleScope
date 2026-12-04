@@ -4254,6 +4254,8 @@ export const zhHK = {
   "serverError.code.libraryRangeInvalid": "請選擇已經結束、並對齊到整分鐘的 UTC 時間段。",
   "serverError.code.libraryRangeTooLarge": "時間段超出資料庫容量，請縮短。",
   "serverError.code.libraryDownloadEnded": "這次下載已經結束。再次提交同一時間段即可查看已儲存的數據。",
+  "serverError.externalModel.timeout": "模型沒有按時回答。請確認模型程式還在執行，再重新執行。",
+  "serverError.externalModel.failed": "模型程式出錯了。請查看模型程式視窗裡的錯誤，例如參數是否正確。",
   "local.qualityStatus.accepted": "已通過",
   "local.qualityStatus.acceptedWithGaps": "已通過（有缺口）",
   "local.sourceBars": "{count} 根來源 K 線",

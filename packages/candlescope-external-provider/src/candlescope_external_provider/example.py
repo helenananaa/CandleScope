@@ -23,8 +23,8 @@ class RollingMeanModel:
             raise ValueError("example only supports the quantity parameter")
         self.quantity = str(parameters.get("quantity", "0.001"))
         quantity = Decimal(self.quantity)
-        if not quantity.is_finite() or not Decimal(0) < quantity <= Decimal(1):
-            raise ValueError("example quantity must be in (0, 1]")
+        if not quantity.is_finite() or quantity <= 0:
+            raise ValueError("example quantity must be positive")
         self.closes: list[str] = []
 
     def warmup(self, observation: dict[str, Any]) -> None:

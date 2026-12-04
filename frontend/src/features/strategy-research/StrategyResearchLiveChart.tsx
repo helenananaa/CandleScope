@@ -14,6 +14,7 @@ import { EmptyState, InlineAlert } from "../../components/ui/index.js";
 import { t } from "../../i18n/index.js";
 import type { StrategyOverlaySource } from "../backtest/runResult/strategyOverlay.js";
 import { researchChartAppearance } from "./researchChartAppearance.js";
+import { floorIntervalTime } from "../../utils/intervalTimeline.js";
 
 export default function StrategyResearchLiveChart({ session, result, focusRequest, overlaySource = null, anchorTimeMs = null }: {
   session: ChartSession; result: ChartStrategyResultBundle | null; focusRequest: LocalAnalysisFocusRequest | null;
@@ -33,7 +34,15 @@ export default function StrategyResearchLiveChart({ session, result, focusReques
   const frozen = useMemo(() => result ? createRunResultSource({ sourceId: `research-result:${result.run.run_id}`, session,
     runId: result.run.run_id, configHash: result.run.config_hash, reportHash: result.reportHash, chartHash: result.chartHash, bars: result.chart.bars.map((bar) => ({ ...bar })) }) : null, [result, session]);
   useEffect(() => () => frozen?.dispose(), [frozen]);
-  useEffect(() => { if (focusRequest) surface.ref.current?.setLinkedVisibleTimeAnchor(focusRequest.time); }, [focusRequest, surface.ref]);
+  useEffect(() => {
+    const chart = surface.ref.current;
+    if (!focusRequest || !chart) return;
+    const { time } = focusRequest;
+    // Only a time of a painted bar can be centred; any other still moves to its nearest bar.
+    if (!chart.centerVisibleTime(time) && !chart.centerVisibleTime(floorIntervalTime(session.interval, time) ?? time)) {
+      chart.setLinkedVisibleTimeAnchor(time);
+    }
+  }, [focusRequest, session.interval, surface.ref]);
   const source = frozen ?? live;
   const seriesStore = source.marketData.view.seriesStore;
   const chartReady = source.marketData.status.activeChartReady && !!seriesStore;

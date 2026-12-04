@@ -4250,6 +4250,8 @@ export const hu = {
   "serverError.code.libraryRangeInvalid": "Válasszon egy lezárult UTC-időszakot, amely egész percen kezdődik és végződik.",
   "serverError.code.libraryRangeTooLarge": "Az időszak nagyobb, mint amennyit a könyvtár tárolni tud. Válasszon rövidebbet.",
   "serverError.code.libraryDownloadEnded": "Ez a letöltés véget ért. Küldje el újra ugyanazt az időszakot a mentett adatok megtekintéséhez.",
+  "serverError.externalModel.timeout": "A modell nem válaszolt időben. Ellenőrizze, hogy a programja még fut-e, majd futtassa újra.",
+  "serverError.externalModel.failed": "A modell programja hibát jelzett. A hiba az ablakában látható; lehet, hogy hibásak a paraméterek.",
   "local.qualityStatus.accepted": "Elfogadva",
   "local.qualityStatus.acceptedWithGaps": "Elfogadva, hiányokkal",
   "local.sourceBars": "{count} forrásgyertya",

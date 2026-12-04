@@ -4250,6 +4250,8 @@ export const vi = {
   "serverError.code.libraryRangeInvalid": "Hãy chọn một khoảng UTC đã kết thúc, bắt đầu và kết thúc đúng phút.",
   "serverError.code.libraryRangeTooLarge": "Khoảng thời gian vượt quá dung lượng thư viện. Hãy chọn khoảng ngắn hơn.",
   "serverError.code.libraryDownloadEnded": "Lần tải này đã kết thúc. Hãy gửi lại cùng khoảng thời gian để xem dữ liệu đã lưu.",
+  "serverError.externalModel.timeout": "Mô hình không trả lời kịp. Hãy kiểm tra chương trình của nó còn chạy, rồi chạy lại.",
+  "serverError.externalModel.failed": "Chương trình mô hình gặp lỗi. Xem lỗi trong cửa sổ của nó; tham số có thể sai.",
   "local.qualityStatus.accepted": "Đã chấp nhận",
   "local.qualityStatus.acceptedWithGaps": "Đã chấp nhận, có khoảng trống",
   "local.sourceBars": "{count} nến nguồn",

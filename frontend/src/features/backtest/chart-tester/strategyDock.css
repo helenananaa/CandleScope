@@ -145,7 +145,7 @@
 
 .strategy-mode-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
 .strategy-mode-pane[hidden] { display: none; }
-.strategy-trade-navigation { display: flex; align-items: center; gap: var(--space-2); padding: 6px 0; color: var(--text-secondary); }
+.strategy-trade-navigation { display: flex; align-items: center; gap: var(--space-2); padding: 6px 0; color: var(--text-secondary); font-size: var(--font-size-xs); }
 .strategy-trade-navigation span { min-width: 80px; text-align: center; font-variant-numeric: tabular-nums; }
 .native-table tr[data-selected="true"] { background: color-mix(in srgb, var(--accent-blue) 16%, transparent); outline: 1px solid var(--accent-blue); outline-offset: -1px; }
 .native-table tr:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }

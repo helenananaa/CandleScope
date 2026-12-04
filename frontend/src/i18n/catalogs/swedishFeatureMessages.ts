@@ -1087,6 +1087,7 @@ export const nativeSwedish: Record<keyof typeof nativeEnglish, string> = {
   "research.external.command": "Kör den här exempelklienten i en terminal",
   "research.external.smokeHelp": "För din egen modell, använd det externa SDK:t med den här anslutningsfilen. Anslut först, kör sedan stickprovskontrollen och hela körningen.",
   "research.external.noConnection": "Ingen anslutning matchar den aktuella modellen och dataversionen.",
+  "research.external.decisions": "Modellen gav {count} beslut; de {changes} som ändrar något visas nedan.",
   "research.external.manifest": "Modellmanifest (JSON)",
   "externalModels.title": "Anslutningar till externa modeller",
   "externalModels.allow": "Låt modellprogram ansluta",

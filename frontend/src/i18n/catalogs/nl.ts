@@ -4250,6 +4250,8 @@ export const nl = {
   "serverError.code.libraryRangeInvalid": "Kies een afgelopen UTC-periode die op hele minuten begint en eindigt.",
   "serverError.code.libraryRangeTooLarge": "De periode is groter dan de bibliotheek kan bevatten. Kies een kortere.",
   "serverError.code.libraryDownloadEnded": "Deze download is afgelopen. Verstuur dezelfde periode opnieuw om de opgeslagen gegevens te zien.",
+  "serverError.externalModel.timeout": "Het model antwoordde niet op tijd. Controleer of het programma nog draait en voer opnieuw uit.",
+  "serverError.externalModel.failed": "Het modelprogramma is mislukt. Bekijk de fout in het venster ervan; de parameters kunnen verkeerd zijn.",
   "local.qualityStatus.accepted": "Geaccepteerd",
   "local.qualityStatus.acceptedWithGaps": "Geaccepteerd met hiaten",
   "local.sourceBars": "{count} bronkaarsen",

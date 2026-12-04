@@ -10,11 +10,13 @@ import type { BacktestRunRecord } from "../backtest/backtestTypes.js";
 import { parseResearchObjectJson, parseResearchRunConfig } from "../backtest/research/backtestResearchAdvancedModel.js";
 import type { LocalDatasetManifest } from "../local-data/localDataTypes.js";
 import type { StrategyDataManager } from "../market-data/manager/strategyDataManager.js";
+import { defaultExternalParameters } from "./externalModelDefaults.js";
 import { importedResearchRunSource } from "./importedDatasetSource.js";
 
 type PreparedModel = Awaited<ReturnType<StrategyDataManager["prepareExternalModel"]>>;
-type ModelSelection = { revisionId: string; parameters: string; outputMode: string; connectionId: string };
-const initialSelection: ModelSelection = { revisionId: "", parameters: "{}", outputMode: "", connectionId: "" };
+/** `parameters` is null until the user writes them or a saved run supplies them. */
+type ModelSelection = { revisionId: string; parameters: string | null; outputMode: string; connectionId: string };
+const initialSelection: ModelSelection = { revisionId: "", parameters: null, outputMode: "", connectionId: "" };
 
 function savedModelSelection(run: BacktestRunRecord | null, dataset: LocalDatasetManifest, interval: string): ModelSelection {
   if (!run || run.dataset_id !== dataset.dataset_id || run.data_epoch !== dataset.data_epoch) return initialSelection;
@@ -54,7 +56,7 @@ export function ResearchExternalModel({ manager, dataset, interval, settings, sa
 }) {
   const [revisions, setRevisions] = useState<StrategyRevisionRecord[] | null>();
   const [selection, setSelection] = useState<ModelSelection | null>(null);
-  const { revisionId, parameters, outputMode, connectionId } = selection ?? savedModelSelection(savedRun, dataset, interval);
+  const { revisionId, parameters: written, outputMode, connectionId } = selection ?? savedModelSelection(savedRun, dataset, interval);
   const [draft, setDraft] = useState<{ model: PreparedModel; settings: StrategyRunSettings } | null>(null);
   const [connections, setConnections] = useState<ExternalProviderConnection[]>([]);
   const [refresh, setRefresh] = useState(0);
@@ -81,6 +83,7 @@ export function ResearchExternalModel({ manager, dataset, interval, settings, sa
   }, [manager, serviceStart]);
 
   const revision = revisions?.find(row => row.revision_id === revisionId) ?? revisions?.[0];
+  const parameters = written ?? defaultExternalParameters(revision, dataset);
   const mode = revision?.output_modes.includes(outputMode) ? outputMode : revision?.output_modes[0];
 
   useEffect(() => {

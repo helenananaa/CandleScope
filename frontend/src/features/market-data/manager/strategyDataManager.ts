@@ -336,6 +336,26 @@ export class StrategyDataManager {
   }
 
   /**
+   * Recorded calls of an external model's run after a cursor, oldest first: whole pages until there are
+   * `limit` of them or none are left. `after` is where the next read continues.
+   */
+  loadExternalCalls(runId: string, start = 0, limit = 2_000, signal?: AbortSignal) {
+    return this.operation(signal, async (owned) => {
+      const items: Array<Record<string, unknown>> = [];
+      let after = start, more = true;
+      while (more && items.length < limit) {
+        const page = await this.externalProviderApi().trace(runId, after, owned);
+        owned.throwIfAborted();
+        items.push(...page.items);
+        // A page that does not move on would be read forever.
+        more = page.has_more && page.next_after > after;
+        after = page.next_after;
+      }
+      return { items, after, more };
+    });
+  }
+
+  /**
    * A blind review of a completed run in training replay (ADR-BACKTEST-001): the server creates a
    * training session over the run's window that shares only the fixed data and a read-only result.
    */

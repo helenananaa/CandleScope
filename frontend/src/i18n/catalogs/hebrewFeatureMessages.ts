@@ -1087,6 +1087,7 @@ export const nativeHebrew: Record<keyof typeof nativeEnglish, string> = {
   "research.external.command": "הריצו את לקוח הדוגמה הזה במסוף",
   "research.external.smokeHelp": "למודל משלכם, השתמשו ב־SDK החיצוני עם קובץ חיבור זה. התחברו תחילה, ואז הריצו את בדיקת הדגימה ואת ההרצה המלאה.",
   "research.external.noConnection": "אין חיבור שתואם למודל ולגרסת הנתונים הנוכחיים.",
+  "research.external.decisions": "המודל נתן {count} החלטות; להלן {changes} ההחלטות שמשנות משהו.",
   "research.external.manifest": "מניפסט המודל (JSON)",
   "externalModels.title": "חיבורי מודלים חיצוניים",
   "externalModels.allow": "לאפשר לתוכנות מודל להתחבר",

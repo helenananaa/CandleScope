@@ -1087,6 +1087,7 @@ export const nativeRomanian: Record<keyof typeof nativeEnglish, string> = {
   "research.external.command": "Rulați acest client exemplu într-un terminal",
   "research.external.smokeHelp": "Pentru propriul model, folosiți SDK-ul extern cu acest fișier de conexiune. Conectați-vă mai întâi, apoi rulați verificarea de probă și rularea completă.",
   "research.external.noConnection": "Nicio conexiune nu corespunde versiunii curente a modelului și a datelor.",
+  "research.external.decisions": "Modelul a dat {count} decizii; mai jos sunt cele {changes} care schimbă ceva.",
   "research.external.manifest": "Manifestul modelului (JSON)",
   "externalModels.title": "Conexiuni cu modele externe",
   "externalModels.allow": "Permite conectarea programelor cu modele",

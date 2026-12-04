@@ -1087,6 +1087,7 @@ export const nativeSpanish: Record<keyof typeof nativeEnglish, string> = {
   "research.external.command": "Ejecuta este cliente de ejemplo en un terminal",
   "research.external.smokeHelp": "Para tu propio modelo, usa el SDK externo con este archivo de conexión. Conéctate primero y luego ejecuta la comprobación de muestra y la ejecución completa.",
   "research.external.noConnection": "Ninguna conexión coincide con el modelo y la versión de datos actuales.",
+  "research.external.decisions": "El modelo dio {count} decisiones; abajo están las {changes} que cambian algo.",
   "research.external.manifest": "Manifiesto del modelo (JSON)",
   "externalModels.title": "Conexiones con modelos externos",
   "externalModels.allow": "Permitir que se conecten programas de modelos",

@@ -1087,6 +1087,7 @@ export const nativeArabic: Record<keyof typeof nativeEnglish, string> = {
   "research.external.command": "شغّل عميل المثال هذا في الطرفية",
   "research.external.smokeHelp": "لنموذجك الخاص، استخدم SDK الخارجية مع ملف الاتصال هذا. اتصل أولاً، ثم شغّل فحص العينة والتشغيل الكامل.",
   "research.external.noConnection": "لا يوجد اتصال يطابق النموذج وإصدار البيانات الحاليين.",
+  "research.external.decisions": "أعطى النموذج {count} من القرارات، وفيما يلي {changes} منها تغيّر شيئًا.",
   "research.external.manifest": "بيان النموذج (JSON)",
   "externalModels.title": "اتصالات النماذج الخارجية",
   "externalModels.allow": "السماح لبرامج النماذج بالاتصال",

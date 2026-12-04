@@ -4615,6 +4615,8 @@ export const en = {
   "serverError.code.libraryRangeInvalid": "Choose a UTC range that has ended and starts and ends on whole minutes.",
   "serverError.code.libraryRangeTooLarge": "The range is more than the library can hold. Choose a shorter one.",
   "serverError.code.libraryDownloadEnded": "This download has ended. Submit the same range again to see the saved data.",
+  "serverError.externalModel.timeout": "The model did not answer in time. Check that its program is still running, then run again.",
+  "serverError.externalModel.failed": "The model program failed. See the error in its window; its parameters may be wrong.",
   "local.qualityStatus.accepted": "Accepted",
   "local.qualityStatus.acceptedWithGaps": "Accepted with gaps",
   "local.sourceBars": "{count} source bars",

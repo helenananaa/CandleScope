@@ -4251,6 +4251,8 @@ export const fr = {
   "serverError.code.libraryRangeInvalid": "Choisissez une plage UTC terminée qui commence et finit sur des minutes entières.",
   "serverError.code.libraryRangeTooLarge": "La plage dépasse la capacité de la bibliothèque. Choisissez-en une plus courte.",
   "serverError.code.libraryDownloadEnded": "Ce téléchargement est terminé. Soumettez de nouveau la même plage pour voir les données enregistrées.",
+  "serverError.externalModel.timeout": "Le modèle n’a pas répondu à temps. Vérifiez que son programme tourne encore, puis relancez.",
+  "serverError.externalModel.failed": "Le programme du modèle a échoué. Voyez l’erreur dans sa fenêtre ; les paramètres sont peut-être incorrects.",
   "local.qualityStatus.accepted": "Accepté",
   "local.qualityStatus.acceptedWithGaps": "Accepté avec lacunes",
   "local.sourceBars": "{count} bougies source",

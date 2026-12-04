@@ -1087,6 +1087,7 @@ export const nativeHungarian: Record<keyof typeof nativeEnglish, string> = {
   "research.external.command": "Futtassa ezt a példaklienst egy terminálban",
   "research.external.smokeHelp": "Saját modellhez használja a külső SDK-t ezzel a kapcsolatfájllal. Előbb csatlakozzon, majd futtassa a mintaellenőrzést és a teljes futtatást.",
   "research.external.noConnection": "Egyetlen kapcsolat sem felel meg az aktuális modell- és adatverziónak.",
+  "research.external.decisions": "A modell {count} döntést adott; lent az a {changes} látható, amely változást hoz.",
   "research.external.manifest": "Modell manifestje (JSON)",
   "externalModels.title": "Külső modellkapcsolatok",
   "externalModels.allow": "Modellprogramok csatlakozásának engedélyezése",

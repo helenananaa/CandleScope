@@ -4250,6 +4250,8 @@ export const uk = {
   "serverError.code.libraryRangeInvalid": "Виберіть завершений проміжок UTC, що починається й закінчується на цілих хвилинах.",
   "serverError.code.libraryRangeTooLarge": "Проміжок перевищує місткість бібліотеки. Виберіть коротший.",
   "serverError.code.libraryDownloadEnded": "Це завантаження вже завершилося. Надішліть той самий проміжок ще раз, щоб побачити збережені дані.",
+  "serverError.externalModel.timeout": "Модель не відповіла вчасно. Перевірте, чи її програма ще працює, і запустіть знову.",
+  "serverError.externalModel.failed": "У програмі моделі сталася помилка. Перегляньте її у вікні програми; параметри можуть бути неправильними.",
   "local.qualityStatus.accepted": "Прийнято",
   "local.qualityStatus.acceptedWithGaps": "Прийнято з пропусками",
   "local.sourceBars": "Вихідних свічок: {count}",

@@ -4250,6 +4250,8 @@ export const cs = {
   "serverError.code.libraryRangeInvalid": "Vyberte uplynulý rozsah UTC, který začíná i končí na celé minutě.",
   "serverError.code.libraryRangeTooLarge": "Rozsah přesahuje kapacitu knihovny. Vyberte kratší.",
   "serverError.code.libraryDownloadEnded": "Toto stahování už skončilo. Odešlete stejný rozsah znovu a uvidíte uložená data.",
+  "serverError.externalModel.timeout": "Model neodpověděl včas. Zkontrolujte, že jeho program stále běží, a spusťte běh znovu.",
+  "serverError.externalModel.failed": "Program modelu selhal. Podívejte se na chybu v jeho okně; parametry mohou být špatné.",
   "local.qualityStatus.accepted": "Přijato",
   "local.qualityStatus.acceptedWithGaps": "Přijato s mezerami",
   "local.sourceBars": "Zdrojové svíčky: {count}",

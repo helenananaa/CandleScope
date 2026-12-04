@@ -4250,6 +4250,8 @@ export const th = {
   "serverError.code.libraryRangeInvalid": "เลือกช่วงเวลา UTC ที่สิ้นสุดแล้ว และเริ่มกับจบตรงนาทีเต็ม",
   "serverError.code.libraryRangeTooLarge": "ช่วงเวลาเกินความจุของคลังข้อมูล เลือกช่วงที่สั้นลง",
   "serverError.code.libraryDownloadEnded": "การดาวน์โหลดนี้สิ้นสุดแล้ว ส่งช่วงเวลาเดิมอีกครั้งเพื่อดูข้อมูลที่บันทึกไว้",
+  "serverError.externalModel.timeout": "โมเดลไม่ตอบภายในเวลา โปรดตรวจสอบว่าโปรแกรมของโมเดลยังทำงานอยู่ แล้วรันอีกครั้ง",
+  "serverError.externalModel.failed": "โปรแกรมโมเดลเกิดข้อผิดพลาด ดูข้อผิดพลาดในหน้าต่างของโปรแกรม พารามิเตอร์อาจไม่ถูกต้อง",
   "local.qualityStatus.accepted": "ผ่าน",
   "local.qualityStatus.acceptedWithGaps": "ผ่าน (มีช่องว่างข้อมูล)",
   "local.sourceBars": "แท่งต้นทาง {count} แท่ง",

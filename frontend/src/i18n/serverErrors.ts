@@ -42,7 +42,17 @@ const CODE_KEYS: Readonly<Partial<Record<string, MessageKey>>> = {
   LIBRARY_RANGE_INVALID: "serverError.code.libraryRangeInvalid",
   LIBRARY_RANGE_TOO_LARGE: "serverError.code.libraryRangeTooLarge",
   LIBRARY_DOWNLOAD_ENDED: "serverError.code.libraryDownloadEnded",
+  RUN_CANCELLED: "common.state.cancelled",
 };
+
+/**
+ * The external model's failures. Their codes are shared with other strategies, so the fixed backend
+ * text tells them apart (app/backtest/external_provider/provider.py).
+ */
+const EXTERNAL_MODEL_KEYS: ReadonlyArray<readonly [string, MessageKey]> = [
+  ["external model call exceeded the Host step budget", "serverError.externalModel.timeout"],
+  ["external model reported a bounded execution failure", "serverError.externalModel.failed"],
+];
 
 const CODE_PATTERN = /^[A-Z][A-Z0-9_]{2,127}$/;
 
@@ -104,6 +114,8 @@ export function describeError(reason: unknown, fallback: string): string {
   if (code !== null) {
     const own = CODE_KEYS[code];
     if (own) return t(own);
+    const model = EXTERNAL_MODEL_KEYS.find(([text]) => message?.includes(text));
+    if (model) return t(model[1]);
     const summary = t(SUMMARY_KEYS[serverErrorKind(code)]);
     // Errors built as "CODE: message" already carry the code; a bare HTTP status adds nothing to the summary.
     const text = message?.startsWith(`${code}:`) ? message.slice(code.length + 1).trim() : message;

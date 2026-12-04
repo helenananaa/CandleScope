@@ -18,7 +18,7 @@ export default function BacktestRejections({ report, wholeLots = false }: {
   const lots = wholeLots
     ? reasons.filter((row) => LOT_REASONS.has(String(row.reason)) || LOT_REASONS.has(String(row.reason_code))).length
     : 0;
-  return <p role="status" data-testid="chart-strategy-rejections">{t("chartTester.result.rejections", {
+  return <p className="chart-strategy-rejections" role="status" data-testid="chart-strategy-rejections">{t("chartTester.result.rejections", {
     count, cash, base, other: Math.max(0, count - cash - base),
   })}{lots > 0 && ` ${t("chartTester.result.lotRejections", { lots })}`}</p>;
 }

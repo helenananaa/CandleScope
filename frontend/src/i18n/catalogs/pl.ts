@@ -4250,6 +4250,8 @@ export const pl = {
   "serverError.code.libraryRangeInvalid": "Wybierz zakończony zakres UTC, który zaczyna się i kończy w pełnych minutach.",
   "serverError.code.libraryRangeTooLarge": "Zakres przekracza pojemność biblioteki. Wybierz krótszy.",
   "serverError.code.libraryDownloadEnded": "To pobieranie już się zakończyło. Wyślij ten sam zakres ponownie, aby zobaczyć zapisane dane.",
+  "serverError.externalModel.timeout": "Model nie odpowiedział na czas. Sprawdź, czy jego program nadal działa, i uruchom ponownie.",
+  "serverError.externalModel.failed": "Program modelu zgłosił błąd. Zobacz błąd w jego oknie; parametry mogą być nieprawidłowe.",
   "local.qualityStatus.accepted": "Zaakceptowano",
   "local.qualityStatus.acceptedWithGaps": "Zaakceptowano z lukami",
   "local.sourceBars": "Świece źródłowe: {count}",

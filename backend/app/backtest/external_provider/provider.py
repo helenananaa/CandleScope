@@ -24,6 +24,8 @@ class ExternalHostInterrupted(BaseException):
 
 
 class ExternalDecisionProvider:
+    timeout_message = "external model call exceeded the Host step budget"
+
     def __init__(self, journal: ExternalCallJournal, *, connection_id: str, host_generation: int,
                  step_timeout_s: float, check_control: Callable[[], None] | None = None) -> None:
         if step_timeout_s <= 0:
@@ -128,7 +130,7 @@ class ExternalDecisionProvider:
                     self.check_control()
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise StrategyProviderError("PROVIDER_TIMEOUT", "external model call exceeded the Host step budget")
+                    raise StrategyProviderError("PROVIDER_TIMEOUT", self.timeout_message)
                 if self._stopped.wait(min(0.01, remaining)):
                     raise StrategyProviderError("PROVIDER_CRASH_UNRECOVERABLE", "external provider was interrupted")
                 record = self.journal.recorded(self.run_id, next_cursor, host_generation=self.host_generation)

@@ -1087,6 +1087,7 @@ export const nativeVietnamese: Record<keyof typeof nativeEnglish, string> = {
   "research.external.command": "Chạy máy khách ví dụ này trong terminal",
   "research.external.smokeHelp": "Với mô hình của riêng bạn, hãy dùng SDK bên ngoài với tệp kết nối này. Kết nối trước, rồi chạy kiểm tra mẫu và lần chạy đầy đủ.",
   "research.external.noConnection": "Không có kết nối nào khớp với mô hình và phiên bản dữ liệu hiện tại.",
+  "research.external.decisions": "Mô hình đưa ra {count} quyết định; dưới đây là {changes} quyết định có thay đổi.",
   "research.external.manifest": "Manifest mô hình (JSON)",
   "externalModels.title": "Kết nối mô hình bên ngoài",
   "externalModels.allow": "Cho phép chương trình mô hình kết nối",

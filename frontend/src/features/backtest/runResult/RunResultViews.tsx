@@ -12,7 +12,7 @@ import { t } from "../../../i18n/index.js";
 import { command } from "../../app-control/commandRegistry.js";
 import { number, object } from "../../app-control/commandSchema.js";
 import { useControlCommands } from "../../app-control/useControlCommands.js";
-import { ResultMetric, type TradeExplanationSelection } from "../chart-tester/ChartStrategyResultViews.js";
+import { ResultMetric, TradeSide, type TradeExplanationSelection } from "../chart-tester/ChartStrategyResultViews.js";
 import {
   CHART_STRATEGY_TRADE_ROW_HEIGHT, chartStrategyVirtualTradeWindow, chartStrategyWinRate, dateTime, formatChartStrategyNumber, signedClass,
 } from "../chart-tester/chartStrategyResultModel.js";
@@ -60,6 +60,8 @@ export function RunResultTradeList({
   onSelectExplanation?(selection: TradeExplanationSelection): void;
 }) {
   const trades = result.trades;
+  // Fills matched on single trades keep their exact time.
+  const barInterval = result.fidelity === "AGG_TRADE_EXECUTION" ? undefined : result.interval;
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(224);
@@ -153,8 +155,8 @@ export function RunResultTradeList({
                 >
                   <span>{trade.id}</span>
                   <span>{t(trade.side === "LONG" ? "report.long" : "report.short")} {trade.qty}</span>
-                  <span title={`${trade.entry_price} · ${dateTime(trade.entry_time_ms, locale)}`}>{formatChartStrategyNumber(trade.entry_price, "price")}</span>
-                  <span title={`${trade.exit_price} · ${dateTime(trade.exit_time_ms, locale)}`}>{formatChartStrategyNumber(trade.exit_price, "price")}</span>
+                  <TradeSide price={trade.entry_price} time={dateTime(trade.entry_time_ms, locale, barInterval)} />
+                  <TradeSide price={trade.exit_price} time={dateTime(trade.exit_time_ms, locale, barInterval)} />
                   <span title={trade.net_pnl ?? "—"} className={signedClass(trade.net_pnl ?? "")}>{formatChartStrategyNumber(trade.net_pnl ?? "—")}</span>
                   <span title={trade.fees ?? "—"}>{trade.fees === null ? "—" : formatChartStrategyNumber(trade.fees)}</span>
                 </OptionButton>

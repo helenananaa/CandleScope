@@ -4250,6 +4250,8 @@ export const de = {
   "serverError.code.libraryRangeInvalid": "Wählen Sie einen abgeschlossenen UTC-Zeitraum, der auf ganzen Minuten beginnt und endet.",
   "serverError.code.libraryRangeTooLarge": "Der Zeitraum ist größer, als die Bibliothek fassen kann. Wählen Sie einen kürzeren.",
   "serverError.code.libraryDownloadEnded": "Dieser Download ist beendet. Senden Sie denselben Zeitraum erneut, um die gespeicherten Daten zu sehen.",
+  "serverError.externalModel.timeout": "Das Modell hat nicht rechtzeitig geantwortet. Prüfen Sie, ob sein Programm noch läuft, und starten Sie erneut.",
+  "serverError.externalModel.failed": "Das Modellprogramm ist fehlgeschlagen. Der Fehler steht in dessen Fenster; die Parameter könnten falsch sein.",
   "local.qualityStatus.accepted": "Akzeptiert",
   "local.qualityStatus.acceptedWithGaps": "Akzeptiert mit Lücken",
   "local.sourceBars": "{count} Quellkerzen",

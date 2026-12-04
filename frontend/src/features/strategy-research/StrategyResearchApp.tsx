@@ -437,7 +437,9 @@ export default function StrategyResearchApp({
   });
   // ADR-BACKTEST-015 P1c: research runs draw on the research charts through the shared run overlay.
   const researchChartInterval = (source?.kind === "CURRENT_CHART" ? source.interval : selectedInterval) ?? "";
-  const hostResearchRunId = researchRun.sourceResult?.run.state === "COMPLETED" ? researchRun.sourceResult.run.run_id : null;
+  // A failed run's error replaces the result shown before it, so that result's marks leave the chart too.
+  const hostResearchRunId = researchRun.error === null && researchRun.sourceResult?.run.state === "COMPLETED"
+    ? researchRun.sourceResult.run.run_id : null;
   const nativeResearchRun = overlayRunForNative(nativeRun);
   // The overlay hook loads by family and run id, so a fresh object each render does not refetch.
   const researchOverlayRun: StrategyOverlayRun | null = nativeMode

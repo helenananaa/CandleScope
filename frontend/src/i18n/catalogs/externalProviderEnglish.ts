@@ -16,6 +16,7 @@ export const externalProviderEnglish = {
   "research.external.command": "Run this example client in a terminal",
   "research.external.smokeHelp": "For your own model, use the external SDK with this connection file. Connect first, then run the sample check and the full run.",
   "research.external.noConnection": "No connection matches the current model and data version.",
+  "research.external.decisions": "The model gave {count} decisions; the {changes} that change are listed below.",
   "research.external.manifest": "Model manifest (JSON)",
   "externalModels.title": "External model connections",
   "externalModels.allow": "Let model programs connect",

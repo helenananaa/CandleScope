@@ -4250,6 +4250,8 @@ export const it = {
   "serverError.code.libraryRangeInvalid": "Scegli un intervallo UTC già concluso che inizi e finisca su minuti interi.",
   "serverError.code.libraryRangeTooLarge": "L'intervallo supera la capacità della biblioteca. Scegline uno più breve.",
   "serverError.code.libraryDownloadEnded": "Questo download è terminato. Invia di nuovo lo stesso intervallo per vedere i dati salvati.",
+  "serverError.externalModel.timeout": "Il modello non ha risposto in tempo. Controlla che il suo programma sia ancora in esecuzione, poi esegui di nuovo.",
+  "serverError.externalModel.failed": "Il programma del modello ha avuto un errore. Guarda l'errore nella sua finestra; i parametri potrebbero essere sbagliati.",
   "local.qualityStatus.accepted": "Accettato",
   "local.qualityStatus.acceptedWithGaps": "Accettato con lacune",
   "local.sourceBars": "{count} candele di origine",

@@ -254,6 +254,7 @@
 .chart-strategy-equity-card .backtest-equity-svg { width: 100%; height: 100%; min-height: 105px; }
 .backtest-empty { margin: 0; padding: var(--space-3) 0; color: var(--text-muted); font-size: var(--font-size-xs); }
 
+.chart-strategy-rejections { margin: 0; color: var(--text-secondary); font-size: var(--font-size-xs); line-height: 1.45; }
 .chart-strategy-latest-trade { display: flex; flex-direction: column; align-items: flex-start; padding: 12px; }
 .chart-strategy-latest-trade strong { font-size: 11px; }
 .chart-strategy-latest-trade span { margin-top: 7px; color: var(--text-secondary); font-size: var(--font-size-xs); line-height: 1.45; }
@@ -270,7 +271,7 @@
 .chart-strategy-trade-row {
   display: grid;
   min-width: 700px;
-  grid-template-columns: 1.3fr 0.6fr 0.9fr 0.9fr 0.8fr 0.7fr;
+  grid-template-columns: 0.9fr 0.6fr 1.1fr 1.1fr 0.8fr 0.7fr;
   align-items: center;
   gap: 8px;
 }
@@ -297,6 +298,7 @@
 .chart-strategy-trade-row:focus-visible { background: var(--surface-hover); outline-offset: -2px; }
 .chart-strategy-trade-row.selected { background: color-mix(in srgb, var(--accent-blue) 12%, transparent); box-shadow: inset 2px 0 var(--accent-blue); }
 .chart-strategy-trade-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chart-strategy-trade-row small { display: block; margin-top: 4px; color: var(--text-muted); font-size: var(--font-size-xs); }
 .chart-strategy-trade-row span.positive { color: var(--strategy-success); }
 .chart-strategy-trade-row span.negative { color: var(--strategy-error); }
 .chart-strategy-result-empty { display: grid; min-height: 180px; place-content: center; gap: 7px; text-align: center; }
