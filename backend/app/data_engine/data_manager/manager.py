@@ -2462,12 +2462,17 @@ class DataManager(DataManagerCore):
             source=subscription_tier or focus_scope,
             detail={"focus_scope": focus_scope, "subscription_tier": subscription_tier},
         )
-        plan = self.stream_policy.plan(
+        identity = (
+            identity_from_mapping(exchange, series_identity)
+            if isinstance(series_identity, dict)
+            else resolve_kline_series_identity(exchange, series_identity)
+        )
+        requested = SeriesKey.create(
             symbol,
             interval,
             exchange=exchange,
             market_type=market_type,
-            series_identity=series_identity,
+            identity=identity,
         )
         consumer = self._stream_consumer_id(
             consumer_id,
@@ -2475,9 +2480,7 @@ class DataManager(DataManagerCore):
             subscription_tier=subscription_tier,
         )
         empty_keys = await self._apply_gc_protected(
-            self._detach_stream_protection,
-            self._stream_plan_lease_keys(plan),
-            consumer_id=consumer,
+            self._detach_held_streams, requested, consumer_id=consumer,
         )
         for key in empty_keys:
             await self._stop_unleased_stream(key)
@@ -2591,6 +2594,26 @@ class DataManager(DataManagerCore):
             )
         return empty_keys
 
+    def _detach_held_streams(
+        self, requested: SeriesKey, *, consumer_id: str,
+    ) -> list[SeriesKey]:
+        """Detach what this request really holds, from its recorded claims.
+
+        Planning again could refuse: the request may have failed because its
+        market has no plan, or the market's rules may have changed since.
+        """
+        claim = (consumer_id, requested)
+        # The requested series stops before the streams it was built from.
+        keys = [requested]
+        keys.extend(key for key, lease in self._stream_leases.items() if claim in lease.claims)
+        # A forced stop drops the lease of a series but not its storage intent.
+        keys.extend(self.storage_intents.keys_for(
+            self._stream_storage_intent_source(consumer_id, requested),
+        ))
+        return self._detach_stream_protection(
+            tuple(dict.fromkeys(keys)), consumer_id=consumer_id,
+        )
+
     def _register_stream_leases(
         self,
         keys: tuple[SeriesKey, ...],
@@ -2649,7 +2672,8 @@ class DataManager(DataManagerCore):
 
     @staticmethod
     def _stream_storage_intent_source(consumer_id: str, requested: SeriesKey) -> str:
-        return f"stream:{consumer_id!r}:{requested}"
+        # The full identity: two different series can share one display name.
+        return f"stream:{consumer_id!r}:{requested!r}"
 
     def _register_stream_storage_intents(
         self,
