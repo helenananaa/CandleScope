@@ -35,13 +35,15 @@ export default function AiControlSettingsPanel({ children }: { children?: ReactN
     const refresh = () => { void bridge.aiControlStatus!().then((value) => {
       if (!alive) return;
       setStatus(value);
+      // Access ended elsewhere (another window, the CLI): the token left the page, so stop refusing captures.
+      if (!value.endpoint || !value.token) setShowConfiguration(false);
       // Start from the active grant so reopening Settings keeps workflow tools selected.
       if (first) { first = false; setWorkflows(!!value.workflow?.enabled); }
     })
       .catch(() => { if (alive) setError(t("aiControl.failed")); }); };
     refresh(); const timer = setInterval(refresh, 2000);
     return () => { alive = false; clearInterval(timer); };
-  }, [bridge]);
+  }, [bridge, setShowConfiguration]);
   async function change(mode: AiControlMode) {
     if (!bridge?.aiControlSetMode) return;
     setBusy(true); setError(null); setCopied(false); setShowConfiguration(false);
