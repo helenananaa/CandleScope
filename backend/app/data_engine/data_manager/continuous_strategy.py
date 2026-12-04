@@ -5,13 +5,16 @@ import asyncio
 from collections.abc import Mapping
 from functools import partial
 import json
+import logging
 import time
 
 from app.backtest.errors import BacktestError
+from app.backtest.strategy.protocol import StrategyProviderError
 from app.core import config
 from app.core.async_cleanup import finish_cleanup
-from app.core.bounded_executor import BoundedExecutor
+from app.core.bounded_executor import BoundedExecutor,ExecutorBusyError
 
+logger=logging.getLogger(__name__)
 SCHEMA="candlescope.continuous-strategy-events/1"
 DATABASE_NAME="continuous-strategy.sqlite3"
 MAX_REQUESTS=8
@@ -175,7 +178,13 @@ class ContinuousStrategyAccess:
                 if expected!=identity:raise BacktestError("CONTINUOUS_COMMIT_CONFLICT","Account changed before control admission")
             elif expected is not None:
                 raise BacktestError("CONTINUOUS_INPUT_INVALID","Preparation has no committed account identity")
-            row=await controller.control(key,action,expected=expected,**kwargs)
+            try:row=await controller.control(key,action,expected=expected,**kwargs)
+            except (BacktestError,StrategyProviderError,ExecutorBusyError):raise
+            except Exception as failure:
+                if action not in {"resume","retry"}:raise
+                # Its market stream or model could not start; the run keeps its phase and saved account.
+                logger.warning("Forward run %s did not start",key,exc_info=True)
+                raise BacktestError("CONTINUOUS_START_FAILED",str(failure)[:256]) from failure
             run=await self.work(controller.store.summary,row["run_id"]) if row["phase"]=="COMMITTED" else None
             return {"creation":{field:row[field] for field in CREATION_FIELDS},"run":run}
         return await self._command(apply)

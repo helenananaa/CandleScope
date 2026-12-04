@@ -160,3 +160,49 @@ def test_a_stream_stopped_by_shutdown_is_not_a_failed_run(storage, tmp_path, mon
         assert not active
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failure", [not_ready, no_boundaries])
+def test_resume_whose_stream_cannot_start_answers_with_the_reason(storage, tmp_path, monkeypatch, failure):
+    """The app gets a readable refusal, not a server error, and the run stays paused."""
+    from tests.test_continuous_strategy_access import access_setup, create
+    manager, service, gate, active, _, _ = access_setup(storage, tmp_path, monkeypatch)
+
+    async def scenario():
+        try:
+            await gate.start_continuous()
+            access, controller = gate.continuous_access(), gate.continuous
+            accepted = await create(access)
+            await controller.wait_initial("request")
+            await wait_row(controller.store, accepted["run_id"], lambda row: row["phase"] == "LIVE")
+            status = await access.status(accepted["run_id"])
+            paused = await access.control("request", "pause", revision=status["creation"]["revision"],
+                expected=status["identity"])
+            assert paused["run"]["phase"] == "PAUSED"
+
+            async def refuse():
+                raise failure()
+
+            recover = fail_start(monkeypatch, manager, KEY.symbol, refuse)
+            status = await access.status(accepted["run_id"])
+            with pytest.raises(BacktestError) as refused:
+                await access.control("request", "resume", revision=status["creation"]["revision"],
+                    expected=status["identity"])
+            assert refused.value.code == "CONTINUOUS_START_FAILED"
+            assert str(failure()) in refused.value.message
+            assert controller.store.summary(accepted["run_id"])["phase"] == "PAUSED"
+            assert not controller.runtime.actors and not active
+
+            recover()
+            resumed = await access.control("request", "resume", revision=status["creation"]["revision"],
+                expected=status["identity"])
+            assert resumed["run"]["phase"] in {"CATCHING_UP", "LIVE"}
+        finally:
+            await gate.shutdown()
+            await manager.event_bus.close()
+        assert not active
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        service.shutdown()
