@@ -64,6 +64,7 @@ MAX_PROJECT_PACKAGE_ENTRIES = 2_000
 MAX_PROJECT_PACKAGE_UNCOMPRESSED_BYTES = 2 * 1024 * 1024 * 1024
 MAX_PROJECT_CLIENT_STATE_BYTES = 32 * 1024 * 1024
 MAX_PROJECT_MANIFEST_BYTES = 4 * 1024 * 1024
+MAX_PINNED_SOURCE_ROWS = 200_000
 
 # ADR-DATA-002 D2e: trading calendars an imported CSV may declare. Each one
 # labels daily bars at 00:00 UTC on the trading date.
@@ -2087,15 +2088,15 @@ class LocalDatasetService:
 
     def load_pinned_display_bars(
         self, dataset_id: str, *, data_epoch: str, interval: str,
-        through_ms: int | None, limit: int,
+        from_ms: int, through_ms: int, limit: int,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Display-only candles from imported, captured or trade-derived revisions."""
         return self._load_pinned_closed_bars(dataset_id, data_epoch=data_epoch, interval=interval,
-            through_ms=through_ms, limit=limit, display_sources=True)
+            from_ms=from_ms, through_ms=through_ms, limit=limit, display_sources=True)
 
     def _load_pinned_closed_bars(
         self, dataset_id: str, *, data_epoch: str, interval: str,
-        through_ms: int | None, limit: int, display_sources: bool,
+        through_ms: int | None, limit: int, display_sources: bool, from_ms: int | None = None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         from .user_market_trades import USER_TRADE_SOURCE
         manifest, revision_dir = self._validated_pinned_revision_dir(dataset_id, data_epoch)
@@ -2106,25 +2107,33 @@ class LocalDatasetService:
         if through_ms is None:
             return manifest, []
         if plan.derived:
-            if plan.factor * limit > 200_000:
-                raise LocalDatasetError("Comparison exceeds the source bar budget", code="BUDGET_EXCEEDED")
             # Use the first target bucket whose close is later than the
             # replay boundary. An unfinished bucket cannot supply OHLC.
             before = plan.target.floor_ms(through_ms + 1)
-            start = before
-            for _ in range(limit):
-                start = plan.target.previous_ms(start)
+            if from_ms is None:
+                if plan.factor * limit > MAX_PINNED_SOURCE_ROWS:
+                    raise LocalDatasetError("Comparison exceeds the source bar budget", code="BUDGET_EXCEEDED")
+                start = before
+                for _ in range(limit):
+                    start = plan.target.previous_ms(start)
+            else:
+                start = plan.target.floor_ms(from_ms)
+                if start < from_ms:
+                    start = plan.target.next_ms(start)
             rows = self._read_derived_rows(revision_dir, plan=plan, fetch_limit=limit,
-                                           before_ms=before, start_ms=start)
+                before_ms=before, start_ms=start,
+                source_budget=MAX_PINNED_SOURCE_ROWS if from_ms is not None else None)
             return manifest, [row for row in reversed(rows) if row["is_closed"]]
         try:
             connection = sqlite3.connect((revision_dir / "bars.sqlite").as_uri() + "?mode=ro", uri=True)
             try:
                 connection.row_factory = sqlite3.Row
+                lower_bound = "open_time_ms >= ? AND " if from_ms is not None else ""
+                params = (from_ms, through_ms, through_ms, limit) if from_ms is not None else (through_ms, through_ms, limit)
                 rows = connection.execute(
-                    """SELECT * FROM bars WHERE open_time_ms <= ? AND close_time_ms <= ?
+                    f"""SELECT * FROM bars WHERE {lower_bound}open_time_ms <= ? AND close_time_ms <= ?
                        AND is_closed = 1 ORDER BY open_time_ms DESC LIMIT ?""",
-                    (through_ms, through_ms, limit),
+                    params,
                 ).fetchall()
             finally:
                 connection.close()
@@ -2170,6 +2179,7 @@ class LocalDatasetService:
         before_ms: int | None = None,
         start_ms: int | None = None,
         end_ms: int | None = None,
+        source_budget: int | None = None,
     ) -> list[dict[str, Any]]:
         """Aggregate only complete target buckets from one immutable revision.
 
@@ -2207,7 +2217,15 @@ class LocalDatasetService:
             open_tail = (LocalDatasetService._open_calendar_tail(connection, plan, revision_dir)
                          if calendar_buckets else None)
             cursor = connection.execute("SELECT * FROM bars" + where + " ORDER BY open_time_ms DESC", params)
-            for bucket, members in groupby(cursor, lambda row: plan.target.floor_ms(int(row["open_time_ms"]))):
+
+            def bounded_rows():
+                for index, row in enumerate(cursor):
+                    if index == source_budget:
+                        raise LocalDatasetError("Comparison exceeds the source bar budget", code="BUDGET_EXCEEDED")
+                    yield row
+
+            rows = cursor if source_budget is None else bounded_rows()
+            for bucket, members in groupby(rows, lambda row: plan.target.floor_ms(int(row["open_time_ms"]))):
                 if (before_ms is not None and bucket >= int(before_ms)
                     or start_ms is not None and bucket < int(start_ms)
                     or end_ms is not None and bucket > int(end_ms)

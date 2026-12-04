@@ -110,6 +110,23 @@ fill(p1,p2,high,low,color.green,color.red)
     assert gradient["secondValues"] == [9, 9]
 
 
+def test_pine_fill_emits_a_color_update_when_a_bar_becomes_na():
+    source = "a=plot(high)\nb=plot(low)\nfill(a,b,close < open ? na : color.red)"
+    req = request(source, pineSessionId="fill-na")
+    forming = replace(BARS[0], time=BARS[0].time + 60, is_closed=False)
+    req = replace(req, bars=BARS + (forming,))
+    plugin = PineCompatRuntimePlugin()
+    first = plugin.execute_batch(req)
+    assert first.ok, first.diagnostics
+    result = plugin.execute_batch(replace(req, bars=BARS + (replace(forming, close=9),)))
+    assert result.ok, result.diagnostics
+    colors = serialize_plugin_runtime_result(result)["legacyFills"][0]["colorData"]
+    assert colors == [
+        first.output.collections.fills[0]["colorData"][0],
+        {"time": forming.time, "color": "transparent"},
+    ]
+
+
 def test_old_hosts_reject_the_native_scene_requirement_in_handshake():
     import pytest
     from candlescope_plugin_sdk import (

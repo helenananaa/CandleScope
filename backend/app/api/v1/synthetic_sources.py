@@ -48,7 +48,7 @@ def _local_rows(service, body):
     end = interval.next_ms(body.through * 1000) - 1
     manifest, selected = service.load_pinned_display_bars(body.origin.dataset_id,
         data_epoch=body.origin.data_epoch, interval=body.source.interval,
-        through_ms=end, limit=MAX_SOURCE_ROWS + 1)
+        from_ms=body.anchor * 1000, through_ms=end, limit=MAX_SOURCE_ROWS + 1)
     if manifest["symbol"] != body.source.symbol:
         raise SyntheticError("pinned dataset symbol changed")
     rows = [{"time": int(row["open_time_ms"]) // 1000,

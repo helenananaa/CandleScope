@@ -142,6 +142,35 @@ def test_analysis_blocks_unhosted_features_before_execution(
     assert result.diagnostics[-1].data["blockedFeatures"] == ["request.financial"]
 
 
+@pytest.mark.parametrize(
+    ("source", "pane"),
+    [
+        ('indicator("MA (20)", overlay=true)', "main"),
+        ('indicator("MA (20", overlay=true)', "main"),
+        ('indicator("MA 20)", overlay=true)', "main"),
+        ('''indicator('MA "quoted)"', overlay=true)''', "main"),
+        (r'indicator("MA \"quoted)\"", overlay=true)', "main"),
+        ('indicator(str.tostring(math.max(1, 2)), overlay=true)', "main"),
+        ('indicator("title",\n  overlay\n  =\n  true\n)', "main"),
+        ('indicator("title", overlay=false)', "separate"),
+        ('indicator("overlay=true", overlay=false)', "separate"),
+        ('indicator("title", // overlay=true\n  shorttitle="x")', "separate"),
+        ('// indicator("x", overlay=true)\nindicator("actual")', "separate"),
+        ('text = "indicator(overlay=true)"\nindicator("actual")', "separate"),
+        ('indicator(f(overlay=true), overlay=false)', "separate"),
+        ('indicator("title")\nf(overlay=true)', "separate"),
+        ('strategy("Orders (20)", overlay=true)', "main"),
+    ],
+)
+def test_infer_pane_reads_only_declaration_arguments(source: str, pane: str) -> None:
+    assert runtime_module._infer_pane(source, None) == pane
+
+
+def test_infer_pane_prefers_explicit_pane_target() -> None:
+    assert runtime_module._infer_pane('indicator("x", overlay=true)', {"paneTarget": "pane"}) == "separate"
+    assert runtime_module._infer_pane('indicator("x", overlay=false)', {"paneTarget": "overlay"}) == "main"
+
+
 def test_execute_preserves_exact_context_and_render_mapping(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

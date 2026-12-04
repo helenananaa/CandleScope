@@ -88,6 +88,42 @@ def test_pinned_local_revision_survives_current_revision_change_and_never_uses_l
         assert denied.status_code == 409 and "trusted local" in denied.text
 
 
+def import_minute_series(local, path, count):
+    path.write_text("time,open,high,low,close,volume\n" + "".join(
+        f"{i * 60000},{price},{price},{price},{price},1\n"
+        for i in range(count) for price in [100 + i // 30]))
+    return local.import_csv(path, LocalImportOptions(name="minute series",
+        symbol="BTCUSDT", interval="1m", timestamp_unit="ms"))
+
+
+def test_imported_minute_bars_support_a_bounded_30m_heikin_ashi_window(tmp_path):
+    app, live, _ = host()
+    local = app.state.local_data_service = LocalDatasetService(tmp_path / "local")
+    manifest = import_minute_series(local, tmp_path / "minutes.csv", 60)
+    origin = dict(kind="LOCAL_DATASET", dataset_id=manifest["dataset_id"], data_epoch=manifest["data_epoch"])
+    source = SeriesKey("BTCUSDT", "30m", exchange="local", market_type="local_dataset")
+    with TestClient(PeerASGIApp(app, "127.0.0.1"), headers={"host": "127.0.0.1"}) as client:
+        response = client.post("/synthetic/query", json=payload(source, origin, 0, 1800, "heikin-ashi"))
+        assert response.status_code == 200, response.text
+        rows = response.json()["rows"]
+        assert [(row["time"], row["open"], row["close"]) for row in rows] == [(0, 100, 100), (1800, 100, 101)]
+        latest = client.post("/synthetic/query", json=payload(source, origin, 1800, 1800, "heikin-ashi"))
+        assert latest.status_code == 200, latest.text
+        assert [(row["time"], row["open"]) for row in latest.json()["rows"]] == [(1800, 101)]
+        assert not live.reads
+
+
+def test_derived_pinned_window_above_source_budget_is_refused(tmp_path):
+    app, _, _ = host()
+    local = app.state.local_data_service = LocalDatasetService(tmp_path / "local")
+    manifest = import_minute_series(local, tmp_path / "minutes.csv", 200_010)
+    origin = dict(kind="LOCAL_DATASET", dataset_id=manifest["dataset_id"], data_epoch=manifest["data_epoch"])
+    source = SeriesKey("BTCUSDT", "30m", exchange="local", market_type="local_dataset")
+    with TestClient(PeerASGIApp(app, "127.0.0.1"), headers={"host": "127.0.0.1"}) as client:
+        response = client.post("/synthetic/query", json=payload(source, origin, 0, 6_666 * 1800, "heikin-ashi"))
+        assert response.status_code == 409 and "source bar budget" in response.text
+
+
 def test_completed_result_and_frozen_snapshot_use_saved_receipts(tmp_path):
     from tests.test_backtest_research_source import _runtime
     runtime = _runtime(tmp_path)

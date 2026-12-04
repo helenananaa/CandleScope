@@ -450,6 +450,12 @@ export function applyLineSeriesData(
   return "setData";
 }
 
+function visibleFillColor(color: string): string {
+  return /^(?:transparent|#[\da-f]{3}0|#[\da-f]{6}00|rgba\([^)]*,\s*0(?:\.0*)?\s*\))$/i.test(color.trim())
+    ? "transparent"
+    : color;
+}
+
 export function buildFillRenderEntries(
   indicatorFills: IndicatorFillDefinition[] = [],
   indicatorLines: IndicatorLine[] = [],
@@ -503,27 +509,41 @@ export function buildFillRenderEntries(
       }
     }
 
+    const fallbackColor = fillDef.color || "rgba(59,130,246,0.15)";
+    const colorsByTime = fillDef.colorData && histogramColorMap(fillDef.colorData);
     const sharedPoints: Array<{
       key: string;
       first: { time: ChartTime; value: number };
       second: { time: ChartTime; value: number };
+      color: string;
     }> = [];
     for (const [key, first] of map1) {
       const second = map2.get(key);
-      if (second) sharedPoints.push({ key, first, second });
+      if (second) sharedPoints.push({ key, first, second, color: colorsByTime
+        ? visibleFillColor(colorsByTime.get(key) ?? "transparent")
+        : fallbackColor });
     }
     sharedPoints.sort((a, b) => compareChartTimes(a.first.time, b.first.time));
-    if (sharedPoints.length === 0) continue;
+    const firstPoint = sharedPoints[0];
+    if (!firstPoint) continue;
+    const perBar = sharedPoints.some(({ color }) => color !== firstPoint.color);
+    const fillColor = perBar ? fallbackColor : firstPoint.color;
+    if (!perBar && visibleFillColor(fillColor) === "transparent") continue;
 
-    const upperData = sharedPoints.map(({ first, second }) => ({
+    // Area point styles split bands at the shared bar, without adding series per run.
+    const upperData = sharedPoints.map(({ first, second, color }) => ({
       time: first.time,
       value: Math.max(first.value, second.value),
+      ...(perBar ? { topColor: color } : {}),
     }));
-    const lowerData = sharedPoints.map(({ first, second }) => ({
-      time: first.time,
-      value: Math.min(first.value, second.value),
-    }));
-    const fillColor = fillDef.color || "rgba(59,130,246,0.15)";
+    const lowerData = sharedPoints.map(({ first, second, color }) => {
+      const maskColor = color === "transparent" ? "transparent" : backgroundColor;
+      return {
+        time: first.time,
+        value: Math.min(first.value, second.value),
+        ...(perBar ? { topColor: maskColor, bottomColor: maskColor } : {}),
+      };
+    });
     entries.push({ upperData, lowerData, fillColor, backgroundColor });
     structureSignatureParts.push(JSON.stringify([
       scope,
@@ -538,7 +558,9 @@ export function buildFillRenderEntries(
       plot2_id,
       fillColor,
       backgroundColor,
-      sharedPoints.map(({ key, first, second }) => [key, first.value, second.value]),
+      sharedPoints.map(({ key, first, second, color }) => (
+        perBar ? [key, first.value, second.value, color] : [key, first.value, second.value]
+      )),
     ]));
     pointCount += sharedPoints.length;
   }

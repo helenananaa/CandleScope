@@ -3,11 +3,14 @@ import sys
 import os
 import time
 import subprocess
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from candlescope_plugin_python_indicator.author import AuthorError
+from candlescope_plugin_python_indicator import executor
 from candlescope_plugin_python_indicator.executor import execute
 
 BAR = dict(time=1, open=1, high=2, low=1, close=2, volume=3)
@@ -33,6 +36,32 @@ def test_user_exception_has_author_line_and_does_not_crash_parent():
 def test_hung_batch_is_physically_terminated():
     with pytest.raises(AuthorError, match='deadline'):
         execute("def compute(bars, params):\n while True: pass",[BAR],{},timeout=.2)
+
+
+@pytest.mark.parametrize("taskkill_error", [
+    OSError("Windows Job process limit"),
+    subprocess.TimeoutExpired("taskkill", 1),
+    None,
+], ids=["no-process-slot", "taskkill-stuck", "taskkill-ran"])
+def test_windows_deadline_always_kills_and_reaps_worker(monkeypatch, taskkill_error):
+    process = Mock(pid=42)
+    process.wait.side_effect = [subprocess.TimeoutExpired("worker", .2), 1]
+    taskkill = Mock(side_effect=taskkill_error)
+    calls = Mock()
+    calls.attach_mock(process, "worker")
+    calls.attach_mock(taskkill, "taskkill")
+    monkeypatch.setattr(executor, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(executor.subprocess, "Popen", Mock(return_value=process))
+    monkeypatch.setattr(executor.subprocess, "run", taskkill)
+
+    with pytest.raises(AuthorError, match="Python batch exceeded execution deadline"):
+        execute("def compute(bars, params): pass", [BAR], {}, timeout=.2)
+
+    assert [call[0] for call in calls.mock_calls] == [
+        "worker.wait", "taskkill", "worker.kill", "worker.wait",
+    ]
+    assert taskkill.call_args.args[0] == ["taskkill", "/PID", "42", "/T", "/F"]
+    assert process.wait.call_args.args == () and process.wait.call_args.kwargs == {}
 
 
 def test_author_cannot_mutate_input_columns():

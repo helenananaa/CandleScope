@@ -680,17 +680,46 @@ def _normalize_overrides(params: Mapping[str, Any], analysis: Mapping[str, Any])
     return overrides
 
 
+_DECLARATION_TOKEN_RE = re.compile(
+    r"(?P<comment>//[^\r\n]*|/\*[\s\S]*?(?:\*/|\Z))"
+    r"""|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[A-Za-z_]\w*|\S"""
+)
+
+
 def _infer_pane(source: str, render_hints: Mapping[str, Any] | None) -> str:
     target = str((render_hints or {}).get("paneTarget") or "").strip().lower()
     if target in {"main", "overlay"}:
         return "main"
     if target in {"separate", "pane", "indicator"}:
         return "separate"
-    declaration = re.search(r"\bindicator\s*\((.*?)\)", source, re.IGNORECASE | re.DOTALL)
-    if declaration and re.search(
-        r"\boverlay\s*=\s*true\b", declaration.group(1), re.IGNORECASE
-    ):
-        return "main"
+    tokens = (
+        match[0].lower() for match in _DECLARATION_TOKEN_RE.finditer(source)
+        if match.lastgroup != "comment"
+    )
+    previous = ""
+    for token in tokens:
+        if token == "(" and previous in {"indicator", "strategy"}:
+            break
+        previous = token
+    else:
+        return "separate"
+
+    depth = 0
+    argument: list[str] = []
+    overlay = False
+    for token in tokens:
+        if depth == 0 and token in {",", ")"}:
+            overlay = overlay or argument == ["overlay", "=", "true"]
+            if token == ")":
+                return "main" if overlay else "separate"
+            argument.clear()
+        else:
+            if depth == 0:
+                argument.append(token)
+            if token in {"(", "["}:
+                depth += 1
+            elif token in {")", "]"}:
+                depth -= 1
     return "separate"
 
 
@@ -1359,11 +1388,11 @@ def _normalize_output(
         fallback_color = color_data[0]["color"] if color_data else "rgba(59,130,246,0.12)"
         for value_index in range(start, len(color_values)):
             value = color_values[value_index]
-            if value_index >= len(host_times) or value is None or not _visible_source_index(
+            if value_index >= len(host_times) or not _visible_source_index(
                 value_index, len(host_times), settings["showLast"]
             ):
                 continue
-            color = _css_color(value, fallback_color)
+            color = "transparent" if value is None else _css_color(value, fallback_color)
             if not color_data:
                 fallback_color = color
             color_data.append({"time": host_times[value_index], "color": color})
