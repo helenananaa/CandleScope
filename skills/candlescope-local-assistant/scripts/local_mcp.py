@@ -99,7 +99,7 @@ class Client:
 
     def connect(self):
         value = self.request("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
-                            "clientInfo": {"name": "candlescope-local-assistant", "version": "0.2.1"}})
+                            "clientInfo": {"name": "candlescope-local-assistant", "version": "0.2.2"}})
         if value.get("protocolVersion") != PROTOCOL:
             raise Failure("UNSUPPORTED_MCP_PROTOCOL")
         self.headers["MCP-Protocol-Version"] = PROTOCOL

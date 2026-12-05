@@ -136,7 +136,7 @@ class SkillStructure(unittest.TestCase):
     def test_frontmatter_and_links(self):
         text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         self.assertTrue(text.startswith("---\nname: candlescope-local-assistant\n"))
-        self.assertIn('version: "0.2.1"', text)
+        self.assertIn('version: "0.2.2"', text)
         for doc in [SKILL / "SKILL.md", *sorted((SKILL / "references").glob("*.md"))]:
             for link in re.findall(r"\]\(([^)#]+)\)", doc.read_text(encoding="utf-8")):
                 if "://" in link:
