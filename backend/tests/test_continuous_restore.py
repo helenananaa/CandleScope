@@ -12,8 +12,15 @@ from tests.test_continuous_provider import spec
 from tests.test_continuous_strategy_runtime import wait_row
 from tests.test_kline_revision_contract import storage as storage
 from tests.test_query_cache_fencing import KEY, SOURCE, START, STEP, _row
+from tests.slow_disk import patient_klines_waits
 
 OTHER = SeriesKey("ETHUSDT", "1m")
+
+
+@pytest.fixture(autouse=True)
+def slow_disk(monkeypatch):
+    # A creation that gives up on a busy K-line file never reaches the restart under test.
+    patient_klines_waits(monkeypatch)
 
 
 def not_ready():
@@ -37,7 +44,9 @@ async def running(tmp_path, manager, now):
                 series=key, mode="HISTORY_LIVE", from_ms=START)
             runs[key.symbol] = accepted["run_id"]
             job = owner.jobs.get(key.symbol)
-            await asyncio.wait_for(owner.wait_initial(key.symbol), 10)
+            initial = await asyncio.wait_for(owner.wait_initial(key.symbol), 10)
+            # A preparation that ends without an account says why, not that its run is missing.
+            assert initial["run"] is not None, (initial["creation"]["phase"], initial["creation"]["error"])
             await wait_row(owner.store, accepted["run_id"], lambda row: row["phase"] == "LIVE" and row["sequence"] == 20)
             if job is not None:
                 await asyncio.wait_for(asyncio.wait({job.task}), 10)
