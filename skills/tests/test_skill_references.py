@@ -37,6 +37,8 @@ FIELDS = {
     # host-strategy-result: summary fields, report sections and result tabs
     "summary", "totalReturn", "maxDrawdown", "netPnl", "realizedNetPnl", "tradeCount", "winRate", "quoteAsset",
     "stale", "fills", "rejectedOrders", "overview", "details", "tabs",
+    # native report: the run a report page belongs to
+    "runId",
 }
 # Bare spans with these names are commands in a recipe list, never group switches, although a
 # group of the same name exists (`source` on `host-strategy`, `export` on `watchlist`). Fixed
