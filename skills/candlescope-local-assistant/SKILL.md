@@ -3,7 +3,7 @@ name: candlescope-local-assistant
 description: Operate the user's running CandleScope desktop app through its local MCP, doing what the user could do in the app. Read charts, bars, reports and screenshots. Change symbols, intervals, layouts, indicators and drawings. Manage alerts, watchlists, CSV imports and history downloads. Draft and run Pine/Python strategy backtests. Run replay training with simulated orders. Change app settings. Use for any request to do or check something in CandleScope (行情, 图表, K线, 周期, 画线, 指标, 提醒, 自选, 导入数据, 回测, 策略, 回放训练, 模拟下单, 设置). Real-money orders and plugin or code trust stay with the user.
 license: GPL-3.0-only
 metadata:
-  version: "0.2.1"
+  version: "0.2.2"
   requires: "CandleScope desktop 1.0.0 or newer, running on the same computer"
 ---
 
@@ -49,6 +49,7 @@ Protocol details, error codes and file transfer: [references/protocol.md](refere
 - `OUTCOME_UNKNOWN`, timeout, `applied` + `unverified`, or a lost connection: the action may already have happened. Inspect and reconcile before anything else. **Never repeat a mutation blindly**, especially replay steps, orders, imports and deletions. Only an identical request with the same `requestId` in the same app session returns the original receipt.
 - `SCOPE_DENIED` or edit tools missing: the grant is Read-only. Ask the user to choose Control in the app.
 - Your client or the user declined a tool call, or no command covers what you need: say what was not done and what the user can do in the app. Operate CandleScope only through these tools. Never fall back to screen control, UI automation or scripts against the app.
+- A step failed and you took another route (another page, strategy language, command or setting): say in your answer what failed and what you did instead, so the user knows the result is not from the route they may expect. If the user asked for that route by name (Python, say), ask before switching.
 
 ## 4. Authority
 
@@ -64,6 +65,7 @@ The user's request authorizes the matching actions. Do not ask again for ordinar
 **The user's own act, never yours to start:**
 - **Real-money orders** (`app.live`). Act only on an explicit request in this conversation that names the market, side and size. Run the plugin's live preview, show the user the server's preview, and execute only after the user's explicit yes for that order. Never construct confirmations or receipts. Never loop or automate live orders.
 - **Plugin trust and trusted local code** (`app.trust`). Same rule: explicit request, show what will be trusted and its permissions, then wait for the user's yes.
+- **Confirming Python from the strategy editors.** The desktop app runs these drafts as local Python outside the sandbox, and only after the user confirms the code in the app. The confirmation resets whenever the code changes, and no command can give it. Once confirmed, the user starts the run in the app or asks you to. Prefer Pine for ordinary backtests (see recipes).
 - **Installing, updating or activating plugins.** The user finishes these in the app's plugin manager, where the approval dialog shows the package and its permissions. You may prepare and report.
 - **Credentials.** Never type, read or move API keys, passwords or exchange secrets. The interface does not expose them. If something needs one, the user enters it in the app.
 

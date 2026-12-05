@@ -27,7 +27,7 @@ NAME_SPAN = re.compile(r"`([a-z][A-Za-z]+)(?:`| [{(])")
 # Any other identifier must be a command of a group its section names. A name that is also a
 # registered command goes in PAYLOAD_VALUES under its section instead, so it is not skipped elsewhere.
 FIELDS = {
-    "active", "allowedMutations", "axisLineType", "backtest", "barCount", "baseInterval", "busy", "canSubmit",
+    "active", "allowedMutations", "applied", "axisLineType", "backtest", "barCount", "baseInterval", "busy", "canSubmit",
     "channels", "columns", "computing", "controlPending", "cooldownMode", "cross", "download", "entities",
     "equity", "error", "evaluation", "exchange", "expiresMode", "fileRef", "final", "graphics", "id", "importing",
     "initialEquity", "integrityMode", "left", "lineType", "loading", "marketReady", "marketType",
@@ -37,6 +37,8 @@ FIELDS = {
     # host-strategy-result: summary fields, report sections and result tabs
     "summary", "totalReturn", "maxDrawdown", "netPnl", "realizedNetPnl", "tradeCount", "winRate", "quoteAsset",
     "stale", "fills", "rejectedOrders", "overview", "details", "tabs",
+    # native report: the run a report page belongs to
+    "runId",
 }
 # Bare spans with these names are commands in a recipe list, never group switches, although a
 # group of the same name exists (`source` on `host-strategy`, `export` on `watchlist`). Fixed
@@ -136,7 +138,7 @@ class SkillStructure(unittest.TestCase):
     def test_frontmatter_and_links(self):
         text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         self.assertTrue(text.startswith("---\nname: candlescope-local-assistant\n"))
-        self.assertIn('version: "0.2.1"', text)
+        self.assertIn('version: "0.2.2"', text)
         for doc in [SKILL / "SKILL.md", *sorted((SKILL / "references").glob("*.md"))]:
             for link in re.findall(r"\]\(([^)#]+)\)", doc.read_text(encoding="utf-8")):
                 if "://" in link:
