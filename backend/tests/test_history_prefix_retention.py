@@ -12,6 +12,7 @@ from app.data_engine.bar_aggregator.models import BarInput, BarInputSource, BarS
 from app.data_engine.data_manager.history_prefix import HistoryPrefixReader
 from app.data_engine.data_manager.models import BarData, SeriesKey
 from app.data_engine.storage import klines_repo
+from tests.slow_disk import patient_klines_waits
 from tests.test_shared_blocks_integration import dm
 from tests.test_history_prefix_overlay import equal as equivalent
 
@@ -242,6 +243,9 @@ def test_default_data_manager_router_and_durable_native_delivery_compact_the_liv
     from app.data_engine.data_manager.models import DataEventType
     from app.data_engine.ingestion.models import DataSource, MarketEvent, StreamType
     rows, _agg, _runtime, _recovery, _current, _feed = setup
+    # The aggregator's timer revalidates the live bar while delivery writes; a
+    # lock it gives up on makes the subscriber below resync and miss closes.
+    patient_klines_waits(monkeypatch)
     monkeypatch.setattr(HistoryPrefixRuntime, 'MIN_ROWS', 2048)
     monkeypatch.setattr(HistoryPrefixRuntime, 'COMPACT_ROWS', 128)
     dm.query_engine.storage.delete_bars(KEY.symbol, KEY.interval, start_ms=2048 * WIDTH,
