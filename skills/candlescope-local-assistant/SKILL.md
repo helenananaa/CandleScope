@@ -49,7 +49,7 @@ Protocol details, error codes and file transfer: [references/protocol.md](refere
 - `OUTCOME_UNKNOWN`, timeout, `applied` + `unverified`, or a lost connection: the action may already have happened. Inspect and reconcile before anything else. **Never repeat a mutation blindly**, especially replay steps, orders, imports and deletions. Only an identical request with the same `requestId` in the same app session returns the original receipt.
 - `SCOPE_DENIED` or edit tools missing: the grant is Read-only. Ask the user to choose Control in the app.
 - Your client or the user declined a tool call, or no command covers what you need: say what was not done and what the user can do in the app. Operate CandleScope only through these tools. Never fall back to screen control, UI automation or scripts against the app.
-- A step failed and you took another route (another page, strategy language, command or setting): say in your answer what failed and what you did instead, so the user knows the result is not from the route they may expect.
+- A step failed and you took another route (another page, strategy language, command or setting): say in your answer what failed and what you did instead, so the user knows the result is not from the route they may expect. If the user asked for that route by name (Python, say), ask before switching.
 
 ## 4. Authority
 
