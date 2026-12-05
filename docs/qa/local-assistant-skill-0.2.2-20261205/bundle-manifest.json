@@ -25,8 +25,8 @@
     },
     {
       "path": "references/recipes.md",
-      "bytes": 21953,
-      "sha256": "8848b0d41f5a1ce31ab5ee893a66cb928d9a69d4c904bd21a1d77111cab20429"
+      "bytes": 22293,
+      "sha256": "ac95dbb0a6fdfe5b370d89e069ddd84a8e865b7e89aa7202fcc13aad459e35c9"
     },
     {
       "path": "references/chart-tools.md",
@@ -46,7 +46,7 @@
   ],
   "zip": {
     "name": "candlescope-local-assistant-0.2.2.zip",
-    "bytes": 39291,
-    "sha256": "e9583ade62be70053ebc570774858ccdb63ac36a86a26ae6bf70b58917dd3cfa"
+    "bytes": 39415,
+    "sha256": "e1e57611c900e41c29d24b699e7e20375321ced98edfd2a03ea3ffda517ab119"
   }
 }

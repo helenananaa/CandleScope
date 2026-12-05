@@ -27,7 +27,7 @@ NAME_SPAN = re.compile(r"`([a-z][A-Za-z]+)(?:`| [{(])")
 # Any other identifier must be a command of a group its section names. A name that is also a
 # registered command goes in PAYLOAD_VALUES under its section instead, so it is not skipped elsewhere.
 FIELDS = {
-    "active", "allowedMutations", "axisLineType", "backtest", "barCount", "baseInterval", "busy", "canSubmit",
+    "active", "allowedMutations", "applied", "axisLineType", "backtest", "barCount", "baseInterval", "busy", "canSubmit",
     "channels", "columns", "computing", "controlPending", "cooldownMode", "cross", "download", "entities",
     "equity", "error", "evaluation", "exchange", "expiresMode", "fileRef", "final", "graphics", "id", "importing",
     "initialEquity", "integrityMode", "left", "lineType", "loading", "marketReady", "marketType",
