@@ -9,7 +9,7 @@ Each recipe names groups and commands as the app registers them. Always take the
 - **Symbol / market / interval.** `chart:<cellId>` `session {exchange, marketType, symbol, interval}`. For an interval alone, use `interval {interval}`. Intervals are canonical (`1m 5m 15m 1h 4h 1d 1w 1M`; use `1h`, never `60m`). Linked charts follow their link group. Mention that when the target is linked.
 - **Chart type.** `chart:<cellId>` `settings {chartType}`. Types: candlestick, hollow-candlestick, heikin-ashi, renko, point-and-figure, kagi, line-break, bar, high-low, line, line-with-markers, step-line, area, baseline, histogram.
 - **Layouts.** `workspace` `setLayout {layout}` (single, split-vertical, split-horizontal, main-confirmation, quad, grid-6/8/9/12/16), `splitCell`, `swapCells`, `toggleMaximize`, `setLinkGroup`. New cells appear under new `chart:<cellId>` groups: rediscover.
-- **One-shot multi-chart setup.** `workspace_inspect` → `workspace_configure {requestId, workspaceId, windowId, expectedRevision, layout, charts: [{session, indicators: [{name: "EMA", period: 20}]}]}` with layout single, split-vertical, split-horizontal or quad. Exchanges are binance or okx, market types spot or futures, indicators MA/EMA/RSI (≤ 8 per chart). It **replaces** each chart's indicator list and unlinks configured charts. When the user asks to *add* indicators, include each chart's current indicators from `workspace_inspect` unless they asked to replace them, and tell the user about any indicator that will be removed. Poll `request_get` until `final`. `ready` means data and indicators are loaded.
+- **One-shot multi-chart setup.** `workspace_inspect` → `workspace_configure {requestId, workspaceId, windowId, expectedRevision, layout, charts: [{session, indicators: [{name: "EMA", period: 20}]}]}` with layout single, split-vertical, split-horizontal or quad. Exchanges are binance or okx, market types spot or futures, indicators MA/EMA/RSI (≤ 8 per chart). It **replaces** each chart's indicator list with new, visible MA/EMA/RSI entries (period only) and unlinks configured charts, so use it for a fresh setup or when the user asks to replace indicators. When the user asks to *add* indicators to charts that already have some, keep them: `workspace` `setLayout`, rediscover, then per chart `chart:<cellId>` `session` and the Indicators steps below. Poll `request_get` until `final`. `ready` means data and indicators are loaded.
 - **Navigate in time.** `chart:<cellId>` `visibleTimeRange {from, to}` (UNIX seconds), `restoreLatestWindow`, `loadMoreLeft`.
 - **Screenshot.** `chart_capture {windowId: "main-window"}`. Use it to check visual results or when the user asks what the chart looks like.
 
@@ -69,19 +69,19 @@ Exchange history downloads happen in the data workbench (`panels:<cellId>` `show
 ## Strategies and backtests
 
 **Backtest on a chart's market data (gives readable results):**
-1. On the Markets page, `panels:<cellId>` `show {panel: "strategy"}`, then rediscover. Groups appear: `strategies:<scope>` (strategy collection), `strategy-mode:<scope>`, `native:<scope>:<mode>` (draft, run and report), `host-chart-strategy:<scope>` and `strategy-comparison:<id>`.
+1. On the Markets page, `panels:<cellId>` `show {panel: "strategy"}`, then rediscover. Groups appear: `strategies:<scope>` (strategy collection), `strategy-mode:<scope>`, `native:<scope>:<mode>` (draft, run and report), `host-chart-strategy:<scope>` and `strategy-comparison:<id>`. Step 2 saves the script into the strategy selected in `strategies:<scope>`. If that one is not what the user asked to test, first run `strategies:<scope>` `add` (it creates and selects a new one) and rediscover. Change an existing strategy only when the user asks.
 2. `native:<scope>:<mode>`: `draft {source, parameters?}` with a Pine `strategy(...)` script. `hostSettings`, `fidelity` and the range commands set capital, costs and precision.
 3. `run`, then inspect until `run.state` is final and there is no `busy` or `error`. Data preparation can take a while: report progress.
 4. Read results. `inspect` has run state and settings but no summary numbers. Use `report {section, offset, limit}`:
-   - `trades`: each closed trade with entry, exit, qty and `profit`; `total` is the trade count.
+   - `trades` in `NATIVE` mode: one row per trade with entry, exit, qty and `profit`; rows with an exit are closed trades (the last may still be open). In `CANDLESCOPE` mode the rows are fills, so take the closed-trade count from the Overview (below) or the exported report's `closed_trades`.
    - `equity`: the equity curve. Compute return and max drawdown from it and say that you computed them.
    - `orders`, `bars`, `graphics` are also available.
    To show the app's own summary, run `tab {tab: "overview"}` and then `chart_capture`; prefer those figures when they are visible. `exportReport` returns a file. `strategy-comparison` compares runs (`inspectRun`).
 
 **Backtest on an imported dataset (research pages):**
 - Open `strategy` or `backtest`, select the dataset (`research` `selectDataset` or `data-library` `select`), rediscover.
-- Pine (use this unless the user asks for Python): `research` `nativeMode {native: true}`, rediscover, then follow steps 2–4 of the chart route on the `native:<scope>:<mode>` group that appears (its scope is `strategy-research-native`).
-- Python: `host-strategy:<scope>` gives `template`, `source`, `configure`, `run`. A Python run needs the user's confirmation in the app for the current code (see General). Inspect `runStatus` until `COMPLETED`.
+- Pine (use this unless the user asks for Python): `research` `nativeMode {native: true}`, rediscover, then follow the chart route from the strategy choice at the end of step 1 through step 4, on the `strategies:<scope>` and `native:<scope>:<mode>` groups that appear (their scope is `strategy-research-native`).
+- Python: `research` `nativeMode {native: false}` if it is on, rediscover; `host-strategy:<scope>` gives `template`, `source`, `configure`, `run`. A Python run needs the user's confirmation in the app for the current code (see General). Inspect `runStatus` until `COMPLETED`.
 - Read results: rediscover, then inspect `host-strategy-result:<scope>` (same scope as `host-strategy`). `summary` has `totalReturn`, `maxDrawdown`, `netPnl`, `realizedNetPnl`, `tradeCount`, `winRate`, `fees`. Values are as reported: ratios stay ratios (0.042 = 4.2%), amounts are decimal strings in `quoteAsset`, and `{value: null, reason}` means the report has no figure, so say so. Check `summary.runId` is the run you started and `stale` is false.
   - `host-strategy-result:<scope>` `report {section, offset, limit}` pages `trades`, `fills`, `orders`, `rejectedOrders` or `equity` (at most 500 rows; `total` is the full count).
   - `host-strategy-result:<scope>` `tab {tab}` shows `overview`, `trades` or `details` to the user (only the tabs listed in `tabs`).
@@ -89,7 +89,8 @@ Exchange history downloads happen in the data workbench (`panels:<cellId>` `show
 
 General:
 - Languages: Pine and Python strategies only. Retired Pyne is rejected; do not translate it.
-- Python strategies run as local Python outside the sandbox, with access to the files that process can reach. Before a run the user ticks a confirmation in the app; it resets whenever the source changes, and no command can tick it. Without it the run fails with `Confirm local Python permissions before running` (`TRUSTED_LOCAL_UNCONFIRMED`). Use Python only when the user asks for it: write the code, then ask the user to review it and confirm in the app. If a Python run fails this way and you use Pine instead, say so.
+- Python drafts in the strategy editors (chart strategy panel, research `host-strategy`) run as local Python outside the sandbox, with access to the files that process can reach. Before a run the user ticks a confirmation in the app; it resets whenever the source changes, and no command can tick it. Without it the run fails with `Confirm local Python permissions before running` (`TRUSTED_LOCAL_UNCONFIRMED`). Use Python only when the user asks for it: write the code, then ask the user to review it and confirm in the app. If a Python run fails this way and you use Pine instead, say so.
+- Saved Python bundles (`python-studio`) run sandboxed by default (`sandbox`). Their trusted mode (`trustedLocal`) needs `app.trust` and the user's explicit yes.
 - Report results as the app computed them: return, drawdown, trade count, warnings. A backtest is not a prediction.
 
 ## Replay training (Replay page)

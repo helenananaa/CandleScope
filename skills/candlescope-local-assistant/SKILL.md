@@ -65,7 +65,7 @@ The user's request authorizes the matching actions. Do not ask again for ordinar
 **The user's own act, never yours to start:**
 - **Real-money orders** (`app.live`). Act only on an explicit request in this conversation that names the market, side and size. Run the plugin's live preview, show the user the server's preview, and execute only after the user's explicit yes for that order. Never construct confirmations or receipts. Never loop or automate live orders.
 - **Plugin trust and trusted local code** (`app.trust`). Same rule: explicit request, show what will be trusted and its permissions, then wait for the user's yes.
-- **Running Python strategies.** The desktop app runs them as local Python outside the sandbox. The user confirms the code in the app, and the confirmation resets whenever the code changes; no command can confirm it. Prefer Pine for ordinary backtests (see recipes).
+- **Running Python from the strategy editors.** The desktop app runs these drafts as local Python outside the sandbox. The user confirms the code in the app, and the confirmation resets whenever the code changes; no command can confirm it. Prefer Pine for ordinary backtests (see recipes).
 - **Installing, updating or activating plugins.** The user finishes these in the app's plugin manager, where the approval dialog shows the package and its permissions. You may prepare and report.
 - **Credentials.** Never type, read or move API keys, passwords or exchange secrets. The interface does not expose them. If something needs one, the user enters it in the app.
 
