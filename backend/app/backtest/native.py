@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import subprocess
 import tempfile
@@ -71,6 +72,28 @@ def validate_context_grids(payload):
 def frozen_boundaries(interval, bars):
     from app.data_engine.bar_basis import frozen_boundary_windows
     return frozen_boundary_windows(interval, bars[0]["time"] * 1000, bars[-1]["time"] * 1000)
+
+
+SESSION_WINDOWS = "candlescope.session-closes/1"
+# Calls that read bar times of other timeframes or sessions. On a series with host windows the
+# Pine runtime needs windows for each such timeframe and refuses session arguments
+# (E_BAR_BOUNDARIES_MISSING, E_BAR_BOUNDARIES_SESSION_UNSUPPORTED). Comments and strings
+# count too: a false match only keeps the run on nominal closes.
+_BAR_TIME_CALLS = re.compile(r"(?<![\w.])(?:time|time_close)\s*\(|(?<![\w.])timeframe\s*\.\s*change\s*\(")
+
+
+def reads_bar_times(payload):
+    """Whether the script or one of its libraries calls ``time()``, ``time_close()`` or ``timeframe.change()``."""
+    return any(_BAR_TIME_CALLS.search(source) for source in [payload["source"], *payload.get("libraries", {}).values()])
+
+
+def session_windows(closes):
+    """host-bar-boundaries/1 windows that end each bar at its frozen close, a session's for a cut bar.
+
+    ``closes`` maps each bar's open to its last millisecond; a window's end is exclusive.
+    """
+    windows = [[opened, closed + 1] for opened, closed in sorted(closes.items())]
+    return {"id": f"{SESSION_WINDOWS}:{digest(windows)[7:39]}", "windows": windows}
 
 
 def resolve_plugin(language):
@@ -327,13 +350,27 @@ class NativeBacktests:
                 raise BacktestError("NATIVE_PROTOCOL_ERROR", "unsupported native plugin protocol")
             validate_context_grids(payload)
             needs_boundaries = any(parse_interval_spec(item["interval"]).timezone for item in [payload, *payload.get("contexts", [])])
-            if needs_boundaries and identity.get("bar_boundaries") != "host-bar-boundaries/1":
+            # Host matching takes windows only for bars a trading session cuts short.
+            if needs_boundaries and (external or identity.get("bar_boundaries") != "host-bar-boundaries/1"):
                 raise BacktestError("NATIVE_CAPABILITY_UNSUPPORTED", "Calendar bars require a Pine runtime with host-bar-boundaries/1 support")
             bars, quality, closes = self._freeze_with_quality(payload)
             manifest = self.runtime.local_data.get_manifest(payload["dataset_id"])
             if pine_ticker_symbol(payload["context"]["symbol"]) != manifest["symbol"] or payload["context"]["timeframe"] != timeframe(payload["interval"]):
                 raise BacktestError("DATA_SNAPSHOT_MISMATCH", "chart metadata differs from frozen dataset")
             contexts, keys = [], set()
+            # Each series' frozen closes by Pine key, for the windows of bars a session cuts short.
+            frozen_closes = {}
+
+            def keep_closes(key, interval, bars, closes):
+                grid = parse_interval_spec(interval)
+                rows = frozen_closes.setdefault(key, [{}, False])
+                for bar, closed in zip(bars, closes, strict=True):
+                    if rows[0].setdefault(bar["time"] * 1000, closed) != closed:
+                        raise BacktestError("DATA_QUALITY_FAILED", "one Pine series closes the same bar twice")
+                    rows[1] = rows[1] or closed != grid.next_ms(bar["time"] * 1000) - 1
+
+            chart_key = f"{payload['context']['symbol']}:{payload['context']['timeframe']}"
+            keep_closes(chart_key, payload["interval"], bars, closes)
             for context in payload.get("contexts", []):
                 pair = (context["symbol"], context["timeframe"])
                 if pair in keys:
@@ -351,7 +388,9 @@ class NativeBacktests:
                                                         context.get("market_type", "usdm"), requested["symbol"])
                     context_metadata = catalog_chart_metadata(cached, context_metadata)
                     context_profile = catalog_contract_profile(cached)
-                contexts.append({"symbol": pair[0], "timeframe": pair[1], "interval": parse_interval_spec(context["interval"]).canonical, "bars": self._freeze(context),
+                context_bars, _, context_closes = self._freeze_with_quality(context)
+                keep_closes(f"{pair[0]}:{pair[1]}", context["interval"], context_bars, context_closes)
+                contexts.append({"symbol": pair[0], "timeframe": pair[1], "interval": parse_interval_spec(context["interval"]).canonical, "bars": context_bars,
                     **({"metadata": context_metadata} if context_metadata else {}),
                     **({"contract_profile": context_profile} if context_profile else {})})
             magnifier = None
@@ -381,6 +420,20 @@ class NativeBacktests:
                         raise BacktestError("DATA_QUALITY_FAILED", "Magnifier requires full intrabar coverage")
                     chart_bars.append({"chartBarIndex": index, "bars": selected})
                 magnifier = {"schemaVersion": 1, "chartBars": chart_bars}
+            # A session cuts the last intraday bar of each stock day short (ADR-DATA-002 §7.6). The
+            # runtime closes such a bar at the session close only through host windows; without
+            # them it closes every bar at open + width.
+            session = {}
+            # The runtime evaluates a script, and each requested expression, on its series' windows.
+            # Windows would make these calls fail, so such a script keeps nominal closes throughout.
+            if identity.get("bar_boundaries") == "host-bar-boundaries/1" and (needs_boundaries or not reads_bar_times(payload)):
+                session = {key: rows for key, (rows, cut) in frozen_closes.items() if cut}
+                if external and set(session) - {chart_key}:
+                    # The runtime files host-fed requested bars under the plain timeframe but reads a
+                    # series bound to windows under its windowed one, so it would never find them.
+                    # Such a run keeps nominal closes and, with them, the grid clock.
+                    session = {}
+            nominal_chart = frozen_closes[chart_key][1] and chart_key not in session
             wire = {"protocol": PROTOCOL, "identity": identity, "source": payload["source"],
                     "parameters": payload.get("parameters", {}), "bars": bars, "contexts": contexts,
                     "interval": parse_interval_spec(payload["interval"]).canonical,
@@ -404,10 +457,10 @@ class NativeBacktests:
                 if profile:
                     chart["contract_profile"] = profile
                 wire["context"] = chart
-                if external and contexts:
+                if external and contexts and nominal_chart:
                     # Host matching sends requested bars with each event, and the runtime takes
-                    # them only at the chart bar's nominal close (open + width). Until it knows
-                    # session closes, such a run keeps the grid clock (ADR-DATA-002 §7.6).
+                    # them only once the chart bar's nominal close has passed. A chart without
+                    # session windows therefore keeps the grid clock (ADR-DATA-002 §7.6).
                     grid = parse_interval_spec(payload["interval"])
                     wire["execution_times"] = [grid.next_ms(bar["time"] * 1000) - 1 for bar in bars]
                 else:
@@ -442,6 +495,9 @@ class NativeBacktests:
                 wire["bar_boundaries"] = {f"{payload['context']['symbol']}:{payload['context']['timeframe']}": frozen_boundaries(payload["interval"], bars)}
                 for context in contexts:
                     wire["bar_boundaries"][f"{context['symbol']}:{context['timeframe']}"] = frozen_boundaries(context["interval"], context["bars"])
+            if session:
+                wire.setdefault("bar_boundaries", {}).update(
+                    {key: session_windows(rows) for key, rows in sorted(session.items())})
             if external:
                 from .external import host_identity
                 from .external_market import freeze_execution

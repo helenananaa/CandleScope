@@ -37,6 +37,8 @@ def opening(wire):
         "signal_chart",
         "chart_signal_contract",
         "chart_event_contract",
+        # Session windows end the bars a trading session cuts short (ADR-DATA-002 §7.6).
+        "bar_boundaries",
     }
     result = {k: deepcopy(v) for k, v in wire.items() if k in names}
     if result.get("contexts"):
