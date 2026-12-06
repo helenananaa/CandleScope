@@ -1,11 +1,13 @@
-"""Backfill chunks span market closures and count expected bars (ADR-DATA-002 §7.6).
+"""Daily backfill chunks span market closures and count expected bars (ADR-DATA-002 §7.6).
 
 The history planner returns one fetch range per run of consecutive opens. On
 a session calendar daily bars break at every weekend, and the scheduler sent
 one request per range: about 110 requests for a cold 500-bar daily chart that
-Alpaca serves in one page. Ranges separated only by closures now share a
-chunk, and chunks count expected bars instead of wall time (1,000 wall
-minutes hold only 390 one-minute bars of a US session).
+Alpaca serves in one page. Daily and coarser ranges separated only by closed
+dates now share a chunk sized by expected bars, on calendars whose closed
+dates carry no provider rows. Intraday stays one chunk per session: providers
+return extended-hours (Alpaca) or Sunday UTC (Twelve Data forex) rows inside
+an intraday closure. The engine pages a gap by its calendar's expected opens.
 """
 from __future__ import annotations
 
@@ -19,8 +21,8 @@ from app.data_engine.history.planner import HistoryRequestPlanner
 from app.data_engine.history.models import HistoryRequest, HistorySeriesKey
 from app.exchanges.plugins.alpaca.identity import identity_for_venue
 from app.exchanges.plugins.alpaca.timeline import ALPACA_CALENDAR_ID, calendar as alpaca_calendar
-from app.exchanges.plugins.twelvedata.adapter import EXCHANGE_DATE_CALENDAR_ID
-from app.exchanges.plugins.twelvedata.calendar import TwelveDataUsEquityCalendar
+from app.exchanges.plugins.twelvedata.adapter import EXCHANGE_DATE_CALENDAR_ID, WEEKDAY_CALENDAR_ID
+from app.exchanges.plugins.twelvedata.calendar import TwelveDataUsEquityCalendar, build_provider_date_calendar
 
 DAY = 86_400_000
 MINUTE = 60_000
@@ -143,13 +145,24 @@ def test_cold_500_bar_daily_chart_is_one_request() -> None:
     assert calls[0].metadata["interval_work_plan"]["requested_target_bars"] == 500
 
 
-def test_intraday_chunks_count_session_bars_across_nights() -> None:
+def test_intraday_chunks_stay_within_one_session() -> None:
+    """Providers return rows in intraday closures (Alpaca extended hours), so nights split."""
     calendar = alpaca_calendar()
-    # Ten regular sessions, 2024-06-03 to 2024-06-14: 3,900 one-minute bars.
+    # Ten regular sessions, 2024-06-03 to 2024-06-14: 390 one-minute bars each.
     request = _planned(calendar, "1m", _ms("2024-06-03T13:30:00"), _ms("2024-06-14T19:59:00"))
     chunks = _scheduler(_registry())._split_request(request)
 
-    assert _check_tiling(calendar, request, chunks, "1m") == [1000, 1000, 1000, 900]
+    assert _check_tiling(calendar, request, chunks, "1m") == [390] * 10
+
+
+def test_daily_bars_on_a_weekday_calendar_are_not_merged() -> None:
+    """Twelve Data forex trades on Sunday UTC: its calendar does not promise empty closed dates."""
+    calendar = build_provider_date_calendar(calendar_id=WEEKDAY_CALENDAR_ID)
+    request = _planned(calendar, "1d", _ms("2024-06-03"), _ms("2024-06-21"),
+                       exchange="twelvedata", market_type="forex")
+    chunks = _scheduler(_registry(calendar))._split_request(request)
+
+    assert _check_tiling(calendar, request, chunks, "1d") == [5, 5, 5]
 
 
 def test_page_size_caps_the_bars_in_a_chunk() -> None:
@@ -244,14 +257,17 @@ def test_physical_pages_start_and_end_on_session_opens() -> None:
     assert [task.estimated_bars for task in tasks] == [100] * (len(expected) // 100) + [len(expected) % 100]
 
 
-def test_cold_500_one_minute_bars_across_a_weekend_are_one_page() -> None:
+def test_a_merged_daily_chunk_is_one_page_of_expected_opens() -> None:
+    """1,000 daily bars span about 1,450 calendar days: two pages on the wall grid."""
     calendar = alpaca_calendar()
-    start, end = _ms("2024-06-07T15:50:00"), _ms("2024-06-10T17:39:00")
-    assert sum(1 for _ in calendar.expected_opens(start, end, "1m")) == 500
+    end = _ms("2024-12-31")
+    start = end
+    for _ in range(999):
+        start = calendar.previous_expected_open(start, "1d")
 
-    tasks = _pages(calendar, "1m", start, end, exchange="alpaca")
+    tasks = _pages(calendar, "1d", start, end, exchange="alpaca")
 
-    assert [(task.start_ms, task.end_ms, task.estimated_bars) for task in tasks] == [(start, end, 500)]
+    assert [(task.start_ms, task.end_ms, task.estimated_bars) for task in tasks] == [(start, end, 1000)]
 
 
 def test_detected_and_refresh_gaps_carry_the_market_schedule() -> None:

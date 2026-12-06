@@ -1050,13 +1050,13 @@ class BackfillScheduler:
         """Chunks of ``target_chunk_bars`` expected bars that may span market closures.
 
         The history planner returns one fetch range per run of consecutive
-        opens, so on a session calendar daily bars break at every weekend and
-        intraday bars at every night. One chunk per range sent a request per
-        week: about 110 for a cold 500-bar daily chart. Ranges separated only
-        by closures (no expected open between them) form one span here, and
-        chunks count expected bars, not wall time: 1,000 wall minutes hold
-        only 390 one-minute bars of a US session. A gap with an expected open
-        (a hole between merged requests' ranges, say) still splits the work.
+        opens, so on a session calendar daily bars break at every weekend.
+        One chunk per range sent a request per week: about 110 for a cold
+        500-bar daily chart. Ranges separated only by closures (no expected
+        open between them) form one span here, and chunks count expected bars,
+        not wall time. A gap with an expected open (a hole between merged
+        requests' ranges, say) still splits the work. Intraday bars keep one
+        chunk per session (see ``_closure_calendar``).
 
         Each chunk is still verified against every expected open inside it
         (``BackfillExecution._verify_request_range``), so closures inside a
@@ -1104,7 +1104,20 @@ class BackfillScheduler:
         return windows
 
     def _closure_calendar(self, request: RepairRequest) -> TradingCalendar | None:
-        """The market schedule the planner used, if its closures can be merged over."""
+        """The market schedule the planner used, if its closures can be merged over.
+
+        Only daily and coarser bars, on a calendar whose closed dates carry no
+        provider rows (``closed_dates_have_no_rows``). A window across an
+        intraday closure receives rows the host does not expect there (Alpaca
+        extended hours, Twelve Data forex on Sunday UTC); those are filtered or
+        fail bar validation, which can end paging early or discard the page.
+        Always-open calendars have no closures; their subclasses (native sparse
+        seconds, trade candles) skip learned-empty buckets that a provider
+        still pays wall time for.
+        """
+        width_ms = parse_interval_ms(request.interval)
+        if not is_monthly_interval(request.interval) and (width_ms is None or width_ms < 86_400_000):
+            return None
         calendar_id = request.metadata.get("history_calendar_id")
         if not isinstance(calendar_id, str) or not calendar_id:
             return None
@@ -1113,10 +1126,11 @@ class BackfillScheduler:
         except Exception:
             logger.debug("History calendar %s is unavailable", calendar_id, exc_info=True)
             return None
-        # An always-open calendar has no closures. Its subclasses (native
-        # sparse seconds, trade candles) leave out buckets they learned are
-        # empty; a provider still pays wall time for those, so they stay split.
-        if calendar is None or isinstance(calendar, AlwaysOpenCalendar):
+        if (
+            calendar is None
+            or isinstance(calendar, AlwaysOpenCalendar)
+            or getattr(calendar, "closed_dates_have_no_rows", False) is not True
+        ):
             return None
         return calendar
 
