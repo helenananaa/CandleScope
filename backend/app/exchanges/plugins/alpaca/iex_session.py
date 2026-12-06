@@ -168,8 +168,10 @@ class AlpacaLiveSession:
         self._lifecycle_tasks: set[asyncio.Task[None]] = set()
         self._seed_task: asyncio.Task[None] | None = None
         self._seeded_generation = 0
-        # Regular-session minute bars by open, while their bucket can still be sent.
+        # Regular-session minute bars by open, while their bucket can still be
+        # sent, and the connection each came in on.
         self._minutes: dict[int, dict[str, Any]] = {}
+        self._minute_generation: dict[int, int] = {}
         self._ready = False
         self._sent_bucket: int | None = None
         # The newest sent bucket's open, high, low and volume (see _send_bucket).
@@ -285,6 +287,7 @@ class AlpacaLiveSession:
         if open_ms is None:
             return
         self._minutes[open_ms] = event.payload
+        self._minute_generation[open_ms] = event.generation
         # A bar of a connection whose REST read has not started is held.
         if self._ready and event.generation <= self._seeded_generation:
             self._send_bucket(bucket_open_ms(self._interval, open_ms), event.received_at_ms)
@@ -329,6 +332,7 @@ class AlpacaLiveSession:
         # Earlier buckets can no longer be sent.
         for key in [key for key in self._minutes if key < bucket]:
             del self._minutes[key]
+            self._minute_generation.pop(key, None)
         self._enqueue(RawMessage(
             payload={**bar, "feed": "iex"},
             source=DataSource.WEBSOCKET,
@@ -399,9 +403,12 @@ class AlpacaLiveSession:
             return
         for row in rows:
             open_ms = self._regular_open(row)
-            if open_ms is not None and open_ms not in self._minutes:
-                # A bar from the stream is newer than the REST read.
+            # A bar from this connection's stream is newer than the REST
+            # read; one kept from an earlier connection may have missed its
+            # late-trade update while disconnected.
+            if open_ms is not None and self._minute_generation.get(open_ms, 0) < generation:
                 self._minutes[open_ms] = row
+                self._minute_generation[open_ms] = generation
         self._ready = True
         self._send_all(self._now_ms())
 
@@ -444,7 +451,7 @@ class AlpacaLiveSession:
                 retry = min(retry * 2, CONFIRM_RETRY_MAX_SECONDS)
                 continue
             self._metrics.inc("confirm_reads")
-            if self._confirm(cursor, through, rows, cut_short=cut_short) is None:
+            if await self._confirm(cursor, through, rows, cut_short=cut_short) is None:
                 # Nothing usable in the range yet: read it again later.
                 self._metrics.inc("confirm_retries")
                 await asyncio.sleep(retry)
@@ -459,7 +466,7 @@ class AlpacaLiveSession:
         except asyncio.TimeoutError:
             pass
 
-    def _confirm(self, cursor: int, through: int, rows: list[dict], *, cut_short: bool) -> int | None:
+    async def _confirm(self, cursor: int, through: int, rows: list[dict], *, cut_short: bool) -> int | None:
         """Send the SIP bars of [cursor, through]; return the newest bucket settled, or None.
 
         A bucket is settled once SIP's bar for it is sent, or once a whole
@@ -510,7 +517,9 @@ class AlpacaLiveSession:
             return None
         for open_ms, message in accepted:
             if open_ms <= settled:
-                self._enqueue(message)
+                # Waits for room: a catch-up after a long outage can hold
+                # more bars than the queue, and none may be dropped.
+                await self._queue.put(message)
         self._sip_cursor = sessions.next_expected_open(settled, self._interval)
         if self._confirmed_through is None or settled > self._confirmed_through:
             self._confirmed_through = settled

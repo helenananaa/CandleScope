@@ -115,6 +115,16 @@ class AlpacaPlugin(BuiltinExchangePlugin):
 
         return get_shared_alpaca_iex_pool().snapshot()
 
+    def supports_realtime_identity(
+        self,
+        *,
+        market_type: str,
+        interval: str,
+        identity: KlineSeriesIdentity,
+    ) -> bool:
+        """Live bars (D7b1): a catalog stock identity on an IEX-built interval."""
+        return identity_is_supported(identity, market_type=market_type) and interval in LIVE_INTERVALS
+
     def supports_history_identity(
         self,
         *,

@@ -304,14 +304,10 @@ def test_pool_shares_one_runtime_whatever_the_key_pair(monkeypatch) -> None:
         first = await pool.acquire(KEYS)
         # The free plan allows one connection: another pair shares it.
         again = await pool.acquire(IngestionConfig(alpaca_api_key_id="AKOTHERKEY000000", alpaca_api_secret_key="x" * 16))
-        other = await pool.acquire(IngestionConfig(alpaca_api_key_id=KEY_ID, alpaca_api_secret_key=SECRET,
-                                                   proxy_mode="custom", http_proxy="http://127.0.0.1:7890"))
-        assert first is again and other is not first
-        assert pool.snapshot()["runtime_count"] == 2
+        assert first is again and pool.snapshot()["runtime_count"] == 1
         await pool.release(first)
-        assert pool.snapshot()["runtime_count"] == 2
+        assert pool.snapshot()["runtime_count"] == 1
         await pool.release(again)
-        await pool.release(other)
         assert pool.snapshot()["runtime_count"] == 0
 
     asyncio.run(_run())
@@ -873,5 +869,144 @@ def test_data_manager_never_stores_iex_bars_and_stores_the_sip_correction(monkey
         key = SeriesKey("AAPL", "5m", exchange="alpaca", market_type="stock", **identity.to_dict())
         cached = {bar.time_ms: (bar.open, bar.is_closed) for bar in manager.cache.get_latest(key, 5)}
         assert cached == {first: (9.8, True), second: (11.2, False)}
+
+    asyncio.run(_run())
+
+
+# ── Round-2 review cases ────────────────────────────────────
+
+
+def test_chart_batch_stream_admits_alpaca_stock_identities_on_live_intervals(monkeypatch) -> None:
+    from dataclasses import replace
+
+    from app.core import config as app_config
+    from tests.test_kline_batch_stream import _BatchDataManager, _client
+
+    monkeypatch.setattr(app_config, "KLINE_BATCH_STREAM_ENABLED", True)
+    identity = identity_for_venue("xnas")
+    item = dict(clientId="aapl", exchange="alpaca", market_type="stock", symbol="AAPL", intervals=["5m"],
+                **identity.to_dict())
+    dm = _BatchDataManager()
+    with _client(dm).websocket_connect("/api/v1/stream/klines_batch") as ws:
+        assert ws.receive_json()["type"] == "connected"
+        ws.send_json(dict(action="subscribe", items=[item]))
+        ack = ws.receive_json()
+        assert ack["type"] == "subscription_ack" and ack["ok"], ack
+        # Hourly bars are history only until D7b2.
+        ws.send_json(dict(action="update", items=[{**item, "intervals": ["1h"]}]))
+        assert ws.receive_json()["code"] == "series_identity_unsupported"
+        # Another provider's or an unknown listing's identity is refused.
+        other = {**item, "clientId": "other", **replace(identity, venue="xlon").to_dict()}
+        ws.send_json(dict(action="subscribe", items=[other]))
+        assert ws.receive_json()["code"] == "series_identity_unsupported"
+    assert [(call["interval"], call["series_identity"]) for call in dm.ensure_calls] == [("5m", identity)]
+
+
+def test_session_waits_for_queue_room_rather_than_dropping_sip_bars(monkeypatch) -> None:
+    monkeypatch.setattr(session_module, "QUEUE_SIZE", 2)
+
+    async def _run() -> None:
+        # A long outage: three sessions of 5m buckets to catch up.
+        chart = _Chart(now="2025-06-02T14:50:30", sip=lambda start, end: (_sip_rows(start, end), False))
+        await chart.session.start()
+        chart.now_ms = _ms("2025-06-04T20:30:00")
+        chart.session._confirm_wakeup.set()
+        await _until(lambda: chart.session.snapshot()["sip_cursor_ms"] == _ms("2025-06-05T13:30:00"))
+        from app.exchanges.plugins.alpaca.timeline import bar_open_ms
+
+        regular = [row for row in _sip_rows(_ms("2025-06-02T14:30:00"), _ms("2025-06-04T19:55:00"))
+                   if bar_open_ms("5m", row["t"]) is not None]
+        assert len(regular) == 66 + 78 + 78
+        await _until(lambda: len(chart.corrections()) == len(regular), timeout=5)
+        assert chart.sip_reads == [(_ms("2025-06-02T14:30:00"), _ms("2025-06-04T19:55:00"))]
+        await chart.session.stop()
+
+    asyncio.run(_run())
+
+
+def test_reconnect_refreshes_minutes_kept_from_the_dropped_connection() -> None:
+    async def _run() -> None:
+        rest = [_minute(_ms("2025-06-02T15:00:00"), v=150), _minute(_ms("2025-06-02T15:01:00"), v=100),
+                _minute(_ms("2025-06-02T15:02:00"), v=10)]
+        chart = _Chart(now="2025-06-02T15:00:10", iex_rows=[])
+        await chart.session.start()
+        chart.runtime.connect(1)
+        await _until(lambda: len(chart.iex_reads) == 1)
+        chart.runtime.bar(_minute(_ms("2025-06-02T15:00:00"), v=100), _ms("2025-06-02T15:01:01"))
+        await _until(lambda: len(chart.live()) == 1)
+
+        # Dropped before 15:00's late-trade update; back at 15:03.
+        chart.iex_rows = rest
+        chart.now_ms = _ms("2025-06-02T15:03:05")
+        chart.runtime.connect(2)
+        # The new connection's own bar for 15:02 is newer than REST's.
+        chart.runtime.bar(_minute(_ms("2025-06-02T15:02:00"), v=40), _ms("2025-06-02T15:03:01"), generation=2)
+        await _until(lambda: len(chart.live()) == 2)
+        assert chart.live()[-1]["v"] == 150 + 100 + 40
+        await chart.session.stop()
+
+    asyncio.run(_run())
+
+
+def test_runtime_reconnects_with_new_proxy_settings_instead_of_opening_a_second_socket(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch)
+        pool = AlpacaIexRuntimePool()
+        first = IngestionConfig(alpaca_api_key_id=KEY_ID, alpaca_api_secret_key=SECRET, proxy_mode="custom",
+                                http_proxy="http://127.0.0.1:7890", ws_reconnect_delay_initial=0.01,
+                                ws_reconnect_delay_max=0.02)
+        runtime = await pool.acquire(first)
+        listener = _Listener()
+        await runtime.subscribe(symbol="AAPL", bar_callback=listener.bar, lifecycle_callback=listener.state)
+        await _until(lambda: listener.last() == "connected")
+        # The user switches the proxy, then opens another chart.
+        second = IngestionConfig(alpaca_api_key_id=KEY_ID, alpaca_api_secret_key=SECRET, proxy_mode="custom",
+                                 http_proxy="http://127.0.0.1:7891", ws_reconnect_delay_initial=0.01,
+                                 ws_reconnect_delay_max=0.02)
+        assert await pool.acquire(second) is runtime
+        await _until(lambda: len(server.calls) == 2 and listener.last() == "connected")
+        assert [kwargs["proxy"] for _, kwargs in server.calls] == ["http://127.0.0.1:7890", "http://127.0.0.1:7891"]
+        assert server.sockets[0].closed and pool.snapshot()["runtime_count"] == 1
+        await pool.release(runtime)
+        await pool.release(runtime)
+
+    asyncio.run(_run())
+
+
+def test_runtime_refuses_a_symbol_its_proxy_route_has_no_room_for(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch)
+        config = _pool_config(["alpaca"])
+        config.proxy_routes[0]["max_ws_subscriptions"] = 1
+        runtime = AlpacaIexRuntime(config)
+        first, second = _Listener(), _Listener()
+        await runtime.subscribe(symbol="AAPL", bar_callback=first.bar, lifecycle_callback=first.state)
+        await runtime.start()
+        await _until(lambda: first.last() == "connected")
+        with pytest.raises(RuntimeError, match="no room"):
+            await runtime.subscribe(symbol="MSFT", bar_callback=second.bar, lifecycle_callback=second.state)
+        assert server.sockets[0].sent[1:] == [{"action": "subscribe", "bars": ["AAPL"], "updatedBars": ["AAPL"]}]
+        # AAPL still reconnects on the same route.
+        server.sockets[0].drop()
+        await _until(lambda: len(server.sockets) == 2 and first.last() == "connected")
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_runtime_uses_the_apps_own_system_proxy(monkeypatch) -> None:
+    from app.data_engine.ingestion import transport as transport_module
+
+    async def _run() -> None:
+        monkeypatch.setattr(transport_module, "app_getenv",
+                            lambda name, default=None: "http://127.0.0.1:8888" if name == "HTTPS_PROXY" else default)
+        server = _Server(monkeypatch)
+        runtime = AlpacaIexRuntime(KEYS)
+        listener = _Listener()
+        await runtime.subscribe(symbol="AAPL", bar_callback=listener.bar, lifecycle_callback=listener.state)
+        await runtime.start()
+        await _until(lambda: listener.last() == "connected")
+        assert server.calls[0][1]["proxy"] == "http://127.0.0.1:8888"
+        await runtime.close()
 
     asyncio.run(_run())

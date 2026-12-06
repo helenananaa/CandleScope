@@ -88,16 +88,17 @@ def _error(item: dict[str, Any]) -> AlpacaStreamError:
 
 
 def _runtime_key(config: IngestionConfig) -> tuple[str, ...]:
-    # Not the key pair: the free plan allows one connection, and the runtime
-    # reads the current pair at every connect.
+    # Neither the key pair nor the proxy settings: the free plan allows one
+    # connection. The runtime reads the current pair at every connect and
+    # reconnects when a chart opens under other proxy settings.
+    return ("alpaca", str(config.alpaca_data_ws_url).strip())
+
+
+def _network_settings(config: IngestionConfig) -> str:
     routes = json.dumps(getattr(config, "proxy_routes", None) or [], sort_keys=True, default=str)
-    return (
-        "alpaca",
-        str(config.alpaca_data_ws_url).strip(),
-        str(config.proxy_mode),
-        str(config.http_proxy or ""),
-        hashlib.sha256(routes.encode("utf-8")).hexdigest()[:16],
-    )
+    return hashlib.sha256(
+        f"{config.proxy_mode}\0{config.http_proxy or ''}\0{routes}".encode("utf-8"),
+    ).hexdigest()
 
 
 class AlpacaIexRuntime:
@@ -167,12 +168,15 @@ class AlpacaIexRuntime:
                     raise RuntimeError(
                         f"Alpaca live bars are limited to {SYMBOL_LIMIT} symbols on the free plan"
                     )
+                # In multi-route mode the route must have room for the new
+                # symbol before it is sent; otherwise refuse it and keep the
+                # others.
+                self._reserve_route_capacity({*self._symbol_references, provider_symbol})
                 should_send = self._connection is not None
             self._subscriptions[token] = (provider_symbol, bar_callback, lifecycle_callback)
             self._symbol_references[provider_symbol] = current + 1
             connected = self._connection is not None
         if should_send:
-            self._update_route_lease()
             try:
                 await self._send_symbols("subscribe", (provider_symbol,))
             except asyncio.CancelledError:
@@ -202,10 +206,10 @@ class AlpacaIexRuntime:
             if remaining <= 0:
                 self._symbol_references.pop(provider_symbol, None)
                 should_send = self._connection is not None
+                self._reserve_route_capacity(set(self._symbol_references))  # a smaller set fits
             else:
                 self._symbol_references[provider_symbol] = remaining
         if should_send and provider_symbol is not None:
-            self._update_route_lease()
             try:
                 await self._send_symbols("unsubscribe", (provider_symbol,))
             except Exception:
@@ -423,11 +427,11 @@ class AlpacaIexRuntime:
                 value = value.replace(secret, "***")
         return f"{type(exc).__name__}: {value}"[:256]
 
-    def _lease_descriptors(self) -> list[StreamDescriptor]:
-        symbols = sorted(self._symbol_references) or ["*"]
+    @staticmethod
+    def _lease_descriptors(symbols: set[str] | None) -> list[StreamDescriptor]:
         return [
             StreamDescriptor(symbol, StreamType.KLINE, interval="1m", exchange="alpaca", market_type="stock")
-            for symbol in symbols
+            for symbol in (sorted(symbols) if symbols else ["*"])
         ]
 
     def _acquire_route_lease(self) -> Any:
@@ -435,20 +439,19 @@ class AlpacaIexRuntime:
             return None
         from app.core.proxy_pool import get_proxy_pool
 
-        return get_proxy_pool().acquire_ws(self._cfg, self._lease_descriptors())
+        return get_proxy_pool().acquire_ws(self._cfg, self._lease_descriptors(set(self._symbol_references)))
 
-    def _update_route_lease(self) -> None:
+    def _reserve_route_capacity(self, symbols: set[str]) -> None:
+        """Resize the current route lease to ``symbols``; raises when the route has no room."""
         lease = self._route_lease
         if lease is None:
             return
-        try:
-            from app.core.proxy_pool import get_proxy_pool
+        from app.core.proxy_pool import get_proxy_pool
 
-            get_proxy_pool().update_ws(lease, self._lease_descriptors())
-        except Exception as exc:
-            # The route's subscription count is a local placement hint; the
-            # connection itself carries every symbol.
-            logger.info("Alpaca IEX route capacity not updated: %s", exc)
+        try:
+            get_proxy_pool().update_ws(lease, self._lease_descriptors(symbols))
+        except RateLimitDeferred as exc:
+            raise RuntimeError("the proxy route for Alpaca has no room for another live symbol") from exc
 
     @staticmethod
     def _route_pool_call(method: str, *args: Any, **kwargs: Any) -> None:
@@ -457,12 +460,24 @@ class AlpacaIexRuntime:
         getattr(get_proxy_pool(), method)(*args, **kwargs)
 
     def _proxy_setting(self) -> str | bool | None:
+        # The proxy the rest of the app uses (its own .env included, which
+        # the process environment does not carry), else the library's own
+        # system-proxy detection.
+        from app.data_engine.ingestion.transport import resolve_configured_proxy
+
         mode = str(self._cfg.proxy_mode or "system").strip().lower()
-        if mode == "none":
-            return None
-        if mode == "custom":
-            return self._cfg.http_proxy or None
-        return True
+        proxy = resolve_configured_proxy(self._cfg)
+        if proxy:
+            return proxy
+        return None if mode in ("none", "custom") else True
+
+    async def reconfigure(self, config: IngestionConfig) -> None:
+        """Use ``config``'s network settings, reconnecting if they changed."""
+        if _network_settings(config) == _network_settings(self._cfg):
+            return
+        self._cfg = config
+        # The run loop reconnects with the new settings.
+        await self._close_connection()
 
 
 @dataclass(slots=True)
@@ -485,6 +500,7 @@ class AlpacaIexRuntimePool:
                 self._entries[key] = entry
             entry.references += 1
             runtime = entry.runtime
+        await runtime.reconfigure(config)
         await runtime.start()
         return runtime
 

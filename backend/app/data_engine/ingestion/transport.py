@@ -101,6 +101,63 @@ class _ProxyObservedWebSocket:
         return await self._connection.close(*args, **kwargs)
 
 
+def resolve_configured_proxy(config: Any) -> str | None:
+    """Resolve the effective proxy URL based on proxy_mode.
+
+    Returns None when no proxy should be used.
+
+    On Windows, proxy tools like v2rayN / Clash set the system proxy
+    in the registry rather than environment variables.
+    ``urllib.request.getproxies()`` handles this transparently.
+    """
+
+    mode = getattr(config, "proxy_mode", "system")
+
+    if mode == "none":
+        return None
+
+    if mode == "custom":
+        proxy = config.http_proxy
+        return proxy if proxy else None
+    if mode == "pool":
+        routes = [route for route in config.proxy_routes if route.get("enabled", True)]
+        if not routes:
+            raise ValueError("no enabled proxy route")
+        return routes[0]["url"]
+
+    # mode == "system" (default) — env vars first, then OS-level settings
+    env_proxy = (
+        app_getenv("HTTPS_PROXY")
+        or app_getenv("HTTP_PROXY")
+        or app_getenv("https_proxy")
+        or app_getenv("http_proxy")
+        or app_getenv("ALL_PROXY")
+        or app_getenv("all_proxy")
+    )
+    if env_proxy:
+        return env_proxy
+
+    # Fallback: read from Windows registry / macOS scutil / etc.
+    # Note: getproxies() short-circuits when getproxies_environment()
+    # returns any entry (e.g. no_proxy), skipping the registry reader.
+    # Call getproxies_registry() directly on Windows to avoid this.
+    import sys
+
+    if sys.platform == "win32":
+        from urllib.request import getproxies_registry
+
+        proxies = getproxies_registry()
+    else:
+        from urllib.request import getproxies
+
+        proxies = getproxies()
+    os_proxy = proxies.get("https") or proxies.get("http")
+    if os_proxy:
+        return os_proxy
+
+    return config.http_proxy or None
+
+
 class TransportLayer:
     """Async HTTP + WS transport with endpoint rotation.
 
@@ -141,60 +198,8 @@ class TransportLayer:
                                      timeout_seconds=timeout_seconds, context=context)
 
     def _resolve_proxy(self) -> str | None:
-        """Resolve the effective proxy URL based on proxy_mode.
-
-        Returns None when no proxy should be used.
-
-        On Windows, proxy tools like v2rayN / Clash set the system proxy
-        in the registry rather than environment variables.
-        ``urllib.request.getproxies()`` handles this transparently.
-        """
-
-        mode = getattr(self._cfg, "proxy_mode", "system")
-
-        if mode == "none":
-            return None
-
-        if mode == "custom":
-            proxy = self._cfg.http_proxy
-            return proxy if proxy else None
-        if mode == "pool":
-            routes = [route for route in self._cfg.proxy_routes if route.get("enabled", True)]
-            if not routes:
-                raise ValueError("no enabled proxy route")
-            return routes[0]["url"]
-
-        # mode == "system" (default) — env vars first, then OS-level settings
-        env_proxy = (
-            app_getenv("HTTPS_PROXY")
-            or app_getenv("HTTP_PROXY")
-            or app_getenv("https_proxy")
-            or app_getenv("http_proxy")
-            or app_getenv("ALL_PROXY")
-            or app_getenv("all_proxy")
-        )
-        if env_proxy:
-            return env_proxy
-
-        # Fallback: read from Windows registry / macOS scutil / etc.
-        # Note: getproxies() short-circuits when getproxies_environment()
-        # returns any entry (e.g. no_proxy), skipping the registry reader.
-        # Call getproxies_registry() directly on Windows to avoid this.
-        import sys
-
-        if sys.platform == "win32":
-            from urllib.request import getproxies_registry
-
-            proxies = getproxies_registry()
-        else:
-            from urllib.request import getproxies
-
-            proxies = getproxies()
-        os_proxy = proxies.get("https") or proxies.get("http")
-        if os_proxy:
-            return os_proxy
-
-        return self._cfg.http_proxy or None
+        """Resolve the effective proxy URL based on proxy_mode (``resolve_configured_proxy``)."""
+        return resolve_configured_proxy(self._cfg)
 
     # ── Public: Metrics ──────────────────────────────────────
 
