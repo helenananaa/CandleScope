@@ -45,7 +45,7 @@ def native(tmp_path):
     def start():
         service = NativeBacktests(host, resolver=lambda _: {"plugin_id": "candlescope.pine-compat", "command": ["unused"]},
                                   runner=runner)
-        service._freeze_with_quality = lambda _: (copy.deepcopy(BARS), {})
+        service._freeze_with_quality = lambda _: (copy.deepcopy(BARS), {}, [bar["time"] * 1000 + 59_999 for bar in BARS])
         service.versions = []
         service._record_version = lambda record: service.versions.append(record["run_id"])
         return service

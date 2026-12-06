@@ -62,7 +62,8 @@ def run_bar_clock(kernel, orders, wire, plugin, runner, cancelled, deadline, *, 
         groups[cursor].append({"evaluation": evaluation,
             "context": {"bar_state": "historical", "trigger": trigger, "is_new": True}})
         request = {key: value for key, value in wire.items() if key not in {
-            "execution_events", "execution_passes", "account_events", "account_provenance", "pine_v2_settings"}}
+            "execution_events", "execution_passes", "account_events", "account_provenance", "pine_v2_settings",
+            "context_closes"}}
         request.update(bars=wire["bars"][:cursor + 1], accounts=accounts,
             execution_schedule=groups, contexts=[{**row, "bars": []} for row in wire.get("contexts", [])])
         if "execution_times" in wire:

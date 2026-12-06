@@ -15,7 +15,7 @@ def freeze_control(native, plugin, wire, payload):
     if identity.get("workbench_control") != CONTRACT:
         return  # Older adapters keep their existing explicit unsupported diagnostics.
     probe = {key: value for key, value in wire.items()
-        if key not in {"bars", "contexts", "execution_events", "execution_times"}}
+        if key not in {"bars", "contexts", "execution_events", "execution_times", "context_closes"}}
     probe.update(bars=[], contexts=[{**row, "bars": []} for row in wire.get("contexts", [])])
     response = native.runner(plugin, {**probe, "operation": "host_control",
         **({"risk_contract": RISK_CONTRACT} if identity.get("risk_stop_contract") == RISK_CONTRACT else {})}, timeout=30)
@@ -136,10 +136,32 @@ def check_risk_response(orders, wire, response):
         orders.risk_stops.configure(expected)
 
 
-def bar_event(wire, index, sequence):
+def chart_close_ms(wire, index):
+    """The last millisecond of chart bar ``index``.
+
+    ``execution_times`` holds each bar's frozen close, which a trading session
+    may cut short (ADR-DATA-002 §7.6). Wires frozen without it close on the grid.
+    """
+    clocks = wire.get("execution_times")
+    if clocks is not None:
+        return clocks[index]
     from app.data_engine.interval_policy import parse_interval_spec
+    return parse_interval_spec(wire["interval"]).next_ms(wire["bars"][index]["time"] * 1000) - 1
+
+
+def context_closes(wire, index, interval):
+    """The last millisecond of each bar of requested context ``index`` on ``interval``."""
+    closes = wire.get("context_closes")
+    if closes is not None:
+        return closes[index]
+    from app.data_engine.interval_policy import parse_interval_spec
+    spec = parse_interval_spec(interval)
+    return [spec.next_ms(bar["time"] * 1000) - 1 for bar in wire["contexts"][index]["bars"]]
+
+
+def bar_event(wire, index, sequence):
     from app.market_dataset.snapshot import MarketEvent
     bar = wire["bars"][index]
-    end = parse_interval_spec(wire["interval"]).next_ms(bar["time"] * 1000) - 1
+    end = chart_close_ms(wire, index)
     return MarketEvent(sequence, end, "BARS", {"open_time_ms": bar["time"] * 1000,
         "close_time_ms": end, **{name: str(bar[name]) for name in ("open", "high", "low", "close", "volume")}})

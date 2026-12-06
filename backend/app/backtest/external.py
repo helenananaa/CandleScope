@@ -13,11 +13,10 @@ import time
 import hashlib
 from pathlib import Path
 
-from app.market_dataset.snapshot import MarketEvent
 from app.simulation.kernel import SimulationKernel
-from app.data_engine.interval_policy import parse_interval_spec
 from .errors import BacktestError
 from .external_orders import ExternalOrders
+from .pine_workbench import chart_close_ms
 from .external_report import closed_trades
 from .external_support import persistent_evaluator
 
@@ -72,11 +71,12 @@ def visible_contexts(wire, boundary_ms):
     intervals = wire.get("context_intervals", [])
     if len(contexts) != len(intervals):
         raise BacktestError("EXTERNAL_PROTOCOL_ERROR", "requested data interval metadata missing")
+    from .pine_workbench import context_closes
     visible = []
-    for context, interval in zip(contexts, intervals, strict=True):
-        spec = parse_interval_spec(interval)
-        visible.append({**context, "bars": [bar for bar in context["bars"]
-                        if spec.next_ms(bar["time"] * 1000) <= boundary_ms]})
+    for index, (context, interval) in enumerate(zip(contexts, intervals, strict=True)):
+        closes = context_closes(wire, index, interval)
+        visible.append({**context, "bars": [bar for bar, closed in zip(context["bars"], closes, strict=True)
+                                            if closed < boundary_ms]})
     return visible
 
 
@@ -169,7 +169,6 @@ def _run_external_host(plugin, wire, runner, cancelled, *, resume=None, target=N
                               taker_fee_bps=Decimal(str(settings["taker_fee_bps"])))
     from .pine_contract_metadata import configure_legacy_account
     configure_legacy_account(kernel, wire)
-    interval = parse_interval_spec(wire["interval"])
     capture=target is not None
     if _capture_owned and (not capture or _pine_stream is None or _discovery_only):
         raise BacktestError("EXTERNAL_PROTOCOL_ERROR", "owned checkpoint requires a captured Pine replay")
@@ -270,14 +269,14 @@ def _run_external_host(plugin, wire, runner, cancelled, *, resume=None, target=N
                          "position_avg_price": None if account.entry_price is None else float(account.entry_price),
                          "equity": float(account.equity()), "initial_capital": float(kernel.initial_balance),
                          "netprofit": float(account_feedback_profit(account, kernel.initial_balance)), "openprofit": float(account.unrealized())})
-        request = {**{key: value for key, value in wire.items() if key not in {"execution_events", "account_events", "account_provenance", "pine_v2_settings"}}, "bars": bars[:count], "accounts": accounts}
+        request = {**{key: value for key, value in wire.items() if key not in {"execution_events", "account_events", "account_provenance", "pine_v2_settings", "context_closes"}}, "bars": bars[:count], "accounts": accounts}
         if fixed_history is not None:
             request.update(fixed_history)
         if signal is not None:
             request["execution_times"] = signal_clocks[:count]
         elif "execution_times" in wire:
             request["execution_times"] = wire["execution_times"][:count]
-        boundary = event.event_time_ms + 1 if signal is not None else interval.next_ms(wire["bars"][count - 1]["time"] * 1000)
+        boundary = event.event_time_ms + 1 if signal is not None else chart_close_ms(wire, count - 1) + 1
         if request_feed is not None:
             request_groups.append(dict(observed_at_ms=boundary - 1, updates=request_feed.advance(boundary - 1)))
             request.update(contexts=request_feed.empty_contexts(), request_updates=request_groups)
@@ -320,7 +319,7 @@ def _run_external_host(plugin, wire, runner, cancelled, *, resume=None, target=N
         index = clock.get("signal_source_cursor", 0)
         bar = wire["bars"][index]
         source = {"open_time_ms": int(bar["time"] * 1000),
-            "close_time_ms": interval.next_ms(int(bar["time"] * 1000)) - 1,
+            "close_time_ms": chart_close_ms(wire, index),
             **{key: bar[key] for key in ("open", "high", "low", "close", "volume")}, "is_closed": True}
         rows = signal_series.observe(source, event.event_time_ms)
         clock["signal_source_cursor"] = index + 1
@@ -365,10 +364,8 @@ def _run_external_host(plugin, wire, runner, cancelled, *, resume=None, target=N
         from app.simulation.closing_tick import match_closing_tick
         # Other clocks construct their own source events. Allocate this full
         # historical BAR graph only for the kernel that actually consumes it.
-        events = [MarketEvent(sequence=index + 1, event_time_ms=interval.next_ms(bar["time"] * 1000) - 1, role="BARS",
-                              payload={"open_time_ms": bar["time"] * 1000, "close_time_ms": interval.next_ms(bar["time"] * 1000) - 1,
-                                       **{key: str(bar[key]) for key in ("open", "high", "low", "close", "volume")}})
-                  for index, bar in enumerate(wire["bars"])]
+        from .pine_workbench import bar_event
+        events = [bar_event(wire, index, index + 1) for index in range(len(wire["bars"]))]
         kernel.run(events[cursor:target], strategy, finalize=target==len(wire["bars"]),
             **({"close_callback": lambda bar, seq: match_closing_tick(kernel, bar, seq)} if wire.get("closing_ticks") else {}))
     else:
