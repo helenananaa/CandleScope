@@ -436,12 +436,17 @@ def test_a_page_cut_short_leaves_out_its_oldest_bar_for_the_next_page() -> None:
         _bar("2025-06-02T15:00:00Z"), _bar("2025-06-02T14:30:00Z"), _bar("2025-06-02T14:00:00Z"),
         token="more",
     )
-    # The 9:30 bucket may lack its 9:30 bar.
+    # The page begins at 10:00, so the 9:30 bucket may lack its 9:30 bar.
     rows = protocol.extract_http_rows(page, _descriptor("1h"))
     assert [row["open_ms"] for row in rows] == [_ms("2025-06-02T14:30:00")]
     # Without the token the page holds the whole range.
     page["next_page_token"] = None
     assert len(protocol.extract_http_rows(page, _descriptor("1h"))) == 2
+    # A page cut before the open holds the whole 9:30 bucket.
+    early = protocol.extract_http_rows(_page(
+        _bar("2025-06-02T14:00:00Z"), _bar("2025-06-02T13:30:00Z"), _bar("2025-06-02T13:00:00Z"), token="more",
+    ), _descriptor("1h"))
+    assert [row["open_ms"] for row in early] == [_ms("2025-06-02T13:30:00")] and early[0]["v"] == 2 * 1200
 
     # The next page ends just before the oldest bar returned, which reads
     # the left-out bucket whole.
@@ -496,6 +501,76 @@ def test_a_bad_base_bar_rejects_its_built_bar_without_emptying_the_page() -> Non
     # Rejected like a bad Alpaca bar: an unusable page, not the end of the history.
     assert len(rows) == 1
     assert _parse("1h", rows[0], "2025-06-03T00:00:00") is None
+
+
+def test_backfill_pages_through_cut_short_pages_to_whole_hourly_bars(monkeypatch) -> None:
+    """The real fetcher, protocol, normalizer and pagination against a server capped at 36 rows.
+
+    The first page is cut at 18:00 UTC on 2025-06-03, inside the 17:30 bucket.
+    """
+    from datetime import timedelta
+
+    from app.exchanges.plugins.alpaca.timeline import bucket_open_ms
+
+    monkeypatch.setattr(protocol_module, "MAX_PAGE_SIZE", 36)
+    protocol = AlpacaExchangeProtocol()
+    quiet = _ms("2025-06-03T15:00:00")  # 11:00 New York: no trades
+    server_rows = []
+    for day in ("2025-06-02", "2025-06-03", "2025-06-04"):
+        stamp = datetime.fromisoformat(f"{day}T08:00:00+00:00")  # 4:00 New York, extended hours
+        while stamp.hour < 24 and stamp.date().isoformat() == day:
+            open_ms = int(stamp.timestamp() * 1000)
+            if open_ms != quiet:
+                price = float(open_ms // 1_800_000 % 1000)
+                server_rows.append(_bar(stamp.strftime("%Y-%m-%dT%H:%M:%SZ"), o=price, h=price + 1,
+                                        l=price - 1, c=price + 0.5, v=1))
+            stamp += timedelta(minutes=30)
+
+    class Transport:
+        def __init__(self) -> None:
+            self.pages = 0
+
+        async def http_fetch(self, req):
+            spec = protocol.rest_request(req, KEYS)
+            assert spec.params["timeframe"] == "30Min"
+            start, end = (datetime.fromisoformat(spec.params[key].replace("Z", "+00:00")) for key in ("start", "end"))
+            eligible = sorted(
+                (row for row in server_rows
+                 if start <= datetime.fromisoformat(row["t"].replace("Z", "+00:00")) <= end),
+                key=lambda row: row["t"], reverse=True,
+            )
+            limit = spec.params["limit"]
+            payload = {"bars": {"AAPL": eligible[:limit]},
+                       "next_page_token": "more" if len(eligible) > limit else None}
+            self.pages += 1
+            return [
+                RawMessage(payload=row, source=DataSource.HTTP, stream_type=StreamType.KLINE,
+                           received_at_ms=_ms("2025-06-10T00:00:00"))
+                for row in protocol.extract_http_rows(payload, req.descriptor)
+            ]
+
+    from app.data_engine.backfill.config import BackfillConfig
+
+    transport = Transport()
+    fetcher = HistoricalFetcher(BackfillConfig(fetch_batch_size=1_000, fetch_rate_limit_delay=0, fetch_concurrency=1),
+                                transport, IngestionConfig())
+    task = BackfillTask(
+        symbol="AAPL", interval="1h", start_ms=_ms("2025-06-02T13:30:00"), end_ms=_ms("2025-06-04T19:30:00"),
+        exchange="alpaca", market_type="stock",
+        metadata={"series_identity": identity_for_venue("xnas").to_dict()},
+    )
+    [result] = asyncio.run(fetcher.fetch([task]))
+
+    # What one uncut page would build.
+    regular = [(open_ms, row) for row in server_rows
+               if (open_ms := protocol_module.bar_open_ms("30m", row["t"])) is not None]
+    expected: dict[int, float] = {}
+    for open_ms, _row in regular:
+        bucket = bucket_open_ms("1h", open_ms)
+        expected[bucket] = expected.get(bucket, 0) + 1
+    assert not result.errors and transport.pages >= 3
+    assert {bar.open_time: bar.volume for bar in result.bars} == expected
+    assert len(expected) == 21 and expected[_ms("2025-06-03T14:30:00")] == 1
 
 
 def test_built_intervals_resolve_to_alpacas_own_series() -> None:

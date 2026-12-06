@@ -11,7 +11,7 @@ from app.exchanges.ws_protocol import WsSubscriptionMode, WsSubscriptionSpec
 from .adapter import BARS_PATH, MAX_PAGE_SIZE, alpaca_auth_headers, data_base_urls
 from .built_bars import build_bars
 from .identity import MARKET_TYPE, identity_is_supported
-from .timeline import BUILT_FROM, TIMEFRAMES, bar_open_ms, base_interval, provider_window
+from .timeline import BUILT_FROM, TIMEFRAMES, bar_open_ms, base_interval, parse_timestamp_ms, provider_window
 
 
 def _rfc3339(value_ms: int) -> str:
@@ -89,16 +89,21 @@ class AlpacaExchangeProtocol:
         interval = str(descriptor.interval or "")
         base = base_interval(interval)
         kept = []
+        oldest_ms = None
         for row in rows:
             if not isinstance(row, dict):
                 raise ValueError("Alpaca bar must be an object")
             open_ms = bar_open_ms(base, row.get("t"))
             if open_ms is not None:
                 kept.append((open_ms, row))
+            if base != interval:
+                reached = open_ms if open_ms is not None else parse_timestamp_ms(row.get("t"))
+                oldest_ms = reached if oldest_ms is None else min(oldest_ms, reached)
         if base == interval:
             return [row for _, row in kept]
         # Alpaca sends a page token when the limit cut the page short.
-        return build_bars(interval, kept, whole_range=payload.get("next_page_token") is None)
+        cut_ms = oldest_ms if payload.get("next_page_token") is not None else None
+        return build_bars(interval, kept, cut_ms=cut_ms)
 
     def ws_connection(self, descriptor: Any, config: Any | None = None) -> WsConnectionSpec:
         del descriptor, config

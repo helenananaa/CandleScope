@@ -47,19 +47,20 @@ def _combine(open_ms: int, rows: list[dict]) -> dict[str, Any]:
     return bar
 
 
-def build_bars(interval: str, rows: list[tuple[int, dict]], *, whole_range: bool) -> list[dict[str, Any]]:
+def build_bars(interval: str, rows: list[tuple[int, dict]], *, cut_ms: int | None) -> list[dict[str, Any]]:
     """``interval`` bars, newest first, from regular-session base rows and their opens.
 
-    ``whole_range``: the page holds every base bar of its range. A page cut
-    short by the limit (newest first) may lack the first base bars of its
-    oldest bucket, so that bucket is left out; the next page ends before the
-    oldest bar returned here and reads it whole.
+    ``cut_ms``: where a page that the limit cut short begins (its oldest row,
+    extended hours included), or None for a page that holds its whole range.
+    Such a page holds every base bar from ``cut_ms`` on, so its oldest bucket
+    lacks bars only when it opens before ``cut_ms``. That bucket is left out;
+    the next page ends before the oldest bar returned here and reads it whole.
     """
     buckets: dict[int, list[tuple[int, dict]]] = {}
     for base_open, row in rows:
         buckets.setdefault(bucket_open_ms(interval, base_open), []).append((base_open, row))
     opens = sorted(buckets, reverse=True)
-    if not whole_range and opens:
+    if cut_ms is not None and opens and opens[-1] < cut_ms:
         if len(opens) == 1:
             # An empty page would read as the end of the history.
             raise ValueError("Alpaca page holds less than one whole bar")
