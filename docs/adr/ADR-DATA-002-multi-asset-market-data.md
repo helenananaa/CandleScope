@@ -601,8 +601,9 @@ Alpaca 免费档（Basic，2026-12-06 核实）：
         要等下次读历史时按不可信的行补数据换掉。
       - 图表的健康检查不知道股票的上一根 K 线（后端只给连续交易的加密货币算 `previous_open_ms`），
         所以每个实时事件都可能再要一次整个窗口的历史校验，共用每分钟 12 次的预算。Twelve Data 的股票原来就这样，这次没改。
-      - 只有批量 K 线流（默认开）带身份。关掉它（`VITE_KLINE_BATCH_STREAM_ENABLED=0`）退回的 `/stream/klines_multi`
-        不带身份，Alpaca 的图表就没有实时 K 线。
+      - 只有批量 K 线流带身份。这个分支上还能关掉它（`VITE_KLINE_BATCH_STREAM_ENABLED=0`），退回的 `/stream/klines_multi`
+        不带身份，Alpaca 的图表就没有实时 K 线。main 已经删掉这个开关和旧接口（#757、#758），批量流是唯一的实时 K 线路径，
+        同步 main 后这条限制就没了。
   - **D7b2：1h、2h、4h 实时（以后）。** 宿主的实时聚合器（`TimeBucketEngine`）按 UTC 网格分桶，
     9:30 开盘的 1h 桶会分错。要先让实时聚合器按交易日历分桶。在那之前这三个周期只有历史，图表显示「仅历史」。
 - **D7c 修正。** IEX 来源的 K 线在 SIP 读得到后替换为 final，已经并进 D7b1（见上）。

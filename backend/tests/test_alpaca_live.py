@@ -892,7 +892,8 @@ def test_chart_batch_stream_admits_alpaca_stock_identities_on_live_intervals(mon
     from app.core import config as app_config
     from tests.test_kline_batch_stream import _BatchDataManager, _client
 
-    monkeypatch.setattr(app_config, "KLINE_BATCH_STREAM_ENABLED", True)
+    # Main removed the switch (#757, #758): the batch stream is then always on.
+    monkeypatch.setattr(app_config, "KLINE_BATCH_STREAM_ENABLED", True, raising=False)
     identity = identity_for_venue("xnas")
     item = dict(clientId="aapl", exchange="alpaca", market_type="stock", symbol="AAPL", intervals=["5m"],
                 **identity.to_dict())
