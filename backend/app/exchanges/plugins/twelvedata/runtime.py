@@ -113,6 +113,8 @@ class TwelveDataRuntime:
         # The network settings the current connection was opened with, and
         # whether it is being closed to dial again with changed ones.
         self._connected_settings: str | None = None
+        # The proxy mode and custom proxy the current connection was opened with.
+        self._dialed: tuple[str, str] | None = None
         self._redial = False
         self._run_task: asyncio.Task[None] | None = None
         self._running = False
@@ -252,6 +254,7 @@ class TwelveDataRuntime:
             self._redial = False
             # Before anything can fail: the pause after a failure compares with it.
             self._connected_settings = _network_settings(self._cfg)
+            self._dialed = (self._proxy_mode(), str(self._cfg.http_proxy or ""))
             try:
                 uri = self._connection_uri()
                 # Without a usable route in multi-route mode this fails
@@ -273,7 +276,7 @@ class TwelveDataRuntime:
                     logger=wire_logger,
                 )
                 self._connection = connection
-                if _network_settings(self._cfg) != self._connected_settings:
+                if self._connection_outdated():
                     # Settings changed while dialing, when there was no socket
                     # to close: dial again with them.
                     self._redial = True
@@ -295,9 +298,10 @@ class TwelveDataRuntime:
                 if self._redial:
                     pass  # closed on purpose: the route did nothing wrong
                 elif isinstance(exc, RateLimitDeferred):
-                    # Every allowed route is at capacity or cooling down.
+                    # Every allowed route is at capacity or cooling down: a
+                    # wait for a place, not a failed connection.
                     wait = float(exc.retry_after_seconds)
-                    self._fail(exc)
+                    self._notify_lifecycle("reconnecting", _safe_error(exc, self._api_key))
                 else:
                     if self._route_lease is not None:
                         self._route_pool_call(
@@ -394,9 +398,9 @@ class TwelveDataRuntime:
             await asyncio.sleep(interval)
             if not self._running or self._connection is not connection:
                 return
-            if _network_settings(self._cfg) != self._connected_settings:
+            if self._connection_outdated():
                 # Settings → Network Connection changed the config in place
-                # (a route disabled, another proxy): dial again with it.
+                # (its route disabled, another proxy): dial again with it.
                 self._redial = True
                 await connection.close()
                 return
@@ -520,14 +524,48 @@ class TwelveDataRuntime:
             for symbol in (sorted(symbols) if symbols else ["*"])
         ]
 
+    def _proxy_mode(self) -> str:
+        return str(self._cfg.proxy_mode or "system").strip().lower()
+
+    def _connection_outdated(self) -> bool:
+        """Whether the settings no longer allow the current connection's proxy.
+
+        In multi-route mode only its own route counts: a change to another
+        route (a subscription refresh of another node, say) keeps the socket.
+        """
+        if self._dialed is None:
+            return False
+        mode, proxy = self._dialed
+        if self._proxy_mode() != mode:
+            return True
+        if mode != "pool":
+            return str(self._cfg.http_proxy or "") != proxy
+        lease = self._route_lease
+        if lease is None:
+            return False
+        from app.core.proxy_pool import get_proxy_pool
+
+        try:
+            routes = get_proxy_pool().routes(self._cfg, PROVIDER_ID)
+        except ValueError:
+            return True
+        return not any(route.id == lease.route.id and route.url == lease.route.url for route in routes)
+
     def _acquire_route_lease(self) -> Any:
-        if str(self._cfg.proxy_mode or "").strip().lower() != "pool":
+        if self._proxy_mode() != "pool":
             return None
         from app.core.proxy_pool import get_proxy_pool
 
-        return get_proxy_pool().acquire_ws(
-            self._cfg, self._lease_descriptors(set(self._symbol_references)),
-        )
+        pool = get_proxy_pool()
+        symbols = set(self._symbol_references)
+        largest = max(route.max_ws_subscriptions for route in pool.routes(self._cfg, PROVIDER_ID))
+        if len(symbols) > largest:
+            # Route capacity was lowered under open charts: no wait ends
+            # this, so it is a failure and the charts fall back to REST.
+            raise RuntimeError(
+                f"{len(symbols)} Twelve Data live symbols exceed every proxy route's capacity ({largest})"
+            )
+        return pool.acquire_ws(self._cfg, self._lease_descriptors(symbols))
 
     def _reserve_route_capacity(self, symbols: set[str]) -> None:
         """Resize the current route lease to ``symbols``; raises when the routes have no room."""
@@ -550,9 +588,10 @@ class TwelveDataRuntime:
         if lease is None:
             # Disconnected (or between retries): the next connect asks one
             # route for every symbol, beside the other sessions on it. A
-            # symbol that fits only without them would keep every Twelve
-            # Data symbol offline.
-            if not pool.ws_route_has_room(self._cfg, descriptors):
+            # symbol that fits only without them would keep the symbols
+            # already open offline. A first symbol keeps no one offline: the
+            # connection waits for a place.
+            if self._symbol_references and not pool.ws_route_has_room(self._cfg, descriptors):
                 raise no_room
             return
         try:
@@ -579,16 +618,13 @@ class TwelveDataRuntime:
         getattr(get_proxy_pool(), method)(*args, **kwargs)
 
     async def reconfigure(self, config: IngestionConfig) -> None:
-        """Use ``config``'s network settings, reconnecting if they changed.
+        """Use ``config``'s network settings, reconnecting if they no longer allow its proxy.
 
         Compared with the settings the connection was opened with: Settings
         updates the config object in place.
         """
         self._cfg = config
-        opened_with = self._connected_settings
-        if opened_with is None or _network_settings(config) == opened_with:
-            return
-        if self._connection is not None:
+        if self._connection is not None and self._connection_outdated():
             # The run loop dials again with the new settings.
             self._redial = True
             await self._close_connection()

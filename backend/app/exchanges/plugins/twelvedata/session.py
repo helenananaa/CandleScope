@@ -16,6 +16,7 @@ from app.data_engine.ingestion.models import (
     StreamType,
 )
 from app.data_engine.ingestion.session_types import HealthCallback, MessageCallback
+from app.exchanges.catalog_http import CatalogHttpError
 from app.exchanges.rate_limits import RateLimitDeferred
 
 from .runtime import (
@@ -29,6 +30,15 @@ from .snapshot import fetch_twelve_data_quote
 
 
 logger = logging.getLogger("ingestion.twelvedata.session")
+# Reads of a connection's quote snapshot when the request never got an answer
+# from Twelve Data (a broken proxy route, say); the pause doubles from here.
+QUOTE_ATTEMPTS = 3
+QUOTE_RETRY_SECONDS = 1.0
+
+
+def _unanswered(exc: BaseException) -> bool:
+    """A failed request Twelve Data never answered: another try may take a working route."""
+    return isinstance(exc, CatalogHttpError) and (exc.status_code is None or exc.status_code >= 500)
 
 
 class TwelveDataProviderSession:
@@ -208,6 +218,7 @@ class TwelveDataProviderSession:
             )
 
     async def _refresh_quote_snapshot(self, generation: int) -> None:
+        failures = 0
         while self._running and generation == self._last_snapshot_generation:
             try:
                 payload = await fetch_twelve_data_quote(
@@ -229,6 +240,11 @@ class TwelveDataProviderSession:
                 )
             except Exception as exc:
                 self._metrics.inc("quote_snapshot_failures")
+                failures += 1
+                if _unanswered(exc) and failures < QUOTE_ATTEMPTS:
+                    # The failed route cools down; the next read takes another.
+                    await asyncio.sleep(QUOTE_RETRY_SECONDS * 2 ** (failures - 1))
+                    continue
                 logger.warning(
                     "Twelve Data quote snapshot failed (%s, generation=%d): %s",
                     self._descriptor.key,

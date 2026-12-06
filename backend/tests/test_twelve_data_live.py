@@ -14,7 +14,9 @@ from app.core.proxy_pool import get_proxy_pool
 from app.data_engine.ingestion import transport as transport_module
 from app.data_engine.ingestion.config import IngestionConfig
 from app.data_engine.ingestion.models import RawMessage, StreamDescriptor, StreamType
+from app.exchanges.catalog_http import CatalogHttpError
 from app.exchanges.plugins.twelvedata import runtime as runtime_module
+from app.exchanges.plugins.twelvedata import session as session_module
 from app.exchanges.plugins.twelvedata import snapshot as snapshot_module
 from app.exchanges.plugins.twelvedata.runtime import (
     TwelveDataLifecycleEvent,
@@ -340,6 +342,73 @@ def test_runtime_redials_when_settings_disable_its_route(monkeypatch) -> None:
     asyncio.run(_run())
 
 
+def test_runtime_keeps_its_socket_when_another_route_changes(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch)
+        config = _config(
+            proxy_mode="pool", twelve_data_ws_heartbeat_interval=0.01,
+            proxy_routes=[_route("route-a"), _route("route-b", OTHER_URL)],
+        )
+        runtime = TwelveDataRuntime(config)
+        listener = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        await runtime.start()
+        await _until(lambda: listener.last() == "connected")
+        # A subscription refresh moves the backup node; route A is unchanged.
+        config.update(proxy_routes=[_route("route-a"), _route("route-b", "http://127.0.0.1:7892")])
+        await asyncio.sleep(1.5)  # past a heartbeat
+        assert len(server.sockets) == 1 and not server.sockets[0].closed
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_waiting_for_a_route_place_is_no_failure(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch)
+        config = _config(proxy_mode="pool", proxy_routes=[_route("route-a", exchanges=(), max_ws=1)])
+        pool = get_proxy_pool()
+        # A Binance chart holds the route's only place.
+        binance = pool.acquire_ws(config, [StreamDescriptor("BTCUSDT", StreamType.TICKER)])
+        runtime = TwelveDataRuntime(config)
+        listener = _Listener()
+        # The first symbol is kept: the connection waits for the place.
+        await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        await runtime.start()
+        await _until(lambda: sum(event.state == "reconnecting" for event in listener.states) >= 4)
+        assert server.calls == []
+        assert "unhealthy" not in [event.state for event in listener.states]
+        assert runtime.snapshot()["consecutive_failures"] == 0
+        pool.release_ws(binance)
+        await _until(lambda: listener.last() == "connected")
+        assert server.sockets[0].subscribed() == ["AAPL"]
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_symbols_over_a_lowered_route_capacity_fall_back(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch)
+        config = _config(proxy_mode="pool", proxy_routes=[_route("route-a", max_ws=2)])
+        runtime = TwelveDataRuntime(config)
+        listener = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        await _subscribe(runtime, "MSFT:NASDAQ", _Listener())
+        await runtime.start()
+        await _until(lambda: listener.last() == "connected")
+        # Settings lower the route to one place; the open socket keeps going.
+        config.update(proxy_routes=[_route("route-a", max_ws=1)])
+        server.sockets[0].drop()
+        # No wait can fit both symbols again: the charts turn unhealthy (REST fallback).
+        await _until(lambda: listener.last() == "unhealthy")
+        assert len(server.calls) == 1
+        assert "exceed every proxy route" in listener.states[-1].reason
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
 def test_pool_shares_one_runtime_and_redials_with_new_proxy_settings(monkeypatch) -> None:
     async def _run() -> None:
         server = _Server(monkeypatch)
@@ -583,6 +652,50 @@ def test_session_keeps_delivering_after_one_event_is_refused() -> None:
     asyncio.run(_run())
 
 
+class _ConnectingRuntime(_FakeRuntime):
+    async def subscribe(self, **kwargs) -> str:
+        token = await super().subscribe(**kwargs)
+        kwargs["lifecycle_callback"](TwelveDataLifecycleEvent(state="connected", reason="ok", generation=1))
+        return token
+
+
+def test_session_reads_the_quote_snapshot_again_after_a_failed_route(monkeypatch) -> None:
+    monkeypatch.setattr(session_module, "QUOTE_RETRY_SECONDS", 0.01)
+    replies: list[object] = [
+        CatalogHttpError("proxy refused the tunnel"),
+        {"symbol": "AAPL", "timestamp": 1_777_000_000, "close": "101.5"},
+    ]
+
+    async def quote(*_args, **_kwargs):
+        reply = replies.pop(0)
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(session_module, "fetch_twelve_data_quote", quote)
+
+    async def _run() -> None:
+        session = TwelveDataProviderSession(
+            config=_config(),
+            descriptor=StreamDescriptor("AAPL:NASDAQ", StreamType.TICKER, exchange="twelvedata", market_type="stock"),
+            pool=_FakePool(_ConnectingRuntime()),  # type: ignore[arg-type]
+        )
+        seen: list[RawMessage] = []
+
+        async def collect(message: RawMessage) -> None:
+            seen.append(message)
+
+        session.on_message(collect)
+        await session.start()
+        await _until(lambda: len(seen) == 1)
+        assert seen[0].payload["close"] == "101.5"
+        counters = session.snapshot()["metrics"]["counters"]
+        assert counters["quote_snapshot_failures"] == 1 and counters["quote_snapshots"] == 1
+        await session.stop()
+
+    asyncio.run(_run())
+
+
 # ── The quote snapshot over REST ────────────────────────────
 
 
@@ -613,8 +726,6 @@ def test_quote_snapshot_uses_the_apps_own_system_proxy(monkeypatch) -> None:
 
 
 def test_quote_snapshot_keeps_the_system_bypass_per_endpoint(monkeypatch) -> None:
-    from app.exchanges.catalog_http import CatalogHttpError
-
     calls: list[tuple[list[str], object]] = []
 
     async def fake_fetch(**kwargs):
@@ -632,3 +743,18 @@ def test_quote_snapshot_keeps_the_system_bypass_per_endpoint(monkeypatch) -> Non
     asyncio.run(fetch_twelve_data_quote(config, symbol="AAPL:NASDAQ", market_type="stock"))
     # In order: the exempt host directly, then the next through the app's proxy.
     assert calls == [(["https://direct.example"], None), (["https://api.twelvedata.com"], ENV_PROXY)]
+
+
+def test_quote_snapshot_tries_the_endpoints_before_a_malformed_one(monkeypatch) -> None:
+    calls: list[tuple[list[str], object]] = []
+
+    async def fake_fetch(**kwargs):
+        calls.append((kwargs["base_urls"], kwargs["proxy"]))
+        return {"symbol": "AAPL", "close": "101.5"}
+
+    _app_env_proxy(monkeypatch)
+    monkeypatch.setattr(snapshot_module, "fetch_catalog_json", fake_fetch)
+    config = _config(twelve_data_http_base_urls=["https://api.twelvedata.com", "https://backup.example:port"])
+
+    asyncio.run(fetch_twelve_data_quote(config, symbol="AAPL:NASDAQ", market_type="stock"))
+    assert calls == [(["https://api.twelvedata.com", "https://backup.example:port"], ENV_PROXY)]

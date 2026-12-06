@@ -24,8 +24,12 @@ def _rest_proxy(config: IngestionConfig, url: str) -> str | None:
         return None
     if mode == "system":
         parsed = urlsplit(url)
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        if urllib.request.proxy_bypass(f"{parsed.hostname}:{port}"):
+        try:
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        except ValueError:
+            # A malformed endpoint fails when it is tried, not before the others.
+            port = None
+        if port is not None and urllib.request.proxy_bypass(f"{parsed.hostname}:{port}"):
             return None
     return resolve_configured_proxy(config)
 
