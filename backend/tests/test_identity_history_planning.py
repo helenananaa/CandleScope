@@ -54,15 +54,23 @@ class _EmptyStorage:
         self.calls.append(kwargs)
         return []
 
+    def query_bars(self, *args, **kwargs):
+        self.calls.append(kwargs)
+        return []
 
-@pytest.fixture
-def policy(tmp_path) -> ExchangeHistoryPolicyResolver:
+
+def _policy(tmp_path, metadata=None) -> ExchangeHistoryPolicyResolver:
     bootstrap_default_adapters()
     service = HistoryAvailabilityService(
         calendars=get_history_calendar_registry(),
         boundaries=HistoryBoundaryRepository(tmp_path / "klines.db"),
     )
-    return ExchangeHistoryPolicyResolver(service, symbol_lookup=lambda *_: None)
+    return ExchangeHistoryPolicyResolver(service, symbol_lookup=lambda *_: metadata)
+
+
+@pytest.fixture
+def policy(tmp_path) -> ExchangeHistoryPolicyResolver:
+    return _policy(tmp_path)
 
 
 def _engine(policy, storage, triggered) -> QueryEngine:
@@ -187,3 +195,36 @@ def test_default_series_keeps_reading_its_existing_learned_edge(policy) -> None:
     )
 
     assert plan.terminal and not plan.has_fetch_work
+
+
+DELISTED_AT = _ms("2020-06-15T20:00:00")
+
+
+def test_page_after_a_delisting_pages_back_from_the_last_bar(tmp_path) -> None:
+    """A right bound must not end left pagination (a v2 provider row may carry delistedAtMs)."""
+    storage, triggered = _EmptyStorage(), []
+    engine = _engine(_policy(tmp_path, {"delistedAtMs": DELISTED_AT}), storage, triggered)
+    result = engine.query_before(
+        "AAPL", "1d", before_ms=_ms("2021-01-04"), limit=5,
+        exchange="alpaca", market_type="stock", series_identity=STOCK,
+    )
+
+    assert result.history_state == "pending" and result.has_more is True
+    assert [(item.start_ms, item.end_ms) for item in result.missing_ranges] == [
+        (_ms("2020-06-09"), _ms("2020-06-15")),
+    ]
+    assert triggered
+
+
+def test_cold_latest_page_of_a_delisted_series_ends_at_its_last_bar(tmp_path) -> None:
+    storage, triggered = _EmptyStorage(), []
+    engine = _engine(_policy(tmp_path, {"delistedAtMs": DELISTED_AT}), storage, triggered)
+    result = engine.query(
+        "AAPL", "1d", limit=5, exchange="alpaca", market_type="stock", series_identity=STOCK,
+    )
+
+    assert result.history_state == "pending"
+    assert [(item.start_ms, item.end_ms) for item in result.missing_ranges] == [
+        (_ms("2020-06-09"), _ms("2020-06-15")),
+    ]
+    assert triggered
