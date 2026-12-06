@@ -340,10 +340,6 @@ def test_multi_chart_capacity_environment_can_tighten_but_not_expand(
     with pytest.raises(ValueError, match="frozen safety limit 64"):
         capacity.config._bounded_multi_chart_int("TEST_MULTI_CHART_LIMIT", 64, 64)
 
-    monkeypatch.setenv("TEST_MULTI_CHART_FLAG", "maybe")
-    with pytest.raises(ValueError, match="must be one of"):
-        capacity.config._strict_multi_chart_bool("TEST_MULTI_CHART_FLAG")
-
 
 def test_exchange_ingestion_factory_snapshot_does_not_initialize_ingress() -> None:
     factory = ExchangeIngestionFactory()

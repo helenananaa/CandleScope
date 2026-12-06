@@ -6,7 +6,7 @@
 
 - `GET /api/v1/klines/` 及同模块的 latest、history、range、before 等 K 线查询。
 - `WS /api/v1/stream/klines`。
-- `WS /api/v1/stream/klines_multi`。
+- `WS /api/v1/stream/klines_batch`。
 
 `BarData.to_dict()` 继续保留旧 OHLCV 形状，避免指标和其他内部消费者被动增加载荷；K 线 HTTP/WS 显式使用 `BarData.to_kline_dict()`。
 

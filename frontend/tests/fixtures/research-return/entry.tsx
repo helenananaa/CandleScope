@@ -54,4 +54,4 @@ export function Fixture() {
       onPrepareData={refuse} onStopObserving={noop} onResumeObserving={noop} onSourceDirty={noop} onClose={noop} />}
   </main>;
 }
-createRoot(document.getElementById("root")!).render(<MarketDataWorkspaceProvider brokerEnabled={false} batchStreamEnabled={false}><Fixture /></MarketDataWorkspaceProvider>);
+createRoot(document.getElementById("root")!).render(<MarketDataWorkspaceProvider><Fixture /></MarketDataWorkspaceProvider>);

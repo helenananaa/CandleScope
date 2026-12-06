@@ -30,7 +30,7 @@ function setup(api: Partial<KlineApi> = {}, gate?: ForegroundPreloadGate, reconn
     }, diagnostics: () => ({ physicalStreams: streams.filter(stream => !stream.closed).length }),
     closeAll: () => { streams.forEach(stream => stream.controller.close()); },
   };
-  const manager = new MarketDataManager({ api: { getMultiStreamUrl: () => "ws://fixture", ...api } as KlineApi,
+  const manager = new MarketDataManager({ api: { ...api } as KlineApi,
     streams: transport, ...(gate ? { foregroundPreloadGate: gate } : {}) });
   const tick = (bar: KlineBar, eventType = "bar.closed") => {
     const stream = streams.at(-1)!;

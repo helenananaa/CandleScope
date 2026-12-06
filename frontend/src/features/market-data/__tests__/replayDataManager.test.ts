@@ -75,7 +75,7 @@ test("window preservation only permits a newer transport generation of the ident
 test("replay namespace never reads or mutates the live cache and its root has no live IO fallback", () => {
   const forbidden = (): never => { throw new Error("Unexpected live IO"); };
   const manager = new MarketDataManager({ api: {
-    getMultiStreamUrl: forbidden, fetchKlinesHistory: forbidden, fetchKlinesBefore: forbidden,
+    fetchKlinesHistory: forbidden, fetchKlinesBefore: forbidden,
     fetchKlinesRange: forbidden, fetchLatestKlines: forbidden,
   }, streams: { subscribe: forbidden, closeAll() {}, diagnostics: () => ({}) } });
   const market = { exchange: "binance", marketType: "spot", symbol: "BTCUSDT", interval: "1m" };

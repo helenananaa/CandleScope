@@ -21,7 +21,7 @@ interface PhysicalStreamRecord {
 
 function createHarness() {
   const physicalStreams: PhysicalStreamRecord[] = [];
-  const coordinator = new SharedKlineStreamCoordinator({} as KlineApi, {
+  const coordinator = new SharedKlineStreamCoordinator({
     createPhysicalStream: (series, options) => {
       const record: PhysicalStreamRecord = {
         series,

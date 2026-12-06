@@ -77,7 +77,6 @@ export class MarketDataManager extends MarketDataManagerCore implements MarketDa
     this.cache = new SharedMarketCache(options.cache);
     const api = options.api;
     const admittedApi: KlineApi = {
-      getMultiStreamUrl: (...args) => api.getMultiStreamUrl(...args),
       fetchKlinesHistory: (...args) => this.acceptHttp(identity(args[0], args[1], args[3], args[4], args[5]), args[5], "history", () => api.fetchKlinesHistory(...args)),
       fetchKlinesBefore: (...args) => this.acceptHttp(identity(args[0], args[1], args[4], args[5], args[6]), args[6], "before", () => api.fetchKlinesBefore(...args)),
       fetchKlinesRange: (...args) => this.acceptHttp(identity(args[0], args[1], args[4], args[5], args[6]), args[6], "range", () => api.fetchKlinesRange(...args), args[6].storageRevisionFloor),
@@ -110,7 +109,7 @@ export class MarketDataManager extends MarketDataManagerCore implements MarketDa
           signal, clientContext: { priority: 2, cacheMode: "network-only" },
         }),
     });
-    this.sharedStreams = new SharedKlineStreamCoordinator(api, {
+    this.sharedStreams = new SharedKlineStreamCoordinator({
       reconnects: this.transport.reconnects ?? false,
       createPhysicalStream: (series, streamOptions) => {
         // Transport socket epochs are fenced by the transport. Lease disposal
@@ -298,7 +297,6 @@ export class MarketDataManager extends MarketDataManagerCore implements MarketDa
     return this.requestCoordinator.fetchKlinesBefore(...args);
   };
   readonly fetchLatestKlines: KlineApi["fetchLatestKlines"] = (...args) => this.requestCoordinator.fetchLatestKlines(...args);
-  readonly getMultiStreamUrl: KlineApi["getMultiStreamUrl"] = (...args) => this.api.getMultiStreamUrl(...args);
 
   read(series: MarketSeries, range?: MarketRange) { return this.cache.read(series, range); }
 

@@ -38,17 +38,12 @@ foreach ($stage in @("64", "16", "4")) {
         $multi16 = if ($stage -in @("64", "16")) { "1" } else { "0" }
         $multiWindow = if ($stage -eq "64") { "1" } else { "0" }
         $multi64 = if ($stage -eq "64") { "1" } else { "0" }
-        $broker = if ($stage -in @("64", "16")) { "1" } else { "0" }
-        $batch = if ($stage -in @("64", "16")) { "1" } else { "0" }
         $stageOutput = Join-Path $outputDirectory "desktop-phase8-rollback-$stage-$runId.json"
         $stageOutputs[$stage] = $stageOutput
 
         $env:VITE_MULTI_CHART_16_ENABLED = $multi16
         $env:VITE_MULTI_WINDOW_ENABLED = $multiWindow
         $env:VITE_MULTI_CHART_64_ENABLED = $multi64
-        $env:VITE_CHART_WINDOW_BROKER_ENABLED = $broker
-        $env:VITE_KLINE_BATCH_STREAM_ENABLED = $batch
-        $env:KLINE_BATCH_STREAM_ENABLED = $batch
         $env:VITE_API_BASE = "http://127.0.0.1:$BackendPort/api/v1"
         & npm.cmd run build
         if ($LASTEXITCODE -ne 0) { throw "Phase 8 rollback stage $stage frontend build failed" }
@@ -81,8 +76,6 @@ foreach ($stage in @("64", "16", "4")) {
         $env:CANDLESCOPE_DESKTOP_PHASE8_ROLLBACK_STAGE = $stage
         $env:CANDLESCOPE_DESKTOP_ROLLBACK_MULTI16 = $multi16
         $env:CANDLESCOPE_DESKTOP_ROLLBACK_MULTI64 = $multi64
-        $env:CANDLESCOPE_DESKTOP_ROLLBACK_BROKER = $broker
-        $env:CANDLESCOPE_DESKTOP_ROLLBACK_BATCH = $batch
         $env:CANDLESCOPE_DESKTOP_USER_DATA = $userDataDirectory
         $env:CANDLE_DATA_DIR = $runDataDirectory
         $env:KLINES_DB_PATH = $isolatedDatabase

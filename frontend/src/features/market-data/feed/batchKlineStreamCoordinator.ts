@@ -10,7 +10,7 @@ import type {
   KlineStreamSocket,
 } from "../klineContracts.js";
 import { klineSeriesIdentityQuery } from "../klineSeriesIdentity.js";
-import { isPermanentSubscriptionFailure, parseKlineStreamMessage } from "./klineStreamSubscription.js";
+import { isPermanentSubscriptionFailure, parseKlineStreamMessage } from "./klineStreamMessages.js";
 
 const SOCKET_OPEN = 1;
 

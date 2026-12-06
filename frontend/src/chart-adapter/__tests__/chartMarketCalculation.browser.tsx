@@ -61,8 +61,7 @@ export async function checkChartMarketCalculation({ deepHistory = false }: { dee
     return { data: rows, stream_version: wire(), all_rows_final: rows.every(row => row.is_closed === true), complete: true, retryable: false,
       history_state: "ready", verified_contiguous: true, missing_ranges: [], has_tail_gap: false, truncated: false };
   };
-  const api: KlineApi = { getMultiStreamUrl: () => "ws://controlled-market-hook",
-    fetchKlinesHistory: async (_symbol, _interval, _days, _market, _exchange, options) => {
+  const api: KlineApi = { fetchKlinesHistory: async (_symbol, _interval, _days, _market, _exchange, options) => {
       const count = options.countBack ?? 500;
       if (deepHistory && count > 500) await deepReady;
       return result("history", count);
@@ -79,7 +78,7 @@ export async function checkChartMarketCalculation({ deepHistory = false }: { dee
   } });
   const streams = new SharedIndicatorStreamCoordinator({ url: getIndicatorStreamUrl, maxSubscriptions: 50 });
   const indicators = new IndicatorDataManager({ cache: market.cache, gate: market.foregroundPreloadGate, streams });
-  const resources: MarketDataWorkspaceResources = { brokerEnabled: true, dataManager: market, indicatorDataManager: indicators,
+  const resources: MarketDataWorkspaceResources = { dataManager: market, indicatorDataManager: indicators,
     dataFlow: new ChartDataFlowManager(market, indicators), klineApi: market, streamCoordinator: market,
     requestCoordinator: market.requestCoordinator, indicatorStreamCoordinator: streams,
     workScheduler: new ChartWorkScheduler(), windowRegistry: new MarketWindowRegistry() };

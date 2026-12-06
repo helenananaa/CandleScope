@@ -17,6 +17,8 @@ from app.data_engine.data_manager.models import (
     DataEvent,
     DataEventType,
     SeriesKey,
+    StreamInfo,
+    StreamStatus,
 )
 from app.data_engine.interval_resolution import (
     IntervalPurpose,
@@ -120,8 +122,7 @@ def _client(dm: _BatchDataManager) -> TestClient:
     return TestClient(app)
 
 
-def test_batch_stream_preserves_contract_volume_identity(monkeypatch):
-    monkeypatch.setattr(config, "KLINE_BATCH_STREAM_ENABLED", True)
+def test_batch_stream_preserves_contract_volume_identity():
     dm = _BatchDataManager(emit=True)
     item = dict(clientId="gate", exchange="gate", market_type="swap.inverse",
                 symbol="BTC/USD:BTC", intervals=["5m"], **GATE_INVERSE_CONTRACTS.to_dict())
@@ -188,50 +189,7 @@ def _item(client_id: str, symbol: str, intervals: list[str]) -> dict:
     }
 
 
-@pytest.mark.parametrize("override, expected", [(None, "True"), ("0", "False")])
-def test_batch_configuration_without_local_dotenv(override, expected):
-    environment = dict(os.environ)
-    environment.pop("KLINE_BATCH_STREAM_ENABLED", None)
-    if override is not None:
-        environment["KLINE_BATCH_STREAM_ENABLED"] = override
-    result = subprocess.run(
-        [sys.executable, "-c", (
-            "import dotenv; dotenv.load_dotenv = lambda *a, **k: False; "
-            "from app.core.config import KLINE_BATCH_STREAM_ENABLED; "
-            "print(KLINE_BATCH_STREAM_ENABLED)"
-        )],
-        env=environment, capture_output=True, text=True, check=True,
-    )
-    assert result.stdout.strip() == expected
-
-
-def test_batch_endpoint_explicit_rollback(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(config, "KLINE_BATCH_STREAM_ENABLED", False)
-    client = _client(_BatchDataManager())
-    capabilities = client.get("/api/v1/stream/klines_batch/capabilities").json()
-    assert capabilities == {
-        "protocol": "candlescope.kline-batch/1",
-        "enabled": False,
-        "limits": {
-            "maxSeriesPerClient": 64,
-            "maxIntervalsPerSeries": 16,
-            "maxTotalSubscriptions": 128,
-            "outboxSize": 1024,
-            "appMaxActiveSeries": 128,
-        },
-    }
-    with client.websocket_connect(
-        "/api/v1/stream/klines_batch"
-    ) as ws:
-        error = ws.receive_json()
-        assert error["code"] == "kline_batch_disabled"
-        assert error["protocol"] == "candlescope.kline-batch/1"
-
-
-def test_batch_subscribe_is_idempotent_and_forwards_amendment(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(config, "KLINE_BATCH_STREAM_ENABLED", True)
+def test_batch_subscribe_is_idempotent_and_forwards_amendment() -> None:
     dm = _BatchDataManager(emit=True)
     client = _client(dm)
     with client.websocket_connect("/api/v1/stream/klines_batch") as ws:
@@ -286,10 +244,7 @@ def test_batch_subscribe_is_idempotent_and_forwards_amendment(
     assert retained["sent_by_type"]["bar.amended"] == 1
 
 
-def test_batch_partial_failure_and_item_ack_are_isolated(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(config, "KLINE_BATCH_STREAM_ENABLED", True)
+def test_batch_partial_failure_and_item_ack_are_isolated() -> None:
     dm = _BatchDataManager(fail_interval="7s")
     client = _client(dm)
     with client.websocket_connect("/api/v1/stream/klines_batch") as ws:
@@ -334,10 +289,84 @@ def test_batch_partial_failure_and_item_ack_are_isolated(
     assert {call["symbol"] for call in dm.ensure_calls} == {"BTCUSDT", "ETHUSDT"}
 
 
-def test_batch_initial_subscribe_admits_upstream_streams_in_bounded_groups(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(config, "KLINE_BATCH_STREAM_ENABLED", True)
+class _BackfillBatchDataManager(_BatchDataManager):
+    def subscribe(self, *, callback, symbol, interval, exchange, market_type, event_types,
+                  on_recovery=None, series_identity=None):
+        handle = super().subscribe(
+            callback=callback, symbol=symbol, interval=interval, exchange=exchange,
+            market_type=market_type, event_types=event_types, on_recovery=on_recovery,
+            series_identity=series_identity,
+        )
+
+        async def _emit() -> None:
+            await asyncio.sleep(0)
+            await callback(DataEvent(
+                event_type=DataEventType.BACKFILL_COMPLETED,
+                key=SeriesKey.create(symbol, interval, exchange=exchange, market_type=market_type),
+                detail={"bars_count": 2},
+            ))
+        asyncio.create_task(_emit())
+        return handle
+
+
+class _StoppedBatchDataManager(_BatchDataManager):
+    async def ensure_stream(self, symbol: str, interval: str, **kwargs) -> StreamInfo:
+        await super().ensure_stream(symbol, interval, **kwargs)
+        return StreamInfo(
+            SeriesKey(symbol, interval, exchange=kwargs["exchange"], market_type=kwargs["market_type"]),
+            status=StreamStatus.STOPPED,
+            error="ingestion disabled",
+        )
+
+
+def test_batch_forwards_backfill_completed_event() -> None:
+    dm = _BackfillBatchDataManager()
+    client = _client(dm)
+    with client.websocket_connect("/api/v1/stream/klines_batch") as ws:
+        ws.receive_json()
+        ws.send_json({"action": "subscribe", "items": [_item("cell-1", "BTCUSDT", ["1m"])]})
+        assert ws.receive_json()["active_intervals"] == ["1m"]
+        message = ws.receive_json()
+
+    assert message["type"] == "backfill_completed"
+    assert message["client_id"] == "cell-1"
+    assert message["interval"] == "1m"
+    assert message["detail"] == {"bars_count": 2}
+    assert [call["interval"] for call in dm.release_calls] == ["1m"]
+
+
+def test_batch_rejects_explicit_stopped_stream_info() -> None:
+    dm = _StoppedBatchDataManager()
+    client = _client(dm)
+    with client.websocket_connect("/api/v1/stream/klines_batch") as ws:
+        ws.receive_json()
+        ws.send_json({"action": "subscribe", "items": [_item("cell-1", "BTCUSDT", ["1m"])]})
+        ack = ws.receive_json()
+
+    assert ack["active_intervals"] == []
+    assert ack["failed"] == [{
+        "interval": "1m",
+        "code": "stream_subscription_failed",
+        "message": "stream 1m is stopped: ingestion disabled",
+    }]
+    assert dm.subscribe_calls == []
+    assert [call["interval"] for call in dm.release_calls] == ["1m"]
+
+
+def test_batch_dedupes_semantic_interval_aliases() -> None:
+    dm = _BatchDataManager()
+    client = _client(dm)
+    with client.websocket_connect("/api/v1/stream/klines_batch") as ws:
+        ws.receive_json()
+        ws.send_json({"action": "subscribe", "items": [_item("cell-1", "BTCUSDT", ["60m", "1h"])]})
+        ack = ws.receive_json()
+
+    assert ack["active_intervals"] == ["1h"]
+    assert [call["interval"] for call in dm.ensure_calls] == ["1h"]
+    assert [call["interval"] for call in dm.subscribe_calls] == ["1h"]
+
+
+def test_batch_initial_subscribe_admits_upstream_streams_in_bounded_groups() -> None:
     dm = _BatchDataManager(ensure_delay=0.02)
     items = [
         _item(f"cell-{index}", f"ASSET{index}USDT", ["1m"])
@@ -354,10 +383,7 @@ def test_batch_initial_subscribe_admits_upstream_streams_in_bounded_groups(
     assert dm.ensure_max_active == 4
 
 
-def test_batch_update_and_unsubscribe_release_only_owned_intervals(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(config, "KLINE_BATCH_STREAM_ENABLED", True)
+def test_batch_update_and_unsubscribe_release_only_owned_intervals() -> None:
     dm = _BatchDataManager()
     with _client(dm).websocket_connect("/api/v1/stream/klines_batch") as ws:
         ws.receive_json()
@@ -388,7 +414,6 @@ def test_batch_update_and_unsubscribe_release_only_owned_intervals(
 def test_batch_capacity_rejects_new_items_without_disturbing_existing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(config, "KLINE_BATCH_STREAM_ENABLED", True)
     monkeypatch.setattr(config, "KLINE_BATCH_MAX_SERIES_PER_CLIENT", 1)
     monkeypatch.setattr(config, "KLINE_BATCH_MAX_TOTAL_SUBSCRIPTIONS", 1)
     dm = _BatchDataManager()
@@ -417,10 +442,7 @@ def test_batch_capacity_rejects_new_items_without_disturbing_existing(
     assert [call["symbol"] for call in dm.ensure_calls] == ["BTCUSDT"]
 
 
-def test_batch_default_64_series_boundary_rejects_only_the_new_item(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(config, "KLINE_BATCH_STREAM_ENABLED", True)
+def test_batch_default_64_series_boundary_rejects_only_the_new_item() -> None:
     dm = _BatchDataManager()
     with _client(dm).websocket_connect("/api/v1/stream/klines_batch") as ws:
         ws.receive_json()
@@ -444,10 +466,7 @@ def test_batch_default_64_series_boundary_rejects_only_the_new_item(
     assert len(dm.ensure_calls) == 64
 
 
-def test_batch_default_128_logical_subscription_boundary_is_fail_closed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(config, "KLINE_BATCH_STREAM_ENABLED", True)
+def test_batch_default_128_logical_subscription_boundary_is_fail_closed() -> None:
     dm = _BatchDataManager()
     intervals = [f"{index}m" for index in range(1, 17)]
     with _client(dm).websocket_connect("/api/v1/stream/klines_batch") as ws:
@@ -468,13 +487,11 @@ def test_batch_default_128_logical_subscription_boundary_is_fail_closed(
         assert len(dm.ensure_calls) == 128
 
 
-@pytest.mark.parametrize("transport", ["batch", "legacy"])
-def test_cancel_between_stream_claim_and_callback_registration_releases_claim(transport):
+def test_cancel_between_stream_claim_and_callback_registration_releases_claim():
     """A disconnected client owns a lease even before it owns a bus handle."""
     import json
 
     from app.api.v1.stream_kline_batch import KlineBatchConnection, KlineBatchLimits
-    from app.api.v1.stream_klines import stream_multi_kline
 
     async def run():
         registering = asyncio.Event()
@@ -501,15 +518,12 @@ def test_cancel_between_stream_claim_and_callback_registration_releases_claim(tr
                 return json.dumps({"action": "subscribe", "intervals": ["1m"]})
 
         dm, socket = Manager(), Socket()
-        if transport == "batch":
-            connection = KlineBatchConnection(socket, dm, limits=KlineBatchLimits.from_config())
-            subscription = connection._new_subscription({
-                "client_id": "cancelled", "exchange": "binance",
-                "market_type": "spot", "symbol": "BTCUSDT",
-            })
-            work = connection._add_intervals(subscription, ["1m"])
-        else:
-            work = stream_multi_kline(socket, dm, "BTCUSDT")
+        connection = KlineBatchConnection(socket, dm, limits=KlineBatchLimits.from_config())
+        subscription = connection._new_subscription({
+            "client_id": "cancelled", "exchange": "binance",
+            "market_type": "spot", "symbol": "BTCUSDT",
+        })
+        work = connection._add_intervals(subscription, ["1m"])
         task = asyncio.create_task(work)
         await asyncio.wait_for(registering.wait(), .5)
         task.cancel()

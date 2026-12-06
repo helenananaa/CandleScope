@@ -20,7 +20,6 @@ function harness(read: () => Promise<KlineFetchResult>, readLatest = read) {
   const committedRows: KlineBar[][] = [];
   const patches: KlineBar[][] = [];
   const api: KlineApi = {
-    getMultiStreamUrl: () => "ws://test",
     fetchKlinesHistory: read, fetchKlinesBefore: read, fetchLatestKlines: readLatest,
     fetchKlinesRange: (...args) => { calls.push(args); return read(); },
   };

@@ -147,9 +147,18 @@ async def _run_ws_probe(base_url: str, symbol: str, interval: str) -> list[dict[
 
     await asyncio.gather(
         _probe(
-            "klines_multi_ws",
-            _ws_url(base_url, "/api/v1/stream/klines_multi", {"symbol": symbol}),
-            {"action": "subscribe", "intervals": [interval]},
+            "klines_batch_ws",
+            _ws_url(base_url, "/api/v1/stream/klines_batch"),
+            {
+                "action": "subscribe",
+                "items": [{
+                    "clientId": "bench",
+                    "exchange": "binance",
+                    "marketType": "spot",
+                    "symbol": symbol,
+                    "intervals": [interval],
+                }],
+            },
         ),
         _probe(
             "indicator_ws",

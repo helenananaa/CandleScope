@@ -63,7 +63,6 @@ import {
 } from "../../../utils/intervals.js";
 import { createIntervalTimeline } from "../../../utils/intervalTimeline.js";
 import { sharedKlineRequests } from "./sharedKlineRequestCoordinator.js";
-import { KlineStreamSubscription } from "./klineStreamSubscription.js";
 import {
   normalizeRangeSec,
   planBarsFetch,
@@ -1159,16 +1158,10 @@ export class SeriesDataFeed {
     options: KlineStreamOptions = {},
   ): KlineStreamController {
     if (!this.isSeriesRequestAllowed(series)) return disabledStreamController;
-    if (this.streamFactory) return this.streamFactory(series, options);
-    const api = this.resolveSyncApi();
-    if (typeof api.getMultiStreamUrl !== "function") {
-      throw new Error("SeriesDataFeed API adapter must provide getMultiStreamUrl for subscribeBars");
+    if (!this.streamFactory) {
+      throw new Error("SeriesDataFeed needs the workspace stream factory for subscribeBars");
     }
-    return new KlineStreamSubscription({
-      api,
-      series,
-      ...options,
-    });
+    return this.streamFactory(series, options);
   }
 
   private isSeriesRequestAllowed(series: Partial<MarketSeries>): boolean {

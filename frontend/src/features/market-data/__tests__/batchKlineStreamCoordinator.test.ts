@@ -3,7 +3,6 @@ import test from "node:test";
 
 import type { KlineStreamSocket } from "../klineContracts.js";
 import { BatchKlineStreamCoordinator } from "../feed/batchKlineStreamCoordinator.js";
-import { resolveKlineBatchStreamEnabled } from "../klineBatchFeature.js";
 import { klineSeriesIdentityQuery } from "../klineSeriesIdentity.js";
 import { SeriesDataFeed } from "../feed/seriesDataFeed.js";
 import { KlineConsumerRecovery } from "../feed/klineConsumerRecovery.js";
@@ -64,8 +63,7 @@ for (const retire of ["last-subscriber", "close-all"] as const) {
         fetchKlinesBefore: () => response,
         fetchKlinesRange: () => response,
         fetchLatestKlines: () => response,
-        getMultiStreamUrl: () => "ws://test",
-      },
+        },
       getActiveSeries: () => series,
       commitMergedChartData: (_symbol, _interval, rows) => { committed.push(rows.length); },
     });
@@ -140,15 +138,6 @@ test("batch stream resolves the browser origin at subscription time, not during 
     if (previousLocation) Object.defineProperty(globalThis, "location", previousLocation);
     else Reflect.deleteProperty(globalThis, "location");
   }
-});
-
-test("batch K-line flag defaults on and preserves strict explicit rollback", () => {
-  assert.equal(resolveKlineBatchStreamEnabled(), true);
-  for (const value of ["0", false, 0, "", null, "invalid"]) {
-    assert.equal(resolveKlineBatchStreamEnabled({ KLINE_BATCH_STREAM_ENABLED: value }), false);
-  }
-  assert.equal(resolveKlineBatchStreamEnabled({ KLINE_BATCH_STREAM_ENABLED: "1" }), true);
-  assert.equal(resolveKlineBatchStreamEnabled({ KLINE_BATCH_STREAM_ENABLED: "true" }), false);
 });
 
 test("different instruments share one batch socket with isolated stable client IDs", () => {

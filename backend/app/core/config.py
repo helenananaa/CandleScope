@@ -50,8 +50,6 @@ logger = logging.getLogger("candlescope.config")
 
 _REPLAY_TRUE_VALUES = {"1", "true", "yes", "on"}
 _REPLAY_FALSE_VALUES = {"0", "false", "no", "off"}
-_MULTI_CHART_TRUE_VALUES = {"1", "true", "yes", "on"}
-_MULTI_CHART_FALSE_VALUES = {"0", "false", "no", "off"}
 _REPLAY_BUDGETS: dict[str, int] = {
     "REPLAY_MAX_ACTIVE_SESSIONS": 8,
     "REPLAY_COMMAND_QUEUE_SIZE": 256,
@@ -147,15 +145,6 @@ def _bounded_replay_int(environment: Mapping[str, str], name: str) -> int:
             f"{name} must be between 1 and the frozen safety limit {safe_upper_bound}"
         )
     return value
-
-
-def _strict_multi_chart_bool(name: str, default: str = "0") -> bool:
-    normalized = os.getenv(name, default).strip().lower()
-    if normalized in _MULTI_CHART_TRUE_VALUES:
-        return True
-    if normalized in _MULTI_CHART_FALSE_VALUES:
-        return False
-    raise ValueError(f"{name} must be one of 0/1, false/true, no/yes, or off/on")
 
 
 def _bounded_multi_chart_int(name: str, default: int, frozen_max: int) -> int:
@@ -999,12 +988,7 @@ GC_UNTRACK_MARKET_TABLES = str(
 
 # Multi-chart K-line transport and process capacity.  These values are hard
 # safety ceilings: environment configuration may tighten them, never expand
-# them. Batch transport is enabled independently of chart/window capacity.
-# Set 0 for rollback; the legacy /stream/klines_multi endpoint remains intact.
-KLINE_BATCH_STREAM_ENABLED = _strict_multi_chart_bool(
-    "KLINE_BATCH_STREAM_ENABLED",
-    "1",
-)
+# them.
 KLINE_BATCH_MAX_SERIES_PER_CLIENT = _bounded_multi_chart_int(
     "KLINE_BATCH_MAX_SERIES_PER_CLIENT",
     64,
