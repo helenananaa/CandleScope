@@ -1123,6 +1123,7 @@ class ReplaySQLiteStore:
                     command.command_json,
                     command.accepted,
                     command.log_offset,
+                    command.cursor_json,
                     command.result_state_hash AS command_state_hash
                 FROM replay_mutation_log AS mutation
                 LEFT JOIN replay_command_log AS command
@@ -1143,12 +1144,14 @@ class ReplaySQLiteStore:
                             ReplayErrorCode.DATASET_MISMATCH,
                             "persisted replay command tail is invalid",
                         )
+                    accepted = bool(row["accepted"])
                     mutations.append(
                         {
                             "kind": "command",
                             "command": command,
-                            "accepted": bool(row["accepted"]),
+                            "accepted": accepted,
                             "command_log_offset": int(row["log_offset"]),
+                            "cursor": None if accepted else _decode_json(row["cursor_json"]),
                             "state_hash": row["command_state_hash"],
                         }
                     )
@@ -1249,6 +1252,9 @@ class ReplaySQLiteStore:
 
     async def collect_dataset_objects(self) -> dict[str, int]:
         async with self._dataset_gc_lock:
+            # A pending object may commit and drop its pin during the SQL read.
+            with self._dataset_pending_lock:
+                pending = set(self._pending_dataset_objects)
             referenced = await self._read_async(
                 lambda connection: {
                     str(row[0])
@@ -1258,8 +1264,7 @@ class ReplaySQLiteStore:
                     ).fetchall()
                 }
             )
-            with self._dataset_pending_lock:
-                referenced.update(self._pending_dataset_objects)
+            referenced.update(pending)
             result = await asyncio.to_thread(
                 self._dataset_objects.collect,
                 referenced,

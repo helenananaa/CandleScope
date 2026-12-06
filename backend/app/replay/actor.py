@@ -48,6 +48,7 @@ from .source_chain import (
     next_source_chain_hash,
     source_event_payload,
 )
+from .sources.bar_source import PagedBarReplaySource
 from .sources.base import ReplayMarketSource, SourceCursor
 
 
@@ -1407,6 +1408,7 @@ class ReplaySessionActor:
             "command",
             "accepted",
             "command_log_offset",
+            "cursor",
             "state_hash",
         }:
             raise ReplayDomainError(
@@ -1443,6 +1445,17 @@ class ReplaySessionActor:
             finally:
                 self._pending_events = None
                 self._pending_source_events = None
+        else:
+            cursor = record["cursor"]
+            if not isinstance(cursor, Mapping) or cursor != {
+                **self._cursor_dict(), "virtual_time_ms": cursor.get("virtual_time_ms")
+            }:
+                raise ReplayDomainError(
+                    ReplayErrorCode.DATASET_MISMATCH,
+                    "rejected replay command cursor does not match the recovered source",
+                )
+            # Wall time may have advanced without consuming another event.
+            self._clock.advance_to(cursor["virtual_time_ms"])
         self._command_log_offset = offset
         if self._compute_state_hash() != record["state_hash"]:
             raise ReplayDomainError(
@@ -1580,11 +1593,12 @@ class ReplaySessionActor:
             else:
                 await self._handle_shutdown_request(request)
         except ReplayDomainError as exc:
-            if (exc.code is not ReplayErrorCode.DATASET_PENDING
-                    or not isinstance(request, (_SourceChunkPlanRequest, _SourceGoalScanRequest))):
+            if not isinstance(request, _SourceEventsPageRequest) and (
+                exc.code is not ReplayErrorCode.DATASET_PENDING
+                or not isinstance(request, (_SourceChunkPlanRequest, _SourceGoalScanRequest))
+            ):
                 raise
-            # Read-only planning may reach an unpublished progressive segment.
-            # Return that condition to its caller; the mailbox must stay alive.
+            # Return page errors and unpublished-history waits to the caller.
             if not request.future.done():
                 request.future.set_exception(exc)
         finally:
@@ -3605,7 +3619,15 @@ class ReplaySessionActor:
         event_prices: list[object] = []
         preview: list[object] = []
         valuation = getattr(self._reducer, "constant_valuation_prefix_length", None)
-        while count < max_events and (event := source.peek()) is not None:
+        paged_bar = isinstance(source, PagedBarReplaySource)
+        while count < max_events:
+            if paged_bar:
+                next_close = source.next_close_time_ms()
+                if next_close is None or next_close > target_time_ms:
+                    break
+            event = source.peek()
+            if event is None:
+                break
             event_time = self._event_time_ms(event)
             if event_time > target_time_ms:
                 break
@@ -3628,7 +3650,11 @@ class ReplaySessionActor:
                 preview.append(event)
             if not same_value:
                 break
-        next_event = source.peek()
+        if paged_bar:
+            next_time = source.next_close_time_ms()
+        else:
+            next_event = source.peek()
+            next_time = None if next_event is None else self._event_time_ms(next_event)
         screened_count = count
         prefix = getattr(self._reducer, "final_state_safe_prefix_length", None)
         if (screen_interactions or preserve_valuation) and preview:
@@ -3660,8 +3686,8 @@ class ReplaySessionActor:
             "event_times_ms": tuple(event_times_ms),
             "event_prices": tuple(event_prices[:count]),
             "has_more_before_target": (
-                count < screened_count or next_event is not None
-                and self._event_time_ms(next_event) <= target_time_ms
+                count < screened_count or next_time is not None
+                and next_time <= target_time_ms
             ),
             "max_events": max_events,
         }
@@ -3691,7 +3717,7 @@ class ReplaySessionActor:
                 if cancelled is not None and cancelled():
                     break
         was_cancelled = cancelled is not None and cancelled()
-        exhausted = False if was_cancelled else source.peek() is None
+        exhausted = not was_cancelled and source.exhausted()
         return {
             "revision": self._revision,
             "start_cursor": start_cursor,

@@ -20,8 +20,13 @@ from tests.test_replay_v2_run_centric import _setup_payload
 
 
 @async_test
-@pytest.mark.parametrize("recovery", ["none", "restart", "retry", "cancel", "all_history"])
-@pytest.mark.parametrize("playback", ["manual", "auto", "paused"])
+@pytest.mark.parametrize(
+    "recovery,playback",
+    [(recovery, playback)
+     for playback in ("manual", "auto", "paused")
+     for recovery in ("none", "restart", "retry", "cancel", "all_history")]
+    + [("none", "source_event")],
+)
 async def test_progressive_job_launches_before_tail_and_recovers_download(tmp_path, monkeypatch, recovery, playback):
     monkeypatch.setattr("app.data_preparation.progressive.PREFIX_MS", 120_000)
     archive = tmp_path / "archive"
@@ -97,7 +102,24 @@ async def test_progressive_job_launches_before_tail_and_recovers_download(tmp_pa
             "order_type": "MARKET", "quantity": "1", "reduce_only": False,
             "limit_price": None, "stop_price": None}
         await control("holding", ReplayV2CommandType.PLACE_ORDER, order)
-        prefix_state = await control("first", ReplayV2CommandType.ADVANCE, {"basis": "BASE_BAR", "count": 2})
+        if playback == "source_event":
+            await control("first", ReplayV2CommandType.ADVANCE, {"basis": "BASE_BAR", "count": 1})
+            await control("play-source", ReplayV2CommandType.PLAY, {"basis": "SOURCE_EVENT", "rate": 1})
+
+            async def wait_for_unpublished_bar():
+                while replay.training._run_actors[run_id].playback_snapshot()["reason"] != "DATASET_PENDING":
+                    await asyncio.sleep(0.01)
+
+            await asyncio.wait_for(wait_for_unpublished_bar(), 5)
+            prefix_state = await replay.get_session_state(session_id)
+            await control("pause-source", ReplayV2CommandType.PAUSE, {})
+            plan = await replay.plan_source_chunk(
+                session_id, target_time_ms=prefix_state["cursor"]["virtual_time_ms"], max_events=1,
+            )
+            assert plan["event_count"] == 0
+            assert not plan["has_more_before_target"]
+        else:
+            prefix_state = await control("first", ReplayV2CommandType.ADVANCE, {"basis": "BASE_BAR", "count": 2})
         assert prefix_state["cursor"]["source_sequence"] == 2
         from app.replay.errors import ReplayDomainError
         from app.replay.training.errors import TrainingRunError
@@ -107,7 +129,7 @@ async def test_progressive_job_launches_before_tail_and_recovers_download(tmp_pa
         waiting = await replay.get_session_state(session_id)
         assert waiting["cursor"]["source_sequence"] == 2
         assert not waiting["cursor"]["at_end"]
-        if playback != "manual":
+        if playback in {"auto", "paused"}:
             await control("play", ReplayV2CommandType.PLAY, {"basis": "BASE_BAR", "rate": 100})
             async def waiting_for_data():
                 while replay.training._run_actors[run_id].playback_snapshot()["reason"] != "DATASET_PENDING":
