@@ -1164,6 +1164,21 @@ class PlatformPluginInstaller:
             return
         _atomic_write_json(path, receipt, replace_existing=False)
 
+    def _recover_pending_state_transaction(self) -> None:
+        """Recover an interrupted activation/grant transaction before a state change.
+
+        The caller holds the installer lock. Every journal writer holds it too, so no
+        journal can appear meanwhile, and the Grant Store lock is taken only when one
+        is pending.
+        """
+        if not self.state_transaction_path.exists():
+            return
+        with security_lock(
+            self.grant_store.lock_path,
+            self.grant_store.lock_timeout_seconds,
+        ):
+            self._recover_state_transaction()
+
     def _recover_state_transaction(self) -> None:
         if not self.state_transaction_path.exists():
             return
@@ -2732,6 +2747,8 @@ class PlatformPluginInstaller:
         trace_id: str | None = None,
     ) -> PermissionChangeResult:
         with _installation_lock(self.lock_path, self.lock_timeout_seconds):
+            self._assert_root_safe()
+            self._recover_pending_state_transaction()
             registry = load_activation_registry(self.registry_path)
             current, bundle = self._current_bundle(registry, plugin_id)
             arguments: dict[str, Any] = {
@@ -2905,6 +2922,8 @@ class PlatformPluginInstaller:
 
     def _change_state(self, plugin_id: str, target_state: str) -> StateChangeResult:
         with _installation_lock(self.lock_path, self.lock_timeout_seconds):
+            self._assert_root_safe()
+            self._recover_pending_state_transaction()
             registry = load_activation_registry(self.registry_path)
             current = registry.by_id().get(plugin_id)
             if current is None:
@@ -2961,6 +2980,8 @@ class PlatformPluginInstaller:
 
     def uninstall(self, plugin_id: str) -> StateChangeResult:
         with _installation_lock(self.lock_path, self.lock_timeout_seconds):
+            self._assert_root_safe()
+            self._recover_pending_state_transaction()
             registry = load_activation_registry(self.registry_path)
             current = registry.by_id().get(plugin_id)
             if current is None:

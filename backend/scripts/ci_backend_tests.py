@@ -174,6 +174,11 @@ STAGES = {
         "test_trade_snapshot_cache.py", "test_trade_tape.py", "test_transport_ws_urls.py",
         "test_twelve_data_provider.py", "test_upstream_availability.py",
     ),
+    # Plugin platform v2 installer: install, activation, rollback, uninstall and the
+    # managed-root guards every state change runs first.
+    "plugins": (
+        "test_plugin_installer_v2.py",
+    ),
 }
 
 
