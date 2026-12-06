@@ -906,7 +906,8 @@ class TrainingOrderedPlayback:
             while not stop.is_set():
                 try:
                     async with actor.serialized():
-                        if not actor.playback_is_active(generation):
+                        await actor.wait_for_pause_lookup(generation)
+                        if stop.is_set() or not actor.playback_is_active(generation):
                             break
                         binding = await self.store.run_binding(run_id)
                         audit_at_terminal = (
@@ -1244,6 +1245,7 @@ class TrainingOrderedPlayback:
                                 tracks=tracks,
                                 target_virtual_time_ms=target,
                                 stop_event=stop,
+                                playback_generation=generation,
                                 allow_final_state_batch=True,
                                 audit_account_at_barrier=False,
                                 source_goal=(
@@ -1554,6 +1556,7 @@ class TrainingOrderedPlayback:
         target_virtual_time_ms: int,
         job: dict[str, object] | None = None,
         stop_event: asyncio.Event | None = None,
+        playback_generation: int | None = None,
         allow_final_state_batch: bool = False,
         audit_account_at_barrier: bool = True,
         source_goal: control_rules_ops._OrderedSourceGoal | None = None,
@@ -1603,6 +1606,7 @@ class TrainingOrderedPlayback:
         )
         all_events: list[StableMarketEvent] = []
         pending_global_events: list[StableMarketEvent] = []
+        stop_at_input = False
         cancel_event = stop_event
         if job is not None:
             job_cancel = job.get("cancel")
@@ -1627,6 +1631,10 @@ class TrainingOrderedPlayback:
         for _wave_index in coordinator_waves(
             self.store, command, binding, job, wave_budget
         ):
+            if playback_generation is not None and not pending_global_events:
+                await self._run_actors[command.run_id].wait_for_pause_lookup(
+                    playback_generation
+                )
             if (
                 cancel_event is not None
                 and cancel_event.is_set()
@@ -2371,6 +2379,7 @@ class TrainingOrderedPlayback:
                     != AccountDataMode.HISTORICAL_EXACT.value
                     and isinstance(hedge_runtime_snapshot, IndexedHedgeSnapshot)
                     and wave_time == target_virtual_time_ms
+                    and wave_time != fixed_funding_boundary
                     and not wave_events
                     and all(e.event_phase == 30 for e in pending_global_events)
                     and not account_events
@@ -2547,11 +2556,14 @@ class TrainingOrderedPlayback:
                         virtual_time_ms=wave_time,
                     )
                 )
-                stop_at_input = event_stop is not None and (
-                    any(event.event_kind != "MARK_INDEX" for _, event in account_events)
-                    or any(event.event_kind != "MARK_INDEX" for event in hedge_events)
-                )
-                if market_barrier or (stop_at_input and not market_cohort_incomplete):
+                # A phase-10 input may already be consumed when the next chunk starts.
+                if event_stop is not None:
+                    stop_at_input = (
+                        stop_at_input
+                        or any(event.event_kind != "MARK_INDEX" for _, event in account_events)
+                        or any(event.event_kind != "MARK_INDEX" for event in hedge_events)
+                    )
+                if market_barrier or stop_at_input:
                     await advance_market_barrier()
                     market_barrier = True
                 if not market_cohort_incomplete and not atomic_market_wave:
@@ -2815,7 +2827,11 @@ class TrainingOrderedPlayback:
                     int(job["queue_high_water"]),
                     len(tracks),
                 )
-            if event_stop is not None and stop_reason is not None:
+            if (
+                event_stop is not None
+                and stop_reason is not None
+                and not (stop_at_input and market_cohort_incomplete)
+            ):
                 event_stop.update(reason=stop_reason, virtual_time_ms=wave_time)
                 if job is not None:
                     job["status"] = "COMPLETED"

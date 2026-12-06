@@ -10,6 +10,7 @@ from tests.fixtures.replay.hedge_input_fakes import (
     import_hedge_track_public_inputs,
     prepare_hedge_request,
 )
+from tests.fixtures.replay.shared_market_fakes import install_shared_market
 from tests.test_replay_v2_training_phase5 import _acquire, _command, _request
 from tests.test_replay_v2_training_phase6 import _risk_service, _sandbox_request, _send
 
@@ -88,6 +89,79 @@ async def test_cross_market_funding_offsets_before_risk_and_survives_retry_resta
         assert (await restored.training.audit_account(run))["status"] == "PASS"
     finally:
         await restored.shutdown(step_timeout=1)
+
+
+async def test_indexed_bar_close_checkpoints_fixed_funding_before_reply(tmp_path, monkeypatch):
+    install_shared_market(monkeypatch, tmp_path / "market")
+    database = tmp_path / "bar-close-funding.db"
+    options = {
+        "symbols": ("BTCUSDT", "ETHUSDT"),
+        "bar_prices": ["100"] * 20,
+        "settings_overrides": {"replay_multi_bar_interval_enabled": True},
+    }
+    service = await _risk_service(database, **options)
+    try:
+        prepared = await prepare_hedge_request(
+            service, replace(_sandbox_request(await _request(service)), market_type="futures"),
+            root=tmp_path, prefix="bar-close-funding", book_mode="OFF",
+            mark_prices=["100"] * 13, required_symbols=["BTCUSDT", "ETHUSDT"],
+            funding_event_offset_bars=12,
+        )
+        # This interval puts the first settlement exactly on the third bar close.
+        interval = 912_974_063
+        request = replace(
+            prepared, funding_mode="SANDBOX_FIXED",
+            fixed_funding_rate="0.001", funding_interval_ms=interval,
+        )
+        await import_hedge_track_public_inputs(
+            service, request, root=tmp_path, prefix="bar-close-funding",
+            symbol="ETHUSDT", mark_prices=["100"] * 13, include_book=False,
+        )
+        created = await service.training.create_run(request)
+        run, sid = created["run"]["run_id"], created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run, selected_session_id=sid, command_id="acquire")
+        await _place(service, run, sid, "open-long", "LONG", "1")
+        await _send(
+            service, run_id=run, session_id=sid, command_id="add-secondary",
+            command_type=ReplayV2CommandType.ADD_TRACK,
+            payload={"exchange": "binance", "market_type": "futures", "symbol": "ETHUSDT",
+                     "settlement_asset": "USDT", "subscription_tier": "FULL"},
+        )
+        await _send(
+            service, run_id=run, session_id=sid, command_id="first-two-bars",
+            command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 2},
+        )
+        assert (await service.training.prepare_indexed_run(run))["status"] == "READY"
+        target = request.requested_start_ms + 179_999
+        before = await service.training.get_market_tracks(run)
+        assert before["portfolio"]["next_funding_time_ms"] == target
+        advance = _command(
+            run, "advance-to-funding-close", ReplayV2CommandType.ADVANCE_TO,
+            await service.get_session(sid), {"virtual_time_ms": target, "stop_on_event": False},
+        )
+        result = await service.training.command(run, advance)
+        assert result["cursor"]["virtual_time_ms"] == target
+        after = await service.training.get_market_tracks(run)
+        assert Decimal(after["portfolio"]["funding_cashflow"]) == Decimal("-0.10")
+        assert after["portfolio"]["next_funding_time_ms"] == target + interval
+        heads = await service.training.store.get_market_track_heads(run)
+        assert [track["cursor"]["source_sequence"] for track in heads] == [3, 3]
+        assert [track["cursor"]["virtual_time_ms"] for track in heads] == [target, target]
+        saved = [await service.get_session_state(track["adapter_session_id"]) for track in heads]
+        assert (await service.training.audit_account(run))["status"] == "PASS"
+        saved_portfolio = (await service.training.get_market_tracks(run))["portfolio"]
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+    service = await _risk_service(database, **options)
+    try:
+        assert await service.training.command(run, advance) == result
+        for track, snapshot in zip(heads, saved, strict=True):
+            restored = await service.get_session_state(track["adapter_session_id"])
+            assert restored["state_hash"] == snapshot["state_hash"]
+        assert (await service.training.get_market_tracks(run))["portfolio"] == saved_portfolio
+    finally:
+        await service.shutdown(step_timeout=1.0)
 
 
 @pytest.mark.parametrize("rate", ["0.001", "-0.001"])

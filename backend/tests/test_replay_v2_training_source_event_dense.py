@@ -1123,6 +1123,33 @@ async def test_dense_cohort_defers_post_market_inputs_until_the_cohort_closes(
         await service.shutdown(step_timeout=1.0)
 
 
+async def test_stop_on_historical_funding_checkpoints_entire_dense_cohort(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "dense-stop.db"
+    service = await _dense_service(database, tmp_path / "trades", dense_count=33)
+    try:
+        run_id, session_id = await _create_run(service, root=tmp_path / "inputs")
+        initial_inputs = _input_cursors(database, run_id)
+        stopped = await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="stop-on-dense-funding",
+            command_type=ReplayV2CommandType.ADVANCE_TO,
+            payload={"virtual_time_ms": TAIL_EVENT_TIME_MS, "stop_on_event": True},
+        )
+        assert stopped["data"]["event_stop"] == {
+            "reason": "ACCOUNT_EVENT", "virtual_time_ms": DENSE_EVENT_TIME_MS,
+        }
+        assert stopped["cursor"]["source_sequence"] == 33
+        events = await _dense_time_events(service, run_id)
+        assert [event["event_phase"] for event in events] == [*([20] * 33), 30, 40, 70, 70]
+        assert _input_cursors(database, run_id)["PUBLIC"] == initial_inputs["PUBLIC"] + 2
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
 async def test_dense_source_event_playback_never_commits_an_empty_due_batch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

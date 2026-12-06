@@ -462,6 +462,106 @@ async def test_delayed_pause_retry_does_not_stop_new_playback(tmp_path, monkeypa
         await service.shutdown(step_timeout=1.0)
 
 
+@pytest.mark.parametrize("lookup", ["fresh", "retry", "cancelled"])
+async def test_pause_lookup_holds_final_wave_until_resolved(tmp_path, monkeypatch, lookup):
+    service = await _service(tmp_path / "pause-lookup.db", controller_ttl_seconds=60)
+    first_wave_done = asyncio.Event()
+    release_first_wave = asyncio.Event()
+    lookup_started = asyncio.Event()
+    release_lookup = asyncio.Event()
+    pause_task = None
+    units = 0
+    try:
+        monkeypatch.setattr(
+            "app.replay.training.ordered_playback.discrete_playback_units",
+            lambda _elapsed, *, rate: units,
+        )
+        run = await _create_and_acquire(service, command_suffix="pause-lookup")
+        run_id, session = run["run_id"], run["adapter_session_id"]
+        before = await service.get_session(session)
+        if lookup == "retry":
+            await service.training.command(
+                run_id,
+                _command(run_id, "play-earlier", ReplayV2CommandType.PLAY, before,
+                         {"basis": "BASE_BAR", "rate": 1}),
+            )
+            pause = _command(run_id, "pause-lookup", ReplayV2CommandType.PAUSE, before, {})
+            saved_reply = await service.training.command(run_id, pause)
+            before = await service.get_session(session)
+        source = await service.scan_source_goal(session, max_events=100)
+        await service.training.command(
+            run_id,
+            _command(run_id, "leave-two-bars", ReplayV2CommandType.STEP_BASE, before,
+                     {"count": source["event_count"] - 2}),
+        )
+        before_play = await service.get_session(session)
+        advance = service.training._ordered_playback._advance_full_tracks_to
+        get_result = service.training.store.get_command_result
+
+        async def observe_wave(**kwargs):
+            result = await advance(**kwargs)
+            if not first_wave_done.is_set():
+                first_wave_done.set()
+                await release_first_wave.wait()
+            return result
+
+        async def delayed_lookup(run_id, command_id, command):
+            if command_id == "pause-lookup" and not lookup_started.is_set():
+                lookup_started.set()
+                await release_lookup.wait()
+            return await get_result(run_id, command_id, command)
+
+        monkeypatch.setattr(
+            service.training._ordered_playback, "_advance_full_tracks_to", observe_wave,
+        )
+        monkeypatch.setattr(
+            service.training._ordered_playback, "_ordered_final_state_batch_profile", lambda **_: None,
+        )
+        monkeypatch.setattr(service.training.store, "get_command_result", delayed_lookup)
+        units = 1
+        await service.training.command(
+            run_id,
+            _command(run_id, "play-last-two", ReplayV2CommandType.PLAY, before_play,
+                     {"basis": "BASE_BAR", "rate": 10_000}),
+        )
+        await asyncio.wait_for(first_wave_done.wait(), timeout=2)
+        playback_task = service.training._run_actors[run_id]._playback_task
+        assert playback_task is not None
+        barrier = await service.get_session(session)
+        assert barrier["snapshot"]["cursor"]["source_sequence"] == source["event_count"] - 1
+        if lookup != "retry":
+            pause = _command(run_id, "pause-lookup", ReplayV2CommandType.PAUSE, barrier, {})
+        pause_task = asyncio.create_task(service.training.command(run_id, pause))
+        await asyncio.wait_for(lookup_started.wait(), timeout=2)
+        release_first_wave.set()
+        done, _ = await asyncio.wait({playback_task}, timeout=0.5)
+        if lookup == "fresh":
+            release_lookup.set()
+            paused = await asyncio.wait_for(pause_task, timeout=2)
+            assert paused["state"] == "PAUSED"
+            assert paused["cursor"] == barrier["snapshot"]["cursor"]
+        else:
+            assert not done
+            if lookup == "retry":
+                release_lookup.set()
+                assert await asyncio.wait_for(pause_task, timeout=2) == saved_reply
+            else:
+                pause_task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await pause_task
+            await asyncio.wait_for(playback_task, timeout=2)
+            final = await service.get_session_state(session)
+            assert final["state"] == "ENDED"
+            assert final["cursor"]["source_sequence"] == source["event_count"]
+    finally:
+        release_first_wave.set()
+        release_lookup.set()
+        if pause_task is not None:
+            pause_task.cancel()
+            await asyncio.gather(pause_task, return_exceptions=True)
+        await service.shutdown(step_timeout=1.0)
+
+
 async def test_phase13_contract_position_disables_ordered_final_state_batch(
     tmp_path: Path,
 ) -> None:
