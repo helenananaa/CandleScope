@@ -320,7 +320,9 @@ def _snapshot_hash(
     )
 
 
-def validate_simulation_manifest(manifest: Mapping[str, object]) -> str:
+def validate_simulation_manifest(
+    manifest: Mapping[str, object], *, allow_legacy_coverage: bool = False
+) -> str:
     """Validate one materialized insurance/ADL input and return its pin hash."""
 
     expected = {
@@ -495,7 +497,16 @@ def validate_simulation_manifest(manifest: Mapping[str, object]) -> str:
         coverage[str(symbol)].append((effective, valid_until))
 
     for symbol, ranges in coverage.items():
-        ranges.sort()
+        if allow_legacy_coverage:
+            ranges.sort()
+        else:
+            # The projection keeps only the latest effective snapshot, with sequence breaking ties.
+            effective_ranges = sorted(dict(ranges).items())
+            ranges = [
+                (start, min(end, effective_ranges[index + 1][0] - 1)
+                 if index + 1 < len(effective_ranges) else end)
+                for index, (start, end) in enumerate(effective_ranges)
+            ]
         cursor = range_start
         for start, end in ranges:
             if start > cursor:

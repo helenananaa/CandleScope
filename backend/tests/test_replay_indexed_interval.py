@@ -1,3 +1,6 @@
+import asyncio
+from contextlib import asynccontextmanager
+from dataclasses import replace
 from decimal import Decimal
 from types import SimpleNamespace
 import random
@@ -16,6 +19,92 @@ from tests.fixtures.replay.broker_fakes import make_broker, bar, request
 from tests.test_replay_interval_advance import (
     test_waiting_order_skips_safe_prefix_and_stops_at_first_fill as run_case,
 )
+
+
+@pytest.mark.anyio
+async def test_account_audit_during_indexed_mark_commit(tmp_path, monkeypatch):
+    from tests.fixtures.replay.hedge_input_fakes import prepare_hedge_request
+    from tests.test_replay_v2_training_api import _app, _request as http_request
+    from tests.test_replay_v2_training_phase5 import _acquire, _request
+    from tests.test_replay_v2_training_phase6 import _risk_service, _sandbox_request, _send
+    from app.replay.training.models import ReplayV2CommandType
+
+    forward = 100
+    service = await _risk_service(
+        tmp_path / "audit.db", bar_prices=["100"] * 1260, leading_bars=500,
+        now_ms=1710000000000 + 700 * 60000, event_buffer_size=512,
+        settings_overrides={"controller_ttl_seconds": 60},
+    )
+    try:
+        catalog = await service.catalog(
+            warmup_bars=2, horizon_ms=forward * 60000, quality_mode="exact", blind_mode=False,
+        )
+        request = await prepare_hedge_request(
+            service,
+            replace(_sandbox_request(await _request(service)),
+                    catalog_epoch=str(catalog["catalog_epoch"]), market_type="futures",
+                    display_interval="1m", forward_cache_ms=forward * 60000),
+            root=tmp_path, prefix="audit-indexed", book_mode="OFF", funding_event_offset_bars=0,
+            mark_prices=[str(100 + i % 11) for i in range(forward + 1)],
+        )
+        run = (await service.training.create_run(request))["run"]
+        run_id, session = run["run_id"], run["adapter_session_id"]
+        await _acquire(service, run_id=run_id, selected_session_id=session, command_id="acquire")
+        playback = service.training._ordered_playback
+        actor = service.training._run_actors[run_id]
+        index_ready, audit_ready, advance_now, audit_now = (asyncio.Event() for _ in range(4))
+        index = playback._try_indexed_interval
+        guard = service.training.hedge_inputs._guard_catalog_row
+        serialized = actor.serialized
+
+        async def wait_before_index(**kwargs):
+            index_ready.set()
+            await advance_now.wait()
+            return await index(**kwargs)
+
+        async def wait_after_audit_span_read(*args, **kwargs):
+            if asyncio.current_task() is audit_task:
+                audit_ready.set()
+                await audit_now.wait()
+            return await guard(*args, **kwargs)
+
+        @asynccontextmanager
+        async def observe_audit_lock():
+            if asyncio.current_task() is audit_task:
+                audit_ready.set()
+            async with serialized():
+                yield
+
+        audit_task = None
+        monkeypatch.setattr(playback, "_try_indexed_interval", wait_before_index)
+        monkeypatch.setattr(service.training.hedge_inputs, "_guard_catalog_row", wait_after_audit_span_read)
+        monkeypatch.setattr(actor, "serialized", observe_audit_lock)
+        async with asyncio.TaskGroup() as tasks:
+            advance_task = tasks.create_task(_send(
+                service, run_id=run_id, session_id=session, command_id="advance",
+                command_type=ReplayV2CommandType.ADVANCE,
+                payload={"basis": "BASE_BAR", "count": 90, "stop_on_event": True},
+            ))
+            at_index = tasks.create_task(index_ready.wait())
+            await asyncio.wait((advance_task, at_index), return_when=asyncio.FIRST_COMPLETED)
+            assert index_ready.is_set(), "advance did not reach the indexed writer"
+            audit_task = tasks.create_task(http_request(_app(service), "POST", f"/api/v1/replay/runs/{run_id}/account-audit"))
+            at_audit = tasks.create_task(audit_ready.wait())
+            await asyncio.wait((audit_task, at_audit), return_when=asyncio.FIRST_COMPLETED)
+            assert audit_ready.is_set(), "audit did not reach the interleaving barrier"
+            advance_now.set()
+            await advance_task
+            audit_now.set()
+        span_size = await service.store.run_extension_read(lambda c: c.execute(
+            "SELECT MAX(last_sequence - first_sequence) FROM replay_hedge_mark_span"
+        ).fetchone()[0])
+        assert span_size is not None and span_size > 1
+        response = audit_task.result()
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "PASS", response.json()
+        assert (await service.training.store.run_binding(run_id))["compatibility"] == "READY"
+    finally:
+        await service.shutdown(step_timeout=1)
 
 
 @pytest.mark.anyio

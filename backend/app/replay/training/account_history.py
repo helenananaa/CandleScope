@@ -1026,6 +1026,24 @@ def _archive_events(
         return tuple(result)
 
 
+def _supports_source(
+    path: Path, *, source_kind: str, range_start_ms: int, range_end_ms: int
+) -> bool:
+    with closing(_read_only(path)) as connection:
+        # Include the rule already effective at the start, then every revision through the end.
+        return connection.execute(
+            """
+            SELECT 1 FROM instrument_rule
+            WHERE effective_time_ms >= (
+                SELECT MAX(effective_time_ms) FROM instrument_rule WHERE effective_time_ms <= ?
+            )
+            AND effective_time_ms <= ? AND source_kind NOT IN (?, 'BOTH')
+            LIMIT 1
+            """,
+            (range_start_ms, range_end_ms, source_kind),
+        ).fetchone() is None
+
+
 def _initial_projection(
     path: Path,
     *,
@@ -1099,6 +1117,24 @@ def _initial_projection(
                 )
             ),
         )
+
+
+def _projection_fields(projection: AccountHistoryProjection) -> dict[str, object]:
+    return {
+        "archive_id": projection.archive_id,
+        "archive_generation": projection.archive_generation,
+        "last_event_sequence": projection.last_event_sequence,
+        "last_rule_sequence": projection.last_rule_sequence,
+        "last_mark_sequence": projection.last_mark_sequence,
+        "last_funding_sequence": projection.last_funding_sequence,
+        "as_of_actual_time_ms": projection.as_of_actual_time_ms,
+        "as_of_virtual_time_ms": projection.as_of_virtual_time_ms,
+        "current_rule_json": canonical_json(projection.current_rule),
+        "current_rule_hash": projection.current_rule_hash,
+        "mark_price": projection.mark_price,
+        "index_price": projection.index_price,
+        "input_chain_hash": projection.input_chain_hash,
+    }
 
 
 def bind_account_history_archive(
@@ -1306,6 +1342,77 @@ def bind_account_history_archive(
         SET last_used_at_ms = ?, updated_at_ms = ? WHERE archive_id = ?
         """,
         (now_ms, now_ms, descriptor.archive_id),
+    )
+
+
+def catch_up_account_history_projection(
+    connection: sqlite3.Connection,
+    *,
+    run_id: str,
+    track_id: str,
+    source_kind: str,
+    projection: AccountHistoryProjection,
+    now_ms: int,
+) -> None:
+    current = connection.execute(
+        """
+        SELECT p.last_event_sequence, p.last_rule_sequence
+        FROM replay_account_history_projection p
+        JOIN replay_account_history_ref ref
+          ON ref.run_id = p.run_id AND ref.track_id = p.track_id
+         AND ref.archive_id = p.archive_id AND ref.active = 1
+         AND ref.archive_generation = p.archive_generation
+        JOIN replay_account_history_archive a
+          ON a.archive_id = ref.archive_id AND a.health = 'READY'
+         AND a.checksum_sha256 = ref.checksum_sha256
+         AND a.dataset_epoch = ref.dataset_epoch AND a.event_chain_tail = ref.event_chain_tail
+        WHERE p.run_id = ? AND p.track_id = ? AND p.status = 'READY'
+          AND p.archive_id = ? AND p.archive_generation = ?
+        """,
+        (run_id, track_id, projection.archive_id, projection.archive_generation),
+    ).fetchone()
+    if current is None or current["last_event_sequence"] > projection.last_event_sequence:
+        raise TrainingRunError(
+            "ACCOUNT_HISTORY_BINDING_MISSING",
+            "exact account pin or cursor changed during track promotion",
+            status_code=409,
+        )
+    if current["last_rule_sequence"] != projection.last_rule_sequence:
+        rule = runtime_instrument_rule(
+            projection.current_rule,
+            track_id=track_id,
+            source_kind=source_kind,
+            actual_replay_start_ms=projection.as_of_actual_time_ms,
+            virtual_replay_start_ms=projection.as_of_virtual_time_ms,
+        )
+        connection.execute(
+            """
+            INSERT INTO replay_training_instrument_rule(
+                run_id, track_id, revision, effective_virtual_time_ms,
+                rule_json, rule_hash, fidelity, created_at_ms
+            )
+            SELECT ?, ?, MAX(revision) + 1, ?, ?, ?, ?, ?
+            FROM replay_training_instrument_rule WHERE run_id = ? AND track_id = ?
+            """,
+            (run_id, track_id, rule["effective_virtual_time_ms"], canonical_json(rule),
+             canonical_sha256(rule), rule["rule_fidelity"], now_ms, run_id, track_id),
+        )
+    # A non-FULL track is flat. Consume its dormant prefix without posting old funding.
+    connection.execute(
+        """
+        UPDATE replay_account_history_projection
+        SET last_event_sequence = ?, last_rule_sequence = ?, last_mark_sequence = ?,
+            last_funding_sequence = ?, as_of_actual_time_ms = ?, as_of_virtual_time_ms = ?,
+            current_rule_json = ?, current_rule_hash = ?, mark_price = ?, index_price = ?,
+            input_chain_hash = ?, updated_at_ms = ?
+        WHERE run_id = ? AND track_id = ?
+        """,
+        (projection.last_event_sequence, projection.last_rule_sequence,
+         projection.last_mark_sequence, projection.last_funding_sequence,
+         projection.as_of_actual_time_ms, projection.as_of_virtual_time_ms,
+         canonical_json(projection.current_rule), projection.current_rule_hash,
+         projection.mark_price, projection.index_price, projection.input_chain_hash,
+         now_ms, run_id, track_id),
     )
 
 
@@ -1779,8 +1886,10 @@ class AccountHistoryArchiveManager:
                     )
                     assert row is not None
                 else:
+                    await self._recover_archive_degraded_runs(normalized)
                     return self._public_archive(row)
             await self._rehydrate_row(row)
+            await self._recover_archive_degraded_runs(normalized)
             restored = await self.store.run_extension_read(
                 lambda connection: connection.execute(
                     """
@@ -1818,16 +1927,6 @@ class AccountHistoryArchiveManager:
         request: TrainingRunCreateRequest,
     ) -> dict[str, object]:
         requested_start = request.requested_start_ms
-        requested_end = (
-            None
-            if requested_start is None
-            else requested_start
-            + request.forward_cache_ms
-            + compatible_step_interval_ms(
-                base_interval=request.base_interval,
-                step_interval=request.display_interval,
-            )
-        )
         state = CapabilityState.UNSUPPORTED_NO_HISTORY.value
         reason = "FEATURE_DISABLED"
         row: _AccountRow | None = None
@@ -1836,32 +1935,29 @@ class AccountHistoryArchiveManager:
                 state = CapabilityState.UNSUPPORTED_SOURCE_MODE.value
                 reason = "MANUAL_START_REQUIRED"
             else:
-                row = await self._select_archive(
-                    exchange=request.exchange,
-                    market_type=request.market_type,
-                    symbol=request.symbol,
-                    settlement_asset=request.settlement_asset,
-                    range_start_ms=requested_start,
-                    range_end_ms=int(requested_end),
-                    require_funding=(
-                        request.funding_mode is FundingMode.HISTORICAL_EXACT
-                    ),
-                )
-                if row is None:
-                    state = CapabilityState.UNSUPPORTED_NO_HISTORY.value
-                    reason = "NO_COMPLETE_PINNABLE_ARCHIVE"
+                try:
+                    selected = await self._select_archive(
+                        exchange=request.exchange,
+                        market_type=request.market_type,
+                        symbol=request.symbol,
+                        settlement_asset=request.settlement_asset,
+                        source_kind=request.source_kind.value,
+                        range_start_ms=requested_start,
+                        range_end_ms=requested_start + request.forward_cache_ms,
+                        require_funding=request.funding_mode is FundingMode.HISTORICAL_EXACT,
+                        coverage_padding_ms=compatible_step_interval_ms(
+                            base_interval=request.base_interval,
+                            step_interval=request.display_interval,
+                        ),
+                    )
+                except TrainingRunError:
+                    state = CapabilityState.DEGRADED.value
+                    reason = "ARCHIVE_OBJECT_UNAVAILABLE"
                 else:
-                    try:
-                        await asyncio.to_thread(self._owned_file, row, True)
-                    except Exception:
-                        await self._quarantine(
-                            str(row["archive_id"]),
-                            "PLAN_OBJECT_VERIFICATION_FAILED",
-                        )
-                        state = CapabilityState.DEGRADED.value
-                        reason = "ARCHIVE_OBJECT_UNAVAILABLE"
-                        row = None
+                    if selected is None:
+                        reason = "NO_COMPLETE_PINNABLE_ARCHIVE"
                     else:
+                        row, _ = selected
                         state = CapabilityState.AVAILABLE_EXACT.value
                         reason = "VERIFIED_OPERATOR_CAPTURE"
         return {
@@ -1986,6 +2082,16 @@ class AccountHistoryArchiveManager:
             )
         try:
             path = await asyncio.to_thread(self._owned_file, row, True)
+            if not await asyncio.to_thread(
+                _supports_source, path, source_kind=request.source_kind.value,
+                range_start_ms=bound_range_start_ms, range_end_ms=bound_range_end_ms,
+            ):
+                raise TrainingRunError(
+                    "ACCOUNT_HISTORY_SOURCE_UNSUPPORTED",
+                    "account-history rules do not support the requested replay source",
+                    status_code=409,
+                    details={"fallback_applied": False},
+                )
             descriptor = await asyncio.to_thread(
                 verify_account_history_archive,
                 path,
@@ -1998,7 +2104,7 @@ class AccountHistoryArchiveManager:
                 actual_time_ms=actual_time_ms,
                 virtual_time_ms=virtual_time_ms,
             )
-        except Exception as exc:
+        except (OSError, TypeError, ValueError, sqlite3.Error) as exc:
             await self._quarantine(
                 str(row["archive_id"]), f"PREPARE_{type(exc).__name__}"
             )
@@ -2043,16 +2149,17 @@ class AccountHistoryArchiveManager:
                 status_code=409,
                 details={"fallback_applied": False},
             )
-        row = await self._select_archive(
+        selected = await self._select_archive(
             exchange=exchange,
             market_type=market_type,
             symbol=symbol,
             settlement_asset=settlement_asset,
+            source_kind=source_kind,
             range_start_ms=bound_range_start_ms,
             range_end_ms=bound_range_end_ms,
             require_funding=require_funding,
         )
-        if row is None:
+        if selected is None:
             raise TrainingRunError(
                 "ACCOUNT_HISTORY_COVERAGE_UNAVAILABLE",
                 "exact account track has no complete immutable archive",
@@ -2064,8 +2171,8 @@ class AccountHistoryArchiveManager:
                     "fallback_applied": False,
                 },
             )
+        row, path = selected
         try:
-            path = await asyncio.to_thread(self._owned_file, row, True)
             descriptor = await asyncio.to_thread(
                 verify_account_history_archive,
                 path,
@@ -2077,16 +2184,6 @@ class AccountHistoryArchiveManager:
                 archive_generation=int(row["generation"]),
                 actual_time_ms=actual_time_ms,
                 virtual_time_ms=virtual_time_ms,
-            )
-            runtime_instrument_rule(
-                projection.current_rule,
-                track_id="track-probe",
-                source_kind=source_kind,
-                actual_replay_start_ms=bound_range_start_ms,
-                virtual_replay_start_ms=(
-                    virtual_time_ms
-                    - (actual_time_ms - bound_range_start_ms)
-                ),
             )
         except Exception as exc:
             await self._quarantine(
@@ -2166,6 +2263,35 @@ class AccountHistoryArchiveManager:
                     details={"track_id": track_id, "fallback_applied": False},
                 ) from exc
 
+    async def prepare_track_catch_up(
+        self, *, run_id: str, track_id: str, actual_time_ms: int, virtual_time_ms: int
+    ) -> AccountHistoryProjection:
+        row = await self._active_binding(run_id, track_id)
+        if row is None:
+            raise TrainingRunError(
+                "ACCOUNT_HISTORY_BINDING_MISSING",
+                "exact account track has no active archive pin",
+                status_code=409,
+            )
+
+        def read() -> AccountHistoryProjection:
+            return _initial_projection(
+                self._owned_file(row, True),
+                archive_generation=int(row["pinned_generation"]),
+                actual_time_ms=actual_time_ms,
+                virtual_time_ms=virtual_time_ms,
+            )
+
+        try:
+            return await asyncio.to_thread(read)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            raise TrainingRunError(
+                "ACCOUNT_HISTORY_ARCHIVE_DEGRADED",
+                "exact account object is unavailable during track promotion",
+                status_code=409,
+                details={"track_id": track_id, "fallback_applied": False},
+            ) from exc
+
     async def authoritative_projections(
         self,
         *,
@@ -2191,7 +2317,7 @@ class AccountHistoryArchiveManager:
                 track_id,
                 _initial_projection(
                     path,
-                    archive_generation=int(row["generation"]),
+                    archive_generation=int(row["pinned_generation"]),
                     actual_time_ms=int(row["as_of_actual_time_ms"]),
                     virtual_time_ms=int(row["as_of_virtual_time_ms"]),
                 ),
@@ -2208,24 +2334,7 @@ class AccountHistoryArchiveManager:
                 if track_id in bindings
             )
         )
-        return {
-            track_id: {
-                "archive_id": projection.archive_id,
-                "archive_generation": projection.archive_generation,
-                "last_event_sequence": projection.last_event_sequence,
-                "last_rule_sequence": projection.last_rule_sequence,
-                "last_mark_sequence": projection.last_mark_sequence,
-                "last_funding_sequence": projection.last_funding_sequence,
-                "as_of_actual_time_ms": projection.as_of_actual_time_ms,
-                "as_of_virtual_time_ms": projection.as_of_virtual_time_ms,
-                "current_rule_json": canonical_json(projection.current_rule),
-                "current_rule_hash": projection.current_rule_hash,
-                "mark_price": projection.mark_price,
-                "index_price": projection.index_price,
-                "input_chain_hash": projection.input_chain_hash,
-            }
-            for track_id, projection in loaded
-        }
+        return {track_id: _projection_fields(projection) for track_id, projection in loaded}
 
     async def next_event_time(
         self,
@@ -2341,6 +2450,7 @@ class AccountHistoryArchiveManager:
                 connection.execute(
                     f"""
                     SELECT ref.track_id, archive.*,
+                           ref.archive_generation AS pinned_generation,
                            projection.last_event_sequence,
                            projection.last_rule_sequence,
                            projection.last_mark_sequence,
@@ -2383,11 +2493,13 @@ class AccountHistoryArchiveManager:
         market_type: str,
         symbol: str,
         settlement_asset: str,
+        source_kind: str,
         range_start_ms: int,
         range_end_ms: int,
         require_funding: bool,
-    ) -> _AccountRow | None:
-        return await self.store.run_extension_read(
+        coverage_padding_ms: int = 0,
+    ) -> tuple[sqlite3.Row, Path] | None:
+        rows = await self.store.run_extension_read(
             lambda connection: connection.execute(
                 """
                 SELECT * FROM replay_account_history_archive
@@ -2396,7 +2508,6 @@ class AccountHistoryArchiveManager:
                   AND range_start_ms <= ? AND range_end_ms >= ?
                   AND (? = 0 OR funding_count > 0)
                 ORDER BY byte_size ASC, range_start_ms DESC, archive_id
-                LIMIT 1
                 """,
                 (
                     exchange,
@@ -2404,11 +2515,31 @@ class AccountHistoryArchiveManager:
                     symbol,
                     settlement_asset,
                     range_start_ms,
-                    range_end_ms,
+                    range_end_ms + coverage_padding_ms,
                     int(require_funding),
                 ),
-            ).fetchone()
+            ).fetchall()
         )
+        failed = None
+        for row in rows:
+            try:
+                path = await asyncio.to_thread(self._owned_file, row, True)
+                if await asyncio.to_thread(
+                    _supports_source, path, source_kind=source_kind,
+                    range_start_ms=range_start_ms, range_end_ms=range_end_ms,
+                ):
+                    return row, path
+            except (OSError, TypeError, ValueError, sqlite3.Error) as exc:
+                failed = exc
+                await self._quarantine(str(row["archive_id"]), "PLAN_OBJECT_VERIFICATION_FAILED")
+        if failed is not None:
+            raise TrainingRunError(
+                "ACCOUNT_HISTORY_ARCHIVE_DEGRADED",
+                "account-history object failed immutable verification",
+                status_code=409,
+                details={"fallback_applied": False},
+            ) from failed
+        return None
 
     async def _reclaim_archive(
         self,
@@ -2746,6 +2877,111 @@ class AccountHistoryArchiveManager:
             raise
         with self._checksum_cache_lock:
             self._checksum_cache.clear()
+
+    async def _recover_archive_degraded_runs(self, archive_id: str) -> None:
+        if not self.enabled:
+            return
+        reason = "ACCOUNT_HISTORY_OBJECT_UNAVAILABLE"
+        run_ids = await self.store.run_extension_read(lambda c: tuple(
+            row["run_id"] for row in c.execute(
+                """
+                SELECT DISTINCT h.run_id FROM replay_training_account_history h
+                JOIN replay_account_history_ref ref USING(run_id)
+                WHERE h.status = 'DEGRADED' AND h.degraded_reason = ?
+                  AND ref.archive_id = ? AND ref.active = 1
+                """,
+                (reason, archive_id),
+            )
+        ))
+
+        def pins(connection: sqlite3.Connection, run_id: str) -> tuple[sqlite3.Row, ...]:
+            return tuple(connection.execute(
+                """
+                SELECT p.*, t.track_id AS required_track_id, t.state AS track_state,
+                       t.degraded_reason AS track_reason, ref.binding_generation,
+                       a.generation, a.local_path, a.byte_size, a.checksum_sha256
+                FROM replay_training_market_track t
+                JOIN replay_training_run r USING(run_id)
+                JOIN replay_training_account_history h USING(run_id)
+                LEFT JOIN replay_account_history_projection p USING(run_id, track_id)
+                LEFT JOIN replay_account_history_ref ref
+                  ON ref.run_id = t.run_id AND ref.track_id = t.track_id AND ref.active = 1
+                 AND ref.archive_id = p.archive_id AND ref.archive_generation = p.archive_generation
+                 AND p.as_of_actual_time_ms BETWEEN ref.bound_range_start_ms AND ref.bound_range_end_ms
+                LEFT JOIN replay_account_history_archive a
+                  ON a.archive_id = ref.archive_id AND a.health = 'READY'
+                 AND a.dataset_epoch = ref.dataset_epoch AND a.checksum_sha256 = ref.checksum_sha256
+                 AND a.event_chain_tail = ref.event_chain_tail
+                WHERE t.run_id = ? AND r.state = 'PAUSED' AND r.compatibility = 'DEGRADED'
+                  AND h.status = 'DEGRADED' AND h.degraded_reason = ?
+                  AND (t.subscription_tier IN ('FULL', 'WARM') OR p.track_id IS NOT NULL)
+                ORDER BY t.track_id
+                """,
+                (run_id, reason),
+            ).fetchall())
+
+        def verified(rows: tuple[sqlite3.Row, ...]) -> bool:
+            for row in rows:
+                if (row["local_path"] is None
+                        or row["status"] not in {"READY", "DEGRADED"}
+                        or row["degraded_reason"] not in {None, reason}
+                        or row["track_reason"] not in {None, reason}):
+                    return False
+                try:
+                    projection = _initial_projection(
+                        self._owned_file(row, True),
+                        archive_generation=int(row["archive_generation"]),
+                        actual_time_ms=int(row["as_of_actual_time_ms"]),
+                        virtual_time_ms=int(row["as_of_virtual_time_ms"]),
+                    )
+                except (OSError, ValueError, sqlite3.Error):
+                    return False
+                if any(row[key] != value for key, value in _projection_fields(projection).items()):
+                    return False
+            return bool(rows)
+
+        for run_id in run_ids:
+            snapshot = await self.store.run_extension_read(lambda c: pins(c, run_id))
+            if not await asyncio.to_thread(verified, snapshot):
+                continue
+
+            def recover(connection: sqlite3.Connection) -> None:
+                if pins(connection, run_id) != snapshot:
+                    return
+                now_ms = self.store._validated_now_ms()
+                connection.execute(
+                    """
+                    UPDATE replay_training_account_history
+                    SET status = 'ACTIVE', degraded_reason = NULL, auditor_status = 'NOT_RUN',
+                        auditor_proof_hash = NULL, auditor_differences_json = '[]', updated_at_ms = ?
+                    WHERE run_id = ?
+                    """,
+                    (now_ms, run_id),
+                )
+                connection.execute(
+                    """
+                    UPDATE replay_account_history_projection
+                    SET status = 'READY', degraded_reason = NULL, updated_at_ms = ?
+                    WHERE run_id = ? AND status = 'DEGRADED' AND degraded_reason = ?
+                    """,
+                    (now_ms, run_id, reason),
+                )
+                connection.execute(
+                    """
+                    UPDATE replay_training_market_track
+                    SET state = CASE WHEN subscription_tier = 'NONE' THEN 'DORMANT' ELSE 'READY' END,
+                        degraded_reason = NULL, updated_at_ms = ?
+                    WHERE run_id = ? AND state = 'DEGRADED' AND degraded_reason = ?
+                    """,
+                    (now_ms, run_id, reason),
+                )
+                connection.execute(
+                    "UPDATE replay_training_run SET compatibility = 'READY', updated_at_ms = ? WHERE run_id = ?",
+                    (now_ms, run_id),
+                )
+
+            # Restore availability only if the verified pins and committed cursors are unchanged.
+            await self.store.run_extension_write(recover)
 
     async def _audit_gc(
         self,

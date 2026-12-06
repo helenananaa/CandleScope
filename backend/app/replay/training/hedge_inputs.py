@@ -28,6 +28,7 @@ from app.replay.models import validate_identifier, validate_timestamp_ms
 from app.replay.storage import ReplaySQLiteStore
 
 from .account import MaintenanceTier, instrument_rule_from_broker_config
+from .control import compatible_step_interval_ms
 from .errors import TrainingRunError
 from .hedge_timeline import IndexedHedgeSnapshot, OwnedMarkPayload
 from .hedge_simulation_contract import (
@@ -1317,13 +1318,15 @@ def verify_hedge_public_history(path: Path) -> HedgePublicArchiveDescriptor:
     return validate_hedge_public_history(payload, source_path=source)
 
 
-def verify_hedge_simulation_manifest(path: Path) -> HedgeSimulationDescriptor:
+def verify_hedge_simulation_manifest(
+    path: Path, *, allow_legacy_coverage: bool = False
+) -> HedgeSimulationDescriptor:
     source = path.expanduser().resolve(strict=True)
     raw_text = source.read_text(encoding="utf-8")
     payload = json.loads(raw_text)
     if not isinstance(payload, Mapping):
         raise TypeError("simulation manifest root must be an object")
-    manifest_hash = validate_simulation_manifest(payload)
+    manifest_hash = validate_simulation_manifest(payload, allow_legacy_coverage=allow_legacy_coverage)
     required = payload["required_symbols"]
     insurance = payload["insurance_events"]
     snapshots = payload["adl_snapshots"]
@@ -1537,7 +1540,8 @@ def _public_events_from_payload(payload, descriptor, *, track_id=None):
 
 
 def _read_simulation_events(path: Path) -> tuple[HedgeInputEvent, ...]:
-    descriptor = verify_hedge_simulation_manifest(path)
+    # An already pinned manifest must still replay exactly as admitted.
+    descriptor = verify_hedge_simulation_manifest(path, allow_legacy_coverage=True)
     payload = json.loads(path.read_text(encoding="utf-8"))
     materialized: list[tuple[int, str, int, str, Mapping[str, object]]] = []
     for event in payload["insurance_events"]:
@@ -1989,36 +1993,30 @@ class HedgeInputArchiveManager:
             tuple[sqlite3.Row, ...],
             bool,
         ]:
-            book = connection.execute(
-                """
-                SELECT * FROM replay_historical_book_archive
-                WHERE exchange = ? AND market_type = ? AND symbol = ?
-                  AND health = 'READY' AND coverage_state = 'EXACT'
-                  AND continuity_state = 'CONTIGUOUS'
-                  AND range_start_ms <= ? AND range_end_ms >= ?
-                ORDER BY byte_size, range_start_ms DESC, archive_id
-                LIMIT 1
-                """,
-                (
-                    request.exchange,
-                    request.market_type,
-                    request.symbol,
-                    requested_start,
-                    requested_end,
-                ),
-            ).fetchone()
-            public = None
-            if request.book_mode.value == "BOOK_ASSISTED_REQUIRED" and book is not None:
+            book = public = None
+            if request.book_mode is BookMode.BOOK_ASSISTED_REQUIRED:
+                book_end = requested_end + compatible_step_interval_ms(
+                    base_interval=request.base_interval,
+                    step_interval=request.display_interval,
+                )
                 public = connection.execute(
                     """
-                    SELECT * FROM replay_hedge_public_archive
-                    WHERE exchange = ? AND market_type = ? AND symbol = ?
-                      AND settlement_asset = ? AND health = 'READY'
-                      AND range_start_ms <= ? AND range_end_ms >= ?
-                      AND l2_archive_id = ? AND l2_dataset_epoch = ?
-                      AND l2_checksum_sha256 = ?
-                      AND (? IS NULL OR archive_id = ?)
-                    ORDER BY byte_size, range_start_ms DESC, archive_id
+                    SELECT p.* FROM replay_hedge_public_archive p
+                    JOIN replay_historical_book_archive b
+                      ON b.archive_id = p.l2_archive_id
+                     AND b.dataset_epoch = p.l2_dataset_epoch
+                     AND b.checksum_sha256 = p.l2_checksum_sha256
+                     AND b.exchange = p.exchange AND b.market_type = p.market_type
+                     AND b.symbol = p.symbol
+                    WHERE p.exchange = ? AND p.market_type = ? AND p.symbol = ?
+                      AND p.settlement_asset = ? AND p.health = 'READY'
+                      AND p.range_start_ms <= ? AND p.range_end_ms >= ?
+                      AND b.health = 'READY' AND b.coverage_state = 'EXACT'
+                      AND b.continuity_state = 'CONTIGUOUS'
+                      AND b.range_start_ms <= ? AND b.range_end_ms >= ?
+                      AND (? IS NULL OR p.archive_id = ?)
+                    ORDER BY b.byte_size, b.range_start_ms DESC, b.archive_id,
+                             p.byte_size, p.range_start_ms DESC, p.archive_id
                     LIMIT 1
                     """,
                     (
@@ -2028,14 +2026,18 @@ class HedgeInputArchiveManager:
                         request.settlement_asset,
                         requested_start,
                         requested_end,
-                        book["archive_id"],
-                        book["dataset_epoch"],
-                        book["checksum_sha256"],
+                        requested_start,
+                        book_end,
                         public_archive_id,
                         public_archive_id,
                     ),
                 ).fetchone()
-            elif request.book_mode.value == "OFF":
+                if public is not None:
+                    book = connection.execute(
+                        "SELECT * FROM replay_historical_book_archive WHERE archive_id = ?",
+                        (public["l2_archive_id"],),
+                    ).fetchone()
+            elif request.book_mode is BookMode.OFF:
                 public = connection.execute(
                     """
                     SELECT * FROM replay_hedge_public_archive
@@ -2232,7 +2234,7 @@ class HedgeInputArchiveManager:
             },
         }
 
-    async def fidelity_for_public_ref(self, ref: object) -> str:
+    async def descriptor_for_public_ref(self, ref: object) -> HedgePublicArchiveDescriptor:
         archive_id = getattr(ref, "archive_id", None)
         dataset_epoch = getattr(ref, "dataset_epoch", None)
         checksum_sha256 = getattr(ref, "checksum_sha256", None)
@@ -2263,7 +2265,7 @@ class HedgeInputArchiveManager:
                 status_code=409,
                 details={"fallback_applied": False},
             )
-        return public_input_fidelity(public)
+        return public
 
     def _ensure_dirs(self) -> None:
         for name in ("public", "simulation", "generated", ".tmp", ".quarantine"):
@@ -2790,7 +2792,7 @@ class HedgeInputArchiveManager:
             simulation_row, source_kind="SIMULATION"
         )
         simulation = await asyncio.to_thread(
-            verify_hedge_simulation_manifest, simulation_path
+            verify_hedge_simulation_manifest, simulation_path, allow_legacy_coverage=True
         )
         if (
             simulation.settlement_asset != settlement_asset
@@ -3989,6 +3991,7 @@ class HedgeInputArchiveManager:
             if source_kind == "PUBLIC"
             else verify_hedge_simulation_manifest,
             trusted,
+            **({"allow_legacy_coverage": True} if source_kind == "SIMULATION" else {}),
         )
         if (
             descriptor.checksum_sha256 != row["checksum_sha256"]

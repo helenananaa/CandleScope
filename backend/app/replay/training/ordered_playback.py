@@ -32,6 +32,7 @@ from . import control_rules as control_rules_ops
 from . import order_rules as order_rules_ops
 from . import service_validation as service_validation_ops
 from .account_history import (
+    AccountHistoryProjection,
     FUNDING_EVENT_PHASE,
     MARK_INDEX_EVENT_PHASE,
     RULE_EVENT_PHASE,
@@ -4235,7 +4236,7 @@ class TrainingOrderedPlayback:
         command: ReplayV2Command,
         track: Mapping[str, object],
         target_virtual_time_ms: int,
-    ) -> None:
+    ) -> AccountHistoryProjection | None:
         session_id = track.get("adapter_session_id")
         if not isinstance(session_id, str):
             raise TrainingRunError(
@@ -4248,10 +4249,19 @@ class TrainingOrderedPlayback:
             client_instance_id=command.client_instance_id,
             command_id=command.command_id,
         )
+        account_catch_up = None
         if track.get("subscription_tier") != "FULL":
             from .hedge_track_readmission import catch_up_public_marks
 
             binding = await self.store.run_binding(command.run_id)
+            if binding.get("account_data_mode") == AccountDataMode.HISTORICAL_EXACT.value:
+                account_catch_up = await self.account_history.prepare_track_catch_up(
+                    run_id=command.run_id, track_id=str(track["track_id"]),
+                    actual_time_ms=control_rules_ops.actual_event_time_ms(
+                        binding, target_virtual_time_ms
+                    ),
+                    virtual_time_ms=target_virtual_time_ms,
+                )
             await catch_up_public_marks(
                 manager=self.hedge_inputs, binding=binding,
                 track_ids=(str(track["track_id"]),),
@@ -4266,6 +4276,7 @@ class TrainingOrderedPlayback:
             track_id=str(track["track_id"]),
             initial_snapshot=snapshot,
         )
+        return account_catch_up
 
     def _plan_fast_forward(
         self,

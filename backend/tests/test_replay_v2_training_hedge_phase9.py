@@ -1057,8 +1057,9 @@ async def test_segment_plan_resolves_cross_verified_explicit_hedge_refs(
         await service.shutdown(step_timeout=1.0)
 
 
+@pytest.mark.parametrize("short_book_only", [True, False], ids=["unavailable", "usable-pair"])
 async def test_setup_admission_never_cross_pairs_public_ref_with_another_book(
-    tmp_path: Path,
+    tmp_path: Path, short_book_only: bool,
 ) -> None:
     database = tmp_path / "phase9-cross-pair.db"
     service = await _risk_service(database)
@@ -1096,7 +1097,7 @@ async def test_setup_admission_never_cross_pairs_public_ref_with_another_book(
         original_public_path = tmp_path / "phase9-cross-pair-public.json"
         original_public = json.loads(original_public_path.read_text(encoding="utf-8"))
         short_public_path = tmp_path / "phase9-cross-pair-short-public.json"
-        short_public_ref = build_hedge_public_history_archive(
+        build_hedge_public_history_archive(
             short_public_path,
             archive_id="phase9-cross-pair-short-public",
             exchange=pinned.exchange,
@@ -1123,18 +1124,19 @@ async def test_setup_admission_never_cross_pairs_public_ref_with_another_book(
             ],
         )
         await service.training.hedge_inputs.import_public(short_public_path)
-        await service.training.store.base_store.run_extension_write(
-            lambda connection: connection.execute(
-                """
-                UPDATE replay_hedge_public_archive
-                SET health = 'QUARANTINED',
-                    local_path = NULL,
-                    quarantine_reason = 'TEST_REPLACED_BY_SHORT_REF'
-                WHERE archive_id = ?
-                """,
-                (pinned.hedge_public_history_ref.archive_id,),
+        if short_book_only:
+            await service.training.store.base_store.run_extension_write(
+                lambda connection: connection.execute(
+                    """
+                    UPDATE replay_hedge_public_archive
+                    SET health = 'QUARANTINED',
+                        local_path = NULL,
+                        quarantine_reason = 'TEST_REPLACED_BY_SHORT_REF'
+                    WHERE archive_id = ?
+                    """,
+                    (pinned.hedge_public_history_ref.archive_id,),
+                )
             )
-        )
 
         planning_payload = pinned.to_dict()
         planning_payload["hedge_public_history_ref"] = None
@@ -1142,18 +1144,47 @@ async def test_setup_admission_never_cross_pairs_public_ref_with_another_book(
         planning = TrainingRunCreateRequest.from_dict(planning_payload)
         plan = await service.training.segment_plan(planning)
         assert plan["historical_book"]["capability_state"] == "AVAILABLE_EXACT"
-        assert plan["hedge_inputs"]["capability_state"] == "AVAILABLE_EXACT"
-        assert plan["hedge_inputs"]["historical_l2_ref"] == {
-            "archive_id": short_book["archive_id"],
-            "dataset_epoch": short_book["dataset_epoch"],
-            "checksum_sha256": short_book["checksum_sha256"],
-        }
-        assert plan["hedge_inputs"]["hedge_public_history_ref"] == {
-            "schema_version": "replay.hedge-public-history-ref.v1",
-            **short_public_ref,
-        }
-
         setup = TrainingRunSetupRequest.from_market_request(planning)
+        if not short_book_only:
+            unpaired = await service.training.historical_books.import_archive(
+                build_book_archive(
+                    tmp_path / "phase9-unpaired-covering-book.sqlite3",
+                    exchange=pinned.exchange, market_type=pinned.market_type, symbol=pinned.symbol,
+                    range_start_ms=start, range_end_ms=start + pinned.forward_cache_ms + 120_000,
+                ),
+                trusted_origin="TEST_CAPTURE",
+            )
+            paired_size = (tmp_path / "phase9-cross-pair-book.sqlite3").stat().st_size
+            assert unpaired["byte_size"] < paired_size
+            shell = await service.training.create_empty_run(setup)
+            run_id = shell["run"]["run_id"]
+            selection = {
+                "catalog_epoch": planning.catalog_epoch,
+                "exchange": planning.exchange,
+                "market_type": planning.market_type,
+                "symbol": planning.symbol,
+                "base_interval": planning.base_interval,
+                "display_interval": planning.display_interval,
+                "account_history_ref": None,
+                "hedge_public_history_ref": None,
+                "simulation_manifest_ref": None,
+            }
+            plan = await service.training.initial_market_plan(
+                run_id, TrainingRunMarketSelectionRequest.from_dict(selection)
+            )
+            assert plan["historical_book"]["ready_archive_bytes"] == paired_size
+            hedge = plan["hedge_inputs"]
+            assert hedge["capability_state"] == "AVAILABLE_EXACT"
+            selection["hedge_public_history_ref"] = hedge["hedge_public_history_ref"]
+            selection["simulation_manifest_ref"] = hedge["simulation_manifest_ref"]
+            created = await service.training.select_initial_market(
+                run_id, TrainingRunMarketSelectionRequest.from_dict(selection)
+            )
+            assert created["run"]["adapter_session_id"]
+            assert hedge["hedge_public_history_ref"] == pinned.hedge_public_history_ref.to_dict()
+            return
+
+        assert plan["hedge_inputs"]["capability_state"] != "AVAILABLE_EXACT"
         with pytest.raises(TrainingRunError) as exc_info:
             await service.training.create_empty_run(setup)
         assert exc_info.value.status_code == 409
