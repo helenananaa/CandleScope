@@ -178,9 +178,9 @@ class AlpacaExchangeAdapter:
             ],
             limits={"rest.kline.max_limit": MAX_PAGE_SIZE},
             known_limitations=[
-                "Live K-lines (1m to 30m) come from IEX, about 2.5% of US volume; they stay "
-                "forming and SIP history replaces them 16 minutes later",
-                "Live 1h and coarser K-lines are not offered yet",
+                "Live K-lines (1m to 4h) come from IEX, about 2.5% of US volume; they stay "
+                "forming and SIP history replaces them 16 minutes after each bar ends",
+                "Daily and coarser K-lines are history only",
                 "The free plan allows one stream connection and 30 live symbols per account",
                 "History stops 16 minutes before now; a daily bar appears after the "
                 "following New York midnight",

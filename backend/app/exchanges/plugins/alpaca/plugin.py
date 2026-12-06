@@ -89,7 +89,7 @@ class AlpacaPlugin(BuiltinExchangePlugin):
 
     @staticmethod
     def supports_provider_stream(descriptor: Any) -> bool:
-        """Live IEX bars (D7b): intraday K-lines up to 30m."""
+        """Live IEX bars (D7b): intraday K-lines up to 4h."""
         return (
             getattr(descriptor, "stream_type", None) == StreamType.KLINE
             and str(getattr(descriptor, "market_type", "")).strip().lower() == MARKET_TYPE
@@ -122,7 +122,7 @@ class AlpacaPlugin(BuiltinExchangePlugin):
         interval: str,
         identity: KlineSeriesIdentity,
     ) -> bool:
-        """Live bars (D7b1): a catalog stock identity on an IEX-built interval."""
+        """Live bars (D7b): a catalog stock identity on an IEX-built interval."""
         return identity_is_supported(identity, market_type=market_type) and interval in LIVE_INTERVALS
 
     def supports_history_identity(
