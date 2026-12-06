@@ -20,7 +20,7 @@ from app.exchanges.ws_protocol import WsSubscriptionMode, WsSubscriptionSpec
 
 from .identity import MARKET_TYPE, PROVIDER_ID
 from .symbols import parse_assets_payload
-from .timeline import ALPACA_CALENDAR_ID, BUILT_FROM, HISTORY_START_MS, INTERVALS
+from .timeline import ALPACA_CALENDAR_ID, BUILT_FROM, HISTORY_START_MS, INTERVALS, LIVE_INTERVALS
 
 
 BARS_PATH = "/v2/stocks/bars"
@@ -31,6 +31,8 @@ DATA_BASE_URL = "https://data.alpaca.markets"
 LIVE_TRADING_BASE_URL = "https://api.alpaca.markets"
 PAPER_TRADING_BASE_URL = "https://paper-api.alpaca.markets"
 EVIDENCE = "https://docs.alpaca.markets/reference/stockbars"
+STREAM_EVIDENCE = "https://docs.alpaca.markets/docs/real-time-stock-pricing-data"
+STREAM_SYMBOL_LIMIT = 30
 
 
 class AlpacaConfigurationError(RuntimeError):
@@ -86,6 +88,10 @@ def _protocol_version(interval: str) -> str:
     return "alpaca/stock-bars/1" if base is None else f"alpaca/stock-bars/built-from-{base}/1"
 
 
+def _live_protocol_version(interval: str) -> str:
+    return "alpaca/iex-bars/1" if interval == "1m" else "alpaca/iex-bars/built-from-1m/1"
+
+
 class AlpacaExchangeAdapter:
     id = PROVIDER_ID
     name = "Alpaca"
@@ -114,19 +120,23 @@ class AlpacaExchangeAdapter:
                 MarketChannelCapability(
                     channel=MarketChannel.KLINE,
                     market_types=(MARKET_TYPE,),
-                    realtime=False,
+                    # Live bars from IEX (D7b): forming only, replaced by SIP history.
+                    realtime=True,
+                    realtime_transports=(TransportMode.PLUGIN_STREAM,),
                     history=True,
                     history_transports=(TransportMode.REST_HISTORY,),
+                    connection_model="plugin_sidecar",
                     delivery=DeliveryClass.APPEND,
                     snapshot=True,
                     sequence="timestamp",
                     resync="replace_snapshot",
                     params={"interval": list(INTERVALS)},
                     available_fields=fields,
-                    limits={"rest.max_limit": MAX_PAGE_SIZE},
+                    limits={"rest.max_limit": MAX_PAGE_SIZE, "websocket.max_symbols": STREAM_SYMBOL_LIMIT},
                     known_limitations=(
                         "Intraday bars are regular-session only",
                         "The free plan cannot read the latest 15 minutes of SIP data",
+                        "Live bars come from IEX and stay forming until SIP history replaces them",
                     ),
                     history_policy=HistoryAvailabilityPolicy(
                         cadence=HistoryCadence.SCHEDULED,
@@ -146,12 +156,19 @@ class AlpacaExchangeAdapter:
                     calendar_id=ALPACA_CALENDAR_ID,
                 )
                 for interval in INTERVALS
+            ] + [
+                NativeBarSpec(
+                    PROVIDER_ID, MARKET_TYPE, "kline", "realtime", interval, interval,
+                    "declared", STREAM_EVIDENCE, protocol_version=_live_protocol_version(interval),
+                    calendar_id=ALPACA_CALENDAR_ID,
+                )
+                for interval in LIVE_INTERVALS
             ],
             supports_multi_symbol_ticker=False,
             supports_symbol_search=True,
-            ws_connection_model="polling_only",
+            ws_connection_model="plugin_sidecar",
             protocol_features=[
-                "rest.kline.history_only",
+                "ws.iex_minute_bars",
                 "auth.api_key_headers",
                 "pagination.reverse_time",
                 "price_adjustment.raw",
@@ -159,7 +176,10 @@ class AlpacaExchangeAdapter:
             ],
             limits={"rest.kline.max_limit": MAX_PAGE_SIZE},
             known_limitations=[
-                "Realtime K-lines are not available yet",
+                "Live K-lines (1m to 30m) come from IEX, about 2.5% of US volume; they stay "
+                "forming and SIP history replaces them 16 minutes later",
+                "Live 1h and coarser K-lines are not offered yet",
+                "The free plan allows one stream connection and 30 live symbols per account",
                 "History stops 16 minutes before now; a daily bar appears after the "
                 "following New York midnight",
                 "Intraday bars are regular-session only; the closing auction print "

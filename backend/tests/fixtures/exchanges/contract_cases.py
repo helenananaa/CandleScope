@@ -862,16 +862,17 @@ def builtin_exchange_channel_expectations(
             history=True,
             sequence="timestamp",
             resync="replace_snapshot",
-            connection_model=None,
+            connection_model="plugin_sidecar",
             available_fields=twelve_data_base_fields | {"volume"},
-            realtime=False,
+            realtime=True,
             params=(("interval", ("1m", "5m", "15m", "30m", "1h", "2h", "4h", "1d", "1w", "1M")),),
-            limits=(("rest.max_limit", 10_000),),
+            limits=(("rest.max_limit", 10_000), ("websocket.max_symbols", 30)),
             known_limitations=(
                 "Intraday bars are regular-session only",
                 "The free plan cannot read the latest 15 minutes of SIP data",
+                "Live bars come from IEX and stay forming until SIP history replaces them",
             ),
-            realtime_transports=(),
+            realtime_transports=(TransportMode.PLUGIN_STREAM,),
         ),
     }
 
@@ -971,6 +972,16 @@ def _alpaca_case() -> ExchangeContractCase:
                 required_data_fields={
                     "interval", "open_time", "close_time", "open", "high", "low",
                     "close", "is_closed", "volume",
+                },
+            ),
+            # A forming bar from the IEX stream session (D7b).
+            NormalizerContractSample(
+                payload={"open_ms": 1_699_974_000_000, "o": 100.0, "h": 102.0, "l": 99.0,
+                         "c": 101.0, "v": 345, "n": 12, "vw": 100.6, "feed": "iex"},
+                source=DataSource.WEBSOCKET,
+                required_data_fields={
+                    "interval", "open_time", "close_time", "open", "high", "low",
+                    "close", "is_closed", "volume", "series_identity",
                 },
             ),
         ],

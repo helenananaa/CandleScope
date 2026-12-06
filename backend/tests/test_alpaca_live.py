@@ -1,0 +1,755 @@
+"""Live Alpaca K-lines from IEX minute bars (ADR-DATA-002 §7.6, D7b1)."""
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import datetime, timezone
+
+import pytest
+
+from app.data_engine.history.calendar import CalendarRegistry
+from app.data_engine.ingestion.config import IngestionConfig
+from app.data_engine.ingestion.continuity import ContinuityLayer
+from app.data_engine.ingestion.models import (
+    DataSource,
+    FeedMode,
+    RawMessage,
+    SessionHealth,
+    StreamDescriptor,
+    StreamType,
+)
+from app.data_engine.ingestion.normalize import NormalizeLayer
+from app.data_engine.ingestion.recovery import RecoveryLayer
+from app.exchanges.plugins.alpaca import iex_session as session_module
+from app.exchanges.plugins.alpaca import iex_stream as stream_module
+from app.exchanges.plugins.alpaca.identity import identity_for_venue
+from app.exchanges.plugins.alpaca.iex_session import AlpacaLiveSession, seed_window
+from app.exchanges.plugins.alpaca.iex_stream import (
+    SYMBOL_LIMIT,
+    AlpacaIexRuntime,
+    AlpacaIexRuntimePool,
+    IexBarEvent,
+    IexLifecycleEvent,
+)
+from app.exchanges.plugins.alpaca.normalizer import AlpacaNormalizer
+from app.exchanges.plugins.alpaca.plugin import AlpacaPlugin
+from app.exchanges.plugins.alpaca.timeline import ALPACA_CALENDAR_ID, calendar
+
+KEY_ID = "AKTESTKEYID00000"
+SECRET = "server-secret-0000"
+KEYS = IngestionConfig(
+    alpaca_api_key_id=KEY_ID,
+    alpaca_api_secret_key=SECRET,
+    ws_reconnect_delay_initial=0.01,
+    ws_reconnect_delay_max=0.02,
+    ws_consecutive_failure_threshold=2,
+)
+MINUTE = 60_000
+
+
+def _ms(value: str) -> int:
+    return int(datetime.fromisoformat(value).replace(tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def _t(value_ms: int) -> str:
+    return datetime.fromtimestamp(value_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _descriptor(interval: str = "5m", symbol: str = "AAPL", *, identity=True) -> StreamDescriptor:
+    return StreamDescriptor(
+        symbol, StreamType.KLINE, interval=interval, exchange="alpaca", market_type="stock",
+        series_identity=identity_for_venue("xnas") if identity else None,
+    )
+
+
+def _minute(open_ms: int, *, o=10.0, h=11.0, l=9.0, c=10.5, v=100, kind="b", symbol="AAPL") -> dict:
+    return {"T": kind, "S": symbol, "t": _t(open_ms), "o": o, "h": h, "l": l, "c": c, "v": v, "n": 3, "vw": 10.1}
+
+
+async def _until(predicate, timeout: float = 2.0) -> None:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not predicate():
+        if loop.time() > deadline:
+            raise AssertionError("condition not reached")
+        await asyncio.sleep(0.005)
+
+
+# ── The shared socket ───────────────────────────────────────
+
+
+class _Socket:
+    """An Alpaca stream server for one connection."""
+
+    def __init__(self, *, greet: bool = True, auth_error: str | None = None) -> None:
+        self.inbox: asyncio.Queue = asyncio.Queue()
+        self.sent: list[dict] = []
+        self.subscribed: set[str] = set()
+        self.closed = False
+        self.auth_error = auth_error
+        if greet:
+            self.push({"T": "success", "msg": "connected"})
+
+    def push(self, *items: dict) -> None:
+        self.inbox.put_nowait(json.dumps(list(items)))
+
+    def drop(self) -> None:
+        self.inbox.put_nowait(ConnectionError("connection lost"))
+
+    async def recv(self):
+        item = await self.inbox.get()
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    async def send(self, text: str) -> None:
+        message = json.loads(text)
+        self.sent.append(message)
+        if message["action"] == "auth":
+            if self.auth_error is not None:
+                self.push({"T": "error", "code": 402, "msg": self.auth_error})
+            else:
+                self.push({"T": "success", "msg": "authenticated"})
+        elif message["action"] == "subscribe":
+            self.subscribed |= set(message["bars"])
+            self.push({"T": "subscription", "bars": sorted(self.subscribed), "updatedBars": sorted(self.subscribed)})
+        elif message["action"] == "unsubscribe":
+            self.subscribed -= set(message["bars"])
+
+    async def close(self) -> None:
+        self.closed = True
+        self.drop()
+
+
+class _Server:
+    def __init__(self, monkeypatch, *factories) -> None:
+        self.sockets: list[_Socket] = []
+        self.calls: list[tuple[str, dict]] = []
+        self._factories = list(factories)
+
+        async def connect(uri, **kwargs):
+            self.calls.append((uri, kwargs))
+            factory = self._factories.pop(0) if self._factories else _Socket
+            socket = factory()
+            self.sockets.append(socket)
+            return socket
+
+        monkeypatch.setattr(stream_module, "connect", connect)
+
+
+class _Listener:
+    def __init__(self) -> None:
+        self.bars: list[IexBarEvent] = []
+        self.states: list[IexLifecycleEvent] = []
+
+    def bar(self, event: IexBarEvent) -> None:
+        self.bars.append(event)
+
+    def state(self, event: IexLifecycleEvent) -> None:
+        self.states.append(event)
+
+    def last(self) -> str | None:
+        return self.states[-1].state if self.states else None
+
+
+def test_runtime_authenticates_then_shares_one_subscription_per_symbol(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch)
+        runtime = AlpacaIexRuntime(KEYS)
+        first, second, other = _Listener(), _Listener(), _Listener()
+        token_first = await runtime.subscribe(symbol="AAPL", bar_callback=first.bar, lifecycle_callback=first.state)
+        await runtime.start()
+        await _until(lambda: first.last() == "connected")
+        socket = server.sockets[0]
+        assert server.calls[0][0] == "wss://stream.data.alpaca.markets/v2/iex"
+        assert socket.sent == [
+            {"action": "auth", "key": KEY_ID, "secret": SECRET},
+            {"action": "subscribe", "bars": ["AAPL"], "updatedBars": ["AAPL"]},
+        ]
+
+        # A second chart of the same symbol shares its subscription.
+        token_second = await runtime.subscribe(symbol="AAPL", bar_callback=second.bar, lifecycle_callback=second.state)
+        await runtime.subscribe(symbol="msft", bar_callback=other.bar, lifecycle_callback=other.state)
+        assert socket.sent[2:] == [{"action": "subscribe", "bars": ["MSFT"], "updatedBars": ["MSFT"]}]
+        assert second.last() == "connected" and other.last() == "connected"
+
+        socket.push(_minute(_ms("2025-06-02T15:00:00")), _minute(_ms("2025-06-02T15:00:00"), kind="u", symbol="MSFT"),
+                    _minute(_ms("2025-06-02T15:00:00"), symbol="TSLA"), {"T": "t", "S": "AAPL"})
+        await _until(lambda: len(other.bars) == 1)
+        assert [event.payload["T"] for event in first.bars] == ["b"] == [event.payload["T"] for event in second.bars]
+        assert other.bars[0].payload["T"] == "u" and other.bars[0].generation == 1
+
+        await runtime.unsubscribe(token_first)
+        assert len(socket.sent) == 3  # AAPL is still used
+        await runtime.unsubscribe(token_second)
+        assert socket.sent[3] == {"action": "unsubscribe", "bars": ["AAPL"], "updatedBars": ["AAPL"]}
+
+        snapshot = json.dumps(runtime.snapshot())
+        assert KEY_ID not in snapshot and SECRET not in snapshot
+        await runtime.close()
+        assert socket.closed
+
+    asyncio.run(_run())
+
+
+def test_runtime_refuses_a_symbol_past_the_free_plans_limit() -> None:
+    async def _run() -> None:
+        runtime = AlpacaIexRuntime(KEYS)
+        listener = _Listener()
+        for index in range(SYMBOL_LIMIT):
+            await runtime.subscribe(symbol=f"S{index}", bar_callback=listener.bar, lifecycle_callback=listener.state)
+        with pytest.raises(RuntimeError, match="30 symbols"):
+            await runtime.subscribe(symbol="ONEMORE", bar_callback=listener.bar, lifecycle_callback=listener.state)
+        # Another chart of a subscribed symbol takes no new slot.
+        await runtime.subscribe(symbol="S0", bar_callback=listener.bar, lifecycle_callback=listener.state)
+
+    asyncio.run(_run())
+
+
+def test_runtime_sends_no_subscription_before_authentication(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch, lambda: _Socket(greet=False))
+        runtime = AlpacaIexRuntime(KEYS)
+        early = _Listener()
+        await runtime.start()
+        await _until(lambda: server.sockets)
+        # A chart subscribes while the handshake is still running.
+        await runtime.subscribe(symbol="AAPL", bar_callback=early.bar, lifecycle_callback=early.state)
+        server.sockets[0].push({"T": "success", "msg": "connected"})
+        await _until(lambda: early.last() == "connected")
+        assert server.sockets[0].sent == [
+            {"action": "auth", "key": KEY_ID, "secret": SECRET},
+            {"action": "subscribe", "bars": ["AAPL"], "updatedBars": ["AAPL"]},
+        ]
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_runtime_reconnects_resubscribes_and_reports_a_new_generation(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch)
+        runtime = AlpacaIexRuntime(KEYS)
+        listener = _Listener()
+        await runtime.subscribe(symbol="AAPL", bar_callback=listener.bar, lifecycle_callback=listener.state)
+        await runtime.subscribe(symbol="MSFT", bar_callback=listener.bar, lifecycle_callback=listener.state)
+        await runtime.start()
+        await _until(lambda: listener.last() == "connected")
+        server.sockets[0].drop()
+        await _until(lambda: len(server.sockets) == 2 and listener.last() == "connected")
+        states = [event.state for event in listener.states]
+        assert "reconnecting" in states
+        assert listener.states[-1].generation == 2
+        assert server.sockets[1].sent[1] == {"action": "subscribe", "bars": ["AAPL", "MSFT"], "updatedBars": ["AAPL", "MSFT"]}
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_runtime_auth_failure_turns_unhealthy_without_leaking_the_key(monkeypatch) -> None:
+    async def _run() -> None:
+        failing = lambda: _Socket(auth_error=f"auth failed for {SECRET}")  # noqa: E731
+        server = _Server(monkeypatch, failing, failing, failing, failing)
+        runtime = AlpacaIexRuntime(KEYS)
+        listener = _Listener()
+        await runtime.subscribe(symbol="AAPL", bar_callback=listener.bar, lifecycle_callback=listener.state)
+        await runtime.start()
+        await _until(lambda: listener.last() == "unhealthy")
+        await runtime.close()
+        assert len(server.sockets) >= 2
+        reasons = " ".join(event.reason for event in listener.states) + json.dumps(runtime.snapshot())
+        assert "402" in reasons and SECRET not in reasons and KEY_ID not in reasons
+
+    asyncio.run(_run())
+
+
+def test_symbol_limit_error_marks_only_the_unconfirmed_symbols(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch)
+        runtime = AlpacaIexRuntime(KEYS)
+        confirmed, refused = _Listener(), _Listener()
+        await runtime.subscribe(symbol="AAPL", bar_callback=confirmed.bar, lifecycle_callback=confirmed.state)
+        await runtime.start()
+        await _until(lambda: confirmed.last() == "connected")
+        socket = server.sockets[0]
+        await runtime.subscribe(symbol="MSFT", bar_callback=refused.bar, lifecycle_callback=refused.state)
+        await _until(lambda: refused.last() == "connected")
+        # The account's plan allows fewer symbols than requested.
+        socket.subscribed.discard("MSFT")
+        socket.push({"T": "subscription", "bars": ["AAPL"], "updatedBars": ["AAPL"]},
+                    {"T": "error", "code": 405, "msg": "symbol limit exceeded"})
+        await _until(lambda: refused.last() == "unhealthy")
+        assert confirmed.last() == "connected" and len(server.sockets) == 1
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_runtime_requires_a_secure_stream_url() -> None:
+    runtime = AlpacaIexRuntime(IngestionConfig(
+        alpaca_api_key_id=KEY_ID, alpaca_api_secret_key=SECRET,
+        alpaca_data_ws_url="ws://stream.data.alpaca.markets/v2/iex",
+    ))
+    with pytest.raises(ValueError, match="wss"):
+        runtime._uri()
+
+
+def test_pool_shares_one_runtime_per_key_pair(monkeypatch) -> None:
+    async def _run() -> None:
+        _Server(monkeypatch)
+        pool = AlpacaIexRuntimePool()
+        first = await pool.acquire(KEYS)
+        again = await pool.acquire(KEYS)
+        other = await pool.acquire(IngestionConfig(alpaca_api_key_id="AKOTHERKEY000000", alpaca_api_secret_key="x" * 16))
+        assert first is again and other is not first
+        assert pool.snapshot()["runtime_count"] == 2
+        await pool.release(first)
+        assert pool.snapshot()["runtime_count"] == 2
+        await pool.release(again)
+        await pool.release(other)
+        assert pool.snapshot()["runtime_count"] == 0
+
+    asyncio.run(_run())
+
+
+# ── One chart's session ─────────────────────────────────────
+
+
+class _Runtime:
+    def __init__(self) -> None:
+        self.subscriptions: dict[str, tuple] = {}
+
+    async def subscribe(self, *, symbol, bar_callback, lifecycle_callback) -> str:
+        token = f"token-{len(self.subscriptions)}"
+        self.subscriptions[token] = (symbol, bar_callback, lifecycle_callback)
+        return token
+
+    async def unsubscribe(self, token: str) -> None:
+        self.subscriptions.pop(token, None)
+
+    def snapshot(self) -> dict:
+        return {}
+
+    def connect(self, generation: int) -> None:
+        for _, _, callback in tuple(self.subscriptions.values()):
+            callback(IexLifecycleEvent(state="connected", reason="ok", generation=generation))
+
+    def bar(self, row: dict, received_at_ms: int, generation: int = 1) -> None:
+        for _, callback, _ in tuple(self.subscriptions.values()):
+            callback(IexBarEvent(payload=row, received_at_ms=received_at_ms, generation=generation))
+
+
+class _Pool:
+    def __init__(self, runtime: _Runtime) -> None:
+        self.runtime = runtime
+        self.released = 0
+
+    async def acquire(self, config):
+        return self.runtime
+
+    async def release(self, runtime) -> None:
+        self.released += 1
+
+
+class _Chart:
+    """A session with a fake socket, fake REST reads and a settable clock."""
+
+    def __init__(self, interval: str = "5m", *, now: str, iex_rows=(), sip=None) -> None:
+        self.now_ms = _ms(now)
+        self.runtime = _Runtime()
+        self.pool = _Pool(self.runtime)
+        self.iex_rows = list(iex_rows)
+        self.iex_reads: list[tuple[int, int]] = []
+        self.sip_reads: list[tuple[int, int]] = []
+        self.sip = sip or (lambda start, end: ([], False))
+        self.messages: list[RawMessage] = []
+        self.health: list[SessionHealth] = []
+        self.descriptor = _descriptor(interval)
+        self.session = AlpacaLiveSession(
+            config=KEYS, descriptor=self.descriptor, pool=self.pool,
+            fetch_minutes=self._fetch_minutes, fetch_sip=self._fetch_sip, now_ms=lambda: self.now_ms,
+        )
+
+        async def on_message(message: RawMessage) -> None:
+            self.messages.append(message)
+
+        async def on_health(health: SessionHealth, reason: str) -> None:
+            self.health.append(health)
+
+        self.session.on_message(on_message)
+        self.session.on_health_change(on_health)
+
+    async def _fetch_minutes(self, config, symbol, start_ms, end_ms):
+        assert config is KEYS and symbol == "AAPL"
+        self.iex_reads.append((start_ms, end_ms))
+        return [row for row in self.iex_rows if start_ms <= _ms(row["t"][:-1]) <= end_ms]
+
+    async def _fetch_sip(self, config, descriptor, start_ms, end_ms):
+        assert descriptor is self.descriptor
+        self.sip_reads.append((start_ms, end_ms))
+        result = self.sip(start_ms, end_ms)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    def live(self) -> list[dict]:
+        return [message.payload for message in self.messages if message.source == DataSource.WEBSOCKET]
+
+    def corrections(self) -> list[dict]:
+        return [message.payload for message in self.messages if message.source == DataSource.PLUGIN]
+
+    def parse(self, message: RawMessage):
+        return AlpacaNormalizer(KEYS, self.descriptor).parse(message)
+
+
+def test_seed_window_reads_what_sip_cannot_serve_yet() -> None:
+    now = _ms("2025-06-02T15:00:00")
+    assert seed_window("1m", now) == (_ms("2025-06-02T14:44:00"), now)
+    assert seed_window("5m", now) == (_ms("2025-06-02T14:40:00"), now)
+    assert seed_window("30m", now) == (_ms("2025-06-02T14:30:00"), now)
+    # Buckets already sent are not read again, except the newest one.
+    assert seed_window("5m", now, after_ms=_ms("2025-06-02T14:55:00")) == (_ms("2025-06-02T14:55:00"), now)
+    # Outside the session there is nothing to read.
+    assert seed_window("5m", _ms("2025-06-02T23:00:00")) is None
+    assert seed_window("5m", _ms("2025-06-02T12:00:00")) is None
+
+
+def test_session_fills_from_iex_rest_then_streams_forming_buckets_in_order() -> None:
+    async def _run() -> None:
+        rest = [_minute(_ms("2025-06-02T14:40:00") + index * MINUTE, v=10 + index, c=10.0 + index / 100)
+                for index in range(20)]
+        chart = _Chart(now="2025-06-02T15:00:10", iex_rows=rest)
+        await chart.session.start()
+        assert chart.session.feed_mode == FeedMode.PLUGIN_STREAM
+        assert chart.session.http_fallback_health_states == frozenset()
+
+        # A stream bar before the REST read: held, and newer than the REST row.
+        chart.runtime.bar(_minute(_ms("2025-06-02T14:59:00"), c=12.34, v=77), _ms("2025-06-02T15:00:02"))
+        assert chart.live() == []
+        chart.runtime.connect(1)
+        await _until(lambda: len(chart.live()) == 4)
+        assert chart.iex_reads == [(_ms("2025-06-02T14:40:00"), _ms("2025-06-02T15:00:10"))]
+        assert [bar["open_ms"] for bar in chart.live()] == [
+            _ms("2025-06-02T14:40:00"), _ms("2025-06-02T14:45:00"),
+            _ms("2025-06-02T14:50:00"), _ms("2025-06-02T14:55:00"),
+        ]
+        newest = chart.live()[-1]
+        assert newest["c"] == 12.34 and newest["v"] == 25 + 26 + 27 + 28 + 77 and newest["feed"] == "iex"
+        assert SessionHealth.CONNECTED in chart.health
+
+        # Extended hours never reach the chart.
+        chart.runtime.bar(_minute(_ms("2025-06-02T20:05:00")), _ms("2025-06-02T20:06:00"))
+        # The next bucket.
+        chart.runtime.bar(_minute(_ms("2025-06-02T15:00:00"), o=20.0, h=21.0, l=19.0, c=20.5, v=50),
+                          _ms("2025-06-02T15:01:01"))
+        await _until(lambda: len(chart.live()) == 5)
+        assert chart.live()[-1]["open_ms"] == _ms("2025-06-02T15:00:00")
+        # A late bar of a bucket the chart has moved past is dropped.
+        chart.runtime.bar(_minute(_ms("2025-06-02T14:52:00"), kind="u", v=999), _ms("2025-06-02T15:01:30"))
+        # A late-trade update that would move the open and shrink the bar:
+        # the bucket keeps its open, range and volume.
+        chart.runtime.bar(_minute(_ms("2025-06-02T15:00:00"), kind="u", o=19.5, h=20.2, l=19.6, c=20.1, v=40),
+                          _ms("2025-06-02T15:01:31"))
+        await _until(lambda: len(chart.live()) == 6)
+        clamped = chart.live()[-1]
+        assert (clamped["open_ms"], clamped["o"], clamped["h"], clamped["l"], clamped["c"], clamped["v"]) == (
+            _ms("2025-06-02T15:00:00"), 20.0, 21.0, 19.0, 20.1, 50)
+
+        event = chart.parse(chart.messages[-1])
+        assert event.data["is_closed"] is False and event.data["gap_evidence"] is False
+        assert event.data["series_identity"] == identity_for_venue("xnas").to_dict()
+        assert event.data["provider_meta"] == {"feed": "iex", "trade_count": 3, "vwap": 10.1, "built_from": "1m"}
+
+        # A reconnect reads again from the newest bucket sent.
+        chart.now_ms = _ms("2025-06-02T15:02:00")
+        chart.runtime.connect(2)
+        await _until(lambda: len(chart.iex_reads) == 2)
+        assert chart.iex_reads[1] == (_ms("2025-06-02T15:00:00"), _ms("2025-06-02T15:02:00"))
+
+        await chart.session.stop()
+        assert chart.runtime.subscriptions == {} and chart.pool.released == 1
+        assert chart.health[-1] == SessionHealth.DISCONNECTED
+
+    asyncio.run(_run())
+
+
+def test_session_replaces_each_iex_bucket_with_its_sip_bar_once_readable() -> None:
+    async def _run() -> None:
+        def sip(start_ms, end_ms):
+            opens = range(start_ms, end_ms + 1, 5 * MINUTE)
+            rows = [{"t": _t(open_ms), "o": 30.0, "h": 31.0, "l": 29.0, "c": 30.5, "v": 9000, "n": 90, "vw": 30.2}
+                    for open_ms in opens]
+            return list(reversed(rows)), False
+
+        chart = _Chart(now="2025-06-02T14:50:30", sip=sip)
+        await chart.session.start()
+        chart.runtime.connect(1)
+        for minute in ("14:40", "14:45", "14:50"):
+            chart.runtime.bar(_minute(_ms(f"2025-06-02T{minute}:00")), _ms("2025-06-02T14:50:30"))
+        await _until(lambda: len(chart.live()) == 3)
+        await asyncio.sleep(0.05)
+        assert chart.sip_reads == []  # nothing readable yet
+
+        # 14:40 and 14:45 are readable 16 minutes after they end.
+        chart.now_ms = _ms("2025-06-02T15:06:00")
+        chart.session._confirm_wakeup.set()
+        await _until(lambda: len(chart.corrections()) == 2)
+        assert chart.sip_reads == [(_ms("2025-06-02T14:40:00"), _ms("2025-06-02T14:45:00"))]
+        events = [chart.parse(message) for message in chart.messages if message.source == DataSource.PLUGIN]
+        assert [event.data["open_time"] for event in events] == [_ms("2025-06-02T14:40:00"), _ms("2025-06-02T14:45:00")]
+        for event in events:
+            assert event.data["is_closed"] is True and event.data["is_correction"] is True
+            assert event.data["provider_meta"]["feed"] == "sip" and "gap_evidence" not in event.data
+            assert event.data["series_identity"] == identity_for_venue("xnas").to_dict()
+
+        # No IEX bar is sent again for a bucket SIP has closed.
+        count = len(chart.live())
+        chart.session._sent_bucket = None  # as after the session's state was reset
+        chart.runtime.bar(_minute(_ms("2025-06-02T14:46:00"), kind="u"), _ms("2025-06-02T15:06:01"))
+        await asyncio.sleep(0.02)
+        assert len(chart.live()) == count
+
+        chart.now_ms = _ms("2025-06-02T15:11:00")
+        chart.session._confirm_wakeup.set()
+        await _until(lambda: len(chart.corrections()) == 3)
+        assert chart.sip_reads[-1] == (_ms("2025-06-02T14:50:00"), _ms("2025-06-02T14:50:00"))
+        assert chart.session.snapshot()["unconfirmed_buckets"] == 0
+        await chart.session.stop()
+
+    asyncio.run(_run())
+
+
+def test_session_reads_again_what_a_short_or_failed_sip_read_missed(monkeypatch) -> None:
+    monkeypatch.setattr(session_module, "CONFIRM_RETRY_SECONDS", 0.01)
+
+    async def _run() -> None:
+        answers = [
+            RuntimeError("Alpaca 500"),
+            # Cut short: only the newest bucket came back.
+            ([{"t": "2025-06-02T14:50:00Z", "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5, "v": 10}], True),
+            ([{"t": "2025-06-02T14:45:00Z", "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5, "v": 10},
+              {"t": "2025-06-02T14:40:00Z", "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5, "v": 10}], False),
+        ]
+        chart = _Chart(now="2025-06-02T14:50:30", sip=lambda start, end: answers.pop(0))
+        await chart.session.start()
+        chart.runtime.connect(1)
+        for minute in ("14:40", "14:45", "14:50"):
+            chart.runtime.bar(_minute(_ms(f"2025-06-02T{minute}:00")), _ms("2025-06-02T14:50:30"))
+        await _until(lambda: len(chart.live()) == 3)
+        chart.now_ms = _ms("2025-06-02T15:11:00")
+        chart.session._confirm_wakeup.set()
+        await _until(lambda: len(chart.corrections()) == 3)
+        assert chart.sip_reads == [
+            (_ms("2025-06-02T14:40:00"), _ms("2025-06-02T14:50:00")),
+            (_ms("2025-06-02T14:40:00"), _ms("2025-06-02T14:50:00")),
+            (_ms("2025-06-02T14:40:00"), _ms("2025-06-02T14:45:00")),
+        ]
+        assert [row["t"] for row in chart.corrections()] == [
+            "2025-06-02T14:50:00Z", "2025-06-02T14:40:00Z", "2025-06-02T14:45:00Z"]
+        metrics = chart.session.snapshot()["metrics"]
+        assert json.dumps(metrics).count("confirm_failures") == 1
+        await chart.session.stop()
+
+    asyncio.run(_run())
+
+
+def test_session_refuses_intervals_and_series_it_cannot_stream() -> None:
+    async def _run() -> None:
+        for descriptor in (_descriptor("1h"), _descriptor("1d"), _descriptor("5m", identity=False)):
+            session = AlpacaLiveSession(config=KEYS, descriptor=descriptor, pool=_Pool(_Runtime()))
+            with pytest.raises(ValueError):
+                await session.start()
+
+    asyncio.run(_run())
+
+
+# ── Normalizer, plugin and capabilities ─────────────────────
+
+
+def test_normalizer_keeps_iex_bars_forming_and_sip_corrections_final() -> None:
+    normalizer = AlpacaNormalizer(KEYS, _descriptor("1m"))
+    open_ms = _ms("2025-06-02T15:00:00")
+    live_row = {"open_ms": open_ms, "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5, "v": 10, "feed": "iex"}
+    live = normalizer.parse(RawMessage(payload=live_row, source=DataSource.WEBSOCKET, stream_type=StreamType.KLINE,
+                                       received_at_ms=_ms("2025-06-02T23:00:00")))
+    # Even long after SIP could serve it, an IEX bar is never final.
+    assert live.data["is_closed"] is False and live.data["gap_evidence"] is False
+    assert "built_from" not in live.data["provider_meta"]
+    no_identity = AlpacaNormalizer(KEYS, _descriptor("1m", identity=False))
+    assert no_identity.parse(RawMessage(payload=live_row, source=DataSource.WEBSOCKET,
+                                        stream_type=StreamType.KLINE, received_at_ms=open_ms)) is None
+
+    sip_row = {"t": "2025-06-02T15:00:00Z", "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5, "v": 10}
+    final = normalizer.parse(RawMessage(payload=sip_row, source=DataSource.PLUGIN, stream_type=StreamType.KLINE,
+                                        received_at_ms=_ms("2025-06-02T15:17:00")))
+    assert final.data["is_closed"] is True and final.data["is_correction"] is True
+    early = normalizer.parse(RawMessage(payload=sip_row, source=DataSource.PLUGIN, stream_type=StreamType.KLINE,
+                                        received_at_ms=_ms("2025-06-02T15:10:00")))
+    assert early is None
+    history = normalizer.parse(RawMessage(payload=sip_row, source=DataSource.HTTP_BACKFILL,
+                                          stream_type=StreamType.KLINE, received_at_ms=_ms("2025-06-02T15:17:00")))
+    assert history.data["is_closed"] is True
+    assert "is_correction" not in history.data and "gap_evidence" not in history.data
+    assert history.data["series_identity"] == identity_for_venue("xnas").to_dict()
+
+
+def test_plugin_streams_intraday_stock_klines_with_keys_only() -> None:
+    plugin = AlpacaPlugin()
+    for interval in ("1m", "5m", "15m", "30m"):
+        assert plugin.supports_provider_stream(_descriptor(interval))
+    for interval in ("1h", "4h", "1d"):
+        assert not plugin.supports_provider_stream(_descriptor(interval))
+    trades = StreamDescriptor("AAPL", StreamType.TRADE, exchange="alpaca", market_type="stock")
+    assert not plugin.supports_provider_stream(trades)
+
+    assert plugin.create_stream_session(IngestionConfig(), _descriptor()) is None
+    disabled = IngestionConfig(alpaca_api_key_id=KEY_ID, alpaca_api_secret_key=SECRET, alpaca_ws_enabled=False)
+    assert plugin.create_stream_session(disabled, _descriptor()) is None
+    assert plugin.create_stream_session(KEYS, _descriptor("1h")) is None
+    assert isinstance(plugin.create_stream_session(KEYS, _descriptor()), AlpacaLiveSession)
+
+
+def test_live_intervals_resolve_natively_and_hourly_stays_history_only() -> None:
+    from app.data_engine.interval_resolution import IntervalResolutionError, IntervalResolver, IntervalRouteKind
+
+    capabilities = AlpacaPlugin().capabilities()
+
+    class Registry:
+        def get_capabilities(self, exchange):
+            return capabilities
+
+    resolver = IntervalResolver(Registry())
+    for interval in ("1m", "5m", "15m", "30m"):
+        route = resolver.resolve(exchange="alpaca", market_type="stock", interval=interval, purpose="realtime")
+        assert (route.kind, route.native_interval) == (IntervalRouteKind.NATIVE, interval)
+    for interval in ("1h", "4h", "1d"):
+        with pytest.raises(IntervalResolutionError):
+            resolver.resolve(exchange="alpaca", market_type="stock", interval=interval, purpose="realtime")
+
+
+# ── Through the host ────────────────────────────────────────
+
+
+def test_ingestion_layers_pass_sparse_iex_buckets_and_late_sip_corrections() -> None:
+    """IEX skips buckets without IEX trades; neither that nor a correction is a gap."""
+
+    async def _run() -> None:
+        descriptor = _descriptor("5m")
+        registry = CalendarRegistry()
+        registry.register(ALPACA_CALENDAR_ID, calendar())
+        normalize = NormalizeLayer(KEYS, descriptor)
+        continuity = ContinuityLayer(KEYS, object(), descriptor,
+                                     calendar_resolver=lambda *_: ALPACA_CALENDAR_ID, calendar_registry=registry)
+        recovery = RecoveryLayer(KEYS, object(), descriptor, gap_repair_owner="data_manager")
+        delivered, gaps = [], []
+
+        async def deliver(event) -> None:
+            delivered.append(event)
+
+        async def gap(marker) -> None:
+            gaps.append(marker)
+
+        normalize.on_event(continuity.ingest)
+        continuity.on_event(recovery.ingest_event)
+        continuity.on_gap(gap)
+        recovery.on_event(deliver)
+        recovery.on_gap(gap)
+
+        def live(open_ms: int, volume: int) -> RawMessage:
+            return RawMessage(payload={"open_ms": open_ms, "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5, "v": volume,
+                                       "feed": "iex"},
+                              source=DataSource.WEBSOCKET, stream_type=StreamType.KLINE,
+                              received_at_ms=open_ms + MINUTE)
+
+        await normalize.ingest(live(_ms("2025-06-02T14:40:00"), 10))
+        # No IEX trade from 14:45 to 14:50.
+        await normalize.ingest(live(_ms("2025-06-02T14:50:00"), 10))
+        await normalize.ingest(live(_ms("2025-06-02T14:50:00"), 20))
+        await normalize.ingest(RawMessage(
+            payload={"t": "2025-06-02T14:40:00Z", "o": 1.1, "h": 2.5, "l": 0.4, "c": 1.6, "v": 900},
+            source=DataSource.PLUGIN, stream_type=StreamType.KLINE, received_at_ms=_ms("2025-06-02T15:06:00"),
+        ))
+        await normalize.ingest(live(_ms("2025-06-02T14:55:00"), 5))
+        assert gaps == []
+        assert [(event.data["open_time"], event.data["is_closed"]) for event in delivered] == [
+            (_ms("2025-06-02T14:40:00"), False),
+            (_ms("2025-06-02T14:50:00"), False),
+            (_ms("2025-06-02T14:50:00"), False),
+            (_ms("2025-06-02T14:40:00"), True),
+            (_ms("2025-06-02T14:55:00"), False),
+        ]
+
+    asyncio.run(_run())
+
+
+def test_data_manager_never_stores_iex_bars_and_stores_the_sip_correction(monkeypatch) -> None:
+    from app.data_engine.data_manager import DataManager
+    from app.data_engine.data_manager import aggregator_bridge
+    from app.data_engine.data_manager.models import SeriesKey
+
+    async def _run() -> None:
+        stored: list[tuple[str, int, float]] = []
+        published: list[tuple[str, int, float, bool]] = []
+        persist = aggregator_bridge.AggregatorBridge._persist_bar_event
+        publish = aggregator_bridge.AggregatorBridge._publish
+
+        async def spy_persist(self, bar_state, event_type, source):
+            if source is not None:
+                stored.append((source, bar_state.bucket_start_ms, bar_state.open))
+            return await persist(self, bar_state, event_type, source)
+
+        async def spy_publish(self, event):
+            if event.bar is not None:
+                published.append((event.event_type.value, event.bar.time_ms, event.bar.open, event.bar.is_closed))
+            return await publish(self, event)
+
+        monkeypatch.setattr(aggregator_bridge.AggregatorBridge, "_persist_bar_event", spy_persist)
+        monkeypatch.setattr(aggregator_bridge.AggregatorBridge, "_publish", spy_publish)
+
+        callbacks = []
+
+        class _Handle:
+            async def stop(self) -> None:
+                pass
+
+        class _Factory:
+            async def start(self, symbol, interval, on_market_event, exchange="binance", market_type="spot",
+                            on_gap=None):
+                callbacks.append(on_market_event)
+                return _Handle()
+
+        identity = identity_for_venue("xnas")
+        descriptor = _descriptor("5m")
+        normalizer = AlpacaNormalizer(KEYS, descriptor)
+        manager = DataManager()
+        manager.set_ingestion_factory(_Factory())
+        manager._started = True  # the production bridge, without storage or sockets
+        await manager.ensure_stream("AAPL", "5m", exchange="alpaca", market_type="stock",
+                                    series_identity=identity, consumer_id="test:alpaca-live")
+        first, second = _ms("2025-06-02T14:40:00"), _ms("2025-06-02T14:45:00")
+
+        async def send(payload: dict, source: DataSource, received_at_ms: int) -> None:
+            event = normalizer.parse(RawMessage(payload=payload, source=source, stream_type=StreamType.KLINE,
+                                                received_at_ms=received_at_ms))
+            assert event is not None
+            await callbacks[0](event)
+
+        await send({"open_ms": first, "o": 10.0, "h": 11.0, "l": 9.0, "c": 10.5, "v": 10, "feed": "iex"},
+                   DataSource.WEBSOCKET, first + MINUTE)
+        await send({"open_ms": first, "o": 10.0, "h": 11.5, "l": 9.0, "c": 11.2, "v": 20, "feed": "iex"},
+                   DataSource.WEBSOCKET, first + 2 * MINUTE)
+        await send({"open_ms": second, "o": 11.2, "h": 11.4, "l": 11.0, "c": 11.3, "v": 5, "feed": "iex"},
+                   DataSource.WEBSOCKET, second + MINUTE)
+        assert stored == []
+        assert all(not closed for *_, closed in published)
+
+        # SIP's bar for the first bucket opens elsewhere and replaces the IEX bar.
+        await send({"t": "2025-06-02T14:40:00Z", "o": 9.8, "h": 11.9, "l": 8.9, "c": 11.1, "v": 4000},
+                   DataSource.PLUGIN, _ms("2025-06-02T15:01:00"))
+        assert stored == [("data_manager_exchange_closed", first, 9.8)]
+        assert published[-1] == ("bar.closed", first, 9.8, True)
+        key = SeriesKey("AAPL", "5m", exchange="alpaca", market_type="stock", **identity.to_dict())
+        cached = {bar.time_ms: (bar.open, bar.is_closed) for bar in manager.cache.get_latest(key, 5)}
+        assert cached == {first: (9.8, True), second: (11.2, False)}
+
+    asyncio.run(_run())

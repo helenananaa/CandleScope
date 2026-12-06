@@ -231,6 +231,16 @@ class IngestionConfig:
     alpaca_trading_http_base_url: str = field(
         default_factory=lambda: _env_str("INGESTION_ALPACA_TRADING_HTTP_BASE_URL", ""),
     )
+    # Live IEX minute bars (D7b). The test feed (``…/v2/test``, symbol
+    # FAKEPACA) streams at any hour.
+    alpaca_ws_enabled: bool = field(
+        default_factory=lambda: _env_bool("INGESTION_ALPACA_WS_ENABLED", True),
+    )
+    alpaca_data_ws_url: str = field(
+        default_factory=lambda: _env_str(
+            "INGESTION_ALPACA_DATA_WS_URL", "wss://stream.data.alpaca.markets/v2/iex",
+        ),
+    )
     # Premium Index history is split into independent fixed 1m ranges. Keep a
     # dedicated, bounded gate so those pages can overlap without widening all
     # futures REST traffic.

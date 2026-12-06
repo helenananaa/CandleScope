@@ -3,16 +3,23 @@ from __future__ import annotations
 from typing import Any
 
 from app.data_engine.history import get_history_calendar_registry
+from app.data_engine.ingestion.models import StreamType
 from app.data_engine.series_identity import KlineSeriesIdentity
 from app.exchanges.plugin import BuiltinExchangePlugin
 from app.exchanges.rate_limits import RateLimitPolicy, RateLimitRule, effective_rate_limit_capacity
 
-from .adapter import ASSETS_PATH, BARS_PATH, LATEST_BARS_PATH, AlpacaExchangeAdapter
-from .identity import identity_is_supported
+from .adapter import (
+    ASSETS_PATH,
+    BARS_PATH,
+    LATEST_BARS_PATH,
+    AlpacaExchangeAdapter,
+    configured_alpaca_credentials,
+)
+from .identity import MARKET_TYPE, identity_is_supported
 from .pagination import AlpacaHistoricalPaginationPolicy
 from .protocol import AlpacaExchangeProtocol
 from .symbols import AlpacaSymbolNormalizer
-from .timeline import ALPACA_CALENDAR_ID, calendar
+from .timeline import ALPACA_CALENDAR_ID, LIVE_INTERVALS, calendar
 
 
 def _register_calendar() -> None:
@@ -79,6 +86,34 @@ class AlpacaPlugin(BuiltinExchangePlugin):
                 bucket("alpaca_assets", ASSETS_PATH, "alpaca:trading:key"),
             ),
         )
+
+    @staticmethod
+    def supports_provider_stream(descriptor: Any) -> bool:
+        """Live IEX bars (D7b): intraday K-lines up to 30m."""
+        return (
+            getattr(descriptor, "stream_type", None) == StreamType.KLINE
+            and str(getattr(descriptor, "market_type", "")).strip().lower() == MARKET_TYPE
+            and str(getattr(descriptor, "interval", "")) in LIVE_INTERVALS
+        )
+
+    @staticmethod
+    def provider_stream_enabled(config: Any, descriptor: Any) -> bool:
+        del descriptor
+        key_id, secret_key = configured_alpaca_credentials(config)
+        return bool(getattr(config, "alpaca_ws_enabled", True) and key_id and secret_key)
+
+    def create_stream_session(self, config: Any, descriptor: Any) -> Any | None:
+        if not self.supports_provider_stream(descriptor) or not self.provider_stream_enabled(config, descriptor):
+            return None
+        from .iex_session import AlpacaLiveSession
+
+        return AlpacaLiveSession(config=config, descriptor=descriptor)
+
+    @staticmethod
+    def provider_stream_snapshot() -> dict[str, Any]:
+        from .iex_stream import get_shared_alpaca_iex_pool
+
+        return get_shared_alpaca_iex_pool().snapshot()
 
     def supports_history_identity(
         self,

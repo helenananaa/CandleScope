@@ -4,7 +4,7 @@ import logging
 import math
 
 from app.data_engine.ingestion.config import IngestionConfig
-from app.data_engine.ingestion.models import MarketEvent, RawMessage, StreamDescriptor, StreamType
+from app.data_engine.ingestion.models import DataSource, MarketEvent, RawMessage, StreamDescriptor, StreamType
 
 from .timeline import BUILT_FROM, bar_close_ms, bar_open_ms, is_final
 
@@ -33,12 +33,17 @@ class AlpacaNormalizer:
         if not isinstance(row, dict):
             return None
         interval = str(self._descriptor.interval or "")
+        # A forming bar from the IEX stream (iex_session), never final.
+        live = msg.source == DataSource.WEBSOCKET or row.get("feed") == "iex"
+        # A SIP bar the stream session sends to replace its IEX bar: a
+        # provider correction of a bar the chart already shows.
+        confirm = msg.source == DataSource.PLUGIN and not live
         try:
             if "error" in row:
                 # A built bar with a bad base bar, or a page that held no whole bar.
                 raise ValueError(row["error"])
-            if interval in BUILT_FROM:
-                # Built by the protocol (built_bars) with CandleScope's open.
+            if live or interval in BUILT_FROM:
+                # Built by the plugin (built_bars) with CandleScope's open.
                 open_time = row.get("open_ms")
                 if type(open_time) is not int:
                     raise ValueError("built Alpaca bar has no open")
@@ -60,12 +65,26 @@ class AlpacaNormalizer:
                 "close": finite_float(row.get("c"), "close"),
                 "volume": volume,
                 "volume_available": True,
-                "is_closed": is_final(interval, open_time, msg.received_at_ms),
-                "provider_meta": {
-                    "feed": "sip", "trade_count": row.get("n"), "vwap": row.get("vw"),
-                    **({"built_from": BUILT_FROM[interval]} if interval in BUILT_FROM else {}),
-                },
+                "is_closed": False if live else is_final(interval, open_time, msg.received_at_ms),
+                "provider_meta": {"feed": "iex" if live else "sip", "trade_count": row.get("n"), "vwap": row.get("vw")},
             }
+            built_from = ("1m" if interval != "1m" else None) if live else BUILT_FROM.get(interval)
+            if built_from is not None:
+                data["provider_meta"]["built_from"] = built_from
+            if live:
+                # IEX has no bar for a minute without trades on IEX.
+                data["gap_evidence"] = False
+            if confirm:
+                if not data["is_closed"]:
+                    raise ValueError("Alpaca SIP bar is not final yet")
+                data["is_correction"] = True
+            # Events the stream session sends carry their series; without it
+            # the bar would go to the exchange's default (crypto) series.
+            identity = getattr(self._descriptor, "series_identity", None)
+            if identity is not None:
+                data["series_identity"] = identity.to_dict()
+            elif live:
+                raise ValueError("live Alpaca bar has no series identity")
         except (TypeError, ValueError) as exc:
             logger.warning("Rejected Alpaca K-line row: %s", exc)
             return None
