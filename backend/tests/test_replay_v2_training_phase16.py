@@ -39,6 +39,7 @@ from tests.fixtures.replay.service_fakes import (
 )
 from tests.fixtures.replay.trade_service_fakes import (
     TRADE_NOW_MS,
+    TRADE_REPLAY_MINUTES,
     TRADE_REPLAY_START_MS,
 )
 from tests.test_replay_v2_training_phase5 import (
@@ -1123,6 +1124,77 @@ async def test_rehydrate_exact_archive_recovers_only_verified_saved_run(tmp_path
             command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 1},
         )
         assert after["cursor"]["source_sequence"] == state["cursor"]["source_sequence"] + 1
+    finally:
+        await restarted.shutdown(step_timeout=1)
+
+
+async def test_rehydrate_exact_trade_archive_after_final_bucket_open(tmp_path: Path) -> None:
+    database = tmp_path / "rehydrate-trade-run.db"
+    trades = tmp_path / "trades"
+    source = tmp_path / "trade-account.sqlite3"
+    build_account_history_archive(
+        source,
+        source_kind="AGG_TRADE",
+        range_start_ms=TRADE_REPLAY_START_MS,
+        range_end_ms=TRADE_REPLAY_START_MS + 6 * INTERVAL_MS,
+        mark_interval_ms=1_000,
+        funding_interval_ms=0,
+    )
+    service = await _agg_service(database, trades)
+    try:
+        base = await _trade_request(service)
+        exact, archive = await _import_and_plan(service, source, _exact_request(base, funding=False))
+        created = await service.training.create_run(exact)
+        run_id = created["run"]["run_id"]
+        session_id = created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run_id, selected_session_id=session_id, command_id="acquire")
+        stepped = await _send(
+            service, run_id=run_id, session_id=session_id, command_id="first-final-bucket-trade",
+            command_type=ReplayV2CommandType.STEP_EVENT, payload={"count": 2 * TRADE_REPLAY_MINUTES - 1},
+        )
+        assert not stepped["cursor"]["at_end"]
+        with sqlite3.connect(database) as connection:
+            bound_end, mark_time = connection.execute(
+                """
+                SELECT ref.bound_range_end_ms, p.as_of_actual_time_ms
+                FROM replay_account_history_ref ref
+                JOIN replay_account_history_projection p USING(run_id, track_id)
+                WHERE ref.run_id = ? AND ref.active = 1
+                """,
+                (run_id,),
+            ).fetchone()
+        assert bound_end == TRADE_REPLAY_START_MS + (TRADE_REPLAY_MINUTES - 1) * INTERVAL_MS
+        assert mark_time == bound_end + 1_000
+
+        manager = service.training.account_history
+        owned = manager.root / "objects" / f"{archive['archive_id']}.sqlite3"
+        owned.unlink()
+        with pytest.raises(TrainingRunError) as unavailable:
+            await _send(
+                service, run_id=run_id, session_id=session_id, command_id="detect-loss",
+                command_type=ReplayV2CommandType.STEP_EVENT, payload={"count": 1},
+            )
+        assert unavailable.value.code == "ACCOUNT_HISTORY_ARCHIVE_DEGRADED"
+        assert (await service.training.store.run_binding(run_id))["account_history_status"] == "DEGRADED"
+        saved = await service.get_session_state(session_id)
+        restored = await manager.rehydrate_archive(archive["archive_id"])
+        assert restored["health"] == "READY"
+        assert (await service.training.store.run_binding(run_id))["account_history_status"] == "ACTIVE"
+    finally:
+        await service.shutdown(step_timeout=1)
+
+    restarted = await _agg_service(database, trades)
+    try:
+        assert (await restarted.get_session_state(session_id))["state_hash"] == saved["state_hash"]
+        run = await restarted.training.get_run(run_id)
+        assert run["state"] == "PAUSED"
+        assert run["compatibility"] == "READY"
+        await _acquire(restarted, run_id=run_id, selected_session_id=session_id, command_id="reacquire")
+        resumed = await _send(
+            restarted, run_id=run_id, session_id=session_id, command_id="after-rehydrate",
+            command_type=ReplayV2CommandType.STEP_EVENT, payload={"count": 1},
+        )
+        assert resumed["cursor"]["source_sequence"] == saved["cursor"]["source_sequence"] + 1
     finally:
         await restarted.shutdown(step_timeout=1)
 

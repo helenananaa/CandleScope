@@ -320,6 +320,10 @@ def _snapshot_hash(
     )
 
 
+class ADLSnapshotCoverageError(ValueError):
+    """The manifest's ADL snapshots do not cover its declared range."""
+
+
 def validate_simulation_manifest(
     manifest: Mapping[str, object], *, allow_legacy_coverage: bool = False
 ) -> str:
@@ -510,12 +514,12 @@ def validate_simulation_manifest(
         cursor = range_start
         for start, end in ranges:
             if start > cursor:
-                raise ValueError(f"ADL snapshot coverage gap for {symbol}")
+                raise ADLSnapshotCoverageError(f"ADL snapshot coverage gap for {symbol}")
             cursor = max(cursor, end + 1)
             if cursor > range_end:
                 break
         if cursor <= range_end:
-            raise ValueError(f"ADL snapshot coverage gap for {symbol}")
+            raise ADLSnapshotCoverageError(f"ADL snapshot coverage gap for {symbol}")
     return canonical_sha256(dict(manifest))
 
 

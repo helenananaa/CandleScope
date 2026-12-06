@@ -187,6 +187,66 @@ async def _prepared_run(
     )
 
 
+async def test_hedge_plan_skips_smaller_legacy_manifest_with_adl_gap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = await _risk_service(tmp_path / "hedge-plan.db")
+    try:
+        base = replace(_sandbox_request(await _request(service)), market_type="futures")
+        valid = await prepare_hedge_request(
+            service, base, root=tmp_path, prefix="compatible",
+            required_symbols=[base.symbol, "ETHUSDT", "SOLUSDT"],
+        )
+        training = service.training
+        assert training is not None
+        start = valid.requested_start_ms
+        assert start is not None
+        requested_end = start + valid.forward_cache_ms
+        end = requested_end + 60_000
+        legacy_path = tmp_path / "old.json"
+        validate = hedge_inputs_module.validate_simulation_manifest
+        candidate = {
+            "candidate_id": "short", "symbol": base.symbol, "position_side": "SHORT",
+            "quantity": "1", "entry_price": "110", "mark_price": "100",
+            "initial_margin": "10", "margin_balance": "20",
+        }
+        # Import with the pre-upgrade coverage rule, leaving real catalog and object receipts.
+        with monkeypatch.context() as legacy:
+            legacy.setattr(
+                hedge_inputs_module, "validate_simulation_manifest",
+                lambda payload, **_: validate(payload, allow_legacy_coverage=True),
+            )
+            build_hedge_simulation_manifest(
+                legacy_path, manifest_id="old", range_start_ms=start, range_end_ms=end,
+                settlement_asset=base.settlement_asset, required_symbols=[base.symbol],
+                insurance_events=[{"effective_time_ms": start, "kind": "OPENING_BALANCE", "amount": "1000"}],
+                adl_snapshots=[
+                    {"symbol": base.symbol, "effective_time_ms": start,
+                     "valid_until_ms": end, "candidates": [candidate]},
+                    {"symbol": base.symbol, "effective_time_ms": requested_end + 1,
+                     "valid_until_ms": requested_end + 1, "candidates": [candidate]},
+                ],
+            )
+            await training.hedge_inputs.import_simulation(legacy_path)
+        assert legacy_path.stat().st_size < (tmp_path / "compatible-simulation.json").stat().st_size
+        with pytest.raises(ValueError, match="ADL snapshot coverage gap"):
+            verify_hedge_simulation_manifest(legacy_path)
+
+        unpinned = replace(valid, hedge_public_history_ref=None, simulation_manifest_ref=None)
+        explicit_legacy = await training.hedge_inputs.plan_for_request(
+            unpinned, simulation_manifest_id="old",
+        )
+        assert explicit_legacy["capability_state"] == "DEGRADED"
+        assert explicit_legacy["reason"] == "INPUT_OBJECT_VERIFICATION_FAILED"
+        assert explicit_legacy["simulation_manifest_ref"] is None
+
+        plan = (await training.segment_plan(unpinned))["hedge_inputs"]
+        assert plan["capability_state"] == "AVAILABLE_EXACT", plan
+        assert plan["simulation_manifest_ref"] == valid.simulation_manifest_ref.to_dict()
+    finally:
+        await service.shutdown(step_timeout=1)
+
+
 async def test_run_binds_owned_inputs_orders_same_ms_and_rehydrates_offline(
     tmp_path: Path,
 ) -> None:

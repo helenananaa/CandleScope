@@ -32,6 +32,7 @@ from .control import compatible_step_interval_ms
 from .errors import TrainingRunError
 from .hedge_timeline import IndexedHedgeSnapshot, OwnedMarkPayload
 from .hedge_simulation_contract import (
+    ADLSnapshotCoverageError,
     MODEL_VERSION,
     SIMULATION_MANIFEST_SCHEMA_VERSION,
     contract_hash,
@@ -2126,15 +2127,14 @@ class HedgeInputArchiveManager:
                 str(symbol) for symbol in symbols
             }
 
-        simulation_row = next(
-            (row for row in simulation_rows if covers_requested_symbol(row)),
-            None,
+        simulation_rows = tuple(
+            row for row in simulation_rows if covers_requested_symbol(row)
         )
         book_required = request.book_mode.value == "BOOK_ASSISTED_REQUIRED"
         if (
             (book_required and book_row is None)
             or public_row is None
-            or simulation_row is None
+            or not simulation_rows
         ):
             return {
                 **base,
@@ -2147,18 +2147,27 @@ class HedgeInputArchiveManager:
                 "hedge_public_history_ref": None,
                 "simulation_manifest_ref": None,
             }
+        simulation = None
         try:
             public_path = await self._guard_catalog_row(
                 public_row, source_kind="PUBLIC"
             )
-            simulation_path = await self._guard_catalog_row(
-                simulation_row, source_kind="SIMULATION"
-            )
             public = await asyncio.to_thread(verify_hedge_public_history, public_path)
-            simulation = await asyncio.to_thread(
-                verify_hedge_simulation_manifest, simulation_path
-            )
+            for simulation_row in simulation_rows:
+                simulation_path = await self._guard_catalog_row(
+                    simulation_row, source_kind="SIMULATION"
+                )
+                try:
+                    simulation = await asyncio.to_thread(
+                        verify_hedge_simulation_manifest, simulation_path
+                    )
+                except ADLSnapshotCoverageError:
+                    # Older imports can have gaps under the current coverage rule.
+                    continue
+                break
         except (OSError, TypeError, ValueError, TrainingRunError):
+            simulation = None
+        if simulation is None:
             return {
                 **base,
                 "capability_state": "DEGRADED",

@@ -24,7 +24,7 @@ from app.replay.models import validate_identifier, validate_timestamp_ms
 from app.replay.storage import ReplaySQLiteStore
 
 from .account import MaintenanceTier
-from .control import compatible_step_interval_ms
+from .control import compatible_step_interval_ms, fixed_interval_ms
 from .errors import TrainingRunError
 from .models import (
     AccountHistoryRef,
@@ -2899,6 +2899,7 @@ class AccountHistoryArchiveManager:
                 """
                 SELECT p.*, t.track_id AS required_track_id, t.state AS track_state,
                        t.degraded_reason AS track_reason, ref.binding_generation,
+                       ref.bound_range_start_ms, ref.bound_range_end_ms, r.base_interval,
                        a.generation, a.local_path, a.byte_size, a.checksum_sha256
                 FROM replay_training_market_track t
                 JOIN replay_training_run r USING(run_id)
@@ -2907,7 +2908,6 @@ class AccountHistoryArchiveManager:
                 LEFT JOIN replay_account_history_ref ref
                   ON ref.run_id = t.run_id AND ref.track_id = t.track_id AND ref.active = 1
                  AND ref.archive_id = p.archive_id AND ref.archive_generation = p.archive_generation
-                 AND p.as_of_actual_time_ms BETWEEN ref.bound_range_start_ms AND ref.bound_range_end_ms
                 LEFT JOIN replay_account_history_archive a
                   ON a.archive_id = ref.archive_id AND a.health = 'READY'
                  AND a.dataset_epoch = ref.dataset_epoch AND a.checksum_sha256 = ref.checksum_sha256
@@ -2927,11 +2927,18 @@ class AccountHistoryArchiveManager:
                         or row["degraded_reason"] not in {None, reason}
                         or row["track_reason"] not in {None, reason}):
                     return False
+                actual_time_ms = int(row["as_of_actual_time_ms"])
+                # The pin ends at the final bucket's open, but playback includes its close.
+                final_close_ms = int(row["bound_range_end_ms"]) + fixed_interval_ms(
+                    str(row["base_interval"]), field_name="base_interval",
+                ) - 1
+                if not int(row["bound_range_start_ms"]) <= actual_time_ms <= final_close_ms:
+                    return False
                 try:
                     projection = _initial_projection(
                         self._owned_file(row, True),
                         archive_generation=int(row["archive_generation"]),
-                        actual_time_ms=int(row["as_of_actual_time_ms"]),
+                        actual_time_ms=actual_time_ms,
                         virtual_time_ms=int(row["as_of_virtual_time_ms"]),
                     )
                 except (OSError, ValueError, sqlite3.Error):
