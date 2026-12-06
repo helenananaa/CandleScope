@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import json
+from collections import OrderedDict
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -27,6 +30,7 @@ from app.replay.market_halts import DEFAULT_VERIFIED_MARKET_HALTS
 from app.replay.display_time import SourceBucketTimeMapper
 from app.replay.training.history import build_display_projection, build_history_page
 from app.replay.training import history as history_module
+from app.replay.training.display_service import TrainingDisplayService
 from app.replay.training.errors import TrainingRunError
 from tests.fixtures.replay.fakes import make_bar
 from tests.fixtures.replay.service_fakes import replay_config
@@ -348,8 +352,9 @@ def test_blind_coarse_projection_respects_frozen_warmup_boundary(
     )
     binding = _grid_binding(
         snapshot=snapshot, config=config, display_interval="1h",
-        display_source_revision=native.catalog_epoch, source_bucket_anchor_ms=0,
-        alignment_policy=SOURCE_BUCKET_ALIGNMENT_CATALOG_FIXED,
+        display_source_revision=native.catalog_epoch,
+        source_bucket_anchor_ms=native.source_bucket_anchor_ms,
+        alignment_policy=native.alignment_policy,
         durable_boundary_ms=public_start + horizon - 1,
         display_source_range_start_ms=native.earliest_open_ms,
         display_source_range_end_ms=native.latest_open_ms,
@@ -390,6 +395,94 @@ def test_blind_coarse_projection_respects_frozen_warmup_boundary(
     revealed = build_display_projection(**inputs, revealed_boundary_ms=public_start)
     assert revealed["bars"][0]["first_base_open_ms"] < public_start - 2 * MINUTE_MS
     assert revealed["projection_epoch"] != initial["projection_epoch"]
+
+
+@pytest.mark.anyio
+async def test_blind_history_pages_match_the_pinned_three_day_projection(tmp_path: Path) -> None:
+    display_ms = 3 * DAY_MS
+    anchor = ANCHOR_MS - (ANCHOR_MS - DAY_MS) % display_ms
+    actual_start = anchor + DAY_MS
+    public_start = _ms("2000-01-01T00:00:00")
+    horizon = 8 * DAY_MS
+    boundary = public_start + horizon - 1
+    writer = ReplayHistoryArchiveWriter(tmp_path, now_ms=lambda: actual_start + horizon + DAY_MS)
+
+    def row(open_ms, interval, duration, price):
+        return {**make_bar(open_ms, interval_ms=duration, price=str(price),
+                           source="binance_archive_verified"), "interval": interval}
+
+    opens = [anchor + day * DAY_MS for day in range(-6, 9)]
+    base = writer.import_batches(IDENTITY, "1d", [
+        _batch([row(open_ms, "1d", DAY_MS, 100 + index) for index, open_ms in enumerate(opens)],
+               source_key="blind-grid-base", digest_character="a"),
+    ])
+    alignment = SOURCE_BUCKET_ALIGNMENT_CATALOG_FIXED
+    native = writer.import_batches(IDENTITY, "3d", [
+        _batch([row(anchor + ordinal * display_ms, "3d", display_ms, 900 + ordinal)
+                for ordinal in range(-2, 1)], source_key="blind-grid-native", digest_character="b",
+               alignment_policy=alignment, source_bucket_anchor_ms=DAY_MS),
+    ], alignment_policy=alignment, source_bucket_anchor_ms=DAY_MS)
+    snapshot = _snapshot_for_rows(
+        source_revision=base.catalog_epoch, base_interval="1d", base_interval_ms=DAY_MS,
+        replay_start_ms=actual_start, row_opens=opens[1:], source_earliest_open_ms=opens[0],
+        source_latest_open_ms=opens[-1], gap_count=0,
+    )
+    config = replace(replay_config(blind_mode=True), base_interval="1d", display_interval="3d",
+                     requested_start_ms=actual_start, warmup_bars=6, horizon_ms=horizon)
+    binding = _grid_binding(
+        snapshot=snapshot, config=config, display_interval="3d",
+        display_source_revision=native.catalog_epoch, source_bucket_anchor_ms=DAY_MS,
+        alignment_policy=alignment, durable_boundary_ms=boundary,
+        display_source_range_start_ms=native.earliest_open_ms,
+        display_source_range_end_ms=native.latest_open_ms,
+    )
+    # The durable history binding gets its grid from the separate archive pin.
+    binding = {key: value for key, value in binding.items()
+               if not key.startswith(("display_source_", "display_alignment_", "display_grid_"))}
+    binding.update(time_disclosure_policy="HIDE_ALL", revealed=False, start_time_known=False)
+    binding["history_policy"] = {
+        "schema_version": "replay.data-policy.v1", "indicator_warmup_bars": 6,
+        "visible_history_lookback": {"mode": "ALL_AVAILABLE", "duration_ms": None},
+        "visible_history_rows": 7, "actual_visible_history_start_ms": opens[0],
+        "actual_replay_start_ms": actual_start, "effective_warmup_bars": 6,
+        "forward_cache_ms": horizon, "interval_ms": DAY_MS, "policy_hash": "sha256:" + "7" * 64,
+    }
+    persisted = _persisted(snapshot, actual_replay_start_ms=actual_start, synthetic_origin_ms=public_start)
+    repository = ReplayHistoryRepository(tmp_path)
+
+    async def archive_pin(*, interval, **_kwargs):
+        manifest = base if interval == "1d" else native
+        return {"exchange": "binance", "market_type": "spot", "symbol": "BTCUSDT",
+                "base_interval": interval, "dataset_epoch": snapshot.data_epoch,
+                "range_start_ms": manifest.earliest_open_ms, "range_end_ms": manifest.latest_open_ms,
+                "source_revision": manifest.catalog_epoch}
+
+    async def worker(_lane, function, *args, **kwargs):
+        return function(*args, **kwargs)
+
+    display = TrainingDisplayService(
+        store=SimpleNamespace(history_binding=AsyncMock(return_value=binding), history_archive_pin=archive_pin),
+        replay_service=SimpleNamespace(
+            store=SimpleNamespace(load_dataset=AsyncMock(return_value=persisted), run_worker=worker),
+            history_repository=repository, prepared_history_repository=lambda *_args: repository,
+        ),
+        display_source_grid_anchors={}, native_display_pin_proofs=OrderedDict(),
+    )
+    inputs = dict(track_id="track-1", revealed_boundary_ms=boundary, data_epoch=snapshot.data_epoch,
+                  display_interval="3d")
+    projection = await display.display_projection("session-1", limit=3, **inputs)
+    first, middle, latest = projection["bars"]
+    page = await display.history_page("session-1", before_ms=latest["open_time_ms"], limit=2,
+                                      history_epoch=None, **inputs)
+    assert page["bars"] == [first, middle]
+    assert page["has_more"]
+    warmup = await display.history_page("session-1", before_ms=page["next_before_ms"], limit=2,
+                                        history_epoch=page["history_epoch"], **inputs)
+    (allowed,) = warmup["bars"]
+    assert allowed["open_time_ms"] == first["open_time_ms"] - display_ms
+    assert allowed["open"] == "899"
+    assert warmup["history_boundary_ms"] == allowed["open_time_ms"]
+    assert not warmup["has_more"]
 
 
 @pytest.mark.parametrize("blind_mode", [False, True])

@@ -244,6 +244,39 @@ async def test_same_cursor_partial_exits_link_to_their_own_fill_frames(tmp_path:
         await service.shutdown(step_timeout=1.0)
 
 
+async def test_inherited_trades_do_not_link_to_child_fill_frames(tmp_path: Path) -> None:
+    service = await _service(tmp_path / "inherited-exits.db")
+    try:
+        training = service.training
+        assert training is not None
+        run = (await training.create_run(await _request(service)))["run"]
+
+        async def send(run, command_id, kind, payload):
+            return await _send(service, run_id=run["run_id"], session_id=run["adapter_session_id"],
+                               command_id=command_id, command_type=kind, payload=payload)
+
+        async def trade(run):
+            await _acquire(service, run_id=run["run_id"],
+                           selected_session_id=run["adapter_session_id"], command_id="acquire")
+            await send(run, "open", ReplayV2CommandType.EXECUTE_POSITION_INTENT,
+                       {"intent": "OPEN", "side": "BUY", "quantity": "1", "leverage": "3"})
+            await send(run, "step", ReplayV2CommandType.STEP_BASE, {"count": 1})
+            await send(run, "close", ReplayV2CommandType.CLOSE_POSITION, {"quantity": None})
+
+        await trade(run)
+        (parent_trade,) = (await training.training_results(run["run_id"], limit=10))["items"]
+        child = (await training.fork_run(run["run_id"], event_id=parent_trade["review_event_id"]))["run"]
+        await trade(child)
+
+        new, inherited = (await training.training_results(child["run_id"], limit=10))["items"]
+        assert inherited["fill_id"] == parent_trade["fill_id"]
+        assert inherited["review_event_id"] is None
+        frame = await training.start_review(child["run_id"], event_id=new["review_event_id"])
+        assert frame["projection"]["fills"][-1]["fill_id"] == new["fill_id"]
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
 @pytest.mark.parametrize("legacy_traded_track", [False, True])
 async def test_track_ordinals_are_not_reused_after_detach_and_restart(
     tmp_path: Path, legacy_traded_track: bool,

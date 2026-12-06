@@ -1325,6 +1325,7 @@ def _build_native_display_page(
     config: ReplaySessionConfig,
     snapshot: BarDatasetSnapshot,
     context: _NativeDisplayHistoryContext,
+    history_boundary_ms: int,
     before_ms: int,
     revealed_boundary_ms: int,
     limit: int,
@@ -1350,18 +1351,17 @@ def _build_native_display_page(
             "HISTORY_CURSOR_INVALID",
             "training display history cursor is not interval aligned",
         ) from exc
-    if public_end_ms <= context.public_boundary_ms:
+    if public_end_ms <= history_boundary_ms:
         return _HistoryPageResult((), before_ms, False)
+    actual_start_ms = mapper.actual_from_public(history_boundary_ms)
     last_requested_open_ms = mapper.actual_containing_bucket_open(actual_end_ms - 1)
-    if last_requested_open_ms < context.actual_boundary_ms:
-        return _HistoryPageResult((), before_ms, False)
     try:
         raw_rows = _query_bound_repository(
             repository,
             snapshot,
             config.symbol,
             config.display_interval,
-            start_ms=context.actual_boundary_ms,
+            start_ms=actual_start_ms,
             end_ms=last_requested_open_ms,
             limit=limit + 1,
             order="DESC",
@@ -1386,7 +1386,7 @@ def _build_native_display_page(
             mapper.actual_bucket_ordinal(raw_open_ms)
             if (
                 raw_open_ms >= previous_open_ms
-                or raw_open_ms < context.actual_boundary_ms
+                or raw_open_ms < actual_start_ms
             ):
                 raise ValueError("native history ordering is invalid")
             validated_rows.append(
@@ -1408,16 +1408,11 @@ def _build_native_display_page(
             status_code=503,
         ) from exc
 
-    if not validated_rows:
-        raise _fail(
-            "HISTORY_SOURCE_INCOMPLETE",
-            "replay display history query omitted the bound source range",
-            status_code=503,
-        )
+    # A warmup cutoff can land in a declared gap, unlike the source's first row.
     if (
-        len(validated_rows) <= limit
-        and validated_rows
-        and validated_rows[-1].open_time_ms > context.actual_boundary_ms
+        actual_start_ms == context.actual_boundary_ms
+        and len(validated_rows) <= limit
+        and (not validated_rows or validated_rows[-1].open_time_ms > actual_start_ms)
     ):
         raise _fail(
             "HISTORY_SOURCE_INCOMPLETE",
@@ -1489,7 +1484,8 @@ def _build_revealed_display_projection_page(
     repository: KlinesReadRepository,
     config: ReplaySessionConfig,
     snapshot: BarDatasetSnapshot,
-    context: _NativeDisplayHistoryContext,
+    mapper: SourceBucketTimeMapper,
+    history_boundary_ms: int,
     before_ms: int,
     revealed_boundary_ms: int,
     limit: int,
@@ -1506,7 +1502,6 @@ def _build_revealed_display_projection_page(
     halt handling, and no-lookahead boundary as the current revealed window.
     """
 
-    mapper = context.mapper
     try:
         projection_boundary_ms = _display_projection_boundary_for_history_cursor(
             mapper=mapper,
@@ -1590,7 +1585,7 @@ def _build_revealed_display_projection_page(
         source_interval_ms=interval_ms,
     )
     has_older_native_history = bool(bars) and (
-        bars[0].open_time_ms > context.public_boundary_ms
+        bars[0].open_time_ms > history_boundary_ms
     )
     return _HistoryPageResult(
         tuple(bars),
@@ -2682,7 +2677,8 @@ def build_history_page(
         key: value for key, value in raw_policy.items()
         if key not in {"actual_visible_history_start_ms", "actual_replay_start_ms"}
     }
-    if history_mode == "ALL_AVAILABLE" and has_hidden_bar_start(binding):
+    capped = history_mode == "ALL_AVAILABLE" and has_hidden_bar_start(binding)
+    if capped:
         # Only the admitted warmup is guaranteed without exposing the listing date.
         history_mode = "DURATION"
         warmup_rows = snapshot.warmup_bars
@@ -2800,11 +2796,14 @@ def build_history_page(
             display_source_bucket_anchor_ms=display_source_bucket_anchor_ms,
             display_alignment_policy=display_alignment_policy,
         )
-        if history_mode == "ALL_AVAILABLE" and repository is not None
+        if repository is not None and (
+            history_mode == "ALL_AVAILABLE" or (capped and display_source_revision is not None)
+        )
         else None
     )
     if (
-        native_context is not None
+        not capped
+        and native_context is not None
         and native_context.source_revision is not None
         and native_context.public_boundary_ms > base_history_boundary_ms
     ):
@@ -2815,9 +2814,15 @@ def build_history_page(
         )
     if (
         native_context is not None
-        and native_context.public_boundary_ms <= base_history_boundary_ms
+        and (capped or native_context.public_boundary_ms <= base_history_boundary_ms)
     ):
         history_boundary_ms = native_context.public_boundary_ms
+        if capped:
+            mapper = native_context.mapper
+            first_open_ms = mapper.actual_containing_bucket_open(actual_history_start_ms)
+            if first_open_ms < actual_history_start_ms:
+                first_open_ms = mapper.actual_bucket_end(first_open_ms)
+            history_boundary_ms = max(history_boundary_ms, mapper.public_from_actual(first_open_ms))
         history_source: Mapping[str, object] = {
             "mode": "NATIVE_DISPLAY_CONTEXT",
             "display_interval": requested_display_interval,
@@ -2901,7 +2906,7 @@ def build_history_page(
         or min(before_ms, revealed_boundary_ms + 1)
         > snapshot.replay_rows[-1].close_time_ms + 1
     )
-    if history_mode == "ALL_AVAILABLE" or progressive or read_paged_archive:
+    if history_mode == "ALL_AVAILABLE" or native_context is not None or progressive or read_paged_archive:
         if repository is None:
             raise _fail(
                 "HISTORY_SOURCE_UNAVAILABLE",
@@ -2910,7 +2915,16 @@ def build_history_page(
             )
         if native_context is not None:
             use_revealed_projection = before_ms > snapshot.replay_start_ms
-            if before_ms == snapshot.replay_start_ms:
+            if capped:
+                # Map the revealed cutoff on the pinned grid before paging either side of the seam.
+                mapper = native_context.mapper
+                actual_end_ms = actual_replay_start_ms + revealed_boundary_ms + 1 - snapshot.replay_start_ms
+                before_ms = min(
+                    compute_bucket_start_ms(before_ms, mapper.interval_ms, interval=mapper.interval),
+                    mapper.public_from_actual(mapper.actual_containing_bucket_open(actual_end_ms)),
+                )
+                use_revealed_projection = before_ms > mapper.public_anchor_ms
+            elif before_ms == snapshot.replay_start_ms:
                 try:
                     projection_boundary_ms = (
                         _display_projection_boundary_for_history_cursor(
@@ -2932,7 +2946,8 @@ def build_history_page(
                     repository=repository,
                     config=history_config,
                     snapshot=snapshot,
-                    context=native_context,
+                    mapper=native_context.mapper,
+                    history_boundary_ms=history_boundary_ms,
                     before_ms=before_ms,
                     revealed_boundary_ms=revealed_boundary_ms,
                     limit=limit,
@@ -2946,6 +2961,7 @@ def build_history_page(
                     config=history_config,
                     snapshot=snapshot,
                     context=native_context,
+                    history_boundary_ms=history_boundary_ms,
                     before_ms=before_ms,
                     revealed_boundary_ms=revealed_boundary_ms,
                     limit=limit,

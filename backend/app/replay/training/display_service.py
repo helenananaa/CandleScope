@@ -335,11 +335,7 @@ class TrainingDisplayService:
         )
         if requested_interval == base_interval or (
             not require_projection_grid
-            and (
-                has_hidden_bar_start(binding)
-                or not isinstance(lookback, Mapping)
-                or lookback.get("mode") != "ALL_AVAILABLE"
-            )
+            and (not isinstance(lookback, Mapping) or lookback.get("mode") != "ALL_AVAILABLE")
         ):
             return dict(binding)
 
