@@ -61,15 +61,18 @@ def _pool_config(exchanges: list[str], *, max_ws_subscriptions: int = 64) -> Ing
     ])
 
 
-def _app_env_proxy(monkeypatch, *, process_proxies: dict | None = None, bypass: bool = False) -> None:
-    """The app's own .env sets HTTPS_PROXY; Settings leaves http_proxy empty in system mode.
+def _app_env_proxy(
+    monkeypatch, *, process_proxies: dict | None = None, bypass: bool = False, no_proxy: str | None = None,
+) -> None:
+    """The app's own .env sets HTTPS_PROXY (and ``no_proxy`` as NO_PROXY); Settings leaves http_proxy empty.
 
     ``process_proxies`` and ``bypass`` stand for the process environment and
     the OS, which this computer's own proxy settings must not decide.
     """
+    app_env = {"HTTPS_PROXY": ENV_PROXY, "NO_PROXY": no_proxy}
     monkeypatch.setattr(
         transport_module, "app_getenv",
-        lambda name, default=None: ENV_PROXY if name == "HTTPS_PROXY" else default,
+        lambda name, default=None: app_env.get(name) or default,
     )
     monkeypatch.setattr(urllib.request, "getproxies", lambda: dict(process_proxies or {}))
     monkeypatch.setattr(urllib.request, "proxy_bypass", lambda host: bypass)
@@ -564,14 +567,13 @@ def test_a_working_stream_resets_the_routes_failures_and_counts_its_traffic(monk
         pool = get_proxy_pool()
         [route] = pool.routes(config, "twelvedata")
         health = pool.health(route, "twelvedata", "ws")
-        # Three drops, each after the stream worked again.
+        # Three drops, each after prices came again.
         for drops in range(1, 4):
-            await _until(lambda: len(server.sockets) == drops and health.successes > 0)
+            await _until(lambda: len(server.sockets) == drops and listener.last() == "connected")
             server.sockets[-1].push({"event": "price", "symbol": "AAPL", "timestamp": 1_777_000_000, "price": "1"})
-            await _until(lambda: len(listener.prices) == drops)
+            await _until(lambda: len(listener.prices) == drops and health.failures == 0)
             server.sockets[-1].drop()
             await _until(lambda: health.failures == 1)
-            await _until(lambda: health.failures == 0)
         # No failure streak, so no cooldown.
         assert health.retry_at == 0
         traffic = pool.ws_traffic(ROUTE_URL)
@@ -581,6 +583,69 @@ def test_a_working_stream_resets_the_routes_failures_and_counts_its_traffic(monk
         assert pool.ws_traffic(ROUTE_URL)["disconnects_total"] == 3
 
     asyncio.run(_run())
+
+
+def test_acknowledged_subscriptions_alone_keep_the_failure_streak(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch, _Socket, _Socket, _QuietSocket)
+        config = _pool_config(["twelvedata"])
+        runtime = TwelveDataRuntime(config)
+        listener = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        await runtime.start()
+        pool = get_proxy_pool()
+        [route] = pool.routes(config, "twelvedata")
+        health = pool.health(route, "twelvedata", "ws")
+        # The route acknowledges the subscription, then drops before any price, twice.
+        for drops in (1, 2):
+            await _until(lambda: len(server.sockets) == drops and runtime.snapshot()["messages"] >= drops)
+            server.sockets[-1].drop()
+            await _until(lambda: health.failures == drops)
+        # Prices on the third connection end the streak.
+        await _until(lambda: len(server.sockets) == 3 and listener.last() == "connected")
+        server.sockets[-1].push({"event": "price", "symbol": "AAPL", "timestamp": 1_777_000_000, "price": "1"})
+        await _until(lambda: health.failures == 0)
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_a_raised_route_capacity_takes_effect_on_the_open_socket(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch)
+        config = _pool_config(["twelvedata"], max_ws_subscriptions=1)
+        runtime = TwelveDataRuntime(config)
+        listener = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        await runtime.start()
+        await _until(lambda: listener.last() == "connected")
+        # Settings raise the route to two places.
+        config.update(proxy_routes=[_route("route-a", max_ws=2)])
+        await _subscribe(runtime, "MSFT:NASDAQ", _Listener())
+        assert server.sockets[0].subscribed() == ["AAPL", "MSFT"] and len(server.sockets) == 1
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_the_apps_own_no_proxy_exempts_twelve_data(monkeypatch) -> None:
+    calls: list[object] = []
+
+    async def fake_fetch(**kwargs):
+        calls.append(kwargs["proxy"])
+        return {"symbol": "AAPL", "close": "101.5"}
+
+    async def _run() -> None:
+        # The app's .env (not the process environment) sets both the proxy and the exemption.
+        _app_env_proxy(monkeypatch, no_proxy="localhost,.twelvedata.com")
+        monkeypatch.setattr(snapshot_module, "fetch_catalog_json", fake_fetch)
+        server = _Server(monkeypatch)
+        await _dial_once(_config())
+        await fetch_twelve_data_quote(_config(), symbol="AAPL:NASDAQ", market_type="stock")
+        assert [kwargs["proxy"] for _, kwargs in server.calls] == [None]
+
+    asyncio.run(_run())
+    assert calls == [None]
 
 
 # ── One chart's session ─────────────────────────────────────
@@ -754,7 +819,8 @@ def test_quote_snapshot_tries_the_endpoints_before_a_malformed_one(monkeypatch) 
 
     _app_env_proxy(monkeypatch)
     monkeypatch.setattr(snapshot_module, "fetch_catalog_json", fake_fetch)
-    config = _config(twelve_data_http_base_urls=["https://api.twelvedata.com", "https://backup.example:port"])
+    urls = ["https://api.twelvedata.com", "https://backup.example:port", "https://[backup.example"]
+    config = _config(twelve_data_http_base_urls=urls)
 
     asyncio.run(fetch_twelve_data_quote(config, symbol="AAPL:NASDAQ", market_type="stock"))
-    assert calls == [(["https://api.twelvedata.com", "https://backup.example:port"], ENV_PROXY)]
+    assert calls == [(urls, ENV_PROXY)]

@@ -376,10 +376,12 @@ class TwelveDataRuntime:
                 if not isinstance(payload, dict):
                     self._malformed_messages += 1
                     continue
-                if lease is not None:
-                    # A working stream ends the route's failure streak.
-                    self._route_pool_call("record", lease.route, PROVIDER_ID, kind="ws")
                 event = str(payload.get("event") or "").strip().lower()
+                if lease is not None and event in ("price", "heartbeat"):
+                    # Prices, or a heartbeat answered after a while, show a
+                    # working stream: it ends the route's failure streak. A
+                    # subscription acknowledgement alone does not.
+                    self._route_pool_call("record", lease.route, PROVIDER_ID, kind="ws")
                 if event == "price":
                     self._dispatch_price(payload)
                 elif event == "subscribe-status":
@@ -585,6 +587,15 @@ class TwelveDataRuntime:
             raise no_room
         descriptors = self._lease_descriptors(symbols)
         lease = self._route_lease
+        if lease is not None:
+            # Settings may have changed the route's capacity since the lease
+            # was taken; the socket stays (same route and address).
+            current = next(
+                (route for route in routes if route.id == lease.route.id and route.url == lease.route.url),
+                None,
+            )
+            if current is not None:
+                lease.route = current
         if lease is None:
             # Disconnected (or between retries): the next connect asks one
             # route for every symbol, beside the other sessions on it. A
