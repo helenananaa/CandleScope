@@ -527,3 +527,120 @@ def test_pinned_hash_failure_has_no_store_side_effects_and_legacy_path_is_refuse
             root=root,
             registry_path=root / "runtime-registry.json",
         )
+
+
+def _directory_snapshot(directory: Path) -> dict[str, bytes | None]:
+    return {
+        path.relative_to(directory).as_posix(): (
+            path.read_bytes() if path.is_file() else None
+        )
+        for path in sorted(directory.rglob("*"))
+    }
+
+
+def test_state_changes_refuse_a_symlinked_history_directory(tmp_path: Path) -> None:
+    fixture = build_hello_platform_bundle(tmp_path / "bundle", required_permission=True)
+    root = tmp_path / "managed"
+    installer = PlatformPluginInstaller(root=root)
+    installed = installer.install(
+        fixture.bundle.path,
+        expected_sha256=fixture.bundle.sha256,
+    )
+    assert installed.state == "staged"
+    outside = tmp_path / "outside-history"
+    installer.history_directory.rename(outside)
+    installer.history_directory.symlink_to(outside, target_is_directory=True)
+    outside_before = _directory_snapshot(outside)
+    registry_before = installer.registry_path.read_bytes()
+    grants_before = installer.grant_store.path.read_bytes()
+
+    changes = {
+        "uninstall": lambda: installer.uninstall(installed.plugin_id),
+        "disable": lambda: installer.disable(installed.plugin_id),
+        "enable": lambda: installer.enable(installed.plugin_id),
+        "grant_permission": lambda: installer.grant_permission(
+            installed.plugin_id,
+            "market.bars.read",
+            scope={"symbols": ["BTCUSDT"]},
+        ),
+        "deny_permission": lambda: installer.deny_permission(
+            installed.plugin_id, "market.bars.read"
+        ),
+    }
+    for name, change in changes.items():
+        with pytest.raises(
+            PlatformInstallerError,
+            match="managed directory must not be a symbolic link: history",
+        ):
+            change()
+        assert _directory_snapshot(outside) == outside_before, name
+        assert installer.registry_path.read_bytes() == registry_before, name
+        assert installer.grant_store.path.read_bytes() == grants_before, name
+
+
+def test_uninstall_recovers_a_pending_state_transaction_before_committing(
+    tmp_path: Path,
+) -> None:
+    fixture = build_hello_platform_bundle(tmp_path / "bundle")
+    root = tmp_path / "managed"
+    installer = PlatformPluginInstaller(root=root)
+    disabled = installer.install(
+        fixture.bundle.path,
+        expected_sha256=fixture.bundle.sha256,
+    )
+    assert disabled.state == "disabled"
+    disabled_record = load_activation_registry(installer.registry_path).by_id()[
+        disabled.plugin_id
+    ]
+    grants_before = installer.grant_store.path.read_bytes()
+
+    original_replace = installer_module._replace_file
+    original_compensation = installer._compensate_state_transaction
+
+    def fail_registry_replace(source: Path, destination: Path) -> None:
+        if destination == installer.registry_path:
+            raise OSError("simulated power loss before registry replace")
+        original_replace(source, destination)
+
+    def simulate_process_loss(**_kwargs: object) -> None:
+        return None
+
+    installer_module._replace_file = fail_registry_replace
+    installer._compensate_state_transaction = simulate_process_loss  # type: ignore[method-assign]
+    try:
+        with pytest.raises(PlatformInstallerError, match="atomically write"):
+            installer.install(
+                fixture.bundle.path,
+                expected_sha256=fixture.bundle.sha256,
+                enabled=True,
+            )
+    finally:
+        installer_module._replace_file = original_replace
+        installer._compensate_state_transaction = original_compensation  # type: ignore[method-assign]
+    assert installer.state_transaction_path.is_file()
+
+    removed = installer.uninstall(disabled.plugin_id)
+
+    assert removed.previous_state == "disabled"
+    assert removed.state is None
+    assert not installer.state_transaction_path.exists()
+    assert installer.grant_store.path.read_bytes() == grants_before
+    history = installer.history_directory / disabled.plugin_id
+    compensations = [
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in (history / "compensations").glob("*.json")
+    ]
+    assert [item["outcome"] for item in compensations] == ["compensated"]
+    removals = [
+        transaction
+        for transaction in (
+            json.loads(path.read_text(encoding="utf-8"))
+            for path in (history / "activations").glob("*.json")
+        )
+        if transaction["after"] is None
+    ]
+    assert [item["before"] for item in removals] == [disabled_record.to_wire()]
+    reopened = PlatformPluginInstaller(root=root)
+    assert disabled.plugin_id not in load_activation_registry(
+        reopened.registry_path
+    ).by_id()
