@@ -137,6 +137,9 @@ class TwelveDataRuntime:
     def __init__(self, config: IngestionConfig) -> None:
         self._cfg = config
         self._api_key = twelve_data_api_key(config)
+        # The key every dial of this runtime uses, for its Retry-After: the
+        # settings may drop or replace the key while the runtime runs.
+        self._upstream_key = _runtime_key(config)
         self._subscriptions: dict[
             str,
             tuple[str, RawCallback, LifecycleCallback],
@@ -353,16 +356,18 @@ class TwelveDataRuntime:
 
     async def _run(self) -> None:
         delay = max(0.1, float(self._cfg.ws_reconnect_delay_initial))
+        # Waiting for a place on a full proxy route: the charts are already
+        # on REST, and each retry (every quarter second) tells them nothing new.
+        waiting_for_place = False
         while self._running:
             try:
                 await self._wait_for_upstream()
             except asyncio.CancelledError:
                 break
-            state = "connecting" if self._generation == 0 else "reconnecting"
-            self._notify_lifecycle(state, "Twelve Data WebSocket opening")
+            if not waiting_for_place:
+                state = "connecting" if self._generation == 0 else "reconnecting"
+                self._notify_lifecycle(state, "Twelve Data WebSocket opening")
             wait: float | None = None
-            # A 429 that does not say for how long: credits are counted per minute.
-            throttle = 0.0
             self._redial = False
             # Before anything can fail: the pause after a failure compares with it.
             self._connected_settings = _network_settings(self._cfg)
@@ -387,6 +392,7 @@ class TwelveDataRuntime:
                     max_queue=64,
                     logger=wire_logger,
                 )
+                waiting_for_place = False
                 self._connection = connection
                 if self._connection_outdated():
                     # Settings changed while dialing, when there was no socket
@@ -412,10 +418,14 @@ class TwelveDataRuntime:
                     pass  # closed on purpose: the route did nothing wrong
                 elif isinstance(exc, RateLimitDeferred):
                     # Every allowed route is at capacity or cooling down: a
-                    # wait for a place, not a failed connection.
+                    # wait for a place, not a failed connection. The stream is
+                    # unavailable until then: the charts use REST meanwhile.
                     wait = float(exc.retry_after_seconds)
-                    self._notify_lifecycle("reconnecting", _safe_error(exc, self._api_key))
+                    if not waiting_for_place:
+                        self._notify_lifecycle("unhealthy", _safe_error(exc, self._api_key))
+                    waiting_for_place = True
                 else:
+                    waiting_for_place = False
                     # Twelve Data itself answered the upgrade (a 429, a
                     # rejected key): the route got through. A 5xx counts
                     # against the route, so failover can move on.
@@ -427,10 +437,9 @@ class TwelveDataRuntime:
                     throttled = isinstance(exc, InvalidStatus) and exc.response.status_code == 429
                     if throttled:
                         asked = _retry_after(exc)
-                        if asked is None:
-                            throttle = _THROTTLE_SECONDS
-                        else:
-                            _UPSTREAM_NOT_BEFORE[_runtime_key(self._cfg)] = time.monotonic() + asked
+                        not_before = time.monotonic() + (_THROTTLE_SECONDS if asked is None else asked)
+                        key = self._upstream_key
+                        _UPSTREAM_NOT_BEFORE[key] = max(_UPSTREAM_NOT_BEFORE.get(key, 0.0), not_before)
                     # Throttled, the stream is unavailable for a while: the
                     # charts use REST meanwhile.
                     self._fail(exc, unhealthy=throttled)
@@ -453,10 +462,10 @@ class TwelveDataRuntime:
                 # no connection failed, so the backoff does not grow.
                 await self._pause(wait)
             elif self._running:
-                # A Retry-After that outlasts this pause is waited out before
+                # A 429's wait that outlasts this pause is waited out before
                 # the next dial (_wait_for_upstream).
                 pause = min(delay, float(self._cfg.ws_reconnect_delay_max))
-                await self._pause(max(pause, throttle))
+                await self._pause(pause)
                 delay = min(delay * 2, float(self._cfg.ws_reconnect_delay_max))
         self._notify_lifecycle("disconnected", "Twelve Data WebSocket stopped")
 
@@ -475,12 +484,12 @@ class TwelveDataRuntime:
             await asyncio.sleep(min(remaining, _SETTINGS_POLL_SECONDS))
 
     async def _wait_for_upstream(self) -> None:
-        """Wait out the Retry-After Twelve Data gave this API key.
+        """Wait out a 429 Twelve Data gave this API key (its Retry-After, else a minute).
 
         The wait is the key's, not the proxy's: new network settings do not
         cut it short. The charts use REST meanwhile.
         """
-        key = _runtime_key(self._cfg)
+        key = self._upstream_key
         remaining = _UPSTREAM_NOT_BEFORE.get(key, 0.0) - time.monotonic()
         if remaining <= 0:
             _UPSTREAM_NOT_BEFORE.pop(key, None)

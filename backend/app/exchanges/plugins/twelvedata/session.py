@@ -4,6 +4,7 @@ import asyncio
 import logging
 import math
 import time
+from collections import deque
 from typing import Any
 
 from app.data_engine.ingestion.config import IngestionConfig
@@ -41,6 +42,10 @@ QUOTE_RETRY_SECONDS = 1.0
 # bar has rolled over.
 QUOTE_SESSION_REREADS = 3
 QUOTE_SESSION_REREAD_SECONDS = 20.0
+# Recent streamed prices kept to rebuild a new session's range when the quote
+# describes the session before (a quote takes a second or two; prices arrive
+# a few times a second at most).
+_RECENT_TICKS = 512
 
 
 def _finite(value: Any) -> float | None:
@@ -106,6 +111,8 @@ class TwelveDataProviderSession:
         self._last_message_time = 0.0
         # The newest streamed price: (connection generation, provider time in seconds, price).
         self._latest_tick: tuple[int, float, float] | None = None
+        # Recent streamed prices: (generation, provider time in seconds, price, day volume).
+        self._recent_ticks: deque[tuple[int, float, float, float | None]] = deque(maxlen=_RECENT_TICKS)
 
     @property
     def health(self) -> SessionHealth:
@@ -211,10 +218,12 @@ class TwelveDataProviderSession:
         price = _finite(event.payload.get("price"))
         latest = self._latest_tick
         # Only a price the normalizer would take can stand in for a quote's.
-        if timestamp is not None and price is not None and price > 0 and (
-            latest is None or latest[0] != event.generation or timestamp >= latest[1]
-        ):
-            self._latest_tick = (event.generation, timestamp, price)
+        if timestamp is not None and price is not None and price > 0:
+            if latest is None or latest[0] != event.generation or timestamp >= latest[1]:
+                self._latest_tick = (event.generation, timestamp, price)
+            self._recent_ticks.append(
+                (event.generation, timestamp, price, _finite(event.payload.get("day_volume"))),
+            )
         message = RawMessage(
             payload=event.payload,
             source=DataSource.WEBSOCKET,
@@ -359,6 +368,19 @@ class TwelveDataProviderSession:
             for field in _QUOTE_SESSION_FIELDS:
                 merged.pop(field, None)
             merged[NEW_SESSION_FIELD] = True
+            # The normalizer drops the old session's range: rebuild the new
+            # session's from the prices streamed since it began.
+            boundary = bar_open + _QUOTE_BAR_SECONDS
+            streamed = [
+                entry for entry in self._recent_ticks
+                if entry[0] == generation and entry[1] >= boundary
+            ]
+            if streamed:
+                merged["high"] = max(entry[2] for entry in streamed)
+                merged["low"] = min(entry[2] for entry in streamed)
+                volumes = [entry[3] for entry in streamed if entry[3] is not None]
+                if volumes:
+                    merged["day_volume"] = max(volumes)
             previous_close = _finite(quote.get("close", quote.get("price")))
             if previous_close is not None and previous_close > 0:
                 merged["previous_close"] = previous_close
