@@ -4752,7 +4752,14 @@ class ReplaySessionActor:
         except ReplayDomainError as exc:
             if exc.code is not ReplayErrorCode.DATASET_PENDING:
                 raise
-            if virtual_time != (actual_source_cursor.last_event_time_ms or self._initial_virtual_time_ms):
+            next_close = source.next_close_time_ms() if isinstance(source, PagedBarReplaySource) else None
+            if next_close is not None:
+                if virtual_time >= next_close:
+                    raise ReplayDomainError(
+                        ReplayErrorCode.DATASET_MISMATCH,
+                        "pending checkpoint clock reached an unpublished BAR close",
+                    ) from exc
+            elif virtual_time != (actual_source_cursor.last_event_time_ms or self._initial_virtual_time_ms):
                 raise ReplayDomainError(ReplayErrorCode.DATASET_MISMATCH,
                     "pending checkpoint clock must remain at its last committed source event") from exc
             next_event = None

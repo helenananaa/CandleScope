@@ -18,7 +18,8 @@ from tests.fixtures.replay.service_fakes import replay_settings, replay_config
 @async_test
 @pytest.mark.parametrize("blind", [False, True])
 @pytest.mark.parametrize("training", [False, True])
-async def test_progressive_session_preserves_full_horizon_through_sqlite_restart(tmp_path, blind, training):
+@pytest.mark.parametrize("intra_bar", [False, True], ids=["at-close", "between-closes"])
+async def test_progressive_session_preserves_full_horizon_through_sqlite_restart(tmp_path, blind, training, intra_bar):
     history, feed_id, publish, archive, identity = fixture(tmp_path)
     first = publish(0, 2)
     history.publish(feed_id, first, START, START + 120_000)
@@ -55,8 +56,17 @@ async def test_progressive_session_preserves_full_horizon_through_sqlite_restart
         assert stepped["cursor"]["source_sequence"] == 2
         assert stepped["state"] == "PAUSED"
         assert stepped["cursor"]["at_end"] is False
+        if intra_bar:
+            advanced = await runtime.command(session_id, _command(
+                "between-closes", CommandType.ADVANCE_BY, revision=stepped["revision"], payload={"ms": 30_000},
+            ))
+            assert advanced["data"]["consumed"] == 0
+            assert advanced["cursor"]["virtual_time_ms"] == stepped["cursor"]["virtual_time_ms"] + 30_000
+        before_restart = await runtime.get_session_state(session_id)
         with pytest.raises(ReplayDomainError) as pending:
-            await runtime.command(session_id, _command("not-ready", CommandType.STEP, revision=2, payload={"count": 1}))
+            await runtime.command(session_id, _command(
+                "not-ready", CommandType.STEP, revision=before_restart["revision"], payload={"count": 1},
+            ))
         assert pending.value.code is ReplayErrorCode.DATASET_PENDING
     finally:
         await runtime.shutdown()
@@ -69,7 +79,8 @@ async def test_progressive_session_preserves_full_horizon_through_sqlite_restart
         assert restarted._progressive_session_owner("interrupted-creation") not in owners
         assert restarted._progressive_session_owner(session_id) in owners
         state = await restarted.get_session_state(session_id, include_config=True)
-        assert state["cursor"]["source_sequence"] == 2
+        assert state["cursor"] == before_restart["cursor"]
+        assert state["state_hash"] == before_restart["state_hash"]
         assert state["config"]["horizon_ms"] == 360_000
         if training:
             async with restarted._lease_handle(session_id) as handle:
