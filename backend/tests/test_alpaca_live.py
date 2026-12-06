@@ -1406,3 +1406,36 @@ def test_seed_deadline_lets_the_request_finish_for_the_rate_limiter(monkeypatch)
         await chart.session.stop()
 
     asyncio.run(_run())
+
+
+def test_sip_catch_up_leaves_queue_room_for_live_bars(monkeypatch) -> None:
+    monkeypatch.setattr(session_module, "QUEUE_SIZE", 4)
+
+    async def _run() -> None:
+        chart = _Chart(now="2025-06-02T14:50:30", sip=lambda start, end: (_sip_rows(start, end), False))
+        gate = asyncio.Event()
+        delivered: list[RawMessage] = []
+
+        async def slow(message: RawMessage) -> None:
+            await gate.wait()
+            delivered.append(message)
+
+        chart.session.on_message(slow)
+        await chart.session.start()
+        chart.runtime.connect(1)
+        await _until(lambda: len(chart.iex_reads) == 1)
+        # Two days of SIP catch-up while delivery is stalled.
+        chart.now_ms = _ms("2025-06-04T19:00:30")
+        chart.session._confirm_wakeup.set()
+        # Corrections have taken their share (one stalled in delivery, one queued).
+        await _until(lambda: chart.session._correction_room.locked() and chart.session.snapshot()["queue_size"] >= 1)
+        await asyncio.sleep(0.05)
+        # A live bar during the catch-up still fits.
+        chart.runtime.bar(_minute(_ms("2025-06-04T18:59:00"), c=42.0), _ms("2025-06-04T19:00:01"))
+        assert "raw_queue_overflows" not in chart.session.snapshot()["metrics"]["counters"]
+        gate.set()
+        await _until(lambda: any(m.source == DataSource.WEBSOCKET and m.payload["c"] == 42.0 for m in delivered),
+                     timeout=5)
+        await chart.session.stop()
+
+    asyncio.run(_run())

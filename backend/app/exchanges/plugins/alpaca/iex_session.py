@@ -201,6 +201,9 @@ class AlpacaLiveSession:
         self._on_message: MessageCallback | None = None
         self._on_health_change: HealthCallback | None = None
         self._queue: asyncio.Queue[RawMessage] = asyncio.Queue(maxsize=QUEUE_SIZE)
+        # SIP corrections wait for room in at most half the queue: a long
+        # catch-up must leave room for live bars, which cannot wait.
+        self._correction_room = asyncio.Semaphore(max(1, QUEUE_SIZE // 2))
         self._running = False
         self._delivery_task: asyncio.Task[None] | None = None
         self._lifecycle_tasks: set[asyncio.Task[None]] = set()
@@ -594,7 +597,12 @@ class AlpacaLiveSession:
             if open_ms <= settled:
                 # Waits for room: a catch-up after a long outage can hold
                 # more bars than the queue, and none may be dropped.
-                await self._queue.put(message)
+                await self._correction_room.acquire()
+                try:
+                    await self._queue.put(message)
+                except BaseException:
+                    self._correction_room.release()
+                    raise
         self._sip_cursor = sessions.next_expected_open(settled, self._interval)
         if self._confirmed_through is None or settled > self._confirmed_through:
             self._confirmed_through = settled
@@ -629,6 +637,8 @@ class AlpacaLiveSession:
                 self._metrics.inc("delivery_failures")
                 logger.warning("Alpaca bar for %s not delivered: %s", self._descriptor.key, str(exc)[:256])
             finally:
+                if message.source == DataSource.PLUGIN:
+                    self._correction_room.release()
                 self._queue.task_done()
 
     async def _set_health(self, health: SessionHealth, reason: str) -> None:
