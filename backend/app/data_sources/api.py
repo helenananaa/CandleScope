@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from typing import Any
 
 from candlescope_plugin_sdk.platform_v2 import PlatformContractError, loads_strict
@@ -64,6 +65,16 @@ async def _check(source_id: str, values: dict[str, str]) -> dict:
     raise DataSourceCredentialError("DATA_SOURCE_CHECK_UNSUPPORTED")
 
 
+async def _run_change(change: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Run an admitted save or removal in a worker thread to its end. It is
+    shielded: a cancelled request must not drop the queued job, or its turn
+    would never pass and every later change would wait for it. A failure after
+    the request is gone is still retrieved; that change simply did not happen."""
+    job = asyncio.ensure_future(asyncio.to_thread(change, *args, **kwargs))
+    job.add_done_callback(lambda done: done.cancelled() or done.exception())
+    return await asyncio.shield(job)
+
+
 @router.get("")
 async def get_status(request: Request):
     owner = await _service(request)
@@ -78,7 +89,10 @@ async def save_credential(request: Request, source_id: str, field_id: str):
         try:
             if set(payload) != {"value"}:
                 raise DataSourceCredentialError("DATA_SOURCE_REQUEST_INVALID")
-            await asyncio.to_thread(owner.save, source_id, field_id, payload["value"])
+            # The turn is taken here, as the request arrives, not when a worker
+            # thread gets to it: changes run in arrival order.
+            turn = owner.admit_change()
+            await _run_change(owner.save, source_id, field_id, payload["value"], turn=turn)
         finally:
             payload.clear()
         return owner.status()
@@ -94,7 +108,8 @@ async def remove_credential(request: Request, source_id: str, field_id: str):
     try:
         if await _body(request):
             raise DataSourceCredentialError("DATA_SOURCE_REQUEST_INVALID")
-        await asyncio.to_thread(owner.remove, source_id, field_id)
+        turn = owner.admit_change()
+        await _run_change(owner.remove, source_id, field_id, turn=turn)
         return owner.status()
     except DataSourceCredentialError as exc:
         return _failure(exc.code)

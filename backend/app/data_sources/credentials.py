@@ -15,12 +15,14 @@ the person indefinitely.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Callable
 
@@ -76,6 +78,10 @@ class DataSourceCredentials:
         self._supported = vault_supported() if platform_supported is None else platform_supported
         self._clock = clock
         self._lock = threading.Lock()
+        # Saves and removals take turns in arrival order (see _change).
+        self._turns = threading.Condition()
+        self._next_turn = 0
+        self._serving = 0
         self._vault: Any = None
         self._index: dict = {"fields": {}, "retired": []}
         self._secrets: dict[str, str] = {}
@@ -227,7 +233,11 @@ class DataSourceCredentials:
             return saved or ""
         return self._environment(field.environment)
 
-    def save(self, source_id: str, field_id: str, value: Any) -> dict:
+    def save(self, source_id: str, field_id: str, value: Any, *, turn: int | None = None) -> dict:
+        with self._change(turn):
+            return self._save(source_id, field_id, value)
+
+    def _save(self, source_id: str, field_id: str, value: Any) -> dict:
         found = credential_field(source_id, field_id)
         if found is None:
             raise DataSourceCredentialError("DATA_SOURCE_FIELD_UNKNOWN")
@@ -264,7 +274,35 @@ class DataSourceCredentials:
                 pass  # The new key is saved; the old record is retried later.
         return self.field_status(source_id, field)
 
-    def remove(self, source_id: str, field_id: str) -> None:
+    def admit_change(self) -> int:
+        """A turn for a save or removal. The API takes it as a request arrives,
+        before handing the change to a worker thread: changes then run one at a
+        time in arrival order, so one whose request timed out (the OS was asking
+        for access) is not overtaken by a later one, and status reports a change
+        as running from the moment it is admitted until it ends."""
+        with self._turns:
+            turn = self._next_turn
+            self._next_turn += 1
+            return turn
+
+    @contextlib.contextmanager
+    def _change(self, turn: int | None) -> Iterator[None]:
+        if turn is None:
+            turn = self.admit_change()
+        try:
+            with self._turns:
+                self._turns.wait_for(lambda: self._serving == turn)
+            yield
+        finally:
+            with self._turns:
+                self._serving += 1
+                self._turns.notify_all()
+
+    def remove(self, source_id: str, field_id: str, *, turn: int | None = None) -> None:
+        with self._change(turn):
+            self._remove(source_id, field_id)
+
+    def _remove(self, source_id: str, field_id: str) -> None:
         key = _key(source_id, field_id)
         # A key saved for a plugin that is no longer registered can still be removed.
         if credential_field(source_id, field_id) is None and not (
@@ -381,6 +419,8 @@ class DataSourceCredentials:
             "error": (self.index_error or self.vault_error
                       or (None if self._supported else "CREDENTIAL_VAULT_UNAVAILABLE")),
             "loaded": self.loaded,
+            # A save or removal is still running (its request may have timed out).
+            "changing": self._serving != self._next_turn,
             # Old records the OS store has not deleted yet; they are never used.
             "deletionPending": bool(self._index["retired"]),
             "sources": [{
