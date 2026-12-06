@@ -272,6 +272,14 @@ class TwelveDataProviderSession:
                     await self._on_message(message)
                 self._last_message_time = time.monotonic()
                 self._metrics.inc("events_forwarded")
+            except Exception as exc:
+                # The only worker: one refused event must not stop the rest.
+                self._metrics.inc("delivery_failures")
+                logger.warning(
+                    "Twelve Data event for %s not delivered: %s",
+                    self._descriptor.key,
+                    str(exc)[:256] or type(exc).__name__,
+                )
             finally:
                 self._queue.task_done()
 

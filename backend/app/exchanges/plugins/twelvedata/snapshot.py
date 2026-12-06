@@ -3,9 +3,21 @@ from __future__ import annotations
 from typing import Any
 
 from app.data_engine.ingestion.config import IngestionConfig
+from app.data_engine.ingestion.transport import resolve_configured_proxy
 from app.exchanges.catalog_http import fetch_catalog_json
 
 from .adapter import TwelveDataConfigurationError, twelve_data_auth_headers
+
+
+def _rest_proxy(config: IngestionConfig) -> str | None:
+    """The proxy the live session's REST reads use: in pool mode each request picks its route.
+
+    System mode resolves the app's own environment and the OS settings, which
+    Settings leaves out of ``http_proxy``.
+    """
+    if str(getattr(config, "proxy_mode", "system") or "").strip().lower() == "pool":
+        return None
+    return resolve_configured_proxy(config)
 
 
 async def fetch_twelve_data_quote(
@@ -29,7 +41,8 @@ async def fetch_twelve_data_quote(
         },
         headers=twelve_data_auth_headers(config),
         timeout_seconds=float(config.http_timeout),
-        proxy=config.http_proxy,
+        proxy=_rest_proxy(config),
+        config=config,
     )
     if not isinstance(payload, dict):
         raise ValueError("Twelve Data quote response must be an object")

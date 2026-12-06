@@ -14,6 +14,8 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 from websockets.asyncio.client import ClientConnection, connect
 
 from app.data_engine.ingestion.config import IngestionConfig
+from app.data_engine.ingestion.models import StreamDescriptor, StreamType
+from app.exchanges.rate_limits import RateLimitDeferred
 
 from .adapter import twelve_data_api_key
 
@@ -23,6 +25,12 @@ wire_logger = logging.getLogger("ingestion.twelvedata.websocket")
 # The provider requires apikey in the WebSocket URI.  Prevent verbose
 # websockets handshake logging from serialising that URI into application logs.
 wire_logger.setLevel(logging.INFO)
+
+PROVIDER_ID = "twelvedata"
+# Settings → Network Connection → Multi-route leases count symbols per
+# (exchange, market). One socket carries every market's symbols, so its lease
+# names them all under one market.
+_LEASE_MARKET = "stock"
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +96,8 @@ class TwelveDataRuntime:
         self._lock = asyncio.Lock()
         self._send_lock = asyncio.Lock()
         self._connection: ClientConnection | None = None
+        # Multi-route mode: the route lease of the current connection.
+        self._route_lease: Any = None
         self._run_task: asyncio.Task[None] | None = None
         self._running = False
         self._generation = 0
@@ -145,6 +155,10 @@ class TwelveDataRuntime:
                     raise RuntimeError(
                         f"Twelve Data WebSocket symbol limit reached ({limit})"
                     )
+                # In multi-route mode the route must have room for the new
+                # symbol before it is sent; otherwise refuse it and keep the
+                # others.
+                self._reserve_route_capacity({*self._symbol_references, provider_symbol})
                 should_send = self._connection is not None
             self._subscriptions[token] = (
                 provider_symbol,
@@ -181,6 +195,8 @@ class TwelveDataRuntime:
             if remaining <= 0:
                 self._symbol_references.pop(provider_symbol, None)
                 should_send = self._connection is not None
+                if self._route_lease is not None:
+                    self._reserve_route_capacity(set(self._symbol_references))  # a smaller set fits
             else:
                 self._symbol_references[provider_symbol] = remaining
         if should_send and provider_symbol is not None:
@@ -217,19 +233,29 @@ class TwelveDataRuntime:
         while self._running:
             state = "connecting" if self._generation == 0 else "reconnecting"
             self._notify_lifecycle(state, "Twelve Data WebSocket opening")
+            wait: float | None = None
             try:
                 uri = self._connection_uri()
+                # Without a usable route in multi-route mode this fails
+                # rather than connecting directly.
+                self._route_lease = self._acquire_route_lease()
+                proxy = (
+                    self._route_lease.route.url
+                    if self._route_lease is not None
+                    else self._proxy_setting()
+                )
                 connection = await connect(
                     uri,
                     open_timeout=float(self._cfg.ws_open_timeout),
                     close_timeout=2,
                     ping_interval=float(self._cfg.ws_ping_interval),
                     ping_timeout=float(self._cfg.ws_ping_timeout),
-                    proxy=self._proxy_setting(),
+                    proxy=proxy,
                     max_queue=64,
                     logger=wire_logger,
                 )
                 self._connection = connection
+                self._route_pool_call("mark_ws_connected", self._route_lease)
                 self._generation += 1
                 self._consecutive_failures = 0
                 delay = max(0.1, float(self._cfg.ws_reconnect_delay_initial))
@@ -243,6 +269,13 @@ class TwelveDataRuntime:
             except asyncio.CancelledError:
                 break
             except Exception as exc:
+                if isinstance(exc, RateLimitDeferred):
+                    # Every allowed route is at capacity or cooling down.
+                    wait = float(exc.retry_after_seconds)
+                elif self._route_lease is not None:
+                    self._route_pool_call(
+                        "record", self._route_lease.route, PROVIDER_ID, error=exc, kind="ws",
+                    )
                 self._consecutive_failures += 1
                 self._reconnects += 1
                 threshold = max(1, int(self._cfg.ws_consecutive_failure_threshold))
@@ -255,9 +288,16 @@ class TwelveDataRuntime:
                 self._notify_lifecycle(health, reason)
                 logger.warning("Twelve Data WebSocket reconnecting: %s", reason)
             finally:
-                await self._close_connection()
+                lease, self._route_lease = self._route_lease, None
+                try:
+                    await self._close_connection()
+                finally:
+                    if lease is not None:
+                        self._route_pool_call("mark_ws_disconnected", lease)
+                        self._route_pool_call("release_ws", lease)
             if self._running:
-                await asyncio.sleep(min(delay, float(self._cfg.ws_reconnect_delay_max)))
+                pause = min(delay, float(self._cfg.ws_reconnect_delay_max))
+                await asyncio.sleep(max(pause, wait or 0.0))
                 delay = min(delay * 2, float(self._cfg.ws_reconnect_delay_max))
         self._notify_lifecycle("disconnected", "Twelve Data WebSocket stopped")
 
@@ -408,12 +448,67 @@ class TwelveDataRuntime:
         return f"{clean}?{urlencode({'apikey': self._api_key})}"
 
     def _proxy_setting(self) -> str | bool | None:
+        # The proxy the rest of the app uses (its own .env included, which
+        # the process environment does not carry), else the library's own
+        # system-proxy detection.
+        from app.data_engine.ingestion.transport import resolve_configured_proxy
+
         mode = str(self._cfg.proxy_mode or "system").strip().lower()
-        if mode == "none":
+        proxy = resolve_configured_proxy(self._cfg)
+        if proxy:
+            return proxy
+        return None if mode in ("none", "custom") else True
+
+    @staticmethod
+    def _lease_descriptors(symbols: set[str]) -> list[StreamDescriptor]:
+        return [
+            StreamDescriptor(
+                symbol, StreamType.TICKER, exchange=PROVIDER_ID, market_type=_LEASE_MARKET,
+            )
+            for symbol in (sorted(symbols) if symbols else ["*"])
+        ]
+
+    def _acquire_route_lease(self) -> Any:
+        if str(self._cfg.proxy_mode or "").strip().lower() != "pool":
             return None
-        if mode == "custom":
-            return self._cfg.http_proxy or None
-        return True
+        from app.core.proxy_pool import get_proxy_pool
+
+        return get_proxy_pool().acquire_ws(
+            self._cfg, self._lease_descriptors(set(self._symbol_references)),
+        )
+
+    def _reserve_route_capacity(self, symbols: set[str]) -> None:
+        """Resize the current route lease to ``symbols``; raises when the route has no room."""
+        if str(self._cfg.proxy_mode or "").strip().lower() != "pool":
+            return
+        from app.core.proxy_pool import get_proxy_pool
+
+        lease = self._route_lease
+        if lease is None:
+            # Disconnected (or between retries): the next connect asks one
+            # route for every symbol, so a set no route can hold would keep
+            # the symbols already streaming offline too.
+            try:
+                routes = get_proxy_pool().routes(self._cfg, PROVIDER_ID)
+            except ValueError:
+                return  # no route at all: the connection fails closed until one is added
+            if not any(route.max_ws_subscriptions >= len(symbols) for route in routes):
+                raise RuntimeError(
+                    "the proxy route for Twelve Data has no room for another live symbol"
+                )
+            return
+        try:
+            get_proxy_pool().update_ws(lease, self._lease_descriptors(symbols))
+        except RateLimitDeferred as exc:
+            raise RuntimeError(
+                "the proxy route for Twelve Data has no room for another live symbol"
+            ) from exc
+
+    @staticmethod
+    def _route_pool_call(method: str, *args: Any, **kwargs: Any) -> None:
+        from app.core.proxy_pool import get_proxy_pool
+
+        getattr(get_proxy_pool(), method)(*args, **kwargs)
 
 
 @dataclass(slots=True)
