@@ -549,7 +549,10 @@ def test_state_changes_refuse_a_symlinked_history_directory(tmp_path: Path) -> N
     assert installed.state == "staged"
     outside = tmp_path / "outside-history"
     installer.history_directory.rename(outside)
-    installer.history_directory.symlink_to(outside, target_is_directory=True)
+    try:
+        installer.history_directory.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlink creation is unavailable to this test user")
     outside_before = _directory_snapshot(outside)
     registry_before = installer.registry_path.read_bytes()
     grants_before = installer.grant_store.path.read_bytes()
