@@ -373,7 +373,6 @@ def test_state_changes_refuse_a_symlinked_plugin_activation_history(
         expected_sha256=fixture.bundle.sha256,
     )
     assert installed.state == "staged"
-    savepoint = installer.capture_activation_state(installed.plugin_id)
     activations = installer.history_directory / installed.plugin_id / "activations"
     outside = tmp_path / "outside-activations"
     activations.rename(outside)
@@ -399,11 +398,6 @@ def test_state_changes_refuse_a_symlinked_plugin_activation_history(
             fixture.bundle.path,
             expected_sha256=fixture.bundle.sha256,
         ),
-        "restore": lambda: installer.restore_activation_state(
-            savepoint,
-            expected_activation_id=installed.activation_id,
-            expected_grant_record_sha256=installed.grant_record_sha256,
-        ),
     }
     refusal = re.escape(
         "plugin history directory must not be a symbolic link: "
@@ -420,6 +414,48 @@ def test_state_changes_refuse_a_symlinked_plugin_activation_history(
         "available": False,
         "reason": "ROLLBACK_HISTORY_INVALID",
     }
+
+
+def test_symlinked_rollback_audit_history_blocks_only_rollback(
+    tmp_path: Path,
+) -> None:
+    fixture = build_hello_platform_bundle(tmp_path / "bundle")
+    installer = PlatformPluginInstaller(root=tmp_path / "managed")
+    installed = installer.install(
+        fixture.bundle.path,
+        expected_sha256=fixture.bundle.sha256,
+        enabled=True,
+    )
+    assert installer.rollback_status(installed.plugin_id)["available"] is True
+    rollbacks = installer.history_directory / installed.plugin_id / "rollbacks"
+    assert not rollbacks.exists()
+    outside = tmp_path / "outside-rollbacks"
+    outside.mkdir()
+    _link_history_directory(rollbacks, outside)
+    registry_before = installer.registry_path.read_bytes()
+    grants_before = installer.grant_store.path.read_bytes()
+
+    assert installer.rollback_status(installed.plugin_id) == {
+        "available": False,
+        "reason": "ROLLBACK_HISTORY_INVALID",
+    }
+    with pytest.raises(
+        PlatformInstallerError,
+        match=re.escape(
+            "plugin history directory must not be a symbolic link: "
+            f"history/{installed.plugin_id}/rollbacks"
+        ),
+    ):
+        installer.rollback(installed.plugin_id)
+    assert installer.registry_path.read_bytes() == registry_before
+    assert installer.grant_store.path.read_bytes() == grants_before
+    assert not installer.state_transaction_path.exists()
+
+    # Disable writes only an activation receipt, so the linked audit directory
+    # does not stop a user from turning the plugin off.
+    disabled = installer.disable(installed.plugin_id)
+    assert disabled.state == "disabled"
+    assert list(outside.iterdir()) == []
 
 
 def test_journal_recovery_refuses_a_symlinked_compensation_history_first(

@@ -1012,12 +1012,7 @@ class PlatformPluginInstaller:
             else installation / "venv" / "bin" / "python"
         )
 
-    def _assert_root_safe(self, plugin_id: str | None = None) -> None:
-        """Refuse a linked managed root; with ``plugin_id``, its history as well.
-
-        State changes pass their plugin so a linked history directory is refused
-        before the Grant Store or registry changes, not at the first receipt write.
-        """
+    def _assert_root_safe(self) -> None:
         if self.root.exists() and self.root.is_symlink():
             raise PlatformInstallerError("v2 plugin root must not be a symbolic link")
         for managed_directory in (
@@ -1044,8 +1039,6 @@ class PlatformPluginInstaller:
             raise PlatformInstallerError(
                 "activation/grant transaction journal must be a regular file"
             )
-        if plugin_id is not None:
-            self._assert_history_safe(plugin_id)
 
     def _assert_history_safe(
         self,
@@ -1056,7 +1049,9 @@ class PlatformPluginInstaller:
 
         Receipt writes create missing parents and then a temporary file, and both
         follow links, so a linked ``history/<plugin>`` or receipt directory would
-        put receipts outside the managed root.
+        put receipts outside the managed root. State changes call this with the
+        receipt kinds they can write before the Grant Store or registry changes;
+        the path builders call it again for the one receipt they address.
         """
         # Entry points check before the registry lookup, so the id may come
         # straight from a caller; registry ids always match this pattern.
@@ -2432,7 +2427,8 @@ class PlatformPluginInstaller:
         plugin_id = bundle.manifest.plugin.id
         final_path = self._installation_path(plugin_id, bundle.installation_id)
         with _installation_lock(self.lock_path, self.lock_timeout_seconds):
-            self._assert_root_safe(plugin_id)
+            self._assert_root_safe()
+            self._assert_history_safe(plugin_id, ("activations", "compensations"))
             with security_lock(
                 self.grant_store.lock_path,
                 self.grant_store.lock_timeout_seconds,
@@ -2642,7 +2638,8 @@ class PlatformPluginInstaller:
             )
         plugin_id = snapshot.plugin_id
         with _installation_lock(self.lock_path, self.lock_timeout_seconds):
-            self._assert_root_safe(plugin_id)
+            self._assert_root_safe()
+            self._assert_history_safe(plugin_id, ("compensations",))
             with security_lock(
                 self.grant_store.lock_path,
                 self.grant_store.lock_timeout_seconds,
@@ -2773,7 +2770,8 @@ class PlatformPluginInstaller:
         trace_id: str | None = None,
     ) -> PermissionChangeResult:
         with _installation_lock(self.lock_path, self.lock_timeout_seconds):
-            self._assert_root_safe(plugin_id)
+            self._assert_root_safe()
+            self._assert_history_safe(plugin_id, ("activations",))
             registry = load_activation_registry(self.registry_path)
             current, bundle = self._current_bundle(registry, plugin_id)
             arguments: dict[str, Any] = {
@@ -2909,6 +2907,8 @@ class PlatformPluginInstaller:
                 "plugin is not present in v2 activation registry"
             )
         try:
+            # The same receipt directories rollback() refuses when linked.
+            self._assert_history_safe(plugin_id)
             path = self._history_path(plugin_id, current.activation_id)
         except PlatformInstallerBaseError:
             return {"available": False, "reason": "ROLLBACK_HISTORY_INVALID"}
@@ -2950,7 +2950,8 @@ class PlatformPluginInstaller:
 
     def _change_state(self, plugin_id: str, target_state: str) -> StateChangeResult:
         with _installation_lock(self.lock_path, self.lock_timeout_seconds):
-            self._assert_root_safe(plugin_id)
+            self._assert_root_safe()
+            self._assert_history_safe(plugin_id, ("activations",))
             registry = load_activation_registry(self.registry_path)
             current = registry.by_id().get(plugin_id)
             if current is None:
@@ -3007,7 +3008,8 @@ class PlatformPluginInstaller:
 
     def uninstall(self, plugin_id: str) -> StateChangeResult:
         with _installation_lock(self.lock_path, self.lock_timeout_seconds):
-            self._assert_root_safe(plugin_id)
+            self._assert_root_safe()
+            self._assert_history_safe(plugin_id, ("activations",))
             registry = load_activation_registry(self.registry_path)
             current = registry.by_id().get(plugin_id)
             if current is None:
@@ -3026,7 +3028,8 @@ class PlatformPluginInstaller:
 
     def rollback(self, plugin_id: str) -> RollbackResult:
         with _installation_lock(self.lock_path, self.lock_timeout_seconds):
-            self._assert_root_safe(plugin_id)
+            self._assert_root_safe()
+            self._assert_history_safe(plugin_id)
             with security_lock(
                 self.grant_store.lock_path,
                 self.grant_store.lock_timeout_seconds,
