@@ -183,6 +183,7 @@ export interface ChartDataRuntime {
   setCache(symbol: SymbolCode, interval: IntervalString, rows: KlineBar[], options?: CacheIdentityOptions): KlineBar[];
   hasCache(symbol: SymbolCode, interval: IntervalString, options?: CacheIdentityOptions): boolean;
   getCacheDiagnostics(): Record<string, unknown>;
+  isRightTruncated(interval: IntervalString): boolean;
   trimCacheEntries(victims?: GcVictim[]): Record<string, unknown>;
   mergeCacheData(symbol: SymbolCode, interval: IntervalString, rows: KlineBar[], options?: CacheIdentityOptions): KlineBar[] | undefined;
   patchCacheTick(symbol: SymbolCode, interval: IntervalString, row: KlineBar, options?: CacheIdentityOptions): KlineBar[] | undefined;
@@ -453,6 +454,10 @@ export function useChartDataRuntime({
     marketType,
     windowRegistry,
   ]);
+
+  const isRightTruncated = useCallback((intv: IntervalString) => (
+    findStore(symbol, intv)?.rightTruncated === true
+  ), [findStore, symbol]);
 
   const registerStoreResource = useCallback((
     key: string,
@@ -1724,5 +1729,6 @@ export function useChartDataRuntime({
     getCache,
     hasCache,
     getCacheDiagnostics,
+    isRightTruncated,
   };
 }

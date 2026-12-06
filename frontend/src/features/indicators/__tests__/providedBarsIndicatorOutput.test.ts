@@ -35,6 +35,22 @@ test("canonical calculation prefix never creates chart times outside the cell's 
   assert.deepEqual({ indicators, output }, original, "render cropping must preserve calculation checkpoints");
 });
 
+test("fill colors only include revealed bars from the cell's source window", () => {
+  const colorData = [
+    { time: 10, color: "#ff0000" },
+    { time: 20, color: "#00ff00" },
+    { time: 30, color: "#ff0000" },
+    { time: 40, color: "#0000ff" },
+    { time: 60, color: "#ff0000" },
+  ];
+  const input = { activeIndicators: indicators, outputState: { ...output, fills: [{ id: "f", colorData }] },
+    visibleThroughSeconds: 40 };
+  const clipped = clampProvidedBarsIndicatorOutput({ ...input, outputBarTimes: [20, 40, 60] });
+  assert.deepEqual(clipped.outputState.fills[0]?.colorData, [colorData[1], colorData[3]]);
+  const cursorOnly = clampProvidedBarsIndicatorOutput(input);
+  assert.deepEqual(cursorOnly.outputState.fills[0]?.colorData, colorData.slice(0, -1));
+});
+
 test("prepend, left trim and seek only change the projection, never a shared recursive result", () => {
   const project = (outputBarTimes: number[], boundary = 60) => clampProvidedBarsIndicatorOutput({
     activeIndicators: indicators, outputState: output, visibleThroughSeconds: boundary, outputBarTimes,

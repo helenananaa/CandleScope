@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DesktopControlService, windowsSystemTool } from "./control-service.mjs";
+import { ControlCaptureGuard } from "./control-capture-guard.mjs";
 import { DESKTOP_IPC } from "./ipc-contract.mjs";
 
 test("Windows credential tools come from System32, never from PATH", () => {
@@ -146,6 +147,28 @@ test("native capture bounds image size and returns PNG without renderer executio
   f.window.getContentBounds = () => ({ width: 10000, height: 10000 });
   await assert.rejects(f.service.call("chart.capture", { windowId: "main-window" }), { code: "CAPTURE_LIMIT" });
   assert.equal(captured, 1); await f.service.close();
+});
+test("capture is refused while the window shows AI MCP connection details, also when they appear mid-capture", async () => {
+  const captureGuard = new ControlCaptureGuard();
+  const f = fixture({ edit: false, captureGuard });
+  let captured = 0; let duringCapture = () => {};
+  f.contents.capturePage = async () => { captured++; duringCapture(); return { getSize: () => ({ width: 1280, height: 720 }),
+    resize: () => ({ toPNG: () => Buffer.from("png") }) }; };
+  const capture = () => f.service.call("chart.capture", { windowId: "main-window" });
+  captureGuard.report("main-window", true);
+  await assert.rejects(capture(), { code: "CAPTURE_BLOCKED_SETTINGS" });
+  assert.equal(captured, 0);
+  captureGuard.report("main-window", false);
+  assert.equal((await capture()).data, Buffer.from("png").toString("base64"));
+  // Shown and hidden again while the frame was being taken: that frame may hold the token.
+  duringCapture = () => { captureGuard.report("main-window", true); captureGuard.report("main-window", false); };
+  await assert.rejects(capture(), { code: "CAPTURE_BLOCKED_SETTINGS" });
+  duringCapture = () => {};
+  captureGuard.report("other-window", true);
+  assert.equal((await capture()).mimeType, "image/png");
+  assert.equal(captured, 3);
+  assert.throws(() => captureGuard.report("main-window", "shown"), TypeError);
+  await f.service.close();
 });
 test("local HTTP requires a private credential, exact host, no browser origin and bounded requests", async (t) => {
   const f = fixture();

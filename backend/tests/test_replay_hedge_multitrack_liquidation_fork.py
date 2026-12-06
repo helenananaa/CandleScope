@@ -17,6 +17,117 @@ from tests.test_replay_v2_training_phase6 import _risk_service, _sandbox_request
 pytestmark = pytest.mark.anyio
 
 
+@pytest.fixture
+async def two_track_cross(tmp_path, position_mode):
+    service = await _risk_service(
+        tmp_path / "cross.db", symbols=("BTCUSDT", "ETHUSDT"),
+    )
+    try:
+        mode = ReplayV2CommandType
+        hedge = position_mode == "HEDGE"
+        request = _sandbox_request(await _request(service), initial_equity="100")
+        if hedge:
+            request = await prepare_hedge_request(
+                service, replace(request, market_type="futures"),
+                root=tmp_path, prefix="cross", required_symbols=["BTCUSDT", "ETHUSDT"],
+                mark_prices=["104", "50"] + ["50"] * 11, book_mode="OFF",
+            )
+            await import_hedge_track_public_inputs(
+                service, request, root=tmp_path, prefix="cross", symbol="ETHUSDT",
+                mark_prices=["104"] * 13, include_book=False,
+            )
+        created = await service.training.create_run(request)
+        run = created["run"]["run_id"]
+        session = created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run, selected_session_id=session, command_id="acquire")
+
+        async def send(cid, kind, payload):
+            nonlocal session
+            result = await _send(
+                service, run_id=run, session_id=session, command_id=cid,
+                command_type=kind, payload=payload,
+            )
+            if kind is mode.SELECT_TRACK:
+                session = result["session_id"]
+            return result
+
+        await send("add-eth", mode.ADD_TRACK, {
+            "exchange": "binance", "market_type": request.market_type,
+            "symbol": "ETHUSDT", "settlement_asset": "USDT", "subscription_tier": "FULL",
+        })
+        yield service, run, send
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+@pytest.mark.parametrize("position_mode", ["ONE_WAY", "HEDGE"])
+async def test_cross_liquidation_completes_with_a_flat_warm_leg(two_track_cross, position_mode):
+    service, run, send = two_track_cross
+    mode = ReplayV2CommandType
+    leg = {"position_side": "LONG"} if position_mode == "HEDGE" else {}
+
+    await send("select-eth", mode.SELECT_TRACK,
+               {"track_id": "track-2", "expected_viewer_revision": 0})
+    await send("open-eth", mode.EXECUTE_POSITION_INTENT, {
+        "intent": "OPEN", "side": "BUY", "quantity": "1", "leverage": "3", **leg,
+    })
+    await send("close-eth", mode.CLOSE_POSITION, {"quantity": None, **leg})
+    await send("select-btc", mode.SELECT_TRACK,
+               {"track_id": "track-1", "expected_viewer_revision": 1})
+    await send("warm-eth", mode.SET_SUBSCRIPTION_TIER,
+               {"track_id": "track-2", "subscription_tier": "WARM"})
+    await send("open-btc", mode.EXECUTE_POSITION_INTENT, {
+        "intent": "OPEN", "side": "BUY", "quantity": "2.5", "leverage": "3", **leg,
+    })
+    assert (await service.training.get_market_tracks(run))["tracks"][1]["subscription_tier"] == "WARM"
+
+    await send("crash-btc", mode.STEP_BASE, {"count": 2})
+    after_crash = await service.training.get_market_tracks(run)
+    portfolio = after_crash["portfolio"]
+    case, = portfolio["liquidations"]
+    assert case["state"] in {"COMPLETED", "BANKRUPT"}
+    assert {leg["track_id"] for leg in case["legs"]} == {"track-1"}
+    assert portfolio["positions"] == []
+    await _assert_risk_equity(service, run, portfolio)
+    await send("after-liquidation", mode.STEP_BASE, {"count": 1})
+    advanced = await service.training.get_market_tracks(run)
+    assert advanced["tracks"][0]["cursor"]["source_sequence"] > (
+        after_crash["tracks"][0]["cursor"]["source_sequence"]
+    )
+
+
+@pytest.mark.parametrize("position_mode", ["ONE_WAY", "HEDGE"])
+async def test_cross_liquidation_cancels_opening_order_on_flat_track(two_track_cross, position_mode):
+    service, run, send = two_track_cross
+    mode = ReplayV2CommandType
+    hedge = position_mode == "HEDGE"
+    await send("open-btc", mode.EXECUTE_POSITION_INTENT, {
+        "intent": "OPEN", "side": "BUY", "quantity": "1.5", "leverage": "3",
+        **({"position_side": "LONG"} if hedge else {}),
+    })
+    selected = await send("select-eth", mode.SELECT_TRACK,
+                          {"track_id": "track-2", "expected_viewer_revision": 0})
+    secondary = selected["session_id"]
+    order = (await send("rest-eth", mode.PLACE_ORDER, {
+        "client_order_id": "rest-eth", "side": "SELL", "order_type": "LIMIT",
+        "quantity": "0.65", "limit_price": "120", "stop_price": None, "reduce_only": False,
+        **({"position_side": "SHORT"} if hedge else {}),
+    }))["data"]["orders"][0]
+    assert order["status"] == "OPEN"
+    await send("select-btc", mode.SELECT_TRACK,
+               {"track_id": "track-1", "expected_viewer_revision": 1})
+
+    await send("crash-btc", mode.STEP_BASE, {"count": 2})
+    portfolio = (await service.training.get_market_tracks(run))["portfolio"]
+    case, = portfolio["liquidation_recoveries"]
+    assert case["state"] == "RECOVERED_AFTER_CANCEL"
+    assert {leg["track_id"] for leg in case["legs"]} == {"track-1"}
+    assert {item["track_id"] for item in portfolio["positions"]} == {"track-1"}
+    orders = (await service.get_session(secondary))["snapshot"]["components"]["orders"]
+    canceled, = [item for item in orders if item["order_id"] == order["order_id"]]
+    assert canceled["status"] == "CANCELED"
+
+
 async def _assert_risk_equity(service, run_id, portfolio):
     from app.replay.training.persistence.liquidation import liquidation_risk_state
     equity = await service.training.hedge_inputs.store.run_extension_read(

@@ -618,3 +618,20 @@ def test_package_reparse_metadata_is_refused_before_any_read(tmp_path, monkeypat
     monkeypatch.setattr(Path, "lstat", reparse)
     with pytest.raises(PackageError, match="regular file"):
         verify_package(source)
+
+
+def test_damaged_compressed_member_is_a_package_error(tmp_path):
+    path = package(tmp_path)
+    with zipfile.ZipFile(path) as source:
+        members = {name: source.read(name) for name in source.namelist()}
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, data in members.items():
+            archive.writestr(zipfile.ZipInfo(name), data, zipfile.ZIP_DEFLATED)
+    with zipfile.ZipFile(path) as archive:
+        info = archive.getinfo("backend.py")
+    data = bytearray(path.read_bytes())
+    start = info.header_offset + 30 + len(info.filename)
+    data[start : start + 4] = b"\xff" * 4
+    path.write_bytes(data)
+    with pytest.raises(PackageError):
+        verify_package(path)

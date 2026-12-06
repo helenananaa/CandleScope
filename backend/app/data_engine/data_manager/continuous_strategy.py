@@ -5,13 +5,17 @@ import asyncio
 from collections.abc import Mapping
 from functools import partial
 import json
+import logging
 import time
 
+from app.backtest.continuous_waits import waiting_code
 from app.backtest.errors import BacktestError
+from app.backtest.strategy.protocol import StrategyProviderError
 from app.core import config
 from app.core.async_cleanup import finish_cleanup
-from app.core.bounded_executor import BoundedExecutor
+from app.core.bounded_executor import BoundedExecutor,ExecutorBusyError
 
+logger=logging.getLogger(__name__)
 SCHEMA="candlescope.continuous-strategy-events/1"
 DATABASE_NAME="continuous-strategy.sqlite3"
 MAX_REQUESTS=8
@@ -67,6 +71,7 @@ class ContinuousStrategyAccess:
         self.pending=set()
         self.operations=set()
         self.initial_waiters=set()
+        self.creating=[]
         self.ensures={}
         self.subscriptions=set()
 
@@ -156,7 +161,11 @@ class ContinuousStrategyAccess:
     async def create(self,key,**kwargs):
         controller=self.controller()
         if not hasattr(controller,"create"):raise BacktestError("CONTINUOUS_NOT_READY","Continuous creation controller is unavailable")
-        row=await self._command(controller.create,key,**kwargs)
+        async def apply():
+            self.creating.append(key)
+            try:return await controller.create(key,**kwargs)
+            finally:self.creating.remove(key)
+        row=await self._command(apply)
         return {field:row[field] for field in CREATION_FIELDS}
 
     async def control(self,key,action,*,expected=None,**kwargs):
@@ -175,7 +184,13 @@ class ContinuousStrategyAccess:
                 if expected!=identity:raise BacktestError("CONTINUOUS_COMMIT_CONFLICT","Account changed before control admission")
             elif expected is not None:
                 raise BacktestError("CONTINUOUS_INPUT_INVALID","Preparation has no committed account identity")
-            row=await controller.control(key,action,expected=expected,**kwargs)
+            try:row=await controller.control(key,action,expected=expected,**kwargs)
+            except (BacktestError,StrategyProviderError,ExecutorBusyError):raise
+            except Exception as failure:
+                if action not in {"resume","retry"}:raise
+                # Its market stream or model could not start; the run keeps its phase and saved account.
+                logger.warning("Forward run %s did not start",key,exc_info=True)
+                raise BacktestError("CONTINUOUS_START_FAILED",str(failure)[:256]) from failure
             run=await self.work(controller.store.summary,row["run_id"]) if row["phase"]=="COMMITTED" else None
             return {"creation":{field:row[field] for field in CREATION_FIELDS},"run":run}
         return await self._command(apply)
@@ -273,7 +288,13 @@ class ContinuousStrategyAccess:
 
     async def request(self,key):
         async def read():
-            row=await self.work(self.controller().store.creations.summary,key)
+            # Before its reservation a running create is not in the journal yet.
+            creating=key in self.creating
+            try:row=await self.work(self.controller().store.creations.summary,key)
+            except BacktestError as failure:
+                if creating and failure.code=="CONTINUOUS_CREATION_NOT_FOUND":
+                    raise BacktestError("CONTINUOUS_NOT_READY","Creation is still starting") from None
+                raise
             return {field:row[field] for field in CREATION_FIELDS}
         return await self._command(read)
 
@@ -396,7 +417,9 @@ class ContinuousStrategySubscription:
         if self.cursor is None and creation is not None:
             head=await self.access._read_result(self.run_id)
             if (head["run"]["event_time_ms"]<creation["cutoff_ms"]
-                    and head["run"]["phase"] in {"PAUSED","CATCHING_UP","LIVE"}):
+                    and head["run"]["phase"] in {"PAUSED","CATCHING_UP","LIVE"}
+                    # A waiting run publishes its reason instead of looking like one that initializes.
+                    and waiting_code(head["run"]) is None):
                 if head["identity"]==self.last_initializing:return None
                 self.last_initializing=dict(head["identity"])
                 return {"schema":SCHEMA,"type":"initializing","profile":profile,"terminal":False,

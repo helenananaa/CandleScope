@@ -72,6 +72,15 @@ def test_book_assisted_market_uses_visible_touch_not_queue() -> None:
     assert "queue-exact" in " ".join(report["not_suitable_for"])
 
 
+def test_book_stop_remembers_trigger_when_an_earlier_order_uses_all_print_capacity():
+    events = (_book(1, 1000, snapshot=True), _trade(2, 1100),
+              _trade(3, 1200, "110"), _trade(4, 1300, "90"))
+    orders = [{"side": "BUY", "type": "MARKET", "qty": "1"},
+              {"side": "BUY", "type": "STOP", "qty": "1", "stop_price": "105"}]
+    result = BookAssistedKernel().run(events, lambda _, event: orders if event.sequence == 2 else [])
+    assert [(fill["sequence"], fill["order_id"]) for fill in result.fills] == [(3, "ord-1"), (4, "ord-2")]
+
+
 def test_book_assisted_limit_uses_opposite_touch() -> None:
     events = (
         _book(1, 1000, snapshot=True),

@@ -4,6 +4,7 @@ export const parseUtcReplayStartInput = parseUtcDateTimeInput;
 import { t } from "../../i18n/index.js";
 import type { ReplayCapabilities, ReplayCatalog, ReplayCatalogEntry } from "./replayTypes.js";
 import { capabilityRoleContract, HEDGE_PUBLIC_HISTORY } from "../exchange-support/capabilityRoles.js";
+import { isDerivativeMarketType } from "../exchange-support/exchangeSupportModel.js";
 import type { ExchangeCapabilityPayload } from "../../services/apiPayloadParsers.js";
 import type {
   ReplayLaunchContext,
@@ -58,6 +59,8 @@ export interface TrainingRunDraft {
   readonly forwardCacheMs: number;
   readonly initialEquity: string;
   readonly maxLeverage: string;
+  /** The user set maxLeverage; a market switch then keeps it. */
+  readonly maxLeverageEdited: boolean;
   readonly makerFeeBps: string;
   readonly takerFeeBps: string;
   readonly marketSlippageBps: string;
@@ -101,6 +104,46 @@ export function getPhase6Boundaries(): TrainingHubUnsupportedCapabilities {
   };
 }
 
+/**
+ * Default max leverage for a new training run on `marketType`.
+ *
+ * Every replay market uses the same linear margin account, so a spot or stock
+ * run can be given leverage on purpose. Markets that are not derivatives
+ * (spot, stock, ETF, index, forex, commodity) start at 1x so a buy is fully
+ * funded unless the user chooses otherwise; derivatives start at 3x.
+ */
+export function defaultTrainingMaxLeverage(marketType: string): string {
+  return isDerivativeMarketType(marketType) ? "3" : "1";
+}
+
+/**
+ * A max leverage the user never set is the market's default. The one exception
+ * is a restored draft that keeps the leverage of a saved, still-pending
+ * automatic submission (see `readHubDraft`); an edit or a finished submission
+ * ends it.
+ */
+export function withUntouchedLeverageDefault(draft: TrainingRunDraft): TrainingRunDraft {
+  if (draft.maxLeverageEdited) return draft;
+  const maxLeverage = defaultTrainingMaxLeverage(draft.marketType);
+  return draft.maxLeverage === maxLeverage ? draft : { ...draft, maxLeverage };
+}
+
+/**
+ * Apply a setup patch. A max leverage in the patch counts as the user's
+ * choice. Otherwise a max leverage the user never set follows the market's
+ * default, so it moves when the market type changes.
+ */
+export function patchTrainingRunDraft(
+  draft: TrainingRunDraft,
+  patch: Partial<TrainingRunDraft>,
+): TrainingRunDraft {
+  const next = { ...draft, ...patch };
+  if (patch.maxLeverage !== undefined) {
+    return { ...next, maxLeverageEdited: patch.maxLeverageEdited ?? true };
+  }
+  return withUntouchedLeverageDefault(next);
+}
+
 /** Which catalog entries a new draft should prefer, from the venues' declared roles. */
 export type ReplayEntryPreference = (entry: ReplayCatalogEntry) => boolean;
 
@@ -142,13 +185,14 @@ export function createTrainingRunDraft(
     : Math.floor(
         (Date.now() - (catalog?.horizon_ms ?? 86_400_000)) / 60_000,
       ) * 60_000;
+  const marketType = launchContext?.market_type ?? entry?.identity.market_type ?? "futures";
   return {
     name: t("replay.hub.defaultName"),
     sourceKind: "BAR",
     startMode: "MANUAL",
     randomScope: "RANGE",
     exchange: launchContext?.exchange ?? entry?.identity.exchange ?? "binance",
-    marketType: launchContext?.market_type ?? entry?.identity.market_type ?? "futures",
+    marketType,
     symbol,
     settlementAsset: symbol.endsWith("USDT") ? "USDT" : "USDT",
     baseInterval,
@@ -161,7 +205,8 @@ export function createTrainingRunDraft(
     visibleHistoryLookbackMs: null,
     forwardCacheMs: catalog?.horizon_ms ?? 86_400_000,
     initialEquity: "10000",
-    maxLeverage: "3",
+    maxLeverage: defaultTrainingMaxLeverage(marketType),
+    maxLeverageEdited: false,
     makerFeeBps: "2",
     takerFeeBps: "5",
     marketSlippageBps: "1",

@@ -7,6 +7,7 @@ import json
 import shutil
 import socket
 import uuid
+import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -782,6 +783,94 @@ def activate(ctx):
         assert (
             runtime.store.private_directory(package.manifest.id) / "private-note.txt"
         ).read_text() == "keep-private"
+
+
+@pytest.mark.anyio
+async def test_startup_removes_code_left_by_killed_backends(tmp_path, monkeypatch):
+    store = PackageStore(tmp_path / "store")
+    installed = install(
+        store, bundle(tmp_path, assets={"backend.py": BACKEND, "lib/a/x.txt": "x"})
+    )
+    # A killed backend never releases its tree.
+    killed = [store.materialize(installed.sha256)[0] for _ in range(5)]
+    (killed[0] / "user-note.txt").write_text("keep")
+    (killed[1] / "backend.py").write_text("edited by the user")
+    (killed[3] / "manifest.json").unlink()  # killed before the tree was complete
+    older = killed[4].rename(store.root / "runs" / uuid.uuid4().hex)  # older naming
+    monkeypatch.setattr("app.plugin_lifecycle.store.MAX_RETAINED_PACKAGE_BYTES", 1)
+    with pytest.raises(LifecycleError, match="budget exhausted"):
+        store.materialize(installed.sha256)
+    monkeypatch.undo()
+
+    runtime = UnifiedRuntime(SimpleNamespace(state=SimpleNamespace(log=[])), store)
+    try:
+        await runtime.prepare_startup()
+        assert not any(tree.exists() for tree in (killed[2], killed[3], older))
+        assert [p.name for p in killed[0].rglob("*")] == ["user-note.txt"]
+        assert [p.name for p in killed[1].rglob("*")] == ["backend.py"]
+        await runtime.start()
+        live = runtime.packages[installed.manifest.id]["root"]
+        # Its own running code survives another preparation.
+        await runtime.prepare_startup()
+        assert (live / "backend.py").read_text() == BACKEND
+    finally:
+        await runtime.stop()
+
+
+def test_startup_cleanup_keeps_what_is_not_the_package(tmp_path):
+    store = PackageStore(tmp_path / "store")
+    old = install(store, bundle(tmp_path, plugin_id="example.old"))
+    damaged = install(store, bundle(tmp_path, plugin_id="example.damaged"))
+    builds = [
+        install(
+            store,
+            bundle(
+                tmp_path,
+                plugin_id="example.build",
+                assets={"backend.py": BACKEND, name: "same text"},
+            ),
+        )
+        for name in ("one.txt", "two.txt")
+    ]
+    runs = store.root / "runs"
+    clean, broken, mixed = (
+        store.materialize(item.sha256)[0] for item in (old, damaged, builds[0])
+    )
+    # Another build with the same manifest ships this file; this build does not.
+    (mixed / "two.txt").write_text("same text")
+    # Older trees carry no digest: the build that is complete in the tree owns it.
+    older, ambiguous = (
+        store.materialize(builds[1].sha256)[0].rename(runs / uuid.uuid4().hex)
+        for _ in range(2)
+    )
+    (ambiguous / "two.txt").unlink()
+    # The same files in another archive do not make that build ambiguous.
+    repacked = tmp_path / "repacked.cspkg"
+    with zipfile.ZipFile(store._archive(builds[1].sha256)) as source:
+        with zipfile.ZipFile(repacked, "w") as target:
+            for name in reversed(source.namelist()):
+                target.writestr(zipfile.ZipInfo(name), source.read(name))
+    assert store.stage(repacked).sha256 != builds[1].sha256
+    for item in (old, damaged):
+        store.uninstall(
+            item.manifest.id, expected_revision=store.snapshot()["revision"]
+        )
+    store._archive(damaged.sha256).write_bytes(b"damaged")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "backend.py").write_text(BACKEND)
+    link = runs / uuid.uuid4().hex
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are unavailable")
+
+    store.remove_interrupted_runs(store.run_trees())
+    assert not clean.exists()
+    assert (broken / "backend.py").exists()
+    assert [p.name for p in mixed.rglob("*")] == ["two.txt"]
+    assert not older.exists() and (ambiguous / "backend.py").exists()
+    assert link.is_symlink() and (outside / "backend.py").exists()
 
 
 @pytest.mark.anyio

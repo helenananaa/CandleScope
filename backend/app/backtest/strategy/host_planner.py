@@ -273,6 +273,11 @@ class HostOrderPlanner:
                     intent=intent,
                 )
                 continue
+            # Before risk counts it: an order below the board's minimum never reaches the market.
+            quantity_reason = context.quantity_reason(side, qty) if context.quantity_reason is not None else None
+            if quantity_reason is not None:
+                self._reject(context, "ORDER_REJECTED_RULES", quantity_reason, intent=intent)
+                continue
             order_type = str(intent.get("type") or "MARKET").upper()
             intent["side"] = side
             intent["type"] = order_type

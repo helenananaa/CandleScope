@@ -107,6 +107,93 @@ def test_pending_orders_share_cash_and_oco_siblings_do_not_double_reserve(kind):
 
 
 @pytest.mark.parametrize("kind", ["bar", "trade"])
+@pytest.mark.parametrize("exit_price", ["90", "110"])
+def test_spot_bracket_can_be_submitted_with_its_entry(kind, exit_price):
+    from app.backtest.external_orders import ExternalOrders
+
+    engine = kernel(kind)
+    orders = ExternalOrders(engine, fidelity="BAR_APPROX" if kind == "bar" else "TRADE_TAPE")
+    bracket = [
+        {"action": "entry", "id": "L", "direction": "long", "qty": "2"},
+        {"action": "exit", "id": "bracket", "from_entry": "L", "stop": "90", "limit": "110"},
+    ]
+    engine.run((event(kind, 1), event(kind, 2), event(kind, 3, exit_price)),
+               lambda _, e: orders.translate(bracket, e.sequence) if e.sequence == 1 else [])
+    assert not engine.rejected
+    assert [(fill.side, fill.qty, fill.price) for fill in engine.fills] == [
+        ("BUY", D(2), D(100)), ("SELL", D(2), D(exit_price)),
+    ]
+    assert engine.account.position_qty == 0
+    assert not any(order.status in {"OPEN", "PARTIAL"} for order in engine.orders)
+
+
+@pytest.mark.parametrize("kind", ["bar", "trade"])
+@pytest.mark.parametrize("outcome", ["unfilled", "cancelled", "rejected", "partial"])
+def test_spot_bracket_does_not_sell_another_entry(kind, outcome):
+    from app.backtest.external_orders import ExternalOrders
+
+    engine = kernel(kind)
+    orders = ExternalOrders(engine, fidelity="BAR_APPROX" if kind == "bar" else "TRADE_TAPE")
+    orders.configure(2)
+    entry = {"action": "entry", "id": "L", "direction": "long", "qty": "2"}
+    if outcome == "rejected":
+        entry["qty"] = "8"
+    elif outcome != "partial":
+        entry["limit"] = "80"
+    second = [{"action": "entry", "id": "other", "direction": "long", "qty": "1"}]
+    if outcome in {"cancelled", "partial"}:
+        second.insert(0, {"action": "cancel", "id": "L"})
+    plans = {1: [entry, {"action": "exit", "id": "bracket", "from_entry": "L", "stop": "90", "limit": "110"}],
+             2: second}
+    engine.run((event(kind, 1),
+                event(kind, 2, "150" if outcome == "rejected" else "100",
+                      volume="1" if outcome == "partial" else "10"),
+                event(kind, 3), event(kind, 4, "120")),
+               lambda _, e: orders.translate(plans.get(e.sequence, []), e.sequence))
+    assert [row["reason"] for row in engine.rejected] == (["SPOT_INSUFFICIENT_CASH"] if outcome == "rejected" else [])
+    assert len([binding for binding in orders.bindings.values() if binding == ("bracket", "exit")]) == 2
+    assert orders.owned("other") == engine.account.position_qty == 1
+    assert [fill.qty for fill in engine.fills if fill.side == "SELL"] == ([D(1)] if outcome == "partial" else [])
+    assert sum(order.status == "OPEN" for order in engine.orders) == (3 if outcome == "unfilled" else 0)
+
+
+@pytest.mark.parametrize("kind", ["bar", "trade"])
+def test_pending_spot_buy_does_not_cover_a_plain_sell_or_fill_an_empty_stop(kind):
+    engine = kernel(kind)
+    intents = [order(type="LIMIT", limit_price="80"),
+               order(side="SELL"),
+               order(side="SELL", type="STOP", stop_price="90", reduce_only=True)]
+    engine.run((event(kind, 1), event(kind, 2, "90")), lambda _, e: intents if e.sequence == 1 else [])
+    assert [row["reason"] for row in engine.rejected] == ["SPOT_INSUFFICIENT_BASE"]
+    assert engine.orders[1].status == "CANCELLED"
+    assert not engine.fills
+
+
+@pytest.mark.parametrize("kind", ["bar", "trade"])
+@pytest.mark.parametrize("outcome", ["cancelled", "rejected", "staged_cancel"])
+def test_reusing_a_spot_entry_id_does_not_revive_its_old_bracket(kind, outcome):
+    from app.backtest.external_orders import ExternalOrders
+
+    engine = kernel(kind)
+    orders = ExternalOrders(engine, fidelity="BAR_APPROX" if kind == "bar" else "TRADE_TAPE")
+    orders.configure(2)
+    entry = {"action": "entry", "id": "L", "direction": "long", "qty": "1"}
+    first = {**entry, "qty": "8"} if outcome == "rejected" else {**entry, "limit": "80"}
+    bracket = [first, {"action": "exit", "id": "bracket", "from_entry": "L", "stop": "90", "limit": "110"}]
+    cancel_replace = [{"action": "cancel", "id": "L"}, entry]
+    if outcome == "staged_cancel":
+        plans = {1: [{**entry, "id": "other"}], 2: bracket + cancel_replace}
+    else:
+        plans = {1: bracket, 2: cancel_replace if outcome == "cancelled" else [entry]}
+    engine.run((event(kind, 1), event(kind, 2, "150" if outcome == "rejected" else "100"),
+                event(kind, 3), event(kind, 4, "120")),
+               lambda _, e: orders.translate(plans.get(e.sequence, []), e.sequence))
+    held = 2 if outcome == "staged_cancel" else 1
+    assert [fill.side for fill in engine.fills] == ["BUY"] * held
+    assert engine.account.position_qty == held
+
+
+@pytest.mark.parametrize("kind", ["bar", "trade"])
 def test_price_gap_rejection_does_not_spend_cash_fees_or_market_capacity(kind):
     engine = kernel(kind)
     engine.run((event(kind, 1), event(kind, 2, "150")),

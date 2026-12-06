@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from app.backtest.strategy.protocol import StrategyProviderError, canonical_hash
+from app.core.committed_updates import committed_updates_for
 
 from .journal_schema import SCHEMA as JOURNAL_SCHEMA
 
@@ -50,6 +51,8 @@ class ExternalConnectionRepository:
         self.max_record_bytes = max_record_bytes
         self._connection: sqlite3.Connection | None = None
         self._lock = threading.RLock()
+        # Wakes what waits for a connection's model program; the database stays authoritative.
+        self.updates = committed_updates_for(self.path, "external-connections")
 
     def open(self) -> None:
         with self._lock:
@@ -194,9 +197,11 @@ class ExternalConnectionRepository:
                    WHERE connection_id = ?""",
                 (client_id, generation, deadline, connection_id),
             )
-            return {"connection_id": connection_id, "client_id": client_id,
-                    "client_generation": generation, "lease_deadline_ms": deadline,
-                    "scope": json.loads(row["scope_json"])}
+            connected = {"connection_id": connection_id, "client_id": client_id,
+                         "client_generation": generation, "lease_deadline_ms": deadline,
+                         "scope": json.loads(row["scope_json"])}
+        self.updates.notify(connection_id)
+        return connected
 
     def touch(self, connection_id: str, *, token: str, client_id: str,
               client_generation: int, now_ms: int) -> None:

@@ -838,6 +838,99 @@ async def test_existing_archive_is_reused_without_live_query_or_download(tmp_pat
 
 
 @async_test
+@pytest.mark.parametrize(("archived", "start", "end", "retained"), [
+    ([(0, 1, 2)], 1, 4, (0,)),
+    ([(1, 2, 3)], 0, 3, (0,)),
+    ([(0, 2), (3, 4, 5)], 0, 5, (1,)),
+    ([(0, 1, 2), (5, 6, 7)], 1, 7, (0, 1)),
+    ([(0, 2, 4)], 1, 4, None),
+    ([(0, 2)], 1, 4, None),
+], ids=["left-overlap", "right-overlap", "replace-and-retain", "two-overlaps", "contained-hole", "overlapped-hole"])
+async def test_replay_publication_preserves_partial_archive_objects(tmp_path, archived, start, end, retained):
+    from app.replay.catalog import ReplaySeriesIdentity
+    from app.replay.history_archive import ReplayHistoryArchiveWriter, ReplayHistoryImportBatch, ReplayHistoryRepository
+
+    def row(i):
+        return {**bars()[0], "open_time": START + i * 60_000, "close_time": START + (i + 1) * 60_000 - 1}
+
+    root = tmp_path / "archive"
+    identity = ReplaySeriesIdentity("binance", "spot", "BTCUSDT")
+    writer = ReplayHistoryArchiveWriter(root)
+    before = writer.import_batches(identity, "1m", [ReplayHistoryImportBatch(
+        rows=[{**row(i), "close": 100} for i in opens], source_provider="test",
+        source_object_key=f"old-{n}", source_period="test") for n, opens in enumerate(archived)])
+    original_paths = [root / obj.relative_path for obj in before.objects]
+    original_stats = [(path.stat().st_ino, path.stat().st_mtime_ns) for path in original_paths]
+    source = ReplayHistoryRepository(root)
+    adapter = BarPreparationAdapter(tmp_path / "chunks", coordinator=None, query=lambda *a, **kw: [
+        row(i) for i in range(start, end)], replay_service=NS(_repository=source,
+            settings=NS(replay_history_origin_uri=None, replay_history_archive_dir=root)))
+    requirement = request().requirements[0].model_copy(update={
+        "start_ms": START + start * 60_000, "end_ms": START + end * 60_000})
+    req = request().model_copy(update={"consumer": "REPLAY", "requirements": [requirement]})
+
+    if retained is None:
+        receipt, _ = await adapter.acquire(requirement, "fragment")
+        assert receipt["origin"] == "host_history"
+        chunk = {"key": "fragment", "requirement": requirement.model_dump(), "receipt": receipt}
+        with pytest.raises(PreparationError, match="[Aa]rchiv.*incomplete") as error:
+            await adapter.publish(req, [chunk], "job")
+        assert error.value.code == "COVERAGE_INCOMPLETE"
+        assert error.value.retryable
+        assert writer.current_manifest(identity, "1m") == before
+        return
+
+    jobs = PreparationRepository(tmp_path / "jobs.db")
+    service = PreparationService(jobs, adapter)
+    await service.start()
+    try:
+        job = await service.submit(req)
+        result = await terminal(service, job["id"])
+        assert result["state"] == "READY", result
+        chunk = jobs.covering(requirement, owner=job["id"])
+        assert chunk["receipt"]["origin"] == "host_history"
+        after = writer.current_manifest(identity, "1m")
+        revision = result["result"]["inputs"][0]["source_revision"]
+        assert after.catalog_epoch == revision
+        rows = source.query_bars_at_revision(revision, "BTCUSDT", "1m", start_ms=requirement.start_ms,
+            end_ms=requirement.end_ms - 1, exchange="binance", market_type="spot")
+        assert [bar["open_time"] for bar in rows] == [row(i)["open_time"] for i in range(start, end)]
+        kept = {i for n in retained for i in archived[n]}
+        assert [bar["close"] for bar in rows] == [100 if i in kept else 101 for i in range(start, end)]
+        assert tuple(i for i, obj in enumerate(before.objects) if obj in after.objects) == retained
+        assert [(path.stat().st_ino, path.stat().st_mtime_ns) for path in original_paths] == original_stats
+
+        repeated = await adapter.publish(req, [chunk], job["id"])
+        assert repeated["inputs"][0]["source_revision"] == revision
+        assert writer.current_manifest(identity, "1m") == after
+    finally:
+        await service.shutdown()
+
+
+@async_test
+async def test_replay_publication_keys_distinguish_slices_from_one_cached_chunk(tmp_path):
+    from app.replay.catalog import ReplaySeriesIdentity
+    from app.replay.history_archive import ReplayHistoryArchiveWriter
+
+    root = tmp_path / "archive"
+    minute = 60_000
+    rows = [{**bars()[0], "open_time": START + i * minute, "close_time": START + (i + 1) * minute - 1}
+            for i in range(5)]
+    adapter = BarPreparationAdapter(tmp_path / "chunks", coordinator=None, query=lambda *a, **kw: rows,
+        replay_service=NS(settings=NS(replay_history_archive_dir=root)))
+    full = request().requirements[0].model_copy(update={"end_ms": START + 5 * minute})
+    receipt, _ = await adapter.acquire(full, "full")
+    for start, end in [(0, 2), (3, 5)]:
+        selected = full.model_copy(update={"start_ms": START + start * minute, "end_ms": START + end * minute})
+        req = request().model_copy(update={"consumer": "REPLAY", "requirements": [selected]})
+        await adapter.publish(req, [{"key": "full", "requirement": selected.model_dump(),
+            "source_requirement": full.model_dump(), "receipt": receipt}], "job")
+    manifest = ReplayHistoryArchiveWriter(root).current_manifest(ReplaySeriesIdentity("binance", "spot", "BTCUSDT"), "1m")
+    assert [obj.first_open_ms for obj in manifest.objects] == [START, START + 3 * minute]
+    assert len({obj.source_object_key for obj in manifest.objects}) == 2
+
+
+@async_test
 async def test_partial_overlap_only_downloads_gap_and_containment_is_sliced(tmp_path):
     from app.local_data.service import LocalDatasetService
     inventory, fetched = [], []

@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import { appCommandRegistry, type ControlCommandGroup } from "./commandRegistry.js";
+import { clearInheritedCaptureGuard } from "./captureGuard.js";
 
 export function useControlCommands(input: ControlCommandGroup | (() => ControlCommandGroup), enabled = true): void {
   const group = enabled && typeof window !== "undefined" && window.candlescopeDesktop?.controlEnabled ? (typeof input === "function" ? input() : input) : null;
@@ -27,6 +28,7 @@ export function usePageControlBridge(): void {
         void appCommandRegistry.execute(request, windowId).then((result) => bridge.sendControlResult?.({ id: request.id, ...(request.instanceId ? { instanceId: request.instanceId } : {}), result, final: true }));
       });
       bridge.controlReady?.();
+      clearInheritedCaptureGuard();
     }
     return () => { if (--pageBridgeUsers === 0) { pageBridgeUnsubscribe?.(); pageBridgeUnsubscribe = undefined; } };
   }, []);

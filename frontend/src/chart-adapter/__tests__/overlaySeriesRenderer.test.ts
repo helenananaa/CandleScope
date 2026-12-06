@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { buildFillRenderEntries } from "../chartSeriesData.js";
 import { renderFillSeries as renderFillSeriesProduction } from "../overlaySeriesRenderer.js";
 import { structuralMock } from "../../test/testHelpers.js";
 
@@ -110,4 +111,43 @@ test("fill series reuse their area handles when only data changes", () => {
   assert.deepEqual(fillSeriesRef.current, firstHandles);
   assert.equal(calls.some(([name]) => name === "remove"), false);
   assert.equal(calls.filter(([name]) => name === "setData").length, 2);
+});
+
+test("a newest-bar fill color update reaches the area pair on the last visible segment", () => {
+  type AreaData = Parameters<AreaSeries["setData"]>[0];
+  const writes: AreaData[] = [];
+  const chart = {
+    addSeries: () => structuralMock<AreaSeries>({ setData(data: AreaData) { writes.push(data); } }),
+  };
+  const options = {
+    chart,
+    definitionsCount: 1,
+    fillSeriesRef: { current: [] },
+    fillSeriesStateRef: { current: { chart: null, paneIndex: null, signature: "unknown" } },
+    paneId: "main",
+    paneIndex: 0,
+    recordPerfEvent() {},
+  };
+  const lines = [
+    { id: "upper", data: [{ time: 1, value: 3 }, { time: 2, value: 4 }, { time: 3, value: 5 }] },
+    { id: "lower", data: [{ time: 1, value: 1 }, { time: 2, value: 2 }, { time: 3, value: 3 }] },
+  ];
+  const render = (newestColor: string) => renderFillSeries({
+    ...options,
+    fillPayload: buildFillRenderEntries([{
+      plot1_id: "upper", plot2_id: "lower", color: "red",
+      colorData: [{ time: 1, color: "red" }, { time: 2, color: "red" }, { time: 3, color: newestColor }],
+    }], lines, "#000"),
+  });
+
+  render("green");
+  render("transparent");
+  // In 5.1's walkLine, the left point colors a simple segment. The last point has no outgoing segment.
+  const lastSegmentStart = (data: AreaData) => data.at(-2);
+  assert.deepEqual(writes.map(lastSegmentStart), [
+    { time: 2, value: 4, topColor: "green" },
+    { time: 2, value: 2, topColor: "#000", bottomColor: "#000" },
+    { time: 2, value: 4, topColor: "transparent" },
+    { time: 2, value: 2, topColor: "transparent", bottomColor: "transparent" },
+  ]);
 });

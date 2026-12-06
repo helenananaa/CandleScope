@@ -213,6 +213,7 @@ export function getKlineStreamIntervalStatus(
 
 export interface UseKlineStreamRuntimeOptions {
   enabled: boolean;
+  historyReady: boolean;
   webSocketEnabled: boolean;
   symbol: SymbolCode;
   exchange: ExchangeId;
@@ -235,11 +236,13 @@ export interface UseKlineStreamRuntimeOptions {
   updateRealtimePrice(closePrice: number): void;
   handleBackfillCompleted(message: BackfillCompletedMessage): boolean;
   setWsStatus: Dispatch<SetStateAction<KlineWebSocketStatus>>;
+  isRightTruncated(interval: IntervalString): boolean;
   hasCurrentSharedStream?(interval: IntervalString): boolean;
 }
 
 export function useKlineStreamRuntime({
   enabled,
+  historyReady,
   webSocketEnabled,
   symbol,
   exchange,
@@ -258,6 +261,7 @@ export function useKlineStreamRuntime({
   handleBackfillCompleted,
   setWsStatus,
   hasCurrentSharedStream,
+  isRightTruncated,
 }: UseKlineStreamRuntimeOptions): void {
   const subscriptionRef = useRef<KlineStreamController | null>(null);
   const trackedIntervalsRef = useRef(trackedIntervals);
@@ -270,12 +274,26 @@ export function useKlineStreamRuntime({
   }, [trackedIntervals]);
 
   useLayoutEffect(() => {
+    const streamSeries = { exchange, marketType, symbol, ...seriesIdentity };
+    const startPendingRepairPolling = (recoverConsumer?: () => void) => {
+      let inFlight = false;
+      // Query-triggered repairs may not emit a stream completion event.
+      const timer = setInterval(() => {
+        if (inFlight) return;
+        recoverConsumer?.();
+        const series = { ...streamSeries, interval: intervalRef.current };
+        if (seriesDataFeed.pendingRepairCount(series) === 0) return;
+        inFlight = true;
+        void seriesDataFeed.pollPendingRepairs(series, { maxRequests: 2 })
+          .finally(() => { inFlight = false; });
+      }, PENDING_REPAIR_POLL_INTERVAL_MS);
+      return () => clearInterval(timer);
+    };
     if (!enabled) {
       setWsStatus("idle");
-      return undefined;
+      return historyReady ? startPendingRepairPolling() : undefined;
     }
     let active = true;
-    const streamSeries = { exchange, marketType, symbol, ...seriesIdentity };
     const consumerRecovery = new KlineConsumerRecovery();
     let nextConsumerRecoveryAt = 0;
     let windowVisible = true;
@@ -287,17 +305,16 @@ export function useKlineStreamRuntime({
       return resolveKlineTransportStatus(next, {
         upstreamOffline,
         windowVisible,
-        consumerRecoveryRequired: consumerRecovery.requiredFor(intervalRef.current),
+        consumerRecoveryRequired: !isRightTruncated(intervalRef.current)
+          && consumerRecovery.requiredFor(intervalRef.current),
       });
     });
     let subscription: KlineStreamController | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let pingTimer: ReturnType<typeof setInterval> | null = null;
     let pollInterval: ReturnType<typeof setInterval> | null = null;
-    let pendingRepairInterval: ReturnType<typeof setInterval> | null = null;
     let heldWindowGapScanInterval: ReturnType<typeof setInterval> | null = null;
     let pollingInFlight = false;
-    let pendingRepairPollingInFlight = false;
     let reconnectDelay = WS_RECONNECT_BASE_DELAY;
     let reconnectAttempts = 0;
     let needsReconnectHistory = false;
@@ -496,7 +513,7 @@ export function useKlineStreamRuntime({
               setTransportStatus("connecting");
               startPing();
 
-              if (isReconnection) {
+              if (isReconnection && !isRightTruncated(intervalRef.current)) {
                 const currentIntv = intervalRef.current;
                 const recoveryCountBack = planHeldKlineRecoveryCountBack(
                   currentIntv,
@@ -656,7 +673,8 @@ export function useKlineStreamRuntime({
               needsReconnectHistory = true;
               for (const interval of trackedIntervalsRef.current) {
                 const series = { ...streamSeries, interval };
-                consumerRecovery.capture(seriesDataFeed, series, getCacheRows(series));
+                consumerRecovery.capture(seriesDataFeed, series, getCacheRows(series),
+                  { rightTruncated: isRightTruncated(interval) });
               }
               nextConsumerRecoveryAt = 0;
               acknowledgementState = createKlineStreamAcknowledgementState();
@@ -682,21 +700,7 @@ export function useKlineStreamRuntime({
       setTransportStatus("fallback");
     }
 
-    // Query-triggered repairs are intentionally internal backend work and may
-    // not emit a browser completion event. Poll only exact ranges already
-    // known to be pending; this never rescans or reloads the whole window.
-    pendingRepairInterval = setInterval(() => {
-      if (!active || pendingRepairPollingInFlight) return;
-      recoverConsumer();
-      const currentIntv = intervalRef.current;
-      const series = { ...streamSeries, interval: currentIntv };
-      if (seriesDataFeed.pendingRepairCount(series) === 0) return;
-      pendingRepairPollingInFlight = true;
-      void seriesDataFeed.pollPendingRepairs(series, { maxRequests: 2 })
-        .finally(() => {
-          pendingRepairPollingInFlight = false;
-        });
-    }, PENDING_REPAIR_POLL_INTERVAL_MS);
+    const stopPendingRepairPolling = startPendingRepairPolling(recoverConsumer);
 
     heldWindowGapScanInterval = setInterval(() => {
       if (!active) return;
@@ -716,7 +720,7 @@ export function useKlineStreamRuntime({
         suspendedAt = Date.now();
         for (const interval of trackedIntervalsRef.current) {
           const series = { ...streamSeries, interval };
-          suspendedTails.set(interval, getCacheRows(series).slice(-1));
+          if (!isRightTruncated(interval)) suspendedTails.set(interval, getCacheRows(series).slice(-1));
         }
         setTransportStatus("reconnecting");
         return;
@@ -727,14 +731,14 @@ export function useKlineStreamRuntime({
         const series = { ...streamSeries, interval };
         consumerRecovery.capture(seriesDataFeed, series,
           suspendedTails.get(interval) ?? getCacheRows(series).slice(-1),
-          { discoverTail: true });
+          { discoverTail: true, rightTruncated: isRightTruncated(interval) });
       }
       recordPerfEvent("ws.kline.visibilityRecovery", {
         symbol, marketType, exchange, hiddenMs: suspendedAt === null ? 0 : Date.now() - suspendedAt,
       });
       suspendedAt = null;
       suspendedTails.clear();
-      setTransportStatus("reconnecting");
+      applyAcknowledgedStatus();
       nextConsumerRecoveryAt = 0;
       recoverConsumer();
     });
@@ -760,7 +764,7 @@ export function useKlineStreamRuntime({
       clearReconnectTimer();
       stopPing();
       stopPolling();
-      if (pendingRepairInterval) clearInterval(pendingRepairInterval);
+      stopPendingRepairPolling();
       if (heldWindowGapScanInterval) clearInterval(heldWindowGapScanInterval);
       if (subscription) {
         subscription.close();
@@ -779,7 +783,9 @@ export function useKlineStreamRuntime({
     getCacheRows,
     handleBackfillCompleted,
     hasCurrentSharedStream,
+    historyReady,
     intervalRef,
+    isRightTruncated,
     marketType,
     nativeIntervalValues,
     tradeCandlesAvailable,

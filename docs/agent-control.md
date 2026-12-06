@@ -6,13 +6,13 @@
 
 本次整合保留主分支的四个 HTTP 图表工具和临时授权规则。每次启动均关闭，切换模式时撤销旧凭据；`--control`、`--control-edit` 和对应环境变量不再自动开启服务。
 
-在桌面“设置 → AI 连接”中可以继续只开启图表 HTTP 工具。需要本页列出的更广工作流时，另外勾选“为本次授权启用可选的桌面工作流工具”，再选择只读或控制。控制模式需要界面确认。只读工作流可以读取脚本草稿、报告、截图和已有导出文件；控制模式额外允许领域编辑、模拟运行及受限文件上传。所有领域检查、归属校验和功能开关继续生效。
+在桌面“设置 → AI MCP”中可以继续只开启图表 HTTP 工具。需要本页列出的更广工作流时，另外勾选“为本次授权启用可选的桌面工作流工具”，再选择只读或控制。控制模式需要界面确认。只读工作流可以读取脚本草稿、报告、截图和已有导出文件；控制模式额外允许领域编辑、模拟运行及受限文件上传。所有领域检查、归属校验和功能开关继续生效。
 
 工作流使用独立 stdio 连接，可在同一设置页复制 JSON/TOML 配置。发布包使用自带 Electron 运行适配器，无需另装 Node；源码开发需先安装 frontend 和 `packages/candlescope-control` 依赖。`frontend/scripts/prepare-control-adapter.mjs` 使用锁定依赖构建完整适配器和第三方许可清单，打包前检查摘要。
 
 插件安装信任、权限授予和 Python TRUSTED_LOCAL 确认额外需要 `--control-trust`；实盘控制额外需要 `--control-live`。它们只设置本次进程可授予的上限，仍必须在设置中显式开启工作流控制；普通控制不包含这些权限。启动参数不能代替插件声明、后端授权、确认哈希/令牌、订单预览、有效期和风险检查。
 
-启用后，连接文件位于 Electron userData 的 `control/connection.json`。Windows 目录 ACL 限制到当前用户，Unix 目录 0700、文件 0600。撤销、切换模式及退出会关闭两类连接，并移除本实例的工作流凭据；重启不恢复授权。适配器配置不含 token，不会静默跨授权会话重连。
+启用后，连接文件位于 Electron userData 的 `control/connection.json`：安装包为 `CandleScope Replay`，源码开发为 `CandleScope`。CLI 不带 `--connection` 时先试这两个目录中较新的连接文件，连不上（例如应用崩溃后留下的旧文件）再试另一个；设置页复制的配置总是带 `--connection`。Windows 目录 ACL 限制到当前用户，Unix 目录 0700、文件 0600。撤销、切换模式及退出会关闭两类连接，并移除本实例的工作流凭据；重启不恢复授权。适配器配置不含 token，不会静默跨授权会话重连。
 
 已提交的命令可能在撤销前已开始执行；断连不代表它已回滚。遇到不确定结果，应在新授权后重新查询领域状态，不能盲目重放。渲染回执绑定授权实例，旧会话的迟到回执不能完成新会话的同名请求。
 
@@ -107,6 +107,8 @@ node cli.mjs download --window main-window --id "导出回执的 fileRef" --out 
 
 通用 `app_execute` 的 applied/command-acknowledged 只表示处理函数完成调用，不保证异步任务、保存或后台请求成功；需查询 busy/error/operationError/run.state/preparation/绘图 surfaceSynchronized 等具体后置状态。`app_query` 的 ready/observed 仅表示读到状态。进入动作后抛错返回 OUTCOME_UNKNOWN；结果不可序列化或目标卸载时保留 applied/unverified，不能自动重试。
 
+命令目录里的 `unavailableReason` 说明命令当前为何不可用；照样执行会返回 COMMAND_REJECTED、readiness not-applied，message 即该原因。例如设置的 `close` 在网络代理表单有未保存修改时返回 SETTINGS_UNSAVED_CHANGES，插件操作进行中返回 SETTINGS_PLUGIN_BUSY，不会丢弃修改；请用户保存或放弃后再关闭。
+
 以下为专用 `workspace_configure` 的更强回执语义：`accepted` 仅表示请求已登记；`applied` 表示领域动作已提交；`ready` 还要求目标 session/指标一致、非加载状态、有历史数据、指标输出完成且工作区保存成功。inspect 的 persistence.mode 表明保存方式，memory 回退模式不保证退出后的持久化。ready 不代表行情实时性、订单簿、策略或交易能力健康。receipt.revision 是本次配置提交的版本；后续窗口位置等更新可能增加 snapshot.revision，不会单独否定该配置。
 
 同一实例内使用相同 requestId、方法和完全相同 JSON 参数重试会返回原回执。更换参数必须换 requestId。回执最多 1024 个且不淘汰；达到上限拒绝新编辑。在途原子配置/开页操作与其他编辑互斥；通用领域动作由各 renderer 串行执行，显式标注的取消动作允许中断在途操作。独立窗口可分别执行通用命令。领域修改校验 expectedRevision 或 contextToken；更改目标 session/指标、布局或切换工作区会使等待结果 superseded。IPC 结果还绑定接收请求的窗口。
@@ -115,7 +117,7 @@ node cli.mjs download --window main-window --id "导出回执的 fileRef" --out 
 
 ## 服务边界和验证
 
-控制 HTTP 只监听 127.0.0.1 随机端口，每次调用需要本实例 Bearer token、精确 Host；拒绝带 Origin 的浏览器请求，固定方法与领域命令目录，不接受任意 JavaScript 求值、文件路径、系统设置或原始扩展执行。策略源代码只能走已挂载的领域引擎与既有权限检查。请求 64 KiB、响应 2 MiB；截图输出边长最多 1600，并限制捕获尺寸、等待与 PNG 字节数。持有当前用户凭证的本地客户端获得启动时授权；截图含用户可见数据。
+控制 HTTP 只监听 127.0.0.1 随机端口，每次调用需要本实例 Bearer token、精确 Host；拒绝带 Origin 的浏览器请求，固定方法与领域命令目录，不接受任意 JavaScript 求值、文件路径、系统设置或原始扩展执行。策略源代码只能走已挂载的领域引擎与既有权限检查。请求 64 KiB、响应 2 MiB；截图输出边长最多 1600，并限制捕获尺寸、等待与 PNG 字节数。持有当前用户凭证的本地客户端获得启动时授权；截图含用户可见数据。窗口显示“设置 → AI MCP”的连接配置（含 token）时，`chart.capture` 返回 CAPTURE_BLOCKED_SETTINGS。界面先登记再显示配置，收起后等画面重绘才解除；截图在抓取前后各核对一次，抓取期间出现过配置的帧同样拒绝。
 
 验证命令：frontend `npm run typecheck`、`npm run check:architecture`、`npm run test:desktop`，以及工作区/控制器的定向测试；适配器目录 `npm test` 和 `node desktop-smoke.mjs`。原生 smoke 使用独立 profile、生产构建、真实 Electron IPC、真实 SDK stdio MCP 和样本后端，保留 report、配置回执和图片到 `output/control-desktop/`，退出核验凭证删除。
 

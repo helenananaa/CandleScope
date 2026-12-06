@@ -128,6 +128,18 @@ test("candles that are not complete at the cursor never reach the chart", () => 
   assert.ok(shown.every((item) => item.high < 120));
 });
 
+test("the forming candle of a stock starts with its session hour", () => {
+  const start = 13.5 * HOUR; // 13:30
+  const stock = [0, 1, 2].map((index) => bar(start + index * HOUR, 100, 110, 90, 100));
+  const minutes = Array.from({ length: 180 }, (_, index) => bar(start + index * 60, 100, 101 + index, 99, 100));
+  const open = visibleBars(stock, minutes, 15.75 * HOUR, HOUR, 60); // 15:45
+  assert.deepEqual(open.map((item) => item.time), [start, start + HOUR, start + 2 * HOUR]);
+  assert.equal(open.at(-1)!.volume, 15);
+  // The bar that is still open in the market is not in the loaded candles.
+  const live = visibleBars(stock.slice(0, 2), minutes, 15.75 * HOUR, HOUR, 60);
+  assert.deepEqual(live, open);
+});
+
 test("finer steps rebuild the forming candle only from closed finer candles", () => {
   const cursor = HOUR + 25 * 60; // 01:25
   const shown = visibleBars(hourly, fiveMinute, cursor, HOUR, 300);

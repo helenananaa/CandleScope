@@ -355,10 +355,6 @@ class CcxtRuntimePool:
             key = base_key
             shard_index: int | None = None
             if isolated_partition is not None:
-                # Sparse event streams have different liveness semantics from
-                # continuously updating market streams.  Keep them off the
-                # shared runtime so a genuine sparse-stream failure cannot
-                # recycle healthy K-line, trade, or full-depth subscriptions.
                 key = (*base_key, *isolated_partition)
             elif descriptor_key is not None:
                 capacity = _descriptor_shard_capacity()
@@ -403,7 +399,9 @@ class CcxtRuntimePool:
                     key = (*base_key, "descriptor-shard", str(shard_index))
             entry = self._entries.get(key)
             if entry is None:
-                runtime = CcxtRuntime(profile, config)
+                # A profile with merged state belongs to one runtime only.
+                make_profile = getattr(profile, "make_runtime_profile", None)
+                runtime = CcxtRuntime(make_profile() if make_profile is not None else profile, config)
                 entry = _PoolEntry(
                     runtime=runtime,
                     start_task=asyncio.create_task(
@@ -523,9 +521,19 @@ def _sharded_descriptor_key(
 def _isolated_runtime_partition(
     descriptor: StreamDescriptor | None,
 ) -> tuple[str, str] | None:
-    if descriptor is None or descriptor.stream_type != StreamType.LIQUIDATION:
+    if descriptor is None:
         return None
-    return ("isolated-sparse", descriptor.key)
+    if descriptor.stream_type == StreamType.LIQUIDATION:
+        # A sparse stream failure must not recycle continuously updating streams.
+        return ("isolated-sparse", descriptor.key)
+    if (
+        descriptor.exchange.strip().lower() == "okx"
+        and descriptor.market_type.strip().lower() == "futures"
+        and descriptor.stream_type in {StreamType.MARK_PRICE, StreamType.INDEX_PRICE}
+    ):
+        # Mark and index share a combined summary for this symbol.
+        return ("okx-summary", descriptor.symbol.strip().upper())
+    return None
 
 
 def _descriptor_shard_capacity() -> int:

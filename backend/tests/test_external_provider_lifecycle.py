@@ -132,6 +132,23 @@ def test_real_host_session_lifecycle_uses_recorded_decisions_and_private_state(c
         adapter.close()
 
 
+@pytest.mark.parametrize("adapter_timeout_s", [0.05, 5.0])
+def test_a_silent_model_is_named_whichever_timer_fires_first(connected, adapter_timeout_s):
+    live_lease(connected)
+    external = provider(connected)
+    adapter = StrategyHostAdapter(StrategyProviderSession(external, run_id="run_one"), step_timeout_s=adapter_timeout_s)
+    try:
+        with IndependentClient(connected):
+            adapter.start({"roles": ["BARS"]})
+        # The client is gone: only a timer can end the next call.
+        with pytest.raises(StrategyProviderError, match="external model call exceeded the Host step budget") as failure:
+            adapter.observe(sequence=1, event_time_ms=100, watermark_ms=100, phase="WARMUP", market={},
+                            bar={"close_time_ms": 100, "close": "12"}, features={"close": "12", "volume": "1"})
+        assert failure.value.code == "PROVIDER_TIMEOUT"
+    finally:
+        adapter.close()
+
+
 def test_recovery_replays_committed_steps_without_model_calls_then_bootstraps_current_state(connected):
     live_lease(connected)
     external = provider(connected)

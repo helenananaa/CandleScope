@@ -1230,6 +1230,20 @@ def hedge_risk_fingerprint(
             (run_id,),
         ).fetchall()
     )
+    # Saved advance bookmarks hold this hash: without dormant cash it stays as it was.
+    dormant_cash = tuple(
+        tuple(row)
+        for row in connection.execute(
+            """
+            SELECT track.track_id, json_extract(track.account_json, '$.cash_balance') AS cash
+            FROM replay_training_market_track AS track
+            JOIN replay_training_run AS run USING(run_id)
+            WHERE run_id = ? AND track.subscription_tier <> 'FULL' AND cash <> run.initial_equity
+            ORDER BY track.stable_ordinal, track.track_id
+            """,
+            (run_id,),
+        ).fetchall()
+    )
     rules = tuple(
         tuple(row)
         for row in connection.execute(
@@ -1263,6 +1277,7 @@ def hedge_risk_fingerprint(
             "tracks": tracks,
             "rules": rules,
             "active_cases": active_cases,
+            **({"dormant_cash": dormant_cash} if dormant_cash else {}),
         }
     )
 
@@ -1526,6 +1541,32 @@ def sync_contract_components(
                     details={"fill_id": fill_id, "fallback_applied": False},
                 )
             event_time_ms = int(raw.get("event_time_ms", virtual_time_ms))
+            fork_metadata: dict[str, object] = {}
+            parent_fee_revision = None
+            if fork_parent_run_id is not None and fork_parent_track_id is not None:
+                parent_posting = connection.execute(
+                    """
+                    SELECT *
+                    FROM replay_training_contract_ledger
+                    WHERE run_id = ? AND posting_id = ?
+                    """,
+                    (fork_parent_run_id, f"fee:{fork_parent_track_id}:{fill_id}"),
+                ).fetchone()
+                if parent_posting is None:
+                    raise TrainingRunError(
+                        "REVIEW_FORK_ACCOUNT_LEDGER_MISSING",
+                        "forked fill has no immutable parent fee posting",
+                        status_code=409,
+                        details={"fallback_applied": False},
+                    )
+                fork_metadata = ledger_ops.fork_posting_metadata(
+                    parent_posting, fork_parent_run_id,
+                )
+                if account["position_mode"] == "HEDGE":
+                    # A policy change and an earlier fill can share the same replay time.
+                    parent_fee_revision = int(
+                        json.loads(str(parent_posting["metadata_json"]))["fee_policy_revision"]
+                    )
             policy = connection.execute(
                 """
                 SELECT policy.*, extension.policy_version,
@@ -1540,10 +1581,11 @@ def sync_contract_components(
                  AND extension.revision = policy.revision
                 WHERE policy.run_id = ?
                   AND policy.effective_virtual_time_ms <= ?
+                  AND (? IS NULL OR policy.revision = ?)
                 ORDER BY policy.effective_virtual_time_ms DESC,
                          policy.revision DESC LIMIT 1
                 """,
-                (run_id, event_time_ms),
+                (run_id, event_time_ms, parent_fee_revision, parent_fee_revision),
             ).fetchone()
             if policy is None:
                 raise TypeError("versioned fee policy is missing")
@@ -1597,29 +1639,6 @@ def sync_contract_components(
                     now_ms,
                 ),
             )
-            fork_metadata: dict[str, object] = {}
-            if fork_parent_run_id is not None and fork_parent_track_id is not None:
-                parent_posting = connection.execute(
-                    """
-                    SELECT *
-                    FROM replay_training_contract_ledger
-                    WHERE run_id = ? AND posting_id = ?
-                    """,
-                    (
-                        fork_parent_run_id,
-                        f"fee:{fork_parent_track_id}:{fill_id}",
-                    ),
-                ).fetchone()
-                if parent_posting is None:
-                    raise TrainingRunError(
-                        "REVIEW_FORK_ACCOUNT_LEDGER_MISSING",
-                        "forked fill has no immutable parent fee posting",
-                        status_code=409,
-                        details={"fallback_applied": False},
-                    )
-                fork_metadata = ledger_ops.fork_posting_metadata(
-                    parent_posting, fork_parent_run_id,
-                )
             ledger_ops.append_contract_ledger(
                 connection,
                 run_id=run_id,

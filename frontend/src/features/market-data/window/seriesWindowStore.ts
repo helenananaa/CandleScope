@@ -137,6 +137,7 @@ export class SeriesWindowStore {
   private _axisRevision: number;
   private _listeners: Set<SeriesWindowListener>;
   private _rightTruncated: boolean;
+  private rightWindowIdentity = {};
   private readonly rightTruncatedFuturePolicy: RightTruncatedFuturePolicy;
 
   constructor({
@@ -176,6 +177,10 @@ export class SeriesWindowStore {
   /** Newer rows were evicted while this bounded window moved into history. */
   get rightTruncated(): boolean {
     return this._rightTruncated;
+  }
+
+  get rightWindowToken(): object | null {
+    return this._rightTruncated ? this.rightWindowIdentity : null;
   }
 
   get segments(): SeriesWindowSegment[] {
@@ -323,6 +328,7 @@ export class SeriesWindowStore {
     this._replaceRows(normalized);
     const trim = this.trimToBudget();
     this._rightTruncated = !rightEdgeCurrent;
+    this.rightWindowIdentity = {};
     this._version += 1;
     this._axisRevision += 1;
     const delta = createWindowDelta(WINDOW_DELTA_TYPES.REPLACE, {
@@ -513,6 +519,7 @@ export class SeriesWindowStore {
     );
     if (type === WINDOW_DELTA_TYPES.PREPEND && trim.trimmedRight > 0) {
       this._rightTruncated = true;
+      this.rightWindowIdentity = {};
     }
     this._version += 1;
     if (axisChanged || trim.trimmedLeft > 0 || trim.trimmedRight > 0) {

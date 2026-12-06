@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import aclosing
 from types import SimpleNamespace
 
 import pytest
@@ -361,6 +362,70 @@ async def test_new_subscriber_observes_an_already_pending_gap(tmp_path, monkeypa
         assert errors[0].reason == "source_gap_snapshot_required"
     finally:
         await _close(dm, factory)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("join_during_gap", [False, True], ids=["existing", "reconnect"])
+async def test_price_iterator_delivers_during_another_symbols_candle_gap(join_during_gap):
+    dm = DataManager()
+    dm.set_backfill_trigger(lambda *args, **kwargs: None)
+    candle = SeriesKey(**IDENTITY)
+    price = DataEvent(DataEventType.PRICE_UPDATED, SeriesKey("ETH-USDT", "price", exchange="okx"))
+    if join_during_gap:
+        await dm._open_source_gap(candle, T, T)
+
+    try:
+        async with aclosing(dm.subscribe_iter(event_types={DataEventType.PRICE_UPDATED})) as prices:
+            pending = asyncio.create_task(anext(prices))
+            try:
+                await _until(lambda: dm.event_bus.get_subscriber_count() == 1)
+                if not join_during_gap:
+                    await dm._open_source_gap(candle, T, T)
+                await dm.event_bus.emit(price)
+                assert await asyncio.wait_for(pending, timeout=1) == price
+            finally:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+
+        for event_types in ({DataEventType.BAR_CLOSED, DataEventType.PRICE_UPDATED}, {DataEventType.PRICE_UPDATED}):
+            async with aclosing(dm.subscribe_iter(
+                **IDENTITY, event_types=event_types, continuity="gap_aware",
+            )) as events:
+                gap = await asyncio.wait_for(anext(events), timeout=1)
+                assert gap.event_type == DataEventType.SOURCE_GAP
+                assert gap.detail["requires_snapshot"] is True
+    finally:
+        await dm.event_bus.close()
+
+
+@pytest.mark.anyio
+async def test_slow_price_iterator_preserves_event_bus_queue_behavior():
+    dm = DataManager(DataManagerConfig(event_bus=EventBusConfig(subscriber_queue_size=1)))
+    first = DataEvent(DataEventType.PRICE_UPDATED, SeriesKey("BTC-USDT", "price", exchange="okx"))
+    second = DataEvent(DataEventType.PRICE_UPDATED, SeriesKey("ETH-USDT", "price", exchange="okx"))
+
+    try:
+        async with aclosing(dm.subscribe_iter(event_types={DataEventType.PRICE_UPDATED})) as prices:
+            pending = asyncio.create_task(anext(prices))
+            try:
+                await _until(lambda: dm.event_bus.get_subscriber_count() == 1)
+                await dm.event_bus.emit(first)
+                assert await asyncio.wait_for(pending, timeout=1) == first
+            finally:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+
+            await dm.event_bus.emit(first)
+            await dm.event_bus.emit(second)
+            assert await asyncio.wait_for(anext(prices), timeout=1) == first
+            await dm.event_bus.emit(second)
+            assert await asyncio.wait_for(anext(prices), timeout=1) == second
+
+            dm.event_bus.require_recovery(None, "test_queue_recovery", event_types={DataEventType.PRICE_UPDATED})
+            with pytest.raises(ConsumerRecoveryRequired, match="test_queue_recovery"):
+                await asyncio.wait_for(anext(prices), timeout=1)
+    finally:
+        await dm.event_bus.close()
 
 
 @pytest.mark.anyio

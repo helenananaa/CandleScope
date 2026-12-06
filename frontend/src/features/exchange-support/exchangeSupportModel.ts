@@ -29,7 +29,8 @@ export interface ExchangeProductSurfaceSupport {
   tradeFlow: boolean;
 }
 
-const DERIVATIVE_MARKET_TYPES = new Set(["futures", "swap", "future", "option"]);
+// The derivative families of symbol search (symbolSearchFilter.ts), plus options.
+const DERIVATIVE_MARKET_TYPES = new Set(["futures", "future", "swap", "perpetual", "option"]);
 const ADVANCED_STATE_CHANNELS = [
   "mark_price",
   "index_price",
@@ -90,11 +91,14 @@ export function exchangeIsPollingOnly(exchange: ExchangeCapabilityPayload): bool
   });
 }
 
+/** Whether `marketType` (such as `futures` or `swap.linear`) is a derivative market. */
+export function isDerivativeMarketType(marketType: string): boolean {
+  const base = marketType.trim().toLowerCase().split(".")[0] || "";
+  return DERIVATIVE_MARKET_TYPES.has(base);
+}
+
 export function exchangeHasDerivatives(exchange: ExchangeCapabilityPayload): boolean {
-  return exchange.markets.some((market) => {
-    const base = market.market_type.trim().toLowerCase().split(".")[0] || "";
-    return DERIVATIVE_MARKET_TYPES.has(base);
-  });
+  return exchange.markets.some((market) => isDerivativeMarketType(market.market_type));
 }
 
 function liveTransport(channel: ExchangeChannelCapabilityPayload | undefined): boolean {

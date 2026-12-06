@@ -37,6 +37,7 @@ interface DrawImageState {
 function recordingTarget(
   horizontalPixelRatio = 1.5,
   verticalPixelRatio = 2,
+  bitmapSize = { width: 300, height: 200 },
 ): {
   calls: CanvasCall[];
   context: CanvasRenderingContext2D;
@@ -102,7 +103,7 @@ function recordingTarget(
         context,
         horizontalPixelRatio,
         verticalPixelRatio,
-        bitmapSize: { width: 300, height: 200 },
+        bitmapSize,
       });
     },
   } as unknown as PrimitiveCanvasTarget;
@@ -241,22 +242,29 @@ test("renderer consumes explicit ops in document order and uses native ellipse p
   assert.equal(calls.filter((call) => call.name === "fill").length, 3);
 });
 
-test("ray and infinite lines extend from immutable anchors beyond the bitmap edge", () => {
+test("rays and infinite lines paint the projected segment even with distant and steep anchors", () => {
+  const paneStamp = { ...stamp, widthCssPx: 1000, heightCssPx: 600, dpr: 1 };
   for (const lineType of ["line-ray", "line-infinite"] as const) {
-    const renderer = new DrawingSceneRenderer();
-    renderer.setPlan(createDrawingScreenDisplayList(stamp, [lineEntity(lineType)]));
-    const { calls, target } = recordingTarget(1, 1);
-    renderer.draw(target);
-    const move = calls.find((call) => call.name === "moveTo");
-    const line = calls.find((call) => call.name === "lineTo");
-    assert.ok(move && line);
-    assert.ok((line.values[0] ?? 0) > 300, `${lineType} must cross the right bitmap edge`);
-    if (lineType === "line-infinite") {
-      assert.ok((move.values[0] ?? 0) < 0, "infinite line must cross the left bitmap edge");
-    } else {
-      assert.equal(move.values[0], 10);
+    for (const { visible, anchors } of [
+      { visible: [0, 300, 1000, 300], anchors: [-3000, 300, -2994, 300] },
+      { visible: [500, 0, 600, 600], anchors: [0, -3000, 1, -2994] },
+    ]) {
+      const base = lineEntity(lineType);
+      const renderer = new DrawingSceneRenderer();
+      renderer.setPlan(createDrawingScreenDisplayList(paneStamp, [{
+        ...base,
+        points: new Float64Array([...visible, ...anchors]),
+        bbox: [visible[0]!, visible[1]!, visible[2]!, visible[3]!],
+      }]));
+      const { calls, context, target } = recordingTarget(1, 1, { width: 1000, height: 600 });
+      renderer.draw(target);
+      assert.deepEqual(calls.filter(call => call.name === "moveTo" || call.name === "lineTo"), [
+        { name: "moveTo", values: visible.slice(0, 2) },
+        { name: "lineTo", values: visible.slice(2) },
+      ]);
+      assert.equal(context.lineCap, "butt");
+      assert.equal(calls.some(call => call.name === "arc" || call.name === "fill"), false);
     }
-    assert.equal(calls.some((call) => call.name === "arc"), false);
   }
 });
 

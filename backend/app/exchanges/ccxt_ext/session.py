@@ -27,6 +27,8 @@ from .runtime import CcxtRuntime, CcxtRuntimePool, get_shared_ccxt_runtime_pool
 
 logger = logging.getLogger("ingestion.ccxt.session")
 
+_FUNDING_STALE_SECONDS = 120.0
+
 
 class CcxtRawQueueOverflow(RuntimeError):
     """Raised instead of silently dropping an intercepted exchange payload."""
@@ -205,6 +207,13 @@ class CcxtProviderSession:
                 self._descriptor.key,
             )
 
+    def _stale_timeout(self) -> float:
+        timeout = float(self._cfg.ws_stale_timeout)
+        if self._descriptor.stream_type == StreamType.FUNDING_RATE:
+            # Venues such as OKX send a funding rate every 30 to 90 seconds.
+            return max(timeout, _FUNDING_STALE_SECONDS)
+        return timeout
+
     async def _watch_loop(self) -> None:
         delay = float(self._cfg.ws_reconnect_delay_initial)
         while self._running:
@@ -233,7 +242,7 @@ class CcxtProviderSession:
                 else:
                     result = await asyncio.wait_for(
                         watch,
-                        timeout=float(self._cfg.ws_stale_timeout),
+                        timeout=self._stale_timeout(),
                     )
                 if self._source_break_task is not None:
                     await asyncio.shield(self._source_break_task)

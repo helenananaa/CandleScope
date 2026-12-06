@@ -31,6 +31,7 @@ import { ResearchSavedStrategy } from "./ResearchSavedStrategy.js";
 import { describeError } from "../../i18n/serverErrors.js";
 import { launchContextState, researchRunSource, type DatasetChoice } from "./researchLinks.js";
 import { CHART_STRATEGY_FOLLOW_ENABLED } from "../backtest/chart-tester/chartStrategyTesterFeature.js";
+import { importedExecutionDefaults } from "../backtest/chart-tester/chartStrategyRunRequest.js";
 import { strategyLanguageLabel } from "../backtest/chart-tester/strategyLanguageLabel.js";
 import { ResearchMarketInputForm } from "./ResearchMarketInputs.js";
 import PreparationWaiting from "../data-preparation/PreparationWaiting.js";
@@ -39,6 +40,7 @@ import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { ResearchDataDrawer } from "../research-data/ResearchDataDrawer.js";
 import type { ResearchSourceKind } from "../research-data/researchDataTypes.js";
+import { revisedByBatch } from "../research-data/researchParquetBatchModel.js";
 import { useResearchDataLibrary } from "../research-data/useResearchDataLibrary.js";
 import {
   EMPTY_LOCAL_ANALYSIS_SNAPSHOT,
@@ -49,6 +51,7 @@ import type {
   LocalAnalysisFocusRequest,
 } from "../local-data/localAnalysisTypes.js";
 import type { LocalDatasetManifest } from "../local-data/localDataTypes.js";
+import { aShareRulesApply, CN_A_SHARE_CALENDAR_ID } from "../local-data/localTradingCalendars.js";
 import { useLocalIntervalSelection } from "../local-data/useLocalIntervalSelection.js";
 import SettingsModal from "../settings/SettingsModal.js";
 import { useChartSettingsRuntime } from "../settings/chartAppearanceSettings.js";
@@ -104,7 +107,7 @@ import {
 } from "./strategyResearchLaunch.js";
 import type { BacktestResultReplayCursor } from "../backtest/backtestTypes.js";
 import { DEFAULT_REPLAY_DISPLAY, replayDisplayKey, type ReplayDisplay } from "./strategyResultReplayDisplay.js";
-import type { StrategyResearchState } from "./strategyResearchState.js";
+import { selectedResultInputStale, type StrategyResearchState } from "./strategyResearchState.js";
 
 class StrategyResearchDrawerBoundary extends Component<
   { children: ReactNode; fallback: ReactNode },
@@ -176,6 +179,8 @@ export default function StrategyResearchApp({
   const pageExportRef = useRef<HTMLDivElement | null>(null);
   const { settings, setSettings, resolvedTheme } = useChartSettingsRuntime();
   const library = useResearchDataLibrary();
+  const libraryDatasetsRef = useRef(library.datasets);
+  useEffect(() => { libraryDatasetsRef.current = library.datasets; }, [library.datasets]);
   usePageControlBridge();
   useControlCommands(() => settingsCommands({ settings, setSettings, resolvedTheme }, "strategy-settings"));
   useControlCommands(() => libraryCommands(library));
@@ -432,7 +437,9 @@ export default function StrategyResearchApp({
   });
   // ADR-BACKTEST-015 P1c: research runs draw on the research charts through the shared run overlay.
   const researchChartInterval = (source?.kind === "CURRENT_CHART" ? source.interval : selectedInterval) ?? "";
-  const hostResearchRunId = researchRun.sourceResult?.run.state === "COMPLETED" ? researchRun.sourceResult.run.run_id : null;
+  // A failed run's error replaces the result shown before it, so that result's marks leave the chart too.
+  const hostResearchRunId = researchRun.error === null && researchRun.sourceResult?.run.state === "COMPLETED"
+    ? researchRun.sourceResult.run.run_id : null;
   const nativeResearchRun = overlayRunForNative(nativeRun);
   // The overlay hook loads by family and run id, so a fresh object each render does not refetch.
   const researchOverlayRun: StrategyOverlayRun | null = nativeMode
@@ -476,7 +483,10 @@ export default function StrategyResearchApp({
     link?.entry.kind === "run" && link.compareRunId ? [link.compareRunId, link.entry.runId] : null);
   const [historyOpen, setHistoryOpen] = useState(() => historyCompare !== null || link?.entry.kind === "study");
   const [accountsOpen, setAccountsOpen] = useState(false);
-  useEffect(() => { if (researchRun.inputStale && !state.result.stale) dispatch({ type: "result/invalidate" }); }, [dispatch, researchRun.inputStale, state.result.stale]);
+  const shownRunId = researchRun.result?.run.run_id ?? null;
+  useEffect(() => {
+    if (selectedResultInputStale(state.result, researchRun.inputStale, shownRunId)) dispatch({ type: "result/invalidate" });
+  }, [dispatch, researchRun.inputStale, shownRunId, state.result]);
   // ADR-BACKTEST-015 P5c4: one workspace. The research tools' features are its fields, and `?mode=` opens
   // the field it names. A link to a run, study or launch context still opens the research tool until P5d.
   const [openingMode] = useState<StrategyResearchMode | null>(() => initialMode !== undefined
@@ -580,6 +590,15 @@ export default function StrategyResearchApp({
         onRevisionActivated={handleRevisionActivated}
         onSettingsImported={setSettings}
         onProjectRestored={(manifest) => { dispatchImportedSource(dispatch, runtime.state.source.source, manifest); setProjectRestoreRevision((revision) => revision + 1); }}
+        onBatchImported={async () => {
+          // A batch can revise the dataset this page shows; a page on its newest revision moves to the next.
+          const before = libraryDatasetsRef.current;
+          const loaded = await library.refresh();
+          const current = runtime.state.source.source;
+          if (current?.kind !== "IMPORTED_DATASET") return;
+          const revised = revisedByBatch(current, before, loaded);
+          if (revised !== null) dispatchImportedSource(dispatch, current, revised);
+        }}
         onMarketTradesImported={async (dataset) => {
           await library.refresh(dataset.dataset_id);
           dispatchImportedSource(dispatch, runtime.state.source.source, dataset);
@@ -621,6 +640,9 @@ export default function StrategyResearchApp({
       />
       {!nativeMode && availability === "error" && <p className="strategy-research-note" role="status">{t(browserHost() ? "browser.scripts.desktopOnly" : "indicator.editor.runtimeUnavailableHelp")}</p>}
       {!nativeMode && availability === "unavailable" && <p className="strategy-research-note" role="status">{t("native.platformHelp")}</p>}
+      {nativeMode && importedManifest
+        && aShareRulesApply(importedManifest.calendar_id, importedManifest.instrument?.quote_asset, importedManifest.symbol)
+        && <p className="strategy-research-note" role="status" data-testid="research-native-a-share">{t("research.native.aShareRules")}</p>}
       {nativeMode ? researchRun.session ? <Suspense fallback={<p className="strategy-research-note">{t("native.loading")}</p>}>
         <NativeStrategyPanel signalChart={chartStrategySignalInput(settings)} session={researchRun.session} manager={researchRun.historyManager} cellScope="strategy-research-native" onClose={() => setNativeMode(false)}
           strategyList={strategyList}
@@ -643,7 +665,11 @@ export default function StrategyResearchApp({
         sourceKind={source?.kind ?? null}
         draftId={state.script.draftId}
         barOnly={researchRun.barOnly}
-        capitalAsset={importedManifest?.instrument?.quote_asset}
+        capitalAsset={importedManifest?.instrument?.quote_asset
+          ?? (importedManifest?.calendar_id === CN_A_SHARE_CALENDAR_ID ? "CNY" : undefined)}
+        executionDefaults={importedManifest
+          ? importedExecutionDefaults(importedManifest.calendar_id, importedManifest.instrument?.quote_asset,
+            importedManifest.symbol) : undefined}
         runStatus={researchRun.runStatus}
         needsData={researchRun.needsData}
         onDraftId={handleDraftId}
@@ -875,7 +901,10 @@ export default function StrategyResearchApp({
     pageExportRef,
     header,
     runtimeMode: runtime.runtimeMode,
-    drawer,
+    // Rendered once below, beside the view: each view is its own layout (the imported workspace is keyed by
+    // dataset), so a drawer inside them would remount, losing an upload or a half-filled form, whenever the
+    // page binds another dataset.
+    drawer: null,
     script,
     result,
     extraSurfaces,
@@ -1001,5 +1030,10 @@ export default function StrategyResearchApp({
       />
     );
   })();
-  return view;
+  return (
+    <>
+      {view}
+      {state.source.libraryOpen && !state.result.replay ? drawer : null}
+    </>
+  );
 }

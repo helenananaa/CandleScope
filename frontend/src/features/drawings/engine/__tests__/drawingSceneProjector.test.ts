@@ -3266,3 +3266,64 @@ test("an extended zone paints and hits to the pane edge without moving its ancho
     "zone options are rectangle-only",
   );
 });
+
+test("Fibonacci projects and picks the linear price on a log scale, omitting invalid extensions", () => {
+  const fib = createDrawingEntity({
+    id: "log-fib", kind: "fibonacci",
+    geometry: { kind: "fibonacci", dataPoints: [{ time: 20, price: 10 }, { time: 180, price: 100 }], inverted: false },
+    style: { kind: "fibonacci", levels: [
+      { level: 0.5, color: "#0af", enabled: true },
+      { level: -1, color: "#0af", enabled: true },
+    ] },
+  });
+  const document = createDrawingDocument({ scopeKey: "log-fib", entities: [fib] });
+  const coordinate = (price: number) => Math.log10(price) * 70;
+  const adapter = {
+    ...createAdapter(),
+    // The chart engine itself can return a coordinate for a negative price.
+    isLogarithmicPriceScale: () => true,
+    projectDrawingFrameDataPoints: (_frame: DrawingFrameSnapshot, points: readonly CoordinateDataPoint[]) =>
+      new Float64Array(points.flatMap(point => [Number(point.time), coordinate(Math.abs(Number(point.price)))])),
+  };
+  const list = project(document, createFrame(), adapter);
+  const entity = list?.entities[0];
+  assert.ok(list && entity?.renderSpec?.op === "fibonacci");
+  const [mid] = entity.renderSpec.levelLines;
+  assert.ok(mid);
+  assert.equal(list.points[(entity.pointOffset + mid.pointOffset) * 2 + 1], coordinate(55));
+  assert.equal(entity.renderSpec.levelLines.length, 1);
+  assert.equal(hitTestDrawingScreenDisplayList(list, 40, coordinate(55))?.entityId, fib.id);
+  assert.equal(hitTestDrawingScreenDisplayList(list, 40, (coordinate(10) + coordinate(100)) / 2), null);
+});
+
+test("Fibonacci measures and carries the chart-formatted label for export", () => {
+  const priceLabels = new Map([[0.0000015, "0.0000015000"], [150, "150.00"]]);
+  for (const [price, priceText] of priceLabels) {
+    const fib = createDrawingEntity({
+      id: "formatted-fib", kind: "fibonacci",
+      geometry: { kind: "fibonacci", dataPoints: [{ time: 20, price }, { time: 180, price }], inverted: false },
+      style: { kind: "fibonacci", levels: [{ level: 0.5, color: "#0af", enabled: true }] },
+    });
+    const document = createDrawingDocument({ scopeKey: "formatted-fib", entities: [fib] });
+    const measured: string[] = [];
+    const formatted: number[] = [];
+    const adapter = {
+      ...createAdapter(),
+      formatDrawingPrice: (levelPrice: number) => {
+        formatted.push(levelPrice);
+        return priceText;
+      },
+      measureText: ({ text }: DrawingSceneTextMeasureRequest) => {
+        measured.push(text);
+        return text.length * 5;
+      },
+    };
+    const spec = project(document, createFrame(), adapter)?.entities[0]?.renderSpec;
+    assert.ok(spec?.op === "fibonacci");
+    const label = `0.5 (${priceText})`;
+    assert.deepEqual(formatted, [price]);
+    assert.deepEqual(measured, [label]);
+    const level = spec.levelLines[0]!;
+    assert.equal("labelText" in level && level.labelText, label);
+  }
+});

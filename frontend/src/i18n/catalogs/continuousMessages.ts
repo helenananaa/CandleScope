@@ -120,6 +120,10 @@ export const continuousEnglish = {
   "continuous.stale": "Processed source history changed. Execution is halted and these results are stale.",
   "continuous.account": "Committed account", "continuous.equity": "Equity", "continuous.position": "Position", "continuous.sequence": "Processed events",
   "continuous.fills": "Recent fills (up to 100)", "continuous.empty": "No committed result yet.", "continuous.time": "Time", "continuous.side": "Side", "continuous.quantity": "Quantity", "continuous.price": "Price",
+  "continuous.waitingOff": "{reason} This run is waiting. Turn them on, then restart CandleScope; the run continues by itself once its model program connects.",
+  "continuous.waitingModel": "This run is waiting for its model program to connect. It then continues by itself.",
+  "continuous.waitingSlot": "This run is waiting: the limit of forward runs at the same time is reached. It continues by itself when another one stops.",
+  "continuous.connectionRevoked": "The model’s connection was revoked, so this run was cancelled.",
   "continuous.phase": "Run state: {phase}", "continuous.pending": "A saved creation request is pending. Recover it before initializing another run.",
 } as const;
 export const continuousChinese: Record<keyof typeof continuousEnglish, string> = {
@@ -240,6 +244,10 @@ export const continuousChinese: Record<keyof typeof continuousEnglish, string> =
   "continuous.stale": "已处理的来源历史发生修订，执行已停止，当前结果已过期。",
   "continuous.account": "已提交账户", "continuous.equity": "权益", "continuous.position": "持仓", "continuous.sequence": "已处理事件",
   "continuous.fills": "最近成交（最多 100 条）", "continuous.empty": "暂无已提交结果。", "continuous.time": "时间", "continuous.side": "方向", "continuous.quantity": "数量", "continuous.price": "价格",
+  "continuous.waitingOff": "{reason}这个运行正在等待。开启后重启 CandleScope，模型程序连上后会自动继续。",
+  "continuous.waitingModel": "这个运行正在等待模型程序连接，连上后会自动继续。",
+  "continuous.waitingSlot": "这个运行正在等待：同时运行的前向运行已达上限。其他前向运行停止后会自动继续。",
+  "continuous.connectionRevoked": "模型的连接已撤销，这个运行已取消。",
   "continuous.phase": "运行状态：{phase}", "continuous.pending": "有已保存的创建请求待确认，请先恢复，再初始化其他运行。",
 };
 export const continuousJapanese: Record<keyof typeof continuousEnglish, string> = {
@@ -360,6 +368,10 @@ export const continuousJapanese: Record<keyof typeof continuousEnglish, string> 
   "continuous.stale": "処理済みの元履歴が修正されたため実行を停止しました。この結果は古くなっています。",
   "continuous.account": "確定済み口座", "continuous.equity": "口座資産", "continuous.position": "保有ポジション", "continuous.sequence": "処理済みイベント数",
   "continuous.fills": "直近の約定（最大100件）", "continuous.empty": "確定済み結果はまだありません。", "continuous.time": "日時", "continuous.side": "売買方向", "continuous.quantity": "数量", "continuous.price": "価格",
+  "continuous.waitingOff": "{reason}この実行は待機中です。オンにして CandleScope を開き直すと、モデルのプログラムが接続した時点で自動的に再開します。",
+  "continuous.waitingModel": "この実行はモデルのプログラムの接続を待っています。接続すると自動的に再開します。",
+  "continuous.waitingSlot": "この実行は待機中です。同時に動かせるフォワード実行の上限に達しています。ほかの実行が止まると自動的に再開します。",
+  "continuous.connectionRevoked": "モデルの接続が取り消されたため、この実行はキャンセルされました。",
   "continuous.phase": "実行状態：{phase}", "continuous.pending": "保存済みの作成リクエストが確認待ちです。別の実行を初期化する前に復元してください。",
 };
 export const continuousKorean: Record<keyof typeof continuousEnglish, string> = {
@@ -480,6 +492,10 @@ export const continuousKorean: Record<keyof typeof continuousEnglish, string> = 
   "continuous.stale": "처리한 원본 이력이 수정되어 실행이 중지되었으며 이 결과는 오래되었습니다.",
   "continuous.account": "확정 계좌", "continuous.equity": "자산 평가액", "continuous.position": "포지션", "continuous.sequence": "처리한 이벤트",
   "continuous.fills": "최근 체결(최대 100건)", "continuous.empty": "확정 결과가 아직 없습니다.", "continuous.time": "시간", "continuous.side": "매매 방향", "continuous.quantity": "수량", "continuous.price": "가격",
+  "continuous.waitingOff": "{reason} 이 실행은 대기 중입니다. 켠 다음 CandleScope를 다시 시작하면 모델 프로그램이 연결될 때 자동으로 계속됩니다.",
+  "continuous.waitingModel": "이 실행은 모델 프로그램의 연결을 기다리고 있습니다. 연결되면 자동으로 계속됩니다.",
+  "continuous.waitingSlot": "이 실행은 대기 중입니다. 동시에 실행할 수 있는 포워드 실행 수가 한도에 도달했습니다. 다른 실행이 멈추면 자동으로 계속됩니다.",
+  "continuous.connectionRevoked": "모델의 연결이 취소되어 이 실행이 취소되었습니다.",
   "continuous.phase": "실행 상태: {phase}", "continuous.pending": "저장된 생성 요청이 대기 중입니다. 다른 실행을 초기화하기 전에 복구하세요.",
 };
 export const continuousPortuguese: Record<keyof typeof continuousEnglish, string> = {
@@ -600,5 +616,9 @@ export const continuousPortuguese: Record<keyof typeof continuousEnglish, string
   "continuous.stale": "O histórico de origem já processado mudou. A execução foi interrompida e estes resultados estão desatualizados.",
   "continuous.account": "Conta confirmada", "continuous.equity": "Patrimônio", "continuous.position": "Posição", "continuous.sequence": "Eventos processados",
   "continuous.fills": "Execuções de ordens recentes (até 100)", "continuous.empty": "Ainda não há resultado confirmado.", "continuous.time": "Horário", "continuous.side": "Direção", "continuous.quantity": "Quantidade", "continuous.price": "Preço",
+  "continuous.waitingOff": "{reason} Esta execução está aguardando. Ative-as e reinicie o CandleScope; a execução continua sozinha quando o programa do modelo se conectar.",
+  "continuous.waitingModel": "Esta execução está aguardando a conexão do programa do modelo. Depois, ela continua sozinha.",
+  "continuous.waitingSlot": "Esta execução está aguardando: o limite de execuções prospectivas simultâneas foi atingido. Ela continua sozinha quando outra parar.",
+  "continuous.connectionRevoked": "A conexão do modelo foi revogada, por isso esta execução foi cancelada.",
   "continuous.phase": "Estado da execução: {phase}", "continuous.pending": "Há uma solicitação de criação salva pendente. Recupere-a antes de inicializar outra execução.",
 };

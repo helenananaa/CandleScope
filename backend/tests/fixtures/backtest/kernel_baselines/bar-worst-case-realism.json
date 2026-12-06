@@ -2,15 +2,15 @@
   "accounts": {
     "bar-worst-case-realism.linear-perp-one-way-v1": {
       "digests": {
-        "checkpoint": "sha256:9282a7410b667302ea9d8569d2e2c954fdc8f19fc2fcabd5348d1adc30a9b3db",
+        "checkpoint": "sha256:b13312ea662da277f415688ef83e78b3dc5bb0567a92e74db095aa088037856c",
         "decision_hash": "sha256:cebb36a2e4d0cd0a7663412e9bc334d677df60b2c3baec8224b898da0cf0832a",
-        "equity_curve": "sha256:32aefe8a84b8a3c416a4f1fcd2db3323b945531c6710f6af1364d4d9a171ac1d",
+        "equity_curve": "sha256:914189d91de8c2d1b307d98061bfa80382e7f3e7d40358c4aa2992c3d5eab2aa",
         "fill_hash": "9e4ebf042252c64d1019981f06aefb0b2cf043d5744f7abe28bee0c2568875ad",
-        "final_snapshot": "sha256:6837ea39601d038cf988dd9dd40326dd9db9fef2029de3e0a813996cb834fe2a",
-        "ledger_hash": "f389b63cc1031743fcf7070d9f8ba3ea032f191e389622777638193411a20770",
+        "final_snapshot": "sha256:0a3690212c435c6286c74443b3aa041bf5f5afbf673e689013246c5bf5e36e99",
+        "ledger_hash": "aa5e9544c1e1477f46b481f082d04fe62f74fea97afea50d294fa6042ee534a4",
         "orders": "sha256:a140d31668601a3cf63aff939f6c4819eb5bb8b9ca6eed3d6d694fa9e39d4725",
         "rejected": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-        "report_hash": "5675c874d7b7d5bba6f3bf54b38cee804705bc2ab977b74b4e28d292220ce745"
+        "report_hash": "6f707effad5d0720d2e9fa4c98ffff3248c3de214f5adac7aa6cf3a07d11cc0f"
       },
       "summary": {
         "ambiguity": 3,
@@ -74,7 +74,7 @@
           "2819999 SELL 0.40 @ 103.9896 NEXT_BAR_OPEN"
         ],
         "fills": 55,
-        "final_equity": "10010.78376500000000000000001",
+        "final_equity": "10011.97960500000000000000001",
         "orders": 57,
         "rejected": 0
       }
@@ -160,15 +160,15 @@
     },
     "bar-worst-case-realism.spot-cash-v1": {
       "digests": {
-        "checkpoint": "sha256:ddc4267bf274955c1366decaa8d3cf8767f6ed32ce8416d791ea9f1373c56b12",
+        "checkpoint": "sha256:8cc63843061cdc57388edd7f437be424483ecea98f700341c91d45f30694ed39",
         "decision_hash": "sha256:98cc221c3f7e5942999d11a8ff82d1cf3c70715fd22e27a9f1072b81458bb53d",
-        "equity_curve": "sha256:dcff00951d94b09d4f4c5637642074960172377279d2b16c4691e066fa008d74",
-        "fill_hash": "215aeb70b742ab16b64537cd6d2a9bcf46166dbfa9f98f0285f77ec0b4e733da",
-        "final_snapshot": "sha256:3e605974859b621a10c6be8e89c8a31d84ce116702536fe14b0192f3b6376bba",
-        "ledger_hash": "cf99d8caff9497a8648fd1c6545459498a66bf8612d6af2dc45d55db42936d85",
-        "orders": "sha256:2461758e37c1e250d6711009ac0beca785dc8461b968904af12be06457497420",
-        "rejected": "sha256:7945764569b30265067bd235157b8042a0e1ee8f9ff1a253be968cc590794f99",
-        "report_hash": "74e5b1fe500711e20d6661e790b7a94c35f532189e1a764cea77c6819ae3a9c0"
+        "equity_curve": "sha256:6cdb08dcaf6a5324f7ac03093cedda7c23b37c1f2a5861709ab8a0b19aa9c491",
+        "fill_hash": "87ec802005ea8dc9e9b8d395ebec1b8d61bec5298f2452483d8d65197da07ebf",
+        "final_snapshot": "sha256:ab67fd7a53baccad6f1771f7f40758e21e62de7a2c07b5015b184365540ede20",
+        "ledger_hash": "4a57baa3306c0665184fa13e63293f9e2323a74c1a5241fa6e92b5e13be16b63",
+        "orders": "sha256:7dcc7e78b383e3c071f20c05805d860aefb2598bc97e25762b00999458d9dc7d",
+        "rejected": "sha256:6b3a39ecf38a57d03121fcef8b07238c5768e6e7e6756d95e93fdcf5f039faf4",
+        "report_hash": "a3b3c96d60ab923aef8895e2b18b27db73e1a3e1e9ea982fcf36c9adc75931ac"
       },
       "summary": {
         "ambiguity": 0,
@@ -184,17 +184,22 @@
           "899999 SELL 0.20 @ 103.9896 STOP_TRIGGER",
           "959999 SELL 0.60 @ 99.99 STOP_TRIGGER",
           "1019999 SELL 0.20 @ 99.99 STOP_TRIGGER",
+          "1019999 BUY 0.40 @ 101.00 LIMIT_THROUGH",
           "1139999 BUY 0.60 @ 111.00 LIMIT_THROUGH",
           "1199999 BUY 0.40 @ 111.00 LIMIT_TOUCH",
           "1199999 BUY 0.20 @ 112.0112 NEXT_BAR_OPEN",
           "1259999 BUY 0.60 @ 110.011 NEXT_BAR_OPEN",
           "1319999 BUY 0.20 @ 106.0106 NEXT_BAR_OPEN",
-          "1319999 BUY 0.40 @ 109.50 LIMIT_THROUGH",
-          "1379999 BUY 0.60 @ 109.50 LIMIT_THROUGH",
-          "1439999 SELL 0.60 @ 97.9902 NEXT_BAR_OPEN",
-          "1499999 SELL 0.40 @ 95.9904 NEXT_BAR_OPEN",
-          "1679999 BUY 0.60 @ 107.0107 NEXT_BAR_OPEN",
-          "1739999 BUY 0.40 @ 110.011 NEXT_BAR_OPEN",
+          "1319999 SELL 0.40 @ 105.9894 STOP_TRIGGER",
+          "1379999 BUY 0.60 @ 101.00 LIMIT_TOUCH",
+          "1439999 SELL 0.60 @ 97.9902 STOP_TRIGGER",
+          "1499999 BUY 0.60 @ 109.50 LIMIT_THROUGH",
+          "1559999 BUY 0.40 @ 109.50 LIMIT_THROUGH",
+          "1559999 SELL 0.20 @ 98.9901 NEXT_BAR_OPEN",
+          "1619999 SELL 0.60 @ 102.9897 NEXT_BAR_OPEN",
+          "1679999 SELL 0.20 @ 106.9893 NEXT_BAR_OPEN",
+          "1679999 BUY 0.40 @ 107.0107 NEXT_BAR_OPEN",
+          "1739999 BUY 0.60 @ 110.011 NEXT_BAR_OPEN",
           "1799999 BUY 0.60 @ 107.00 LIMIT_TOUCH",
           "1859999 BUY 0.40 @ 107.00 LIMIT_THROUGH",
           "1859999 SELL 0.20 @ 103.9896 STOP_TRIGGER",
@@ -218,10 +223,10 @@
           "2819999 BUY 0.20 @ 104.0104 NEXT_BAR_OPEN",
           "2819999 SELL 0.40 @ 103.9896 STOP_TRIGGER"
         ],
-        "fills": 42,
-        "final_equity": "9940.32036500",
-        "orders": 26,
-        "rejected": 4
+        "fills": 47,
+        "final_equity": "9945.70960500",
+        "orders": 29,
+        "rejected": 1
       }
     }
   },

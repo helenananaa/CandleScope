@@ -137,6 +137,20 @@ test("pane descriptors apply line, marker, bgcolor, and volume fanout policies",
   assert.deepEqual(panes, before);
 });
 
+test("fill colors follow both source-time and display-ordinal plot points", () => {
+  const rows = derivedRows();
+  const [pane] = projectPaneDescriptorsToDisplay([{
+    fills: [
+      { colorData: [{ time: 10, color: "red" }] },
+      { inputAxis: "display-ordinal", colorData: [{ time: 2, color: "green" }] },
+    ],
+  }], buildDisplaySourceTimeIndex(rows));
+  assert.deepEqual(pane?.fills.map(fill => fill.colorData), [
+    [{ time: at(rows, 0).time, color: "red" }, { time: at(rows, 1).time, color: "red" }],
+    [{ time: at(rows, 1).time, color: "green" }],
+  ]);
+});
+
 test("an empty derived index preserves pane structure while clearing timed data", () => {
   const panes = [{
     id: "main",

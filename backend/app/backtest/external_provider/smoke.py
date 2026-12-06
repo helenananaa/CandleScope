@@ -80,10 +80,9 @@ def _run_smoke(
             # The preview verified the full binding; the same immutable archive
             # is used for causal derived BARs, never replaced with imported OHLC.
             events = iter(derive_complete_trade_bars(runtime.worker._load_trade_events(dataset), values["interval"]))
+        # Bounded by the declared warmup, not by a span of days: 20 daily bars of warmup cover a month.
         selected = []
         for event in events:
-            if selected and event.event_time_ms - selected[0].event_time_ms > 7 * 86_400_000:
-                break
             selected.append(event)
             if len(selected) >= parsed.warmup_bars + 3:
                 break

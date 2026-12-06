@@ -37,6 +37,7 @@ from app.data_engine.history.calendar import (
     AlwaysOpenCalendar,
     containing_expected_open_ms,
     expected_bucket_end_ms,
+    last_expected_open_before_ms,
 )
 from app.data_engine.kline_quality import incoming_source_can_replace, source_rank
 from app.data_engine.memory_budget import reserve_work
@@ -2209,11 +2210,7 @@ class CustomIntervalQueryService:
 
         month_count = parse_monthly_count(interval)
         if calendar is not None:
-            last_bucket_start_ms = containing_expected_open_ms(
-                calendar,
-                int(before_ms) - 1,
-                interval,
-            )
+            last_bucket_start_ms = last_expected_open_before_ms(calendar, before_ms, interval)
             if last_bucket_start_ms is None:
                 last_bucket_start_ms = compute_bucket_start_ms(
                     before_ms - 1,

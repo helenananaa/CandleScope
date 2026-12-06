@@ -15,6 +15,7 @@ import { formatDrawingPositionPrice } from "../drawingPositionPresentation.js";
 import type { DrawingDataPoint, SavedTextDrawing } from "../drawingTypes.js";
 import { createDrawingSceneRegistry } from "../engine/drawingSceneRegistry.js";
 import { projectDrawingScene, type DrawingSceneProjectionAdapter } from "../engine/drawingSceneProjector.js";
+import { dynamicSelectionHandlesForSavedDrawing } from "../interaction/dynamicDraftDecorations.js";
 import { applyDrawingEntityDrag } from "../interaction/drawingEntityDrag.js";
 import {
   annotationToolForSavedText,
@@ -181,14 +182,14 @@ test("while its text is typed, a callout keeps a leader from the editor box to t
   assert.deepEqual(calloutEditingDecorations(callout(), { x: 30, y: 130 }, 8, toScreen), [], "no leader when the target is under the box");
 });
 
-function identityAdapter(): DrawingSceneProjectionAdapter {
+function identityAdapter(scale = 1): DrawingSceneProjectionAdapter {
   return {
     measureText: (request) => [...request.text].length * request.fontSize * 0.5,
     projectDrawingFrameDataPoints(_frame, points: readonly CoordinateDataPoint[]) {
       const result = new Float64Array(points.length * 2);
       points.forEach((point, index) => {
-        result[index * 2] = typeof point.time === "number" ? point.time : Number.NaN;
-        result[index * 2 + 1] = Number(point.price);
+        result[index * 2] = typeof point.time === "number" ? point.time * scale : Number.NaN;
+        result[index * 2 + 1] = Number(point.price) * scale;
       });
       return result;
     },
@@ -196,12 +197,16 @@ function identityAdapter(): DrawingSceneProjectionAdapter {
   };
 }
 
-function projectOne(saved: SavedTextDrawing, selected = false): DrawingScreenDisplayList {
-  const imported = importSavedDrawings("project", [saved]);
+function projectOne(
+  saved: SavedTextDrawing,
+  selected = false,
+  { scale, other }: { scale?: number; other?: SavedTextDrawing } = {},
+): DrawingScreenDisplayList {
+  const imported = importSavedDrawings("project", other ? [saved, other] : [saved]);
   assert.ok(imported);
-  const entity = imported.entities.get(saved.id!);
-  assert.ok(entity);
-  const document = createDrawingDocument({ scopeKey: "project", entities: [createDrawingEntity(entity)] });
+  const document = createDrawingDocument({ scopeKey: "project",
+    entities: [...imported.entities.values()].map(createDrawingEntity),
+  });
   const registry = createDrawingSceneRegistry("project");
   assert.equal(registry.reconcile(document).ok, true);
   const frame = createDrawingFrameSnapshotFactory().capture({
@@ -211,7 +216,7 @@ function projectOne(saved: SavedTextDrawing, selected = false): DrawingScreenDis
     viewportKey: "v", widthCssPx: 300,
   });
   const list = projectDrawingScene({
-    adapter: identityAdapter(), document, frame, nodes: registry.getSnapshot().nodes,
+    adapter: identityAdapter(scale), document, frame, nodes: registry.getSnapshot().nodes,
     selectedId: selected ? saved.id! : null,
     stamp: Object.freeze({
       scopeKey: document.scopeKey, documentRevision: document.documentRevision,
@@ -270,3 +275,27 @@ function pickZone(list: DrawingScreenDisplayList, x: number, y: number): unknown
   const { entityId: _id, kind: _kind, ...rest } = hit;
   return rest;
 }
+
+test("zooming a callout target into its box keeps the scene pickable and restores the leader when zoomed back in", () => {
+  const drawing = { ...callout(), target: { time: 220, price: 100 } };
+  const other = createPriceLabelSavedDrawing({ time: 60, price: 200 }, STYLE);
+  assert.ok(other);
+  const zoomedOut = projectOne(drawing, true, { scale: 0.25, other });
+  assert.equal(zoomedOut.entities.length, 2);
+  const box = zoomedOut.entities.find(entity => entity.id === drawing.id);
+  assert.ok(box?.renderSpec?.op === "text");
+  assert.equal(box.renderSpec.leaderPointOffset, undefined);
+  assert.equal(box.handleNames.includes("target"), false);
+  assert.equal(box.hitZones.some(zone => zone.name === "target"), false);
+  assert.deepEqual(pickZone(zoomedOut, 55, 25), { body: true });
+  const scaledToScreen = (point: DrawingDataPoint) => ({ x: (point.time ?? 0) / 4, y: point.price / 4 });
+  const draft = textAnnotationDraftDecorations(drawing, scaledToScreen, STYLE.color);
+  assert.deepEqual(draft.map(decoration => decoration.type), ["box"]);
+  assert.equal(dynamicSelectionHandlesForSavedDrawing(
+    drawing, scaledToScreen, { x: 25, y: 15, width: 60, height: 28 },
+  ).length, 8);
+
+  const restored = projectOne(drawing, true, { other });
+  assert.deepEqual(pickZone(restored, 220, 100), { zone: "target", pointIndex: 1 });
+  assert.ok(restored.entities.find(entity => entity.id === drawing.id)?.handleNames.includes("target"));
+});

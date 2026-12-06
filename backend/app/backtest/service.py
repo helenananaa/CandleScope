@@ -1235,7 +1235,7 @@ class BacktestService:
             stored_payload.pop(name, None)
             if name in normalized_execution:
                 stored_payload[name] = normalized_execution[name]
-        for name in ("checkpoint_policy", "checkpoint_interval", "cost_sensitivity_mode"):
+        for name in ("checkpoint_policy", "checkpoint_interval", "cost_sensitivity_mode", "market_board"):
             if name in normalized_execution:
                 stored_payload[name] = normalized_execution[name]
         stored_payload["strategy_source"] = normalized_execution.get("strategy_source")
@@ -1578,33 +1578,10 @@ class BacktestService:
         )
         return self.get_run(run_id)
 
-    def recover_expired_leases(self, *, now_ms: int) -> list[str]:
-        expired = self.repository.expire_leases(now_ms)
-        for run_id in expired:
-            record = self.repository.get_run_by_id(run_id)
-            if record is None:
-                continue
-            state = RunState(record["state"])
-            if state in {
-                RunState.QUEUED,
-                RunState.PREPARING,
-                RunState.RUNNING,
-                RunState.COMPLETING,
-            }:
-                recovered = self.repository.compare_and_set_run_state(
-                    run_id,
-                    expected_state=state.value,
-                    expected_generation=int(record["generation"]),
-                    state=RunState.QUEUED.value,
-                    updated_at_ms=now_ms,
-                    generation=int(record["generation"]) + 1,
-                )
-                if recovered:
-                    self._audit(
-                        run_id,
-                        "lease_expired",
-                        {"generation": record["generation"]},
-                    )
+    def recover_expired_leases(self, *, now_ms: int, recover_orphans: bool = False) -> list[str]:
+        expired, recovered = self.repository.recover_expired_leases(now_ms, recover_orphans=recover_orphans)
+        for run_id, generation in recovered:
+            self._audit(run_id, "lease_expired", {"generation": generation})
         return expired
 
     def requeue_interrupted_run(
@@ -2611,6 +2588,12 @@ class BacktestService:
         identity: Mapping[str, Any],
     ) -> None:
         existing = self.repository.get_oos_report(study_id)
+        if existing is not None:
+            report = json.loads(existing["report_json"])
+            if (not verify_oos_report(report) or existing["report_hash"] != report["hashes"]["report"]
+                    or report["studyIdentityHash"] != "sha256:" + sha256_hex(identity)):
+                raise BacktestError("HASH_MISMATCH", "stored OOS report changed")
+            return
         fold_inputs: list[dict[str, Any]] = []
         for fold in self.repository.list_study_folds(study_id):
             test_run_id = str(fold.get("test_run_id") or "")
@@ -2636,10 +2619,6 @@ class BacktestService:
         )
         if not verify_oos_report(report):
             raise BacktestError("HASH_MISMATCH", "OOS report hash failed self-check")
-        if existing is not None:
-            if existing["report_hash"] != report["hashes"]["report"]:
-                raise BacktestError("HASH_MISMATCH", "stored OOS report changed")
-            return
         self.repository.save_oos_report(
             study_id,
             report_schema=OOS_REPORT_SCHEMA,
@@ -4904,6 +4883,12 @@ class BacktestService:
                 funding_mode=funding_mode, funding_rate=funding_rate, leverage=leverage,
                 realism=execution_realism.enabled, execution_config=execution_config,
                 pine=persisted_execution is not None and persisted_execution["base_revision_id"] == PINE_ENGINE_REVISION))
+        if payload.get("market_rules") is not None:
+            base_revision = (persisted_execution["base_revision_id"] if persisted_execution is not None
+                             else payload["strategy_revision_id"])
+            execution_config.update(_market_rules(
+                payload, fidelity=fidelity, account_model=account_model,
+                pine=base_revision in PINE_REVISION_IDS))
         if host_policy is not None:
             execution_config.update(host_policy.identity())
         if fidelity in DUAL_MODES:
@@ -5588,6 +5573,36 @@ def _provider_report_metadata(provider: object) -> dict[str, object]:
     value = report_metadata()
     return dict(value) if isinstance(value, Mapping) else {}
 
+
+
+# The engine and long/flat subset revisions: Pine strategies keep their own fills under market rules.
+PINE_REVISION_IDS = frozenset({PINE_ENGINE_REVISION, "pine-long-flat-v1"})
+
+
+def _market_rules(payload, *, fidelity, account_model, pine) -> dict[str, str]:
+    """ADR-DATA-002 D2h: A-share lots, costs and T+1 on a spot cash bar run (``app/simulation/a_share_rules``).
+
+    Builtin, Python and external strategies only: a Pine strategy keeps its own fills. The symbol's
+    listing board sets the buy quantities; the worker checks it against the dataset's symbol.
+    """
+    from app.simulation.a_share_rules import FIRST_TRADE_MS, MARKET_RULES, listing_board
+
+    if payload["market_rules"] != MARKET_RULES:
+        raise BacktestError("SCHEMA_UNKNOWN_FIELD", f"market_rules must be {MARKET_RULES}")
+    if (fidelity != "BAR_APPROX" or account_model != "SPOT_CASH_V1" or payload.get("account_rules") is not None
+            or pine):
+        raise BacktestError(
+            "FIDELITY_UNSUPPORTED",
+            "A-share market rules run builtin, Python and external strategies on spot cash bars, "
+            "without the practice account model")
+    if int(payload["start_time_ms"]) < FIRST_TRADE_MS:
+        raise BacktestError("FIDELITY_UNSUPPORTED", "A-share market rules start on 1991-10-10")
+    if payload.get("qty_step") is not None:
+        raise BacktestError("FIDELITY_UNSUPPORTED", "A-share market rules set the quantity step from the stock's board")
+    board = listing_board(str(payload.get("symbol") or ""))
+    if board is None:
+        raise BacktestError("FIDELITY_UNSUPPORTED", "A-share market rules need an A-share stock symbol, such as SH600519")
+    return {"market_rules": MARKET_RULES, "market_board": board}
 
 
 def _practice_account_rules(payload, *, fidelity, account_model, contract_data_mode, funding_mode, funding_rate,

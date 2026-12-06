@@ -593,6 +593,8 @@ function parseLegacyFill(value: unknown, path: string): IndicatorFill {
   if (plot1Id !== undefined) fill.plot1_id = plot1Id;
   if (plot2Id !== undefined) fill.plot2_id = plot2Id;
   if (color !== undefined) fill.color = color;
+  if (record.colorData !== undefined)
+    fill.colorData = parseOptionalArray(record.colorData, `${path}.colorData`, parseIndicatorColorPoint);
   if (title !== undefined) fill.title = title;
   if (type !== undefined) fill.type = type;
   if (localSeriesIds !== undefined)

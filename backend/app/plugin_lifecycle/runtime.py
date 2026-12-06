@@ -500,6 +500,7 @@ class UnifiedRuntime:
 
     async def prepare_startup(self, *, recovery_target=None, bundled=None):
         """Load only declared trusted startup hooks before the app builds services."""
+        first = self.owner_lock is None
         self._lock_owner()
         await asyncio.to_thread(self.store.recover_marketplace)
         if recovery_target is not None:
@@ -509,6 +510,12 @@ class UnifiedRuntime:
             )
             print(
                 f"[startup] Unified recovery disabled: {', '.join(disabled) or 'already disabled'}"
+            )
+        if first:
+            # Listed under the lock: a cancelled startup releases it while the
+            # thread still runs, and must not remove a newer backend's code.
+            await asyncio.to_thread(
+                self.store.remove_interrupted_runs, self.store.run_trees()
             )
         bundled = bundled or {}
         self.bundled_pine = PINE_ID in bundled

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { Button, Disclosure, Field, InlineAlert, Input, Select, Textarea } from "../../components/ui/index.js";
+import { useBackendRestored } from "../../desktop/backendConnection.js";
 import { t } from "../../i18n/index.js";
 import { describeError } from "../../i18n/serverErrors.js";
 import type { StrategyRunSettings } from "../../shared/strategyRunSettings.js";
@@ -9,11 +10,13 @@ import type { BacktestRunRecord } from "../backtest/backtestTypes.js";
 import { parseResearchObjectJson, parseResearchRunConfig } from "../backtest/research/backtestResearchAdvancedModel.js";
 import type { LocalDatasetManifest } from "../local-data/localDataTypes.js";
 import type { StrategyDataManager } from "../market-data/manager/strategyDataManager.js";
+import { defaultExternalParameters } from "./externalModelDefaults.js";
 import { importedResearchRunSource } from "./importedDatasetSource.js";
 
 type PreparedModel = Awaited<ReturnType<StrategyDataManager["prepareExternalModel"]>>;
-type ModelSelection = { revisionId: string; parameters: string; outputMode: string; connectionId: string };
-const initialSelection: ModelSelection = { revisionId: "", parameters: "{}", outputMode: "", connectionId: "" };
+/** `parameters` is null until the user writes them or a saved run supplies them. */
+type ModelSelection = { revisionId: string; parameters: string | null; outputMode: string; connectionId: string };
+const initialSelection: ModelSelection = { revisionId: "", parameters: null, outputMode: "", connectionId: "" };
 
 function savedModelSelection(run: BacktestRunRecord | null, dataset: LocalDatasetManifest, interval: string): ModelSelection {
   if (!run || run.dataset_id !== dataset.dataset_id || run.data_epoch !== dataset.data_epoch) return initialSelection;
@@ -33,6 +36,14 @@ function errorText(reason: unknown): string {
   return reason instanceof Error ? describeError(reason, reason.message) : String(reason);
 }
 
+/** Connections are off in the running service: says where the switch is. */
+export function ExternalModelsOff() {
+  // This page's own Settings has no AI MCP category, so the path starts at the market page.
+  return <p>{t("research.external.disabled", {
+    market: t("ux.market"), settings: t("settings.title"), page: t("settings.category.ai"),
+  })}</p>;
+}
+
 export function ResearchExternalModel({ manager, dataset, interval, settings, savedRun, active, runBusy, onRunCreated }: {
   manager: StrategyDataManager;
   dataset: LocalDatasetManifest;
@@ -45,10 +56,11 @@ export function ResearchExternalModel({ manager, dataset, interval, settings, sa
 }) {
   const [revisions, setRevisions] = useState<StrategyRevisionRecord[] | null>();
   const [selection, setSelection] = useState<ModelSelection | null>(null);
-  const { revisionId, parameters, outputMode, connectionId } = selection ?? savedModelSelection(savedRun, dataset, interval);
+  const { revisionId, parameters: written, outputMode, connectionId } = selection ?? savedModelSelection(savedRun, dataset, interval);
   const [draft, setDraft] = useState<{ model: PreparedModel; settings: StrategyRunSettings } | null>(null);
   const [connections, setConnections] = useState<ExternalProviderConnection[]>([]);
   const [refresh, setRefresh] = useState(0);
+  const [serviceStart, setServiceStart] = useState(0);
   const [name, setName] = useState("");
   const [manifest, setManifest] = useState("");
   const [busy, setBusy] = useState(false);
@@ -56,17 +68,22 @@ export function ResearchExternalModel({ manager, dataset, interval, settings, sa
   const [bindingError, setBindingError] = useState<string | null>(null);
   const action = useRef<AbortController | null>(null);
   useEffect(() => () => action.current?.abort(), []);
+  // A local service that restarted follows the choice saved in Settings.
+  useBackendRestored(() => setServiceStart(value => value + 1));
   useEffect(() => {
     const controller = new AbortController();
     void manager.externalModelRevisions(controller.signal).then(rows => {
-      if (!controller.signal.aborted) setRevisions(rows);
+      if (controller.signal.aborted) return;
+      setRevisions(rows);
+      setError(null);
     }).catch((reason: unknown) => {
       if (!controller.signal.aborted) setError(errorText(reason));
     });
     return () => controller.abort();
-  }, [manager]);
+  }, [manager, serviceStart]);
 
   const revision = revisions?.find(row => row.revision_id === revisionId) ?? revisions?.[0];
+  const parameters = written ?? defaultExternalParameters(revision, dataset);
   const mode = revision?.output_modes.includes(outputMode) ? outputMode : revision?.output_modes[0];
 
   useEffect(() => {
@@ -148,7 +165,7 @@ export function ResearchExternalModel({ manager, dataset, interval, settings, sa
     setSelection(current => ({ ...(current ?? savedModelSelection(savedRun, dataset, interval)), ...next }));
   }
 
-  if (revisions === null) return <p>{t("research.external.disabled")}</p>;
+  if (revisions === null) return <ExternalModelsOff />;
   if (revisions === undefined) return error ? <p role="alert">{error}</p> : <p role="status">{t("research.loading")}</p>;
 
   const matching = prepared ? connections.filter(connection => connection.scope.snapshot_hash === prepared.body.snapshot_hash

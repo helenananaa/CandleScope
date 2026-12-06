@@ -177,6 +177,16 @@ CREATE INDEX IF NOT EXISTS idx_manual_history_active_protection
 ON manual_history_protections(
     state, exchange, market_type, symbol, interval, protected_start_ms
 );
+
+CREATE TRIGGER IF NOT EXISTS manual_history_release_terminal_protections
+AFTER UPDATE OF state ON manual_history_jobs
+WHEN NEW.state IN ('SUCCEEDED', 'PARTIAL', 'FAILED', 'CANCELLED')
+BEGIN
+    UPDATE manual_history_protections
+    SET state = 'RELEASED', released_at_ms = NEW.updated_at_ms, updated_at_ms = NEW.updated_at_ms
+    WHERE owner_kind = 'JOB' AND owner_id = NEW.job_id
+      AND protection_kind = 'TRANSIENT' AND state = 'ACTIVE';
+END;
 """
 
 _SEALABLE_JOB_TARGET_STATES = frozenset({
@@ -203,8 +213,20 @@ def init_manual_history_storage(connection: sqlite3.Connection | None = None) ->
     try:
         conn.execute("PRAGMA foreign_keys=ON")
         conn.executescript(MANUAL_HISTORY_SCHEMA_SQL)
-        if owns_connection:
-            conn.commit()
+        now_ms = int(time.time() * 1000)
+        with conn:
+            conn.execute(
+                """
+                UPDATE manual_history_protections
+                SET state = 'RELEASED', released_at_ms = ?, updated_at_ms = ?
+                WHERE owner_kind = 'JOB' AND protection_kind = 'TRANSIENT' AND state = 'ACTIVE'
+                  AND owner_id IN (
+                      SELECT job_id FROM manual_history_jobs
+                      WHERE state IN ('SUCCEEDED', 'PARTIAL', 'FAILED', 'CANCELLED')
+                  )
+                """,
+                (now_ms, now_ms),
+            )
     finally:
         if owns_connection:
             conn.close()
@@ -1126,23 +1148,6 @@ class ManualHistoryRepository:
                     WHERE collection_id = ?
                     """,
                     (CollectionStatus.PARTIAL.value, now_ms, collection_id),
-                )
-                conn.execute(
-                    """
-                    UPDATE manual_history_protections
-                    SET state = ?, released_at_ms = ?, updated_at_ms = ?
-                    WHERE owner_kind = ? AND owner_id = ?
-                      AND protection_kind = ? AND state = ?
-                    """,
-                    (
-                        ProtectionState.RELEASED.value,
-                        now_ms,
-                        now_ms,
-                        ProtectionOwnerKind.JOB.value,
-                        job_id,
-                        ProtectionKind.TRANSIENT.value,
-                        ProtectionState.ACTIVE.value,
-                    ),
                 )
                 conn.commit()
             except Exception:

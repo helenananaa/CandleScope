@@ -19,7 +19,12 @@ from app.replay.training.review import (
     REVIEW_LEDGER_PREFIX_REF_SCHEMA_VERSION,
     ReviewRecorder,
 )
-from tests.fixtures.replay.hedge_input_fakes import prepare_hedge_request
+from tests.fixtures.replay import hedge_input_fakes
+from tests.fixtures.replay.hedge_input_fakes import (
+    import_hedge_track_public_inputs,
+    prepare_hedge_request,
+)
+from tests.test_replay_hedge_dormant_account_inputs import _changing_inputs
 from tests.test_replay_v2_training_phase5 import _acquire, _request
 from tests.test_replay_v2_training_phase6 import (
     _risk_service,
@@ -29,6 +34,193 @@ from tests.test_replay_v2_training_phase6 import (
 
 
 pytestmark = pytest.mark.anyio
+
+
+async def test_configured_hedge_fee_revisions_survive_fills_fork_restart_and_public_update(
+    tmp_path, monkeypatch,
+) -> None:
+    _changing_inputs(monkeypatch)
+    database = tmp_path / "configured-hedge-fees.db"
+    service = await _risk_service(database)
+    mode = ReplayV2CommandType
+    try:
+        request = await prepare_hedge_request(
+            service, replace(_sandbox_request(await _request(service)), market_type="futures"),
+            root=tmp_path, prefix="configured-fees", book_mode="OFF",
+        )
+        training = service.training
+        created = await training.create_run(request)
+        run = created["run"]["run_id"]
+        session = created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run, selected_session_id=session, command_id="acquire")
+
+        async def send(cid, kind, payload):
+            return await _send(service, run_id=run, session_id=session, command_id=cid,
+                               command_type=kind, payload=payload)
+
+        async def active_policy(run_id):
+            return (await training.get_market_tracks(run_id))["portfolio"]["active_fee_policy"]
+
+        original = await active_policy(run)
+        for j, taker in enumerate(("10", "20"), start=1):
+            command = f"fees-{j}"
+            await send(command, mode.CHANGE_FEE_POLICY,
+                       {"maker_fee_bps": "4", "taker_fee_bps": taker, "reason": "configured fee"})
+            await send(f"open-{j}", mode.EXECUTE_POSITION_INTENT, {
+                "intent": "OPEN", "side": "BUY", "quantity": "1", "leverage": "3",
+                "position_side": "LONG",
+            })
+            await send(f"close-{j}", mode.CLOSE_POSITION,
+                       {"quantity": None, "position_side": "LONG"})
+            policy = await active_policy(run)
+            assert policy["source_kind"] == "CONFIGURED"
+            assert policy["source_id"] == command
+            assert policy["account_tier"] == original["account_tier"]
+            assert policy["liquidation_fee_bps"] == original["liquidation_fee_bps"]
+            assert policy["taker_fee_bps"] == taker
+            with sqlite3.connect(database) as connection:
+                fills = connection.execute(
+                    "SELECT fill_json, configured_fee FROM replay_training_contract_fill "
+                    "WHERE run_id=? AND fee_policy_revision=? ORDER BY fill_id",
+                    (run, policy["revision"]),
+                ).fetchall()
+            assert len(fills) == 2
+            for fill, fee in fills:
+                assert Decimal(fee) == fee_for_notional(
+                    notional=Decimal(json.loads(fill)["account_notional"]), liquidity="TAKER",
+                    maker_bps="4", taker_bps=taker, quote_step="0.01",
+                )
+
+        audit = await training.audit_account(run)
+        assert audit["status"] == "PASS", audit["differences"]
+        await training.record_review_marker(run, command_id="fee-point", text="Configured fees")
+        review = await training.start_review(run, event_id=None)
+        fork = await training.fork_run(run, event_id=review["selected_event_id"])
+        child = fork["run"]["run_id"]
+        child_policy = await active_policy(child)
+        assert (child_policy["source_kind"], child_policy["source_id"]) == ("CONFIGURED", "fees-2")
+        assert (await training.audit_account(child))["status"] == "PASS"
+        parent_net = (await training.training_results(run, limit=10))["summary"]["net_realized_pnl"]
+        child_results = await training.training_results(child, limit=10)
+        assert child_results["items"] == []
+        assert child_results["summary"]["net_realized_pnl"] == parent_net
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+    restored = await _risk_service(database)
+    try:
+        training = restored.training
+        assert await active_policy(run) == policy
+        assert await active_policy(child) == child_policy
+        for current in (run, child):
+            assert (await training.audit_account(current))["status"] == "PASS"
+        child_session = fork["run"]["adapter_session_id"]
+        await _acquire(restored, run_id=child, selected_session_id=child_session,
+                       command_id="child-acquire")
+        await _send(restored, run_id=child, session_id=child_session, command_id="public-fees",
+                    command_type=mode.STEP_BASE, payload={"count": 3})
+        public = await active_policy(child)
+        assert public["source_kind"] == "PUBLIC"
+        assert public["policy_version"] == "QA_FEE_2"
+        assert public["taker_fee_bps"] == "3"
+        assert (await training.audit_account(child))["status"] == "PASS"
+    finally:
+        await restored.shutdown(step_timeout=1.0)
+
+
+async def test_hedge_run_saved_by_an_older_release_keeps_working(tmp_path, monkeypatch) -> None:
+    database = tmp_path / "older-hedge-run.db"
+    service = await _risk_service(database)
+    mode = ReplayV2CommandType
+    try:
+        request = await prepare_hedge_request(
+            service, replace(_sandbox_request(await _request(service)), market_type="futures"),
+            root=tmp_path, prefix="older-run", book_mode="OFF",
+        )
+        created = await service.training.create_run(request)
+        run = created["run"]["run_id"]
+        session = created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run, selected_session_id=session, command_id="acquire")
+
+        async def send(cid, kind, payload):
+            return await _send(service, run_id=run, session_id=session, command_id=cid,
+                               command_type=kind, payload=payload)
+
+        fee = {"maker_fee_bps": "4", "taker_fee_bps": "10", "reason": "configured fee"}
+        await send("old-fee", mode.CHANGE_FEE_POLICY, fee)
+        with sqlite3.connect(database) as connection:
+            connection.execute(
+                "DELETE FROM replay_training_fee_policy_extension WHERE source_kind = 'CONFIGURED'")
+        await send("new-fee", mode.CHANGE_FEE_POLICY, fee)
+        await send("open", mode.EXECUTE_POSITION_INTENT, {
+            "intent": "OPEN", "side": "BUY", "quantity": "1", "leverage": "3", "position_side": "LONG",
+        })
+        policy = (await service.training.get_market_tracks(run))["portfolio"]["active_fee_policy"]
+        assert (policy["source_kind"], policy["source_id"]) == ("CONFIGURED", "new-fee")
+
+        # A saved advance bookmark holds this hash, so its contents must stay as they were.
+        hashed = []
+        monkeypatch.setattr(account_marks_ops, "canonical_sha256", hashed.append)
+        with sqlite3.connect(database) as connection:
+            account_marks_ops.hedge_risk_fingerprint(connection, run_id=run)
+        assert set(hashed[0]) == {"account", "tracks", "rules", "active_cases"}
+        assert [len(track) for track in hashed[0]["tracks"]] == [5]
+    finally:
+        monkeypatch.undo()
+        await service.shutdown(step_timeout=1.0)
+
+
+async def test_configured_hedge_fees_do_not_replace_the_public_fee_comparison(
+    tmp_path, monkeypatch,
+) -> None:
+    build = hedge_input_fakes.build_hedge_public_history_archive
+
+    def repeat_secondary_fee(path, **kwargs):
+        if kwargs["symbol"] == "ETHUSDT":
+            events = list(kwargs["events"])
+            fee = next(event for event in events if event["event_kind"] == "FEE_POLICY")
+            at = kwargs["range_start_ms"] + 60_000
+            index = next(i for i, event in enumerate(events) if event["event_time_ms"] >= at)
+            events.insert(index, {**fee, "event_time_ms": at})
+            kwargs["events"] = events
+        return build(path, **kwargs)
+
+    monkeypatch.setattr(hedge_input_fakes, "build_hedge_public_history_archive", repeat_secondary_fee)
+    service = await _risk_service(tmp_path / "public-fees.db", symbols=("BTCUSDT", "ETHUSDT"))
+    mode = ReplayV2CommandType
+    try:
+        request = await prepare_hedge_request(
+            service, replace(_sandbox_request(await _request(service)), market_type="futures"),
+            root=tmp_path, prefix="public-fees", book_mode="OFF",
+            required_symbols=["BTCUSDT", "ETHUSDT"],
+        )
+        await import_hedge_track_public_inputs(
+            service, request, root=tmp_path, prefix="public-fees", symbol="ETHUSDT",
+            include_book=False,
+        )
+        created = await service.training.create_run(request)
+        run = created["run"]["run_id"]
+        session = created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run, selected_session_id=session, command_id="acquire")
+
+        async def send(cid, kind, payload):
+            return await _send(service, run_id=run, session_id=session, command_id=cid,
+                               command_type=kind, payload=payload)
+
+        await send("fee", mode.CHANGE_FEE_POLICY, {
+            "maker_fee_bps": "4", "taker_fee_bps": "10", "reason": "override public rates",
+        })
+        await send("add-eth", mode.ADD_TRACK, {
+            "exchange": "binance", "market_type": "futures", "symbol": "ETHUSDT",
+            "settlement_asset": "USDT", "subscription_tier": "FULL",
+        })
+        await send("step", mode.STEP_BASE, {"count": 2})
+        portfolio = (await service.training.get_market_tracks(run))["portfolio"]
+        assert portfolio["active_fee_policy"]["source_kind"] == "CONFIGURED"
+        assert portfolio["active_fee_policy"]["taker_fee_bps"] == "10"
+        assert (await service.training.audit_account(run))["status"] == "PASS"
+    finally:
+        await service.shutdown(step_timeout=1.0)
 
 
 async def test_review_minimum_equity_resumes_from_latest_drawdown_anchor(

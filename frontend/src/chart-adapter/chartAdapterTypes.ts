@@ -166,6 +166,7 @@ export interface IndicatorFillDefinition {
   plot1_id?: string;
   plot2_id?: string;
   color?: string;
+  colorData?: Array<{ time: ChartTime; color: string }>;
 }
 
 export interface FillRenderEntry {

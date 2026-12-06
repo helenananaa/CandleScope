@@ -1,3 +1,4 @@
+import { hasScheduledMarketClosures } from "../market-data/klineSeriesIdentity.js";
 import { MAX_PLUGIN_CHART_BARS, observePluginBar, usePluginChartSource } from "../plugins/unifiedChartContext.js";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge, Button, InlineAlert, Input } from "../../components/ui/index.js";
@@ -181,6 +182,7 @@ export default function HistoryStudyOverlay({ cellId, revision, workspaceId, lin
       {(error || notesError) ? <InlineAlert tone="danger" className="quick-replay-notice"
         {...(error ? { action: <Button size="sm" onClick={onRetry}>{t("study.retry")}</Button> } : {})}>{t("study.error")}</InlineAlert> : null}
       <ChartErrorBoundary><SingleChartPanes ref={surface.ref} seriesStore={store} symbol={series.symbol} interval={series.interval}
+        sessionBased={hasScheduledMarketClosures(series)}
         backendSyntheticSource={capturedSyntheticSource(series, store.seriesKey, `study:${input.id}`, cursorMs)}
         drawingKeyBase={`history-study:${input.id}`} drawingReadOnly drawingsHidden={drawingsHidden ?? false}
         loading={false} dataMeta={dataMeta} datasetKey={input.id} upColor={style.upColor} downColor={style.downColor}

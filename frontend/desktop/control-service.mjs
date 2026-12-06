@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { ControlFiles } from "./control-files.mjs";
 import { trackControlWindowLifecycle } from "./control-window-lifecycle.mjs";
+import { ControlCaptureGuard } from "./control-capture-guard.mjs";
 
 /**
  * Windows' own tool, never one found on PATH: Git for Windows and similar
@@ -25,8 +26,10 @@ export class ControlError extends Error {
 }
 
 export class DesktopControlService {
-  constructor({ manager, channels, edit = false, trust = false, live = false, maxRequests = 1024, requestTimeoutMs = 30_000, trackWindowLifecycle = true }) {
+  constructor({ manager, channels, edit = false, trust = false, live = false, maxRequests = 1024, requestTimeoutMs = 30_000, trackWindowLifecycle = true,
+    captureGuard = new ControlCaptureGuard() }) {
     this.manager = manager;
+    this.captureGuard = captureGuard;
     this.trackWindowLifecycle = trackWindowLifecycle;
     this.channels = channels;
     this.edit = edit;
@@ -157,12 +160,18 @@ export class DesktopControlService {
       if (!Number.isInteger(maxSide) || maxSide < 64 || maxSide > 1600) throw new ControlError("INVALID_PARAMS");
       const window = this.allWindows().get(params.windowId);
       if (!window || window.isDestroyed() || !this.readyWindows.has(params.windowId)) throw new ControlError("WINDOW_UNAVAILABLE");
+      // Checked again once the frame is back: the secret may have appeared while it was taken.
+      const blocked = () => new ControlError("CAPTURE_BLOCKED_SETTINGS",
+        "The window shows AI MCP connection details in Settings. Ask the user to hide them or close Settings, then capture again.");
+      const ticket = this.captureGuard.begin(params.windowId);
+      if (ticket === null) throw blocked();
       const bounds = window.getContentBounds();
       if (bounds.width * bounds.height > 16_777_216) throw new ControlError("CAPTURE_LIMIT");
       let captureTimer;
       const image = await Promise.race([window.webContents.capturePage(), new Promise((_resolve, reject) => {
         captureTimer = setTimeout(() => reject(new ControlError("CAPTURE_TIMEOUT")), 5000);
       })]).finally(() => clearTimeout(captureTimer));
+      if (!this.captureGuard.unchanged(params.windowId, ticket)) throw blocked();
       const size = image.getSize();
       if (!size.width || !size.height || size.width * size.height > 16_777_216) throw new ControlError("CAPTURE_LIMIT");
       const ratio = Math.min(1, maxSide / Math.max(size.width, size.height));

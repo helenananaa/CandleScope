@@ -114,7 +114,7 @@ class Source(DataManager):
 
     def query(self, _symbol, _interval, **kwargs):
         self.queries += 1
-        self.query_windows.append((kwargs['start_ms'],kwargs['end_ms']))
+        self.query_windows.append((kwargs.get('start_ms'),kwargs['end_ms']))
         return super().query(_symbol,_interval,**kwargs)
 
     def query_latest(self, _symbol, _interval, **kwargs):
@@ -124,7 +124,7 @@ class Source(DataManager):
     async def release_stream(self, *_args, **kwargs): self.leases.discard(kwargs['consumer_id'])
     def subscribe(self, **kwargs):
         key = object();self.callbacks[key] = kwargs;return key
-    def unsubscribe(self, handle): self.callbacks.pop(handle,None)
+    def unsubscribe(self, handle, *, originating_task=None): self.callbacks.pop(handle,None)
 
     async def emit(self, event):
         ticket = self.event_bus.stream_versions.begin(event)
@@ -453,6 +453,60 @@ def test_subscribe_catches_closed_prefix_admitted_between_http_and_ws(wire):
         caught = receive(ws,'indicator.snapshot')
         assert value(caught) == 501 and caught['calculation']['generation'] == 1
         assert wire.source.query_windows[-1][0] == bars(500)[-1].time*1000
+
+
+@pytest.mark.parametrize('calculation', [True, False])
+def test_live_requested_market_preserves_the_sidecar_session_past_the_query_cap(wire, calculation):
+    origin = bars(1)[0].time
+    remote_start = origin - 10_000 * 60
+    klines_repo.upsert_klines('ETHUSDT', '1m', [
+        dict(open_time=opening * 1000, close_time=(opening + 60) * 1000 - 1,
+             open=200, high=201, low=199, close=200 if opening < origin + 500 * 60 else 201,
+             volume=10, quote_volume=0, trades=0, taker_buy_base=0, taker_buy_quote=0)
+        for opening in range(remote_start, origin + 502 * 60, 60)
+    ], source=QUALITY)
+    source = SOURCE + '\nplot(request.security("BINANCE:ETHUSDT", "1", close), title="remote")'
+    observed = []
+
+    async def observe(request, result):
+        observed.append((request.transport, result.meta['sessionReset']))
+
+    wire.service.observe_result = observe
+
+    async def close_next_bar(count):
+        wire.source.rows = list(bars(count))
+        await wire.source.emit(DataEvent(DataEventType.BAR_CLOSED, SeriesKey('BTCUSDT', '1m'),
+                                        bar=wire.source.rows[-1]))
+
+    if not calculation:
+        message = open_request(script=source, historyLimit=500)
+        for key in ('schemaVersion', 'start', 'end'):
+            del message[key]
+        with wire.client.websocket_connect('/ws') as ws:
+            ws.send_json({**message, 'action': 'subscribe'})
+            assert receive(ws, 'indicator.subscribed')['ok']
+            for count in (501, 502):
+                wire.client.portal.call(close_next_bar, count)
+                live = receive(ws, 'indicator.replace_range', 'indicator.patch', 'indicator.snapshot')
+                assert value(live) == count - 1
+        assert observed == [('websocket.snapshot', True), ('websocket.snapshot', False)]
+        return
+
+    initial = wire.client.post('/indicators/calculations', json=open_request(script=source)).json()
+    assert initial['ok'], initial
+    assert value(initial) == 500
+
+    with wire.client.websocket_connect('/ws') as ws:
+        subscribe(ws, ref(initial), script=source)
+        assert receive(ws, 'indicator.subscribed')['ok']
+        receive(ws, 'indicator.snapshot')
+        wire.client.portal.call(close_next_bar, 501)
+        live = receive(ws, 'indicator.replace_range', 'indicator.patch', 'indicator.snapshot')
+        assert live['calculation']['generation'] == initial['calculation']['generation']
+        assert value(live) == 501
+        remote = next(line for line in live['lines'] if line.get('title', line.get('name')) == 'remote')
+        assert remote['data'][-1]['value'] == 201
+        assert observed[-1] == ('websocket.chart', False)
 
 
 def test_missing_new_source_bar_cannot_advance_cursor_or_execute_an_old_prefix_as_success(wire):

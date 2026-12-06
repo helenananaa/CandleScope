@@ -62,6 +62,7 @@ interface NativeDesktopBridge extends Partial<AiControlBridge>, BackendStatusBri
   onControlRequest?(listener: (request: import("../features/app-control/controlModel.js").ControlRequest) => void): () => void;
   sendControlResult?(payload: { id: string; instanceId?: string; result: Record<string, unknown>; final: boolean }): void;
   controlReady?(): void;
+  reportControlCaptureGuard?(shown: boolean): Promise<unknown>;
   controlFile?(operation: string, input: Record<string, unknown>): Promise<{ fileRef: string; name: string; mimeType: string; size: number; sha256: string; offset: number; committed: boolean; chunkBytes: number; data?: string }>;
   readonly controlEnabled?: boolean;
   readonly controlWindowId?: string;

@@ -6,6 +6,7 @@ import http.client
 import ipaddress
 import os
 import threading
+import traceback
 import uuid
 from collections.abc import Callable
 from contextlib import suppress
@@ -212,8 +213,11 @@ class ExternalClient:
             return decode(encode(result))
         except ExternalProviderError as exc:
             code = exc.code if exc.code in {"PROVIDER_PROTOCOL_VIOLATION", "BUDGET_EXCEEDED"} else "PROVIDER_PROTOCOL_VIOLATION"
+            traceback.print_exc()
         except Exception:  # noqa: BLE001 - arbitrary model errors become redacted protocol failures
             code = "PROVIDER_CRASH_UNRECOVERABLE"
+            # The Host gets only the code; the owner of this terminal needs the reason.
+            traceback.print_exc()
         return {"error": {"code": code, "message": "external model lifecycle failed"}}
 
     def run(self, stopped: threading.Event | None = None) -> None:
