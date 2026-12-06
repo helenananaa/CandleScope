@@ -198,6 +198,47 @@ async def test_hedge_withdrawal_counts_removed_track_cash_in_run_ledger(tmp_path
         await service.shutdown(step_timeout=1.0)
 
 
+@pytest.mark.parametrize("margin", ["CROSS", "ISOLATED"])
+async def test_hedge_fixed_funding_withdrawal_reads_limits_without_audit_projection(
+    tmp_path, monkeypatch, margin,
+):
+    service, run, sid, request, send = await make_run(
+        tmp_path / "withdrawal", enabled=False, margin=margin, sides=("LONG",),
+    )
+    try:
+        await send("fixed-funding", C.CHANGE_FUNDING_POLICY, {
+            "funding_mode": "SANDBOX_FIXED", "fixed_funding_rate": "0.001",
+            "funding_interval_ms": 60_000, "reason": "practice funding",
+        })
+        from app.replay.training.control_rules import virtual_event_time_ms
+
+        binding = await service.training.store.run_binding(run)
+        await send("apply-funding", C.ADVANCE_TO, {
+            "virtual_time_ms": virtual_event_time_ms(binding, request.requested_start_ms + 75_010),
+            "stop_on_event": False,
+        })
+        portfolio = (await service.training.get_market_tracks(run))["portfolio"]
+        assert Decimal(portfolio["funding_cashflow"]) < 0
+        snapshot = (await service.get_session(sid))["snapshot"]
+        local = snapshot["components"]["account"]
+        expected = min(
+            Decimal(account[key]) for account in (portfolio, local)
+            for key in ("cash_balance", "available_equity")
+        )
+
+        async def unexpected_projection(*args, **kwargs):
+            pytest.fail("withdrawal built the full market and audit projection")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(service.training.store, "get_market_tracks", unexpected_projection)
+            await send("withdraw-with-funding", C.WITHDRAW, {"amount": "1", "reason": "practice"})
+
+        stored = await service.store.get_command(sid, "withdraw-with-funding")
+        assert Decimal(stored.command["payload"]["withdrawal_limit"]) == expected
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
 @pytest.mark.parametrize(
     "margin,sides,track_count,capital_kind",
     [

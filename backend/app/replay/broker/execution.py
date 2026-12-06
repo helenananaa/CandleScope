@@ -1854,6 +1854,10 @@ class ConservativeBarBroker:
                 normalized = InternalCommandType(command_type)
         fills_before = len(self._fills)
         warnings_before = len(self._warnings)
+        close_open_orders = self.open_orders if normalized in {
+            InternalCommandType.EXECUTE_REVEALED_REFERENCE_CLOSE,
+            InternalCommandType.EXECUTE_HISTORICAL_BOOK_CLOSE,
+        } else ()
         if normalized is InternalCommandType.ADJUST_CAPITAL:
             if set(values) - {"withdrawal_limit"} != {"kind", "amount", "reason"}:
                 raise ReplayDomainError(
@@ -2150,6 +2154,11 @@ class ConservativeBarBroker:
                 ReplayErrorCode.INVALID_STATE_TRANSITION,
                 f"broker does not support command {normalized.value}",
             )
+        # Keep the liquidation order first for the coordinator.
+        orders += tuple(
+            updated for prior in close_open_orders
+            if (updated := self._orders[prior.order_id]).status is OrderStatus.CANCELED
+        )
         # TOUCH_OR_TAPE_V2 can fill against the currently revealed reference
         # during the command itself. PAPER_LINEAR_V1 retains its historical
         # next-source-event behavior.
@@ -2272,6 +2281,8 @@ class ConservativeBarBroker:
                     synthetic=True,
                     historical_execution=False,
                     skip_trigger_risk=True,
+                    # Open orders already received the requested disposition above.
+                    cancel_protection=False,
                 )
         ledger = working.ledger or self._ledger
         account = self._account_from(ledger, working.position)
@@ -2969,6 +2980,7 @@ class ConservativeBarBroker:
         max_fill_quantity: Decimal | None = None,
         allow_partial: bool = False,
         partial_status_reason: str | None = None,
+        cancel_protection: bool = True,
     ) -> bool:
         price, liquidity, reason = trigger
         requested_quantity = Decimal(order.remaining_quantity)
@@ -3205,7 +3217,8 @@ class ConservativeBarBroker:
             self._append_working_history(working, "closed_trades", trade)
             working.next_trade += 1
             if (
-                self._model_version in MONEY_RULES_MODEL_VERSIONS
+                cancel_protection
+                and self._model_version in MONEY_RULES_MODEL_VERSIONS
                 and Decimal(position_result.closed_quantity)
                 == Decimal(target_position.quantity).copy_abs()
             ):

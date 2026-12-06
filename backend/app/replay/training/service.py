@@ -5087,14 +5087,11 @@ class TrainingRunService:
                 # Retries and recovery use the limit pinned on the first attempt.
                 stored = await self.replay_service.store.get_command(session_id, command.command_id)
                 if stored is None:
-                    # The run ledger retains cash movements from removed tracks.
-                    projection = await self.store.get_market_tracks(command.run_id)
-                    portfolio = projection["portfolio"]
+                    shared_limit = await self.store.withdrawal_limit(command.run_id)
                     local_account = snapshot["components"]["account"]
                     v1_payload["withdrawal_limit"] = decimal_to_string(
                         min(
-                            Decimal(portfolio["cash_balance"]),
-                            Decimal(portfolio["available_equity"]),
+                            shared_limit,
                             Decimal(local_account["cash_balance"]),
                             Decimal(local_account["available_equity"]),
                         ),
