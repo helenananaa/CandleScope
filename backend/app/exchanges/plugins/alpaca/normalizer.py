@@ -6,13 +6,13 @@ import math
 from app.data_engine.ingestion.config import IngestionConfig
 from app.data_engine.ingestion.models import MarketEvent, RawMessage, StreamDescriptor, StreamType
 
-from .timeline import bar_close_ms, bar_open_ms, is_final
+from .timeline import BUILT_FROM, bar_close_ms, bar_open_ms, is_final
 
 
 logger = logging.getLogger("ingestion.normalizers.alpaca")
 
 
-def _finite_float(value: object, field_name: str) -> float:
+def finite_float(value: object, field_name: str) -> float:
     if value is None or isinstance(value, bool):
         raise ValueError(f"missing Alpaca {field_name}")
     parsed = float(value)
@@ -34,25 +34,37 @@ class AlpacaNormalizer:
             return None
         interval = str(self._descriptor.interval or "")
         try:
-            open_time = bar_open_ms(interval, row.get("t"))
+            if "error" in row:
+                # A built bar with a bad base bar, or a page that held no whole bar.
+                raise ValueError(row["error"])
+            if interval in BUILT_FROM:
+                # Built by the protocol (built_bars) with CandleScope's open.
+                open_time = row.get("open_ms")
+                if type(open_time) is not int:
+                    raise ValueError("built Alpaca bar has no open")
+            else:
+                open_time = bar_open_ms(interval, row.get("t"))
             if open_time is None:
                 return None
             close_time = bar_close_ms(interval, open_time)
-            volume = _finite_float(row.get("v"), "volume")
+            volume = finite_float(row.get("v"), "volume")
             if volume < 0:
                 raise ValueError("negative Alpaca volume")
             data = {
                 "interval": interval,
                 "open_time": open_time,
                 "close_time": close_time,
-                "open": _finite_float(row.get("o"), "open"),
-                "high": _finite_float(row.get("h"), "high"),
-                "low": _finite_float(row.get("l"), "low"),
-                "close": _finite_float(row.get("c"), "close"),
+                "open": finite_float(row.get("o"), "open"),
+                "high": finite_float(row.get("h"), "high"),
+                "low": finite_float(row.get("l"), "low"),
+                "close": finite_float(row.get("c"), "close"),
                 "volume": volume,
                 "volume_available": True,
                 "is_closed": is_final(interval, open_time, msg.received_at_ms),
-                "provider_meta": {"feed": "sip", "trade_count": row.get("n"), "vwap": row.get("vw")},
+                "provider_meta": {
+                    "feed": "sip", "trade_count": row.get("n"), "vwap": row.get("vw"),
+                    **({"built_from": BUILT_FROM[interval]} if interval in BUILT_FROM else {}),
+                },
             }
         except (TypeError, ValueError) as exc:
             logger.warning("Rejected Alpaca K-line row: %s", exc)
@@ -71,4 +83,4 @@ class AlpacaNormalizer:
         )
 
 
-__all__ = ["AlpacaNormalizer"]
+__all__ = ["AlpacaNormalizer", "finite_float"]

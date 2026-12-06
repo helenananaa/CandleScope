@@ -20,7 +20,7 @@ from app.exchanges.ws_protocol import WsSubscriptionMode, WsSubscriptionSpec
 
 from .identity import MARKET_TYPE, PROVIDER_ID
 from .symbols import parse_assets_payload
-from .timeline import ALPACA_CALENDAR_ID, HISTORY_START_MS, INTERVALS
+from .timeline import ALPACA_CALENDAR_ID, BUILT_FROM, HISTORY_START_MS, INTERVALS
 
 
 BARS_PATH = "/v2/stocks/bars"
@@ -81,6 +81,11 @@ def trading_base_url(config: Any | None) -> str:
     return PAPER_TRADING_BASE_URL if key_id.startswith("PK") else LIVE_TRADING_BASE_URL
 
 
+def _protocol_version(interval: str) -> str:
+    base = BUILT_FROM.get(interval)
+    return "alpaca/stock-bars/1" if base is None else f"alpaca/stock-bars/built-from-{base}/1"
+
+
 class AlpacaExchangeAdapter:
     id = PROVIDER_ID
     name = "Alpaca"
@@ -137,7 +142,7 @@ class AlpacaExchangeAdapter:
             native_bar_specs=[
                 NativeBarSpec(
                     PROVIDER_ID, MARKET_TYPE, "kline", "history", interval, interval,
-                    "declared", EVIDENCE, protocol_version="alpaca/stock-bars/1",
+                    "declared", EVIDENCE, protocol_version=_protocol_version(interval),
                     calendar_id=ALPACA_CALENDAR_ID,
                 )
                 for interval in INTERVALS
@@ -160,7 +165,8 @@ class AlpacaExchangeAdapter:
                 "Intraday bars are regular-session only; the closing auction print "
                 "falls in the 16:00 minute and is not in them",
                 "Daily volume includes extended-hours trades",
-                "1h and coarser intraday intervals, weekly and monthly bars are not offered yet",
+                "1h, 2h and 4h bars are built from regular-session 30-minute bars on the "
+                "9:30 grid; weekly and monthly bars from daily bars",
                 "ETFs are listed as stocks; OTC assets are not listed",
             ],
         )

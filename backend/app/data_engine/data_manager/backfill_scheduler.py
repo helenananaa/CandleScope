@@ -1106,18 +1106,19 @@ class BackfillScheduler:
     def _closure_calendar(self, request: RepairRequest) -> TradingCalendar | None:
         """The market schedule the planner used, if its closures can be merged over.
 
-        Only daily and coarser bars, on a calendar whose closed dates carry no
+        Daily and coarser bars, on a calendar whose closed dates carry no
         provider rows (``closed_dates_have_no_rows``). A window across an
         intraday closure receives rows the host does not expect there (Alpaca
         extended hours, Twelve Data forex on Sunday UTC); those are filtered or
         fail bar validation, which can end paging early or discard the page.
-        Always-open calendars have no closures; their subclasses (native sparse
-        seconds, trade candles) skip learned-empty buckets that a provider
-        still pays wall time for.
+        So intraday bars merge only where the calendar says its provider pages
+        across those closures safely (``spans_intraday_closures``: Alpaca's
+        built 1h, 2h and 4h). Always-open calendars have no closures; their
+        subclasses (native sparse seconds, trade candles) skip learned-empty
+        buckets that a provider still pays wall time for.
         """
         width_ms = parse_interval_ms(request.interval)
-        if not is_monthly_interval(request.interval) and (width_ms is None or width_ms < 86_400_000):
-            return None
+        intraday = not is_monthly_interval(request.interval) and (width_ms is None or width_ms < 86_400_000)
         calendar_id = request.metadata.get("history_calendar_id")
         if not isinstance(calendar_id, str) or not calendar_id:
             return None
@@ -1126,11 +1127,12 @@ class BackfillScheduler:
         except Exception:
             logger.debug("History calendar %s is unavailable", calendar_id, exc_info=True)
             return None
-        if (
-            calendar is None
-            or isinstance(calendar, AlwaysOpenCalendar)
-            or getattr(calendar, "closed_dates_have_no_rows", False) is not True
-        ):
+        if calendar is None or isinstance(calendar, AlwaysOpenCalendar):
+            return None
+        if intraday:
+            spans = getattr(calendar, "spans_intraday_closures", None)
+            return calendar if callable(spans) and spans(request.interval) is True else None
+        if getattr(calendar, "closed_dates_have_no_rows", False) is not True:
             return None
         return calendar
 

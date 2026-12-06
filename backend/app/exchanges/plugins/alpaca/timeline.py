@@ -9,6 +9,11 @@ read once it ended ``SIP_DELAY_MS`` ago. A daily bar also takes extended-hours
 volume until 20:00 New York, so it is read only after the following New York
 midnight. Alpaca's calendar says so (``available_at_ms``), and the host's
 right edges, the requests and the normalizer all go by it.
+
+CandleScope builds 1h, 2h and 4h bars from regular-session 30-minute bars, so
+they follow the 9:30 session grid, and 1w and 1M bars from daily bars, so they
+carry the trading-date labels of the other stock sources (D7a3). Alpaca's own
+hourly bars are cut on the clock hour and take extended-hours trades.
 """
 from __future__ import annotations
 
@@ -21,16 +26,20 @@ from app.data_engine.history.us_equity_calendar import (
     UsEquityCalendar,
     uses_trading_dates,
 )
+from app.data_engine.interval_policy import parse_interval_ms, parse_interval_spec
 
 
 ALPACA_CALENDAR_ID = "alpaca.us-equity.sip.utc"
 SIP_DELAY_MS = 16 * 60_000
 HISTORY_START = date(2016, 1, 1)
 HISTORY_START_MS = int(datetime.combine(HISTORY_START, time.min, timezone.utc).timestamp() * 1000)
-INTRADAY_INTERVALS = ("1m", "5m", "15m", "30m")
-DAILY_INTERVALS = ("1d",)
+INTRADAY_INTERVALS = ("1m", "5m", "15m", "30m", "1h", "2h", "4h")
+DAILY_INTERVALS = ("1d", "1w", "1M")
 INTERVALS = (*INTRADAY_INTERVALS, *DAILY_INTERVALS)
+# The intervals Alpaca serves as they are.
 TIMEFRAMES = {"1m": "1Min", "5m": "5Min", "15m": "15Min", "30m": "30Min", "1d": "1Day"}
+# The intervals CandleScope builds, and the interval each is built from.
+BUILT_FROM = {"1h": "30m", "2h": "30m", "4h": "30m", "1w": "1d", "1M": "1d"}
 
 
 def _utc_date(value_ms: int) -> date:
@@ -51,6 +60,18 @@ class AlpacaSipCalendar(UsEquityCalendar):
     def __init__(self) -> None:
         super().__init__(calendar_id=ALPACA_CALENDAR_ID)
 
+    def spans_intraday_closures(self, interval: str) -> bool:
+        """Whether backfill may fetch one window across intraday closures (BackfillScheduler).
+
+        Only the built intraday intervals: they always ask for a full page of
+        30-minute bars, which cannot hold only the extended-hours rows that
+        the protocol drops, and a page Alpaca cut short without a whole bar
+        fails rather than reading as empty. A native interval's page may be
+        small (the host's batch or remaining budget), so its windows stay
+        within one session.
+        """
+        return interval in BUILT_FROM and not uses_trading_dates(interval)
+
     def available_at_ms(self, open_ms: int, interval: str) -> int:
         end_ms = self.bucket_end_ms(open_ms, interval)
         if uses_trading_dates(interval):
@@ -65,9 +86,25 @@ def calendar() -> AlpacaSipCalendar:
 
 
 def require_interval(interval: str) -> str:
-    if interval not in TIMEFRAMES:
+    if interval not in INTERVALS:
         raise ValueError(f"unsupported Alpaca interval: {interval!r}")
     return interval
+
+
+def base_interval(interval: str) -> str:
+    """The interval whose Alpaca bars are fetched for ``interval`` bars."""
+    return BUILT_FROM.get(require_interval(interval), interval)
+
+
+def bucket_open_ms(interval: str, base_open_ms: int) -> int:
+    """The open of the built ``interval`` bar that holds the base bar opening at ``base_open_ms``."""
+    if uses_trading_dates(interval):
+        return parse_interval_spec(interval).floor_ms(int(base_open_ms))
+    width_ms = parse_interval_ms(interval)
+    open_ms = calendar().last_expected_open(int(base_open_ms) - width_ms + 1, int(base_open_ms), interval)
+    if open_ms is None:
+        raise ValueError(f"no {interval} bar holds the base bar at {base_open_ms}")
+    return open_ms
 
 
 def last_readable_open_ms(interval: str, now_ms: int) -> int | None:
@@ -98,7 +135,16 @@ def provider_window(
         end = min(end, int(end_ms))
     if start > end:
         return None
-    if interval != "1d":
+    base = base_interval(interval)
+    if base != interval:
+        # The base bars of the built bars that open in range.
+        sessions = calendar()
+        first = sessions.first_expected_open(start, end, interval)
+        last = sessions.last_expected_open(start, end, interval)
+        if first is None or last is None:
+            return None
+        start, end = first, sessions.bucket_end_ms(last, interval) - 1
+    if base != "1d":
         return start, end
     first = _utc_date(start)
     if _utc_midnight_ms(first) != start:
@@ -121,9 +167,11 @@ def parse_timestamp_ms(value: object) -> int:
 
 def bar_open_ms(interval: str, timestamp: object) -> int | None:
     """CandleScope's open for one Alpaca bar, or None when it is not a regular-session bar."""
+    if interval not in TIMEFRAMES:
+        raise ValueError(f"Alpaca does not serve {interval!r} bars")
     provider_ms = parse_timestamp_ms(timestamp)
     sessions = calendar()
-    if require_interval(interval) == "1d":
+    if interval == "1d":
         local = datetime.fromtimestamp(provider_ms / 1000, tz=timezone.utc).astimezone(NEW_YORK)
         if local.time() != time.min:
             raise ValueError("Alpaca daily bar does not open at New York midnight")
@@ -150,6 +198,7 @@ def bar_close_ms(interval: str, open_ms: int) -> int:
 __all__ = [
     "ALPACA_CALENDAR_ID",
     "AlpacaSipCalendar",
+    "BUILT_FROM",
     "DAILY_INTERVALS",
     "HISTORY_START_MS",
     "INTERVALS",
@@ -158,6 +207,8 @@ __all__ = [
     "TIMEFRAMES",
     "bar_close_ms",
     "bar_open_ms",
+    "base_interval",
+    "bucket_open_ms",
     "calendar",
     "is_final",
     "last_readable_open_ms",
