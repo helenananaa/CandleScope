@@ -530,6 +530,8 @@ Alpaca 免费档（Basic，2026-12-06 核实）：
   - 请求只到最后一根已完成的 K 线；范围里还没有已完成的 K 线就不发请求。最近这一段在 D7b 由 IEX 实时补上。
   - 历史从 2016-01-01 起（`available_from_ms`）。
 - **额度。** 行情 API 共用一个 200 次/分的桶，交易 API（品种目录）另一个。
+  容量、并发和 429 退避是常量，不读 `BACKFILL_RATE_LIMIT_SAFETY_FACTOR` 等设置：补数据和连接检查传进来的配置对象不同，
+  宿主的共用桶按先到的调用方定容量，读设置会让两边不一致。
 - **品种目录。** 交易 API `GET /v2/assets?status=active&asset_class=us_equity`，一次返回全部（约一万多个）。
   打开时才加载；后台的目录巡检在两项 key 都有之前跳过 Alpaca。
   模拟账户的 key（以 `PK` 开头）用 `paper-api.alpaca.markets`，其他用 `api.alpaca.markets`。
