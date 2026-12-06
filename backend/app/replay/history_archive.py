@@ -3225,6 +3225,11 @@ class ReplayHistoryRepository:
                 continue
             public_bucket = mapper.public_from_actual(actual_bucket)
             public_bucket_end = mapper.public_bucket_end(public_bucket)
+            public_close = (
+                mapper.public_source_bucket_end(actual_bucket)
+                if partial and calendar is not None and mapper.monthly_count is not None
+                else public_bucket_end
+            ) - 1
             public_first_base = public_bucket + first_actual - actual_bucket
             public_last_base = min(
                 public_bucket_end - base_ms,
@@ -3245,7 +3250,7 @@ class ReplayHistoryRepository:
             bars.append(
                 {
                     "open_time_ms": public_bucket,
-                    "close_time_ms": public_bucket_end - 1,
+                    "close_time_ms": public_close,
                     "open": decimal_text(value["open"], "open"),
                     "high": decimal_text(value["high"], "high"),
                     "low": decimal_text(value["low"], "low"),

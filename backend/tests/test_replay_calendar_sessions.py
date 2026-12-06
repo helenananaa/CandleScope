@@ -203,14 +203,15 @@ async def _stock_run(tmp_path, xnys, *, disclosure="NONE", progressive=False, or
         await preparation.shutdown(); await replay.shutdown()
 
 
-async def _stock_projection(replay, session, after, interval):
+async def _stock_projection(replay, session, after, interval, *, boundary=None):
     assert replay.prepared_history_repository(session, after["data_epoch"]) is replay.history_repository
     app = FastAPI()
     app.state.replay_service = replay
     app.include_router(replay_router, prefix="/api/v1")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get(f"/api/v1/replay/runs/session/{session}/display-projection", params={
-            "track_id": "track-1", "revealed_boundary_ms": after["cursor"]["virtual_time_ms"],
+            "track_id": "track-1",
+            "revealed_boundary_ms": after["cursor"]["virtual_time_ms"] if boundary is None else boundary,
             "data_epoch": after["data_epoch"], "display_interval": interval, "limit": 4,
         })
     assert response.status_code == 200, response.text
@@ -219,10 +220,17 @@ async def _stock_projection(replay, session, after, interval):
 
 @async_test
 async def test_two_hour_stock_projection_closes_at_session_end(tmp_path, xnys):
-    async with _stock_run(tmp_path, xnys, steps=5) as (replay, _, session, _, after):
+    async with _stock_run(tmp_path, xnys, steps=5) as (replay, _, _, _, after):
         boundary = after["cursor"]["virtual_time_ms"]
         assert boundary == TUE_LAST + MINUTE - 1
-        tail = (await _stock_projection(replay, session, after, "2h"))[-1]
+        repository = replay.history_repository
+        route = dict(exchange="twelvedata", market_type="stock")
+        revision = repository.describe_catalog("AAPL:NASDAQ", "1m", **route)["catalog_epoch"]
+        start = TUE_LAST - 4 * MINUTE
+        [tail] = repository.query_source_bucket_bars_at_revision(
+            revision, "AAPL:NASDAQ", "1m", "2h", actual_start_ms=boundary + 1 - HOUR,
+            actual_end_ms=boundary + 1, actual_replay_start_ms=start, public_replay_start_ms=start,
+            limit=1, **route)["bars"]
         assert tail["open_time_ms"] == boundary + 1 - HOUR
         assert tail["close_time_ms"] == boundary + HOUR
         assert tail["last_base_open_ms"] == TUE_LAST
@@ -231,16 +239,47 @@ async def test_two_hour_stock_projection_closes_at_session_end(tmp_path, xnys):
 
 
 @async_test
-async def test_monthly_stock_projection_forms_from_first_traded_minute(tmp_path, xnys):
-    async with _stock_run(tmp_path, xnys, start_ms=NOV_FIRST, steps=1) as (replay, _, session, _, after):
-        assert after["cursor"]["virtual_time_ms"] == NOV_FIRST + MINUTE - 1
+async def test_two_hour_stock_viewer_keeps_session_close_forming_until_bucket_end(tmp_path, xnys):
+    async with _stock_run(tmp_path, xnys, steps=6) as (replay, _, session, _, after):
+        session_close = TUE_LAST + MINUTE - 1
+        display_close = session_close + HOUR
+        at_session_close = (await _stock_projection(replay, session, after, "2h", boundary=session_close))[-1]
+        assert at_session_close["last_base_open_ms"] == TUE_LAST
+        assert at_session_close["close_time_ms"] == display_close
+        assert at_session_close["component_count"] == at_session_close["expected_components"] == 60
+        assert not at_session_close["is_closed"]
+        at_display_close = (await _stock_projection(replay, session, after, "2h", boundary=display_close))[-1]
+        assert at_display_close == {**at_session_close, "is_closed": True}
+
+
+@async_test
+@pytest.mark.parametrize("disclosure", ["NONE", "HIDE_ALL"])
+async def test_monthly_stock_projection_forms_from_first_traded_minute(tmp_path, xnys, disclosure):
+    async with _stock_run(tmp_path, xnys, disclosure=disclosure, start_ms=NOV_FIRST, steps=1) as run:
+        replay, _, session, shift, after = run
+        cursor = after["cursor"]["virtual_time_ms"]
+        assert cursor == NOV_FIRST + shift + MINUTE - 1
         [bar] = await _stock_projection(replay, session, after, "1M")
         assert not bar["is_closed"] and bar["component_count"] == 1
+        assert bar["close_time_ms"] == DEC_START + shift - 1 > cursor
+        if disclosure == "NONE":
+            assert bar["open_time_ms"] == NOV_START - 31 * DAY
         assert bar["first_base_open_ms"] == bar["last_base_open_ms"]
         assert bar["first_base_open_ms"] - bar["open_time_ms"] == NOV_FIRST - NOV_START
         assert bar["expected_components"] == xnys.count_expected(NOV_START, DEC_START - 1, "1m")
         assert bar["open"] == bar["close"] == str(_row(NOV_FIRST)["open"])
         assert bar["volume"] == "3"
+
+
+@async_test
+async def test_monthly_stock_context_projection_uses_source_month_close(tmp_path, xnys):
+    async with _stock_run(tmp_path, xnys, start_ms=NOV_FIRST + DAY, steps=1) as run:
+        replay, preparation, session, _, after = run
+        assert await _stock_projection(replay, session, after, "1M") == []
+        replay.history_context = ReplayHistoryContext(preparation)
+        [bar] = await _stock_projection(replay, session, after, "1M")
+        assert not bar["is_closed"] and bar["component_count"] == 391
+        assert bar["close_time_ms"] == DEC_START - 1 > after["cursor"]["virtual_time_ms"]
 
 
 def test_monthly_stock_archive_closes_after_all_traded_minutes(tmp_path, xnys):

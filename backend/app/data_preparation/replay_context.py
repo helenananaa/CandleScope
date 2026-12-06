@@ -575,7 +575,9 @@ def project_context(rows, start, end, mapper, identity, *, include_active=False,
         if calendar is not None:
             # ADR-DATA-002 D2: closures are not components; keep the traded span.
             shift = public - bar.open_time_ms
-            result.append(replace(bar, open_time_ms=public, close_time_ms=public_end - 1,
+            close = (mapper.public_source_bucket_end(bar.open_time_ms)
+                     if not bar.is_closed and mapper.monthly_count is not None else public_end) - 1
+            result.append(replace(bar, open_time_ms=public, close_time_ms=close,
                 first_base_open_ms=bar.first_base_open_ms + shift,
                 last_base_open_ms=bar.last_base_open_ms + shift).to_dict())
             continue
