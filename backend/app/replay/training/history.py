@@ -2501,6 +2501,15 @@ def _build_all_available_page(
     )
 
 
+def has_hidden_bar_start(binding: Mapping[str, object]) -> bool:
+    return (
+        binding.get("source_kind") == "BAR"
+        and binding.get("time_disclosure_policy") == "HIDE_ALL"
+        and not binding.get("revealed")
+        and not binding.get("start_time_known")
+    )
+
+
 def build_history_page(
     *,
     binding: Mapping[str, object],
@@ -2663,6 +2672,25 @@ def build_history_page(
         )
     actual_history_start_ms = actual_visible_history_start_ms
     listing_boundary_source = "frozen_history_policy"
+    public_policy = {
+        key: value for key, value in raw_policy.items()
+        if key not in {"actual_visible_history_start_ms", "actual_replay_start_ms"}
+    }
+    if history_mode == "ALL_AVAILABLE" and has_hidden_bar_start(binding):
+        # Only the admitted warmup is guaranteed without exposing the listing date.
+        history_mode = "DURATION"
+        warmup_rows = snapshot.warmup_bars
+        actual_history_start_ms = (
+            actual_replay_start_ms + snapshot.warmup_rows[0].open_time_ms
+            - snapshot.replay_start_ms
+        )
+        public_policy["visible_history_rows"] = warmup_rows
+        public_policy["visible_history_lookback"] = {
+            "mode": "DURATION", "duration_ms": warmup_rows * interval_ms,
+        }
+        del public_policy["policy_hash"]
+        policy_hash = canonical_sha256(public_policy)
+        public_policy["policy_hash"] = policy_hash
     if history_mode == "ALL_AVAILABLE" and repository is not None:
         (
             actual_history_start_ms,
@@ -2973,15 +3001,7 @@ def build_history_page(
         "data_epoch": data_epoch,
         "history_epoch": history_epoch,
         "history_boundary_ms": history_boundary_ms,
-        "history_policy": {
-            key: value
-            for key, value in raw_policy.items()
-            if key
-            not in {
-                "actual_visible_history_start_ms",
-                "actual_replay_start_ms",
-            }
-        },
+        "history_policy": public_policy,
         "revealed_boundary_ms": revealed_boundary_ms,
         "bars": [bar.to_dict() for bar in page_result.bars],
         "excluded_ranges": [item.to_dict() for item in page_result.excluded_ranges],

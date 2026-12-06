@@ -208,6 +208,137 @@ async def test_hedge_legs_are_projected_as_two_independent_trade_results(
         await service.shutdown(step_timeout=1.0)
 
 
+async def test_same_cursor_partial_exits_link_to_their_own_fill_frames(tmp_path: Path) -> None:
+    service = await _service(tmp_path / "same-cursor-exits.db")
+    try:
+        training = service.training
+        assert training is not None
+        created = await training.create_run(await _request(service))
+        run_id = created["run"]["run_id"]
+        session_id = created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run_id, selected_session_id=session_id, command_id="acquire")
+
+        async def send(command_id, kind, payload):
+            return await _send(service, run_id=run_id, session_id=session_id, command_id=command_id,
+                               command_type=kind, payload=payload)
+
+        await send("open-two", ReplayV2CommandType.EXECUTE_POSITION_INTENT,
+                   {"intent": "OPEN", "side": "BUY", "quantity": "2", "leverage": "3"})
+        await send("step", ReplayV2CommandType.STEP_BASE, {"count": 2})
+        await send("close-first", ReplayV2CommandType.CLOSE_POSITION, {"quantity": "1"})
+        await send("close-last", ReplayV2CommandType.CLOSE_POSITION, {"quantity": None})
+        results = await training.training_results(run_id, limit=10)
+        first, last = sorted(results["items"], key=lambda row: row["fill_id"])
+        assert first["exit_source_sequence"] == last["exit_source_sequence"]
+        assert first["review_event_id"] != last["review_event_id"]
+
+        for trade, quantity in ((first, "1"), (last, "0")):
+            frame = await training.start_review(run_id, event_id=trade["review_event_id"])
+            assert frame["projection"]["tracks"][0]["position"]["quantity"] == quantity
+            assert frame["projection"]["fills"][-1]["fill_id"] == trade["fill_id"]
+        fork = await training.fork_run(run_id, event_id=first["review_event_id"])
+        child = await service.get_session(fork["run"]["adapter_session_id"])
+        assert child["snapshot"]["components"]["position"]["quantity"] == "1"
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+@pytest.mark.parametrize("legacy_traded_track", [False, True])
+async def test_track_ordinals_are_not_reused_after_detach_and_restart(
+    tmp_path: Path, legacy_traded_track: bool,
+) -> None:
+    database = tmp_path / "track-ordinal.db"
+
+    def metadata(exchange, market_type, symbol):
+        return {"exchange": exchange, "marketType": market_type, "symbol": symbol,
+                "baseAsset": symbol.removesuffix("USDT"), "quoteAsset": "USDT"}
+
+    async def start():
+        return await _service(database, symbols=("ETHUSDT", "SOLUSDT"),
+                              instrument_metadata_resolver=metadata)
+
+    async def send(service, session_id, command_id, kind, payload):
+        return await _send(service, run_id=run_id, session_id=session_id, command_id=command_id,
+                           command_type=kind, payload=payload)
+
+    async def add(service, symbol, tier):
+        plan = await service.training.market_track_plan(
+            run_id, exchange="binance", market_type="spot", symbol=symbol,
+            subscription_tier=tier,
+        )
+        added = await send(service, root_id, f"add-{symbol}", ReplayV2CommandType.ADD_TRACK,
+                           {"plan_id": plan["plan_id"]})
+        return added["data"]["track"]
+
+    service = await start()
+    try:
+        created = await service.training.create_run(await _request(service))
+        run_id = created["run"]["run_id"]
+        root_id = created["run"]["adapter_session_id"]
+        eth = await add(service, "ETHUSDT", "FULL" if legacy_traded_track else "NONE")
+        assert eth["track_id"] == "track-2"
+        if legacy_traded_track:
+            selected = await send(service, root_id, "select-eth", ReplayV2CommandType.SELECT_TRACK,
+                                  {"track_id": "track-2", "expected_viewer_revision": 0})
+            eth_id = selected["session_id"]
+            await send(service, eth_id, "open-eth", ReplayV2CommandType.EXECUTE_POSITION_INTENT,
+                       {"intent": "OPEN", "side": "BUY", "quantity": "1", "leverage": "3"})
+            await send(service, eth_id, "step", ReplayV2CommandType.STEP_BASE, {"count": 2})
+            await send(service, eth_id, "close-eth", ReplayV2CommandType.CLOSE_POSITION,
+                       {"quantity": None})
+            await send(service, eth_id, "select-btc", ReplayV2CommandType.SELECT_TRACK,
+                       {"track_id": "track-1", "expected_viewer_revision": 1})
+            # Reproduce the persisted state left by an old failed adapter delete.
+            with sqlite3.connect(database) as connection:
+                for table in ("replay_training_market_track", "replay_archive_pin", "replay_data_segment_ref"):
+                    connection.execute(f"DELETE FROM {table} WHERE run_id = ? AND track_id = 'track-2'",
+                                       (run_id,))
+                connection.execute(
+                    "DELETE FROM replay_training_pin WHERE run_id = ? AND pin_id = 'track-2-dataset'", (run_id,),
+                )
+        else:
+            await send(service, root_id, "remove-eth", ReplayV2CommandType.REMOVE_UNOWNED_TRACK,
+                       {"track_id": "track-2"})
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+    if legacy_traded_track:
+        with sqlite3.connect(database) as connection:
+            connection.execute("DROP TABLE IF EXISTS replay_training_track_ordinal")
+            connection.execute("UPDATE replay_training_schema_version SET version = 29")
+
+    service = await start()
+    service._session_id_factory = lambda: "replacement-adapter"
+    try:
+        if legacy_traded_track:
+            detached = await service.training.training_results(run_id, limit=10)
+            assert detached["items"][0]["symbol"] == "ETHUSDT"
+            assert detached["summary"]["max_drawdown"] is None
+        sol = await add(service, "SOLUSDT", "FULL" if legacy_traded_track else "NONE")
+        assert sol["track_id"] == "track-3"
+        if legacy_traded_track:
+            results = await service.training.training_results(run_id, limit=10)
+            assert [(item["track_id"], item["symbol"]) for item in results["items"]] == [
+                ("track-2", "ETHUSDT"),
+            ]
+            sol_id = sol["adapter_session_id"]
+            await send(service, root_id, "select-sol", ReplayV2CommandType.SELECT_TRACK,
+                       {"track_id": "track-3", "expected_viewer_revision": 2})
+            await send(service, sol_id, "open-sol", ReplayV2CommandType.EXECUTE_POSITION_INTENT,
+                       {"intent": "OPEN", "side": "BUY", "quantity": "1", "leverage": "3"})
+            with sqlite3.connect(database) as connection:
+                fills = connection.execute(
+                    "SELECT track_id, fill_id FROM replay_training_contract_fill "
+                    "WHERE run_id = ? ORDER BY track_id, fill_id", (run_id,),
+                ).fetchall()
+            assert [track_id for track_id, _ in fills] == ["track-2", "track-2", "track-3"]
+            assert fills[0][1] == fills[2][1]
+            deleted = await service.training.delete_run(run_id)
+            assert eth_id in deleted["session_ids"]
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
 async def test_trade_plan_is_sized_logged_and_projected_into_training_results(
     tmp_path: Path,
 ) -> None:

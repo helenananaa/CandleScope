@@ -652,6 +652,66 @@ async def test_exact_plan_create_binding_ordering_funding_and_restart(
         await restored.shutdown(step_timeout=1.0)
 
 
+async def test_exact_funding_review_projects_public_receipts_and_can_fork(tmp_path: Path) -> None:
+    archive = tmp_path / "funding-review.sqlite3"
+    archive_id = "private-review-funding-source"
+    settlement_ms = REPLAY_START + 2 * INTERVAL_MS - 1
+    build_account_history_archive(
+        archive, archive_id=archive_id, range_start_ms=REPLAY_START, range_end_ms=ARCHIVE_END,
+        funding_anchor_ms=settlement_ms, price_at=lambda _: "100",
+    )
+    service = await _service(tmp_path / "funding-review.db")
+    try:
+        training = service.training
+        assert training is not None
+        exact, _ = await _import_and_plan(service, archive, _exact_request(await _base_request(service)))
+        created = await training.create_run(exact)
+        run_id = created["run"]["run_id"]
+        session_id = created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run_id, selected_session_id=session_id,
+                       command_id="funding-review-controller")
+        await _send(
+            service, run_id=run_id, session_id=session_id, command_id="hold-through-funding",
+            command_type=ReplayV2CommandType.PLACE_ORDER,
+            payload={"client_order_id": "funding-review-long", "side": "BUY",
+                     "order_type": "MARKET", "quantity": "1", "reduce_only": False,
+                     "limit_price": None, "stop_price": None},
+        )
+        before = await training.start_review(run_id, event_id=None)
+        assert not any(entry["kind"] == "FUNDING_SETTLEMENT"
+                       for entry in before["projection"]["ledger"])
+        for index in range(2):
+            await _send(
+                service, run_id=run_id, session_id=session_id, command_id=f"funding-step-{index}",
+                command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 1},
+            )
+        await training.record_review_marker(run_id, command_id="post-funding", text="After funding")
+        opened = await training.start_review(run_id, event_id=None)
+        assert opened["events"][-1]["category"] == "MARKER"
+        event_id = opened["selected_event_id"]
+        before = await training.start_review(run_id, event_id=before["selected_event_id"])
+        jumped = await training.control_review(
+            run_id, before["review_id"], action="JUMP", event_id=event_id,
+            expected_cursor_revision=before["cursor_revision"], playback_rate=None,
+        )
+        for frame in (opened, jumped):
+            receipt, = [entry for entry in frame["projection"]["ledger"]
+                        if entry["kind"] == "FUNDING_SETTLEMENT"]
+            assert receipt["cash_delta"] == "-0.1"
+            assert receipt["metadata"]["rate"] == "0.001"
+            assert receipt["metadata"]["mark_price"] == "100"
+            assert receipt["virtual_time_ms"] == settlement_ms
+            assert archive_id not in json.dumps(frame["projection"])
+            assert str(settlement_ms) not in receipt["posting_id"]
+            assert "actual_settlement_time_ms" not in receipt["metadata"]
+            assert frame["immutability_proof"]["verified"]
+
+        forked = await training.fork_run(run_id, event_id=event_id)
+        assert (await training.audit_account(forked["run"]["run_id"]))["status"] == "PASS"
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
 async def test_exact_account_only_waves_batch_until_market_barrier(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

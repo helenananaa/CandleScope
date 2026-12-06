@@ -2176,6 +2176,7 @@ class ReplaySegmentManager:
             manifest.pop("trusted_file", None)
             manifest.pop("trusted_url", None)
             if redact_ranges:
+                manifest.pop("history_policy", None)
                 manifest["range"] = {"redacted": True}
                 if "source" in manifest:
                     manifest["source"] = {"redacted": True}

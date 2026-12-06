@@ -8,7 +8,7 @@ from app.core.pre_migration_copy import keep_pre_migration_copy
 from app.replay.canonical import canonical_sha256
 
 
-TRAINING_SCHEMA_VERSION = 29
+TRAINING_SCHEMA_VERSION = 30
 TRAINING_SCHEMA_ID = "replay.training.v2"
 TIME_COMMITMENT_SCHEMA_VERSION = "replay.time-commitment.v1"
 START_SELECTION_SCHEMA_VERSION = "replay.start-selection.v1"
@@ -2704,7 +2704,15 @@ CREATE TABLE IF NOT EXISTS replay_training_note_capture_link (
 """
 
 
-_UPGRADABLE_TRAINING_SCHEMA_VERSIONS = frozenset((19, 20, 21, 22, 23, 24, 25, 26, 27, 28))
+TRAINING_SCHEMA_V30_TRACK_ORDINAL = """
+CREATE TABLE IF NOT EXISTS replay_training_track_ordinal (
+    run_id TEXT PRIMARY KEY REFERENCES replay_training_run(run_id) ON DELETE CASCADE,
+    high_water INTEGER NOT NULL CHECK (high_water >= 1)
+);
+"""
+
+
+_UPGRADABLE_TRAINING_SCHEMA_VERSIONS = frozenset((19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29))
 
 
 def migrate_training_schema(connection: sqlite3.Connection, *, now_ms: int) -> None:
@@ -2733,7 +2741,8 @@ def migrate_training_schema(connection: sqlite3.Connection, *, now_ms: int) -> N
             connection, schema="replay-training",
             from_version=current, to_version=TRAINING_SCHEMA_VERSION,
         )
-    if current == 28:
+        _execute_script(connection, TRAINING_SCHEMA_V30_TRACK_ORDINAL)
+    if current in {28, 29}:
         _execute_script(connection, TRAINING_SCHEMA_V29_NOTE_CAPTURES)
         connection.execute("UPDATE replay_training_schema_version SET version=?,applied_at_ms=? WHERE singleton=1",
                            (TRAINING_SCHEMA_VERSION, now_ms))
@@ -2811,6 +2820,7 @@ def migrate_training_schema(connection: sqlite3.Connection, *, now_ms: int) -> N
         TRAINING_SCHEMA_V27_NOTES,
         TRAINING_SCHEMA_V28_NOTE_LINKS,
         TRAINING_SCHEMA_V29_NOTE_CAPTURES,
+        TRAINING_SCHEMA_V30_TRACK_ORDINAL,
     ):
         _execute_script(connection, script)
     _ensure_interval_curve_bounds(connection)

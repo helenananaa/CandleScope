@@ -2235,9 +2235,9 @@ class ReviewRecorder:
             "SELECT position_mode FROM replay_training_run WHERE run_id=?", (run_id,),
         ).fetchone()[0] == "HEDGE"
         for track in anchor_batch.tracks.values():
-            if track["subscription_tier"] != "FULL" and not hedge_run:
-                continue
             track_id = str(track["track_id"])
+            if track_id != "track-1" and track["subscription_tier"] != "FULL" and not hedge_run:
+                continue
             if track_id not in anchors:
                 anchors[track_id] = self.anchor(
                     connection,

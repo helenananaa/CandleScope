@@ -1056,6 +1056,7 @@ class TrainingMarketRepository:
         settlement_asset: str,
         source_kind: str,
         subscription_tier: str,
+        fork_ordinal: int | None = None,
     ) -> dict[str, object]:
         def write(connection: sqlite3.Connection) -> sqlite3.Row:
             run = connection.execute(
@@ -1082,14 +1083,46 @@ class TrainingMarketRepository:
                     status_code=409,
                     details={"track_id": str(duplicate["track_id"])},
                 )
-            ordinal_row = connection.execute(
+            ordinal = fork_ordinal
+            if ordinal is None:
+                # Recover the high-water mark once for runs saved before it was stored.
+                ordinal = int(connection.execute(
+                    """
+                    SELECT COALESCE(
+                        (SELECT high_water FROM replay_training_track_ordinal WHERE run_id = :run),
+                        (SELECT MAX(ordinal) FROM (
+                            SELECT stable_ordinal AS ordinal
+                            FROM replay_training_market_track WHERE run_id = :run
+                            UNION ALL
+                            SELECT CAST(substr(track_id, 7) AS INTEGER)
+                            FROM replay_training_instrument_rule WHERE run_id = :run
+                            UNION ALL
+                            SELECT CAST(substr(track_id, 7) AS INTEGER)
+                            FROM replay_training_trade_result WHERE run_id = :run
+                            UNION ALL
+                            SELECT CAST(substr(track_id, 7) AS INTEGER)
+                            FROM replay_review_actor_anchor WHERE run_id = :run
+                            UNION ALL
+                            SELECT json_extract(track.value, '$.stable_ordinal')
+                            FROM replay_review_timeline_event AS event,
+                                 json_each(event.projection_json, '$.tracks') AS track
+                            WHERE event.run_id = :run
+                            UNION ALL
+                            SELECT json_extract(result_json, '$.data.track.stable_ordinal')
+                            FROM replay_training_command
+                            WHERE run_id = :run AND json_extract(command_json, '$.type') = 'add_track'
+                        )), 0
+                    ) + 1
+                    """,
+                    {"run": run_id},
+                ).fetchone()[0])
+            connection.execute(
                 """
-                SELECT COALESCE(MAX(stable_ordinal), 0) + 1 AS ordinal
-                FROM replay_training_market_track WHERE run_id = ?
+                INSERT INTO replay_training_track_ordinal(run_id, high_water) VALUES (?, ?)
+                ON CONFLICT(run_id) DO UPDATE SET high_water = MAX(high_water, excluded.high_water)
                 """,
-                (run_id,),
-            ).fetchone()
-            ordinal = int(ordinal_row["ordinal"])
+                (run_id, ordinal),
+            )
             track_id = f"track-{ordinal}"
             now_ms = self.base_store._validated_now_ms()
             state = "DORMANT" if subscription_tier == "NONE" else "PREPARING"
@@ -1663,8 +1696,10 @@ class TrainingMarketRepository:
         rows = await self.base_store.run_extension_read(read)
         return [dict(row) for row in rows]
 
-    async def remove_market_track(self, run_id: str, track_id: str) -> str | None:
-        def write(connection: sqlite3.Connection) -> str | None:
+    async def remove_market_track(
+        self, run_id: str, track_id: str, *, expected_session_id: str | None = None,
+    ) -> None:
+        def write(connection: sqlite3.Connection) -> None:
             viewer = connection.execute(
                 "SELECT selected_track_id FROM replay_training_viewer_state WHERE run_id = ?",
                 (run_id,),
@@ -1695,6 +1730,22 @@ class TrainingMarketRepository:
                     details={"forced_full_reasons": reasons},
                 )
             session_id = row["adapter_session_id"]
+            if session_id != expected_session_id:
+                raise TrainingRunError(
+                    "MARKET_TRACK_CONFLICT",
+                    "market track adapter changed before removal",
+                    status_code=409,
+                )
+            if session_id is not None and connection.execute(
+                "SELECT 1 FROM replay_review_actor_anchor "
+                "WHERE run_id = ? AND track_id = ? AND adapter_session_id = ? LIMIT 1",
+                (run_id, track_id, session_id),
+            ).fetchone() is not None:
+                raise TrainingRunError(
+                    "MARKET_TRACK_REVIEW_RETAINED",
+                    "market track is required by saved Review frames",
+                    status_code=409,
+                )
             connection.execute(
                 "DELETE FROM replay_training_market_track WHERE run_id = ? AND track_id = ?",
                 (run_id, track_id),
@@ -1721,9 +1772,12 @@ class TrainingMarketRepository:
                   )
                 """
             )
-            return None if session_id is None else str(session_id)
+            if session_id is not None:
+                connection.execute("DELETE FROM replay_session WHERE session_id = ?", (session_id,))
 
-        return await self.base_store.run_extension_write(write)
+        await self.base_store.run_extension_write(write)
+        if expected_session_id is not None:
+            await self.base_store.collect_dataset_objects()
 
     async def history_archive_pin(
         self,
@@ -1901,6 +1955,8 @@ class TrainingMarketRepository:
                     r.base_interval,
                     r.display_interval,
                     r.time_disclosure_policy,
+                    integrity.revealed,
+                    integrity.start_time_known,
                     r.dataset_epoch AS run_dataset_epoch,
                     t.track_id,
                     t.exchange,
@@ -1933,6 +1989,7 @@ class TrainingMarketRepository:
                 JOIN replay_dataset_ref AS primary_dataset
                   ON primary_dataset.session_id = r.adapter_session_id
                 JOIN replay_training_data_policy AS policy USING(run_id)
+                JOIN replay_training_integrity AS integrity USING(run_id)
                 WHERE t.adapter_session_id = ? AND t.track_id = ?
                 """,
                 (session_id, track_id),
@@ -1978,6 +2035,8 @@ class TrainingMarketRepository:
             # Mutable display selection belongs exclusively to ViewerState.
             "display_interval": adapter_display_interval,
             "time_disclosure_policy": str(row["time_disclosure_policy"]),
+            "revealed": bool(row["revealed"]),
+            "start_time_known": bool(row["start_time_known"]),
             "run_dataset_epoch": str(row["run_dataset_epoch"]),
             "track_dataset_epoch": str(row["track_dataset_epoch"]),
             "session_data_epoch": str(row["session_data_epoch"]),

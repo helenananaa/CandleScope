@@ -1768,7 +1768,8 @@ def sync_contract_components(
             now_ms=now_ms,
             reason="TRADING_FEE",
         )
-    if str(account["margin_mode"]) == "ISOLATED":
+    # A restored position is not a close of the saved margin allocation.
+    if fork_parent_run_id is None and str(account["margin_mode"]) == "ISOLATED":
         position = component_state.get("position")
         orders = component_state.get("orders")
         terminal = {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}

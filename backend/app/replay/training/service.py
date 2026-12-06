@@ -1622,15 +1622,9 @@ class TrainingRunService:
                 self.hedge_inputs, await self.store.run_binding(normalized), normalized_event,
             )
         primary_anchor = next(
-            (
-                anchor
-                for anchor in anchors
-                if isinstance(anchor, Mapping) and anchor.get("track_id") == "track-1"
-            ),
-            anchors[0],
+            anchor for anchor in anchors
+            if anchor["adapter_session_id"] == event["adapter_session_id"]
         )
-        if not isinstance(primary_anchor, Mapping):
-            raise TypeError("primary review anchor is invalid")
         checkpoint_id = validate_v2_counter(
             primary_anchor["checkpoint_id"],
             field_name="review checkpoint_id",
@@ -1647,6 +1641,12 @@ class TrainingRunService:
             ),
             parent_anchor_set_hash=str(event["anchor_set_hash"]),
             hedge_input_snapshot=hedge_input_snapshot,
+            root_subscription_tier=(
+                "FULL" if hedge_fork else review_tracks["track-1"]["subscription_tier"]
+            ),
+            root_viewed=(
+                hedge_fork or event["projection"]["viewer_state"]["selected_track_id"] == "track-1"
+            ),
         )
         child_sessions: list[str] = []
         try:
@@ -1701,6 +1701,7 @@ class TrainingRunService:
                     settlement_asset=str(parent_track["settlement_asset"]),
                     source_kind=str(parent_track["source_kind"]),
                     subscription_tier="FULL",
+                    fork_ordinal=int(review_tracks[parent_track_id]["stable_ordinal"]),
                 )
                 child_track_id = str(reserved["track_id"])
                 requested_tier = review_tracks[parent_track_id]["subscription_tier"] if hedge_fork else "FULL"
@@ -3427,9 +3428,17 @@ class TrainingRunService:
         track = await self.store.get_market_track(command.run_id, track_id)
 
         if command.type is ReplayV2CommandType.REMOVE_UNOWNED_TRACK:
-            session_id = await self.store.remove_market_track(command.run_id, track_id)
-            if session_id is not None:
-                await self.replay_service.discard_session(session_id)
+            session_id = track["adapter_session_id"]
+            if session_id is None:
+                await self.store.remove_market_track(command.run_id, track_id)
+            else:
+                with self.store.removing_market_adapter(session_id):
+                    await self.replay_service.delete_sessions_atomically(
+                        (session_id,),
+                        lambda: self.store.remove_market_track(
+                            command.run_id, track_id, expected_session_id=session_id,
+                        ),
+                    )
             return await self._market_track_result(
                 command=command,
                 session_id=str(binding["adapter_session_id"]),

@@ -1003,7 +1003,8 @@ async def test_phase7_http_plan_does_not_build_dataset_and_hidden_run_redacts_ra
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    service = await api_service(tmp_path / "phase7-api.db")
+    database = tmp_path / "phase7-api.db"
+    service = await api_service(database)
     app = api_app(service)
     try:
         payload = await api_payload(service)
@@ -1040,6 +1041,7 @@ async def test_phase7_http_plan_does_not_build_dataset_and_hidden_run_redacts_ra
         assert segments.json()["items"][0]["rehydration_manifest"]["range"] == {
             "redacted": True
         }
+        assert "history_policy" not in segments.json()["items"][0]["rehydration_manifest"]
 
         global_segments = await api_request(
             app,
@@ -1057,6 +1059,15 @@ async def test_phase7_http_plan_does_not_build_dataset_and_hidden_run_redacts_ra
         assert "trusted_url" not in global_segments.json()["items"][0][
             "rehydration_manifest"
         ]
+        assert "history_policy" not in global_segments.json()["items"][0]["rehydration_manifest"]
+        with sqlite3.connect(database) as connection:
+            stored_policy = connection.execute(
+                "SELECT json_extract(rehydration_manifest_json, '$.history_policy') "
+                "FROM replay_data_segment WHERE segment_id = ?",
+                (segments.json()["items"][0]["segment_id"],),
+            ).fetchone()[0]
+        policy = json.loads(stored_policy)
+        assert policy["actual_replay_start_ms"] > policy["actual_visible_history_start_ms"]
 
         gc_plan = await api_request(
             app,

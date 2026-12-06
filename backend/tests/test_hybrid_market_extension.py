@@ -96,21 +96,22 @@ async def test_hybrid_added_market_preserves_account_and_original_simulation(tmp
             assert await service.store.run_extension_read(lambda c: c.execute(
                 "SELECT COUNT(*) FROM replay_hedge_hybrid_extension WHERE run_id=?", (run_id,)).fetchone()[0]) == 0
             monkeypatch.setattr(hedge_inputs, "bind_extension", original_bind)
-        await _send(service, run_id=run_id, session_id=session, command_id="hybrid-add-eth",
+        added = await _send(service, run_id=run_id, session_id=session, command_id="hybrid-add-eth",
             command_type=ReplayV2CommandType.ADD_TRACK, payload={"exchange": "binance", "market_type": "futures",
                 "symbol": "ETHUSDT", "settlement_asset": "USDT", "subscription_tier": "FULL"})
+        eth_track_id = added["data"]["track"]["track_id"]
         tracks = await service.training.get_market_tracks(run_id)
         assert len(tracks["tracks"]) == 2
         assert {t["subscription_tier"] for t in tracks["tracks"]} == {"FULL"}
         assert await frozen_account() == before
         selected = await _send(service, run_id=run_id, session_id=session, command_id="hybrid-select-eth",
-            command_type=ReplayV2CommandType.SELECT_TRACK, payload={"track_id": "track-2", "expected_viewer_revision": 0})
+            command_type=ReplayV2CommandType.SELECT_TRACK, payload={"track_id": eth_track_id, "expected_viewer_revision": 0})
         secondary = selected["session_id"]
         await open_both(secondary, "eth")
         tracks = await service.training.get_market_tracks(run_id)
         assert len(tracks["portfolio"]["positions"]) == 4
         extension = tracks["portfolio"]["hedge_inputs"]["hybrid_extensions"][0]
-        assert extension["track_id"] == "track-2"
+        assert extension["track_id"] == eth_track_id
         assert extension["time_domain"] == ("ACTUAL" if disclosure == "NONE" else "PUBLIC")
         assert "payload_json" not in extension
         assert (await service.training.hedge_inputs.audit_run(run_id))["status"] == "PASS"
@@ -139,7 +140,7 @@ async def test_hybrid_added_market_preserves_account_and_original_simulation(tmp
         pair_cost = buy - sell + pair_fee
         assert Decimal(recovered["portfolio"]["equity"]) == Decimal("10000") - 2 * pair_cost
         await _acquire(service, run_id=run_id, selected_session_id=secondary, command_id="hybrid-reacquire")
-        for track_id, selected_session in (("track-2", secondary), ("track-1", session)):
+        for track_id, selected_session in ((eth_track_id, secondary), ("track-1", session)):
             if track_id == "track-1":
                 await _send(service, run_id=run_id, session_id=secondary, command_id="hybrid-select-btc",
                     command_type=ReplayV2CommandType.SELECT_TRACK,
