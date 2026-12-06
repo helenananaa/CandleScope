@@ -976,7 +976,8 @@ def test_startup_initializes_data_manager_before_catalog_schedule(monkeypatch, t
     asyncio.run(run())
 
 
-def test_a_key_saved_during_a_failing_refresh_gets_one_more_attempt(monkeypatch) -> None:
+@pytest.mark.parametrize("failed_before", [True, False])
+def test_a_key_saved_during_a_failing_refresh_gets_one_more_attempt(monkeypatch, failed_before) -> None:
     """D7a2: a refresh still running with the old key must not keep the saved key waiting."""
 
     class KeyedAdapter:
@@ -1011,9 +1012,10 @@ def test_a_key_saved_during_a_failing_refresh_gets_one_more_attempt(monkeypatch)
 
     async def run():
         key = ("keyed", "stock")
-        symbols_api._market_refresh_state[key] = symbols_api._MarketRefreshState(
-            last_error="RuntimeError: no key", retry_at_ms=1,
-        )
+        if failed_before:
+            symbols_api._market_refresh_state[key] = symbols_api._MarketRefreshState(
+                last_error="RuntimeError: no key", retry_at_ms=1,
+            )
         running = asyncio.create_task(symbols_api.refresh_market_catalog(adapter, "stock", force=False))
         await adapter.started.wait()
         adapter.corrected = True

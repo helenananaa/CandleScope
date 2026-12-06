@@ -4,7 +4,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import DataSourcesSettingsPanel, { DataSourceSection } from "../DataSourcesSettingsPanel.js";
-import { everyKeyInUse, type DataSourceField, type DataSourceStatus, type DataSourcesStatus } from "../dataSourcesApi.js";
+import { everyKeyInUse, keysInUse, type DataSourceField, type DataSourceStatus, type DataSourcesStatus } from "../dataSourcesApi.js";
 import { setLocale } from "../../../i18n/index.js";
 
 function source(field: Partial<DataSourceField>): DataSourceStatus {
@@ -130,4 +130,19 @@ test("a saved key is tested only once every key of its source is in use", () => 
   assert.equal(everyKeyInUse(status(alpaca({ active: "saved" }, {})), "alpaca"), false);
   assert.equal(everyKeyInUse(status(alpaca({ active: "saved" }, { active: "environment" })), "alpaca"), true);
   assert.equal(everyKeyInUse(status(source({ active: "saved" })), "alpaca"), false);
+});
+
+test("the keys in use change with a replaced, removed or environment key, not with an unused saved key", () => {
+  const base = alpaca({ saved: true, savedHint: "ABCD", savedAtMs: 1, active: "saved", activeHint: "ABCD" },
+    { environmentSet: true, active: "environment", activeHint: "ENVK" });
+  const same = keysInUse(base);
+  assert.equal(keysInUse(alpaca({ saved: true, savedHint: "ABCD", savedAtMs: 1, active: "saved", activeHint: "ABCD" },
+    { environmentSet: true, active: "environment", activeHint: "ENVK" })), same);
+  assert.notEqual(keysInUse(alpaca({ saved: true, savedHint: "ABCD", savedAtMs: 2, active: "saved", activeHint: "ABCD" },
+    { environmentSet: true, active: "environment", activeHint: "ENVK" })), same, "replaced");
+  assert.notEqual(keysInUse(alpaca({ environmentSet: true, active: "environment", activeHint: "WXYZ" },
+    { environmentSet: true, active: "environment", activeHint: "ENVK" })), same, "removed, the environment takes over");
+  assert.equal(keysInUse(alpaca({ saved: true, savedHint: "ABCD", savedAtMs: 1, active: "saved", activeHint: "ABCD" },
+    { saved: true, savedHint: "OLD1", savedAtMs: 9, savedError: "CREDENTIAL_NOT_FOUND", environmentSet: true,
+      active: "environment", activeHint: "ENVK" })), same, "an unreadable saved key is not in use");
 });

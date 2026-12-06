@@ -600,17 +600,20 @@ def retry_failed_catalogs(exchange: str) -> list[str]:
         if not callable(ready) or not ready():
             continue
         key = _market_cache_key(exchange_id, market_type)
+        running = _market_refresh_tasks.get(key)
+        if running is not None and not running.done():
+            # It may be using the old key: if it fails, try once more.
+            state = _market_refresh_state.setdefault(key, _MarketRefreshState())
+            state.retry_after_running = True
+            retried.append(market_type)
+            continue
         state = _market_refresh_state.get(key)
         if state is None or state.last_error is None:
             # Never opened, or loaded: the next open fetches it as usual.
             continue
         state.retry_at_ms = None
         _cancel_market_refresh_timer(key)
-        running = _market_refresh_tasks.get(key)
-        if running is not None and not running.done():
-            state.retry_after_running = True
-        else:
-            _launch_market_auto_refresh(adapter, market_type, source="credentials")
+        _launch_market_auto_refresh(adapter, market_type, source="credentials")
         retried.append(market_type)
     return retried
 

@@ -15,6 +15,7 @@ import {
   dataSourceSession,
   everyKeyInUse,
   getDataSources,
+  keysInUse,
   maskedKey,
   removeDataSourceKey,
   saveDataSourceKey,
@@ -219,8 +220,13 @@ export interface SourceProps {
 /** One built-in source: each of its keys, and a test of the keys in use. */
 export function DataSourceSection({ source, vaultAvailable, mutate }: SourceProps) {
   const [busy, setBusy] = useState<SourceBusy | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<DataSourceCheck | null>(null);
+  // A test describes the keys in use when it started: its outcome shows only
+  // while they still are (a change that outlasted its request can finish
+  // later, and another window can make one).
+  const [outcome, setOutcome] = useState<{ keys: string; result?: DataSourceCheck; error?: string } | null>(null);
+  const inUse = keysInUse(source);
+  const result = outcome?.keys === inUse ? outcome.result ?? null : null;
+  const error = outcome?.keys === inUse ? outcome.error ?? null : null;
   const { fields } = source;
   if (fields.length === 0) return null;
   const name = source.name;
@@ -229,20 +235,21 @@ export function DataSourceSection({ source, vaultAvailable, mutate }: SourceProp
   const ready = fields.every((field) => field.active);
   const titleId = `data-source-${source.id}-title`;
 
-  async function check() {
-    setBusy({ kind: "check" }); setError(null); setResult(null);
-    try { setResult(await checkDataSource(source.id)); }
-    catch (failure) { setError(errorCode(failure)); }
+  async function check(keys: string) {
+    setBusy({ kind: "check" }); setOutcome(null);
+    try { setOutcome({ keys, result: await checkDataSource(source.id) }); }
+    catch (failure) { setOutcome({ keys, error: errorCode(failure) }); }
     finally { setBusy(null); }
   }
 
   // A source is tested as soon as every key it needs is in use, so a wrong key
   // shows up here and not on a chart.
   async function saved(next: DataSourcesStatus) {
-    if (everyKeyInUse(next, source.id)) await check();
+    const after = next.sources.find((item) => item.id === source.id);
+    if (after && everyKeyInUse(next, source.id)) await check(keysInUse(after));
   }
 
-  function cleared() { setError(null); setResult(null); }
+  function cleared() { setOutcome(null); }
 
   return <section className="st-group" aria-labelledby={titleId}>
     <div className="st-source-head">
@@ -257,7 +264,7 @@ export function DataSourceSection({ source, vaultAvailable, mutate }: SourceProp
         vaultAvailable={vaultAvailable} busy={busy} setBusy={setBusy} mutate={mutate} onSaved={saved} onChange={cleared} />;
     })}
     {(vaultAvailable || ready) && <div className="st-form-actions">
-      <Button disabled={busy !== null || !ready} onClick={() => { void check(); }}>
+      <Button disabled={busy !== null || !ready} onClick={() => { void check(inUse); }}>
         {t(busy?.kind === "check" ? "dataSources.checking" : "dataSources.check")}
       </Button>
     </div>}
