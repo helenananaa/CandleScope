@@ -180,6 +180,16 @@ def test_session_windows_close_the_cut_bars_for_the_runtime(runtime) -> None:
     assert prefix["bar_boundaries"] == wire["bar_boundaries"]
 
 
+def test_windowed_runs_keep_their_own_run_keys(runtime) -> None:
+    # The windows loop once rebound ``create``'s ``key``: every windowed run was stored under a
+    # series key ("AAPL:60"), so the second one hit the runs table's unique key.
+    chart, hourly, _ = _week(runtime)
+    for _ in range(2):
+        assert "bar_boundaries" in _native_wire(runtime, chart, contexts=[hourly], identity=WINDOWS)
+    keys = [row[0] for row in runtime.native.db.execute("SELECT key FROM runs")]
+    assert len(keys) == 2 and all(key.startswith("run-") for key in keys)
+
+
 def test_host_matching_with_requested_data_follows_the_session_close(runtime) -> None:
     from app.backtest.external import visible_contexts
     from app.backtest.pine_request_updates import CONTRACT, from_wire

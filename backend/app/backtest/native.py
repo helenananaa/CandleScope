@@ -448,11 +448,12 @@ class NativeBacktests:
             if (identity.get("bar_boundaries") == "host-bar-boundaries/1" and not payload.get("signal_chart")
                     and not (payload.get("host_inputs") or {}).get("barCalendars")
                     and not keeps_nominal_closes(payload)):
-                for key, series in frozen_closes.items():
+                # Not ``key``: that is the run's idempotency key.
+                for series_key, series in frozen_closes.items():
                     rows = sorted(series["closes"].items())
                     if (series["cut"] and not series["clash"]
                             and all(opened > closed for (_, closed), (opened, _) in zip(rows, rows[1:]))):
-                        session[key] = series["closes"]
+                        session[series_key] = series["closes"]
                 if external and set(session) - {chart_key}:
                     # The runtime files host-fed requested bars under the plain timeframe but reads a
                     # series bound to windows under its windowed one, so it would never find them.
