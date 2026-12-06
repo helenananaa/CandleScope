@@ -108,6 +108,9 @@ def validate_execution(events, bars, interval, mode, *, closes=None):
     for bar, boundary in zip(bars, ends, strict=True):
         selected = []
         while cursor < len(trades) and trades[cursor].event_time_ms < boundary:
+            if trades[cursor].event_time_ms < bar["time"] * 1000:
+                # After a session close and before the next open, e.g. a 16:05 print on XNYS.
+                raise BacktestError("DATA_GAP_REJECTED", "a print falls between chart bars")
             selected.append(trades[cursor])
             cursor += 1
         if not selected:

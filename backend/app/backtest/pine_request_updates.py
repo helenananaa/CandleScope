@@ -19,13 +19,16 @@ def from_wire(wire):
     if (wire["request_update_contract"] != CONTRACT
             or wire.get("identity", {}).get("request_update_contract") != CONTRACT):
         raise ValueError("PINE_REQUEST_UPDATE_INVALID: requested update contract differs")
-    from .pine_workbench import context_closes
+    from app.data_engine.interval_policy import parse_interval_spec
     contexts, intervals = wire.get("contexts", []), wire.get("context_intervals", [])
     if not contexts or len(contexts) != len(intervals):
         raise ValueError("PINE_REQUEST_UPDATE_INVALID: requested intervals are missing")
     streams = []
-    for index, (context, interval) in enumerate(zip(contexts, intervals, strict=True)):
-        streams.append({**context, "closes": context_closes(wire, index, interval)})
+    # Requested bars become available at their nominal close: the Pine runtime checks
+    # each update against it, and knows no session closes (ADR-DATA-002 §7.6).
+    for context, interval in zip(contexts, intervals, strict=True):
+        spec = parse_interval_spec(interval)
+        streams.append({**context, "closes": [spec.next_ms(row["time"] * 1000) - 1 for row in context["bars"]]})
     return RequestedObservationFeed(streams)
 
 

@@ -120,8 +120,9 @@ def test_the_last_bar_of_each_session_executes_at_the_close(runtime) -> None:
     assert _ny(seen[-1]["time"] * 1000) == "11-24 15:30:00.000"
     feed = from_wire({**external, "request_update_contract": REQUEST_UPDATES,
                       "identity": {**wire["identity"], "request_update_contract": REQUEST_UPDATES}})
+    # Requested-bar updates keep the nominal close the Pine runtime checks them against.
     updates = feed.advance(chart_close_ms(wire, 1))
-    assert _ny(updates[-1]["available_at_ms"]) == SESSION_CLOSES[0] and len(updates) == 7
+    assert len(updates) == 6 and _ny(updates[-1]["available_at_ms"]) == "11-24 15:29:59.999"
     config = {"interval": "4h", "contexts": [{"interval": "1h"}]}
     prefix = NativeReplay._prefix(None, wire, config, 2)
     assert len(prefix["contexts"][0]["bars"]) == len(prefix["context_closes"][0]) == 7
@@ -176,6 +177,11 @@ def test_a_print_clock_decides_a_cut_bar_at_the_session_close() -> None:
     events = [MarketEvent(index + 1, stamp, "TRADES", {"price": str(price), "qty": "1", "source_event_kind": "RAW_TRADE"})
               for index, (stamp, price) in enumerate(prints)]
     validate_execution(events, bars, "1h", "TRADE_TAPE", closes=closes)
+    # A print after the close and before the next open belongs to no bar.
+    late = MarketEvent(3, last + 2_100_000, "TRADES", {"price": "12", "qty": "1", "source_event_kind": "RAW_TRADE"})
+    shifted = [*events[:2], late, *(MarketEvent(e.sequence + 1, e.event_time_ms, e.role, e.payload) for e in events[2:])]
+    with pytest.raises(BacktestError, match="between chart bars"):
+        validate_execution(shifted, bars, "1h", "TRADE_TAPE", closes=closes)
     wire = {"interval": "1h", "bars": bars, "execution_times": closes,
             "execution_events": [{"sequence": e.sequence, "event_time_ms": e.event_time_ms, "role": e.role,
                                   "payload": dict(e.payload)} for e in events]}
