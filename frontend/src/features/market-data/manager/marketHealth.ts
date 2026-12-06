@@ -85,6 +85,8 @@ export class MarketHealthState {
     this.sourceGaps.clear(); this.sourceGapsExhausted = false;
   }
   invalidate(): void { this.continuous = false; this.baseline = null; }
+  /** The exchange reported an outage: only data observed after it is current again. */
+  expireFreshness(): void { this.receivedAt = null; }
 
   sourceGap(id: string, resolved: boolean): void {
     this.invalidation += 1;

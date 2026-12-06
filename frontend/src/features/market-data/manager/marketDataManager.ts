@@ -143,6 +143,9 @@ export class MarketDataManager extends MarketDataManagerCore implements MarketDa
             if (!connected || !event.interval || !admits(event.interval) || !gap
               || !this.cache.invalidateRange({ ...series, interval: event.interval },
                 gap.range, event.stream_version, undefined, { id: gap.id, resolved: false })) return;
+          } else if (upstreamAvailabilityOf(event) === "offline") {
+            // The subscription stays; bars observed before the outage are not current.
+            this.cache.markUpstreamOffline(series);
           } else if (!upstreamAvailabilityOf(event) && event.status !== "online" && event.status !== "connected") {
             // An exchange outage keeps this socket and its cache admission;
             // recovery backfills through the normal completion events.

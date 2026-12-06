@@ -443,12 +443,18 @@ export class SharedMarketCache {
   }
 
   markDisconnected(instrument: Pick<MarketSeries, "exchange" | "marketType" | "symbol">, revokeReads = true): void {
-    for (const entry of this.entries.values()) {
-      if (entry.series.exchange.toLowerCase() !== instrument.exchange.toLowerCase()
-        || entry.series.marketType.toLowerCase() !== instrument.marketType.toLowerCase()
-        || entry.series.symbol.toUpperCase() !== instrument.symbol.toUpperCase()) continue;
-      this.disconnectEntry(entry, revokeReads);
-    }
+    for (const entry of this.instrumentEntries(instrument)) this.disconnectEntry(entry, revokeReads);
+  }
+
+  /** An exchange outage keeps the subscription, but no earlier observation stays current. */
+  markUpstreamOffline(instrument: Pick<MarketSeries, "exchange" | "marketType" | "symbol">): void {
+    for (const entry of this.instrumentEntries(instrument)) entry.health.expireFreshness();
+  }
+
+  private instrumentEntries(instrument: Pick<MarketSeries, "exchange" | "marketType" | "symbol">): Entry[] {
+    return [...this.entries.values()].filter(entry => entry.series.exchange.toLowerCase() === instrument.exchange.toLowerCase()
+      && entry.series.marketType.toLowerCase() === instrument.marketType.toLowerCase()
+      && entry.series.symbol.toUpperCase() === instrument.symbol.toUpperCase());
   }
 
   private disconnectEntry(entry: Entry, revokeReads: boolean): void {

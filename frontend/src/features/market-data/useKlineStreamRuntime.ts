@@ -350,6 +350,10 @@ export function useKlineStreamRuntime({
     let reconnectAttempts = 0;
     let needsReconnectHistory = false;
     let acknowledgementState = createKlineStreamAcknowledgementState();
+    // A newly joined chart can use the owner's still-current observation.
+    // Query it each time; do not manufacture a new per-chart freshness time.
+    const currentStatus = (interval: IntervalString) => intervalStatus(acknowledgementState, interval,
+      Date.now(), hasCurrentSharedStream?.(interval) ?? false);
 
     const stopPing = () => {
       if (pingTimer) {
@@ -399,10 +403,7 @@ export function useKlineStreamRuntime({
 
           const latestTick = result.data[result.data.length - 1];
           if (latestTick) updateLastPrice(latestTick, currentIntv);
-          const acknowledgedStatus = intervalStatus(
-            acknowledgementState,
-            currentIntv,
-          );
+          const acknowledgedStatus = currentStatus(currentIntv);
           setTransportStatus((previous) => {
             if (acknowledgedStatus === "live") return "live";
             if (acknowledgedStatus === "fallback") return "fallback";
@@ -426,10 +427,7 @@ export function useKlineStreamRuntime({
         return;
       }
       const currentIntv = intervalRef.current;
-      // A newly joined chart can use the owner's still-current observation.
-      // Query it each time; do not manufacture a new per-chart freshness time.
-      const status = intervalStatus(acknowledgementState, currentIntv,
-        Date.now(), hasCurrentSharedStream?.(currentIntv) ?? false);
+      const status = currentStatus(currentIntv);
       if (status === "live") {
         stopPolling();
         setTransportStatus("live");
@@ -476,7 +474,7 @@ export function useKlineStreamRuntime({
             updateLastPrice(result.latest, result.series.interval);
           }
         }
-        setTransportStatus(intervalStatus(acknowledgementState, intervalRef.current));
+        setTransportStatus(currentStatus(intervalRef.current));
       });
     };
 
@@ -778,10 +776,7 @@ export function useKlineStreamRuntime({
       if (
         active
         && !pollInterval
-        && intervalStatus(
-          acknowledgementState,
-          intervalRef.current,
-        ) !== "live"
+        && currentStatus(intervalRef.current) !== "live"
       ) {
         startPolling();
       }

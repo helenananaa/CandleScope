@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { SharedMarketCache } from "../manager/sharedMarketCache.js";
-import type { KlineFetchResult } from "../klineContracts.js";
+import { MarketDataManager } from "../manager/marketDataManager.js";
+import type { KlineApi, KlineFetchResult, KlineStreamController, KlineStreamOptions } from "../klineContracts.js";
 import type { EpochSeconds, KlineBar, MarketSeries } from "../marketDataTypes.js";
 import {
   createKlineStreamAcknowledgementState,
@@ -102,4 +103,41 @@ test("a minute-cadence exchange keeps the shared stream fresh between its minute
   clock = now + 70_000;
   cache.setStreamFreshness("alpaca", sharedKlineFreshnessMsFor(new Set()));
   assert.equal(cache.hasCurrentStream(stock), false);
+});
+
+test("an exchange outage ends the shared stream's freshness until a new bar arrives", async t => {
+  let clock = now;
+  let options!: KlineStreamOptions, controller!: KlineStreamController;
+  const unexpected = async (): Promise<never> => { throw new Error("unexpected read"); };
+  const manager = new MarketDataManager({ cache: { now: () => clock },
+    api: { getMultiStreamUrl: () => "ws://test", fetchKlinesHistory: unexpected, fetchKlinesRange: unexpected,
+      fetchKlinesBefore: unexpected, fetchLatestKlines: unexpected } satisfies KlineApi,
+    streams: { subscribe: (_series, opts = {}) => {
+      options = opts;
+      controller = { readyState: () => 1, isOpen: () => true, send: () => true, sendPing: () => true,
+        updateIntervals() {}, close() {} };
+      queueMicrotask(() => opts.onOpen?.(controller)); return controller;
+    }, closeAll() {}, diagnostics: () => ({}) },
+  });
+  t.after(() => manager.closeAll());
+  const cache = manager.cache;
+  cache.setStreamFreshness("alpaca", WS_MINUTE_CADENCE_KLINE_FRESHNESS_MS);
+  manager.subscribe(stock, { intervals: ["1m"] });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  history(cache, stock, [row(at("2026-12-08T14:29")), row(at("2026-12-08T14:30"))]);
+  const bar = (time: number, sequence: number) => options.onKline?.({ interval: "1m", tick: row(time, false), message: {
+    type: "kline", interval: "1m", data: row(time, false), event_type: "bar.created",
+    stream_version: wire(stock, sequence, sequence, clock), previous_open_ms: Date.parse("2026-12-08T14:30:00Z") } }, controller);
+  bar(at("2026-12-08T14:31"), 1);
+  assert.equal(cache.hasCurrentStream(stock), true);
+  clock += 20_000;
+  options.onStreamStatus?.({ type: "stream_status", source: "upstream", status: "offline" }, controller);
+  assert.equal(cache.hasCurrentStream(stock), false);
+  const health = cache.planHistory(stock, 2).health;
+  assert.equal(health.subscribed, true, "the subscription stays");
+  assert.equal(health.reason, "stale-tail");
+  options.onStreamStatus?.({ type: "stream_status", source: "upstream", status: "online" }, controller);
+  assert.equal(cache.hasCurrentStream(stock), false, "recovery alone proves nothing");
+  bar(at("2026-12-08T14:32"), 2);
+  assert.equal(cache.hasCurrentStream(stock), true);
 });
