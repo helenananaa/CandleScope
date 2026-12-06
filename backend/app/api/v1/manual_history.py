@@ -167,12 +167,14 @@ async def _load_symbol_catalog(body: ManualHistoryPlanRequest) -> None:
     """
 
     from app.api.v1.symbols import catalog_http_error
+    from app.data_engine.manual_history.identity import catalog_market_type
     from app.exchanges.symbol_catalog import SymbolCatalogError, catalog_lists_market, ensure_catalog
 
     market_type = manual_history_market_type(body.market_type)
     if market_type is None:
         return  # The planner refuses this market type before reading the catalog.
     exchange = str(body.exchange or "").strip().lower() or "binance"
+    market_type = catalog_market_type(exchange, market_type)
     if not catalog_lists_market(exchange, market_type):
         return  # No catalog to load: the planner refuses the exchange or market.
     try:

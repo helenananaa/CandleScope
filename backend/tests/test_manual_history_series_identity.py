@@ -401,3 +401,25 @@ def test_capabilities_list_only_served_market_types() -> None:
     served = manual_history_capabilities_payload()["market_types"]
     assert {"spot", "futures", "swap.linear", "swap.inverse", "option"} <= set(served)
     assert not {"stock", "etf", "forex", "index", "commodity"} & set(served)
+
+
+def test_legacy_swap_reads_the_venue_perpetual_catalog() -> None:
+    from app.data_engine.manual_history.identity import catalog_market_type
+
+    okx_row = {"symbol": "BTC-USDT-SWAP", **KlineSeriesIdentity.for_exchange("okx").to_camel_dict()}
+    asked = []
+
+    def lookup(exchange, market_type, symbol):
+        asked.append(market_type)
+        return okx_row if (exchange, market_type) == ("okx", "futures") else None
+
+    # OKX has no "swap" market: "swap" is the legacy name of its perpetuals,
+    # as the interval resolver reads it.
+    resolved = resolve_catalog_series_identities(
+        "okx", "swap", ["BTC-USDT-SWAP"], lookup=lookup, market_rows=lambda *_: [],
+    )
+    assert resolved == {"BTC-USDT-SWAP": KlineSeriesIdentity.for_exchange("okx")}
+    assert asked == ["futures"]
+    # A venue that declares its own market keeps it.
+    assert catalog_market_type("gate", "swap.linear") == "swap.linear"
+    assert catalog_market_type("binance", "spot") == "spot"

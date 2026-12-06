@@ -24,6 +24,11 @@ from app.exchanges import bootstrap_default_adapters, get_exchange_registry
 from app.exchanges.registry import read_capabilities
 
 
+# Market types older clients send for a venue's perpetual market. A venue
+# that declares a market of the same name keeps it (generic CCXT "swap").
+LEGACY_MARKET_ALIASES = {"swap": "futures", "perpetual": "futures"}
+
+
 class IntervalPurpose(str, Enum):
     HISTORY = "history"
     REALTIME = "realtime"
@@ -373,10 +378,7 @@ class IntervalResolver:
         }
         capability_market = market_type
         if market_type not in declared_markets:
-            capability_market = {
-                "swap": "futures",
-                "perpetual": "futures",
-            }.get(market_type, market_type)
+            capability_market = LEGACY_MARKET_ALIASES.get(market_type, market_type)
         channel_resolver = getattr(capabilities, "channel_capability", None)
         channel = (
             channel_resolver(MarketChannel.KLINE, capability_market)

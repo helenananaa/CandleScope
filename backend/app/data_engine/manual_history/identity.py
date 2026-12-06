@@ -21,6 +21,22 @@ ResolveSeriesIdentities = Callable[
 ]
 
 
+def catalog_market_type(exchange: str, market_type: str) -> str:
+    """The symbol-catalog market a planned market type reads.
+
+    The venue's own market of that name wins; otherwise the legacy alias the
+    interval resolver applies (OKX "swap" is its "futures" market).
+    """
+
+    from app.data_engine.interval_resolution import LEGACY_MARKET_ALIASES
+    from app.exchanges.symbol_catalog import catalog_lists_market
+
+    alias = LEGACY_MARKET_ALIASES.get(market_type)
+    if alias is None or catalog_lists_market(exchange, market_type):
+        return market_type
+    return alias if catalog_lists_market(exchange, alias) else market_type
+
+
 def _row_identity(exchange: str, row: Mapping[str, Any]) -> KlineSeriesIdentity | None:
     try:
         return identity_from_catalog_row(exchange, row)
@@ -56,6 +72,7 @@ def resolve_catalog_series_identities(
         # Not an exchange id any series can have (request input); the
         # interval resolver refuses the exchange itself.
         return {symbol: None for symbol in symbols}
+    market_type = catalog_market_type(exchange, market_type)
     market_is_own_series: bool | None = None
     resolved: dict[str, KlineSeriesIdentity | None] = {}
     for symbol in symbols:
@@ -74,5 +91,6 @@ def resolve_catalog_series_identities(
 
 __all__ = [
     "ResolveSeriesIdentities",
+    "catalog_market_type",
     "resolve_catalog_series_identities",
 ]
