@@ -72,8 +72,6 @@ export class MarketHealthState {
   private readonly sourceGaps = new Set<string>();
   private sourceGapsExhausted = false;
   private upstreamOffline = false;
-  // Observations from before the last exchange outage never count as fresh.
-  private outageAt = Number.NEGATIVE_INFINITY;
 
   constructor(private readonly now: () => number = Date.now, private readonly freshMs = 15_000) {}
 
@@ -90,10 +88,13 @@ export class MarketHealthState {
     this.upstreamOffline = false;
   }
   invalidate(): void { this.continuous = false; this.baseline = null; }
-  /** An exchange outage: no data is current until it is back and a later observation arrives. */
+  /**
+   * An exchange outage: nothing is current while it lasts, and only bars
+   * delivered after the exchange is back count (the notice has no server time).
+   */
   upstream(offline: boolean): void {
+    if (offline || this.upstreamOffline) this.receivedAt = null;
     this.upstreamOffline = offline;
-    if (offline) { this.receivedAt = null; this.outageAt = Math.max(this.outageAt, this.now()); }
   }
 
   sourceGap(id: string, resolved: boolean): void {
@@ -153,9 +154,7 @@ export class MarketHealthState {
       if (version.barrier !== previous.barrier) { this.invalidate(); return { accept: false, reset: false, gap: true }; }
       const advances = !sameStream(this.lastEvent, version) || this.lastEvent!.sequence < version.sequence;
       this.lastEvent = version;
-      if (fresh && advances && version.observed_at_ms > this.outageAt) {
-        this.receivedAt = this.now(); this.freshObservedAt = version.observed_at_ms;
-      }
+      if (fresh && advances) { this.receivedAt = this.now(); this.freshObservedAt = version.observed_at_ms; }
       if (this.baseline && sameStream(this.baseline, version) && this.baseline.barrier === version.barrier) this.continuous = true;
       return { accept: true, reset: false, gap: false };
     }
@@ -164,7 +163,7 @@ export class MarketHealthState {
     else if (this.baseline && sameStream(this.baseline, version)) this.continuous = true;
     if (!this.adopt(version)) return { accept: false, reset: false, gap: false };
     this.lastEvent = version;
-    if (fresh && version.observed_at_ms > this.outageAt) { this.receivedAt = this.now(); this.freshObservedAt = version.observed_at_ms; }
+    if (fresh) { this.receivedAt = this.now(); this.freshObservedAt = version.observed_at_ms; }
     return { accept: true, reset, gap };
   }
 

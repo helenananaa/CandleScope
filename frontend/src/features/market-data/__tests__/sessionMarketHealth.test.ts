@@ -77,6 +77,19 @@ test("a delayed source's forming bars expect only the SIP closes already due", (
   assert.notEqual(cache.planHistory(stock, 2).action, "reuse");
 });
 
+test("a SIP close after a no-trade minute asks for verification at once", () => {
+  const cache = new SharedMarketCache({ now: () => now });
+  cache.connect(stock);
+  history(cache, stock, [row(at("2026-12-08T14:50")), row(at("2026-12-08T14:51"))]);
+  cache.admitRealtime(stock, row(at("2026-12-08T15:10"), false), "bar.created", wire(stock, 1, 1),
+    Date.parse("2026-12-08T14:51:00Z"));
+  assert.equal(cache.verificationDemand(stock), 0);
+  // No SIP bar for 14:52: the 14:53 close cannot extend the proof, behind the IEX preview.
+  cache.admitRealtime(stock, row(at("2026-12-08T14:53")), "bar.closed", wire(stock, 2, 2), Date.parse("2026-12-08T14:52:00Z"));
+  assert.equal(cache.verificationDemand(stock), 2);
+  assert.notEqual(cache.planHistory(stock, 2).action, "reuse");
+});
+
 test("a minute-cadence exchange keeps the shared stream fresh between its minute bars", () => {
   let clock = now;
   const cache = new SharedMarketCache({ now: () => clock });
@@ -147,5 +160,11 @@ test("an exchange outage ends the shared stream's freshness until a new bar arri
   assert.equal(cache.hasCurrentStream(stock), false, "recovery alone proves nothing");
   clock += 1_000;
   bar(at("2026-12-08T14:31"), 3);
+  assert.equal(cache.hasCurrentStream(stock), true);
+  // A suspended window handles an outage, the recovery and the next bar together: the bar counts.
+  clock += 60_000;
+  upstream("offline");
+  upstream("online");
+  bar(at("2026-12-08T14:32"), 4, clock - 30_000);
   assert.equal(cache.hasCurrentStream(stock), true);
 });

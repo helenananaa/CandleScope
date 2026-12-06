@@ -262,7 +262,11 @@ export class SharedMarketCache {
     const changed = this.merge(entry, [incoming]);
     if (version) entry.serverRowVersions.set(row.time, version.sequence);
     const accepted = entry.rows.get(row.time)!;
-    if (version && updatesFreshness && typeof previousOpenMs === "number" && Number.isSafeInteger(previousOpenMs)) {
+    // A live close behind the forming tail (a delayed source's SIP correction)
+    // still raises the expected closed bar, so a close that cannot extend the
+    // proof asks for verification at once. It does not refresh live status.
+    const liveClose = eventType === "bar.closed" && row.is_closed === true && !replayed;
+    if (version && (updatesFreshness || liveClose) && typeof previousOpenMs === "number" && Number.isSafeInteger(previousOpenMs)) {
       const expected = row.is_closed === true ? Number(row.time) : previousOpenMs / 1000;
       entry.expectedClosedTime = Math.max(entry.expectedClosedTime ?? expected, expected);
     }
