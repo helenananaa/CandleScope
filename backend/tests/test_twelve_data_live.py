@@ -138,10 +138,13 @@ class _Server:
     def __init__(self, monkeypatch, *factories) -> None:
         self.sockets: list[_Socket] = []
         self.calls: list[tuple[str, dict]] = []
+        # How many earlier sockets were still open at each dial.
+        self.open_at_dial: list[int] = []
         self._factories = list(factories)
 
         async def connect(uri, **kwargs):
             self.calls.append((uri, kwargs))
+            self.open_at_dial.append(sum(not socket.closed for socket in self.sockets))
             factory = self._factories.pop(0) if self._factories else _Socket
             if isinstance(factory, BaseException):
                 raise factory
@@ -430,6 +433,37 @@ def test_pool_shares_one_runtime_and_redials_with_new_proxy_settings(monkeypatch
         await pool.release(runtime)
         await pool.release(runtime)
         assert pool.snapshot()["runtime_count"] == 0
+
+    asyncio.run(_run())
+
+
+def test_a_proxy_change_closes_the_old_socket_before_dialing(monkeypatch) -> None:
+    closing = asyncio.Event()
+
+    class SlowClose(_Socket):
+        async def close(self) -> None:
+            await closing.wait()  # the proxy takes its time with the close handshake
+            await super().close()
+
+    async def _run() -> None:
+        server = _Server(monkeypatch, SlowClose)
+        pool = TwelveDataRuntimePool()
+        runtime = await pool.acquire(_config(proxy_mode="custom", http_proxy=ROUTE_URL))
+        listener = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        await _until(lambda: listener.last() == "connected")
+        # The user saves another proxy and opens a chart; a price is still queued on the old socket.
+        opening = asyncio.create_task(pool.acquire(_config(proxy_mode="custom", http_proxy=OTHER_URL)))
+        await asyncio.sleep(0.05)
+        server.sockets[0].push({"event": "price", "symbol": "AAPL", "timestamp": 1_777_000_000, "price": "1"})
+        await asyncio.sleep(0.05)
+        assert len(server.calls) == 1  # no second socket while the first is closing
+        closing.set()
+        assert await opening is runtime
+        await _until(lambda: len(server.sockets) == 2 and listener.last() == "connected")
+        assert server.open_at_dial == [0, 0]
+        await pool.release(runtime)
+        await pool.release(runtime)
 
     asyncio.run(_run())
 
@@ -756,6 +790,57 @@ def test_session_reads_the_quote_snapshot_again_after_a_failed_route(monkeypatch
         assert seen[0].payload["close"] == "101.5"
         counters = session.snapshot()["metrics"]["counters"]
         assert counters["quote_snapshot_failures"] == 1 and counters["quote_snapshots"] == 1
+        await session.stop()
+
+    asyncio.run(_run())
+
+
+def test_a_late_quote_of_an_earlier_connection_is_dropped(monkeypatch) -> None:
+    monkeypatch.setattr(session_module, "QUOTE_RETRY_SECONDS", 0.01)
+    late = asyncio.Event()
+    calls: list[int] = []
+
+    async def quote(*_args, **_kwargs):
+        calls.append(len(calls) + 1)
+        if len(calls) == 1:
+            raise CatalogHttpError("proxy refused the tunnel")
+        if len(calls) == 2:  # the first connection's retry, still out at the reconnect
+            await late.wait()
+            return {"symbol": "AAPL", "timestamp": 1_777_000_000, "close": "100", "high": "999"}
+        return {"symbol": "AAPL", "timestamp": 1_777_000_060, "close": "101", "high": "102"}
+
+    monkeypatch.setattr(session_module, "fetch_twelve_data_quote", quote)
+
+    async def _run() -> None:
+        runtime = _FakeRuntime()
+        lifecycle: list = []
+        original = runtime.subscribe
+
+        async def subscribe(**kwargs):
+            lifecycle.append(kwargs["lifecycle_callback"])
+            return await original(**kwargs)
+
+        runtime.subscribe = subscribe  # type: ignore[method-assign]
+        session = TwelveDataProviderSession(
+            config=_config(),
+            descriptor=StreamDescriptor("AAPL:NASDAQ", StreamType.TICKER, exchange="twelvedata", market_type="stock"),
+            pool=_FakePool(runtime),  # type: ignore[arg-type]
+        )
+        seen: list[RawMessage] = []
+
+        async def collect(message: RawMessage) -> None:
+            seen.append(message)
+
+        session.on_message(collect)
+        await session.start()
+        lifecycle[0](TwelveDataLifecycleEvent(state="connected", reason="ok", generation=1))
+        await _until(lambda: len(calls) == 2)
+        lifecycle[0](TwelveDataLifecycleEvent(state="connected", reason="ok", generation=2))
+        await _until(lambda: len(seen) == 1)
+        late.set()
+        await asyncio.sleep(0.05)
+        assert [message.payload["close"] for message in seen] == ["101"]
+        assert session.snapshot()["metrics"]["counters"]["quote_snapshots_superseded"] == 1
         await session.stop()
 
     asyncio.run(_run())

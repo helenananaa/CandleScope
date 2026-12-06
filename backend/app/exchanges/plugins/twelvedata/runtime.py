@@ -635,10 +635,13 @@ class TwelveDataRuntime:
         updates the config object in place.
         """
         self._cfg = config
-        if self._connection is not None and self._connection_outdated():
-            # The run loop dials again with the new settings.
+        connection = self._connection
+        if connection is not None and self._connection_outdated():
+            # Close it in place: the run loop keeps the connection, and its
+            # route, until the close is done, then dials with the new settings.
+            # One socket at a time.
             self._redial = True
-            await self._close_connection()
+            await connection.close()
 
 
 @dataclass(slots=True)

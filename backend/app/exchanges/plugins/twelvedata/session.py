@@ -254,6 +254,11 @@ class TwelveDataProviderSession:
                 return
         else:
             return
+        if not self._running or generation != self._last_snapshot_generation:
+            # A newer connection started while this read was out: its own
+            # snapshot is the current one.
+            self._metrics.inc("quote_snapshots_superseded")
+            return
         self._metrics.inc("quote_snapshots")
         self._enqueue(RawMessage(
             payload={
