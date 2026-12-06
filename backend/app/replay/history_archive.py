@@ -3176,6 +3176,7 @@ class ReplayHistoryRepository:
             - 1
         )
         calendar = _manifest_session_calendar(manifest)
+        tail_bucket = max(buckets, default=None)
         bars: list[dict[str, object]] = []
         for actual_bucket, value in sorted(buckets.items()):
             actual_bucket_end = mapper.actual_bucket_end(actual_bucket)
@@ -3215,7 +3216,14 @@ class ReplayHistoryRepository:
                 include_partial
                 and not complete
                 and component_count < expected_components
-                and last_actual + base_ms == actual_end_ms
+                and actual_end_ms < actual_bucket_end
+                and (
+                    last_actual + base_ms == actual_end_ms
+                    if calendar is None
+                    else last_actual == calendar.last_expected_open(
+                        actual_bucket, actual_end_ms - 1, manifest.interval
+                    )
+                )
             )
             if (
                 not contiguous
@@ -3225,9 +3233,12 @@ class ReplayHistoryRepository:
                 continue
             public_bucket = mapper.public_from_actual(actual_bucket)
             public_bucket_end = mapper.public_bucket_end(public_bucket)
+            # The viewer uses the tail's source deadline for finality. Older
+            # candles and history pages use non-overlapping chart slots.
             public_close = (
                 mapper.public_source_bucket_end(actual_bucket)
-                if partial and calendar is not None and mapper.monthly_count is not None
+                if (include_partial and actual_bucket == tail_bucket
+                    and calendar is not None and mapper.monthly_count is not None)
                 else public_bucket_end
             ) - 1
             public_first_base = public_bucket + first_actual - actual_bucket

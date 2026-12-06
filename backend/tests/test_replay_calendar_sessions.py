@@ -196,8 +196,9 @@ async def _stock_run(tmp_path, xnys, *, disclosure="NONE", progressive=False, or
         await replay.command(session, _command("cross", CommandType.STEP,
                                                revision=acquired["revision"], payload={"count": steps}))
         after = await replay.get_session_state(session)
-        revealed = sorted(open_ms for open_ms in values if open_ms >= start_ms)[:steps]
-        assert after["cursor"]["virtual_time_ms"] - shift == revealed[-1] + MINUTE - 1
+        boundary = after["cursor"]["virtual_time_ms"] - shift
+        revealed = list(xnys.expected_opens(start_ms, boundary, "1m"))
+        assert len(revealed) == steps and boundary == revealed[-1] + MINUTE - 1
         yield replay, preparation, session, shift, after
     finally:
         await preparation.shutdown(); await replay.shutdown()
@@ -297,6 +298,69 @@ def test_monthly_stock_archive_closes_after_all_traded_minutes(tmp_path, xnys):
         manifest.catalog_epoch, "AAPL:NASDAQ", "1m", "1M", **arguments)["bars"]
     assert bar["is_closed"] and bar["component_count"] == bar["expected_components"] == len(opens)
     assert bar["last_base_open_ms"] - bar["open_time_ms"] == opens[-1] - NOV_START
+
+
+@async_test
+async def test_monthly_stock_projection_finalizes_when_history_can_page_it(tmp_path, xnys):
+    from app.replay.history_archive import ReplayHistoryArchiveWriter
+
+    march = int(datetime(2026, 3, 1, tzinfo=timezone.utc).timestamp() * 1_000)
+    april = march + 31 * DAY
+    opens = list(xnys.expected_opens(march, april - 1, "1m"))
+    writer = ReplayHistoryArchiveWriter(tmp_path / "archive", now_ms=lambda: april)
+    february_last = xnys.last_expected_open(march - DAY * 7, march - 1, "1m")
+    writer.import_batches(_apple(), "1m", [_archive_batch([february_last], "february"),
+                          replace(_archive_batch(opens, "march"), rows=[_row(t) for t in opens])],
+                          calendar_id=EXCHANGE_DATE_CALENDAR_ID)
+    start = opens[-2]
+    async with _stock_run(tmp_path, xnys, start_ms=start, steps=3) as (replay, _, session, _, after):
+        [forming] = await _stock_projection(replay, session, after, "1M", boundary=start + MINUTE - 1)
+        last_trade = opens[-1] + MINUTE - 1
+        [fully_traded] = await _stock_projection(replay, session, after, "1M", boundary=last_trade)
+        assert not fully_traded["is_closed"]
+        assert fully_traded["component_count"] == len(opens)
+        assert forming["close_time_ms"] == fully_traded["close_time_ms"] == april - 1
+
+        async def history(boundary):
+            return await replay.training.history_page(session, track_id="track-1", before_ms=april,
+                revealed_boundary_ms=boundary, data_epoch=after["data_epoch"], limit=4,
+                history_epoch=None, display_interval="1M")
+
+        assert (await history(last_trade))["bars"] == []
+        [closed] = await _stock_projection(replay, session, after, "1M", boundary=april - 1)
+        assert closed == {**fully_traded, "is_closed": True}
+        [paged] = (await history(april - 1))["bars"]
+        assert paged == {**closed, "close_time_ms": march - 1}
+        previous, current = await _stock_projection(replay, session, after, "1M")
+        assert previous == paged
+        assert previous["close_time_ms"] + 1 == current["open_time_ms"]
+
+
+@pytest.mark.parametrize("missing", [None, TUE_LAST, TUE_LAST - MINUTE],
+                         ids=["complete-prefix", "missing-last-minute", "missing-interior-minute"])
+def test_monthly_stock_projection_keeps_only_intact_prefixes_overnight(tmp_path, xnys, missing):
+    from app.replay.history_archive import ReplayHistoryArchiveWriter
+
+    opens = [t for t in xnys.expected_opens(NOV_START, TUE_LAST, "1m") if t != missing]
+    writer = ReplayHistoryArchiveWriter(tmp_path / "archive", now_ms=lambda: DEC_START)
+    manifest = writer.import_batches(_apple(), "1m", [_archive_batch([*opens, WED_OPEN], "november")],
+                                     calendar_id=EXCHANGE_DATE_CALENDAR_ID)
+    repository = ReplayHistoryRepository(tmp_path / "archive")
+
+    def bars(end):
+        return repository.query_source_bucket_bars_at_revision(
+            manifest.catalog_epoch, "AAPL:NASDAQ", "1m", "1M", actual_start_ms=NOV_START,
+            actual_end_ms=end, actual_replay_start_ms=NOV_FIRST, public_replay_start_ms=NOV_FIRST,
+            limit=1, include_partial=True, exchange="twelvedata", market_type="stock")["bars"]
+
+    at_close = bars(TUE_LAST + MINUTE)
+    overnight = bars(TUE_LAST + MINUTE + HOUR)
+    if missing is None:
+        [bar] = at_close
+        assert not bar["is_closed"] and bar["component_count"] == len(opens)
+        assert overnight == at_close
+    else:
+        assert at_close == overnight == []
 
 
 @async_test
