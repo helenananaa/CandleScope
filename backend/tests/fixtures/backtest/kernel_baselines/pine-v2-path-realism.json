@@ -166,15 +166,15 @@
     },
     "pine-v2-path-realism.spot-cash-v1": {
       "digests": {
-        "checkpoint": "sha256:64a95f9527ea759f438cc43e2ae7d6977ed884236a5a29c3cede8fb514917320",
-        "decision_hash": "sha256:166ab6ac872183ebae3562b2068f78610e125544f68a84cb67d68868c2dfc2cf",
-        "equity_curve": "sha256:d198e65418a434f5904e2c443a5f9f17c46bf6bd95ff7876a8abc092aebd00ff",
-        "fill_hash": "418adc3c70d34656aabbca3befb774a11615389145b2023e040a67358f733f51",
-        "final_snapshot": "sha256:cba90a980194266e97cd08863a492f7fed81cb7b3f0b1e50177b0fc90b459a21",
-        "ledger_hash": "ae0de75b89733033ea0d133d95b6876187a04d0ed1440ad49ae9b8359a1a210d",
-        "orders": "sha256:5d84a53f7c2515cbbd72ffba6f02f62c0329981cf0f0f0f19e72aaf39793172f",
-        "rejected": "sha256:9ba595b50c4a5eb0a4dee179a0af77481adcc2e63bab8a0a8dd577e97b1590b0",
-        "report_hash": "sha256:23aa8e63a00a0fa6031d79a0aa65fa0310ecac09d5e656707727ea315a4aeab3"
+        "checkpoint": "sha256:dd2e810edf890c9fb8040b16193f27ee60644b5bd713a130ba567717025b570e",
+        "decision_hash": "sha256:085e8205b03699064e2a2f18d2ed1286106e8baa51baa501b77e517067c61e54",
+        "equity_curve": "sha256:a95a03749abddf52d4be65563aa781d9eb43c28da385bc9f9b8b07cc3656a734",
+        "fill_hash": "accf6c69def6fc90ef70e988a6ecb361350d6556d76cd2f5e4ae28d4cb74127f",
+        "final_snapshot": "sha256:a10df5ba316aa5ea632106bbe1cbb7893faa497b738661ceea899d2564da2844",
+        "ledger_hash": "dd6720e41094b85e2e5deb642338dc4cc40f34eec2118e2fc6776a2cee091af4",
+        "orders": "sha256:58c430ceb6ebc6243ec21f06f556dab69c4fa5c5e1bfea28a42f6e52ea9bf474",
+        "rejected": "sha256:5aa653ed85cb6e236f6d5e9e75f5e4934523147f990a4c1028782d73a6dff2f0",
+        "report_hash": "sha256:4b9d1f5ddc9d1fff11f3a95e0e7f27b3824dd37288776b15488b6ea8ed130ef0"
       },
       "summary": {
         "ambiguity": 0,
@@ -190,17 +190,22 @@
           "900000 SELL 0.40 @ 99.99 STOP_TOUCH",
           "900000 SELL 0.20 @ 99.99 STOP_TOUCH",
           "960000 SELL 0.20 @ 99.99 STOP_TOUCH",
+          "983332 BUY 0.40 @ 100.50 LIMIT_TOUCH",
           "1080000 BUY 0.60 @ 108.0108 MARKET_NEXT_VERTEX",
           "1140000 BUY 0.40 @ 112.0112 MARKET_NEXT_VERTEX",
           "1173332 BUY 0.20 @ 111.00 LIMIT_TOUCH",
           "1200000 BUY 0.60 @ 110.00 LIMIT_TOUCH",
           "1260000 BUY 0.20 @ 106.00 LIMIT_TOUCH",
-          "1260000 BUY 0.40 @ 106.00 LIMIT_TOUCH",
-          "1320000 BUY 0.60 @ 102.00 LIMIT_TOUCH",
-          "1380000 SELL 0.60 @ 97.9902 MARKET_NEXT_VERTEX",
-          "1440000 SELL 0.40 @ 95.9904 MARKET_NEXT_VERTEX",
-          "1620000 BUY 0.60 @ 107.0107 MARKET_NEXT_VERTEX",
-          "1680000 BUY 0.40 @ 110.011 MARKET_NEXT_VERTEX",
+          "1260000 SELL 0.40 @ 105.9894 STOP_TOUCH",
+          "1320000 SELL 0.60 @ 101.9898 STOP_TOUCH",
+          "1380000 BUY 0.60 @ 98.00 LIMIT_TOUCH",
+          "1440000 BUY 0.60 @ 96.00 LIMIT_TOUCH",
+          "1500000 BUY 0.40 @ 99.00 LIMIT_TOUCH",
+          "1500000 SELL 0.20 @ 98.9901 MARKET_NEXT_VERTEX",
+          "1560000 SELL 0.60 @ 102.9897 MARKET_NEXT_VERTEX",
+          "1620000 SELL 0.20 @ 106.9893 MARKET_NEXT_VERTEX",
+          "1620000 BUY 0.40 @ 107.0107 MARKET_NEXT_VERTEX",
+          "1680000 BUY 0.60 @ 110.011 MARKET_NEXT_VERTEX",
           "1766665 BUY 0.60 @ 107.00 LIMIT_TOUCH",
           "1800000 BUY 0.40 @ 104.00 LIMIT_TOUCH",
           "1800000 SELL 0.20 @ 103.9896 STOP_TOUCH",
@@ -224,10 +229,10 @@
           "2760000 BUY 0.20 @ 104.00 LIMIT_TOUCH",
           "2760000 SELL 0.40 @ 103.9896 STOP_TOUCH"
         ],
-        "fills": 42,
-        "final_equity": "9955.669860",
-        "orders": 26,
-        "rejected": 4
+        "fills": 47,
+        "final_equity": "9971.858860",
+        "orders": 29,
+        "rejected": 1
       }
     }
   },

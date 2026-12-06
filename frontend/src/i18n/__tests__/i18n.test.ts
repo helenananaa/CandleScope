@@ -364,7 +364,7 @@ const PT_BR_PRODUCT_TOKENS = new Set([
   "binance", "okx", "candlescope", "websocket", "json", "csv", "vacuum",
   "host", "pyne", "pine", "mark", "basis", "demo", "tape", "delta", "cross",
   "hedge", "run", "study", "kline", "sma", "ema", "rsi", "macd", "atr",
-  "cvd", "mae", "mfe", "utc", "http", "rest", "wal", "ohlc", "ohlcv",
+  "cvd", "mae", "mfe", "utc", "http", "rest", "wal", "ohlc", "ohlcv", "parquet",
   "png", "jpeg", "webp", "ctrl", "esc", "enter", "alt", "snapshot", "live",
   "plugin", "plugins", "exchanges", "exchange", "webhook", "ccxt", "sqlite",
   "maker", "taker", "bids", "asks", "paper", "renko", "kagi", "review", "fork",

@@ -122,6 +122,7 @@ def _event(
     symbol: str = "BTCUSDT",
     trade_time_ms: int | None = None,
     buyer_maker: bool = False,
+    quantity: float = 1.0,
     source: DataSource = DataSource.WEBSOCKET,
 ) -> MarketEvent:
     timestamp = START_MS + trade_id if trade_time_ms is None else trade_time_ms
@@ -137,7 +138,7 @@ def _event(
         data={
             "agg_trade_id": trade_id,
             "price": 100.0 + trade_id,
-            "quantity": 1.0,
+            "quantity": quantity,
             "trade_time_ms": timestamp,
             "is_buyer_maker": buyer_maker,
             "first_trade_id": trade_id * 2,
@@ -168,7 +169,7 @@ def _service(factory: _Factory, tmp_path, **kwargs) -> TradeFlowService:
             TradeFlowEngine(initial_bucket_complete=True),
         ),
         rollup_writer=writer,
-        raw_archive=DisabledRawAggTradeArchive(),
+        raw_archive=kwargs.pop("raw_archive", DisabledRawAggTradeArchive()),
         **kwargs,
     )
 
@@ -661,6 +662,161 @@ async def test_finalized_rollup_is_persisted_with_store_vocabulary(tmp_path) -> 
     assert rows[0]["is_complete"] == 1
 
     await service.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("resume_id", "repair", "saved_complete", "archive_enabled", "duplicate"),
+    [
+        pytest.param(102, False, True, False, False, id="contiguous"),
+        pytest.param(102, False, True, False, True, id="duplicate"),
+        pytest.param(104, True, True, False, False, id="repaired"),
+        pytest.param(104, False, True, False, False, id="unrepaired"),
+        pytest.param(105, False, True, False, False, id="over-repair-budget"),
+        pytest.param(104, True, False, False, False, id="incomplete"),
+        pytest.param(102, False, True, True, False, id="archive"),
+        pytest.param(102, False, False, True, False, id="archive-incomplete"),
+    ],
+)
+@_async_test
+async def test_same_minute_restart_preserves_rollup(
+    tmp_path, monkeypatch, resume_id, repair, saved_complete, archive_enabled, duplicate,
+) -> None:
+    if archive_enabled:
+        pytest.importorskip("pyarrow")
+        archive = ParquetRawAggTradeArchive(tmp_path / "archive")
+    else:
+        archive = DisabledRawAggTradeArchive()
+    identity = dict(zip(("exchange", "market_type", "symbol"), IDENTITY))
+    factory = _Factory()
+    service = _service(factory, tmp_path, raw_archive=archive)
+    await service.ensure_stream(_key(), consumer_id="first")
+    await factory.emit(_event(99, trade_time_ms=START_MS - 1))
+    await factory.emit(_event(100))
+    await factory.emit(_event(101, buyer_maker=True, quantity=3.0))
+    await service.shutdown()
+    saved, = await service.rollup_store.query_rollups(**identity, start_ms=START_MS)
+    assert not saved["is_final"]
+    if not saved_complete:
+        await service.rollup_store.upsert_rollups([{**saved, "is_complete": False}])
+
+    factory = _Factory()
+    if repair:
+        factory.repair_rows = {
+            i: _event(i, source=DataSource.HTTP_BACKFILL) for i in range(102, resume_id)
+        }
+    service = _service(
+        factory, tmp_path, raw_archive=archive, engine=TradeFlowEngine(),
+        max_repair_attempts=1, max_repair_trades_per_gap=2,
+    )
+    read_rollups = service.rollup_store.query_rollups
+    reads = []
+
+    async def record_read(**kwargs):
+        reads.append(kwargs)
+        return await read_rollups(**kwargs)
+
+    monkeypatch.setattr(service.rollup_store, "query_rollups", record_read)
+    await service.ensure_stream(_key(), consumer_id="restart")
+    if duplicate:
+        await factory.emit(_event(100))
+        await factory.emit(_event(101, buyer_maker=True, quantity=3.0))
+    await factory.emit(_event(resume_id))
+    await factory.emit(_event(resume_id + 1, trade_time_ms=START_MS + MINUTE))
+    await service.shutdown()
+
+    row, = await read_rollups(**identity, start_ms=START_MS, end_ms=START_MS)
+    new_buy_ids = range(102 if repair else resume_id, resume_id + 1)
+    assert row["agg_trade_count"] == 2 + len(new_buy_ids)
+    assert row["buy_trade_count"] == 2 + 2 * len(new_buy_ids)
+    assert row["sell_trade_count"] == 2
+    assert row["trade_count"] == 2 * row["agg_trade_count"]
+    assert row["buy_base_volume"] == 1 + len(new_buy_ids)
+    assert row["sell_base_volume"] == 3.0
+    assert row["buy_quote_volume"] == 200 + sum(100 + i for i in new_buy_ids)
+    assert row["sell_quote_volume"] == row["max_agg_trade_quote"] == 603.0
+    assert row["base_volume_delta"] == row["buy_base_volume"] - row["sell_base_volume"]
+    assert row["quote_volume_delta"] == row["buy_quote_volume"] - row["sell_quote_volume"]
+    assert row["first_agg_trade_id"] == 100
+    assert row["last_agg_trade_id"] == resume_id
+    assert row["is_final"] == 1
+    assert row["is_complete"] == int(saved_complete and (resume_id == 102 or repair))
+    assert row["revision"] > saved["revision"]
+    bucket = service.engine.bucket_snapshot(IDENTITY)[0]
+    assert bucket.buy_agg_trade_count is None
+    assert bucket.sell_agg_trade_count is None
+    assert reads == [dict(**identity, start_ms=START_MS, end_ms=START_MS, limit=1)]
+    assert service.engine.diagnostics()["out_of_order_rejected"] == int(duplicate)
+    assert service.engine.diagnostics()["duplicates_rejected"] == int(duplicate)
+    assert service.diagnostics()["archive_bootstraps_queued"] == 0
+    assert service.diagnostics()["hub"]["explicit_discontinuities"] == 0
+    if resume_id == 104:
+        assert [kwargs for _, kwargs in factory.fetch_calls] == [
+            {"from_id": 102, "limit": 2, "history": True},
+        ]
+    else:
+        assert not factory.fetch_calls
+    if resume_id > 102 and not repair:
+        gap, = service.engine.gap_snapshot(IDENTITY)
+        assert gap.left_trade_time_ms == START_MS
+    assert service.diagnostics()["repair_budget_exceeded"] == int(resume_id == 105)
+
+
+@pytest.mark.parametrize(
+    ("symbol", "offset", "final"),
+    [
+        pytest.param("BTCUSDT", MINUTE, False, id="older-minute"),
+        pytest.param("BTCUSDT", 1, True, id="final-row"),
+        pytest.param("ETHUSDT", 1, False, id="other-identity"),
+    ],
+)
+@_async_test
+async def test_restart_only_restores_matching_provisional_rollup(tmp_path, symbol, offset, final) -> None:
+    factory = _Factory()
+    service = _service(factory, tmp_path)
+    await service.ensure_stream(_key(), consumer_id="first")
+    await factory.emit(_event(100))
+    await service.shutdown()
+    query = dict(exchange="binance", market_type="futures", symbol="BTCUSDT", end_ms=START_MS)
+    saved, = await service.rollup_store.query_rollups(**query)
+    if final:
+        saved["is_final"] = 1
+        await service.rollup_store.upsert_rollups([saved])
+
+    factory = _Factory()
+    service = _service(factory, tmp_path)
+    await service.ensure_stream(_key(symbol), consumer_id="restart")
+    await factory.emit(_event(102, symbol=symbol, trade_time_ms=START_MS + offset))
+    await service.shutdown()
+
+    bucket, = service.engine.bucket_snapshot(("binance", "futures", symbol))
+    assert bucket.first_agg_trade_id == bucket.last_agg_trade_id == 102
+    assert not factory.fetch_calls
+    assert await service.rollup_store.query_rollups(**query) == [saved]
+
+
+@_async_test
+async def test_failed_cold_rollup_read_keeps_first_minute_incomplete(tmp_path, monkeypatch, caplog) -> None:
+    factory = _Factory()
+    service = _service(factory, tmp_path, engine=TradeFlowEngine())
+    reads = 0
+
+    async def failed_read(**kwargs):
+        nonlocal reads
+        reads += 1
+        raise OSError("injected rollup read failure")
+
+    monkeypatch.setattr(service.rollup_store, "query_rollups", failed_read)
+    await service.ensure_stream(_key(), consumer_id="restart")
+    await factory.emit(_event(100))
+    await factory.emit(_event(101, trade_time_ms=START_MS + MINUTE))
+    await service.shutdown()
+
+    first, second = service.engine.bucket_snapshot(IDENTITY)
+    assert first.agg_trade_count == second.agg_trade_count == 1
+    assert not first.is_complete
+    assert second.is_complete
+    assert reads == 1
+    assert "injected rollup read failure" in caplog.text
 
 
 @_async_test

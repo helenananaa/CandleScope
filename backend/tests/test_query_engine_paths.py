@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import time
+
+import pytest
 
 from app.data_engine.data_manager.cache import BarCache
 from app.data_engine.data_manager.config import QueryConfig
@@ -8,6 +11,7 @@ from app.data_engine.data_manager.custom_query import CustomIntervalQueryService
 from app.data_engine.data_manager.models import BarData, QueryResult, QuerySource, SeriesKey
 from app.data_engine.data_manager.query import QueryEngine
 from app.data_engine.history import SessionCalendar
+from app.exchanges.plugins.twelvedata.calendar import TwelveDataUsEquityCalendar
 
 
 def _bar(time_s: int, close: float = 1) -> BarData:
@@ -434,6 +438,125 @@ def test_before_window_uses_the_last_session_open_strictly_before_cursor() -> No
         1,
     )
     assert exact_end_ms == int(day.replace(hour=15, minute=30).timestamp() * 1000)
+
+
+@pytest.fixture(scope="module")
+def xnys():
+    return TwelveDataUsEquityCalendar(calendar_id="test.before.xnys")
+
+
+def _utc_ms(value: str) -> int:
+    return int(datetime.fromisoformat(value).replace(tzinfo=timezone.utc).timestamp() * 1000)
+
+
+@pytest.mark.parametrize(("cursor", "last"), [
+    ("2026-07-20T13:30:00", "2026-07-17T19:59:00"),
+    ("2026-07-20T10:00:00", "2026-07-17T19:59:00"),
+    ("2026-11-26T18:00:00", "2026-11-25T20:59:00"),
+    ("2026-11-30T14:30:00", "2026-11-27T17:59:00"),
+    ("2026-07-20T17:35:27", "2026-07-20T17:35:00"),
+    ("2000-01-04T10:00:00", "2000-01-03T20:59:00"),
+], ids=["monday-open", "premarket", "holiday", "after-half-day", "inside-session", "near-schedule-start"])
+def test_stock_before_window_crosses_market_closures(xnys, monkeypatch, cursor, last) -> None:
+    engine = QueryEngine(cache=BarCache())
+    monkeypatch.setattr(engine, "_calendar_for", lambda _: xnys)
+    key = SeriesKey("AAPL:NASDAQ", "1m", exchange="twelvedata", market_type="stock")
+    last_ms = _utc_ms(last)
+    assert engine._before_window(key, _utc_ms(cursor), 3) == (last_ms - 120_000, last_ms)
+
+
+def test_stock_before_window_at_the_start_of_the_schedule(xnys, monkeypatch) -> None:
+    engine = QueryEngine(cache=BarCache())
+    monkeypatch.setattr(engine, "_calendar_for", lambda _: xnys)
+    key = SeriesKey("AAPL:NASDAQ", "1m", exchange="twelvedata", market_type="stock")
+    first_open = _utc_ms("2000-01-03T14:30:00")
+    assert engine._before_window(key, first_open, 2) == (first_open - 120_000, first_open - 60_000)
+    assert engine._before_window(key, first_open + 60_000, 1) == (first_open, first_open)
+    assert engine._before_window(key, first_open + 60_000, 3) == (first_open, first_open)
+
+
+def test_stock_daily_before_window_searches_near_the_cursor(xnys, monkeypatch) -> None:
+    engine = QueryEngine(cache=BarCache())
+    monkeypatch.setattr(engine, "_calendar_for", lambda _: xnys)
+    key = SeriesKey("AAPL:NASDAQ", "1d", exchange="twelvedata", market_type="stock")
+    search = xnys.last_expected_open
+    spans = []
+
+    def record(start_ms, end_ms, interval):
+        spans.append(end_ms - start_ms)
+        return search(start_ms, end_ms, interval)
+
+    monkeypatch.setattr(xnys, "last_expected_open", record)
+    assert engine._before_window(key, _utc_ms("2026-07-19T12:00:00"), 6) == (
+        _utc_ms("2026-07-10T00:00:00"), _utc_ms("2026-07-17T00:00:00"))
+    assert max(spans) <= 8 * 86_400_000
+
+
+def test_stock_query_before_works_within_ten_years_of_the_schedule_start(xnys, monkeypatch) -> None:
+    engine = QueryEngine(cache=BarCache())
+    monkeypatch.setattr(engine, "_calendar_for", lambda _: xnys)
+    result = engine.query_before("AAPL:NASDAQ", "1m", _utc_ms("2010-01-08T08:00:00"),
+        limit=3, exchange="twelvedata", market_type="stock")
+    last_ms = _utc_ms("2010-01-07T20:59:00")
+    assert [(item.start_ms, item.end_ms) for item in result.missing_ranges] == [(last_ms - 120_000, last_ms)]
+
+
+@pytest.mark.parametrize("cached_open", [False, True], ids=["empty-page", "short-page"])
+def test_stock_query_before_repairs_the_previous_session(xnys, monkeypatch, cached_open) -> None:
+    opened = _utc_ms("2026-07-20T13:30:00")
+    friday_last = _utc_ms("2026-07-17T19:59:00")
+    cache = BarCache()
+    key = SeriesKey("AAPL:NASDAQ", "1m", exchange="twelvedata", market_type="stock")
+    if cached_open:
+        cache.bulk_load(key, [_bar(opened // 1000)])
+    triggered = []
+    engine = QueryEngine(cache=cache, backfill_trigger=lambda *args: triggered.append(args))
+    monkeypatch.setattr(engine, "_calendar_for", lambda _: xnys)
+    result = engine.query_before(key.symbol, key.interval, opened + 60_000 * cached_open,
+        limit=3, exchange=key.exchange, market_type=key.market_type)
+    first_missing = friday_last - 60_000 * (2 - cached_open)
+    assert [bar.time_ms for bar in result.bars] == ([opened] if cached_open else [])
+    assert [(item.start_ms, item.end_ms, item.reason) for item in result.missing_ranges] == [
+        (first_missing, friday_last, "load_more_shortfall")]
+    assert len(triggered) == 1
+    assert triggered[0][:4] == (key.symbol, key.interval, first_missing, friday_last)
+    assert result.backfill_triggered is True
+    assert result.has_more is True
+
+
+@pytest.mark.parametrize("cached_open", [False, True], ids=["empty", "shortfall"])
+def test_stock_count_query_repairs_across_the_weekend(xnys, monkeypatch, cached_open) -> None:
+    opened = _utc_ms("2026-07-20T13:30:00")
+    friday_last = _utc_ms("2026-07-17T19:59:00")
+    now = opened + 60_000 if cached_open else opened - 1
+    monkeypatch.setattr(time, "time", lambda: now / 1000)
+    cache = BarCache()
+    key = SeriesKey("AAPL:NASDAQ", "1m", exchange="twelvedata", market_type="stock")
+    if cached_open:
+        cache.bulk_load(key, [_bar(opened // 1000)])
+    triggered = []
+    engine = QueryEngine(cache=cache, backfill_trigger=lambda *args: triggered.append(args))
+    monkeypatch.setattr(engine, "_calendar_for", lambda _: xnys)
+    result = engine.query(key.symbol, key.interval, limit=3, exchange=key.exchange, market_type=key.market_type)
+    first_missing = friday_last - 60_000 * (2 - cached_open)
+    reason = "query_shortfall" if cached_open else "query_empty"
+    assert [(item.start_ms, item.end_ms, item.reason) for item in result.missing_ranges] == [
+        (first_missing, friday_last, reason)]
+    assert [args[2:4] for args in triggered] == [(first_missing, friday_last)]
+
+
+def test_custom_before_page_ends_at_the_previous_half_day_close(xnys) -> None:
+    fetched_before = []
+
+    def base_before(symbol, interval, before_ms, limit, **kwargs):
+        fetched_before.append(before_ms)
+        return QueryResult(bars=[], symbol=symbol, interval=interval, source=QuerySource.EMPTY, total=0)
+
+    service = CustomIntervalQueryService(cache=BarCache(), config=QueryConfig(), base_query=base_before,
+        base_query_before=base_before, calendar_provider=lambda _: xnys)
+    service.query_before("AAPL:NASDAQ", "8m", _utc_ms("2026-11-30T14:30:00"), limit=3,
+                         exchange="twelvedata", market_type="stock")
+    assert fetched_before == [_utc_ms("2026-11-27T18:00:00")]
 
 
 def test_high_factor_custom_query_pages_fully_stored_base_without_false_backfill() -> None:

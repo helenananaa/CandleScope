@@ -154,12 +154,9 @@ export type DrawingDisplayRenderSpec =
       lineWidthCssPx: number;
       selected: boolean;
       trendPointOffset: number;
-      startPrice: number;
-      endPrice: number;
       levelLines: readonly Readonly<{
         color: string;
-        level: number;
-        logicalPrice: number;
+        labelText: string;
         pointOffset: number;
       }>[];
     }>
@@ -594,14 +591,10 @@ function validFibonacciLevelLines(value: unknown, pointCount: number): boolean {
     const level = unknownRecord(candidate);
     if (!level) return false;
     const color = level.color;
-    const ratio = level.level;
-    const logicalPrice = level.logicalPrice;
+    const labelText = level.labelText;
     const pointOffset = level.pointOffset;
     return typeof color === "string"
-      && typeof ratio === "number"
-      && Number.isFinite(ratio)
-      && typeof logicalPrice === "number"
-      && Number.isFinite(logicalPrice)
+      && typeof labelText === "string"
       && typeof pointOffset === "number"
       && Number.isSafeInteger(pointOffset)
       && pointOffset >= 0
@@ -719,8 +712,6 @@ function validRenderSpec(
       && Number.isSafeInteger(spec.trendPointOffset)
       && spec.trendPointOffset >= 0
       && spec.trendPointOffset + 2 <= pointCount
-      && Number.isFinite(spec.startPrice)
-      && Number.isFinite(spec.endPrice)
       && validFibonacciLevelLines(spec.levelLines, pointCount);
   }
   if (spec.op === "text") {

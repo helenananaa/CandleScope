@@ -27,6 +27,10 @@ from .sample import command, descriptor
 from .wire import digest, encode
 
 
+class ExternalStartError(RuntimeError):
+    """The connection store can't be opened when the Host starts."""
+
+
 class ExternalProviderControl:
     def __init__(self, settings: BacktestSettings, revisions: BacktestRepository) -> None:
         self.settings = settings
@@ -44,6 +48,14 @@ class ExternalProviderControl:
     def open(self) -> None:
         self.require_enabled()
         self.store.open()
+
+    def start(self) -> None:
+        """Open the store for a new Host start; earlier client leases end here."""
+        try:
+            self.open()
+            self.store.reset_client_leases()
+        except Exception as failure:
+            raise ExternalStartError(str(failure)) from failure
 
     def close(self) -> None:
         self.store.close()
@@ -187,13 +199,34 @@ class ExternalProviderControl:
         return {"external_connection_id": connection_id, "external_scope_hash": digest(scope),
                 "external_provider_identity": parsed.identity()}
 
-    def build_forward_provider(self, binding: Mapping[str, Any], market: Mapping[str, Any]):
-        """The provider a forward Host resumes; the stored binding must still hold."""
-        from .forward import ForwardExternalProvider
+    def _held_forward_binding(self, binding: Mapping[str, Any], market: Mapping[str, Any]) -> dict[str, Any]:
+        """The stored binding of a forward run, which must still hold."""
         current = self.forward_binding(str(binding["strategy_revision_id"]), binding["external_connection_id"], market,
                                        require_ready=False)
         if any(binding.get(key) != value for key, value in current.items()):
             raise StrategyProviderError("IDENTITY_MUTATION", "external forward connection identity changed")
+        return current
+
+    def forward_waiting(self, binding: Mapping[str, Any], market: Mapping[str, Any]) -> str | None:
+        """Why a forward run's model can't be called now; None when it can.
+
+        A binding that no longer holds is not waited for: it raises, as the start would.
+        """
+        if not self.settings.enabled or not self.settings.external_provider_enabled:
+            return "EXTERNAL_PROVIDER_DISABLED"
+        self.open()
+        connection_id = str(binding["external_connection_id"])
+        with self.store._read() as connection:
+            row = self.store._row(connection, connection_id)
+        if row is not None and row["revoked_ms"] is not None:
+            return "EXTERNAL_CONNECTION_REVOKED"
+        self._held_forward_binding(binding, market)
+        return None if self.store.ready(connection_id, now_ms=int(time.time() * 1000)) else "EXTERNAL_CONNECTION"
+
+    def build_forward_provider(self, binding: Mapping[str, Any], market: Mapping[str, Any]):
+        """The provider a forward Host resumes; the stored binding must still hold."""
+        from .forward import ForwardExternalProvider
+        current = self._held_forward_binding(binding, market)
         return ForwardExternalProvider(self.journal(current["external_connection_id"]),
                                        connection_id=current["external_connection_id"],
                                        step_timeout_s=self.settings.provider_step_timeout_ms / 1000)

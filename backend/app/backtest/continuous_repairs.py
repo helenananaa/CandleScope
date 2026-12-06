@@ -219,3 +219,4 @@ class ContinuousRepairs:
         if job.task is not None: await asyncio.gather(job.task, return_exceptions=True)
         if not job.cleaned: await finish_cleanup(job.cleanup())
         if self.job is job: self.job = None
+        self.owner.runtime.slot_freed()

@@ -27,6 +27,7 @@ export interface ApplyRealtimeIndicatorValuesOptions {
   candleUpColor: string;
   indicator: IndicatorDefinition;
   lines: IndicatorLine[];
+  preserveFullUpdate?: boolean;
   values: Record<string, unknown>;
 }
 
@@ -80,6 +81,7 @@ export function applyRealtimeIndicatorValuesToLines({
   candleUpColor,
   indicator,
   lines,
+  preserveFullUpdate = false,
   values,
 }: ApplyRealtimeIndicatorValuesOptions): IndicatorLine[] {
   const targetLines = ensureRealtimeIndicatorLines(
@@ -117,6 +119,7 @@ export function applyRealtimeIndicatorValuesToLines({
     if (data === line.data) return line;
     changed = true;
     const renderUpdate: "tail" | "full" = hasFinitePointValue
+      && !(preserveFullUpdate && line.renderUpdate === "full")
       && (previousLastTime === undefined || barTime >= previousLastTime)
       ? "tail"
       : "full";

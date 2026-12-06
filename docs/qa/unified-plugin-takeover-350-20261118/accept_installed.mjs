@@ -170,12 +170,13 @@ try {
   await wait("fault confirmed", () => existsSync(failureLog)
     && readFileSync(backendLog, "utf8").includes("QA intentional takeover failure"));
   await assert.rejects(() => get(failed.backend + "/health"));
-  assert.match(readFileSync(failureLog, "utf8"), /Sidecar exited before it became healthy [(]3[)]/);
+  // The backend records why it stopped (#610), so the log names that cause instead of the exit code.
+  assert.match(readFileSync(failureLog, "utf8"), /The backend stopped while starting: QA intentional takeover failure/);
   assert.doesNotMatch(readFileSync(backendLog, "utf8"), /Fatal Python error/);
   // The startup-error dialog is modal. End only this failed QA process.
   failed.children.kill("SIGKILL");
   await wait("failed app closed", () => failed.children.exitCode !== null || failed.children.signalCode !== null);
-  receipt.phases.push({name: "02-fault", startupError: true, backendHealthy: false, sidecarExitCode: 3, exited: true});
+  receipt.phases.push({name: "02-fault", startupError: true, backendHealthy: false, startupFailure: "QA intentional takeover failure", exited: true});
   console.log("Passed 02-fault");
   await prove("03-native-disable", null, ["--disable-unified-plugin=" + plugin]);
   const record = cli("list", "--root", store).plugins[plugin];

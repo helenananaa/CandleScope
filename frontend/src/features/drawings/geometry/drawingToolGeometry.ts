@@ -1,4 +1,4 @@
-import type { ScreenPoint } from "../drawingTypes.js";
+import type { BasicLineToolId, ScreenPoint } from "../drawingTypes.js";
 
 /**
  * Screen-space geometry shared by the scene projector, the dynamic overlay and
@@ -7,6 +7,43 @@ import type { ScreenPoint } from "../drawingTypes.js";
  */
 
 type Segment = readonly [ScreenPoint, ScreenPoint];
+
+export function clipParametricLine(
+  a: ScreenPoint,
+  b: ScreenPoint,
+  width: number,
+  height: number,
+  mode: BasicLineToolId,
+  paintOutset = 0,
+): readonly [ScreenPoint, ScreenPoint] | null {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  if (dx === 0 && dy === 0) {
+    return a.x >= -paintOutset && a.x <= width + paintOutset
+      && a.y >= -paintOutset && a.y <= height + paintOutset
+      ? Object.freeze([a, b])
+      : null;
+  }
+  let minimum = mode === "line-infinite" ? Number.NEGATIVE_INFINITY : 0;
+  let maximum = mode === "line-segment" ? 1 : Number.POSITIVE_INFINITY;
+
+  const clipAxis = (origin: number, delta: number, lower: number, upper: number): boolean => {
+    if (delta === 0) return origin >= lower && origin <= upper;
+    const first = (lower - origin) / delta;
+    const second = (upper - origin) / delta;
+    minimum = Math.max(minimum, Math.min(first, second));
+    maximum = Math.min(maximum, Math.max(first, second));
+    return minimum <= maximum;
+  };
+
+  if (!clipAxis(a.x, dx, -paintOutset, width + paintOutset)
+    || !clipAxis(a.y, dy, -paintOutset, height + paintOutset)) return null;
+  if (!Number.isFinite(minimum) || !Number.isFinite(maximum)) return null;
+  return Object.freeze([
+    Object.freeze({ x: a.x + minimum * dx, y: a.y + minimum * dy }),
+    Object.freeze({ x: a.x + maximum * dx, y: a.y + maximum * dy }),
+  ]);
+}
 
 export interface ParallelChannelScreenGeometry {
   readonly baseline: Segment;

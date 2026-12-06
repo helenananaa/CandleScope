@@ -121,6 +121,7 @@ def _build_planner(
 
     sqlite_budget_bytes = None
     reserved_bytes = 0
+    data_manager = None
     if request is not None:
         runtime = getattr(request.app.state, "data_engine_runtime", None)
         data_manager = getattr(request.app.state, "data_manager", None)
@@ -139,6 +140,7 @@ def _build_planner(
             )
 
     return ManualHistoryPlanner(
+        history_policy=getattr(data_manager, "history_policy", None),
         get_bounds=get_bounds,
         disk_snapshot=_disk,
         sqlite_budget_bytes=sqlite_budget_bytes,

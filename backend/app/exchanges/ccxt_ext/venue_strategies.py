@@ -133,6 +133,9 @@ class OkxCombinedSummaryProfile:
     def runtime_key(self, config: IngestionConfig) -> tuple[str, ...]:
         return self._delegate.runtime_key(config)
 
+    def make_runtime_profile(self) -> OkxCombinedSummaryProfile:
+        return OkxCombinedSummaryProfile(self._delegate.entry)
+
     def make_projector(self, descriptor: StreamDescriptor) -> Any:
         return self._delegate.make_projector(descriptor)
 

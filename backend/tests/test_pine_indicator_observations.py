@@ -3,12 +3,12 @@ from dataclasses import replace
 import json
 import os
 import subprocess
-from types import SimpleNamespace
 
 import pytest
 from candlescope_plugin_sdk import Bar, ExecuteBatchRequest, ExecuteBatchResult, MarketContext
 from candlescope_plugin_sdk.constants import KNOWN_FEATURES_V1, PROTOCOL_V1
 from app.indicator.pine_host_inputs import requested_data
+from tests.test_pine_host_inputs import _LocalCandles
 
 
 @pytest.mark.skipif(not os.environ.get("NATIVE_TEST_PINE_PYTHON"),reason="requires installed Pine sidecar")
@@ -26,7 +26,7 @@ def test_installed_indicator_retains_observed_prefixes_across_rpc_and_transcript
     payloads=[]
     for value,clock in states:
         value=replace(value,options={**value.options,"pineExecutionTimeMs":clock,"pineRevealedBoundaryMs":clock})
-        data=requested_data(value,requirements,SimpleNamespace(query=lambda *a,**k:SimpleNamespace(bars=remote,missing_ranges=[])))
+        data=requested_data(value,requirements,_LocalCandles(remote))
         payloads.append(replace(value,options={**value.options,**data}).to_wire())
 
     def run(count):

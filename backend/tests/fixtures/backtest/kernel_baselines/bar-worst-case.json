@@ -2,15 +2,15 @@
   "accounts": {
     "bar-worst-case.linear-perp-one-way-v1": {
       "digests": {
-        "checkpoint": "sha256:06d45c6df6659430d57e19342d5c12f938a98da8710856681bc83a3b08a25468",
+        "checkpoint": "sha256:0bf9925c01aa813ad24f087579f9b65536512b55c8908d6239a6bc4aa2797704",
         "decision_hash": "18ffbf69d7bcd4223376093525e50a2d5f3a0a963987fc01f0e8ace60d35acfb",
-        "equity_curve": "sha256:cc58e9f96b6f5e5c4fbf3ff5febe22f83c5b07d9dfdffcc12e2b090c0a32d173",
+        "equity_curve": "sha256:dfd1b6da66e2d567c595d2122bd37e0b50c4d26e2a8428a8f088656fa6cb7fe1",
         "fill_hash": "de7c4c5e237e5c130282d7e9f7f23689414cab0791fa130074b5e54354bce345",
-        "final_snapshot": "sha256:913ce5a0fd3bd7b2af82d6297e9f1d3b5e5c22244001613e8a6329303a7b84f5",
-        "ledger_hash": "8cf057e2b5d49eda4553cb10e9c77d725ffc7f8436f337245125b8e34d9200d5",
+        "final_snapshot": "sha256:ce67fbfb12af40454ef415f785c192eae69cfe3133db3a8f471bab1fccb688a8",
+        "ledger_hash": "b2b0b005899dec63d6a6d1aff7d2b4ca945138d18269a42dd999fc4da22d3256",
         "orders": "sha256:b1962e0a8976293f40885bdb8e7ab0075a0c6978d74520cd6bfe370ea5124891",
         "rejected": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-        "report_hash": "2178f86cf088e48910b4e10abcb97874bfc602de0343fe4989cb0512f2e84c26"
+        "report_hash": "e42d53add725cb121602ad15bd0b080ace07964f3bd06687b4bcc18cd059cee8"
       },
       "summary": {
         "ambiguity": 1,
@@ -49,7 +49,7 @@
           "2819999 BUY 1 @ 104.00 LIMIT_TOUCH"
         ],
         "fills": 30,
-        "final_equity": "9987.541825",
+        "final_equity": "9981.541825",
         "orders": 57,
         "rejected": 0
       }
@@ -110,15 +110,15 @@
     },
     "bar-worst-case.spot-cash-v1": {
       "digests": {
-        "checkpoint": "sha256:b7972cea22a12e6474810c6578c82f35efe60170908a17e918cf935211275dbc",
+        "checkpoint": "sha256:be4b2f15d7678e5a1689ea7cade5508386e8c59718c66b640ccf67fbe48eb9c0",
         "decision_hash": "df58df17728e860c802ce615962fb09e9878f836463a7371bfb3ea7eb3781ec4",
         "equity_curve": "sha256:4c6abed04b747215c11a5c8ea648da6521755830f7dc91b52d7a730647220f7b",
-        "fill_hash": "2cb622d251790b476841bf8e721aab1748adbf2f2fabc4bbe1792a3699f0b36f",
-        "final_snapshot": "sha256:06082070bfa64d957bd8225fa834ee4e337d85bf484c541e73491f5ad240ad27",
+        "fill_hash": "a36b5edddd1cc15e3abc27c5ef4bc890bee1b5523ac23ec3e6d88704e29bf09a",
+        "final_snapshot": "sha256:9c41b56ca6cfceaf4ebab2bf43ca108f4c5993751ef11501526454a81f951e57",
         "ledger_hash": "d1f91f7e3cc19e700de8e45c13310ae7279ad90a61c32e1a958e6a5d5ff1dfcf",
-        "orders": "sha256:9bbf0c4e347c9a86483af50943b5f7ddff166c62db25f5d3962de40462f42916",
-        "rejected": "sha256:6b3a39ecf38a57d03121fcef8b07238c5768e6e7e6756d95e93fdcf5f039faf4",
-        "report_hash": "0fbefe4d7ca2f424f07d5f7fd5abd065bb315a0c12d0a30e2de17bd43f8ca910"
+        "orders": "sha256:517843a2224fccc3369923123e16f9cdc23fa96be6694544b2944f535a896fb0",
+        "rejected": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "report_hash": "1824e8dd7fccded28632701c2a062636033c384423ff580ae188ee183f527118"
       },
       "summary": {
         "ambiguity": 0,
@@ -150,8 +150,8 @@
         ],
         "fills": 22,
         "final_equity": "9977.101625",
-        "orders": 29,
-        "rejected": 1
+        "orders": 30,
+        "rejected": 0
       }
     }
   },

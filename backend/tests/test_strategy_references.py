@@ -112,3 +112,34 @@ def test_the_reference_routes(service):
     assert imported.json()["imported"] == ["ret-1"]
     assert missing.status_code == 404 and unknown.status_code == 404
     assert removed.json()["removed"] is True
+
+
+def test_delete_pending_continuous_reference_keeps_new_selection_and_committed_run(service):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api.v1.strategy_references import router
+
+    refs = StrategyDataManager(service).references()
+    app = FastAPI()
+    app.state.data_manager_core = SimpleNamespace(strategy=StrategyDataManager(service))
+    app.include_router(router)
+    old_archive = f"{SCOPE}::chart/1"
+    new_archive = f"{SCOPE}::chart/2"
+    with TestClient(app) as client:
+        def discard(request_key):
+            return client.delete("/strategy-references/continuous-run/pending",
+                                 params={"scope": SCOPE, "request_key": request_key})
+
+        for key in (SCOPE, old_archive):
+            refs.put("continuous-run", {"key": key, "value": reference()})
+        assert discard("chart/1").status_code == 200
+        assert refs.list("continuous-run")["entries"] == []
+
+        refs.put("continuous-run", {"key": old_archive, "value": reference()})
+        for key in (SCOPE, new_archive):
+            refs.put("continuous-run", {"key": key, "value": reference("chart/2", "cs_2")})
+        assert discard("chart/1").status_code == 200
+        assert discard("chart/2").status_code == 200
+        assert {entry["key"]: entry["value"] for entry in refs.list("continuous-run")["entries"]} == {
+            SCOPE: reference("chart/2", "cs_2"), new_archive: reference("chart/2", "cs_2"),
+        }

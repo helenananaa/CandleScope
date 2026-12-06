@@ -341,7 +341,12 @@ export function applyChartWorkspaceLayoutUndo(
 ): ChartWorkspaceDocument {
   const restoredCells: Record<ChartCellId, ChartCellState> = { ...document.cells };
   for (const [cellId, cell] of Object.entries(cloneSerializable(undo.restoredCells))) {
-    if (cell) restoredCells[cellId] = cell;
+    if (!cell) continue;
+    // The group may have been deleted after this entry was stored.
+    if (cell.linkGroupId !== null && !Object.hasOwn(document.linkGroups, cell.linkGroupId)) {
+      cell.linkGroupId = null;
+    }
+    restoredCells[cellId] = cell;
   }
   return replaceChartWorkspaceWindow({
     ...document,

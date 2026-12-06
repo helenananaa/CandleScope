@@ -40,7 +40,7 @@ export type StrategyDataApi = ChartStrategyRunApi & Pick<BacktestApiClient, "str
     | "getStrategyRun" | "getStrategyRunResult" | "cancelStrategyRun" | "strategyRunCapabilities" | "watchStrategyRun"
     | "compareRecentRun" | "getSelectedVersion"
     | "getStrategyVersion" | "getStrategyVersionDraft" | "strategyVersionNames" | "nameStrategyVersion" | "unnameStrategyVersion"
-    | "getStrategyReference" | "listStrategyReferences" | "putStrategyReference" | "removeStrategyReference" | "importStrategyReferences"
+    | "getStrategyReference" | "listStrategyReferences" | "putStrategyReference" | "removeStrategyReference" | "removePendingContinuousReference" | "importStrategyReferences"
     | "holdStrategyFollow" | "renewStrategyFollow" | "releaseStrategyFollow"
     | "createStrategyExperiment" | "getStrategyExperiment" | "listStrategyExperiments" | "cancelStrategyExperiment"
     | "retryStrategyExperimentMember" | "watchStrategyExperiment" | "revealStrategyExperimentHoldout" | "adoptStrategyStudy"
@@ -332,6 +332,26 @@ export class StrategyDataManager {
     return this.operation(signal, async (owned) => {
       if (!this.api.getSignalTrace) unavailable();
       return this.api.getSignalTrace(runId, after, limit, owned);
+    });
+  }
+
+  /**
+   * Recorded calls of an external model's run after a cursor, oldest first: whole pages until there are
+   * `limit` of them or none are left. `after` is where the next read continues.
+   */
+  loadExternalCalls(runId: string, start = 0, limit = 2_000, signal?: AbortSignal) {
+    return this.operation(signal, async (owned) => {
+      const items: Array<Record<string, unknown>> = [];
+      let after = start, more = true;
+      while (more && items.length < limit) {
+        const page = await this.externalProviderApi().trace(runId, after, owned);
+        owned.throwIfAborted();
+        items.push(...page.items);
+        // A page that does not move on would be read forever.
+        more = page.has_more && page.next_after > after;
+        after = page.next_after;
+      }
+      return { items, after, more };
     });
   }
 
@@ -649,6 +669,13 @@ export class StrategyDataManager {
     return this.operation(signal, (owned) => {
       if (!this.api.removeStrategyReference) unavailable();
       return this.api.removeStrategyReference(kind, key, owned);
+    });
+  }
+
+  removePendingContinuousReference(scope: string, requestKey: string, signal?: AbortSignal): Promise<void> {
+    return this.operation(signal, (owned) => {
+      if (!this.api.removePendingContinuousReference) unavailable();
+      return this.api.removePendingContinuousReference(scope, requestKey, owned);
     });
   }
 

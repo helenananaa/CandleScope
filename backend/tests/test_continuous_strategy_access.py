@@ -427,6 +427,33 @@ def test_request_admission_is_finite_and_cancelled_callers_keep_physical_capacit
     finally:service.shutdown()
 
 
+def test_recover_does_not_report_a_running_create_as_unknown(storage,tmp_path,monkeypatch):
+    manager,service,gate,_active,_calls,_now=access_setup(storage,tmp_path,monkeypatch)
+    release=Event();entered=Event()
+    async def scenario():
+        try:
+            await gate.start_continuous();access=gate.continuous_access();controller=gate.continuous
+            with pytest.raises(BacktestError) as unknown:await access.request('request')
+            assert unknown.value.code=='CONTINUOUS_CREATION_NOT_FOUND'
+            original=controller.store.creations.describe
+            def held(*args,**kwargs):
+                entered.set();assert release.wait(10)
+                return original(*args,**kwargs)
+            monkeypatch.setattr(controller.store.creations,'describe',held)
+            lost=asyncio.create_task(create(access))
+            assert await asyncio.to_thread(entered.wait,10)
+            lost.cancel();await asyncio.gather(lost,return_exceptions=True)
+            with pytest.raises(BacktestError) as starting:await access.request('request')
+            assert starting.value.code=='CONTINUOUS_NOT_READY'
+            release.set()
+            async with asyncio.timeout(10):
+                while access.creating:await asyncio.sleep(0)
+            assert (await access.request('request'))['run_id']
+        finally:release.set();await gate.shutdown();await manager.event_bus.close()
+    try:asyncio.run(scenario())
+    finally:service.shutdown()
+
+
 def test_unmarked_private_data_degrades_feature_without_adopting_or_deleting_it(storage,tmp_path,monkeypatch):
     from app import main
     from app.backtest.continuous_inputs import ProfileLease

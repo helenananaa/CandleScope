@@ -12,7 +12,7 @@ import { t } from "../../../i18n/index.js";
 import { command } from "../../app-control/commandRegistry.js";
 import { number, object } from "../../app-control/commandSchema.js";
 import { useControlCommands } from "../../app-control/useControlCommands.js";
-import { ResultMetric, type TradeExplanationSelection } from "../chart-tester/ChartStrategyResultViews.js";
+import { ResultMetric, TradeSide, type TradeExplanationSelection } from "../chart-tester/ChartStrategyResultViews.js";
 import {
   CHART_STRATEGY_TRADE_ROW_HEIGHT, chartStrategyVirtualTradeWindow, chartStrategyWinRate, dateTime, formatChartStrategyNumber, signedClass,
 } from "../chart-tester/chartStrategyResultModel.js";
@@ -21,13 +21,14 @@ import type { StrategyTradeFocus } from "../chart-tester/strategyTradeReview.js"
 import type { TradeExplanationV1 } from "../backtestTypes.js";
 import type { RunResult } from "./runResult.js";
 
-export function RunResultSummary({ result, locale }: { result: RunResult; locale: string }) {
+/** `pricePrecision` is the chart's price precision, when the run's bars are known. */
+export function RunResultSummary({ result, locale, pricePrecision }: { result: RunResult; locale: string; pricePrecision?: number | undefined }) {
   const { summary, open_position: position } = result;
   const winRate = runResultWinRate(result);
   return (
     <div className="chart-strategy-result-metrics" data-testid="run-result-summary" data-authority={result.authority}>
       <ResultMetric label={t("chartTester.result.netPnl")} value={formatChartStrategyNumber(summary.net_profit ?? "—")}
-        rawValue={summary.net_profit ?? "—"} />
+        rawValue={summary.net_profit ?? "—"} signed />
       <ResultMetric label={t("report.equity")} value={formatChartStrategyNumber(summary.final_equity ?? "—")}
         rawValue={summary.final_equity ?? "—"}
         detail={t(result.authority === "SCRIPT" ? "native.equity" : "native.external.equity")} />
@@ -38,7 +39,8 @@ export function RunResultSummary({ result, locale }: { result: RunResult; locale
       {position && (
         <ResultMetric label={t("replay.shell.position")}
           value={`${t(position.side === "LONG" ? "report.long" : "report.short")} ${position.qty}`}
-          rawValue={position.qty} detail={position.avg_price ? `@ ${formatChartStrategyNumber(position.avg_price, "price")}` : ""} />
+          rawValue={position.qty} detail={position.avg_price ? `@ ${formatChartStrategyNumber(position.avg_price, "price", pricePrecision)}` : ""}
+          detailTitle={position.avg_price ? `@ ${position.avg_price}` : ""} />
       )}
     </div>
   );
@@ -51,15 +53,19 @@ export function RunResultTradeList({
   onLocateTrade,
   onReviewTrade,
   onSelectExplanation,
+  pricePrecision,
 }: {
   result: RunResult;
   locale: string;
+  pricePrecision?: number | undefined;
   active?: boolean;
   onLocateTrade(timeMs: number): void;
   onReviewTrade?(trade: StrategyTradeFocus | null): void;
   onSelectExplanation?(selection: TradeExplanationSelection): void;
 }) {
   const trades = result.trades;
+  // Fills matched on single trades keep their exact time.
+  const barInterval = result.fidelity === "AGG_TRADE_EXECUTION" ? undefined : result.interval;
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(224);
@@ -153,8 +159,8 @@ export function RunResultTradeList({
                 >
                   <span>{trade.id}</span>
                   <span>{t(trade.side === "LONG" ? "report.long" : "report.short")} {trade.qty}</span>
-                  <span title={`${trade.entry_price} · ${dateTime(trade.entry_time_ms, locale)}`}>{formatChartStrategyNumber(trade.entry_price, "price")}</span>
-                  <span title={`${trade.exit_price} · ${dateTime(trade.exit_time_ms, locale)}`}>{formatChartStrategyNumber(trade.exit_price, "price")}</span>
+                  <TradeSide price={trade.entry_price} time={dateTime(trade.entry_time_ms, locale, barInterval)} precision={pricePrecision} />
+                  <TradeSide price={trade.exit_price} time={dateTime(trade.exit_time_ms, locale, barInterval)} precision={pricePrecision} />
                   <span title={trade.net_pnl ?? "—"} className={signedClass(trade.net_pnl ?? "")}>{formatChartStrategyNumber(trade.net_pnl ?? "—")}</span>
                   <span title={trade.fees ?? "—"}>{trade.fees === null ? "—" : formatChartStrategyNumber(trade.fees)}</span>
                 </OptionButton>

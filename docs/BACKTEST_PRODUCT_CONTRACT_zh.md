@@ -406,7 +406,7 @@ Provider **不得**：
 | `BACKTEST_TRADE_TAPE_ENABLED` | `0` | 成交回测 |
 | `BACKTEST_BOOK_ASSISTED_ENABLED` | `0` | 盘口辅助 |
 | `BACKTEST_STUDY_ENABLED` | `1` | Study / 参数搜索 |
-| `BACKTEST_EXTERNAL_PROVIDER_ENABLED` | `0` | ONNX / 本地 Python / gRPC |
+| `BACKTEST_EXTERNAL_PROVIDER_ENABLED` | `0` | ONNX / 本地 Python / gRPC；未设置时用桌面版 设置 → AI MCP 里保存的选择 |
 | `BACKTEST_ONLINE_LEARNING_ENABLED` | `0` | 在线学习 |
 | `BACKTEST_MULTI_MARKET_ENABLED` | `0` | 共享资本多市场执行；独立 Run 证据比较不依赖此开关 |
 | `BACKTEST_REPLAY_REVIEW_BRIDGE_ENABLED` | `1` | 回放只读对照桥 |

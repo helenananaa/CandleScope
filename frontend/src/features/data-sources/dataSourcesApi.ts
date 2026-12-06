@@ -1,4 +1,4 @@
-import type {} from "../../desktop/desktopWindowManager.js";
+import { managementSession } from "../../desktop/managementSession.js";
 
 /** Where the key a source uses now comes from. */
 export type CredentialOrigin = "saved" | "environment";
@@ -119,18 +119,7 @@ export function maskedKey(value: string | null): string {
 }
 
 export function dataSourceSession() {
-  const session = typeof window === "undefined" ? null : window.candlescopeDesktop?.getPluginManagementSession?.();
-  if (!session || session.sessionToken === session.csrfToken
-    || ![session.sessionToken, session.csrfToken].every((value) => typeof value === "string" && value.length >= 32 && value.length <= 256)) return null;
-  try {
-    const url = new URL(session.apiBase);
-    if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(url.hostname)
-      || !["http:", "https:"].includes(url.protocol) || url.username || url.password
-      || url.pathname !== "/api/v2/plugins" || url.search || url.hash) return null;
-    return { ...session, base: `${url.origin}/api/v1/data-sources` };
-  } catch {
-    return null;
-  }
+  return managementSession("/api/v1/data-sources");
 }
 
 async function request(path: string, method: "GET" | "POST", userAction?: string, payload?: unknown): Promise<unknown> {

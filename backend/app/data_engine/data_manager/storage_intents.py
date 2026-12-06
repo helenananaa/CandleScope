@@ -137,6 +137,13 @@ class StorageIntentRegistry:
             if removed is not None and self._on_change is not None:
                 self._on_change()
 
+    def keys_for(self, source: str) -> tuple[SeriesKey, ...]:
+        """Return the series that one exact source asked to retain."""
+        with self._lock:
+            return tuple(
+                intent.key for intent in self._intents.values() if intent.source == source
+            )
+
     def unregister_source_prefix(self, source_prefix: str) -> int:
         with self._lock:
             prefix = str(source_prefix or "").strip()

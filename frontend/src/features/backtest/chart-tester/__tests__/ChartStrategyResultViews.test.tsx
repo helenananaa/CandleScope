@@ -5,6 +5,7 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
+import { t } from "../../../../i18n/index.js";
 import type { RecentRunCompareV1, TradeExplanationV1 } from "../../backtestTypes.js";
 import type { ChartStrategyResultBundle } from "../chartStrategyResultCache.js";
 import {
@@ -95,6 +96,27 @@ test("rejected orders show funding reasons in summary and empty trade list", () 
   }
   const normal = renderToStaticMarkup(<ChartStrategyTradeList result={result} locale="en-US" onLocateTrade={() => {}} />);
   assert.doesNotMatch(normal, /chart-strategy-rejections/);
+});
+
+test("A-share runs name their market rules and explain lot refusals (ADR-DATA-002 D2h)", () => {
+  const aShare = structuredClone(result);
+  aShare.config = { ...aShare.config, market_rules: "CN_A_SHARE_V1" };
+  aShare.report.metrics.rejected_order_count = 3;
+  // A step mismatch, and a STAR order below the 200-share minimum.
+  aShare.report.rejected_orders = [{ reason: "ORDER_REJECTED_RULES", reason_code: "QTY_STEP_MISMATCH" }, { reason: "MIN_QTY" },
+    { reason: "ORDER_REJECTED_RISK", reason_code: "SIZING_BELOW_QUANTITY_STEP" }];
+  const context = renderToStaticMarkup(<ChartStrategyResultContextBar result={aShare} locale="en-US" stale={false} />);
+  assert.match(context, /data-testid="chart-strategy-market-rules"/);
+  assert.match(context, /100/);
+  const overview = renderToStaticMarkup(<ChartStrategyResultOverview result={aShare} stale={false} onOpenTrades={() => {}} />);
+  assert.match(overview, /其中 3 笔不是整手/);
+  const plain = renderToStaticMarkup(<ChartStrategyResultContextBar result={result} locale="en-US" stale={false} />);
+  assert.doesNotMatch(plain, /chart-strategy-market-rules/);
+  // Other runs refuse quantity steps too, but those are not share lots.
+  const stepped = structuredClone(aShare);
+  stepped.config = { ...stepped.config, market_rules: undefined };
+  const steppedOverview = renderToStaticMarkup(<ChartStrategyResultOverview result={stepped} stale={false} onOpenTrades={() => {}} />);
+  assert.doesNotMatch(steppedOverview, /不是整手/);
 });
 
 test("the overview lists the stock's suspensions in the run range", () => {
@@ -240,4 +262,27 @@ test("integrated overview preserves raw signed values, localized report labels a
   assert.doesNotMatch(zero, /APPROXIMATE|>50%<\/strong>/);
   copy.report.metrics.trade_count = 2;
   assert.match(render(), />50%<\/strong>/);
+});
+
+test("trade prices use the bars' precision, sides are translated and only profit cards are signed", () => {
+  const copy = structuredClone(result);
+  copy.chart.bars = [{ time: 1_700_000_000, open: 9.23, high: 9.3, low: 9.1, close: 9.25, volume: 1 }];
+  copy.report.metrics.trade_count = 1;
+  copy.report.metrics.win_rate = "1";
+  copy.report.metrics.realized_net_pnl = "5630.87";
+  copy.report.trades = [{ trade_id: "trade-1", side: "LONG", entry_time_ms: 1_700_000_000_000, exit_time_ms: 1_700_003_000_000,
+    entry_price: "9.230923", exit_price: "10.648935", net_pnl: "5630.87", fees: "41.18" }];
+  const overview = renderToStaticMarkup(<ChartStrategyResultOverview result={copy} stale={false} onOpenTrades={() => undefined} />);
+  assert.ok(overview.includes(t("chartTester.result.latestTrade", { side: t("report.long"), price: "10.65" })));
+  assert.doesNotMatch(overview, /LONG/);
+  assert.match(overview, /title="5630.87" class="positive">/);
+  assert.match(overview, /<strong title="1">1<\/strong>/);
+  assert.doesNotMatch(overview, /class="positive">100/);
+  const list = renderToStaticMarkup(<ChartStrategyTradeList result={copy} locale="en-US" onLocateTrade={() => {}} />);
+  assert.match(list, />9\.23<small>/);
+  assert.match(list, />10\.65<small>/);
+  assert.ok(list.includes(`<span>${t("report.long")}</span>`));
+  // Without bars the price keeps its digits rather than guessing a precision.
+  const bare = renderToStaticMarkup(<ChartStrategyTradeList result={{ ...copy, chart: { ...copy.chart, bars: [] } }} locale="en-US" onLocateTrade={() => {}} />);
+  assert.match(bare, />9\.230923<small>/);
 });

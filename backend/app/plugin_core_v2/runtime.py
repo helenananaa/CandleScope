@@ -105,6 +105,9 @@ CATALOG_SCHEMA_VERSION = "candlescope.plugin-catalog/2"
 UI_SCHEMA_VERSION = "candlescope.plugin-ui/1"
 MANAGEMENT_DETAIL_SCHEMA_VERSION = "candlescope.plugin-management-detail/1"
 TRUST_LEVELS = frozenset({"first-party-pinned", "local-trusted", "untrusted"})
+# How long a change that revokes a plugin's keys (uninstall) waits for its
+# provider streams to close before it goes ahead.
+PROVIDER_REMOVAL_GRACE_SECONDS = 15.0
 SandboxFactory = Callable[
     [ActivationRecord, VerifiedPlatformBundle, str], SandboxPolicy
 ]
@@ -1836,6 +1839,26 @@ class CorePluginPlatform:
 
     async def export_live_audit(self) -> dict[str, Any]:
         return await self.live_broker.export_audit()
+
+    async def remove_providers(self, plugin_id: str, *, reason: str) -> bool:
+        """Tear the plugin's providers down now, while its grants still hold:
+        their stream closes may send requests that need its keys. Waits at most
+        ``PROVIDER_REMOVAL_GRACE_SECONDS`` in all, a wait for another reconcile
+        included; the teardown then goes on without holding up the change.
+        Reconciling the plugin afterwards registers the providers again if it
+        is still active. Returns whether this call retired any providers."""
+        retired = False
+
+        async def remove() -> None:
+            nonlocal retired
+            async with self._reconcile_lock:
+                # clear_plugin retires them before it first waits.
+                retired = self.providers.has_providers(plugin_id)
+                await self.providers.clear_plugin(plugin_id, reason=reason)
+
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(remove(), timeout=PROVIDER_REMOVAL_GRACE_SECONDS)
+        return retired
 
     async def reconcile_plugin(self, plugin_id: str) -> None:
         async with self._reconcile_lock:

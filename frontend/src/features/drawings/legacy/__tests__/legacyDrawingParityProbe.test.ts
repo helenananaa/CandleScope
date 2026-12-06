@@ -79,6 +79,8 @@ function attachedParameter(
       data: () => rows,
       dataByIndex: () => null,
       priceToCoordinate: (price: number) => price,
+      priceFormatter: () => ({ format: (price: number) => price.toFixed(2) }),
+      priceScale: () => ({ options: () => ({ mode: 0 }) }),
     }),
     requestUpdate: () => {},
   });

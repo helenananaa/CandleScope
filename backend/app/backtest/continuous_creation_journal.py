@@ -13,6 +13,7 @@ import uuid
 from app.data_engine.storage.prefix_watches import PrefixReceipt
 from .continuous_grid import bar_grid
 from .continuous_store import _text, _counter, _wire, fail, MAX_DEFINITION_BYTES
+from .continuous_waits import waiting_code, waiting_error
 
 STEP = 60_000
 MAX_INPUT_METADATA = 32_768
@@ -193,7 +194,9 @@ class ContinuousCreationJournal:
     def fail(self,key,*,revision,code,message):
         error=_wire({"code":_text(code,64),"message":str(message)[:256]},1024)
         with self.store._transaction():
-            row=self._expected(key,revision)
+            row=self._row(key);summary=_summary(row);_counter(revision)
+            # A waiting preparation can fail too: its connection was revoked.
+            if row["revision"]!=revision or waiting_code(summary) is None:row=self._expected(key,revision)
             self.store.db.execute("UPDATE creation_requests SET phase='FAILED',revision=revision+1,error_json=? WHERE request_key=?",(error,key))
             result=self._describe(self._row(key))
         self._notify(key,row["run_id"])
@@ -226,12 +229,27 @@ class ContinuousCreationJournal:
         self._notify(key,row["run_id"])
         return result
 
+    def wait_preparation(self,key,*,revision,code):
+        """Pause with the reason the preparation continues from by itself (``continuous_waits``)."""
+        error=_wire(waiting_error(code),1024)
+        with self.store._transaction():
+            row=self._row(key);summary=_summary(row);_counter(revision)
+            if row["revision"]!=revision or waiting_code(summary) is None:row=self._expected(key,revision)
+            elif summary["error"]["code"]==code:return self._describe(row)
+            self.store.db.execute("UPDATE creation_requests SET phase='PAUSED',revision=revision+1,error_json=? WHERE request_key=?",(error,key))
+            result=self._describe(self._row(key))
+        self._notify(key,row["run_id"])
+        return result
+
     def pause_preparation(self,key,*,revision):
         with self.store._transaction():
-            row=self._row(key);_summary(row);_counter(revision)
-            if row["phase"]=="PAUSED" and row["revision"]==revision:return self._describe(row)
-            row=self._expected(key,revision)
-            self.store.db.execute("UPDATE creation_requests SET phase='PAUSED',revision=revision+1 WHERE request_key=?",(key,))
+            row=self._row(key);waits=waiting_code(_summary(row)) is not None;_counter(revision)
+            if row["phase"]=="PAUSED" and row["revision"]==revision:
+                if not waits:return self._describe(row)
+            else:row=self._expected(key,revision)
+            # The user's own pause has no reason to continue from.
+            self.store.db.execute("UPDATE creation_requests SET phase='PAUSED',revision=revision+1,"
+                "error_json=CASE WHEN ? THEN NULL ELSE error_json END WHERE request_key=?",(waits,key))
             result=self._describe(self._row(key))
         self._notify(key,row["run_id"])
         return result
@@ -249,11 +267,13 @@ class ContinuousCreationJournal:
 
     def cancel_preparation(self,key,*,revision):
         with self.store._transaction():
-            row=self._row(key);_summary(row);_counter(revision)
+            row=self._row(key);waits=waiting_code(_summary(row)) is not None;_counter(revision)
             if row["phase"]=="CANCELLED" and row["revision"]==revision:return self._describe(row)
             if row["phase"]=="COMMITTED" or row["revision"]!=revision:
                 raise fail("CONTINUOUS_COMMIT_CONFLICT","Cancel the committed account through its execution owner")
-            self.store.db.execute("UPDATE creation_requests SET phase='CANCELLED',revision=revision+1 WHERE request_key=?",(key,))
+            # A cancelled preparation no longer continues: the reason it waited for is over.
+            self.store.db.execute("UPDATE creation_requests SET phase='CANCELLED',revision=revision+1,"
+                "error_json=CASE WHEN ? THEN NULL ELSE error_json END WHERE request_key=?",(waits,key))
             result=self._describe(self._row(key))
         self._notify(key,row["run_id"])
         return result

@@ -15,6 +15,7 @@ export const DESKTOP_IPC = Object.freeze({
   controlResult: "candlescope:control:result",
   controlReady: "candlescope:control:ready",
   controlFile: "candlescope:control:file",
+  controlCaptureGuard: "candlescope:control:capture-guard",
   managementSession: "candlescope:desktop:management-session",
   extensionDiagnostics: "candlescope:desktop:extension-diagnostics",
   openAppPage: "candlescope:desktop:open-app-page",

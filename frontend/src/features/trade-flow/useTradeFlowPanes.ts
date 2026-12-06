@@ -74,6 +74,7 @@ export function useTradeFlowPanes(
       forceFull: false,
       interval: runtime.view.interval,
       intervalSeconds: seriesStore.intervalSeconds,
+      seriesStore,
       structureRevision: revision.structureRevision,
     });
     return panes.filter((pane) => (

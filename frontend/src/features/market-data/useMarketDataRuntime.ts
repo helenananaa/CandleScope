@@ -65,9 +65,8 @@ import { planChartTimeSeek, type ChartTimeSeekResult } from "./chartTimeNavigati
 import { seekChartTimeWindow } from "./seekChartTimeWindow.js";
 import { isBackendLive, useBackendConnection } from "../../desktop/backendConnection.js";
 import {
-  planRightWindowPage,
+  readRightWindowPage,
   rightWindowPageReachedLatest,
-  rightWindowPageRowsAreBounded,
 } from "./rightWindowPagination.js";
 
 let chartDemandScopeSequence = 0;
@@ -314,6 +313,7 @@ export function useMarketDataRuntime({
     getCache,
     hasCache,
     getCacheDiagnostics,
+    isRightTruncated,
     trimCacheEntries,
     mergeCacheData,
     patchCacheTick,
@@ -695,10 +695,9 @@ export function useMarketDataRuntime({
       || !activeSeriesStore?.rightTruncated
     ) return Promise.resolve(false);
 
-    const lastLoaded = activeSeriesStore.last();
-    const plan = planRightWindowPage(interval, lastLoaded?.time);
+    const windowToken = activeSeriesStore.rightWindowToken;
     const demand = requestDemandRef.current;
-    if (!plan || !demand?.ready || demand.sessionKey !== sessionKey) {
+    if (!demand?.ready || demand.sessionKey !== sessionKey) {
       return Promise.resolve(false);
     }
 
@@ -739,36 +738,26 @@ export function useMarketDataRuntime({
 
     const promise = (async () => {
       try {
-        const rangeOptions = { start: plan.start, end: plan.end, source: "right-window-page",
-          signal: controller.signal, commit: "none" as const, maxPages: 1 };
-        const hasCachedRange = workspaceResources?.dataManager.read(series, { from: plan.start, to: plan.end }).complete === true;
-        let result = await seriesDataFeed.getRange(series, {
-          ...rangeOptions, repair: hasCachedRange ? "none" : "wait", waitMs: hasCachedRange ? 0 : 1_500,
-          strict: !hasCachedRange, cacheMode: hasCachedRange ? "prefer-cache" : "network-only",
+        const page = await readRightWindowPage({
+          window: activeSeriesStore, interval, ownsRequest,
+          read: async (plan, current) => {
+            const rangeOptions = { start: plan.start, end: plan.end, source: "right-window-page",
+              signal: controller.signal, commit: "none" as const, maxPages: 1 };
+            const hasCachedRange = workspaceResources?.dataManager.read(series, { from: plan.start, to: plan.end }).complete === true;
+            if (hasCachedRange) {
+              const cached = await seriesDataFeed.getRange(series, {
+                ...rangeOptions, repair: "none", waitMs: 0, strict: false, cacheMode: "prefer-cache",
+              });
+              if (!current() || (!isKlineResultRepairPending(cached) && hasVerifiedCoverage(cached, "range"))) return cached;
+            }
+            return seriesDataFeed.getRange(series, {
+              ...rangeOptions, repair: "wait", waitMs: 1_500, strict: true, cacheMode: "network-only",
+            });
+          },
         });
-        // Eviction/correction can race the asynchronous Feed boundary. A lost
-        // cache proof returns to the original strict repair contract.
-        if (hasCachedRange && ownsRequest() && (isKlineResultRepairPending(result) || !hasVerifiedCoverage(result, "range"))) {
-          result = await seriesDataFeed.getRange(series, {
-            ...rangeOptions, repair: "wait", waitMs: 1_500, strict: true, cacheMode: "network-only",
-          });
-        }
-        const reachedLatest = rightWindowPageReachedLatest(result, plan);
-        const rows = result.data || [];
-        const settledEmptyTail = reachedLatest
-          && rows.length === 0
-          && result.complete === true;
-        if (
-          !ownsRequest()
-          || result.stale
-          || result.active === false
-          || isKlineResultRepairPending(result)
-          || !hasVerifiedCoverage(result, "range")
-          || !rightWindowPageRowsAreBounded(rows, plan)
-          || (!settledEmptyTail && (rows.length === 0 || result.all_rows_final !== true))
-        ) return false;
-
-        const committed = commitForwardChartData(symbol, interval, rows, {
+        if (!page || !ownsRequest() || activeSeriesStore.rightWindowToken !== windowToken) return false;
+        const { result, reachedLatest } = page;
+        const committed = commitForwardChartData(symbol, interval, result.data ?? [], {
           reachedLatest,
           ...(result.quality ? { quality: result.quality } : {}),
           source: reachedLatest ? "right-window-page-current" : "right-window-page",
@@ -1057,6 +1046,7 @@ export function useMarketDataRuntime({
   const identityStreamReady = webSocketReady && (legacySeries || workspaceResources?.batchStreamEnabled === true);
   useKlineStreamRuntime({
     enabled: identityStreamReady,
+    historyReady: marketDataReady,
     webSocketEnabled: identityStreamReady,
     symbol,
     exchange,
@@ -1075,6 +1065,7 @@ export function useMarketDataRuntime({
     handleBackfillCompleted,
     setWsStatus,
     hasCurrentSharedStream,
+    isRightTruncated,
   });
 
   const foregroundIndicatorRequestCount = indicatorRangeRequests.length;

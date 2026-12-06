@@ -14,7 +14,7 @@ import sqlite3
 import uuid
 import zipfile
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
@@ -39,6 +39,7 @@ from app.data_engine.interval_policy import (
 from app.local_data.resampling import (
     LocalResamplePlan,
     LocalResamplingError,
+    resolve_calendar_resample_plan,
     resolve_local_resample_plan,
 )
 from app.market_dataset.adapters.contract_aux import (
@@ -57,11 +58,13 @@ if TYPE_CHECKING:
 DATASET_ID_RE = re.compile(r"^local-[0-9a-f]{32}$")
 EPOCH_RE = re.compile(r"^[0-9a-f]{64}$")
 SCHEMA_VERSION = 2
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 PROJECT_PACKAGE_SCHEMA_VERSION = 1
 MAX_PROJECT_PACKAGE_ENTRIES = 2_000
 MAX_PROJECT_PACKAGE_UNCOMPRESSED_BYTES = 2 * 1024 * 1024 * 1024
 MAX_PROJECT_CLIENT_STATE_BYTES = 32 * 1024 * 1024
 MAX_PROJECT_MANIFEST_BYTES = 4 * 1024 * 1024
+MAX_PINNED_SOURCE_ROWS = 200_000
 
 # ADR-DATA-002 D2e: trading calendars an imported CSV may declare. Each one
 # labels daily bars at 00:00 UTC on the trading date.
@@ -69,8 +72,15 @@ IMPORT_CALENDARS: Mapping[str, Mapping[str, Any]] = {
     CN_A_SHARE_DAILY_CALENDAR_ID: {"intervals": ("1d",), "market": "CN_A_SHARE"},
 }
 
+# Event times resolved per request; each request checks the revision's payload hash once.
+MAX_EVENT_TIME_BATCH = 50_000
 ProgressCallback = Callable[[str, int, int | None], None]
 CancellationCheck = Callable[[], bool]
+
+
+def _midnight_ms(value: str) -> int:
+    day = date.fromisoformat(value)
+    return int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp() * 1000)
 
 
 class LocalDatasetError(ValueError):
@@ -272,12 +282,17 @@ class LocalDatasetService:
             )
             self._raise_if_cancelled(cancelled)
             self._report_progress(progress, "building_revision", len(bars), len(bars))
+            calendar_tail = None if calendar is None else self._calendar_tail(calendar, bars[-1].open_time_ms)
             epoch_hex = self._content_epoch(
                 symbol, interval, bars, excluded_ranges, instrument=instrument, calendar_id=calendar_id,
+                calendar_tail=calendar_tail,
             )
             metadata: dict[str, Any] = {} if instrument is None else {"instrument": instrument}
             if calendar_id is not None:
                 metadata["calendar_id"] = calendar_id
+            if calendar_tail is not None:
+                # D2i: whether the last week or month is final rests on this, kept with the revision.
+                metadata["calendar_tail"] = calendar_tail
             manifest = self._write_staging_dataset(
                 staging,
                 dataset_id=dataset_id,
@@ -1135,7 +1150,12 @@ class LocalDatasetService:
                 parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
                 if parsed.tzinfo is None:
                     parsed = parsed.replace(tzinfo=timezone_info)
-                return int(parsed.timestamp() * 1000)
+                # Whole-number arithmetic: a float timestamp can land just below an exact millisecond. A finer
+                # time is refused, as a finer number is below, rather than cut to a different time.
+                milliseconds, finer = divmod(parsed - _EPOCH, timedelta(milliseconds=1))
+                if finer:
+                    raise ValueError
+                return milliseconds
             number = Decimal(value)
             if not number.is_finite():
                 raise ValueError
@@ -1192,7 +1212,11 @@ class LocalDatasetService:
     def _require_calendar_session(
         calendar: ExchangeDateCalendar, open_ms: int, source_row: int
     ) -> None:
-        label = datetime.fromtimestamp(open_ms / 1000, timezone.utc).isoformat().replace("+00:00", "Z")
+        try:
+            label = datetime.fromtimestamp(open_ms / 1000, timezone.utc).isoformat().replace("+00:00", "Z")
+        except (OverflowError, OSError, ValueError):
+            # Far outside what a date can hold; the range check below still names the row.
+            label = f"{open_ms} ms"
         if open_ms >= calendar.known_end_ms:
             raise LocalDatasetError(
                 f"Row {source_row}: {label} is after {calendar.known_through.isoformat()}, "
@@ -1217,6 +1241,15 @@ class LocalDatasetService:
         return {"base_asset": base, "quote_asset": quote, "volume_unit": "base_asset"}
 
     @staticmethod
+    def _calendar_tail(calendar: ExchangeDateCalendar, last_open_ms: int) -> dict[str, str | None]:
+        """The first session after the data, or the end of the known schedule when there is none."""
+        try:
+            following = calendar.next_expected_open(int(last_open_ms), "1d")
+        except ValueError:  # no session left in the known schedule
+            return {"session_after_data": None, "known_through": calendar.known_through.isoformat()}
+        return {"session_after_data": datetime.fromtimestamp(following / 1000, timezone.utc).date().isoformat()}
+
+    @staticmethod
     def _content_epoch(
         symbol: str,
         interval: IntervalSpec,
@@ -1225,6 +1258,7 @@ class LocalDatasetService:
         *,
         instrument: Mapping[str, str] | None = None,
         calendar_id: str | None = None,
+        calendar_tail: Mapping[str, str | None] | None = None,
     ) -> str:
         digest = hashlib.sha256()
         identity = {
@@ -1238,6 +1272,10 @@ class LocalDatasetService:
         # Datasets without a calendar keep the epochs they always had.
         if calendar_id is not None:
             identity["calendar_id"] = calendar_id
+        # D2i: whether the last week or month is final; a newer calendar that settles it
+        # makes a new revision instead of keeping the old answer.
+        if calendar_tail is not None:
+            identity["calendar_tail"] = dict(calendar_tail)
         digest.update(
             json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
         )
@@ -2050,15 +2088,15 @@ class LocalDatasetService:
 
     def load_pinned_display_bars(
         self, dataset_id: str, *, data_epoch: str, interval: str,
-        through_ms: int | None, limit: int,
+        from_ms: int, through_ms: int, limit: int,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Display-only candles from imported, captured or trade-derived revisions."""
         return self._load_pinned_closed_bars(dataset_id, data_epoch=data_epoch, interval=interval,
-            through_ms=through_ms, limit=limit, display_sources=True)
+            from_ms=from_ms, through_ms=through_ms, limit=limit, display_sources=True)
 
     def _load_pinned_closed_bars(
         self, dataset_id: str, *, data_epoch: str, interval: str,
-        through_ms: int | None, limit: int, display_sources: bool,
+        through_ms: int | None, limit: int, display_sources: bool, from_ms: int | None = None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         from .user_market_trades import USER_TRADE_SOURCE
         manifest, revision_dir = self._validated_pinned_revision_dir(dataset_id, data_epoch)
@@ -2069,25 +2107,33 @@ class LocalDatasetService:
         if through_ms is None:
             return manifest, []
         if plan.derived:
-            if plan.factor * limit > 200_000:
-                raise LocalDatasetError("Comparison exceeds the source bar budget", code="BUDGET_EXCEEDED")
             # Use the first target bucket whose close is later than the
             # replay boundary. An unfinished bucket cannot supply OHLC.
             before = plan.target.floor_ms(through_ms + 1)
-            start = before
-            for _ in range(limit):
-                start = plan.target.previous_ms(start)
+            if from_ms is None:
+                if plan.factor * limit > MAX_PINNED_SOURCE_ROWS:
+                    raise LocalDatasetError("Comparison exceeds the source bar budget", code="BUDGET_EXCEEDED")
+                start = before
+                for _ in range(limit):
+                    start = plan.target.previous_ms(start)
+            else:
+                start = plan.target.floor_ms(from_ms)
+                if start < from_ms:
+                    start = plan.target.next_ms(start)
             rows = self._read_derived_rows(revision_dir, plan=plan, fetch_limit=limit,
-                                           before_ms=before, start_ms=start)
+                before_ms=before, start_ms=start,
+                source_budget=MAX_PINNED_SOURCE_ROWS if from_ms is not None else None)
             return manifest, [row for row in reversed(rows) if row["is_closed"]]
         try:
             connection = sqlite3.connect((revision_dir / "bars.sqlite").as_uri() + "?mode=ro", uri=True)
             try:
                 connection.row_factory = sqlite3.Row
+                lower_bound = "open_time_ms >= ? AND " if from_ms is not None else ""
+                params = (from_ms, through_ms, through_ms, limit) if from_ms is not None else (through_ms, through_ms, limit)
                 rows = connection.execute(
-                    """SELECT * FROM bars WHERE open_time_ms <= ? AND close_time_ms <= ?
+                    f"""SELECT * FROM bars WHERE {lower_bound}open_time_ms <= ? AND close_time_ms <= ?
                        AND is_closed = 1 ORDER BY open_time_ms DESC LIMIT ?""",
-                    (through_ms, through_ms, limit),
+                    params,
                 ).fetchall()
             finally:
                 connection.close()
@@ -2109,24 +2155,20 @@ class LocalDatasetService:
                 if source is not None and first_open_ms is not None
                 else -1
             )
+        calendar_id = manifest.get("calendar_id")
         try:
-            plan = resolve_local_resample_plan(
+            if calendar_id in IMPORT_CALENDARS:
+                return resolve_calendar_resample_plan(
+                    str(manifest["interval"]), interval,
+                    calendar_id=calendar_id, alignment_offset_ms=int(alignment_offset),
+                )
+            return resolve_local_resample_plan(
                 str(manifest["interval"]),
                 interval,
                 alignment_offset_ms=int(alignment_offset),
             )
         except LocalResamplingError as exc:
             raise LocalDatasetError(str(exc), code=exc.code) from exc
-        # A fixed multi-day grid ignores closures, so derived bars over a
-        # trading calendar would be wrong. Weekly and monthly bars by trading
-        # calendar come in a later stage.
-        if plan.derived and manifest.get("calendar_id") in IMPORT_CALENDARS:
-            raise LocalDatasetError(
-                f"Cannot derive {plan.target.canonical} from {plan.source.canonical}: "
-                "datasets on a trading calendar show only their source interval for now",
-                code="interval_not_composable",
-            )
-        return plan
 
     @staticmethod
     def _read_derived_rows(
@@ -2137,11 +2179,18 @@ class LocalDatasetService:
         before_ms: int | None = None,
         start_ms: int | None = None,
         end_ms: int | None = None,
+        source_budget: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Aggregate only complete target buckets from one immutable revision."""
+        """Aggregate only complete target buckets from one immutable revision.
+
+        On a fixed grid a bucket needs every source bar. Weeks and months on a
+        trading calendar (ADR-DATA-002 D2i) take the sessions they have: a
+        missing session is a suspension, as it is for the daily bars.
+        """
         if not plan.derived:
             raise ValueError("A derived resample plan is required")
         source_ms = plan.source.nominal_ms
+        calendar_buckets = plan.calendar_id is not None
         db_path = revision_dir / "bars.sqlite"
         uri = f"file:{db_path.as_posix()}?mode=ro"
         connection = sqlite3.connect(uri, uri=True)
@@ -2154,7 +2203,10 @@ class LocalDatasetService:
             clauses, params = [], []
             if before_ms is not None:
                 clauses.append("open_time_ms < ?")
-                params.append(int(before_ms))
+                # A week or month of trading days is read whole: cut short, its later days
+                # would pass as suspensions.
+                params.append(plan.target.next_ms(plan.target.floor_ms(int(before_ms) - 1))
+                              if calendar_buckets else int(before_ms))
             if start_ms is not None:
                 clauses.append("open_time_ms >= ?")
                 params.append(plan.target.floor_ms(int(start_ms)))
@@ -2162,11 +2214,22 @@ class LocalDatasetService:
                 clauses.append("open_time_ms < ?")
                 params.append(plan.target.next_ms(plan.target.floor_ms(int(end_ms))))
             where = " WHERE " + " AND ".join(clauses) if clauses else ""
+            open_tail = (LocalDatasetService._open_calendar_tail(connection, plan, revision_dir)
+                         if calendar_buckets else None)
             cursor = connection.execute("SELECT * FROM bars" + where + " ORDER BY open_time_ms DESC", params)
-            for bucket, members in groupby(cursor, lambda row: plan.target.floor_ms(int(row["open_time_ms"]))):
+
+            def bounded_rows():
+                for index, row in enumerate(cursor):
+                    if index == source_budget:
+                        raise LocalDatasetError("Comparison exceeds the source bar budget", code="BUDGET_EXCEEDED")
+                    yield row
+
+            rows = cursor if source_budget is None else bounded_rows()
+            for bucket, members in groupby(rows, lambda row: plan.target.floor_ms(int(row["open_time_ms"]))):
                 if (before_ms is not None and bucket >= int(before_ms)
                     or start_ms is not None and bucket < int(start_ms)
-                    or end_ms is not None and bucket > int(end_ms)):
+                    or end_ms is not None and bucket > int(end_ms)
+                    or bucket == open_tail):
                     continue
                 end = plan.target.next_ms(bucket)
                 expected = end - source_ms
@@ -2175,7 +2238,8 @@ class LocalDatasetService:
                 sum_fields = ("volume", "quote_volume", "trades", "taker_buy_base", "taker_buy_quote")
                 for row in members:
                     at = int(row["open_time_ms"])
-                    valid = valid and at == expected and int(row["close_time_ms"]) == at + source_ms - 1
+                    valid = (valid and (calendar_buckets or at == expected)
+                             and int(row["close_time_ms"]) == at + source_ms - 1)
                     expected = at - source_ms
                     if total is None:
                         total = dict(row)
@@ -2188,7 +2252,7 @@ class LocalDatasetService:
                             total[field] = total[field] + Decimal(str(row[field])) if total[field] is not None and row[field] is not None else None
                         total["is_closed"] = min(int(total["is_closed"]), int(row["is_closed"]))
                     total["open"] = row["open"]
-                if total is None or not valid or expected != bucket - source_ms:
+                if total is None or not valid or not calendar_buckets and expected != bucket - source_ms:
                     continue
                 total["open_time_ms"], total["close_time_ms"] = bucket, end - 1
                 for field in ("high", "low", *sum_fields):
@@ -2202,6 +2266,52 @@ class LocalDatasetService:
         finally:
             connection.close()
         return derived
+
+    @staticmethod
+    def _open_calendar_tail(connection: sqlite3.Connection, plan: LocalResamplePlan,
+                            revision_dir: Path) -> int | None:
+        """The last week or month when the data stops before its last session.
+
+        Sessions after the last row may only be missing from the file, so that
+        bucket is not final yet; it is left out like an unfinished fixed bucket.
+        A bucket past the schedule the revision was imported with stays open, so
+        a later calendar does not change an immutable revision's bars.
+        """
+        last = connection.execute(
+            "SELECT open_time_ms, is_closed FROM bars ORDER BY open_time_ms DESC LIMIT 1").fetchone()
+        if last is None:
+            return None
+        last_open = int(last["open_time_ms"])
+        bucket = plan.target.floor_ms(last_open)
+        if not last["is_closed"]:  # an unconfirmed last day leaves its bucket unfinished
+            return bucket
+        bucket_end = plan.target.next_ms(bucket)
+        try:
+            manifest = json.loads((revision_dir / "manifest.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise LocalDatasetError("Dataset manifest is unreadable", code="dataset_corrupt") from exc
+        tail = manifest.get("calendar_tail")
+        if tail is None:  # revisions imported before D2i
+            return LocalDatasetService._legacy_open_tail(revision_dir, plan, bucket, bucket_end, last_open)
+        if tail["session_after_data"] is not None:
+            return None if _midnight_ms(tail["session_after_data"]) >= bucket_end else bucket
+        return None if bucket_end <= _midnight_ms(tail["known_through"]) + 86_400_000 else bucket
+
+    @staticmethod
+    def _legacy_open_tail(revision_dir: Path, plan: LocalResamplePlan, bucket: int, bucket_end: int,
+                          last_open: int) -> int | None:
+        """The installed calendar decides, within the schedule the import receipt recorded."""
+        calendar = calendar_by_id(plan.calendar_id)
+        horizon_end = calendar.known_end_ms
+        try:
+            recorded = json.loads((revision_dir / "import-receipt.json").read_text(encoding="utf-8"))
+            horizon_end = min(horizon_end, _midnight_ms(recorded["calendar"]["known_through"]) + 86_400_000)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        if bucket_end > horizon_end:
+            return bucket
+        last_session = calendar.last_expected_open(bucket, bucket_end - 1, "1d")
+        return None if last_session is not None and last_session <= last_open else bucket
 
     def query(
         self,
@@ -2375,8 +2485,8 @@ class LocalDatasetService:
         manifest, revision_dir = self._validated_revision_dir(dataset_id, data_epoch)
         if mode not in {"exact", "containing"}:
             raise LocalDatasetError("Event time mode must be exact or containing")
-        if not times_ms or len(times_ms) > 5_000:
-            raise LocalDatasetError("Event time batch must contain 1 to 5000 rows")
+        if not times_ms or len(times_ms) > MAX_EVENT_TIME_BATCH:
+            raise LocalDatasetError(f"Event time batch must contain 1 to {MAX_EVENT_TIME_BATCH} rows")
         if any(
             not isinstance(value, int) or isinstance(value, bool) or value <= 0
             for value in times_ms
@@ -2398,20 +2508,19 @@ class LocalDatasetService:
                     "WHERE open_time_ms = ?"
                 )
             else:
+                # The last candle opening at or before the time, then its close: one index
+                # step per event, where a close condition in SQL would scan back through a gap.
                 statement = (
                     "SELECT open_time_ms, close_time_ms FROM bars "
-                    "WHERE open_time_ms <= ? AND close_time_ms >= ? "
+                    "WHERE open_time_ms <= ? "
                     "ORDER BY open_time_ms DESC LIMIT 1"
                 )
             results: list[dict[str, Any]] = []
             matched = 0
             for index, input_time_ms in enumerate(times_ms):
-                parameters = (
-                    (input_time_ms,)
-                    if mode == "exact"
-                    else (input_time_ms, input_time_ms)
-                )
-                row = connection.execute(statement, parameters).fetchone()
+                row = connection.execute(statement, (input_time_ms,)).fetchone()
+                if row is not None and int(row["close_time_ms"]) < input_time_ms:
+                    row = None
                 if row is None:
                     results.append(
                         {

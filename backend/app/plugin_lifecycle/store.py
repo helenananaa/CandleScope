@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import logging
 import os
 import re
 import shutil
@@ -22,7 +23,11 @@ from candlescope_plugin_sdk.unified import (
     Manifest,
     activation_order,
 )
-from candlescope_plugin_sdk.unified.manifest import identifier, version
+from candlescope_plugin_sdk.unified.manifest import (
+    MAX_MANIFEST_BYTES,
+    identifier,
+    version,
+)
 
 from app.plugin_security_v2.storage import (
     _fsync_directory,
@@ -43,7 +48,10 @@ MAX_STATE_BYTES = 1024 * 1024
 MAX_SAFE_INTEGER = 9_007_199_254_740_991
 MAX_RETAINED_PACKAGE_BYTES = 2 * 1024 * 1024 * 1024
 MAX_RETAINED_PACKAGES = 1024
+logger = logging.getLogger(__name__)
 _SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
+# An execution tree is named after its package digest.
+_RUN = re.compile(r"([0-9a-f]{16})-[0-9a-f]{16}")
 
 
 class LifecycleError(ValueError):
@@ -511,7 +519,7 @@ class PackageStore:
             runs = self.root / "runs"
             self._check_path(runs)
             runs.mkdir(exist_ok=True)
-            # Interrupted execution trees remain inert and count toward the budget.
+            # What remove_interrupted_runs had to keep stays inert and counts here.
             retained = 0
             for count, path in enumerate(runs.rglob("*"), 1):
                 self._check_path(path)
@@ -521,7 +529,7 @@ class PackageStore:
                     retained += path.stat().st_size
             if retained + verified.size > MAX_RETAINED_PACKAGE_BYTES:
                 raise LifecycleError("execution tree budget exhausted")
-            root = runs / uuid.uuid4().hex
+            root = runs / f"{verified.sha256[7:23]}-{uuid.uuid4().hex[:16]}"
             root.mkdir()
             try:
                 with zipfile.ZipFile(self._archive(digest)) as archive:
@@ -569,20 +577,23 @@ class PackageStore:
         path.mkdir(parents=True, exist_ok=True)
         return path
 
+    def _unchanged(self, target: Path, expected: str) -> bool:
+        self._check_path(target)
+        if not target.is_file():
+            return False
+        digest = hashlib.sha256()
+        with target.open("rb") as content:
+            while block := content.read(CHUNK):
+                digest.update(block)
+        return digest.hexdigest() == expected
+
     def release_materialization(self, root: Path, files: dict[str, str]) -> None:
         """Remove unchanged pinned code, preserving user-created or modified files."""
         if root.parent != self.root / "runs" or is_link(root):
             raise LifecycleError("not an owned execution tree")
         for name, expected in files.items():
             target = root / name
-            self._check_path(target)
-            if not target.is_file():
-                continue
-            digest = hashlib.sha256()
-            with target.open("rb") as content:
-                while block := content.read(CHUNK):
-                    digest.update(block)
-            if digest.hexdigest() == expected:
+            if self._unchanged(target, expected):
                 target.unlink()
         for path in sorted(
             {(root / name).parent for name in files},
@@ -595,6 +606,73 @@ class PackageStore:
                 except OSError:
                     break
                 path = path.parent
+
+    def run_trees(self) -> list[Path]:
+        runs = self.root / "runs"
+        self._check_path(runs)
+        return list(runs.iterdir()) if runs.is_dir() else []
+
+    def remove_interrupted_runs(self, trees: list[Path]) -> None:
+        """Remove the package code in trees that killed backends left behind.
+
+        List the trees under the execution lock, before the first materialize.
+        Files that differ from the tree's package are kept, as on a normal stop.
+        A tree whose package is unknown is kept whole.
+        """
+        if not trees:
+            return
+        contents: dict[Path, dict[str, str] | None] = {}
+
+        def files(archive: Path) -> dict[str, str] | None:
+            if archive not in contents:
+                try:
+                    digest = self._package("sha256:" + archive.stem).sha256
+                    with zipfile.ZipFile(self._archive(digest)) as package:
+                        entries = loads_strict(package.read("bundle.json"))["files"]
+                    contents[archive] = {
+                        name: entry["sha256"].removeprefix("sha256:")
+                        for name, entry in entries.items()
+                    }
+                except (OSError, ValueError) as exc:
+                    logger.warning("Skipped plugin package %s: %s", archive.name, exc)
+                    contents[archive] = None
+            return contents[archive]
+
+        with self._locked():
+            for root in trees:
+                try:
+                    if named := _RUN.fullmatch(root.name):
+                        archives = self.packages.glob(named[1] + "*.cspkg")
+                        found = [item for path in archives if (item := files(path))]
+                    else:
+                        found = self._packages_by_manifest(root, files)
+                    if len(found) == 1:
+                        self.release_materialization(root, found[0])
+                except (OSError, LifecycleError) as exc:
+                    logger.warning("Kept interrupted plugin run %s: %s", root.name, exc)
+
+    def _packages_by_manifest(self, root: Path, files) -> list[dict[str, str]]:
+        """Identify a tree from a version that did not name trees after packages."""
+        manifest = root / "manifest.json"
+        self._check_path(manifest)
+        if not manifest.is_file():
+            return []
+        with manifest.open("rb") as stream:
+            digest = hashlib.sha256(stream.read(MAX_MANIFEST_BYTES + 1)).hexdigest()
+        found = []
+        for path in self.packages.glob("*.cspkg"):
+            item = files(path)
+            # Repacked archives can hold the same files.
+            if item and item["manifest.json"] == digest and item not in found:
+                found.append(item)
+        if len(found) < 2:
+            return found
+        # Builds can share a manifest. The tree's own build is complete in it.
+        return [
+            item
+            for item in found
+            if all(self._unchanged(root / name, item[name]) for name in item)
+        ]
 
     def activate(
         self, digest: str, *, expected_revision: int, acknowledgement: str

@@ -25,6 +25,8 @@ export interface LocalIntervalSupport {
 const COMMON_LOCAL_INTERVALS = [
   "1s", "1m", "3m", "5m", "15m", "30m", "1h", "90m", "2h", "4h", "6h", "12h", "1d",
 ] as const;
+// Weeks and months of trading days, offered for daily bars on a trading calendar.
+const CALENDAR_LOCAL_INTERVALS = ["1w", "1M"] as const;
 
 function unsupported(
   source: string,
@@ -61,10 +63,23 @@ export function resolveLocalIntervalSupport(
       message: t("local.int.source", { source }),
     };
   }
-  // ADR-DATA-002 D2e: a fixed multi-day grid ignores market closures, so a
-  // dataset on a trading calendar shows only its source interval for now.
+  // ADR-DATA-002 D2i: daily bars on a trading calendar give Monday weeks and
+  // calendar months of the sessions they hold; a fixed multi-day grid would
+  // ignore market closures. The backend's resolve_calendar_resample_plan.
   if (findLocalImportCalendar(manifest.calendar_id) !== null) {
-    return unsupported(source, target, "interval_not_composable", t("local.int.calendarSourceOnly"));
+    const days = targetSpec.weekCount !== null ? targetSpec.weekCount * 7
+      : targetSpec.monthCount !== null ? targetSpec.monthCount * 31 : null;
+    if (source !== "1d" || days === null) {
+      return unsupported(source, target, "interval_not_composable", t("local.int.calendarWeeksMonths"));
+    }
+    if (days > MAX_LOCAL_RESAMPLE_FACTOR) {
+      return unsupported(source, target, "interval_resample_factor_too_large",
+        t("local.int.factorTooBig", { factor: days, source, limit: MAX_LOCAL_RESAMPLE_FACTOR }));
+    }
+    return {
+      supported: true, source, target, factor: days, derived: true, code: null,
+      message: t("local.int.calendarBuckets"),
+    };
   }
   const sourceWidth = sourceSpec.widthSeconds;
   const targetWidth = targetSpec.widthSeconds;
@@ -130,7 +145,10 @@ export function getCommonLocalIntervals(
   manifest: Pick<LocalDatasetManifest, "interval" | "alignment_offset_ms"> &
     Partial<Pick<LocalDatasetManifest, "first_open_ms" | "calendar_id">>,
 ): string[] {
-  const candidates = [manifest.interval, ...COMMON_LOCAL_INTERVALS];
+  const candidates = [
+    manifest.interval, ...COMMON_LOCAL_INTERVALS,
+    ...(findLocalImportCalendar(manifest.calendar_id) !== null ? CALENDAR_LOCAL_INTERVALS : []),
+  ];
   const seen = new Set<string>();
   return candidates.filter((candidate) => {
     const support = resolveLocalIntervalSupport(manifest, candidate);

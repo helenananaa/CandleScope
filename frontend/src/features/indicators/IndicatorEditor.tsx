@@ -27,7 +27,7 @@ import {
   resolveScriptEditorProfile,
   runtimeForScriptLanguage,
 } from "./scriptRuntimeCatalog.js";
-import { createScriptEditorDraft, editScriptEditorSource, scriptEditorSource, switchScriptEditorLanguage } from "./scriptEditorDraft.js";
+import { createScriptEditorDraft, editScriptEditorSource, pineParamsForEditedSource, scriptEditorSource, switchScriptEditorLanguage } from "./scriptEditorDraft.js";
 import type { ChangeEvent, ReactNode } from "react";
 import type {
   IndicatorDefinition,
@@ -195,55 +195,20 @@ export default function IndicatorEditor({
     }
   }, [editorProfile?.pineEnhancements, pineHostCapabilities]);
 
-  const handlePreview = useCallback(() => {
+  const submit = (action: IndicatorEditorProps["onSave"]) => {
     if (readOnly || !selectedLanguage || !editorProfile || (selectedLanguage.id === "pine" && (!librariesValid || Boolean(hostConfig.error)))) return;
-    onPreview({
+    void action({
       id: indicator?.id || previewState?.id || null,
       name,
       script,
-      params: editorParams,
+      params: selectedLanguage.id === "pine"
+        ? pineParamsForEditedSource(indicator.script ?? "", script, editorParams)
+        : editorParams,
       description: indicator?.description || "",
       language: selectedLanguage.id,
       isPreset: indicator?.isPreset || false,
     });
-  }, [
-    editorProfile,
-    editorParams,
-    librariesValid,
-    indicator,
-    name,
-    onPreview,
-    previewState,
-    readOnly,
-    script,
-    selectedLanguage,
-    hostConfig.error,
-  ]);
-
-  const handleSave = useCallback(() => {
-    if (readOnly || !selectedLanguage || !editorProfile || (selectedLanguage.id === "pine" && (!librariesValid || Boolean(hostConfig.error)))) return;
-    void onSave({
-      id: indicator?.id || previewState?.id || null,
-      name,
-      script,
-      params: editorParams,
-      description: indicator?.description || "",
-      language: selectedLanguage.id,
-      isPreset: indicator?.isPreset || false,
-    });
-  }, [
-    editorProfile,
-    editorParams,
-    librariesValid,
-    indicator,
-    name,
-    onSave,
-    previewState,
-    readOnly,
-    script,
-    selectedLanguage,
-    hostConfig.error,
-  ]);
+  };
 
   const handleLanguageChange = useCallback((event: ChangeEvent<HTMLSelectElement>) => {
     const nextLanguageId = event.target.value;
@@ -371,10 +336,10 @@ export default function IndicatorEditor({
             </Button>
           ) : (
             <>
-              <Button size="sm" className="indicator-editor-run" disabled={actionsDisabled} onClick={handlePreview}>
+              <Button size="sm" className="indicator-editor-run" disabled={actionsDisabled} onClick={() => submit(onPreview)}>
                 {previewState?.isComputing ? t("indicator.editor.computing") : t("indicator.editor.run")}
               </Button>
-              <Button size="sm" variant="primary" className="indicator-editor-save" disabled={actionsDisabled} onClick={handleSave}>
+              <Button size="sm" variant="primary" className="indicator-editor-save" disabled={actionsDisabled} onClick={() => submit(onSave)}>
                 {t("indicator.editor.save")}
               </Button>
             </>

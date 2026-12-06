@@ -1585,8 +1585,8 @@ test("fibonacci draft without explicit levels previews the default retracement g
   };
   const decorations = dynamicDecorationsForSavedDrawingDraft(
     fibonacci,
-    (point) => typeof point.time === "number"
-      ? { x: point.time, y: point.price }
+    (point, priceLevel) => typeof point.time === "number"
+      ? { x: point.time, y: point.price, ...(priceLevel ? { priceText: point.price.toFixed(2) } : {}) }
       : null,
   );
 

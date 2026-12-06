@@ -70,6 +70,8 @@ def require_safe_prices(store, connection, run_id, planned_prices):
     isolated = json.loads(account["isolated_margin_json"])
     legs, bounds, initial_prices = [], {}, {}
     for track in tracks:
+        if track["subscription_tier"] != "FULL":
+            continue
         position = track["position"]
         quantity = Decimal(position.get("quantity", "0"))
         initial_prices[track["track_id"]] = Decimal(position.get("mark_price") or "0")

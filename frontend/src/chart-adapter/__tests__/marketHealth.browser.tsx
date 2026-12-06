@@ -64,11 +64,11 @@ async function checkChartBatchReconnect(host: HTMLElement, api: KlineApi) {
   function Probe() {
     const interval = useRef(series.interval);
     useKlineStreamRuntime({
-      enabled: true, webSocketEnabled: true, symbol: series.symbol, exchange: series.exchange,
+      enabled: true, historyReady: true, webSocketEnabled: true, symbol: series.symbol, exchange: series.exchange,
       marketType: series.marketType, nativeIntervalValues: [series.interval], trackedIntervals: [series.interval],
       intervalRef: interval, seriesDataFeed: feed, commitPatchedChartData: noOp, patchCacheTick: noOp,
       getCacheRows: () => [], updateLastPrice: noOp, updateRealtimePrice: noOp,
-      handleBackfillCompleted: () => false, setWsStatus: noOp,
+      handleBackfillCompleted: () => false, setWsStatus: noOp, isRightTruncated: () => false,
     });
     return null;
   }

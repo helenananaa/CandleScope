@@ -105,9 +105,11 @@ test("a trimmed live script patch renders exactly like the full-history patch", 
 
   assert.deepEqual(trimmed, renderedAfter(fullHistoryPatch()));
   assert.deepEqual(trimmed.lines.map((line) => line.data.length), [7, 7]);
+  assert.deepEqual(trimmed.state.fills[0]?.colorData, records(fullHistoryPatch(), "legacyFills")[0]?.colorData);
   assert.equal(trimmed.state.drawings?.[0]?.times.length, 7);
   const cached = cachedAfter(patch);
   assert.deepEqual(cached?.lines.map((line) => line.data.length), [7, 7]);
+  assert.deepEqual(cached?.fills[0]?.colorData, trimmed.state.fills[0]?.colorData);
   assert.deepEqual(cached, cachedAfter(fullHistoryPatch()));
 });
 

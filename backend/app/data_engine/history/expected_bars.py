@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Iterable
 
-from app.data_engine.interval_policy import parse_interval_ms
+from app.data_engine.interval_policy import IntervalAlignment, IntervalSpec, parse_interval_ms
 from app.data_engine.history.calendar import (
     AlwaysOpenCalendar,
     TradingCalendar,
@@ -94,8 +94,32 @@ def follows(calendar: TradingCalendar, interval: str, previous_open_ms: int, ope
     any later session follows.
     """
     if getattr(calendar, "missing_sessions_are_suspensions", False):
-        return int(open_ms) > int(previous_open_ms) and calendar.is_session_open(int(open_ms))
+        return int(open_ms) > int(previous_open_ms) and calendar.is_session_open(int(open_ms), interval)
     return calendar.next_expected_open(int(previous_open_ms), interval) == int(open_ms)
+
+
+def session_buckets(calendar: TradingCalendar | None, interval: IntervalSpec | None) -> bool:
+    """Whether ``interval`` bars are weeks or months of trading days on ``calendar`` (ADR-DATA-002 D2i)."""
+    return bool(interval is not None and getattr(calendar, "missing_sessions_are_suspensions", False)
+                and interval.alignment in (IntervalAlignment.WEEKLY_MONDAY, IntervalAlignment.CALENDAR_MONTH))
+
+
+def session_bucket_within(calendar: TradingCalendar, interval: IntervalSpec, open_ms: int,
+                          start_ms: int, end_ms: int, first_data_ms: int) -> bool:
+    """Whether a week or month of trading days lies whole in a range that takes only whole bars.
+
+    Its label opens on the Monday or the 1st and closes on the Sunday or the month end, so the
+    sessions it can hold decide instead: from the data's first day on, the first must open at or
+    after ``start_ms`` and the last close by ``end_ms``, as a daily bar would have to.
+    """
+    try:
+        low, high = max(int(open_ms), int(first_data_ms)), interval.next_ms(int(open_ms)) - 1
+        first = calendar.first_expected_open(low, high, "1d")
+        last = calendar.last_expected_open(low, high, "1d")
+    except ValueError:  # the bucket runs past the known schedule
+        return False
+    return (first is not None and last is not None and first >= int(start_ms)
+            and calendar.bucket_end_ms(last, "1d") - 1 <= int(end_ms))
 
 
 def opens_follow(calendar: TradingCalendar, interval: str, opens: Iterable[int]) -> bool:

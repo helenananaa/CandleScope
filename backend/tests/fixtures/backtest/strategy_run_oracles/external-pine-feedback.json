@@ -3,7 +3,7 @@
   "digests": {
     "account": "sha256:153ad14b57a2222ffa53e93dc1bc213fe04fe1663cbe0bb05e4c35cecfc396a1",
     "closed_trades": "sha256:6d5c0fd1b0e1554a9775dabc8f6a75746dcc60e4189331d8cb4081873a5eab01",
-    "equity": "sha256:8f9e001fab0af7b68f34308a71c9f1081a9d2b9e8c2117618ddf1e32c24e8def",
+    "equity": "sha256:47c4a61a526d675af46e4b57cff5214cef2222512db702ab2965e0bbb7b9afde",
     "fills": "sha256:422f710d79e292645faec55a0f26a1cbde9d3d9386fc8f334c4482fb9e8fdb3c",
     "orders": "sha256:11b6106d6a3b826c3eb7038527807876f6d5cb0209a7098796c8b347bec0185d",
     "plots": "sha256:182650198d1cf8e7dfb86b06ba8832635af47404769ff0ee501fcdba8f493188"

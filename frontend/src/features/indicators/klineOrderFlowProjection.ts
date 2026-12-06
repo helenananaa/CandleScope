@@ -4,6 +4,7 @@ import type {
   IndicatorSubPane,
 } from "./indicatorPaneProjection.js";
 import type { IndicatorValuePoint } from "./indicatorTypes.js";
+import type { SeriesWindowView } from "../market-data/window/seriesWindowView.js";
 import type { KlineBar } from "../market-data/marketDataTypes.js";
 import { createIntervalTimeline, type IntervalTimeline } from "../../utils/intervalTimeline.js";
 
@@ -31,6 +32,7 @@ export interface KlineOrderFlowProjectionInput {
   interval?: unknown;
   intervalSeconds: number | null;
   structureRevision?: number;
+  seriesStore?: SeriesWindowView;
 }
 
 function finite(value: unknown): number | null {
@@ -299,19 +301,22 @@ export function createKlineOrderFlowProjectionMemo(): {
 } {
   let state: ProjectionState | null = null;
   let output: readonly IndicatorSubPane[] = Object.freeze([]);
+  let previousStore: SeriesWindowView | undefined;
   let previousStructureRevision = -1;
   let previousTimelineInterval = "";
   return {
-    project({ bars, enabled, forceFull, interval, intervalSeconds, structureRevision = 0 }) {
+    project({ bars, enabled, forceFull, interval, intervalSeconds, seriesStore, structureRevision = 0 }) {
       if (!enabled) {
         state = null;
+        previousStore = undefined;
         output = Object.freeze([]);
         return output;
       }
       const timeline = projectionTimeline(interval, intervalSeconds);
       const timelineInterval = timeline?.interval ?? "";
-      const structureChanged = structureRevision !== previousStructureRevision
+      const structureChanged = seriesStore !== previousStore || structureRevision !== previousStructureRevision
         || timelineInterval !== previousTimelineInterval;
+      previousStore = seriesStore;
       previousStructureRevision = structureRevision;
       previousTimelineInterval = timelineInterval;
       const next = !forceFull && !structureChanged && state

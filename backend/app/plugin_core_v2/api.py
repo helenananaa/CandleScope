@@ -115,6 +115,18 @@ def _legacy_package_update() -> HTTPException:
     )
 
 
+async def _activation_changed(
+    platform: CorePluginPlatform, plugin_id: str, before: Any
+) -> bool:
+    try:
+        after = await asyncio.to_thread(
+            platform.installer.capture_activation_state, plugin_id
+        )
+    except Exception:
+        return True  # cannot tell: match the runtime to whatever is stored
+    return after.activation != before.activation
+
+
 async def _guarded_legacy_platform(request: Request) -> CorePluginPlatform:
     platform = await _guarded_platform(request)
     if not platform.allow_legacy_execution:
@@ -1654,21 +1666,52 @@ def create_core_plugin_router() -> APIRouter:
     @router.post("/manage/{plugin_id}/uninstall")
     async def uninstall(plugin_id: str, request: Request) -> dict[str, Any]:
         platform = await _guarded_legacy_platform(request)
-        try:
-            async with platform.marketplace.cutover_lock:
+        action = request.state.plugin_user_action
+        lock = platform.marketplace.cutover_lock
+        await lock.acquire()
+
+        async def run() -> Any:
+            try:
                 await asyncio.to_thread(platform.assert_legacy_mutable, plugin_id)
-                action = request.state.plugin_user_action
                 await platform.revoke_live_authority(
                     scope_type="plugin",
                     subject=plugin_id,
                     reason="plugin-uninstall",
                     trace_id=f"management-{action}",
                 )
-                result = await asyncio.to_thread(
-                    platform.installer.uninstall, plugin_id
+                before = await asyncio.to_thread(
+                    platform.installer.capture_activation_state, plugin_id
                 )
+                # Uninstalling revokes secrets.use: close the provider streams
+                # first, while their closes may still use the plugin's keys.
+                removed = await platform.remove_providers(
+                    plugin_id, reason="plugin-uninstall"
+                )
+                try:
+                    result = await asyncio.to_thread(
+                        platform.installer.uninstall, plugin_id
+                    )
+                except BaseException:
+                    # Reconciling restarts the plugin, as enabling does: only
+                    # to put back its providers, or when the failed uninstall
+                    # still changed (or hid) what is stored.
+                    if removed or await _activation_changed(
+                        platform, plugin_id, before
+                    ):
+                        await platform.reconcile_plugin(plugin_id)
+                    raise
                 await platform.reconcile_plugin(plugin_id)
-                return {"stateChange": result.to_wire()}
+                return result
+            finally:
+                lock.release()
+
+        # Once it has the lock, the uninstall runs to the end even if the
+        # request goes away, so the runtime never disagrees with the installer.
+        job = asyncio.ensure_future(run())
+        job.add_done_callback(lambda done: done.cancelled() or done.exception())
+        try:
+            result = await asyncio.shield(job)
+            return {"stateChange": result.to_wire()}
         except Exception as exc:
             _raise_api_error(exc)
 

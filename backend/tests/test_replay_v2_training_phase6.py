@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import replace
-from decimal import Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from pathlib import Path
 
 import pytest
@@ -21,6 +21,7 @@ from app.replay.broker.models import (
     OrderStatus,
     OrderType,
     WarningCode,
+    decimal_to_string,
 )
 from app.replay.service import ReplayService
 from app.replay.sources.trade_reader import ReplayTrade
@@ -32,6 +33,7 @@ from app.replay.training.account import (
     ledger_chain_hash,
     round_to_step,
 )
+from app.replay.training import order_rules
 from app.replay.training.errors import TrainingRunError
 from app.replay.training.models import (
     POLICY_MUTATION_VALUES,
@@ -57,6 +59,7 @@ from tests.test_replay_v2_training_phase5 import (
     _acquire,
     _add_track,
     _command,
+    _cursor,
     _request,
     _service,
 )
@@ -148,6 +151,596 @@ async def _send(
         run_id,
         _command(run_id, command_id, command_type, session, payload),
     )
+
+
+async def test_one_way_order_leverage_follows_a_lowered_leverage_cap(
+    tmp_path: Path,
+) -> None:
+    """After change_leverage_cap, ONE_WAY orders must match the new cap.
+
+    The account projection books ONE_WAY positions at the latest leverage
+    policy, not at the creation-time adapter config.
+    """
+
+    service = await _service(tmp_path / "one-way-lowered-cap.db")
+    try:
+        created = await service.training.create_run(  # type: ignore[union-attr]
+            _sandbox_request(await _request(service))
+        )
+        run_id = str(created["run"]["run_id"])
+        session_id = str(created["run"]["adapter_session_id"])
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="lower-cap",
+            command_type=ReplayV2CommandType.CHANGE_LEVERAGE_CAP,
+            payload={"max_leverage": "2", "reason": "practise at 2x"},
+        )
+        order = {
+            "client_order_id": "cap-order",
+            "side": "BUY",
+            "order_type": "MARKET",
+            "quantity": "1",
+            "reduce_only": False,
+            "limit_price": None,
+            "stop_price": None,
+        }
+
+        with pytest.raises(TrainingRunError) as refused:
+            await _send(
+                service,
+                run_id=run_id,
+                session_id=session_id,
+                command_id="creation-cap-order",
+                command_type=ReplayV2CommandType.PLACE_ORDER,
+                payload={**order, "client_order_id": "creation-cap", "leverage": "3"},
+            )
+        assert refused.value.code == "ORDER_REJECTED"
+        assert refused.value.details["run_leverage"] == "2"
+
+        # An omitted leverage is filled in, so capacity and reservation use 2x too.
+        session = await service.get_session(session_id)
+        preview = await service.training.preview_order(  # type: ignore[union-attr]
+            run_id,
+            expected_revision=_cursor(session).revision,
+            expected_cursor=_cursor(session),
+            position_intent="OPEN",
+            order={**order, "client_order_id": "omitted-preview"},
+        )
+        assert preview["order"]["leverage"] == "2"
+        fill_price = Decimal(str(preview["estimated_fill_price"]))
+        assert Decimal(str(preview["reserved_margin"])) >= fill_price / 2
+        capacity = await service.training.order_capacity(  # type: ignore[union-attr]
+            run_id,
+            expected_revision=_cursor(session).revision,
+            expected_cursor=_cursor(session),
+            position_intent="OPEN",
+            context={
+                key: order[key]
+                for key in ("side", "order_type", "reduce_only", "limit_price", "stop_price")
+            },
+        )
+        assert capacity["context"]["leverage"] == "2"
+        assert Decimal(str(capacity["max_quantity"])) * fill_price <= Decimal("10000") * 2
+
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="open-omitted",
+            command_type=ReplayV2CommandType.PLACE_ORDER,
+            payload={**order, "client_order_id": "open-omitted"},
+        )
+        for command_id in ("add-at-cap", "add-again-at-cap"):
+            await _send(
+                service,
+                run_id=run_id,
+                session_id=session_id,
+                command_id=command_id,
+                command_type=ReplayV2CommandType.PLACE_ORDER,
+                payload={**order, "client_order_id": command_id, "leverage": "2"},
+            )
+        projection = await service.training.get_market_tracks(run_id)  # type: ignore[union-attr]
+        portfolio = projection["portfolio"]
+        selected = projection["viewer_state"]["selected_track_id"]
+        position = next(
+            item for item in portfolio["positions"] if item["track_id"] == selected
+        )
+        assert portfolio["leverage_cap"] == "2"
+        assert position["position"]["quantity"] == "3"
+        assert position["leverage"] == "2"
+        notional = Decimal(str(position["position"]["notional"]))
+        assert Decimal(str(position["initial_margin"])) == notional / 2
+
+        # A resting ONE_WAY order keeps no leverage of its own; replacing it
+        # must still reserve at the run leverage, not at the creation cap.
+        mark = Decimal(str(position["position"]["mark_price"]))
+        limit_price = format((mark - 10).quantize(Decimal("1")), "f")
+        resting = {
+            **order,
+            "client_order_id": "resting",
+            "order_type": "LIMIT",
+            "limit_price": limit_price,
+        }
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="resting",
+            command_type=ReplayV2CommandType.PLACE_ORDER,
+            payload=resting,
+        )
+
+        def open_order(tracks: dict[str, object]) -> dict[str, object]:
+            return next(
+                item
+                for item in tracks["portfolio"]["orders"]  # type: ignore[index]
+                if item["status"] in {"OPEN", "PARTIALLY_FILLED"}
+            )
+
+        placed = open_order(await service.training.get_market_tracks(run_id))  # type: ignore[union-attr]
+        at_run_leverage = Decimal(str(placed["reserved_margin"]))
+        assert at_run_leverage >= Decimal(limit_price) / 2
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="replace-resting",
+            command_type=ReplayV2CommandType.REPLACE_ORDER,
+            payload={
+                "order_id": placed["order_id"],
+                "client_order_id": "resting-replaced",
+                "quantity": "1",
+                "limit_price": limit_price,
+                "stop_price": None,
+            },
+        )
+        replaced = open_order(await service.training.get_market_tracks(run_id))  # type: ignore[union-attr]
+        assert Decimal(str(replaced["reserved_margin"])) == at_run_leverage
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+async def test_leverage_cap_stays_between_1x_and_the_creation_leverage(
+    tmp_path: Path,
+) -> None:
+    service = await _service(tmp_path / "raised-cap.db")
+    try:
+        created = await service.training.create_run(  # type: ignore[union-attr]
+            _sandbox_request(await _request(service))
+        )
+        run_id = str(created["run"]["run_id"])
+        session_id = str(created["run"]["adapter_session_id"])
+        for command_id, cap in (("raise-cap", "5"), ("below-one", "0.5")):
+            with pytest.raises(TrainingRunError) as refused:
+                await _send(
+                    service,
+                    run_id=run_id,
+                    session_id=session_id,
+                    command_id=command_id,
+                    command_type=ReplayV2CommandType.CHANGE_LEVERAGE_CAP,
+                    payload={"max_leverage": cap, "reason": "outside the run's range"},
+                )
+            assert refused.value.code == "REPLAY_CONTROL_INVALID"
+            assert refused.value.details["creation_leverage"] == "3"
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="restore-cap",
+            command_type=ReplayV2CommandType.CHANGE_LEVERAGE_CAP,
+            payload={"max_leverage": "3", "reason": "back to the creation cap"},
+        )
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+async def test_one_way_reversal_releases_the_margin_booked_at_a_lowered_cap(
+    tmp_path: Path,
+) -> None:
+    """A reversal is credited with the margin the account books for the closed
+    position. At a lowered cap that is more than the broker's creation-cap margin."""
+
+    service = await _service(tmp_path / "one-way-reverse-lowered-cap.db")
+    try:
+        created = await service.training.create_run(  # type: ignore[union-attr]
+            _sandbox_request(await _request(service))
+        )
+        run_id = str(created["run"]["run_id"])
+        session_id = str(created["run"]["adapter_session_id"])
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="lower-cap",
+            command_type=ReplayV2CommandType.CHANGE_LEVERAGE_CAP,
+            payload={"max_leverage": "2", "reason": "practise at 2x"},
+        )
+        session = await service.get_session(session_id)
+        capacity = await service.training.order_capacity(  # type: ignore[union-attr]
+            run_id,
+            expected_revision=_cursor(session).revision,
+            expected_cursor=_cursor(session),
+            position_intent="OPEN",
+            context={
+                "side": "BUY",
+                "order_type": "MARKET",
+                "reduce_only": False,
+                "limit_price": None,
+                "stop_price": None,
+            },
+        )
+        projection = await service.training.get_market_tracks(run_id)  # type: ignore[union-attr]
+        selected = projection["viewer_state"]["selected_track_id"]
+        rule = next(
+            item["rule"]
+            for item in projection["portfolio"]["instrument_rules"]
+            if item["track_id"] == selected
+        )
+        step = Decimal(str(rule["quantity_step"]))
+        quantity = (
+            Decimal(str(capacity["max_quantity"])) * Decimal("0.9") / step
+        ).to_integral_value(ROUND_FLOOR) * step
+        size = decimal_to_string(quantity, field_name="quantity")
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="open",
+            command_type=ReplayV2CommandType.PLACE_ORDER,
+            payload={
+                "client_order_id": "open",
+                "side": "BUY",
+                "order_type": "MARKET",
+                "quantity": size,
+                "reduce_only": False,
+                "limit_price": None,
+                "stop_price": None,
+            },
+        )
+        portfolio = (await service.training.get_market_tracks(run_id))["portfolio"]  # type: ignore[union-attr]
+        position = next(
+            item for item in portfolio["positions"] if item["track_id"] == selected
+        )
+        notional = Decimal(str(position["position"]["notional"]))
+        assert Decimal(str(position["initial_margin"])) == notional / 2
+        # Credited only the creation-cap margin, the reversal would not fit.
+        available = Decimal(str(portfolio["available_equity"]))
+        assert available + notional / 3 < notional / 2
+
+        reversed_result = await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="reverse",
+            command_type=ReplayV2CommandType.EXECUTE_POSITION_INTENT,
+            payload={"intent": "REVERSE", "side": "SELL", "quantity": size},
+        )
+        assert reversed_result["data"]["position"]["quantity"] == f"-{size}"
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+async def test_leverage_cap_change_waits_for_resting_one_way_openings(
+    tmp_path: Path,
+) -> None:
+    """A resting opening reserved margin at the current run leverage, so a cap
+    change that would book its fill at another leverage is refused."""
+
+    service = await _service(tmp_path / "one-way-cap-resting.db")
+    try:
+        created = await service.training.create_run(  # type: ignore[union-attr]
+            _sandbox_request(await _request(service))
+        )
+        run_id = str(created["run"]["run_id"])
+        session_id = str(created["run"]["adapter_session_id"])
+        order = {
+            "client_order_id": "probe",
+            "side": "BUY",
+            "order_type": "MARKET",
+            "quantity": "1",
+            "reduce_only": False,
+            "limit_price": None,
+            "stop_price": None,
+        }
+        session = await service.get_session(session_id)
+        preview = await service.training.preview_order(  # type: ignore[union-attr]
+            run_id,
+            expected_revision=_cursor(session).revision,
+            expected_cursor=_cursor(session),
+            position_intent="OPEN",
+            order=order,
+        )
+        price = Decimal(str(preview["estimated_fill_price"]))
+        limit_price = format((price - 10).quantize(Decimal("1")), "f")
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="resting",
+            command_type=ReplayV2CommandType.PLACE_ORDER,
+            payload={
+                **order,
+                "client_order_id": "resting",
+                "order_type": "LIMIT",
+                "limit_price": limit_price,
+            },
+        )
+        portfolio = (await service.training.get_market_tracks(run_id))["portfolio"]  # type: ignore[union-attr]
+        resting_id = next(
+            item["order_id"]
+            for item in portfolio["orders"]
+            if item["status"] in {"OPEN", "PARTIALLY_FILLED"}
+        )
+        # The same cap leaves the order's booking unchanged.
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="same-cap",
+            command_type=ReplayV2CommandType.CHANGE_LEVERAGE_CAP,
+            payload={"max_leverage": "3", "reason": "unchanged"},
+        )
+        with pytest.raises(TrainingRunError) as refused:
+            await _send(
+                service,
+                run_id=run_id,
+                session_id=session_id,
+                command_id="lower-cap",
+                command_type=ReplayV2CommandType.CHANGE_LEVERAGE_CAP,
+                payload={"max_leverage": "2", "reason": "practise at 2x"},
+            )
+        assert refused.value.code == "REPLAY_CONTROL_INVALID"
+        assert refused.value.details["order_ids"] == [resting_id]
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="cancel",
+            command_type=ReplayV2CommandType.CANCEL_ORDER,
+            payload={"order_id": resting_id},
+        )
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="lower-cap-after-cancel",
+            command_type=ReplayV2CommandType.CHANGE_LEVERAGE_CAP,
+            payload={"max_leverage": "2", "reason": "practise at 2x"},
+        )
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+async def test_a_run_with_an_older_sub_1x_cap_can_still_change_it(
+    tmp_path: Path,
+) -> None:
+    """Older versions accepted caps below 1x. With an open position the account
+    cannot be valued at such a cap, and a corrective cap change must not need it."""
+
+    database = tmp_path / "sub-one-cap.db"
+    service = await _service(database)
+    try:
+        created = await service.training.create_run(  # type: ignore[union-attr]
+            _sandbox_request(await _request(service))
+        )
+        run_id = str(created["run"]["run_id"])
+        session_id = str(created["run"]["adapter_session_id"])
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="open",
+            command_type=ReplayV2CommandType.PLACE_ORDER,
+            payload={
+                "client_order_id": "open",
+                "side": "BUY",
+                "order_type": "MARKET",
+                "quantity": "1",
+                "reduce_only": False,
+                "limit_price": None,
+                "stop_price": None,
+            },
+        )
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="old-cap",
+            command_type=ReplayV2CommandType.CHANGE_LEVERAGE_CAP,
+            payload={"max_leverage": "2", "reason": "stored as 0.5 by an older version"},
+        )
+        # Resting orders do not block the repair: a protective order, and an
+        # opening that cannot be canceled while the account cannot be valued.
+        held = (await service.training.get_market_tracks(run_id))["portfolio"]  # type: ignore[union-attr]
+        mark = Decimal(str(held["positions"][0]["position"]["mark_price"]))
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="resting-add",
+            command_type=ReplayV2CommandType.PLACE_ORDER,
+            payload={
+                "client_order_id": "resting-add",
+                "side": "BUY",
+                "order_type": "LIMIT",
+                "quantity": "1",
+                "reduce_only": False,
+                "limit_price": format((mark - 10).quantize(Decimal("1")), "f"),
+                "stop_price": None,
+            },
+        )
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="take-profit",
+            command_type=ReplayV2CommandType.PLACE_ORDER,
+            payload={
+                "client_order_id": "take-profit",
+                "side": "SELL",
+                "order_type": "LIMIT",
+                "quantity": "1",
+                "reduce_only": True,
+                "limit_price": format((mark + 10).quantize(Decimal("1")), "f"),
+                "stop_price": None,
+            },
+        )
+        with sqlite3.connect(database) as connection:
+            connection.execute(
+                """
+                UPDATE replay_training_leverage_policy SET max_leverage = '0.5'
+                WHERE run_id = ? AND command_id = ?
+                """,
+                (run_id, "old-cap"),
+            )
+        with pytest.raises(TrainingRunError):
+            await service.training.get_market_tracks(run_id)  # type: ignore[union-attr]
+
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="repair-cap",
+            command_type=ReplayV2CommandType.CHANGE_LEVERAGE_CAP,
+            payload={"max_leverage": "2", "reason": "back to a valid cap"},
+        )
+        portfolio = (await service.training.get_market_tracks(run_id))["portfolio"]  # type: ignore[union-attr]
+        assert portfolio["leverage_cap"] == "2"
+        assert [item["leverage"] for item in portfolio["positions"]] == ["2"]
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+async def test_isolated_one_way_capacity_uses_the_margin_booked_at_a_lowered_cap(
+    tmp_path: Path,
+) -> None:
+    """The isolated allocation's free margin counts the position at its booked
+    margin, which is larger at a lowered cap than the broker's creation-cap margin."""
+
+    service = await _service(tmp_path / "isolated-lowered-cap.db")
+    try:
+        created = await service.training.create_run(  # type: ignore[union-attr]
+            _sandbox_request(await _request(service), margin_mode="ISOLATED")
+        )
+        run_id = str(created["run"]["run_id"])
+        session_id = str(created["run"]["adapter_session_id"])
+        await _acquire(
+            service,
+            run_id=run_id,
+            selected_session_id=session_id,
+            command_id="isolated-cap-acquire",
+        )
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="lower-cap",
+            command_type=ReplayV2CommandType.CHANGE_LEVERAGE_CAP,
+            payload={"max_leverage": "2", "reason": "practise at 2x"},
+        )
+        order = {
+            "client_order_id": "probe",
+            "side": "BUY",
+            "order_type": "MARKET",
+            "quantity": "1",
+            "reduce_only": False,
+            "limit_price": None,
+            "stop_price": None,
+        }
+        tracks = (await service.training.get_market_tracks(run_id))["tracks"]  # type: ignore[union-attr]
+        price = Decimal(str(tracks[0]["public_price"]))
+        allocation = price.quantize(Decimal("1"), rounding=ROUND_CEILING)
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="allocate",
+            command_type=ReplayV2CommandType.ALLOCATE_ISOLATED_MARGIN,
+            payload={
+                "track_id": "track-1",
+                "position_side": None,
+                "amount": decimal_to_string(allocation, field_name="amount"),
+            },
+        )
+        await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="open",
+            command_type=ReplayV2CommandType.PLACE_ORDER,
+            payload={**order, "client_order_id": "open"},
+        )
+        portfolio = (await service.training.get_market_tracks(run_id))["portfolio"]  # type: ignore[union-attr]
+        position = portfolio["positions"][0]
+        booked_free = allocation - Decimal(str(position["initial_margin"]))
+        notional = Decimal(str(position["position"]["notional"]))
+        # The broker holds a third of the notional, the account books half.
+        assert booked_free < allocation - notional / 3
+
+        session = await service.get_session(session_id)
+        capacity = await service.training.order_capacity(  # type: ignore[union-attr]
+            run_id,
+            expected_revision=_cursor(session).revision,
+            expected_cursor=_cursor(session),
+            position_intent="OPEN",
+            context={
+                key: order[key]
+                for key in ("side", "order_type", "reduce_only", "limit_price", "stop_price")
+            },
+        )
+        assert Decimal(str(capacity["max_quantity"])) * price <= booked_free * 2
+
+        # 1.2 more needs 0.6 of the price: above the booked free margin, below
+        # what the broker's margin would leave.
+        with pytest.raises(TrainingRunError) as refused:
+            await _send(
+                service,
+                run_id=run_id,
+                session_id=session_id,
+                command_id="add",
+                command_type=ReplayV2CommandType.PLACE_ORDER,
+                payload={**order, "client_order_id": "add", "quantity": "1.2"},
+            )
+        assert refused.value.code == "RUN_ACCOUNT_MARGIN_EXCEEDED"
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+def test_one_way_openings_wait_while_an_older_cap_books_above_the_creation_leverage() -> None:
+    """Runs that raised the cap before it was bounded book above what the broker
+    reserves; their openings are refused until the cap is lowered."""
+
+    binding = {"position_mode": "ONE_WAY", "adapter_config": {"max_leverage": "3"}}
+    order = {"side": "BUY", "quantity": "1", "reduce_only": False}
+
+    def portfolio(rule_max: str) -> dict[str, object]:
+        return {
+            "leverage_cap": "5",
+            "instrument_rules": [{"track_id": "t1", "rule": {"max_leverage": rule_max}}],
+        }
+
+    with pytest.raises(TrainingRunError) as refused:
+        order_rules.one_way_order_payload(
+            payload=order, binding=binding, portfolio=portfolio("5"), track_id="t1"
+        )
+    assert refused.value.code == "ORDER_REJECTED"
+    assert refused.value.details == {
+        "position_mode": "ONE_WAY",
+        "booked_leverage": "5",
+        "creation_leverage": "3",
+    }
+    # A rule at or below the creation leverage books there, so openings go on.
+    accepted = order_rules.one_way_order_payload(
+        payload=order, binding=binding, portfolio=portfolio("3"), track_id="t1"
+    )
+    assert accepted["leverage"] == "3"
+    # Closing orders never depend on the cap.
+    closing = {**order, "reduce_only": True}
+    assert order_rules.one_way_order_payload(
+        payload=closing, binding=binding, portfolio=portfolio("5"), track_id="t1"
+    ) == closing
 
 
 def test_decimal_rule_fee_and_contract_rounding_golden() -> None:
@@ -906,6 +1499,105 @@ async def _risk_service(
     await service.start()
     assert service.training is not None
     return service
+
+
+@pytest.mark.parametrize(
+    ("secondary_side", "crash_price", "breached"),
+    [("BUY", "23", False), ("SELL", "53", True)],
+    ids=("warm-profit", "warm-loss"),
+)
+async def test_cross_liquidation_counts_closed_warm_track_cash(
+    tmp_path, monkeypatch, secondary_side, crash_price, breached
+) -> None:
+    from app.replay.training.persistence.liquidation import liquidation_risk_state
+    from app.replay.training.tape_phases import TapeRiskBoundary, require_safe_prices
+
+    prices = ["100", "101", "102", "103", "104", "125", crash_price] + [crash_price] * 13
+    service = await _risk_service(
+        tmp_path / "warm-cash.db", symbols=("BTCUSDT", "ETHUSDT"), bar_prices=prices,
+    )
+    try:
+        created = await service.training.create_run(
+            _sandbox_request(await _request(service), initial_equity="100")
+        )
+        run = created["run"]["run_id"]
+        primary = session = created["run"]["adapter_session_id"]
+
+        async def send(cid, kind, payload):
+            return await _send(
+                service, run_id=run, session_id=session, command_id=cid,
+                command_type=kind, payload=payload,
+            )
+
+        await _acquire(service, run_id=run, selected_session_id=primary, command_id="acquire")
+        await _add_track(service, run_id=run, selected_session_id=primary,
+                         symbol="ETHUSDT", tier="WARM", command_id="add-eth")
+        selected = await send(
+            "select-eth", ReplayV2CommandType.SELECT_TRACK,
+            {"track_id": "track-2", "expected_viewer_revision": 0},
+        )
+        session = selected["session_id"]
+        await send(
+            "open-eth", ReplayV2CommandType.EXECUTE_POSITION_INTENT,
+            {"intent": "OPEN", "side": secondary_side, "quantity": "2", "leverage": "3"},
+        )
+        await send("move-eth", ReplayV2CommandType.STEP_BASE, {"count": 2})
+        await send("close-eth", ReplayV2CommandType.CLOSE_POSITION, {"quantity": None})
+        await send(
+            "select-btc", ReplayV2CommandType.SELECT_TRACK,
+            {"track_id": "track-1", "expected_viewer_revision": 1},
+        )
+        session = primary
+        await send(
+            "open-btc", ReplayV2CommandType.EXECUTE_POSITION_INTENT,
+            {"intent": "OPEN", "side": "BUY", "quantity": "1", "leverage": "3"},
+        )
+        projection = await service.training.get_market_tracks(run)
+        assert projection["tracks"][1]["subscription_tier"] == "WARM"
+
+        def envelope(connection):
+            try:
+                require_safe_prices(
+                    service.training.store, connection, run,
+                    {"track-1": [str(Decimal(crash_price) + Decimal("0.5"))]},
+                )
+            except TapeRiskBoundary:
+                return False
+            return True
+
+        fast_safe = await service.store.run_extension_read(envelope)
+        assert fast_safe is not breached
+
+        async def defer(*args, **kwargs):
+            pass
+
+        with monkeypatch.context() as deferred:
+            deferred.setattr(service.training._ordered_playback, "_reconcile_liquidations", defer)
+            await send("drop-btc", ReplayV2CommandType.STEP_BASE, {"count": 1})
+        portfolio = (await service.training.get_market_tracks(run))["portfolio"]
+        cases = await service.training.store.pending_liquidations(run)
+        assert bool(cases) is not fast_safe
+        equity = await service.store.run_extension_read(
+            lambda c: c.execute(
+                "SELECT current_equity FROM replay_training_run WHERE run_id=?", (run,)
+            ).fetchone()[0]
+        )
+        assert equity == portfolio["equity"]
+        risk = await service.store.run_extension_read(
+            lambda c: liquidation_risk_state(c, run_id=run)
+        )
+        assert risk["equity"] == Decimal(equity)
+        assert risk["breached"] is breached
+        if breached:
+            assert cases[0]["account_equity_before"] == equity
+            await service.training._ordered_playback._reconcile_liquidations(
+                run_id=run, client_instance_id="phase5-browser", command_id="settle-drop",
+            )
+            final = (await service.training.get_market_tracks(run))["portfolio"]
+            assert final["liquidations"][0]["state"] == "COMPLETED"
+            assert final["positions"] == []
+    finally:
+        await service.shutdown(step_timeout=1.0)
 
 
 async def test_simulated_liquidation_closes_normally_and_stays_distinct(

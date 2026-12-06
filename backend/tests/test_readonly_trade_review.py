@@ -4,10 +4,11 @@ from decimal import Decimal
 
 import pytest
 
+from app.readonly_accounts.normalization import bill
 from app.readonly_accounts.repository import AccountRepository
 from app.readonly_accounts.review import ReadOnlyReview
 from app.trading_accounts.models import TradingAccountError
-from tests.test_readonly_reconciliation import fixture, history, NOW
+from tests.test_readonly_reconciliation import fixture, history, report, NOW
 
 
 def review_fixture(tmp_path, monkeypatch, data=None):
@@ -57,6 +58,45 @@ def test_verified_trade_identity_facts_journal_and_restart(tmp_path, monkeypatch
     assert detail['metrics']['netR'] is None
     assert detail['netPnl'] == trade['netPnl']
     reopened.store.close()
+
+
+def test_review_verifies_trade_with_funding_beyond_display_limit(tmp_path, monkeypatch):
+    data = fixture()
+    matched = data['facts'].pop()
+    for i in range(4, 505):
+        raw = dict(matched['raw'], billId=str(i), instId='ETH-USDT-SWAP')
+        data['facts'].append({'kind': 'bills', 'key': str(i), 'value': bill(raw), 'raw': raw})
+    data['facts'].append(matched)
+    display = report(data)
+    assert display['truncated'] and len(display['funding']) == 500
+    assert display['counts']['funding'] == 502
+    review, _ = review_fixture(tmp_path, monkeypatch, data)
+    listing = review.refresh()
+    assert listing['stats']['count'] == 1 and not listing['truncated']
+    source = listing['trades'][0]['readonlySource']
+    assert source['current']
+    assert [row['billId'] for row in source['fundingEvents']] == ['3']
+    review.store.close()
+
+
+def test_review_verifies_cycle_beyond_position_display_limit(tmp_path, monkeypatch):
+    data = fixture()
+    matched = history(data)[0]
+    history(data)[:0] = [
+        dict(matched, posId=str(i), cTime=str(int(matched['cTime']) - 200_000),
+             uTime=str(int(matched['cTime']) - 100_000))
+        for i in range(101, 601)
+    ]
+    display = report(data)
+    assert display['truncated'] and len(display['positions']) == 500
+    assert display['counts']['matchedPositions'] == 1
+    review, _ = review_fixture(tmp_path, monkeypatch, data)
+    listing = review.refresh()
+    assert listing['stats']['count'] == 1 and not listing['truncated']
+    assert len(listing['excluded']) == 500
+    source = listing['trades'][0]['readonlySource']
+    assert source['current'] and source['positionId'] == '100'
+    review.store.close()
 
 
 @pytest.mark.parametrize('change', ['inverse', 'missing_open', 'fee_mismatch', 'stale', 'ambiguous'])
@@ -159,7 +199,6 @@ def test_guarded_http_review_lifecycle_and_legacy_notes(tmp_path, monkeypatch):
 
 
 def test_cached_review_survives_record_limit_and_source_reversion(tmp_path, monkeypatch):
-    from app.readonly_accounts.normalization import AccountDataError
     review, data = review_fixture(tmp_path, monkeypatch)
     original_data = copy.deepcopy(data)
     old = review.refresh()['trades'][0]
@@ -175,10 +214,15 @@ def test_cached_review_survives_record_limit_and_source_reversion(tmp_path, monk
     assert restored['readonlySource']['current']
     assert len(review.store.all('SELECT * FROM review_version')) == 2
     assert review.trade_detail(old['accountId'], old['id'])['netPnl'] == old['netPnl']
-    monkeypatch.setattr(review.repository, 'reconciliation_inputs', lambda: (_ for _ in ()).throw(AccountDataError('RECONCILIATION_RECORD_LIMIT')))
+    monkeypatch.delattr(review.repository, 'reconciliation_inputs')
+    with review.repository.transaction() as db:
+        db.execute("""WITH RECURSIVE ids(i) AS (
+            VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<20001
+        ) INSERT INTO fact SELECT 'bills',i,0,'{}','fixture' FROM ids""")
     cached = review.refresh()
     assert cached['stats']['cachedCount'] == 1
     assert cached['readError'] == 'RECONCILIATION_RECORD_LIMIT'
+    assert cached['truncated'] and not cached['current']
     assert not cached['trades'][0]['readonlySource']['current']
     review.store.close()
 

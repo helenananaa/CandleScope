@@ -4,7 +4,7 @@ from decimal import Decimal as D
 
 import pytest
 from tests.test_native_backtests import runtime, terminal, pytestmark
-from tests.test_external_strategy_v2 import source, tape
+from tests.test_external_strategy_v2 import execute, source, tape
 
 
 def spot_payload(host, payload):
@@ -73,3 +73,20 @@ def test_spot_fill_callback_does_not_report_asset_purchase_as_realized_loss(runt
     assert passes[0]['account']['equity'] == 9999.996
     assert D(result['position']['quote_balance']) == D('10003.9916')
     assert D(result['position']['position_qty']) == 0
+
+
+@pytest.mark.parametrize(("stop", "target", "exit_price"), [(8, 30, 5), (8, 18, 18)])
+def test_pine_tape_spot_bracket_submitted_with_entry(runtime, qualified_pine, stop, target, exit_price):
+    from app.backtest.native import resolve_plugin
+
+    host, payload = runtime
+    host.native.resolver = resolve_plugin
+    report = execute(host, spot_payload(host, payload), "pine", f'''
+if bar_index == 0
+    strategy.entry("L", strategy.long, qty=2)
+    strategy.exit("X", "L", stop={stop}, limit={target})
+''', execution_fidelity="TRADE_TAPE", execution_data=tape())
+    assert not report["diagnostics"]
+    assert [(fill["side"], D(fill["qty"]), D(fill["price"])) for fill in report["trades"]] == [
+        ("BUY", D(2), D(10)), ("SELL", D(2), D(exit_price)),
+    ]

@@ -266,8 +266,8 @@ class TradeFlowBucket:
     taker_sell_quote: float
     volume_delta_base: float
     volume_delta_quote: float
-    buy_agg_trade_count: int
-    sell_agg_trade_count: int
+    buy_agg_trade_count: int | None
+    sell_agg_trade_count: int | None
     agg_trade_count: int
     buy_trade_count: int
     sell_trade_count: int
@@ -334,6 +334,8 @@ class _BucketAccumulator:
     sell_quote: float = 0.0
     buy_agg_count: int = 0
     sell_agg_count: int = 0
+    # Aggregate trades restored from a saved row, which does not split them by side.
+    saved_agg_count: int = 0
     buy_count: int = 0
     sell_count: int = 0
     max_notional: float = 0.0
@@ -342,6 +344,7 @@ class _BucketAccumulator:
     updated_at_ms: int = 0
     revision: int = 0
     is_final: bool = False
+    prefix_complete: bool = True
 
     def add(self, trade: NormalizedAggTrade) -> None:
         quote = trade.quote_quantity
@@ -452,6 +455,38 @@ class TradeFlowEngine:
             return False
         self._active_streams.remove(normalized)
         return True
+
+    def is_cold(self, identity: StreamIdentity) -> bool:
+        state = self._streams.get(identity)
+        return state is None or state.highest_id is None
+
+    def restore_provisional_rollup(self, identity: StreamIdentity, row: dict[str, Any]) -> None:
+        """Seed a cold stream with a saved bucket before ingesting live trades."""
+        last_id = row["last_agg_trade_id"]
+        if last_id is None:
+            return
+        start = row["bucket_open_ms"]
+        state = self._state_for(identity)
+        state.buckets[start] = _BucketAccumulator(
+            start_ms=start,
+            buy_base=row["buy_base_volume"],
+            sell_base=row["sell_base_volume"],
+            buy_quote=row["buy_quote_volume"],
+            sell_quote=row["sell_quote_volume"],
+            saved_agg_count=row["agg_trade_count"],
+            buy_count=row["buy_trade_count"],
+            sell_count=row["sell_trade_count"],
+            max_notional=row["max_agg_trade_quote"],
+            first_id=row["first_agg_trade_id"],
+            last_id=last_id,
+            updated_at_ms=row["received_at_ms"],
+            revision=row["revision"],
+            prefix_complete=bool(row["is_complete"]),
+        )
+        # The row has no time for its last trade, so gaps start at the minute.
+        state.highest_id = last_id
+        state.highest_trade_time_ms = start
+        state.active_bucket_start_ms = start
 
     def ingest(self, event: MarketEvent | NormalizedAggTrade) -> TradeFlowIngestResult:
         """Accept an in-order live trade; reject duplicates and regressions."""
@@ -879,9 +914,9 @@ class TradeFlowEngine:
             taker_sell_quote=round(accumulator.sell_quote, 12),
             volume_delta_base=round(accumulator.buy_base - accumulator.sell_base, 12),
             volume_delta_quote=round(accumulator.buy_quote - accumulator.sell_quote, 12),
-            buy_agg_trade_count=accumulator.buy_agg_count,
-            sell_agg_trade_count=accumulator.sell_agg_count,
-            agg_trade_count=accumulator.buy_agg_count + accumulator.sell_agg_count,
+            buy_agg_trade_count=None if accumulator.saved_agg_count else accumulator.buy_agg_count,
+            sell_agg_trade_count=None if accumulator.saved_agg_count else accumulator.sell_agg_count,
+            agg_trade_count=accumulator.saved_agg_count + accumulator.buy_agg_count + accumulator.sell_agg_count,
             buy_trade_count=accumulator.buy_count,
             sell_trade_count=accumulator.sell_count,
             trade_count=accumulator.buy_count + accumulator.sell_count,
@@ -890,7 +925,8 @@ class TradeFlowEngine:
             last_agg_trade_id=accumulator.last_id,
             is_final=accumulator.is_final,
             is_complete=(
-                accumulator.start_ms not in state.bootstrap_incomplete_buckets
+                accumulator.prefix_complete
+                and accumulator.start_ms not in state.bootstrap_incomplete_buckets
                 and accumulator.start_ms
                 not in state.permanently_incomplete_buckets
                 and not any(

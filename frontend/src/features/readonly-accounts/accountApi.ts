@@ -1,4 +1,4 @@
-import type {} from "../../desktop/desktopWindowManager.js";
+import { managementSession } from "../../desktop/managementSession.js";
 
 export type FactKind = "fills" | "orders" | "bills";
 export type Fact = Record<string, unknown>;
@@ -61,18 +61,7 @@ function journalVersion(value: unknown): value is JournalVersion {
 }
 
 export function accountSession() {
-  const session = typeof window === "undefined" ? null : window.candlescopeDesktop?.getPluginManagementSession?.();
-  if (!session || session.sessionToken === session.csrfToken
-    || ![session.sessionToken, session.csrfToken].every((value) => typeof value === "string" && value.length >= 32 && value.length <= 256)) return null;
-  try {
-    const url = new URL(session.apiBase);
-    if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(url.hostname)
-      || !["http:", "https:"].includes(url.protocol) || url.username || url.password
-      || url.pathname !== "/api/v2/plugins" || url.search || url.hash) return null;
-    return { ...session, base: `${url.origin}/api/v1/readonly-accounts` };
-  } catch {
-    return null;
-  }
+  return managementSession("/api/v1/readonly-accounts");
 }
 
 export async function accountRequest(path: string, method = "GET", payload?: unknown, signal?: AbortSignal): Promise<unknown> {

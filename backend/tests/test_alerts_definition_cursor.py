@@ -18,6 +18,25 @@ def event(definition, bar=120, *, event_id=None):
             'evaluationCursor': {'barTime': bar, 'observationTime': 0, 'ordinal': 0}}
 
 
+def test_store_distinguishes_explicit_null_from_omitted_alert_limits(tmp_path):
+    store = AlertStore(tmp_path / 'alerts.json')
+    payload = {'target': {'symbol': 'BTCUSDT'},
+               'expression': {'left': 'close', 'comparator': '>', 'right': {'type': 'number', 'value': 50}}}
+    defaults = store.upsert_rule(payload)
+    assert (defaults['maxTriggers'], defaults['expiresAt']) == (1, None)
+
+    created = store.upsert_rule({**payload, 'maxTriggers': None, 'expiresAt': 1_900_000_000_000})
+    assert created['maxTriggers'] is None
+    rule_id = created['id']
+    updated = store.upsert_rule({'id': rule_id, 'name': 'Renamed'})
+    assert (updated['maxTriggers'], updated['expiresAt']) == (None, created['expiresAt'])
+
+    updated = store.upsert_rule({'id': rule_id, 'expiresAt': None})
+    assert (updated['maxTriggers'], updated['expiresAt']) == (None, None)
+    saved = AlertStore(store.path).get_rule(rule_id)
+    assert (saved['maxTriggers'], saved['expiresAt']) == (None, None)
+
+
 def test_definition_survives_triggers_but_actions_and_aba_edits_fence_old_work(tmp_path):
     store = AlertStore(tmp_path / 'alerts.json')
     first = rule(store)

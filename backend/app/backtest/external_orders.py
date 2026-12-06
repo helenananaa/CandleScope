@@ -6,6 +6,7 @@ always the kernel ledger; this module never maintains a second account.
 from decimal import Decimal
 from .errors import BacktestError
 from app.simulation.ohlc_path import PATH_CLOCKS
+from app.simulation.spot_cash_account import SpotCashAccount
 
 ZERO = Decimal(0)
 LIVE = {"OPEN", "PARTIAL"}
@@ -82,6 +83,15 @@ class ExternalOrders:
         release = getattr(self.kernel.account, "release_order_margin", None)
         if release is not None:
             release(order.order_id, event_time_ms=self.kernel._last_event.event_time_ms if self.kernel._last_event else 0)
+
+    def _cancel_unowned_spot_exits(self, owner, *, staged=None):
+        if not isinstance(self.kernel.account, SpotCashAccount) or self.owned(owner) or self.pending(owner):
+            return
+        if staged is not None:
+            staged[:] = [row for row in staged if row[2].get("owner") != owner]
+        for order in self.kernel.orders:
+            if order.status in LIVE and self.details[order.order_id].get("owner") == owner:
+                self.cancel_order(order, "EXTERNAL_ENTRY_CLOSED")
 
     def prepare_order(self, order, event):
         if order.status not in LIVE:
@@ -175,6 +185,10 @@ class ExternalOrders:
             script_id, detail = binding
             self.bindings[order_id] = (script_id, detail["kind"])
             self.details[order_id] = detail
+        if not event.get("accepted") and event.get("order_id") in self.bindings:
+            owner, kind = self.bindings[event["order_id"]]
+            if kind in {"entry", "order"}:
+                self._cancel_unowned_spot_exits(owner)
         self._allocate_execution(event)
         if self.risk_stops is not None:
             self.risk_stops.after_fill(event)
@@ -309,6 +323,8 @@ class ExternalOrders:
             annotations = {"metadata": metadata} if metadata is not None else {}
             if action in {"cancel", "cancel_all"}:
                 cancel(script_id if action == "cancel" else None)
+                if action == "cancel":
+                    self._cancel_unowned_spot_exits(script_id, staged=staged)
                 continue
             if action not in {"entry", "order", "close", "close_all", "exit"}:
                 raise BacktestError("EXTERNAL_UNSUPPORTED", "unknown order intent")

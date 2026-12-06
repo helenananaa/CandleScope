@@ -2,7 +2,7 @@
   "description": "Host BAR_APPROX kernel, builtin SMA cross provider",
   "digests": {
     "decision_hash": "673b2d76d2924cbab4b62e20bca1c723181f21b8c6d94a073c2c902608eea4e6",
-    "equity_curve": "sha256:6fc41d6eeea424d5c81414c46a8a41f9bf5a5f90678f0e5b9aec363afe132fee",
+    "equity_curve": "sha256:f997565aabb4afaeebc75cc930364f772152a186fbd5f54d84dea1d9736780c0",
     "fill_hash": "da25e1d75cfd8eaec9d7daaa523f773d41f8d8959087f1aeec3cfb09e24eb216",
     "ledger_hash": "a821b679f8203fadfeb35a5fde4803b91632503653c063e164ab0edd407706f4",
     "orders": "sha256:fdee305ac3d2d183ce62d3fd652ba26279a4a451314002e17fb25698f3e05b2c"

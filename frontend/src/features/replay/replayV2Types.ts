@@ -604,6 +604,8 @@ export interface ReplayTrainingContractPortfolio {
   };
   readonly active_fee_policy: Readonly<Record<string, ReplayV2Json>> | null;
   readonly instrument_rules: readonly Readonly<Record<string, ReplayV2Json>>[];
+  /** Active leverage-cap policy; ONE_WAY positions are booked at it, clamped by the track rule. */
+  readonly leverage_cap?: string;
   readonly isolated_allocations: Readonly<Record<string, ReplayV2Json>>;
   readonly isolated_wallets?: Readonly<Record<string, ReplayV2Json>>;
   readonly next_funding_time_ms: number | null;
@@ -977,7 +979,7 @@ export interface ReplayTrainingResultsResponse {
     readonly average_loss: string;
     readonly payoff_ratio: string | null;
     readonly profit_factor: string | null;
-    readonly max_drawdown: string;
+    readonly max_drawdown: string | null;
     readonly average_mae: string;
     readonly average_mfe: string;
     readonly average_r_multiple: string | null;
@@ -2690,6 +2692,7 @@ export function parseReplayTrainingPortfolio(value: unknown): ReplayTrainingPort
       "history",
       "active_fee_policy",
       "instrument_rules",
+      ...(Object.hasOwn(value as object, "leverage_cap") ? ["leverage_cap"] : []),
       "isolated_allocations",
       ...(Object.hasOwn(value as object, "isolated_wallets") ? ["isolated_wallets"] : []),
       "next_funding_time_ms",
@@ -2925,6 +2928,9 @@ export function parseReplayTrainingPortfolio(value: unknown): ReplayTrainingPort
         ? null
         : jsonObject(portfolio.active_fee_policy, "portfolio.active_fee_policy"),
       instrument_rules: objectArray(rawRules, "portfolio.instrument_rules"),
+      ...(portfolio.leverage_cap === undefined ? {} : {
+        leverage_cap: canonicalDecimal(portfolio.leverage_cap, "portfolio.leverage_cap"),
+      }),
       isolated_allocations: jsonObject(portfolio.isolated_allocations, "portfolio.isolated_allocations"),
       ...(portfolio.isolated_wallets === undefined ? {} : {
         isolated_wallets: Object.fromEntries(Object.entries(
@@ -4147,10 +4153,9 @@ export function parseReplayTrainingResultsResponse(
     profit_factor: summary.profit_factor === null
       ? null
       : canonicalDecimal(summary.profit_factor, "training results.summary.profit_factor"),
-    max_drawdown: canonicalDecimal(
-      summary.max_drawdown,
-      "training results.summary.max_drawdown",
-    ),
+    max_drawdown: summary.max_drawdown === null
+      ? null
+      : canonicalDecimal(summary.max_drawdown, "training results.summary.max_drawdown"),
     average_mae: canonicalDecimal(summary.average_mae, "training results.summary.average_mae"),
     average_mfe: canonicalDecimal(summary.average_mfe, "training results.summary.average_mfe"),
     average_r_multiple: summary.average_r_multiple === null

@@ -56,6 +56,7 @@ import {
 } from "../rendering/drawingRenderDefaults.js";
 import {
   arrowHeadLengthCssPx,
+  clipParametricLine,
   parallelChannelScreenGeometry,
 } from "../geometry/drawingToolGeometry.js";
 import type {
@@ -80,6 +81,7 @@ import {
   drawingPositionLevelPresentation,
   drawingPositionPanelLines,
   formatDrawingPositionPrice,
+  formatDrawingLevelPrice,
 } from "../drawingPositionPresentation.js";
 import { positionInfoPanelLeft } from "../positionInfoPanelLayout.js";
 import {
@@ -100,6 +102,8 @@ export type DrawingSceneTextMeasurement = number | Readonly<{ width: number }>;
 
 /** The projector intentionally cannot reach chart, series, canvas, or lifecycle APIs. */
 export interface DrawingSceneProjectionAdapter {
+  formatDrawingPrice?(price: number): string | null;
+  isLogarithmicPriceScale?(): boolean;
   projectDrawingFrameDataPoints(
     frame: DrawingFrameSnapshot,
     dataPoints: readonly CoordinateDataPoint[],
@@ -800,43 +804,6 @@ function ordinaryTwoPointAnchors(
   return anchorsById.has(entityId) ? anchorsById.get(entityId) ?? null : PROJECTION_FAILED;
 }
 
-function clipParametricLine(
-  a: ScreenPoint,
-  b: ScreenPoint,
-  width: number,
-  height: number,
-  mode: "line-segment" | "line-ray" | "line-infinite",
-  paintOutset: number,
-): readonly [ScreenPoint, ScreenPoint] | null {
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  if (dx === 0 && dy === 0) {
-    return a.x >= -paintOutset && a.x <= width + paintOutset
-      && a.y >= -paintOutset && a.y <= height + paintOutset
-      ? Object.freeze([a, b])
-      : null;
-  }
-  let minimum = mode === "line-infinite" ? Number.NEGATIVE_INFINITY : 0;
-  let maximum = mode === "line-segment" ? 1 : Number.POSITIVE_INFINITY;
-
-  const clipAxis = (origin: number, delta: number, lower: number, upper: number): boolean => {
-    if (delta === 0) return origin >= lower && origin <= upper;
-    const first = (lower - origin) / delta;
-    const second = (upper - origin) / delta;
-    minimum = Math.max(minimum, Math.min(first, second));
-    maximum = Math.min(maximum, Math.max(first, second));
-    return minimum <= maximum;
-  };
-
-  if (!clipAxis(a.x, dx, -paintOutset, width + paintOutset)
-    || !clipAxis(a.y, dy, -paintOutset, height + paintOutset)) return null;
-  if (!finiteNumber(minimum) || !finiteNumber(maximum)) return null;
-  return Object.freeze([
-    Object.freeze({ x: a.x + minimum * dx, y: a.y + minimum * dy }),
-    Object.freeze({ x: a.x + maximum * dx, y: a.y + maximum * dy }),
-  ]);
-}
-
 function linePaintOutsetCssPx(
   lineWidthCssPx: number,
   selected: boolean,
@@ -1042,13 +1009,17 @@ function projectCalculated(
   adapter: DrawingSceneProjectionAdapter,
   selected: boolean,
 ): EntityProjection {
+  const fibonacci = entity.geometry.calcType === "fib-extension";
   const result = projectCalculatedDrawing(entity, {
     seriesData: frame.seriesData,
+    logarithmic: fibonacci && adapter.isLogarithmicPriceScale?.() === true,
     project: (points) => {
       const projected = projectBatch(adapter, frame, points);
       return projected === PROJECTION_FAILED ? null : projected;
     },
-    formatPrice: formatDrawingPositionPrice,
+    formatPrice: fibonacci
+      ? (price) => formatDrawingLevelPrice(price, adapter.formatDrawingPrice?.(price))
+      : formatDrawingPositionPrice,
     paintAlpha: legacyPaintAlpha,
   }, selected);
   if (result === CALCULATED_PROJECTION_FAILED) return PROJECTION_FAILED;
@@ -1392,32 +1363,36 @@ function projectFibonacci(
   );
   const left = Math.min(a.x, b.x);
   const right = Math.max(a.x, b.x);
-  const startY = entity.geometry.inverted ? b.y : a.y;
-  const endY = entity.geometry.inverted ? a.y : b.y;
-  const firstPrice = entity.geometry.dataPoints[0]?.price ?? 0;
-  const secondPrice = entity.geometry.dataPoints[1]?.price ?? 0;
-  const startPrice = entity.geometry.inverted ? secondPrice : firstPrice;
-  const endPrice = entity.geometry.inverted ? firstPrice : secondPrice;
+  const [first, second] = entity.geometry.dataPoints;
+  const startPrice = entity.geometry.inverted ? second!.price : first!.price;
+  const endPrice = entity.geometry.inverted ? first!.price : second!.price;
   let labelBbox: readonly [number, number, number, number] | null = null;
   const labelFontSize = 11;
   const levelLines: Array<Readonly<{
     color: string;
-    level: number;
-    logicalPrice: number;
+    labelText: string;
     pointOffset: number;
   }>> = [];
-  for (const level of entity.style.levels) {
-    if (!level.enabled || !finiteNumber(level.level)) continue;
-    const y = startY + (endY - startY) * level.level;
+  const logarithmic = adapter.isLogarithmicPriceScale?.() === true;
+  const levels = entity.style.levels.flatMap(level => {
+    if (!level.enabled || !finiteNumber(level.level)) return [];
     const logicalPrice = startPrice + (endPrice - startPrice) * level.level;
+    return finiteNumber(logicalPrice) && (!logarithmic || logicalPrice > 0) ? [{ level, logicalPrice }] : [];
+  });
+  const levelPoints = levels.map(({ logicalPrice }) => ({ price: logicalPrice }));
+  // The horizontal anchors are already projected. Only project the level prices.
+  const projectedLevels = !levelPoints.length ? null
+    : adapter.projectDrawingFrameResolvedDataPoints
+      ? projectResolvedBatch(adapter, frame, levelPoints.map(() => null), levelPoints)
+      : projectBatch(adapter, frame, levelPoints);
+  if (projectedLevels === PROJECTION_FAILED) return PROJECTION_FAILED;
+  for (const [index, { level, logicalPrice }] of levels.entries()) {
+    const y = projectedLevels?.[index * 2 + 1];
+    if (!finiteNumber(y)) continue;
     const offset = pushPair(values, { x: left, y }, { x: right, y });
-    levelLines.push(Object.freeze({
-      color: level.color,
-      level: level.level,
-      logicalPrice,
-      pointOffset: offset,
-    }));
-    const labelText = `${level.level} (${logicalPrice.toFixed(2)})`;
+    const priceText = formatDrawingLevelPrice(logicalPrice, adapter.formatDrawingPrice?.(logicalPrice));
+    const labelText = `${level.level} (${priceText})`;
+    levelLines.push(Object.freeze({ color: level.color, labelText, pointOffset: offset }));
     const labelLeft = left + 4;
     const labelBottom = y - 2;
     labelBbox = unionBboxes(labelBbox, Object.freeze([
@@ -1450,8 +1425,6 @@ function projectFibonacci(
       lineWidthCssPx: entity.style.lineWidth,
       selected,
       trendPointOffset: trendOffset,
-      startPrice,
-      endPrice,
       levelLines: Object.freeze(levelLines),
     }),
     handles: new Float64Array([a.x, a.y, b.x, b.y]),
@@ -1679,7 +1652,8 @@ function projectText(
   const handles = boxHandles(box.x, box.y, right, bottom);
   const boxHandleResults = BOX_HANDLE_NAMES.map((handle) => Object.freeze({ handle }));
   const hitZones: DrawingDisplayHitZone[] = [];
-  if (pointer && !priceLabel) {
+  const withTarget = pointer && leader && !priceLabel;
+  if (withTarget) {
     // The target dot is a hit zone too, so an unselected callout's pointer can be grabbed.
     hitZones.push(Object.freeze({
       kind: "point" as const, name: "target", pointOffset: 3, pointCount: 1, tolerance: 7,
@@ -1701,7 +1675,6 @@ function projectText(
       result: Object.freeze(priceLabel ? { body: true } : { zone: "leader", pointIndex: -1 }),
     }));
   }
-  const withTarget = pointer && leader && !priceLabel;
   return createProjectedEntity(entity, new Float64Array(values), {
     bbox: Object.freeze(pointer
       ? [Math.min(box.x, pointer.x), Math.min(box.y, pointer.y),

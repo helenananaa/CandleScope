@@ -17,6 +17,20 @@ from app.data_engine.storage.klines_repo import KlinesRepoAdapter
 
 START_MS = 1_700_000_000_000
 STEP_MS = 60_000
+FILE_SNAPSHOT = {
+    "db_size_bytes": 10_000_000,
+    "wal_size_bytes": 0,
+    "physical_size_bytes": 10_000_000,
+    "total_size_bytes": 10_000_000,
+    "page_metrics_available": True,
+    "owner_attribution_available": True,
+    "klines_managed_bytes": 10_000_000,
+    "checkpoint_reclaimable_available": True,
+    "checkpoint_reclaimable_bytes": 0,
+    "logical_allocated_bytes": 10_000_000,
+    "logical_used_bytes": 10_000_000,
+    "file_set_stable": True,
+}
 
 
 def _row(open_time: int) -> dict:
@@ -70,20 +84,7 @@ def _plan(dm: DataManager, *, keep: int = 5, budget: int | None = None) -> dict:
         sqlite_budget_bytes=budget,
         storage_row_limits_enabled=True,
     )
-    return dm.plan_storage_gc(file_snapshot={
-        "db_size_bytes": 10_000_000,
-        "wal_size_bytes": 0,
-        "physical_size_bytes": 10_000_000,
-        "total_size_bytes": 10_000_000,
-        "page_metrics_available": True,
-        "owner_attribution_available": True,
-        "klines_managed_bytes": 10_000_000,
-        "checkpoint_reclaimable_available": True,
-        "checkpoint_reclaimable_bytes": 0,
-        "logical_allocated_bytes": 10_000_000,
-        "logical_used_bytes": 10_000_000,
-        "file_set_stable": True,
-    }, scoring="legacy")
+    return dm.plan_storage_gc(file_snapshot=FILE_SNAPSHOT, scoring="legacy")
 
 
 def test_no_floor_matches_current_row_limit_gc(monkeypatch, tmp_path) -> None:
@@ -183,7 +184,12 @@ async def test_owner_release_after_plan_cannot_enlarge_delete(monkeypatch, tmp_p
 
 
 @pytest.mark.anyio
-async def test_startup_cleanup_does_not_cross_floor(monkeypatch, tmp_path) -> None:
+@pytest.mark.parametrize(
+    ("keep", "budget", "deleted"),
+    [(0, None, 0), (5, None, 12), (0, 100, 12)],
+    ids=["unlimited", "positive-limit", "unlimited-with-budget"],
+)
+async def test_startup_cleanup_does_not_cross_floor(monkeypatch, tmp_path, keep, budget, deleted) -> None:
     dm = _seed_series(monkeypatch, tmp_path, rows=20)
     repo = ManualHistoryRepository(core_config.KLINES_DB_PATH)
     created = repo.create_collection_and_job(
@@ -217,17 +223,25 @@ async def test_startup_cleanup_does_not_cross_floor(monkeypatch, tmp_path) -> No
         verified_rows=8,
     )
     dm.update_retention_limits(
-        db_limits={"minutes": 5, "hours": 0, "daily": 0},
+        db_limits={"minutes": keep, "hours": 0, "daily": 0},
+        sqlite_budget_bytes=budget,
         storage_row_limits_enabled=True,
     )
     dm.reload_durable_protections()
-    await dm.run_storage_gc()
+    monkeypatch.setattr(
+        "app.data_engine.data_manager.manager.storage_file_snapshot",
+        lambda _: FILE_SNAPSHOT,
+    )
+    report = await dm.run_storage_gc(file_snapshot=FILE_SNAPSHOT)
     remaining = klines_repo.query_klines(
         "BTCUSDT", "1m", exchange="binance", market_type="spot"
     )
     opens = [row["open_time"] for row in remaining]
-    assert min(opens) == START_MS + 12 * STEP_MS
-    assert len(remaining) == 8
+    assert len(remaining) == 20 - deleted
+    assert min(opens) == START_MS + deleted * STEP_MS
+    assert report["deleted_rows"] == deleted
+    if budget is not None:
+        assert report["series"][0]["reason"] == "sqlite-budget-required-relief"
 
 
 def test_transient_and_durable_are_hard_floors(monkeypatch, tmp_path) -> None:

@@ -2,9 +2,11 @@ import { Checkbox, Field, InlineAlert, Input, Select } from "../../../components
 import { t } from "../../../i18n/index.js";
 import { validStrategyRunSettings, type StrategyRunSettings, type StrategyExecutionOverrides } from "../../../shared/strategyRunSettings.js";
 
-export function StrategyConditionsEditor({ settings, marketType, capitalAsset = "USDT", preciseAvailable, preciseArchiveHint = true, rangeFixed = false, onChange }: {
+export function StrategyConditionsEditor({ settings, marketType, capitalAsset = "USDT", executionDefaults, preciseAvailable, preciseArchiveHint = true, rangeFixed = false, onChange }: {
   settings: StrategyRunSettings;
   marketType: string;
+  /** What custom execution starts from: the dataset's preset (A-share datasets, ADR-DATA-002 D2h). */
+  executionDefaults?: StrategyExecutionOverrides | undefined;
   capitalAsset?: string | undefined;
   preciseAvailable?: boolean;
   preciseArchiveHint?: boolean;
@@ -13,7 +15,7 @@ export function StrategyConditionsEditor({ settings, marketType, capitalAsset = 
   onChange(settings: StrategyRunSettings): void;
 }) {
   const profile = settings.pythonBarExecution;
-  const values = settings.executionOverrides ?? {
+  const values = settings.executionOverrides ?? executionDefaults ?? {
     initialBalance: "10000", equityPercent: "10", leverage: "1", feeBps: marketType === "spot" ? "10" : "4", slippageBps: "1",
   };
   const fields = [

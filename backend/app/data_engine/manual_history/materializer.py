@@ -10,7 +10,11 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from app.data_engine.interval_policy import aggregate_kline_rows
+from app.data_engine.interval_policy import IntervalSpec, aggregate_kline_rows
+
+
+def last_source_open_ms(target_open_ms: int, target: IntervalSpec, source: IntervalSpec) -> int:
+    return source.floor_ms(target.next_ms(target_open_ms) - 1)
 
 
 def materialize_closed_target_bars(
