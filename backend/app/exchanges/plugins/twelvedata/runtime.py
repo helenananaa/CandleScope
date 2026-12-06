@@ -42,6 +42,10 @@ _THROTTLE_SECONDS = 60.0
 _RETRY_AFTER_MAX_SECONDS = 3600.0
 # Why a symbol's charts use REST while its place on the socket waits.
 _PARKED_REASON = "waiting for a place on the proxy route; prices come from REST meanwhile"
+# When Twelve Data allows the next WebSocket upgrade (time.monotonic()), per
+# runtime key: its Retry-After belongs to the API key and outlives the runtime
+# (closing the last chart and opening another must not retry sooner).
+_UPSTREAM_NOT_BEFORE: dict[tuple[str, ...], float] = {}
 
 
 class _NoRoom(RuntimeError):
@@ -350,11 +354,14 @@ class TwelveDataRuntime:
     async def _run(self) -> None:
         delay = max(0.1, float(self._cfg.ws_reconnect_delay_initial))
         while self._running:
+            try:
+                await self._wait_for_upstream()
+            except asyncio.CancelledError:
+                break
             state = "connecting" if self._generation == 0 else "reconnecting"
             self._notify_lifecycle(state, "Twelve Data WebSocket opening")
             wait: float | None = None
-            # A 429's wait: the one Twelve Data asked for, else a guess.
-            retry_after = 0.0
+            # A 429 that does not say for how long: credits are counted per minute.
             throttle = 0.0
             self._redial = False
             # Before anything can fail: the pause after a failure compares with it.
@@ -417,13 +424,16 @@ class TwelveDataRuntime:
                         self._route_pool_call(
                             "record", self._route_lease.route, PROVIDER_ID, error=exc, kind="ws",
                         )
-                    if isinstance(exc, InvalidStatus) and exc.response.status_code == 429:
+                    throttled = isinstance(exc, InvalidStatus) and exc.response.status_code == 429
+                    if throttled:
                         asked = _retry_after(exc)
                         if asked is None:
                             throttle = _THROTTLE_SECONDS
                         else:
-                            retry_after = asked
-                    self._fail(exc)
+                            _UPSTREAM_NOT_BEFORE[_runtime_key(self._cfg)] = time.monotonic() + asked
+                    # Throttled, the stream is unavailable for a while: the
+                    # charts use REST meanwhile.
+                    self._fail(exc, unhealthy=throttled)
             finally:
                 lease, self._route_lease = self._route_lease, None
                 # Stopping or dialing again on purpose is no disconnect.
@@ -443,12 +453,10 @@ class TwelveDataRuntime:
                 # no connection failed, so the backoff does not grow.
                 await self._pause(wait)
             elif self._running:
-                pause = max(min(delay, float(self._cfg.ws_reconnect_delay_max)), throttle)
-                if retry_after > 0:
-                    # Twelve Data said when to come back. The wait is the API
-                    # key's, so new proxy settings do not cut it short.
-                    await asyncio.sleep(retry_after)
-                await self._pause(max(0.0, pause - retry_after))
+                # A Retry-After that outlasts this pause is waited out before
+                # the next dial (_wait_for_upstream).
+                pause = min(delay, float(self._cfg.ws_reconnect_delay_max))
+                await self._pause(max(pause, throttle))
                 delay = min(delay * 2, float(self._cfg.ws_reconnect_delay_max))
         self._notify_lifecycle("disconnected", "Twelve Data WebSocket stopped")
 
@@ -466,11 +474,25 @@ class TwelveDataRuntime:
                 return
             await asyncio.sleep(min(remaining, _SETTINGS_POLL_SECONDS))
 
-    def _fail(self, exc: BaseException) -> None:
+    async def _wait_for_upstream(self) -> None:
+        """Wait out the Retry-After Twelve Data gave this API key.
+
+        The wait is the key's, not the proxy's: new network settings do not
+        cut it short. The charts use REST meanwhile.
+        """
+        key = _runtime_key(self._cfg)
+        remaining = _UPSTREAM_NOT_BEFORE.get(key, 0.0) - time.monotonic()
+        if remaining <= 0:
+            _UPSTREAM_NOT_BEFORE.pop(key, None)
+            return
+        self._notify_lifecycle("unhealthy", f"Twelve Data asked to wait {remaining:.0f} s before reconnecting")
+        await asyncio.sleep(remaining)
+
+    def _fail(self, exc: BaseException, *, unhealthy: bool = False) -> None:
         self._consecutive_failures += 1
         self._reconnects += 1
         threshold = max(1, int(self._cfg.ws_consecutive_failure_threshold))
-        health = "unhealthy" if self._consecutive_failures >= threshold else "reconnecting"
+        health = "unhealthy" if unhealthy or self._consecutive_failures >= threshold else "reconnecting"
         reason = _safe_error(exc, self._api_key)
         self._notify_lifecycle(health, reason)
         logger.warning("Twelve Data WebSocket reconnecting: %s", reason)
@@ -702,10 +724,13 @@ class TwelveDataRuntime:
     def _admit_for_dial(self) -> set[str]:
         """The symbols the next connection carries; parks those the routes cannot take.
 
-        Multi-route mode only. The socket's symbols keep their places up to
-        the smallest allowed route (Settings may have lowered it under open
-        charts); a parked symbol joins only where a route has room for it
-        beside the other sessions, so it never keeps the others offline.
+        Multi-route mode only. The socket's symbols come first, then parked
+        ones; each joins while the set fits the smallest allowed route
+        (Settings may have lowered it under open charts) and some route has
+        room for the set beside the other sessions (a backup route may be
+        partly taken). A symbol that does not fit waits on REST instead of
+        keeping the others offline. The first symbol always joins: the
+        connection waits for a place.
         """
         symbols = set(self._symbol_references)
         if self._proxy_mode() != "pool":
@@ -716,8 +741,8 @@ class TwelveDataRuntime:
         pool = get_proxy_pool()
         # No allowed route raises: the dial fails rather than going direct.
         smallest = min(route.max_ws_subscriptions for route in pool.routes(self._cfg, PROVIDER_ID))
-        admitted = set(sorted(symbols - self._parked)[:smallest])
-        for symbol in sorted(symbols & self._parked):
+        admitted: set[str] = set()
+        for symbol in [*sorted(symbols - self._parked), *sorted(symbols & self._parked)]:
             candidate = {*admitted, symbol}
             if not admitted or (
                 len(candidate) <= smallest

@@ -15,6 +15,10 @@ from .calendar import TwelveDataUsEquityCalendar
 
 logger = logging.getLogger("ingestion.normalizers.twelvedata")
 
+# Set on a ticker payload whose price opened a session after the one seeded so
+# far: that session's open, range and volume no longer apply.
+NEW_SESSION_FIELD = "_twelve_data_new_session"
+
 
 @lru_cache(maxsize=1)
 def _us_equity_calendar() -> TwelveDataUsEquityCalendar:
@@ -131,6 +135,9 @@ class TwelveDataNormalizer:
                 timestamp = _finite_float(timestamp_value, "timestamp")
                 event_time_ms = int(timestamp * 1000 if timestamp < 1_000_000_000_000 else timestamp)
 
+            if row.get(NEW_SESSION_FIELD):
+                for stale in ("open_price", "high_price", "low_price", "volume"):
+                    self._ticker_seed.pop(stale, None)
             for source_name, target_name in (
                 ("open", "open_price"),
                 ("high", "high_price"),

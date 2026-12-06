@@ -13,11 +13,12 @@ import app.exchanges.ccxt_ext.admission  # noqa: F401
 from app.core.proxy_pool import get_proxy_pool
 from app.data_engine.ingestion import transport as transport_module
 from app.data_engine.ingestion.config import IngestionConfig
-from app.data_engine.ingestion.models import RawMessage, StreamDescriptor, StreamType
+from app.data_engine.ingestion.models import DataSource, RawMessage, StreamDescriptor, StreamType
 from app.exchanges.catalog_http import CatalogHttpError
 from app.exchanges.plugins.twelvedata import runtime as runtime_module
 from app.exchanges.plugins.twelvedata import session as session_module
 from app.exchanges.plugins.twelvedata import snapshot as snapshot_module
+from app.exchanges.plugins.twelvedata.normalizer import NEW_SESSION_FIELD, TwelveDataNormalizer
 from app.exchanges.plugins.twelvedata.runtime import (
     TwelveDataLifecycleEvent,
     TwelveDataRuntime,
@@ -31,6 +32,14 @@ API_KEY = "td-test-key-0000"
 ROUTE_URL = "http://127.0.0.1:7890"
 OTHER_URL = "http://127.0.0.1:7891"
 ENV_PROXY = "http://127.0.0.1:8888"
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_after_left_over():
+    """A Retry-After outlives its runtime (per API key): keep it inside its test."""
+    runtime_module._UPSTREAM_NOT_BEFORE.clear()
+    yield
+    runtime_module._UPSTREAM_NOT_BEFORE.clear()
 
 
 def _config(**overrides) -> IngestionConfig:
@@ -666,6 +675,9 @@ def test_a_throttled_upgrade_is_no_route_failure_and_waits(monkeypatch) -> None:
         loop = asyncio.get_running_loop()
         started = loop.time()
         await runtime.start()
+        # Throttled, the stream is unavailable for a while: REST meanwhile,
+        # on the first 429 already.
+        await _until(lambda: listener.last() == "unhealthy")
         await _until(lambda: listener.last() == "connected", timeout=3.0)
         # Twelve Data answered through the route: it is not the route's failure.
         pool = get_proxy_pool()
@@ -761,7 +773,7 @@ def test_an_unreadable_retry_after_keeps_the_runtime_reconnecting(monkeypatch) -
         listener = _Listener()
         await _subscribe(runtime, "AAPL:NASDAQ", listener)
         await runtime.start()
-        await _until(lambda: len(server.calls) == 1 and listener.last() == "reconnecting")
+        await _until(lambda: len(server.calls) == 1 and listener.last() == "unhealthy")
         await asyncio.sleep(0.1)
         assert not runtime._run_task.done()  # the loop survived the header
         # It waits a minute; a settings change cuts that short.
@@ -814,6 +826,65 @@ def test_a_settings_change_does_not_cut_twelve_datas_retry_after_short(monkeypat
         await _until(lambda: listener.last() == "connected", timeout=4.0)
         assert loop.time() - started >= 1.9
         assert [kwargs["proxy"] for _, kwargs in server.calls] == [ROUTE_URL, OTHER_URL]
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_a_new_runtime_waits_out_the_last_ones_retry_after(monkeypatch) -> None:
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    async def _run() -> None:
+        throttled = InvalidStatus(Response(429, "Too Many Requests", Headers({"Retry-After": "2"})))
+        server = _Server(monkeypatch, throttled, _Socket)
+        config = _config(proxy_mode="custom", http_proxy=ROUTE_URL)
+        first = TwelveDataRuntime(config)
+        await _subscribe(first, "AAPL:NASDAQ", _Listener())
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        await first.start()
+        await _until(lambda: len(server.calls) == 1)
+        # The last chart closes during the wait; another opens.
+        await first.close()
+        second = TwelveDataRuntime(config)
+        listener = _Listener()
+        await _subscribe(second, "AAPL:NASDAQ", listener)
+        await second.start()
+        await asyncio.sleep(0.1)
+        assert len(server.calls) == 1 and listener.last() == "unhealthy"
+        await _until(lambda: listener.last() == "connected", timeout=4.0)
+        assert loop.time() - started >= 1.9
+        await second.close()
+
+    asyncio.run(_run())
+
+
+def test_symbols_that_do_not_fit_beside_others_on_the_backup_wait_on_rest(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch)
+        config = _config(proxy_mode="pool", proxy_routes=[
+            _route("route-a", max_ws=2), _route("route-b", OTHER_URL, exchanges=(), max_ws=2),
+        ])
+        pool = get_proxy_pool()
+        # Route B, the backup, carries a Binance chart in one of its two places.
+        binance = pool.acquire_ws(config, [StreamDescriptor("BTCUSDT", StreamType.TICKER)])
+        runtime = TwelveDataRuntime(config)
+        aapl, msft = _Listener(), _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", aapl)
+        await _subscribe(runtime, "MSFT:NASDAQ", msft)
+        await runtime.start()
+        await _until(lambda: aapl.last() == "connected" and msft.last() == "connected")
+        # Settings disable route A: only one symbol fits on route B.
+        config.update(proxy_routes=[
+            _route("route-a", max_ws=2, enabled=False), _route("route-b", OTHER_URL, exchanges=(), max_ws=2),
+        ])
+        await runtime.reconfigure(config)
+        await _until(lambda: len(server.sockets) == 2 and aapl.last() == "connected")
+        assert server.calls[-1][1]["proxy"] == OTHER_URL
+        assert server.sockets[1].subscribed() == ["AAPL"] and _parked(msft)
+        pool.release_ws(binance)
         await runtime.close()
 
     asyncio.run(_run())
@@ -1239,11 +1310,18 @@ def test_a_late_quote_of_an_earlier_connection_is_dropped(monkeypatch) -> None:
 
 def _quote_after_a_tick(monkeypatch, quote_reply: dict, tick_price: str, tick_time: int = 1_777_000_060) -> dict:
     """The quote snapshot a session sends when a tick streams while the quote is out."""
+    [snapshot] = _quotes_after_a_tick(monkeypatch, [quote_reply], tick_price, tick_time)
+    return snapshot
+
+
+def _quotes_after_a_tick(monkeypatch, quote_replies: list[dict], tick_price: str, tick_time: int) -> list[dict]:
+    """The quote snapshots a session sends, one per reply, when a tick streams while the first quote is out."""
     streamed = asyncio.Event()
+    replies = list(quote_replies)
 
     async def quote(*_args, **_kwargs):
         await streamed.wait()
-        return dict(quote_reply)
+        return dict(replies.pop(0))
 
     monkeypatch.setattr(session_module, "fetch_twelve_data_quote", quote)
     seen: list[RawMessage] = []
@@ -1266,12 +1344,11 @@ def _quote_after_a_tick(monkeypatch, quote_reply: dict, tick_price: str, tick_ti
             received_at_ms=tick_time * 1000 + 100, generation=1,
         ))
         streamed.set()
-        await _until(lambda: len(seen) == 2)
+        await _until(lambda: len(seen) == 1 + len(quote_replies))
         await session.stop()
 
     asyncio.run(_run())
-    [snapshot] = [message.payload for message in seen if message.source.value == "http"]
-    return snapshot
+    return [message.payload for message in seen if message.source.value == "http"]
 
 
 QUOTE = {
@@ -1303,6 +1380,39 @@ def test_a_tick_of_the_next_session_takes_the_quotes_close_as_previous_close(mon
     assert snapshot["percent_change"] == pytest.approx(10.0)
     # The last session's open, range and volume are not the new session's.
     assert not {"open", "high", "low", "volume", "change"} & snapshot.keys()
+
+
+def test_the_last_sessions_quote_is_read_again_until_the_daily_bar_rolls(monkeypatch) -> None:
+    monkeypatch.setattr(session_module, "QUOTE_SESSION_REREAD_SECONDS", 0.01)
+    tick_time = 1_777_000_000 + 86_400 + 34_200
+    last_session = {"symbol": "AAPL", "timestamp": 1_777_000_000, "close": "100", "previous_close": "95", "open": "96"}
+    this_session = {
+        "symbol": "AAPL", "timestamp": 1_777_086_400, "last_quote_at": tick_time + 60,
+        "open": "108", "high": "111", "low": "107", "close": "110.5", "previous_close": "100", "volume": "300",
+    }
+    first, second = _quotes_after_a_tick(monkeypatch, [last_session, this_session], "110", tick_time)
+    assert first[NEW_SESSION_FIELD] is True and first["previous_close"] == 100.0 and "open" not in first
+    # The new session's own statistics replace the stand-ins.
+    assert (second["open"], second["close"]) == ("108", "110.5") and NEW_SESSION_FIELD not in second
+
+
+def test_a_new_session_price_drops_the_last_sessions_statistics() -> None:
+    descriptor = StreamDescriptor("AAPL:NASDAQ", StreamType.TICKER, exchange="twelvedata", market_type="stock")
+    normalizer = TwelveDataNormalizer(_config(), descriptor)
+
+    def ticker(payload: dict):
+        return normalizer.parse(RawMessage(
+            payload=payload, source=DataSource.HTTP, stream_type=StreamType.TICKER,
+            received_at_ms=1_777_200_000_000, endpoint="twelvedata+https://quote",
+        ))
+
+    ticker({"symbol": "AAPL", "timestamp": 1_777_000_000, "open": "96", "high": "101", "low": "94",
+            "close": "100", "volume": "5000", "previous_close": "95", "percent_change": "5.3"})
+    event = ticker({"symbol": "AAPL", "timestamp": 1_777_120_600, "price": 110.0, "close": 110.0,
+                    "previous_close": 100.0, "percent_change": 10.0, NEW_SESSION_FIELD: True})
+    assert event is not None
+    assert event.data["open_price"] == 0.0 and event.data["high_price"] == event.data["low_price"] == 110.0
+    assert event.data["price_change_pct"] == pytest.approx(10.0) and not event.data["volume_available"]
 
 
 def test_a_quote_newer_than_the_streamed_price_is_kept_whole(monkeypatch) -> None:
