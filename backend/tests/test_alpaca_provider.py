@@ -461,10 +461,22 @@ def test_a_page_cut_short_leaves_out_its_oldest_bar_for_the_next_page() -> None:
     spec = protocol.rest_request(following, KEYS)
     assert (spec.params["start"], spec.params["end"]) == ("2025-06-02T13:30:00.000Z", "2025-06-02T14:29:59.999Z")
 
-    # A cut-short page inside one bucket cannot complete a bar; an empty
-    # page would end the history.
-    with pytest.raises(ValueError, match="less than one whole bar"):
-        protocol.extract_http_rows(_page(_bar("2025-06-02T14:00:00Z"), token="more"), _descriptor("1h"))
+
+
+def test_a_page_cut_short_without_a_whole_bar_is_unusable_not_empty() -> None:
+    """Alpaca may cut a page short before the limit. An empty page would end the history."""
+    protocol = AlpacaExchangeProtocol()
+    pages = [
+        ("1h", _page(_bar("2025-06-02T14:00:00Z"), token="more")),  # inside the 9:30 bucket
+        ("30m", _page(_bar("2025-06-02T21:00:00Z"), _bar("2025-06-02T20:30:00Z"), token="more")),  # after the close
+        ("1d", _page(token="more")),
+    ]
+    for interval, page in pages:
+        rows = protocol.extract_http_rows(page, _descriptor(interval))
+        assert len(rows) == 1 and "whole regular-session bar" in rows[0]["error"]
+        assert _parse(interval, rows[0], "2025-06-03T00:00:00") is None
+    # Without a token the same rows are the whole range: empty is the answer.
+    assert protocol.extract_http_rows(_page(_bar("2025-06-02T21:00:00Z")), _descriptor("30m")) == []
 
 
 def test_weekly_and_monthly_bars_are_built_from_daily_bars() -> None:
@@ -494,12 +506,14 @@ def test_weekly_and_monthly_bars_are_built_from_daily_bars() -> None:
         )
 
 
-def test_a_bad_base_bar_rejects_its_built_bar_without_emptying_the_page() -> None:
+@pytest.mark.parametrize("bad", [{"v": None}, {"c": None}, {"h": float("nan")}, {"v": -1}])
+def test_a_bad_base_bar_rejects_its_built_bar_without_emptying_the_page(bad) -> None:
+    # The bad bar opens the bucket, so its close and high are not the built bar's.
     rows = AlpacaExchangeProtocol().extract_http_rows(_page(
-        _bar("2025-06-02T14:00:00Z", v=None), _bar("2025-06-02T13:30:00Z"),
+        _bar("2025-06-02T14:00:00Z"), _bar("2025-06-02T13:30:00Z", **bad),
     ), _descriptor("1h"))
     # Rejected like a bad Alpaca bar: an unusable page, not the end of the history.
-    assert len(rows) == 1
+    assert len(rows) == 1 and "error" in rows[0]
     assert _parse("1h", rows[0], "2025-06-03T00:00:00") is None
 
 

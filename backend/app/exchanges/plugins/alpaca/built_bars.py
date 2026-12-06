@@ -23,15 +23,17 @@ def _number(row: dict, field: str) -> float:
 def _combine(open_ms: int, rows: list[dict]) -> dict[str, Any]:
     """One built bar from its base rows, oldest first."""
     try:
-        volumes = [_number(row, "v") for row in rows]
+        # Every base bar must be one the normalizer would accept.
+        values = [{field: _number(row, field) for field in _FIELDS} for row in rows]
+        volumes = [item["v"] for item in values]
         if any(volume < 0 for volume in volumes):
             raise ValueError("negative Alpaca volume")
         bar: dict[str, Any] = {
             "open_ms": open_ms,
-            "o": _number(rows[0], "o"),
-            "h": max(_number(row, "h") for row in rows),
-            "l": min(_number(row, "l") for row in rows),
-            "c": _number(rows[-1], "c"),
+            "o": values[0]["o"],
+            "h": max(item["h"] for item in values),
+            "l": min(item["l"] for item in values),
+            "c": values[-1]["c"],
             "v": sum(volumes),
         }
     except (TypeError, ValueError) as exc:
@@ -55,15 +57,13 @@ def build_bars(interval: str, rows: list[tuple[int, dict]], *, cut_ms: int | Non
     Such a page holds every base bar from ``cut_ms`` on, so its oldest bucket
     lacks bars only when it opens before ``cut_ms``. That bucket is left out;
     the next page ends before the oldest bar returned here and reads it whole.
+    A page holding only that bucket returns no bars (see ``extract_http_rows``).
     """
     buckets: dict[int, list[tuple[int, dict]]] = {}
     for base_open, row in rows:
         buckets.setdefault(bucket_open_ms(interval, base_open), []).append((base_open, row))
     opens = sorted(buckets, reverse=True)
     if cut_ms is not None and opens and opens[-1] < cut_ms:
-        if len(opens) == 1:
-            # An empty page would read as the end of the history.
-            raise ValueError("Alpaca page holds less than one whole bar")
         opens.pop()
     return [
         _combine(open_ms, [row for _, row in sorted(buckets[open_ms], key=lambda item: item[0])])

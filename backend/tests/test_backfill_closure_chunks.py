@@ -8,7 +8,9 @@ dates now share a chunk sized by expected bars, on calendars whose closed
 dates carry no provider rows (Alpaca's XNYS calendar, exchange-date calendars;
 not Twelve Data's weekday grid). Intraday stays one chunk per session: providers
 return extended-hours (Alpaca) or Sunday UTC (Twelve Data forex) rows inside
-an intraday closure. The engine pages a gap by its calendar's expected opens.
+an intraday closure. Alpaca's built 1h, 2h and 4h are the exception (D7a3):
+they always read full pages of 30-minute bars. The engine pages a gap by its
+calendar's expected opens.
 """
 from __future__ import annotations
 
@@ -154,6 +156,23 @@ def test_intraday_chunks_stay_within_one_session() -> None:
     chunks = _scheduler(_registry())._split_request(request)
 
     assert _check_tiling(calendar, request, chunks, "1m") == [390] * 10
+
+
+def test_cold_500_bar_alpaca_four_hour_chart_is_one_request() -> None:
+    """Alpaca's built intraday bars page across nights; one chunk per session was over 250 requests."""
+    calendar = alpaca_calendar()
+    end = _ms("2024-12-31T18:30:00")
+    start = end
+    for _ in range(499):
+        start = calendar.previous_expected_open(start, "4h")
+    request = _planned(calendar, "4h", start, end)
+    assert len(request.metadata["history_fetch_ranges"]) > 250  # one per session; early closes hold one bar
+
+    chunks = _scheduler(_registry())._split_request(request)
+    assert _check_tiling(calendar, request, chunks, "4h") == [500]
+
+    hourly = _planned(calendar, "1h", _ms("2024-06-03T13:30:00"), _ms("2024-06-14T19:30:00"))
+    assert _check_tiling(calendar, hourly, _scheduler(_registry())._split_request(hourly), "1h") == [70]
 
 
 def test_daily_bars_on_a_weekday_calendar_are_not_merged() -> None:

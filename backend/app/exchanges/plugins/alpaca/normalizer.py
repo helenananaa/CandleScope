@@ -34,10 +34,11 @@ class AlpacaNormalizer:
             return None
         interval = str(self._descriptor.interval or "")
         try:
+            if "error" in row:
+                # A built bar with a bad base bar, or a page that held no whole bar.
+                raise ValueError(row["error"])
             if interval in BUILT_FROM:
                 # Built by the protocol (built_bars) with CandleScope's open.
-                if "error" in row:
-                    raise ValueError(row["error"])
                 open_time = row.get("open_ms")
                 if type(open_time) is not int:
                     raise ValueError("built Alpaca bar has no open")

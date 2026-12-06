@@ -99,11 +99,19 @@ class AlpacaExchangeProtocol:
             if base != interval:
                 reached = open_ms if open_ms is not None else parse_timestamp_ms(row.get("t"))
                 oldest_ms = reached if oldest_ms is None else min(oldest_ms, reached)
+        # Alpaca sends a page token when it cut the page short, which it may
+        # do before the limit.
+        cut_short = payload.get("next_page_token") is not None
         if base == interval:
-            return [row for _, row in kept]
-        # Alpaca sends a page token when the limit cut the page short.
-        cut_ms = oldest_ms if payload.get("next_page_token") is not None else None
-        return build_bars(interval, kept, cut_ms=cut_ms)
+            bars = [row for _, row in kept]
+        else:
+            bars = build_bars(interval, kept, cut_ms=oldest_ms if cut_short else None)
+        if not bars and cut_short:
+            # Older bars remain. An empty page would read as the end of the
+            # history; this row makes it an unusable page (the normalizer
+            # rejects it), which fails the fetch instead.
+            return [{"error": "Alpaca cut the page short before a whole regular-session bar"}]
+        return bars
 
     def ws_connection(self, descriptor: Any, config: Any | None = None) -> WsConnectionSpec:
         del descriptor, config

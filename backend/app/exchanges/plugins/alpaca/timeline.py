@@ -60,6 +60,18 @@ class AlpacaSipCalendar(UsEquityCalendar):
     def __init__(self) -> None:
         super().__init__(calendar_id=ALPACA_CALENDAR_ID)
 
+    def spans_intraday_closures(self, interval: str) -> bool:
+        """Whether backfill may fetch one window across intraday closures (BackfillScheduler).
+
+        Only the built intraday intervals: they always ask for a full page of
+        30-minute bars, which cannot hold only the extended-hours rows that
+        the protocol drops, and a page Alpaca cut short without a whole bar
+        fails rather than reading as empty. A native interval's page may be
+        small (the host's batch or remaining budget), so its windows stay
+        within one session.
+        """
+        return interval in BUILT_FROM and not uses_trading_dates(interval)
+
     def available_at_ms(self, open_ms: int, interval: str) -> int:
         end_ms = self.bucket_end_ms(open_ms, interval)
         if uses_trading_dates(interval):
