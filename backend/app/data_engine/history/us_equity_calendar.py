@@ -5,8 +5,9 @@ early closes and holidays of ``exchange_calendars`` XNYS. Daily, weekly and
 monthly bars follow XNYS trading dates and open at 00:00 UTC of the date, as
 imported exchange-date data does (D2e, D2i).
 
-The XNYS schedule helpers here are shared with Twelve Data's own US-equity
-calendar, which keeps its provider calendar ids.
+A provider registers this calendar under its own id (Alpaca:
+``alpaca.us-equity.sip.utc``). The XNYS schedule helpers here are shared with
+Twelve Data's own US-equity calendar, which keeps its provider calendar ids.
 """
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
 from zoneinfo import ZoneInfo
 
-from app.data_engine.history.calendar import US_EQUITY_CALENDAR_ID, SessionCalendar
+from app.data_engine.history.calendar import SessionCalendar
 from app.data_engine.history.exchange_date_calendar import ExchangeDateCalendar
 from app.data_engine.interval_policy import (
     compute_bucket_end_ms,
@@ -132,7 +133,7 @@ def uses_trading_dates(interval: str) -> bool:
 class UsEquityCalendar(SessionCalendar):
     """XNYS regular sessions intraday, XNYS trading dates daily and coarser."""
 
-    def __init__(self, *, calendar_id: str = US_EQUITY_CALENDAR_ID) -> None:
+    def __init__(self, *, calendar_id: str) -> None:
         import exchange_calendars as xcals
 
         overrides, holidays, sessions = xnys_schedule()
@@ -218,20 +219,13 @@ class UsEquityCalendar(SessionCalendar):
         return self._to_utc_ms(end_date, last.end)
 
 
-@lru_cache(maxsize=1)
-def build_us_equity_calendar() -> UsEquityCalendar:
-    return UsEquityCalendar()
-
-
 __all__ = [
     "INTRADAY_START_MS",
     "NEW_YORK",
     "REGULAR_US_SESSION",
     "SCHEDULE_END",
     "SCHEDULE_START",
-    "US_EQUITY_CALENDAR_ID",
     "UsEquityCalendar",
-    "build_us_equity_calendar",
     "clip_intraday_range",
     "require_intraday_schedule",
     "uses_trading_dates",

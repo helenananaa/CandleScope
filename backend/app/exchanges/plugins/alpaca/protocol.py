@@ -9,7 +9,7 @@ from app.exchanges.protocol import RestRequestSpec, WsConnectionSpec
 from app.exchanges.ws_protocol import WsSubscriptionMode, WsSubscriptionSpec
 
 from .adapter import BARS_PATH, MAX_PAGE_SIZE, alpaca_auth_headers, data_base_urls
-from .identity import MARKET_TYPE
+from .identity import MARKET_TYPE, identity_is_supported
 from .timeline import TIMEFRAMES, bar_open_ms, provider_window
 
 
@@ -26,6 +26,11 @@ class AlpacaExchangeProtocol:
         market_type = str(descriptor.market_type or "").strip().lower()
         if market_type != MARKET_TYPE:
             raise ValueError(f"unsupported Alpaca market type: {market_type!r}")
+        identity = getattr(descriptor, "series_identity", None)
+        if identity is None or not identity_is_supported(identity, market_type=market_type):
+            # Without the catalog's stock identity the bars would be stored
+            # under the exchange's default (crypto) series.
+            raise ValueError("Alpaca history needs the stock series identity from the catalog")
         interval = str(descriptor.interval or "")
         timeframe = TIMEFRAMES.get(interval)
         if timeframe is None:
@@ -34,7 +39,7 @@ class AlpacaExchangeProtocol:
             interval, req.start_ms, req.end_ms, now_ms=int(time.time() * 1000),
         )
         if window is None:
-            raise ValueError("no final Alpaca bar can be in the requested range yet")
+            raise ValueError("no readable Alpaca bar can be in the requested range yet")
         start_ms, end_ms = window
         return RestRequestSpec(
             base_urls=data_base_urls(config),

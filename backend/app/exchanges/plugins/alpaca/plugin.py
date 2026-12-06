@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.data_engine.history import get_history_calendar_registry
 from app.data_engine.series_identity import KlineSeriesIdentity
 from app.exchanges.plugin import BuiltinExchangePlugin
 from app.exchanges.rate_limits import RateLimitPolicy, RateLimitRule, effective_rate_limit_capacity
@@ -11,6 +12,13 @@ from .identity import identity_is_supported
 from .pagination import AlpacaHistoricalPaginationPolicy
 from .protocol import AlpacaExchangeProtocol
 from .symbols import AlpacaSymbolNormalizer
+from .timeline import ALPACA_CALENDAR_ID, calendar
+
+
+def _register_calendar() -> None:
+    registry = get_history_calendar_registry()
+    if registry.get(ALPACA_CALENDAR_ID) is None:
+        registry.register(ALPACA_CALENDAR_ID, calendar())
 
 
 def _positive_int(value: Any, default: int) -> int:
@@ -22,6 +30,7 @@ def _positive_int(value: Any, default: int) -> int:
 
 class AlpacaPlugin(BuiltinExchangePlugin):
     def __init__(self) -> None:
+        _register_calendar()
         super().__init__(
             AlpacaExchangeAdapter(),
             protocol=AlpacaExchangeProtocol(),

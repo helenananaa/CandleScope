@@ -376,7 +376,7 @@ D6 拆成五步（2026-11-30）。1.2 的插件层合并等 #351，不在 D6 里
   用已注册的工作日日历 `twelvedata.weekday.24x5.utc`（周一到周五全天，UTC）。
   - 选外汇是因为 mock 的 K 线能和这个日历完全对上。
   - 美股的 NYSE 日历有节假日和提前收盘，mock 要对上就得自己实现一遍交易所规则。
-  - 这两个日历 ID 都挂在 Twelve Data 名下。D7 给宿主加了自己的美股日历 `us.equity.xnys.utc`（见 §7.6）。
+  - 这两个日历 ID 都挂在 Twelve Data 名下。D7 给宿主加了美股日历（`UsEquityCalendar`），Alpaca 用它注册自己的 ID（见 §7.6）。
 
 D6a 改动的插件层文件（为 #351 的合并列出）：
 
@@ -503,15 +503,19 @@ Alpaca 免费档（Basic，2026-12-06 核实）：
 
 **D7a1 的决定。**
 
-- **日历 `us.equity.xnys.utc`（宿主自己的）。** 分钟级按 XNYS 常规时段（纽约 9:30–16:00，含提前收盘），
+- **宿主美股日历（`UsEquityCalendar`）。** 分钟级按 XNYS 常规时段（纽约 9:30–16:00，含提前收盘），
   节假日来自 `exchange_calendars` XNYS。日线、周线、月线按 XNYS 交易日，标在交易日期的 00:00 UTC（同 D2e、D2i）。
   XNYS 时段数据从 Twelve Data 的日历挪到宿主模块，两边共用；Twelve Data 自己的日历 ID 不变。
+- **Alpaca 的日历 `alpaca.us-equity.sip.utc`。** 用上面的宿主日历，加上「什么时候读得到」（`available_at_ms`，见下文「K 线什么时候算完成」）。
+  宿主所有的右边界都经过 `latest_closed_expected_open_ms`，日历有这个方法就按它算：
+  图表取最近 N 根、缺口规划、补数据和请求用的是同一条边界，读不到的那一段既不请求也不当缺口反复补。
 - **身份。**
   - `provider_id=alpaca`，`venue` 是挂牌交易所（资产的 `exchange` 转成 MIC：NYSE→xnys、NASDAQ→xnas、ARCA 和 NYSEARCA→arcx、AMEX→xase、BATS→bats）。
   - OTC 资产不进目录：SIP 不含 OTC 成交，OTC 行情要另开权限。
   - `asset_class=stock`：Alpaca 的资产列表不区分 ETF，ETF 也记为股票。
   - `series_variant=ohlcv`、`price_adjustment=raw`、`session_variant=regular`、`volume_semantics=shares`。
   - 存下来的序列是 SIP 全市场数据。
+  - 请求必须带目录里的股票身份。不带身份的请求会落到交易所默认的（加密货币）序列，协议层直接拒绝。
 - **周期。** D7a1 提供 Alpaca 原生的 1m、5m、15m、30m 和 1d。
   - 分钟级：Alpaca 的分钟 K 线按整点时钟切分，盘前盘后的行在协议层丢掉（只剩盘前盘后的一页算空页，不算坏页）。
     5、15、30 分钟的边界正好对上 9:30 和 16:00。收盘集合竞价的成交落在 16:00 那一分钟，不在常规时段的 K 线里。
@@ -533,7 +537,7 @@ Alpaca 免费档（Basic，2026-12-06 核实）：
   - `keyId`，环境变量 `INGESTION_ALPACA_API_KEY_ID`。
   - `secretKey`，环境变量 `INGESTION_ALPACA_API_SECRET_KEY`。
   - 请求头 `APCA-API-KEY-ID` 和 `APCA-API-SECRET-KEY`。
-  - 连接检查读一次 SPY 最新 K 线（IEX），401/403 表示 key 被拒。Alpaca 的响应不说是哪一档，设置页显示 Basic 的额度（200 次/分、30 个标的）。
+  - 连接检查读一次 SPY 最新 K 线（IEX），401/403 表示 key 被拒（`fetch_catalog_json` 汇总失败时保留最后一个端点的 HTTP 状态）。Alpaca 的响应不说是哪一档，设置页显示 Basic 的额度（200 次/分、30 个标的）。
 - **和 CCXT 的 `alpaca` 重名。** CCXT 自带一个 `alpaca` 交易所（Alpaca 的加密货币行情）。内置插件先注册，按注册表规则优先，
   CCXT 的这个交易所就不再出现（CCXT 交易所从 105 个变成 104 个）。之前用它存的加密货币 K 线留在本地，但不会再更新。
 

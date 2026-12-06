@@ -1,26 +1,29 @@
-"""Where Alpaca's bars sit in time, and which of them exist yet.
+"""Where Alpaca's bars sit in time, and when CandleScope can read them.
 
 Intraday bars open on UTC timestamps, as CandleScope's do; only regular-session
 bars on the XNYS grid are kept. Daily bars are labelled by Alpaca at New York
 midnight and by CandleScope at 00:00 UTC of the trading date (ADR-DATA-002 §7.6).
 
-The free plan cannot query the latest 15 minutes of SIP data, so a bar exists
-for CandleScope once it ended ``SIP_DELAY_MS`` ago. A daily bar also takes
-extended-hours volume until 20:00 New York, so it is final only after the
-following New York midnight.
+The free plan cannot query the latest 15 minutes of SIP data, so a bar can be
+read once it ended ``SIP_DELAY_MS`` ago. A daily bar also takes extended-hours
+volume until 20:00 New York, so it is read only after the following New York
+midnight. Alpaca's calendar says so (``available_at_ms``), and the host's
+right edges, the requests and the normalizer all go by it.
 """
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
+from functools import lru_cache
 
+from app.data_engine.history.calendar import latest_closed_expected_open_ms
 from app.data_engine.history.us_equity_calendar import (
     NEW_YORK,
     UsEquityCalendar,
-    build_us_equity_calendar,
+    uses_trading_dates,
 )
-from app.data_engine.interval_policy import parse_interval_ms
 
 
+ALPACA_CALENDAR_ID = "alpaca.us-equity.sip.utc"
 SIP_DELAY_MS = 16 * 60_000
 HISTORY_START = date(2016, 1, 1)
 HISTORY_START_MS = int(datetime.combine(HISTORY_START, time.min, timezone.utc).timestamp() * 1000)
@@ -28,11 +31,6 @@ INTRADAY_INTERVALS = ("1m", "5m", "15m", "30m")
 DAILY_INTERVALS = ("1d",)
 INTERVALS = (*INTRADAY_INTERVALS, *DAILY_INTERVALS)
 TIMEFRAMES = {"1m": "1Min", "5m": "5Min", "15m": "15Min", "30m": "30Min", "1d": "1Day"}
-_DAY_MS = 86_400_000
-
-
-def calendar() -> UsEquityCalendar:
-    return build_us_equity_calendar()
 
 
 def _utc_date(value_ms: int) -> date:
@@ -47,26 +45,38 @@ def new_york_midnight_ms(value: date) -> int:
     return int(datetime.combine(value, time.min, NEW_YORK).timestamp() * 1000)
 
 
+class AlpacaSipCalendar(UsEquityCalendar):
+    """XNYS sessions (the host calendar) read through the delayed SIP feed."""
+
+    def __init__(self) -> None:
+        super().__init__(calendar_id=ALPACA_CALENDAR_ID)
+
+    def available_at_ms(self, open_ms: int, interval: str) -> int:
+        end_ms = self.bucket_end_ms(open_ms, interval)
+        if uses_trading_dates(interval):
+            # After the New York midnight that ends the bucket's last date.
+            end_ms = new_york_midnight_ms(_utc_date(end_ms - 1) + timedelta(days=1))
+        return end_ms + SIP_DELAY_MS
+
+
+@lru_cache(maxsize=1)
+def calendar() -> AlpacaSipCalendar:
+    return AlpacaSipCalendar()
+
+
 def require_interval(interval: str) -> str:
     if interval not in TIMEFRAMES:
         raise ValueError(f"unsupported Alpaca interval: {interval!r}")
     return interval
 
 
-def last_closed_open_ms(interval: str, now_ms: int) -> int:
-    """The latest open, in CandleScope's labels, whose bar is final at ``now_ms``."""
-    edge_ms = int(now_ms) - SIP_DELAY_MS
-    if require_interval(interval) == "1d":
-        new_york_date = datetime.fromtimestamp(edge_ms / 1000, tz=timezone.utc).astimezone(NEW_YORK).date()
-        return _utc_midnight_ms(new_york_date - timedelta(days=1))
-    return edge_ms - int(parse_interval_ms(interval))
+def last_readable_open_ms(interval: str, now_ms: int) -> int | None:
+    """The latest open, in CandleScope's labels, whose bar can be read at ``now_ms``."""
+    return latest_closed_expected_open_ms(calendar(), int(now_ms), require_interval(interval))
 
 
-def is_final(interval: str, open_ms: int, close_ms: int, received_at_ms: int) -> bool:
-    edge_ms = int(received_at_ms) - SIP_DELAY_MS
-    if require_interval(interval) == "1d":
-        return new_york_midnight_ms(_utc_date(open_ms) + timedelta(days=1)) <= edge_ms
-    return int(close_ms) < edge_ms
+def is_final(interval: str, open_ms: int, received_at_ms: int) -> bool:
+    return calendar().available_at_ms(open_ms, require_interval(interval)) <= int(received_at_ms)
 
 
 def provider_window(
@@ -78,10 +88,12 @@ def provider_window(
 ) -> tuple[int, int] | None:
     """Alpaca's inclusive ``start``/``end`` for the bars labelled in [start_ms, end_ms].
 
-    The end stops at the last final bar. None when no final bar can be in range.
+    The end stops at the last readable bar. None when no readable bar can be in range.
     """
     start = HISTORY_START_MS if start_ms is None else max(int(start_ms), HISTORY_START_MS)
-    end = last_closed_open_ms(interval, now_ms)
+    end = last_readable_open_ms(interval, now_ms)
+    if end is None:
+        return None
     if end_ms is not None:
         end = min(end, int(end_ms))
     if start > end:
@@ -136,6 +148,8 @@ def bar_close_ms(interval: str, open_ms: int) -> int:
 
 
 __all__ = [
+    "ALPACA_CALENDAR_ID",
+    "AlpacaSipCalendar",
     "DAILY_INTERVALS",
     "HISTORY_START_MS",
     "INTERVALS",
@@ -144,8 +158,9 @@ __all__ = [
     "TIMEFRAMES",
     "bar_close_ms",
     "bar_open_ms",
+    "calendar",
     "is_final",
-    "last_closed_open_ms",
+    "last_readable_open_ms",
     "new_york_midnight_ms",
     "parse_timestamp_ms",
     "provider_window",

@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import Any
 
 from app.data_engine.bar_basis import NativeBarSpec
-from app.data_engine.history.us_equity_calendar import US_EQUITY_CALENDAR_ID
 from app.data_engine.ingestion.config import IngestionConfig
 from app.data_engine.ingestion.models import StreamType
 from app.data_engine.market_data import DeliveryClass, MarketChannel, TransportMode
@@ -21,7 +20,7 @@ from app.exchanges.ws_protocol import WsSubscriptionMode, WsSubscriptionSpec
 
 from .identity import MARKET_TYPE, PROVIDER_ID
 from .symbols import parse_assets_payload
-from .timeline import HISTORY_START_MS, INTERVALS
+from .timeline import ALPACA_CALENDAR_ID, HISTORY_START_MS, INTERVALS
 
 
 BARS_PATH = "/v2/stocks/bars"
@@ -102,7 +101,7 @@ class AlpacaExchangeAdapter:
                     market_type=MARKET_TYPE,
                     product_type=MARKET_TYPE,
                     label="Stock",
-                    calendar_id=US_EQUITY_CALENDAR_ID,
+                    calendar_id=ALPACA_CALENDAR_ID,
                     timezone="UTC",
                 ),
             ],
@@ -127,7 +126,7 @@ class AlpacaExchangeAdapter:
                     history_policy=HistoryAvailabilityPolicy(
                         cadence=HistoryCadence.SCHEDULED,
                         empty_page_semantics=HistoryEmptyPageSemantics.AUTHORITATIVE_RANGE_EMPTY,
-                        calendar_id=US_EQUITY_CALENDAR_ID,
+                        calendar_id=ALPACA_CALENDAR_ID,
                         timezone="UTC",
                         max_page_size=MAX_PAGE_SIZE,
                         available_from_ms=HISTORY_START_MS,
@@ -139,7 +138,7 @@ class AlpacaExchangeAdapter:
                 NativeBarSpec(
                     PROVIDER_ID, MARKET_TYPE, "kline", "history", interval, interval,
                     "declared", EVIDENCE, protocol_version="alpaca/stock-bars/1",
-                    calendar_id=US_EQUITY_CALENDAR_ID,
+                    calendar_id=ALPACA_CALENDAR_ID,
                 )
                 for interval in INTERVALS
             ],

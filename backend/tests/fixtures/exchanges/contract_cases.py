@@ -946,12 +946,15 @@ def builtin_exchange_contract_cases() -> dict[str, list[ExchangeContractCase]]:
 
 
 def _alpaca_case() -> ExchangeContractCase:
+    from app.exchanges.plugins.alpaca.identity import identity_for_venue
+
     descriptor = StreamDescriptor(
         "AAPL",
         StreamType.KLINE,
         interval="1m",
         exchange="alpaca",
         market_type="stock",
+        series_identity=identity_for_venue("xnas"),
     )
     # 10:00 New York, inside the regular session.
     row = {"t": "2023-11-14T15:00:00Z", "o": 100.0, "h": 102.0, "l": 99.0, "c": 101.0,

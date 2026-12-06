@@ -51,7 +51,7 @@ class AlpacaNormalizer:
                 "close": _finite_float(row.get("c"), "close"),
                 "volume": volume,
                 "volume_available": True,
-                "is_closed": is_final(interval, open_time, close_time, msg.received_at_ms),
+                "is_closed": is_final(interval, open_time, msg.received_at_ms),
                 "provider_meta": {"feed": "sip", "trade_count": row.get("n"), "vwap": row.get("vw")},
             }
         except (TypeError, ValueError) as exc:

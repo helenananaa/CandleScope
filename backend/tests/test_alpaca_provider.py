@@ -10,8 +10,6 @@ from fastapi import FastAPI
 
 from app.data_engine.backfill.fetcher import HistoricalFetcher
 from app.data_engine.backfill.models import BackfillTask, FetchedBar
-from app.data_engine.history import CalendarRegistry
-from app.data_engine.history.us_equity_calendar import US_EQUITY_CALENDAR_ID
 from app.data_engine.ingestion.config import IngestionConfig
 from app.data_engine.ingestion.models import (
     DataSource,
@@ -46,8 +44,9 @@ def _ms(value: str) -> int:
     return int(datetime.fromisoformat(value).replace(tzinfo=timezone.utc).timestamp() * 1000)
 
 
-def _descriptor(interval: str = "1m", symbol: str = "AAPL") -> StreamDescriptor:
-    return StreamDescriptor(symbol, StreamType.KLINE, interval=interval, exchange="alpaca", market_type="stock")
+def _descriptor(interval: str = "1m", symbol: str = "AAPL", *, identity=None) -> StreamDescriptor:
+    return StreamDescriptor(symbol, StreamType.KLINE, interval=interval, exchange="alpaca", market_type="stock",
+                            series_identity=identity or identity_for_venue("xnas"))
 
 
 def _request(interval: str, start: str | None, end: str | None, *, limit: int = 20_000) -> TransportRequest:
@@ -127,8 +126,8 @@ def test_requests_stop_at_the_last_final_bar(monkeypatch) -> None:
     _now(monkeypatch, "2025-06-02T15:00:00")  # 11:00 New York
 
     five = protocol.rest_request(_request("5m", "2025-06-02T13:30:00", None), KEYS)
-    # Bars must have ended 16 minutes ago: the last one opens at 14:39.
-    assert five.params["end"] == "2025-06-02T14:39:00.000Z"
+    # Bars must have ended 16 minutes ago: the last one opens at 14:35 (10:35 New York).
+    assert five.params["end"] == "2025-06-02T14:35:00.000Z"
 
     # Without a start the request still reaches back to the history start,
     # so the newest page is a full one.
@@ -137,7 +136,7 @@ def test_requests_stop_at_the_last_final_bar(monkeypatch) -> None:
     assert poll.params["end"] == "2025-06-02T14:43:00.000Z"
     assert poll.params["limit"] == 5
 
-    with pytest.raises(ValueError, match="no final Alpaca bar"):
+    with pytest.raises(ValueError, match="no readable Alpaca bar"):
         protocol.rest_request(_request("1m", "2025-06-02T14:50:00", None), KEYS)
 
 
@@ -158,8 +157,24 @@ def test_daily_requests_map_utc_date_labels_to_new_york_midnights(monkeypatch) -
     # extended-hours volume until 20:00 New York).
     spec = protocol.rest_request(_request("1d", "2025-06-01T00:00:00", None), KEYS)
     assert spec.params["end"] == "2025-06-09T04:00:00.000Z"
-    with pytest.raises(ValueError, match="no final Alpaca bar"):
+    with pytest.raises(ValueError, match="no readable Alpaca bar"):
         protocol.rest_request(_request("1d", "2025-06-10T00:00:00", None), KEYS)
+
+
+def test_requests_need_the_catalog_stock_identity(monkeypatch) -> None:
+    """Without it the bars would be stored under the exchange's default (crypto) series."""
+    from dataclasses import replace
+
+    from app.data_engine.series_identity import KlineSeriesIdentity
+
+    _now(monkeypatch, "2025-06-10T12:00:00")
+    protocol = AlpacaExchangeProtocol()
+    for identity in (None, KlineSeriesIdentity.for_exchange("alpaca"),
+                     replace(identity_for_venue("xnas"), price_adjustment="split")):
+        request = _request("1d", "2025-01-02T00:00:00", "2025-01-31T00:00:00")
+        request.descriptor = replace(request.descriptor, series_identity=identity)
+        with pytest.raises(ValueError, match="stock series identity"):
+            protocol.rest_request(request, KEYS)
 
 
 def test_extract_keeps_regular_session_rows_of_the_requested_symbol() -> None:
@@ -285,15 +300,44 @@ def test_pagination_ends_at_the_last_final_bar_and_moves_backward() -> None:
     assert policy.first_request(_task("1m", "2025-06-02T14:50:00", None), batch_size=10, now_ms=now) is None
     assert policy.first_request(_task("1d", "2025-06-02T00:00:00", None), batch_size=10, now_ms=now) is None
     daily = policy.first_request(_task("1d", "2025-05-01T00:00:00", None), batch_size=10, now_ms=now)
-    assert daily.end_ms == _ms("2025-06-01T00:00:00")
+    assert daily.end_ms == _ms("2025-05-30T00:00:00")  # Friday; Monday's bar is still open
+
+
+def test_host_right_edges_stop_at_the_readable_bar() -> None:
+    """Window selection, gap planning and repairs use the same edge as the requests."""
+    from app.api.v1.klines import _last_closed_open_ms
+    from app.data_engine.history import HistoryAvailability, HistoryRequest, HistoryRequestPlanner, HistorySeriesKey
+    from app.data_engine.history.calendar import latest_closed_expected_open_ms
+    from app.data_engine.history.us_equity_calendar import UsEquityCalendar
+    from app.exchanges.plugins.alpaca.timeline import ALPACA_CALENDAR_ID, calendar
+
+    alpaca = calendar()
+    now = _ms("2025-06-02T15:00:00")  # 11:00 New York
+    assert latest_closed_expected_open_ms(UsEquityCalendar(calendar_id="test.xnys"), now, "1m") == _ms("2025-06-02T14:59:00")
+    assert latest_closed_expected_open_ms(alpaca, now, "1m") == _ms("2025-06-02T14:43:00")
+    assert _last_closed_open_ms("1m", now, alpaca) == _ms("2025-06-02T14:43:00")
+    assert latest_closed_expected_open_ms(alpaca, now, "1d") == _ms("2025-05-30T00:00:00")
+    assert latest_closed_expected_open_ms(alpaca, _ms("2025-06-03T04:16:00"), "1d") == _ms("2025-06-02T00:00:00")
+
+    plan = HistoryRequestPlanner(alpaca).plan(
+        HistoryRequest(HistorySeriesKey("alpaca", "stock", "AAPL", "kline", "1m"), "1m",
+                       _ms("2025-06-02T14:30:00"), now),
+        HistoryAvailability(calendar_id=ALPACA_CALENDAR_ID),
+        now_ms=now,
+    )
+    assert plan.fetch_ranges[-1].end_ms == _ms("2025-06-02T14:43:00")
 
 
 # ── Calendar ─────────────────────────────────────────────────
 
 
-def test_us_equity_calendar_is_a_host_default() -> None:
-    calendar = CalendarRegistry().require(US_EQUITY_CALENDAR_ID)
-    assert calendar.calendar_id == US_EQUITY_CALENDAR_ID
+def test_alpaca_calendar_follows_xnys_sessions() -> None:
+    from app.data_engine.history import get_history_calendar_registry
+    from app.exchanges.plugins.alpaca.timeline import ALPACA_CALENDAR_ID
+
+    AlpacaPlugin()  # registers its calendar
+    calendar = get_history_calendar_registry().require(ALPACA_CALENDAR_ID)
+    assert calendar.calendar_id == ALPACA_CALENDAR_ID
     # A stock with no daily bar on a session date has a gap, not a suspension.
     assert getattr(calendar, "missing_sessions_are_suspensions", False) is False
 
@@ -316,7 +360,7 @@ def test_us_equity_calendar_is_a_host_default() -> None:
 def test_declared_bar_boundaries_validate_against_the_calendar() -> None:
     capabilities = AlpacaPlugin().capabilities()
     daily = capabilities.bar_spec("stock", "1d", "history")
-    assert daily.calendar_id == US_EQUITY_CALENDAR_ID and daily.qualification == "declared"
+    assert daily.calendar_id == "alpaca.us-equity.sip.utc" and daily.qualification == "declared"
     daily.validate(_ms("2025-11-28T00:00:00"), _ms("2025-11-28T18:00:00") - 1)
     with pytest.raises(ValueError, match="native_bar_boundary_mismatch"):
         daily.validate(_ms("2025-11-28T00:00:00"), _ms("2025-11-29T00:00:00") - 1)
@@ -444,19 +488,49 @@ def test_check_reads_one_latest_iex_bar_with_the_given_keys(monkeypatch) -> None
     assert call["headers"]["APCA-API-SECRET-KEY"] == "check-secret-0000"
 
 
+@pytest.mark.parametrize(("status", "body", "code"), [
+    (401, '{"message": "unauthorized."}', "DATA_SOURCE_KEY_REJECTED"),
+    (403, '{"message": "forbidden"}', "DATA_SOURCE_KEY_REJECTED"),
+    (500, '{"message": "internal error"}', "DATA_SOURCE_UNREACHABLE"),
+    (200, '{"bars": {}}', "DATA_SOURCE_RESPONSE_INVALID"),
+])
+def test_check_answers_from_the_http_response(status, body, code) -> None:
+    """Through the real catalog HTTP path: its wrapper must keep the status."""
+    from aiohttp import web
+
+    seen = []
+
+    async def latest(request):
+        seen.append((request.headers.get("APCA-API-KEY-ID"), request.query.get("feed")))
+        return web.Response(status=status, text=body, content_type="application/json")
+
+    async def run():
+        app = web.Application()
+        app.router.add_get("/v2/stocks/bars/latest", latest)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        try:
+            config = IngestionConfig(alpaca_data_http_base_urls=[f"http://127.0.0.1:{port}"], http_proxy=None)
+            with pytest.raises(AlpacaCheckError) as raised:
+                await check_alpaca_key("AKCHECKKEYID0000", "check-secret-0000", config)
+            return raised.value.code
+        finally:
+            await runner.cleanup()
+
+    assert asyncio.run(run()) == code
+    assert seen == [("AKCHECKKEYID0000", "iex")]
+
+
 @pytest.mark.parametrize(("failure", "code"), [
-    (CatalogHttpError("HTTP 401", status_code=401), "DATA_SOURCE_KEY_REJECTED"),
-    (CatalogHttpError("HTTP 403", status_code=403), "DATA_SOURCE_KEY_REJECTED"),
     (CatalogHttpError("HTTP 429", status_code=429), "DATA_SOURCE_RATE_LIMITED"),
-    (CatalogHttpError("HTTP 500", status_code=500), "DATA_SOURCE_UNREACHABLE"),
     (OSError("offline"), "DATA_SOURCE_UNREACHABLE"),
-    (None, "DATA_SOURCE_RESPONSE_INVALID"),
 ])
 def test_check_failures_carry_a_data_source_code(monkeypatch, failure, code) -> None:
     async def fake_fetch(**kwargs):
-        if failure is not None:
-            raise failure
-        return {"bars": {}}
+        raise failure
 
     monkeypatch.setattr(check_module, "fetch_catalog_json", fake_fetch)
     with pytest.raises(AlpacaCheckError) as raised:
