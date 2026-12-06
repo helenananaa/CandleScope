@@ -159,6 +159,9 @@ class TwelveDataRuntime:
         # The proxy mode and custom proxy the current connection was opened with.
         self._dialed: tuple[str, str] | None = None
         self._redial = False
+        # The last state told to every symbol on the socket: a subscriber
+        # joining later starts from it (a wait is not announced again).
+        self._last_broadcast: TwelveDataLifecycleEvent | None = None
         self._run_task: asyncio.Task[None] | None = None
         self._running = False
         self._generation = 0
@@ -197,6 +200,7 @@ class TwelveDataRuntime:
             self._subscriptions.clear()
             self._symbol_references.clear()
             self._parked.clear()
+            self._last_broadcast = None
 
     async def subscribe(
         self,
@@ -265,6 +269,10 @@ class TwelveDataRuntime:
                 generation=self._generation,
                 consecutive_failures=self._consecutive_failures,
             ))
+        elif self._last_broadcast is not None:
+            # Joining a symbol already on the socket, or a socket that is not
+            # connected yet (it may be waiting, with the others on REST).
+            lifecycle_callback(self._last_broadcast)
         return token
 
     async def unsubscribe(self, token: str) -> None:
@@ -628,9 +636,9 @@ class TwelveDataRuntime:
 
     def _notify_lifecycle(self, state: str, reason: str) -> None:
         """Tell the socket's symbols; parked ones stay on REST, unaffected by it."""
-        self._notify_symbols(self._active_symbols(), state, reason)
+        self._last_broadcast = self._notify_symbols(self._active_symbols(), state, reason)
 
-    def _notify_symbols(self, symbols: set[str], state: str, reason: str) -> None:
+    def _notify_symbols(self, symbols: set[str], state: str, reason: str) -> TwelveDataLifecycleEvent:
         unhealthy = state == "unhealthy"
         event = TwelveDataLifecycleEvent(
             state=state,
@@ -641,6 +649,7 @@ class TwelveDataRuntime:
         for symbol, _, callback in tuple(self._subscriptions.values()):
             if symbol in symbols:
                 callback(event)
+        return event
 
     async def _send_symbols(self, action: str, symbols: tuple[str, ...]) -> None:
         if not symbols:

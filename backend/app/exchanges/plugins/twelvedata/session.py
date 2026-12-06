@@ -370,27 +370,42 @@ class TwelveDataProviderSession:
             merged[NEW_SESSION_FIELD] = True
             # The normalizer drops the old session's range: rebuild the new
             # session's from the prices streamed since it began.
-            boundary = bar_open + _QUOTE_BAR_SECONDS
-            streamed = [
-                entry for entry in self._recent_ticks
-                if entry[0] == generation and entry[1] >= boundary
-            ]
-            if streamed:
-                merged["high"] = max(entry[2] for entry in streamed)
-                merged["low"] = min(entry[2] for entry in streamed)
-                volumes = [entry[3] for entry in streamed if entry[3] is not None]
-                if volumes:
-                    merged["day_volume"] = max(volumes)
+            self._merge_streamed_range(merged, bar_open + _QUOTE_BAR_SECONDS, None)
             previous_close = _finite(quote.get("close", quote.get("price")))
             if previous_close is not None and previous_close > 0:
                 merged["previous_close"] = previous_close
         else:
+            if bar_open is not None:
+                # The quote lags the stream: it must not lower the range or
+                # volume the stream already reached in its session.
+                self._merge_streamed_range(merged, bar_open, bar_open + _QUOTE_BAR_SECONDS)
             previous_close = _finite(quote.get("previous_close"))
         if previous_close is not None and previous_close > 0:
             merged["percent_change"] = (price - previous_close) / previous_close * 100
         else:
             merged.pop("percent_change", None)
         return merged, earlier_session
+
+    def _merge_streamed_range(self, merged: dict[str, Any], start: float, end: float | None) -> None:
+        """Widen ``merged``'s high, low and volume to the prices streamed in ``[start, end)``."""
+        streamed = [
+            entry for entry in self._recent_ticks
+            if entry[1] >= start and (end is None or entry[1] < end)
+        ]
+        if not streamed:
+            return
+        high = max(entry[2] for entry in streamed)
+        low = min(entry[2] for entry in streamed)
+        quote_high = _finite(merged.get("high"))
+        quote_low = _finite(merged.get("low"))
+        merged["high"] = high if quote_high is None else max(high, quote_high)
+        merged["low"] = low if quote_low is None or quote_low <= 0 else min(low, quote_low)
+        volumes = [entry[3] for entry in streamed if entry[3] is not None]
+        if volumes:
+            # Both count the session so far: the larger is the later.
+            quote_volume = _finite(merged.get("day_volume", merged.get("volume")))
+            merged.pop("day_volume", None)
+            merged["volume"] = max(volumes) if quote_volume is None else max(max(volumes), quote_volume)
 
     def _enqueue(self, message: RawMessage) -> None:
         if not self._running:

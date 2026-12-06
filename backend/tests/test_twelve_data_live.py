@@ -862,6 +862,33 @@ def test_a_new_runtime_waits_out_the_last_ones_retry_after(monkeypatch) -> None:
     asyncio.run(_run())
 
 
+def test_a_subscriber_joining_during_a_wait_starts_on_rest(monkeypatch) -> None:
+    async def _run() -> None:
+        _Server(monkeypatch)
+        config = _config(proxy_mode="pool", proxy_routes=[_route("route-a", exchanges=(), max_ws=1)])
+        pool = get_proxy_pool()
+        # A Binance chart holds the route's only place.
+        binance = pool.acquire_ws(config, [StreamDescriptor("BTCUSDT", StreamType.TICKER)])
+        runtime = TwelveDataRuntime(config)
+        first = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", first)
+        await runtime.start()
+        await _until(lambda: first.last() == "unhealthy")
+        await asyncio.sleep(0.3)  # the wait was announced once, before this view opens
+        second = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", second)
+        assert second.last() == "unhealthy"
+        pool.release_ws(binance)
+        await _until(lambda: second.last() == "connected")
+        # A view joining the streaming symbol is told so as well.
+        third = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", third)
+        assert third.last() == "connected"
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
 def test_a_throttle_without_retry_after_outlives_the_runtime_too(monkeypatch) -> None:
     from websockets.datastructures import Headers
     from websockets.exceptions import InvalidStatus
@@ -1454,7 +1481,7 @@ def test_a_quote_older_than_a_streamed_price_keeps_that_price(monkeypatch) -> No
     # the quote still brings the day's high and volume.
     assert (snapshot["price"], snapshot["close"], snapshot["timestamp"]) == (110.0, 110.0, 1_777_000_060)
     assert snapshot["percent_change"] == pytest.approx(10.0) and "change" not in snapshot
-    assert (snapshot["high"], snapshot["volume"]) == ("110", "5000")
+    assert (float(snapshot["high"]), float(snapshot["volume"])) == (110.0, 5000.0)
 
 
 def test_a_tick_of_the_next_session_takes_the_quotes_close_as_previous_close(monkeypatch) -> None:
@@ -1504,6 +1531,26 @@ def test_a_late_quote_keeps_the_range_the_new_session_already_streamed(monkeypat
     data = events[-1].data
     assert (data["last_price"], data["high_price"], data["low_price"]) == (108.0, 111.0, 108.0)
     assert data["volume"] == 1500.0 and data["price_change_pct"] == pytest.approx(8.0)
+
+
+def test_a_lagging_quote_of_the_same_session_keeps_the_streamed_range(monkeypatch) -> None:
+    session_open = 1_777_000_000
+    ticks = [
+        {"event": "price", "symbol": "AAPL", "timestamp": session_open + 40_000, "price": "120", "day_volume": 1600},
+        {"event": "price", "symbol": "AAPL", "timestamp": session_open + 40_005, "price": "108", "day_volume": 1700},
+    ]
+    # The quote is of the same session, but behind the stream.
+    lagging = {
+        "symbol": "AAPL", "timestamp": session_open, "last_quote_at": session_open + 39_000,
+        "open": "100", "high": "110", "low": "99", "close": "109", "previous_close": "100", "volume": "500",
+    }
+    messages = _messages_after_ticks(monkeypatch, [lagging], ticks)
+    snapshot = messages[-1].payload
+    assert (snapshot["high"], snapshot["low"], snapshot["volume"]) == (120.0, 99.0, 1700.0)
+    descriptor = StreamDescriptor("AAPL:NASDAQ", StreamType.TICKER, exchange="twelvedata", market_type="stock")
+    normalizer = TwelveDataNormalizer(_config(), descriptor)
+    data = [normalizer.parse(message) for message in messages][-1].data
+    assert (data["last_price"], data["high_price"], data["low_price"], data["volume"]) == (108.0, 120.0, 99.0, 1700.0)
 
 
 def test_a_new_session_price_drops_the_last_sessions_statistics() -> None:
