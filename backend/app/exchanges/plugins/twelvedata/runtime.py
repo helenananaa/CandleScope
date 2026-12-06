@@ -328,17 +328,26 @@ class TwelveDataRuntime:
                 return
             # The frame goes out even if this caller is cancelled: the symbols
             # already count as on the socket.
+            connection = self._connection
+            symbols = set(promoted)
             sending = asyncio.ensure_future(self._send_symbols("subscribe", tuple(promoted)))
-            sending.add_done_callback(lambda task: task.cancelled() or task.exception())
-            self._notify_symbols(set(promoted), "connected", "Twelve Data subscription active")
+
+            def sent(task: asyncio.Future[None]) -> None:
+                # Connected (the charts leave REST) only once the frame is out.
+                # A failed send means a broken socket: the reconnect subscribes
+                # them, and its lifecycle events reach them.
+                if task.cancelled() or task.exception() is not None:
+                    return
+                if self._connection is connection and not self._redial:
+                    self._notify_symbols(symbols, "connected", "Twelve Data subscription active")
+
+            sending.add_done_callback(sent)
             try:
                 await asyncio.shield(sending)
             except asyncio.CancelledError:
                 raise
             except Exception:
-                # The socket broke: the reconnect subscribes them, and its
-                # lifecycle events replace the one above.
-                pass
+                pass  # handled by sent()
 
     def snapshot(self) -> dict[str, Any]:
         return {

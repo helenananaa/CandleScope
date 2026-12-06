@@ -332,6 +332,36 @@ def test_a_chart_without_room_on_the_route_starts_on_rest(monkeypatch) -> None:
     asyncio.run(_run())
 
 
+def test_a_promoted_symbol_is_connected_only_once_its_subscription_is_sent(monkeypatch) -> None:
+    class SlowSend(_Socket):
+        async def send(self, text: str) -> None:
+            await asyncio.sleep(0.05)
+            await super().send(text)
+
+    async def _run() -> None:
+        server = _Server(monkeypatch, SlowSend)
+        runtime = TwelveDataRuntime(_pool_config(["twelvedata"], max_ws_subscriptions=1))
+        first = _Listener()
+        token = await _subscribe(runtime, "AAPL:NASDAQ", first)
+        await runtime.start()
+        await _until(lambda: first.last() == "connected")
+        frames_when_connected: list[list[str]] = []
+
+        def state(event: TwelveDataLifecycleEvent) -> None:
+            if event.state == "connected":
+                frames_when_connected.append(server.sockets[0].subscribed())
+
+        await runtime.subscribe(
+            symbol="MSFT:NASDAQ", market_type="stock", raw_callback=lambda _event: None, lifecycle_callback=state,
+        )
+        # AAPL's place frees: MSFT leaves REST only once it is subscribed.
+        await runtime.unsubscribe(token)
+        assert frames_when_connected == [["AAPL", "MSFT"]]
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
 def test_a_parked_symbol_takes_a_place_another_session_frees(monkeypatch) -> None:
     async def _run() -> None:
         server = _Server(monkeypatch)
