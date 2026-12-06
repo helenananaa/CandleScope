@@ -62,6 +62,7 @@ from app.core.config import (
 from app.data_engine.backfill import BackfillEngine
 from app.data_engine.data_manager import DataManager, DataManagerConfig
 from app.data_engine.data_manager.backfill_coordinator import BackfillCoordinator
+from app.data_engine.data_manager.backfill_history import BackfillHistoryPlanner
 from app.data_engine.data_manager.ingestion_price_source import IngestionPriceSource
 from app.data_engine.data_manager.subscriptions import SubscriptionService
 from app.data_engine.ingestion import TransportLayer
@@ -1028,14 +1029,10 @@ async def start_data_engine() -> DataEngineRuntime:
             loop=asyncio.get_running_loop(),
             gap_ledger=gap_ledger,
             history_service=history_service,
+            # The repair's own series, identity included: a stock series must
+            # not take the learned edges of the exchange's default series.
             history_policy_resolver=lambda repair: history_policy.resolve(
-                history_policy.series_key(
-                    exchange=repair.exchange,
-                    market_type=repair.market_type,
-                    symbol=repair.symbol,
-                    channel="kline",
-                    variant=repair.interval,
-                )
+                BackfillHistoryPlanner.series_key(repair)
             ),
             max_concurrency=BACKFILL_COORDINATOR_MAX_CONCURRENCY,
         )

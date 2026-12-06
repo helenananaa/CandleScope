@@ -1207,12 +1207,15 @@ class QueryEngine:
 
     @staticmethod
     def _history_series_key(key: SeriesKey) -> HistorySeriesKey:
-        return HistorySeriesKey(
+        # The same key backfill records learned boundaries under, so a stock
+        # series (ADR-DATA-002) plans with its own edges, never with those of
+        # the exchange's default series of the same symbol.
+        return HistorySeriesKey.for_kline(
             exchange=key.exchange,
             market_type=key.market_type,
             symbol=key.symbol,
-            channel="kline",
-            variant=key.interval,
+            interval=key.interval,
+            identity=key.identity,
         )
 
     def _plan_history_range(
@@ -1221,11 +1224,7 @@ class QueryEngine:
         start_ms: int,
         end_ms: int,
     ) -> tuple[HistoryPlan, ResolvedHistoryContext] | None:
-        if (
-            self._history_policy is None
-            or start_ms > end_ms
-            or not key.identity.is_legacy_default_for(key.exchange)
-        ):
+        if self._history_policy is None or start_ms > end_ms:
             return None
         request = HistoryRequest(
             series=self._history_series_key(key),
