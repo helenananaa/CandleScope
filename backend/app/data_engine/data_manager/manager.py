@@ -154,7 +154,13 @@ from .models import (
 from .maintenance import MaintenanceService, RepairRequester
 from .price_cache import PriceSnapshot, PriceSnapshotCache, normalize_price_key, price_key
 from .query import BackfillTrigger, QueryEngine
-from .backfill_contracts import RepairSeries, repair_series_key, repair_series_order, priority_for_reason
+from .backfill_contracts import (
+    RepairSeries,
+    priority_for_reason,
+    repair_series_key,
+    repair_series_order,
+    series_identity_repair_metadata,
+)
 from .retention import RetentionService
 from .runtime_pressure import (
     disk_pressure_snapshot,
@@ -1603,15 +1609,8 @@ class DataManager(DataManagerCore):
             }
             if backfill_metadata:
                 metadata.update(dict(backfill_metadata))
-            if not result_identity.is_legacy_default_for(result.exchange):
-                # These fields select the physical storage partition and its
-                # verification contract.  Callers may add annotations, but
-                # must not redirect a repair into a different series.
-                metadata.update({
-                    "series_identity": result_identity.to_dict(),
-                    "history_verification": "provider_authoritative_sparse",
-                    "requires_trusted_finality": True,
-                })
+            # Applied last: callers may annotate, never redirect the series.
+            metadata.update(series_identity_repair_metadata(result.exchange, result_identity))
             if derived_target is not None:
                 metadata.update({
                     "derived_from": missing.interval,

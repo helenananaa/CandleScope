@@ -17,7 +17,8 @@ def setup_job(tmp_path, monkeypatch, count=2000):
     collection = NS(exchange='binance', market_type='spot')
     target = NS(symbol='BTCUSDT', canonical_interval='1m', state='READY',
                 sealed_end_open_ms=START+(count-1)*60_000)
-    coverage = NS(symbol='BTCUSDT', canonical_interval='1m', status='READY', effective_start_ms=START)
+    coverage = NS(symbol='BTCUSDT', canonical_interval='1m', status='READY', effective_start_ms=START,
+                  series_identity=None)
     job = NS(state='SUCCEEDED', collection_id='collection')
     repo = NS(get_job=lambda _: job, get_collection=lambda _: collection,
               list_job_targets=lambda _: [target], list_collection_targets=lambda _: [coverage])

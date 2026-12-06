@@ -23,6 +23,17 @@ from unittest.mock import patch
 
 from manual_history_evidence_identity import build_source_identity
 
+# The exchange's own series, as every planned Binance spot target names it.
+BINANCE_OWN_SERIES = {
+    "provider_id": "binance",
+    "venue": "binance",
+    "asset_class": "crypto",
+    "series_variant": "native",
+    "price_adjustment": "raw",
+    "session_variant": "continuous",
+    "volume_semantics": "base_asset",
+}
+
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 BACKEND_ROOT = REPOSITORY_ROOT / "backend"
 if str(BACKEND_ROOT) not in sys.path:
@@ -190,6 +201,7 @@ def _target(
         "existing_coverage": "NONE",
         "error": None,
         "boundary_reason": None,
+        "series_identity": BINANCE_OWN_SERIES,
     }
 
 

@@ -1,5 +1,5 @@
 import { useExchangeCatalog } from "../chart-session/exchangeCatalogRuntime.js";
-import { manualHistoryExchanges, manualHistoryMarkets } from "./manualHistoryMarkets.js";
+import { manualHistoryExchanges, manualHistoryMarkets, servedManualHistoryMarketTypes } from "./manualHistoryMarkets.js";
 import { describeError } from "../../i18n/serverErrors.js";
 import { useEffect, useId, useMemo, useState } from "react";
 import { Badge, Button, Checkbox, Field, InlineAlert, Input, Select, Textarea } from "../../components/ui/index.js";
@@ -73,13 +73,14 @@ export function ManualHistoryDownloadPanel({
   const [error, setError] = useState<string>("");
   const [flagEnabled, setFlagEnabled] = useState(Boolean(enabled));
   const [archiveEnabled, setArchiveEnabled] = useState(false);
+  const [servedMarketTypes, setServedMarketTypes] = useState<ReadonlySet<string>>(() => new Set());
   const [archivingJob, setArchivingJob] = useState("");
   const [archiveResult, setArchiveResult] = useState<Record<string, string>>({});
   const locale = useLocale();
 
   const { exchangeCatalog, exchangeCatalogStatus } = useExchangeCatalog(flagEnabled);
-  const exchangeChoices = manualHistoryExchanges(exchangeCatalog);
-  const marketChoices = manualHistoryMarkets(exchangeCatalog, form.exchange);
+  const exchangeChoices = manualHistoryExchanges(exchangeCatalog, servedMarketTypes);
+  const marketChoices = manualHistoryMarkets(exchangeCatalog, form.exchange, servedMarketTypes);
   const selectionAvailable = marketChoices.some((market) => market.market_type === form.marketType);
   const startEnabled = flagEnabled && selectionAvailable && isPlanFirstReady(form) && canStartDownload(plan);
   const jobState = String(job?.state || "");
@@ -115,6 +116,7 @@ export function ManualHistoryDownloadPanel({
       if (enabled === undefined) setFlagEnabled(payload.enabled === true);
       const capability = payload.replay_import as Record<string, unknown> | undefined;
       setArchiveEnabled(capability?.enabled === true);
+      setServedMarketTypes(servedManualHistoryMarketTypes(payload));
     }).catch(() => {
       if (enabled === undefined) setFlagEnabled(false);
     });
@@ -310,7 +312,7 @@ export function ManualHistoryDownloadPanel({
             disabled={exchangeCatalogStatus !== "ready"}
             onChange={(event) => {
               const exchange = event.target.value;
-              const markets = manualHistoryMarkets(exchangeCatalog, exchange);
+              const markets = manualHistoryMarkets(exchangeCatalog, exchange, servedMarketTypes);
               setForm((current) => ({ ...current, exchange,
                 marketType: markets.some((market) => market.market_type === current.marketType)
                   ? current.marketType : markets[0]?.market_type || "spot" }));
