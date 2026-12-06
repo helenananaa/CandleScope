@@ -23,6 +23,7 @@ from app.data_engine.storage.raw_trade_archive import (
     VerifiedRawAggTradeDay,
 )
 from app.replay.constants import REPLAY_PROTOCOL, CommandType
+from app.replay.internal_commands import InternalCommandType
 from app.replay.storage import ReplaySQLiteStore
 from app.replay.models import ReplayCommand
 from app.replay.training.commands import ReplayV2Command
@@ -1925,8 +1926,46 @@ async def test_run_level_trade_commands_force_full_and_share_available_equity(
         await service.shutdown(step_timeout=1.0)
 
 
+async def test_withdrawal_preserves_selected_track_cash(tmp_path: Path) -> None:
+    service = await _service(tmp_path / "local-withdrawal.db")
+    try:
+        request = replace(
+            await _request(service),
+            integrity_mode="PRACTICE",
+            allow_rule_changes=True,
+            allowed_mutations=("deposit", "withdraw"),
+        )
+        created = await service.training.create_run(request)
+        run = created["run"]["run_id"]
+        session = created["run"]["adapter_session_id"]
+        mode = ReplayV2CommandType
+        await _acquire(service, run_id=run, selected_session_id=session, command_id="acquire")
+        await _add_track(service, run_id=run, selected_session_id=session,
+                         symbol="ETHUSDT", tier="FULL", command_id="add-eth")
+
+        async def send(cid, kind, payload):
+            current = await service.get_session(session)
+            return await service.training.command(run, _command(run, cid, kind, current, payload))
+
+        await send("deposit-btc", mode.DEPOSIT, {"amount": "12000", "reason": "deposit"})
+        selected = await send("select-eth", mode.SELECT_TRACK,
+                              {"track_id": "track-2", "expected_viewer_revision": 0})
+        session = selected["session_id"]
+        with pytest.raises(TrainingRunError) as rejected:
+            await send("withdraw-eth", mode.WITHDRAW, {"amount": "12000", "reason": "withdraw"})
+        assert rejected.value.code == "RISK_LIMIT_EXCEEDED"
+        assert (await service.training.get_market_tracks(run))["portfolio"]["cash_balance"] == "22000"
+
+        order = await send("open-eth", mode.EXECUTE_POSITION_INTENT,
+                           {"intent": "OPEN", "side": "BUY", "quantity": "1", "leverage": "3"})
+        assert order["data"]["position"]["quantity"] == "1"
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+@pytest.mark.parametrize("previously_pinned", (False, True), ids=("live", "saved"))
 async def test_withdrawal_respects_other_tracks_positions_and_orders(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, previously_pinned: bool,
 ) -> None:
     path = tmp_path / "shared-withdrawal.db"
     service = await _service(path)
@@ -1975,16 +2014,39 @@ async def test_withdrawal_respects_other_tracks_positions_and_orders(
         selected = await send("select-btc", mode.SELECT_TRACK,
                               {"track_id": "track-1", "expected_viewer_revision": 1})
         session = selected["session_id"]
-        await send("deposit-on-peer", mode.DEPOSIT, {"amount": "3000", "reason": "deposit"})
+        deposit = 3000 if previously_pinned else 1000
+        await send("deposit-on-peer", mode.DEPOSIT, {"amount": str(deposit), "reason": "deposit"})
         selected = await send("select-eth-again", mode.SELECT_TRACK,
                               {"track_id": "track-2", "expected_viewer_revision": 2})
         session = selected["session_id"]
         with pytest.raises(TrainingRunError) as retried:
             await service.training.command(run, too_much)
         assert retried.value.code == "RISK_LIMIT_EXCEEDED"
-        withdrawal = await send("exact", mode.WITHDRAW,
-                                {"amount": str(available + 3000), "reason": "withdraw"})
-        assert Decimal(withdrawal["data"]["account"]["cash_balance"]) < 0
+
+        amount = str(available + deposit)
+        if previously_pinned:
+            # Save the input an older service sent to the adapter using only the shared limit.
+            snapshot = (await service.get_session(session))["snapshot"]
+            withdrawal = await service.command(
+                session,
+                ReplayCommand(
+                    protocol=REPLAY_PROTOCOL,
+                    command_id="exact",
+                    client_instance_id=too_much.client_instance_id,
+                    expected_revision=snapshot["revision"],
+                    type=InternalCommandType.ADJUST_CAPITAL,
+                    payload={
+                        "kind": "withdraw", "amount": amount, "reason": "withdraw",
+                        "withdrawal_limit": amount,
+                    },
+                ),
+                _training_internal=True,
+            )
+            assert Decimal(withdrawal["data"]["account"]["cash_balance"]) < 0
+        else:
+            withdrawal = await send("exact", mode.WITHDRAW,
+                                    {"amount": amount, "reason": "withdraw"})
+            assert Decimal(withdrawal["data"]["account"]["cash_balance"]) >= 0
         after = (await service.training.get_market_tracks(run))["portfolio"]
         assert after["available_equity"] == "0"
         assert after["reserved_margin"] == before["reserved_margin"]

@@ -4,6 +4,7 @@ from decimal import Decimal
 from time import perf_counter
 
 import pytest
+from app.replay.training.errors import TrainingRunError
 from app.replay.training import tape_phases
 from app.replay.training.models import ReplayV2CommandType as C
 from app.replay.training.multi_interval_store import reconstruct_portfolio_interval
@@ -155,6 +156,46 @@ async def make_run(
         },
     )
     return service, run, sid, request, send
+
+
+async def test_hedge_withdrawal_counts_removed_track_cash_in_run_ledger(tmp_path):
+    service, run, sid, _, _ = await make_run(
+        tmp_path / "removed-track", enabled=False, sides=(), track_count=3,
+    )
+    try:
+        async def send(key, kind, payload):
+            return await _send(service, run_id=run, session_id=sid, command_id=key,
+                               command_type=kind, payload=payload)
+
+        async def select(track_id):
+            viewer = await service.training.get_viewer_state(run)
+            selected = await send("select-" + track_id, C.SELECT_TRACK, {
+                "track_id": track_id,
+                "expected_viewer_revision": viewer["semantic_view_revision"],
+            })
+            return selected["session_id"]
+
+        await send("deposit-third", C.DEPOSIT, {"amount": "5000", "reason": "deposit"})
+        sid = await select("track-2")
+        await send("withdraw-second", C.WITHDRAW, {"amount": "9000", "reason": "withdraw"})
+        sid = await select("track-1")
+        # Use the command's durable detachment step without deleting the review-anchored adapter.
+        assert await service.training.store.remove_market_track(run, "track-2") is not None
+
+        before = await service.training.get_market_tracks(run)
+        assert [track["track_id"] for track in before["tracks"]] == ["track-1", "track-3"]
+        assert before["portfolio"]["cash_balance"] == "6000"
+        assert before["portfolio"]["ledger"]["cash_total"] == "6000"
+        with pytest.raises(TrainingRunError) as rejected:
+            await send("over-ledger-limit", C.WITHDRAW, {"amount": "9000", "reason": "withdraw"})
+        assert rejected.value.code == "RISK_LIMIT_EXCEEDED"
+        assert (await service.training.get_market_tracks(run))["portfolio"] == before["portfolio"]
+
+        await send("exact-ledger-limit", C.WITHDRAW, {"amount": "6000", "reason": "withdraw"})
+        after = (await service.training.get_market_tracks(run))["portfolio"]
+        assert after["cash_balance"] == after["ledger"]["cash_total"] == "0"
+    finally:
+        await service.shutdown(step_timeout=1.0)
 
 
 @pytest.mark.parametrize(
