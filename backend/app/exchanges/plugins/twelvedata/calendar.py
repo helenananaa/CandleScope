@@ -51,11 +51,11 @@ class TwelveDataUsEquityCalendar(SessionCalendar):
     keeps both contracts behind the single capability calendar id.
     """
 
-    # A provider serves no daily or coarser row dated on a date this calendar
-    # marks closed, so backfill may fetch one window across such closures
-    # (BackfillScheduler._session_windows). Intraday closures do not qualify:
-    # providers return extended-hours or 24x5 rows there.
-    closed_dates_have_no_rows = True
+    # Not ``closed_dates_have_no_rows``: daily and coarser rows follow a weekday
+    # provider-date grid shared by every Twelve Data venue. It expects rows on
+    # exchange holidays, which the provider leaves empty, and a venue that
+    # trades on Sunday returns rows on dates it marks closed. Backfill keeps
+    # one window per run of weekdays (BackfillScheduler._session_windows).
 
     def __init__(self, *, calendar_id: str) -> None:
         overrides, holidays, _sessions = xnys_schedule()

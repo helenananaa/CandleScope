@@ -5,7 +5,8 @@ a session calendar daily bars break at every weekend, and the scheduler sent
 one request per range: about 110 requests for a cold 500-bar daily chart that
 Alpaca serves in one page. Daily and coarser ranges separated only by closed
 dates now share a chunk sized by expected bars, on calendars whose closed
-dates carry no provider rows. Intraday stays one chunk per session: providers
+dates carry no provider rows (Alpaca's XNYS calendar, exchange-date calendars;
+not Twelve Data's weekday grid). Intraday stays one chunk per session: providers
 return extended-hours (Alpaca) or Sunday UTC (Twelve Data forex) rows inside
 an intraday closure. The engine pages a gap by its calendar's expected opens.
 """
@@ -190,13 +191,28 @@ def test_a_gap_with_an_expected_open_is_not_merged() -> None:
     assert len(opens[1]) == 7
 
 
-def test_monthly_bars_merge_and_chunk_by_months() -> None:
-    calendar = TwelveDataUsEquityCalendar(calendar_id=EXCHANGE_DATE_CALENDAR_ID)
-    request = _planned(calendar, "1M", _ms("2021-01-01"), _ms("2023-12-01"),
-                       exchange="twelvedata", page_size=10)
+def test_monthly_bars_chunk_by_months() -> None:
+    calendar = alpaca_calendar()
+    request = _planned(calendar, "1M", _ms("2021-01-01"), _ms("2023-12-01"), page_size=10)
     chunks = _scheduler(_registry())._split_request(request)
 
     assert _check_tiling(calendar, request, chunks, "1M") == [10, 10, 10, 6]
+
+
+def test_twelve_data_daily_stock_bars_are_not_merged() -> None:
+    """Its weekday provider-date grid expects holidays and serves every venue.
+
+    A merged two-year chunk left about 19 holiday holes; the retry fetched
+    each as its own request, more than Twelve Data's credit bucket allows, and
+    a quota deferral does not spend a retry, so the repair never finished.
+    A venue that trades on Sunday returned a row the merged window's
+    validation rejected, losing its page.
+    """
+    calendar = TwelveDataUsEquityCalendar(calendar_id=EXCHANGE_DATE_CALENDAR_ID)
+    request = _planned(calendar, "1d", _ms("2024-06-03"), _ms("2024-06-21"), exchange="twelvedata")
+    chunks = _scheduler(_registry())._split_request(request)
+
+    assert _check_tiling(calendar, request, chunks, "1d") == [5, 5, 5]
 
 
 def test_sparse_and_always_open_calendars_keep_one_chunk_per_range() -> None:
