@@ -103,23 +103,34 @@ def repair_series_key(
     return (*route, identity)
 
 
+SPARSE_HISTORY_VERIFICATION = "provider_authoritative_sparse"
+
+
 def series_identity_repair_metadata(
     exchange: str,
     identity: KlineSeriesIdentity | None,
+    *,
+    exact_history: bool = False,
 ) -> dict[str, Any]:
     """RepairRequest metadata that sends a repair into one series.
 
     The exchange's own series needs nothing. Any other series names itself and
     its verification contract; callers may add annotations next to these
     fields but must not redirect a repair into a different series.
+
+    Chart repairs accept the provider's history of such a series as complete
+    (sparse verification). A caller that needs every calendar bar, such as a
+    Workbench download that seals only exact continuity, passes
+    ``exact_history`` so the repair verifies and retries gaps as it does for
+    the exchange's own series.
     """
 
     if identity is None or identity.is_legacy_default_for(str(exchange or "").strip().lower()):
         return {}
     return {
         "series_identity": identity.to_dict(),
-        "history_verification": "provider_authoritative_sparse",
         "requires_trusted_finality": True,
+        **({} if exact_history else {"history_verification": SPARSE_HISTORY_VERIFICATION}),
     }
 
 

@@ -1018,8 +1018,11 @@ class ManualHistoryService:
                 "demand_owner_id": self._demand_owner_id(job.job_id),
                 "demand_scope": f"manual-history-job:{job.job_id}",
                 # The series the chart reads for this symbol (same encoding
-                # as chart repairs).
-                **series_identity_repair_metadata(exchange, series_identity),
+                # as chart repairs). The seal needs exact continuity, so the
+                # repair verifies exactly too.
+                **series_identity_repair_metadata(
+                    exchange, series_identity, exact_history=True
+                ),
             },
         )
         submit = getattr(coordinator, "request", None)

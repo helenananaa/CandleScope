@@ -161,10 +161,12 @@ async def _load_symbol_catalog(body: ManualHistoryPlanRequest) -> None:
     """Load the catalog the planner reads each symbol's series identity from.
 
     Symbols are typed as free text, so the market's catalog may not be loaded
-    yet. When it cannot load, its symbols stay unresolved and the plan refuses
-    them (``series_identity_unresolved``) rather than assuming a series.
+    yet. A catalog still loading is a retryable error, as in symbol search.
+    Any other failure leaves the symbols unresolved and the plan refuses them
+    (``series_identity_unresolved``) rather than assuming a series.
     """
 
+    from app.api.v1.symbols import catalog_http_error
     from app.exchanges.symbol_catalog import SymbolCatalogError, ensure_catalog
 
     market_type = manual_history_market_type(body.market_type)
@@ -173,8 +175,11 @@ async def _load_symbol_catalog(body: ManualHistoryPlanRequest) -> None:
     exchange = str(body.exchange or "").strip().lower() or "binance"
     try:
         await ensure_catalog(exchange, market_type)
-    except (SymbolCatalogError, KeyError):
-        pass
+    except KeyError:
+        return  # Unknown exchange: the planner refuses it as unroutable.
+    except SymbolCatalogError as exc:
+        if exc.retryable:
+            raise catalog_http_error(exc) from exc
 
 
 def _plan(

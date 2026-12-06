@@ -513,9 +513,9 @@ POST /api/v1/settings/storage/manual-downloads/plan
 - 可以读取 provider capability 和本地 ZIP cache metadata；不要为了预览下载正文。
 - `source_strategy` 是能力/阈值计划，不是对远程对象可用性的虚假保证。
 - 无法可靠估算时返回 `estimate_confidence=LOW`，不得把未知值伪装成 0 B。
-- 可以先加载该市场的品种目录（与图表搜索相同的目录），用来确定每个品种的序列身份。
+- 可以先加载该市场的品种目录（与图表搜索相同的目录），用来确定每个品种的序列身份。目录仍在加载时返回可重试的 503（与品种搜索相同）。
 
-每个 target 的 `series_identity` 是图表为这个品种读取的序列：取自品种目录里该品种的那一行。目录里没有这一行时，只有在已加载的目录全是交易所默认序列时才取默认序列；目录没加载、该市场还有别的序列、或者这一行格式不对，都返回 `series_identity_unresolved` 并拒绝，不会退回默认序列。身份已确定但这个周期没有对应的历史路线（例如 Gate 币本位永续 5m 需要 `volume_semantics=contract_count`）时返回 `series_identity_unsupported`。任务按这个身份请求回补、物化派生周期、检查覆盖和连续性，并把非默认身份存在 collection target 的 `series_identity_json` 列（NULL 表示交易所默认序列）。
+每个 target 的 `series_identity` 是图表为这个品种读取的序列：取自品种目录里该品种的那一行。目录里没有这一行时，只有在已加载的目录全是交易所默认序列时才取默认序列；目录没加载、该市场还有别的序列、或者这一行格式不对，都返回 `series_identity_unresolved` 并拒绝，不会退回默认序列。身份已确定但这个周期没有对应的历史路线（例如 Gate 币本位永续 5m 需要 `volume_semantics=contract_count`）时返回 `series_identity_unsupported`。任务按这个身份请求回补（与图表回补相同的身份字段，但按日历逐根校验并重试缺口，不采用图表的稀疏校验）、物化派生周期、检查覆盖和连续性，并把非默认身份存在 collection target 的 `series_identity_json` 列（NULL 表示交易所默认序列）。
 
 `plan_hash` 使用规范 JSON 的 SHA-256，覆盖 normalized selection、周期 route（非默认序列身份也在其中）、服务端计划版本和相关配置 revision；不把每秒变化的磁盘剩余量直接纳入 hash。
 

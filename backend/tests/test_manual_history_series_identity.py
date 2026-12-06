@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 
 from app.core import config as core_config
 from app.data_engine.backfill.fetcher import HistoricalFetcher
@@ -153,8 +154,10 @@ async def test_workbench_stock_download_lands_in_the_chart_series(monkeypatch, t
     assert result.state.value == "SUCCEEDED", result.last_error
     metadata = backfill.requests[0].metadata
     assert metadata["series_identity"] == CHART_STOCK.to_dict()
-    assert metadata["history_verification"] == "provider_authoritative_sparse"
     assert metadata["requires_trusted_finality"] is True
+    # The seal needs every calendar bar, so the repair verifies exactly and
+    # retries gaps instead of trusting the provider's sparse history.
+    assert "history_verification" not in metadata
     chart_rows = klines_repo.query_klines(
         AAPL, "1d", exchange="twelvedata", market_type="stock", series_identity=CHART_STOCK,
     )
@@ -269,6 +272,17 @@ def test_catalog_resolution_never_assumes_the_exchange_series() -> None:
     # No catalog loaded, or a market that lists other series: unresolved.
     assert resolve(lambda *_: None, []) is None
     assert resolve(lambda *_: None, [_gate_inverse_row()], exchange="gate") is None
+    # An exchange id no series can have is unresolved, not an error.
+    assert resolve(lambda *_: None, [own_row], exchange="x" * 65) is None
+
+
+def test_oversized_exchange_is_a_blocked_plan_not_an_error() -> None:
+    plan = _planner().plan(
+        exchange="x" * 65, market_type="spot", symbols=["BTCUSDT"], intervals=["1h"],
+        start_ms=_ms("2026-11-01T00:00:00"),
+    )
+    assert plan["can_start"] is False
+    assert plan["targets"][0]["error"] == PlanErrorCode.INTERVAL_UNROUTABLE
 
 
 def test_identity_column_is_added_to_existing_targets(tmp_path) -> None:
@@ -315,7 +329,11 @@ async def test_plan_loads_the_symbol_catalog_only_for_served_markets(monkeypatch
     async def ensure(exchange, market_type):
         loads.append((exchange, market_type))
         if exchange == "offline":
-            raise symbol_catalog.SymbolCatalogError("symbol_catalog_unavailable", "down", retryable=True)
+            raise symbol_catalog.SymbolCatalogError(
+                "symbol_catalog_unavailable", "down", retryable=True, retry_after_seconds=1,
+            )
+        if exchange == "broken":
+            raise symbol_catalog.SymbolCatalogError("provider_symbol_search_unavailable", "bad")
 
     monkeypatch.setattr(symbol_catalog, "ensure_catalog", ensure)
 
@@ -326,10 +344,15 @@ async def test_plan_loads_the_symbol_catalog_only_for_served_markets(monkeypatch
 
     await api._load_symbol_catalog(body("Binance", "perp"))
     await api._load_symbol_catalog(body("twelvedata", "stock"))
-    # A catalog that cannot load leaves its symbols unresolved; the plan then
-    # refuses them instead of failing the request.
-    await api._load_symbol_catalog(body("offline", "spot"))
-    assert loads == [("binance", "futures"), ("offline", "spot")]
+    # A catalog that has not loaded yet is a retryable error, as in symbol search.
+    with pytest.raises(HTTPException) as raised:
+        await api._load_symbol_catalog(body("offline", "spot"))
+    assert raised.value.status_code == 503
+    assert raised.value.detail["code"] == "symbol_catalog_unavailable"
+    assert raised.value.headers == {"Retry-After": "1"}
+    # Any other catalog failure leaves the symbols unresolved: the plan refuses them.
+    await api._load_symbol_catalog(body("broken", "spot"))
+    assert loads == [("binance", "futures"), ("offline", "spot"), ("broken", "spot")]
 
 
 def test_capabilities_list_only_served_market_types() -> None:

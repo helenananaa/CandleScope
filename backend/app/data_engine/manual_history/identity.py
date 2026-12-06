@@ -50,7 +50,12 @@ def resolve_catalog_series_identities(
 
         lookup = lookup or get_cached_symbol_metadata
         market_rows = market_rows or cached_market_rows
-    own_series = KlineSeriesIdentity.for_exchange(exchange)
+    try:
+        own_series = KlineSeriesIdentity.for_exchange(exchange)
+    except ValueError:
+        # Not an exchange id any series can have (request input); the
+        # interval resolver refuses the exchange itself.
+        return {symbol: None for symbol in symbols}
     market_is_own_series: bool | None = None
     resolved: dict[str, KlineSeriesIdentity | None] = {}
     for symbol in symbols:
