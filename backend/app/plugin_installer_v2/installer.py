@@ -39,6 +39,7 @@ from app.core.python_wheel_install import (
     venv_site_packages,
     verify_installed_dependencies,
 )
+from app.plugin_lifecycle.paths import is_link
 from app.plugin_security_v2.sandbox import SandboxPolicy
 from app.plugin_security_v2.storage import security_lock
 
@@ -1045,13 +1046,14 @@ class PlatformPluginInstaller:
         plugin_id: str,
         kinds: Sequence[str] = _HISTORY_RECORD_KINDS,
     ) -> None:
-        """Refuse a symbolic link between the history root and a plugin's receipts.
+        """Refuse a link between the history root and a plugin's receipts.
 
         Receipt writes create missing parents and then a temporary file, and both
         follow links, so a linked ``history/<plugin>`` or receipt directory would
-        put receipts outside the managed root. State changes call this with the
-        receipt kinds they can write before the Grant Store or registry changes;
-        the path builders call it again for the one receipt they address.
+        put receipts outside the managed root. ``is_link`` also sees Windows
+        junctions, which ``Path.is_symlink()`` does not. State changes call this
+        with the receipt kinds they can write before the Grant Store or registry
+        changes; the path builders call it again for the one receipt they address.
         """
         # Entry points check before the registry lookup, so the id may come
         # straight from a caller; registry ids always match this pattern.
@@ -1063,7 +1065,14 @@ class PlatformPluginInstaller:
             plugin_history,
             *(plugin_history / kind for kind in kinds),
         ):
-            if directory.is_symlink():
+            try:
+                linked = is_link(directory)
+            except OSError as exc:
+                raise PlatformInstallerError(
+                    f"unable to inspect plugin history: {exc}",
+                    plugin_id=plugin_id,
+                ) from exc
+            if linked:
                 raise PlatformInstallerError(
                     "plugin history directory must not be a symbolic link: "
                     + directory.relative_to(self.root).as_posix(),

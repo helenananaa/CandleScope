@@ -458,6 +458,40 @@ def test_symlinked_rollback_audit_history_blocks_only_rollback(
     assert list(outside.iterdir()) == []
 
 
+def test_history_guard_refuses_a_junction_that_is_symlink_misses(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = build_hello_platform_bundle(tmp_path / "bundle")
+    installer = PlatformPluginInstaller(root=tmp_path / "managed")
+    installed = installer.install(
+        fixture.bundle.path,
+        expected_sha256=fixture.bundle.sha256,
+    )
+    activations = installer.history_directory / installed.plugin_id / "activations"
+    receipts_before = sorted(path.name for path in activations.iterdir())
+    registry_before = installer.registry_path.read_bytes()
+    real_is_link = installer_module.is_link
+
+    def junction_at_activations(path: Path) -> bool:
+        # Path.is_symlink() is False for an NTFS junction; is_link() reads its
+        # reparse-point attribute, which only Windows reports.
+        return path == activations or real_is_link(path)
+
+    monkeypatch.setattr(installer_module, "is_link", junction_at_activations)
+    assert not activations.is_symlink()
+    with pytest.raises(
+        PlatformInstallerError,
+        match=re.escape(
+            "plugin history directory must not be a symbolic link: "
+            f"history/{installed.plugin_id}/activations"
+        ),
+    ):
+        installer.uninstall(installed.plugin_id)
+    assert sorted(path.name for path in activations.iterdir()) == receipts_before
+    assert installer.registry_path.read_bytes() == registry_before
+
+
 def test_journal_recovery_refuses_a_symlinked_compensation_history_first(
     tmp_path: Path,
 ) -> None:
