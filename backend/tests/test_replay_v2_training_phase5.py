@@ -1226,7 +1226,11 @@ async def test_ordered_playback_uses_one_global_lane_and_pauses_aligned(
                 "speed-play-tracks",
                 ReplayV2CommandType.SET_SPEED,
                 selected,
-                {"speed": 600},
+                # One BAR per second. The run has 11 BARs left, so PAUSE lands
+                # long before the end. At 600 BARs per second the lane already
+                # waited at the penultimate close when the two-track wave was
+                # seen, and PAUSE had to win a ~2 ms race against the final step.
+                {"speed": 1},
             ),
         )
         selected = await service.get_session(selected_id)
@@ -1243,13 +1247,14 @@ async def test_ordered_playback_uses_one_global_lane_and_pauses_aligned(
         assert playing["state"] == "PLAYING"
         assert playing["data"]["global_clock"]["mode"] == "ORDERED"
 
-        for _ in range(100):
+        deadline = asyncio.get_running_loop().time() + 15
+        while True:
             events = await service.training.store.global_events(run_id)  # type: ignore[union-attr]
             if len(events) >= 4:
                 break
-            await asyncio.sleep(0.01)
-        else:
-            pytest.fail("ordered playback did not publish a two-track wave")
+            if asyncio.get_running_loop().time() >= deadline:
+                pytest.fail("ordered playback did not publish a two-track wave")
+            await asyncio.sleep(0.02)
 
         stale_but_safe = selected
         paused = await service.training.command(  # type: ignore[union-attr]
