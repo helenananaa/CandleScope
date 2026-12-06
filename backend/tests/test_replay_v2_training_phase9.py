@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from contextlib import closing
@@ -891,6 +892,117 @@ async def test_warm_track_needs_no_book_but_cannot_upgrade_without_exact_l2(
         current = await service.training.store.get_market_track(run_id, str(eth["track_id"]))
         assert current["subscription_tier"] == "WARM"
         assert current["historical_book"]["status"] == "OFF"
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+@pytest.mark.parametrize("admission", ["add", "upgrade", "legacy", "legacy-market"])
+async def test_full_tape_book_coverage_at_terminal(tmp_path, monkeypatch, admission):
+    from app.data_engine.storage.raw_trade_archive import ParquetRawAggTradeArchive
+
+    database = tmp_path / "short-book.db"
+    archive_root = tmp_path / "short-book-trades"
+    final_open = TRADE_REPLAY_START_MS + (TRADE_REPLAY_MINUTES - 1) * INTERVAL_MS
+    terminal = final_open + INTERVAL_MS - 1
+    if admission != "legacy-market":
+        import_day = ParquetRawAggTradeArchive.import_verified_day
+
+        def end_trades_at_open(archive, trades, metadata, **kwargs):
+            for trade in trades:
+                if trade["trade_time_ms"] >= final_open:
+                    trade.update(trade_time_ms=final_open, event_time_ms=final_open,
+                                 received_at_ms=final_open)
+            return import_day(archive, trades, replace(metadata, last_trade_time_ms=final_open), **kwargs)
+
+        monkeypatch.setattr(ParquetRawAggTradeArchive, "import_verified_day", end_trades_at_open)
+    service = await _service(database, archive_root=archive_root)
+    try:
+        books = service.training.historical_books
+        await books.import_archive(_book_archive(tmp_path / "btc.sqlite3"))
+        await books.import_archive(_book_archive(
+            tmp_path / "eth-short.sqlite3", symbol="ETHUSDT",
+            minutes=TRADE_REPLAY_MINUTES - 1,
+        ))
+        run_id, session_id = await _create_book_run(service)
+
+        async def send(command_id, kind, payload):
+            session = await service.get_session(session_id)
+            return await service.training.command(
+                run_id, _command(run_id, command_id, kind, session, payload),
+            )
+
+        track = dict(exchange="binance", market_type="futures", symbol="ETHUSDT",
+                     settlement_asset="USDT")
+        if admission == "upgrade":
+            await send("warm", ReplayV2CommandType.ADD_TRACK, {**track, "subscription_tier": "WARM"})
+            kind, payload = ReplayV2CommandType.SET_SUBSCRIPTION_TIER, {"track_id": "track-2"}
+        else:
+            kind, payload = ReplayV2CommandType.ADD_TRACK, track
+        payload = {**payload, "subscription_tier": "FULL"}
+        if admission in {"add", "upgrade"}:
+            with pytest.raises(TrainingRunError) as rejected:
+                await send("full", kind, payload)
+            assert rejected.value.code == "HISTORICAL_BOOK_EXACT_COVERAGE_UNAVAILABLE"
+            heads = await service.training.store.get_market_track_heads(run_id)
+            assert all(row["symbol"] != "ETHUSDT" or row["subscription_tier"] == "WARM" for row in heads)
+            # Make the replacement archive end exactly on the inclusive close.
+            exact_book = _book_archive(tmp_path / "eth-exact.sqlite3", symbol="ETHUSDT", minutes=TRADE_REPLAY_MINUTES - 1)
+            with closing(sqlite3.connect(exact_book)) as connection, connection:
+                connection.execute("UPDATE archive_meta SET range_end_ms = ?", (terminal,))
+                connection.execute(
+                    "UPDATE book_frame SET event_time_ms = ?, transaction_time_ms = ? WHERE ordinal = ?",
+                    (terminal, terminal, TRADE_REPLAY_MINUTES - 1),
+                )
+            await books.import_archive(exact_book)
+            await send("full-exact", kind, payload)
+            return
+
+        # Admit this track using the previous open-time coverage rule.
+        prepare = books.prepare_binding
+
+        async def legacy_prepare(**kwargs):
+            return await prepare(**{**kwargs, "range_end_ms": final_open})
+
+        with monkeypatch.context() as patch:
+            patch.setattr(books, "prepare_binding", legacy_prepare)
+            await send("legacy-full", kind, payload)
+        await service.shutdown(step_timeout=1.0)
+        service = await _service(database, archive_root=archive_root)
+        await _acquire(service, run_id=run_id, selected_session_id=session_id, command_id="reopen")
+        await send("advance-to-open", ReplayV2CommandType.ADVANCE_TO, {"virtual_time_ms": final_open})
+        before = await service.training.store.get_market_track_heads(run_id)
+        for row in before:
+            state = await service.get_session_state(row["adapter_session_id"])
+            assert state["cursor"]["at_end"] == (admission == "legacy")
+        playing = await send("play-terminal", ReplayV2CommandType.PLAY, {"basis": "VIRTUAL_TIME", "rate": 10_000})
+        assert playing["state"] == "PLAYING"
+        actor = service.training._run_actors[run_id]
+        task = actor._playback_task
+        if task is not None:
+            await asyncio.wait_for(task, 3)
+        inventory = await service.training.historical_books.list_archives()
+        assert all(row["health"] == "READY" for row in inventory["items"]), actor.playback_snapshot()
+        if admission == "legacy-market":
+            clock = actor.playback_snapshot()
+            assert clock["reason"] == "HISTORICAL_BOOK_EXACT_COVERAGE_UNAVAILABLE"
+            after = await service.training.store.get_market_track_heads(run_id)
+            assert [row["cursor"] for row in after] == [row["cursor"] for row in before]
+            return
+        assert actor.playback_snapshot()["state"] == "ENDED", actor.playback_snapshot()
+        tracks = (await service.training.get_market_tracks(run_id))["tracks"]
+        assert [row["cursor"]["virtual_time_ms"] for row in tracks] == [terminal, terminal]
+        assert tracks[1]["historical_book"]["as_of_virtual_time_ms"] == final_open
+        ended = {
+            row["adapter_session_id"]: await service.get_session_state(row["adapter_session_id"])
+            for row in tracks
+        }
+        await service.shutdown(step_timeout=1.0)
+        service = await _service(database, archive_root=archive_root)
+        for adapter_id, previous in ended.items():
+            restored = await service.get_session_state(adapter_id)
+            assert restored["state"] == "ENDED"
+            assert restored["cursor"] == previous["cursor"]
+            assert restored["state_hash"] == previous["state_hash"]
     finally:
         await service.shutdown(step_timeout=1.0)
 

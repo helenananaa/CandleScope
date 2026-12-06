@@ -163,6 +163,7 @@ async def try_advance(
     target,
     runtime_snapshot,
     cancel_event=None,
+    wait_for_pause_lookup=None,
     command_target=None,
     completion=None,
 ):
@@ -468,6 +469,8 @@ async def try_advance(
         return None
     group = groups[-1]
     plans = groups[0]["tracks"]
+    if wait_for_pause_lookup is not None:
+        await wait_for_pause_lookup()
     if cancel_event is not None and cancel_event.is_set():
         return (), start_time
     registry = getattr(store, "_multi_interval_plans", None)

@@ -462,6 +462,55 @@ async def test_delayed_pause_retry_does_not_stop_new_playback(tmp_path, monkeypa
         await service.shutdown(step_timeout=1.0)
 
 
+async def test_delayed_pause_does_not_stop_new_generation(tmp_path, monkeypatch):
+    service = await _service(tmp_path / "stale-pause.db", controller_ttl_seconds=60)
+    lookup_started = asyncio.Event()
+    release_lookup = asyncio.Event()
+    delayed = None
+    try:
+        monkeypatch.setattr(
+            "app.replay.training.ordered_playback.discrete_playback_units",
+            lambda _elapsed, *, rate: 0,
+        )
+        run = await _create_and_acquire(service, command_suffix="stale-pause")
+        run_id, session = run["run_id"], run["adapter_session_id"]
+
+        async def send(command_id, kind, payload):
+            current = await service.get_session(session)
+            return await service.training.command(
+                run_id, _command(run_id, command_id, kind, current, payload),
+            )
+
+        get_result = service.training.store.get_command_result
+
+        async def lookup(run_id, command_id, command):
+            if command_id == "delayed-pause":
+                lookup_started.set()
+                await release_lookup.wait()
+            return await get_result(run_id, command_id, command)
+
+        monkeypatch.setattr(service.training.store, "get_command_result", lookup)
+        profile = {"basis": "BASE_BAR", "rate": 1}
+        assert (await send("first-play", ReplayV2CommandType.PLAY, profile))["state"] == "PLAYING"
+        delayed = asyncio.create_task(send("delayed-pause", ReplayV2CommandType.PAUSE, {}))
+        await asyncio.wait_for(lookup_started.wait(), 2)
+        assert (await send("winning-pause", ReplayV2CommandType.PAUSE, {}))["state"] == "PAUSED"
+        playing = await send("second-play", ReplayV2CommandType.PLAY, profile)
+        assert playing["state"] == "PLAYING"
+        release_lookup.set()
+        with pytest.raises(TrainingRunError) as rejected:
+            await asyncio.wait_for(delayed, 2)
+        assert rejected.value.code == "REVISION_CONFLICT"
+        actor = service.training._run_actors[run_id]
+        assert actor.playback_is_active(playing["data"]["global_clock"]["generation"])
+        assert not actor._playback_stop.is_set()
+    finally:
+        release_lookup.set()
+        if delayed is not None:
+            await asyncio.gather(delayed, return_exceptions=True)
+        await service.shutdown(step_timeout=1.0)
+
+
 @pytest.mark.parametrize("lookup", ["fresh", "retry", "cancelled"])
 async def test_pause_lookup_holds_final_wave_until_resolved(tmp_path, monkeypatch, lookup):
     service = await _service(tmp_path / "pause-lookup.db", controller_ttl_seconds=60)

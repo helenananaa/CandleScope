@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
+from functools import partial
 from uuid import uuid4
 
 from app.data_engine.interval_policy import (
@@ -1604,10 +1605,23 @@ class TrainingOrderedPlayback:
             str(binding.get("book_mode", "OFF"))
             == BookMode.BOOK_ASSISTED_REQUIRED.value
         )
+        book_tape_final_open = (
+            control_rules_ops.training_terminal_time_ms(binding)
+            if book_required and binding.get("source_kind") == "AGG_TRADE"
+            else None
+        )
         all_events: list[StableMarketEvent] = []
         pending_global_events: list[StableMarketEvent] = []
         stop_at_input = False
         cancel_event = stop_event
+        wait_for_pause_lookup = (
+            partial(
+                self._run_actors[command.run_id].wait_for_pause_lookup,
+                playback_generation,
+            )
+            if playback_generation is not None
+            else None
+        )
         if job is not None:
             job_cancel = job.get("cancel")
             if isinstance(job_cancel, asyncio.Event):
@@ -1631,10 +1645,8 @@ class TrainingOrderedPlayback:
         for _wave_index in coordinator_waves(
             self.store, command, binding, job, wave_budget
         ):
-            if playback_generation is not None and not pending_global_events:
-                await self._run_actors[command.run_id].wait_for_pause_lookup(
-                    playback_generation
-                )
+            if wait_for_pause_lookup is not None and not pending_global_events:
+                await wait_for_pause_lookup()
             if (
                 cancel_event is not None
                 and cancel_event.is_set()
@@ -1757,6 +1769,7 @@ class TrainingOrderedPlayback:
                     target=target_virtual_time_ms,
                     runtime_snapshot=hedge_runtime_snapshot,
                     cancel_event=cancel_event,
+                    wait_for_pause_lookup=wait_for_pause_lookup,
                     completion=completion,
                 ) if source_goal is None else None)
                 completed_multi_interval = recorded is not None
@@ -2315,6 +2328,14 @@ class TrainingOrderedPlayback:
                     tracks=tracks,
                     actual_time_ms=actual_wave_time,
                     virtual_time_ms=wave_time,
+                    clock_only_tape_tail=(
+                        book_tape_final_open is not None
+                        and wave_time > book_tape_final_open
+                        and wave_time not in (
+                            next_account_virtual, next_hedge_virtual, fixed_funding_boundary,
+                        )
+                        and all(snapshot["cursor"]["at_end"] for _, snapshot in snapshots)
+                    ),
                 )
                 await self.historical_books.commit_run_projection(
                     run_id=command.run_id,
