@@ -954,6 +954,15 @@ def cached_symbol_refs(
     )
 
 
+def catalog_lists_market(exchange: str, market_type: str) -> bool:
+    """Whether ``ensure_catalog`` has a catalog to load for this exchange market."""
+
+    try:
+        return bool(_catalog_refresh_requests(exchange, market_type))
+    except KeyError:
+        return False  # Unknown exchange.
+
+
 def cached_market_rows(exchange: str, market_type: str) -> tuple[dict[str, Any], ...]:
     """One market's published rows, active and inactive, read with one lookup.
 

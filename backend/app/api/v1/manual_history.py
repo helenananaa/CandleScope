@@ -167,16 +167,16 @@ async def _load_symbol_catalog(body: ManualHistoryPlanRequest) -> None:
     """
 
     from app.api.v1.symbols import catalog_http_error
-    from app.exchanges.symbol_catalog import SymbolCatalogError, ensure_catalog
+    from app.exchanges.symbol_catalog import SymbolCatalogError, catalog_lists_market, ensure_catalog
 
     market_type = manual_history_market_type(body.market_type)
     if market_type is None:
         return  # The planner refuses this market type before reading the catalog.
     exchange = str(body.exchange or "").strip().lower() or "binance"
+    if not catalog_lists_market(exchange, market_type):
+        return  # No catalog to load: the planner refuses the exchange or market.
     try:
         await ensure_catalog(exchange, market_type)
-    except KeyError:
-        return  # Unknown exchange: the planner refuses it as unroutable.
     except SymbolCatalogError as exc:
         if exc.retryable:
             raise catalog_http_error(exc) from exc
@@ -337,7 +337,13 @@ async def create_manual_history_download(
     service = _service(request)
     if service is None:
         _reject_write(enabled=True)
-    await _load_symbol_catalog(body)
+    # A retry of a committed create answers from SQLite in _create; it must
+    # not fail on a catalog that is still loading.
+    existing = await run_storage(
+        service.repository.get_job_by_idempotency_key, body.idempotency_key
+    )
+    if existing is None:
+        await _load_symbol_catalog(body)
     return await service.admit(_create, service, body, request)
 
 

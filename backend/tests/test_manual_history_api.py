@@ -693,3 +693,35 @@ def test_plan_endpoint_uses_runtime_history_policy(monkeypatch, tmp_path) -> Non
     target = response.json()["targets"][0]
     assert target["boundary_reason"] == "listing"
     assert target["effective_start_ms"] == ((listed_at + 59_999) // 60_000) * 60_000
+
+
+
+def test_create_retry_answers_before_loading_the_symbol_catalog(monkeypatch, tmp_path) -> None:
+    from fastapi import HTTPException
+
+    app, _, _, _ = _runtime_app(monkeypatch, tmp_path)
+    client = TestClient(app)
+    plan_hash = client.post(f"{_BASE}/plan", json=_SELECTION).json()["plan_hash"]
+    loads: list[str] = []
+    catalog = {"loading": False}
+
+    async def load(body) -> None:
+        loads.append(body.idempotency_key)
+        if catalog["loading"]:
+            raise HTTPException(status_code=503, detail={"code": "symbol_catalog_unavailable"})
+
+    monkeypatch.setattr("app.api.v1.manual_history._load_symbol_catalog", load)
+    body = {**_SELECTION, "plan_hash": plan_hash, "idempotency_key": "catalog-retry"}
+    first = client.post(_BASE, json=body)
+    assert first.status_code == 202, first.text
+    # The response was lost and, after a restart, the catalog is loading
+    # again: the retry still finds its committed job without the catalog.
+    catalog["loading"] = True
+    retry = client.post(_BASE, json=body)
+    assert retry.status_code == 202, retry.text
+    assert retry.json()["reused_existing"] is True
+    assert retry.json()["job"]["job_id"] == first.json()["job"]["job_id"]
+    # A new job needs the catalog and gets its retryable error.
+    fresh = client.post(_BASE, json={**body, "idempotency_key": "catalog-new"})
+    assert fresh.status_code == 503
+    assert loads == ["catalog-retry", "catalog-new"]

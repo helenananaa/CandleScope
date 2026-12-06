@@ -122,7 +122,9 @@ def series_identity_repair_metadata(
     (sparse verification). A caller that needs every calendar bar, such as a
     Workbench download that seals only exact continuity, passes
     ``exact_history`` so the repair verifies and retries gaps as it does for
-    the exchange's own series.
+    the exchange's own series. ``exact_history_required`` is a coalescing
+    contract: such a repair never joins, or is joined by, other repairs that
+    could verify sparsely.
     """
 
     if identity is None or identity.is_legacy_default_for(str(exchange or "").strip().lower()):
@@ -130,7 +132,11 @@ def series_identity_repair_metadata(
     return {
         "series_identity": identity.to_dict(),
         "requires_trusted_finality": True,
-        **({} if exact_history else {"history_verification": SPARSE_HISTORY_VERIFICATION}),
+        **(
+            {"exact_history_required": True}
+            if exact_history
+            else {"history_verification": SPARSE_HISTORY_VERIFICATION}
+        ),
     }
 
 

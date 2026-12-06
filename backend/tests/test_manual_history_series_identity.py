@@ -336,6 +336,9 @@ async def test_plan_loads_the_symbol_catalog_only_for_served_markets(monkeypatch
             raise symbol_catalog.SymbolCatalogError("provider_symbol_search_unavailable", "bad")
 
     monkeypatch.setattr(symbol_catalog, "ensure_catalog", ensure)
+    monkeypatch.setattr(
+        symbol_catalog, "catalog_lists_market", lambda exchange, market: exchange != "unlisted",
+    )
 
     def body(exchange, market_type):
         return api.ManualHistoryPlanRequest(
@@ -352,7 +355,44 @@ async def test_plan_loads_the_symbol_catalog_only_for_served_markets(monkeypatch
     assert raised.value.headers == {"Retry-After": "1"}
     # Any other catalog failure leaves the symbols unresolved: the plan refuses them.
     await api._load_symbol_catalog(body("broken", "spot"))
+    # An exchange market with no catalog: nothing to load, the planner refuses it.
+    await api._load_symbol_catalog(body("unlisted", "option"))
     assert loads == [("binance", "futures"), ("offline", "spot"), ("broken", "spot")]
+
+
+def test_catalog_lists_only_advertised_exchange_markets() -> None:
+    from app.exchanges.symbol_catalog import catalog_lists_market
+
+    assert catalog_lists_market("binance", "spot") is True
+    assert catalog_lists_market("binance", "option") is False
+    assert catalog_lists_market("no-such-exchange", "spot") is False
+
+
+def test_exact_history_repairs_never_share_a_sparse_repair() -> None:
+    from app.data_engine.data_manager.backfill_contracts import (
+        RepairRequest,
+        series_identity_repair_metadata,
+    )
+    from app.data_engine.data_manager.backfill_scheduler import BackfillScheduler
+
+    def repair(**options):
+        return RepairRequest(
+            symbol="BTC/USD:BTC", interval="5m", start_ms=0, end_ms=3_600_000,
+            exchange="gate", market_type="swap.inverse",
+            metadata=series_identity_repair_metadata("gate", GATE_INVERSE_CONTRACTS, **options),
+        )
+
+    chart, download, other_download = repair(), repair(exact_history=True), repair(exact_history=True)
+    assert chart.metadata["history_verification"] == "provider_authoritative_sparse"
+    assert "history_verification" not in download.metadata
+    assert chart.series_key == download.series_key
+    # A Workbench download never runs under, or absorbs, a sparse chart repair.
+    assert not BackfillScheduler._can_coalesce(chart, download)
+    assert not BackfillScheduler._can_coalesce(download, chart)
+    assert not BackfillScheduler._should_merge(chart, download)
+    assert BackfillScheduler._can_coalesce(download, other_download)
+    # The exchange's own series carries no identity metadata either way.
+    assert series_identity_repair_metadata("gate", None, exact_history=True) == {}
 
 
 def test_capabilities_list_only_served_market_types() -> None:
