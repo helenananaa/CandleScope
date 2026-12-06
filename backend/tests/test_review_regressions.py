@@ -1,19 +1,27 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
 import time
+from types import SimpleNamespace
 
 import pytest
 
-from app.alerts.indicator_context import _optional_float, indicator_readiness
+from app.alerts.indicator_context import indicator_readiness
+from app.alerts.indicator_requests import rule_outputs, values_from
 from app.alerts.store import AlertStore
 from app.alerts.webhook import WebhookSettings
 from app.api.v1.settings import _get_system_proxy
 from app.api.v1.stream_utils import normalize_exchange
 from app.core import config
+from app.data_engine.data_manager.indicator_inputs import IndicatorInputPort
+from app.indicator.numeric_queries import NumericIndicatorService
+from app.indicator.query_contracts import IndicatorQuery
+from app.indicator.range_result_service import IndicatorRangeResultService
 from app.plugin_security_v2.windows_runner import _directory_size
+from tests.test_shared_blocks_integration import DAY, KEY, dm
 
 
 def test_dotenv_values_remain_available_to_runtime_without_child_inheritance(
@@ -36,8 +44,27 @@ def test_dotenv_values_remain_available_to_runtime_without_child_inheritance(
     assert WebhookSettings.from_env().enabled is False
 
 
+def test_nonfinite_indicator_outputs_reach_alerts_as_missing(dm):
+    # Alerts read builtin outputs through the numeric service, which publishes
+    # a non-finite output as None; the alert fields then stay not ready.
+    latest = {"RSI": {"rsi": float("inf")}, "MACD": {"hist": float("nan")}, "MA": {"ma": 2.0}}
+
+    async def compute(name, meta, bars):
+        return SimpleNamespace(get_latest=lambda: latest[name])
+
+    fields = {"rsi", "macdHist", "ma20"}
+    dm.query_engine._cfg.max_limit = 500
+    service = NumericIndicatorService(
+        IndicatorInputPort(dm), IndicatorRangeResultService(), compute=compute)
+    snapshot = asyncio.run(service.query(IndicatorQuery(
+        KEY, rule_outputs(fields), through_ms=119 * DAY, source_slots=100)))
+    assert snapshot.status == "warming"
+    values = values_from(snapshot, fields)
+    assert values == {"rsi": None, "macdHist": None, "ma20": 2.0}
+    assert indicator_readiness(values) == {"rsi": False, "macdHist": False, "ma20": True}
+
+
 def test_alert_observations_and_legacy_nonfinite_json_remain_standard(tmp_path):
-    assert _optional_float(float("inf")) is None
     assert indicator_readiness(
         {"rsi": float("-inf"), "macdHist": float("nan"), "ma20": 2}
     ) == {

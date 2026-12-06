@@ -1,6 +1,5 @@
 import type { MarketSeries } from "../market-data/marketDataTypes.js";
 import type { BackendSyntheticSource } from "../market-data/synthetic/syntheticSeries.js";
-import { BACKEND_SYNTHETIC_SERIES_ENABLED } from "../market-data/synthetic/backendSyntheticFeature.js";
 
 /** A captured public cursor owns this request, including when OHLC is unchanged. */
 export function replaySyntheticSource(input: {
@@ -8,8 +7,7 @@ export function replaySyntheticSource(input: {
   sessionId: string | null; trackId: string | null; dataEpoch: string | null;
   revealedBoundaryMs: number | null; sourceSequence: number | null;
   historyEpoch?: string;
-}): BackendSyntheticSource | null {
-  if (!BACKEND_SYNTHETIC_SERIES_ENABLED) return null;
+}): BackendSyntheticSource {
   const ready = input.sessionId && input.trackId && input.dataEpoch && input.seriesKey
     && input.revealedBoundaryMs !== null && input.sourceSequence !== null;
   return { ...input.market,
