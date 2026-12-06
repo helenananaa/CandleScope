@@ -116,27 +116,23 @@ def _legacy_package_update() -> HTTPException:
     )
 
 
-_UNKNOWN_ACTIVATION = object()
-
-
 async def _stored_activation(platform: CorePluginPlatform, plugin_id: str) -> Any:
     """The plugin's stored activation record, read without the installer's
-    whole-root checks (an uninstall does not need them)."""
-    try:
-        registry = await asyncio.to_thread(
-            load_activation_registry, platform.installer.registry_path
-        )
-    except Exception:
-        return _UNKNOWN_ACTIVATION
+    whole-root checks (an uninstall does not use every managed folder)."""
+    registry = await asyncio.to_thread(
+        load_activation_registry, platform.installer.registry_path
+    )
     return registry.by_id().get(plugin_id)
 
 
 async def _activation_changed(
     platform: CorePluginPlatform, plugin_id: str, before: Any
 ) -> bool:
-    after = await _stored_activation(platform, plugin_id)
-    # Cannot tell: match the runtime to whatever is stored.
-    return _UNKNOWN_ACTIVATION in (before, after) or after != before
+    try:
+        after = await _stored_activation(platform, plugin_id)
+    except Exception:
+        return True  # cannot tell: match the runtime to whatever is stored
+    return after != before
 
 
 async def _guarded_legacy_platform(request: Request) -> CorePluginPlatform:
@@ -1691,6 +1687,7 @@ def create_core_plugin_router() -> APIRouter:
                     reason="plugin-uninstall",
                     trace_id=f"management-{action}",
                 )
+                # An unreadable registry refuses the uninstall before anything stops.
                 before = await _stored_activation(platform, plugin_id)
                 # Uninstalling revokes secrets.use: close the provider streams
                 # first, while their closes may still use the plugin's keys.
