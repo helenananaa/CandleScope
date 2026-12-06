@@ -332,6 +332,190 @@ def test_host_right_edges_stop_at_the_readable_bar() -> None:
     assert plan.fetch_ranges[-1].end_ms == _ms("2025-06-02T14:43:00")
 
 
+# ── Built intervals (D7a3) ───────────────────────────────────
+
+
+def _page(*rows: dict, token: str | None = None) -> dict:
+    return {"bars": {"AAPL": list(rows)}, "next_page_token": token}
+
+
+def test_built_intervals_request_whole_buckets_of_their_base_bars(monkeypatch) -> None:
+    protocol = AlpacaExchangeProtocol()
+    _now(monkeypatch, "2025-06-10T12:00:00")
+
+    hourly = protocol.rest_request(_request("1h", "2025-06-02T13:30:00", "2025-06-02T20:00:00", limit=5), KEYS)
+    # The last 1h bar of the session opens at 15:30 New York and ends at the close.
+    assert (hourly.params["timeframe"], hourly.params["start"], hourly.params["end"]) == (
+        "30Min", "2025-06-02T13:30:00.000Z", "2025-06-02T19:59:59.999Z",
+    )
+    # Always a full page of base bars, whatever the host's batch size.
+    assert hourly.params["limit"] == 10_000
+    # A start inside a bucket begins with the next bucket.
+    assert protocol.rest_request(
+        _request("1h", "2025-06-02T14:00:00", "2025-06-02T20:00:00"), KEYS,
+    ).params["start"] == "2025-06-02T14:30:00.000Z"
+    four = protocol.rest_request(_request("4h", "2025-06-02T00:00:00", "2025-06-02T23:59:00"), KEYS)
+    assert (four.params["start"], four.params["end"]) == ("2025-06-02T13:30:00.000Z", "2025-06-02T19:59:59.999Z")
+
+    monthly = protocol.rest_request(_request("1M", "2025-01-15T00:00:00", "2025-03-01T00:00:00"), KEYS)
+    assert (monthly.params["timeframe"], monthly.params["start"], monthly.params["end"]) == (
+        "1Day", "2025-02-01T05:00:00.000Z", "2025-03-31T04:00:00.000Z",
+    )
+    # The week of 2025-06-09 is still forming on 2025-06-10.
+    weekly = protocol.rest_request(_request("1w", "2025-06-02T00:00:00", None), KEYS)
+    assert (weekly.params["start"], weekly.params["end"]) == ("2025-06-02T04:00:00.000Z", "2025-06-08T04:00:00.000Z")
+    with pytest.raises(ValueError, match="no readable Alpaca bar"):
+        protocol.rest_request(_request("1w", "2025-06-09T00:00:00", None), KEYS)
+
+    # At 11:00 New York the 10:30 bar is not over; the 9:30 bar was read 16 minutes after 10:30.
+    _now(monkeypatch, "2025-06-02T15:00:00")
+    assert protocol.rest_request(
+        _request("1h", "2025-06-02T13:30:00", None), KEYS,
+    ).params["end"] == "2025-06-02T14:29:59.999Z"
+
+
+def test_hourly_bars_are_built_on_the_session_grid() -> None:
+    rows = AlpacaExchangeProtocol().extract_http_rows(_page(
+        _bar("2025-06-02T20:00:00Z"),  # 16:00 New York: after the close
+        _bar("2025-06-02T19:30:00Z", o=12.0, h=12.5, l=11.5, c=12.2, v=300, n=10, vw=12.1),
+        _bar("2025-06-02T14:30:00Z"),  # 10:30; no trades in the 11:00 bar
+        _bar("2025-06-02T14:00:00Z", o=10.4, h=10.9, l=10.1, c=10.6, v=500, n=20, vw=10.5),
+        _bar("2025-06-02T13:30:00Z", o=10.0, h=10.8, l=9.8, c=10.4, v=1000, n=40, vw=10.3),
+        _bar("2025-06-02T13:00:00Z"),  # 9:00: before the open
+    ), _descriptor("1h"))
+    assert [row["open_ms"] for row in rows] == [
+        _ms("2025-06-02T19:30:00"), _ms("2025-06-02T14:30:00"), _ms("2025-06-02T13:30:00"),
+    ]
+    first = rows[-1]
+    assert {key: first[key] for key in ("o", "h", "l", "c", "v", "n")} == {
+        "o": 10.0, "h": 10.9, "l": 9.8, "c": 10.6, "v": 1500, "n": 60,
+    }
+    assert first["vw"] == pytest.approx((10.3 * 1000 + 10.5 * 500) / 1500)
+
+    event = _parse("1h", first, "2025-06-03T00:00:00")
+    assert (event.data["open_time"], event.data["close_time"]) == (
+        _ms("2025-06-02T13:30:00"), _ms("2025-06-02T14:30:00") - 1,
+    )
+    assert event.data["provider_meta"]["built_from"] == "30m"
+    # The last bar of the session ends at the close, and is read 16 minutes later.
+    last = _parse("1h", rows[0], "2025-06-02T20:16:00")
+    assert last.data["close_time"] == _ms("2025-06-02T20:00:00") - 1 and last.data["is_closed"] is True
+    assert _parse("1h", rows[0], "2025-06-02T20:15:59").data["is_closed"] is False
+
+    capabilities = AlpacaPlugin().capabilities()
+    for interval, row in (("1h", first), ("1h", rows[0])):
+        built = _parse(interval, row, "2025-06-03T00:00:00")
+        capabilities.bar_spec("stock", interval, "history").validate(
+            built.data["open_time"], built.data["close_time"],
+        )
+
+
+def test_four_hour_bars_stop_at_an_early_close() -> None:
+    # 2025-11-28 closes at 13:00 New York (18:00 UTC).
+    rows = AlpacaExchangeProtocol().extract_http_rows(_page(
+        _bar("2025-11-28T18:00:00Z"),
+        *(_bar(f"2025-11-28T{hour}:{minute}:00Z", h=10.0 + index)
+          for index, (hour, minute) in enumerate(
+              [("17", "30"), ("17", "00"), ("16", "30"), ("16", "00"), ("15", "30"), ("15", "00"), ("14", "30")]
+          )),
+    ), _descriptor("4h"))
+    assert len(rows) == 1 and rows[0]["h"] == 16.0 and rows[0]["v"] == 7 * 1200
+    event = _parse("4h", rows[0], "2025-11-28T18:16:00")
+    assert (event.data["open_time"], event.data["close_time"]) == (
+        _ms("2025-11-28T14:30:00"), _ms("2025-11-28T18:00:00") - 1,
+    )
+    assert event.data["is_closed"] is True
+    AlpacaPlugin().capabilities().bar_spec("stock", "4h", "history").validate(
+        event.data["open_time"], event.data["close_time"],
+    )
+
+
+def test_a_page_cut_short_leaves_out_its_oldest_bar_for_the_next_page() -> None:
+    protocol = AlpacaExchangeProtocol()
+    page = _page(
+        _bar("2025-06-02T15:00:00Z"), _bar("2025-06-02T14:30:00Z"), _bar("2025-06-02T14:00:00Z"),
+        token="more",
+    )
+    # The 9:30 bucket may lack its 9:30 bar.
+    rows = protocol.extract_http_rows(page, _descriptor("1h"))
+    assert [row["open_ms"] for row in rows] == [_ms("2025-06-02T14:30:00")]
+    # Without the token the page holds the whole range.
+    page["next_page_token"] = None
+    assert len(protocol.extract_http_rows(page, _descriptor("1h"))) == 2
+
+    # The next page ends just before the oldest bar returned, which reads
+    # the left-out bucket whole.
+    policy = AlpacaPlugin().pagination_policy(KEYS)
+    previous = TransportRequest(descriptor=_descriptor("1h"), limit=1_000,
+                                start_ms=_ms("2025-06-02T13:30:00"), end_ms=_ms("2025-06-02T19:30:00"))
+    oldest = FetchedBar(symbol="AAPL", interval="1h", open_time=rows[0]["open_ms"],
+                        close_time=_ms("2025-06-02T15:30:00") - 1, open=1, high=1, low=1, close=1,
+                        volume=1, exchange="alpaca", market_type="stock")
+    following = policy.next_request(_task("1h", "2025-06-02T13:30:00", None), previous, [oldest], batch_size=1_000)
+    following.descriptor = _descriptor("1h")
+    spec = protocol.rest_request(following, KEYS)
+    assert (spec.params["start"], spec.params["end"]) == ("2025-06-02T13:30:00.000Z", "2025-06-02T14:29:59.999Z")
+
+    # A cut-short page inside one bucket cannot complete a bar; an empty
+    # page would end the history.
+    with pytest.raises(ValueError, match="less than one whole bar"):
+        protocol.extract_http_rows(_page(_bar("2025-06-02T14:00:00Z"), token="more"), _descriptor("1h"))
+
+
+def test_weekly_and_monthly_bars_are_built_from_daily_bars() -> None:
+    protocol = AlpacaExchangeProtocol()
+    page = _page(*(_bar(f"2025-{day}T05:00:00Z", c=float(index))
+                   for index, day in enumerate(["12-01", "11-28", "11-26", "11-25", "11-24"])))
+    weekly = protocol.extract_http_rows(page, _descriptor("1w"))
+    assert [row["open_ms"] for row in weekly] == [_ms("2025-12-01T00:00:00"), _ms("2025-11-24T00:00:00")]
+    # Thanksgiving week: four sessions, the close of Friday 2025-11-28.
+    assert weekly[1]["v"] == 4 * 1200 and weekly[1]["c"] == 1.0
+    event = _parse("1w", weekly[1], "2025-12-01T05:16:00")  # Monday 00:16 New York
+    assert (event.data["open_time"], event.data["close_time"]) == (
+        _ms("2025-11-24T00:00:00"), _ms("2025-12-01T00:00:00") - 1,
+    )
+    assert event.data["is_closed"] is True and event.data["provider_meta"]["built_from"] == "1d"
+    assert _parse("1w", weekly[1], "2025-12-01T05:15:59").data["is_closed"] is False
+
+    monthly = protocol.extract_http_rows(page, _descriptor("1M"))
+    assert [row["open_ms"] for row in monthly] == [_ms("2025-12-01T00:00:00"), _ms("2025-11-01T00:00:00")]
+    november = _parse("1M", monthly[1], "2025-12-02T00:00:00")
+    assert november.data["close_time"] == _ms("2025-12-01T00:00:00") - 1
+
+    capabilities = AlpacaPlugin().capabilities()
+    for interval, built in (("1w", event), ("1M", november)):
+        capabilities.bar_spec("stock", interval, "history").validate(
+            built.data["open_time"], built.data["close_time"],
+        )
+
+
+def test_a_bad_base_bar_rejects_its_built_bar_without_emptying_the_page() -> None:
+    rows = AlpacaExchangeProtocol().extract_http_rows(_page(
+        _bar("2025-06-02T14:00:00Z", v=None), _bar("2025-06-02T13:30:00Z"),
+    ), _descriptor("1h"))
+    # Rejected like a bad Alpaca bar: an unusable page, not the end of the history.
+    assert len(rows) == 1
+    assert _parse("1h", rows[0], "2025-06-03T00:00:00") is None
+
+
+def test_built_intervals_resolve_to_alpacas_own_series() -> None:
+    from app.data_engine.interval_resolution import IntervalResolutionError, IntervalResolver, IntervalRouteKind
+
+    capabilities = AlpacaPlugin().capabilities()
+
+    class Registry:
+        def get_capabilities(self, exchange):
+            return capabilities
+
+    resolver = IntervalResolver(Registry())
+    for interval in ("1h", "2h", "4h", "1w", "1M"):
+        route = resolver.resolve(exchange="alpaca", market_type="stock", interval=interval, purpose="history")
+        assert (route.kind, route.native_interval) == (IntervalRouteKind.NATIVE, interval)
+    # Session bars are not tiled into other intervals.
+    with pytest.raises(IntervalResolutionError):
+        resolver.resolve(exchange="alpaca", market_type="stock", interval="8h", purpose="history")
+
+
 # ── Calendar ─────────────────────────────────────────────────
 
 
@@ -382,7 +566,8 @@ def test_plugin_owns_only_its_raw_regular_session_series() -> None:
     stock = identity_for_venue("xnys")
     assert plugin.supports_history_identity(market_type="stock", interval="1m", identity=stock)
     assert plugin.supports_history_identity(market_type="stock", interval="1d", identity=stock)
-    assert not plugin.supports_history_identity(market_type="stock", interval="1h", identity=stock)
+    assert plugin.supports_history_identity(market_type="stock", interval="1h", identity=stock)
+    assert not plugin.supports_history_identity(market_type="stock", interval="8h", identity=stock)
     assert not plugin.supports_history_identity(market_type="etf", interval="1d", identity=stock)
     for venue in ("otcm", "xlon"):
         with pytest.raises(ValueError):

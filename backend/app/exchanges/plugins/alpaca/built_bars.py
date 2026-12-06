@@ -1,0 +1,73 @@
+"""1h, 2h, 4h, 1w and 1M bars built from Alpaca's 30-minute and daily bars (ADR-DATA-002 §7.6, D7a3).
+
+A built bar takes its base bars' first open, highest high, lowest low, last
+close and summed volume. Alpaca sends no bar for a minute without trades, so a
+missing base bar is not a hole in the built bar, and a page is the only proof
+that a bucket is whole.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from .normalizer import finite_float
+from .timeline import bucket_open_ms
+
+
+_FIELDS = {"o": "open", "h": "high", "l": "low", "c": "close", "v": "volume"}
+
+
+def _number(row: dict, field: str) -> float:
+    return finite_float(row.get(field), _FIELDS[field])
+
+
+def _combine(open_ms: int, rows: list[dict]) -> dict[str, Any]:
+    """One built bar from its base rows, oldest first."""
+    try:
+        volumes = [_number(row, "v") for row in rows]
+        if any(volume < 0 for volume in volumes):
+            raise ValueError("negative Alpaca volume")
+        bar: dict[str, Any] = {
+            "open_ms": open_ms,
+            "o": _number(rows[0], "o"),
+            "h": max(_number(row, "h") for row in rows),
+            "l": min(_number(row, "l") for row in rows),
+            "c": _number(rows[-1], "c"),
+            "v": sum(volumes),
+        }
+    except (TypeError, ValueError) as exc:
+        # The normalizer rejects it as it rejects a bad Alpaca bar.
+        return {"open_ms": open_ms, "error": str(exc)}
+    counts = [row.get("n") for row in rows]
+    bar["n"] = sum(counts) if all(type(count) is int for count in counts) else None
+    weighted = [row.get("vw") for row in rows]
+    if bar["v"] > 0 and all(isinstance(item, (int, float)) and not isinstance(item, bool) for item in weighted):
+        bar["vw"] = sum(float(item) * volume for item, volume in zip(weighted, volumes)) / bar["v"]
+    else:
+        bar["vw"] = None
+    return bar
+
+
+def build_bars(interval: str, rows: list[tuple[int, dict]], *, whole_range: bool) -> list[dict[str, Any]]:
+    """``interval`` bars, newest first, from regular-session base rows and their opens.
+
+    ``whole_range``: the page holds every base bar of its range. A page cut
+    short by the limit (newest first) may lack the first base bars of its
+    oldest bucket, so that bucket is left out; the next page ends before the
+    oldest bar returned here and reads it whole.
+    """
+    buckets: dict[int, list[tuple[int, dict]]] = {}
+    for base_open, row in rows:
+        buckets.setdefault(bucket_open_ms(interval, base_open), []).append((base_open, row))
+    opens = sorted(buckets, reverse=True)
+    if not whole_range and opens:
+        if len(opens) == 1:
+            # An empty page would read as the end of the history.
+            raise ValueError("Alpaca page holds less than one whole bar")
+        opens.pop()
+    return [
+        _combine(open_ms, [row for _, row in sorted(buckets[open_ms], key=lambda item: item[0])])
+        for open_ms in opens
+    ]
+
+
+__all__ = ["build_bars"]

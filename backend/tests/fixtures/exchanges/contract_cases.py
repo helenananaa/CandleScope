@@ -865,7 +865,7 @@ def builtin_exchange_channel_expectations(
             connection_model=None,
             available_fields=twelve_data_base_fields | {"volume"},
             realtime=False,
-            params=(("interval", ("1m", "5m", "15m", "30m", "1d")),),
+            params=(("interval", ("1m", "5m", "15m", "30m", "1h", "2h", "4h", "1d", "1w", "1M")),),
             limits=(("rest.max_limit", 10_000),),
             known_limitations=(
                 "Intraday bars are regular-session only",

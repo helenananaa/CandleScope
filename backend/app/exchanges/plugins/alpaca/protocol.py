@@ -9,8 +9,9 @@ from app.exchanges.protocol import RestRequestSpec, WsConnectionSpec
 from app.exchanges.ws_protocol import WsSubscriptionMode, WsSubscriptionSpec
 
 from .adapter import BARS_PATH, MAX_PAGE_SIZE, alpaca_auth_headers, data_base_urls
+from .built_bars import build_bars
 from .identity import MARKET_TYPE, identity_is_supported
-from .timeline import TIMEFRAMES, bar_open_ms, provider_window
+from .timeline import BUILT_FROM, TIMEFRAMES, bar_open_ms, base_interval, provider_window
 
 
 def _rfc3339(value_ms: int) -> str:
@@ -32,9 +33,14 @@ class AlpacaExchangeProtocol:
             # under the exchange's default (crypto) series.
             raise ValueError("Alpaca history needs the stock series identity from the catalog")
         interval = str(descriptor.interval or "")
-        timeframe = TIMEFRAMES.get(interval)
+        timeframe = TIMEFRAMES.get(BUILT_FROM.get(interval, interval))
         if timeframe is None:
             raise ValueError(f"unsupported Alpaca interval: {interval!r}")
+        limit = min(MAX_PAGE_SIZE, max(1, int(req.limit or 1)))
+        if interval in BUILT_FROM:
+            # A full page of base bars, so that a page cut short still holds
+            # whole built bars besides its oldest one (built_bars).
+            limit = MAX_PAGE_SIZE
         window = provider_window(
             interval, req.start_ms, req.end_ms, now_ms=int(time.time() * 1000),
         )
@@ -49,7 +55,7 @@ class AlpacaExchangeProtocol:
                 "timeframe": timeframe,
                 "start": _rfc3339(start_ms),
                 "end": _rfc3339(end_ms),
-                "limit": min(MAX_PAGE_SIZE, max(1, int(req.limit or 1))),
+                "limit": limit,
                 # The full-market feed, unadjusted: the identity is raw prices.
                 "feed": "sip",
                 "adjustment": "raw",
@@ -62,9 +68,11 @@ class AlpacaExchangeProtocol:
         )
 
     def extract_http_rows(self, payload: Any, descriptor: Any) -> list[Any]:
-        """Regular-session rows of the requested symbol. Extended-hours rows are
-        dropped here, not by the normalizer, so a page holding only them is an
-        empty page rather than an unusable one."""
+        """Regular-session rows of the requested symbol, or the bars built from them.
+
+        Extended-hours rows are dropped here, not by the normalizer, so a page
+        holding only them is an empty page rather than an unusable one.
+        """
         if not isinstance(payload, dict) or "bars" not in payload:
             # A status object (for example from a proxy) is not an empty page.
             raise ValueError("Alpaca response must be an object with bars")
@@ -79,13 +87,18 @@ class AlpacaExchangeProtocol:
         if not isinstance(rows, list):
             raise ValueError("Alpaca bars of one symbol must be an array")
         interval = str(descriptor.interval or "")
+        base = base_interval(interval)
         kept = []
         for row in rows:
             if not isinstance(row, dict):
                 raise ValueError("Alpaca bar must be an object")
-            if bar_open_ms(interval, row.get("t")) is not None:
-                kept.append(row)
-        return kept
+            open_ms = bar_open_ms(base, row.get("t"))
+            if open_ms is not None:
+                kept.append((open_ms, row))
+        if base == interval:
+            return [row for _, row in kept]
+        # Alpaca sends a page token when the limit cut the page short.
+        return build_bars(interval, kept, whole_range=payload.get("next_page_token") is None)
 
     def ws_connection(self, descriptor: Any, config: Any | None = None) -> WsConnectionSpec:
         del descriptor, config
