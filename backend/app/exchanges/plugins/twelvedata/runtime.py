@@ -37,10 +37,19 @@ _SETTINGS_POLL_SECONDS = 1.0
 # The pause after Twelve Data throttles the upgrade without saying for how
 # long: its credits are counted per minute.
 _THROTTLE_SECONDS = 60.0
+# The longest Retry-After honoured: a larger value is more likely a broken
+# header than a real wait, and the charts stay on REST meanwhile.
+_RETRY_AFTER_MAX_SECONDS = 3600.0
+# Why a symbol's charts use REST while its place on the socket waits.
+_PARKED_REASON = "waiting for a place on the proxy route; prices come from REST meanwhile"
 
 
-def _retry_after(exc: InvalidStatus) -> float:
-    """Seconds to wait after a 429: Retry-After in seconds or as an HTTP date, else a minute."""
+class _NoRoom(RuntimeError):
+    """The proxy routes have no room for another symbol on the socket."""
+
+
+def _retry_after(exc: InvalidStatus) -> float | None:
+    """Seconds a 429 asks to wait (Retry-After in seconds or as an HTTP date); None when it does not say."""
     from email.utils import parsedate_to_datetime
 
     try:
@@ -53,10 +62,10 @@ def _retry_after(exc: InvalidStatus) -> float:
     except Exception:
         # A missing, repeated or unreadable header: this runs in the
         # reconnect loop's error handler and must not end it.
-        return _THROTTLE_SECONDS
+        return None
     if seconds != seconds:
-        return _THROTTLE_SECONDS
-    return min(300.0, max(1.0, seconds))
+        return None
+    return min(_RETRY_AFTER_MAX_SECONDS, max(1.0, seconds))
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +138,9 @@ class TwelveDataRuntime:
             tuple[str, RawCallback, LifecycleCallback],
         ] = {}
         self._symbol_references: dict[str, int] = {}
+        # Referenced symbols the proxy routes have no room for yet: not on the
+        # socket, their charts on REST until a place frees.
+        self._parked: set[str] = set()
         self._lock = asyncio.Lock()
         self._send_lock = asyncio.Lock()
         self._connection: ClientConnection | None = None
@@ -177,6 +189,7 @@ class TwelveDataRuntime:
         async with self._lock:
             self._subscriptions.clear()
             self._symbol_references.clear()
+            self._parked.clear()
 
     async def subscribe(
         self,
@@ -200,18 +213,33 @@ class TwelveDataRuntime:
                         f"Twelve Data WebSocket symbol limit reached ({limit})"
                     )
                 # In multi-route mode the route must have room for the new
-                # symbol before it is sent; otherwise refuse it and keep the
-                # others.
-                self._reserve_route_capacity({*self._symbol_references, provider_symbol})
-                # A socket closing for new proxy settings takes no new frames:
-                # the replacement connection subscribes every symbol.
-                should_send = self._connection is not None and not self._redial
+                # symbol before it is sent. Without room it waits off the
+                # socket (parked) and the others keep their places; callers
+                # such as a watchlist going Full get a subscription either way.
+                try:
+                    self._reserve_route_capacity({*self._active_symbols(), provider_symbol})
+                except _NoRoom:
+                    self._parked.add(provider_symbol)
+                else:
+                    # A socket closing for new proxy settings takes no new
+                    # frames: the replacement connection subscribes every symbol.
+                    should_send = self._connection is not None and not self._redial
+            parked = provider_symbol in self._parked
             self._subscriptions[token] = (
                 provider_symbol,
                 raw_callback,
                 lifecycle_callback,
             )
             self._symbol_references[provider_symbol] = current + 1
+        if parked:
+            # The session falls back to REST until the symbol gets a place.
+            lifecycle_callback(TwelveDataLifecycleEvent(
+                state="unhealthy",
+                reason=_PARKED_REASON,
+                generation=self._generation,
+                consecutive_failures=max(1, self._consecutive_failures),
+            ))
+            return token
         if should_send:
             try:
                 await self._send_symbols("subscribe", (provider_symbol,))
@@ -235,6 +263,7 @@ class TwelveDataRuntime:
     async def unsubscribe(self, token: str) -> None:
         provider_symbol: str | None = None
         should_send = False
+        promote = False
         async with self._lock:
             subscription = self._subscriptions.pop(token, None)
             if subscription is None:
@@ -243,8 +272,13 @@ class TwelveDataRuntime:
             remaining = self._symbol_references.get(provider_symbol, 0) - 1
             if remaining <= 0:
                 self._symbol_references.pop(provider_symbol, None)
-                should_send = self._connection is not None
-                self._shrink_route_lease()
+                if provider_symbol in self._parked:
+                    # Never on the socket and holds no place.
+                    self._parked.discard(provider_symbol)
+                else:
+                    should_send = self._connection is not None
+                    self._shrink_route_lease()
+                    promote = bool(self._parked)
             else:
                 self._symbol_references[provider_symbol] = remaining
         if should_send and provider_symbol is not None:
@@ -253,6 +287,42 @@ class TwelveDataRuntime:
             except Exception:
                 # The desired set is already updated. Reconnect will subscribe
                 # only the remaining symbols even if graceful unsubscribe fails.
+                pass
+        if promote:
+            # The freed place goes to a waiting symbol (a watchlist replacing
+            # one symbol with another starts the new one first).
+            await self._promote_parked()
+
+    def _active_symbols(self) -> set[str]:
+        """The symbols on the socket, or on the next one: referenced and not parked."""
+        return set(self._symbol_references) - self._parked
+
+    async def _promote_parked(self) -> None:
+        """Give parked symbols a place on the socket once the proxy routes have room."""
+        async with self._lock:
+            promoted: list[str] = []
+            for symbol in sorted(self._parked):
+                try:
+                    self._reserve_route_capacity({*self._active_symbols(), symbol})
+                except _NoRoom:
+                    break  # each symbol takes one place: none of the rest fits either
+                self._parked.discard(symbol)
+                promoted.append(symbol)
+            if not promoted or self._connection is None or self._redial:
+                # Between connections: the next one subscribes them.
+                return
+            # The frame goes out even if this caller is cancelled: the symbols
+            # already count as on the socket.
+            sending = asyncio.ensure_future(self._send_symbols("subscribe", tuple(promoted)))
+            sending.add_done_callback(lambda task: task.cancelled() or task.exception())
+            self._notify_symbols(set(promoted), "connected", "Twelve Data subscription active")
+            try:
+                await asyncio.shield(sending)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # The socket broke: the reconnect subscribes them, and its
+                # lifecycle events replace the one above.
                 pass
 
     def snapshot(self) -> dict[str, Any]:
@@ -263,6 +333,7 @@ class TwelveDataRuntime:
             "physical_websockets": 1 if self._connection is not None else 0,
             "logical_subscribers": len(self._subscriptions),
             "subscribed_symbols": len(self._symbol_references),
+            "parked_symbols": len(self._parked),
             "max_symbols": _symbol_limit(self._cfg),
             "generation": self._generation,
             "consecutive_failures": self._consecutive_failures,
@@ -282,6 +353,8 @@ class TwelveDataRuntime:
             state = "connecting" if self._generation == 0 else "reconnecting"
             self._notify_lifecycle(state, "Twelve Data WebSocket opening")
             wait: float | None = None
+            # A 429's wait: the one Twelve Data asked for, else a guess.
+            retry_after = 0.0
             throttle = 0.0
             self._redial = False
             # Before anything can fail: the pause after a failure compares with it.
@@ -291,7 +364,7 @@ class TwelveDataRuntime:
                 uri = self._connection_uri()
                 # Without a usable route in multi-route mode this fails
                 # rather than connecting directly.
-                self._route_lease = self._acquire_route_lease()
+                self._route_lease = self._acquire_route_lease(self._admit_for_dial())
                 proxy = (
                     self._route_lease.route.url
                     if self._route_lease is not None
@@ -317,7 +390,8 @@ class TwelveDataRuntime:
                 self._generation += 1
                 self._consecutive_failures = 0
                 delay = max(0.1, float(self._cfg.ws_reconnect_delay_initial))
-                symbols = tuple(sorted(self._symbol_references))
+                # Symbols opened during the dial are on the lease too.
+                symbols = tuple(sorted(self._active_symbols()))
                 if symbols:
                     await self._send_symbols("subscribe", symbols)
                 self._notify_lifecycle("connected", "Twelve Data WebSocket connected")
@@ -344,7 +418,11 @@ class TwelveDataRuntime:
                             "record", self._route_lease.route, PROVIDER_ID, error=exc, kind="ws",
                         )
                     if isinstance(exc, InvalidStatus) and exc.response.status_code == 429:
-                        throttle = _retry_after(exc)
+                        asked = _retry_after(exc)
+                        if asked is None:
+                            throttle = _THROTTLE_SECONDS
+                        else:
+                            retry_after = asked
                     self._fail(exc)
             finally:
                 lease, self._route_lease = self._route_lease, None
@@ -365,8 +443,12 @@ class TwelveDataRuntime:
                 # no connection failed, so the backoff does not grow.
                 await self._pause(wait)
             elif self._running:
-                pause = min(delay, float(self._cfg.ws_reconnect_delay_max))
-                await self._pause(max(pause, throttle))
+                pause = max(min(delay, float(self._cfg.ws_reconnect_delay_max)), throttle)
+                if retry_after > 0:
+                    # Twelve Data said when to come back. The wait is the API
+                    # key's, so new proxy settings do not cut it short.
+                    await asyncio.sleep(retry_after)
+                await self._pause(max(0.0, pause - retry_after))
                 delay = min(delay * 2, float(self._cfg.ws_reconnect_delay_max))
         self._notify_lifecycle("disconnected", "Twelve Data WebSocket stopped")
 
@@ -460,6 +542,10 @@ class TwelveDataRuntime:
                     await connection.close()
                 finally:
                     return
+            if self._parked:
+                # Another session may have freed a place on the route, or
+                # Settings raised its capacity.
+                await self._promote_parked()
 
     def _dispatch_price(self, payload: dict[str, Any]) -> None:
         provider_symbol = str(payload.get("symbol") or "").strip().upper()
@@ -510,14 +596,20 @@ class TwelveDataRuntime:
                 callback(event)
 
     def _notify_lifecycle(self, state: str, reason: str) -> None:
+        """Tell the socket's symbols; parked ones stay on REST, unaffected by it."""
+        self._notify_symbols(self._active_symbols(), state, reason)
+
+    def _notify_symbols(self, symbols: set[str], state: str, reason: str) -> None:
+        unhealthy = state == "unhealthy"
         event = TwelveDataLifecycleEvent(
             state=state,
             reason=reason[:256],
             generation=self._generation,
-            consecutive_failures=self._consecutive_failures,
+            consecutive_failures=max(1, self._consecutive_failures) if unhealthy else self._consecutive_failures,
         )
-        for _, _, callback in tuple(self._subscriptions.values()):
-            callback(event)
+        for symbol, _, callback in tuple(self._subscriptions.values()):
+            if symbol in symbols:
+                callback(event)
 
     async def _send_symbols(self, action: str, symbols: tuple[str, ...]) -> None:
         if not symbols:
@@ -539,14 +631,22 @@ class TwelveDataRuntime:
         self._connection = None
         if connection is None:
             return
-        try:
-            # No timeout of our own: websockets aborts the transport itself
-            # when the peer does not finish the close within close_timeout.
-            # Cutting the close short could leave the socket open after its
-            # route place is released.
-            await connection.close()
-        except Exception:
-            pass
+        # No timeout of our own: websockets aborts the transport itself when
+        # the peer does not finish the close within close_timeout. Cutting the
+        # close short, by a timeout or by cancelling the caller (stopping the
+        # runtime during a reconnect), would leave the socket open after its
+        # route place is released, and nothing would close it any more.
+        closing = asyncio.ensure_future(connection.close())
+        cancelled = False
+        while not closing.done():
+            try:
+                await asyncio.wait({closing})
+            except asyncio.CancelledError:
+                cancelled = True
+        if not closing.cancelled():
+            closing.exception()  # a failed close still ends the socket
+        if cancelled:
+            raise asyncio.CancelledError
 
     def _connection_uri(self) -> str:
         base = str(self._cfg.twelve_data_ws_base_url or "").strip()
@@ -599,21 +699,43 @@ class TwelveDataRuntime:
             return True
         return not any(route.id == lease.route.id and route.url == lease.route.url for route in routes)
 
-    def _acquire_route_lease(self) -> Any:
+    def _admit_for_dial(self) -> set[str]:
+        """The symbols the next connection carries; parks those the routes cannot take.
+
+        Multi-route mode only. The socket's symbols keep their places up to
+        the smallest allowed route (Settings may have lowered it under open
+        charts); a parked symbol joins only where a route has room for it
+        beside the other sessions, so it never keeps the others offline.
+        """
+        symbols = set(self._symbol_references)
+        if self._proxy_mode() != "pool":
+            self._parked.clear()
+            return symbols
+        from app.core.proxy_pool import get_proxy_pool
+
+        pool = get_proxy_pool()
+        # No allowed route raises: the dial fails rather than going direct.
+        smallest = min(route.max_ws_subscriptions for route in pool.routes(self._cfg, PROVIDER_ID))
+        admitted = set(sorted(symbols - self._parked)[:smallest])
+        for symbol in sorted(symbols & self._parked):
+            candidate = {*admitted, symbol}
+            if not admitted or (
+                len(candidate) <= smallest
+                and pool.ws_route_has_room(self._cfg, self._lease_descriptors(candidate))
+            ):
+                admitted = candidate
+        newly_parked = symbols - admitted - self._parked
+        self._parked = symbols - admitted
+        if newly_parked:
+            self._notify_symbols(newly_parked, "unhealthy", _PARKED_REASON)
+        return admitted
+
+    def _acquire_route_lease(self, symbols: set[str]) -> Any:
         if self._proxy_mode() != "pool":
             return None
         from app.core.proxy_pool import get_proxy_pool
 
-        pool = get_proxy_pool()
-        symbols = set(self._symbol_references)
-        largest = max(route.max_ws_subscriptions for route in pool.routes(self._cfg, PROVIDER_ID))
-        if len(symbols) > largest:
-            # Route capacity was lowered under open charts: no wait ends
-            # this, so it is a failure and the charts fall back to REST.
-            raise RuntimeError(
-                f"{len(symbols)} Twelve Data live symbols exceed every proxy route's capacity ({largest})"
-            )
-        return pool.acquire_ws(self._cfg, self._lease_descriptors(symbols))
+        return get_proxy_pool().acquire_ws(self._cfg, self._lease_descriptors(symbols))
 
     def _reserve_route_capacity(self, symbols: set[str]) -> None:
         """Resize the current route lease to ``symbols``; raises when the routes have no room."""
@@ -626,7 +748,7 @@ class TwelveDataRuntime:
             routes = pool.routes(self._cfg, PROVIDER_ID)
         except ValueError:
             return  # no route at all: the connection fails closed until one is added
-        no_room = RuntimeError("the proxy routes for Twelve Data have no room for another live symbol")
+        no_room = _NoRoom("the proxy routes for Twelve Data have no room for another live symbol")
         # One socket carries every symbol and moves whole to a backup route:
         # the set must fit the smallest allowed route (docs/proxy-pool.md).
         if len(symbols) > min(route.max_ws_subscriptions for route in routes):
@@ -651,7 +773,7 @@ class TwelveDataRuntime:
             # symbol that fits only without them would keep the symbols
             # already open offline. A first symbol keeps no one offline: the
             # connection waits for a place.
-            if self._symbol_references and not pool.ws_route_has_room(self._cfg, descriptors):
+            if self._active_symbols() and not pool.ws_route_has_room(self._cfg, descriptors):
                 raise no_room
             return
         try:
@@ -666,7 +788,8 @@ class TwelveDataRuntime:
         socket is open: the socket itself still takes a place on the route.
         """
         lease = self._route_lease
-        if lease is None or not self._symbol_references:
+        active = self._active_symbols()
+        if lease is None or not active:
             return
         from app.core.proxy_pool import get_proxy_pool
 
@@ -674,7 +797,7 @@ class TwelveDataRuntime:
         # longer allowed are reserved by the next connect, not here.
         held = {key[2] for key in lease.keys}
         keep = [
-            descriptor for descriptor in self._lease_descriptors(set(self._symbol_references))
+            descriptor for descriptor in self._lease_descriptors(active)
             if descriptor.key in held
         ]
         if keep:

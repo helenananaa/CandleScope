@@ -242,7 +242,12 @@ def test_runtime_records_a_failed_dial_against_its_route(monkeypatch) -> None:
     asyncio.run(_run())
 
 
-def test_runtime_refuses_a_symbol_its_proxy_route_has_no_room_for(monkeypatch) -> None:
+def _parked(listener: _Listener) -> bool:
+    """The listener's chart is on REST, waiting for a place on the proxy route."""
+    return listener.last() == "unhealthy" and "waiting for a place" in listener.states[-1].reason
+
+
+def test_a_symbol_without_room_on_the_route_waits_on_rest_for_a_place(monkeypatch) -> None:
     async def _run() -> None:
         server = _Server(monkeypatch)
         runtime = TwelveDataRuntime(_pool_config(["twelvedata"], max_ws_subscriptions=1))
@@ -250,16 +255,18 @@ def test_runtime_refuses_a_symbol_its_proxy_route_has_no_room_for(monkeypatch) -
         token = await _subscribe(runtime, "AAPL:NASDAQ", first)
         await runtime.start()
         await _until(lambda: first.last() == "connected")
-        with pytest.raises(RuntimeError, match="no room"):
-            await _subscribe(runtime, "MSFT:NASDAQ", second)
-        assert runtime.snapshot()["subscribed_symbols"] == 1
+        # No room for MSFT: it is subscribed, off the socket, its chart on REST.
+        await _subscribe(runtime, "MSFT:NASDAQ", second)
+        assert _parked(second)
+        assert runtime.snapshot()["subscribed_symbols"] == 2 and runtime.snapshot()["parked_symbols"] == 1
         assert server.sockets[0].subscribed() == ["AAPL"]
-        # AAPL still reconnects on the same route.
+        # AAPL still reconnects on the same route; MSFT keeps waiting.
         server.sockets[0].drop()
         await _until(lambda: len(server.sockets) == 2 and first.last() == "connected")
-        # Once AAPL closes, the route has room for MSFT on the open socket.
+        assert server.sockets[1].subscribed() == ["AAPL"] and _parked(second)
+        # Once AAPL closes, MSFT takes its place on the open socket.
         await runtime.unsubscribe(token)
-        await _subscribe(runtime, "MSFT:NASDAQ", second)
+        assert second.last() == "connected" and runtime.snapshot()["parked_symbols"] == 0
         assert server.sockets[1].subscribed() == ["AAPL", "MSFT"]
         [lease] = get_proxy_pool()._ws_leases.values()
         assert len(lease.keys) == 1 and "MSFT" in lease.keys[0][2]
@@ -268,15 +275,75 @@ def test_runtime_refuses_a_symbol_its_proxy_route_has_no_room_for(monkeypatch) -
     asyncio.run(_run())
 
 
-def test_runtime_refuses_a_symbol_no_route_has_room_for_while_disconnected(monkeypatch) -> None:
+def test_a_symbol_no_route_has_room_for_waits_while_disconnected(monkeypatch) -> None:
     async def _run() -> None:
         _Server(monkeypatch)
         runtime = TwelveDataRuntime(_pool_config(["twelvedata"], max_ws_subscriptions=1))
         await _subscribe(runtime, "AAPL:NASDAQ", _Listener())
         # Not started: the next connect would ask one route for both symbols.
-        with pytest.raises(RuntimeError, match="no room"):
-            await _subscribe(runtime, "MSFT:NASDAQ", _Listener())
-        assert runtime.snapshot()["subscribed_symbols"] == 1
+        listener = _Listener()
+        await _subscribe(runtime, "MSFT:NASDAQ", listener)
+        assert _parked(listener) and runtime.snapshot()["parked_symbols"] == 1
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_a_chart_without_room_on_the_route_starts_on_rest(monkeypatch) -> None:
+    """A watchlist going Full activates the price stream last: it must not fail for lack of room."""
+    from app.data_engine.ingestion.models import SessionHealth
+
+    async def quote(*_args, **_kwargs):
+        return {"symbol": "AAPL", "timestamp": 1_777_000_000, "close": "100"}
+
+    monkeypatch.setattr(session_module, "fetch_twelve_data_quote", quote)
+
+    async def _run() -> None:
+        server = _Server(monkeypatch)
+        config = _pool_config(["twelvedata"], max_ws_subscriptions=1)
+        pool = TwelveDataRuntimePool()
+
+        def session(symbol: str) -> TwelveDataProviderSession:
+            descriptor = StreamDescriptor(symbol, StreamType.TICKER, exchange="twelvedata", market_type="stock")
+            return TwelveDataProviderSession(config=config, descriptor=descriptor, pool=pool)
+
+        aapl, msft = session("AAPL:NASDAQ"), session("MSFT:NASDAQ")
+        await aapl.start()
+        await _until(lambda: aapl.health == SessionHealth.CONNECTED)
+        await msft.start()
+        await _until(lambda: msft.health == SessionHealth.UNHEALTHY)
+        assert msft.health in msft.http_fallback_health_states
+        # The watchlist replaces AAPL with MSFT: MSFT moves onto the socket.
+        await aapl.stop()
+        await _until(lambda: msft.health == SessionHealth.CONNECTED)
+        assert server.sockets[0].subscribed() == ["AAPL", "MSFT"] and len(server.sockets) == 1
+        await msft.stop()
+        await pool.close_all()
+
+    asyncio.run(_run())
+
+
+def test_a_parked_symbol_takes_a_place_another_session_frees(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch)
+        config = _config(
+            proxy_mode="pool", proxy_routes=[_route("route-a", exchanges=(), max_ws=2)],
+            twelve_data_ws_heartbeat_interval=1,
+        )
+        pool = get_proxy_pool()
+        runtime = TwelveDataRuntime(config)
+        aapl, msft = _Listener(), _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", aapl)
+        await runtime.start()
+        await _until(lambda: aapl.last() == "connected")
+        # A Binance chart takes the route's other place.
+        binance = pool.acquire_ws(config, [StreamDescriptor("BTCUSDT", StreamType.TICKER)])
+        await _subscribe(runtime, "MSFT:NASDAQ", msft)
+        assert _parked(msft)
+        pool.release_ws(binance)
+        # The next heartbeat finds the place.
+        await _until(lambda: msft.last() == "connected", timeout=3.0)
+        assert server.sockets[0].subscribed() == ["AAPL", "MSFT"]
         await runtime.close()
 
     asyncio.run(_run())
@@ -393,23 +460,22 @@ def test_waiting_for_a_route_place_is_no_failure(monkeypatch) -> None:
     asyncio.run(_run())
 
 
-def test_symbols_over_a_lowered_route_capacity_fall_back(monkeypatch) -> None:
+def test_symbols_over_a_lowered_route_capacity_wait_on_rest(monkeypatch) -> None:
     async def _run() -> None:
         server = _Server(monkeypatch)
         config = _config(proxy_mode="pool", proxy_routes=[_route("route-a", max_ws=2)])
         runtime = TwelveDataRuntime(config)
-        listener = _Listener()
-        await _subscribe(runtime, "AAPL:NASDAQ", listener)
-        await _subscribe(runtime, "MSFT:NASDAQ", _Listener())
+        aapl, msft = _Listener(), _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", aapl)
+        await _subscribe(runtime, "MSFT:NASDAQ", msft)
         await runtime.start()
-        await _until(lambda: listener.last() == "connected")
+        await _until(lambda: aapl.last() == "connected" and msft.last() == "connected")
         # Settings lower the route to one place; the open socket keeps going.
         config.update(proxy_routes=[_route("route-a", max_ws=1)])
         server.sockets[0].drop()
-        # No wait can fit both symbols again: the charts turn unhealthy (REST fallback).
-        await _until(lambda: listener.last() == "unhealthy")
-        assert len(server.calls) == 1
-        assert "exceed every proxy route" in listener.states[-1].reason
+        # AAPL reconnects in the one place; MSFT's chart waits on REST.
+        await _until(lambda: len(server.sockets) == 2 and aapl.last() == "connected")
+        assert server.sockets[1].subscribed() == ["AAPL"] and _parked(msft)
         await runtime.close()
 
     asyncio.run(_run())
@@ -577,8 +643,9 @@ def test_a_symbol_is_checked_against_the_routes_allowed_now(monkeypatch) -> None
             _route("route-a", max_ws=2, enabled=False), _route("route-b", OTHER_URL, exchanges=(), max_ws=2),
         ])
         # On route B, AAPL and MSFT would not fit beside Binance: AAPL could never move.
-        with pytest.raises(RuntimeError, match="no room"):
-            await _subscribe(runtime, "MSFT:NASDAQ", _Listener())
+        msft = _Listener()
+        await _subscribe(runtime, "MSFT:NASDAQ", msft)
+        assert _parked(msft)
         await runtime.close()
 
     asyncio.run(_run())
@@ -719,8 +786,77 @@ def test_retry_after_reads_seconds_and_http_dates() -> None:
     import time as time_module
 
     assert wait("5") == 5.0
+    assert wait("600") == 600.0  # a ten-minute wait is honoured in full
     assert 8.0 <= wait(formatdate(time_module.time() + 10, usegmt=True)) <= 10.0
-    assert wait() == wait("soon") == wait("1", "2") == 60.0
+    # Not said (or not readably): the runtime falls back to its own minute.
+    assert wait() is wait("soon") is wait("1", "2") is None
+
+
+def test_a_settings_change_does_not_cut_twelve_datas_retry_after_short(monkeypatch) -> None:
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    async def _run() -> None:
+        throttled = InvalidStatus(Response(429, "Too Many Requests", Headers({"Retry-After": "2"})))
+        server = _Server(monkeypatch, throttled, _Socket)
+        config = _config(proxy_mode="custom", http_proxy=ROUTE_URL)
+        runtime = TwelveDataRuntime(config)
+        listener = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        await runtime.start()
+        await _until(lambda: len(server.calls) == 1)
+        await asyncio.sleep(0.05)
+        # The wait belongs to the API key, not the proxy.
+        config.update(http_proxy=OTHER_URL)
+        await _until(lambda: listener.last() == "connected", timeout=4.0)
+        assert loop.time() - started >= 1.9
+        assert [kwargs["proxy"] for _, kwargs in server.calls] == [ROUTE_URL, OTHER_URL]
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_stopping_during_a_reconnect_close_keeps_the_route_until_the_socket_closes(monkeypatch) -> None:
+    closing = asyncio.Event()
+
+    class SlowClose(_Socket):
+        async def close(self) -> None:
+            await closing.wait()
+            await super().close()
+
+    async def _run() -> None:
+        server = _Server(monkeypatch, SlowClose)
+        runtime = TwelveDataRuntime(_pool_config(["twelvedata"]))
+        listener = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        await runtime.start()
+        await _until(lambda: listener.last() == "connected")
+        pool = get_proxy_pool()
+        released_open: list[bool] = []
+        release_ws = pool.release_ws
+
+        def release(lease) -> None:
+            released_open.append(not server.sockets[0].closed)
+            release_ws(lease)
+
+        monkeypatch.setattr(pool, "release_ws", release)
+        # The connection drops; the run loop starts closing it, the peer is slow.
+        server.sockets[0].drop()
+        await _until(lambda: listener.last() in ("reconnecting", "unhealthy"))
+        await asyncio.sleep(0.05)
+        # The last chart closes meanwhile: stopping cancels the run loop mid-close.
+        stopping = asyncio.create_task(runtime.close())
+        await asyncio.sleep(0.05)
+        assert not server.sockets[0].closed and len(pool._ws_leases) == 1
+        closing.set()
+        await stopping
+        assert server.sockets[0].closed and pool._ws_leases == {}
+        assert released_open == [False]
+
+    asyncio.run(_run())
 
 
 def test_runtime_counts_other_sessions_on_the_route_while_disconnected(monkeypatch) -> None:
@@ -731,9 +867,9 @@ def test_runtime_counts_other_sessions_on_the_route_while_disconnected(monkeypat
         binance = get_proxy_pool().acquire_ws(config, [StreamDescriptor("BTCUSDT", StreamType.TICKER)])
         runtime = TwelveDataRuntime(config)
         await _subscribe(runtime, "AAPL:NASDAQ", _Listener())
-        with pytest.raises(RuntimeError, match="no room"):
-            await _subscribe(runtime, "MSFT:NASDAQ", _Listener())
-        assert runtime.snapshot()["subscribed_symbols"] == 1
+        msft = _Listener()
+        await _subscribe(runtime, "MSFT:NASDAQ", msft)
+        assert _parked(msft) and runtime.snapshot()["parked_symbols"] == 1
         get_proxy_pool().release_ws(binance)
         await runtime.close()
 
@@ -781,9 +917,9 @@ def test_runtime_keeps_its_symbols_within_the_smallest_route(monkeypatch) -> Non
         await _subscribe(runtime, "AAPL:NASDAQ", listener)
         await runtime.start()
         await _until(lambda: listener.last() == "connected")
-        with pytest.raises(RuntimeError, match="no room"):
-            await _subscribe(runtime, "MSFT:NASDAQ", _Listener())
-        assert server.sockets[0].subscribed() == ["AAPL"]
+        msft = _Listener()
+        await _subscribe(runtime, "MSFT:NASDAQ", msft)
+        assert _parked(msft) and server.sockets[0].subscribed() == ["AAPL"]
         await runtime.close()
 
     asyncio.run(_run())
@@ -1101,7 +1237,7 @@ def test_a_late_quote_of_an_earlier_connection_is_dropped(monkeypatch) -> None:
     asyncio.run(_run())
 
 
-def _quote_after_a_tick(monkeypatch, quote_reply: dict, tick_price: str) -> dict:
+def _quote_after_a_tick(monkeypatch, quote_reply: dict, tick_price: str, tick_time: int = 1_777_000_060) -> dict:
     """The quote snapshot a session sends when a tick streams while the quote is out."""
     streamed = asyncio.Event()
 
@@ -1126,8 +1262,8 @@ def _quote_after_a_tick(monkeypatch, quote_reply: dict, tick_price: str) -> dict
         session.on_message(collect)
         await session.start()
         runtime.raw_callback(TwelveDataWsEvent(
-            payload={"event": "price", "symbol": "AAPL", "timestamp": 1_777_000_060, "price": tick_price},
-            received_at_ms=1_777_000_060_100, generation=1,
+            payload={"event": "price", "symbol": "AAPL", "timestamp": tick_time, "price": tick_price},
+            received_at_ms=tick_time * 1000 + 100, generation=1,
         ))
         streamed.set()
         await _until(lambda: len(seen) == 2)
@@ -1151,6 +1287,29 @@ def test_a_quote_older_than_a_streamed_price_keeps_that_price(monkeypatch) -> No
     assert (snapshot["price"], snapshot["close"], snapshot["timestamp"]) == (110.0, 110.0, 1_777_000_060)
     assert snapshot["percent_change"] == pytest.approx(10.0) and "change" not in snapshot
     assert (snapshot["high"], snapshot["volume"]) == ("110", "5000")
+
+
+def test_a_tick_of_the_next_session_takes_the_quotes_close_as_previous_close(monkeypatch) -> None:
+    # Read before the open: the quote is the last session's bar (opened at
+    # 1_777_000_000, closed at 100 after 95 the session before). It returns
+    # after the new session's first trade, at 110.
+    quote = {
+        "symbol": "AAPL", "timestamp": 1_777_000_000, "last_quote_at": 1_777_023_340,
+        "open": "96", "high": "101", "low": "94", "close": "100", "volume": "5000",
+        "previous_close": "95", "change": "5", "percent_change": "5.26316",
+    }
+    snapshot = _quote_after_a_tick(monkeypatch, quote, "110", tick_time=1_777_000_000 + 86_400 + 34_200)
+    assert (snapshot["price"], snapshot["previous_close"]) == (110.0, 100.0)
+    assert snapshot["percent_change"] == pytest.approx(10.0)
+    # The last session's open, range and volume are not the new session's.
+    assert not {"open", "high", "low", "volume", "change"} & snapshot.keys()
+
+
+def test_a_quote_newer_than_the_streamed_price_is_kept_whole(monkeypatch) -> None:
+    # The daily bar opened before the tick, but its last minute is newer.
+    quote = {**QUOTE, "last_quote_at": 1_777_000_120}
+    snapshot = _quote_after_a_tick(monkeypatch, quote, "110")
+    assert (snapshot["close"], snapshot["percent_change"]) == ("100", "0") and "price" not in snapshot
 
 
 def test_an_unusable_tick_price_never_replaces_the_quote(monkeypatch) -> None:

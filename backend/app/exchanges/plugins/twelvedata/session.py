@@ -45,8 +45,23 @@ def _finite(value: Any) -> float | None:
     return number if math.isfinite(number) else None
 
 
+def _seconds(value: Any) -> float | None:
+    """A provider Unix time in seconds (milliseconds are converted)."""
+    number = _finite(value)
+    if number is None:
+        return None
+    return number / 1000 if number >= 1_000_000_000_000 else number
+
+
 def _provider_time(payload: dict[str, Any]) -> float | None:
-    return _finite(payload.get("timestamp"))
+    return _seconds(payload.get("timestamp"))
+
+
+# A /quote describes one daily bar (its interval defaults to 1day); its
+# ``timestamp`` is the bar's opening time.
+_QUOTE_BAR_SECONDS = 86_400
+# The quote's statistics of its own bar's session.
+_QUOTE_SESSION_FIELDS = ("open", "high", "low", "volume", "day_volume", "change", "percent_change", "previous_close")
 
 
 def _unanswered(exc: BaseException) -> bool:
@@ -83,7 +98,7 @@ class TwelveDataProviderSession:
         self._lifecycle_tasks: set[asyncio.Task[None]] = set()
         self._last_snapshot_generation = 0
         self._last_message_time = 0.0
-        # The newest streamed price: (connection generation, provider timestamp, price).
+        # The newest streamed price: (connection generation, provider time in seconds, price).
         self._latest_tick: tuple[int, float, float] | None = None
 
     @property
@@ -297,21 +312,36 @@ class TwelveDataProviderSession:
     def _with_latest_price(self, quote: dict[str, Any], generation: int) -> dict[str, Any]:
         """``quote``, with the price of a newer tick this connection already streamed.
 
-        The quote's session statistics (open, high, low, volume) still seed
-        the ticker; an older quote price must not replace a newer live one.
+        An older quote price must not replace a newer live one. The quote's
+        session statistics (open, high, low, volume, previous close) still
+        seed the ticker when the tick is of the same session; a tick of a
+        later session (a quote read before the open, answered after the first
+        trade) takes only the quote's close, as its previous close.
         """
         tick = self._latest_tick
         if tick is None or tick[0] != generation:
             return quote
-        quote_time = _provider_time(quote)
-        if quote_time is not None and quote_time > tick[1]:
+        tick_time = tick[1]
+        bar_open = _provider_time(quote)
+        # The quote's own price is as of its last minute candle.
+        quote_time = _seconds(quote.get("last_quote_at"))
+        if quote_time is None:
+            quote_time = bar_open
+        if quote_time is not None and quote_time > tick_time:
             return quote
         self._metrics.inc("quote_snapshot_prices_kept")
         price = tick[2]
         merged = {**quote, "price": price, "close": price, "timestamp": tick[1]}
         # The quote's change was measured from its own, older price.
         merged.pop("change", None)
-        previous_close = _finite(quote.get("previous_close"))
+        if bar_open is not None and tick_time >= bar_open + _QUOTE_BAR_SECONDS:
+            for field in _QUOTE_SESSION_FIELDS:
+                merged.pop(field, None)
+            previous_close = _finite(quote.get("close", quote.get("price")))
+            if previous_close is not None and previous_close > 0:
+                merged["previous_close"] = previous_close
+        else:
+            previous_close = _finite(quote.get("previous_close"))
         if previous_close is not None and previous_close > 0:
             merged["percent_change"] = (price - previous_close) / previous_close * 100
         else:
