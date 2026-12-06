@@ -22,6 +22,7 @@ from app.data_engine.interval_policy import (
 )
 from app.data_engine.manual_history.identity import (
     ResolveSeriesIdentities,
+    catalog_market_type,
     resolve_catalog_series_identities,
 )
 from app.data_engine.manual_history.materializer import last_source_open_ms
@@ -178,6 +179,10 @@ class ManualHistoryPlanner:
         if normalized_market is None:
             normalized_market = market_value
             blocking.append(PlanErrorCode.MARKET_TYPE_UNSUPPORTED)
+        else:
+            # A legacy name plans, fetches and stores as the venue's own
+            # market (OKX "swap" is its "futures"), where its chart reads.
+            normalized_market = catalog_market_type(normalized_exchange, normalized_market)
 
         normalized_symbols = self._normalize_symbols(
             symbols, exchange=normalized_exchange, market_type=normalized_market

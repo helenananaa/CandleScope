@@ -72,7 +72,6 @@ def resolve_catalog_series_identities(
         # Not an exchange id any series can have (request input); the
         # interval resolver refuses the exchange itself.
         return {symbol: None for symbol in symbols}
-    market_type = catalog_market_type(exchange, market_type)
     market_is_own_series: bool | None = None
     resolved: dict[str, KlineSeriesIdentity | None] = {}
     for symbol in symbols:

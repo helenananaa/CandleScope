@@ -403,22 +403,25 @@ def test_capabilities_list_only_served_market_types() -> None:
     assert not {"stock", "etf", "forex", "index", "commodity"} & set(served)
 
 
-def test_legacy_swap_reads_the_venue_perpetual_catalog() -> None:
+
+def test_legacy_swap_plans_the_venue_perpetual_market() -> None:
     from app.data_engine.manual_history.identity import catalog_market_type
 
-    okx_row = {"symbol": "BTC-USDT-SWAP", **KlineSeriesIdentity.for_exchange("okx").to_camel_dict()}
     asked = []
 
-    def lookup(exchange, market_type, symbol):
+    def resolve(exchange, market_type, symbols):
         asked.append(market_type)
-        return okx_row if (exchange, market_type) == ("okx", "futures") else None
+        return {symbol: KlineSeriesIdentity.for_exchange(exchange) for symbol in symbols}
 
     # OKX has no "swap" market: "swap" is the legacy name of its perpetuals,
-    # as the interval resolver reads it.
-    resolved = resolve_catalog_series_identities(
-        "okx", "swap", ["BTC-USDT-SWAP"], lookup=lookup, market_rows=lambda *_: [],
+    # as the interval resolver reads it. The plan, its catalog lookup, the
+    # fetch and the stored rows all use "futures", where the chart reads.
+    plan = _planner(resolve_series_identities=resolve).plan(
+        exchange="okx", market_type="swap", symbols=["BTC-USDT-SWAP"], intervals=["1m"],
+        start_ms=_ms("2026-12-05T00:00:00"),
     )
-    assert resolved == {"BTC-USDT-SWAP": KlineSeriesIdentity.for_exchange("okx")}
+    assert plan["can_start"] is True, plan["blocking_reasons"]
+    assert plan["selection"]["market_type"] == "futures"
     assert asked == ["futures"]
     # A venue that declares its own market keeps it.
     assert catalog_market_type("gate", "swap.linear") == "swap.linear"
