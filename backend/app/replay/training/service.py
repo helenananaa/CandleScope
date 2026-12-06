@@ -3664,6 +3664,7 @@ class TrainingRunService:
                 symbol=str(track["symbol"]),
                 settlement_asset=str(track["settlement_asset"]),
                 source_kind=str(track["source_kind"]),
+                base_interval=config.base_interval,
                 bound_range_start_ms=service_validation_ops._stored_counter(
                     binding["actual_replay_start_ms"],
                     field_name="actual_replay_start_ms",

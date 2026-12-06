@@ -2068,13 +2068,14 @@ class HedgeInputArchiveManager:
                         public_archive_id,
                     ),
                 ).fetchone()
+            # Generated manifests belong to their seed, not to an automatic coverage match.
             simulations = tuple(
                 connection.execute(
                     """
                     SELECT * FROM replay_hedge_simulation_manifest
                     WHERE settlement_asset = ? AND health = 'READY'
                       AND range_start_ms <= ? AND range_end_ms >= ?
-                      AND (? IS NULL OR manifest_id = ?)
+                      AND (manifest_id = ? OR (? IS NULL AND manifest_id NOT LIKE 'hybrid-simulation-%'))
                     ORDER BY byte_size, range_start_ms DESC, manifest_id
                     """,
                     (
@@ -2148,6 +2149,7 @@ class HedgeInputArchiveManager:
                 "simulation_manifest_ref": None,
             }
         simulation = None
+        verification_failed = False
         try:
             public_path = await self._guard_catalog_row(
                 public_row, source_kind="PUBLIC"
@@ -2166,12 +2168,21 @@ class HedgeInputArchiveManager:
                     continue
                 break
         except (OSError, TypeError, ValueError, TrainingRunError):
-            simulation = None
+            verification_failed = True
         if simulation is None:
+            verification_failed = (
+                verification_failed or book_required
+                or public_archive_id is not None or simulation_manifest_id is not None
+            )
             return {
                 **base,
-                "capability_state": "DEGRADED",
-                "reason": "INPUT_OBJECT_VERIFICATION_FAILED",
+                "capability_state": (
+                    "DEGRADED" if verification_failed or degraded else "UNSUPPORTED_NO_HISTORY"
+                ),
+                "reason": (
+                    "INPUT_OBJECT_VERIFICATION_FAILED" if verification_failed
+                    else "NO_COMPLETE_CROSS_VERIFIED_INPUT_SET"
+                ),
                 "coverage": None,
                 "historical_l2_ref": None,
                 "hedge_public_history_ref": None,

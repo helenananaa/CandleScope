@@ -1128,6 +1128,61 @@ async def test_rehydrate_exact_archive_recovers_only_verified_saved_run(tmp_path
         await restarted.shutdown(step_timeout=1)
 
 
+async def test_exact_trade_admission_rejects_bar_rule_in_final_bucket(tmp_path: Path) -> None:
+    service = await _agg_service(
+        tmp_path / "final-bucket.db", tmp_path / "trades", symbols=("BTCUSDT", "ETHUSDT"),
+    )
+    try:
+        manager = service.training.account_history
+        base = await _trade_request(service)
+        final_open_ms = TRADE_REPLAY_START_MS + base.forward_cache_ms - INTERVAL_MS
+        for symbol in ("BTCUSDT", "ETHUSDT"):
+            archive = tmp_path / f"{symbol}.sqlite3"
+            build_account_history_archive(
+                archive, archive_id=f"final-bucket-{symbol}", symbol=symbol,
+                range_start_ms=TRADE_REPLAY_START_MS,
+                range_end_ms=TRADE_REPLAY_START_MS + 6 * INTERVAL_MS,
+                source_kind="AGG_TRADE", funding_interval_ms=0,
+                rule_changes=None if symbol == "BTCUSDT" else [
+                    account_rule_fixture(sequence=1, effective_time_ms=TRADE_REPLAY_START_MS,
+                                         source_kind="AGG_TRADE"),
+                    account_rule_fixture(sequence=2, effective_time_ms=final_open_ms + 1,
+                                         source_kind="BAR"),
+                ],
+            )
+            imported = await manager.import_archive(archive)
+
+        eth = _exact_request(replace(base, symbol="ETHUSDT"), funding=False)
+        plan = await service.training.segment_plan(eth)
+        assert plan["account_history"]["capability_state"] == "UNSUPPORTED_NO_HISTORY"
+        reference = {
+            "schema_version": "replay.account-history-ref.v1",
+            **{key: imported[key] for key in ("archive_id", "dataset_epoch", "checksum_sha256")},
+        }
+        with pytest.raises(TrainingRunError) as rejected:
+            await service.training.create_run(_exact_request(eth, reference=reference, funding=False))
+        assert rejected.value.code == "ACCOUNT_HISTORY_SOURCE_UNSUPPORTED"
+
+        btc = _exact_request(base, funding=False)
+        plan = await service.training.segment_plan(btc)
+        created = await service.training.create_run(_exact_request(
+            btc, reference=plan["account_history"]["account_history_ref"], funding=False,
+        ))
+        run_id = created["run"]["run_id"]
+        session_id = created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run_id, selected_session_id=session_id, command_id="acquire")
+        with pytest.raises(TrainingRunError) as rejected:
+            await _send(
+                service, run_id=run_id, session_id=session_id, command_id="add-eth",
+                command_type=ReplayV2CommandType.ADD_TRACK,
+                payload={"exchange": "binance", "market_type": "futures", "symbol": "ETHUSDT",
+                         "settlement_asset": "USDT", "subscription_tier": "FULL"},
+            )
+        assert rejected.value.code == "ACCOUNT_HISTORY_COVERAGE_UNAVAILABLE"
+    finally:
+        await service.shutdown(step_timeout=1)
+
+
 async def test_rehydrate_exact_trade_archive_after_final_bucket_open(tmp_path: Path) -> None:
     database = tmp_path / "rehydrate-trade-run.db"
     trades = tmp_path / "trades"

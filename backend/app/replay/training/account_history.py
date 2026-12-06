@@ -1936,6 +1936,7 @@ class AccountHistoryArchiveManager:
                 reason = "MANUAL_START_REQUIRED"
             else:
                 try:
+                    range_end_ms = requested_start + request.forward_cache_ms
                     selected = await self._select_archive(
                         exchange=request.exchange,
                         market_type=request.market_type,
@@ -1943,7 +1944,8 @@ class AccountHistoryArchiveManager:
                         settlement_asset=request.settlement_asset,
                         source_kind=request.source_kind.value,
                         range_start_ms=requested_start,
-                        range_end_ms=requested_start + request.forward_cache_ms,
+                        range_end_ms=range_end_ms,
+                        rule_range_end_ms=range_end_ms,
                         require_funding=request.funding_mode is FundingMode.HISTORICAL_EXACT,
                         coverage_padding_ms=compatible_step_interval_ms(
                             base_interval=request.base_interval,
@@ -2134,6 +2136,7 @@ class AccountHistoryArchiveManager:
         symbol: str,
         settlement_asset: str,
         source_kind: str,
+        base_interval: str,
         bound_range_start_ms: int,
         bound_range_end_ms: int,
         actual_time_ms: int,
@@ -2149,6 +2152,10 @@ class AccountHistoryArchiveManager:
                 status_code=409,
                 details={"fallback_applied": False},
             )
+        rule_range_end_ms = bound_range_end_ms
+        if source_kind == "AGG_TRADE":
+            # The stored end is the final bucket's open, not its last trade time.
+            rule_range_end_ms += fixed_interval_ms(base_interval, field_name="base_interval") - 1
         selected = await self._select_archive(
             exchange=exchange,
             market_type=market_type,
@@ -2157,6 +2164,7 @@ class AccountHistoryArchiveManager:
             source_kind=source_kind,
             range_start_ms=bound_range_start_ms,
             range_end_ms=bound_range_end_ms,
+            rule_range_end_ms=rule_range_end_ms,
             require_funding=require_funding,
         )
         if selected is None:
@@ -2496,6 +2504,7 @@ class AccountHistoryArchiveManager:
         source_kind: str,
         range_start_ms: int,
         range_end_ms: int,
+        rule_range_end_ms: int,
         require_funding: bool,
         coverage_padding_ms: int = 0,
     ) -> tuple[sqlite3.Row, Path] | None:
@@ -2526,7 +2535,7 @@ class AccountHistoryArchiveManager:
                 path = await asyncio.to_thread(self._owned_file, row, True)
                 if await asyncio.to_thread(
                     _supports_source, path, source_kind=source_kind,
-                    range_start_ms=range_start_ms, range_end_ms=range_end_ms,
+                    range_start_ms=range_start_ms, range_end_ms=rule_range_end_ms,
                 ):
                     return row, path
             except (OSError, TypeError, ValueError, sqlite3.Error) as exc:
