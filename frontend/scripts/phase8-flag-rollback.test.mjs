@@ -30,22 +30,16 @@ function passingStages() {
       multiChart16Enabled: true,
       multiWindowEnabled: true,
       multiChart64Enabled: true,
-      chartWindowBrokerEnabled: true,
-      klineBatchEnabled: true,
     }),
     "16": stage("16", [16], {
       multiChart16Enabled: true,
       multiWindowEnabled: false,
       multiChart64Enabled: false,
-      chartWindowBrokerEnabled: true,
-      klineBatchEnabled: true,
     }),
     "4": stage("4", [4], {
       multiChart16Enabled: false,
       multiWindowEnabled: false,
       multiChart64Enabled: false,
-      chartWindowBrokerEnabled: false,
-      klineBatchEnabled: false,
     }),
   };
 }

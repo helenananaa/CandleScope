@@ -52,7 +52,7 @@ export function evaluatePhase8FlagRollback(stages) {
     ),
     exactBuildLayers: check(
       ordered.map((stage) => stage?.build),
-      "64 has all flags, 16 retains only multi-chart/broker/batch, 4 disables all capacity flags",
+      "64 has all flags, 16 retains only the 16-chart flag, 4 disables all capacity flags",
       stage64?.build?.multiChart16Enabled === true
         && stage64?.build?.multiWindowEnabled === true
         && stage64?.build?.multiChart64Enabled === true
@@ -61,9 +61,7 @@ export function evaluatePhase8FlagRollback(stages) {
         && stage16?.build?.multiChart64Enabled === false
         && stage4?.build?.multiChart16Enabled === false
         && stage4?.build?.multiWindowEnabled === false
-        && stage4?.build?.multiChart64Enabled === false
-        && stage4?.build?.chartWindowBrokerEnabled === false
-        && stage4?.build?.klineBatchEnabled === false,
+        && stage4?.build?.multiChart64Enabled === false,
     ),
     sameChromiumProfile: check(
       userDataPaths,
