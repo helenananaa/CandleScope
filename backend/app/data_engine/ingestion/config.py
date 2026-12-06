@@ -231,12 +231,6 @@ class IngestionConfig:
     alpaca_trading_http_base_url: str = field(
         default_factory=lambda: _env_str("INGESTION_ALPACA_TRADING_HTTP_BASE_URL", ""),
     )
-    fetch_alpaca_concurrency: int = field(
-        default_factory=lambda: _env_int("INGESTION_ALPACA_CONCURRENCY", 2),
-    )
-    fetch_alpaca_data_requests_per_minute: int = field(
-        default_factory=lambda: _env_int("INGESTION_ALPACA_DATA_REQUESTS_PER_MINUTE", 200),
-    )
     # Premium Index history is split into independent fixed 1m ranges. Keep a
     # dedicated, bounded gate so those pages can overlap without widening all
     # futures REST traffic.

@@ -21,11 +21,11 @@ def _register_calendar() -> None:
         registry.register(ALPACA_CALENDAR_ID, calendar())
 
 
-def _positive_int(value: Any, default: int) -> int:
-    try:
-        return max(1, int(value))
-    except (TypeError, ValueError):
-        return default
+# The Basic plan's budgets (ADR-DATA-002 §7.6). Constants, not settings: the
+# backfill and catalog callers pass different config objects, and whichever
+# runs first sizes the shared bucket.
+REQUESTS_PER_MINUTE = 200
+CONCURRENCY = 2
 
 
 class AlpacaPlugin(BuiltinExchangePlugin):
@@ -54,33 +54,31 @@ class AlpacaPlugin(BuiltinExchangePlugin):
     @staticmethod
     def _rate_limit_policy(config: Any | None = None) -> RateLimitPolicy:
         """Market data and trading (the asset catalog) are separate 200/min budgets."""
-        concurrency = _positive_int(getattr(config, "fetch_alpaca_concurrency", 2), 2)
         try:
             backoff = max(0.0, float(getattr(config, "fetch_429_backoff_seconds", 60.0)))
         except (TypeError, ValueError):
             backoff = 60.0
         safety = getattr(config, "fetch_rate_limit_safety_factor", 0.8)
 
-        def bucket(name: str, endpoint: str, key: str, per_minute: Any) -> RateLimitRule:
+        def bucket(name: str, endpoint: str, key: str) -> RateLimitRule:
             return RateLimitRule(
                 name=name,
                 endpoint=endpoint,
                 bucket_key=key,
-                capacity=effective_rate_limit_capacity(_positive_int(per_minute, 200), safety),
+                capacity=effective_rate_limit_capacity(REQUESTS_PER_MINUTE, safety),
                 refill_interval_seconds=60.0,
-                max_concurrency=concurrency,
+                max_concurrency=CONCURRENCY,
                 cooldown_seconds=max(60.0, backoff),
             )
 
-        data_per_minute = getattr(config, "fetch_alpaca_data_requests_per_minute", 200)
         return RateLimitPolicy(
-            default_concurrency=concurrency,
+            default_concurrency=CONCURRENCY,
             default_delay_seconds=0.0,
             default_retry_429_backoff_seconds=max(60.0, backoff),
             endpoint_rules=(
-                bucket("alpaca_stock_bars", BARS_PATH, "alpaca:market-data:key", data_per_minute),
-                bucket("alpaca_latest_bars", LATEST_BARS_PATH, "alpaca:market-data:key", data_per_minute),
-                bucket("alpaca_assets", ASSETS_PATH, "alpaca:trading:key", 200),
+                bucket("alpaca_stock_bars", BARS_PATH, "alpaca:market-data:key"),
+                bucket("alpaca_latest_bars", LATEST_BARS_PATH, "alpaca:market-data:key"),
+                bucket("alpaca_assets", ASSETS_PATH, "alpaca:trading:key"),
             ),
         )
 

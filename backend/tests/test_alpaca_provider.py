@@ -598,3 +598,40 @@ def test_background_catalog_sweep_waits_for_both_keys(monkeypatch) -> None:
     monkeypatch.setenv("INGESTION_ALPACA_API_SECRET_KEY", "env-secret-00000000")
     asyncio.run(discovery_catalog.refresh_discovery_catalogs())
     assert refreshed == [("alpaca", "stock")]
+
+
+def test_count_back_page_starts_at_the_last_readable_bar(monkeypatch) -> None:
+    """A cold 10-bar page at 11:00 New York plans 10:34-10:43, not the unreadable 10:50-10:59."""
+    from app.data_engine.data_manager import query as query_module
+    from app.data_engine.data_manager.cache import BarCache
+    from app.data_engine.data_manager.models import SeriesKey
+    from app.data_engine.data_manager.query import QueryEngine
+    from app.exchanges.plugins.alpaca.timeline import calendar
+
+    now = _ms("2025-06-02T15:00:00")
+    monkeypatch.setattr(query_module.time, "time", lambda: now / 1000)
+    engine = QueryEngine(cache=BarCache())
+    monkeypatch.setattr(engine, "_calendar_for", lambda _: calendar())
+    key = SeriesKey("AAPL", "1m", exchange="alpaca", market_type="stock")
+
+    assert engine._before_window(key, now, 10) == (_ms("2025-06-02T14:34:00"), _ms("2025-06-02T14:43:00"))
+    # Older cursors are not moved.
+    assert engine._before_window(key, _ms("2025-06-02T14:00:00"), 2) == (
+        _ms("2025-06-02T13:58:00"), _ms("2025-06-02T13:59:00"),
+    )
+    result = engine.query_before("AAPL", "1m", now, limit=10, exchange="alpaca", market_type="stock")
+    assert [(item.start_ms, item.end_ms) for item in result.missing_ranges] == [
+        (_ms("2025-06-02T14:34:00"), _ms("2025-06-02T14:43:00")),
+    ]
+
+
+def test_backfill_and_catalog_callers_size_the_same_buckets() -> None:
+    from app.data_engine.backfill.config import BackfillConfig
+
+    def bars_rule(config):
+        policy = AlpacaPlugin().rate_limit_policy(config)
+        return policy.rule_for(HistoricalRequest(exchange="alpaca", market_type="stock",
+                                                 endpoint="/v2/stocks/bars", symbol="AAPL", params={}))
+
+    backfill, ingestion = bars_rule(BackfillConfig()), bars_rule(IngestionConfig())
+    assert (backfill.capacity, backfill.max_concurrency) == (ingestion.capacity, ingestion.max_concurrency)
