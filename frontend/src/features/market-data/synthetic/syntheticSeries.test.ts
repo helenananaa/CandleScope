@@ -6,7 +6,6 @@ import { SyntheticChartBinding } from "./syntheticChartBinding.js";
 import { BackendProjectionStore } from "../../chart-representation/backendProjectionStore.js";
 import { SeriesWindowStore } from "../window/seriesWindowStore.js";
 import { buildSeriesWindowKey } from "../window/seriesWindowKey.js";
-import { resolveBackendSyntheticEnabled } from "./backendSyntheticFeature.js";
 import { backendSyntheticSourceFor } from "../../market-chart-platform/marketChartSurfaceModel.js";
 import { createFrozenSnapshotSource, createRunResultSource } from "../../market-chart-platform/marketChartSourceRuntime.js";
 import { replaySyntheticSource } from "../../replay/replaySyntheticSource.js";
@@ -14,10 +13,6 @@ import { capturedSyntheticSource } from "./capturedSyntheticSource.js";
 
 const source = { exchange: "binance", marketType: "spot", symbol: "BTCUSDT", interval: "1m" };
 const request = syntheticRequest(source, "renko", { mode: "traditional", boxSize: 2 }, 60, 120);
-test("backend computation defaults on and supports an explicit rollout rollback", () => {
-  for (const value of [false, 0, "0", "true"]) assert.equal(resolveBackendSyntheticEnabled(value), false);
-  for (const value of [undefined, true, 1, "1"]) assert.equal(resolveBackendSyntheticEnabled(value), true);
-});
 function row(ordinal: number, generation = "generation", close = 102 + ordinal * 2) {
   return { id: `series:${generation}:${ordinal}`, ordinal,
     time: { order: ordinal, sourceTime: 120, sourceOrdinal: ordinal },
@@ -251,13 +246,13 @@ test("frozen and saved-result charts select backend references without sending b
 test("replay cursor changes invalidate same-window series and unavailable prefixes never select local math", () => {
   const input = { market: source, seriesKey: "replay-window", sessionId: "session", trackId: "track",
     dataEpoch: "revision", revealedBoundaryMs: 120_000, sourceSequence: 1 };
-  const first = replaySyntheticSource(input)!;
-  const later = replaySyntheticSource({ ...input, sourceSequence: 2 })!;
-  const earlier = replaySyntheticSource({ ...input, revealedBoundaryMs: 119_999, sourceSequence: 0 })!;
+  const first = replaySyntheticSource(input);
+  const later = replaySyntheticSource({ ...input, sourceSequence: 2 });
+  const earlier = replaySyntheticSource({ ...input, revealedBoundaryMs: 119_999, sourceSequence: 0 });
   const definitions = [first, later, earlier].map(source => syntheticRequest(source, "renko", {}, 60, 120));
   assert.equal(new Set(definitions.map(request => JSON.stringify(request))).size, 3);
   assert.deepEqual(definitions.map(request => request.origin?.kind), ["REPLAY", "REPLAY", "REPLAY"]);
-  const unavailable = replaySyntheticSource({ ...input, revealedBoundaryMs: null })!;
+  const unavailable = replaySyntheticSource({ ...input, revealedBoundaryMs: null });
   assert.ok(unavailable, "loading replay must still choose the backend renderer path");
   const reader = new SeriesWindowStore({ seriesKey: input.seriesKey });
   reader.replace([{ time: 60, open: 100, high: 100, low: 100, close: 100 }]);
@@ -281,7 +276,7 @@ test("browser-owned historical prefixes register once, re-register on reconnect 
   const reader = new SeriesWindowStore({ seriesKey: "study" });
   const rows = [{ time: 60, open: 100, high: 100, low: 100, close: 100 }, { time: 120, open: 106, high: 106, low: 106, close: 106 }];
   reader.replace(rows);
-  const binding = new SyntheticChartBinding(manager, capturedSyntheticSource(source, "study", "study:input", 120_000)!, reader, "renko", {});
+  const binding = new SyntheticChartBinding(manager, capturedSyntheticSource(source, "study", "study:input", 120_000), reader, "renko", {});
   const settle = () => new Promise(resolve => setTimeout(resolve, 10));
   binding.start(); await settle();
   assert.equal(requests.length, 1); assert.equal(requests[0]?.rows.length, 2);
@@ -305,7 +300,7 @@ test("disposal during captured-prefix registration cannot acquire a late transpo
   const manager = new SyntheticSeriesManager(() => { sockets++; return new Socket(); }, fetcher);
   const reader = new SeriesWindowStore({ seriesKey: "study" });
   reader.replace([{ time: 60, open: 100, high: 100, low: 100, close: 100 }]);
-  const binding = new SyntheticChartBinding(manager, capturedSyntheticSource(source, "study", "study:input", 60_000)!, reader, "renko", {});
+  const binding = new SyntheticChartBinding(manager, capturedSyntheticSource(source, "study", "study:input", 60_000), reader, "renko", {});
   binding.start(); binding.close(); manager.closeAll();
   resolve(new Response(JSON.stringify({ kind: "CAPTURED_WINDOW", capture_id: "a".repeat(64), cutoff_ms: 60_000 })));
   await new Promise(done => setTimeout(done, 10));

@@ -4,7 +4,6 @@ import { useLayoutEffect } from "react";
 import MarketChartSurface from "../../features/market-chart-platform/MarketChartSurface.js";
 import { createFrozenSnapshotSource, createLiveReferenceSource } from "../../features/market-chart-platform/marketChartSourceRuntime.js";
 import { MarketDataWorkspaceProvider } from "../../features/market-data/MarketDataWorkspaceProvider.js";
-import { BACKEND_SYNTHETIC_SERIES_ENABLED } from "../../features/market-data/synthetic/backendSyntheticFeature.js";
 import type { SyntheticTransform } from "../../features/market-data/synthetic/syntheticSeries.js";
 import { SeriesWindowStore } from "../../features/market-data/window/seriesWindowStore.js";
 import { buildSeriesWindowKey } from "../../features/market-data/window/seriesWindowKey.js";
@@ -27,7 +26,6 @@ async function until(predicate: () => boolean, message: string, timeout = 10_000
 }
 
 export async function checkBackendSynthetic() {
-  assert(BACKEND_SYNTHETIC_SERIES_ENABLED, "normal live charts must default to backend computation");
   await fetch(`${API_BASE}/fixture/reset`, { method: "POST" });
   const data = await (await fetch(`${API_BASE}/fixture/bars`)).json() as { rows: KlineBar[] };
   const source = { exchange: "binance", marketType: "spot", symbol: "BTCUSDT", interval: "1m" };
