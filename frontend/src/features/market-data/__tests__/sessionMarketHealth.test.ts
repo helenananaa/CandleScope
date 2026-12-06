@@ -55,21 +55,23 @@ test("a session series' first bar after an overnight closure needs no further ve
   assert.notEqual(unproven.planHistory(stock, 2).action, "reuse");
 });
 
-test("a delayed source's closes behind the forming tail keep the history proof current", () => {
+test("a delayed source's forming bars expect only the SIP closes already due", () => {
   const cache = new SharedMarketCache({ now: () => now });
   cache.connect(stock);
-  history(cache, stock, [row(at("2026-12-08T14:29")), row(at("2026-12-08T14:30"))]);
-  // IEX forming bars: their predecessors are not final yet, so the backend names none.
-  cache.admitRealtime(stock, row(at("2026-12-08T14:45"), false), "bar.created", wire(stock, 1, 1));
-  assert.ok(cache.verificationDemand(stock), "nothing proves the stream current yet");
-  // The SIP bar for 14:31 replaces its IEX bar and extends the proof.
-  cache.admitRealtime(stock, row(at("2026-12-08T14:31")), "bar.closed", wire(stock, 2, 2), Date.parse("2026-12-08T14:30:00Z"));
+  history(cache, stock, [row(at("2026-12-08T14:50")), row(at("2026-12-08T14:51"))]);
+  // An IEX bar at 15:10 names 14:51: the newest SIP bar readable two minutes ago.
+  cache.admitRealtime(stock, row(at("2026-12-08T15:10"), false), "bar.created", wire(stock, 1, 1),
+    Date.parse("2026-12-08T14:51:00Z"));
   assert.equal(cache.verificationDemand(stock), 0);
   assert.equal(cache.planHistory(stock, 2).action, "reuse");
-  cache.admitRealtime(stock, row(at("2026-12-08T14:45"), false), "bar.updated", wire(stock, 3, 2));
+  // The SIP bar for 14:52 replaces its IEX bar and extends the proof.
+  cache.admitRealtime(stock, row(at("2026-12-08T14:52")), "bar.closed", wire(stock, 2, 2), Date.parse("2026-12-08T14:51:00Z"));
+  cache.admitRealtime(stock, row(at("2026-12-08T15:11"), false), "bar.created", wire(stock, 3, 3),
+    Date.parse("2026-12-08T14:52:00Z"));
   assert.equal(cache.verificationDemand(stock), 0);
-  // A close after a bar the client never received is not proven by its predecessor.
-  cache.admitRealtime(stock, row(at("2026-12-08T14:33")), "bar.closed", wire(stock, 4, 3), Date.parse("2026-12-08T14:32:00Z"));
+  // SIP closes stall while IEX streams on: once 14:58 is due, the missing closes are a gap.
+  cache.admitRealtime(stock, row(at("2026-12-08T15:17"), false), "bar.created", wire(stock, 4, 4),
+    Date.parse("2026-12-08T14:58:00Z"));
   assert.equal(cache.verificationDemand(stock), 2);
   assert.notEqual(cache.planHistory(stock, 2).action, "reuse");
 });

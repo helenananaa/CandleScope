@@ -267,24 +267,29 @@ def test_session_series_without_a_calendar_or_off_its_grid_prove_nothing():
         DataEventType.BAR_CLOSED, "1m", "2050-01-04T14:31", closed=True)) is None
 
 
-def test_a_forming_bar_on_a_delayed_source_names_its_predecessor_only_once_readable():
+def test_a_forming_bar_on_a_delayed_source_expects_only_closes_due_by_now():
     from app.exchanges.plugins.alpaca.timeline import calendar
 
     # Alpaca's SIP bar replaces the IEX bar 16 minutes after the bucket ends,
-    # so a forming bar's predecessor is still forming until then.
+    # so a forming bar's predecessor is still forming until then. A forming
+    # bar names the newest bar readable two minutes (the delivery grace) ago.
     clock = StreamVersionClock()
     clock.set_calendar_resolver(lambda key: calendar())
     assert _previous_open(clock, _stock_event(
         DataEventType.BAR_CREATED, "1m", "2026-12-08T14:30", "2026-12-08T14:31")) == _utc_ms("2026-12-07T20:59")
+    # 14:52 was readable at 15:09; 14:53 only at 15:10.
     assert _previous_open(clock, _stock_event(
-        DataEventType.BAR_UPDATED, "1m", "2026-12-08T14:45", "2026-12-08T14:46")) is None
-    # A closed (SIP) bar always names its predecessor: coverage extends with it.
+        DataEventType.BAR_UPDATED, "1m", "2026-12-08T15:10", "2026-12-08T15:11")) == _utc_ms("2026-12-08T14:52")
+    # Early in the session the newest readable bar is the last close.
     assert _previous_open(clock, _stock_event(
-        DataEventType.BAR_CLOSED, "1m", "2026-12-08T14:44", "2026-12-08T15:01", closed=True)) == _utc_ms("2026-12-08T14:43")
+        DataEventType.BAR_UPDATED, "1m", "2026-12-08T14:45", "2026-12-08T14:46")) == _utc_ms("2026-12-07T20:59")
     assert _previous_open(clock, _stock_event(
         DataEventType.BAR_CREATED, "5m", "2026-12-08T14:30", "2026-12-08T14:31")) == _utc_ms("2026-12-07T20:55")
     assert _previous_open(clock, _stock_event(
-        DataEventType.BAR_UPDATED, "5m", "2026-12-08T15:00", "2026-12-08T15:04")) is None
+        DataEventType.BAR_UPDATED, "5m", "2026-12-08T15:00", "2026-12-08T15:04")) == _utc_ms("2026-12-08T14:40")
+    # A closed (SIP) bar always names its predecessor: coverage extends with it.
+    assert _previous_open(clock, _stock_event(
+        DataEventType.BAR_CLOSED, "1m", "2026-12-08T14:44", "2026-12-08T15:01", closed=True)) == _utc_ms("2026-12-08T14:43")
 
 
 def test_data_manager_resolves_live_predecessors_from_the_series_calendar(monkeypatch):

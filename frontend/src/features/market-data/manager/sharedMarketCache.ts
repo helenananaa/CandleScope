@@ -262,10 +262,7 @@ export class SharedMarketCache {
     const changed = this.merge(entry, [incoming]);
     if (version) entry.serverRowVersions.set(row.time, version.sequence);
     const accepted = entry.rows.get(row.time)!;
-    // A live close behind the tail still raises the expected closed bar: a
-    // delayed source (Alpaca's SIP) finalizes bars after newer ones formed.
-    const liveClose = eventType === "bar.closed" && row.is_closed === true && !replayed;
-    if (version && (updatesFreshness || liveClose) && typeof previousOpenMs === "number" && Number.isSafeInteger(previousOpenMs)) {
+    if (version && updatesFreshness && typeof previousOpenMs === "number" && Number.isSafeInteger(previousOpenMs)) {
       const expected = row.is_closed === true ? Number(row.time) : previousOpenMs / 1000;
       entry.expectedClosedTime = Math.max(entry.expectedClosedTime ?? expected, expected);
     }

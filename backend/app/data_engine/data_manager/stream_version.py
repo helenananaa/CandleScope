@@ -13,6 +13,7 @@ import threading
 from typing import Any, Callable
 import uuid
 
+from app.data_engine.history.calendar import latest_closed_expected_open_ms
 from app.data_engine.interval_policy import parse_interval_spec
 from .models import DataEvent, DataEventType, SeriesKey
 
@@ -21,13 +22,20 @@ from .models import DataEvent, DataEventType, SeriesKey
 CalendarResolver = Callable[[SeriesKey], Any]
 
 
+# How late a delayed source may deliver a bar it can read before clients
+# treat the missing close as a gap (the SIP correction, ADR-DATA-002 D7b1).
+DELAYED_CLOSE_GRACE_MS = 120_000
+
+
 def _previous_session_open_ms(calendar: Any, event: DataEvent, start: int) -> int | None:
-    """The calendar open before ``start``, once it can be final; None proves nothing.
+    """The calendar open before ``start`` that clients may expect closed; None proves nothing.
 
     A bar off the calendar's grid (an out-of-session row) gets no predecessor.
-    A forming bar claims its predecessor closed, so on a delayed source (a
-    calendar with ``available_at_ms``, ADR-DATA-002 D7) it names the
-    predecessor only once that bar can be read.
+    A closed bar names its calendar predecessor: coverage extends with it.
+    A forming bar tells clients which closed bar they should already hold. On
+    a delayed source (a calendar with ``available_at_ms``, Alpaca's IEX bars
+    final only once SIP can be read) that is the newest open readable a grace
+    period ago, so a correction that stalls shows as a gap.
     """
     interval = event.key.interval
     try:
@@ -36,16 +44,20 @@ def _previous_session_open_ms(calendar: Any, event: DataEvent, start: int) -> in
         previous = calendar.previous_expected_open(start, interval)
         if previous is None or int(previous) >= start:
             return None
+        previous = int(previous)
         available_at = getattr(calendar, "available_at_ms", None)
         # Browsers read a bar as closed from its event type (stream_klines.py).
         forming = event.event_type in (DataEventType.BAR_CREATED, DataEventType.BAR_UPDATED)
-        if (forming and callable(available_at)
-                and int(available_at(int(previous), interval)) > event.timestamp_ms):
-            return None
+        if forming and callable(available_at):
+            delivered_by = event.timestamp_ms - DELAYED_CLOSE_GRACE_MS
+            lag = int(available_at(previous, interval)) - previous
+            if previous + lag > delivered_by:
+                # Start where a bar with the same lag became readable, not one open at a time.
+                previous = latest_closed_expected_open_ms(calendar, delivered_by, interval, delivered_by - lag)
     except ValueError:
         # Outside the calendar's known schedule.
         return None
-    return int(previous)
+    return None if previous is None else int(previous)
 
 
 @dataclass
