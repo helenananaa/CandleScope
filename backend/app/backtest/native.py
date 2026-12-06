@@ -436,8 +436,12 @@ class NativeBacktests:
                 if not external and "executionTimes" not in inputs:
                     inputs["executionTimes"] = list(closes)
                     wire["clock_policy"] = "historical-bar-close"
+                elif external:
+                    wire["clock_policy"] = "scheduled-observation"
                 else:
-                    wire["clock_policy"] = "scheduled-observation" if external else "host-supplied"
+                    # The script's own clock; the runtime refuses two different ones.
+                    wire["execution_times"] = list(inputs["executionTimes"])
+                    wire["clock_policy"] = "host-supplied"
             if needs_boundaries:
                 wire["bar_boundaries"] = {f"{payload['context']['symbol']}:{payload['context']['timeframe']}": frozen_boundaries(payload["interval"], bars)}
                 for context in contexts:
@@ -473,7 +477,7 @@ class NativeBacktests:
                 from .pine_workbench_v2 import freeze_account
                 freeze_account(wire, payload, settings=account_settings if payload["language"] == "pine" else None)
                 wire["execution_events"] = freeze_execution(self, payload, bars,
-                    allow_bar_callbacks=bool(wire.get("pine_bar_path_contract")))
+                    allow_bar_callbacks=bool(wire.get("pine_bar_path_contract")), closes=closes)
             if len(encoded(wire).encode()) > MAX_BYTES:
                 raise BacktestError("BUDGET_EXCEEDED", "native input exceeds 64 MiB")
             run_id = "native_" + uuid.uuid4().hex

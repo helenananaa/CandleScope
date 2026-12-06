@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import threading
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from app.backtest.errors import BacktestError
 from app.backtest.external import visible_contexts
+from app.backtest.external_market import run_print_clock, validate_execution
 from app.backtest.native import PROTOCOL, timeframe
 from app.backtest.native_replay import NativeReplay
 from app.backtest.pine_request_updates import CONTRACT as REQUEST_UPDATES, from_wire
@@ -24,6 +26,8 @@ from app.data_engine.history.expected_bars import calendar_by_id
 from app.data_engine.history.us_equity_calendar import NEW_YORK
 from app.exchanges.plugins.alpaca.timeline import ALPACA_CALENDAR_ID
 from app.exchanges.plugins.twelvedata.adapter import WEEKDAY_CALENDAR_ID
+from app.market_dataset.snapshot import MarketEvent
+from app.simulation.trade_kernel import TradeSimulationKernel
 
 
 def _utc(value: str) -> int:
@@ -152,3 +156,32 @@ def test_a_forex_day_end_is_not_a_session_close(runtime) -> None:
     wire = _native_wire(runtime, chart)
     assert len(wire["bars"]) == 30  # forex trades Thursday too
     assert wire["execution_times"] == [bar["time"] * 1000 + 4 * 3_600_000 - 1 for bar in wire["bars"]]
+
+
+def test_a_script_clock_is_sent_once(runtime) -> None:
+    chart = _range(runtime, "4h", calendar=calendar_by_id(ALPACA_CALENDAR_ID))
+    clocks = [chart["start_time_ms"] + index for index in range(7)]
+    wire = _native_wire(runtime, chart, host_inputs={"executionTimes": clocks})
+    assert wire["clock_policy"] == "host-supplied"
+    assert wire["execution_times"] == wire["host_inputs"]["executionTimes"] == clocks
+
+
+def test_a_print_clock_decides_a_cut_bar_at_the_session_close() -> None:
+    # AAPL 1h on Monday 24 November: the 15:30 bar ends at 16:00, then Tuesday 9:30.
+    last, next_open = _utc("2025-11-24T20:30:00"), _utc("2025-11-25T14:30:00")
+    closes = [_utc("2025-11-24T21:00:00") - 1, _utc("2025-11-25T15:30:00") - 1]
+    prints = [(last + 60_000, 10), (last + 1_740_000, 11), (next_open + 60_000, 12), (next_open + 3_540_000, 13)]
+    bars = [{"time": last // 1000, "open": 10., "high": 11., "low": 10., "close": 11., "volume": 2.},
+            {"time": next_open // 1000, "open": 12., "high": 13., "low": 12., "close": 13., "volume": 2.}]
+    events = [MarketEvent(index + 1, stamp, "TRADES", {"price": str(price), "qty": "1", "source_event_kind": "RAW_TRADE"})
+              for index, (stamp, price) in enumerate(prints)]
+    validate_execution(events, bars, "1h", "TRADE_TAPE", closes=closes)
+    wire = {"interval": "1h", "bars": bars, "execution_times": closes,
+            "execution_events": [{"sequence": e.sequence, "event_time_ms": e.event_time_ms, "role": e.role,
+                                  "payload": dict(e.payload)} for e in events]}
+    kernel = TradeSimulationKernel(account_model="SPOT_CASH_V1", initial_balance=Decimal(1000),
+                                   slippage_bps=Decimal(0), taker_fee_bps=Decimal(0))
+    decided = []
+    run_print_clock(kernel, wire, lambda _window, event: decided.append(_ny(event.event_time_ms)) or [],
+                    threading.Event())
+    assert decided == ["11-24 15:59:59.999", "11-25 10:29:59.999"]
