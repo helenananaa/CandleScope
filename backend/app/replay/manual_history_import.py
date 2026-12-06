@@ -68,20 +68,24 @@ def import_completed_download(repository: Any, replay_service: Any, job_id: str)
             total_rows += expected
             if total_rows > MAX_IMPORT_ROWS:
                 raise ManualReplayImportError("replay_import_row_limit")
+            # Read the series the download wrote; None is the exchange's own.
+            series = covered.series_identity
             rows = query_klines(target.symbol, "1m", start_ms=start, end_ms=end,
                                 limit=expected + 1, order="ASC", exchange=collection.exchange,
-                                market_type=collection.market_type)
+                                market_type=collection.market_type,
+                                **({"series_identity": series} if series is not None else {}))
             if (len(rows) != expected or any(
                 int(row["open_time"]) != start + index * 60_000
                 or int(row["close_time"]) != start + (index + 1) * 60_000 - 1
                 for index, row in enumerate(rows)
             )):
                 raise ManualReplayImportError("download_coverage_changed")
-            prepared.append((target, start, end, rows))
+            prepared.append((target, start, end, rows, series))
         writer = ReplayHistoryArchiveWriter(replay_service.settings.replay_history_archive_dir)
         imported = []
-        for target, start, end, rows in prepared:
-            identity = ReplaySeriesIdentity(collection.exchange, collection.market_type, target.symbol)
+        for target, start, end, rows, series in prepared:
+            identity = ReplaySeriesIdentity(collection.exchange, collection.market_type, target.symbol,
+                                            series=series)
             manifest = writer.import_batches(identity, "1m", [ReplayHistoryImportBatch(
                 rows=rows,
                 source_provider="local_manual_history_snapshot",

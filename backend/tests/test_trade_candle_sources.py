@@ -244,7 +244,8 @@ def test_empty_evidence_is_isolated_between_sources_and_invalidated_on_late_trad
 @pytest.mark.parametrize('venue,market,symbol',[('deribit','swap.inverse','BTC/USD:BTC'),('bitget','swap.linear','BTC/USDT:USDT'),('bitget','future.inverse','BTC/USD:BTC-261225'),('krakenfutures','swap.linear','BTC/USD:USD'),('binancecoinm','future.inverse','BTC/USD:BTC-261225')])
 def test_manual_download_accepts_admitted_contract_market(venue,market,symbol):
     from app.data_engine.manual_history.planner import ManualHistoryPlanner
-    plan = ManualHistoryPlanner(archive_enabled=False,disk_snapshot=lambda:{'free_bytes':10**12,'physical_size_bytes':0}).plan(
+    from tests.test_manual_history_planner import own_series_identities
+    plan = ManualHistoryPlanner(archive_enabled=False,resolve_series_identities=own_series_identities,disk_snapshot=lambda:{'free_bytes':10**12,'physical_size_bytes':0}).plan(
         exchange=venue,market_type=market,symbols=[symbol],intervals=['7s'],start_ms=START-70000,now_ms=START)
     assert plan['can_start'],plan
     assert plan['targets'][0]['source_interval']=='7s'
@@ -253,7 +254,8 @@ def test_manual_download_accepts_admitted_contract_market(venue,market,symbol):
 
 def test_manual_download_clips_trade_retention_before_estimating_work():
     from app.data_engine.manual_history.planner import ManualHistoryPlanner
-    plan=ManualHistoryPlanner(archive_enabled=False,disk_snapshot=lambda:{'free_bytes':10**12,'physical_size_bytes':0}).plan(
+    from tests.test_manual_history_planner import own_series_identities
+    plan=ManualHistoryPlanner(archive_enabled=False,resolve_series_identities=own_series_identities,disk_snapshot=lambda:{'free_bytes':10**12,'physical_size_bytes':0}).plan(
         exchange='binancecoinm',market_type='swap.inverse',symbols=['BTC/USD:BTC'],intervals=['7s'],start_ms=START-3*86_400_000,now_ms=START)
     target=plan['targets'][0]
     assert plan['can_start'] and target['boundary_reason']=='provider_retention'

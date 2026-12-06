@@ -17,6 +17,7 @@ from app.data_engine.data_manager.cache import BarCache
 from app.data_engine.data_manager.config import QueryConfig
 from app.data_engine.storage import klines_repo, trade_empty_buckets
 from app.data_engine.manual_history.planner import ManualHistoryPlanner
+from tests.test_manual_history_planner import own_series_identities
 from app.exchanges import bootstrap_default_adapters
 from app.exchanges.ccxt_ext import trade_candles as provider
 from app.exchanges.ccxt_ext.trade_candles import CandleTrade, reduce_trades, fetch_kraken_trade_candles
@@ -67,7 +68,7 @@ def test_source_priority_and_fixed_interval_boundaries():
     assert route("kraken", "61s").source_interval == "61s"
     assert route("binance", "7s").base_interval == "1s"
     with pytest.raises(IntervalResolutionError): route("bybit", "7s")
-    plan = ManualHistoryPlanner(archive_enabled=False, disk_snapshot=lambda: {"free_bytes": 10**12, "physical_size_bytes": 0}).plan(
+    plan = ManualHistoryPlanner(archive_enabled=False, resolve_series_identities=own_series_identities, disk_snapshot=lambda: {"free_bytes": 10**12, "physical_size_bytes": 0}).plan(
         exchange="kraken", market_type="spot", symbols=["BTC/USD"], intervals=["7s"], start_ms=START, now_ms=START + 70000)
     assert plan["can_start"] and plan["targets"][0]["source_interval"] == "7s"
 

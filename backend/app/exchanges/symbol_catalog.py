@@ -954,6 +954,17 @@ def cached_symbol_refs(
     )
 
 
+def cached_market_rows(exchange: str, market_type: str) -> tuple[dict[str, Any], ...]:
+    """One market's published rows, active and inactive, read with one lookup.
+
+    Safe on storage threads: it never iterates the cache dict, and published
+    row lists are replaced, never changed in place. Callers must not mutate
+    the rows.
+    """
+
+    return tuple(_symbol_cache.get(_market_cache_key(exchange, market_type), ()))
+
+
 def list_cached_symbols(
     exchange: str = "",
     market_type: str = "",

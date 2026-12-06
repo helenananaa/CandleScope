@@ -103,6 +103,26 @@ def repair_series_key(
     return (*route, identity)
 
 
+def series_identity_repair_metadata(
+    exchange: str,
+    identity: KlineSeriesIdentity | None,
+) -> dict[str, Any]:
+    """RepairRequest metadata that sends a repair into one series.
+
+    The exchange's own series needs nothing. Any other series names itself and
+    its verification contract; callers may add annotations next to these
+    fields but must not redirect a repair into a different series.
+    """
+
+    if identity is None or identity.is_legacy_default_for(str(exchange or "").strip().lower()):
+        return {}
+    return {
+        "series_identity": identity.to_dict(),
+        "history_verification": "provider_authoritative_sparse",
+        "requires_trusted_finality": True,
+    }
+
+
 def repair_series_order(key: RepairSeries) -> tuple[str, ...]:
     return (*key[:4], *(key[4].storage_values if len(key) == 5 else ()))
 

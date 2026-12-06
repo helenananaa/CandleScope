@@ -14,6 +14,20 @@ from fastapi.testclient import TestClient
 from app.api.v1.manual_history import router as manual_history_router
 
 
+@pytest.fixture(autouse=True)
+def _no_symbol_catalog_refresh(monkeypatch):
+    """These planners resolve series identities without the symbol catalog.
+
+    Loading the catalog would start a real provider refresh on the event loop.
+    test_manual_history_series_identity covers the loading itself.
+    """
+
+    async def loaded(_body) -> None:
+        return None
+
+    monkeypatch.setattr("app.api.v1.manual_history._load_symbol_catalog", loaded)
+
+
 def _client() -> TestClient:
     app = FastAPI()
     app.include_router(manual_history_router, prefix="/api/v1")
@@ -25,7 +39,7 @@ START_MS = 1_700_000_000_000
 
 
 def test_plan_endpoint_is_read_only_and_expands_targets(monkeypatch) -> None:
-    from tests.test_manual_history_planner import FakeResolver, NOW_MS
+    from tests.test_manual_history_planner import FakeResolver, NOW_MS, own_series_identities
 
     monkeypatch.setattr(
         "app.api.v1.manual_history.MANUAL_HISTORY_DOWNLOAD_ENABLED",
@@ -38,6 +52,7 @@ def test_plan_endpoint_is_read_only_and_expands_targets(monkeypatch) -> None:
 
         return ManualHistoryPlanner(
             resolver=FakeResolver(),
+            resolve_series_identities=own_series_identities,
             clock_ms=lambda: NOW_MS,
             feature_enabled=feature_enabled,
             normalize_symbol_fn=lambda symbol, **kw: str(symbol).strip().upper(),
@@ -141,7 +156,7 @@ def test_create_uses_factory_runtime_service_not_hand_built(monkeypatch, tmp_pat
     from app.data_engine.runtime import attach_manual_history_service, start_data_engine
     from app.data_engine.storage import klines_repo
     from app.data_engine.storage.klines_repo import KlinesRepoAdapter
-    from tests.test_manual_history_planner import FakeResolver, NOW_MS as PLAN_NOW
+    from tests.test_manual_history_planner import FakeResolver, NOW_MS as PLAN_NOW, own_series_identities
 
     source = inspect.getsource(start_data_engine)
     assert "attach_manual_history_service" in source
@@ -183,6 +198,7 @@ def test_create_uses_factory_runtime_service_not_hand_built(monkeypatch, tmp_pat
 
         return ManualHistoryPlanner(
             resolver=FakeResolver(),
+            resolve_series_identities=own_series_identities,
             clock_ms=lambda: PLAN_NOW,
             feature_enabled=feature_enabled,
             normalize_symbol_fn=lambda symbol, **kw: str(symbol).strip().upper(),
@@ -271,7 +287,7 @@ def _runtime_app(monkeypatch, tmp_path):
     from app.data_engine.manual_history.planner import ManualHistoryPlanner
     from app.data_engine.storage.klines_repo import get_bounds
     from tests.test_manual_history_planner import NOW_MS as PLAN_NOW
-    from tests.test_manual_history_planner import FakeResolver
+    from tests.test_manual_history_planner import FakeResolver, own_series_identities
     from tests.test_manual_history_service import _service, _setup
 
     db_path, repo, dm = _setup(monkeypatch, tmp_path)
@@ -283,6 +299,7 @@ def _runtime_app(monkeypatch, tmp_path):
         "app.api.v1.manual_history.ManualHistoryPlanner",
         lambda **kwargs: ManualHistoryPlanner(
             resolver=FakeResolver(),
+            resolve_series_identities=own_series_identities,
             clock_ms=lambda: PLAN_NOW,
             normalize_symbol_fn=lambda symbol, **kw: str(symbol).strip().upper(),
             **kwargs,
