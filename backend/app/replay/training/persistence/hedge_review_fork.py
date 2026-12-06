@@ -7,6 +7,7 @@ import json
 from app.replay.canonical import canonical_json
 
 from .portfolio import derived_full_reasons
+from .run_records import _phase1_capabilities
 
 
 def input_snapshot(connection, run_id):
@@ -59,9 +60,21 @@ def reserve_review_tracks(connection, *, parent_run_id, child_run_id, event_id, 
                 (tier, canonical_json(reasons), child_run_id, track_id),
             )
             continue
-        parent = dict(connection.execute(
-            "SELECT * FROM replay_training_market_track WHERE run_id=? AND track_id=?", (parent_run_id, track_id),
-        ).fetchone())
+        parent_row = connection.execute(
+            "SELECT * FROM replay_training_market_track WHERE run_id=? AND track_id=? "
+            "AND exchange=? AND market_type=? AND symbol=?",
+            (parent_run_id, track_id, track["exchange"], track["market_type"], track["symbol"]),
+        ).fetchone()
+        if parent_row is None:
+            parent = {
+                key: track[key] for key in ("track_id", "stable_ordinal", "exchange", "market_type", "symbol", "source_kind")
+            }
+            parent["settlement_asset"] = connection.execute(
+                "SELECT settlement_asset FROM replay_training_run WHERE run_id=?", (child_run_id,),
+            ).fetchone()[0]
+            parent["capabilities_json"] = canonical_json(_phase1_capabilities(track["source_kind"]))
+        else:
+            parent = dict(parent_row)
         parent.update(run_id=child_run_id, adapter_session_id=None,
                       state="PREPARING" if track["state_hash"] is not None else track["state"],
                       subscription_tier=tier, position_json=canonical_json(track["position"]),

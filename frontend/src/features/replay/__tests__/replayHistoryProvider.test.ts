@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 
 import { SeriesWindowStore } from "../../market-data/window/seriesWindowStore.js";
+import { epochSeconds, partialMock } from "../../../test/testHelpers.js";
 import {
   ReplayHistoryProvider,
   ReplayHistoryProtocolError,
@@ -20,6 +23,9 @@ import type {
 } from "../replayHistoryProvider.js";
 import { replayUsesAuthoritativeSourceBucketProjection, rebuildReplayViewerSeries } from "../replayViewerProjection.js";
 import { loadReplayReviewPrefix, REVIEW_PREFIX_MAX_BARS } from "../replayReviewPrefix.js";
+import { useReplayHistoryRuntime, type ReplayHistoryRuntime } from "../useReplayHistoryRuntime.js";
+import type { ReplayRuntime } from "../useReplayRuntime.js";
+import type { ReplayViewerRuntime } from "../useReplayViewerRuntime.js";
 
 
 const DATA_EPOCH = `sha256:${"a".repeat(64)}` as const;
@@ -838,6 +844,86 @@ test("cancel aborts the active history request and a later epoch starts cleanly"
   await assert.rejects(pending, { name: "AbortError" });
   assert.equal(captured.signal?.aborted, true);
   assert.equal(runtime.historyEpoch, null);
+});
+
+test("revealing a blind BAR start reopens exhausted chart history on the same track", async (context) => {
+  const scope = globalThis as Record<string, unknown>;
+  const shims = { window: globalThis, HTMLIFrameElement: class {}, IS_REACT_ACT_ENVIRONMENT: true };
+  for (const [name, value] of Object.entries(shims)) {
+    const previous = scope[name];
+    scope[name] = value;
+    context.after(() => { if (previous === undefined) delete scope[name]; else scope[name] = previous; });
+  }
+  const noop = () => {};
+  const document: Record<string, unknown> = { nodeType: 9, nodeName: "#document", activeElement: null,
+    addEventListener: noop, removeEventListener: noop };
+  const container = { nodeType: 1, nodeName: "DIV", tagName: "DIV", namespaceURI: "http://www.w3.org/1999/xhtml",
+    ownerDocument: document, addEventListener: noop, removeEventListener: noop };
+  document.documentElement = document.body = container;
+  const root = createRoot(container as unknown as Element);
+  const warmupStart = BOUNDARY_MS - 120_000;
+  const olderStart = warmupStart - 60_000;
+  const revealEpoch = `sha256:${"e".repeat(64)}` as const;
+  let revealed = false;
+  const requested: (string | null)[] = [];
+  context.mock.method(globalThis, "fetch", async (input: string) => {
+    const params = new URL(input, "http://fixture.test").searchParams;
+    const before = Number(params.get("before_ms"));
+    const epoch = params.get("history_epoch");
+    requested.push(epoch);
+    if (revealed && epoch === HISTORY_EPOCH) return Response.json({
+      error: { code: "HISTORY_EPOCH_MISMATCH", message: "history changed" },
+    }, { status: 409 });
+    const first = revealed ? olderStart : warmupStart;
+    const rows = [];
+    for (let time = first; time < before; time += 60_000) rows.push(bar(time));
+    return Response.json(response({
+      history_epoch: revealed ? revealEpoch : HISTORY_EPOCH,
+      history_boundary_ms: first,
+      history_policy: revealed ? { ...response().history_policy,
+        visible_history_lookback: { mode: "ALL_AVAILABLE", duration_ms: null } } : response().history_policy,
+      bars: rows, next_before_ms: rows[0]?.open_time_ms ?? before, has_more: false,
+    }));
+  });
+  const seriesStore = new SeriesWindowStore({ maxBars: 100, intervalSeconds: 60 });
+  seriesStore.replace([{ time: epochSeconds(warmupStart / 1000), open: 100, high: 102, low: 99, close: 101, volume: 10 }]);
+  const viewer = partialMock<ReplayViewerRuntime>({
+    seriesStore, actions: partialMock<ReplayViewerRuntime["actions"]>({}),
+    viewerState: partialMock<NonNullable<ReplayViewerRuntime["viewerState"]>>({
+      run_id: "run-1", selected_track_id: "track-1", display_interval: "1m",
+    }),
+  });
+  const probe: { history?: ReplayHistoryRuntime } = {};
+  function Host({ disclosed }: { disclosed: boolean }) {
+    const store = partialMock<ReplayRuntime["store"]>({
+      sessionId: "adapter-1", dataEpoch: DATA_EPOCH, generation: 1, revealed: disclosed,
+      replayStartMs: BOUNDARY_MS, virtualTimeMs: BOUNDARY_MS, sourceSequence: 0,
+      sessionConfig: partialMock<NonNullable<ReplayRuntime["store"]["sessionConfig"]>>({
+        exchange: "binance", market_type: "spot", symbol: "BTCUSDT", source_kind: "bar", base_interval: "1m",
+      }),
+    });
+    probe.history = useReplayHistoryRuntime(partialMock<ReplayRuntime>({
+      store, replayStore: partialMock<ReplayRuntime["replayStore"]>({ seriesStore }),
+    }), viewer);
+    return null;
+  }
+  try {
+    await act(async () => { root.render(createElement(Host, { disclosed: false })); });
+    await act(async () => { await probe.history!.loadMoreLeft(); });
+    assert.equal(probe.history!.historyEpoch, HISTORY_EPOCH);
+    assert.equal(probe.history!.hasMore, false);
+    assert.equal(seriesStore.first()?.time, warmupStart / 1000);
+
+    revealed = true;
+    await act(async () => { root.render(createElement(Host, { disclosed: true })); });
+    assert.equal(probe.history!.hasMore, true);
+    await act(async () => { await probe.history!.loadMoreLeft(); });
+    assert.deepEqual(requested, [null, null]);
+    assert.equal(probe.history!.historyEpoch, revealEpoch);
+    assert.equal(seriesStore.first()?.time, olderStart / 1000);
+  } finally {
+    await act(async () => { root.unmount(); });
+  }
 });
 
 

@@ -1607,11 +1607,7 @@ class TrainingRunService:
                 "parent market tracks are unavailable",
                 status_code=503,
             )
-        parent_track_by_id = {
-            str(track["track_id"]): track
-            for track in tracks
-            if isinstance(track, Mapping)
-        }
+        settlement_asset = next(track["settlement_asset"] for track in tracks if track["track_id"] == "track-1")
         review_tracks = {track["track_id"]: track for track in event["projection"]["tracks"]}
         hedge_fork = market_tracks["portfolio"]["position_mode"] == "HEDGE"
         hedge_input_snapshot = None
@@ -1686,25 +1682,19 @@ class TrainingRunService:
             )
             for anchor in secondary_anchors:
                 parent_track_id = str(anchor["track_id"])
-                parent_track = parent_track_by_id.get(parent_track_id)
-                if parent_track is None:
-                    raise TrainingRunError(
-                        "REVIEW_FORK_MISMATCH",
-                        "review anchor references an unknown market track",
-                        status_code=409,
-                    )
+                review_track = review_tracks[parent_track_id]
                 reserved = (await self.store.get_market_track(child_run_id, parent_track_id)) if hedge_fork else await self.store.reserve_market_track(
                     run_id=child_run_id,
-                    exchange=str(parent_track["exchange"]),
-                    market_type=str(parent_track["market_type"]),
-                    symbol=str(parent_track["symbol"]),
-                    settlement_asset=str(parent_track["settlement_asset"]),
-                    source_kind=str(parent_track["source_kind"]),
+                    exchange=str(review_track["exchange"]),
+                    market_type=str(review_track["market_type"]),
+                    symbol=str(review_track["symbol"]),
+                    settlement_asset=str(settlement_asset),
+                    source_kind=str(review_track["source_kind"]),
                     subscription_tier="FULL",
-                    fork_ordinal=int(review_tracks[parent_track_id]["stable_ordinal"]),
+                    fork_ordinal=int(review_track["stable_ordinal"]),
                 )
                 child_track_id = str(reserved["track_id"])
-                requested_tier = review_tracks[parent_track_id]["subscription_tier"] if hedge_fork else "FULL"
+                requested_tier = review_track["subscription_tier"] if hedge_fork else "FULL"
                 attach = self.store.attach_market_track_writer(
                     run_id=child_run_id,
                     track_id=child_track_id,

@@ -14,6 +14,7 @@ from app.replay.training.models import (
     TrainingCursor,
 )
 from tests.fixtures.replay.hedge_input_fakes import prepare_hedge_request
+from tests.fixtures.replay.service_fakes import SessionIdFactory
 from tests.test_replay_v2_training_phase5 import _acquire, _add_track, _command, _request, _service
 from tests.test_replay_v2_training_phase6 import _risk_service, _sandbox_request, _send
 
@@ -290,6 +291,7 @@ async def test_track_ordinals_are_not_reused_after_detach_and_restart(
                        {"track_id": "track-1", "expected_viewer_revision": 1})
             # Reproduce the persisted state left by an old failed adapter delete.
             with sqlite3.connect(database) as connection:
+                connection.execute("PRAGMA foreign_keys = ON")
                 for table in ("replay_training_market_track", "replay_archive_pin", "replay_data_segment_ref"):
                     connection.execute(f"DELETE FROM {table} WHERE run_id = ? AND track_id = 'track-2'",
                                        (run_id,))
@@ -333,6 +335,21 @@ async def test_track_ordinals_are_not_reused_after_detach_and_restart(
                 ).fetchall()
             assert [track_id for track_id, _ in fills] == ["track-2", "track-2", "track-3"]
             assert fills[0][1] == fills[2][1]
+            event_id = results["items"][0]["review_event_id"]
+            review = await service.training.start_review(run_id, event_id=event_id)
+            service._session_id_factory = SessionIdFactory("recovered-fork")
+            service.training._run_id_factory = SessionIdFactory("recovered-run")
+            fork = await service.training.fork_run(run_id, event_id=event_id)
+            assert [(track["track_id"], track["symbol"]) for track in fork["tracks"]] == [
+                ("track-1", "BTCUSDT"), ("track-2", "ETHUSDT"),
+            ]
+            eth_child = fork["tracks"][1]["adapter_session_id"]
+            eth_frame = review["projection"]["tracks"][1]
+            child_snapshot = (await service.get_session(eth_child))["snapshot"]
+            assert child_snapshot["state_hash"] == eth_frame["state_hash"]
+            assert child_snapshot["components"]["position"]["quantity"] == "0"
+            assert (await service.training.get_market_tracks(run_id))["tracks"][1]["track_id"] == "track-3"
+            await service.training.delete_run(fork["run"]["run_id"])
             deleted = await service.training.delete_run(run_id)
             assert eth_id in deleted["session_ids"]
     finally:

@@ -1,5 +1,6 @@
 """A review fork preserves risk events belonging only to a secondary market."""
 
+import sqlite3
 from dataclasses import replace
 from decimal import Decimal
 
@@ -24,7 +25,7 @@ async def two_track_cross(tmp_path, position_mode):
     )
     try:
         mode = ReplayV2CommandType
-        hedge = position_mode == "HEDGE"
+        hedge = position_mode in {"HEDGE", "HEDGE_FIXED"}
         request = _sandbox_request(await _request(service), initial_equity="100")
         if hedge:
             request = await prepare_hedge_request(
@@ -36,6 +37,9 @@ async def two_track_cross(tmp_path, position_mode):
                 service, request, root=tmp_path, prefix="cross", symbol="ETHUSDT",
                 mark_prices=["104"] * 13, include_book=False,
             )
+            if position_mode == "HEDGE_FIXED":
+                request = replace(request, funding_mode="SANDBOX_FIXED",
+                                  fixed_funding_rate="0", funding_interval_ms=3_600_000)
         created = await service.training.create_run(request)
         run = created["run"]["run_id"]
         session = created["run"]["adapter_session_id"]
@@ -58,6 +62,43 @@ async def two_track_cross(tmp_path, position_mode):
         yield service, run, send
     finally:
         await service.shutdown(step_timeout=1.0)
+
+
+@pytest.mark.parametrize("position_mode", ["HEDGE_FIXED"])
+async def test_hedge_fork_restores_detached_traded_track(tmp_path, two_track_cross, position_mode):
+    service, run, send = two_track_cross
+    mode = ReplayV2CommandType
+    selected = await send("view-eth", mode.SELECT_TRACK, {"track_id": "track-2", "expected_viewer_revision": 0})
+    await send("open-eth", mode.EXECUTE_POSITION_INTENT, {
+        "intent": "OPEN", "side": "BUY", "quantity": "1", "leverage": "3", "position_side": "LONG",
+    })
+    await send("step", mode.STEP_BASE, {"count": 2})
+    await send("close-eth", mode.CLOSE_POSITION, {"quantity": None, "position_side": "LONG"})
+    await send("view-btc", mode.SELECT_TRACK, {"track_id": "track-1", "expected_viewer_revision": 1})
+    with sqlite3.connect(tmp_path / "cross.db") as connection:
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("DELETE FROM replay_training_market_track WHERE run_id = ? AND track_id = 'track-2'", (run,))
+        with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+            connection.execute("DELETE FROM replay_session WHERE session_id = ?", (selected["session_id"],))
+
+    training = service.training
+    trade, = (await training.training_results(run, limit=10))["items"]
+    fork = await training.fork_run(run, event_id=trade["review_event_id"])
+    assert [(track["track_id"], track["symbol"]) for track in fork["tracks"]] == [
+        ("track-1", "BTCUSDT"), ("track-2", "ETHUSDT"),
+    ]
+    assert fork["account_audit"]["status"] == "PASS"
+    child_id = fork["run"]["run_id"]
+    child_track = fork["tracks"][1]
+    child_session = child_track["adapter_session_id"]
+    await _acquire(service, run_id=child_id, selected_session_id=child_session, command_id="child-acquire")
+    await _send(
+        service, run_id=child_id, session_id=child_session, command_id="child-step",
+        command_type=mode.STEP_BASE, payload={"count": 1},
+    )
+    advanced = (await training.get_market_tracks(child_id))["tracks"][1]
+    assert advanced["cursor"]["source_sequence"] > child_track["cursor"]["source_sequence"]
+    assert (await training.audit_account(child_id))["status"] == "PASS"
 
 
 @pytest.mark.parametrize("position_mode", ["ONE_WAY", "HEDGE"])

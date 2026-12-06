@@ -472,6 +472,59 @@ async def test_one_way_fork_preserves_warm_root_with_secondary_selected(
         await service.shutdown(step_timeout=1.0)
 
 
+@pytest.mark.parametrize("order_type, limit_price, reasons", [
+    ("LIMIT", "1", ["OPEN_ORDER"]),
+    ("MARKET", None, ["LIQUIDATION_RISK", "OPEN_POSITION"]),
+])
+async def test_one_way_fork_protects_unselected_root_exposure(
+    tmp_path: Path, order_type: str, limit_price: str | None, reasons: list[str],
+) -> None:
+    service = await _service(tmp_path / "fork-root-exposure.db", symbols=("ETHUSDT",))
+    try:
+        training = service.training
+        assert training is not None
+        created = await training.create_run(await _request(service))
+        run_id = created["run"]["run_id"]
+        root_id = created["run"]["adapter_session_id"]
+        await _send(
+            service, run_id=run_id, session_id=root_id, command_id="add-eth",
+            command_type=ReplayV2CommandType.ADD_TRACK,
+            payload={"exchange": "binance", "market_type": "spot", "symbol": "ETHUSDT",
+                     "settlement_asset": "USDT", "subscription_tier": "FULL"},
+        )
+        await _acquire(service, run_id=run_id, selected_session_id=root_id,
+                       command_id="own-root")
+        await _send(
+            service, run_id=run_id, session_id=root_id, command_id="open-root-exposure",
+            command_type=ReplayV2CommandType.PLACE_ORDER,
+            payload={"client_order_id": "root-order", "side": "BUY", "order_type": order_type,
+                     "quantity": "1", "reduce_only": False, "limit_price": limit_price,
+                     "stop_price": None},
+        )
+        await _send(
+            service, run_id=run_id, session_id=root_id, command_id="view-eth",
+            command_type=ReplayV2CommandType.SELECT_TRACK,
+            payload={"track_id": "track-2", "expected_viewer_revision": 0},
+        )
+        parent = await training.get_market_tracks(run_id)
+        assert parent["tracks"][0]["forced_full_reasons"] == reasons
+        review = await training.start_review(run_id, event_id=None)
+        fork = await training.fork_run(run_id, event_id=review["selected_event_id"])
+        child_id = fork["run"]["run_id"]
+        child = await training.get_market_tracks(child_id)
+        assert child["viewer_state"]["selected_track_id"] == "track-2"
+        with pytest.raises(TrainingRunError) as downgrade:
+            await _send(
+                service, run_id=child_id, session_id=child["tracks"][1]["adapter_session_id"],
+                command_id="downgrade-root", command_type=ReplayV2CommandType.SET_SUBSCRIPTION_TIER,
+                payload={"track_id": "track-1", "subscription_tier": "WARM"},
+            )
+        assert downgrade.value.code == "MARKET_TRACK_FORCED_FULL"
+        assert downgrade.value.details["forced_full_reasons"] == reasons
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
 async def test_fork_preserves_flat_one_way_isolated_allocation(tmp_path: Path) -> None:
     database = tmp_path / "fork-flat-isolated.db"
     service = await _service(database)

@@ -228,8 +228,11 @@ export default function ReplayTrainingPageShell({
     )
     ? intervalViewportTransfer.snapshot
     : null;
+  const ownIntegrity = useReplayIntegrityRuntime(runtime, viewer, integrityOpen, cell === undefined);
+  const integrityRuntime = cell?.integrity ?? ownIntegrity;
   const history = useReplayHistoryRuntime(runtime, viewer, activeIntervalViewportTransfer,
-    replayHistoryWarmupTarget(indicators.view.activeIndicators));
+    replayHistoryWarmupTarget(indicators.view.activeIndicators),
+    integrityRuntime.integrity?.revealed === true && integrityRuntime.integrity.run_id === viewer.viewerState?.run_id);
   useEffect(() => {
     if (!history.viewportTransferUnavailable
       || activeIntervalViewportTransfer === null) return;
@@ -237,8 +240,6 @@ export default function ReplayTrainingPageShell({
       current?.snapshot === activeIntervalViewportTransfer ? null : current
     ));
   }, [activeIntervalViewportTransfer, history.viewportTransferUnavailable]);
-  const ownIntegrity = useReplayIntegrityRuntime(runtime, viewer, integrityOpen, cell === undefined);
-  const integrityRuntime = cell?.integrity ?? ownIntegrity;
   const review = integrityRuntime.review;
   const [noteTimes, setNoteTimes] = useState<{ runId: string | null; epoch: string | null; values: readonly number[] } | null>(null);
   const reportNoteTimes = useCallback((values: readonly number[]) => setNoteTimes({

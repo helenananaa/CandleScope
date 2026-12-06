@@ -7,6 +7,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from functools import lru_cache
+from typing import cast
 
 from app.data_engine.interval_policy import (
     compute_bucket_end_ms,
@@ -1789,6 +1790,7 @@ def _replace_closed_projection_buckets_from_native(
     display_source_range_end_ms: int | None,
     actual_end_ms: int,
     actual_replay_start_ms: int,
+    first_allowed_ordinal: int,
     limit: int,
     bars: list[ReplayDisplayBar],
     verified_halts: tuple[ReplayBarHalt, ...] = (),
@@ -1820,12 +1822,12 @@ def _replace_closed_projection_buckets_from_native(
     last_closed_ordinal = last_observed_ordinal
     if mapper.actual_bucket_end(last_observed_open_ms) > actual_end_ms:
         last_closed_ordinal -= 1
-    if last_closed_ordinal < 0:
+    if last_closed_ordinal < first_allowed_ordinal:
         return bars
 
     # Match the bounded tail window used by the base aggregate query.  This
     # keeps every projection request O(limit), even late in a long replay.
-    first_candidate_ordinal = max(0, last_observed_ordinal - limit)
+    first_candidate_ordinal = max(first_allowed_ordinal, last_observed_ordinal - limit)
     existing_by_ordinal: dict[int, ReplayDisplayBar] = {}
     try:
         for bar in bars:
@@ -2510,6 +2512,10 @@ def has_hidden_bar_start(binding: Mapping[str, object]) -> bool:
     )
 
 
+def _actual_warmup_start_ms(snapshot: BarDatasetSnapshot, actual_replay_start_ms: int) -> int:
+    return actual_replay_start_ms + snapshot.warmup_rows[0].open_time_ms - snapshot.replay_start_ms
+
+
 def build_history_page(
     *,
     binding: Mapping[str, object],
@@ -2680,10 +2686,7 @@ def build_history_page(
         # Only the admitted warmup is guaranteed without exposing the listing date.
         history_mode = "DURATION"
         warmup_rows = snapshot.warmup_bars
-        actual_history_start_ms = (
-            actual_replay_start_ms + snapshot.warmup_rows[0].open_time_ms
-            - snapshot.replay_start_ms
-        )
+        actual_history_start_ms = _actual_warmup_start_ms(snapshot, actual_replay_start_ms)
         public_policy["visible_history_rows"] = warmup_rows
         public_policy["visible_history_lookback"] = {
             "mode": "DURATION", "duration_ms": warmup_rows * interval_ms,
@@ -3252,8 +3255,20 @@ def build_display_projection(
         if initial_context_only
         else actual_start_ms
     )
+    first_allowed_ordinal = 0
+    capped = has_hidden_bar_start(binding) and _history_mode(
+        cast(Mapping[str, object], binding["history_policy"])
+    ) == "ALL_AVAILABLE"
+    if capped:
+        warmup_start_ms = _actual_warmup_start_ms(snapshot, actual_replay_start_ms)
+        first_allowed_open_ms = mapper.actual_containing_bucket_open(warmup_start_ms)
+        # A coarse bucket crossing the warmup boundary would include hidden bars.
+        if first_allowed_open_ms < warmup_start_ms:
+            first_allowed_open_ms = mapper.actual_bucket_end(first_allowed_open_ms)
+        first_allowed_ordinal = max(0, mapper.actual_bucket_ordinal(first_allowed_open_ms))
+        aggregate_start_ms = max(aggregate_start_ms, first_allowed_open_ms)
     aggregate_limit = limit
-    aggregate_required = aggregate_start_ms >= 0
+    aggregate_required = 0 <= aggregate_start_ms < actual_end_ms
     if display_source_revision is not None and not initial_context_only:
         last_observed_open_ms = mapper.actual_containing_bucket_open(
             actual_end_ms - 1
@@ -3271,13 +3286,13 @@ def build_display_projection(
         )
         if (
             display_source_range_start_ms is None
-            or last_closed_ordinal < 0
+            or last_closed_ordinal < first_allowed_ordinal
         ):
             native_covers_closed_tail = True
         else:
             assert display_source_range_end_ms is not None
             native_covers_closed_tail = (
-                display_source_range_start_ms <= actual_start_ms
+                display_source_range_start_ms <= mapper.actual_bucket_open(first_allowed_ordinal)
                 and mapper.actual_bucket_open(last_closed_ordinal)
                 <= display_source_range_end_ms
             )
@@ -3337,13 +3352,14 @@ def build_display_projection(
         display_source_range_end_ms=display_source_range_end_ms,
         actual_end_ms=actual_end_ms,
         actual_replay_start_ms=actual_replay_start_ms,
+        first_allowed_ordinal=first_allowed_ordinal,
         limit=limit,
         bars=bars,
         verified_halts=verified_halts,
     )
     if display_source_revision is not None and bars:
         has_more = (
-            has_more or mapper.public_bucket_ordinal(bars[0].open_time_ms) > 0
+            has_more or mapper.public_bucket_ordinal(bars[0].open_time_ms) > first_allowed_ordinal
         )
     for bar in bars:
         if (
@@ -3371,6 +3387,7 @@ def build_display_projection(
             "display_source_range_start_ms": display_source_range_start_ms,
             "display_source_range_end_ms": display_source_range_end_ms,
             "display_grid_commitment": display_grid_commitment,
+            **({"public_warmup_start_ms": snapshot.warmup_rows[0].open_time_ms} if capped else {}),
             "closed_native_authority": "pinned-closed-only.v1",
             "verified_market_halts": [halt.to_dict() for halt in verified_halts],
         }

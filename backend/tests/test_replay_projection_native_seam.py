@@ -319,6 +319,79 @@ def test_persisted_bar_snapshot_decode_is_reused_across_projection_reads() -> No
     assert history_module._decode_bar_snapshot_blob.cache_info().hits == 1
 
 
+@pytest.mark.parametrize("minutes_into_hour", [0, 30])
+def test_blind_coarse_projection_respects_frozen_warmup_boundary(
+    tmp_path: Path, minutes_into_hour: int,
+) -> None:
+    writer = ReplayHistoryArchiveWriter(tmp_path, now_ms=lambda: ANCHOR_MS + 4 * HOUR_MS)
+    row_opens = [ANCHOR_MS + minute * MINUTE_MS for minute in range(3 * 60)]
+    base = writer.import_batches(IDENTITY, "1m", [
+        _batch([make_bar(open_ms, source="binance_archive_verified") for open_ms in row_opens],
+               source_key="warmup-cap-base", digest_character="a")
+    ])
+    native = writer.import_batches(IDENTITY, "1h", [
+        _batch([make_bar(open_ms, interval_ms=HOUR_MS, source="binance_archive_verified")
+                for open_ms in row_opens[::60]], source_key="warmup-cap-hour", digest_character="b")
+    ])
+    start_index = 60 + minutes_into_hour
+    actual_start = row_opens[start_index]
+    public_start = _ms("2000-01-01T00:00:00")
+    horizon = row_opens[-1] + MINUTE_MS - actual_start
+    snapshot = _snapshot_for_rows(
+        source_revision=base.catalog_epoch, base_interval="1m", base_interval_ms=MINUTE_MS,
+        replay_start_ms=actual_start, row_opens=row_opens[start_index - 2:],
+        source_earliest_open_ms=row_opens[0], source_latest_open_ms=row_opens[-1], gap_count=0,
+    )
+    config = replace(
+        replay_config(blind_mode=True), requested_start_ms=actual_start,
+        display_interval="1h", warmup_bars=2, horizon_ms=horizon,
+    )
+    binding = _grid_binding(
+        snapshot=snapshot, config=config, display_interval="1h",
+        display_source_revision=native.catalog_epoch, source_bucket_anchor_ms=0,
+        alignment_policy=SOURCE_BUCKET_ALIGNMENT_CATALOG_FIXED,
+        durable_boundary_ms=public_start + horizon - 1,
+        display_source_range_start_ms=native.earliest_open_ms,
+        display_source_range_end_ms=native.latest_open_ms,
+    )
+    binding.update(time_disclosure_policy="HIDE_ALL", revealed=False, start_time_known=False)
+    binding["history_policy"] = {
+        "schema_version": "replay.data-policy.v1",
+        "indicator_warmup_bars": 2,
+        "visible_history_lookback": {"mode": "ALL_AVAILABLE", "duration_ms": None},
+        "visible_history_rows": start_index, "actual_visible_history_start_ms": row_opens[0],
+        "actual_replay_start_ms": actual_start, "effective_warmup_bars": 2,
+        "forward_cache_ms": horizon, "interval_ms": MINUTE_MS,
+        "policy_hash": "sha256:" + "7" * 64,
+    }
+    inputs = {
+        "binding": binding,
+        "persisted": _persisted(snapshot, actual_replay_start_ms=actual_start,
+                                synthetic_origin_ms=public_start),
+        "data_epoch": snapshot.data_epoch, "display_interval": "1h",
+        "repository": ReplayHistoryRepository(tmp_path), "limit": 10,
+    }
+    page = build_history_page(**inputs, before_ms=public_start + 1,
+                              revealed_boundary_ms=public_start, expected_history_epoch=None)
+    assert page["bars"] == []
+    initial = build_display_projection(**inputs, revealed_boundary_ms=public_start)
+    assert initial["bars"] == []
+    assert initial["has_more"] is False
+    mapper = SourceBucketTimeMapper.create(interval="1h", actual_replay_start_ms=actual_start,
+                                           public_replay_start_ms=public_start)
+    assert initial["history_before_ms"] == mapper.public_anchor_ms
+
+    advanced = build_display_projection(**inputs, revealed_boundary_ms=public_start + horizon - 1)
+    assert [bar["open_time_ms"] for bar in advanced["bars"]] == [
+        mapper.public_bucket_open(ordinal) for ordinal in ([1] if minutes_into_hour else [0, 1])
+    ]
+    assert advanced["has_more"] is False
+    binding["revealed"] = True
+    revealed = build_display_projection(**inputs, revealed_boundary_ms=public_start)
+    assert revealed["bars"][0]["first_base_open_ms"] < public_start - 2 * MINUTE_MS
+    assert revealed["projection_epoch"] != initial["projection_epoch"]
+
+
 @pytest.mark.parametrize("blind_mode", [False, True])
 @pytest.mark.parametrize("display_interval,components", [("5m", 5), ("15m", 15)])
 @pytest.mark.parametrize("event_offset_ms", [0, 1, MINUTE_MS // 2])

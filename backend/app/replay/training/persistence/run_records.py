@@ -1099,7 +1099,12 @@ def insert_track(
     subscription_tier: str = "FULL",
     viewed: bool = True,
 ) -> None:
+    from .portfolio import derived_full_reasons
+
     position, account, open_orders, public_price = track_components(component_state)
+    reasons = derived_full_reasons(
+        stored_reasons=[], selected=viewed, position=position, open_orders=open_orders,
+    )
     connection.execute(
         """
         INSERT INTO replay_training_market_track(
@@ -1122,7 +1127,7 @@ def insert_track(
             symbol,
             settlement_asset,
             source_kind,
-            subscription_tier,
+            "FULL" if reasons else subscription_tier,
             dataset_epoch,
             validate_v2_counter(
                 cursor["virtual_time_ms"], field_name="virtual_time_ms"
@@ -1131,7 +1136,7 @@ def insert_track(
                 cursor["source_sequence"], field_name="source_sequence"
             ),
             validate_v2_counter(cursor["revision"], field_name="revision"),
-            canonical_json(["VIEWED"] if viewed else []),
+            canonical_json(reasons),
             canonical_json(_phase1_capabilities(source_kind)),
             public_price,
             canonical_json(position),

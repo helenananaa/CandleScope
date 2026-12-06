@@ -933,8 +933,8 @@ class TrainingRunRepository:
                     "training run does not exist",
                     status_code=404,
                 )
-            # Each fill has a fee receipt, even at a zero fee. Its ledger
-            # sequence identifies the first FILL frame that includes it.
+            # A liquidation records its close in the case completion frame.
+            # Other exits use the first FILL frame containing their fee receipt.
             rows = tuple(
                 connection.execute(
                     """
@@ -947,8 +947,12 @@ class TrainingRunRepository:
                                  ON frame_tail.run_id = event.run_id
                                 AND frame_tail.entry_hash = event.ledger_tail_hash
                                WHERE event.run_id = result.run_id
-                                 AND event.virtual_time_ms >= result.exit_time_ms
-                                 AND event.category = 'FILL'
+                                 AND (
+                                     (liquidation.case_id IS NULL AND event.category = 'FILL'
+                                         AND event.virtual_time_ms >= result.exit_time_ms)
+                                     OR (event.event_type = 'LIQUIDATION'
+                                         AND event.command_id = 'liquidation-complete:' || liquidation.case_id)
+                                 )
                                  AND frame_tail.ledger_sequence >= (
                                      SELECT receipt.ledger_sequence
                                      FROM replay_training_contract_ledger AS receipt
@@ -959,6 +963,10 @@ class TrainingRunRepository:
                                ORDER BY event.timeline_sequence LIMIT 1
                            ) AS review_event_id
                     FROM replay_training_trade_result AS result
+                    LEFT JOIN replay_training_liquidation_fill AS liquidation
+                      ON liquidation.run_id = result.run_id
+                     AND liquidation.order_id = result.track_id || ':' || result.closing_order_id
+                     AND liquidation.broker_fill_id = result.fill_id
                     WHERE result.run_id = ?
                     ORDER BY result.exit_time_ms DESC, result.track_id, result.trade_id
                     LIMIT ?
