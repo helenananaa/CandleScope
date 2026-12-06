@@ -115,6 +115,18 @@ def _legacy_package_update() -> HTTPException:
     )
 
 
+async def _activation_changed(
+    platform: CorePluginPlatform, plugin_id: str, before: Any
+) -> bool:
+    try:
+        after = await asyncio.to_thread(
+            platform.installer.capture_activation_state, plugin_id
+        )
+    except Exception:
+        return True  # cannot tell: match the runtime to whatever is stored
+    return after.activation != before.activation
+
+
 async def _guarded_legacy_platform(request: Request) -> CorePluginPlatform:
     platform = await _guarded_platform(request)
     if not platform.allow_legacy_execution:
@@ -1667,6 +1679,9 @@ def create_core_plugin_router() -> APIRouter:
                     reason="plugin-uninstall",
                     trace_id=f"management-{action}",
                 )
+                before = await asyncio.to_thread(
+                    platform.installer.capture_activation_state, plugin_id
+                )
                 # Uninstalling revokes secrets.use: close the provider streams
                 # first, while their closes may still use the plugin's keys.
                 removed = await platform.remove_providers(
@@ -1677,9 +1692,12 @@ def create_core_plugin_router() -> APIRouter:
                         platform.installer.uninstall, plugin_id
                     )
                 except BaseException:
-                    if removed:
-                        # Still installed: reconciling puts its providers back
-                        # (restarting it, as enabling does).
+                    # Reconciling restarts the plugin, as enabling does: only
+                    # to put back its providers, or when the failed uninstall
+                    # still changed (or hid) what is stored.
+                    if removed or await _activation_changed(
+                        platform, plugin_id, before
+                    ):
                         await platform.reconcile_plugin(plugin_id)
                     raise
                 await platform.reconcile_plugin(plugin_id)

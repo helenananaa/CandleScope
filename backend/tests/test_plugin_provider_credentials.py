@@ -1992,6 +1992,61 @@ async def test_a_failed_uninstall_leaves_a_plugin_without_providers_running(tmp_
 
 
 @_async_test
+async def test_a_failed_uninstall_that_changed_the_registry_reconciles(tmp_path: Path) -> None:
+    installer, platform = await _keyed_platform(tmp_path)
+    registry = get_exchange_registry()
+    reconciled: list[str] = []
+    real_reconcile = platform.reconcile_plugin
+
+    async def reconcile(plugin_id: str) -> None:
+        reconciled.append(plugin_id)
+        await real_reconcile(plugin_id)
+
+    uninstall = platform.installer.uninstall
+
+    def half_done(plugin_id: str) -> None:
+        uninstall(plugin_id)
+        raise OSError("read-only storage")  # removed, then cleanup failed
+
+    platform.providers.has_providers = lambda plugin_id: False  # type: ignore[method-assign]
+    platform.reconcile_plugin = reconcile  # type: ignore[method-assign]
+    platform.installer.uninstall = half_done  # type: ignore[method-assign]
+    client, guard = _management_client(platform)
+    try:
+        async with client:
+            response = await client.post(
+                f"/api/v2/plugins/manage/{PLUGIN}/uninstall",
+                headers=guard.trusted_headers(user_action="uninstall-keyed"),
+            )
+        assert response.status_code >= 400
+        # The registry no longer lists it, so the runtime stops it too.
+        assert reconciled == [PLUGIN]
+        assert not any(owner[0] == PLUGIN for owner in platform.manager.owner_keys())
+    finally:
+        await platform.stop()
+        registry.unregister("keyed-fx")
+
+
+@_async_test
+async def test_removing_providers_reports_what_it_retired_under_the_lock(tmp_path: Path) -> None:
+    installer, platform = await _keyed_platform(tmp_path)
+    registry = get_exchange_registry()
+    try:
+        async with platform._reconcile_lock:  # another reconcile is replacing them
+            await platform.providers.clear_plugin(PLUGIN, reason="plugin-reconcile")
+            removing = asyncio.create_task(
+                platform.remove_providers(PLUGIN, reason="plugin-uninstall"))
+            await asyncio.sleep(0.05)
+            platform.providers.register_plugin(platform._plugin_contributions[PLUGIN])
+        # It retired the replacements, so a failed uninstall must put them back.
+        assert await asyncio.wait_for(removing, timeout=5) is True
+        assert platform.providers.registered_exchanges() == ()
+    finally:
+        await platform.stop()
+        registry.unregister("keyed-fx")
+
+
+@_async_test
 async def test_an_uninstall_whose_request_goes_away_still_finishes(tmp_path: Path) -> None:
     installer, platform = await _keyed_platform(tmp_path)
     registry = get_exchange_registry()

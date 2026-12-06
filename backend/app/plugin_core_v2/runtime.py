@@ -1846,16 +1846,19 @@ class CorePluginPlatform:
         ``PROVIDER_REMOVAL_GRACE_SECONDS`` in all, a wait for another reconcile
         included; the teardown then goes on without holding up the change.
         Reconciling the plugin afterwards registers the providers again if it
-        is still active. Returns whether the plugin had providers to remove."""
-        had = self.providers.has_providers(plugin_id)
+        is still active. Returns whether this call retired any providers."""
+        retired = False
 
         async def remove() -> None:
+            nonlocal retired
             async with self._reconcile_lock:
+                # clear_plugin retires them before it first waits.
+                retired = self.providers.has_providers(plugin_id)
                 await self.providers.clear_plugin(plugin_id, reason=reason)
 
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(remove(), timeout=PROVIDER_REMOVAL_GRACE_SECONDS)
-        return had
+        return retired
 
     async def reconcile_plugin(self, plugin_id: str) -> None:
         async with self._reconcile_lock:
