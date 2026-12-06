@@ -139,36 +139,15 @@ def check_risk_response(orders, wire, response):
 def chart_close_ms(wire, index):
     """The last millisecond of chart bar ``index``.
 
-    ``execution_times`` holds each bar's frozen close, which a trading session
-    may cut short (ADR-DATA-002 §7.6). Wires frozen without it close on the grid.
+    ``execution_times`` holds the clock frozen with the run: each bar's frozen
+    close, which a trading session may cut short (ADR-DATA-002 §7.6), except in
+    a host-matched run that requests data. Wires frozen without it close on the grid.
     """
     clocks = wire.get("execution_times")
     if clocks is not None:
         return clocks[index]
-    return nominal_close_ms(wire, index)
-
-
-def nominal_close_ms(wire, index):
-    """Chart bar ``index``'s close on the interval grid (open + width), as the Pine runtime has it."""
     from app.data_engine.interval_policy import parse_interval_spec
     return parse_interval_spec(wire["interval"]).next_ms(wire["bars"][index]["time"] * 1000) - 1
-
-
-def request_clock_ms(wire, observed_at_ms):
-    """When requested data is observed for an evaluation at ``observed_at_ms``.
-
-    The Pine runtime aligns requested bars to the chart's nominal close and
-    refuses updates before it. At the frozen close of a bar a session cut
-    short, requested data is observed at the bar's nominal close, as it was
-    before session closes; every other time is its own.
-    """
-    clocks = wire.get("execution_times")
-    if clocks:
-        from bisect import bisect_left
-        index = bisect_left(clocks, observed_at_ms)
-        if index < len(clocks) and clocks[index] == observed_at_ms:
-            return nominal_close_ms(wire, index)
-    return observed_at_ms
 
 
 def bar_event(wire, index, sequence):

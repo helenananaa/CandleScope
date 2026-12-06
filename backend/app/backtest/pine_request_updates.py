@@ -24,8 +24,6 @@ def from_wire(wire):
     if not contexts or len(contexts) != len(intervals):
         raise ValueError("PINE_REQUEST_UPDATE_INVALID: requested intervals are missing")
     streams = []
-    # Requested bars become available at their nominal close: the Pine runtime checks
-    # each update against it, and knows no session closes (ADR-DATA-002 §7.6).
     for context, interval in zip(contexts, intervals, strict=True):
         spec = parse_interval_spec(interval)
         streams.append({**context, "closes": [spec.next_ms(row["time"] * 1000) - 1 for row in context["bars"]]})

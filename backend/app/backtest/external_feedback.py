@@ -10,7 +10,7 @@ from .errors import BacktestError
 def run_feedback_clock(kernel, orders, wire, plugin, runner, cancelled, deadline, *, state=None, target=None):
     if wire["execution_fidelity"] == "BAR_APPROX":
         raise BacktestError("EXTERNAL_UNSUPPORTED", "fill callbacks require a frozen trade tape")
-    from .pine_workbench import chart_close_ms, request_clock_ms
+    from .pine_workbench import chart_close_ms
     from .pine_print_account import events as physical_events, apply_account, observe_market, record_decision, AUXILIARY
     events = physical_events(wire)
     kernel.source_kind = assert_trade_stream(tuple(event for event in events if event.role == "TRADES"))
@@ -53,7 +53,7 @@ def run_feedback_clock(kernel, orders, wire, plugin, runner, cancelled, deadline
             from .external import visible_contexts
             # A fill at boundary-1 may be followed by more prints with the same
             # millisecond. Only the confirmed close has consumed all of them.
-            boundary = request_clock_ms(wire, event.event_time_ms) + 1 if confirmed else event.event_time_ms
+            boundary = event.event_time_ms + (1 if confirmed else 0)
             if request_feed is not None:
                 groups[cursor][-1].update(request_observed_at_ms=boundary-1, request_updates=request_feed.advance(boundary-1))
             else:

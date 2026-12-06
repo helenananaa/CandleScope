@@ -17,7 +17,7 @@ from app.simulation.kernel import SimulationKernel
 from app.data_engine.interval_policy import parse_interval_spec
 from .errors import BacktestError
 from .external_orders import ExternalOrders
-from .pine_workbench import chart_close_ms, nominal_close_ms, request_clock_ms
+from .pine_workbench import chart_close_ms
 from .external_report import closed_trades
 from .external_support import persistent_evaluator
 
@@ -169,6 +169,7 @@ def _run_external_host(plugin, wire, runner, cancelled, *, resume=None, target=N
                               taker_fee_bps=Decimal(str(settings["taker_fee_bps"])))
     from .pine_contract_metadata import configure_legacy_account
     configure_legacy_account(kernel, wire)
+    interval = parse_interval_spec(wire["interval"])
     capture=target is not None
     if _capture_owned and (not capture or _pine_stream is None or _discovery_only):
         raise BacktestError("EXTERNAL_PROTOCOL_ERROR", "owned checkpoint requires a captured Pine replay")
@@ -276,8 +277,7 @@ def _run_external_host(plugin, wire, runner, cancelled, *, resume=None, target=N
             request["execution_times"] = signal_clocks[:count]
         elif "execution_times" in wire:
             request["execution_times"] = wire["execution_times"][:count]
-        # Requested data stays on the runtime's nominal chart close (ADR-DATA-002 §7.6).
-        boundary = request_clock_ms(wire, event.event_time_ms) + 1 if signal is not None else nominal_close_ms(wire, count - 1) + 1
+        boundary = event.event_time_ms + 1 if signal is not None else interval.next_ms(wire["bars"][count - 1]["time"] * 1000)
         if request_feed is not None:
             request_groups.append(dict(observed_at_ms=boundary - 1, updates=request_feed.advance(boundary - 1)))
             request.update(contexts=request_feed.empty_contexts(), request_updates=request_groups)

@@ -59,8 +59,7 @@ class HistoryTickClock:
         if self.feed is not None:
             # Historical requested contexts use the completed chart boundary at
             # every synthetic vertex; the account/order path remains progressive.
-            from .pine_workbench import request_clock_ms
-            observed = request_clock_ms(self.wire, source.event_time_ms)
+            observed = source.event_time_ms
             evaluation.update(request_observed_at_ms=observed,request_updates=self.feed.advance(observed))
         observation = dict(evaluation=evaluation,context=dict(bar_state="historical",trigger="historical_tick",is_new=True))
         # Beginning a bar has no Host callback or account mutation. Share its

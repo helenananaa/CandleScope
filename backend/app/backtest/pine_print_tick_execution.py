@@ -195,9 +195,7 @@ class PrintTickClock:
         # its mapping while subsequent prints advance the clock's mapping.
         evaluation=dict(bar=dict(self.visible),account=feedback,event_time_ms=event.event_time_ms,confirmed=confirmed)
         if self.feed is not None:
-            from .pine_workbench import request_clock_ms
-            observed=request_clock_ms(self.wire,event.event_time_ms)
-            evaluation.update(request_observed_at_ms=observed,request_updates=self.feed.advance(observed))
+            evaluation.update(request_observed_at_ms=event.event_time_ms,request_updates=self.feed.advance(event.event_time_ms))
         observation=dict(evaluation=evaluation,context=dict(bar_state="realtime",trigger=trigger,is_new=first))
         result=(self.stream.begin_and_observe(self.visible,bar_state="realtime",observation=observation,_owned=True,
                     _commit_previous=self._pending_commit)

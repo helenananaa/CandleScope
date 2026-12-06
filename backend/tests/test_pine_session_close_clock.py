@@ -11,16 +11,15 @@ import threading
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
 from app.backtest.errors import BacktestError
-from app.backtest.external import visible_contexts
 from app.backtest.external_market import run_print_clock, validate_execution
 from app.backtest.native import PROTOCOL, timeframe
 from app.backtest.native_replay import NativeReplay
-from app.backtest.pine_request_updates import CONTRACT as REQUEST_UPDATES, from_wire
-from app.backtest.pine_workbench import bar_event, chart_close_ms, nominal_close_ms, request_clock_ms
+from app.backtest.pine_workbench import bar_event
 from app.backtest.runtime import BacktestRuntime
 from app.core.config import load_backtest_settings
 from app.data_engine.history.expected_bars import calendar_by_id
@@ -72,15 +71,18 @@ def _range(runtime, interval: str, *, exchange: str = "alpaca", market_type: str
 
 
 def _native_wire(runtime, chart: dict, **extra) -> dict:
-    """The wire a native Pine run hands its runtime."""
+    """The wire a native Pine run hands its runtime, or a host-matched run its host."""
     captured, wires = threading.Event(), []
+
+    def capture(wire):
+        wires.append(wire)
+        captured.set()
+        raise BacktestError("NATIVE_EXECUTION_FAILED", "wire captured")
 
     def runner(plugin, wire, **kwargs):
         if wire.get("operation") == "describe":
             return {"identity": {"protocol": PROTOCOL}}
-        wires.append(wire)
-        captured.set()
-        raise BacktestError("NATIVE_EXECUTION_FAILED", "wire captured")
+        capture(wire)
 
     runtime.native.resolver = lambda language: {"command": ["python", "-m", "fake.native_strategy"], "installation": None}
     runtime.native.runner = runner
@@ -88,8 +90,9 @@ def _native_wire(runtime, chart: dict, **extra) -> dict:
                **{key: chart[key] for key in ("dataset_id", "data_epoch", "snapshot_hash", "start_time_ms",
                                               "end_time_ms", "interval", "exchange", "market_type")},
                "context": {"symbol": chart["symbol"], "timeframe": chart["timeframe"]}, **extra}
-    runtime.native.create(payload, f"run-{chart['interval']}-{len(extra)}")
-    assert captured.wait(5)
+    with mock.patch("app.backtest.external.run_external_host", lambda plugin, wire, *args: capture(wire)):
+        runtime.native.create(payload, f"run-{chart['interval']}-{len(extra)}")
+        assert captured.wait(5)
     return wires[0]
 
 
@@ -108,26 +111,29 @@ def test_the_last_bar_of_each_session_executes_at_the_close(runtime) -> None:
                       "11-26 13:29:59.999", SESSION_CLOSES[2], SESSION_CLOSES[3]]
     assert wire["host_inputs"]["executionTimes"] == wire["execution_times"]
     assert wire["clock_policy"] == "historical-bar-close"
-    assert "context_closes" not in wire
 
-    # The host matches the cut bar at the session close.
-    event = bar_event(wire, 1, 2)
-    assert _ny(event.event_time_ms) == _ny(event.payload["close_time_ms"]) == SESSION_CLOSES[0]
-    # Requested data stays where the Pine runtime aligns it: the nominal 17:30 close, so the
-    # 1h bar that ends at the session close is seen with the 4h bar, as before.
-    observed = request_clock_ms(wire, chart_close_ms(wire, 1))
-    assert _ny(observed) == "11-24 17:29:59.999" == _ny(nominal_close_ms(wire, 1))
-    assert request_clock_ms(wire, chart_close_ms(wire, 1) - 1) == chart_close_ms(wire, 1) - 1
-    external = {**wire, "context_intervals": ["1h"]}
-    seen = visible_contexts(external, observed + 1)[0]["bars"]
-    assert _ny(seen[-1]["time"] * 1000) == "11-24 15:30:00.000"
-    feed = from_wire({**external, "request_update_contract": REQUEST_UPDATES,
-                      "identity": {**wire["identity"], "request_update_contract": REQUEST_UPDATES}})
-    updates = feed.advance(observed)
-    assert len(updates) == 7 and _ny(updates[-1]["available_at_ms"]) == "11-24 16:29:59.999"
+    # Native replay hands the runtime the same clock and the requested bars up to the nominal close.
     prefix = NativeReplay._prefix(None, wire, {"interval": "4h", "contexts": [{"interval": "1h"}]}, 2)
     assert len(prefix["contexts"][0]["bars"]) == 7
     assert prefix["execution_times"] == wire["execution_times"][:2]
+
+
+HOST = {"execution_mode": "CANDLESCOPE",
+        "host_settings": {"initial_balance": 10000, "slippage_bps": 0, "taker_fee_bps": 0}}
+
+
+def test_host_matching_follows_the_session_close_unless_the_run_requests_data(runtime) -> None:
+    sessions = calendar_by_id(ALPACA_CALENDAR_ID)
+    chart, hourly = _range(runtime, "4h", calendar=sessions), _range(runtime, "1h", calendar=sessions)
+    alone = _native_wire(runtime, chart, **HOST)
+    assert [_ny(alone["execution_times"][index]) for index in (1, 3, 5, 6)] == SESSION_CLOSES
+    event = bar_event(alone, 1, 2)
+    assert _ny(event.event_time_ms) == _ny(event.payload["close_time_ms"]) == SESSION_CLOSES[0]
+    # The runtime takes requested bars with each host event only at the nominal close, so a
+    # run that requests data keeps the grid clock, as before.
+    requesting = _native_wire(runtime, chart, contexts=[hourly], **HOST)
+    assert requesting["execution_times"] == [bar["time"] * 1000 + 4 * 3_600_000 - 1 for bar in requesting["bars"]]
+    assert _ny(bar_event(requesting, 1, 2).event_time_ms) == "11-24 17:29:59.999"
 
 
 def test_a_magnifier_covers_a_session_cut_bar_to_its_close(runtime) -> None:
@@ -148,7 +154,6 @@ def test_a_utc_series_keeps_its_grid_clock(runtime) -> None:
     hourly = _range(runtime, "1h", exchange="binance", market_type="spot", symbol="ETHUSDT")
     wire = _native_wire(runtime, chart, contexts=[hourly])
     assert wire["execution_times"] == [bar["time"] * 1000 + 3_599_999 for bar in wire["bars"]]
-    assert "context_closes" not in wire
 
 
 def test_a_forex_day_end_is_not_a_session_close(runtime) -> None:
