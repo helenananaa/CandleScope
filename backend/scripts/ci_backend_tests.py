@@ -100,6 +100,7 @@ STAGES = {
         "test_script_batch_input_scope.py",
     ),
     # Data engine: history, backfill, catalogs, ingestion, preparation, order books and trades.
+    # test_review_regressions.py sits here too: its alert indicator check reads stored bars.
     # Left out: test_generic_native_rows.py skips itself unless backend/native is built
     # (setup_native.py), so it would run no case here.
     "data": (
@@ -159,7 +160,8 @@ STAGES = {
         "test_preparation_publication_space.py", "test_preparation_session_objects.py",
         "test_preparation_storage_inventory.py", "test_preparation_waiting.py",
         "test_price_subscription_services.py", "test_progressive_preparation.py",
-        "test_query_engine_paths.py", "test_resting_trade_filter.py", "test_sampled_book.py",
+        "test_query_engine_paths.py", "test_resting_trade_filter.py",
+        "test_review_regressions.py", "test_sampled_book.py",
         "test_session_calendar_neighbours.py", "test_snapshot_replay_klines.py", "test_storage_gap_scan.py", "test_stream_api.py",
         "test_stream_transport_close.py", "test_symbol_catalog_contracts.py",
         "test_symbol_catalog_refresh.py", "test_symbol_discovery.py",
