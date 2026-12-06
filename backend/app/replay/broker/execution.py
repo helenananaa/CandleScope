@@ -28,13 +28,20 @@ from .ledger import LedgerBook, LedgerEntry
 from .interval_index import BarInteractionIndex
 from .models import (
     AGG_TRADE_TOUCH_OR_TAPE_HEDGE_MODEL_VERSION,
+    AGG_TRADE_TOUCH_OR_TAPE_HEDGE_PREVIOUS_MODEL_VERSION,
     AGG_TRADE_TOUCH_OR_TAPE_MODEL_VERSION,
+    AGG_TRADE_TOUCH_OR_TAPE_PREVIOUS_MODEL_VERSION,
     AGG_TRADE_TAPE_MODEL_VERSION,
+    AGG_TRADE_TAPE_PREVIOUS_MODEL_VERSION,
+    BAR_BROKER_PREVIOUS_MODEL_VERSION,
     BAR_TOUCH_OR_TAPE_HEDGE_LEGACY_MODEL_VERSION,
     BAR_TOUCH_OR_TAPE_HEDGE_MODEL_VERSION,
+    BAR_TOUCH_OR_TAPE_HEDGE_PREVIOUS_MODEL_VERSION,
     BAR_TOUCH_OR_TAPE_LEGACY_MODEL_VERSION,
     BAR_TOUCH_OR_TAPE_MODEL_VERSION,
+    BAR_TOUCH_OR_TAPE_PREVIOUS_MODEL_VERSION,
     BROKER_MODEL_VERSION,
+    MONEY_RULES_MODEL_VERSIONS,
     PAPER_LINEAR_EXECUTION_MODE,
     TOUCH_OR_TAPE_EXECUTION_MODE,
     Account,
@@ -1327,6 +1334,7 @@ class ConservativeBarBroker:
         amount: str,
         source_sequence: int,
         event_time_ms: int,
+        withdrawal_limit: str | None = None,
     ) -> BrokerEventResult:
         """Atomically post an audited external-capital ledger transaction."""
 
@@ -1348,13 +1356,19 @@ class ConservativeBarBroker:
         working = self._working_state()
         ledger = self._ledger_for_write(working)
         current_account = self._account_from(ledger, working.position)
-        if kind == "withdraw" and Decimal(normalized_amount) > Decimal(
-            current_account.available_equity
-        ):
-            raise ReplayDomainError(
-                ReplayErrorCode.RISK_LIMIT_EXCEEDED,
-                "withdrawal exceeds available equity",
-            )
+        new_money_rules = self._model_version in MONEY_RULES_MODEL_VERSIONS
+        if kind == "withdraw":
+            available = Decimal(current_account.available_equity)
+            if new_money_rules:
+                available = (
+                    Decimal(withdrawal_limit) if withdrawal_limit is not None
+                    else min(available, Decimal(current_account.cash_balance))
+                )
+            if Decimal(normalized_amount) > available:
+                raise ReplayDomainError(
+                    ReplayErrorCode.RISK_LIMIT_EXCEEDED,
+                    "withdrawal exceeds available equity",
+                )
         signed = normalized_amount if kind == "deposit" else f"-{normalized_amount}"
         counter = f"-{normalized_amount}" if kind == "deposit" else normalized_amount
         ledger.post(
@@ -1369,7 +1383,10 @@ class ConservativeBarBroker:
         account = self._account_from(ledger, working.position)
         self._commit_working(working, account=account)
         self._has_trading_activity = True
-        self._record_equity(account)
+        self._record_equity(
+            account,
+            capital_flow=signed if new_money_rules else None,
+        )
         return BrokerEventResult(
             bar_update=None,
             orders=(),
@@ -1430,7 +1447,9 @@ class ConservativeBarBroker:
         reduce_triggers = [
             (order, trigger)
             for order in eligible
-            if order.reduce_only and (trigger := self._trigger(order, bar)) is not None
+            if order.reduce_only
+            and not working.orders[order.order_id].status.terminal
+            and (trigger := self._trigger(order, bar)) is not None
         ]
         stop_ids = {
             order.order_id
@@ -1836,7 +1855,7 @@ class ConservativeBarBroker:
         fills_before = len(self._fills)
         warnings_before = len(self._warnings)
         if normalized is InternalCommandType.ADJUST_CAPITAL:
-            if set(values) != {"kind", "amount", "reason"}:
+            if set(values) - {"withdrawal_limit"} != {"kind", "amount", "reason"}:
                 raise ReplayDomainError(
                     ReplayErrorCode.INVALID_STATE_TRANSITION,
                     "capital adjustment payload is invalid",
@@ -1847,6 +1866,9 @@ class ConservativeBarBroker:
                 amount=str(values["amount"]),
                 source_sequence=source_sequence,
                 event_time_ms=virtual_time_ms,
+                withdrawal_limit=(
+                    str(values["withdrawal_limit"]) if "withdrawal_limit" in values else None
+                ),
             ).to_dict()
         if normalized is InternalCommandType.EXECUTE_REVEALED_REFERENCE_CLOSE:
             if set(values) != {
@@ -2572,22 +2594,34 @@ class ConservativeBarBroker:
             compatible_models = (
                 {
                     AGG_TRADE_TAPE_MODEL_VERSION: PAPER_LINEAR_EXECUTION_MODE,
+                    AGG_TRADE_TAPE_PREVIOUS_MODEL_VERSION: PAPER_LINEAR_EXECUTION_MODE,
                     AGG_TRADE_TOUCH_OR_TAPE_MODEL_VERSION: (
                         TOUCH_OR_TAPE_EXECUTION_MODE
                     ),
+                    AGG_TRADE_TOUCH_OR_TAPE_PREVIOUS_MODEL_VERSION: (
+                        TOUCH_OR_TAPE_EXECUTION_MODE
+                    ),
                     AGG_TRADE_TOUCH_OR_TAPE_HEDGE_MODEL_VERSION: (
+                        TOUCH_OR_TAPE_EXECUTION_MODE
+                    ),
+                    AGG_TRADE_TOUCH_OR_TAPE_HEDGE_PREVIOUS_MODEL_VERSION: (
                         TOUCH_OR_TAPE_EXECUTION_MODE
                     ),
                 }
                 if isinstance(self._bar_builder, TradeReplayBarBuilder)
                 else {
                     BROKER_MODEL_VERSION: PAPER_LINEAR_EXECUTION_MODE,
+                    BAR_BROKER_PREVIOUS_MODEL_VERSION: PAPER_LINEAR_EXECUTION_MODE,
                     BAR_TOUCH_OR_TAPE_LEGACY_MODEL_VERSION: TOUCH_OR_TAPE_EXECUTION_MODE,
                     BAR_TOUCH_OR_TAPE_MODEL_VERSION: TOUCH_OR_TAPE_EXECUTION_MODE,
+                    BAR_TOUCH_OR_TAPE_PREVIOUS_MODEL_VERSION: TOUCH_OR_TAPE_EXECUTION_MODE,
                     BAR_TOUCH_OR_TAPE_HEDGE_LEGACY_MODEL_VERSION: (
                         TOUCH_OR_TAPE_EXECUTION_MODE
                     ),
                     BAR_TOUCH_OR_TAPE_HEDGE_MODEL_VERSION: (
+                        TOUCH_OR_TAPE_EXECUTION_MODE
+                    ),
+                    BAR_TOUCH_OR_TAPE_HEDGE_PREVIOUS_MODEL_VERSION: (
                         TOUCH_OR_TAPE_EXECUTION_MODE
                     ),
                 }
@@ -2802,7 +2836,7 @@ class ConservativeBarBroker:
             equity_peak = canonical_decimal(
                 payload["equity_peak"],
                 field_name="equity_peak",
-                positive=True,
+                positive=self._model_version not in MONEY_RULES_MODEL_VERSIONS,
             )
             max_drawdown = canonical_decimal(
                 payload["max_drawdown"],
@@ -3170,6 +3204,29 @@ class ConservativeBarBroker:
             )
             self._append_working_history(working, "closed_trades", trade)
             working.next_trade += 1
+            if (
+                self._model_version in MONEY_RULES_MODEL_VERSIONS
+                and Decimal(position_result.closed_quantity)
+                == Decimal(target_position.quantity).copy_abs()
+            ):
+                for protection in working.orders.values():
+                    if (
+                        not protection.status.terminal
+                        and protection.position_side is order.position_side
+                        and protection.side is order.side
+                        and protection.client_order_id.startswith("protection-")
+                        and protection.reduce_only
+                        and protection.order_type
+                        in {OrderType.STOP_MARKET, OrderType.TAKE_PROFIT_MARKET}
+                    ):
+                        self._terminal_order(
+                            working,
+                            protection,
+                            OrderStatus.CANCELED,
+                            reason="REDUCE_ONLY_NO_POSITION",
+                            source_sequence=source_sequence,
+                            event_time_ms=event_time_ms,
+                        )
         working.position = candidate_position
         return True
 
@@ -3256,7 +3313,9 @@ class ConservativeBarBroker:
             return None
         if reason is FillReason.TAKE_PROFIT_TRIGGER and self._model_version in {
             BAR_TOUCH_OR_TAPE_MODEL_VERSION,
+            BAR_TOUCH_OR_TAPE_PREVIOUS_MODEL_VERSION,
             BAR_TOUCH_OR_TAPE_HEDGE_MODEL_VERSION,
+            BAR_TOUCH_OR_TAPE_HEDGE_PREVIOUS_MODEL_VERSION,
         }:
             conservative_reference = stop
         else:
@@ -3632,11 +3691,15 @@ class ConservativeBarBroker:
                 raise AssertionError("client order id index drifted")
             self._verified_order_index = (self._orders, self._client_order_ids)
 
-    def _record_equity(self, account: Account) -> None:
+    def _record_equity(self, account: Account, *, capital_flow: str | None = None) -> None:
         with localcontext() as context:
             context.prec = 60
             equity = Decimal(account.equity)
-            peak = max(Decimal(self._equity_peak), equity)
+            peak = Decimal(self._equity_peak)
+            # Keep the old peak on the same cash basis as the new equity.
+            if capital_flow is not None:
+                peak += Decimal(capital_flow)
+            peak = max(peak, equity)
             drawdown = peak - equity
         self._equity_peak = decimal_to_string(peak, field_name="equity peak")
         self._max_drawdown = decimal_to_string(

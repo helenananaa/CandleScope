@@ -1925,6 +1925,91 @@ async def test_run_level_trade_commands_force_full_and_share_available_equity(
         await service.shutdown(step_timeout=1.0)
 
 
+async def test_withdrawal_respects_other_tracks_positions_and_orders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "shared-withdrawal.db"
+    service = await _service(path)
+    try:
+        request = replace(
+            await _request(service),
+            integrity_mode="PRACTICE",
+            allow_rule_changes=True,
+            allowed_mutations=("deposit", "withdraw"),
+        )
+        created = await service.training.create_run(request)
+        run = created["run"]["run_id"]
+        session = created["run"]["adapter_session_id"]
+        mode = ReplayV2CommandType
+        await _acquire(service, run_id=run, selected_session_id=session, command_id="acquire")
+        await _add_track(service, run_id=run, selected_session_id=session,
+                         symbol="ETHUSDT", tier="FULL", command_id="add-eth")
+
+        async def send(cid, kind, payload):
+            current = await service.get_session(session)
+            return await service.training.command(run, _command(run, cid, kind, current, payload))
+
+        await send("open", mode.EXECUTE_POSITION_INTENT,
+                   {"intent": "OPEN", "side": "SELL", "quantity": "10", "leverage": "3"})
+        await _place_limit(service, run_id=run, selected_session_id=session,
+                           command_id="resting", client_order_id="resting",
+                           quantity="90", limit_price="60")
+        selected = await send("select-eth", mode.SELECT_TRACK,
+                              {"track_id": "track-2", "expected_viewer_revision": 0})
+        session = selected["session_id"]
+        before = (await service.training.get_market_tracks(run))["portfolio"]
+        assert Decimal(before["margin_used"]) > 0
+        assert Decimal(before["reserved_margin"]) > 0
+        available = Decimal(before["available_equity"])
+        assert available < Decimal(before["cash_balance"])
+
+        too_much = _command(
+            run, "too-much", mode.WITHDRAW, await service.get_session(session),
+            {"amount": format(available + Decimal("0.01"), "f"), "reason": "withdraw"},
+        )
+        with pytest.raises(TrainingRunError) as rejected:
+            await service.training.command(run, too_much)
+        assert rejected.value.code == "RISK_LIMIT_EXCEEDED"
+        assert (await service.training.get_market_tracks(run))["portfolio"] == before
+
+        selected = await send("select-btc", mode.SELECT_TRACK,
+                              {"track_id": "track-1", "expected_viewer_revision": 1})
+        session = selected["session_id"]
+        await send("deposit-on-peer", mode.DEPOSIT, {"amount": "3000", "reason": "deposit"})
+        selected = await send("select-eth-again", mode.SELECT_TRACK,
+                              {"track_id": "track-2", "expected_viewer_revision": 2})
+        session = selected["session_id"]
+        with pytest.raises(TrainingRunError) as retried:
+            await service.training.command(run, too_much)
+        assert retried.value.code == "RISK_LIMIT_EXCEEDED"
+        withdrawal = await send("exact", mode.WITHDRAW,
+                                {"amount": str(available + 3000), "reason": "withdraw"})
+        assert Decimal(withdrawal["data"]["account"]["cash_balance"]) < 0
+        after = (await service.training.get_market_tracks(run))["portfolio"]
+        assert after["available_equity"] == "0"
+        assert after["reserved_margin"] == before["reserved_margin"]
+        assert after["margin_used"] == before["margin_used"]
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+    load_checkpoints = ReplaySQLiteStore.load_valid_checkpoints
+
+    async def load_before_withdrawal(store, session_id):
+        checkpoints = await load_checkpoints(store, session_id)
+        if session_id == session:
+            return tuple(checkpoint for checkpoint in checkpoints if checkpoint.is_initial)
+        return checkpoints
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ReplaySQLiteStore, "load_valid_checkpoints", load_before_withdrawal)
+        recovered = await _service(path)
+        try:
+            snapshot = (await recovered.get_session(session))["snapshot"]
+            assert snapshot["state_hash"] == withdrawal["state_hash"]
+        finally:
+            await recovered.shutdown(step_timeout=1.0)
+
+
 async def test_forced_full_downgrade_rejects_then_risk_release_checkpoints(
     tmp_path: Path,
 ) -> None:
