@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from typing import Any
 
@@ -34,6 +35,14 @@ logger = logging.getLogger("ingestion.twelvedata.session")
 # from Twelve Data (a broken proxy route, say); the pause doubles from here.
 QUOTE_ATTEMPTS = 3
 QUOTE_RETRY_SECONDS = 1.0
+
+
+def _provider_time(payload: dict[str, Any]) -> float | None:
+    try:
+        value = float(payload.get("timestamp"))
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
 
 
 def _unanswered(exc: BaseException) -> bool:
@@ -70,6 +79,8 @@ class TwelveDataProviderSession:
         self._lifecycle_tasks: set[asyncio.Task[None]] = set()
         self._last_snapshot_generation = 0
         self._last_message_time = 0.0
+        # The newest streamed price: (connection generation, provider timestamp, price).
+        self._latest_tick: tuple[int, float, Any] | None = None
 
     @property
     def health(self) -> SessionHealth:
@@ -171,6 +182,13 @@ class TwelveDataProviderSession:
         }
 
     def _observe_raw(self, event: TwelveDataWsEvent) -> None:
+        timestamp = _provider_time(event.payload)
+        price = event.payload.get("price")
+        latest = self._latest_tick
+        if timestamp is not None and price not in (None, "") and (
+            latest is None or latest[0] != event.generation or timestamp >= latest[1]
+        ):
+            self._latest_tick = (event.generation, timestamp, price)
         message = RawMessage(
             payload=event.payload,
             source=DataSource.WEBSOCKET,
@@ -262,7 +280,7 @@ class TwelveDataProviderSession:
         self._metrics.inc("quote_snapshots")
         self._enqueue(RawMessage(
             payload={
-                **payload,
+                **self._with_latest_price(payload, generation),
                 "_twelve_data_snapshot_generation": generation,
             },
             source=DataSource.HTTP,
@@ -270,6 +288,21 @@ class TwelveDataProviderSession:
             received_at_ms=int(time.time() * 1000),
             endpoint="twelvedata+https://quote",
         ))
+
+    def _with_latest_price(self, quote: dict[str, Any], generation: int) -> dict[str, Any]:
+        """``quote``, with the price of a newer tick this connection already streamed.
+
+        The quote's session statistics (open, high, low, volume) still seed
+        the ticker; an older quote price must not replace a newer live one.
+        """
+        tick = self._latest_tick
+        if tick is None or tick[0] != generation:
+            return quote
+        quote_time = _provider_time(quote)
+        if quote_time is not None and quote_time > tick[1]:
+            return quote
+        self._metrics.inc("quote_snapshot_prices_kept")
+        return {**quote, "price": tick[2], "close": tick[2], "timestamp": tick[1]}
 
     def _enqueue(self, message: RawMessage) -> None:
         if not self._running:

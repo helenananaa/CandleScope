@@ -177,7 +177,9 @@ class TwelveDataRuntime:
                 # symbol before it is sent; otherwise refuse it and keep the
                 # others.
                 self._reserve_route_capacity({*self._symbol_references, provider_symbol})
-                should_send = self._connection is not None
+                # A socket closing for new proxy settings takes no new frames:
+                # the replacement connection subscribes every symbol.
+                should_send = self._connection is not None and not self._redial
             self._subscriptions[token] = (
                 provider_symbol,
                 raw_callback,
@@ -187,12 +189,15 @@ class TwelveDataRuntime:
         if should_send:
             try:
                 await self._send_symbols("subscribe", (provider_symbol,))
-            except BaseException:
-                # Do not retain a logical subscriber when its physical
-                # subscribe frame could not be sent.  The caller has not yet
-                # received the token, so only the runtime can roll it back.
+            except asyncio.CancelledError:
+                # The caller has not yet received the token, so only the
+                # runtime can roll it back.
                 await self.unsubscribe(token)
                 raise
+            except Exception:
+                # The socket broke or is closing: the reconnect subscribes
+                # every symbol, this one included.
+                return token
             lifecycle_callback(TwelveDataLifecycleEvent(
                 state="connected",
                 reason="Twelve Data subscription active",
@@ -322,9 +327,13 @@ class TwelveDataRuntime:
             if self._redial and self._running:
                 self._notify_lifecycle("reconnecting", "Twelve Data proxy settings changed")
                 continue
-            if self._running:
+            if self._running and wait is not None:
+                # Waiting for a route place: the pool says when to look again;
+                # no connection failed, so the backoff does not grow.
+                await self._pause(wait)
+            elif self._running:
                 pause = min(delay, float(self._cfg.ws_reconnect_delay_max))
-                await self._pause(max(pause, wait or 0.0))
+                await self._pause(pause)
                 delay = min(delay * 2, float(self._cfg.ws_reconnect_delay_max))
         self._notify_lifecycle("disconnected", "Twelve Data WebSocket stopped")
 

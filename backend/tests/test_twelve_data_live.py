@@ -468,6 +468,69 @@ def test_a_proxy_change_closes_the_old_socket_before_dialing(monkeypatch) -> Non
     asyncio.run(_run())
 
 
+def test_a_symbol_opened_during_a_proxy_cutover_joins_the_new_socket(monkeypatch) -> None:
+    closing = asyncio.Event()
+
+    class SlowClose(_Socket):
+        def __init__(self) -> None:
+            super().__init__()
+            self.closing = False
+
+        async def send(self, text: str) -> None:
+            if self.closing:
+                raise ConnectionError("socket is closing")
+            await super().send(text)
+
+        async def close(self) -> None:
+            self.closing = True
+            await closing.wait()
+            await super().close()
+
+    async def _run() -> None:
+        server = _Server(monkeypatch, SlowClose)
+        pool = TwelveDataRuntimePool()
+        runtime = await pool.acquire(_config(proxy_mode="custom", http_proxy=ROUTE_URL))
+        listener = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        await _until(lambda: listener.last() == "connected")
+        # The user saves another proxy and opens MSFT while the old socket closes.
+        opening = asyncio.create_task(pool.acquire(_config(proxy_mode="custom", http_proxy=OTHER_URL)))
+        await _until(lambda: server.sockets[0].closing)
+        await _subscribe(runtime, "MSFT:NASDAQ", _Listener())
+        closing.set()
+        await opening
+        await _until(lambda: len(server.sockets) == 2 and listener.last() == "connected")
+        assert server.sockets[1].subscribed() == ["AAPL", "MSFT"]
+        assert runtime.snapshot()["subscribed_symbols"] == 2
+        await pool.release(runtime)
+        await pool.release(runtime)
+
+    asyncio.run(_run())
+
+
+def test_waiting_for_a_route_place_does_not_grow_the_backoff(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch)
+        config = _config(
+            proxy_mode="pool", proxy_routes=[_route("route-a", exchanges=(), max_ws=1)],
+            ws_reconnect_delay_initial=0.2, ws_reconnect_delay_max=30.0,
+        )
+        pool = get_proxy_pool()
+        binance = pool.acquire_ws(config, [StreamDescriptor("BTCUSDT", StreamType.TICKER)])
+        runtime = TwelveDataRuntime(config)
+        listener = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        await runtime.start()
+        await asyncio.sleep(1.5)  # several waits for the place
+        pool.release_ws(binance)
+        # The pool's own interval (a quarter second), not a doubled backoff.
+        await _until(lambda: listener.last() == "connected", timeout=0.8)
+        assert len(server.calls) == 1
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
 def test_runtime_counts_other_sessions_on_the_route_while_disconnected(monkeypatch) -> None:
     async def _run() -> None:
         _Server(monkeypatch)
@@ -841,6 +904,44 @@ def test_a_late_quote_of_an_earlier_connection_is_dropped(monkeypatch) -> None:
         await asyncio.sleep(0.05)
         assert [message.payload["close"] for message in seen] == ["101"]
         assert session.snapshot()["metrics"]["counters"]["quote_snapshots_superseded"] == 1
+        await session.stop()
+
+    asyncio.run(_run())
+
+
+def test_a_quote_older_than_a_streamed_price_keeps_that_price(monkeypatch) -> None:
+    streamed = asyncio.Event()
+
+    async def quote(*_args, **_kwargs):
+        await streamed.wait()  # a tick arrives while the quote is out
+        return {"symbol": "AAPL", "timestamp": 1_777_000_000, "close": "100", "high": "110", "volume": "5000"}
+
+    monkeypatch.setattr(session_module, "fetch_twelve_data_quote", quote)
+
+    async def _run() -> None:
+        runtime = _ConnectingRuntime()
+        session = TwelveDataProviderSession(
+            config=_config(),
+            descriptor=StreamDescriptor("AAPL:NASDAQ", StreamType.TICKER, exchange="twelvedata", market_type="stock"),
+            pool=_FakePool(runtime),  # type: ignore[arg-type]
+        )
+        seen: list[RawMessage] = []
+
+        async def collect(message: RawMessage) -> None:
+            seen.append(message)
+
+        session.on_message(collect)
+        await session.start()
+        runtime.raw_callback(TwelveDataWsEvent(
+            payload={"event": "price", "symbol": "AAPL", "timestamp": 1_777_000_060, "price": "105"},
+            received_at_ms=1_777_000_060_100, generation=1,
+        ))
+        streamed.set()
+        await _until(lambda: len(seen) == 2)
+        [snapshot] = [message.payload for message in seen if message.source.value == "http"]
+        # The newer streamed price stays; the quote still brings the day's high and volume.
+        assert (snapshot["price"], snapshot["close"], snapshot["timestamp"]) == ("105", "105", 1_777_000_060)
+        assert (snapshot["high"], snapshot["volume"]) == ("110", "5000")
         await session.stop()
 
     asyncio.run(_run())
