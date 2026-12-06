@@ -136,17 +136,18 @@ def check_risk_response(orders, wire, response):
         orders.risk_stops.configure(expected)
 
 
-def chart_close_ms(wire, index):
+def chart_close_ms(wire, index, interval=None):
     """The last millisecond of chart bar ``index``.
 
     ``execution_times`` holds each bar's frozen close, which a trading session
-    may cut short (ADR-DATA-002 §7.6). Wires frozen without it close on the grid.
+    may cut short (ADR-DATA-002 §7.6). Wires frozen without it close on the
+    grid of ``interval`` (the wire's own by default).
     """
     clocks = wire.get("execution_times")
     if clocks is not None:
         return clocks[index]
     from app.data_engine.interval_policy import parse_interval_spec
-    return parse_interval_spec(wire["interval"]).next_ms(wire["bars"][index]["time"] * 1000) - 1
+    return parse_interval_spec(interval or wire["interval"]).next_ms(wire["bars"][index]["time"] * 1000) - 1
 
 
 def context_closes(wire, index, interval):

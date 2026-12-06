@@ -219,7 +219,7 @@ class NativeReplay:
         clipped["bars"] = copy.deepcopy(wire["bars"][:count])
         if "execution_times" in wire:
             clipped["execution_times"] = list(wire["execution_times"][:count])
-        boundary = chart_close_ms(wire, count - 1) + 1
+        boundary = chart_close_ms(wire, count - 1, config["interval"]) + 1
         clipped["contexts"], closes = [], []
         for index, (context, ref) in enumerate(zip(wire["contexts"], config.get("contexts", []), strict=True)):
             visible = [closed for closed in context_closes(wire, index, ref["interval"]) if closed < boundary]
