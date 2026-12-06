@@ -37,12 +37,16 @@ QUOTE_ATTEMPTS = 3
 QUOTE_RETRY_SECONDS = 1.0
 
 
-def _provider_time(payload: dict[str, Any]) -> float | None:
+def _finite(value: Any) -> float | None:
     try:
-        value = float(payload.get("timestamp"))
+        number = float(value)
     except (TypeError, ValueError):
         return None
-    return value if math.isfinite(value) else None
+    return number if math.isfinite(number) else None
+
+
+def _provider_time(payload: dict[str, Any]) -> float | None:
+    return _finite(payload.get("timestamp"))
 
 
 def _unanswered(exc: BaseException) -> bool:
@@ -80,7 +84,7 @@ class TwelveDataProviderSession:
         self._last_snapshot_generation = 0
         self._last_message_time = 0.0
         # The newest streamed price: (connection generation, provider timestamp, price).
-        self._latest_tick: tuple[int, float, Any] | None = None
+        self._latest_tick: tuple[int, float, float] | None = None
 
     @property
     def health(self) -> SessionHealth:
@@ -183,9 +187,10 @@ class TwelveDataProviderSession:
 
     def _observe_raw(self, event: TwelveDataWsEvent) -> None:
         timestamp = _provider_time(event.payload)
-        price = event.payload.get("price")
+        price = _finite(event.payload.get("price"))
         latest = self._latest_tick
-        if timestamp is not None and price not in (None, "") and (
+        # Only a price the normalizer would take can stand in for a quote's.
+        if timestamp is not None and price is not None and price > 0 and (
             latest is None or latest[0] != event.generation or timestamp >= latest[1]
         ):
             self._latest_tick = (event.generation, timestamp, price)
@@ -302,7 +307,16 @@ class TwelveDataProviderSession:
         if quote_time is not None and quote_time > tick[1]:
             return quote
         self._metrics.inc("quote_snapshot_prices_kept")
-        return {**quote, "price": tick[2], "close": tick[2], "timestamp": tick[1]}
+        price = tick[2]
+        merged = {**quote, "price": price, "close": price, "timestamp": tick[1]}
+        # The quote's change was measured from its own, older price.
+        merged.pop("change", None)
+        previous_close = _finite(quote.get("previous_close"))
+        if previous_close is not None and previous_close > 0:
+            merged["percent_change"] = (price - previous_close) / previous_close * 100
+        else:
+            merged.pop("percent_change", None)
+        return merged
 
     def _enqueue(self, message: RawMessage) -> None:
         if not self._running:

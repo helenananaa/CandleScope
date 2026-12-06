@@ -531,6 +531,86 @@ def test_waiting_for_a_route_place_does_not_grow_the_backoff(monkeypatch) -> Non
     asyncio.run(_run())
 
 
+def test_closing_holds_the_route_place_until_the_socket_is_closed(monkeypatch) -> None:
+    closing = asyncio.Event()
+
+    class SlowClose(_Socket):
+        async def close(self) -> None:
+            await closing.wait()
+            await super().close()
+
+    async def _run() -> None:
+        server = _Server(monkeypatch, SlowClose)
+        runtime = TwelveDataRuntime(_pool_config(["twelvedata"]))
+        listener = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        await runtime.start()
+        await _until(lambda: listener.last() == "connected")
+        pool = get_proxy_pool()
+        stopping = asyncio.create_task(runtime.close())
+        await asyncio.sleep(0.05)
+        # The peer is slow to close: the socket still uses its place on the route.
+        assert not server.sockets[0].closed and len(pool._ws_leases) == 1
+        closing.set()
+        await stopping
+        assert server.sockets[0].closed and pool._ws_leases == {}
+
+    asyncio.run(_run())
+
+
+def test_a_symbol_is_checked_against_the_routes_allowed_now(monkeypatch) -> None:
+    async def _run() -> None:
+        _Server(monkeypatch)
+        config = _config(proxy_mode="pool", proxy_routes=[
+            _route("route-a", max_ws=2), _route("route-b", OTHER_URL, exchanges=(), max_ws=2),
+        ])
+        pool = get_proxy_pool()
+        # Route B, the backup, carries a Binance chart.
+        pool.acquire_ws(config, [StreamDescriptor("BTCUSDT", StreamType.TICKER)])
+        runtime = TwelveDataRuntime(config)
+        listener = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        await runtime.start()
+        await _until(lambda: listener.last() == "connected")
+        # Settings disable route A; before the socket moves, MSFT opens.
+        config.update(proxy_routes=[
+            _route("route-a", max_ws=2, enabled=False), _route("route-b", OTHER_URL, exchanges=(), max_ws=2),
+        ])
+        # On route B, AAPL and MSFT would not fit beside Binance: AAPL could never move.
+        with pytest.raises(RuntimeError, match="no room"):
+            await _subscribe(runtime, "MSFT:NASDAQ", _Listener())
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_a_throttled_upgrade_is_no_route_failure_and_waits(monkeypatch) -> None:
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    async def _run() -> None:
+        throttled = InvalidStatus(Response(429, "Too Many Requests", Headers({"Retry-After": "1"})))
+        server = _Server(monkeypatch, throttled, _Socket)
+        config = _pool_config(["twelvedata"])
+        runtime = TwelveDataRuntime(config)
+        listener = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        await runtime.start()
+        await _until(lambda: listener.last() == "connected", timeout=3.0)
+        # Twelve Data answered through the route: it is not the route's failure.
+        pool = get_proxy_pool()
+        [route] = pool.routes(config, "twelvedata")
+        assert pool.health(route, "twelvedata", "ws").failures == 0
+        # Retry-After is honoured.
+        assert loop.time() - started >= 0.9 and len(server.calls) == 2
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
 def test_runtime_counts_other_sessions_on_the_route_while_disconnected(monkeypatch) -> None:
     async def _run() -> None:
         _Server(monkeypatch)
@@ -909,14 +989,16 @@ def test_a_late_quote_of_an_earlier_connection_is_dropped(monkeypatch) -> None:
     asyncio.run(_run())
 
 
-def test_a_quote_older_than_a_streamed_price_keeps_that_price(monkeypatch) -> None:
+def _quote_after_a_tick(monkeypatch, quote_reply: dict, tick_price: str) -> dict:
+    """The quote snapshot a session sends when a tick streams while the quote is out."""
     streamed = asyncio.Event()
 
     async def quote(*_args, **_kwargs):
-        await streamed.wait()  # a tick arrives while the quote is out
-        return {"symbol": "AAPL", "timestamp": 1_777_000_000, "close": "100", "high": "110", "volume": "5000"}
+        await streamed.wait()
+        return dict(quote_reply)
 
     monkeypatch.setattr(session_module, "fetch_twelve_data_quote", quote)
+    seen: list[RawMessage] = []
 
     async def _run() -> None:
         runtime = _ConnectingRuntime()
@@ -925,7 +1007,6 @@ def test_a_quote_older_than_a_streamed_price_keeps_that_price(monkeypatch) -> No
             descriptor=StreamDescriptor("AAPL:NASDAQ", StreamType.TICKER, exchange="twelvedata", market_type="stock"),
             pool=_FakePool(runtime),  # type: ignore[arg-type]
         )
-        seen: list[RawMessage] = []
 
         async def collect(message: RawMessage) -> None:
             seen.append(message)
@@ -933,18 +1014,36 @@ def test_a_quote_older_than_a_streamed_price_keeps_that_price(monkeypatch) -> No
         session.on_message(collect)
         await session.start()
         runtime.raw_callback(TwelveDataWsEvent(
-            payload={"event": "price", "symbol": "AAPL", "timestamp": 1_777_000_060, "price": "105"},
+            payload={"event": "price", "symbol": "AAPL", "timestamp": 1_777_000_060, "price": tick_price},
             received_at_ms=1_777_000_060_100, generation=1,
         ))
         streamed.set()
         await _until(lambda: len(seen) == 2)
-        [snapshot] = [message.payload for message in seen if message.source.value == "http"]
-        # The newer streamed price stays; the quote still brings the day's high and volume.
-        assert (snapshot["price"], snapshot["close"], snapshot["timestamp"]) == ("105", "105", 1_777_000_060)
-        assert (snapshot["high"], snapshot["volume"]) == ("110", "5000")
         await session.stop()
 
     asyncio.run(_run())
+    [snapshot] = [message.payload for message in seen if message.source.value == "http"]
+    return snapshot
+
+
+QUOTE = {
+    "symbol": "AAPL", "timestamp": 1_777_000_000, "close": "100", "previous_close": "100",
+    "change": "0", "percent_change": "0", "high": "110", "volume": "5000",
+}
+
+
+def test_a_quote_older_than_a_streamed_price_keeps_that_price(monkeypatch) -> None:
+    snapshot = _quote_after_a_tick(monkeypatch, QUOTE, "110")
+    # The newer streamed price stays, with its change from the previous close;
+    # the quote still brings the day's high and volume.
+    assert (snapshot["price"], snapshot["close"], snapshot["timestamp"]) == (110.0, 110.0, 1_777_000_060)
+    assert snapshot["percent_change"] == pytest.approx(10.0) and "change" not in snapshot
+    assert (snapshot["high"], snapshot["volume"]) == ("110", "5000")
+
+
+def test_an_unusable_tick_price_never_replaces_the_quote(monkeypatch) -> None:
+    snapshot = _quote_after_a_tick(monkeypatch, QUOTE, "NaN")
+    assert (snapshot["close"], snapshot["percent_change"]) == ("100", "0") and "price" not in snapshot
 
 
 # ── The quote snapshot over REST ────────────────────────────

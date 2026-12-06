@@ -12,6 +12,7 @@ from typing import Any, Callable
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from websockets.asyncio.client import ClientConnection, connect
+from websockets.exceptions import InvalidStatus
 
 from app.data_engine.ingestion.config import IngestionConfig
 from app.data_engine.ingestion.models import StreamDescriptor, StreamType
@@ -33,6 +34,17 @@ PROVIDER_ID = "twelvedata"
 _LEASE_MARKET = "stock"
 # How often a reconnect pause looks for changed network settings.
 _SETTINGS_POLL_SECONDS = 1.0
+# The pause after Twelve Data throttles the upgrade without saying for how
+# long: its credits are counted per minute.
+_THROTTLE_SECONDS = 60.0
+
+
+def _retry_after(exc: InvalidStatus) -> float:
+    try:
+        value = float(exc.response.headers.get("Retry-After"))
+    except (TypeError, ValueError):
+        return _THROTTLE_SECONDS
+    return min(300.0, max(1.0, value)) if value == value else _THROTTLE_SECONDS
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,9 +157,11 @@ class TwelveDataRuntime:
         self._run_task = None
         if task is not None and not task.done():
             task.cancel()
-        await self._close_connection()
         if task is not None:
+            # The run loop closes its socket before it releases the route, so
+            # the route place is held until the socket is gone.
             await asyncio.gather(task, return_exceptions=True)
+        await self._close_connection()  # a loop that never ran
         async with self._lock:
             self._subscriptions.clear()
             self._symbol_references.clear()
@@ -256,6 +270,7 @@ class TwelveDataRuntime:
             state = "connecting" if self._generation == 0 else "reconnecting"
             self._notify_lifecycle(state, "Twelve Data WebSocket opening")
             wait: float | None = None
+            throttle = 0.0
             self._redial = False
             # Before anything can fail: the pause after a failure compares with it.
             self._connected_settings = _network_settings(self._cfg)
@@ -308,10 +323,15 @@ class TwelveDataRuntime:
                     wait = float(exc.retry_after_seconds)
                     self._notify_lifecycle("reconnecting", _safe_error(exc, self._api_key))
                 else:
-                    if self._route_lease is not None:
+                    # Twelve Data itself answered the upgrade (a 429, a
+                    # rejected key): the route got through.
+                    upstream = isinstance(exc, InvalidStatus)
+                    if self._route_lease is not None and not upstream:
                         self._route_pool_call(
                             "record", self._route_lease.route, PROVIDER_ID, error=exc, kind="ws",
                         )
+                    if upstream and exc.response.status_code == 429:
+                        throttle = _retry_after(exc)
                     self._fail(exc)
             finally:
                 lease, self._route_lease = self._route_lease, None
@@ -333,7 +353,7 @@ class TwelveDataRuntime:
                 await self._pause(wait)
             elif self._running:
                 pause = min(delay, float(self._cfg.ws_reconnect_delay_max))
-                await self._pause(pause)
+                await self._pause(max(pause, throttle))
                 delay = min(delay * 2, float(self._cfg.ws_reconnect_delay_max))
         self._notify_lifecycle("disconnected", "Twelve Data WebSocket stopped")
 
@@ -603,7 +623,10 @@ class TwelveDataRuntime:
                 (route for route in routes if route.id == lease.route.id and route.url == lease.route.url),
                 None,
             )
-            if current is not None:
+            if current is None:
+                # Its route is no longer allowed: the next connect takes another.
+                lease = None
+            else:
                 lease.route = current
         if lease is None:
             # Disconnected (or between retries): the next connect asks one
