@@ -108,9 +108,10 @@ async def fetch_iex_minutes(config: IngestionConfig, symbol: str, start_ms: int,
 async def fetch_sip_bars(
     config: IngestionConfig, descriptor: StreamDescriptor, start_ms: int, end_ms: int,
 ) -> tuple[list[dict], bool]:
-    """SIP bars of ``descriptor`` opening in [start_ms, end_ms], as history reads them.
+    """SIP bars of ``descriptor`` opening in [start_ms, end_ms], as history requests them.
 
-    Returns the regular-session rows, oldest first, and whether Alpaca cut
+    Returns the symbol's rows as Alpaca sent them, oldest first (extended
+    hours included; ``_confirm`` checks each row), and whether Alpaca cut
     the page short (the newer rows of the range are then missing).
     """
     protocol = AlpacaExchangeProtocol()
@@ -131,8 +132,12 @@ async def fetch_sip_bars(
         proxy=config.http_proxy,
         config=config,
     )
-    rows = protocol.extract_http_rows(payload, descriptor)
-    return rows, isinstance(payload, dict) and payload.get("next_page_token") is not None
+    if not isinstance(payload, dict) or not isinstance(payload.get("bars", {}), (dict, type(None))):
+        raise ValueError("Alpaca response must be an object with bars")
+    rows = (payload.get("bars") or {}).get(descriptor.symbol) or []
+    if not isinstance(rows, list):
+        raise ValueError("Alpaca bars of one symbol must be an array")
+    return rows, payload.get("next_page_token") is not None
 
 
 class AlpacaLiveSession:
@@ -180,7 +185,7 @@ class AlpacaLiveSession:
         # no IEX bar is sent for that one or older.
         self._sip_cursor: int | None = None
         self._confirmed_through: int | None = None
-        self._rejected: tuple[int, int] | None = None  # (bucket, reads)
+        self._rejected: tuple[Any, int] | None = None  # (row key, reads)
         self._confirm_wakeup = asyncio.Event()
         self._confirm_task: asyncio.Task[None] | None = None
 
@@ -459,6 +464,15 @@ class AlpacaLiveSession:
                 continue
             retry = CONFIRM_RETRY_SECONDS
 
+    def _rejected_again(self, key: Any) -> bool:
+        """Count a rejected row; True once it has been rejected often enough to move past."""
+        reads = self._rejected[1] + 1 if self._rejected and self._rejected[0] == key else 1
+        self._rejected = (key, reads)
+        if reads < CONFIRM_REJECT_LIMIT:
+            return False
+        logger.warning("Alpaca SIP row %s of %s skipped: rejected %d times", key, self._descriptor.key, reads)
+        return True
+
     async def _wait_for_wakeup(self, seconds: float) -> None:
         self._confirm_wakeup.clear()
         try:
@@ -482,8 +496,11 @@ class AlpacaLiveSession:
         for row in rows:
             try:
                 open_ms = bar_open_ms(self._interval, row.get("t"))
-            except (TypeError, ValueError):
-                # No usable open (an unusable page): settle what came before.
+            except (AttributeError, TypeError, ValueError):
+                # A row without a usable open: settle what came before it.
+                self._metrics.inc("confirm_rejected_rows")
+                if self._rejected_again(("unplaced", accepted[-1][0] if accepted else cursor)):
+                    continue
                 settled = accepted[-1][0] if accepted else None
                 break
             if open_ms is None or open_ms < cursor or open_ms > through:
@@ -499,11 +516,7 @@ class AlpacaLiveSession:
             )
             if normalizer.parse(message) is None:
                 self._metrics.inc("confirm_rejected_rows")
-                reads = self._rejected[1] + 1 if self._rejected and self._rejected[0] == open_ms else 1
-                self._rejected = (open_ms, reads)
-                if reads >= CONFIRM_REJECT_LIMIT:
-                    logger.warning("Alpaca SIP bar %s of %s stays unreplaced: rejected %d times",
-                                   open_ms, self._descriptor.key, reads)
+                if self._rejected_again(open_ms):
                     continue
                 previous = sessions.previous_expected_open(open_ms, self._interval)
                 settled = previous if previous is not None and previous >= cursor else None

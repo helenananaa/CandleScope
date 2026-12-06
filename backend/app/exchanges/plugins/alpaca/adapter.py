@@ -169,6 +169,11 @@ class AlpacaExchangeAdapter:
             ws_connection_model="plugin_sidecar",
             protocol_features=[
                 "ws.iex_minute_bars",
+                # Live K-lines are previews from a partial feed that history
+                # replaces; practice matching uses closed bars only.
+                "kline.realtime_previews",
+                # Live K-line updates arrive about once a minute (chart freshness).
+                "ws.kline.minute_cadence",
                 "auth.api_key_headers",
                 "pagination.reverse_time",
                 "price_adjustment.raw",

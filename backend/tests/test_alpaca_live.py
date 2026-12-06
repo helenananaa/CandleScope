@@ -1010,3 +1010,125 @@ def test_runtime_uses_the_apps_own_system_proxy(monkeypatch) -> None:
         await runtime.close()
 
     asyncio.run(_run())
+
+
+# ── Round-3 review cases ────────────────────────────────────
+
+
+def test_practice_matches_alpaca_orders_on_closed_bars_only() -> None:
+    from types import SimpleNamespace
+
+    from app.data_engine.data_manager.models import BarData
+    from app.trading_accounts.practice_runtime import DataManagerMarket
+
+    closed = BarData(time=1_748_872_800, open=10, high=11, low=9, close=10.5, volume=900, is_closed=True,
+                     source="backfill")
+    preview = BarData(time=1_748_872_860, open=10.5, high=13, low=10, close=12, volume=5, is_closed=False)
+
+    class Manager:
+        def __init__(self) -> None:
+            self.limits: list[int] = []
+
+        def query_latest(self, symbol, interval, *, limit, **kwargs):
+            self.limits.append(limit)
+            return SimpleNamespace(bars=[closed, preview][-limit:])
+
+        def query(self, symbol, interval, **kwargs):
+            return SimpleNamespace(bars=[closed, preview], missing_ranges=[])
+
+    manager = Manager()
+    market = DataManagerMarket(manager)
+    assert market.closed_bars_only("alpaca") and not market.closed_bars_only("binance")
+    # The IEX preview at 13 must not fill a sell limit there.
+    assert market.latest_bar("alpaca", "stock", "AAPL")["time"] == closed.time
+    bars, _ = market.bars("alpaca", "stock", "AAPL", "1m", 0, None, 10)
+    assert [bar["time"] for bar in bars] == [closed.time]
+    # Other exchanges' forming bars still match.
+    assert market.latest_bar("binance", "spot", "BTCUSDT")["time"] == preview.time
+    bars, _ = market.bars("binance", "spot", "BTCUSDT", "1m", 0, None, 10)
+    assert len(bars) == 2
+
+
+def test_runtime_counts_a_refused_subscription_as_a_failure(monkeypatch) -> None:
+    class Refusing(_Socket):
+        async def send(self, text: str) -> None:
+            message = json.loads(text)
+            if message["action"] == "subscribe":
+                self.sent.append(message)
+                self.push({"T": "error", "code": 409, "msg": "insufficient subscription"})
+                return
+            await super().send(text)
+
+    async def _run() -> None:
+        _Server(monkeypatch, *[Refusing] * 50)
+        runtime = AlpacaIexRuntime(KEYS)
+        listener = _Listener()
+        await runtime.subscribe(symbol="AAPL", bar_callback=listener.bar, lifecycle_callback=listener.state)
+        await runtime.start()
+        await _until(lambda: listener.last() == "unhealthy")
+        await runtime.close()
+        assert "connected" not in [event.state for event in listener.states]
+
+    asyncio.run(_run())
+
+
+def test_runtime_reconnects_after_settings_change_the_config_in_place(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch)
+        pool = AlpacaIexRuntimePool()
+        config = IngestionConfig(alpaca_api_key_id=KEY_ID, alpaca_api_secret_key=SECRET, proxy_mode="custom",
+                                 http_proxy="http://127.0.0.1:7890", ws_reconnect_delay_initial=0.01,
+                                 ws_reconnect_delay_max=0.02)
+        runtime = await pool.acquire(config)
+        listener = _Listener()
+        await runtime.subscribe(symbol="AAPL", bar_callback=listener.bar, lifecycle_callback=listener.state)
+        await _until(lambda: listener.last() == "connected")
+        # Settings → Network Connection updates the shared config object.
+        config.update(http_proxy="http://127.0.0.1:7891")
+        assert await pool.acquire(config) is runtime
+        await _until(lambda: len(server.calls) == 2 and listener.last() == "connected")
+        assert server.calls[1][1]["proxy"] == "http://127.0.0.1:7891"
+        await pool.release(runtime)
+        await pool.release(runtime)
+
+    asyncio.run(_run())
+
+
+def test_runtime_checks_route_room_while_disconnected(monkeypatch) -> None:
+    async def _run() -> None:
+        config = _pool_config(["alpaca"])
+        config.proxy_routes[0]["max_ws_subscriptions"] = 1
+        runtime = AlpacaIexRuntime(config)  # not connected: no route lease
+        listener = _Listener()
+        await runtime.subscribe(symbol="AAPL", bar_callback=listener.bar, lifecycle_callback=listener.state)
+        with pytest.raises(RuntimeError, match="no room"):
+            await runtime.subscribe(symbol="MSFT", bar_callback=listener.bar, lifecycle_callback=listener.state)
+        assert runtime.snapshot()["subscribed_symbols"] == 1
+
+    asyncio.run(_run())
+
+
+def test_session_moves_past_a_sip_row_without_a_usable_time(monkeypatch) -> None:
+    monkeypatch.setattr(session_module, "CONFIRM_RETRY_SECONDS", 0.01)
+
+    async def _run() -> None:
+        def sip(start, end):
+            rows = _sip_rows(start, end)
+            # Every read that reaches 14:40 has a timeless row just before it,
+            # so a read starting at 14:40 settles nothing until the row is skipped.
+            at = next((i for i, row in enumerate(rows) if row["t"] == "2025-06-02T14:40:00Z"), None)
+            if at is not None:
+                rows.insert(at, {"t": "not a time", "o": 1, "h": 1, "l": 1, "c": 1, "v": 1})
+            return rows, False
+
+        chart = _Chart(now="2025-06-02T14:50:30", sip=sip)
+        await chart.session.start()
+        chart.now_ms = _ms("2025-06-02T15:06:00")
+        chart.session._confirm_wakeup.set()
+        await _until(lambda: len(chart.corrections()) == 4)
+        assert chart.session.snapshot()["sip_cursor_ms"] == _ms("2025-06-02T14:50:00")
+        assert [row["t"] for row in chart.corrections()] == [
+            "2025-06-02T14:30:00Z", "2025-06-02T14:35:00Z", "2025-06-02T14:40:00Z", "2025-06-02T14:45:00Z"]
+        await chart.session.stop()
+
+    asyncio.run(_run())

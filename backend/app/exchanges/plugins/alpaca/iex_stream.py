@@ -120,6 +120,12 @@ class AlpacaIexRuntime:
         # Settings → Network Connection → Multi-route: the route lease of the
         # current connection.
         self._route_lease: Any = None
+        # The network settings the current connection was opened with.
+        self._connected_settings: str | None = None
+        # A (re)subscription Alpaca has not acknowledged yet; the connection
+        # counts as established only once it has.
+        self._awaiting_ack = False
+        self._delay = 0.0
         self._run_task: asyncio.Task[None] | None = None
         self._running = False
         self._generation = 0
@@ -175,7 +181,8 @@ class AlpacaIexRuntime:
                 should_send = self._connection is not None
             self._subscriptions[token] = (provider_symbol, bar_callback, lifecycle_callback)
             self._symbol_references[provider_symbol] = current + 1
-            connected = self._connection is not None
+            # Before the acknowledgement the run loop tells every chart.
+            connected = self._connection is not None and not self._awaiting_ack
         if should_send:
             try:
                 await self._send_symbols("subscribe", (provider_symbol,))
@@ -206,7 +213,8 @@ class AlpacaIexRuntime:
             if remaining <= 0:
                 self._symbol_references.pop(provider_symbol, None)
                 should_send = self._connection is not None
-                self._reserve_route_capacity(set(self._symbol_references))  # a smaller set fits
+                if self._route_lease is not None:
+                    self._reserve_route_capacity(set(self._symbol_references))  # a smaller set fits
             else:
                 self._symbol_references[provider_symbol] = remaining
         if should_send and provider_symbol is not None:
@@ -235,13 +243,14 @@ class AlpacaIexRuntime:
         }
 
     async def _run(self) -> None:
-        delay = max(0.1, float(self._cfg.ws_reconnect_delay_initial))
+        self._delay = max(0.1, float(self._cfg.ws_reconnect_delay_initial))
         while self._running:
             state = "connecting" if self._generation == 0 else "reconnecting"
             self._notify_lifecycle(state, "Alpaca IEX stream opening")
             wait: float | None = None
             try:
                 self._key_id, self._secret_key = configured_alpaca_credentials(self._cfg)
+                self._connected_settings = _network_settings(self._cfg)
                 uri = self._uri()
                 # Without a usable route in multi-route mode this fails
                 # rather than connecting directly.
@@ -267,17 +276,18 @@ class AlpacaIexRuntime:
                     self._confirmed = frozenset()
                     self._connection = connection
                     symbols = tuple(sorted(self._symbol_references))
-                self._consecutive_failures = 0
-                delay = max(0.1, float(self._cfg.ws_reconnect_delay_initial))
+                    self._awaiting_ack = bool(symbols)
                 if symbols:
                     await self._send_symbols("subscribe", symbols)
-                self._notify_lifecycle("connected", "Alpaca IEX stream connected")
+                else:
+                    self._established()
                 await self._read_loop(connection)
                 if self._running:
                     raise RuntimeError("Alpaca IEX stream ended unexpectedly")
             except asyncio.CancelledError:
                 break
             except Exception as exc:
+                self._awaiting_ack = False
                 if isinstance(exc, RateLimitDeferred):
                     # Every allowed route is at capacity or cooling down.
                     wait = float(exc.retry_after_seconds)
@@ -300,10 +310,17 @@ class AlpacaIexRuntime:
                         self._route_pool_call("mark_ws_disconnected", lease)
                         self._route_pool_call("release_ws", lease)
             if self._running:
-                pause = min(delay, float(self._cfg.ws_reconnect_delay_max))
+                pause = min(self._delay, float(self._cfg.ws_reconnect_delay_max))
                 await asyncio.sleep(max(pause, wait or 0.0))
-                delay = min(delay * 2, float(self._cfg.ws_reconnect_delay_max))
+                self._delay = min(self._delay * 2, float(self._cfg.ws_reconnect_delay_max))
         self._notify_lifecycle("disconnected", "Alpaca IEX stream stopped")
+
+    def _established(self) -> None:
+        """Authenticated and subscribed: reset the failure budget and tell the charts."""
+        self._awaiting_ack = False
+        self._consecutive_failures = 0
+        self._delay = max(0.1, float(self._cfg.ws_reconnect_delay_initial))
+        self._notify_lifecycle("connected", "Alpaca IEX stream connected")
 
     async def _authenticate(self, connection: ClientConnection) -> None:
         if not self._key_id or not self._secret_key:
@@ -331,7 +348,13 @@ class AlpacaIexRuntime:
         # minutes, and outside trading hours for hours. Pings detect a dead
         # socket.
         while self._running and self._connection is connection:
-            raw = await connection.recv()
+            if self._awaiting_ack:
+                try:
+                    raw = await asyncio.wait_for(connection.recv(), timeout=AUTH_TIMEOUT_SECONDS)
+                except asyncio.TimeoutError:
+                    raise AlpacaStreamError("Alpaca stream did not confirm the subscription") from None
+            else:
+                raw = await connection.recv()
             self._messages += 1
             try:
                 items = _messages(raw)
@@ -348,6 +371,8 @@ class AlpacaIexRuntime:
                     self._confirmed = frozenset(
                         str(symbol).upper() for symbol in bars
                     ) if isinstance(bars, list) else frozenset()
+                    if self._awaiting_ack:
+                        self._established()
                 elif kind == "error":
                     self._handle_error(item)
 
@@ -443,11 +468,22 @@ class AlpacaIexRuntime:
 
     def _reserve_route_capacity(self, symbols: set[str]) -> None:
         """Resize the current route lease to ``symbols``; raises when the route has no room."""
-        lease = self._route_lease
-        if lease is None:
+        if str(self._cfg.proxy_mode or "").strip().lower() != "pool":
             return
         from app.core.proxy_pool import get_proxy_pool
 
+        lease = self._route_lease
+        if lease is None:
+            # Disconnected (or between retries): the next connect asks one
+            # route for every symbol, so a set no route can hold would keep
+            # the symbols already streaming offline too.
+            try:
+                routes = get_proxy_pool().routes(self._cfg, "alpaca")
+            except ValueError:
+                return  # no route at all: the connection fails closed until one is added
+            if not any(route.max_ws_subscriptions >= len(symbols) for route in routes):
+                raise RuntimeError("the proxy route for Alpaca has no room for another live symbol")
+            return
         try:
             get_proxy_pool().update_ws(lease, self._lease_descriptors(symbols))
         except RateLimitDeferred as exc:
@@ -472,10 +508,15 @@ class AlpacaIexRuntime:
         return None if mode in ("none", "custom") else True
 
     async def reconfigure(self, config: IngestionConfig) -> None:
-        """Use ``config``'s network settings, reconnecting if they changed."""
-        if _network_settings(config) == _network_settings(self._cfg):
-            return
+        """Use ``config``'s network settings, reconnecting if they changed.
+
+        Compared with the settings the connection was opened with: Settings
+        updates the config object in place.
+        """
         self._cfg = config
+        opened_with = self._connected_settings
+        if opened_with is None or _network_settings(config) == opened_with:
+            return
         # The run loop reconnects with the new settings.
         await self._close_connection()
 
