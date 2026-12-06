@@ -64,6 +64,14 @@ CalendarResolver = Callable[
 ]
 
 
+def _with_schedule(gaps: list[GapInfo], calendar: TradingCalendar) -> list[GapInfo]:
+    """Hand a market schedule to the planner with its gaps (see ``GapInfo.calendar``)."""
+    if not isinstance(calendar, AlwaysOpenCalendar):
+        for gap in gaps:
+            gap.calendar = calendar
+    return gaps
+
+
 class GapDetector:
     """Scans storage for missing data and emits GapInfo objects.
 
@@ -284,10 +292,9 @@ class GapDetector:
             logger.warning("Cannot parse interval '%s', skipping", interval)
             return []
 
-        from app.data_engine.history.exchange_policy import native_kline_calendar
-        calendar = native_kline_calendar(exchange, market_type, interval, symbol)
-        if calendar is None:
-            calendar = self._resolve_calendar(exchange, market_type, symbol)
+        calendar = self.calendar_for(
+            exchange=exchange, market_type=market_type, symbol=symbol, interval=interval,
+        )
         if calendar is None:
             self._metrics.inc("calendar_resolution_failures")
             return []
@@ -350,7 +357,7 @@ class GapDetector:
                     market_type=market_type,
                 )
                 gaps.append(gap)
-            return await self._apply_filter_and_notify(gaps)
+            return await self._apply_filter_and_notify(_with_schedule(gaps, calendar))
 
         # ── Case 2: Head gap — DB starts later than requested range ──
         # Storage may start years after a historical viewport. The request's
@@ -433,7 +440,7 @@ class GapDetector:
             )
             gaps.extend(interior_gaps)
 
-        return await self._apply_filter_and_notify(gaps)
+        return await self._apply_filter_and_notify(_with_schedule(gaps, calendar))
 
     # ── Internal: Interior hole detection ────────────────────
 
@@ -616,6 +623,21 @@ class GapDetector:
         return gaps
 
     # ── Internal: Reference time resolution ──────────────────
+
+    def calendar_for(
+        self,
+        *,
+        exchange: str,
+        market_type: str,
+        symbol: str,
+        interval: str,
+    ) -> TradingCalendar | None:
+        """The trading calendar that decides which bars this series should have."""
+        from app.data_engine.history.exchange_policy import native_kline_calendar
+        calendar = native_kline_calendar(exchange, market_type, interval, symbol)
+        if calendar is None:
+            calendar = self._resolve_calendar(exchange, market_type, symbol)
+        return calendar
 
     def _resolve_calendar(
         self,

@@ -204,3 +204,79 @@ def test_sparse_and_always_open_calendars_keep_one_chunk_per_range() -> None:
         assert sorted((item.request.start_ms, item.request.end_ms) for item in chunks) == [
             (0, 4 * MINUTE), (7 * MINUTE, 9 * MINUTE),
         ], calendar_id
+
+
+# ── Physical pages: the engine's planner pages a merged chunk by expected opens ──
+
+from app.data_engine.backfill import BackfillEngine  # noqa: E402
+from app.data_engine.backfill.config import BackfillConfig  # noqa: E402
+from app.data_engine.backfill.gap_detector import GapDetector  # noqa: E402
+from app.data_engine.backfill.models import GapInfo, GapType  # noqa: E402
+from app.data_engine.backfill.planner import BackfillPlanner  # noqa: E402
+
+
+class _EmptyStorage:
+    async def get_earliest_time(self, *args, **kwargs):
+        return None
+
+    async def get_latest_time(self, *args, **kwargs):
+        return None
+
+
+def _pages(calendar, interval: str, start: int, end: int, *, exchange: str, batch: int = 1000):
+    gap = GapInfo("AAPL", interval, GapType.TAIL, start, end, missing_bars=0,
+                  exchange=exchange, market_type="stock", calendar=calendar)
+    return BackfillPlanner(BackfillConfig(fetch_batch_size=batch)).plan([gap]).tasks
+
+
+def test_physical_pages_start_and_end_on_session_opens() -> None:
+    """A page edge on the UTC hour grid fell between pages around a :30 open."""
+    calendar = TwelveDataUsEquityCalendar(calendar_id=EXCHANGE_DATE_CALENDAR_ID)
+    start, end = _ms("2024-06-04T15:30:00"), _ms("2024-10-07T19:30:00")
+    expected = list(calendar.expected_opens(start, end, "1h"))
+    assert any(value % 3_600_000 for value in expected)  # opens at :30
+
+    tasks = _pages(calendar, "1h", start, end, exchange="twelvedata", batch=100)
+    paged = [value for task in tasks for value in calendar.expected_opens(task.start_ms, task.end_ms, "1h")]
+
+    assert paged == expected
+    assert all(task.start_ms in expected and task.end_ms in expected for task in tasks)
+    assert [task.estimated_bars for task in tasks] == [100] * (len(expected) // 100) + [len(expected) % 100]
+
+
+def test_cold_500_one_minute_bars_across_a_weekend_are_one_page() -> None:
+    calendar = alpaca_calendar()
+    start, end = _ms("2024-06-07T15:50:00"), _ms("2024-06-10T17:39:00")
+    assert sum(1 for _ in calendar.expected_opens(start, end, "1m")) == 500
+
+    tasks = _pages(calendar, "1m", start, end, exchange="alpaca")
+
+    assert [(task.start_ms, task.end_ms, task.estimated_bars) for task in tasks] == [(start, end, 500)]
+
+
+def test_detected_and_refresh_gaps_carry_the_market_schedule() -> None:
+    calendar = alpaca_calendar()
+    detector = GapDetector(BackfillConfig(gap_tolerance_bars=0), _EmptyStorage(),
+                           calendar_resolver=lambda *_: calendar)
+    gaps = asyncio.run(detector.detect(
+        symbol="AAPL", intervals=["1d"], range_start_ms=_ms("2024-06-03"),
+        range_end_ms=_ms("2024-06-14"), exchange="alpaca", market_type="stock",
+    ))
+    assert gaps and all(gap.calendar is calendar for gap in gaps)
+
+    engine = BackfillEngine.__new__(BackfillEngine)
+    engine._detector = detector
+    engine._cfg = BackfillConfig()
+    refresh = engine._trusted_finality_refresh_gaps(
+        symbol="AAPL", intervals=["1d"], range_start_ms=_ms("2024-06-03"),
+        range_end_ms=_ms("2024-06-14"), exchange="alpaca", market_type="stock",
+    )
+    assert [gap.calendar for gap in refresh] == [calendar]
+
+    # An always-open series keeps paging on the interval grid.
+    crypto = GapDetector(BackfillConfig(gap_tolerance_bars=0), _EmptyStorage())
+    gaps = asyncio.run(crypto.detect(
+        symbol="BTCUSDT", intervals=["1d"], range_start_ms=_ms("2024-06-03"),
+        range_end_ms=_ms("2024-06-14"), exchange="binance", market_type="spot",
+    ))
+    assert gaps and all(gap.calendar is None for gap in gaps)
