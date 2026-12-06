@@ -4,6 +4,7 @@ import { EmptyState } from "../../components/ui/EmptyState.js";
 import { Button } from "../../components/ui/Button.js";
 import { TabPanel, Tabs } from "../../components/ui/Choice.js";
 import AiControlSettingsPanel from "../ai-control/AiControlSettingsPanel.js";
+import ExternalModelsSettings from "../external-models/ExternalModelsSettings.js";
 import DataSourcesSettingsPanel from "../data-sources/DataSourcesSettingsPanel.js";
 import { useId, useState } from "react";
 import AboutSettingsPanel from "./panels/AboutSettingsPanel.js";
@@ -94,7 +95,7 @@ export default function SettingsPanelHost({
         ? <PluginSettingsPanel runtime={plugins} {...(onPluginBusyChange ? { onBusyChange: onPluginBusyChange } : {})} />
         : <EmptyState title={t("settings.pluginsUnavailable")} />;
     case "ai":
-      return <AiControlSettingsPanel />;
+      return <AiControlSettingsPanel><ExternalModelsSettings /></AiControlSettingsPanel>;
     case "about":
       return <AboutSettingsPanel />;
     default:

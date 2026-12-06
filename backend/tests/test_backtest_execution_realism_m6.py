@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import Decimal
 import json
 import time
 from pathlib import Path
+
+import pytest
 
 from app.market_dataset.snapshot import MarketEvent
 from app.simulation.cost_sensitivity import build_cost_sensitivity_matrix
@@ -127,6 +130,45 @@ def test_trade_requires_both_latency_dimensions_before_partial_fill() -> None:
     assert result.fills[0]["qty"] == Decimal("0.2")
     assert all(fill["sequence"] >= 4 for fill in result.fills)
     assert all(fill["source_event_kind"] == "AGG_TRADE" for fill in result.fills)
+
+
+@pytest.mark.parametrize(("side", "trigger", "later"), [("BUY", "110", "90"), ("SELL", "90", "110")])
+@pytest.mark.parametrize("exhausted", [False, True])
+def test_gtc_tape_stop_keeps_its_trigger_across_prints_and_checkpoint(side, trigger, later, exhausted):
+    stop = {"side": side, "type": "STOP", "qty": "2", "stop_price": "100"}
+    orders = ([{"side": "BUY", "type": "MARKET", "qty": "1"}] if exhausted else []) + [stop]
+    events = (_trade(1), _trade(2, qty="1"), _trade(3))
+    events = (events[0], replace(events[1], payload={**events[1].payload, "price": trigger}),
+              replace(events[2], payload={**events[2].payload, "price": later}))
+
+    def strategy(_, event):
+        return orders if event.sequence == 1 else []
+
+    full = _trade_v2(participation_rate="1").run(events, strategy)
+    kernel = _trade_v2(participation_rate="1")
+    first = kernel.run(events[:2], strategy)
+    stop_id = first.orders[-1]["order_id"]
+    expected = [(3, Decimal(later), 2 if exhausted else 1)]
+    if not exhausted:
+        expected.insert(0, (2, Decimal(trigger), 1))
+    assert [(fill["sequence"], fill["price"], fill["qty"]) for fill in full.fills
+            if fill["order_id"] == stop_id] == expected
+    assert first.orders[-1]["status"] == ("OPEN" if exhausted else "PARTIAL")
+    assert first.orders[-1]["activated"] is True
+    resumed = _trade_v2(participation_rate="1")
+    resumed.restore(kernel.snapshot())
+    assert resumed.run(events[2:], strategy) == full
+
+
+def test_tape_stop_limit_remembers_trigger_when_an_earlier_order_uses_all_print_capacity():
+    events = (_trade(1), _trade(2, qty="1"), _trade(3))
+    events = (events[0], replace(events[1], payload={**events[1].payload, "price": "110"}),
+              replace(events[2], payload={**events[2].payload, "price": "99"}))
+    orders = [{"side": "BUY", "type": "MARKET", "qty": "1"},
+              {"side": "BUY", "type": "STOP_LIMIT", "qty": "1", "stop_price": "105", "limit_price": "100"}]
+    result = _trade_v2(participation_rate="1").run(events, lambda _, event: orders if event.sequence == 1 else [])
+    assert [(fill["sequence"], fill["order_id"], fill["price"]) for fill in result.fills] == [
+        (2, "ord-1", Decimal("110")), (3, "ord-2", Decimal("100"))]
 
 
 def test_ioc_expires_remainder_after_first_eligible_event() -> None:

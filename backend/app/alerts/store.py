@@ -92,7 +92,7 @@ class AlertStore:
         except FileNotFoundError:
             return None
 
-    def upsert_rule(self, item: dict[str, Any]) -> dict[str, Any]:
+    def upsert_rule(self, item: dict[str, Any], *, allow_pine_alert: bool = True) -> dict[str, Any]:
         with self._lock:
             data = self._load()
             rules = data["rules"]
@@ -104,7 +104,7 @@ class AlertStore:
                 self._pick(item, existing, "afterTrigger", "auto_disable")
             )
             max_triggers = self._optional_int(
-                self._pick(item, existing, "maxTriggers", 1)
+                item.get("maxTriggers", existing.get("maxTriggers", 1))
             )
             if after_trigger == "keep":
                 max_triggers = None
@@ -122,7 +122,7 @@ class AlertStore:
                 "expression": self._pick(item, existing, "expression", {}),
                 "actions": self._normalize_actions(self._pick(item, existing, "actions", [])),
                 "cooldownMs": max(0, int(self._pick(item, existing, "cooldownMs", 30_000) or 0)),
-                "expiresAt": self._optional_int(self._pick(item, existing, "expiresAt", None)),
+                "expiresAt": self._optional_int(item.get("expiresAt", existing.get("expiresAt"))),
                 "maxTriggers": max_triggers,
                 "afterTrigger": after_trigger,
                 "tags": self._normalize_tags(self._pick(item, existing, "tags", [])),
@@ -151,7 +151,7 @@ class AlertStore:
                 record["triggerCount"] = 0
                 record["lastTriggeredAt"] = None
 
-            self._validate_rule(record)
+            self._validate_rule(record, allow_pine_alert=allow_pine_alert)
             rules[rule_id] = record
             self._save(data)
             return record
@@ -501,7 +501,7 @@ class AlertStore:
             return []
         return [str(item).strip() for item in value if str(item).strip()]
 
-    def _validate_rule(self, item: dict[str, Any]) -> None:
+    def _validate_rule(self, item: dict[str, Any], *, allow_pine_alert: bool) -> None:
         if not item.get("id"):
             raise ValueError("Alert rule id is required")
         if not item.get("name"):
@@ -513,7 +513,7 @@ class AlertStore:
             raise ValueError("Alert target symbol is required")
         if not isinstance(item.get("expression"), dict) or not item["expression"]:
             raise ValueError("Alert expression must be a non-empty object")
-        validate_alert_expression(item["expression"])
+        validate_alert_expression(item["expression"], allow_pine_alert=allow_pine_alert)
         normalize_after_trigger(item.get("afterTrigger"))
         max_triggers = item.get("maxTriggers")
         if max_triggers is not None and int(max_triggers) <= 0:

@@ -244,13 +244,19 @@ class PracticeBuyingPower:
     # A per-contract market's margin per base unit, whatever the price
     # (ADR-DATA-002 D5d); None holds notional over ``leverage``.
     margin_per_unit: Decimal | None = None
+    one_way: bool = False
 
     def can_open(self, qty: Decimal, side: Decimal, execution: Decimal, mark: Decimal, fee: Decimal) -> bool:
         if self.capital is None:
             return False
         net = sum(self.quantities.values(), ZERO)
-        gross = sum((abs(value) for value in self.quantities.values()), ZERO)
         equity = self.capital + net * mark + side * qty * (mark - execution) - fee
+        if self.one_way:
+            remaining = abs(net + side * qty)
+            margin = (remaining * self.margin_per_unit if self.margin_per_unit is not None
+                      else initial_margin(remaining, mark, self.leverage))
+            return equity >= margin
+        gross = sum((abs(value) for value in self.quantities.values()), ZERO)
         per_unit = self.margin_per_unit if self.margin_per_unit is not None else mark / self.leverage
         return equity >= (gross + qty) * per_unit
 
@@ -290,13 +296,16 @@ class PracticeMatcher:
         if order is not None:
             self.result.cancelled[order_id] = (reason, max(ts_ms, order.created_at_ms))
 
-    def execute(self, order: WorkingOrder, price: Decimal, ts_ms: int, *, liquidity: str) -> bool:
+    def execute(
+        self, order: WorkingOrder, price: Decimal, ts_ms: int, *, liquidity: str, check_buying_power: bool = True,
+    ) -> bool:
         """Fill ``order`` completely (reduce-only orders clamp to the position)."""
         qty = order.qty
         book = self.buying_power
         leg = order.position_side
+        triggered_ms = ts_ms
         position = book.quantities.get(leg, ZERO) if book else self.result.position
-        if leg and book:
+        if book and (leg or book.one_way):
             # A delayed candle can trigger an older working order after a newer
             # market fill committed. Keep the simulated ledger and its lot IDs
             # in commit order; equal effective times are ordered by fill seq.
@@ -304,7 +313,8 @@ class PracticeMatcher:
         mark = price
         direction = ONE if order.side == "buy" else -ONE
         if order.reduce_only:
-            if leg and book and order.protection_trade_id != book.trade_ids.get(leg):
+            if (book and (leg or (book.one_way and order.protection_trade_id is not None))
+                    and order.protection_trade_id != book.trade_ids.get(leg)):
                 self.cancel(order.id, "position_closed", ts_ms)
                 return False
             if position == 0 or (position > 0) == (direction > 0):
@@ -318,12 +328,17 @@ class PracticeMatcher:
             price = slipped(price, order.side, self.settings.slippage_bps)
         rate = self.settings.maker_fee_rate if liquidity == "maker" else self.settings.taker_fee_rate
         fee = fee_for(qty, price, rate)
-        opens_position = not order.reduce_only and (leg is not None or direction > 0)
-        if book and opens_position and not book.can_open(qty, direction, price, mark, fee):
+        remaining = position + direction * qty
+        opens_position = not order.reduce_only and (
+            remaining * direction > 0 if book and book.one_way else leg is not None or direction > 0
+        )
+        if book and check_buying_power and opens_position and not book.can_open(qty, direction, price, mark, fee):
             self.cancel(order.id, "valuation_unavailable" if book.capital is None else "insufficient_balance", ts_ms)
             return False
         fill_id = self._new_fill_id() if book else None
-        remaining = position + direction * qty
+        reverses = book is not None and book.one_way and (
+            position < 0 < remaining or remaining < 0 < position
+        )
         if book:
             book.committed_ms = ts_ms
             book.quantities[leg] = remaining
@@ -331,6 +346,9 @@ class PracticeMatcher:
                 book.capital -= direction * qty * price + fee
             if not position:
                 book.trade_ids[leg] = fill_id
+            elif reverses:
+                # The ledger splits the reversing fill under this trade ID.
+                book.trade_ids[leg] = f"{fill_id}~r"
         self.orders.pop(order.id, None)
         self.result.fills.append(MatchFill(order.id, order.side, qty, price, fee, liquidity, ts_ms, leg, fill_id))
         self.result.filled[order.id] = (price, ts_ms, qty)
@@ -340,12 +358,13 @@ class PracticeMatcher:
             for sibling in list(self.orders.values()):
                 if sibling.oco_group == order.oco_group:
                     self.cancel(sibling.id, "oco_sibling_filled", ts_ms)
-        if remaining == 0:
+        if remaining == 0 or reverses:
             for other in list(self.orders.values()):
                 if other.reduce_only and other.position_side == leg:
                     self.cancel(other.id, "position_closed", ts_ms)
         if not order.reduce_only and (order.bracket_stop is not None or order.bracket_target is not None):
-            self._create_bracket(order, qty, ts_ms)
+            # A one-way exit works from the candle that filled its entry, even a late one.
+            self._create_bracket(order, qty, ts_ms if leg else triggered_ms)
         return True
 
     def _create_bracket(self, entry: WorkingOrder, qty: Decimal, ts_ms: int) -> None:

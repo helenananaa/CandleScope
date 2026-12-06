@@ -80,10 +80,25 @@ class ClientTests(unittest.TestCase):
                         if owner.fault == "lost-receipt":
                             self.send(500)
                             return
+                        if owner.fault == "window-closed":
+                            result = {"structuredContent": {"code": "CONTROL_WINDOW_CLOSED"}, "isError": True}
+                            self.send(200, {"jsonrpc": "2.0", "id": message["id"], "result": result})
+                            return
+                        if owner.fault == "truncated-receipt":
+                            self.send_response(200)
+                            self.send_header("Content-Type", "application/json")
+                            self.send_header("Transfer-Encoding", "chunked")
+                            self.end_headers()
+                            # A chunk that promises 4096 bytes and is cut off raises http.client.IncompleteRead.
+                            self.wfile.write(b'1000\r\n{"jsonrpc": "2.0"')
+                            self.wfile.flush()
+                            self.close_connection = True
+                            return
                         data = {"view": owner.view, "affectedViews": ["test-view"], "operationId": args["operationId"]}
                     result = {"structuredContent": data, "isError": False}
                 self.send(200, {"jsonrpc": "2.0", "id": message["id"], "result": result})
 
+        Handler.protocol_version = "HTTP/1.1"
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -123,6 +138,20 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(result["result"]["revision"], "rev-1")
         self.assertEqual(self.mutations, 0)
         self.assertEqual(self.closed, 1)
+
+    def test_window_closed_after_dispatch_is_unknown_and_not_resent(self):
+        self.view["replay"]["state"] = "PAUSED"
+        self.fault = "window-closed"
+        code, result = self.run_client("replay")
+        self.assertEqual((code, result["error"], result["outcome"]), (2, "CONTROL_WINDOW_CLOSED", "unknown"))
+        self.assertIn("observed", result)
+        self.assertEqual(self.mutations, 1)
+
+    def test_truncated_mutation_reply_is_unknown_without_traceback(self):
+        self.fault = "truncated-receipt"
+        code, result = self.run_client("set-chart")
+        self.assertEqual((code, result["outcome"]), (2, "unknown"))
+        self.assertEqual(self.mutations, 1)
 
     def test_read_only_never_sends_mutation(self):
         self.mode = "read"

@@ -1,3 +1,4 @@
+import { t } from "../../i18n/index.js";
 import { validateKlineDomain } from "../../utils/klineDomainPolicy.js";
 import { assessKlineQuality, isKlineTailFresh } from "./quality/klineQualityPolicy.js";
 import { useCallback, useEffect, useRef } from "react";
@@ -575,6 +576,7 @@ export function useChartInitialLoad({
       setInitialHistoryPending(false);
     }
 
+    let historyEndedEmpty = false;
     function commitQuickResult(quickResult: FeedResult | null | undefined): void {
       if (!ownsInitialResult(quickResult)) {
         relinquishInitialOwnership();
@@ -592,6 +594,7 @@ export function useChartInitialLoad({
           ...(quickResult.quality ? { quality: quickResult.quality } : {}),
         });
       }
+      if (historyEndedEmpty) setError(null);
       const latestTick = quickResult.data[quickResult.data.length - 1];
       if (latestTick) updateLastPrice(latestTick, intv);
       setDataSource(quickResult.source || "unknown");
@@ -689,6 +692,10 @@ export function useChartInitialLoad({
             pendingInitial,
             "initial-history-terminal",
           );
+          if (getFromCache(sym, intv).length === 0) {
+            historyEndedEmpty = true;
+            setError(new Error(t("status.noMoreHistory")));
+          }
           setConnectionStatus("connected");
           setLoading(false);
         };

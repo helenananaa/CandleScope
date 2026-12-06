@@ -100,6 +100,27 @@ test("dataset rail lists datasets and marks the selected row", () => {
   assert.match(html, /research-dataset-rail/);
   assert.match(html, /ETH/);
   assert.match(html, /data-active="true"[^>]*aria-current="true"/);
+  assert.doesNotMatch(html, /research-parquet-batch-form/);
+});
+
+test("dataset rail offers a batch Parquet import when the library can refresh after one", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(ResearchDatasetRail, {
+      datasets: [manifest()],
+      selectedId: null,
+      importing: false,
+      importJob: null,
+      uploadProgress: null,
+      onSelect() {},
+      async onImport() {},
+      onCancelImport() {},
+      async onBatchImported() {},
+      management: null,
+      analysis: null,
+    }),
+  );
+  assert.match(html, /research-parquet-batch-form/);
+  assert.match(html, /\.parquet/);
 });
 
 test("quality card uses the same dataset identity the library already selected", () => {

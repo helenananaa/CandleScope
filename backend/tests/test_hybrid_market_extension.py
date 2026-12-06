@@ -172,11 +172,15 @@ async def test_hybrid_aggregate_trade_run_admits_second_market_and_advances(tmp_
         payload.update(position_mode="HEDGE", account_data_mode="DETERMINISTIC_SIMULATION",
             account_fidelity="PINNED_PUBLIC_INPUTS_DETERMINISTIC_SIMULATED_PRIVATE_STATE",
             insurance_adl_fidelity="DETERMINISTIC_SIMULATION_NOT_HISTORICAL_EXCHANGE_FACT")
-        created = await service.training.create_run(TrainingRunCreateRequest.from_dict(payload))
+        created = await service.training.create_run(
+            _sandbox_request(TrainingRunCreateRequest.from_dict(payload)))
         run_id, session = created["run"]["run_id"], created["run"]["adapter_session_id"]
         await _acquire(service, run_id=run_id, selected_session_id=session, command_id="tape-acquire")
         await _send(service, run_id=run_id, session_id=session, command_id="tape-before",
             command_type=ReplayV2CommandType.STEP_EVENT, payload={"count": 2})
+        await _send(service, run_id=run_id, session_id=session, command_id="tape-fee",
+            command_type=ReplayV2CommandType.CHANGE_FEE_POLICY,
+            payload={"maker_fee_bps": "4", "taker_fee_bps": "10", "reason": "configured fee"})
         await _send(service, run_id=run_id, session_id=session, command_id="tape-add",
             command_type=ReplayV2CommandType.ADD_TRACK, payload={"exchange": "binance", "market_type": "futures",
                 "symbol": "ETHUSDT", "settlement_asset": "USDT", "subscription_tier": "FULL"})

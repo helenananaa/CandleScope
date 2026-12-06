@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
-from app.data_engine.storage.revisions import fenced_manual_job
+from app.data_engine.storage.revisions import (
+    ManualDerivedAcquisition,
+    StaleAcquisition,
+    acquisition_delete_floor,
+    acquisition_scope,
+    fenced_manual_job,
+    series_values,
+)
 
 import asyncio
 import logging
@@ -13,6 +20,8 @@ from typing import Any, TypeVar
 
 from app.core.bounded_executor import ExecutorBusyError
 from app.core.executors import run_storage
+from app.data_engine.interval_policy import parse_interval_spec
+from app.data_engine.manual_history.materializer import last_source_open_ms, materialize_closed_target_bars
 from app.data_engine.manual_history.models import (
     JobState,
     JobTargetState,
@@ -206,11 +215,13 @@ class ManualHistoryService:
         return job, False
 
     def _finalize_cancellation(self, job_id: str) -> Any:
-        finalized = self.repository.finalize_job_cancellation(job_id)
-        reload = getattr(self.data_manager, "reload_durable_protections", None)
-        if callable(reload):
-            reload(repository=self.repository)
-        return finalized
+        return self._settle_job(self.repository.finalize_job_cancellation, job_id)
+
+    def _settle_job(self, transition: Callable[..., Any], job_id: str, **kwargs: Any) -> Any:
+        guarded_settle = getattr(self.data_manager, "settle_manual_history_job", None)
+        if callable(guarded_settle):
+            return guarded_settle(self.repository, transition, job_id, **kwargs)
+        return transition(job_id, **kwargs)
 
     @staticmethod
     def _demand_owner_id(job_id: str) -> str:
@@ -460,14 +471,16 @@ class ManualHistoryService:
     def _complete_job(self, job_id: str, *, ready: int, failed: int) -> Any:
         self._raise_if_interrupted(job_id)
         if failed and ready:
-            return self.repository.cas_job_state(
+            return self._settle_job(
+                self.repository.cas_job_state,
                 job_id,
                 from_state=JobState.RUNNING,
                 to_state=JobState.PARTIAL,
                 stage="done",
             )
         if failed:
-            return self.repository.cas_job_state(
+            return self._settle_job(
+                self.repository.cas_job_state,
                 job_id,
                 from_state=JobState.RUNNING,
                 to_state=JobState.FAILED,
@@ -481,7 +494,8 @@ class ManualHistoryService:
             stage="sealing",
         )
         self._raise_if_interrupted(job_id)
-        return self.repository.cas_job_state(
+        return self._settle_job(
+            self.repository.cas_job_state,
             sealing.job_id,
             from_state=JobState.SEALING,
             to_state=JobState.SUCCEEDED,
@@ -551,15 +565,10 @@ class ManualHistoryService:
             and item.source_interval == source_interval
         ]
         start_ms = min(item.effective_start_ms for item in matching)
-        from app.data_engine.interval_policy import parse_interval_ms
-
-        source_width = parse_interval_ms(source_interval) or 0
+        source_spec = parse_interval_spec(source_interval)
         planned_end = max(
-            int(target.initial_end_open_ms)
-            + max(
-                0,
-                (parse_interval_ms(target.canonical_interval) or source_width)
-                - source_width,
+            last_source_open_ms(
+                target.initial_end_open_ms, parse_interval_spec(target.canonical_interval), source_spec
             )
             for target in job_targets
             if target.symbol == sample_target.symbol
@@ -605,15 +614,10 @@ class ManualHistoryService:
             )
 
         cursor = int(collection_target.effective_start_ms)
-        carry: list[dict[str, Any]] = []
         while cursor <= source_end_ms:
-            # One page per span, so a cancel can land between pages and is
-            # seen by the next page's interrupt check.
-            cursor, carry, more = await self._durable(
-                self._materialize_page, collection, job, target, cursor, carry, source_end_ms
+            cursor = await self._durable(
+                self._materialize_page, collection, job, target, cursor, source_end_ms
             )
-            if not more:
-                break
         await self._durable(
             self._seal_derived_target, collection, job, target, collection_target, sealed_end
         )
@@ -621,8 +625,6 @@ class ManualHistoryService:
     def _start_derived_target(
         self, collection: Any, job: Any, target: Any
     ) -> tuple[Any, int, int, bool]:
-        from app.data_engine.interval_policy import parse_interval_ms
-
         collection_target = next(
             item for item in self.repository.list_collection_targets(collection.collection_id)
             if item.symbol == target.symbol
@@ -639,11 +641,9 @@ class ManualHistoryService:
             target.canonical_interval,
             fallback=int(target.initial_end_open_ms),
         )
-        target_width = parse_interval_ms(target.canonical_interval) or 0
-        source_width = parse_interval_ms(target.source_interval) or 0
-        if target_width <= source_width or source_width <= 0:
-            raise RuntimeError("invalid_derived_interval_route")
-        source_end_ms = int(sealed_end) + max(0, target_width - source_width)
+        source_end_ms = last_source_open_ms(
+            sealed_end, parse_interval_spec(target.canonical_interval), parse_interval_spec(target.source_interval)
+        )
         source_tail = self._verify_range(
             target.symbol,
             target.source_interval,
@@ -665,69 +665,78 @@ class ManualHistoryService:
         job: Any,
         target: Any,
         cursor: int,
-        carry: list[dict[str, Any]],
         source_end_ms: int,
-    ) -> tuple[int, list[dict[str, Any]], bool]:
-        """Rebuild closed target bars from one source page; returns (cursor, carry, more)."""
-        from app.data_engine.manual_history.materializer import materialize_closed_target_bars
+    ) -> int:
+        for attempt in range(3):
+            self._raise_if_interrupted(job.job_id)
+            try:
+                return self._materialize_span(collection, target, cursor, source_end_ms)
+            except StaleAcquisition:
+                if attempt == 2:
+                    raise
+
+    def _materialize_span(self, collection: Any, target: Any, start_ms: int, source_end_ms: int) -> int:
         from app.data_engine.storage.klines_repo import query_klines, upsert_klines
-        from app.data_engine.interval_policy import compute_bucket_start_ms, parse_interval_ms
 
         page_size = 5_000
-        target_width = parse_interval_ms(target.canonical_interval) or 0
-        source_width = parse_interval_ms(target.source_interval) or 0
-        self._raise_if_interrupted(job.job_id)
-        page = query_klines(
-            target.symbol,
-            target.source_interval,
-            start_ms=cursor,
-            end_ms=source_end_ms,
-            limit=page_size,
-            exchange=collection.exchange,
-            market_type=collection.market_type,
-        )
-        if not page:
-            rows_to_flush = carry
-            carry = []
-        else:
-            combined = [*carry, *page]
-            final_bucket = compute_bucket_start_ms(
-                int(combined[-1]["open_time"]),
-                target_width,
-                interval=target.canonical_interval,
+        target_spec = parse_interval_spec(target.canonical_interval)
+        source_spec = parse_interval_spec(target.source_interval)
+        store = self.storage.revision_store
+        snapshot = store.acquisition(revision=acquisition_delete_floor(None))
+        cursor = start_ms
+        span_end = source_end_ms
+        rows = []
+        while cursor <= source_end_ms:
+            page = query_klines(
+                target.symbol,
+                target.source_interval,
+                start_ms=cursor,
+                end_ms=source_end_ms,
+                limit=page_size,
+                exchange=collection.exchange,
+                market_type=collection.market_type,
             )
-            if len(page) >= page_size:
-                rows_to_flush = [
-                    row
-                    for row in combined
-                    if compute_bucket_start_ms(
-                        int(row["open_time"]),
-                        target_width,
-                        interval=target.canonical_interval,
-                    )
-                    < final_bucket
-                ]
-                carry = combined[len(rows_to_flush):]
-            else:
-                rows_to_flush = combined
-                carry = []
-            cursor = int(page[-1]["open_time"]) + max(1, source_width)
+            rows.extend(page)
+            if len(page) < page_size:
+                cursor = source_end_ms + 1
+                break
+            cursor = source_spec.next_ms(page[-1]["open_time"])
+            if cursor > source_end_ms:
+                break
+            final_bucket = target_spec.floor_ms(page[-1]["open_time"])
+            # Keep reading under this revision if the first bucket spans pages.
+            # Reread any trailing bucket in the next span under its own revision.
+            if final_bucket > start_ms:
+                span_end = final_bucket - 1
+                rows = [row for row in rows if row["open_time"] <= span_end]
+                cursor = final_bucket
+                break
         rebuilt = materialize_closed_target_bars(
-            rows_to_flush,
+            rows,
             target_interval=target.canonical_interval,
             source_interval=target.source_interval,
             now_ms=self._now_ms(),
         )
         if rebuilt:
-            upsert_klines(
-                target.symbol,
-                target.canonical_interval,
-                rebuilt,
-                source="manual_history_derived",
-                exchange=collection.exchange,
-                market_type=collection.market_type,
+            scope = ManualDerivedAcquisition(
+                snapshot.revision,
+                delete_revision=snapshot.delete_revision,
+                source_key=series_values(
+                    target.symbol, target.source_interval, collection.exchange, collection.market_type
+                ),
+                start_ms=start_ms,
+                end_ms=span_end,
             )
-        return cursor, carry, bool(page) and len(page) >= page_size
+            with acquisition_scope(scope):
+                upsert_klines(
+                    target.symbol,
+                    target.canonical_interval,
+                    rebuilt,
+                    source="manual_history_derived",
+                    exchange=collection.exchange,
+                    market_type=collection.market_type,
+                )
+        return cursor
 
     def _seal_derived_target(
         self,
@@ -779,7 +788,6 @@ class ManualHistoryService:
 
     async def _run_native_target(self, collection: Any, job: Any, target: Any) -> None:
         await self._durable(self._start_native_target, job.job_id, target)
-        from app.data_engine.interval_policy import parse_interval_ms
 
         fetch_end = self._seal_end_open_ms(
             target.canonical_interval,
@@ -800,7 +808,6 @@ class ManualHistoryService:
             fallback=fetch_end,
         )
         if sealed_end > fetch_end:
-            step = parse_interval_ms(target.canonical_interval) or 1
             await self._fetch(
                 exchange=collection.exchange,
                 market_type=collection.market_type,
@@ -809,7 +816,7 @@ class ManualHistoryService:
                 target=target,
                 collection=collection,
                 job=job,
-                start_ms=fetch_end + step,
+                start_ms=parse_interval_spec(target.canonical_interval).next_ms(fetch_end),
                 end_ms=sealed_end,
             )
         await self._durable(self._seal_native_target, collection, job, target, sealed_end)

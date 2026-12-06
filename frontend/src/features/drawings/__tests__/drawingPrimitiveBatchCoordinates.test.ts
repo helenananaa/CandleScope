@@ -43,6 +43,8 @@ test("non-freehand primitives cache source anchors across viewport-only frames",
     data: () => rows,
     dataByIndex: () => null,
     priceToCoordinate: (price: number) => price,
+    priceFormatter: () => ({ format: (price: number) => price.toFixed(2) }),
+    priceScale: () => ({ options: () => ({ mode: 0 }) }),
   });
   registerDrawingSeriesContext(series, {
     coordinateSnapshotProvider: () => snapshot,

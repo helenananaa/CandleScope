@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from dataclasses import replace
 from decimal import Decimal
@@ -7,16 +8,111 @@ from pathlib import Path
 
 import pytest
 
+from app.replay.training.errors import TrainingRunError
 from app.replay.training.models import (
     ReplayV2CommandType,
     TrainingCursor,
 )
 from tests.fixtures.replay.hedge_input_fakes import prepare_hedge_request
-from tests.test_replay_v2_training_phase5 import _command, _request, _service
-from tests.test_replay_v2_training_phase6 import _risk_service
+from tests.test_replay_v2_training_phase5 import _acquire, _add_track, _command, _request, _service
+from tests.test_replay_v2_training_phase6 import _risk_service, _sandbox_request, _send
 
 
 pytestmark = pytest.mark.anyio
+
+
+async def test_training_results_summary_does_not_follow_the_selected_market(tmp_path):
+    service = await _service(tmp_path / "multi-results.db")
+    try:
+        created = await service.training.create_run(await _request(service))
+        run = created["run"]["run_id"]
+        session = created["run"]["adapter_session_id"]
+        mode = ReplayV2CommandType
+        await _acquire(service, run_id=run, selected_session_id=session, command_id="acquire")
+        await _add_track(service, run_id=run, selected_session_id=session,
+                         symbol="ETHUSDT", tier="FULL", command_id="add-eth")
+
+        async def send(cid, kind, payload):
+            return await _send(service, run_id=run, session_id=session, command_id=cid,
+                               command_type=kind, payload=payload)
+
+        for j, side in enumerate(("BUY", "SELL")):
+            if j:
+                selected = await send("select-eth", mode.SELECT_TRACK,
+                                      {"track_id": "track-2", "expected_viewer_revision": 0})
+                session = selected["session_id"]
+            await send(f"open-{j}", mode.EXECUTE_POSITION_INTENT,
+                       {"intent": "OPEN", "side": side, "quantity": "1", "leverage": "3"})
+            await send(f"step-{j}", mode.STEP_BASE, {"count": 2})
+            await send(f"close-{j}", mode.CLOSE_POSITION, {"quantity": None})
+        eth = await service.training.training_results(run, limit=2)
+        await send("select-btc", mode.SELECT_TRACK,
+                   {"track_id": "track-1", "expected_viewer_revision": 1})
+        btc = await service.training.training_results(run, limit=1)
+
+        summary = eth["summary"]
+        assert btc["summary"] == summary
+        assert btc["truncated"] is True
+        assert summary["max_drawdown"] is None
+        assert summary["trade_count"] == 2
+        assert summary["win_rate"] == "0.5"
+        pnls = sorted(Decimal(item["gross_realized_pnl"]) for item in eth["items"])
+        assert pnls[0] < 0 < pnls[1]
+        assert Decimal(summary["average_win"]) == pnls[1]
+        assert Decimal(summary["average_loss"]) == pnls[0]
+        assert Decimal(summary["profit_factor"]).quantize(Decimal("0.000001")) == (
+            pnls[1] / -pnls[0]
+        ).quantize(Decimal("0.000001"))
+        portfolio = (await service.training.get_market_tracks(run))["portfolio"]
+        assert summary["fees_paid"] == portfolio["fees_paid"]
+        assert Decimal(summary["gross_realized_pnl"]) == sum(pnls)
+        assert Decimal(summary["net_realized_pnl"]) == sum(pnls) - Decimal(summary["fees_paid"])
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+@pytest.mark.parametrize("change_fee", [False, True])
+async def test_single_market_training_results_use_configured_fees(tmp_path, change_fee):
+    service = await _service(tmp_path / "results-fees.db")
+    try:
+        created = await service.training.create_run(_sandbox_request(await _request(service)))
+        run = created["run"]["run_id"]
+        session = created["run"]["adapter_session_id"]
+        mode = ReplayV2CommandType
+        await _acquire(service, run_id=run, selected_session_id=session, command_id="acquire")
+
+        async def send(cid, kind, payload):
+            return await _send(service, run_id=run, session_id=session, command_id=cid,
+                               command_type=kind, payload=payload)
+
+        if change_fee:
+            await send("fees", mode.CHANGE_FEE_POLICY, {
+                "maker_fee_bps": "4", "taker_fee_bps": "10", "reason": "new fee schedule",
+            })
+        for cid in ("open", "still-open"):
+            await send(cid, mode.EXECUTE_POSITION_INTENT,
+                       {"intent": "OPEN", "side": "BUY", "quantity": "1", "leverage": "3"})
+            if cid == "open":
+                await send("step", mode.STEP_BASE, {"count": 2})
+                await send("close", mode.CLOSE_POSITION, {"quantity": None})
+
+        report = (await service.report(session))["report"]
+        summary = (await service.training.training_results(run, limit=100))["summary"]
+        portfolio = (await service.training.get_market_tracks(run))["portfolio"]
+        assert len(report["fills"]) == 3
+        assert summary["trade_count"] == 1
+        assert summary["max_drawdown"] == report["max_drawdown"]
+        assert summary["gross_realized_pnl"] == report["realized_pnl"]
+        assert Decimal(summary["fees_paid"]) == Decimal(portfolio["fees_paid"])
+        assert Decimal(summary["net_realized_pnl"]) == (
+            Decimal(report["realized_pnl"]) - Decimal(portfolio["fees_paid"])
+        )
+        if change_fee:
+            assert Decimal(summary["fees_paid"]) > Decimal(report["fees_paid"])
+        else:
+            assert summary["fees_paid"] == report["fees_paid"]
+    finally:
+        await service.shutdown(step_timeout=1.0)
 
 
 async def test_hedge_legs_are_projected_as_two_independent_trade_results(
@@ -141,7 +237,7 @@ async def test_trade_plan_is_sized_logged_and_projected_into_training_results(
             "reduce_only": False,
             "limit_price": None,
             "stop_price": None,
-            "leverage": "2",
+            "leverage": "3",
         }
         preview = await service.training.preview_order(  # type: ignore[union-attr]
             run_id,
@@ -288,5 +384,92 @@ async def test_account_risk_percent_preview_rejects_wrong_price_side(
                     "reason": "invalid long stop",
                 },
             )
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+@pytest.mark.parametrize("side,direction", [("BUY", 1), ("SELL", -1)])
+async def test_one_way_limit_trade_plan_preview_capacity_and_placement(tmp_path, side, direction):
+    database = tmp_path / "limit-plan.db"
+    service = await _service(database)
+    try:
+        created = await service.training.create_run(await _request(service))
+        run = created["run"]["run_id"]
+        session_id = created["run"]["adapter_session_id"]
+        session = await service.get_session(session_id)
+        mark = Decimal(session["snapshot"]["components"]["position"]["mark_price"])
+        limit = mark - direction * 5
+        order = {
+            "client_order_id": "limit-plan",
+            "side": side,
+            "order_type": "LIMIT",
+            "quantity": "1",
+            "reduce_only": False,
+            "limit_price": format(limit, "f"),
+            "stop_price": None,
+        }
+        draft = {
+            "sizing_mode": "RISK_AMOUNT",
+            "risk_amount": "20",
+            "risk_percent": None,
+            "invalidation_price": format(limit - direction * 10, "f"),
+            "target_price": format(limit + direction * 20, "f"),
+            "reason": "resting entry",
+        }
+
+        async def read_checks(current_order, current_draft=draft):
+            current_session = await service.get_session(session_id)
+            command = _command(run, "cursor", ReplayV2CommandType.PLACE_ORDER, current_session, {})
+            args = dict(expected_revision=command.expected_revision,
+                        expected_cursor=command.expected_cursor, position_intent="OPEN")
+            context = {key: value for key, value in current_order.items()
+                       if key not in {"quantity", "client_order_id"}}
+            return [
+                service.training.preview_order(run, **args, order=current_order, trade_plan=current_draft),
+                service.training.order_capacity(run, **args, context=context),
+            ]
+
+        preview_call, capacity_call = await read_checks(order)
+        preview, capacity = await asyncio.gather(preview_call, capacity_call)
+        plan = preview["trade_plan"]
+        assert Decimal(plan["entry_price"]) == limit
+        assert plan["quantity"] == "2"
+        assert Decimal(capacity["reference_price"]) == limit
+        assert Decimal(capacity["max_quantity"]) >= Decimal(plan["quantity"])
+        placed = await service.training.command(run, _command(
+            run, "place-limit-plan", ReplayV2CommandType.PLACE_ORDER, session,
+            {**order, "quantity": plan["quantity"], "trade_plan": draft},
+        ))
+        assert placed["data"]["orders"][0]["client_order_id"] == "limit-plan"
+        with sqlite3.connect(database) as connection:
+            assert connection.execute(
+                "SELECT order_type, entry_price, quantity FROM replay_training_trade_plan WHERE run_id = ?", (run,)
+            ).fetchone() == ("LIMIT", plan["entry_price"], plan["quantity"])
+
+        stop = {**order, "order_type": "STOP_MARKET", "limit_price": None,
+                "stop_price": format(mark + direction * 5, "f")}
+        for call in await read_checks(stop, None):
+            with pytest.raises(TrainingRunError, match="non-reduce-only"):
+                await call
+        with pytest.raises(TrainingRunError) as refused_stop:
+            await _send(service, run_id=run, session_id=session_id, command_id="place-stop-plan",
+                        command_type=ReplayV2CommandType.PLACE_ORDER,
+                        payload={**stop, "client_order_id": "stop-plan", "trade_plan": draft})
+        assert refused_stop.value.code == "TRADE_PLAN_INVALID"
+
+        opposite = "SELL" if side == "BUY" else "BUY"
+        await _send(service, run_id=run, session_id=session_id, command_id="open-opposite",
+                    command_type=ReplayV2CommandType.EXECUTE_POSITION_INTENT,
+                    payload={"intent": "OPEN", "side": opposite, "quantity": "1", "leverage": "3"})
+        for call in await read_checks(order):
+            with pytest.raises(TrainingRunError, match="cannot reduce or reverse"):
+                await call
+        for quantity, risk_amount in (("0.5", "5"), ("2", "20")):
+            with pytest.raises(TrainingRunError) as refused_opposite:
+                await _send(service, run_id=run, session_id=session_id, command_id=f"place-opposing-{quantity}",
+                            command_type=ReplayV2CommandType.PLACE_ORDER,
+                            payload={**order, "quantity": quantity, "client_order_id": f"opposing-{quantity}",
+                                     "trade_plan": {**draft, "risk_amount": risk_amount}})
+            assert refused_opposite.value.code == "TRADE_PLAN_REVERSE_REQUIRES_EXPLICIT_ACTION"
     finally:
         await service.shutdown(step_timeout=1.0)

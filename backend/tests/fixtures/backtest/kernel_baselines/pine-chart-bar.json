@@ -55,15 +55,15 @@
     },
     "pine-chart-bar.spot-cash-v1": {
       "digests": {
-        "checkpoint": "sha256:4dbe924921f921ff6a1ff98630c05d475ff4cd23769b71f9e2880f65d995b143",
+        "checkpoint": "sha256:1f7c616d396d55c22455fd75f621c403f0e931e675da851bcaee934d17372c81",
         "decision_hash": "6d5755cdb155ab40cfe268a506b78d7ee1dc4c58a79a4f7eae84d534af698c50",
         "equity_curve": "sha256:4c0f7b78ea8dedbcce77d5c4dd7433e6622e29b90c384dbd73dcac6fab3abfea",
-        "fill_hash": "42aaf31b9eec3d473c6f8e3f8fcbca8d1037f75eec165411dcf4d379dab03210",
-        "final_snapshot": "sha256:11885d7e8c5f27f05410d016acc778f6dd0a85ba6ff434686071094a83a92900",
+        "fill_hash": "8e9b3857c1cbae40d14f3ba6f3fb297bb2505a544e261242e3a04fedfb069108",
+        "final_snapshot": "sha256:1a00b74957edc29d1b1c85474e03844e9022d8c60979a8809a7bbda300d39f5d",
         "ledger_hash": "89c61332097e62988461bfc2741006e53d964463087b392e88cadee6ed4539b2",
-        "orders": "sha256:bc81e8170ff05f0c9ce39053ccabd10deeef8be3a257ce10315ba8652e2d1704",
-        "rejected": "sha256:5aa653ed85cb6e236f6d5e9e75f5e4934523147f990a4c1028782d73a6dff2f0",
-        "report_hash": "sha256:df0a8671df5e1d4446f6f21dbe9b5bf599548a0fdb5ac920f10a4778f72056ec"
+        "orders": "sha256:50417be4c3786ff3c7c21920087b50bd6c24d0f85a51ed357b6ee942d5514e80",
+        "rejected": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "report_hash": "sha256:e0d35d50125d415c7d4d77001a8138f6b1906e4f22b88dc0bfec746869a9347c"
       },
       "summary": {
         "ambiguity": 0,
@@ -95,8 +95,8 @@
         ],
         "fills": 22,
         "final_equity": "9978.101625",
-        "orders": 29,
-        "rejected": 1
+        "orders": 30,
+        "rejected": 0
       }
     }
   },

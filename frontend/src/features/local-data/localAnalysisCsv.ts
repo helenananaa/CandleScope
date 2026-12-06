@@ -6,22 +6,34 @@ import {
 } from "./localAnalysisTypes.js";
 
 export const MAX_EVENT_CSV_BYTES = 16 * 1024 * 1024;
-export const MAX_EVENT_CSV_ROWS = 5_000;
+/** A file may hold events for many symbols; the event store limits how many one dataset keeps. */
+export const MAX_EVENT_CSV_ROWS = 200_000;
+/** The backend resolves at most this many event times per request (each request checks the revision once). */
+const RESOLVE_BATCH_ROWS = 50_000;
+const PREVIEW_ROWS = 3;
 
 export type EventCsvTimestampUnit = "auto" | "s" | "ms" | "iso";
 
 export interface EventCsvRow {
   rowNumber: number;
-  values: Readonly<Record<string, string>>;
+  /** Cells in header order; a short row leaves the rest empty. */
+  cells: readonly string[];
 }
 
+/**
+ * A checked event file. Rows stay in the text and are read again when the file is prepared,
+ * so a file with many symbols keeps only the rows of the dataset's symbol.
+ */
 export interface EventCsvDocument {
   headers: readonly string[];
-  rows: readonly EventCsvRow[];
+  rowCount: number;
+  preview: readonly EventCsvRow[];
+  text: string;
 }
 
 export interface EventCsvMapping {
   time: string | null;
+  symbol: string | null;
   price: string | null;
   kind: string | null;
   label: string | null;
@@ -33,7 +45,10 @@ export interface PreparedEventCsvRow {
   rowNumber: number;
   inputTimeMs: number;
   draft: LocalAnalysisEventDraft;
-  extra: Readonly<Record<string, unknown>>;
+  /** The row's cells; the kept columns are built only for rows that match a candle (``eventCsvExtra``). */
+  cells: readonly string[];
+  /** The kind as written when it is not a known kind. */
+  originalKind: string | null;
 }
 
 export interface EventCsvRejection {
@@ -44,10 +59,15 @@ export interface EventCsvRejection {
 export interface PreparedEventCsv {
   accepted: readonly PreparedEventCsvRow[];
   rejected: readonly EventCsvRejection[];
+  /** Rows for other symbols, left out when a symbol column is mapped. */
+  otherSymbols: number;
 }
 
 const HEADER_ALIASES: Readonly<Record<keyof EventCsvMapping, readonly string[]>> = {
-  time: ["time", "timestamp", "datetime", "date", "event_time", "时间", "开单时间"],
+  // Date-only headers come last, so a file that also has an event time keeps its intraday time.
+  time: ["time", "timestamp", "datetime", "date", "event_time", "时间", "开单时间", "trade_date", "日期", "交易日期"],
+  // "code" and "代码" alone are often metadata (an event code), so they are not taken as a symbol.
+  symbol: ["symbol", "ticker", "ts_code", "股票代码", "证券代码", "品种"],
   price: ["price", "entry_price", "open_price", "成交价", "价格", "开仓价"],
   kind: ["kind", "type", "event", "event_type", "类型", "事件类型"],
   label: ["label", "title", "name", "标题", "名称", "信号"],
@@ -77,17 +97,13 @@ const KIND_ALIASES: Readonly<Record<string, LocalAnalysisEventKind>> = {
   自定义: "custom",
 };
 
-function pushRecord(records: string[][], cells: string[], field: string): void {
-  records.push([...cells, field]);
-}
-
-export function parseEventCsvText(input: string): EventCsvDocument {
-  const text = input.startsWith("\uFEFF") ? input.slice(1) : input;
-  const records: string[][] = [];
+/** The file's records, header first, as their cells and 1-based record number. */
+function* csvRecords(text: string): Generator<{ recordNumber: number; cells: string[] }> {
   let cells: string[] = [];
   let field = "";
   let quoted = false;
   let quoteClosed = false;
+  let recordNumber = 0;
   for (let index = 0; index < text.length; index += 1) {
     const character = text[index];
     if (quoted) {
@@ -110,7 +126,8 @@ export function parseEventCsvText(input: string): EventCsvDocument {
         field = "";
         quoteClosed = false;
       } else if (character === "\n" || character === "\r") {
-        pushRecord(records, cells, field);
+        recordNumber += 1;
+        yield { recordNumber, cells: [...cells, field] };
         cells = [];
         field = "";
         quoteClosed = false;
@@ -125,7 +142,8 @@ export function parseEventCsvText(input: string): EventCsvDocument {
       cells.push(field);
       field = "";
     } else if (character === "\n" || character === "\r") {
-      pushRecord(records, cells, field);
+      recordNumber += 1;
+      yield { recordNumber, cells: [...cells, field] };
       cells = [];
       field = "";
       if (character === "\r" && text[index + 1] === "\n") index += 1;
@@ -134,12 +152,24 @@ export function parseEventCsvText(input: string): EventCsvDocument {
     }
   }
   if (quoted) throw new Error(t("local.err.unclosedQuote"));
-  if (field.length > 0 || cells.length > 0 || quoteClosed) pushRecord(records, cells, field);
-  if (records.length === 0) throw new Error(t("local.err.empty"));
+  if (field.length > 0 || cells.length > 0 || quoteClosed) yield { recordNumber: recordNumber + 1, cells: [...cells, field] };
+}
 
-  const first = records[0];
-  if (first === undefined) throw new Error(t("local.err.noHeader"));
-  const headers = first.map((header) => header.trim());
+/** The data rows after the header, skipping blank ones; checks each row's width and field lengths. */
+function* csvRows(text: string, width: number): Generator<EventCsvRow> {
+  for (const { recordNumber, cells } of csvRecords(text)) {
+    if (recordNumber === 1 || cells.every((value) => value.trim().length === 0)) continue;
+    if (cells.length > width) throw new Error(t("local.err.rowOverflow", { row: recordNumber }));
+    if (cells.some((value) => value.length > 8_000)) throw new Error(t("local.err.fieldTooLong", { row: recordNumber }));
+    yield { rowNumber: recordNumber, cells };
+  }
+}
+
+export function parseEventCsvText(input: string): EventCsvDocument {
+  const text = input.startsWith("\uFEFF") ? input.slice(1) : input;
+  const first = csvRecords(text).next();
+  if (first.done) throw new Error(t("local.err.empty"));
+  const headers = first.value.cells.map((header) => header.trim());
   if (headers.length > 100) throw new Error(t("local.err.maxCols"));
   if (headers.some((header) => header.length === 0)) throw new Error(t("local.err.emptyHeader"));
   const normalized = headers.map((header) => header.toLocaleLowerCase());
@@ -147,25 +177,15 @@ export function parseEventCsvText(input: string): EventCsvDocument {
     throw new Error(t("local.err.dupHeader"));
   }
 
-  const rows: EventCsvRow[] = [];
-  for (let recordIndex = 1; recordIndex < records.length; recordIndex += 1) {
-    const record = records[recordIndex];
-    if (record === undefined || record.every((value) => value.trim().length === 0)) continue;
-    if (record.length > headers.length) {
-      throw new Error(t("local.err.rowOverflow", { row: recordIndex + 1 }));
-    }
-    if (record.some((value) => value.length > 8_000)) {
-      throw new Error(t("local.err.fieldTooLong", { row: recordIndex + 1 }));
-    }
-    const values: Record<string, string> = {};
-    headers.forEach((header, columnIndex) => { values[header] = record[columnIndex] ?? ""; });
-    rows.push({ rowNumber: recordIndex + 1, values: Object.freeze(values) });
-    if (rows.length > MAX_EVENT_CSV_ROWS) {
-      throw new Error(t("local.err.maxRows", { count: MAX_EVENT_CSV_ROWS }));
-    }
+  const preview: EventCsvRow[] = [];
+  let rowCount = 0;
+  for (const row of csvRows(text, headers.length)) {
+    rowCount += 1;
+    if (rowCount > MAX_EVENT_CSV_ROWS) throw new Error(t("local.err.maxRows", { count: MAX_EVENT_CSV_ROWS }));
+    if (preview.length < PREVIEW_ROWS) preview.push(Object.freeze(row));
   }
-  if (rows.length === 0) throw new Error(t("local.err.noData"));
-  return { headers: Object.freeze(headers), rows: Object.freeze(rows) };
+  if (rowCount === 0) throw new Error(t("local.err.noData"));
+  return { headers: Object.freeze(headers), rowCount, preview: Object.freeze(preview), text };
 }
 
 export function suggestEventCsvMapping(headers: readonly string[]): EventCsvMapping {
@@ -179,9 +199,32 @@ export function suggestEventCsvMapping(headers: readonly string[]): EventCsvMapp
   return mapping;
 }
 
+/**
+ * A symbol's matching key. Case and surrounding spaces are ignored. An A-share code may name its exchange
+ * first or last, with or without a separator: 600519.SH, sh600519 and SH600519 are one key. Other symbols
+ * keep their separators, so USDT/USD and USD/TUSD stay apart; a bare code matches only itself.
+ */
+export function eventSymbolKey(value: string): string {
+  const key = value.trim().toUpperCase();
+  const match = /^(?:(SH|SS|SZ|BJ)[._\- ]?(\d{6})|(\d{6})[._\- ]?(SH|SS|SZ|BJ))$/.exec(key);
+  if (match === null) return key;
+  const exchange = match[1] ?? match[4]!;
+  return `${exchange === "SS" ? "SH" : exchange}${match[2] ?? match[3]!}`;
+}
+
+/** A plain date (2024-01-02) is a UTC calendar date: a daily bar's open on a trading calendar. */
+function parseDate(year: string, month: string, day: string): number {
+  const ms = Date.UTC(Number(year), Number(month) - 1, Number(day));
+  if (new Date(ms).toISOString().slice(0, 10) !== `${year}-${month}-${day}`) throw new Error(t("local.err.isoInvalid"));
+  if (ms <= 0) throw new Error(t("local.err.timeNotPositive"));
+  return ms;
+}
+
 function parseTimestamp(value: string, unit: EventCsvTimestampUnit): number {
   const text = value.trim();
   if (!text) throw new Error(t("local.err.timeEmpty"));
+  const isoDate = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (isoDate && unit !== "s" && unit !== "ms") return parseDate(isoDate[1]!, isoDate[2]!, isoDate[3]!);
   const numeric = /^[+-]?\d+(?:\.\d+)?$/.test(text) ? Number(text) : null;
   if (unit !== "iso" && numeric !== null) {
     if (!Number.isFinite(numeric) || numeric <= 0) throw new Error(t("local.err.timeNotPositive"));
@@ -222,45 +265,60 @@ export function prepareEventCsv(
   mapping: EventCsvMapping,
   timestampUnit: EventCsvTimestampUnit,
   defaultKind: LocalAnalysisEventKind,
+  datasetSymbol: string,
 ): PreparedEventCsv {
   if (mapping.time === null || !document.headers.includes(mapping.time)) {
     throw new Error(t("local.err.needTimeCol"));
   }
   const selected = Object.values(mapping).filter((value): value is string => value !== null);
   if (new Set(selected).size !== selected.length) throw new Error(t("local.err.dupMapping"));
+  // A mapped column that is not in the file would quietly turn its field off, such as the symbol filter.
+  const absent = selected.find((column) => !document.headers.includes(column));
+  if (absent !== undefined) throw new Error(t("local.err.mappedColumnMissing", { column: absent }));
   const accepted: PreparedEventCsvRow[] = [];
   const rejected: EventCsvRejection[] = [];
-  const mappedHeaders = new Set(selected);
+  const column = (header: string | null) => (header === null ? -1 : document.headers.indexOf(header));
+  const cell = (row: EventCsvRow, index: number) => (index < 0 ? "" : row.cells[index] ?? "");
+  const symbolIndex = column(mapping.symbol);
+  const timeIndex = column(mapping.time);
+  const kindIndex = column(mapping.kind);
+  const priceIndex = column(mapping.price);
+  const labelIndex = column(mapping.label);
+  const noteIndex = column(mapping.note);
+  const colorIndex = column(mapping.color);
+  const datasetKey = eventSymbolKey(datasetSymbol);
+  let otherSymbols = 0;
 
-  for (const row of document.rows) {
+  for (const row of csvRows(document.text, document.headers.length)) {
+    if (symbolIndex >= 0) {
+      const symbol = cell(row, symbolIndex).trim();
+      if (!symbol) {
+        rejected.push({ rowNumber: row.rowNumber, reason: t("local.err.symbolEmpty") });
+        continue;
+      }
+      if (eventSymbolKey(symbol) !== datasetKey) {
+        otherSymbols += 1;
+        continue;
+      }
+    }
     try {
-      const rawKind = mapping.kind === null ? "" : row.values[mapping.kind] ?? "";
-      const resolvedKind = resolveKind(rawKind, defaultKind);
-      const rawPrice = mapping.price === null ? "" : row.values[mapping.price] ?? "";
+      const resolvedKind = resolveKind(cell(row, kindIndex), defaultKind);
+      const rawPrice = cell(row, priceIndex);
       const price = rawPrice.trim() === "" ? null : Number(rawPrice);
       if (price !== null && !Number.isFinite(price)) throw new Error(t("local.err.priceNaN"));
-      const label = mapping.label === null ? "" : (row.values[mapping.label] ?? "").trim();
-      const note = mapping.note === null ? "" : (row.values[mapping.note] ?? "").trim();
+      const label = cell(row, labelIndex).trim();
+      const note = cell(row, noteIndex).trim();
       if (label.length > 160) throw new Error(t("local.err.labelLong"));
       if (note.length > 8_000) throw new Error(t("local.err.noteLong"));
-      const rawColor = mapping.color === null ? "" : (row.values[mapping.color] ?? "").trim();
-      const color = rawColor || LOCAL_ANALYSIS_KIND_COLORS[resolvedKind.kind];
+      const color = cell(row, colorIndex).trim() || LOCAL_ANALYSIS_KIND_COLORS[resolvedKind.kind];
       if (!/^#[0-9a-f]{6}$/i.test(color)) throw new Error(t("local.err.colorHex"));
-      const originalTime = row.values[mapping.time] ?? "";
-      const inputTimeMs = parseTimestamp(originalTime, timestampUnit);
-      const extra: Record<string, unknown> = {
-        csv_row: row.rowNumber,
-        original_time: originalTime,
-      };
-      for (const header of document.headers) {
-        if (!mappedHeaders.has(header)) extra[header] = row.values[header] ?? "";
-      }
-      if (resolvedKind.original !== null) extra.original_kind = resolvedKind.original;
+      const inputTimeMs = parseTimestamp(cell(row, timeIndex), timestampUnit);
       accepted.push({
         rowNumber: row.rowNumber,
         inputTimeMs,
         draft: { time: 1, price, kind: resolvedKind.kind, label, note, color },
-        extra: Object.freeze(extra),
+        cells: row.cells,
+        originalKind: resolvedKind.original,
       });
     } catch (reason) {
       rejected.push({
@@ -269,7 +327,34 @@ export function prepareEventCsv(
       });
     }
   }
-  return { accepted: Object.freeze(accepted), rejected: Object.freeze(rejected) };
+  return { accepted: Object.freeze(accepted), rejected: Object.freeze(rejected), otherSymbols };
+}
+
+/** An accepted row's kept columns: every unmapped column as it was, the row number and the original time. */
+export function eventCsvExtra(
+  document: Pick<EventCsvDocument, "headers">,
+  mapping: EventCsvMapping,
+  row: PreparedEventCsvRow,
+): Readonly<Record<string, unknown>> {
+  const mapped = new Set(Object.values(mapping).filter((value): value is string => value !== null));
+  const extra: Record<string, unknown> = {
+    csv_row: row.rowNumber,
+    original_time: mapping.time === null ? "" : row.cells[document.headers.indexOf(mapping.time)] ?? "",
+  };
+  document.headers.forEach((header, index) => {
+    if (!mapped.has(header)) extra[header] = row.cells[index] ?? "";
+  });
+  if (row.originalKind !== null) extra.original_kind = row.originalKind;
+  return Object.freeze(extra);
+}
+
+/** Accepted rows in groups the backend resolves in one request. */
+export function eventResolveBatches<T>(rows: readonly T[]): T[][] {
+  const batches: T[][] = [];
+  for (let index = 0; index < rows.length; index += RESOLVE_BATCH_ROWS) {
+    batches.push(rows.slice(index, index + RESOLVE_BATCH_ROWS));
+  }
+  return batches;
 }
 
 export async function sha256EventCsv(bytes: ArrayBuffer): Promise<string> {

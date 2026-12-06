@@ -1,3 +1,5 @@
+import * as monaco from "monaco-editor/editor/editor.api.js";
+import IndicatorEditor, { type IndicatorEditorValue } from "../../features/indicators/IndicatorEditor.js";
 import { computeFrontendScript, frontendScriptRuntimeDiagnostics, releaseIdleFrontendScriptHosts } from "../../features/indicators/frontendScriptRuntime.js";
 import { FRONTEND_SCRIPT_STARTER } from "../../features/indicators/frontendScriptContract.js";
 import type { IndicatorComputeRequest } from "../../features/indicators/indicatorTypes.js";
@@ -261,6 +263,7 @@ async function checkReactReplayLifecycle(): Promise<string[]> {
 export async function checkFrontendScriptEditor() {
   const originalFetch = globalThis.fetch, originalAlert = window.alert;
   const alerts: string[] = [], added: IndicatorDefinition[] = [], saved: Record<string, unknown>[] = [];
+  let pineCatalog = false;
   let rejectSave = true;
   let finishPreview: (() => Promise<void>) | undefined;
   let previewBars = bars;
@@ -274,6 +277,11 @@ export async function checkFrontendScriptEditor() {
       return Response.json(data);
     }
     if (url.pathname.endsWith("/custom") || url.pathname.endsWith("/presets")) return Response.json([]);
+    if (pineCatalog && url.pathname.endsWith("/runtimes")) return Response.json({
+      schemaVersion: 1, defaultLanguage: "pine", runtimes: [],
+      languages: [{ id: "pine", name: "Pine Script", extensions: [".pine"], aliases: ["pine"],
+        runtimeId: null, routeMode: "sidecar", available: true, features: [] }],
+    });
     // Even a failed plugin discovery must leave the independent frontend language usable.
     return Response.json({ detail: "fixture runtime catalog unavailable" }, { status: 503 });
   };
@@ -332,7 +340,33 @@ export async function checkFrontendScriptEditor() {
     (document.querySelector(".indicator-editor-save") as HTMLButtonElement).click();
     await until(() => saved.length === 1 && !document.querySelector(".indicator-editor"));
     assert(saved[0]?.language === "frontend-js" && saved[0]?.script === FRONTEND_SCRIPT_STARTER, "retry changed saved source/language");
-    return { checks: ["real panel/editor offers frontend JS when plugin catalog fails", "new and updated previews stay pending until worker output; all-null warm-up completes", "preview retains exact starter, failed HTTP save keeps draft open, successful retry preserves source/language"] };
+    pineCatalog = true;
+    const originalScript = '//@version=6\nindicator("Inputs")\nlen = input.int(10)\nplot(close)';
+    const editedScript = originalScript.replace("len = input.int(10)\n", "");
+    const pineIndicator = { id: "pine-inputs", name: "Inputs", language: "pine",
+      script: originalScript, params: { "1": 20, __pineAlerts: true } };
+    const submitted: IndicatorEditorValue[] = [];
+    const submit = (value: IndicatorEditorValue) => { submitted.push(value); };
+    for (const action of ["run", "save"]) {
+      flushSync(() => root.render(<IndicatorEditor key={action} indicator={pineIndicator}
+        onPreview={submit} onSave={submit} onBack={() => {}} onToggleVisibility={() => {}} />));
+      // Until the languages are loaded, the editor shows the same text in a plain-text model.
+      const pineModel = () => monaco.editor.getEditors().map(item => item.getModel())
+        .find(item => item?.uri.path.endsWith(".pine") && item.getValue() === originalScript);
+      await until(() => Boolean(host.querySelector(".monaco-editor") && pineModel()));
+      const model = pineModel();
+      assert(model, "Pine editor did not open its saved source");
+      // The editor reports changes only after its mount effects ran.
+      await new Promise(resolve => setTimeout(resolve, 200));
+      flushSync(() => model.setValue(editedScript));
+      const button = host.querySelector<HTMLButtonElement>(`.indicator-editor-${action}`);
+      assert(button && !button.disabled, `Pine ${action} unavailable`);
+      button.click();
+      assert(submitted.at(-1)?.script === editedScript
+        && submitted.at(-1)?.params["1"] === undefined
+        && submitted.at(-1)?.params.__pineAlerts === true, `Pine ${action} submitted stale input overrides`);
+    }
+    return { checks: ["real panel/editor offers frontend JS when plugin catalog fails", "new and updated previews stay pending until worker output; all-null warm-up completes", "preview retains exact starter, failed HTTP save keeps draft open, successful retry preserves source/language", "Pine Run and Save drop removed input overrides and keep host settings"] };
   } finally {
     flushSync(() => root.unmount()); host.remove(); globalThis.fetch = originalFetch; window.alert = originalAlert;
   }

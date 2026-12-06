@@ -1770,13 +1770,32 @@ class TrainingLiquidationRepository:
                         (run_id, case_id),
                     ).fetchall()
                 ]
+                pending_step = connection.execute(
+                    """
+                    SELECT * FROM replay_training_liquidation_step
+                    WHERE run_id = ? AND case_id = ? AND state = 'PENDING'
+                    ORDER BY step_sequence LIMIT 1
+                    """,
+                    (run_id, case_id),
+                ).fetchone()
+                if pending_step is None:
+                    raise TypeError(
+                        "active liquidation case has no pending durable step"
+                    )
+                reason = json.loads(str(pending_step["reason"]))
+                if not isinstance(reason, Mapping) or not isinstance(
+                    reason.get("plan"), Mapping
+                ):
+                    raise TypeError("liquidation step plan is invalid")
+                plan = dict(cast(Mapping[str, object], reason["plan"]))
+                track_ids = [str(leg["track_id"]) for leg in legs]
+                if pending_step["step_type"] == "CANCEL_ORDERS":
+                    track_ids.extend(
+                        str(order["track_id"])
+                        for order in cast(list[dict[str, object]], plan["orders"])
+                    )
                 tracks: list[dict[str, object]] = []
-                seen_tracks: set[str] = set()
-                for leg in legs:
-                    track_id = str(leg["track_id"])
-                    if track_id in seen_tracks:
-                        continue
-                    seen_tracks.add(track_id)
+                for track_id in dict.fromkeys(track_ids):
                     track = connection.execute(
                         """
                         SELECT track_id, adapter_session_id, open_orders_json,
@@ -1797,23 +1816,6 @@ class TrainingLiquidationRepository:
                             "symbol": str(track["symbol"]),
                         }
                     )
-                pending_step = connection.execute(
-                    """
-                    SELECT * FROM replay_training_liquidation_step
-                    WHERE run_id = ? AND case_id = ? AND state = 'PENDING'
-                    ORDER BY step_sequence LIMIT 1
-                    """,
-                    (run_id, case_id),
-                ).fetchone()
-                if pending_step is None:
-                    raise TypeError(
-                        "active liquidation case has no pending durable step"
-                    )
-                reason = json.loads(str(pending_step["reason"]))
-                if not isinstance(reason, Mapping) or not isinstance(
-                    reason.get("plan"), Mapping
-                ):
-                    raise TypeError("liquidation step plan is invalid")
                 result.append(
                     {
                         "liquidation_id": case_id,
@@ -1827,7 +1829,7 @@ class TrainingLiquidationRepository:
                         "tracks": tracks,
                         "pending_step": {
                             **dict(pending_step),
-                            "plan": dict(cast(Mapping[str, object], reason["plan"])),
+                            "plan": plan,
                         },
                     }
                 )

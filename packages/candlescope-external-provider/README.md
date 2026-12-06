@@ -9,6 +9,10 @@ The feature is in development and defaults off. No external runtime has been
 certified deterministic: the Host records actual outputs with the explicit
 `RECORDED_OUTPUT_ONLY` qualification.
 
+Turn it on in the desktop app under Settings → AI MCP → External model
+connections, then quit CandleScope and open it again. If the environment variable
+`BACKTEST_EXTERNAL_PROVIDER_ENABLED` is set (`1` or `0`), it decides instead.
+
 Install this directory with `python -m pip install .`, or add its `src` directory
 to `PYTHONPATH`. Python 3.11 or later is required; no model framework is required.
 
@@ -42,7 +46,9 @@ contract. Order prices use `limit_price` / `stop_price`; Host owns order IDs,
 eligibility, risk checks and fills.
 
 The supplied example keeps three past closes and emits a small long target when
-the current close exceeds their mean, otherwise zero. Its artifact hash is the
+the current close exceeds their mean, otherwise zero. Its only parameter,
+`quantity`, is that target; it defaults to 0.001. A-shares trade in lots, so a run on
+them needs at least `{"quantity": "100"}` (200 on the STAR Market). Its artifact hash is the
 actual example source file hash, and runtime identity includes this SDK and the
 running Python version. These are frozen declarations, not Host attestation of
 external code, training data, network behavior or hardware.

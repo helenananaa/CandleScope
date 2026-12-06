@@ -14,6 +14,7 @@
  *   - hit-testing for selection, endpoint dragging, and whole-line dragging
  */
 
+import { clipParametricLine } from "../geometry/drawingToolGeometry.js";
 import { drawingDataPointsToCoordinates } from "./coordinateUtils.js";
 import { DEFAULT_DRAWING_RENDER_COLOR } from "../rendering/drawingRenderDefaults.js";
 import type {
@@ -30,13 +31,6 @@ import {
   accumulateDrawingPerfFrameWork,
   drawingPerfCounters,
 } from "../performance/drawingPerfCounters.js";
-
-interface ExtendedLineCoordinates {
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
-}
 
 interface LineRenderPoint {
   x: number | null;
@@ -61,39 +55,6 @@ function drawingPerfNow(): number {
 }
 
 // ── Geometry helpers ──
-
-function extendLineCoords(
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number,
-  type: BasicLineToolId,
-  canvasWidth: number,
-  canvasHeight: number,
-): ExtendedLineCoordinates {
-  const dx = bx - ax;
-  const dy = by - ay;
-  const d = Math.sqrt(dx * dx + dy * dy) || 1;
-  const ux = dx / d;
-  const uy = dy / d;
-
-  // Use a large extension length based on canvas diagonal
-  const len = Math.sqrt(canvasWidth * canvasWidth + canvasHeight * canvasHeight) * 2;
-
-  if (type === "line-segment") {
-    return { x1: ax, y1: ay, x2: bx, y2: by };
-  }
-  if (type === "line-ray") {
-    return { x1: ax, y1: ay, x2: ax + ux * len, y2: ay + uy * len };
-  }
-  // line-infinite
-  return {
-    x1: ax - ux * len,
-    y1: ay - uy * len,
-    x2: ax + ux * len,
-    y2: ay + uy * len,
-  };
-}
 
 function distToSegment(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
   const dx = bx - ax;
@@ -172,17 +133,20 @@ class LineRenderer implements PrimitivePaneRenderer {
       const bx = b.x * ratio;
       const by = b.y * vRatio;
 
-      const cw = scope.bitmapSize.width;
-      const ch = scope.bitmapSize.height;
-
-      const ext = extendLineCoords(ax, ay, bx, by, lineType, cw, ch);
+      const unbounded = lineType !== "line-segment";
+      const start = { x: ax, y: ay };
+      const end = { x: bx, y: by };
+      const scaledWidth = lineWidth * Math.min(ratio, vRatio);
+      const segment = unbounded
+        ? clipParametricLine(start, end, scope.bitmapSize.width, scope.bitmapSize.height, lineType, scaledWidth / 2)
+        : [start, end] as const;
+      if (!segment) return;
+      const [from, to] = segment;
 
       ctx.save();
-      ctx.lineCap = "round";
+      ctx.lineCap = unbounded ? "butt" : "round";
       ctx.lineJoin = "round";
 
-      // Draw main line
-      const scaledWidth = lineWidth * Math.min(ratio, vRatio);
       ctx.lineWidth = scaledWidth;
       ctx.strokeStyle = hovered && !selected ? adjustAlpha(color, 0.8) : color;
 
@@ -192,8 +156,8 @@ class LineRenderer implements PrimitivePaneRenderer {
       }
 
       ctx.beginPath();
-      ctx.moveTo(ext.x1, ext.y1);
-      ctx.lineTo(ext.x2, ext.y2);
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(to.x, to.y);
       ctx.stroke();
 
       if (isPreview) {

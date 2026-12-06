@@ -9,7 +9,7 @@ import type { ChartSession } from "../../chart-session/chartSessionTypes.js";
 import { validStrategyRunSettings, type StrategyRunSettings, type StrategyExecutionOverrides, type StrategyInitializationSettings } from "../../../shared/strategyRunSettings.js";
 import type { ContinuousObservation } from "../../market-data/manager/continuousStrategyDataManager.js";
 import { strategyDraftContentRevision } from "../chart-tester/chartStrategyTesterDrafts.js";
-import { backendContinuousReferences, type ContinuousRunReference } from "./continuousRunReference.js";
+import { backendContinuousReferences, discardRefusedContinuousReference, isPendingContinuousReference, type ContinuousRunReference } from "./continuousRunReference.js";
 import { useStrategyDataManager } from "../../market-data/useStrategyDataManager.js";
 import type { ContinuousAction, ContinuousCapabilities, ContinuousCreate, ContinuousCreation, ContinuousMode } from "./continuousTypes.js";
 import type { SeriesWindowView } from "../../market-data/window/seriesWindowView.js";
@@ -18,6 +18,7 @@ import ContinuousParameterEditor from "./ContinuousParameterEditor.js";
 import ContinuousAutoRepairSetting from "./ContinuousAutoRepairSetting.js";
 import ContinuousRepairPanel from "./ContinuousRepairPanel.js";
 import ContinuousAccountView from "./ContinuousAccountView.js";
+import { forwardRunNotice } from "./forwardRunNotice.js";
 import { forwardBarOpenMs, forwardIntervalMs, MINUTE_MS } from "./forwardInterval.js";
 import { forwardSupport, pineForwardInputs } from "./forwardPine.js";
 import { readContinuousAccountRows } from "./continuousAccountRows.js";
@@ -175,12 +176,26 @@ export default function ContinuousStrategyPanel(props: ContinuousStrategyPanelPr
     }
     catch { setStorageFailed(true); throw new Error(t("continuous.storage")); }
   }
+  async function showCreationFailure(operation: "create" | "recover", pending: ContinuousRunReference | undefined, failure: unknown) {
+    try {
+      if (references && pending && await discardRefusedContinuousReference(references, scope, pending, operation, failure)) {
+        const { requestKey } = pending;
+        setReference((current) => isPendingContinuousReference(current, requestKey) ? null : current);
+        setSavedRuns((current) => current.filter((item) => !isPendingContinuousReference(item, requestKey)));
+      }
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } catch {
+      setStorageFailed(true);
+      setError(t("continuous.storage"));
+    }
+  }
   const matchingPending = savedRuns.find((item) => !item.runId && item.inputRevision === inputRevision);
   const changedInputs = !!reference?.runId && reference.inputRevision !== inputRevision;
   async function initialize() {
     if (submitting.current || busy || storageFailed || !manager || !caps?.execution_enabled || !languageReady || !qualified) return;
     submitting.current = true;
     setBusy(true); setError(null);
+    let submitted: ContinuousRunReference | undefined;
     try {
       // A history start is the open of the bar it falls in, on the run's grid.
       const start = forwardBarOpenMs(props.session.interval, Date.parse(from + ":00Z")) ?? Number.NaN;
@@ -188,7 +203,8 @@ export default function ContinuousStrategyPanel(props: ContinuousStrategyPanelPr
         || Number(balance) <= 0 || Number(percent) <= 0 || Number(percent) > 100 || Number(fee) < 0 || Number(slippage) < 0
         || !validForwardLeverage(accountLeverage)
         || (props.mode === "HISTORY_LIVE" && (!Number.isSafeInteger(start) || start < 0 || start >= Date.now()))) throw new Error(t("continuous.invalid"));
-      const next: ContinuousRunReference = reference && !reference.runId ? reference : matchingPending ?? { schema: 1, requestKey: "chart/" + crypto.randomUUID(), runId: null, inputRevision, createdAtMs: Date.now(),
+      const existingPending = reference && !reference.runId ? reference : matchingPending;
+      const next: ContinuousRunReference = existingPending ?? { schema: 1, requestKey: "chart/" + crypto.randomUUID(), runId: null, inputRevision, createdAtMs: Date.now(),
         settings: { from, balance, percent, fee, slippage, output, ...(executionModel === "PRACTICE" ? { leverage: accountLeverage } : {}) } };
       if (next.inputRevision !== inputRevision) throw new Error(t("continuous.pending"));
       await props.saveDraft?.();
@@ -205,6 +221,8 @@ export default function ContinuousStrategyPanel(props: ContinuousStrategyPanelPr
           throw new Error(t("continuous.storage"));
         }
       } else await save(next);
+      // A refused retry does not rule out a reservation by an earlier attempt.
+      if (!existingPending) submitted = next;
       const result = await manager.create(next.requestKey, { mode: props.mode,
         series: { exchange: props.session.exchange, market_type: props.session.marketType, symbol: props.session.symbol, interval: props.session.interval,
           identity: { provider_id: identity.providerId, venue: identity.venue, asset_class: identity.assetClass,
@@ -220,7 +238,7 @@ export default function ContinuousStrategyPanel(props: ContinuousStrategyPanelPr
         ...(props.mode === "HISTORY_LIVE" ? { from_ms: start } : {}),
       });
       await save({ ...next, runId: result.creation.run_id }); setCreation(result.creation); setState(empty);
-    } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
+    } catch (failure) { await showCreationFailure("create", submitted, failure); }
     finally { submitting.current = false; setBusy(false); }
   }
   async function recover() {
@@ -229,7 +247,7 @@ export default function ContinuousStrategyPanel(props: ContinuousStrategyPanelPr
     try {
       const result = await manager.request(reference.requestKey);
       setCreation(result.creation); await save({ ...reference, runId: result.creation.run_id }); setAttempt((value) => value + 1);
-    } catch (failure) { setError(String(failure)); }
+    } catch (failure) { await showCreationFailure("recover", reference, failure); }
     finally { setBusy(false); }
   }
   async function control(action: ContinuousAction) {
@@ -279,6 +297,7 @@ export default function ContinuousStrategyPanel(props: ContinuousStrategyPanelPr
   }
   const phase = view?.run.phase ?? observed?.phase;
   const failure = object(view?.run.error ?? observed?.error);
+  const notice = forwardRunNotice({ phase, error: failure });
   return <div className="continuous-strategy" data-continuous-strategy>
     <p>{t("continuous.hint")}</p><p>{t("continuous.scopeHint")}</p><p>{t("continuous.support")}</p>
     {savedRuns.length > 0 && <label>{t("continuous.savedRuns")}<select disabled={busy || storageFailed} value={reference?.requestKey ?? ""} onChange={(event) => {
@@ -331,7 +350,8 @@ export default function ContinuousStrategyPanel(props: ContinuousStrategyPanelPr
     </div>}
     {error && <p role="alert">{error}</p>}
     {state.error && <p role="alert">{state.error.message}</p>}
-    {typeof failure.message === "string" && <p role="alert">{failure.message}</p>}
+    {notice ? <p role="status" data-forward-run-notice>{notice}</p>
+      : typeof failure.message === "string" && <p role="alert">{failure.message}</p>}
     {reference?.runId && <p role="status">{t(connectionMessages[state.connection])} · {t("continuous.phase", { phase: phase ?? "…" })}</p>}
     {reference?.runId && !state.initialReady && <p role="status">{t("continuous.initializing")}</p>}
     {(view?.stale || phase === "REPAIR_REQUIRED") && <p role="alert">{t("continuous.stale")}</p>}

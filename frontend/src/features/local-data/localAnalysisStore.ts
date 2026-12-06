@@ -11,7 +11,8 @@ import {
 } from "./localAnalysisTypes.js";
 
 const STORAGE_SCHEMA_VERSION = 1;
-const MAX_EVENTS = 5_000;
+export const MAX_LOCAL_ANALYSIS_EVENTS = 5_000;
+const MAX_EVENTS = MAX_LOCAL_ANALYSIS_EVENTS;
 const MAX_LABEL_LENGTH = 160;
 const MAX_NOTE_LENGTH = 8_000;
 const COLOR_PATTERN = /^#[0-9a-f]{6}$/i;

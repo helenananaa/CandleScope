@@ -114,11 +114,16 @@ async def test_forming_chart_replay_uses_captured_clock_across_retry_and_process
 
     def query(symbol, interval, **kwargs):
         calls.append((symbol, interval, kwargs))
+        if "start_ms" not in kwargs:
+            prior = [bar for bar in remote if bar.time * 1000 <= kwargs["end_ms"]]
+            return SimpleNamespace(bars=prior[-kwargs["limit"]:], missing_ranges=[])
         # Over-return deliberately, like a stale local cache: the host must
         # still enforce the captured boundary before the engine receives rows.
         return SimpleNamespace(bars=remote, missing_ranges=[])
 
-    runtime.pine_data_manager = lambda: SimpleNamespace(query=query)
+    runtime.pine_data_manager = lambda: SimpleNamespace(
+        query=query, query_row_limit=10_000, series_calendar=lambda *_a, **_kw: None,
+    )
     app = FastAPI()
     app.include_router(indicators.router)
     app.state.replay_service = service
@@ -152,8 +157,14 @@ plot(request.currency_rate("USD", "EUR"), title="fx")
             first = await compute()
             values = [line["data"][-1]["value"] for line in first["lines"]]
             assert values == [boundary, 2, 11, .8]
-            assert calls[-1][0:2] == ("ETH-USDT", "1m")
-            assert calls[-1][2] == {"end_ms": boundary, "limit": 100001, "exchange": "okx", "market_type": "usdm", "auto_backfill": False}
+            chart_start = start - (window - 1) * 300_000
+            requested_start = chart_start - 60_000 if window == 1 else chart_start
+            market = {"exchange": "okx", "market_type": "usdm", "auto_backfill": False}
+            assert calls == [
+                ("ETH-USDT", "1m", {"end_ms": chart_start - 1, "limit": 1, **market}),
+                ("ETH-USDT", "1m", {"start_ms": requested_start, "end_ms": boundary,
+                    "limit": (boundary - requested_start) // 60_000 + 1, **market}),
+            ]
             remote.append(replace(remote[-1], time=remote[-1].time + 60, close=999))
             rates["pairs"][0]["rates"].append({"effectiveTime": start + 300_000, "rate": 1.5})
             assert await compute() == first

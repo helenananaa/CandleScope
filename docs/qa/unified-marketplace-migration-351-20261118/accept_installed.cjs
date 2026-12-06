@@ -130,14 +130,18 @@ async function main() {
           action: "select-appearance", kind: "theme", id,
           revision: (await request(unified)).revision,
         } }),
+        // A theme's "bg-primary" colour is the --surface-0 design token since the design refactor
+        // (extensions/state.ts); the predecessor application still names it --bg-primary.
         color: async color => {
-          await page.waitForFunction(expected =>
-            getComputedStyle(document.documentElement).getPropertyValue("--bg-primary").trim() === expected,
+          await page.waitForFunction(expected => ["--surface-0", "--bg-primary"]
+            .some(name => getComputedStyle(document.documentElement).getPropertyValue(name).trim() === expected),
           color, { timeout: 30000 });
-          return page.evaluate(() => ({
+          return page.evaluate(expected => ({
             theme: document.documentElement.dataset.extensionTheme ?? null,
-            background: getComputedStyle(document.documentElement).getPropertyValue("--bg-primary").trim(),
-          }));
+            background: ["--surface-0", "--bg-primary"]
+              .map(name => getComputedStyle(document.documentElement).getPropertyValue(name).trim())
+              .find(value => value === expected) ?? null,
+          }), color);
         },
       };
       control.openMarket = async () => {

@@ -32,6 +32,8 @@ export function ResearchDataDrawer(props: {
   onProjectRestored?(manifest: LocalDatasetManifest): void;
   onImport?(input: ResearchImportSubmitInput): Promise<unknown>;
   onMarketTradesImported?(dataset: LocalDatasetManifest): Promise<void>;
+  /** After a batch Parquet import; the default refreshes the library. */
+  onBatchImported?(): Promise<unknown>;
   onClose(): void;
 }) {
   if (!props.open) return null;
@@ -56,6 +58,7 @@ function ResearchDataDrawerBody({
   onProjectRestored,
   onImport,
   onMarketTradesImported,
+  onBatchImported,
   onClose,
 }: {
   open: boolean;
@@ -78,6 +81,8 @@ function ResearchDataDrawerBody({
   onProjectRestored?(manifest: LocalDatasetManifest): void;
   onImport?(input: ResearchImportSubmitInput): Promise<unknown>;
   onMarketTradesImported?(dataset: LocalDatasetManifest): Promise<void>;
+  /** After a batch Parquet import; the default refreshes the library. */
+  onBatchImported?(): Promise<unknown>;
   onClose(): void;
 }) {
   const kinds: ResearchSourceKind[] = availableKinds ?? ["CURRENT_CHART", "IMPORTED_DATASET", "COMPLETED_RUN"];
@@ -124,12 +129,13 @@ function ResearchDataDrawerBody({
           onImport={onImport ?? library.handleImport}
           {...(onMarketTradesImported ? { onMarketTradesImported } : {})}
           onCancelImport={library.cancelImport}
+          onBatchImported={onBatchImported ?? (() => library.refresh())}
           management={(
             <ResearchDatasetManagement
               manifest={library.selected}
               settings={settings}
               events={events}
-              onChanged={library.refresh}
+              onChanged={async (preferredId) => { await library.refresh(preferredId); }}
               {...(onRevisionActivated === undefined ? {} : { onRevisionActivated })}
               onSettingsImported={onSettingsImported ?? (() => undefined)}
               {...(onProjectRestored === undefined ? {} : { onProjectRestored })}

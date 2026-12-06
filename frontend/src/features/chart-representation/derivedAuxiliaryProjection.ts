@@ -145,7 +145,7 @@ export function projectSourceTimedEntries(
  * Projects indicator pane descriptors without changing their structural
  * definitions. Lines and background colors fan out to every exact display
  * target; markers and volume samples attach only to the final target emitted
- * by a source bar. Fill and horizontal-line definitions are preserved.
+ * by a source bar. Fill colors fan out like the plots they connect.
  */
 export function projectPaneDescriptorsToDisplay<TPane>(
   panes: readonly TPane[],
@@ -187,9 +187,14 @@ export function projectPaneDescriptorsToDisplay(
 
     for (const field of ["fills", "hlines", "signals"]) {
       const items: unknown[] = Array.isArray(pane[field]) ? pane[field] : [];
-      if (items.some(item => isRecord(item) && item.inputAxis === "display-ordinal")) {
-        projected[field] = items.map(item => isRecord(item) && item.inputAxis === "display-ordinal"
-          ? projectGroups([item], index, "all", ["data"])[0] : item);
+      if (items.some(item => isRecord(item)
+        && (item.inputAxis === "display-ordinal" || (field === "fills" && Array.isArray(item.colorData))))) {
+        projected[field] = items.map(item => {
+          if (!isRecord(item)) return item;
+          const timedFields = item.inputAxis === "display-ordinal" ? ["data"] : [];
+          if (field === "fills" && Array.isArray(item.colorData)) timedFields.push("colorData");
+          return timedFields.length ? projectGroups([item], index, "all", timedFields)[0] : item;
+        });
       }
     }
     return projected;

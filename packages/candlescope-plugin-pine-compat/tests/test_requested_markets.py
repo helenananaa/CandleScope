@@ -6,6 +6,7 @@ import pytest
 from candlescope_plugin_sdk import AnalyzeRequest, Bar, ExecuteBatchRequest, MarketContext
 from candlescope_plugin_pine_compat import PineCompatRuntimePlugin
 from app.indicator.pine_host_inputs import requested_data
+from tests.test_pine_host_inputs import _LocalCandles, _provider
 
 
 @pytest.mark.parametrize("source,contexts,exchange", [
@@ -23,7 +24,7 @@ def test_resolved_request_reaches_real_engine_without_market_substitution(source
     def query(*args, **kwargs):
         calls.append((args, kwargs))
         return SimpleNamespace(bars=[replace(bar, open=20, high=20, low=20, close=20) for bar in bars], missing_ranges=[])
-    data = requested_data(request, analysis.meta["hostRequirements"], SimpleNamespace(query=query))
+    data = requested_data(request, analysis.meta["hostRequirements"], _provider(query))
     assert "pineRequestError" not in data, data
     result = plugin.execute_batch(replace(request, options={**request.options, **data}))
     assert result.ok, result.diagnostics
@@ -68,8 +69,7 @@ def test_confirmed_intrabar_feed_survives_repeated_forming_updates_and_chart_con
     def compute(request, boundary):
         boundary += 300000
         request = replace(request, options={**request.options, "pineExecutionTimeMs": boundary, "pineRevealedBoundaryMs": boundary})
-        data = requested_data(request, analysis.meta["hostRequirements"], SimpleNamespace(
-            query=lambda *args, **kwargs: SimpleNamespace(bars=remote, missing_ranges=[])))
+        data = requested_data(request, analysis.meta["hostRequirements"], _LocalCandles(remote))
         result = plugin.execute_batch(replace(request, options={**request.options, **data}))
         assert result.ok, result.diagnostics
         return result

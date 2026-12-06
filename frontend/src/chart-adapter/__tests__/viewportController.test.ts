@@ -5,6 +5,7 @@ import {
   isFewBarFit,
   isFewBarFitSpacing,
   logicalRangeForLatestBarPosition,
+  resolveContentLogicalRange,
   ViewportController,
 } from "../viewportController.js";
 import {
@@ -519,4 +520,24 @@ test("refitContent fits the market rows and never waits behind a user gesture", 
   assert.equal(controller.refitContent(), false);
   mustBeDefined(unlock)();
   assert.equal(calls.length, 1);
+});
+
+test("content fit, latest visibility and return use the shared axis, not candle offsets", () => {
+  const { chart, timeScale, calls } = createChart();
+  const sharedTimes = [5, 10, 12, 17, 20, 30, 40];
+  Object.assign(timeScale, {
+    timeToIndex: (time: number) => sharedTimes.indexOf(time),
+  });
+  const rows = [{ time: 10 }, { time: 20 }];
+  const controller = new ViewportController({
+    chartProvider: () => chart,
+    contentLogicalRangeProvider: () => resolveContentLogicalRange(chart.timeScale(), rows),
+  });
+  timeScale.range = { from: -8, to: 1 };
+  assert.equal(controller.isScrolledAwayFromLatest(), true);
+  controller.fitOnce("shared");
+  assert.deepEqual(calls.at(-1), ["setVisibleLogicalRange", { from: 1, to: 9 }]);
+  controller.followLatest(undefined);
+  assert.equal((timeScale.range.from + timeScale.range.to) / 2, 4);
+  assert.equal(controller.isScrolledAwayFromLatest(), false);
 });

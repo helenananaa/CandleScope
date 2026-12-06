@@ -83,3 +83,14 @@ test("failed workflow startup leaves both transports off and changes remain seri
   assert.equal(results.at(-1).mode, "off");
   await assert.rejects(host.setMode("read", "yes"), /INVALID_CONTROL_MODE/);
 });
+
+test("every workflow grant checks the one capture guard the renderer reports to", async (t) => {
+  const { host, workflow } = await fixture(t);
+  const captureGuard = workflow.captureGuard;
+  captureGuard.report("main-window", true);
+  for (const mode of ["read", "control"]) {
+    await host.setMode(mode, true);
+    assert.equal(workflow.service.captureGuard, captureGuard);
+    await assert.rejects(workflow.service.call("chart.capture", { windowId: "main-window" }), { code: "CAPTURE_BLOCKED_SETTINGS" });
+  }
+});

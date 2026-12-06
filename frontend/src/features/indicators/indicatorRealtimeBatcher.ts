@@ -154,8 +154,16 @@ export function createIndicatorRealtimeValueBatcher({
     frameHandle = null;
   };
 
+  /** Drops queued values of bars that a result which arrived later covers. */
+  const discard = (indicatorId: string, start: number, end: number): void => {
+    for (const [key, { update }] of pending) {
+      if (update.indicatorId === indicatorId && update.barTime >= start && update.barTime <= end) pending.delete(key);
+    }
+  };
+
   return {
     clear,
+    discard,
     enqueue,
     flushNow: flush,
   };

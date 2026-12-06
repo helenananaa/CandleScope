@@ -68,7 +68,7 @@ class SpotCashAccount(ContractAccount):
             raise MarketDatasetError("Invalid spot cash checkpoint", code="DATA_QUALITY_FAILED")
 
 
-def reserved_spot_order_reason(account, intent, pending, reference, fee_bps):
+def reserved_spot_order_reason(account, intent, pending, reference, fee_bps, day=None):
     """OCO siblings reserve their maximum, independent orders reserve their sum.
 
     Reservations derive from the authoritative active orders, so cancellation,
@@ -79,24 +79,38 @@ def reserved_spot_order_reason(account, intent, pending, reference, fee_bps):
         return None
     if reference is None or not reference.is_finite() or reference <= 0:
         return "SPOT_REFERENCE_PRICE_UNAVAILABLE"
-    groups = {}
-    values = [(order.side, order.type, order.qty, order.limit_price, order.stop_price, order.oco_group)
+    groups, incoming, plain_sells = {}, {}, {}
+    values = [(order.side, order.type, order.qty, order.limit_price, order.stop_price, order.oco_group, order.order_id,
+               order.reduce_only)
               for order in pending if order.status in {"OPEN", "PARTIAL"}]
     values.append((intent["side"], intent["type"], Decimal(str(intent["qty"])),
-                   intent.get("limit_price"), intent.get("stop_price"), intent.get("oco_group")))
-    for index, (side, kind, qty, limit, stop, oco) in enumerate(values):
+                   intent.get("limit_price"), intent.get("stop_price"), intent.get("oco_group"), None,
+                   bool(intent.get("reduce_only"))))
+    for index, (side, kind, qty, limit, stop, oco, order_id, reduce_only) in enumerate(values):
         price = Decimal(str(limit)) if kind in {"LIMIT", "STOP_LIMIT"} and limit is not None else reference
         if kind == "STOP" and stop is not None:
             price = max(price, Decimal(str(stop)))
-        reserve = qty * price * (1 + fee_bps / Decimal("10000")) if side == "BUY" else qty
+        if side != "BUY":
+            reserve = qty
+        elif hasattr(account, "order_fee_estimate"):  # A-share commission minimum and stamp duty (ADR-DATA-002 D2h)
+            # A partly filled order reserves only the commission it still owes.
+            reserve = qty * price + account.order_fee_estimate(side=side, price=price, qty=qty, commission_bps=fee_bps,
+                                                               day=day, order_id=order_id)
+        else:
+            reserve = qty * price * (1 + fee_bps / Decimal("10000"))
         key = (side, str(oco)) if oco else (side, index)
         groups[key] = max(groups.get(key, ZERO), reserve)
+        if not reduce_only:
+            quantities = incoming if side == "BUY" else plain_sells
+            quantities[key] = max(quantities.get(key, ZERO), qty)
     cash = sum((value for (side, _), value in groups.items() if side == "BUY"), ZERO)
-    base = sum((value for (side, _), value in groups.items() if side == "SELL"), ZERO)
     if cash > account.quote_balance:
         return "SPOT_INSUFFICIENT_CASH"
-    if base > account.position_qty:
-        return "SPOT_INSUFFICIENT_BASE"
+    if intent["side"] == "SELL":
+        base = sum((value for (side, _), value in groups.items() if side == "SELL"), ZERO)
+        if (sum(plain_sells.values(), ZERO) > account.position_qty
+                or base > account.position_qty + sum(incoming.values(), ZERO)):
+            return "SPOT_INSUFFICIENT_BASE"
     return None
 
 

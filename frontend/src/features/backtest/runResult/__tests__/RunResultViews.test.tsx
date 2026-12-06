@@ -50,6 +50,18 @@ test("the trade list renders one row per round trip with the family's own costs"
   assert.match(native, /<span title="—">—<\/span>/, "native runs report no per-trade fees");
 });
 
+test("each trade shows when it was entered and left; daily bars show their date in every time zone", () => {
+  const base = fixture("host-bar-builtin");
+  const day = (date: string) => Date.parse(`${date}T23:59:59.999Z`);
+  const result = { ...base, interval: "1d", trades: base.trades.slice(0, 1).map((trade) => ({ ...trade,
+    entry_time_ms: day("2024-01-05"), exit_time_ms: day("2024-02-07") })) };
+  const html = renderToStaticMarkup(<RunResultTradeList result={result} locale="en-US" onLocateTrade={() => undefined} />);
+  assert.match(html, /<small>01\/05\/2024<\/small>/);
+  assert.match(html, /<small>02\/07\/2024<\/small>/);
+  const exact = renderToStaticMarkup(<RunResultTradeList result={{ ...result, fidelity: "AGG_TRADE_EXECUTION" }} locale="en-US" onLocateTrade={() => undefined} />);
+  assert.doesNotMatch(exact, /<small>\d\d\/\d\d\/\d{4}<\/small>/, "a fill matched on single trades keeps its time");
+});
+
 test("a run without trades explains why, naming rejections when there were any", () => {
   const base = fixture("host-bar-builtin");
   const empty = { ...base, trades: [], summary: { ...base.summary, trade_count: 0, winning_trades: 0 } };
@@ -58,4 +70,19 @@ test("a run without trades explains why, naming rejections when there were any",
   const rejected = renderToStaticMarkup(<RunResultTradeList locale="en-US" onLocateTrade={() => undefined}
     result={{ ...empty, rejections: [{ time_ms: null, bar_time_ms: null, side: "BUY", reason: "SPOT_INSUFFICIENT_CASH", order_id: null, explanation: null }] }} />);
   assert.ok(rejected.includes(t("chartTester.result.rejectedNoTrades")));
+});
+
+test("given the chart's precision, prices drop slippage digits and only net profit takes a sign colour", () => {
+  const base = fixture("host-bar-builtin");
+  const result = { ...base, trades: base.trades.slice(0, 1).map((trade) => ({ ...trade, entry_price: "9.230923", exit_price: "10.648935" })),
+    open_position: base.open_position && { ...base.open_position, avg_price: "11.271127" },
+    summary: { ...base.summary, net_profit: "14538.08", trade_count: 1 } };
+  const list = renderToStaticMarkup(<RunResultTradeList result={result} locale="en-US" pricePrecision={2} onLocateTrade={() => undefined} />);
+  assert.match(list, />9\.23<small>/);
+  assert.match(list, />10\.65<small>/);
+  const summary = renderToStaticMarkup(<RunResultSummary result={result} locale="en-US" pricePrecision={2} />);
+  assert.match(summary, /title="14538.08" class="positive">/);
+  assert.match(summary, /<strong title="1">1<\/strong>/);
+  assert.ok(summary.includes('title="@ 11.271127">@ 11.27<'));
+  assert.equal((summary.match(/class="positive"/g) ?? []).length, 1);
 });

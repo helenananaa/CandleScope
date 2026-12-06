@@ -110,6 +110,41 @@ fill(p1,p2,high,low,color.green,color.red)
     assert gradient["secondValues"] == [9, 9]
 
 
+def test_pine_fill_snapshot_omits_na_color_points():
+    source = "a=plot(high)\nb=plot(low)\nfill(a,b,bar_index == 0 ? color.red : na)\nfill(a,b,color(na))"
+    bars = tuple(replace(BARS[0], time=BARS[0].time + i * 60) for i in range(10_000))
+    result = PineCompatRuntimePlugin().execute_batch(replace(request(source), bars=bars))
+    assert result.ok, result.diagnostics
+    fills = serialize_plugin_runtime_result(result)["legacyFills"]
+    assert len(fills) == 1
+    assert [point["time"] for point in fills[0]["colorData"]] == [bars[0].time]
+
+
+def test_pine_fill_emits_a_color_update_when_a_bar_becomes_na():
+    source = "a=plot(high)\nb=plot(low)\nfill(a,b,close < open ? na : color.red)"
+    req = request(source, pineSessionId="fill-na")
+    hidden = replace(BARS[0], time=BARS[0].time + 60, close=9)
+    forming = replace(BARS[0], time=BARS[0].time + 120, is_closed=False)
+    req = replace(req, bars=BARS + (hidden, forming), output_stream="fill-na")
+    plugin = PineCompatRuntimePlugin()
+    first = plugin.execute_batch(req)
+    assert first.ok, first.diagnostics
+    changed = replace(req, bars=BARS + (hidden, replace(forming, close=9)))
+    result = plugin.execute_batch(replace(changed, output_base=first.output_revision))
+    assert result.ok, result.diagnostics
+    assert result.meta["outputUpdate"]["mode"] == "range"
+    clear, = result.output_patch.collections["fills"][0].splices
+    assert clear.append == ({"time": forming.time, "color": "transparent"},)
+    colors = serialize_plugin_runtime_result(result.patched(first.output))["legacyFills"][0]["colorData"]
+    assert colors == [
+        first.output.collections.fills[0]["colorData"][0],
+        {"time": forming.time, "color": "transparent"},
+    ]
+    snapshot = plugin.execute_batch(changed)
+    assert snapshot.ok, snapshot.diagnostics
+    assert snapshot.output.collections.fills[0]["colorData"] == colors[:1]
+
+
 def test_old_hosts_reject_the_native_scene_requirement_in_handshake():
     import pytest
     from candlescope_plugin_sdk import (

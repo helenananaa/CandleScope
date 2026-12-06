@@ -18,6 +18,7 @@ from app.trading_accounts.models import TradingAccountError
 from app.simulation.practice_account import (
     Cursor,
     PathChunk,
+    PracticeBuyingPower,
     PracticeMatcher,
     PracticeSettings,
     WorkingOrder,
@@ -71,6 +72,38 @@ def test_reversal_splits_fill_and_fee_into_two_trades():
     assert first.status == "closed" and first.realized_pnl == D("-10") and first.fees == D("0.1")
     assert second.direction == "short" and second.open_qty == D("2") and second.fees == D("0.2")
     assert second.status == "open"
+
+
+def test_short_remaining_basis_through_repeated_reductions_and_reversal():
+    fills = [
+        fill("f1", "sell", "4", "100", 1),
+        fill("f2", "buy", "1", "90", 2),
+        fill("f3", "sell", "3", "130", 3),
+        fill("f4", "buy", "2", "110", 4),
+        fill("f5", "sell", "2", "145", 5),
+        fill("f6", "buy", "8", "120", 6, fee="0.8"),
+    ]
+    open_trade, = build_trades("acc", fills[:-1])
+    assert open_trade.avg_entry_price == 125
+    assert open_trade.realized_pnl == 20
+    assert open_trade.unrealized_pnl(D(120)) == 30
+    closed, reversal = build_trades("acc", fills)
+    assert closed.avg_entry_price == 120
+    assert closed.realized_pnl == 50 and closed.net_pnl == D("49.4")
+    assert (reversal.id, reversal.direction, reversal.open_qty, reversal.avg_entry_price, reversal.fees) == (
+        "f6~r", "long", D(2), D(120), D("0.2"),
+    )
+
+
+def test_one_way_full_close_uses_cost_without_rounding_the_average():
+    fills = [
+        fill("f1", "buy", "1", "100", 1),
+        fill("f2", "buy", "2", "101", 2),
+        fill("f3", "sell", "3", "102", 3),
+    ]
+    open_trade, = build_trades("acc", fills[:-1])
+    closed, = build_trades("acc", fills)
+    assert open_trade.unrealized_pnl(D(102)) == closed.realized_pnl == 4
 
 
 # ── practice matcher ───────────────────────────────────────────
@@ -466,6 +499,253 @@ def test_v1_history_migration_preserves_bytes_and_marks_unknown_coverage(tmp_pat
         assert revisions[0]["fields"]["entryBasis"] == "surviving version"
     finally:
         reopened.close()
+
+
+@pytest.mark.parametrize("instrument", [
+    INSTRUMENT,
+    {**INSTRUMENT, "marketType": "spot"},
+    {"exchange": "twelvedata", "marketType": "stock", "symbol": "AAPL:NASDAQ"},
+], ids=["one-way", "spot", "stock"])
+def test_practice_close_after_partial_exit_and_add_rebuilds_pnl(service, instrument):
+    account = service.create_account({"kind": "practice", "name": "Basis", "settings": {
+        "positionMode": "ONE_WAY", "initialBalance": "1000", "takerFeeRate": "0.01", "slippageBps": "0",
+    }})["id"]
+
+    def execute(side, qty, price):
+        service.test_clock.now += 60_000
+        service.test_market.bar = bar(service.test_clock.now // 1000, price, price, price, price)
+        assert service.place_order(account, {
+            **instrument, "side": side, "type": "market", "qty": qty, "referencePrice": price,
+        })["order"]["status"] == "filled"
+
+    execute("buy", "2", "100")
+    execute("sell", "1", "110")
+    execute("buy", "2", "130")
+    before = service.account_summary(account)
+    assert D(before["positions"][0]["avgEntryPrice"]) == 120
+    assert D(before["unrealizedPnl"]) == 30
+    execute("sell", "3", "130")
+
+    reopened = TradingStore(service.store.path)
+    try:
+        restored = TradingAccountService(reopened, snapshot_dir=service.snapshot_dir, clock=service.test_clock)
+        after = restored.account_summary(account)
+        assert not after["positions"]
+        assert D(after["equity"]) == D(after["balance"]) == D(before["equity"]) - D("3.9") == D("1030.4")
+        trade, = restored.list_trades(account)["trades"]
+        assert D(trade["avgEntryPrice"]) == 115
+        assert D(trade["realizedPnl"]) == 40 and D(trade["fees"]) == D("9.6")
+        stats = restored.account_stats(account)
+        assert D(stats["realizedPnl"]) == 40 and D(stats["netPnl"]) == D("30.4")
+    finally:
+        reopened.close()
+
+
+def one_way_account(service, **settings):
+    return service.create_account({"kind": "practice", "name": "One-way", "settings": {
+        "positionMode": "ONE_WAY", "initialBalance": "1000", "leverage": "10",
+        "takerFeeRate": "0", "makerFeeRate": "0", "slippageBps": "0", **settings,
+    }})["id"]
+
+
+SPOT = {**INSTRUMENT, "marketType": "spot"}
+
+
+def practice_order(service, account, instrument, side, qty, **fields):
+    return service.place_order(account, {
+        **instrument, "side": side, "qty": str(qty), "type": "market", "referencePrice": "110", **fields,
+    })["order"]["id"]
+
+
+def practice_candle(service, instrument, o, h, low, c):
+    now = service.clock()
+    key = (instrument["exchange"], instrument["marketType"], instrument["symbol"])
+    return service.apply_market_bars(key, [bar(now // 60_000 * 60, o, h, low, c)], observed_ms=now)
+
+
+@pytest.mark.parametrize("first_qty,first_price,second_qty,second_price,fee,available", [
+    (6, "100", 6, "85", "0", "400"),
+    (5, "110", 5, "89.88", "0.001", "449.45"),
+], ids=["overspend", "first-fill-fee"])
+def test_one_way_resting_buys_share_cash(service, first_qty, first_price, second_qty, second_price, fee, available):
+    account = one_way_account(service, makerFeeRate=fee)
+    first = practice_order(service, account, SPOT, "buy", first_qty, referencePrice="115",
+                           type="limit", limitPrice=first_price)
+    second = practice_order(service, account, SPOT, "buy", second_qty, type="limit", limitPrice=second_price)
+    service.test_clock.now += 60_000
+    matched = practice_candle(service, SPOT, "115", "116", "84", "115")
+    assert service.store.order(first)["status"] == "filled"
+    assert service.store.order(second)["reason"] == "insufficient_balance"
+    assert matched == 1
+    summary = service.account_summary(account)
+    assert D(summary["available"]) == D(available)
+    assert D(summary["balance"]) >= 0
+
+
+def test_one_way_sell_frees_cash_for_a_later_buy_in_the_same_candle(service):
+    account = one_way_account(service, initialBalance="990")
+    buy = practice_order(service, account, SPOT, "buy", 10, type="limit", limitPrice="90")
+    practice_order(service, account, SPOT, "buy", 9)
+    sell = practice_order(service, account, SPOT, "sell", 9, type="limit", limitPrice="112")
+    assert D(service.account_summary(account)["available"]) == 0
+    service.test_clock.now += 60_000
+    assert practice_candle(service, SPOT, "110", "114", "88", "100") == 2
+    assert [row["order_id"] for row in service.store.fills(account)[-2:]] == [sell, buy]
+    assert D(service.account_summary(account)["available"]) == 108
+
+
+def test_one_way_resting_orders_share_funds_across_markets(service):
+    account = one_way_account(service)
+    eth = {**SPOT, "symbol": "ETHUSDT"}
+    btc_buy = practice_order(service, account, SPOT, "buy", 6, type="limit", limitPrice="100")
+    eth_buy = practice_order(service, account, eth, "buy", 6, type="limit", limitPrice="95")
+    service.test_clock.now += 60_000
+    practice_candle(service, SPOT, "110", "111", "98", "110")
+    practice_candle(service, eth, "110", "111", "93", "110")
+    assert service.store.order(btc_buy)["status"] == "filled"
+    assert service.store.order(eth_buy)["reason"] == "insufficient_balance"
+    assert D(service.account_summary(account)["available"]) == 400
+
+
+def test_one_way_resting_futures_shorts_share_leveraged_margin(service):
+    account = one_way_account(service, initialBalance="100")
+    first = practice_order(service, account, INSTRUMENT, "sell", 6, type="limit", limitPrice="115")
+    second = practice_order(service, account, INSTRUMENT, "sell", 6, type="limit", limitPrice="116")
+    service.test_clock.now += 60_000
+    practice_candle(service, INSTRUMENT, "110", "117", "109", "115")
+    assert service.store.order(first)["status"] == "filled"
+    assert service.store.order(second)["reason"] == "insufficient_balance"
+    assert D(service.account_summary(account)["usedMargin"]) == 69
+
+
+def test_one_way_resting_reduction_fills_even_when_out_of_margin(service):
+    account = one_way_account(service, initialBalance="110")
+    practice_order(service, account, INSTRUMENT, "sell", 10)
+    assert D(service.account_summary(account)["available"]) == 0
+    cover = practice_order(service, account, INSTRUMENT, "buy", 10, type="stop", stopPrice="125")
+    service.test_clock.now += 60_000
+    assert practice_candle(service, INSTRUMENT, "110", "126", "109", "125") == 1
+    assert service.store.order(cover)["status"] == "filled"
+    assert not service.account_summary(account)["positions"]
+
+
+@pytest.mark.parametrize("side,opposite,targets,candle", [
+    ("buy", "sell", ("130", "80", "140"), ("110", "142", "109", "135")),
+    ("sell", "buy", ("90", "150", "80"), ("110", "111", "78", "85")),
+], ids=["long-short-long", "short-long-short"])
+def test_one_way_market_reversals_retire_old_brackets(service, side, opposite, targets, candle):
+    account = one_way_account(service)
+
+    def enter(direction, qty, target):
+        parent = practice_order(service, account, INSTRUMENT, direction, qty, bracketTarget=target)
+        child, = [row for row in service.store.orders(account) if row["parent_id"] == parent]
+        return child["id"]
+
+    first = enter(side, 1, targets[0])
+    second = enter(opposite, 2, targets[1])
+    assert service.store.order(first)["reason"] == "position_closed"
+    third = enter(side, 2, targets[2])
+    assert service.store.order(second)["reason"] == "position_closed"
+    position, = service.account_summary(account)["positions"]
+    assert service.store.order(third)["protection_trade_id"] == position["id"]
+    service.test_clock.now += 60_000
+    assert practice_candle(service, INSTRUMENT, *candle) == 1
+    assert service.store.order(third)["status"] == "filled"
+
+
+@pytest.mark.parametrize("same_candle", [False, True], ids=["resting-reversal", "both-in-one-candle"])
+def test_one_way_resting_reversal_keeps_only_the_new_bracket(service, same_candle):
+    account = one_way_account(service)
+    long = practice_order(service, account, INSTRUMENT, "buy", 1, bracketTarget="130")
+    short = practice_order(service, account, INSTRUMENT, "sell", 2, type="stop", stopPrice="100", bracketTarget="85")
+    if same_candle:
+        new_long = practice_order(service, account, INSTRUMENT, "buy", 2,
+                                  type="stop", stopPrice="120", bracketTarget="140")
+        service.test_clock.now += 60_000
+        assert practice_candle(service, INSTRUMENT, "110", "142", "95", "135") == 3
+    else:
+        service.test_clock.now += 60_000
+        assert practice_candle(service, INSTRUMENT, "110", "111", "95", "105") == 1
+        new_long = practice_order(service, account, INSTRUMENT, "buy", 2, bracketTarget="140")
+        service.test_clock.now += 60_000
+        assert practice_candle(service, INSTRUMENT, "105", "142", "104", "135") == 1
+    exits = {row["parent_id"]: row for row in service.store.orders(account) if row["parent_id"]}
+    assert exits[long]["reason"] == exits[short]["reason"] == "position_closed"
+    assert exits[new_long]["status"] == "filled"
+    newest = next(trade for trade in service.list_trades(account)["trades"]
+                  if trade["id"] == exits[new_long]["protection_trade_id"])
+    assert newest["avgExitPrice"] == "140"
+
+
+@pytest.mark.parametrize("link", ["trade-id", "legacy-parent", "unknown"])
+def test_saved_one_way_exits_cannot_close_a_later_trade_when_ownership_is_known(service, link):
+    account = one_way_account(service)
+    if link == "legacy-parent":
+        entry = practice_order(service, account, INSTRUMENT, "buy", 1, bracketTarget="130")
+        old_exit, = [row["id"] for row in service.store.orders(account) if row["parent_id"] == entry]
+    else:
+        practice_order(service, account, INSTRUMENT, "buy", 1)
+        old_exit = practice_order(service, account, INSTRUMENT, "sell", 1, type="limit",
+                                  limitPrice="130", reduceOnly=True)
+    practice_order(service, account, INSTRUMENT, "sell", 2)
+    practice_order(service, account, INSTRUMENT, "buy", 2)
+
+    with service.store.transaction() as conn:
+        fields = {"status": "working", "reason": None, "cancelled_at_ms": None}
+        if link != "trade-id":
+            fields["protection_trade_id"] = None
+        service.store.update(conn, "orders", fields, "id = ?", (old_exit,))
+
+    reopened = TradingStore(service.store.path)
+    try:
+        restored = TradingAccountService(reopened, snapshot_dir=service.snapshot_dir, clock=service.test_clock)
+        service.test_clock.now += 60_000
+        matched = practice_candle(restored, INSTRUMENT, "110", "132", "109", "130")
+        if link == "unknown":
+            assert matched == 1 and reopened.order(old_exit)["status"] == "filled"
+        else:
+            assert matched == 0 and reopened.order(old_exit)["reason"] == "position_closed"
+            assert len(restored.account_summary(account)["positions"]) == 1
+    finally:
+        reopened.close()
+
+
+def test_saved_one_way_stop_follows_a_trade_that_an_old_late_fill_renamed(service):
+    account = one_way_account(service)
+    practice_order(service, account, INSTRUMENT, "buy", 1)
+    stop = practice_order(service, account, INSTRUMENT, "sell", 1, type="stop", stopPrice="95", reduceOnly=True)
+    with service.store.transaction() as conn:
+        conn.execute("UPDATE fills SET ts_ms = ts_ms + 1000")
+    late = practice_order(service, account, INSTRUMENT, "buy", 1)
+    with service.store.transaction() as conn:
+        conn.execute("UPDATE fills SET ts_ms = ts_ms - 2000 WHERE order_id = ?", (late,))
+    position, = service.account_summary(account)["positions"]
+    assert service.store.order(stop)["protection_trade_id"] != position["id"]
+
+    service.test_clock.now += 60_000
+    assert practice_candle(service, INSTRUMENT, "110", "111", "94", "96") == 1
+    assert service.store.order(stop)["status"] == "filled"
+
+
+def test_exit_of_a_late_entry_stays_in_the_history_of_its_trade(service):
+    account = one_way_account(service)
+    entry = practice_order(service, account, INSTRUMENT, "buy", 1, bracketStop="90")
+    position, = service.account_summary(account)["positions"]
+    with service.store.transaction() as conn:
+        conn.execute("UPDATE orders SET created_at_ms = created_at_ms - 60000 WHERE parent_id = ?", (entry,))
+    shown, = service.trade_detail(account, position["id"])["protectionOrders"]
+    assert (shown["kind"], shown["activeFromMs"]) == ("stopLoss", service.test_clock.now)
+
+
+def test_one_way_exit_of_a_late_entry_works_from_the_candle_that_filled_it():
+    book = PracticeBuyingPower(D("10000"), D(1), {}, {}, committed_ms=300_000, one_way=True)
+    entry = WorkingOrder(id="entry", side="buy", type="limit", qty=D(1), created_at_ms=0, limit_price=D(100),
+                         bracket_stop=D(90))
+    matcher = PracticeMatcher([entry], D(0), SETTINGS, buying_power=book,
+                              new_fill_id=lambda: "fill", new_order_id=lambda: "exit")
+    assert matcher.execute(entry, D(100), 60_000, liquidity="maker")
+    assert matcher.result.fills[0].ts_ms == 300_000
+    assert matcher.result.created[0].created_at_ms == 60_000
 
 
 def test_practice_flow_market_entry_bracket_and_candle_replay(service):

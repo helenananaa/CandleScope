@@ -240,6 +240,8 @@ def _clone_kernel(kernel: Any, *, _bar_sensitivity=False, **overrides: object) -
         price_tick=kernel.price_tick,
         qty_step=kernel.qty_step,
         min_notional=kernel.min_notional,
+        market_rules=kernel.market_rules,
+        market_board=kernel.market_board,
         gap_policy=kernel.gap_policy,
         fill_policy=kernel.fill_policy,
         bar_path_scenario=kernel.bar_path_scenario,
@@ -344,6 +346,8 @@ def _run_bar_scenarios(replays, events, by_sequence):
                 if prices is None:
                     prices = _SharedBarPrices(market_event)
                 replay._match(market_event, _prices=prices)
+                if not account_v2:
+                    replay.account.mark = close
             replay._decision_count += 1
             if intents:
                 replay._enqueue_many(intents, current_sequence=market_event.sequence)

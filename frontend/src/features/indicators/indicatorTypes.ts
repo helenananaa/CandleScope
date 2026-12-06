@@ -210,6 +210,7 @@ export interface IndicatorFill {
   plot1_id?: string;
   plot2_id?: string;
   color?: string;
+  colorData?: IndicatorColorPoint[];
   title?: string;
   type?: "betweenSeries" | string;
   seriesIds?: string[];

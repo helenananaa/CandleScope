@@ -12,7 +12,7 @@ from app.trading_accounts.models import TradingAccountError
 from app.trading_accounts.practice_runtime import DataManagerMarket
 from app.trading_accounts.service import TradingAccountService
 from app.trading_accounts.store import TradingStore
-from tests.test_trading_accounts import T0, Clock, FakeMarket
+from tests.test_trading_accounts import T0, Clock, FakeMarket, one_way_account, practice_candle, practice_order
 
 GATE = {"exchange": "gate", "marketType": "swap.linear", "symbol": "BTC/USDT:USDT"}
 OKX_INVERSE = {"exchange": "okx", "marketType": "futures", "symbol": "BTC-USD-SWAP"}
@@ -249,6 +249,19 @@ def test_futures_hold_a_fixed_margin_per_contract_and_profit_by_the_multiplier(f
     trade = service.list_trades(account)["trades"][0]
     assert D(trade["realizedPnl"]) == D("4000")
     assert D(service.account_summary(account)["usedMargin"]) == 0
+
+
+def test_one_way_resting_contracts_share_fixed_margin(futures):
+    service, market, _ = futures
+    market.rows[("acme", "futures", "ESZ6")]["marginPerContract"] = "12000"
+    account = one_way_account(service, initialBalance="20000")
+    first = practice_order(service, account, ES, "buy", 50, type="limit", limitPrice="4900", referencePrice="5000")
+    second = practice_order(service, account, ES, "buy", 50, type="limit", limitPrice="4800", referencePrice="5000")
+    service.clock.now += 60_000
+    assert practice_candle(service, ES, "5000", "5010", "4790", "5000") == 1
+    assert service.store.order(first)["status"] == "filled"
+    assert service.store.order(second)["reason"] == "insufficient_balance"
+    assert D(service.account_summary(account)["usedMargin"]) == 12000
 
 
 def test_futures_without_a_published_margin_take_the_users_figure(futures):

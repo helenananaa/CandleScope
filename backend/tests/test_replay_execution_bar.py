@@ -12,6 +12,7 @@ from app.replay.broker.models import (
     OrderSide,
     OrderStatus,
     OrderType,
+    TOUCH_OR_TAPE_EXECUTION_MODE,
     WarningCode,
 )
 from app.replay.errors import ReplayDomainError, ReplayErrorCode
@@ -69,42 +70,87 @@ def test_limit_touch_and_open_gap_use_distinct_fee_roles_but_never_improve_price
     assert gap_fill.liquidity is LiquidityRole.TAKER
 
 
-def test_stop_and_take_profit_same_bar_choose_adverse_exit_and_warn() -> None:
-    broker = make_broker()
-    broker.place_order(request(client_order_id="entry"), command_id="cmd-entry")
-    broker.apply_bar(bar(0, 100))
+@pytest.mark.parametrize("execution_mode", ("paper_linear_v1", TOUCH_OR_TAPE_EXECUTION_MODE))
+@pytest.mark.parametrize(
+    ("side", "exit_side", "stop_price", "take_profit_price", "exit_bar", "fill_price"),
+    (
+        (OrderSide.BUY, OrderSide.SELL, "101", "104", bar(1, 102), "100.9"),
+        (OrderSide.SELL, OrderSide.BUY, "103", "100",
+         replace(bar(1, 101), low="99"), "103.1"),
+    ),
+    ids=("long", "short"),
+)
+def test_stop_and_take_profit_same_bar_choose_adverse_exit_and_warn(
+    execution_mode, side, exit_side, stop_price, take_profit_price, exit_bar, fill_price,
+) -> None:
+    broker = make_broker(execution_mode=execution_mode)
+    broker.place_order(request(client_order_id="entry", side=side), command_id="cmd-entry")
+    broker.apply_bar(bar(0, 101))
     stop = broker.place_order(
         request(
             client_order_id="stop",
-            side=OrderSide.SELL,
+            side=exit_side,
             order_type=OrderType.STOP_MARKET,
             quantity="1",
             reduce_only=True,
-            stop_price="101",
+            stop_price=stop_price,
         ),
         command_id="cmd-stop",
     )
     take_profit = broker.place_order(
         request(
             client_order_id="tp",
-            side=OrderSide.SELL,
+            side=exit_side,
             order_type=OrderType.TAKE_PROFIT_MARKET,
             quantity="1",
             reduce_only=True,
-            stop_price="104",
+            stop_price=take_profit_price,
         ),
         command_id="cmd-tp",
     )
 
-    result = broker.apply_bar(bar(1, 102))
+    result = broker.apply_bar(exit_bar)
     assert result.fills[0].order_id == stop.order_id
-    assert result.fills[0].price == "100.9"
+    assert result.fills[0].price == fill_price
     assert result.fills[0].reason is FillReason.STOP_TRIGGER
     assert broker.position.quantity == "0"
     assert broker.order(take_profit.order_id).status is OrderStatus.CANCELED
     assert WarningCode.AMBIGUOUS_INTRABAR_WORST_CASE in {
         warning.code for warning in result.warnings
     }
+
+
+@pytest.mark.parametrize(
+    ("entry_side", "exit_side", "trigger", "open_price", "high", "low", "close", "price"),
+    (
+        ("BUY", "SELL", "111", "101", "113", "100", "102", "110.9"),
+        ("BUY", "SELL", "111", "115", "117", "114", "116", "110.9"),
+        ("SELL", "BUY", "90", "101", "103", "88", "102", "90.1"),
+        ("SELL", "BUY", "90", "85", "87", "84", "86", "90.1"),
+    ),
+    ids=("long-touch", "long-gap", "short-touch", "short-gap"),
+)
+def test_bar_take_profit_fills_at_trigger_with_adverse_slippage(
+    entry_side, exit_side, trigger, open_price, high, low, close, price
+) -> None:
+    broker = make_broker(execution_mode=TOUCH_OR_TAPE_EXECUTION_MODE)
+    broker.place_order(request(client_order_id="entry", side=entry_side), command_id="entry")
+    broker.place_order(
+        request(
+            client_order_id="tp",
+            side=exit_side,
+            order_type=OrderType.TAKE_PROFIT_MARKET,
+            reduce_only=True,
+            stop_price=trigger,
+        ),
+        command_id="tp",
+    )
+
+    fill, = broker.apply_bar(
+        replace(bar(0, open_price), high=high, low=low, close=close)
+    ).fills
+    assert fill.reason is FillReason.TAKE_PROFIT_TRIGGER
+    assert fill.price == price
 
 
 def test_entry_then_adverse_exit_same_bar_is_explicitly_marked() -> None:

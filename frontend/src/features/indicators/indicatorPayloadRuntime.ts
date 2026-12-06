@@ -462,9 +462,8 @@ function itemIdentity(item: IndicatorAuxiliaryItem, index = 0): string {
   );
 }
 
-// Item fields that hold per-bar points keyed by time. Most kinds use `data`;
-// bgcolors keep their bars in `regions` (see splitUnifiedAnnotations).
-const TIMED_ITEM_FIELDS = ["data", "regions"] as const;
+// Fills and bgcolors store per-bar points in colorData and regions respectively.
+const TIMED_ITEM_FIELDS = ["data", "regions", "colorData"] as const;
 type TimedItemField = (typeof TIMED_ITEM_FIELDS)[number];
 type TimedItemFields = Partial<Record<TimedItemField, IndicatorAnnotationPoint[]>>;
 
@@ -610,6 +609,7 @@ function normalizeIndicatorFills(
         normalized.plot2_id = plot2Id;
       }
       if (color !== undefined) normalized.color = color;
+      if (fill.colorData !== undefined) normalized.colorData = fill.colorData;
       if (fill.pane !== undefined) normalized.pane = fill.pane;
       return normalized;
     }

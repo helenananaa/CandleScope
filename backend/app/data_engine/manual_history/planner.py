@@ -13,13 +13,14 @@ from app.core.config import (
     MANUAL_HISTORY_MAX_TARGETS,
     MANUAL_HISTORY_PLAN_TTL_SECONDS,
 )
+from app.data_engine.history.calendar import AlwaysOpenCalendar
+from app.data_engine.history.exchange_policy import ExchangeHistoryPolicyResolver
 from app.data_engine.interval_policy import (
-    compute_bucket_start_ms,
     intervals_equivalent,
     last_closed_bar_open_ms,
-    parse_interval_ms,
     parse_interval_spec,
 )
+from app.data_engine.manual_history.materializer import last_source_open_ms
 from app.data_engine.interval_resolution import (
     IntervalPurpose,
     IntervalResolutionError,
@@ -32,6 +33,7 @@ PLANNER_VERSION = "manual-history.planner.v1"
 DEFAULT_MEASURED_BYTES_PER_ROW = 232.711
 REST_PAGE_BARS = 1_000
 ARCHIVE_MIN_REST_PAGES = 3
+_BUCKET_CALENDAR = AlwaysOpenCalendar()
 
 
 class PlanErrorCode(str):
@@ -84,6 +86,7 @@ class ManualHistoryPlanner:
         self,
         *,
         resolver: IntervalResolver | None = None,
+        history_policy: ExchangeHistoryPolicyResolver | None = None,
         clock_ms: ClockFn | None = None,
         get_bounds: BoundsFn | None = None,
         disk_snapshot: DiskFn | None = None,
@@ -97,6 +100,7 @@ class ManualHistoryPlanner:
         normalize_symbol_fn: Callable[..., str] | None = None,
     ) -> None:
         self._resolver = resolver or IntervalResolver()
+        self._history_policy = history_policy
         self._clock_ms = clock_ms
         self._get_bounds = get_bounds
         self._disk_snapshot = disk_snapshot
@@ -168,20 +172,11 @@ class ManualHistoryPlanner:
                     if target.error:
                         blocking.append(target.error)
                         continue
-                    target_width = parse_interval_ms(target.canonical_interval) or 0
-                    source_width = parse_interval_ms(target.source_interval) or target_width
-                    source_end_open_ms = int(target.initial_end_open_ms)
-                    if (
-                        target.route_kind == "DERIVED"
-                        and target_width > source_width > 0
-                    ):
-                        source_end_open_ms += target_width - source_width
-                    source_last_closed = last_closed_bar_open_ms(
-                        captured_at_ms,
-                        target.source_interval,
+                    source_end_open_ms = last_source_open_ms(
+                        target.initial_end_open_ms,
+                        parse_interval_spec(target.canonical_interval),
+                        parse_interval_spec(target.source_interval),
                     )
-                    if source_last_closed is not None:
-                        source_end_open_ms = min(source_end_open_ms, source_last_closed)
                     demand_key = (
                         normalized_exchange,
                         normalized_market,
@@ -359,7 +354,6 @@ class ManualHistoryPlanner:
                 ),
             )
 
-        width_ms = parse_interval_ms(route.canonical_interval) or 0
         from app.data_engine.history.native_seconds import native_second_history_start
         history_start = native_second_history_start(exchange, route.source_interval, captured_at_ms)
         if route.kind is IntervalRouteKind.TRADE:
@@ -371,39 +365,33 @@ class ManualHistoryPlanner:
         if history_start is not None and requested_start_ms < history_start:
             requested_start_ms = history_start
             boundary_reason = "provider_retention"
-        spec = parse_interval_spec(route.canonical_interval)
-        if spec is not None:
-            aligned = spec.floor_ms(int(requested_start_ms))
-            if aligned < int(requested_start_ms):
-                aligned = spec.next_ms(aligned)
-        else:
-            aligned = compute_bucket_start_ms(
-                requested_start_ms,
-                width_ms or 1,
-                interval=route.canonical_interval,
+        if self._history_policy is not None:
+            key = self._history_policy.series_key(
+                exchange=exchange, market_type=market_type, symbol=symbol, variant=route.source_interval,
             )
-            if aligned < requested_start_ms and width_ms:
-                aligned += width_ms
+            availability = self._history_policy.resolve(key, now_ms=captured_at_ms).availability
+            bound = availability.data_start
+            if (
+                bound is not None and bound.confirmed and not bound.retryable
+                and bound.is_active(now_ms=captured_at_ms, revision=availability.revision or None)
+                and requested_start_ms < bound.value_ms
+            ):
+                requested_start_ms = bound.value_ms
+                boundary_reason = bound.reason.value
+        spec = route.spec
+        aligned = spec.floor_ms(requested_start_ms)
+        if aligned < requested_start_ms:
+            aligned = spec.next_ms(aligned)
         last_closed = last_closed_bar_open_ms(captured_at_ms, route.canonical_interval)
         error = None
         if last_closed is None or aligned > last_closed:
             error = PlanErrorCode.START_AFTER_LAST_CLOSED
-        source_width = parse_interval_ms(route.source_interval) or width_ms
         target_rows = None
         source_rows = None
-        if error is None and last_closed is not None and width_ms > 0:
-            target_rows = max(0, ((last_closed - aligned) // width_ms) + 1)
-            if source_width:
-                source_end = int(last_closed)
-                if route.kind is not IntervalRouteKind.NATIVE and width_ms > source_width:
-                    source_end += width_ms - source_width
-                source_last_closed = last_closed_bar_open_ms(
-                    captured_at_ms,
-                    route.source_interval,
-                )
-                if source_last_closed is not None:
-                    source_end = min(source_end, source_last_closed)
-                source_rows = max(0, ((source_end - aligned) // source_width) + 1)
+        if error is None:
+            source_end = last_source_open_ms(last_closed, spec, parse_interval_spec(route.source_interval))
+            target_rows = _BUCKET_CALENDAR.count_expected(aligned, last_closed, route.canonical_interval)
+            source_rows = _BUCKET_CALENDAR.count_expected(aligned, source_end, route.source_interval)
         strategy = "REST"
         if error is None and route.kind is not IntervalRouteKind.TRADE and self._archive_enabled and (source_rows or 0) >= REST_PAGE_BARS * ARCHIVE_MIN_REST_PAGES:
             strategy = "ARCHIVE_PREFERRED_WITH_REST_TAIL"
@@ -474,11 +462,7 @@ class ManualHistoryPlanner:
         row_sum = 0
         known = True
         for demand in source_demands:
-            source_width = parse_interval_ms(demand.source_interval)
-            if source_width is None or source_width <= 0:
-                known = False
-                continue
-            row_sum += max(0, ((demand.end_open_ms - demand.start_ms) // source_width) + 1)
+            row_sum += _BUCKET_CALENDAR.count_expected(demand.start_ms, demand.end_open_ms, demand.source_interval)
         for target in targets:
             if target.route_kind != "DERIVED":
                 continue

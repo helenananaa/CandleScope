@@ -338,7 +338,8 @@ function countOutputItems(
       const record = isIndicatorRecord(item) ? item : {};
       const dataPoints = Array.isArray(record.data) ? record.data.length : 0;
       const regionPoints = Array.isArray(record.regions) ? record.regions.length : 0;
-      return itemTotal + 1 + dataPoints + regionPoints;
+      const colorPoints = Array.isArray(record.colorData) ? record.colorData.length : 0;
+      return itemTotal + 1 + dataPoints + regionPoints + colorPoints;
     }, 0);
   }, 0);
 }
@@ -478,6 +479,10 @@ function trimNormalizedBefore(
   if (!Number.isFinite(cutoff)) return normalized;
   return {
     ...normalized,
+    fills: normalized.fills.map(fill => fill.colorData ? {
+      ...fill,
+      colorData: fill.colorData.filter(point => point.time >= cutoff),
+    } : fill),
     lines: (normalized.lines || []).map((line) => ({
       ...line,
       data: (line.data || []).filter((point) => Number(point?.time) >= cutoff),

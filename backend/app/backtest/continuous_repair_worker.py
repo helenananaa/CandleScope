@@ -259,4 +259,5 @@ class RepairWorker:
             # Cleanup failure keeps this owner reachable for a physical retry.
             await finish_cleanup(self.cleanup())
             if self.repairs.job is self: self.repairs.job = None
+            self.owner.runtime.slot_freed()
             self.owner.store.updates.notify(WAKE)

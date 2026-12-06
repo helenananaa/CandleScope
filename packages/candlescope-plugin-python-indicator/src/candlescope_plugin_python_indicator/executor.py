@@ -36,8 +36,12 @@ def execute(source, bars, values, *, timeout=10):
                 if os.name == "posix":
                     os.killpg(process.pid, signal.SIGKILL)
                 else:
-                    subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                    try:
+                        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=1)
+                    except (OSError, subprocess.TimeoutExpired):
+                        # The Windows Job may not have a slot for taskkill.
+                        pass
                     process.kill()
                 process.wait()
                 raise AuthorError("Python batch exceeded execution deadline") from exc

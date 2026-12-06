@@ -8,6 +8,7 @@ import stat
 import struct
 import tempfile
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -252,6 +253,7 @@ def verify_package(path: Path | str) -> VerifiedPackage:
         RuntimeError,
         NotImplementedError,
         zipfile.BadZipFile,
+        zlib.error,
         PlatformContractError,
         ManifestError,
     ) as exc:

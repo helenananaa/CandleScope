@@ -7,9 +7,12 @@ import type { ChartStrategyRunRequest } from "../backtest/chart-tester/chartStra
 import { RESEARCH_SOURCE_SCHEMA } from "../research-data/researchDataTypes.js";
 import type { ImportedDatasetSourceRefV1, ResearchSourceRefV1 } from "../research-data/researchDataTypes.js";
 import type { LocalDatasetManifest } from "../local-data/localDataTypes.js";
+import { aShareRulesApply, CN_A_SHARE_RULES_START_MS } from "../local-data/localTradingCalendars.js";
 
 
-type ImportedRangeSettings = Pick<ChartStrategyRunRequest["attachment"], "customRange" | "fidelityPreference">;
+// Saved strategies and external models pass no language: they are never Pine.
+type ImportedRangeSettings = Pick<ChartStrategyRunRequest["attachment"], "customRange" | "fidelityPreference">
+  & Partial<Pick<ChartStrategyRunRequest["attachment"], "language">>;
 
 export function importedResearchRange(manifest: LocalDatasetManifest, attachment: ImportedRangeSettings) {
   const precise = attachment.fidelityPreference === "PRECISE";
@@ -19,7 +22,12 @@ export function importedResearchRange(manifest: LocalDatasetManifest, attachment
   }
   const first = trades?.coverage_start_ms ?? manifest.first_open_ms;
   const end = trades?.coverage_end_ms_exclusive ?? manifest.last_open_ms + 1;
-  return { first, end, startMs: attachment.customRange?.startMs ?? first, endMs: attachment.customRange?.endMs ?? end };
+  // A-share runs default to the dates the market rules cover (an earlier custom start is refused by the
+  // backend); Pine strategies run without the rules and keep the whole history.
+  const defaultStart = aShareRulesApply(manifest.calendar_id, manifest.instrument?.quote_asset, manifest.symbol)
+    && attachment.language !== "pine"
+    ? Math.max(first, CN_A_SHARE_RULES_START_MS) : first;
+  return { first, end, startMs: attachment.customRange?.startMs ?? defaultStart, endMs: attachment.customRange?.endMs ?? end };
 }
 
 export function importedResearchRunSource(
@@ -44,6 +52,8 @@ export function importedResearchRunSource(
     startTimeMs,
     endTimeMs,
     marketTradeInput: manifest.market_trade_input !== undefined,
+    calendarId: manifest.calendar_id,
+    quoteAsset: manifest.instrument?.quote_asset,
     quality: qualitySummaryFromImportedManifest({
       rows: manifest.rows, excludedRangeCount: manifest.excluded_range_count, volumeAvailable: manifest.volume_available,
       calendarId: manifest.calendar_id,
