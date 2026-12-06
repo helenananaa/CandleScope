@@ -577,6 +577,37 @@ def _catalog_refresh_requests(
     return requests
 
 
+def retry_failed_catalogs(exchange: str) -> list[str]:
+    """Retry now the catalogs of ``exchange`` that failed, if it can load them.
+
+    For a key saved in Settings (ADR-DATA-002 D7a2): a catalog opened before
+    its key was there failed and waits out the failure backoff. Only adapters
+    that say their catalog can be loaded now (``discovery_ready``) are retried,
+    so a half-entered key pair or a query-only provider sends nothing.
+    Returns the market types retried.
+    """
+
+    try:
+        requests = _catalog_refresh_requests(exchange, "")
+    except KeyError:
+        return []
+    retried: list[str] = []
+    for exchange_id, market_type, adapter in requests:
+        ready = getattr(adapter, "discovery_ready", None)
+        if not callable(ready) or not ready():
+            continue
+        key = _market_cache_key(exchange_id, market_type)
+        state = _market_refresh_state.get(key)
+        if state is None or state.last_error is None:
+            # Never opened, or loaded: the next open fetches it as usual.
+            continue
+        state.retry_at_ms = None
+        _cancel_market_refresh_timer(key)
+        _launch_market_auto_refresh(adapter, market_type, source="credentials")
+        retried.append(market_type)
+    return retried
+
+
 async def cancel_exchange_metadata_refreshes() -> None:
     """Cancel timers and join every catalog task owned by this process."""
 

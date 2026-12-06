@@ -4,7 +4,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import DataSourcesSettingsPanel, { DataSourceSection } from "../DataSourcesSettingsPanel.js";
-import type { DataSourceField, DataSourceStatus } from "../dataSourcesApi.js";
+import { everyKeyInUse, type DataSourceField, type DataSourceStatus, type DataSourcesStatus } from "../dataSourcesApi.js";
 import { setLocale } from "../../../i18n/index.js";
 
 function source(field: Partial<DataSourceField>): DataSourceStatus {
@@ -77,4 +77,57 @@ test("outside the desktop app the panel says where to add keys", () => {
   setLocale("en");
   const html = renderToStaticMarkup(<DataSourcesSettingsPanel />);
   assert.match(html, /Add data source keys in the desktop app/);
+});
+
+function alpaca(keyId: Partial<DataSourceField>, secretKey: Partial<DataSourceField>): DataSourceStatus {
+  const empty = { saved: false, savedHint: null, savedAtMs: null, savedError: null,
+    environmentSet: false, active: null, activeHint: null } as const;
+  return {
+    id: "alpaca", name: "Alpaca", signupUrl: "https://alpaca.markets/data",
+    fields: [
+      { id: "keyId", environmentVariable: "INGESTION_ALPACA_API_KEY_ID", ...empty, ...keyId },
+      { id: "secretKey", environmentVariable: "INGESTION_ALPACA_API_SECRET_KEY", ...empty, ...secretKey },
+    ],
+  };
+}
+
+test("a source with two keys shows a named field for each and one test", () => {
+  const html = render(alpaca({}, {}));
+  assert.match(html, /alpaca\.markets/);
+  assert.match(html, /API key ID/);
+  assert.match(html, /Secret key/);
+  assert.match(html, /Paste your Alpaca API key ID/);
+  assert.match(html, /Paste your Alpaca secret key/);
+  assert.match(html, /INGESTION_ALPACA_API_KEY_ID/);
+  assert.match(html, /INGESTION_ALPACA_API_SECRET_KEY/);
+  assert.equal(html.match(/type="password"/g)?.length, 2);
+  assert.equal(html.match(/Test connection/g)?.length, 1);
+  assert.match(html, /No key/);
+  assert.match(html, /<button type="button" class="[^"]*" disabled="">Test connection/);
+});
+
+test("one of two keys in use: a key is still needed and testing waits", () => {
+  const html = render(alpaca({ saved: true, savedHint: "ABCD", savedAtMs: 1, active: "saved", activeHint: "ABCD" }, {}));
+  assert.match(html, /Key needed/);
+  assert.match(html, /••••ABCD/);
+  assert.match(html, /<button type="button" class="[^"]*" disabled="">Test connection/);
+});
+
+test("both keys in use, one saved and one from the environment", () => {
+  const html = render(alpaca(
+    { saved: true, savedHint: "ABCD", savedAtMs: 1, active: "saved", activeHint: "ABCD" },
+    { environmentSet: true, active: "environment", activeHint: "ENVK" },
+  ));
+  assert.match(html, /Using saved and environment keys/);
+  assert.doesNotMatch(html, /<button type="button" class="[^"]*" disabled="">Test connection/);
+});
+
+test("a saved key is tested only once every key of its source is in use", () => {
+  const status = (value: DataSourceStatus): DataSourcesStatus => ({
+    schemaVersion: 1, vaultAvailable: true, error: null, loaded: true, changing: false,
+    deletionPending: false, sources: [value], pluginSources: [],
+  });
+  assert.equal(everyKeyInUse(status(alpaca({ active: "saved" }, {})), "alpaca"), false);
+  assert.equal(everyKeyInUse(status(alpaca({ active: "saved" }, { active: "environment" })), "alpaca"), true);
+  assert.equal(everyKeyInUse(status(source({ active: "saved" })), "alpaca"), false);
 });
