@@ -151,6 +151,10 @@ def test_host_matching_without_session_windows_keeps_the_grid_clock_for_requeste
     windowed = _native_wire(runtime, chart, contexts=[hourly], identity=WINDOWS, **HOST)
     assert "bar_boundaries" not in windowed
     assert windowed["execution_times"] == requesting["execution_times"]
+    # A request of the chart's own series is read from the chart: the windows stay.
+    itself = _native_wire(runtime, chart, contexts=[chart], identity=WINDOWS, **HOST)
+    assert set(itself["bar_boundaries"]) == {"AAPL:240"}
+    assert [_ny(itself["execution_times"][index]) for index in (1, 3, 5, 6)] == SESSION_CLOSES
     assert requesting["execution_times"] == [bar["time"] * 1000 + 4 * 3_600_000 - 1 for bar in requesting["bars"]]
     assert _ny(bar_event(requesting, 1, 2).event_time_ms) == "11-24 17:29:59.999"
 
@@ -368,6 +372,25 @@ def test_the_pine_runtime_runs_a_session_cut_series_with_requested_data(runtime,
     result = terminal(runtime.native, record["run_id"], timeout=60)
     assert result["state"] == "COMPLETED", result.get("error")
     assert result["result"]["orders"], result["result"]
+
+
+@pytest.mark.skipif(not os.environ.get("NATIVE_TEST_PYTHON"), reason="requires the installed Pine runtime")
+def test_host_matching_that_requests_the_chart_series_keeps_session_closes(runtime) -> None:
+    from tests.test_native_backtests import terminal
+    from tests.test_native_strategy_plugins import plugin
+
+    chart = _range(runtime, "4h", calendar=calendar_by_id(ALPACA_CALENDAR_ID))
+    runtime.native.resolver = plugin
+    source = ('//@version=6\nstrategy("itself")\n'
+              'plot(request.security("AAPL", "240", close))\nplot(time_close)\n')
+    record = runtime.native.create(_runtime_payload(chart, source, [chart], "CANDLESCOPE"), "itself")
+    result = terminal(runtime.native, record["run_id"], timeout=60)
+    assert result["state"] == "COMPLETED", result.get("error")
+    requested, closes = result["result"]["graphics"][0]["values"], _plots(result)[1]
+    # The runtime reads the request from the chart (never ``na``) and closes cut bars with the session.
+    assert requested == [100.5 + index for index in range(7)]
+    assert [closes[index] for index in (1, 3, 5, 6)] == [
+        "11-24 16:00:00.000", "11-25 16:00:00.000", "11-26 16:00:00.000", "11-28 13:00:00.000"]
 
 
 def _runtime_payload(chart: dict, source: str, contexts: list[dict], mode: str) -> dict:

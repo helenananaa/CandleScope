@@ -457,7 +457,8 @@ class NativeBacktests:
                 if external and set(session) - {chart_key}:
                     # The runtime files host-fed requested bars under the plain timeframe but reads a
                     # series bound to windows under its windowed one, so it would never find them.
-                    # Such a run keeps nominal closes and, with them, the grid clock.
+                    # Such a run keeps nominal closes and, with them, the grid clock. A request of the
+                    # chart's own series is read from the chart, so it keeps the windows.
                     session = {}
             nominal_chart = frozen_closes[chart_key]["cut"] and chart_key not in session
             wire = {"protocol": PROTOCOL, "identity": identity, "source": payload["source"],
