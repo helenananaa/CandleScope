@@ -79,7 +79,8 @@ SESSION_WINDOWS = "candlescope.session-closes/1"
 # Pine runtime needs windows for each such timeframe and refuses session arguments
 # (E_BAR_BOUNDARIES_MISSING, E_BAR_BOUNDARIES_SESSION_UNSUPPORTED). Comments and strings
 # count too: a false match only keeps the run on nominal closes.
-_BAR_TIME_CALLS = re.compile(r"(?<![\w.])(?:time|time_close)\s*\(|(?<![\w.])timeframe\s*\.\s*change\s*\(")
+_GAP = r"(?:\s|//[^\n]*)*"  # Pine allows line comments between the tokens of a wrapped call
+_BAR_TIME_CALLS = re.compile(rf"(?<![\w.])(?:time|time_close){_GAP}\(|(?<![\w.])timeframe{_GAP}\.{_GAP}change{_GAP}\(")
 
 
 def reads_bar_times(payload):
@@ -358,16 +359,16 @@ class NativeBacktests:
             if pine_ticker_symbol(payload["context"]["symbol"]) != manifest["symbol"] or payload["context"]["timeframe"] != timeframe(payload["interval"]):
                 raise BacktestError("DATA_SNAPSHOT_MISMATCH", "chart metadata differs from frozen dataset")
             contexts, keys = [], set()
-            # Each series' frozen closes by Pine key, for the windows of bars a session cuts short.
+            # Each Pine key's frozen closes by bar open, whether a session cuts any of its bars short,
+            # and whether two of its datasets disagree on a close (that key then keeps nominal closes).
             frozen_closes = {}
 
             def keep_closes(key, interval, bars, closes):
                 grid = parse_interval_spec(interval)
-                rows = frozen_closes.setdefault(key, [{}, False])
+                series = frozen_closes.setdefault(key, {"closes": {}, "cut": False, "clash": False})
                 for bar, closed in zip(bars, closes, strict=True):
-                    if rows[0].setdefault(bar["time"] * 1000, closed) != closed:
-                        raise BacktestError("DATA_QUALITY_FAILED", "one Pine series closes the same bar twice")
-                    rows[1] = rows[1] or closed != grid.next_ms(bar["time"] * 1000) - 1
+                    series["clash"] |= series["closes"].setdefault(bar["time"] * 1000, closed) != closed
+                    series["cut"] |= closed != grid.next_ms(bar["time"] * 1000) - 1
 
             chart_key = f"{payload['context']['symbol']}:{payload['context']['timeframe']}"
             keep_closes(chart_key, payload["interval"], bars, closes)
@@ -426,14 +427,17 @@ class NativeBacktests:
             session = {}
             # The runtime evaluates a script, and each requested expression, on its series' windows.
             # Windows would make these calls fail, so such a script keeps nominal closes throughout.
-            if identity.get("bar_boundaries") == "host-bar-boundaries/1" and (needs_boundaries or not reads_bar_times(payload)):
-                session = {key: rows for key, (rows, cut) in frozen_closes.items() if cut}
+            # A chart signal runs on a synthetic chart whose symbol no window names.
+            if (identity.get("bar_boundaries") == "host-bar-boundaries/1" and not payload.get("signal_chart")
+                    and (needs_boundaries or not reads_bar_times(payload))):
+                session = {key: series["closes"] for key, series in frozen_closes.items()
+                           if series["cut"] and not series["clash"]}
                 if external and set(session) - {chart_key}:
                     # The runtime files host-fed requested bars under the plain timeframe but reads a
                     # series bound to windows under its windowed one, so it would never find them.
                     # Such a run keeps nominal closes and, with them, the grid clock.
                     session = {}
-            nominal_chart = frozen_closes[chart_key][1] and chart_key not in session
+            nominal_chart = frozen_closes[chart_key]["cut"] and chart_key not in session
             wire = {"protocol": PROTOCOL, "identity": identity, "source": payload["source"],
                     "parameters": payload.get("parameters", {}), "bars": bars, "contexts": contexts,
                     "interval": parse_interval_spec(payload["interval"]).canonical,

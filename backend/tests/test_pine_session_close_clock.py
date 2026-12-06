@@ -215,12 +215,22 @@ def test_a_script_that_reads_bar_times_keeps_nominal_closes(runtime, source, lib
     assert host["execution_times"] == [bar["time"] * 1000 + 4 * 3_600_000 - 1 for bar in host["bars"]]
 
 
+def test_a_chart_signal_keeps_nominal_closes(runtime) -> None:
+    # The synthetic chart (Heikin-Ashi here) has its own symbol, which no window names.
+    chart, _, btc = _week(runtime)
+    wire = _native_wire(runtime, chart, contexts=[btc], identity={**WINDOWS, "ordered_chart_strategy": "ordered-chart-strategy/1"},
+                        signal_chart={"transform": "heikin-ashi"}, **HOST)
+    assert "bar_boundaries" not in wire
+    assert wire["execution_times"] == [bar["time"] * 1000 + 4 * 3_600_000 - 1 for bar in wire["bars"]]
+
+
 def test_bar_time_calls_are_told_from_the_time_variables() -> None:
     def reads(text):
         return reads_bar_times({"source": text})
 
     assert all(map(reads, ['t = time("D")', 'c = time_close ("60")', 'n = timeframe.change("D")',
-                           'n = ta.change(time("W"))', 'n = timeframe . change(tf)']))
+                           'n = ta.change(time("W"))', 'n = timeframe . change(tf)',
+                           'n = (timeframe. // the day\n     change("D"))', 't = time // open\n  ("D")']))
     assert not any(map(reads, ["t = time", "plot(time_close)", "x = input.time(0)", "t = timestamp(2025, 1, 1)",
                                "t = strategy.closedtrades.entry_time(0)", "p = timeframe.period"]))
 
