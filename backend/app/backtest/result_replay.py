@@ -37,11 +37,17 @@ def _wire_bar(event, *, closed):
     }
 
 
+# Fill sources that belong to one closed input bar. A Pine closing-tick fill
+# (SCRIPT_BAR_CLOSE) and a fill on a bar's synthetic price path both carry that
+# bar's own sequence and event time, so they become visible when the bar closes.
+BAR_FILL_SOURCES = frozenset({"BAR", "SCRIPT_BAR_CLOSE", "SYNTHETIC_BAR_PATH"})
+
+
 def _fill_cursor(fill, events, times, *, trade):
     if not trade:
         sequence = fill.get("source_sequence", fill["sequence"])
         if (type(sequence) is int and 1 <= sequence <= len(events)
-                and fill.get("source_event_kind", "BAR") == "BAR"
+                and fill.get("source_event_kind", "BAR") in BAR_FILL_SOURCES
                 and fill.get("source_event_time_ms", fill["event_time_ms"]) == times[sequence - 1]):
             return sequence
         raise BacktestError("DATA_SNAPSHOT_MISMATCH", "Saved fill does not identify a closed input bar")
