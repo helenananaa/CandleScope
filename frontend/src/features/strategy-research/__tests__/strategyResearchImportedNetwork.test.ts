@@ -136,7 +136,6 @@ test("LocalKlineApi and local indicator compute stay on the /api/v1/local allowl
   };
 
   const api = new LocalKlineApi(manifest().dataset_id);
-  assert.equal(api.getMultiStreamUrl(), "");
   const start = toEpochSeconds(1_704_067_200);
   const end = toEpochSeconds(1_704_070_000);
   assert.ok(start);

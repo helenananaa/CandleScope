@@ -17,8 +17,7 @@ function setup(fetchKlinesRange: KlineApi["fetchKlinesRange"]) {
     readyState: () => closed ? 3 : 1, isOpen: () => !closed, send: () => true, sendPing: () => true,
     updateIntervals: () => {}, close: () => { closed = true; },
   };
-  const manager = new MarketDataManager({ api: { fetchKlinesRange, getMultiStreamUrl: () => "ws://fixture",
-    fetchKlinesHistory: async () => assert.fail("unexpected history read"),
+  const manager = new MarketDataManager({ api: { fetchKlinesRange, fetchKlinesHistory: async () => assert.fail("unexpected history read"),
     fetchKlinesBefore: async () => assert.fail("unexpected before read"),
     fetchLatestKlines: async () => assert.fail("unexpected latest read"),
   },

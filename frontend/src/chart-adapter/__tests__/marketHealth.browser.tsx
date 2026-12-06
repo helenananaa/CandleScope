@@ -172,7 +172,6 @@ export async function checkMarketHealth() {
   let nextRange: KlineFetchResult | undefined;
   const correctionRevisions: number[] = [];
   const api: KlineApi = {
-    getMultiStreamUrl: () => "ws://owned-market-fixture",
     fetchKlinesHistory: async symbol => { calls.push(`history:${symbol}`); await new Promise(resolve => setTimeout(resolve, 10)); return result(symbol); },
     fetchKlinesBefore: async () => { throw new Error("unexpected before"); },
     fetchKlinesRange: async (symbol, _interval, from, to, _market, _exchange, options) => {

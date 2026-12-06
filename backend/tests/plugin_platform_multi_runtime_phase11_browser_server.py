@@ -536,7 +536,7 @@ async def _hold_browser_websocket(websocket: WebSocket) -> None:
 
 @app.websocket("/api/v1/stream/prices")
 @app.websocket("/api/v1/stream/order-book")
-@app.websocket("/api/v1/stream/klines_multi")
+@app.websocket("/api/v1/stream/klines_batch")
 async def browser_websocket(websocket: WebSocket) -> None:
     await _hold_browser_websocket(websocket)
 

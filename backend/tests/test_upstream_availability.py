@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 from app.api.v1.stream import router as stream_router
 from app.api.v1.stream_kline_batch import KlineBatchConnection, KlineBatchLimits, _BatchSubscription
 from app.api.v1.subscriptions import _prices_with_availability
-from app.core import config
 from app.data_engine.data_manager.ingestion_price_source import IngestionPriceSource
 from app.data_engine.data_manager.upstream_availability import UpstreamAvailability, UpstreamMarket
 
@@ -256,8 +255,7 @@ class _BatchDm:
         return None
 
 
-def test_batch_subscribe_reports_an_exchange_that_is_already_offline(monkeypatch) -> None:
-    monkeypatch.setattr(config, "KLINE_BATCH_STREAM_ENABLED", True)
+def test_batch_subscribe_reports_an_exchange_that_is_already_offline() -> None:
     availability, clock, timers, changes = _monitor()
     probe = availability.probe("kline", "binance", "futures", "BTCUSDT")
     probe.observe_data()

@@ -3,7 +3,6 @@ import test from "node:test";
 
 import type { KlineStreamSocket } from "../klineContracts.js";
 import { BatchKlineStreamCoordinator } from "../feed/batchKlineStreamCoordinator.js";
-import { resolveKlineBatchStreamEnabled } from "../klineBatchFeature.js";
 import { klineSeriesIdentityQuery } from "../klineSeriesIdentity.js";
 import { SeriesDataFeed } from "../feed/seriesDataFeed.js";
 import { KlineConsumerRecovery } from "../feed/klineConsumerRecovery.js";
@@ -64,8 +63,7 @@ for (const retire of ["last-subscriber", "close-all"] as const) {
         fetchKlinesBefore: () => response,
         fetchKlinesRange: () => response,
         fetchLatestKlines: () => response,
-        getMultiStreamUrl: () => "ws://test",
-      },
+        },
       getActiveSeries: () => series,
       commitMergedChartData: (_symbol, _interval, rows) => { committed.push(rows.length); },
     });
@@ -140,15 +138,6 @@ test("batch stream resolves the browser origin at subscription time, not during 
     if (previousLocation) Object.defineProperty(globalThis, "location", previousLocation);
     else Reflect.deleteProperty(globalThis, "location");
   }
-});
-
-test("batch K-line flag defaults on and preserves strict explicit rollback", () => {
-  assert.equal(resolveKlineBatchStreamEnabled(), true);
-  for (const value of ["0", false, 0, "", null, "invalid"]) {
-    assert.equal(resolveKlineBatchStreamEnabled({ KLINE_BATCH_STREAM_ENABLED: value }), false);
-  }
-  assert.equal(resolveKlineBatchStreamEnabled({ KLINE_BATCH_STREAM_ENABLED: "1" }), true);
-  assert.equal(resolveKlineBatchStreamEnabled({ KLINE_BATCH_STREAM_ENABLED: "true" }), false);
 });
 
 test("different instruments share one batch socket with isolated stable client IDs", () => {
@@ -431,4 +420,27 @@ test("a Cell mounted after socket open subscribes only after its intervals are k
   };
   assert.equal(update.action, "update");
   assert.deepEqual(update.items[0]!.intervals, ["5m"]);
+});
+
+test("closing a client drops every interval the server may hold, not only the latest request", () => {
+  const socket = new FakeSocket();
+  const coordinator = new BatchKlineStreamCoordinator({ url: "ws://test/stream/klines_batch", socketFactory: () => socket });
+  const btc = coordinator.subscribe({ exchange: "binance", marketType: "spot", symbol: "BTCUSDT" }, { intervals: ["1m"] });
+  const eth = coordinator.subscribe({ exchange: "binance", marketType: "spot", symbol: "ETHUSDT" }, { intervals: ["1m"] });
+  socket.open();
+  const subscribe = JSON.parse(socket.sent[0]!) as { items: Array<{ clientId: string; intervals: string[] }> };
+  const btcId = subscribe.items[0]!.clientId;
+  assert.deepEqual(subscribe.items[0]!.intervals, ["1m"]);
+  // The interval changes before the server acknowledges 1m, then the chart unmounts.
+  btc.updateIntervals(["15m"]);
+  btc.close();
+  const unsubscribe = JSON.parse(socket.sent.at(-1)!) as { action: string; items: Array<Record<string, unknown>> };
+  assert.equal(unsubscribe.action, "unsubscribe");
+  assert.equal(unsubscribe.items.length, 1);
+  assert.equal(unsubscribe.items[0]!.clientId, btcId);
+  // No interval list: the server removes the whole logical client, including the pending 1m.
+  assert.equal(Object.hasOwn(unsubscribe.items[0]!, "intervals"), false);
+  assert.equal(socket.closed, false, "the other chart keeps the shared socket");
+  eth.close();
+  assert.equal(socket.closed, true);
 });

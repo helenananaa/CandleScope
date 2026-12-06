@@ -181,7 +181,6 @@ test("local kline adapter uses dataset-scoped HTTP and exposes no stream URL", a
   assert.match(capturedUrl, /count_back=500/);
   assert.equal(result.data?.[0]?.time, toEpochSeconds(1_704_067_200));
   assert.equal(result.retryable, false);
-  assert.equal(api.getMultiStreamUrl(), "");
 });
 
 test("local kline adapter omits volume when the dataset marks it unavailable", async (context) => {

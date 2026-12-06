@@ -17,8 +17,7 @@ function harness(contract: string | null | undefined) {
     fetchKlinesHistory: (_s, _i, _d, _m, _e, options) => observe("history", options),
     fetchKlinesBefore: (_s, _i, _b, _n, _m, _e, options) => observe("before", options),
     fetchKlinesRange: (_s, _i, _a, _b, _m, _e, options) => observe("range", options),
-    fetchLatestKlines: () => observe("latest", {}), getMultiStreamUrl: () => "ws://example/stream",
-  };
+    fetchLatestKlines: () => observe("latest", {}), };
   return { calls, feed: new SeriesDataFeed({ api, getActiveSeries: () => series,
     historyCompositionContractFor: () => contract }) };
 }

@@ -5,7 +5,6 @@ import {
   fetchKlinesHistoryBatch as fetchTransportKlinesHistoryBatch,
   fetchKlinesRange as fetchTransportKlinesRange,
   fetchLatestKlines as fetchTransportLatestKlines,
-  getMultiStreamUrl,
 } from "../../../services/api.js";
 import type {
   KlineApi,
@@ -114,5 +113,4 @@ export const defaultKlineApi = {
   fetchKlinesBefore,
   fetchKlinesRange,
   fetchLatestKlines,
-  getMultiStreamUrl,
 } satisfies KlineApi;

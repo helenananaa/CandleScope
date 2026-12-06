@@ -46,9 +46,6 @@ try {
     $env:VITE_MULTI_CHART_16_ENABLED = "1"
     $env:VITE_MULTI_WINDOW_ENABLED = "1"
     $env:VITE_MULTI_CHART_64_ENABLED = "1"
-    $env:VITE_CHART_WINDOW_BROKER_ENABLED = "1"
-    $env:VITE_KLINE_BATCH_STREAM_ENABLED = "1"
-    $env:KLINE_BATCH_STREAM_ENABLED = "1"
     $env:VITE_API_BASE = "http://127.0.0.1:$BackendPort/api/v1"
     & npm.cmd run build
     if ($LASTEXITCODE -ne 0) { throw "Phase 8 frontend build failed" }
