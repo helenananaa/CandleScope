@@ -1555,6 +1555,194 @@ def test_a_cut_short_or_broken_sip_page_never_sends_a_partial_hourly_bucket(monk
     asyncio.run(_run())
 
 
+def _from(rows: list[dict]):
+    """A fake SIP read of ``rows`` from its start on (rows without a usable time stay in place)."""
+    def read(start, end):
+        kept, keep = [], False
+        for row in rows:
+            try:
+                keep = _ms(row["t"][:-1]) >= start
+            except ValueError:
+                pass
+            if keep:
+                kept.append(dict(row))
+        return kept, False
+    return read
+
+
+@pytest.mark.parametrize(("position", "sent"), [
+    # Inside the 10:30 bucket: 9:30 goes before the skip, 11:30 after it.
+    (3, [0, 2]),
+    # Between 9:30 and 10:30: it may belong to either, so neither is sent.
+    (2, [2]),
+])
+def test_a_skipped_bad_sip_row_withholds_its_hourly_bucket_and_keeps_the_others(monkeypatch, position, sent) -> None:
+    monkeypatch.setattr(session_module, "CONFIRM_RETRY_SECONDS", 0.01)
+
+    async def _run() -> None:
+        first = _ms("2025-06-02T13:30:00")
+        half_hours = _sip_half_hours(first, first + 150 * MINUTE)
+        # A row without a usable time, in every read.
+        rows = half_hours[:position] + [{"t": "not a time"}] + half_hours[position:]
+        chart = _Chart("1h", now="2025-06-02T14:00:10", sip=_from(rows))
+        await chart.session.start()
+        chart.now_ms = _ms("2025-06-02T17:00:00")
+        chart.session._confirm_wakeup.set()
+        await _until(lambda: chart.session.snapshot()["sip_cursor_ms"] == first + 3 * HOUR_MS
+                     and len(chart.corrections()) >= len(sent))
+        # Skipped after the third read; a bucket that may lack a half hour is never sent.
+        assert [row["open_ms"] for row in chart.corrections()] == [first + index * HOUR_MS for index in sent]
+        assert chart.corrections()[-1]["v"] == 1004 + 1005
+        assert len(chart.sip_reads) == session_module.CONFIRM_REJECT_LIMIT
+        await chart.session.stop()
+
+    asyncio.run(_run())
+
+
+def test_a_bad_time_and_a_bad_bar_are_counted_apart(monkeypatch) -> None:
+    monkeypatch.setattr(session_module, "CONFIRM_RETRY_SECONDS", 0.01)
+
+    async def _run() -> None:
+        first = _ms("2025-06-02T13:30:00")
+        half_hours = _sip_half_hours(first, first + 150 * MINUTE)
+        half_hours[0]["v"] = -1  # the 9:30 bar the normalizer rejects
+        # A row without a usable time inside 11:30.
+        rows = half_hours[:5] + [{"t": "not a time"}] + half_hours[5:]
+        chart = _Chart("1h", now="2025-06-02T14:00:10", sip=_from(rows))
+        await chart.session.start()
+        chart.now_ms = _ms("2025-06-02T17:00:00")
+        chart.session._confirm_wakeup.set()
+        await _until(lambda: chart.session.snapshot()["sip_cursor_ms"] == first + 3 * HOUR_MS
+                     and len(chart.corrections()) >= 1)
+        # Each is skipped after its third read; 10:30 between them is sent.
+        assert [row["open_ms"] for row in chart.corrections()] == [first + HOUR_MS]
+        assert len(chart.sip_reads) == session_module.CONFIRM_REJECT_LIMIT
+        await chart.session.stop()
+
+    asyncio.run(_run())
+
+
+def test_bad_times_in_two_hourly_buckets_do_not_reset_each_other(monkeypatch) -> None:
+    monkeypatch.setattr(session_module, "CONFIRM_RETRY_SECONDS", 0.01)
+
+    async def _run() -> None:
+        first = _ms("2025-06-02T13:30:00")
+        half_hours = _sip_half_hours(first, first + 210 * MINUTE)
+        # Between 9:30 and 10:30, and between 10:30 and 11:30.
+        rows = half_hours[:2] + [{"t": "bad 1"}] + half_hours[2:4] + [{"t": "bad 2"}] + half_hours[4:]
+        chart = _Chart("1h", now="2025-06-02T14:00:10", sip=_from(rows))
+        await chart.session.start()
+        chart.now_ms = _ms("2025-06-02T18:00:00")
+        chart.session._confirm_wakeup.set()
+        await _until(lambda: chart.session.snapshot()["sip_cursor_ms"] == first + 4 * HOUR_MS
+                     and len(chart.corrections()) >= 1)
+        # Each is skipped after its own third read; only 12:30 is surely whole.
+        assert [row["open_ms"] for row in chart.corrections()] == [first + 3 * HOUR_MS]
+        assert chart.corrections()[0]["v"] == 1006 + 1007
+        assert len(chart.sip_reads) == 2 * session_module.CONFIRM_REJECT_LIMIT - 1
+        await chart.session.stop()
+
+    asyncio.run(_run())
+
+
+def test_a_skipped_bad_row_on_short_sip_pages_still_moves_the_cursor(monkeypatch) -> None:
+    monkeypatch.setattr(session_module, "CONFIRM_RETRY_SECONDS", 0.01)
+    first = _ms("2025-06-02T13:30:00")
+    half_hours = _sip_half_hours(first, first + 150 * MINUTE)
+    rows = half_hours[:1] + [{"t": "not a time"}] + half_hours[1:]
+
+    async def fake_fetch(**kwargs):
+        # Two rows a page, from the request's start (as _from keeps them).
+        params = kwargs["params"]
+        kept = _from(rows)(_ms(params["start"][:-5]), 0)[0]
+        kept = [row for row in kept if "not" in row["t"] or _ms(row["t"][:-1]) <= _ms(params["end"][:-5])]
+        offset = int(params.get("page_token", "p0")[1:])
+        token = f"p{offset + 2}" if offset + 2 < len(kept) else None
+        return {"bars": {"AAPL": kept[offset:offset + 2]}, "next_page_token": token}
+
+    monkeypatch.setattr(session_module, "fetch_catalog_json", fake_fetch)
+
+    async def _run() -> None:
+        chart = _Chart("1h", now="2025-06-02T14:00:10")
+        chart.session._fetch_sip = session_module.fetch_sip_bars
+        await chart.session.start()
+        chart.now_ms = _ms("2025-06-02T17:00:00")
+        chart.session._confirm_wakeup.set()
+        await _until(lambda: chart.session.snapshot()["sip_cursor_ms"] == first + 3 * HOUR_MS
+                     and len(chart.corrections()) >= 2)
+        # 9:30 (it may lack the bad row) is left out but settled; the rest follow.
+        assert [row["open_ms"] for row in chart.corrections()] == [first + HOUR_MS, first + 2 * HOUR_MS]
+        await chart.session.stop()
+
+    asyncio.run(_run())
+
+
+def test_two_bad_rows_of_one_hourly_bucket_count_apart(monkeypatch) -> None:
+    monkeypatch.setattr(session_module, "CONFIRM_RETRY_SECONDS", 0.01)
+
+    async def _run() -> None:
+        first = _ms("2025-06-02T13:30:00")
+        half_hours = _sip_half_hours(first, first + 150 * MINUTE)
+        replies = [
+            # Twice a bad row after 9:30, then one after 10:00, then none.
+            half_hours[:1] + [{"t": "bad"}] + half_hours[1:],
+            half_hours[:1] + [{"t": "bad"}] + half_hours[1:],
+            half_hours[:2] + [{"t": "bad"}] + half_hours[2:],
+        ]
+        chart = _Chart("1h", now="2025-06-02T14:00:10",
+                       sip=lambda start, end: (replies.pop(0) if replies else list(half_hours), False))
+        await chart.session.start()
+        chart.now_ms = _ms("2025-06-02T17:00:00")
+        chart.session._confirm_wakeup.set()
+        await _until(lambda: len(chart.corrections()) >= 3)
+        # The second bad row is not skipped on the first one's count: 9:30 is sent whole.
+        assert [row["open_ms"] for row in chart.corrections()] == [first, first + HOUR_MS, first + 2 * HOUR_MS]
+        assert chart.corrections()[0]["v"] == 1000 + 1001
+        await chart.session.stop()
+
+    asyncio.run(_run())
+
+
+def test_sip_pages_are_followed_until_an_hourly_bucket_is_whole(monkeypatch) -> None:
+    first = _ms("2025-06-02T13:30:00")
+    half_hours = _sip_half_hours(first, first + 150 * MINUTE)
+    calls: list[dict] = []
+
+    def serve(replies):
+        async def fake_fetch(**kwargs):
+            calls.append(kwargs["params"])
+            return replies.pop(0)
+        monkeypatch.setattr(session_module, "fetch_catalog_json", fake_fetch)
+
+    async def _run() -> None:
+        start, end = first, first + 2 * HOUR_MS
+        # Cut short inside the 9:30 bucket, then inside 10:30: two pages hold a whole bucket.
+        serve([{"bars": {"AAPL": half_hours[:1]}, "next_page_token": "p2"},
+               {"bars": {"AAPL": half_hours[1:3]}, "next_page_token": "p3"},
+               {"bars": {"AAPL": half_hours[3:]}, "next_page_token": None}])
+        rows, cut_short = await session_module.fetch_sip_bars(KEYS, _descriptor("1h"), start, end)
+        assert rows == half_hours[:3] and cut_short
+        assert ["page_token" in params for params in calls] == [False, True]
+        assert calls[1]["page_token"] == "p2"
+        # A native interval is never followed.
+        calls.clear()
+        serve([{"bars": {"AAPL": half_hours[:1]}, "next_page_token": "p2"}])
+        assert await session_module.fetch_sip_bars(KEYS, _descriptor("30m"), start, end) == (half_hours[:1], True)
+        assert len(calls) == 1
+        # Pages that never leave one bucket stop after SIP_FOLLOW_PAGES more.
+        calls.clear()
+        serve([{"bars": {"AAPL": []}, "next_page_token": f"p{index}"} for index in range(10)])
+        assert await session_module.fetch_sip_bars(KEYS, _descriptor("4h"), start, end) == ([], True)
+        assert len(calls) == 1 + session_module.SIP_FOLLOW_PAGES
+        # A continuation whose rows are not an array fails the read, never ends the range.
+        serve([{"bars": {"AAPL": half_hours[:1]}, "next_page_token": "p2"},
+               {"bars": {"AAPL": {}}, "next_page_token": None}])
+        with pytest.raises(ValueError, match="must be an array"):
+            await session_module.fetch_sip_bars(KEYS, _descriptor("1h"), start, end)
+
+    asyncio.run(_run())
+
+
 def test_data_manager_buckets_live_hourly_alpaca_bars_on_the_session_grid(monkeypatch, tmp_path) -> None:
     from app.data_engine.bar_aggregator.time_bucket import SessionBucketCalculator
     from app.data_engine.data_manager import DataManager

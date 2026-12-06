@@ -68,6 +68,8 @@ CONFIRM_RETRY_MAX_SECONDS = 300.0
 # Reads of one bucket whose SIP row the normalizer rejects before the session
 # moves past it (keeping its IEX bar), so later buckets are still replaced.
 CONFIRM_REJECT_LIMIT = 3
+# Rejected rows whose reads are counted (the oldest is forgotten first).
+CONFIRM_REJECTS_REMEMBERED = 64
 
 
 def seed_window(interval: str, now_ms: int, *, after_ms: int | None = None) -> tuple[int, int] | None:
@@ -130,6 +132,29 @@ async def fetch_iex_minutes(config: IngestionConfig, symbol: str, start_ms: int,
     return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
 
+# More pages read for a built bar (1h–4h) when Alpaca cuts a page short
+# before it holds a whole bucket.
+SIP_FOLLOW_PAGES = 4
+
+
+def _within_one_bucket(interval: str, rows: list) -> bool:
+    """True when ``rows`` (a built bar's base rows) place in one bucket at most: none of it is whole yet."""
+    base = BUILT_FROM[interval]
+    opens: set[int] = set()
+    for row in rows:
+        try:
+            base_open = bar_open_ms(base, row.get("t"))
+        except (AttributeError, TypeError, ValueError):
+            # Placed nowhere: once skipped, the buckets around it still need a
+            # newer one to be whole.
+            continue
+        if base_open is not None:
+            opens.add(bucket_open_ms(interval, base_open))
+            if len(opens) > 1:
+                return False
+    return True
+
+
 async def fetch_sip_bars(
     config: IngestionConfig, descriptor: StreamDescriptor, start_ms: int, end_ms: int,
 ) -> tuple[list[dict], bool]:
@@ -137,7 +162,9 @@ async def fetch_sip_bars(
 
     Returns the symbol's rows as Alpaca sent them, oldest first (extended
     hours included; ``_confirm`` checks each row), and whether Alpaca cut
-    the page short (the newer rows of the range are then missing).
+    the page short (the newer rows of the range are then missing). For a
+    built bar (1h–4h) a page that holds no whole bucket is followed by the
+    next ones, up to ``SIP_FOLLOW_PAGES`` more.
     """
     protocol = AlpacaExchangeProtocol()
     spec = protocol.rest_request(TransportRequest(
@@ -145,28 +172,44 @@ async def fetch_sip_bars(
     ), config)
     if spec is None:
         return [], False
-    payload = await fetch_catalog_json(
-        exchange=PROVIDER_ID,
-        market_type=MARKET_TYPE,
-        base_urls=spec.base_urls,
-        path=spec.path,
+    interval = str(descriptor.interval or "")
+    follow = SIP_FOLLOW_PAGES if interval in BUILT_FROM else 0
+    rows: list = []
+    token: Any = None
+    for _ in range(1 + follow):
         # Oldest first: a page cut short then holds a whole prefix of the range.
-        params={**spec.params, "sort": "asc"},
-        headers=spec.headers,
-        timeout_seconds=float(config.http_timeout),
-        proxy=_rest_proxy(config),
-        config=config,
-    )
-    # The shape history requires: a reply without ``bars`` (a proxy's status
-    # page, say) is a failed read, not an empty range.
-    if not isinstance(payload, dict) or "bars" not in payload:
-        raise ValueError("Alpaca response must be an object with bars")
-    if not isinstance(payload["bars"], (dict, type(None))):
-        raise ValueError("Alpaca bars must be an object keyed by symbol")
-    rows = (payload["bars"] or {}).get(descriptor.symbol) or []
-    if not isinstance(rows, list):
-        raise ValueError("Alpaca bars of one symbol must be an array")
-    return rows, payload.get("next_page_token") is not None
+        params = {**spec.params, "sort": "asc"}
+        if token is not None:
+            params["page_token"] = token
+        payload = await fetch_catalog_json(
+            exchange=PROVIDER_ID,
+            market_type=MARKET_TYPE,
+            base_urls=spec.base_urls,
+            path=spec.path,
+            params=params,
+            headers=spec.headers,
+            timeout_seconds=float(config.http_timeout),
+            proxy=_rest_proxy(config),
+            config=config,
+        )
+        # The shape history requires: a reply without ``bars`` (a proxy's status
+        # page, say) is a failed read, not an empty range.
+        if not isinstance(payload, dict) or "bars" not in payload:
+            raise ValueError("Alpaca response must be an object with bars")
+        if not isinstance(payload["bars"], (dict, type(None))):
+            raise ValueError("Alpaca bars must be an object keyed by symbol")
+        page = (payload["bars"] or {}).get(descriptor.symbol)
+        if page is None:
+            page = []
+        elif not isinstance(page, list):
+            # Even an empty object: read as no rows, a continuation would
+            # complete the bucket before it.
+            raise ValueError("Alpaca bars of one symbol must be an array")
+        rows.extend(page)
+        token = payload.get("next_page_token")
+        if not isinstance(token, str) or not token or not follow or not _within_one_bucket(interval, rows):
+            break
+    return rows, token is not None
 
 
 def _consume_result(task: asyncio.Future) -> None:
@@ -226,7 +269,9 @@ class AlpacaLiveSession:
         # no IEX bar is sent for that one or older.
         self._sip_cursor: int | None = None
         self._confirmed_through: int | None = None
-        self._rejected: tuple[Any, int] | None = None  # (row key, reads)
+        # Reads that rejected each row, by (kind, row key): one row's count
+        # never resets another's.
+        self._rejected: dict[tuple[str, Any], int] = {}
         self._confirm_wakeup = asyncio.Event()
         self._confirm_task: asyncio.Task[None] | None = None
 
@@ -531,10 +576,12 @@ class AlpacaLiveSession:
                 continue
             retry = CONFIRM_RETRY_SECONDS
 
-    def _rejected_again(self, key: Any) -> bool:
+    def _rejected_again(self, key: Any, kind: str = "row") -> bool:
         """Count a rejected row; True once it has been rejected often enough to move past."""
-        reads = self._rejected[1] + 1 if self._rejected and self._rejected[0] == key else 1
-        self._rejected = (key, reads)
+        reads = self._rejected.pop((kind, key), 0) + 1
+        self._rejected[(kind, key)] = reads
+        while len(self._rejected) > CONFIRM_REJECTS_REMEMBERED:
+            del self._rejected[next(iter(self._rejected))]
         if reads < CONFIRM_REJECT_LIMIT:
             return False
         logger.warning("Alpaca SIP row %s of %s skipped: rejected %d times", key, self._descriptor.key, reads)
@@ -559,8 +606,9 @@ class AlpacaLiveSession:
         normalizer = AlpacaNormalizer(self._cfg, self._descriptor)
         received_at_ms = self._now_ms()
         built = self._interval in BUILT_FROM
+        decided: int | None = None
         if built:
-            rows = self._built_rows(rows, cut_short=cut_short)
+            rows, decided = self._built_rows(rows, cursor=cursor, cut_short=cut_short)
         accepted: list[tuple[int, RawMessage]] = []
         settled: int | None = through
         for row in rows:
@@ -573,9 +621,11 @@ class AlpacaLiveSession:
                     open_ms = bar_open_ms(self._interval, row.get("t"))
             except (AttributeError, TypeError, ValueError):
                 # A row without a usable open: settle what came before it.
-                self._metrics.inc("confirm_rejected_rows")
-                if self._rejected_again(("unplaced", accepted[-1][0] if accepted else cursor)):
-                    continue
+                # (``_built_rows`` has counted a built interval's marker.)
+                if not built:
+                    self._metrics.inc("confirm_rejected_rows")
+                    if self._rejected_again(("unplaced", accepted[-1][0] if accepted else cursor)):
+                        continue
                 settled = accepted[-1][0] if accepted else None
                 break
             if open_ms is None or open_ms < cursor or open_ms > through:
@@ -601,6 +651,9 @@ class AlpacaLiveSession:
             if cut_short:
                 # Oldest first: the page holds the range up to its newest row.
                 settled = accepted[-1][0] if accepted else None
+                if decided is not None and cursor <= decided <= through and (settled is None or decided > settled):
+                    # A built bucket left out (it may lack a skipped row) is settled too.
+                    settled = decided
         if settled is None:
             return None
         for open_ms, message in accepted:
@@ -618,31 +671,50 @@ class AlpacaLiveSession:
             self._confirmed_through = settled
         return settled
 
-    def _built_rows(self, rows: list[dict], *, cut_short: bool) -> list[dict]:
+    def _built_rows(self, rows: list[dict], *, cursor: int, cut_short: bool) -> tuple[list[dict], int | None]:
         """The session's built bars (1h–4h) from SIP's base rows, oldest first, as history builds them.
 
         Only whole buckets: a cut-short page leaves out its newest bucket,
         which may lack base bars. A row without a usable time ends the list
-        with a marker (``_confirm`` treats it as such a row), after the
-        buckets before the one it may belong to.
+        with a marker (``_confirm`` settles what came before it), after the
+        buckets before the one it may belong to. Once the same row has been
+        rejected often enough it is skipped, as a native interval skips one:
+        the buckets it may belong to (those of the rows on either side) are
+        left out, never sent without it, and the others are built as usual.
+        Also returns the newest bucket built or left out (None if none).
         """
         base = BUILT_FROM[self._interval]
         buckets: dict[int, list[tuple[int, dict]]] = {}
+        withheld: set[int] = set()
+        withhold_next = False
+        previous_open: int | None = None  # the newest base row placed
         unplaced: dict | None = None
         for row in rows:
             try:
                 base_open = bar_open_ms(base, row.get("t"))
             except (AttributeError, TypeError, ValueError):
+                self._metrics.inc("confirm_rejected_rows")
+                # Keyed by the row before it, so two bad rows of one bucket count apart.
+                if self._rejected_again(("unplaced", cursor if previous_open is None else previous_open), "unplaced"):
+                    if previous_open is not None:
+                        withheld.add(bucket_open_ms(self._interval, previous_open))
+                    withhold_next = True
+                    continue
                 unplaced = {"t": row.get("t") if isinstance(row, dict) else None}
                 break
             if base_open is not None:
-                buckets.setdefault(bucket_open_ms(self._interval, base_open), []).append((base_open, row))
+                bucket = bucket_open_ms(self._interval, base_open)
+                if withhold_next:
+                    withheld.add(bucket)
+                    withhold_next = False
+                buckets.setdefault(bucket, []).append((base_open, row))
+                previous_open = base_open
         opens = sorted(buckets)
         if opens and (cut_short or unplaced is not None):
             opens.pop()
         built = [combine_rows(open_ms, [row for _, row in sorted(buckets[open_ms], key=lambda item: item[0])])
-                 for open_ms in opens]
-        return built + ([unplaced] if unplaced is not None else [])
+                 for open_ms in opens if open_ms not in withheld]
+        return built + ([unplaced] if unplaced is not None else []), (opens[-1] if opens else None)
 
     # ── Delivery ─────────────────────────────────────────────
 
