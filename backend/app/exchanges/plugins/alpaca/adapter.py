@@ -166,7 +166,8 @@ class AlpacaExchangeAdapter:
         )
 
     def discovery_ready(self) -> bool:
-        """The background catalog sweep skips Alpaca until both keys are set."""
+        """Both keys are set: the background sweep loads the catalog, and saving
+        a key in Settings retries a catalog that failed without them."""
         key_id, secret_key = configured_alpaca_credentials(IngestionConfig())
         return bool(key_id and secret_key)
 

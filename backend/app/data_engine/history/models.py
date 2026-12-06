@@ -116,6 +116,38 @@ class HistorySeriesKey:
             params_hash=hashlib.sha256(encoded).hexdigest() if params else "",
         )
 
+    @classmethod
+    def for_kline(
+        cls,
+        *,
+        exchange: str,
+        market_type: str,
+        symbol: str,
+        interval: str,
+        identity: Any | None = None,
+    ) -> "HistorySeriesKey":
+        """The boundary key of one K-line series, its identity included.
+
+        Learned boundaries are stored under this key. The exchange's own
+        (legacy default) series keeps the key it had before identities
+        existed; any other identity (a stock series, ADR-DATA-002) is hashed
+        into ``params_hash``. Query, backfill and policy resolution all build
+        their key here, so one series never reads another's learned edge.
+        """
+        params = (
+            None
+            if identity is None or identity.is_legacy_default_for(exchange)
+            else identity.to_dict()
+        )
+        return cls.from_params(
+            exchange=exchange,
+            market_type=market_type,
+            symbol=symbol,
+            channel="kline",
+            variant=interval,
+            params=params,
+        )
+
 
 @dataclass(frozen=True, slots=True, order=True)
 class TimeRange:
