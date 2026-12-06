@@ -240,14 +240,12 @@ class BackfillHistoryPlanner:
 
     @staticmethod
     def series_key(request: RepairRequest) -> HistorySeriesKey:
-        identity = identity_from_metadata(request.exchange, request.metadata)
-        return HistorySeriesKey.from_params(
+        return HistorySeriesKey.for_kline(
             exchange=request.exchange,
             market_type=request.market_type,
             symbol=request.symbol,
-            channel="kline",
-            variant=request.interval,
-            params=(identity.to_dict() if identity is not None else None),
+            interval=request.interval,
+            identity=identity_from_metadata(request.exchange, request.metadata),
         )
 
     @staticmethod
