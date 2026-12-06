@@ -41,8 +41,8 @@ export interface TradingAccountsPanelProps {
 
 export default function TradingAccountsPanel({ context, onOpenQuickReplay, onRequestClose }: TradingAccountsPanelProps) {
   useLocale();
-  const runtime = useTradingAccountsRuntime(true);
-  const { selected, summary, trades, entries } = runtime.view;
+  const runtime = useTradingAccountsRuntime(true, { journal: true });
+  const { selected, summary, trades, entries, journalLoaded, journalRevision } = runtime.view;
   const [tab, setTab] = useState<Tab>("trade");
   const [adding, setAdding] = useState(false);
   const [journal, setJournal] = useState<JournalTarget | null>(null);
@@ -124,7 +124,7 @@ export default function TradingAccountsPanel({ context, onOpenQuickReplay, onReq
   const closedTrades = trades.filter((trade) => trade.status === "closed");
   const feedsBehind = (summary?.feeds ?? []).filter((feed) => feed.status !== "live");
   // Stats reload when a trade closes or a journal entry changes (tags, plan).
-  const statsRevision = `${summary?.closedTrades ?? 0}:${entries.length}:${
+  const statsRevision = `${summary?.closedTrades ?? 0}:${journalRevision ?? ""}:${entries.length}:${
     entries.reduce((latest, entry) => Math.max(latest, entry.updatedAtMs), 0)}`;
 
   return (
@@ -319,7 +319,7 @@ export default function TradingAccountsPanel({ context, onOpenQuickReplay, onReq
                     {t("trading.journal.newPlan", { symbol: context.symbol })}
                   </Button>
                 </div>
-                {entries.length === 0 && <p className="trading-empty-line">{t("trading.journal.empty")}</p>}
+                {journalLoaded && entries.length === 0 && <p className="trading-empty-line">{t("trading.journal.empty")}</p>}
                 {entries.map((entry) => {
                   // Same-minute plans share a time, so show what each one planned.
                   const plan = entry.kind === "note" ? planLevels(entry.fields) : null;

@@ -12,7 +12,7 @@ import { floorIntervalTime } from "../../utils/intervalTimeline.js";
 import type { SeriesWindowView } from "../market-data/window/seriesWindowView.js";
 import { liveFillLegs, liveJournalEntries, positionPriceLines, MAX_LIVE_FILL_MARKERS, type PositionLineKind } from "./liveChartOverlay.js";
 import { normalizeChartAccountOverlay, type ChartAccountOverlaySettings } from "../chart-workspace/chartAccountOverlaySettings.js";
-import { tradingAccountDataPool, type TradingAccountDataState } from "./tradingAccountDataPool.js";
+import { emptyTradingAccountData, tradingAccountDataPool } from "./tradingAccountDataPool.js";
 import { filterJournalNoteMarkers } from "./journalNoteMarkers.js";
 import { createReplayMarkerSource } from "./replayMarkerSource.js";
 import { tradingAccountsStore } from "./tradingAccountsStore.js";
@@ -76,7 +76,7 @@ const LABEL_KEYS = {
   takeProfit: "trading.chart.takeProfit",
 } as const satisfies Record<PositionLineKind, string>;
 
-const EMPTY_ACCOUNT: TradingAccountDataState = { accountId: "", summary: null, trades: [], entries: [], loading: false, error: null };
+const EMPTY_ACCOUNT = emptyTradingAccountData("");
 const noSubscribe = () => () => {};
 const emptyAccount = () => EMPTY_ACCOUNT;
 
@@ -97,6 +97,9 @@ export function useTradingChartOverlay(input: TradingChartOverlayInput): Trading
   const data = useMemo(() => needsAccount && accountId ? tradingAccountDataPool.account(accountId) : null, [accountId, needsAccount]);
   const { summary, trades, entries, error } = useSyncExternalStore(data?.subscribe ?? noSubscribe, data?.getSnapshot ?? emptyAccount);
   useEffect(() => data?.retain(), [data]);
+  // Only note markers need the journal; positions and fills come from the stream.
+  const wantsNotes = settings.notes;
+  useEffect(() => (data && wantsNotes ? data.retainJournal() : undefined), [data, wantsNotes]);
   const loaded = useLoadedRange(enabled ? seriesStore : null);
   // Recomputed when bars are added or the window moves, like the chart's own price scale.
   const pricePrecision = useMemo(

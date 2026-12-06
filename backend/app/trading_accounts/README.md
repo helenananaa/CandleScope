@@ -9,9 +9,15 @@ existing service; it does not merge practice, private-account, replay or strateg
 ledgers. `/accounts/{id}/events` sends complete NDJSON replacement views after
 committed writes or successfully applied valuation observations. Persistent
 ledger epoch/sequence rolls back with the ledger; connection epoch/sequence also
-orders unflushed valuation observations. Summary, trades and journal share one
-read-only WAL snapshot and one temporary trade projection. Journal read failure
-is explicit and does not hide valid financial views.
+orders unflushed valuation observations. Summary and trades share one
+read-only WAL snapshot and one temporary trade projection. The stream carries
+financial state only: the journal is read on demand from
+`/accounts/{id}/journal`, and each view carries `journalRevision`, an opaque
+string that changes whenever that read may differ (a journal write to the
+account, or a fill that changes a linked trade). Journal writes advance a
+per-account counter (`journal_state_revision`, kept by triggers). If journal
+links on trades cannot be decoded, trades are still sent without them and
+`journalError` says so.
 
 The existing committed-wakeup helper coalesces notifications. The manager limits
 subscriptions to 16 and reads at most once per second per subscription, with

@@ -7,16 +7,29 @@ export interface TradingAccountDataState {
   accountId: string;
   summary: AccountSummary | null;
   trades: Trade[];
+  /** Read on demand while a journal consumer is retained (retainJournal). */
   entries: JournalEntry[];
+  /** True once `entries` hold a completed journal read. */
+  journalLoaded: boolean;
+  /** Opaque; changes whenever the journal may read differently. Null without a live stream. */
+  journalRevision: string | null;
   loading: boolean;
   error: string | null;
 }
 
-function empty(accountId: string): TradingAccountDataState {
-  return { accountId, summary: null, trades: [], entries: [], loading: false, error: null };
-}
+/** A failed journal read is retried this long after, unless the journal changes first. */
+const JOURNAL_RETRY_MS = 10_000;
 
-/** One read owner for each account, shared by the panel and pinned chart views. */
+export function emptyTradingAccountData(accountId: string): TradingAccountDataState {
+  return { accountId, summary: null, trades: [], entries: [], journalLoaded: false, journalRevision: null, loading: false, error: null };
+}
+const empty = emptyTradingAccountData;
+
+/**
+ * One read owner for each account, shared by the panel and pinned chart views.
+ * The live stream carries financial state and a journal revision; the journal
+ * itself is read over HTTP for journal consumers, again when the revision moves.
+ */
 export class TradingAccountData {
   private state: TradingAccountDataState;
   private readonly listeners = new Set<() => void>();
@@ -26,6 +39,16 @@ export class TradingAccountData {
   private pending: Promise<void> | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private finishFirst: (() => void) | null = null;
+  /** Account read/stream error, and the separate journal read error. */
+  private readError: string | null = null;
+  private journalError: string | null = null;
+  private journalConsumers = 0;
+  private journalGeneration = 0;
+  /** Revision the latest stream view reported, and the one the last journal read started at. */
+  private journalWanted: string | null = null;
+  private journalRead: string | null = null;
+  private journalController: AbortController | null = null;
+  private journalTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(readonly accountId: string, private readonly api: ReadApi) {
     this.state = empty(accountId);
@@ -52,12 +75,39 @@ export class TradingAccountData {
       this.pending = null;
       if (this.timer !== null) clearTimeout(this.timer);
       this.timer = null;
+      this.resetJournal();
+      this.journalWanted = null;
+      this.readError = null;
       // Retain the small observer identity, not unbounded inactive trade data.
       this.publish(empty(this.accountId));
     };
   }
 
-  clearError(): void { this.publish({ ...this.state, error: null }); }
+  /** Retains the account and also keeps its journal entries loaded and current. */
+  retainJournal(): () => void {
+    const release = this.retain();
+    this.journalConsumers++;
+    if (this.journalConsumers === 1) {
+      if (this.api.stateStream) this.syncJournal();
+      else if (this.consumers > 1) void this.refresh();
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      if (--this.journalConsumers === 0) {
+        this.resetJournal();
+        this.publish({ ...this.state, entries: [], journalLoaded: false, error: this.errorText() });
+      }
+      release();
+    };
+  }
+
+  clearError(): void {
+    this.readError = null;
+    this.journalError = null;
+    this.publish({ ...this.state, error: null });
+  }
 
   /** A completed write must be followed by a read started after that write. */
   async refreshAfterPending(): Promise<void> {
@@ -81,7 +131,8 @@ export class TradingAccountData {
     const generation = ++this.generation;
     const controller = new AbortController();
     this.controller = controller;
-    this.publish({ ...this.state, loading: true, error: null });
+    this.readError = null;
+    this.publish({ ...this.state, loading: true, error: this.errorText() });
     // Defer API calls so a synchronously throwing transport is also contained.
     const pending = Promise.resolve().then(async () => {
       if (controller.signal.aborted) return;
@@ -104,22 +155,23 @@ export class TradingAccountData {
           this.publish({ ...this.state, summary, trades: trades.trades });
         };
         const readJournal = async () => {
+          // Only journal consumers pay for the journal read.
+          if (this.journalConsumers === 0) return;
           const journal = await this.api.journal(this.accountId, controller.signal);
-          if (!current()) return;
-          if (journal.entries.some(entry => entry.accountId !== this.accountId)) {
-            throw new Error("Trading journal response does not match its read owner");
-          }
-          this.publish({ ...this.state, entries: journal.entries });
+          if (!current() || this.journalConsumers === 0) return;
+          this.checkJournalOwner(journal.entries);
+          this.publish({ ...this.state, entries: journal.entries, journalLoaded: true });
         };
         const results = await Promise.allSettled([readTrading(), readJournal()]);
         if (generation !== this.generation || controller.signal.aborted) return;
         const failures = results.filter(result => result.status === "rejected")
           .map(result => tradingErrorMessage(result.reason));
-        this.publish({ ...this.state, loading: false, error: [...new Set(failures)].join("; ") || null });
+        this.readError = [...new Set(failures)].join("; ") || null;
+        this.publish({ ...this.state, loading: false, error: this.errorText() });
       } catch (error) {
         if (generation !== this.generation || controller.signal.aborted) return;
-        this.publish({ ...this.state, loading: false,
-          error: tradingErrorMessage(error) });
+        this.readError = tradingErrorMessage(error);
+        this.publish({ ...this.state, loading: false, error: this.errorText() });
       } finally {
         if (generation === this.generation) {
           this.pending = null;
@@ -141,7 +193,8 @@ export class TradingAccountData {
     const generation = ++this.generation;
     const controller = new AbortController(); this.controller = controller;
     const current = () => generation === this.generation && !controller.signal.aborted;
-    this.publish({ ...this.state, loading: true, error: null });
+    this.readError = null;
+    this.publish({ ...this.state, loading: true, error: this.errorText() });
     let resolve!: () => void;
     const first = new Promise<void>(done => { resolve = done; });
     const finish = () => {
@@ -152,8 +205,12 @@ export class TradingAccountData {
     this.pending = first; this.finishFirst = finish;
     void Promise.resolve().then(() => this.api.stateStream!(this.accountId, controller.signal, value => {
       if (!current()) return;
+      // journalError here: trades arrived without their journal links.
+      this.readError = value.journalError ?? null;
+      this.journalWanted = value.journalRevision;
       this.publish({ ...this.state, summary: value.summary, trades: value.trades,
-        entries: value.entries ?? this.state.entries, loading: false, error: value.journalError ?? null });
+        journalRevision: value.journalRevision, loading: false, error: this.errorText() });
+      this.syncJournal();
       // Manual accounts do not own practice market leases. Preserve their
       // existing quote revalidation until they have a live valuation source.
       if (value.summary.account.kind === "manual" && this.timer === null) {
@@ -161,7 +218,9 @@ export class TradingAccountData {
       }
       finish();
     })).catch((error: unknown) => {
-      if (current()) this.publish({ ...this.state, loading: false, error: tradingErrorMessage(error) });
+      if (!current()) return;
+      this.readError = tradingErrorMessage(error);
+      this.publish({ ...this.state, loading: false, error: this.errorText() });
     }).finally(() => {
       finish();
       if (generation === this.generation) {
@@ -170,6 +229,63 @@ export class TradingAccountData {
       }
     });
     return first;
+  }
+
+  /** Reads the journal when a consumer wants it and the stream reported a newer revision. */
+  private syncJournal(): void {
+    if (this.journalConsumers === 0 || this.consumers === 0 || this.journalController !== null) return;
+    const revision = this.journalWanted;
+    if (revision === null || revision === this.journalRead) return;
+    if (this.journalTimer !== null) clearTimeout(this.journalTimer);
+    this.journalTimer = null;
+    const generation = this.journalGeneration;
+    const controller = new AbortController();
+    this.journalController = controller;
+    const current = () => generation === this.journalGeneration && !controller.signal.aborted;
+    // Defer the call so a synchronously throwing transport is also contained.
+    void Promise.resolve().then(() => this.api.journal(this.accountId, controller.signal)).then(journal => {
+      if (!current()) return;
+      this.checkJournalOwner(journal.entries);
+      this.journalError = null;
+      this.publish({ ...this.state, entries: journal.entries, journalLoaded: true, error: this.errorText() });
+    }).catch((error: unknown) => {
+      if (!current()) return;
+      // Earlier entries stay visible beside the error, as before the split.
+      this.journalError = tradingErrorMessage(error);
+      this.publish({ ...this.state, error: this.errorText() });
+      this.journalTimer = setTimeout(() => {
+        this.journalTimer = null;
+        this.journalRead = null;
+        this.syncJournal();
+      }, JOURNAL_RETRY_MS);
+    }).finally(() => {
+      if (!current()) return;
+      // The read started after this revision was committed, so it covers it.
+      this.journalRead = revision;
+      this.journalController = null;
+      this.syncJournal();
+    });
+  }
+
+  private resetJournal(): void {
+    this.journalGeneration++;
+    this.journalController?.abort();
+    this.journalController = null;
+    if (this.journalTimer !== null) clearTimeout(this.journalTimer);
+    this.journalTimer = null;
+    this.journalRead = null;
+    this.journalError = null;
+  }
+
+  private checkJournalOwner(entries: readonly JournalEntry[]): void {
+    if (entries.some(entry => entry.accountId !== this.accountId)) {
+      throw new Error("Trading journal response does not match its read owner");
+    }
+  }
+
+  private errorText(): string | null {
+    const errors = [this.readError, this.journalError].filter((error): error is string => !!error);
+    return [...new Set(errors)].join("; ") || null;
   }
 
   private publish(state: TradingAccountDataState): void {

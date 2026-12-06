@@ -128,11 +128,33 @@ test("journal failure is visible without withholding valid account positions", a
     summary: async () => expected, trades: async () => ({ trades: [] }),
     journal: async () => { throw new Error("journal unavailable"); },
   });
-  const data = pool.account("a"), release = data.retain();
+  const data = pool.account("a"), release = data.retainJournal();
   try {
     await data.refresh();
     assert.equal(data.getSnapshot().summary, expected);
     assert.equal(data.getSnapshot().error, "journal unavailable");
     assert.equal(data.getSnapshot().loading, false);
   } finally { release(); }
+});
+
+test("only journal consumers read the journal", async () => {
+  let journalReads = 0;
+  const pool = new TradingAccountDataPool({
+    summary: async () => summary("a"), trades: async () => ({ trades: [] }),
+    journal: async () => { journalReads++; return { entries: [] }; },
+  });
+  const data = pool.account("a"), release = data.retain();
+  let releaseJournal = () => {};
+  try {
+    await data.refresh();
+    assert.equal(journalReads, 0);
+    assert.equal(data.getSnapshot().journalLoaded, false);
+    releaseJournal = data.retainJournal();
+    await data.refresh();
+    assert.equal(journalReads, 1);
+    assert.equal(data.getSnapshot().journalLoaded, true);
+    releaseJournal();
+    assert.equal(data.getSnapshot().journalLoaded, false);
+    assert.equal(data.getSnapshot().summary?.account.id, "a");
+  } finally { releaseJournal(); release(); }
 });
