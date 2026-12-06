@@ -13,11 +13,11 @@ import time
 import hashlib
 from pathlib import Path
 
-from app.market_dataset.snapshot import MarketEvent
 from app.simulation.kernel import SimulationKernel
 from app.data_engine.interval_policy import parse_interval_spec
 from .errors import BacktestError
 from .external_orders import ExternalOrders
+from .pine_workbench import chart_close_ms
 from .external_report import closed_trades
 from .external_support import persistent_evaluator
 
@@ -320,7 +320,7 @@ def _run_external_host(plugin, wire, runner, cancelled, *, resume=None, target=N
         index = clock.get("signal_source_cursor", 0)
         bar = wire["bars"][index]
         source = {"open_time_ms": int(bar["time"] * 1000),
-            "close_time_ms": interval.next_ms(int(bar["time"] * 1000)) - 1,
+            "close_time_ms": chart_close_ms(wire, index),
             **{key: bar[key] for key in ("open", "high", "low", "close", "volume")}, "is_closed": True}
         rows = signal_series.observe(source, event.event_time_ms)
         clock["signal_source_cursor"] = index + 1
@@ -365,10 +365,8 @@ def _run_external_host(plugin, wire, runner, cancelled, *, resume=None, target=N
         from app.simulation.closing_tick import match_closing_tick
         # Other clocks construct their own source events. Allocate this full
         # historical BAR graph only for the kernel that actually consumes it.
-        events = [MarketEvent(sequence=index + 1, event_time_ms=interval.next_ms(bar["time"] * 1000) - 1, role="BARS",
-                              payload={"open_time_ms": bar["time"] * 1000, "close_time_ms": interval.next_ms(bar["time"] * 1000) - 1,
-                                       **{key: str(bar[key]) for key in ("open", "high", "low", "close", "volume")}})
-                  for index, bar in enumerate(wire["bars"])]
+        from .pine_workbench import bar_event
+        events = [bar_event(wire, index, index + 1) for index in range(len(wire["bars"]))]
         kernel.run(events[cursor:target], strategy, finalize=target==len(wire["bars"]),
             **({"close_callback": lambda bar, seq: match_closing_tick(kernel, bar, seq)} if wire.get("closing_ticks") else {}))
     else:

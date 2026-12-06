@@ -40,9 +40,9 @@ INTERVALS = (*INTRADAY_INTERVALS, *DAILY_INTERVALS)
 TIMEFRAMES = {"1m": "1Min", "5m": "5Min", "15m": "15Min", "30m": "30Min", "1d": "1Day"}
 # The intervals CandleScope builds, and the interval each is built from.
 BUILT_FROM = {"1h": "30m", "2h": "30m", "4h": "30m", "1w": "1d", "1M": "1d"}
-# Live from IEX minute bars (D7b1): the intervals whose session grid is also
-# the host aggregator's UTC grid. 1h and coarser need calendar buckets there.
-LIVE_INTERVALS = ("1m", "5m", "15m", "30m")
+# Live from IEX minute bars: 1m–30m (D7b1), 1h–4h (D7b2, on the session grid,
+# which the host aggregator follows for session calendars).
+LIVE_INTERVALS = ("1m", "5m", "15m", "30m", "1h", "2h", "4h")
 
 
 def _utc_date(value_ms: int) -> date:

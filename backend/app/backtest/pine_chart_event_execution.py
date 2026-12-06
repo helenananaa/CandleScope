@@ -4,13 +4,12 @@ from copy import deepcopy
 from decimal import Decimal
 
 from app.market_dataset.snapshot import MarketEvent
-from app.data_engine.interval_policy import parse_interval_spec
 from app.simulation.chart_decisions import decision_plans
 from .errors import BacktestError
 from .pine_chart_events import ChartEventCallbacks, CONTRACT, observed_tick
 from .pine_stream import PineStream, observations_match
 from .pine_request_updates import from_wire, pass_observations, validate_replay
-from .pine_workbench import bar_event, check_risk_response
+from .pine_workbench import bar_event, chart_close_ms, check_risk_response
 from .pine_print_account import (
     events as physical_events,
     apply_account,
@@ -266,7 +265,6 @@ class NativeChartEvents:
 
 def run_clock(kernel, orders, wire, plugin, cancelled, deadline, *, state=None, target=None):
     clock = NativeChartEvents(kernel, orders, wire, plugin, cancelled, deadline, state)
-    interval = parse_interval_spec(wire["interval"])
     target = len(wire["bars"]) if target is None else target
     prior_reporter, prior_observer = kernel.execution_reporter, kernel.market_observer
 
@@ -372,15 +370,12 @@ def run_clock(kernel, orders, wire, plugin, cancelled, deadline, *, state=None, 
             kernel.source_kind = assert_trade_stream(
                 tuple(row for row in events if row.role == "TRADES")
             )
-            end = interval.next_ms(wire["bars"][target - 1]["time"] * 1000)
+            end = chart_close_ms(wire, target - 1) + 1
             for event in events[clock.event_cursor :]:
                 if event.event_time_ms >= end:
                     break
                 check_control(cancelled, deadline)
-                while (
-                    interval.next_ms(wire["bars"][clock.cursor]["time"] * 1000)
-                    <= event.event_time_ms
-                ):
+                while chart_close_ms(wire, clock.cursor) < event.event_time_ms:
                     clock.close_source()
                 kernel._last_event = event
                 if event.role in AUXILIARY:
@@ -396,7 +391,7 @@ def run_clock(kernel, orders, wire, plugin, cancelled, deadline, *, state=None, 
                         opened = wire["bars"][clock.cursor]["time"] * 1000
                         clock.raw = dict(
                             open_time_ms=opened,
-                            close_time_ms=interval.next_ms(opened) - 1,
+                            close_time_ms=chart_close_ms(wire, clock.cursor),
                             open=price,
                             high=price,
                             low=price,
@@ -492,8 +487,7 @@ def validate_state(wire, state):
         from .pine_print_account import event_coordinates
 
         events = event_coordinates(wire)
-        interval = parse_interval_spec(wire["interval"])
-        end = interval.next_ms(wire["bars"][state["cursor"] - 1]["time"] * 1000)
+        end = chart_close_ms(wire, state["cursor"] - 1) + 1
         expected = sum(row["event_time_ms"] < end for row in events)
         if (
             clock.get("event_cursor") != expected

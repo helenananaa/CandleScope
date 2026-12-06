@@ -136,10 +136,23 @@ def check_risk_response(orders, wire, response):
         orders.risk_stops.configure(expected)
 
 
-def bar_event(wire, index, sequence):
+def chart_close_ms(wire, index):
+    """The last millisecond of chart bar ``index``.
+
+    ``execution_times`` holds the clock frozen with the run: each bar's frozen
+    close, which a trading session may cut short (ADR-DATA-002 §7.6), except in
+    a host-matched run that requests data. Wires frozen without it close on the grid.
+    """
+    clocks = wire.get("execution_times")
+    if clocks is not None:
+        return clocks[index]
     from app.data_engine.interval_policy import parse_interval_spec
+    return parse_interval_spec(wire["interval"]).next_ms(wire["bars"][index]["time"] * 1000) - 1
+
+
+def bar_event(wire, index, sequence):
     from app.market_dataset.snapshot import MarketEvent
     bar = wire["bars"][index]
-    end = parse_interval_spec(wire["interval"]).next_ms(bar["time"] * 1000) - 1
+    end = chart_close_ms(wire, index)
     return MarketEvent(sequence, end, "BARS", {"open_time_ms": bar["time"] * 1000,
         "close_time_ms": end, **{name: str(bar[name]) for name in ("open", "high", "low", "close", "volume")}})

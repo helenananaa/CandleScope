@@ -171,7 +171,7 @@ STAGES = {
         "test_trade_candles.py", "test_trade_history_round3.py",
         "test_trade_snapshot_cache.py", "test_trade_tape.py", "test_transport_ws_urls.py",
         "test_twelve_data_provider.py", "test_twelve_data_live.py", "test_alpaca_provider.py",
-        "test_alpaca_live.py",
+        "test_alpaca_live.py", "test_session_buckets.py",
         "test_upstream_availability.py",
         "test_identity_history_planning.py",
     ),
