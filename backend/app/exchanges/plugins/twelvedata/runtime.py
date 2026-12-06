@@ -40,11 +40,23 @@ _THROTTLE_SECONDS = 60.0
 
 
 def _retry_after(exc: InvalidStatus) -> float:
+    """Seconds to wait after a 429: Retry-After in seconds or as an HTTP date, else a minute."""
+    from email.utils import parsedate_to_datetime
+
     try:
-        value = float(exc.response.headers.get("Retry-After"))
-    except (TypeError, ValueError):
+        values = exc.response.headers.get_all("Retry-After")
+        value = values[0].strip() if len(values) == 1 else ""
+        try:
+            seconds = float(value)
+        except ValueError:
+            seconds = parsedate_to_datetime(value).timestamp() - time.time()
+    except Exception:
+        # A missing, repeated or unreadable header: this runs in the
+        # reconnect loop's error handler and must not end it.
         return _THROTTLE_SECONDS
-    return min(300.0, max(1.0, value)) if value == value else _THROTTLE_SECONDS
+    if seconds != seconds:
+        return _THROTTLE_SECONDS
+    return min(300.0, max(1.0, seconds))
 
 
 @dataclass(frozen=True, slots=True)
@@ -324,13 +336,14 @@ class TwelveDataRuntime:
                     self._notify_lifecycle("reconnecting", _safe_error(exc, self._api_key))
                 else:
                     # Twelve Data itself answered the upgrade (a 429, a
-                    # rejected key): the route got through.
-                    upstream = isinstance(exc, InvalidStatus)
+                    # rejected key): the route got through. A 5xx counts
+                    # against the route, so failover can move on.
+                    upstream = isinstance(exc, InvalidStatus) and exc.response.status_code < 500
                     if self._route_lease is not None and not upstream:
                         self._route_pool_call(
                             "record", self._route_lease.route, PROVIDER_ID, error=exc, kind="ws",
                         )
-                    if upstream and exc.response.status_code == 429:
+                    if isinstance(exc, InvalidStatus) and exc.response.status_code == 429:
                         throttle = _retry_after(exc)
                     self._fail(exc)
             finally:
@@ -527,7 +540,11 @@ class TwelveDataRuntime:
         if connection is None:
             return
         try:
-            await asyncio.wait_for(connection.close(), timeout=2)
+            # No timeout of our own: websockets aborts the transport itself
+            # when the peer does not finish the close within close_timeout.
+            # Cutting the close short could leave the socket open after its
+            # route place is released.
+            await connection.close()
         except Exception:
             pass
 
@@ -648,11 +665,20 @@ class TwelveDataRuntime:
         Removing keys always fits. The last symbol's key stays while the
         socket is open: the socket itself still takes a place on the route.
         """
-        if self._route_lease is None or not self._symbol_references:
+        lease = self._route_lease
+        if lease is None or not self._symbol_references:
             return
         from app.core.proxy_pool import get_proxy_pool
 
-        get_proxy_pool().update_ws(self._route_lease, self._lease_descriptors(set(self._symbol_references)))
+        # Only keys the lease holds: symbols opened while its route was no
+        # longer allowed are reserved by the next connect, not here.
+        held = {key[2] for key in lease.keys}
+        keep = [
+            descriptor for descriptor in self._lease_descriptors(set(self._symbol_references))
+            if descriptor.key in held
+        ]
+        if keep:
+            get_proxy_pool().update_ws(lease, keep)
 
     @staticmethod
     def _route_pool_call(method: str, *args: Any, **kwargs: Any) -> None:

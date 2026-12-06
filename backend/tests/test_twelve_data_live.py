@@ -611,6 +611,118 @@ def test_a_throttled_upgrade_is_no_route_failure_and_waits(monkeypatch) -> None:
     asyncio.run(_run())
 
 
+def test_a_slow_close_keeps_the_route_place_past_two_seconds(monkeypatch) -> None:
+    class SlowPeer(_Socket):
+        async def close(self) -> None:
+            await asyncio.sleep(2.3)  # the library's own close_timeout ends it
+            await super().close()
+
+    async def _run() -> None:
+        server = _Server(monkeypatch, SlowPeer)
+        runtime = TwelveDataRuntime(_pool_config(["twelvedata"]))
+        listener = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        await runtime.start()
+        await _until(lambda: listener.last() == "connected")
+        pool = get_proxy_pool()
+        stopping = asyncio.create_task(runtime.close())
+        await asyncio.sleep(2.1)
+        assert not server.sockets[0].closed and len(pool._ws_leases) == 1
+        await stopping
+        assert server.sockets[0].closed and pool._ws_leases == {}
+
+    asyncio.run(_run())
+
+
+def test_closing_a_chart_after_its_route_was_disabled_never_fails(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch)
+        config = _config(proxy_mode="pool", proxy_routes=[
+            _route("route-a", max_ws=1), _route("route-b", OTHER_URL, max_ws=4),
+        ])
+        runtime = TwelveDataRuntime(config)
+        listener = _Listener()
+        token = await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        await runtime.start()
+        await _until(lambda: listener.last() == "connected")
+        # Settings disable the one-place route A; before the socket moves, two charts open.
+        config.update(proxy_routes=[
+            _route("route-a", max_ws=1, enabled=False), _route("route-b", OTHER_URL, max_ws=4),
+        ])
+        await _subscribe(runtime, "MSFT:NASDAQ", _Listener())
+        await _subscribe(runtime, "GOOG:NASDAQ", _Listener())
+        # Route A's lease cannot take them; closing AAPL must not try to.
+        await runtime.unsubscribe(token)
+        assert runtime.snapshot()["subscribed_symbols"] == 2
+        assert server.sockets[0].sent[-1] == {"action": "unsubscribe", "params": {"symbols": "AAPL"}}
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_an_upgrade_5xx_counts_against_the_route(monkeypatch) -> None:
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    async def _run() -> None:
+        server = _Server(monkeypatch, InvalidStatus(Response(502, "Bad Gateway", Headers())), _Socket)
+        config = _pool_config(["twelvedata"])
+        runtime = TwelveDataRuntime(config)
+        listener = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        await runtime.start()
+        await _until(lambda: listener.last() == "connected")
+        pool = get_proxy_pool()
+        [route] = pool.routes(config, "twelvedata")
+        assert pool.health(route, "twelvedata", "ws").failures == 1 and len(server.calls) == 2
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_an_unreadable_retry_after_keeps_the_runtime_reconnecting(monkeypatch) -> None:
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    async def _run() -> None:
+        headers = Headers([("Retry-After", "1"), ("Retry-After", "2")])
+        server = _Server(monkeypatch, InvalidStatus(Response(429, "Too Many Requests", headers)), _Socket)
+        config = _config(proxy_mode="custom", http_proxy=ROUTE_URL)
+        runtime = TwelveDataRuntime(config)
+        listener = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        await runtime.start()
+        await _until(lambda: len(server.calls) == 1 and listener.last() == "reconnecting")
+        await asyncio.sleep(0.1)
+        assert not runtime._run_task.done()  # the loop survived the header
+        # It waits a minute; a settings change cuts that short.
+        config.update(http_proxy=OTHER_URL)
+        await _until(lambda: listener.last() == "connected", timeout=3.0)
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_retry_after_reads_seconds_and_http_dates() -> None:
+    from email.utils import formatdate
+
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    def wait(*values: str) -> float:
+        headers = Headers([("Retry-After", value) for value in values])
+        return runtime_module._retry_after(InvalidStatus(Response(429, "Too Many Requests", headers)))
+
+    import time as time_module
+
+    assert wait("5") == 5.0
+    assert 8.0 <= wait(formatdate(time_module.time() + 10, usegmt=True)) <= 10.0
+    assert wait() == wait("soon") == wait("1", "2") == 60.0
+
+
 def test_runtime_counts_other_sessions_on_the_route_while_disconnected(monkeypatch) -> None:
     async def _run() -> None:
         _Server(monkeypatch)
