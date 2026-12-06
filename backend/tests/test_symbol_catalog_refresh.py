@@ -974,3 +974,89 @@ def test_startup_initializes_data_manager_before_catalog_schedule(monkeypatch, t
             await main_module.shutdown_event()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("failed_before", [True, False])
+def test_a_key_saved_during_a_failing_refresh_gets_one_more_attempt(monkeypatch, failed_before) -> None:
+    """D7a2: a refresh still running with the old key must not keep the saved key waiting."""
+
+    class KeyedAdapter:
+        id = "keyed"
+        eager_catalog_refresh = False
+
+        def __init__(self) -> None:
+            self.corrected = False
+            self.calls: list[bool] = []
+            self.started = asyncio.Event()
+            self.finish = asyncio.Event()
+
+        def discovery_ready(self) -> bool:
+            return True
+
+        def capabilities(self):
+            return SimpleNamespace(markets=[SimpleNamespace(market_type="stock")])
+
+        async def list_symbol_rows(self, market_type: str):
+            old_key = not self.corrected
+            self.calls.append(old_key)
+            if old_key:
+                self.started.set()
+                await self.finish.wait()
+                raise RuntimeError("old key rejected")
+            return [{"symbol": "AAPL", "baseAsset": "AAPL", "quoteAsset": "USD"}]
+
+    adapter = KeyedAdapter()
+    registry = SimpleNamespace(get=lambda exchange: adapter)
+    monkeypatch.setattr(symbols_api, "bootstrap_default_adapters", lambda: None)
+    monkeypatch.setattr(symbols_api, "get_exchange_registry", lambda: registry)
+
+    async def run():
+        key = ("keyed", "stock")
+        if failed_before:
+            symbols_api._market_refresh_state[key] = symbols_api._MarketRefreshState(
+                last_error="RuntimeError: no key", retry_at_ms=1,
+            )
+        running = asyncio.create_task(symbols_api.refresh_market_catalog(adapter, "stock", force=False))
+        await adapter.started.wait()
+        adapter.corrected = True
+        assert symbols_api.retry_failed_catalogs("keyed") == ["stock"]
+        adapter.finish.set()
+        await running
+        for _ in range(100):
+            if symbols_api._active_symbol_count(key) > 0:
+                break
+            await asyncio.sleep(0.01)
+        return symbols_api._active_symbol_count(key), adapter.calls, symbols_api._market_refresh_state[key]
+
+    count, calls, state = asyncio.run(run())
+    assert calls == [True, False]
+    assert count == 1
+    assert state.retry_at_ms is None and state.retry_after_attempt is None
+
+
+def test_a_retry_mark_does_not_outlive_its_attempt(monkeypatch) -> None:
+    """A mark set while a refresh succeeds does not skip a later failure's backoff."""
+
+    class FailingAdapter:
+        id = "keyed"
+        eager_catalog_refresh = False
+
+        def capabilities(self):
+            return SimpleNamespace(markets=[SimpleNamespace(market_type="stock")])
+
+        async def list_symbol_rows(self, market_type: str):
+            raise RuntimeError("unrelated failure")
+
+    adapter = FailingAdapter()
+    key = ("keyed", "stock")
+    state = symbols_api._MarketRefreshState(last_attempt_at=1.0, last_success_at=1.0, stale=False)
+    state.retry_after_attempt = 1.0  # set while the attempt started at 1.0 was finishing
+    symbols_api._market_refresh_state[key] = state
+    scheduled = []
+    monkeypatch.setattr(symbols_api, "_schedule_market_refresh",
+                        lambda adapter, market_type, **kwargs: scheduled.append(kwargs))
+
+    asyncio.run(symbols_api.refresh_market_catalog(adapter, "stock", force=True))
+
+    assert scheduled == []
+    assert state.retry_at_ms is not None and state.retry_at_ms > int(time.time() * 1000)

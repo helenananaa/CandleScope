@@ -7,6 +7,7 @@ as the read-only account routes do. Responses carry only masked hints.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import Callable
 from typing import Any
@@ -21,6 +22,7 @@ from .credentials import DataSourceCredentialError, DataSourceCredentials
 from .registry import data_source
 
 router = APIRouter(prefix="/data-sources", tags=["data-sources"])
+logger = logging.getLogger(__name__)
 _MAX_BODY = 2048
 
 
@@ -79,6 +81,20 @@ async def _run_change(change: Callable[..., Any], *args: Any, **kwargs: Any) -> 
     return await asyncio.shield(job)
 
 
+def _retry_catalogs(source_id: str) -> None:
+    """A catalog that failed for want of this key is fetched again now (D7a2)."""
+    source = data_source(source_id)
+    if source is None:
+        return
+    from app.exchanges.symbol_catalog import retry_failed_catalogs
+
+    try:
+        retry_failed_catalogs(source.exchange or source.id)
+    except Exception:
+        # The key is saved either way; the catalog retries after its backoff.
+        logger.warning("Catalog retry after saving a %s key failed", source_id, exc_info=True)
+
+
 @router.get("")
 async def get_status(request: Request):
     owner = await _service(request)
@@ -99,6 +115,7 @@ async def save_credential(request: Request, source_id: str, field_id: str):
             await _run_change(owner.save, source_id, field_id, payload["value"], turn=turn)
         finally:
             payload.clear()
+        _retry_catalogs(source_id)
         return owner.status()
     except DataSourceCredentialError as exc:
         return _failure(exc.code)

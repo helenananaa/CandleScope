@@ -74,6 +74,10 @@ class _MarketRefreshState:
     retry_at_ms: int | None = None
     last_error: str | None = None
     stale: bool = True
+    # A key was saved while the refresh started at this time was running
+    # (D7a2): if that refresh fails, it may have used the old key, so try
+    # once more. Any other attempt's failure keeps its normal backoff.
+    retry_after_attempt: float | None = None
 
 
 _market_refresh_state: dict[tuple[str, str], _MarketRefreshState] = {}
@@ -577,6 +581,65 @@ def _catalog_refresh_requests(
     return requests
 
 
+def retry_failed_catalogs(exchange: str) -> list[str]:
+    """Retry now the catalogs of ``exchange`` that failed, if it can load them.
+
+    For a key saved in Settings (ADR-DATA-002 D7a2): a catalog opened before
+    its key was there failed and waits out the failure backoff. Only adapters
+    that say their catalog can be loaded now (``discovery_ready``) are retried,
+    so a half-entered key pair or a query-only provider sends nothing.
+    Returns the market types retried.
+    """
+
+    try:
+        requests = _catalog_refresh_requests(exchange, "")
+    except KeyError:
+        return []
+    retried: list[str] = []
+    for exchange_id, market_type, adapter in requests:
+        ready = getattr(adapter, "discovery_ready", None)
+        if not callable(ready) or not ready():
+            continue
+        key = _market_cache_key(exchange_id, market_type)
+        running = _market_refresh_tasks.get(key)
+        if running is not None and not running.done():
+            # It may be using the old key: if it fails, try once more.
+            state = _market_refresh_state.setdefault(key, _MarketRefreshState())
+            state.retry_after_attempt = state.last_attempt_at
+            retried.append(market_type)
+            continue
+        state = _market_refresh_state.get(key)
+        if state is None or state.last_error is None:
+            # Never opened, or loaded: the next open fetches it as usual.
+            continue
+        state.retry_at_ms = None
+        _cancel_market_refresh_timer(key)
+        _launch_market_auto_refresh(adapter, market_type, source="credentials")
+        retried.append(market_type)
+    return retried
+
+
+def _retry_after_failed_refresh(
+    adapter: Any,
+    market_type: str,
+    state: _MarketRefreshState,
+    *,
+    attempted_at: float,
+    deadline_ms: int,
+) -> None:
+    """One more attempt for a refresh that failed after a key was saved.
+
+    The timer fires once this refresh and the callers waiting on it are done.
+    A provider cooldown is kept: ``deadline_ms`` is then the cooldown's end.
+    """
+
+    if state.retry_after_attempt != attempted_at:
+        return
+    state.retry_after_attempt = None
+    state.retry_at_ms = deadline_ms
+    _schedule_market_refresh(adapter, market_type, deadline_ms=deadline_ms)
+
+
 async def cancel_exchange_metadata_refreshes() -> None:
     """Cancel timers and join every catalog task owned by this process."""
 
@@ -738,6 +801,9 @@ async def refresh_market_catalog(
         ):
             return _active_symbol_count(key)
 
+    # Recorded before the task first runs, so a key saved in between marks
+    # this attempt for a retry (retry_failed_catalogs).
+    state.last_attempt_at = now
     task = asyncio.create_task(
         _run_market_refresh(adapter, market_type, attempted_at=now),
         name=f"symbol-catalog:{key[0]}:{key[1]}",
@@ -813,6 +879,9 @@ async def _run_market_refresh(
                 deadline_ms=state.retry_at_ms,
                 jitter_seconds=SYMBOL_CATALOG_RETRY_JITTER_SECONDS,
             )
+        _retry_after_failed_refresh(
+            adapter, market_type, state, attempted_at=attempted_at, deadline_ms=state.retry_at_ms,
+        )
         return _active_symbol_count(key)
     except Exception as exc:
         state.stale = True
@@ -833,6 +902,9 @@ async def _run_market_refresh(
                 deadline_ms=state.retry_at_ms,
                 jitter_seconds=SYMBOL_CATALOG_RETRY_JITTER_SECONDS,
             )
+        _retry_after_failed_refresh(
+            adapter, market_type, state, attempted_at=attempted_at, deadline_ms=int(time.time() * 1000),
+        )
         return _active_symbol_count(key)
 
     observed_at = attempted_at

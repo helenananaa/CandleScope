@@ -604,6 +604,72 @@ def test_background_catalog_sweep_waits_for_both_keys(monkeypatch) -> None:
     assert refreshed == [("alpaca", "stock")]
 
 
+def test_saving_the_second_key_retries_a_failed_catalog(monkeypatch) -> None:
+    """D7a2: a catalog opened before the keys were there does not wait out its backoff."""
+    from app.exchanges import symbol_catalog as catalog
+
+    registry = type("Registry", (), {"get": lambda self, exchange: AlpacaExchangeAdapter()})()
+    monkeypatch.setattr(catalog, "bootstrap_default_adapters", lambda: None)
+    monkeypatch.setattr(catalog, "get_exchange_registry", lambda: registry)
+    launched = []
+    monkeypatch.setattr(catalog, "_launch_market_auto_refresh",
+                        lambda adapter, market_type, *, source: launched.append((adapter.id, market_type, source)))
+    failed = catalog._MarketRefreshState(last_attempt_at=1.0, retry_at_ms=2**62,
+                                         last_error="AlpacaConfigurationError: keys missing")
+    monkeypatch.setattr(catalog, "_market_refresh_state", {("alpaca", "stock"): failed})
+
+    monkeypatch.setenv("INGESTION_ALPACA_API_KEY_ID", "AKENVKEYID000000")
+    monkeypatch.delenv("INGESTION_ALPACA_API_SECRET_KEY", raising=False)
+    assert catalog.retry_failed_catalogs("alpaca") == []
+    assert failed.retry_at_ms == 2**62 and launched == []
+
+    monkeypatch.setenv("INGESTION_ALPACA_API_SECRET_KEY", "env-secret-00000000")
+    assert catalog.retry_failed_catalogs("alpaca") == ["stock"]
+    assert failed.retry_at_ms is None
+    assert launched == [("alpaca", "stock", "credentials")]
+
+    # A catalog that loaded, or was never opened, is left to the next open.
+    launched.clear()
+    monkeypatch.setattr(catalog, "_market_refresh_state", {
+        ("alpaca", "stock"): catalog._MarketRefreshState(last_success_at=1.0, stale=False)})
+    assert catalog.retry_failed_catalogs("alpaca") == []
+    monkeypatch.setattr(catalog, "_market_refresh_state", {})
+    assert catalog.retry_failed_catalogs("alpaca") == []
+    assert launched == []
+
+
+def test_saving_a_key_in_settings_retries_that_sources_catalogs(tmp_path, monkeypatch) -> None:
+    from app.exchanges import symbol_catalog as catalog
+
+    retried = []
+    monkeypatch.setattr(catalog, "retry_failed_catalogs", lambda exchange: retried.append(exchange) or [])
+
+    async def run():
+        owner, _, _ = service(tmp_path)
+        credentials_module.activate(owner)
+        try:
+            app = FastAPI()
+            guard = LocalManagementGuard(["http://127.0.0.1:61234"])
+            app.state.plugin_platform_v2_management_guard = guard
+            app.state.data_source_credentials = owner
+            app.include_router(router, prefix="/api/v1")
+            transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 61235))
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as api:
+                saved = await api.post("/api/v1/data-sources/alpaca/credentials/secretKey",
+                                       json={"value": "saved-secret-0000"},
+                                       headers=guard.trusted_headers(user_action="data-sources.save"))
+                refused = await api.post("/api/v1/data-sources/alpaca/credentials/secretKey",
+                                         json={"value": "x"},
+                                         headers=guard.trusted_headers(user_action="data-sources.save"))
+                return saved, refused
+        finally:
+            credentials_module.activate(None)
+
+    saved, refused = asyncio.run(run())
+    assert saved.status_code == 200 and refused.status_code == 409
+    assert retried == ["alpaca"]
+
+
 def test_count_back_page_starts_at_the_last_readable_bar(monkeypatch) -> None:
     """A cold 10-bar page at 11:00 New York plans 10:34-10:43, not the unreadable 10:50-10:59."""
     from app.data_engine.data_manager import query as query_module

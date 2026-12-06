@@ -62,6 +62,19 @@ export interface DataSourcesStatus {
   pluginSources: PluginDataSourceStatus[];
 }
 
+/** Whether every key of a built-in source is in use, saved or from the environment. */
+export function everyKeyInUse(status: DataSourcesStatus, sourceId: string): boolean {
+  const source = status.sources.find((item) => item.id === sourceId);
+  return Boolean(source && source.fields.length > 0 && source.fields.every((field) => field.active));
+}
+
+/** The keys a built-in source uses now, as one value that changes whenever one of them does. */
+export function keysInUse(source: DataSourceStatus): string {
+  return source.fields.map((field) => [
+    field.id, field.active ?? "", field.activeHint ?? "", field.active === "saved" ? field.savedAtMs ?? "" : "",
+  ].join(":")).join("|");
+}
+
 /** Runs one key change after the ones before it and shows the status it returns. */
 export type KeyChange = (change: () => Promise<DataSourcesStatus>) => Promise<DataSourcesStatus>;
 
