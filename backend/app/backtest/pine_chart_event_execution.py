@@ -9,7 +9,7 @@ from .errors import BacktestError
 from .pine_chart_events import ChartEventCallbacks, CONTRACT, observed_tick
 from .pine_stream import PineStream, observations_match
 from .pine_request_updates import from_wire, pass_observations, validate_replay
-from .pine_workbench import bar_event, chart_close_ms, check_risk_response
+from .pine_workbench import bar_event, chart_close_ms, check_risk_response, request_clock_ms
 from .pine_print_account import (
     events as physical_events,
     apply_account,
@@ -136,9 +136,10 @@ class NativeChartEvents:
                     confirmed=row["confirmed"],
                 )
                 if self.feed is not None:
+                    observed = request_clock_ms(self.wire, event.event_time_ms)
                     evaluation.update(
-                        request_observed_at_ms=event.event_time_ms,
-                        request_updates=self.feed.advance(event.event_time_ms),
+                        request_observed_at_ms=observed,
+                        request_updates=self.feed.advance(observed),
                     )
                 observation = dict(
                     evaluation=evaluation,

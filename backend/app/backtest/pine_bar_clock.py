@@ -4,7 +4,7 @@ from decimal import Decimal
 import time
 
 from .errors import BacktestError
-from .pine_workbench import bar_event, check_risk_response
+from .pine_workbench import bar_event, check_risk_response, nominal_close_ms
 from .strategy.pine_schedule import CONTRACT as SCHEDULE_CONTRACT
 from app.simulation.ohlc_path import PATH_CONTRACT as CONTRACT
 
@@ -54,7 +54,7 @@ def run_bar_clock(kernel, orders, wire, plugin, runner, cancelled, deadline, *, 
         # Requested streams use that same chart-close cutoff, independently of
         # the artificial interpolation used to timestamp intrabar fills.
         if wire.get("contexts"):
-            observed = bar_event(wire, cursor, 0).event_time_ms
+            observed = nominal_close_ms(wire, cursor)  # the close the runtime aligns requested data to
             if request_feed is not None:
                 evaluation.update(request_observed_at_ms=observed, request_updates=request_feed.advance(observed))
             else:
@@ -62,8 +62,7 @@ def run_bar_clock(kernel, orders, wire, plugin, runner, cancelled, deadline, *, 
         groups[cursor].append({"evaluation": evaluation,
             "context": {"bar_state": "historical", "trigger": trigger, "is_new": True}})
         request = {key: value for key, value in wire.items() if key not in {
-            "execution_events", "execution_passes", "account_events", "account_provenance", "pine_v2_settings",
-            "context_closes"}}
+            "execution_events", "execution_passes", "account_events", "account_provenance", "pine_v2_settings"}}
         request.update(bars=wire["bars"][:cursor + 1], accounts=accounts,
             execution_schedule=groups, contexts=[{**row, "bars": []} for row in wire.get("contexts", [])])
         if "execution_times" in wire:

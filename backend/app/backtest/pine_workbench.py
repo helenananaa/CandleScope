@@ -15,7 +15,7 @@ def freeze_control(native, plugin, wire, payload):
     if identity.get("workbench_control") != CONTRACT:
         return  # Older adapters keep their existing explicit unsupported diagnostics.
     probe = {key: value for key, value in wire.items()
-        if key not in {"bars", "contexts", "execution_events", "execution_times", "context_closes"}}
+        if key not in {"bars", "contexts", "execution_events", "execution_times"}}
     probe.update(bars=[], contexts=[{**row, "bars": []} for row in wire.get("contexts", [])])
     response = native.runner(plugin, {**probe, "operation": "host_control",
         **({"risk_contract": RISK_CONTRACT} if identity.get("risk_stop_contract") == RISK_CONTRACT else {})}, timeout=30)
@@ -136,28 +136,39 @@ def check_risk_response(orders, wire, response):
         orders.risk_stops.configure(expected)
 
 
-def chart_close_ms(wire, index, interval=None):
+def chart_close_ms(wire, index):
     """The last millisecond of chart bar ``index``.
 
     ``execution_times`` holds each bar's frozen close, which a trading session
-    may cut short (ADR-DATA-002 §7.6). Wires frozen without it close on the
-    grid of ``interval`` (the wire's own by default).
+    may cut short (ADR-DATA-002 §7.6). Wires frozen without it close on the grid.
     """
     clocks = wire.get("execution_times")
     if clocks is not None:
         return clocks[index]
-    from app.data_engine.interval_policy import parse_interval_spec
-    return parse_interval_spec(interval or wire["interval"]).next_ms(wire["bars"][index]["time"] * 1000) - 1
+    return nominal_close_ms(wire, index)
 
 
-def context_closes(wire, index, interval):
-    """The last millisecond of each bar of requested context ``index`` on ``interval``."""
-    closes = wire.get("context_closes")
-    if closes is not None:
-        return closes[index]
+def nominal_close_ms(wire, index):
+    """Chart bar ``index``'s close on the interval grid (open + width), as the Pine runtime has it."""
     from app.data_engine.interval_policy import parse_interval_spec
-    spec = parse_interval_spec(interval)
-    return [spec.next_ms(bar["time"] * 1000) - 1 for bar in wire["contexts"][index]["bars"]]
+    return parse_interval_spec(wire["interval"]).next_ms(wire["bars"][index]["time"] * 1000) - 1
+
+
+def request_clock_ms(wire, observed_at_ms):
+    """When requested data is observed for an evaluation at ``observed_at_ms``.
+
+    The Pine runtime aligns requested bars to the chart's nominal close and
+    refuses updates before it. At the frozen close of a bar a session cut
+    short, requested data is observed at the bar's nominal close, as it was
+    before session closes; every other time is its own.
+    """
+    clocks = wire.get("execution_times")
+    if clocks:
+        from bisect import bisect_left
+        index = bisect_left(clocks, observed_at_ms)
+        if index < len(clocks) and clocks[index] == observed_at_ms:
+            return nominal_close_ms(wire, index)
+    return observed_at_ms
 
 
 def bar_event(wire, index, sequence):

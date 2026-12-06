@@ -68,11 +68,6 @@ def validate_context_grids(payload):
         grids[pair] = spec.signature
 
 
-def _grid_closes(interval, bars):
-    spec = parse_interval_spec(interval)
-    return [spec.next_ms(bar["time"] * 1000) - 1 for bar in bars]
-
-
 def frozen_boundaries(interval, bars):
     from app.data_engine.bar_basis import frozen_boundary_windows
     return frozen_boundary_windows(interval, bars[0]["time"] * 1000, bars[-1]["time"] * 1000)
@@ -338,7 +333,7 @@ class NativeBacktests:
             manifest = self.runtime.local_data.get_manifest(payload["dataset_id"])
             if pine_ticker_symbol(payload["context"]["symbol"]) != manifest["symbol"] or payload["context"]["timeframe"] != timeframe(payload["interval"]):
                 raise BacktestError("DATA_SNAPSHOT_MISMATCH", "chart metadata differs from frozen dataset")
-            contexts, keys, context_closes = [], set(), []
+            contexts, keys = [], set()
             for context in payload.get("contexts", []):
                 pair = (context["symbol"], context["timeframe"])
                 if pair in keys:
@@ -356,9 +351,7 @@ class NativeBacktests:
                                                         context.get("market_type", "usdm"), requested["symbol"])
                     context_metadata = catalog_chart_metadata(cached, context_metadata)
                     context_profile = catalog_contract_profile(cached)
-                context_bars, _, closed = self._freeze_with_quality(context)
-                context_closes.append(closed)
-                contexts.append({"symbol": pair[0], "timeframe": pair[1], "interval": parse_interval_spec(context["interval"]).canonical, "bars": context_bars,
+                contexts.append({"symbol": pair[0], "timeframe": pair[1], "interval": parse_interval_spec(context["interval"]).canonical, "bars": self._freeze(context),
                     **({"metadata": context_metadata} if context_metadata else {}),
                     **({"contract_profile": context_profile} if context_profile else {})})
             magnifier = None
@@ -411,11 +404,8 @@ class NativeBacktests:
                 if profile:
                     chart["contract_profile"] = profile
                 wire["context"] = chart
+                # Requested data stays on the nominal grid: the runtime aligns it there.
                 wire["execution_times"] = closes
-                # Host clocks read requested bars' closes from here; a wire without it closes them on the grid.
-                if any(closed != _grid_closes(item["interval"], item["bars"])
-                       for item, closed in zip(contexts, context_closes, strict=True)):
-                    wire["context_closes"] = context_closes
             if payload["language"] == "pine":
                 from app.indicator.pine_host import symbol_metadata
                 inputs = {key: value for key, value in (payload.get("host_inputs") or {}).items() if value is not None}

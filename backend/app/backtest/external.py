@@ -14,9 +14,10 @@ import hashlib
 from pathlib import Path
 
 from app.simulation.kernel import SimulationKernel
+from app.data_engine.interval_policy import parse_interval_spec
 from .errors import BacktestError
 from .external_orders import ExternalOrders
-from .pine_workbench import chart_close_ms
+from .pine_workbench import chart_close_ms, nominal_close_ms, request_clock_ms
 from .external_report import closed_trades
 from .external_support import persistent_evaluator
 
@@ -71,12 +72,11 @@ def visible_contexts(wire, boundary_ms):
     intervals = wire.get("context_intervals", [])
     if len(contexts) != len(intervals):
         raise BacktestError("EXTERNAL_PROTOCOL_ERROR", "requested data interval metadata missing")
-    from .pine_workbench import context_closes
     visible = []
-    for index, (context, interval) in enumerate(zip(contexts, intervals, strict=True)):
-        closes = context_closes(wire, index, interval)
-        visible.append({**context, "bars": [bar for bar, closed in zip(context["bars"], closes, strict=True)
-                                            if closed < boundary_ms]})
+    for context, interval in zip(contexts, intervals, strict=True):
+        spec = parse_interval_spec(interval)
+        visible.append({**context, "bars": [bar for bar in context["bars"]
+                        if spec.next_ms(bar["time"] * 1000) <= boundary_ms]})
     return visible
 
 
@@ -269,14 +269,15 @@ def _run_external_host(plugin, wire, runner, cancelled, *, resume=None, target=N
                          "position_avg_price": None if account.entry_price is None else float(account.entry_price),
                          "equity": float(account.equity()), "initial_capital": float(kernel.initial_balance),
                          "netprofit": float(account_feedback_profit(account, kernel.initial_balance)), "openprofit": float(account.unrealized())})
-        request = {**{key: value for key, value in wire.items() if key not in {"execution_events", "account_events", "account_provenance", "pine_v2_settings", "context_closes"}}, "bars": bars[:count], "accounts": accounts}
+        request = {**{key: value for key, value in wire.items() if key not in {"execution_events", "account_events", "account_provenance", "pine_v2_settings"}}, "bars": bars[:count], "accounts": accounts}
         if fixed_history is not None:
             request.update(fixed_history)
         if signal is not None:
             request["execution_times"] = signal_clocks[:count]
         elif "execution_times" in wire:
             request["execution_times"] = wire["execution_times"][:count]
-        boundary = event.event_time_ms + 1 if signal is not None else chart_close_ms(wire, count - 1) + 1
+        # Requested data stays on the runtime's nominal chart close (ADR-DATA-002 §7.6).
+        boundary = request_clock_ms(wire, event.event_time_ms) + 1 if signal is not None else nominal_close_ms(wire, count - 1) + 1
         if request_feed is not None:
             request_groups.append(dict(observed_at_ms=boundary - 1, updates=request_feed.advance(boundary - 1)))
             request.update(contexts=request_feed.empty_contexts(), request_updates=request_groups)

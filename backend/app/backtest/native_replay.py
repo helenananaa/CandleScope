@@ -14,6 +14,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict
 
+from app.data_engine.interval_policy import parse_interval_spec
 from .errors import BacktestError
 
 _KEEP_STATE=object()
@@ -213,21 +214,17 @@ class NativeReplay:
 
     def _prefix(self, wire, config, count):
         # Detach only the revealed prefix; never copy unrevealed history.
-        from .pine_workbench import chart_close_ms, context_closes
         clipped = {key: copy.deepcopy(value) for key, value in wire.items()
-                   if key not in {"bars", "contexts", "magnifier", "execution_times", "context_closes"}}
+                   if key not in {"bars", "contexts", "magnifier", "execution_times"}}
         clipped["bars"] = copy.deepcopy(wire["bars"][:count])
         if "execution_times" in wire:
             clipped["execution_times"] = list(wire["execution_times"][:count])
-        boundary = chart_close_ms(wire, count - 1, config["interval"]) + 1
-        clipped["contexts"], closes = [], []
-        for index, (context, ref) in enumerate(zip(wire["contexts"], config.get("contexts", []), strict=True)):
-            visible = [closed for closed in context_closes(wire, index, ref["interval"]) if closed < boundary]
-            closes.append(visible)
+        boundary = parse_interval_spec(config["interval"]).next_ms(clipped["bars"][-1]["time"] * 1000)
+        clipped["contexts"] = []
+        for context, ref in zip(wire["contexts"], config.get("contexts", []), strict=True):
+            interval = parse_interval_spec(ref["interval"])
             clipped["contexts"].append({**copy.deepcopy({key: value for key, value in context.items() if key != "bars"}),
-                "bars": copy.deepcopy(context["bars"][:len(visible)])})
-        if "context_closes" in wire:
-            clipped["context_closes"] = closes
+                "bars": copy.deepcopy([bar for bar in context["bars"] if interval.next_ms(bar["time"] * 1000) <= boundary])})
         clipped["magnifier"] = ({**copy.deepcopy({key: value for key, value in wire["magnifier"].items() if key != "chartBars"}),
                                 "chartBars": copy.deepcopy(wire["magnifier"]["chartBars"][:count])}
                                if wire.get("magnifier") else None)

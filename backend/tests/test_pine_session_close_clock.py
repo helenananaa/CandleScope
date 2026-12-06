@@ -6,6 +6,7 @@ times and the host's BAR clocks follow the frozen close, not open + width.
 """
 from __future__ import annotations
 
+import os
 import threading
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -19,7 +20,7 @@ from app.backtest.external_market import run_print_clock, validate_execution
 from app.backtest.native import PROTOCOL, timeframe
 from app.backtest.native_replay import NativeReplay
 from app.backtest.pine_request_updates import CONTRACT as REQUEST_UPDATES, from_wire
-from app.backtest.pine_workbench import bar_event, chart_close_ms
+from app.backtest.pine_workbench import bar_event, chart_close_ms, nominal_close_ms, request_clock_ms
 from app.backtest.runtime import BacktestRuntime
 from app.core.config import load_backtest_settings
 from app.data_engine.history.expected_bars import calendar_by_id
@@ -107,25 +108,25 @@ def test_the_last_bar_of_each_session_executes_at_the_close(runtime) -> None:
                       "11-26 13:29:59.999", SESSION_CLOSES[2], SESSION_CLOSES[3]]
     assert wire["host_inputs"]["executionTimes"] == wire["execution_times"]
     assert wire["clock_policy"] == "historical-bar-close"
-    # Seven 1h bars a whole day (15:30 is cut to 30 minutes), four on the early close.
-    hourly_closes = [_ny(value) for value in wire["context_closes"][0]]
-    assert len(hourly_closes) == 25
-    assert hourly_closes[6:21:7] + hourly_closes[-1:] == SESSION_CLOSES
+    assert "context_closes" not in wire
 
-    # The host's BAR events, requested-data cutoffs and replay prefixes use the same closes.
+    # The host matches the cut bar at the session close.
     event = bar_event(wire, 1, 2)
     assert _ny(event.event_time_ms) == _ny(event.payload["close_time_ms"]) == SESSION_CLOSES[0]
+    # Requested data stays where the Pine runtime aligns it: the nominal 17:30 close, so the
+    # 1h bar that ends at the session close is seen with the 4h bar, as before.
+    observed = request_clock_ms(wire, chart_close_ms(wire, 1))
+    assert _ny(observed) == "11-24 17:29:59.999" == _ny(nominal_close_ms(wire, 1))
+    assert request_clock_ms(wire, chart_close_ms(wire, 1) - 1) == chart_close_ms(wire, 1) - 1
     external = {**wire, "context_intervals": ["1h"]}
-    seen = visible_contexts(external, chart_close_ms(wire, 1) + 1)[0]["bars"]
+    seen = visible_contexts(external, observed + 1)[0]["bars"]
     assert _ny(seen[-1]["time"] * 1000) == "11-24 15:30:00.000"
     feed = from_wire({**external, "request_update_contract": REQUEST_UPDATES,
                       "identity": {**wire["identity"], "request_update_contract": REQUEST_UPDATES}})
-    # Requested-bar updates keep the nominal close the Pine runtime checks them against.
-    updates = feed.advance(chart_close_ms(wire, 1))
-    assert len(updates) == 6 and _ny(updates[-1]["available_at_ms"]) == "11-24 15:29:59.999"
-    config = {"interval": "4h", "contexts": [{"interval": "1h"}]}
-    prefix = NativeReplay._prefix(None, wire, config, 2)
-    assert len(prefix["contexts"][0]["bars"]) == len(prefix["context_closes"][0]) == 7
+    updates = feed.advance(observed)
+    assert len(updates) == 7 and _ny(updates[-1]["available_at_ms"]) == "11-24 16:29:59.999"
+    prefix = NativeReplay._prefix(None, wire, {"interval": "4h", "contexts": [{"interval": "1h"}]}, 2)
+    assert len(prefix["contexts"][0]["bars"]) == 7
     assert prefix["execution_times"] == wire["execution_times"][:2]
 
 
@@ -191,3 +192,29 @@ def test_a_print_clock_decides_a_cut_bar_at_the_session_close() -> None:
     run_print_clock(kernel, wire, lambda _window, event: decided.append(_ny(event.event_time_ms)) or [],
                     threading.Event())
     assert decided == ["11-24 15:59:59.999", "11-25 10:29:59.999"]
+
+
+@pytest.mark.skipif(not os.environ.get("NATIVE_TEST_PYTHON"), reason="requires the installed Pine runtime")
+@pytest.mark.parametrize("mode", ["NATIVE", "CANDLESCOPE"])
+def test_the_pine_runtime_runs_a_session_cut_series_with_requested_data(runtime, mode) -> None:
+    from tests.test_native_backtests import terminal
+    from tests.test_native_strategy_plugins import plugin
+
+    sessions = calendar_by_id(ALPACA_CALENDAR_ID)
+    chart, hourly = _range(runtime, "4h", calendar=sessions), _range(runtime, "1h", calendar=sessions)
+    runtime.native.resolver = plugin
+    # The 13:30 4h bar sees the 1h bar that ends with it at 16:00 (close 100.5 + 6).
+    source = ('//@version=6\nstrategy("cut", process_orders_on_close=true)\n'
+              'h = request.security("AAPL", "60", close)\n'
+              'if bar_index == 1 and h == 106.5\n    strategy.entry("L", strategy.long, qty=1)\n')
+    payload = {"language": "pine", "source": source, "contexts": [hourly],
+               **{key: chart[key] for key in ("dataset_id", "data_epoch", "snapshot_hash", "start_time_ms",
+                                              "end_time_ms", "interval", "exchange", "market_type")},
+               "context": {"symbol": chart["symbol"], "timeframe": chart["timeframe"]},
+               **({"execution_mode": "CANDLESCOPE",
+                   "host_settings": {"initial_balance": 10000, "slippage_bps": 0, "taker_fee_bps": 0}}
+                  if mode == "CANDLESCOPE" else {})}
+    record = runtime.native.create(payload, f"runtime-{mode}")
+    result = terminal(runtime.native, record["run_id"], timeout=60)
+    assert result["state"] == "COMPLETED", result.get("error")
+    assert result["result"]["orders"], result["result"]
