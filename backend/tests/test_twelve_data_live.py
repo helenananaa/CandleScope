@@ -3,9 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import urllib.request
 
 import pytest
 
+# ProxyPool.record imports the CCXT admission module (and CCXT) on the first
+# failure it records; load it here so that import does not eat a test's deadline.
+import app.exchanges.ccxt_ext.admission  # noqa: F401
 from app.core.proxy_pool import get_proxy_pool
 from app.data_engine.ingestion import transport as transport_module
 from app.data_engine.ingestion.config import IngestionConfig
@@ -15,6 +19,7 @@ from app.exchanges.plugins.twelvedata import snapshot as snapshot_module
 from app.exchanges.plugins.twelvedata.runtime import (
     TwelveDataLifecycleEvent,
     TwelveDataRuntime,
+    TwelveDataRuntimePool,
     TwelveDataWsEvent,
 )
 from app.exchanges.plugins.twelvedata.session import TwelveDataProviderSession
@@ -22,6 +27,7 @@ from app.exchanges.plugins.twelvedata.snapshot import fetch_twelve_data_quote
 
 API_KEY = "td-test-key-0000"
 ROUTE_URL = "http://127.0.0.1:7890"
+OTHER_URL = "http://127.0.0.1:7891"
 ENV_PROXY = "http://127.0.0.1:8888"
 
 
@@ -38,20 +44,33 @@ def _config(**overrides) -> IngestionConfig:
     return IngestionConfig(**values)
 
 
+def _route(route_id: str, url: str = ROUTE_URL, *, exchanges=("twelvedata",), max_ws: int = 64,
+           enabled: bool = True) -> dict:
+    return {
+        "id": route_id, "name": route_id, "url": url, "enabled": enabled,
+        "exchanges": list(exchanges), "egress_group": "exit-a", "max_concurrency": 2,
+        "max_ws_subscriptions": max_ws,
+    }
+
+
 def _pool_config(exchanges: list[str], *, max_ws_subscriptions: int = 64) -> IngestionConfig:
-    return _config(proxy_mode="pool", proxy_routes=[{
-        "id": "route-a", "name": "route-a", "url": ROUTE_URL, "enabled": True,
-        "exchanges": exchanges, "egress_group": "exit-a", "max_concurrency": 2,
-        "max_ws_subscriptions": max_ws_subscriptions,
-    }])
+    return _config(proxy_mode="pool", proxy_routes=[
+        _route("route-a", exchanges=exchanges, max_ws=max_ws_subscriptions),
+    ])
 
 
-def _app_env_proxy(monkeypatch) -> None:
-    """The app's own .env sets HTTPS_PROXY; Settings leaves http_proxy empty in system mode."""
+def _app_env_proxy(monkeypatch, *, process_proxies: dict | None = None, bypass: bool = False) -> None:
+    """The app's own .env sets HTTPS_PROXY; Settings leaves http_proxy empty in system mode.
+
+    ``process_proxies`` and ``bypass`` stand for the process environment and
+    the OS, which this computer's own proxy settings must not decide.
+    """
     monkeypatch.setattr(
         transport_module, "app_getenv",
         lambda name, default=None: ENV_PROXY if name == "HTTPS_PROXY" else default,
     )
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: dict(process_proxies or {}))
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda host: bypass)
 
 
 async def _until(predicate, timeout: float = 2.0) -> None:
@@ -185,9 +204,18 @@ def test_runtime_without_an_allowed_route_does_not_connect(monkeypatch) -> None:
     asyncio.run(_run())
 
 
+class _QuietSocket(_Socket):
+    """Accepts subscriptions without answering them."""
+
+    async def send(self, text: str) -> None:
+        self.sent.append(json.loads(text))
+
+
 def test_runtime_records_a_failed_dial_against_its_route(monkeypatch) -> None:
     async def _run() -> None:
-        server = _Server(monkeypatch, OSError("proxy refused the tunnel"), _Socket)
+        # The next connection stays quiet: a message on it would end the
+        # route's failure streak.
+        server = _Server(monkeypatch, OSError("proxy refused the tunnel"), _QuietSocket)
         config = _pool_config(["twelvedata"])
         runtime = TwelveDataRuntime(config)
         listener = _Listener()
@@ -246,20 +274,197 @@ def test_runtime_refuses_a_symbol_no_route_has_room_for_while_disconnected(monke
     asyncio.run(_run())
 
 
+async def _dial_once(config: IngestionConfig) -> None:
+    runtime = TwelveDataRuntime(config)
+    listener = _Listener()
+    await _subscribe(runtime, "AAPL:NASDAQ", listener)
+    await runtime.start()
+    await _until(lambda: listener.last() == "connected")
+    await runtime.close()
+
+
 def test_runtime_uses_the_apps_own_system_proxy(monkeypatch) -> None:
     async def _run() -> None:
         _app_env_proxy(monkeypatch)
         server = _Server(monkeypatch)
-        for config in (_config(), _config(proxy_mode="none")):
-            runtime = TwelveDataRuntime(config)
-            listener = _Listener()
-            await _subscribe(runtime, "AAPL:NASDAQ", listener)
-            await runtime.start()
-            await _until(lambda: listener.last() == "connected")
-            await runtime.close()
+        await _dial_once(_config())
+        await _dial_once(_config(proxy_mode="none"))
         # System mode: the app's proxy, not the library's own detection.
         # "No proxy" stays direct whatever the environment says.
         assert [kwargs["proxy"] for _, kwargs in server.calls] == [ENV_PROXY, None]
+
+    asyncio.run(_run())
+
+
+def test_system_mode_keeps_the_process_proxy_rules(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch)
+        # The process environment names a proxy for wss (wss_proxy/SOCKS take
+        # precedence there): websockets resolves it itself.
+        _app_env_proxy(monkeypatch, process_proxies={"wss": "http://127.0.0.1:9999"})
+        await _dial_once(_config())
+        # NO_PROXY exempts the Twelve Data host: websockets connects directly.
+        _app_env_proxy(monkeypatch, bypass=True)
+        await _dial_once(_config())
+        assert [kwargs["proxy"] for _, kwargs in server.calls] == [True, True]
+
+    asyncio.run(_run())
+
+
+def test_runtime_redials_when_settings_disable_its_route(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch)
+        config = _config(
+            proxy_mode="pool", twelve_data_ws_heartbeat_interval=0.01,
+            proxy_routes=[_route("route-a"), _route("route-b", OTHER_URL)],
+        )
+        runtime = TwelveDataRuntime(config)
+        listener = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        await runtime.start()
+        await _until(lambda: listener.last() == "connected")
+        pool = get_proxy_pool()
+        [first] = pool.routes(config, "twelvedata")[:1]
+        # Settings → Network Connection disables route A; the config changes in place.
+        config.update(proxy_routes=[_route("route-a", enabled=False), _route("route-b", OTHER_URL)])
+        await _until(lambda: len(server.sockets) == 2 and listener.last() == "connected", timeout=3.0)
+        assert [kwargs["proxy"] for _, kwargs in server.calls] == [ROUTE_URL, OTHER_URL]
+        assert server.sockets[0].closed and server.sockets[1].subscribed() == ["AAPL"]
+        # A planned redial is neither a failure of the route nor a disconnect.
+        assert pool.health(first, "twelvedata", "ws").failures == 0
+        assert pool.ws_traffic(ROUTE_URL)["disconnects_total"] == 0
+        assert "unhealthy" not in [event.state for event in listener.states]
+        assert runtime.snapshot()["consecutive_failures"] == 0
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_pool_shares_one_runtime_and_redials_with_new_proxy_settings(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch)
+        pool = TwelveDataRuntimePool()
+        first = _config(proxy_mode="custom", http_proxy=ROUTE_URL)
+        runtime = await pool.acquire(first)
+        listener = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        await _until(lambda: listener.last() == "connected")
+        # The user switches the proxy, then opens another chart.
+        second = _config(proxy_mode="custom", http_proxy=OTHER_URL)
+        assert await pool.acquire(second) is runtime
+        await _until(lambda: len(server.sockets) == 2 and listener.last() == "connected")
+        assert [kwargs["proxy"] for _, kwargs in server.calls] == [ROUTE_URL, OTHER_URL]
+        assert server.sockets[0].closed and pool.snapshot()["runtime_count"] == 1
+        await pool.release(runtime)
+        await pool.release(runtime)
+        assert pool.snapshot()["runtime_count"] == 0
+
+    asyncio.run(_run())
+
+
+def test_runtime_counts_other_sessions_on_the_route_while_disconnected(monkeypatch) -> None:
+    async def _run() -> None:
+        _Server(monkeypatch)
+        config = _config(proxy_mode="pool", proxy_routes=[_route("route-a", exchanges=(), max_ws=2)])
+        # A Binance chart holds one of the route's two places.
+        binance = get_proxy_pool().acquire_ws(config, [StreamDescriptor("BTCUSDT", StreamType.TICKER)])
+        runtime = TwelveDataRuntime(config)
+        await _subscribe(runtime, "AAPL:NASDAQ", _Listener())
+        with pytest.raises(RuntimeError, match="no room"):
+            await _subscribe(runtime, "MSFT:NASDAQ", _Listener())
+        assert runtime.snapshot()["subscribed_symbols"] == 1
+        get_proxy_pool().release_ws(binance)
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_closing_a_chart_never_fails_on_an_overfull_route(monkeypatch) -> None:
+    async def _run() -> None:
+        _Server(monkeypatch)
+        # Two routes on one proxy address: Twelve Data's has two places,
+        # Binance's four, and the address's load is shared.
+        config = _config(proxy_mode="pool", proxy_routes=[
+            _route("route-a", max_ws=2), _route("route-b", exchanges=("binance",), max_ws=4),
+        ])
+        runtime = TwelveDataRuntime(config)
+        listener = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        token = await _subscribe(runtime, "MSFT:NASDAQ", _Listener())
+        await runtime.start()
+        await _until(lambda: listener.last() == "connected")
+        pool = get_proxy_pool()
+        pool.acquire_ws(config, [StreamDescriptor(symbol, StreamType.TICKER) for symbol in ("BTCUSDT", "ETHUSDT")])
+        # Route A now carries four subscriptions against its two places.
+        await runtime.unsubscribe(token)
+        assert runtime.snapshot()["subscribed_symbols"] == 1
+        await runtime.close()
+        assert all(lease.keys[0][0] != "twelvedata" for lease in pool._ws_leases.values())
+
+    asyncio.run(_run())
+
+
+def test_session_releases_the_runtime_when_unsubscribing_fails() -> None:
+    class Failing(_FakeRuntime):
+        async def unsubscribe(self, _token: str) -> None:
+            raise RuntimeError("route refused the resize")
+
+    async def _run() -> None:
+        pool = _FakePool(Failing())
+        session = TwelveDataProviderSession(
+            config=_config(),
+            descriptor=StreamDescriptor("AAPL:NASDAQ", StreamType.TICKER, exchange="twelvedata", market_type="stock"),
+            pool=pool,  # type: ignore[arg-type]
+        )
+        await session.start()
+        with pytest.raises(RuntimeError, match="refused"):
+            await session.stop()
+        assert pool.released == 1
+
+    asyncio.run(_run())
+
+
+def test_dial_errors_hide_proxy_credentials(monkeypatch) -> None:
+    async def _run() -> None:
+        _Server(monkeypatch, ValueError("invalid proxy: http://alice:s3cret@127.0.0.1:7890/bad"), _Socket)
+        runtime = TwelveDataRuntime(_config(proxy_mode="custom", http_proxy="http://alice:s3cret@127.0.0.1:7890/bad"))
+        listener = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        await runtime.start()
+        await _until(lambda: listener.last() == "connected")
+        await runtime.close()
+        reasons = " ".join(event.reason for event in listener.states)
+        assert "http://***@127.0.0.1:7890/bad" in reasons and "s3cret" not in reasons
+
+    asyncio.run(_run())
+
+
+def test_a_working_stream_resets_the_routes_failures_and_counts_its_traffic(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch)
+        config = _pool_config(["twelvedata"])
+        runtime = TwelveDataRuntime(config)
+        listener = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        await runtime.start()
+        pool = get_proxy_pool()
+        [route] = pool.routes(config, "twelvedata")
+        health = pool.health(route, "twelvedata", "ws")
+        # Three drops, each after the stream worked again.
+        for drops in range(1, 4):
+            await _until(lambda: len(server.sockets) == drops and health.successes > 0)
+            server.sockets[-1].push({"event": "price", "symbol": "AAPL", "timestamp": 1_777_000_000, "price": "1"})
+            await _until(lambda: len(listener.prices) == drops)
+            server.sockets[-1].drop()
+            await _until(lambda: health.failures == 1)
+            await _until(lambda: health.failures == 0)
+        # No failure streak, so no cooldown.
+        assert health.retry_at == 0
+        traffic = pool.ws_traffic(ROUTE_URL)
+        assert traffic["messages_total"] >= 6 and traffic["disconnects_total"] == 3
+        await runtime.close()
+        # Stopping is no disconnect.
+        assert pool.ws_traffic(ROUTE_URL)["disconnects_total"] == 3
 
     asyncio.run(_run())
 

@@ -126,10 +126,14 @@ class TwelveDataProviderSession:
         token = self._token
         self._runtime = None
         self._token = None
-        if runtime is not None and token is not None:
-            await runtime.unsubscribe(token)
-        if runtime is not None:
-            await self._pool.release(runtime)
+        try:
+            if runtime is not None and token is not None:
+                await runtime.unsubscribe(token)
+        finally:
+            # The pool reference goes back even if unsubscribing fails:
+            # otherwise the shared socket and its route lease stay open.
+            if runtime is not None:
+                await self._pool.release(runtime)
         tasks = [
             *self._snapshot_tasks.values(),
             *self._lifecycle_tasks,

@@ -158,6 +158,34 @@ def resolve_configured_proxy(config: Any) -> str | None:
     return config.http_proxy or None
 
 
+def resolve_websocket_proxy(config: Any, uri: str) -> str | bool | None:
+    """The ``proxy`` argument of ``websockets.connect`` outside multi-route mode.
+
+    System mode lets websockets read the process environment and the OS
+    itself whenever they name a proxy for ``uri`` or exempt its host, so
+    ``wss_proxy``, SOCKS and ``NO_PROXY`` keep their meaning. Only when they
+    say nothing does the proxy the rest of the app uses apply: its own
+    ``.env``, which the process environment does not carry.
+    """
+    import urllib.request
+    from urllib.parse import urlsplit
+
+    mode = str(getattr(config, "proxy_mode", "system") or "system").strip().lower()
+    if mode == "none":
+        return None
+    if mode == "custom":
+        return getattr(config, "http_proxy", None) or None
+    parsed = urlsplit(uri)
+    port = parsed.port or (443 if parsed.scheme == "wss" else 80)
+    if urllib.request.proxy_bypass(f"{parsed.hostname}:{port}"):
+        return True
+    proxies = urllib.request.getproxies()
+    schemes = ("wss", "socks", "https") if parsed.scheme == "wss" else ("ws", "socks", "https", "http")
+    if any(proxies.get(scheme) for scheme in schemes):
+        return True
+    return resolve_configured_proxy(config) or True
+
+
 class TransportLayer:
     """Async HTTP + WS transport with endpoint rotation.
 

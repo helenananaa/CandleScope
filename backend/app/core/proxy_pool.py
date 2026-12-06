@@ -393,6 +393,23 @@ class ProxyPool:
             self._ws_load.pop(lease.route.url, None)
 
     @_http_locked
+    def ws_route_has_room(self, config: Any, descriptors: list[Any]) -> bool:
+        """Whether an allowed route can take ``descriptors`` beside its current load.
+
+        For a session between connections (holding no lease): ``acquire_ws``
+        will count every other session on the route as well. Cooldowns are
+        left out; they pass. Raises ValueError when no route allows the exchange.
+        """
+        keys = self._ws_keys(descriptors)
+        if not keys:
+            return True
+        for route in self.routes(config, keys[0][0]):
+            load = self._ws_load.get(route.url, {})
+            if len(load) + sum(key not in load for key in keys) <= route.max_ws_subscriptions:
+                return True
+        return False
+
+    @_http_locked
     def can_update_ws(self, lease: ProxyWsLease, descriptors: list[Any]) -> bool:
         load = self._ws_load.get(lease.route.url, {})
         keys = self._ws_keys(descriptors)
