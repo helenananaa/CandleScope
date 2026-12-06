@@ -133,6 +133,12 @@ def uses_trading_dates(interval: str) -> bool:
 class UsEquityCalendar(SessionCalendar):
     """XNYS regular sessions intraday, XNYS trading dates daily and coarser."""
 
+    # A provider serves no daily or coarser row dated on a date this calendar
+    # marks closed, so backfill may fetch one window across such closures
+    # (BackfillScheduler._session_windows). Intraday closures do not qualify:
+    # providers return extended-hours or 24x5 rows there.
+    closed_dates_have_no_rows = True
+
     def __init__(self, *, calendar_id: str) -> None:
         import exchange_calendars as xcals
 

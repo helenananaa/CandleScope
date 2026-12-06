@@ -108,7 +108,7 @@ STAGES = {
         "test_backfill_diagnostics.py", "test_backfill_dispatch_context.py",
         "test_backfill_event_audience.py",
         "test_backfill_gap_detector.py", "test_backfill_history_availability.py",
-        "test_backfill_planned_coverage.py",
+        "test_backfill_planned_coverage.py", "test_backfill_closure_chunks.py",
         "test_backfill_reconciler.py", "test_backfill_retry_series_lane.py",
         "test_backfill_storage_availability.py", "test_backtest_chart_context.py",
         "test_bar_cache_history_capacity.py", "test_bar_cache_read_tokens.py",

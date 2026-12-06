@@ -298,10 +298,18 @@ class BackfillPlanner:
         spec = parse_interval_spec(gap.interval)
         if spec is None:
             return tasks
+        priority = self._gap_priority(gap)
+        if gap.calendar is not None:
+            try:
+                return self._plan_session_gap(gap, batch_size, priority)
+            except Exception:
+                logger.warning(
+                    "Session paging failed for %s@%s; paging on the interval grid",
+                    gap.symbol, gap.interval, exc_info=True,
+                )
         cursor = spec.floor_ms(gap.start_ms)
         if cursor < gap.start_ms:
             cursor = spec.next_ms(cursor)
-        priority = self._gap_priority(gap)
 
         while cursor <= gap.end_ms:
             batch_start = cursor
@@ -325,6 +333,47 @@ class BackfillPlanner:
             )
             tasks.append(task)
 
+        return tasks
+
+    def _plan_session_gap(
+        self, gap: GapInfo, batch_size: int, priority: int,
+    ) -> list[BackfillTask]:
+        """Pages of ``batch_size`` expected opens of the gap's market schedule.
+
+        A gap on a session calendar can span closures (the scheduler merges
+        ranges split only by them). Paging on the wall-clock grid would cut a
+        page of 1,000 buckets that holds only some 390 one-minute bars, and a
+        page edge on the UTC hour grid would fall between two pages around an
+        open at :30. Each page here starts and ends on an expected open.
+        """
+        tasks: list[BackfillTask] = []
+        first: int | None = None
+        last = 0
+        count = 0
+
+        def page() -> BackfillTask:
+            return BackfillTask(
+                symbol=gap.symbol,
+                interval=gap.interval,
+                start_ms=first,
+                end_ms=last,
+                priority=priority,
+                parent_gap=gap,
+                estimated_bars=count,
+                exchange=gap.exchange,
+                market_type=gap.market_type,
+            )
+
+        for open_ms in gap.calendar.expected_opens(gap.start_ms, gap.end_ms, gap.interval):
+            if first is None:
+                first = open_ms
+            last = open_ms
+            count += 1
+            if count >= batch_size:
+                tasks.append(page())
+                first, count = None, 0
+        if first is not None:
+            tasks.append(page())
         return tasks
 
     # ── Internal: Custom gap planning ────────────────────────

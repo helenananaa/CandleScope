@@ -104,6 +104,10 @@ class GapInfo:
     reference_ms: int | None = None
     market_type: str = "spot"
     metadata: dict[str, Any] = field(default_factory=dict)
+    # The market schedule (session/exchange-date calendar) whose expected opens
+    # make up this gap, when it has closures. The planner then pages by those
+    # opens rather than by wall-clock buckets. ``None``: always open.
+    calendar: Any = field(default=None, compare=False, repr=False)
 
     def to_dict(self) -> dict:
         return {

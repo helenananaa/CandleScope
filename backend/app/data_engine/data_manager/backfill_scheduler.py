@@ -15,8 +15,19 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from app.data_engine.history.calendar import (
+    AlwaysOpenCalendar,
+    CalendarRegistry,
+    TradingCalendar,
+    get_history_calendar_registry,
+)
 from app.data_engine.history.models import BoundaryReason
-from app.data_engine.interval_policy import parse_interval_ms, parse_interval_spec
+from app.data_engine.interval_policy import (
+    IntervalSpec,
+    is_monthly_interval,
+    parse_interval_ms,
+    parse_interval_spec,
+)
 from app.data_engine.interval_resolution import IntervalPurpose, IntervalResolver
 from app.data_engine.interval_work_plan import IntervalWorkPlan, resolve_interval_work_plan
 from app.data_engine.kline_quality import repair_requires_trusted_finality, reuses_bybit_gap_inputs
@@ -218,6 +229,32 @@ class _TokenBucket:
         }
 
 
+def _take_opens(
+    start_ms: int,
+    end_ms: int,
+    limit: int,
+    *,
+    spec: IntervalSpec,
+    width_ms: int,
+    monthly: bool,
+) -> tuple[int, int]:
+    """Up to ``limit`` consecutive opens of one planned range from ``start_ms``.
+
+    A planned range is a run of consecutive opens (``open_segments``), so
+    they are one interval apart. Returns how many were taken and the last one.
+    """
+    if not monthly:
+        take = min(limit, (end_ms - start_ms) // width_ms + 1)
+        return take, start_ms + (take - 1) * width_ms
+    last, take = start_ms, 1
+    while take < limit:
+        following = spec.next_ms(last)
+        if following > end_ms:
+            break
+        last, take = following, take + 1
+    return take, last
+
+
 class BackfillScheduler:
     """Priority scheduler used behind BackfillCoordinator's public API."""
 
@@ -232,6 +269,7 @@ class BackfillScheduler:
         on_progress: Callable[[RepairRequest, dict[str, Any]], None] | None = None,
         max_concurrency: int = 4,
         chunk_bars: int = 1000,
+        calendars: CalendarRegistry | None = None,
     ) -> None:
         self._execute = execute
         self._future_for = future_for
@@ -242,6 +280,7 @@ class BackfillScheduler:
         self._max_concurrency = max(1, max_concurrency)
         self._chunk_bars = max(1, chunk_bars)
         self._interval_resolver = IntervalResolver()
+        self._calendars = calendars if calendars is not None else get_history_calendar_registry()
 
         self._series: dict[tuple[str, ...], _SeriesState] = {}
         self._requests: dict[str, _RequestState] = {}
@@ -941,55 +980,178 @@ class BackfillScheduler:
         interval_ms = parse_interval_ms(request.interval) or 60_000
         work_plan = self._source_aware_chunk_plan(request, self._chunk_bars)
         target_chunk_bars = max(1, int(work_plan.effective_target_bars or 1))
-        chunk_span = interval_ms * target_chunk_bars
+        windows = self._session_windows(request, target_chunk_bars)
+        if windows is None:
+            windows = self._wall_clock_windows(request, interval_ms, target_chunk_bars)
         chunks: list[_FetchChunk] = []
-        sequence = 0
+        for sequence, (start, chunk_end, actual_target_bars) in enumerate(windows):
+            chunk_work_plan = self._source_aware_chunk_plan(
+                request,
+                actual_target_bars,
+                source_row_budget=work_plan.source_row_budget,
+            )
+            chunk_request = RepairRequest(
+                symbol=request.symbol,
+                interval=request.interval,
+                start_ms=start,
+                end_ms=chunk_end,
+                exchange=request.exchange,
+                market_type=request.market_type,
+                reason=request.reason,
+                priority=request.priority,
+                requester=request.requester,
+                wait_policy=request.wait_policy,
+                metadata={
+                    **request.metadata,
+                    **chunk_work_plan.to_metadata(),
+                    "parent_request_id": request.request_id,
+                    "chunk_sequence": sequence,
+                    "ledger_range": {
+                        "start_ms": int(request.start_ms),
+                        "end_ms": int(request.end_ms),
+                    },
+                },
+                request_id=request.request_id,
+                _native_progress=(request._native_progress.subset(start, chunk_end)
+                                  if request._native_progress is not None else None),
+            )
+            chunks.append(_FetchChunk(
+                chunk_id=f"{request.request_id}:{sequence}",
+                parent_id=request.request_id,
+                request=chunk_request,
+                sequence=sequence,
+            ))
+        if self._newest_first(request):
+            return list(reversed(chunks))
+        return chunks
+
+    def _wall_clock_windows(
+        self,
+        request: RepairRequest,
+        interval_ms: int,
+        target_chunk_bars: int,
+    ) -> list[tuple[int, int, int]]:
+        """One run of chunks per planned range, each ``target_chunk_bars`` buckets wide."""
+        chunk_span = interval_ms * target_chunk_bars
+        windows: list[tuple[int, int, int]] = []
         for planned_start, planned_end in self._planned_ranges(request):
             start = planned_start
             while start <= planned_end:
                 chunk_end = min(planned_end, start + chunk_span - interval_ms)
-                actual_target_bars = max(1, (chunk_end - start) // interval_ms + 1)
-                chunk_work_plan = self._source_aware_chunk_plan(
-                    request,
-                    actual_target_bars,
-                    source_row_budget=work_plan.source_row_budget,
-                )
-                chunk_request = RepairRequest(
-                    symbol=request.symbol,
-                    interval=request.interval,
-                    start_ms=start,
-                    end_ms=chunk_end,
-                    exchange=request.exchange,
-                    market_type=request.market_type,
-                    reason=request.reason,
-                    priority=request.priority,
-                    requester=request.requester,
-                    wait_policy=request.wait_policy,
-                    metadata={
-                        **request.metadata,
-                        **chunk_work_plan.to_metadata(),
-                        "parent_request_id": request.request_id,
-                        "chunk_sequence": sequence,
-                        "ledger_range": {
-                            "start_ms": int(request.start_ms),
-                            "end_ms": int(request.end_ms),
-                        },
-                    },
-                    request_id=request.request_id,
-                    _native_progress=(request._native_progress.subset(start, chunk_end)
-                                      if request._native_progress is not None else None),
-                )
-                chunks.append(_FetchChunk(
-                    chunk_id=f"{request.request_id}:{sequence}",
-                    parent_id=request.request_id,
-                    request=chunk_request,
-                    sequence=sequence,
-                ))
-                sequence += 1
+                windows.append((start, chunk_end, max(1, (chunk_end - start) // interval_ms + 1)))
                 start = chunk_end + interval_ms
-        if self._newest_first(request):
-            return list(reversed(chunks))
-        return chunks
+        return windows
+
+    def _session_windows(
+        self,
+        request: RepairRequest,
+        target_chunk_bars: int,
+    ) -> list[tuple[int, int, int]] | None:
+        """Chunks of ``target_chunk_bars`` expected bars that may span market closures.
+
+        The history planner returns one fetch range per run of consecutive
+        opens, so on a session calendar daily bars break at every weekend.
+        One chunk per range sent a request per week: about 110 for a cold
+        500-bar daily chart. Ranges separated only by closures (no expected
+        open between them) form one span here, and chunks count expected bars,
+        not wall time. A gap with an expected open (a hole between merged
+        requests' ranges, say) still splits the work. Intraday bars keep one
+        chunk per session (see ``_closure_calendar``).
+
+        Each chunk is still verified against every expected open inside it
+        (``BackfillExecution._verify_request_range``), so closures inside a
+        chunk do not weaken the continuity check. Returns ``None`` where the
+        wall-clock split applies: no market-schedule calendar, or a calendar
+        that fails.
+        """
+        calendar = self._closure_calendar(request)
+        spec = parse_interval_spec(request.interval)
+        width_ms = parse_interval_ms(request.interval)
+        if calendar is None or spec is None or not width_ms or width_ms <= 0:
+            return None
+        planned = self._planned_ranges(request)
+        try:
+            spans = self._closure_spans(planned, calendar, request.interval)
+        except Exception:
+            logger.debug(
+                "Closure merging fell back to per-range chunks for %s@%s",
+                request.symbol, request.interval, exc_info=True,
+            )
+            return None
+        monthly = is_monthly_interval(request.interval)
+        windows: list[tuple[int, int, int]] = []
+        for span in spans:
+            # Windows tile the span without a gap, so no open is left out
+            # even if a range does not start on the interval grid.
+            window_start, bars = span[0][0], 0
+            for range_start, range_end in span:
+                cursor = range_start
+                while cursor <= range_end:
+                    take, last = _take_opens(
+                        cursor, range_end, target_chunk_bars - bars,
+                        spec=spec, width_ms=width_ms, monthly=monthly,
+                    )
+                    bars += take
+                    if bars >= target_chunk_bars:
+                        windows.append((window_start, last, bars))
+                        window_start, bars = last + 1, 0
+                    cursor = spec.next_ms(last) if monthly else last + width_ms
+            span_end = span[-1][1]
+            if bars:
+                windows.append((window_start, span_end, bars))
+            elif windows[-1][1] < span_end:
+                windows[-1] = (windows[-1][0], span_end, windows[-1][2])
+        return windows
+
+    def _closure_calendar(self, request: RepairRequest) -> TradingCalendar | None:
+        """The market schedule the planner used, if its closures can be merged over.
+
+        Only daily and coarser bars, on a calendar whose closed dates carry no
+        provider rows (``closed_dates_have_no_rows``). A window across an
+        intraday closure receives rows the host does not expect there (Alpaca
+        extended hours, Twelve Data forex on Sunday UTC); those are filtered or
+        fail bar validation, which can end paging early or discard the page.
+        Always-open calendars have no closures; their subclasses (native sparse
+        seconds, trade candles) skip learned-empty buckets that a provider
+        still pays wall time for.
+        """
+        width_ms = parse_interval_ms(request.interval)
+        if not is_monthly_interval(request.interval) and (width_ms is None or width_ms < 86_400_000):
+            return None
+        calendar_id = request.metadata.get("history_calendar_id")
+        if not isinstance(calendar_id, str) or not calendar_id:
+            return None
+        try:
+            calendar = self._calendars.get(calendar_id)
+        except Exception:
+            logger.debug("History calendar %s is unavailable", calendar_id, exc_info=True)
+            return None
+        if (
+            calendar is None
+            or isinstance(calendar, AlwaysOpenCalendar)
+            or getattr(calendar, "closed_dates_have_no_rows", False) is not True
+        ):
+            return None
+        return calendar
+
+    @staticmethod
+    def _closure_spans(
+        planned: list[tuple[int, int]],
+        calendar: TradingCalendar,
+        interval: str,
+    ) -> list[list[tuple[int, int]]]:
+        spans: list[list[tuple[int, int]]] = []
+        for start, end in planned:
+            if spans:
+                previous_end = spans[-1][-1][1]
+                if (
+                    previous_end + 1 <= start - 1
+                    and calendar.first_expected_open(previous_end + 1, start - 1, interval) is None
+                ):
+                    spans[-1].append((start, end))
+                    continue
+            spans.append([(start, end)])
+        return spans
 
     def _source_aware_chunk_plan(
         self,
