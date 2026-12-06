@@ -25,7 +25,7 @@ from tests.test_replay_v2_run_centric import _setup_payload
     [(recovery, playback)
      for playback in ("manual", "auto", "paused")
      for recovery in ("none", "restart", "retry", "cancel", "all_history")]
-    + [("none", "source_event")],
+    + [("none", "source_event"), ("none", "virtual_time")],
 )
 async def test_progressive_job_launches_before_tail_and_recovers_download(tmp_path, monkeypatch, recovery, playback):
     monkeypatch.setattr("app.data_preparation.progressive.PREFIX_MS", 120_000)
@@ -118,6 +118,17 @@ async def test_progressive_job_launches_before_tail_and_recovers_download(tmp_pa
             )
             assert plan["event_count"] == 0
             assert not plan["has_more_before_target"]
+        elif playback == "virtual_time":
+            advance = _v2_command(
+                run_id=run_id, command_id="prefix-duration", command_type=ReplayV2CommandType.ADVANCE,
+                snapshot=await replay.get_session(session_id),
+                payload={"basis": "VIRTUAL_TIME", "duration_ms": initial_end - start},
+            )
+            prefix_state = await replay.training.command(run_id, advance)
+            assert prefix_state["data"]["consumed"] == 2
+            assert prefix_state["cursor"]["virtual_time_ms"] == (
+                advance.expected_cursor.virtual_time_ms + initial_end - start
+            )
         else:
             prefix_state = await control("first", ReplayV2CommandType.ADVANCE, {"basis": "BASE_BAR", "count": 2})
         assert prefix_state["cursor"]["source_sequence"] == 2
@@ -129,6 +140,16 @@ async def test_progressive_job_launches_before_tail_and_recovers_download(tmp_pa
         waiting = await replay.get_session_state(session_id)
         assert waiting["cursor"]["source_sequence"] == 2
         assert not waiting["cursor"]["at_end"]
+        if playback == "virtual_time":
+            pending_advance = _v2_command(
+                run_id=run_id, command_id="tail-duration", command_type=ReplayV2CommandType.ADVANCE,
+                snapshot=await replay.get_session(session_id),
+                payload={"basis": "VIRTUAL_TIME", "duration_ms": 60_000},
+            )
+            with pytest.raises((ReplayDomainError, TrainingRunError)) as pending:
+                await replay.training.command(run_id, pending_advance)
+            assert pending.value.code == "DATASET_PENDING"
+            assert (await replay.get_session_state(session_id))["cursor"] == waiting["cursor"]
         if playback in {"auto", "paused"}:
             await control("play", ReplayV2CommandType.PLAY, {"basis": "BASE_BAR", "rate": 100})
             async def waiting_for_data():
@@ -184,7 +205,14 @@ async def test_progressive_job_launches_before_tail_and_recovers_download(tmp_pa
             if playback == "paused":
                 await asyncio.sleep(0.3)
                 assert (await replay.get_session_state(session_id))["cursor"]["source_sequence"] == 2
-            complete_state = await control("rest", ReplayV2CommandType.ADVANCE, {"basis": "BASE_BAR", "count": 4})
+            remaining = 4
+            if playback == "virtual_time":
+                assert await replay.training.command(run_id, advance) == prefix_state
+                resumed = await replay.training.command(run_id, pending_advance)
+                assert resumed["cursor"]["source_sequence"] == 3
+                assert resumed["data"]["consumed"] == 1
+                remaining -= 1
+            complete_state = await control("rest", ReplayV2CommandType.ADVANCE, {"basis": "BASE_BAR", "count": remaining})
             assert complete_state["cursor"]["source_sequence"] == 6
         snapshot = (await replay.get_session(session_id))["snapshot"]
         assert Decimal(snapshot["components"]["position"]["quantity"]) == 1

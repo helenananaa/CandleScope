@@ -3320,10 +3320,7 @@ class ReplaySessionActor:
                 "advance target cannot move backward",
             )
         consumed = 0
-        while (event := self._source.peek()) is not None:
-            event_time = self._event_time_ms(event)
-            if event_time > target:
-                break
+        while self._peek_source_through(self._source, target) is not None:
             if max_events is not None and consumed >= max_events:
                 raise ReplayDomainError(
                     ReplayErrorCode.DATASET_MISMATCH,
@@ -3751,12 +3748,20 @@ class ReplaySessionActor:
             )
         return dict(page)
 
+    def _peek_source_through(
+        self, source: ReplayMarketSource, target_time_ms: int
+    ) -> object | None:
+        # A future BAR close is known even when its page is not published.
+        if isinstance(source, PagedBarReplaySource):
+            next_close = source.next_close_time_ms()
+            return source.peek() if next_close is not None and next_close <= target_time_ms else None
+        event = source.peek()
+        return event if event is not None and self._event_time_ms(event) <= target_time_ms else None
+
     async def _preflight_advance_target(self, target_time_ms: int) -> int:
         source = self._fork_current_source()
         count = 0
-        while (event := source.peek()) is not None:
-            if self._event_time_ms(event) > target_time_ms:
-                break
+        while (event := self._peek_source_through(source, target_time_ms)) is not None:
             if count >= self._max_atomic_command_source_events:
                 self._reject_command_resource_limit(
                     requested=count + 1,
