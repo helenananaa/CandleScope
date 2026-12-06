@@ -56,6 +56,11 @@ from .timeline import LIVE_INTERVALS, bar_open_ms, bucket_open_ms, calendar, las
 logger = logging.getLogger("ingestion.alpaca.session")
 QUEUE_SIZE = 1024
 SEED_ATTEMPTS = 5
+# First pause after a failed IEX read on connect; it doubles (1+2+4+8 s).
+SEED_RETRY_SECONDS = 1.0
+# Live bars wait for the read at most this long, queueing for a REST slot
+# included, well inside the chart's 150 s freshness window.
+SEED_DEADLINE_SECONDS = 30.0
 CONFIRM_RETRY_SECONDS = 30.0
 CONFIRM_RETRY_MAX_SECONDS = 300.0
 # Reads of one bucket whose SIP row the normalizer rejects before the session
@@ -112,8 +117,14 @@ async def fetch_iex_minutes(config: IngestionConfig, symbol: str, start_ms: int,
         proxy=_rest_proxy(config),
         config=config,
     )
-    bars = payload.get("bars") if isinstance(payload, dict) else None
-    rows = bars.get(symbol) if isinstance(bars, dict) else None
+    # As for SIP: a reply without ``bars`` (a proxy's status page) is a failed
+    # read, retried, not an empty range.
+    if not isinstance(payload, dict) or "bars" not in payload:
+        raise ValueError("Alpaca response must be an object with bars")
+    bars = payload["bars"]
+    if not isinstance(bars, (dict, type(None))):
+        raise ValueError("Alpaca bars must be an object keyed by symbol")
+    rows = (bars or {}).get(symbol)
     return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
 
@@ -156,6 +167,12 @@ async def fetch_sip_bars(
     return rows, payload.get("next_page_token") is not None
 
 
+def _consume_result(task: asyncio.Future) -> None:
+    """Retrieve an abandoned read's outcome so asyncio does not log it as lost."""
+    if not task.cancelled():
+        task.exception()
+
+
 class AlpacaLiveSession:
     """Forming bars of one interval for one symbol over the shared IEX socket."""
 
@@ -194,6 +211,9 @@ class AlpacaLiveSession:
         self._minutes: dict[int, dict[str, Any]] = {}
         self._minute_generation: dict[int, int] = {}
         self._ready = False
+        # When a live bar was first held for a REST read (loop time): the seed
+        # deadline runs from here, across reconnects, until the bars go out.
+        self._held_since: float | None = None
         self._sent_bucket: int | None = None
         # The newest sent bucket's open, high, low and volume (see _send_bucket).
         self._sent_shape: tuple[float, float, float, float] | None = None
@@ -312,6 +332,8 @@ class AlpacaLiveSession:
         # A bar of a connection whose REST read has not started is held.
         if self._ready and event.generation <= self._seeded_generation:
             self._send_bucket(bucket_open_ms(self._interval, open_ms), event.received_at_ms)
+        elif self._held_since is None:
+            self._held_since = asyncio.get_running_loop().time()
 
     def _regular_open(self, row: dict[str, Any]) -> int | None:
         try:
@@ -405,21 +427,44 @@ class AlpacaLiveSession:
         window = seed_window(self._interval, now_ms, after_ms=self._sent_bucket)
         rows: list[dict] = []
         if window is not None:
+            loop = asyncio.get_running_loop()
+            started = loop.time()
+            held = self._held_since
+            # Bars held since before this read keep their deadline; any held
+            # during it are within the read's own.
+            deadline = min(started, held if held is not None else started) + SEED_DEADLINE_SECONDS
+            pause = SEED_RETRY_SECONDS
             for attempt in range(SEED_ATTEMPTS):
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    break
+                # The deadline stops the wait, not the request: a request cut off
+                # mid-response would not record a 429's cooldown for the shared
+                # REST budget. It finishes on its own and its rows are dropped.
+                read = asyncio.ensure_future(self._fetch_minutes(self._cfg, self._symbol, *window))
+                read.add_done_callback(_consume_result)
                 try:
-                    rows = await self._fetch_minutes(self._cfg, self._symbol, *window)
+                    rows = await asyncio.wait_for(asyncio.shield(read), timeout=remaining)
                     self._metrics.inc("seed_reads")
                     break
                 except asyncio.CancelledError:
                     raise
                 except RateLimitDeferred as exc:
                     self._metrics.inc("seed_deferrals")
-                    await asyncio.sleep(min(60.0, max(0.05, float(exc.retry_after_seconds))))
+                    wait = max(0.05, float(exc.retry_after_seconds))
+                    if attempt + 1 >= SEED_ATTEMPTS or loop.time() + wait >= deadline:
+                        break  # no read can run in time: let the bars go out
+                    await asyncio.sleep(wait)
                 except Exception as exc:
-                    # The live bars still come; the hole stays until SIP fills it.
+                    # Live bars wait meanwhile. After the last attempt or the
+                    # deadline they go out anyway; the hole stays until SIP fills it.
                     self._metrics.inc("seed_failures")
-                    logger.warning("Alpaca IEX read for %s failed: %s", self._descriptor.key, str(exc)[:256])
-                    break
+                    logger.warning("Alpaca IEX read for %s failed: %s", self._descriptor.key,
+                                   str(exc)[:256] or type(exc).__name__)
+                    if attempt + 1 >= SEED_ATTEMPTS or loop.time() + pause >= deadline:
+                        break
+                    await asyncio.sleep(pause)
+                    pause *= 2
         if not self._running or generation != self._seeded_generation:
             return
         for row in rows:
@@ -431,6 +476,7 @@ class AlpacaLiveSession:
                 self._minutes[open_ms] = row
                 self._minute_generation[open_ms] = generation
         self._ready = True
+        self._held_since = None
         self._send_all(self._now_ms())
 
     # ── SIP replaces the IEX bars ────────────────────────────
@@ -578,6 +624,10 @@ class AlpacaLiveSession:
                 if self._on_message is not None:
                     await self._on_message(message)
                 self._metrics.inc("events_forwarded")
+            except Exception as exc:
+                # The only worker: one refused event must not stop the rest.
+                self._metrics.inc("delivery_failures")
+                logger.warning("Alpaca bar for %s not delivered: %s", self._descriptor.key, str(exc)[:256])
             finally:
                 self._queue.task_done()
 

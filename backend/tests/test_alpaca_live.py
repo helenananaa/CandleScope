@@ -1216,3 +1216,193 @@ def test_session_retries_a_sip_reply_without_bars(monkeypatch) -> None:
         assert await session_module.fetch_sip_bars(KEYS, _descriptor("5m"), start, end) == ([], False)
 
     asyncio.run(_run())
+
+
+# ── GitHub review cases ─────────────────────────────────────
+
+
+def test_session_retries_a_failed_iex_read_on_connect(monkeypatch) -> None:
+    monkeypatch.setattr(session_module, "SEED_RETRY_SECONDS", 0.01)
+
+    async def _run() -> None:
+        rest = [_minute(_ms("2025-06-02T14:40:00") + index * MINUTE) for index in range(20)]
+        chart = _Chart(now="2025-06-02T15:00:10", iex_rows=rest)
+        replies: list[object] = [RuntimeError("timeout"), {"message": "proxy status page"}]
+
+        async def flaky(config, symbol, start_ms, end_ms):
+            if replies:
+                reply = replies.pop(0)
+                if isinstance(reply, BaseException):
+                    raise reply
+
+                async def status_page(**kwargs):
+                    return reply
+
+                monkeypatch.setattr(session_module, "fetch_catalog_json", status_page)
+                return await session_module.fetch_iex_minutes(config, symbol, start_ms, end_ms)
+            return await chart._fetch_minutes(config, symbol, start_ms, end_ms)
+
+        chart.session._fetch_minutes = flaky
+        await chart.session.start()
+        chart.runtime.connect(1)
+        await _until(lambda: len(chart.live()) == 4)
+        assert [bar["open_ms"] for bar in chart.live()][0] == _ms("2025-06-02T14:40:00")
+        assert chart.session.snapshot()["metrics"]["counters"]["seed_failures"] == 2
+        await chart.session.stop()
+
+    asyncio.run(_run())
+
+
+def test_session_keeps_delivering_after_one_event_is_refused() -> None:
+    async def _run() -> None:
+        chart = _Chart(now="2025-06-02T15:00:10")
+        seen: list[RawMessage] = []
+
+        async def refusing(message: RawMessage) -> None:
+            if not seen:
+                seen.append(message)
+                raise RuntimeError("delivery journal is at capacity")
+            seen.append(message)
+
+        chart.session.on_message(refusing)
+        await chart.session.start()
+        chart.runtime.connect(1)
+        chart.runtime.bar(_minute(_ms("2025-06-02T14:55:00")), _ms("2025-06-02T14:56:01"))
+        await _until(lambda: len(seen) == 1)
+        chart.runtime.bar(_minute(_ms("2025-06-02T15:00:00")), _ms("2025-06-02T15:01:01"))
+        await _until(lambda: len(seen) == 2)
+        assert chart.session.snapshot()["metrics"]["counters"]["delivery_failures"] == 1
+        await chart.session.stop()
+
+    asyncio.run(_run())
+
+
+def test_session_releases_live_bars_when_the_iex_read_hangs(monkeypatch) -> None:
+    monkeypatch.setattr(session_module, "SEED_DEADLINE_SECONDS", 0.2)
+
+    async def _run() -> None:
+        chart = _Chart(now="2025-06-02T15:00:10")
+
+        async def hangs(config, symbol, start_ms, end_ms):
+            await asyncio.Event().wait()
+
+        chart.session._fetch_minutes = hangs
+        await chart.session.start()
+        chart.runtime.bar(_minute(_ms("2025-06-02T14:59:00"), c=12.34), _ms("2025-06-02T15:00:02"))
+        chart.runtime.connect(1)
+        # The socket works while REST hangs: its bars go out after the deadline.
+        await _until(lambda: len(chart.live()) == 1)
+        assert chart.live()[0]["c"] == 12.34
+        await chart.session.stop()
+
+    asyncio.run(_run())
+
+
+def test_seed_deadline_runs_across_reconnects(monkeypatch) -> None:
+    monkeypatch.setattr(session_module, "SEED_DEADLINE_SECONDS", 0.3)
+
+    async def _run() -> None:
+        chart = _Chart(now="2025-06-02T15:00:10")
+
+        async def hangs(config, symbol, start_ms, end_ms):
+            await asyncio.Event().wait()
+
+        chart.session._fetch_minutes = hangs
+        await chart.session.start()
+        chart.runtime.bar(_minute(_ms("2025-06-02T14:59:00"), c=12.34), _ms("2025-06-02T15:00:02"))
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        # The socket reconnects every 0.1 s, each time before the deadline.
+        for generation in range(1, 6):
+            chart.runtime.connect(generation)
+            if chart.live():
+                break
+            await asyncio.sleep(0.1)
+        await _until(lambda: len(chart.live()) == 1)
+        # Restarting the deadline per reconnect would release no earlier than 0.7 s.
+        assert loop.time() - started < 0.6
+        await chart.session.stop()
+
+    asyncio.run(_run())
+
+
+def test_seed_gives_up_at_once_when_the_rate_limit_outlasts_the_deadline(monkeypatch) -> None:
+    from app.exchanges.rate_limits import RateLimitAdmission, RateLimitDeferred
+
+    async def _run() -> None:
+        chart = _Chart(now="2025-06-02T15:00:10")
+        reads: list[int] = []
+
+        async def deferred(config, symbol, start_ms, end_ms):
+            reads.append(1)
+            raise RateLimitDeferred(RateLimitAdmission(
+                allowed=False, bucket_key="alpaca:rest", cost=1, reason="429", retry_after_seconds=60.0,
+                retry_at_monotonic=None, retry_at_ms=None, rule_name="alpaca_rest"))
+
+        chart.session._fetch_minutes = deferred
+        await chart.session.start()
+        chart.runtime.bar(_minute(_ms("2025-06-02T14:59:00"), c=12.34), _ms("2025-06-02T15:00:02"))
+        chart.runtime.connect(1)
+        # A 60 s wait cannot fit in the 30 s deadline: the bar goes out now.
+        await _until(lambda: len(chart.live()) == 1, timeout=1.0)
+        assert reads == [1]
+        await chart.session.stop()
+
+    asyncio.run(_run())
+
+
+def test_reconnect_seed_gets_its_own_deadline_when_no_bar_waits(monkeypatch) -> None:
+    monkeypatch.setattr(session_module, "SEED_DEADLINE_SECONDS", 0.3)
+
+    async def _run() -> None:
+        rest = [_minute(_ms("2025-06-02T14:40:00") + index * MINUTE) for index in range(20)]
+        chart = _Chart(now="2025-06-02T15:00:10", iex_rows=rest)
+        healthy = False
+
+        async def recovering(config, symbol, start_ms, end_ms):
+            if not healthy:
+                await asyncio.Event().wait()
+            await asyncio.sleep(0.1)
+            return await chart._fetch_minutes(config, symbol, start_ms, end_ms)
+
+        chart.session._fetch_minutes = recovering
+        await chart.session.start()
+        chart.runtime.connect(1)
+        await asyncio.sleep(0.25)
+        # REST recovers and the socket reconnects just before the first read's
+        # deadline; no live bar was waiting, so the new read has its own 0.3 s.
+        healthy = True
+        chart.runtime.connect(2)
+        await _until(lambda: len(chart.live()) == 4)
+        assert chart.live()[0]["open_ms"] == _ms("2025-06-02T14:40:00")
+        await chart.session.stop()
+
+    asyncio.run(_run())
+
+
+def test_seed_deadline_lets_the_request_finish_for_the_rate_limiter(monkeypatch) -> None:
+    monkeypatch.setattr(session_module, "SEED_DEADLINE_SECONDS", 0.2)
+
+    async def _run() -> None:
+        chart = _Chart(now="2025-06-02T15:00:10")
+        finished: list[str] = []
+
+        async def slow_429(config, symbol, start_ms, end_ms):
+            try:
+                await asyncio.sleep(0.4)  # headers arrived; the body is slow
+            except asyncio.CancelledError:
+                finished.append("cancelled")
+                raise
+            finished.append("recorded")  # fetch_catalog_json records the cooldown here
+            raise RuntimeError("Alpaca HTTP 429")
+
+        chart.session._fetch_minutes = slow_429
+        await chart.session.start()
+        chart.runtime.bar(_minute(_ms("2025-06-02T14:59:00"), c=12.34), _ms("2025-06-02T15:00:02"))
+        chart.runtime.connect(1)
+        await _until(lambda: len(chart.live()) == 1)
+        assert finished == []
+        await _until(lambda: finished == ["recorded"])
+        await chart.session.stop()
+
+    asyncio.run(_run())
