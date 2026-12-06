@@ -101,13 +101,17 @@ function stateBadge(fields: DataSourceField[], vaultAvailable: boolean) {
   return <Badge>{t("dataSources.state.none")}</Badge>;
 }
 
+/** What a source is doing: one change or test at a time, so a test result describes the keys in use. */
+type SourceBusy = { kind: "save" | "remove"; field: string } | { kind: "check" };
+
 interface KeyFieldProps {
   source: DataSourceStatus;
   field: DataSourceField;
   /** Named when the source has more than one key. */
   label: string | null;
   vaultAvailable: boolean;
-  busy: boolean;
+  busy: SourceBusy | null;
+  setBusy: (value: SourceBusy | null) => void;
   mutate: KeyChange;
   /** Called after a save with the status it returned. */
   onSaved: (next: DataSourcesStatus) => Promise<void>;
@@ -115,14 +119,14 @@ interface KeyFieldProps {
 }
 
 /** One key of a built-in source: what is in use, and save / replace / remove. */
-function DataSourceKeyField({ source, field, label, vaultAvailable, busy: sourceBusy, mutate, onSaved, onChange }: KeyFieldProps) {
+function DataSourceKeyField({ source, field, label, vaultAvailable, busy: sourceBusy, setBusy, mutate, onSaved, onChange }: KeyFieldProps) {
   const [draft, setDraft] = useState("");
-  const [busy, setBusy] = useState<"save" | "remove" | null>(null);
+  const busy = sourceBusy && sourceBusy.kind !== "check" && sourceBusy.field === field.id ? sourceBusy.kind : null;
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<"saved" | "removed" | null>(null);
   const draftState = useSavedKeyChange(field.saved, field.savedAtMs, setError, setDraft);
   const name = source.name;
-  const disabled = busy !== null || sourceBusy;
+  const disabled = sourceBusy !== null;
   const placeholder = FIELD_PLACEHOLDERS[`${source.id}:${field.id}`];
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -131,7 +135,7 @@ function DataSourceKeyField({ source, field, label, vaultAvailable, busy: source
     draftState.submitted();
     setNotice(null); onChange();
     if (!validKeyInput(value)) { setError("CREDENTIAL_VALUE_INVALID"); return; }
-    setBusy("save"); setError(null);
+    setBusy({ kind: "save", field: field.id }); setError(null);
     let next: DataSourcesStatus;
     try {
       next = await mutate(() => saveDataSourceKey(source.id, field.id, value));
@@ -156,7 +160,7 @@ function DataSourceKeyField({ source, field, label, vaultAvailable, busy: source
       tone: "danger",
     });
     if (!confirmed) return;
-    setBusy("remove"); setError(null); setNotice(null); onChange();
+    setBusy({ kind: "remove", field: field.id }); setError(null); setNotice(null); onChange();
     try {
       await mutate(() => removeDataSourceKey(source.id, field.id));
       setNotice("removed");
@@ -214,7 +218,7 @@ export interface SourceProps {
 
 /** One built-in source: each of its keys, and a test of the keys in use. */
 export function DataSourceSection({ source, vaultAvailable, mutate }: SourceProps) {
-  const [checking, setChecking] = useState(false);
+  const [busy, setBusy] = useState<SourceBusy | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<DataSourceCheck | null>(null);
   const { fields } = source;
@@ -226,10 +230,10 @@ export function DataSourceSection({ source, vaultAvailable, mutate }: SourceProp
   const titleId = `data-source-${source.id}-title`;
 
   async function check() {
-    setChecking(true); setError(null); setResult(null);
+    setBusy({ kind: "check" }); setError(null); setResult(null);
     try { setResult(await checkDataSource(source.id)); }
     catch (failure) { setError(errorCode(failure)); }
-    finally { setChecking(false); }
+    finally { setBusy(null); }
   }
 
   // A source is tested as soon as every key it needs is in use, so a wrong key
@@ -250,11 +254,11 @@ export function DataSourceSection({ source, vaultAvailable, mutate }: SourceProp
       const label = fields.length > 1 ? FIELD_LABELS[`${source.id}:${field.id}`] : undefined;
       return <DataSourceKeyField key={field.id} source={source} field={field}
         label={fields.length > 1 ? (label ? t(label) : field.id) : null}
-        vaultAvailable={vaultAvailable} busy={checking} mutate={mutate} onSaved={saved} onChange={cleared} />;
+        vaultAvailable={vaultAvailable} busy={busy} setBusy={setBusy} mutate={mutate} onSaved={saved} onChange={cleared} />;
     })}
     {(vaultAvailable || ready) && <div className="st-form-actions">
-      <Button disabled={checking || !ready} onClick={() => { void check(); }}>
-        {t(checking ? "dataSources.checking" : "dataSources.check")}
+      <Button disabled={busy !== null || !ready} onClick={() => { void check(); }}>
+        {t(busy?.kind === "check" ? "dataSources.checking" : "dataSources.check")}
       </Button>
     </div>}
     {error && <ErrorAlert code={error} source={name} />}

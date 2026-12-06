@@ -74,6 +74,9 @@ class _MarketRefreshState:
     retry_at_ms: int | None = None
     last_error: str | None = None
     stale: bool = True
+    # A key was saved while this market's refresh was running (D7a2): if that
+    # refresh fails, it may have used the old key, so try once more.
+    retry_after_running: bool = False
 
 
 _market_refresh_state: dict[tuple[str, str], _MarketRefreshState] = {}
@@ -603,9 +606,33 @@ def retry_failed_catalogs(exchange: str) -> list[str]:
             continue
         state.retry_at_ms = None
         _cancel_market_refresh_timer(key)
-        _launch_market_auto_refresh(adapter, market_type, source="credentials")
+        running = _market_refresh_tasks.get(key)
+        if running is not None and not running.done():
+            state.retry_after_running = True
+        else:
+            _launch_market_auto_refresh(adapter, market_type, source="credentials")
         retried.append(market_type)
     return retried
+
+
+def _retry_after_failed_refresh(
+    adapter: Any,
+    market_type: str,
+    state: _MarketRefreshState,
+    *,
+    deadline_ms: int,
+) -> None:
+    """One more attempt for a refresh that failed after a key was saved.
+
+    The timer fires once this refresh and the callers waiting on it are done.
+    A provider cooldown is kept: ``deadline_ms`` is then the cooldown's end.
+    """
+
+    if not state.retry_after_running:
+        return
+    state.retry_after_running = False
+    state.retry_at_ms = deadline_ms
+    _schedule_market_refresh(adapter, market_type, deadline_ms=deadline_ms)
 
 
 async def cancel_exchange_metadata_refreshes() -> None:
@@ -844,6 +871,7 @@ async def _run_market_refresh(
                 deadline_ms=state.retry_at_ms,
                 jitter_seconds=SYMBOL_CATALOG_RETRY_JITTER_SECONDS,
             )
+        _retry_after_failed_refresh(adapter, market_type, state, deadline_ms=state.retry_at_ms)
         return _active_symbol_count(key)
     except Exception as exc:
         state.stale = True
@@ -864,6 +892,7 @@ async def _run_market_refresh(
                 deadline_ms=state.retry_at_ms,
                 jitter_seconds=SYMBOL_CATALOG_RETRY_JITTER_SECONDS,
             )
+        _retry_after_failed_refresh(adapter, market_type, state, deadline_ms=int(time.time() * 1000))
         return _active_symbol_count(key)
 
     observed_at = attempted_at
@@ -885,6 +914,7 @@ async def _run_market_refresh(
     state.retry_at_ms = None
     state.last_error = None
     state.stale = False
+    state.retry_after_running = False
     _cache_loaded_at = max(_cache_loaded_at, observed_at)
     await _persist_exchange_metadata_snapshot()
     if SYMBOL_CATALOG_TTL_SECONDS > 0 and _owns_refresh_timers(adapter):
