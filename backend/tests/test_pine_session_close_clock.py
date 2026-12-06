@@ -244,14 +244,17 @@ def test_bar_time_and_synthetic_ticker_calls_are_told_from_variables() -> None:
     assert all(map(reads, ['t = time("D")', 'c = time_close ("60")', 'n = timeframe.change("D")',
                            'n = ta.change(time("W"))', 'n = timeframe . change(tf)',
                            'n = (timeframe. // the day\n     change("D"))', 't = time // open\n  ("D")',
-                           'c = (time_close)("D")']))
-    assert reads('h = ticker.heikinashi(syminfo.tickerid)')
+                           'c = (time_close)("D")', 'n = (timeframe).change("D")',
+                           'h = ticker.heikinashi(syminfo.tickerid)',
+                           'v = request.security(syminfo.tickerid, "240", ta.cum(close), calc_bars_count = 2)',
+                           'u = "https://example.com" + str.tostring(time("D"))']))
     assert not any(map(reads, ["t = time", "plot(time_close)", "x = input.time(0)", "t = timestamp(2025, 1, 1)",
                                "t = strategy.closedtrades.entry_time(0)", "p = timeframe.period",
-                               "t = syminfo.ticker"]))
-    # A long divider comment after the time variable is scanned in linear time.
+                               "t = syminfo.ticker", '// time("D") on a daily chart\nt = time']))
+    # Long comment blocks and dividers after the time variable are scanned in linear time.
     started = time.monotonic()
     assert not reads("t = time " + "/" * 5000 + "\nplot(t)")
+    assert not reads("// open time\n" * 20_000 + "t = time\n")
     assert time.monotonic() - started < 0.5
 
 

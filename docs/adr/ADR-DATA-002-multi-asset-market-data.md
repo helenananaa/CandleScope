@@ -526,7 +526,8 @@ Alpaca 免费档（Basic，2026-12-06 核实）：
       例外，下面几种一个窗口都不给，全按名义收盘；这时宿主撮合要是请求了数据，整段按名义收盘执行，和改之前一样：
       - 脚本或它的库调用 `time()`、`time_close()`、`timeframe.change()`。在有窗口的序列上（图表或请求表达式），
         运行时要每个用到的周期都有窗口，并拒绝交易时段参数（`E_BAR_BOUNDARIES_MISSING`、
-        `E_BAR_BOUNDARIES_SESSION_UNSUPPORTED`）。只看源码文本，注释或字符串里出现也算。
+        `E_BAR_BOUNDARIES_SESSION_UNSUPPORTED`）。只看源码文本，去掉注释，字符串里出现也算。
+      - 用 `calc_bars_count`：图表有窗口时，请求图表自己那个序列的 `calc_bars_count` 不起作用。
       - 宿主撮合请求了被截短的股票序列（比如 4h 图表请求同一只股票的 1h）。运行时把宿主送来的请求 K 线存在
         不带窗口的周期下，读的时候却用带窗口的周期，读不到。
       - 脚本或它的库用合成代码（`ticker.renko()` 等）。合成序列没有窗口，会按名义收盘，和截短的源序列对不上。

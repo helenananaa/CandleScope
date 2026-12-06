@@ -75,23 +75,32 @@ def frozen_boundaries(interval, bars):
 
 
 SESSION_WINDOWS = "candlescope.session-closes/1"
-# A line comment may sit between the tokens of a wrapped call. Each one runs to its line end, so a
-# long divider (``////...``) cannot be split many ways while the scan backtracks.
-_GAP = r"(?:\s|//[^\n]*(?:\n|\Z))*"
-# Calls that read bar times of other timeframes or sessions: on a series with host windows the Pine
-# runtime needs windows for each such timeframe and refuses session arguments (E_BAR_BOUNDARIES_MISSING,
-# E_BAR_BOUNDARIES_SESSION_UNSUPPORTED). And synthetic tickers (Renko bricks, ...): their series have
-# no windows, so they would close at open + width while their source closes with the session.
-_CALL = rf"{_GAP}(?:\){_GAP})*\("  # the argument list, also after a grouped callee: (time_close)("D")
-_NOMINAL_CALLS = re.compile(
-    rf"(?<![\w.])(?:time|time_close){_CALL}|(?<![\w.])timeframe{_GAP}\.{_GAP}change{_CALL}"
-    rf"|(?<![\w.])ticker{_GAP}\.{_GAP}(?:renko|heikinashi|kagi|linebreak|pointfigure){_CALL}")
+# String literals (kept: they may hold ``//``) and line comments (dropped), in one linear pass.
+_LITERALS_AND_COMMENTS = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*')
+_CALL = r"\s*(?:\)\s*)*\("  # the argument list, also after a grouped callee: (time_close)("D")
+_MEMBER = r"\s*(?:\)\s*)*\.\s*"  # also after a grouped namespace: (timeframe).change
+# Uses the Pine runtime cannot run on host windows:
+# - calls that read bar times of other timeframes or sessions: on a series with windows the runtime
+#   needs windows for each such timeframe and refuses session arguments (E_BAR_BOUNDARIES_MISSING,
+#   E_BAR_BOUNDARIES_SESSION_UNSUPPORTED);
+# - synthetic tickers (Renko bricks, ...): their series have no windows, so they would close at
+#   open + width while their source closes with the session;
+# - ``calc_bars_count``: a request of the chart's own series ignores it once the chart has windows.
+_NOMINAL_USES = re.compile(
+    rf"(?<![\w.])(?:time|time_close){_CALL}|(?<![\w.])timeframe{_MEMBER}change{_CALL}"
+    rf"|(?<![\w.])ticker{_MEMBER}(?:renko|heikinashi|kagi|linebreak|pointfigure){_CALL}"
+    r"|\bcalc_bars_count\b")
 
 
 def keeps_nominal_closes(payload):
-    """Whether the script or a library calls ``time()``, ``time_close()``, ``timeframe.change()`` or a
-    synthetic ticker. Comments and strings count too: a false match only keeps the run on nominal closes."""
-    return any(_NOMINAL_CALLS.search(source) for source in [payload["source"], *payload.get("libraries", {}).values()])
+    """Whether the script or a library uses something the Pine runtime cannot run on session windows.
+
+    Comments do not count; strings do, and a false match only keeps the run on nominal closes.
+    """
+    def code(source):
+        return _LITERALS_AND_COMMENTS.sub(lambda match: "" if match[0].startswith("//") else match[0], source)
+
+    return any(_NOMINAL_USES.search(code(source)) for source in [payload["source"], *payload.get("libraries", {}).values()])
 
 
 def session_windows(closes):
