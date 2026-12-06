@@ -31,6 +31,8 @@ PROVIDER_ID = "twelvedata"
 # (exchange, market). One socket carries every market's symbols, so its lease
 # names them all under one market.
 _LEASE_MARKET = "stock"
+# How often a reconnect pause looks for changed network settings.
+_SETTINGS_POLL_SECONDS = 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,9 +250,10 @@ class TwelveDataRuntime:
             self._notify_lifecycle(state, "Twelve Data WebSocket opening")
             wait: float | None = None
             self._redial = False
+            # Before anything can fail: the pause after a failure compares with it.
+            self._connected_settings = _network_settings(self._cfg)
             try:
                 uri = self._connection_uri()
-                self._connected_settings = _network_settings(self._cfg)
                 # Without a usable route in multi-route mode this fails
                 # rather than connecting directly.
                 self._route_lease = self._acquire_route_lease()
@@ -317,9 +320,23 @@ class TwelveDataRuntime:
                 continue
             if self._running:
                 pause = min(delay, float(self._cfg.ws_reconnect_delay_max))
-                await asyncio.sleep(max(pause, wait or 0.0))
+                await self._pause(max(pause, wait or 0.0))
                 delay = min(delay * 2, float(self._cfg.ws_reconnect_delay_max))
         self._notify_lifecycle("disconnected", "Twelve Data WebSocket stopped")
+
+    async def _pause(self, seconds: float) -> None:
+        """Wait before dialing again; cut short when the network settings change.
+
+        A failed route's cooldown can last a minute: a proxy the user fixes
+        meanwhile is tried at once.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + seconds
+        while self._running and _network_settings(self._cfg) == self._connected_settings:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return
+            await asyncio.sleep(min(remaining, _SETTINGS_POLL_SECONDS))
 
     def _fail(self, exc: BaseException) -> None:
         self._consecutive_failures += 1
@@ -513,47 +530,47 @@ class TwelveDataRuntime:
         )
 
     def _reserve_route_capacity(self, symbols: set[str]) -> None:
-        """Resize the current route lease to ``symbols``; raises when the route has no room."""
+        """Resize the current route lease to ``symbols``; raises when the routes have no room."""
         if str(self._cfg.proxy_mode or "").strip().lower() != "pool":
             return
         from app.core.proxy_pool import get_proxy_pool
 
+        pool = get_proxy_pool()
+        try:
+            routes = pool.routes(self._cfg, PROVIDER_ID)
+        except ValueError:
+            return  # no route at all: the connection fails closed until one is added
+        no_room = RuntimeError("the proxy routes for Twelve Data have no room for another live symbol")
+        # One socket carries every symbol and moves whole to a backup route:
+        # the set must fit the smallest allowed route (docs/proxy-pool.md).
+        if len(symbols) > min(route.max_ws_subscriptions for route in routes):
+            raise no_room
+        descriptors = self._lease_descriptors(symbols)
         lease = self._route_lease
         if lease is None:
             # Disconnected (or between retries): the next connect asks one
-            # route for every symbol, so a set no route can hold would keep
-            # the symbols already streaming offline too.
-            # Other sessions on a route count too: a symbol that only fits
-            # without them would keep every Twelve Data symbol offline.
-            try:
-                room = get_proxy_pool().ws_route_has_room(self._cfg, self._lease_descriptors(symbols))
-            except ValueError:
-                return  # no route at all: the connection fails closed until one is added
-            if not room:
-                raise RuntimeError(
-                    "the proxy route for Twelve Data has no room for another live symbol"
-                )
+            # route for every symbol, beside the other sessions on it. A
+            # symbol that fits only without them would keep every Twelve
+            # Data symbol offline.
+            if not pool.ws_route_has_room(self._cfg, descriptors):
+                raise no_room
             return
         try:
-            get_proxy_pool().update_ws(lease, self._lease_descriptors(symbols))
+            pool.update_ws(lease, descriptors)
         except RateLimitDeferred as exc:
-            raise RuntimeError(
-                "the proxy route for Twelve Data has no room for another live symbol"
-            ) from exc
+            raise no_room from exc
 
     def _shrink_route_lease(self) -> None:
-        """Fit the current route lease to the remaining symbols; never fails.
+        """Drop unsubscribed symbols from the current route lease.
 
-        A lease that already exceeds its route (a route sharing its proxy
-        address took load since) cannot be resized; it keeps the symbols it
-        holds until the next connect, rather than block closing a chart.
+        Removing keys always fits. The last symbol's key stays while the
+        socket is open: the socket itself still takes a place on the route.
         """
         if self._route_lease is None or not self._symbol_references:
             return
-        try:
-            self._reserve_route_capacity(set(self._symbol_references))
-        except RuntimeError:
-            pass
+        from app.core.proxy_pool import get_proxy_pool
+
+        get_proxy_pool().update_ws(self._route_lease, self._lease_descriptors(set(self._symbol_references)))
 
     @staticmethod
     def _route_pool_call(method: str, *args: Any, **kwargs: Any) -> None:

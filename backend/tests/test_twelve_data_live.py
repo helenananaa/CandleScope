@@ -379,7 +379,7 @@ def test_runtime_counts_other_sessions_on_the_route_while_disconnected(monkeypat
     asyncio.run(_run())
 
 
-def test_closing_a_chart_never_fails_on_an_overfull_route(monkeypatch) -> None:
+def test_closing_a_chart_frees_its_place_on_an_overfull_route(monkeypatch) -> None:
     async def _run() -> None:
         _Server(monkeypatch)
         # Two routes on one proxy address: Twelve Data's has two places,
@@ -398,8 +398,53 @@ def test_closing_a_chart_never_fails_on_an_overfull_route(monkeypatch) -> None:
         # Route A now carries four subscriptions against its two places.
         await runtime.unsubscribe(token)
         assert runtime.snapshot()["subscribed_symbols"] == 1
+        [lease] = [lease for lease in pool._ws_leases.values() if lease.keys[0][0] == "twelvedata"]
+        assert len(lease.keys) == 1 and "AAPL" in lease.keys[0][2]
+        # MSFT's place went back: Binance can use it.
+        pool.acquire_ws(config, [StreamDescriptor("SOLUSDT", StreamType.TICKER)])
         await runtime.close()
         assert all(lease.keys[0][0] != "twelvedata" for lease in pool._ws_leases.values())
+
+    asyncio.run(_run())
+
+
+def test_runtime_keeps_its_symbols_within_the_smallest_route(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch)
+        # The socket moves whole to the backup route when the primary fails.
+        config = _config(proxy_mode="pool", proxy_routes=[
+            _route("route-a", max_ws=2), _route("route-b", OTHER_URL, max_ws=1),
+        ])
+        runtime = TwelveDataRuntime(config)
+        listener = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        await runtime.start()
+        await _until(lambda: listener.last() == "connected")
+        with pytest.raises(RuntimeError, match="no room"):
+            await _subscribe(runtime, "MSFT:NASDAQ", _Listener())
+        assert server.sockets[0].subscribed() == ["AAPL"]
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
+def test_settings_change_cuts_a_reconnect_pause_short(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch, OSError("proxy refused the tunnel"), _Socket)
+        config = _config(
+            proxy_mode="custom", http_proxy=ROUTE_URL,
+            ws_reconnect_delay_initial=30.0, ws_reconnect_delay_max=60.0,
+        )
+        runtime = TwelveDataRuntime(config)
+        listener = _Listener()
+        await _subscribe(runtime, "AAPL:NASDAQ", listener)
+        await runtime.start()
+        await _until(lambda: len(server.calls) == 1 and listener.last() == "reconnecting")
+        # The user fixes the proxy during the 30-second pause.
+        config.update(http_proxy=OTHER_URL)
+        await _until(lambda: listener.last() == "connected", timeout=3.0)
+        assert [kwargs["proxy"] for _, kwargs in server.calls] == [ROUTE_URL, OTHER_URL]
+        await runtime.close()
 
     asyncio.run(_run())
 
@@ -565,3 +610,25 @@ def test_quote_snapshot_uses_the_apps_own_system_proxy(monkeypatch) -> None:
     # Pool mode: the request picks its route from the config it is given.
     assert [proxy for proxy, _ in calls] == [ENV_PROXY, None, "http://127.0.0.1:7891", None]
     assert all(sent is config for (_, sent), config in zip(calls, configs))
+
+
+def test_quote_snapshot_keeps_the_system_bypass_per_endpoint(monkeypatch) -> None:
+    from app.exchanges.catalog_http import CatalogHttpError
+
+    calls: list[tuple[list[str], object]] = []
+
+    async def fake_fetch(**kwargs):
+        calls.append((kwargs["base_urls"], kwargs["proxy"]))
+        if len(calls) == 1:
+            raise CatalogHttpError("all endpoints failed")
+        return {"symbol": "AAPL", "close": "101.5"}
+
+    _app_env_proxy(monkeypatch)
+    # NO_PROXY (or the OS bypass list) exempts the first host only.
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda host: host.startswith("direct.example"))
+    monkeypatch.setattr(snapshot_module, "fetch_catalog_json", fake_fetch)
+    config = _config(twelve_data_http_base_urls=["https://direct.example", "https://api.twelvedata.com"])
+
+    asyncio.run(fetch_twelve_data_quote(config, symbol="AAPL:NASDAQ", market_type="stock"))
+    # In order: the exempt host directly, then the next through the app's proxy.
+    assert calls == [(["https://direct.example"], None), (["https://api.twelvedata.com"], ENV_PROXY)]

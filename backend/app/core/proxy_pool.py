@@ -423,7 +423,9 @@ class ProxyPool:
         keys = self._ws_keys(descriptors)
         if keys and (not lease.keys or any(key[:2] != lease.keys[0][:2] for key in keys)):
             raise ValueError("websocket capacity updates must preserve the exchange and market")
-        if not self.can_update_ws(lease, descriptors):
+        # Dropping keys frees capacity even on a route that is over its limit
+        # (a route sharing its proxy address took load since).
+        if not set(keys) <= set(lease.keys) and not self.can_update_ws(lease, descriptors):
             raise self._ws_deferred(lease.route, "route_capacity", 0.25)
         self._remove_ws_keys(lease)
         lease.keys = keys
