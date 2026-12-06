@@ -75,8 +75,9 @@ def frozen_boundaries(interval, bars):
 
 
 SESSION_WINDOWS = "candlescope.session-closes/1"
-# String literals (kept: they may hold ``//``) and line comments (dropped), in one linear pass.
-_LITERALS_AND_COMMENTS = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*')
+# String literals (kept: they may hold ``//``) and line comments (dropped). Every match succeeds, an
+# unclosed string ending at its line, so each character is read once even in malformed source.
+_LITERALS_AND_COMMENTS = re.compile(r'"(?:[^"\\\n]|\\.)*"?|\'(?:[^\'\\\n]|\\.)*\'?|//[^\n]*')
 _CALL = r"\s*(?:\)\s*)*\("  # the argument list, also after a grouped callee: (time_close)("D")
 _MEMBER = r"\s*(?:\)\s*)*\.\s*"  # also after a grouped namespace: (timeframe).change
 # Uses the Pine runtime cannot run on host windows:

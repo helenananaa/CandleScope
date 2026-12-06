@@ -255,7 +255,19 @@ def test_bar_time_and_synthetic_ticker_calls_are_told_from_variables() -> None:
     started = time.monotonic()
     assert not reads("t = time " + "/" * 5000 + "\nplot(t)")
     assert not reads("// open time\n" * 20_000 + "t = time\n")
+    assert not reads('s = "' + '\\"' * 20_000 + "\nt = time\n")  # an unclosed string
     assert time.monotonic() - started < 0.5
+
+
+def test_a_follow_rebuild_with_windows_runs_in_full() -> None:
+    # The adapter extends no history with windows, so no worker starts just to say so.
+    from app.backtest.native_follow_sessions import FOLLOW_CONTRACT, FollowSessions
+
+    def open_worker(*args):
+        raise AssertionError("a worker started")
+
+    wire = {"identity": {"follow_session": FOLLOW_CONTRACT}, "bars": [], "bar_boundaries": {"AAPL:240": {}}}
+    assert FollowSessions(open_worker).run("base", {}, wire, threading.Event()) is None
 
 
 def test_a_magnifier_covers_a_session_cut_bar_to_its_close(runtime) -> None:
