@@ -3,7 +3,6 @@ from __future__ import annotations
 from copy import deepcopy
 import time
 from app.market_dataset.snapshot import MarketEvent
-from app.data_engine.interval_policy import parse_interval_spec
 from app.market_dataset.trades import assert_trade_stream
 from .errors import BacktestError
 
@@ -11,7 +10,7 @@ from .errors import BacktestError
 def run_feedback_clock(kernel, orders, wire, plugin, runner, cancelled, deadline, *, state=None, target=None):
     if wire["execution_fidelity"] == "BAR_APPROX":
         raise BacktestError("EXTERNAL_UNSUPPORTED", "fill callbacks require a frozen trade tape")
-    interval = parse_interval_spec(wire["interval"])
+    from .pine_workbench import chart_close_ms
     from .pine_print_account import events as physical_events, apply_account, observe_market, record_decision, AUXILIARY
     events = physical_events(wire)
     kernel.source_kind = assert_trade_stream(tuple(event for event in events if event.role == "TRADES"))
@@ -26,7 +25,7 @@ def run_feedback_clock(kernel, orders, wire, plugin, runner, cancelled, deadline
     cursor,visible,active_event=state.get("bar_cursor",0),None,None
     pending_account_callbacks = 0
     last_sequence,event_cursor=state.get("last_sequence",0),state.get("event_cursor",0)
-    end=interval.next_ms(wire["bars"][target-1]["time"]*1000)
+    end=chart_close_ms(wire, target-1)+1
 
     def evaluate(event, confirmed):
         nonlocal latest
@@ -103,7 +102,7 @@ def run_feedback_clock(kernel, orders, wire, plugin, runner, cancelled, deadline
         if visible is None or pending_account_callbacks:
             raise BacktestError("DATA_GAP_REJECTED", "missing visible chart bar or undelivered account callback")
         visible = deepcopy(wire["bars"][cursor])  # All prints have arrived; use the frozen canonical bar.
-        boundary = interval.next_ms(visible["time"] * 1000) - 1
+        boundary = chart_close_ms(wire, cursor)
         event = MarketEvent(last_sequence, boundary, "TRADES", {"price": str(visible["close"]), "qty": "0"})
         kernel._last_event = event
         if kernel.market_observer is not None:
@@ -125,7 +124,7 @@ def run_feedback_clock(kernel, orders, wire, plugin, runner, cancelled, deadline
                 break
             if cancelled.is_set():
                 raise BacktestError("NATIVE_CANCELLED", "execution cancelled")
-            while cursor < len(wire["bars"]) and interval.next_ms(wire["bars"][cursor]["time"]*1000) <= event.event_time_ms:
+            while cursor < len(wire["bars"]) and chart_close_ms(wire, cursor) < event.event_time_ms:
                 close_bar()
             active_event = event
             kernel._last_event = event
