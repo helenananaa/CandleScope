@@ -538,6 +538,12 @@ Alpaca 免费档（Basic，2026-12-06 核实）：
   - `secretKey`，环境变量 `INGESTION_ALPACA_API_SECRET_KEY`。
   - 请求头 `APCA-API-KEY-ID` 和 `APCA-API-SECRET-KEY`。
   - 连接检查读一次 SPY 最新 K 线（IEX），401/403 表示 key 被拒（`fetch_catalog_json` 汇总失败时保留最后一个端点的 HTTP 状态）。Alpaca 的响应不说是哪一档，设置页显示 Basic 的额度（200 次/分、30 个标的）。
+- **宿主还没跟上的地方（另做，不在 D7a1）。** 下面三处对所有非加密货币身份都一样（Twelve Data、导入的 A 股也受影响），D7a1 只做到不出错：
+  - **数据工作台下载**按交易所默认身份建请求。Twelve Data 的下载会存进默认（加密货币）序列；Alpaca 的请求在协议层被拒，下载失败而不是存错。
+  - **补数据按日历段拆请求。** 日线每个周末断一段，一段发一个请求：冷启动 500 根日线约 110 个请求（Alpaca 一个请求就能拿完）。
+    要在调度器里把只隔着休市的段合并、按应有 K 线数切块。
+  - **查询的历史边界**（`QueryEngine._plan_history_range`）跳过非默认身份，`available_from_ms` 用不上：往左翻到 2016 年之前会一直显示「待补」。
+    Alpaca 这边对 2016 年之前的范围不发请求。
 - **和 CCXT 的 `alpaca` 重名。** CCXT 自带一个 `alpaca` 交易所（Alpaca 的加密货币行情）。内置插件先注册，按注册表规则优先，
   CCXT 的这个交易所就不再出现（CCXT 交易所从 105 个变成 104 个）。之前用它存的加密货币 K 线留在本地，但不会再更新。
 

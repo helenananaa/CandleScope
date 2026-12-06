@@ -25,7 +25,9 @@ def _register_calendar() -> None:
 # backfill and catalog callers pass different config objects, and whichever
 # runs first sizes the shared bucket.
 REQUESTS_PER_MINUTE = 200
+SAFETY_FACTOR = 0.8
 CONCURRENCY = 2
+COOLDOWN_SECONDS = 60.0
 
 
 class AlpacaPlugin(BuiltinExchangePlugin):
@@ -54,27 +56,23 @@ class AlpacaPlugin(BuiltinExchangePlugin):
     @staticmethod
     def _rate_limit_policy(config: Any | None = None) -> RateLimitPolicy:
         """Market data and trading (the asset catalog) are separate 200/min budgets."""
-        try:
-            backoff = max(0.0, float(getattr(config, "fetch_429_backoff_seconds", 60.0)))
-        except (TypeError, ValueError):
-            backoff = 60.0
-        safety = getattr(config, "fetch_rate_limit_safety_factor", 0.8)
+        del config
 
         def bucket(name: str, endpoint: str, key: str) -> RateLimitRule:
             return RateLimitRule(
                 name=name,
                 endpoint=endpoint,
                 bucket_key=key,
-                capacity=effective_rate_limit_capacity(REQUESTS_PER_MINUTE, safety),
+                capacity=effective_rate_limit_capacity(REQUESTS_PER_MINUTE, SAFETY_FACTOR),
                 refill_interval_seconds=60.0,
                 max_concurrency=CONCURRENCY,
-                cooldown_seconds=max(60.0, backoff),
+                cooldown_seconds=COOLDOWN_SECONDS,
             )
 
         return RateLimitPolicy(
             default_concurrency=CONCURRENCY,
             default_delay_seconds=0.0,
-            default_retry_429_backoff_seconds=max(60.0, backoff),
+            default_retry_429_backoff_seconds=COOLDOWN_SECONDS,
             endpoint_rules=(
                 bucket("alpaca_stock_bars", BARS_PATH, "alpaca:market-data:key"),
                 bucket("alpaca_latest_bars", LATEST_BARS_PATH, "alpaca:market-data:key"),

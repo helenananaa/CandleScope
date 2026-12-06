@@ -201,7 +201,8 @@ def test_extract_keeps_regular_session_rows_of_the_requested_symbol() -> None:
 
     assert protocol.extract_http_rows({"bars": {}, "next_page_token": None}, _descriptor()) == []
     assert protocol.extract_http_rows({"bars": None}, _descriptor()) == []
-    for malformed in ([], {"bars": []}, {"bars": {"AAPL": {}}}, {"bars": {"AAPL": ["row"]}}):
+    for malformed in ([], {"message": "upstream unavailable"}, {"bars": []}, {"bars": {"AAPL": {}}},
+                      {"bars": {"AAPL": ["row"]}}):
         with pytest.raises(ValueError):
             protocol.extract_http_rows(malformed, _descriptor())
 
@@ -296,7 +297,10 @@ def test_pagination_ends_at_the_last_final_bar_and_moves_backward() -> None:
     second = policy.next_request(task, first, [oldest], batch_size=10_000)
     assert (second.start_ms, second.end_ms) == (task.start_ms, oldest.open_time - 1)
 
-    # Nothing final yet in range: no request at all.
+    # Nothing readable yet in range, or the range ends before Alpaca's
+    # history starts: no request at all.
+    assert policy.first_request(_task("1d", "2015-06-01T00:00:00", "2015-12-31T00:00:00"),
+                                batch_size=10, now_ms=now) is None
     assert policy.first_request(_task("1m", "2025-06-02T14:50:00", None), batch_size=10, now_ms=now) is None
     assert policy.first_request(_task("1d", "2025-06-02T00:00:00", None), batch_size=10, now_ms=now) is None
     daily = policy.first_request(_task("1d", "2025-05-01T00:00:00", None), batch_size=10, now_ms=now)
@@ -633,5 +637,8 @@ def test_backfill_and_catalog_callers_size_the_same_buckets() -> None:
         return policy.rule_for(HistoricalRequest(exchange="alpaca", market_type="stock",
                                                  endpoint="/v2/stocks/bars", symbol="AAPL", params={}))
 
-    backfill, ingestion = bars_rule(BackfillConfig()), bars_rule(IngestionConfig())
-    assert (backfill.capacity, backfill.max_concurrency) == (ingestion.capacity, ingestion.max_concurrency)
+    tighter = BackfillConfig(fetch_rate_limit_safety_factor=0.5, fetch_429_backoff_seconds=300.0)
+    backfill, ingestion = bars_rule(tighter), bars_rule(IngestionConfig())
+    assert (backfill.capacity, backfill.max_concurrency, backfill.cooldown_seconds) == (
+        ingestion.capacity, ingestion.max_concurrency, ingestion.cooldown_seconds,
+    )

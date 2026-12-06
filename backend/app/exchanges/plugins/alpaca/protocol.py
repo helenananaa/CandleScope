@@ -65,9 +65,10 @@ class AlpacaExchangeProtocol:
         """Regular-session rows of the requested symbol. Extended-hours rows are
         dropped here, not by the normalizer, so a page holding only them is an
         empty page rather than an unusable one."""
-        if not isinstance(payload, dict):
-            raise ValueError("Alpaca response must be an object")
-        bars = payload.get("bars")
+        if not isinstance(payload, dict) or "bars" not in payload:
+            # A status object (for example from a proxy) is not an empty page.
+            raise ValueError("Alpaca response must be an object with bars")
+        bars = payload["bars"]
         if bars is None:
             return []
         if not isinstance(bars, dict):
