@@ -74,9 +74,10 @@ class _MarketRefreshState:
     retry_at_ms: int | None = None
     last_error: str | None = None
     stale: bool = True
-    # A key was saved while this market's refresh was running (D7a2): if that
-    # refresh fails, it may have used the old key, so try once more.
-    retry_after_running: bool = False
+    # A key was saved while the refresh started at this time was running
+    # (D7a2): if that refresh fails, it may have used the old key, so try
+    # once more. Any other attempt's failure keeps its normal backoff.
+    retry_after_attempt: float | None = None
 
 
 _market_refresh_state: dict[tuple[str, str], _MarketRefreshState] = {}
@@ -604,7 +605,7 @@ def retry_failed_catalogs(exchange: str) -> list[str]:
         if running is not None and not running.done():
             # It may be using the old key: if it fails, try once more.
             state = _market_refresh_state.setdefault(key, _MarketRefreshState())
-            state.retry_after_running = True
+            state.retry_after_attempt = state.last_attempt_at
             retried.append(market_type)
             continue
         state = _market_refresh_state.get(key)
@@ -623,6 +624,7 @@ def _retry_after_failed_refresh(
     market_type: str,
     state: _MarketRefreshState,
     *,
+    attempted_at: float,
     deadline_ms: int,
 ) -> None:
     """One more attempt for a refresh that failed after a key was saved.
@@ -631,9 +633,9 @@ def _retry_after_failed_refresh(
     A provider cooldown is kept: ``deadline_ms`` is then the cooldown's end.
     """
 
-    if not state.retry_after_running:
+    if state.retry_after_attempt != attempted_at:
         return
-    state.retry_after_running = False
+    state.retry_after_attempt = None
     state.retry_at_ms = deadline_ms
     _schedule_market_refresh(adapter, market_type, deadline_ms=deadline_ms)
 
@@ -799,6 +801,9 @@ async def refresh_market_catalog(
         ):
             return _active_symbol_count(key)
 
+    # Recorded before the task first runs, so a key saved in between marks
+    # this attempt for a retry (retry_failed_catalogs).
+    state.last_attempt_at = now
     task = asyncio.create_task(
         _run_market_refresh(adapter, market_type, attempted_at=now),
         name=f"symbol-catalog:{key[0]}:{key[1]}",
@@ -874,7 +879,9 @@ async def _run_market_refresh(
                 deadline_ms=state.retry_at_ms,
                 jitter_seconds=SYMBOL_CATALOG_RETRY_JITTER_SECONDS,
             )
-        _retry_after_failed_refresh(adapter, market_type, state, deadline_ms=state.retry_at_ms)
+        _retry_after_failed_refresh(
+            adapter, market_type, state, attempted_at=attempted_at, deadline_ms=state.retry_at_ms,
+        )
         return _active_symbol_count(key)
     except Exception as exc:
         state.stale = True
@@ -895,7 +902,9 @@ async def _run_market_refresh(
                 deadline_ms=state.retry_at_ms,
                 jitter_seconds=SYMBOL_CATALOG_RETRY_JITTER_SECONDS,
             )
-        _retry_after_failed_refresh(adapter, market_type, state, deadline_ms=int(time.time() * 1000))
+        _retry_after_failed_refresh(
+            adapter, market_type, state, attempted_at=attempted_at, deadline_ms=int(time.time() * 1000),
+        )
         return _active_symbol_count(key)
 
     observed_at = attempted_at
@@ -917,7 +926,6 @@ async def _run_market_refresh(
     state.retry_at_ms = None
     state.last_error = None
     state.stale = False
-    state.retry_after_running = False
     _cache_loaded_at = max(_cache_loaded_at, observed_at)
     await _persist_exchange_metadata_snapshot()
     if SYMBOL_CATALOG_TTL_SECONDS > 0 and _owns_refresh_timers(adapter):

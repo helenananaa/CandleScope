@@ -1031,4 +1031,32 @@ def test_a_key_saved_during_a_failing_refresh_gets_one_more_attempt(monkeypatch,
     count, calls, state = asyncio.run(run())
     assert calls == [True, False]
     assert count == 1
-    assert state.retry_at_ms is None and state.retry_after_running is False
+    assert state.retry_at_ms is None and state.retry_after_attempt is None
+
+
+def test_a_retry_mark_does_not_outlive_its_attempt(monkeypatch) -> None:
+    """A mark set while a refresh succeeds does not skip a later failure's backoff."""
+
+    class FailingAdapter:
+        id = "keyed"
+        eager_catalog_refresh = False
+
+        def capabilities(self):
+            return SimpleNamespace(markets=[SimpleNamespace(market_type="stock")])
+
+        async def list_symbol_rows(self, market_type: str):
+            raise RuntimeError("unrelated failure")
+
+    adapter = FailingAdapter()
+    key = ("keyed", "stock")
+    state = symbols_api._MarketRefreshState(last_attempt_at=1.0, last_success_at=1.0, stale=False)
+    state.retry_after_attempt = 1.0  # set while the attempt started at 1.0 was finishing
+    symbols_api._market_refresh_state[key] = state
+    scheduled = []
+    monkeypatch.setattr(symbols_api, "_schedule_market_refresh",
+                        lambda adapter, market_type, **kwargs: scheduled.append(kwargs))
+
+    asyncio.run(symbols_api.refresh_market_catalog(adapter, "stock", force=True))
+
+    assert scheduled == []
+    assert state.retry_at_ms is not None and state.retry_at_ms > int(time.time() * 1000)
