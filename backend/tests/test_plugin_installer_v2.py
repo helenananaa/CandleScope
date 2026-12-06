@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -344,6 +345,237 @@ def test_interrupted_activation_restore_recovers_to_the_original_savepoint(
         == savepoint.activation
     )
     assert recovered.grant_store.load().by_id()[installed.plugin_id] == savepoint.grant
+
+
+def _history_tree_bytes(directory: Path) -> dict[str, bytes | None]:
+    return {
+        path.relative_to(directory).as_posix(): (
+            path.read_bytes() if path.is_file() else None
+        )
+        for path in sorted(directory.rglob("*"))
+    }
+
+
+def _link_history_directory(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlink creation is unavailable to this test user")
+
+
+def test_state_changes_refuse_a_symlinked_plugin_activation_history(
+    tmp_path: Path,
+) -> None:
+    fixture = build_hello_platform_bundle(tmp_path / "bundle", required_permission=True)
+    installer = PlatformPluginInstaller(root=tmp_path / "managed")
+    installed = installer.install(
+        fixture.bundle.path,
+        expected_sha256=fixture.bundle.sha256,
+    )
+    assert installed.state == "staged"
+    activations = installer.history_directory / installed.plugin_id / "activations"
+    outside = tmp_path / "outside-activations"
+    activations.rename(outside)
+    _link_history_directory(activations, outside)
+    outside_before = _history_tree_bytes(outside)
+    registry_before = installer.registry_path.read_bytes()
+    grants_before = installer.grant_store.path.read_bytes()
+
+    changes = {
+        "uninstall": lambda: installer.uninstall(installed.plugin_id),
+        "disable": lambda: installer.disable(installed.plugin_id),
+        "enable": lambda: installer.enable(installed.plugin_id),
+        "grant_permission": lambda: installer.grant_permission(
+            installed.plugin_id,
+            "market.bars.read",
+            scope={"symbols": ["BTCUSDT"]},
+        ),
+        "deny_permission": lambda: installer.deny_permission(
+            installed.plugin_id, "market.bars.read"
+        ),
+        "rollback": lambda: installer.rollback(installed.plugin_id),
+        "install": lambda: installer.install(
+            fixture.bundle.path,
+            expected_sha256=fixture.bundle.sha256,
+        ),
+    }
+    refusal = re.escape(
+        "plugin history directory must not be a symbolic link: "
+        f"history/{installed.plugin_id}/activations"
+    )
+    for name, change in changes.items():
+        with pytest.raises(PlatformInstallerError, match=refusal):
+            change()
+        assert _history_tree_bytes(outside) == outside_before, name
+        assert installer.registry_path.read_bytes() == registry_before, name
+        assert installer.grant_store.path.read_bytes() == grants_before, name
+        assert not installer.state_transaction_path.exists(), name
+    assert installer.rollback_status(installed.plugin_id) == {
+        "available": False,
+        "reason": "ROLLBACK_HISTORY_INVALID",
+    }
+
+
+def test_symlinked_rollback_audit_history_blocks_only_rollback(
+    tmp_path: Path,
+) -> None:
+    fixture = build_hello_platform_bundle(tmp_path / "bundle")
+    installer = PlatformPluginInstaller(root=tmp_path / "managed")
+    installed = installer.install(
+        fixture.bundle.path,
+        expected_sha256=fixture.bundle.sha256,
+        enabled=True,
+    )
+    assert installer.rollback_status(installed.plugin_id)["available"] is True
+    rollbacks = installer.history_directory / installed.plugin_id / "rollbacks"
+    assert not rollbacks.exists()
+    outside = tmp_path / "outside-rollbacks"
+    outside.mkdir()
+    _link_history_directory(rollbacks, outside)
+    registry_before = installer.registry_path.read_bytes()
+    grants_before = installer.grant_store.path.read_bytes()
+
+    assert installer.rollback_status(installed.plugin_id) == {
+        "available": False,
+        "reason": "ROLLBACK_HISTORY_INVALID",
+    }
+    with pytest.raises(
+        PlatformInstallerError,
+        match=re.escape(
+            "plugin history directory must not be a symbolic link: "
+            f"history/{installed.plugin_id}/rollbacks"
+        ),
+    ):
+        installer.rollback(installed.plugin_id)
+    assert installer.registry_path.read_bytes() == registry_before
+    assert installer.grant_store.path.read_bytes() == grants_before
+    assert not installer.state_transaction_path.exists()
+
+    # Disable writes only an activation receipt, so the linked audit directory
+    # does not stop a user from turning the plugin off.
+    disabled = installer.disable(installed.plugin_id)
+    assert disabled.state == "disabled"
+    assert list(outside.iterdir()) == []
+
+
+def test_history_guard_refuses_a_junction_that_is_symlink_misses(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = build_hello_platform_bundle(tmp_path / "bundle")
+    installer = PlatformPluginInstaller(root=tmp_path / "managed")
+    installed = installer.install(
+        fixture.bundle.path,
+        expected_sha256=fixture.bundle.sha256,
+    )
+    activations = installer.history_directory / installed.plugin_id / "activations"
+    receipts_before = sorted(path.name for path in activations.iterdir())
+    registry_before = installer.registry_path.read_bytes()
+    real_is_link = installer_module.is_link
+
+    def junction_at_activations(path: Path) -> bool:
+        # Path.is_symlink() is False for an NTFS junction; is_link() reads its
+        # reparse-point attribute, which only Windows reports.
+        return path == activations or real_is_link(path)
+
+    monkeypatch.setattr(installer_module, "is_link", junction_at_activations)
+    assert not activations.is_symlink()
+    with pytest.raises(
+        PlatformInstallerError,
+        match=re.escape(
+            "plugin history directory must not be a symbolic link: "
+            f"history/{installed.plugin_id}/activations"
+        ),
+    ):
+        installer.uninstall(installed.plugin_id)
+    assert sorted(path.name for path in activations.iterdir()) == receipts_before
+    assert installer.registry_path.read_bytes() == registry_before
+
+
+def test_journal_recovery_refuses_a_symlinked_compensation_history_first(
+    tmp_path: Path,
+) -> None:
+    initial = build_hello_platform_bundle(tmp_path / "initial", version="0.1.0")
+    update = build_hello_platform_bundle(tmp_path / "update", version="0.2.0")
+    root = tmp_path / "managed"
+    installer = PlatformPluginInstaller(root=root)
+    installed = installer.install(
+        initial.bundle.path,
+        expected_sha256=initial.bundle.sha256,
+        enabled=True,
+    )
+    savepoint = installer.capture_activation_state(installed.plugin_id)
+    upgraded = installer.install(
+        update.bundle.path,
+        expected_sha256=update.bundle.sha256,
+        enabled=True,
+    )
+
+    original_replace = installer_module._replace_file
+    original_compensation = installer._compensate_state_transaction
+
+    def fail_restore_registry_replace(source: Path, destination: Path) -> None:
+        if destination == installer.registry_path:
+            raise OSError("simulated power loss during activation restore")
+        original_replace(source, destination)
+
+    def simulate_process_loss(**_kwargs: object) -> None:
+        return None
+
+    installer_module._replace_file = fail_restore_registry_replace
+    installer._compensate_state_transaction = simulate_process_loss  # type: ignore[method-assign]
+    try:
+        with pytest.raises(PlatformInstallerError, match="atomically write"):
+            installer.restore_activation_state(
+                savepoint,
+                expected_activation_id=upgraded.activation_id,
+                expected_grant_record_sha256=upgraded.grant_record_sha256,
+            )
+    finally:
+        installer_module._replace_file = original_replace
+        installer._compensate_state_transaction = original_compensation  # type: ignore[method-assign]
+
+    # The Grant Store already holds the savepoint while the registry still names
+    # 0.2.0, so recovery would rewrite the registry before recording its receipt.
+    journal_before = installer.state_transaction_path.read_bytes()
+    transaction_id = json.loads(journal_before)["transactionId"]
+    registry_before = installer.registry_path.read_bytes()
+    grants_before = installer.grant_store.path.read_bytes()
+    assert load_activation_registry(installer.registry_path).by_id()[
+        installed.plugin_id
+    ].version == ("0.2.0")
+    compensations = installer.history_directory / installed.plugin_id / "compensations"
+    assert not compensations.exists()
+    outside = tmp_path / "outside-compensations"
+    outside.mkdir()
+    _link_history_directory(compensations, outside)
+
+    with pytest.raises(
+        PlatformInstallerError,
+        match=re.escape(
+            "plugin history directory must not be a symbolic link: "
+            f"history/{installed.plugin_id}/compensations"
+        ),
+    ):
+        PlatformPluginInstaller(root=root)
+
+    assert list(outside.iterdir()) == []
+    assert installer.state_transaction_path.read_bytes() == journal_before
+    assert installer.registry_path.read_bytes() == registry_before
+    assert installer.grant_store.path.read_bytes() == grants_before
+
+    compensations.unlink()
+    recovered = PlatformPluginInstaller(root=root)
+    assert not recovered.state_transaction_path.exists()
+    assert (
+        load_activation_registry(recovered.registry_path).by_id()[installed.plugin_id]
+        == savepoint.activation
+    )
+    assert recovered.grant_store.load().by_id()[installed.plugin_id] == savepoint.grant
+    assert [path.name for path in compensations.iterdir()] == [
+        f"{transaction_id}.json"
+    ]
+    assert list(outside.iterdir()) == []
 
 
 def test_failed_second_entrypoint_never_creates_partial_activation(
