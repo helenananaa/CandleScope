@@ -233,6 +233,7 @@ class BackfillCoordinator(BackfillAdmission, BackfillExecution):
             on_progress=self._note_progress,
             max_concurrency=max_concurrency,
             chunk_bars=chunk_bars,
+            calendars=history_service.calendars if history_service is not None else None,
         )
 
     def set_engine(self, engine: BackfillEngineLike) -> None:
