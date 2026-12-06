@@ -75,17 +75,22 @@ def frozen_boundaries(interval, bars):
 
 
 SESSION_WINDOWS = "candlescope.session-closes/1"
-# Calls that read bar times of other timeframes or sessions. On a series with host windows the
-# Pine runtime needs windows for each such timeframe and refuses session arguments
-# (E_BAR_BOUNDARIES_MISSING, E_BAR_BOUNDARIES_SESSION_UNSUPPORTED). Comments and strings
-# count too: a false match only keeps the run on nominal closes.
-_GAP = r"(?:\s|//[^\n]*)*"  # Pine allows line comments between the tokens of a wrapped call
-_BAR_TIME_CALLS = re.compile(rf"(?<![\w.])(?:time|time_close){_GAP}\(|(?<![\w.])timeframe{_GAP}\.{_GAP}change{_GAP}\(")
+# A line comment may sit between the tokens of a wrapped call. Each one runs to its line end, so a
+# long divider (``////...``) cannot be split many ways while the scan backtracks.
+_GAP = r"(?:\s|//[^\n]*(?:\n|\Z))*"
+# Calls that read bar times of other timeframes or sessions: on a series with host windows the Pine
+# runtime needs windows for each such timeframe and refuses session arguments (E_BAR_BOUNDARIES_MISSING,
+# E_BAR_BOUNDARIES_SESSION_UNSUPPORTED). And synthetic tickers (Renko bricks, ...): their series have
+# no windows, so they would close at open + width while their source closes with the session.
+_NOMINAL_CALLS = re.compile(
+    rf"(?<![\w.])(?:time|time_close){_GAP}\(|(?<![\w.])timeframe{_GAP}\.{_GAP}change{_GAP}\("
+    rf"|(?<![\w.])ticker{_GAP}\.{_GAP}(?:renko|heikinashi|kagi|linebreak|pointfigure){_GAP}\(")
 
 
-def reads_bar_times(payload):
-    """Whether the script or one of its libraries calls ``time()``, ``time_close()`` or ``timeframe.change()``."""
-    return any(_BAR_TIME_CALLS.search(source) for source in [payload["source"], *payload.get("libraries", {}).values()])
+def keeps_nominal_closes(payload):
+    """Whether the script or a library calls ``time()``, ``time_close()``, ``timeframe.change()`` or a
+    synthetic ticker. Comments and strings count too: a false match only keeps the run on nominal closes."""
+    return any(_NOMINAL_CALLS.search(source) for source in [payload["source"], *payload.get("libraries", {}).values()])
 
 
 def session_windows(closes):
@@ -425,11 +430,11 @@ class NativeBacktests:
             # runtime closes such a bar at the session close only through host windows; without
             # them it closes every bar at open + width.
             session = {}
-            # The runtime evaluates a script, and each requested expression, on its series' windows.
-            # Windows would make these calls fail, so such a script keeps nominal closes throughout.
-            # A chart signal runs on a synthetic chart whose symbol no window names.
+            # The runtime evaluates a script, and each requested expression, on its series' windows,
+            # which the calls ``keeps_nominal_closes`` finds cannot use. A chart signal runs on a
+            # synthetic chart whose symbol no window names.
             if (identity.get("bar_boundaries") == "host-bar-boundaries/1" and not payload.get("signal_chart")
-                    and (needs_boundaries or not reads_bar_times(payload))):
+                    and (needs_boundaries or not keeps_nominal_closes(payload))):
                 session = {key: series["closes"] for key, series in frozen_closes.items()
                            if series["cut"] and not series["clash"]}
                 if external and set(session) - {chart_key}:

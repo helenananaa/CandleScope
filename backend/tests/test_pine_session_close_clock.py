@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -20,7 +21,7 @@ import pytest
 
 from app.backtest.errors import BacktestError
 from app.backtest.external_market import run_print_clock, validate_execution
-from app.backtest.native import PROTOCOL, reads_bar_times, timeframe
+from app.backtest.native import PROTOCOL, keeps_nominal_closes, timeframe
 from app.backtest.native_replay import NativeReplay
 from app.backtest.pine_workbench import bar_event
 from app.backtest.runtime import BacktestRuntime
@@ -201,10 +202,11 @@ def test_host_matching_with_requested_data_follows_the_session_close(runtime) ->
 @pytest.mark.parametrize("source,libraries", [
     ('x = time(timeframe.period, "0930-1600")', {}),
     ('x = time_close ("D")', {}),
+    ('r = ticker.renko(syminfo.tickerid, "Traditional", 1)\nx = request.security(r, "240", close)', {}),
     ("import user/Days/1 as days\nx = days.fresh()", {"user/Days/1": "//@version=6\nlibrary(\"Days\")\n"
                                                       "export fresh() => timeframe.change(\"W\")\n"}),
 ])
-def test_a_script_that_reads_bar_times_keeps_nominal_closes(runtime, source, libraries) -> None:
+def test_a_script_that_reads_bar_times_or_synthetic_tickers_keeps_nominal_closes(runtime, source, libraries) -> None:
     chart, hourly, _ = _week(runtime)
     script = {"source": '//@version=6\nstrategy("t")\n' + source + "\n", "libraries": libraries}
     native = _native_wire(runtime, chart, contexts=[hourly], identity=WINDOWS, **script)
@@ -224,15 +226,21 @@ def test_a_chart_signal_keeps_nominal_closes(runtime) -> None:
     assert wire["execution_times"] == [bar["time"] * 1000 + 4 * 3_600_000 - 1 for bar in wire["bars"]]
 
 
-def test_bar_time_calls_are_told_from_the_time_variables() -> None:
+def test_bar_time_and_synthetic_ticker_calls_are_told_from_variables() -> None:
     def reads(text):
-        return reads_bar_times({"source": text})
+        return keeps_nominal_closes({"source": text})
 
     assert all(map(reads, ['t = time("D")', 'c = time_close ("60")', 'n = timeframe.change("D")',
                            'n = ta.change(time("W"))', 'n = timeframe . change(tf)',
                            'n = (timeframe. // the day\n     change("D"))', 't = time // open\n  ("D")']))
+    assert reads('h = ticker.heikinashi(syminfo.tickerid)')
     assert not any(map(reads, ["t = time", "plot(time_close)", "x = input.time(0)", "t = timestamp(2025, 1, 1)",
-                               "t = strategy.closedtrades.entry_time(0)", "p = timeframe.period"]))
+                               "t = strategy.closedtrades.entry_time(0)", "p = timeframe.period",
+                               "t = syminfo.ticker"]))
+    # A long divider comment after the time variable is scanned in linear time.
+    started = time.monotonic()
+    assert not reads("t = time " + "/" * 5000 + "\nplot(t)")
+    assert time.monotonic() - started < 0.5
 
 
 def test_a_magnifier_covers_a_session_cut_bar_to_its_close(runtime) -> None:
