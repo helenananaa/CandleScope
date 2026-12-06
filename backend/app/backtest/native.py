@@ -82,9 +82,10 @@ _GAP = r"(?:\s|//[^\n]*(?:\n|\Z))*"
 # runtime needs windows for each such timeframe and refuses session arguments (E_BAR_BOUNDARIES_MISSING,
 # E_BAR_BOUNDARIES_SESSION_UNSUPPORTED). And synthetic tickers (Renko bricks, ...): their series have
 # no windows, so they would close at open + width while their source closes with the session.
+_CALL = rf"{_GAP}(?:\){_GAP})*\("  # the argument list, also after a grouped callee: (time_close)("D")
 _NOMINAL_CALLS = re.compile(
-    rf"(?<![\w.])(?:time|time_close){_GAP}\(|(?<![\w.])timeframe{_GAP}\.{_GAP}change{_GAP}\("
-    rf"|(?<![\w.])ticker{_GAP}\.{_GAP}(?:renko|heikinashi|kagi|linebreak|pointfigure){_GAP}\(")
+    rf"(?<![\w.])(?:time|time_close){_CALL}|(?<![\w.])timeframe{_GAP}\.{_GAP}change{_CALL}"
+    rf"|(?<![\w.])ticker{_GAP}\.{_GAP}(?:renko|heikinashi|kagi|linebreak|pointfigure){_CALL}")
 
 
 def keeps_nominal_closes(payload):
@@ -365,7 +366,8 @@ class NativeBacktests:
                 raise BacktestError("DATA_SNAPSHOT_MISMATCH", "chart metadata differs from frozen dataset")
             contexts, keys = [], set()
             # Each Pine key's frozen closes by bar open, whether a session cuts any of its bars short,
-            # and whether two of its datasets disagree on a close (that key then keeps nominal closes).
+            # and whether two of its datasets disagree on a close or overlap (that key then keeps
+            # nominal closes: the runtime refuses overlapping windows).
             frozen_closes = {}
 
             def keep_closes(key, interval, bars, closes):
@@ -432,11 +434,15 @@ class NativeBacktests:
             session = {}
             # The runtime evaluates a script, and each requested expression, on its series' windows,
             # which the calls ``keeps_nominal_closes`` finds cannot use. A chart signal runs on a
-            # synthetic chart whose symbol no window names.
+            # synthetic chart whose symbol no window names, and explicit bar calendars are the user's.
             if (identity.get("bar_boundaries") == "host-bar-boundaries/1" and not payload.get("signal_chart")
-                    and (needs_boundaries or not keeps_nominal_closes(payload))):
-                session = {key: series["closes"] for key, series in frozen_closes.items()
-                           if series["cut"] and not series["clash"]}
+                    and not (payload.get("host_inputs") or {}).get("barCalendars")
+                    and not keeps_nominal_closes(payload)):
+                for key, series in frozen_closes.items():
+                    rows = sorted(series["closes"].items())
+                    if (series["cut"] and not series["clash"]
+                            and all(opened > closed for (_, closed), (opened, _) in zip(rows, rows[1:]))):
+                        session[key] = series["closes"]
                 if external and set(session) - {chart_key}:
                     # The runtime files host-fed requested bars under the plain timeframe but reads a
                     # series bound to windows under its windowed one, so it would never find them.

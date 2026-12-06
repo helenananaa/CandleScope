@@ -217,6 +217,17 @@ def test_a_script_that_reads_bar_times_or_synthetic_tickers_keeps_nominal_closes
     assert host["execution_times"] == [bar["time"] * 1000 + 4 * 3_600_000 - 1 for bar in host["bars"]]
 
 
+def test_overlapping_datasets_and_explicit_calendars_keep_nominal_closes(runtime) -> None:
+    chart, _, btc = _week(runtime)
+    # A UTC-aligned AAPL 4h file under the chart's Pine key overlaps the session bars.
+    utc = _range(runtime, "4h", hours=120)
+    wire = _native_wire(runtime, chart, contexts=[{**utc, "symbol": "AAPL", "timeframe": "240"}], identity=WINDOWS)
+    assert "bar_boundaries" not in wire
+    calendars = {"schemaVersion": 1, "symbols": []}
+    wire = _native_wire(runtime, chart, contexts=[btc], identity=WINDOWS, host_inputs={"barCalendars": calendars})
+    assert "bar_boundaries" not in wire
+
+
 def test_a_chart_signal_keeps_nominal_closes(runtime) -> None:
     # The synthetic chart (Heikin-Ashi here) has its own symbol, which no window names.
     chart, _, btc = _week(runtime)
@@ -232,7 +243,8 @@ def test_bar_time_and_synthetic_ticker_calls_are_told_from_variables() -> None:
 
     assert all(map(reads, ['t = time("D")', 'c = time_close ("60")', 'n = timeframe.change("D")',
                            'n = ta.change(time("W"))', 'n = timeframe . change(tf)',
-                           'n = (timeframe. // the day\n     change("D"))', 't = time // open\n  ("D")']))
+                           'n = (timeframe. // the day\n     change("D"))', 't = time // open\n  ("D")',
+                           'c = (time_close)("D")']))
     assert reads('h = ticker.heikinashi(syminfo.tickerid)')
     assert not any(map(reads, ["t = time", "plot(time_close)", "x = input.time(0)", "t = timestamp(2025, 1, 1)",
                                "t = strategy.closedtrades.entry_time(0)", "p = timeframe.period",
