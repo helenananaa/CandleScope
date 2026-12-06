@@ -125,19 +125,27 @@ test("an exchange outage ends the shared stream's freshness until a new bar arri
   manager.subscribe(stock, { intervals: ["1m"] });
   await new Promise<void>(resolve => setImmediate(resolve));
   history(cache, stock, [row(at("2026-12-08T14:29")), row(at("2026-12-08T14:30"))]);
-  const bar = (time: number, sequence: number) => options.onKline?.({ interval: "1m", tick: row(time, false), message: {
-    type: "kline", interval: "1m", data: row(time, false), event_type: "bar.created",
-    stream_version: wire(stock, sequence, sequence, clock), previous_open_ms: Date.parse("2026-12-08T14:30:00Z") } }, controller);
+  const bar = (time: number, sequence: number, observedAt = clock) => options.onKline?.({ interval: "1m", tick: row(time, false),
+    message: { type: "kline", interval: "1m", data: row(time, false), event_type: sequence === 1 ? "bar.created" : "bar.updated",
+      stream_version: wire(stock, sequence, 1, observedAt), previous_open_ms: Date.parse("2026-12-08T14:30:00Z") } }, controller);
   bar(at("2026-12-08T14:31"), 1);
   assert.equal(cache.hasCurrentStream(stock), true);
+  const beforeOutage = clock;
   clock += 20_000;
-  options.onStreamStatus?.({ type: "stream_status", source: "upstream", status: "offline" }, controller);
+  const upstream = (status: "offline" | "online") => options.onStreamStatus?.({ type: "stream_status", source: "upstream", status }, controller);
+  upstream("offline");
   assert.equal(cache.hasCurrentStream(stock), false);
   const health = cache.planHistory(stock, 2).health;
   assert.equal(health.subscribed, true, "the subscription stays");
   assert.equal(health.reason, "stale-tail");
-  options.onStreamStatus?.({ type: "stream_status", source: "upstream", status: "online" }, controller);
+  // A bar observed before the outage but delivered late is kept, yet proves nothing current.
+  bar(at("2026-12-08T14:31"), 2, beforeOutage + 1);
+  assert.equal(cache.read(stock).rows.length, 3);
+  assert.equal(cache.hasCurrentStream(stock), false);
+  assert.notEqual(cache.planHistory(stock, 2).action, "reuse");
+  upstream("online");
   assert.equal(cache.hasCurrentStream(stock), false, "recovery alone proves nothing");
-  bar(at("2026-12-08T14:32"), 2);
+  clock += 1_000;
+  bar(at("2026-12-08T14:31"), 3);
   assert.equal(cache.hasCurrentStream(stock), true);
 });

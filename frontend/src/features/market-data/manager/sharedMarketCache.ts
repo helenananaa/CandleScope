@@ -447,8 +447,8 @@ export class SharedMarketCache {
   }
 
   /** An exchange outage keeps the subscription, but no earlier observation stays current. */
-  markUpstreamOffline(instrument: Pick<MarketSeries, "exchange" | "marketType" | "symbol">): void {
-    for (const entry of this.instrumentEntries(instrument)) entry.health.expireFreshness();
+  markUpstream(instrument: Pick<MarketSeries, "exchange" | "marketType" | "symbol">, offline: boolean): void {
+    for (const entry of this.instrumentEntries(instrument)) entry.health.upstream(offline);
   }
 
   private instrumentEntries(instrument: Pick<MarketSeries, "exchange" | "marketType" | "symbol">): Entry[] {
