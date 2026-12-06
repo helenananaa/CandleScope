@@ -19,6 +19,9 @@ from app.data_engine.interval_policy import (
     parse_monthly_count,
 )
 
+# ADR-DATA-002 D7: built by app.data_engine.history.us_equity_calendar.
+US_EQUITY_CALENDAR_ID = "us.equity.xnys.utc"
+
 
 _UTC = timezone.utc
 _DAY_MS = 86_400_000
@@ -637,6 +640,8 @@ class CalendarRegistry:
             # are built on first lookup, so any process resolves them without
             # bootstrapping exchange plugins.
             self.register_factory(CN_A_SHARE_DAILY_CALENDAR_ID, _cn_a_share_calendar)
+            # ADR-DATA-002 D7: US equities on XNYS sessions (Alpaca).
+            self.register_factory(US_EQUITY_CALENDAR_ID, _us_equity_calendar)
 
     def register_factory(
         self,
@@ -703,6 +708,12 @@ def _cn_a_share_calendar() -> TradingCalendar:
     from app.data_engine.history.exchange_date_calendar import build_cn_a_share_calendar
 
     return build_cn_a_share_calendar()
+
+
+def _us_equity_calendar() -> TradingCalendar:
+    from app.data_engine.history.us_equity_calendar import build_us_equity_calendar
+
+    return build_us_equity_calendar()
 
 
 _PROCESS_CALENDAR_REGISTRY = CalendarRegistry()

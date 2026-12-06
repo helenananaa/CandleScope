@@ -63,6 +63,16 @@ DATA_SOURCES: dict[str, DataSource] = {
         fields=(CredentialField(id="apiKey", environment="INGESTION_TWELVE_DATA_API_KEY", min_length=4),),
         signup_url="https://twelvedata.com/pricing",
     ),
+    # ADR-DATA-002 §7.6: a key pair, sent as two request headers.
+    "alpaca": DataSource(
+        id="alpaca",
+        name="Alpaca",
+        fields=(
+            CredentialField(id="keyId", environment="INGESTION_ALPACA_API_KEY_ID", min_length=8),
+            CredentialField(id="secretKey", environment="INGESTION_ALPACA_API_SECRET_KEY", min_length=8),
+        ),
+        signup_url="https://alpaca.markets/data",
+    ),
 }
 
 # Plugin keys are at least 8 characters, so scrubbing one out of a response

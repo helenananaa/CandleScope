@@ -1,26 +1,23 @@
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta, timezone
-from functools import lru_cache
-from zoneinfo import ZoneInfo
-
-import exchange_calendars as xcals
-import pandas as pd
+from datetime import datetime, timedelta, timezone
 
 from app.data_engine.history import AlwaysOpenCalendar, SessionCalendar
+from app.data_engine.history.us_equity_calendar import (
+    INTRADAY_START_MS as _INTRADAY_START_MS,
+    NEW_YORK as _NEW_YORK,
+    REGULAR_US_SESSION as _REGULAR_US_SESSION,
+    SCHEDULE_END as _SCHEDULE_END,
+    SCHEDULE_START as _SCHEDULE_START,
+    require_intraday_schedule,
+    uses_trading_dates,
+    xnys_schedule,
+)
 from app.data_engine.interval_policy import (
     compute_bucket_end_ms,
     is_monthly_interval,
     parse_interval_ms,
 )
-
-
-_DAY_MS = 86_400_000
-_NEW_YORK = ZoneInfo("America/New_York")
-_SCHEDULE_START = date(2000, 1, 1)
-_SCHEDULE_END = date(2045, 12, 31)
-_INTRADAY_START_MS = int(datetime.combine(_SCHEDULE_START, time.min, _NEW_YORK).timestamp() * 1000)
-_REGULAR_US_SESSION = ((time(9, 30), time(16, 0)),)
 
 
 class TwelveDataProviderDateCalendar(SessionCalendar):
@@ -55,7 +52,7 @@ class TwelveDataUsEquityCalendar(SessionCalendar):
     """
 
     def __init__(self, *, calendar_id: str) -> None:
-        overrides, holidays = _xnys_overrides()
+        overrides, holidays, _sessions = xnys_schedule()
         super().__init__(
             calendar_id=calendar_id,
             timezone_name="America/New_York",
@@ -74,10 +71,7 @@ class TwelveDataUsEquityCalendar(SessionCalendar):
 
     @staticmethod
     def _uses_provider_dates(interval: str) -> bool:
-        width_ms = parse_interval_ms(interval)
-        return is_monthly_interval(interval) or (
-            width_ms is not None and width_ms >= _DAY_MS
-        )
+        return uses_trading_dates(interval)
 
     def expected_opens(self, start_ms: int, end_ms: int, interval: str):
         if self._uses_provider_dates(interval):
@@ -135,101 +129,8 @@ class TwelveDataUsEquityCalendar(SessionCalendar):
         return self._to_utc_ms(end_date, last.end)
 
 
-def _local_time(value: object) -> time:
-    timestamp = value.to_pydatetime()  # pandas Timestamp from exchange_calendars
-    if timestamp.tzinfo is None:
-        raise ValueError("exchange calendar timestamp must be timezone-aware")
-    return timestamp.astimezone(_NEW_YORK).time().replace(tzinfo=None)
-
-
-@lru_cache(maxsize=1)
-def _xnys_overrides() -> tuple[
-    dict[date, tuple[tuple[time, time], ...]],
-    tuple[date, ...],
-]:
-    calendar = xcals.get_calendar(
-        "XNYS",
-        start=_SCHEDULE_START.isoformat(),
-        end=_SCHEDULE_END.isoformat(),
-        side="left",
-    )
-    schedule = calendar.schedule
-    rows = {index.date(): row for index, row in schedule.iterrows()}
-    overrides: dict[date, tuple[tuple[time, time], ...]] = {}
-    holidays: list[date] = []
-    current = _SCHEDULE_START
-    while current <= _SCHEDULE_END:
-        if current.weekday() < 5:
-            row = rows.get(current)
-            if row is None:
-                holidays.append(current)
-            else:
-                windows: list[tuple[time, time]] = []
-                open_time = _local_time(row["open"])
-                close_time = _local_time(row["close"])
-                break_start = row.get("break_start")
-                break_end = row.get("break_end")
-                if break_start is not None and bool(pd.isna(break_start)):
-                    break_start = None
-                if break_end is not None and bool(pd.isna(break_end)):
-                    break_end = None
-                if break_start is not None and break_end is not None:
-                    windows.append((open_time, _local_time(break_start)))
-                    windows.append((_local_time(break_end), close_time))
-                else:
-                    windows.append((open_time, close_time))
-                normalised = tuple(windows)
-                if normalised != _REGULAR_US_SESSION:
-                    overrides[current] = normalised
-        current += timedelta(days=1)
-    return overrides, tuple(holidays)
-
-
-def _clip_intraday_range(start_ms: int, end_ms: int) -> tuple[int, int] | None:
-    start_date = datetime.fromtimestamp(
-        int(start_ms) / 1000,
-        tz=timezone.utc,
-    ).astimezone(_NEW_YORK).date()
-    end_date = datetime.fromtimestamp(
-        int(end_ms) / 1000,
-        tz=timezone.utc,
-    ).astimezone(_NEW_YORK).date()
-    if end_date < _SCHEDULE_START or start_date > _SCHEDULE_END:
-        return None
-    clipped_start = int(start_ms)
-    clipped_end = int(end_ms)
-    if start_date < _SCHEDULE_START:
-        clipped_start = _INTRADAY_START_MS
-    if end_date > _SCHEDULE_END:
-        clipped_end = int(
-            datetime(
-                _SCHEDULE_END.year,
-                _SCHEDULE_END.month,
-                _SCHEDULE_END.day,
-                23,
-                59,
-                59,
-                tzinfo=_NEW_YORK,
-            ).astimezone(timezone.utc).timestamp()
-            * 1000
-        )
-    if clipped_start > clipped_end:
-        return None
-    return clipped_start, clipped_end
-
-
 def _require_intraday_schedule(start_ms: int, end_ms: int) -> None:
-    if int(start_ms) > int(end_ms):
-        # Empty, as on every other calendar: the range after a stored edge
-        # that already reaches the live edge. Clipping would report it as
-        # outside the schedule.
-        return
-    clipped = _clip_intraday_range(start_ms, end_ms)
-    if clipped is None or clipped != (int(start_ms), int(end_ms)):
-        raise ValueError(
-            "Twelve Data US-equity intraday calendar is available only "
-            f"from {_SCHEDULE_START.isoformat()} through {_SCHEDULE_END.isoformat()}"
-        )
+    require_intraday_schedule(start_ms, end_ms, label="Twelve Data US-equity")
 
 
 def build_provider_date_calendar(*, calendar_id: str) -> TwelveDataProviderDateCalendar:

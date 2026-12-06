@@ -289,8 +289,8 @@ Binance 品种键规范化和 `i18n/t.ts` 的显示名属于命名，不是功�
 
 | 方式 | 谁 | 运行 | 网络与凭据 |
 | --- | --- | --- | --- |
-| 内置 | Binance、OKX、Twelve Data | 进程内 | 直接访问；凭据从宿主凭据库取 |
-| 可信包 | CCXT 连接器、Alpaca、天勤等第一方或用户审核过的包 | 进程内，沿用 `.cspkg` full-trust 后端入口与安装审核 | 同上 |
+| 内置 | Binance、OKX、Twelve Data、Alpaca（D7，2026-12-06 用户决定内置） | 进程内 | 直接访问；凭据从宿主凭据库取 |
+| 可信包 | CCXT 连接器、天勤等第一方或用户审核过的包 | 进程内，沿用 `.cspkg` full-trust 后端入口与安装审核 | 同上 |
 | 沙箱 sidecar | 社区插件 | 现有 sidecar 隔离 | 宿主代为联网：HTTPS（v2 先做），宿主托管的 WSS（之后）；凭据由网关按声明注入 |
 
 原有的 Binance、OKX、Twelve Data 和 CCXT 不重写，在宿主内部包一层适配器接到契约 v2 上。
@@ -376,7 +376,7 @@ D6 拆成五步（2026-11-30）。1.2 的插件层合并等 #351，不在 D6 里
   用已注册的工作日日历 `twelvedata.weekday.24x5.utc`（周一到周五全天，UTC）。
   - 选外汇是因为 mock 的 K 线能和这个日历完全对上。
   - 美股的 NYSE 日历有节假日和提前收盘，mock 要对上就得自己实现一遍交易所规则。
-  - 这两个日历 ID 都挂在 Twelve Data 名下。D7 Alpaca 需要时，再给宿主加自己的 ID。
+  - 这两个日历 ID 都挂在 Twelve Data 名下。D7 给宿主加了自己的美股日历 `us.equity.xnys.utc`（见 §7.6）。
 
 D6a 改动的插件层文件（为 #351 的合并列出）：
 
@@ -479,6 +479,64 @@ D6b2 改动的插件层文件：
   `backend/tests/test_data_source_credentials.py`（不属于插件层，列出供参考）
 - 测试：新增 `backend/tests/test_plugin_provider_credentials.py`；`backend/tests/plugin_platform_bundle_testkit.py`
 
+### 7.6 D7 Alpaca
+
+2026-12-06 用户决定 Alpaca 内置，和 Twelve Data 一样随应用发布，代码在 `backend/app/exchanges/plugins/alpaca/`。
+#351 的插件层合并之后可以再挪进包里。凭据从宿主凭据库取，不经过网关。
+
+Alpaca 免费档（Basic，2026-12-06 核实）：
+
+- 历史：全市场 SIP 数据，2016 年起，但不能查最近 15 分钟。
+- 实时：只有 IEX（约 2.5% 的成交量），WebSocket 最多 30 个标的，一个连接。
+- 额度：行情 API 200 次/分；交易 API 另算 200 次/分。
+
+拆成四步：
+
+- **D7a1 历史。** 宿主美股日历、Alpaca 品种目录、SIP 历史、两项 key 和连接检查（后端）。
+- **D7a3 按交易时段合成。** 1h、4h 等由 30m 合成，周线、月线由日线合成（见下文「周期」）。
+- **D7a2 设置页。** 设置 → 数据源能显示有多项 key 的内置来源（Alpaca 的 Key ID 和 Secret），文案进 30 个语言目录。
+  保存 key 后刷新 Alpaca 品种目录：没 key 时打开过目录的话，目录失败后要等退避结束才重试。
+  在这之前设置页只显示第一项（Key ID），Secret 只能用环境变量。
+- **D7b 实时。** IEX WebSocket 分钟 K 线（`bars` 频道，登录帧带 key，最多 30 个标的，共用一个连接）。
+  K 线按 §6 以临时口径进入：来源标为 IEX，排名低于 REST 历史，不算 final。
+- **D7c 修正。** IEX 来源的 K 线满 15 分钟后，用 SIP 历史替换为 final。验收：修正后的序列和 REST 历史一致。
+
+**D7a1 的决定。**
+
+- **日历 `us.equity.xnys.utc`（宿主自己的）。** 分钟级按 XNYS 常规时段（纽约 9:30–16:00，含提前收盘），
+  节假日来自 `exchange_calendars` XNYS。日线、周线、月线按 XNYS 交易日，标在交易日期的 00:00 UTC（同 D2e、D2i）。
+  XNYS 时段数据从 Twelve Data 的日历挪到宿主模块，两边共用；Twelve Data 自己的日历 ID 不变。
+- **身份。**
+  - `provider_id=alpaca`，`venue` 是挂牌交易所（资产的 `exchange` 转成 MIC：NYSE→xnys、NASDAQ→xnas、ARCA 和 NYSEARCA→arcx、AMEX→xase、BATS→bats）。
+  - OTC 资产不进目录：SIP 不含 OTC 成交，OTC 行情要另开权限。
+  - `asset_class=stock`：Alpaca 的资产列表不区分 ETF，ETF 也记为股票。
+  - `series_variant=ohlcv`、`price_adjustment=raw`、`session_variant=regular`、`volume_semantics=shares`。
+  - 存下来的序列是 SIP 全市场数据。
+- **周期。** D7a1 提供 Alpaca 原生的 1m、5m、15m、30m 和 1d。
+  - 分钟级：Alpaca 的分钟 K 线按整点时钟切分，盘前盘后的行在协议层丢掉（只剩盘前盘后的一页算空页，不算坏页）。
+    5、15、30 分钟的边界正好对上 9:30 和 16:00。收盘集合竞价的成交落在 16:00 那一分钟，不在常规时段的 K 线里。
+  - 日线：Alpaca 的日线标在纽约午夜，换成交易日期的 00:00 UTC，收盘时间取当天常规时段的收盘。
+    盘前盘后的成交计入日线成交量，不影响开盘价和收盘价，所以日线成交量和当天分钟成交量之和对不上。
+  - 1h 及更粗的分钟级周期、周线、月线 D7a1 不提供。Alpaca 的小时 K 线从整点开始，9:00 那根含盘前成交，不能直接用；
+    宿主的周期解析（`interval_resolution`）目前不拿带交易日历的 K 线当合成基础。按交易时段合成放到 D7a3。
+- **K 线什么时候算完成。** 免费档查不到最近 15 分钟的 SIP 数据，所以分钟级 K 线结束满 16 分钟才算完成。
+  日线收盘后还会计入盘后成交量（到纽约 20:00），所以过了次日纽约午夜再满 16 分钟才算完成。
+- **历史请求。**
+  - 单标的 `GET /v2/stocks/{symbol}/bars`，参数 `feed=sip`、`adjustment=raw`、`sort=desc`、`limit=10000`，倒序翻页（和 Twelve Data 一样）。
+  - 请求只到最后一根已完成的 K 线；范围里还没有已完成的 K 线就不发请求。最近这一段在 D7b 由 IEX 实时补上。
+  - 历史从 2016-01-01 起（`available_from_ms`）。
+- **额度。** 行情 API 共用一个 200 次/分的桶，交易 API（品种目录）另一个。
+- **品种目录。** 交易 API `GET /v2/assets?status=active&asset_class=us_equity`，一次返回全部（约一万多个）。
+  打开时才加载；后台的目录巡检在两项 key 都有之前跳过 Alpaca。
+  模拟账户的 key（以 `PK` 开头）用 `paper-api.alpaca.markets`，其他用 `api.alpaca.markets`。
+- **Key。** 数据源 `alpaca`，两项：
+  - `keyId`，环境变量 `INGESTION_ALPACA_API_KEY_ID`。
+  - `secretKey`，环境变量 `INGESTION_ALPACA_API_SECRET_KEY`。
+  - 请求头 `APCA-API-KEY-ID` 和 `APCA-API-SECRET-KEY`。
+  - 连接检查读一次 SPY 最新 K 线（IEX），401/403 表示 key 被拒。Alpaca 的响应不说是哪一档，设置页显示 Basic 的额度（200 次/分、30 个标的）。
+- **和 CCXT 的 `alpaca` 重名。** CCXT 自带一个 `alpaca` 交易所（Alpaca 的加密货币行情）。内置插件先注册，按注册表规则优先，
+  CCXT 的这个交易所就不再出现（CCXT 交易所从 105 个变成 104 个）。之前用它存的加密货币 K 线留在本地，但不会再更新。
+
 ## 8. 凭据
 
 - 把 `readonly_accounts/credentials.py` 的 Keychain 存储泛化成**宿主凭据库**，按 provider 和字段分记录；
@@ -495,7 +553,7 @@ D6b2 改动的插件层文件：
 | --- | --- | --- | --- | --- | --- |
 | 金、银、铂、钯、铜、原油、天然气、美股/港股/韩股（合约价格） | Binance TradFi 永续 | 否 | WS | REST + 月度归档 | 现有 Binance 插件，D0 |
 | 同上（链上） | Hyperliquid HIP-3 | 否 | 是 | 是 | 现有 CCXT，D0b |
-| 美股/ETF（交易所行情） | [Alpaca Basic](https://docs.alpaca.markets/docs/about-market-data-api)：IEX 实时、200 次/分、WS 约 30 个标的（较旧文档的数字） | 免费注册 | 分钟 K 线（IEX） | 2016 年起 SIP，不能查最近 15 分钟 | 可信包，D7 |
+| 美股/ETF（交易所行情） | [Alpaca Basic](https://docs.alpaca.markets/docs/about-market-data-api)：IEX 实时、200 次/分、WS 30 个标的 | 免费注册 | 分钟 K 线（IEX） | 2016 年起 SIP，不能查最近 15 分钟 | 内置，D7 |
 | 美股/外汇/商品 | Twelve Data Basic：8 次/分，800 credit/天，WS 最多 8 个标的 | 免费 | 仅价格 tick | 是 | 已接入 |
 | 美股/港股（有券商账户） | [长桥 OpenAPI](https://open.longbridge.com/zh-CN/docs/quote/pull/history-candlestick)：账户默认 LV1，有 K 线推送 | 账户 | 是 | 有月度标的配额 | 可信包或社区 |
 | 国内期货（au、ag、sc 等） | [天勤 TqSdk](https://doc.shinnytech.com/tqsdk/latest/usage/index.html)，快期账户 | 免费账户 | 是 | 免费版有限（具体额度未核实） | 可信包，D8 |
@@ -539,7 +597,7 @@ D6b2 改动的插件层文件：
 | D4 | 1.1 | 宿主凭据库 + 设置页「数据源」；Twelve Data key 迁到界面 | 不设环境变量即可使用 Twelve Data；macOS 和 Windows 都能用 |
 | D5 | 1.1 | 模拟账户：现金股票、期货每手保证金、休市不成交和开盘跳空（D5a 休市和跳空；D5b 账户模型来自品种；D5c 现金股票；D5d 期货每手保证金） | 美股和期货品种在练习账户里能开平仓，财务结果有测试 |
 | D6 | 1.2 | 契约 v2 + 宿主侧适配；本地 provider（与 #169 合并）；网关凭据注入；CCXT 连接器拆边界并做版本检查（拆成 D6a–D6e，见 §7.5） | mock provider v2 产出非加密身份序列，进入策略和回放；v1 manifest 仍可用 |
-| D7 | 1.2 | Alpaca provider：IEX 实时分钟 K 线，收盘后用 SIP 历史修正为 final | 美股盘中实时 K 线；修正后序列与 REST 历史一致 |
+| D7 | 1.2 | Alpaca provider（内置）：SIP 历史；IEX 实时分钟 K 线，满 15 分钟后用 SIP 历史修正为 final（拆成 D7a1、D7a2、D7b、D7c，见 §7.6） | 美股盘中实时 K 线；修正后序列与 REST 历史一致 |
 | D8 | 1.2 之后 | 天勤 provider；单月合约与连续合约（换月规则） | 国内期货 au/sc 主连可用于策略和回放 |
 
 ## 12. 风险

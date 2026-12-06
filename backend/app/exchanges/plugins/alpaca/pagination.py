@@ -1,0 +1,23 @@
+from __future__ import annotations
+
+from app.exchanges.pagination import ReverseTimePaginationPolicy
+
+from .timeline import last_closed_open_ms
+
+
+class AlpacaHistoricalPaginationPolicy(ReverseTimePaginationPolicy):
+    """Newest rows first within a bounded range, ending at the last final bar.
+
+    A range with no final bar yet sends no request: the free plan refuses
+    queries for the latest 15 minutes of SIP data.
+    """
+
+    def first_request(self, task, *, batch_size: int, now_ms: int):
+        request = super().first_request(task, batch_size=batch_size, now_ms=now_ms)
+        request.end_ms = min(int(request.end_ms), last_closed_open_ms(task.interval, now_ms))
+        if request.start_ms is not None and request.start_ms > request.end_ms:
+            return None
+        return request
+
+
+__all__ = ["AlpacaHistoricalPaginationPolicy"]

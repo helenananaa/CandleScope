@@ -17,8 +17,12 @@ def test_registry_has_one_connector_and_keeps_dataset_vendor_and_external_plugin
     assert not getattr(registry.get_plugin("twelvedata"), "connector_id", None)
     catalog = registry.provider_catalog()
     assert len([row for row in catalog if row["connector_id"] == "ccxt"]) == 1
-    assert len(next(row["venues"] for row in catalog if row["connector_id"] == "ccxt")) == 105
+    ccxt_venues = next(row["venues"] for row in catalog if row["connector_id"] == "ccxt")
+    # CCXT lists 105 venues; the built-in Alpaca (ADR-DATA-002 D7) shadows its
+    # crypto-only "alpaca" venue.
+    assert len(ccxt_venues) == 104 and "alpaca" not in ccxt_venues
     assert next(row for row in catalog if row["connector_id"] == "twelvedata")["venues"] == ["twelvedata"]
+    assert next(row for row in catalog if row["connector_id"] == "alpaca")["venues"] == ["alpaca"]
 
 
 def test_provider_rejects_cross_venue_route_before_client_creation():

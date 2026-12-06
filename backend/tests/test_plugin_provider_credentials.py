@@ -588,7 +588,7 @@ async def test_registered_provider_keys_are_listed_saved_and_removable_after_uni
     try:
         runtime.register_plugin(_contributions())
         status = owner.status()
-        assert [item["id"] for item in status["sources"]] == ["twelvedata"]
+        assert [item["id"] for item in status["sources"]] == ["twelvedata", "alpaca"]
         assert status["pluginSources"] == [{
             "id": SOURCE, "pluginId": PLUGIN, "exchange": "keyed-fx", "name": "Keyed FX",
             "registered": True, "quotas": {"ratePerMinute": 120, "realtimeSymbols": 2},
