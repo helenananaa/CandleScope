@@ -425,6 +425,7 @@ class PlatformDispatcher:
             raise PlatformContractError(
                 "INVALID_CONTRACT",
                 "invoke() must return an object or a deferred outcome",
+                "invoke.result",
             )
         return (RpcSuccess(request.id, result, request.generation),)
 
@@ -542,6 +543,7 @@ class PlatformDispatcher:
                 raise PlatformContractError(
                     "INVALID_CONTRACT",
                     "complete_host_call() must return an object",
+                    pending.result_path,
                 )
             completed: RpcFrame = RpcSuccess(original_id, result, pending.generation)
         except PlatformProtocolError as exc:

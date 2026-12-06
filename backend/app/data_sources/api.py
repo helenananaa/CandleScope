@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse
 from app.plugin_security_v2.management import LocalManagementGuard
 
 from .credentials import DataSourceCredentialError, DataSourceCredentials
-from .registry import DATA_SOURCES
+from .registry import data_source
 
 router = APIRouter(prefix="/data-sources", tags=["data-sources"])
 _MAX_BODY = 2048
@@ -109,9 +109,11 @@ async def check_source(request: Request, source_id: str):
     try:
         if await _body(request):
             raise DataSourceCredentialError("DATA_SOURCE_REQUEST_INVALID")
-        source = DATA_SOURCES.get(source_id)
+        source = data_source(source_id)
         if source is None:
             raise DataSourceCredentialError("DATA_SOURCE_FIELD_UNKNOWN")
+        if source.plugin_id is not None:
+            raise DataSourceCredentialError("DATA_SOURCE_CHECK_UNSUPPORTED")
         values, origins = {}, set()
         for field in source.fields:
             status = owner.field_status(source_id, field)
