@@ -45,6 +45,7 @@ KEYS = IngestionConfig(
     ws_consecutive_failure_threshold=2,
 )
 MINUTE = 60_000
+HOUR_MS = 60 * MINUTE
 
 
 def _ms(value: str) -> int:
@@ -673,7 +674,7 @@ def test_session_holds_a_reconnected_sockets_bars_until_its_rest_read() -> None:
 
 def test_session_refuses_intervals_and_series_it_cannot_stream() -> None:
     async def _run() -> None:
-        for descriptor in (_descriptor("1h"), _descriptor("1d"), _descriptor("5m", identity=False)):
+        for descriptor in (_descriptor("1d"), _descriptor("1w"), _descriptor("5m", identity=False)):
             session = AlpacaLiveSession(config=KEYS, descriptor=descriptor, pool=_Pool(_Runtime()))
             with pytest.raises(ValueError):
                 await session.start()
@@ -713,9 +714,9 @@ def test_normalizer_keeps_iex_bars_forming_and_sip_corrections_final() -> None:
 
 def test_plugin_streams_intraday_stock_klines_with_keys_only() -> None:
     plugin = AlpacaPlugin()
-    for interval in ("1m", "5m", "15m", "30m"):
+    for interval in ("1m", "5m", "15m", "30m", "1h", "2h", "4h"):
         assert plugin.supports_provider_stream(_descriptor(interval))
-    for interval in ("1h", "4h", "1d"):
+    for interval in ("1d", "1w", "1M"):
         assert not plugin.supports_provider_stream(_descriptor(interval))
     trades = StreamDescriptor("AAPL", StreamType.TRADE, exchange="alpaca", market_type="stock")
     assert not plugin.supports_provider_stream(trades)
@@ -723,11 +724,11 @@ def test_plugin_streams_intraday_stock_klines_with_keys_only() -> None:
     assert plugin.create_stream_session(IngestionConfig(), _descriptor()) is None
     disabled = IngestionConfig(alpaca_api_key_id=KEY_ID, alpaca_api_secret_key=SECRET, alpaca_ws_enabled=False)
     assert plugin.create_stream_session(disabled, _descriptor()) is None
-    assert plugin.create_stream_session(KEYS, _descriptor("1h")) is None
+    assert plugin.create_stream_session(KEYS, _descriptor("1d")) is None
     assert isinstance(plugin.create_stream_session(KEYS, _descriptor()), AlpacaLiveSession)
 
 
-def test_live_intervals_resolve_natively_and_hourly_stays_history_only() -> None:
+def test_live_intervals_resolve_natively_and_daily_stays_history_only() -> None:
     from app.data_engine.interval_resolution import IntervalResolutionError, IntervalResolver, IntervalRouteKind
 
     capabilities = AlpacaPlugin().capabilities()
@@ -737,10 +738,10 @@ def test_live_intervals_resolve_natively_and_hourly_stays_history_only() -> None
             return capabilities
 
     resolver = IntervalResolver(Registry())
-    for interval in ("1m", "5m", "15m", "30m"):
+    for interval in ("1m", "5m", "15m", "30m", "1h", "2h", "4h"):
         route = resolver.resolve(exchange="alpaca", market_type="stock", interval=interval, purpose="realtime")
         assert (route.kind, route.native_interval) == (IntervalRouteKind.NATIVE, interval)
-    for interval in ("1h", "4h", "1d"):
+    for interval in ("1d", "1w", "1M"):
         with pytest.raises(IntervalResolutionError):
             resolver.resolve(exchange="alpaca", market_type="stock", interval=interval, purpose="realtime")
 
@@ -903,8 +904,8 @@ def test_chart_batch_stream_admits_alpaca_stock_identities_on_live_intervals(mon
         ws.send_json(dict(action="subscribe", items=[item]))
         ack = ws.receive_json()
         assert ack["type"] == "subscription_ack" and ack["ok"], ack
-        # Hourly bars are history only until D7b2.
-        ws.send_json(dict(action="update", items=[{**item, "intervals": ["1h"]}]))
+        # Daily bars are history only.
+        ws.send_json(dict(action="update", items=[{**item, "intervals": ["1d"]}]))
         assert ws.receive_json()["code"] == "series_identity_unsupported"
         # Another provider's or an unknown listing's identity is refused.
         other = {**item, "clientId": "other", **replace(identity, venue="xlon").to_dict()}
@@ -1437,5 +1438,179 @@ def test_sip_catch_up_leaves_queue_room_for_live_bars(monkeypatch) -> None:
         await _until(lambda: any(m.source == DataSource.WEBSOCKET and m.payload["c"] == 42.0 for m in delivered),
                      timeout=5)
         await chart.session.stop()
+
+    asyncio.run(_run())
+
+
+# ── D7b2: 1h, 2h and 4h on the session grid ─────────────────
+
+
+from app.exchanges.plugins.alpaca.built_bars import combine_rows  # noqa: E402
+
+
+def _sip_half_hours(start_ms: int, end_ms: int, *, skip=()) -> list[dict]:
+    """SIP's 30m bars from start_ms to end_ms (inclusive), extended hours included."""
+    rows = []
+    for index, open_ms in enumerate(range(start_ms, end_ms + 1, 30 * MINUTE)):
+        if open_ms in skip:
+            continue
+        rows.append({"t": _t(open_ms), "o": 30.0 + index, "h": 31.0 + index, "l": 29.0 + index,
+                     "c": 30.5 + index, "v": 1000 + index, "n": 10, "vw": 30.2 + index})
+    return rows
+
+
+def test_hourly_session_buckets_open_at_the_session_open_and_end_at_the_close() -> None:
+    async def _run() -> None:
+        # 11:00 New York (EDT): the 9:30 bucket is readable from SIP, 10:30 is not.
+        rest = [_minute(_ms("2025-06-02T14:30:00") + index * MINUTE, v=1) for index in range(30)]
+        chart = _Chart("1h", now="2025-06-02T15:00:10", iex_rows=rest)
+        await chart.session.start()
+        chart.runtime.connect(1)
+        await _until(lambda: len(chart.live()) == 1)
+        assert chart.iex_reads == [(_ms("2025-06-02T14:30:00"), _ms("2025-06-02T15:00:10"))]
+        first = chart.live()[0]
+        assert (first["open_ms"], first["v"]) == (_ms("2025-06-02T14:30:00"), 30)
+        # 11:29 is still the 10:30 bucket; 11:30 opens the next one.
+        chart.runtime.bar(_minute(_ms("2025-06-02T15:29:00"), v=5), _ms("2025-06-02T15:30:01"))
+        chart.runtime.bar(_minute(_ms("2025-06-02T15:30:00"), v=7), _ms("2025-06-02T15:31:01"))
+        await _until(lambda: len(chart.live()) == 3)
+        assert [(bar["open_ms"], bar["v"]) for bar in chart.live()[1:]] == [
+            (_ms("2025-06-02T14:30:00"), 35), (_ms("2025-06-02T15:30:00"), 7)]
+        event = chart.parse(chart.messages[-1])
+        assert (event.data["open_time"], event.data["close_time"]) == (
+            _ms("2025-06-02T15:30:00"), _ms("2025-06-02T16:30:00") - 1)
+        await chart.session.stop()
+
+        # 15:45: the last bucket of the day ends at the 16:00 close.
+        late = _Chart("1h", now="2025-06-02T19:45:10",
+                      iex_rows=[_minute(_ms("2025-06-02T19:30:00") + index * MINUTE) for index in range(15)])
+        await late.session.start()
+        late.runtime.connect(1)
+        await _until(lambda: len(late.live()) == 1)
+        # After the close the stream's bars are extended hours: never sent.
+        late.runtime.bar(_minute(_ms("2025-06-02T20:05:00")), _ms("2025-06-02T20:06:00"))
+        event = late.parse(late.messages[-1])
+        assert (event.data["open_time"], event.data["close_time"]) == (
+            _ms("2025-06-02T19:30:00"), _ms("2025-06-02T20:00:00") - 1)
+        assert len(late.live()) == 1
+        await late.session.stop()
+
+    asyncio.run(_run())
+
+
+def test_sip_replaces_an_hourly_bucket_with_the_bar_built_from_its_half_hours() -> None:
+    async def _run() -> None:
+        reads: list[tuple[int, int]] = []
+
+        def sip(start, end):
+            reads.append((start, end))
+            # The two half hours of each bucket, and 8:00–9:30 pre-market rows.
+            return _sip_half_hours(start - 90 * MINUTE, end + 30 * MINUTE), False
+
+        chart = _Chart("1h", now="2025-06-02T15:00:10", sip=sip)
+        await chart.session.start()
+        assert chart.session.snapshot()["sip_cursor_ms"] == _ms("2025-06-02T14:30:00")
+        # 12:00 New York: the 10:30 bucket (14:30–15:30 UTC) is readable.
+        chart.now_ms = _ms("2025-06-02T16:00:00")
+        chart.session._confirm_wakeup.set()
+        await _until(lambda: len(chart.corrections()) == 1)
+        assert reads == [(_ms("2025-06-02T14:30:00"), _ms("2025-06-02T14:30:00"))]
+        built = chart.corrections()[0]
+        # Rows 3 and 4 of the read: 14:30 and 15:00 UTC.
+        assert (built["open_ms"], built["o"], built["h"], built["l"], built["c"], built["v"]) == (
+            _ms("2025-06-02T14:30:00"), 33.0, 35.0, 32.0, 34.5, 1003 + 1004)
+        event = chart.parse(chart.messages[-1])
+        assert event.data["is_closed"] and event.data["authoritative_close"]
+        assert event.data["close_time"] == _ms("2025-06-02T15:30:00") - 1
+        assert chart.session.snapshot()["sip_cursor_ms"] == _ms("2025-06-02T15:30:00")
+        await chart.session.stop()
+
+    asyncio.run(_run())
+
+
+def test_a_cut_short_or_broken_sip_page_never_sends_a_partial_hourly_bucket(monkeypatch) -> None:
+    monkeypatch.setattr(session_module, "CONFIRM_RETRY_SECONDS", 0.01)
+
+    async def _run() -> None:
+        first = _ms("2025-06-02T13:30:00")
+        pages: list[tuple[list[dict], bool]] = [
+            # Cut short after the 10:30 bucket's first half hour.
+            (_sip_half_hours(first, first + 90 * MINUTE), True),
+            # A row without a usable time in the 10:30 bucket.
+            (_sip_half_hours(first + HOUR_MS, first + 90 * MINUTE)[:1] + [{"t": "not a time"}], False),
+            (_sip_half_hours(first + HOUR_MS, first + 3 * HOUR_MS), False),
+        ]
+        chart = _Chart("1h", now="2025-06-02T14:00:10", sip=lambda start, end: pages.pop(0))
+        await chart.session.start()
+        assert chart.session.snapshot()["sip_cursor_ms"] == first
+        chart.now_ms = _ms("2025-06-02T17:00:00")
+        chart.session._confirm_wakeup.set()
+        await _until(lambda: not pages and len(chart.corrections()) >= 3)
+        opens = [row["open_ms"] for row in chart.corrections()]
+        # 9:30 from the cut page; 10:30 only once whole, never from the half hour before the bad row.
+        assert opens[:2] == [first, first + HOUR_MS]
+        assert chart.corrections()[1]["v"] == 1000 + 1001
+        await chart.session.stop()
+
+    asyncio.run(_run())
+
+
+def test_data_manager_buckets_live_hourly_alpaca_bars_on_the_session_grid(monkeypatch, tmp_path) -> None:
+    from app.data_engine.bar_aggregator.time_bucket import SessionBucketCalculator
+    from app.data_engine.data_manager import DataManager
+    from app.data_engine.data_manager import aggregator_bridge
+    from tests.test_identity_history_planning import _policy
+
+    async def _run() -> None:
+        published: list[tuple[str, int, float, bool]] = []
+        publish = aggregator_bridge.AggregatorBridge._publish
+
+        async def spy_publish(self, event):
+            if event.bar is not None:
+                published.append((event.event_type.value, event.bar.time_ms, event.bar.high, event.bar.is_closed))
+            return await publish(self, event)
+
+        monkeypatch.setattr(aggregator_bridge.AggregatorBridge, "_publish", spy_publish)
+        callbacks = []
+
+        class _Handle:
+            async def stop(self) -> None:
+                pass
+
+        class _Factory:
+            async def start(self, symbol, interval, on_market_event, exchange="binance", market_type="spot",
+                            on_gap=None):
+                callbacks.append(on_market_event)
+                return _Handle()
+
+        identity = identity_for_venue("xnas")
+        normalizer = AlpacaNormalizer(KEYS, _descriptor("1h"))
+        manager = DataManager()
+        manager.set_history_policy(_policy(tmp_path))
+        manager.set_ingestion_factory(_Factory())
+        manager._started = True
+        await manager.ensure_stream("AAPL", "1h", exchange="alpaca", market_type="stock",
+                                    series_identity=identity, consumer_id="test:alpaca-hourly")
+        pipeline = manager.bar_aggregator._pipelines[manager.bar_aggregator._pipeline_key("1h", "alpaca", identity)]
+        assert isinstance(pipeline.time_bucket._custom_calculator, SessionBucketCalculator)
+
+        async def send(payload: dict, source: DataSource, received_at_ms: int) -> None:
+            event = normalizer.parse(RawMessage(payload=payload, source=source, stream_type=StreamType.KLINE,
+                                                received_at_ms=received_at_ms))
+            assert event is not None
+            await callbacks[0](event)
+
+        ten_thirty = _ms("2025-06-02T14:30:00")
+        await send({"open_ms": ten_thirty, "o": 10.0, "h": 11.0, "l": 9.0, "c": 10.5, "v": 10, "feed": "iex"},
+                   DataSource.WEBSOCKET, ten_thirty + MINUTE)
+        # On the UTC grid this bar would have opened a 14:00 bucket.
+        assert published[-1][:2] == ("bar.created", ten_thirty)
+        await send({"open_ms": ten_thirty, "o": 10.0, "h": 11.5, "l": 9.0, "c": 10.7, "v": 20, "feed": "iex"},
+                   DataSource.WEBSOCKET, ten_thirty + 40 * MINUTE)
+        assert published[-1][:2] == ("bar.updated", ten_thirty)
+        # SIP's bar, built from the two half hours, closes it.
+        await send(combine_rows(ten_thirty, _sip_half_hours(ten_thirty, ten_thirty + 30 * MINUTE)),
+                   DataSource.PLUGIN, _ms("2025-06-02T15:47:00"))
+        assert published[-1] == ("bar.closed", ten_thirty, 32.0, True)
 
     asyncio.run(_run())

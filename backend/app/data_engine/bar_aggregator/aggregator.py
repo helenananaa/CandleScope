@@ -96,7 +96,10 @@ from .models import (
     parse_interval_ms,
 )
 from .router import EventRouter
-from .time_bucket import TimeBucketEngine, MonthlyBucketCalculator, WeeklyBucketCalculator, ScheduleBucketCalculator
+from .time_bucket import (
+    TimeBucketEngine, MonthlyBucketCalculator, WeeklyBucketCalculator, ScheduleBucketCalculator,
+    SessionBucketCalculator,
+)
 from .bar_state import BarStateEngine
 from .component_inputs import SourceComponentPreparation, SourcePreparationCapacity, PREPARATION_BYTES, SCOPE_BYTES, MAX_PREPARATION_TARGETS
 from .finalizer import Finalizer
@@ -120,6 +123,7 @@ class IntervalPipeline:
         interval: str,
         interval_ms: int,
         config: BarAggregatorConfig,
+        session_calendar: Any = None,
     ) -> None:
         self.interval = interval
         self.interval_ms = interval_ms
@@ -138,7 +142,11 @@ class IntervalPipeline:
         # This applies to ALL month-unit intervals (1M, 2M, 3M, etc.),
         # not just the standard "1M".
         custom_calc = None
-        if spec is not None and spec.timezone:
+        if session_calendar is not None:
+            # Intraday bars of a session market, as its history labels them
+            # (BarAggregator._session_calendar decides which pipelines).
+            custom_calc = SessionBucketCalculator(session_calendar, interval, interval_ms)
+        elif spec is not None and spec.timezone:
             custom_calc = ScheduleBucketCalculator(spec)
         elif interval.endswith("M") and interval[:-1].isdigit():
             month_count = int(interval[:-1])
@@ -189,8 +197,12 @@ class BarAggregator:
         self,
         config: BarAggregatorConfig | None = None,
         interval_resolver: IntervalResolver | None = None,
+        calendar_resolver: Callable[..., Any] | None = None,
     ) -> None:
         self._cfg = config or BarAggregatorConfig()
+        # (symbol, interval, exchange, market_type, identity) -> the series'
+        # history calendar, or None: session markets bucket on its grid.
+        self._calendar_resolver = calendar_resolver
         self._source_component_reader: Callable[[str, int, int], Awaitable[list[dict]]] | None = None
         self.source_recovery_reader = None
 
@@ -268,6 +280,39 @@ class BarAggregator:
             return interval
         return json.dumps([interval, *identity.storage_values], separators=(",", ":"))
 
+    def _session_calendar(
+        self,
+        symbol: str,
+        interval: str,
+        interval_ms: int,
+        exchange: str,
+        market_type: str,
+        series_identity: KlineSeriesIdentity | None,
+    ) -> Any:
+        """The session calendar whose grid this pipeline's buckets follow, or None.
+
+        Only intraday plain intervals of a non-default series whose history
+        calendar is a session calendar (a stock market's, say): the UTC grid
+        would cut a 9:30 market's 1h bars at 9:00 and 10:00. The calendar is
+        the one history uses for every symbol of the series' market, so one
+        pipeline (interval and identity) can share it.
+        """
+        if self._calendar_resolver is None or interval_ms >= 86_400_000:
+            return None
+        spec = parse_interval_spec(interval)
+        if spec is not None and (spec.timezone or spec.phase_ms):
+            return None
+        identity = resolve_kline_series_identity(exchange, series_identity)
+        if identity.is_legacy_default_for(exchange):
+            return None
+        try:
+            calendar = self._calendar_resolver(symbol, interval, exchange, market_type, identity)
+        except Exception as exc:
+            logger.warning("No calendar for %s %s %s: %s", exchange, symbol, interval, exc)
+            return None
+        from app.data_engine.history.calendar import SessionCalendar
+        return calendar if isinstance(calendar, SessionCalendar) else None
+
     def add_target(
         self,
         symbol: str,
@@ -304,6 +349,8 @@ class BarAggregator:
                 interval,
                 interval_ms,
                 self._cfg,
+                session_calendar=self._session_calendar(
+                    symbol, interval, interval_ms, exchange, market_type, series_identity),
             )
             self._pipelines[pipeline_key].bar_state._component_merge_strategy.prepare_input = self._prepare_component_input
             logger.info(

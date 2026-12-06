@@ -53,6 +53,88 @@ class ScheduleBucketCalculator:
         return bucket_start_ms, self.spec.next_ms(bucket_start_ms)
 
 
+class SessionBucketCalculator:
+    """Intraday buckets on a session calendar's grid (ADR-DATA-002 D7b2).
+
+    Inside a session a bucket opens at the session open plus whole widths and
+    ends at the next such open or at the session's end, as the calendar's
+    history bars do: a 9:30 market's 1h bars open at 9:30, 10:30, ... and the
+    last one ends at the close. A time outside every session belongs to a gap
+    bucket, the UTC grid's bucket cut to the gap, so that no two buckets
+    overlap. If the calendar cannot answer (outside its schedule), the UTC
+    grid is used.
+    """
+
+    # How far to look for the session before and after a gap.
+    _GAP_SEARCH_MS = 14 * _DAY_MS
+    _MINUTE_MS = 60_000
+    _REMEMBERED = 512
+
+    def __init__(self, calendar, interval: str, width_ms: int) -> None:
+        if width_ms <= 0:
+            raise ValueError(f"width_ms must be positive, got {width_ms}")
+        self.calendar = calendar
+        self.interval = interval
+        self.width_ms = int(width_ms)
+        self._ranges: dict[int, int] = {}
+        self._last: tuple[int, int] | None = None
+        self._failures = 0
+
+    def compute_bucket(self, timestamp_ms: int) -> int:
+        at = int(timestamp_ms)
+        last = self._last
+        if last is not None and last[0] <= at < last[1]:
+            return last[0]
+        try:
+            start, end = self._bucket_for(at)
+        except Exception as exc:  # outside the calendar's schedule
+            self._failures += 1
+            if self._failures == 1:
+                logger.warning("Session calendar %s cannot place %d (%s); using the UTC grid",
+                               getattr(self.calendar, "calendar_id", "?"), at, exc)
+            start = at - at % self.width_ms
+            end = start + self.width_ms
+        self._remember(start, end)
+        return start
+
+    def compute_bucket_range(self, bucket_start_ms: int) -> tuple[int, int]:
+        start = int(bucket_start_ms)
+        end = self._ranges.get(start)
+        if end is None and self.compute_bucket(start) == start:
+            end = self._ranges.get(start)
+        if end is None:
+            # Not a boundary of this grid (a bar stored under another grid).
+            try:
+                end = int(self.calendar.bucket_end_ms(start, self.interval))
+            except Exception:
+                end = start + self.width_ms
+        return start, end
+
+    def _bucket_for(self, at: int) -> tuple[int, int]:
+        calendar, interval = self.calendar, self.interval
+        open_ms = calendar.last_expected_open(at - self.width_ms + 1, at, interval)
+        if open_ms is not None:
+            end = int(calendar.bucket_end_ms(open_ms, interval))
+            if at < end:
+                return int(open_ms), end
+        # Between sessions: the UTC grid's bucket, cut to the gap.
+        start = at - at % self.width_ms
+        end = start + self.width_ms
+        before = calendar.last_expected_open(at - self._GAP_SEARCH_MS, at, "1m")
+        if before is not None:
+            start = max(start, int(before) + self._MINUTE_MS)
+        after = calendar.first_expected_open(at, at + self._GAP_SEARCH_MS, "1m")
+        if after is not None:
+            end = min(end, int(after))
+        return start, end
+
+    def _remember(self, start: int, end: int) -> None:
+        self._last = (start, end)
+        if start not in self._ranges and len(self._ranges) >= self._REMEMBERED:
+            self._ranges.pop(next(iter(self._ranges)))
+        self._ranges[start] = end
+
+
 class TimeBucketEngine:
     """Stateless engine that computes time bucket membership.
 

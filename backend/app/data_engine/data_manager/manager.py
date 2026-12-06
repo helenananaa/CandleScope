@@ -372,6 +372,10 @@ class DataManager(DataManagerCore):
         self.bar_aggregator = BarAggregator(
             BarAggregatorConfig(),
             interval_resolver=self.interval_resolver,
+            # Session markets bucket live bars on their history calendar's grid.
+            calendar_resolver=lambda symbol, interval, exchange, market_type, identity: (
+                self.query_engine.calendar_for(SeriesKey.create(
+                    symbol, interval, exchange=exchange, market_type=market_type, identity=identity))),
         )
         self.aggregator_bridge = AggregatorBridge(
             cache=self.cache,

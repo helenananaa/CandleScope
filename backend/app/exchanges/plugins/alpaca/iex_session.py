@@ -50,7 +50,9 @@ from .iex_stream import (
     IexLifecycleEvent,
     get_shared_alpaca_iex_pool,
 )
-from .timeline import LIVE_INTERVALS, bar_open_ms, bucket_open_ms, calendar, last_readable_open_ms, rfc3339
+from .timeline import (
+    BUILT_FROM, LIVE_INTERVALS, bar_open_ms, bucket_open_ms, calendar, last_readable_open_ms, rfc3339,
+)
 
 
 logger = logging.getLogger("ingestion.alpaca.session")
@@ -556,11 +558,19 @@ class AlpacaLiveSession:
         sessions = calendar()
         normalizer = AlpacaNormalizer(self._cfg, self._descriptor)
         received_at_ms = self._now_ms()
+        built = self._interval in BUILT_FROM
+        if built:
+            rows = self._built_rows(rows, cut_short=cut_short)
         accepted: list[tuple[int, RawMessage]] = []
         settled: int | None = through
         for row in rows:
             try:
-                open_ms = bar_open_ms(self._interval, row.get("t"))
+                if built:
+                    open_ms = row.get("open_ms")
+                    if type(open_ms) is not int:
+                        raise ValueError("SIP row without a usable time")
+                else:
+                    open_ms = bar_open_ms(self._interval, row.get("t"))
             except (AttributeError, TypeError, ValueError):
                 # A row without a usable open: settle what came before it.
                 self._metrics.inc("confirm_rejected_rows")
@@ -607,6 +617,32 @@ class AlpacaLiveSession:
         if self._confirmed_through is None or settled > self._confirmed_through:
             self._confirmed_through = settled
         return settled
+
+    def _built_rows(self, rows: list[dict], *, cut_short: bool) -> list[dict]:
+        """The session's built bars (1h–4h) from SIP's base rows, oldest first, as history builds them.
+
+        Only whole buckets: a cut-short page leaves out its newest bucket,
+        which may lack base bars. A row without a usable time ends the list
+        with a marker (``_confirm`` treats it as such a row), after the
+        buckets before the one it may belong to.
+        """
+        base = BUILT_FROM[self._interval]
+        buckets: dict[int, list[tuple[int, dict]]] = {}
+        unplaced: dict | None = None
+        for row in rows:
+            try:
+                base_open = bar_open_ms(base, row.get("t"))
+            except (AttributeError, TypeError, ValueError):
+                unplaced = {"t": row.get("t") if isinstance(row, dict) else None}
+                break
+            if base_open is not None:
+                buckets.setdefault(bucket_open_ms(self._interval, base_open), []).append((base_open, row))
+        opens = sorted(buckets)
+        if opens and (cut_short or unplaced is not None):
+            opens.pop()
+        built = [combine_rows(open_ms, [row for _, row in sorted(buckets[open_ms], key=lambda item: item[0])])
+                 for open_ms in opens]
+        return built + ([unplaced] if unplaced is not None else [])
 
     # ── Delivery ─────────────────────────────────────────────
 
