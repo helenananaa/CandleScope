@@ -305,7 +305,7 @@ def test_invalid_values_are_rejected_before_the_vault(tmp_path, value):
 
 def test_unknown_sources_and_fields_are_rejected(tmp_path):
     owner, _, _ = service(tmp_path)
-    for source, name in [("alpaca", "apiKey"), ("twelvedata", "secret")]:
+    for source, name in [("polygon", "apiKey"), ("alpaca", "apiKey"), ("twelvedata", "secret")]:
         with pytest.raises(DataSourceCredentialError, match="DATA_SOURCE_FIELD_UNKNOWN"):
             owner.save(source, name, KEY)
         with pytest.raises(DataSourceCredentialError, match="DATA_SOURCE_FIELD_UNKNOWN"):
@@ -460,7 +460,7 @@ def test_rejected_inputs_are_never_echoed(tmp_path, monkeypatch):
                             '"SENTINEL1"', "SENTINEL" * 400, '{"value":"SENTINEL\\u00e9xxxxxxx"}']:
                 response = await api.post(base, content=content, headers=headers)
                 assert response.status_code == 409 and "SENTINEL" not in response.text
-            response = await api.post("/api/v1/data-sources/alpaca/credentials/apiKey",
+            response = await api.post("/api/v1/data-sources/polygon/credentials/apiKey",
                                       json={"value": KEY}, headers=headers)
             assert response.json()["error"]["code"] == "DATA_SOURCE_FIELD_UNKNOWN"
         assert vault.records == {}

@@ -1,0 +1,132 @@
+from __future__ import annotations
+
+import time
+from datetime import datetime, timezone
+from typing import Any
+
+from app.data_engine.ingestion.models import StreamType
+from app.exchanges.protocol import RestRequestSpec, WsConnectionSpec
+from app.exchanges.ws_protocol import WsSubscriptionMode, WsSubscriptionSpec
+
+from .adapter import BARS_PATH, MAX_PAGE_SIZE, alpaca_auth_headers, data_base_urls
+from .identity import MARKET_TYPE, identity_is_supported
+from .timeline import TIMEFRAMES, bar_open_ms, provider_window
+
+
+def _rfc3339(value_ms: int) -> str:
+    stamp = datetime.fromtimestamp(int(value_ms) / 1000, timezone.utc)
+    return stamp.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+class AlpacaExchangeProtocol:
+    def rest_request(self, req: Any, config: Any | None = None) -> RestRequestSpec | None:
+        descriptor = req.descriptor
+        if descriptor.stream_type != StreamType.KLINE:
+            return None
+        market_type = str(descriptor.market_type or "").strip().lower()
+        if market_type != MARKET_TYPE:
+            raise ValueError(f"unsupported Alpaca market type: {market_type!r}")
+        identity = getattr(descriptor, "series_identity", None)
+        if identity is None or not identity_is_supported(identity, market_type=market_type):
+            # Without the catalog's stock identity the bars would be stored
+            # under the exchange's default (crypto) series.
+            raise ValueError("Alpaca history needs the stock series identity from the catalog")
+        interval = str(descriptor.interval or "")
+        timeframe = TIMEFRAMES.get(interval)
+        if timeframe is None:
+            raise ValueError(f"unsupported Alpaca interval: {interval!r}")
+        window = provider_window(
+            interval, req.start_ms, req.end_ms, now_ms=int(time.time() * 1000),
+        )
+        if window is None:
+            raise ValueError("no readable Alpaca bar can be in the requested range yet")
+        start_ms, end_ms = window
+        return RestRequestSpec(
+            base_urls=data_base_urls(config),
+            path=BARS_PATH,
+            params={
+                "symbols": descriptor.symbol,
+                "timeframe": timeframe,
+                "start": _rfc3339(start_ms),
+                "end": _rfc3339(end_ms),
+                "limit": min(MAX_PAGE_SIZE, max(1, int(req.limit or 1))),
+                # The full-market feed, unadjusted: the identity is raw prices.
+                "feed": "sip",
+                "adjustment": "raw",
+                # The newest rows first, so the reverse-time cursor applies.
+                "sort": "desc",
+            },
+            headers=alpaca_auth_headers(config),
+            method="GET",
+            weight=1,
+        )
+
+    def extract_http_rows(self, payload: Any, descriptor: Any) -> list[Any]:
+        """Regular-session rows of the requested symbol. Extended-hours rows are
+        dropped here, not by the normalizer, so a page holding only them is an
+        empty page rather than an unusable one."""
+        if not isinstance(payload, dict) or "bars" not in payload:
+            # A status object (for example from a proxy) is not an empty page.
+            raise ValueError("Alpaca response must be an object with bars")
+        bars = payload["bars"]
+        if bars is None:
+            return []
+        if not isinstance(bars, dict):
+            raise ValueError("Alpaca bars must be an object keyed by symbol")
+        rows = bars.get(descriptor.symbol)
+        if rows is None:
+            return []
+        if not isinstance(rows, list):
+            raise ValueError("Alpaca bars of one symbol must be an array")
+        interval = str(descriptor.interval or "")
+        kept = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError("Alpaca bar must be an object")
+            if bar_open_ms(interval, row.get("t")) is not None:
+                kept.append(row)
+        return kept
+
+    def ws_connection(self, descriptor: Any, config: Any | None = None) -> WsConnectionSpec:
+        del descriptor, config
+        return WsConnectionSpec(base_urls=[], subscription=WsSubscriptionSpec(mode=WsSubscriptionMode.PATH))
+
+    def rest_base_urls(self, market_type: str = MARKET_TYPE, config: Any | None = None) -> list[str]:
+        del market_type
+        return data_base_urls(config)
+
+    def ws_base_urls(self, descriptor: Any, config: Any | None = None) -> list[str]:
+        del descriptor, config
+        return []
+
+    def rest_path(self, stream_type: Any, market_type: str = MARKET_TYPE) -> str | None:
+        del market_type
+        return BARS_PATH if stream_type == StreamType.KLINE else None
+
+    def build_http_params(self, req: Any) -> dict[str, Any]:
+        spec = self.rest_request(req)
+        return dict(spec.params) if spec is not None else {}
+
+    def build_ws_subscription(self, descriptor: Any) -> WsSubscriptionSpec:
+        del descriptor
+        return WsSubscriptionSpec(mode=WsSubscriptionMode.PATH)
+
+    def build_combined_subscribe(self, descriptors: list[Any]) -> dict[str, Any]:
+        del descriptors
+        return {}
+
+    def payload_matches_descriptor(self, payload: Any, descriptor: Any) -> bool:
+        del payload, descriptor
+        return False
+
+    @staticmethod
+    def sanitize_http_urls(urls: list[str]) -> list[str]:
+        return list(dict.fromkeys(url.rstrip("/") for url in urls if url))
+
+    @staticmethod
+    def sanitize_ws_urls(urls: list[str]) -> list[str]:
+        del urls
+        return []
+
+
+__all__ = ["AlpacaExchangeProtocol"]

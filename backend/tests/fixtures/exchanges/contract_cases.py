@@ -854,10 +854,32 @@ def builtin_exchange_channel_expectations(
             )
         )
 
+    alpaca = {
+        ("stock", MarketChannel.KLINE): ChannelCapabilityExpectation(
+            delivery=DeliveryClass.APPEND,
+            snapshot=True,
+            delta=False,
+            history=True,
+            sequence="timestamp",
+            resync="replace_snapshot",
+            connection_model=None,
+            available_fields=twelve_data_base_fields | {"volume"},
+            realtime=False,
+            params=(("interval", ("1m", "5m", "15m", "30m", "1d")),),
+            limits=(("rest.max_limit", 10_000),),
+            known_limitations=(
+                "Intraday bars are regular-session only",
+                "The free plan cannot read the latest 15 minutes of SIP data",
+            ),
+            realtime_transports=(),
+        ),
+    }
+
     return {
         "binance": ccxt_primary(binance),
         "okx": ccxt_primary(_OKX_CHANNEL_EXPECTATIONS),
         "twelvedata": twelve_data,
+        "alpaca": alpaca,
     }
 
 
@@ -919,7 +941,40 @@ def builtin_exchange_contract_cases() -> dict[str, list[ExchangeContractCase]]:
             _twelve_data_ticker_case(market_type)
             for market_type in ("stock", "etf", "forex", "commodity")
         ],
+        "alpaca": [_alpaca_case()],
     }
+
+
+def _alpaca_case() -> ExchangeContractCase:
+    from app.exchanges.plugins.alpaca.identity import identity_for_venue
+
+    descriptor = StreamDescriptor(
+        "AAPL",
+        StreamType.KLINE,
+        interval="1m",
+        exchange="alpaca",
+        market_type="stock",
+        series_identity=identity_for_venue("xnas"),
+    )
+    # 10:00 New York, inside the regular session.
+    row = {"t": "2023-11-14T15:00:00Z", "o": 100.0, "h": 102.0, "l": 99.0, "c": 101.0,
+           "v": 12345, "n": 120, "vw": 100.7}
+    return ExchangeContractCase(
+        descriptor=descriptor,
+        request=_request(descriptor),
+        sample_http_payload={"bars": {"AAPL": [row]}, "next_page_token": None},
+        expected_http_rows=1,
+        normalizer_samples=[
+            NormalizerContractSample(
+                payload=row,
+                source=DataSource.HTTP_BACKFILL,
+                required_data_fields={
+                    "interval", "open_time", "close_time", "open", "high", "low",
+                    "close", "is_closed", "volume",
+                },
+            ),
+        ],
+    )
 
 
 def _twelve_data_case(market_type: str) -> ExchangeContractCase:

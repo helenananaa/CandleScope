@@ -62,6 +62,10 @@ async def _check(source_id: str, values: dict[str, str]) -> dict:
         from app.exchanges.plugins.twelvedata.credential_check import check_twelve_data_key
 
         return await check_twelve_data_key(values["apiKey"])
+    if source_id == "alpaca":
+        from app.exchanges.plugins.alpaca.credential_check import check_alpaca_key
+
+        return await check_alpaca_key(values["keyId"], values["secretKey"])
     raise DataSourceCredentialError("DATA_SOURCE_CHECK_UNSUPPORTED")
 
 

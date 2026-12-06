@@ -1304,6 +1304,14 @@ class QueryEngine:
         """Return the expected-open window for a count-based left query."""
         calendar = self._calendar_for(key)
         if calendar is not None and not isinstance(calendar, AlwaysOpenCalendar):
+            if callable(getattr(calendar, "available_at_ms", None)):
+                # A delayed source (ADR-DATA-002 D7): count the page back from
+                # the last bar it can serve, not from bars it cannot read yet.
+                readable = latest_closed_expected_open_ms(
+                    calendar, int(time.time() * 1000), key.interval,
+                )
+                if readable is not None:
+                    before_ms = min(int(before_ms), readable + 1)
             last = last_expected_open_before_ms(calendar, before_ms, key.interval)
             if last is not None:
                 first = last

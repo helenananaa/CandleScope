@@ -438,6 +438,10 @@ def _bootstrap_default_adapters_unlocked() -> ExchangeRegistry:
             create_twelve_data_plugin(),
             source="builtin:twelvedata:history-first",
         )
+    if sys.platform != "emscripten" and not _registry.has("alpaca"):
+        from .plugins.alpaca import create_plugin as create_alpaca_plugin
+
+        _registry.register(create_alpaca_plugin(), source="builtin:alpaca:history-first")
     from .ccxt_ext.binance_usdm import SUPPORTED_CCXT_VERSION
 
     ccxt_fingerprint = f"builtin:ccxt:{SUPPORTED_CCXT_VERSION}"
