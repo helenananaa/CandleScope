@@ -424,6 +424,44 @@ async def test_phase13_canonical_play_rate_pause_barrier_and_restart_defaults(
         await restored.shutdown(step_timeout=1.0)
 
 
+async def test_delayed_pause_retry_does_not_stop_new_playback(tmp_path, monkeypatch):
+    service = await _service(tmp_path / "pause-retry.db", controller_ttl_seconds=60)
+    try:
+        units = iter(())
+        monkeypatch.setattr(
+            "app.replay.training.ordered_playback.discrete_playback_units",
+            lambda _elapsed, *, rate: next(units, 0),
+        )
+        run = await _create_and_acquire(service, command_suffix="pause-retry")
+        run_id, session = run["run_id"], run["adapter_session_id"]
+        before = await service.get_session(session)
+        profile = {"basis": "BASE_BAR", "rate": 1}
+        await service.training.command(
+            run_id, _command(run_id, "play-first", ReplayV2CommandType.PLAY, before, profile),
+        )
+        pause = _command(run_id, "pause-first", ReplayV2CommandType.PAUSE, before, {})
+        paused = await service.training.command(run_id, pause)
+        at_barrier = await service.get_session(session)
+        await service.training.command(
+            run_id,
+            _command(run_id, "play-again", ReplayV2CommandType.PLAY, at_barrier, profile),
+        )
+        assert await service.training.command(run_id, pause) == paused
+
+        units = iter([1])
+        async with asyncio.timeout(15):
+            while True:
+                projection = await service.training.get_market_tracks(run_id)
+                clock = projection["global_clock"]
+                assert clock["state"] == "PLAYING", clock["reason"]
+                state = await service.get_session_state(session)
+                if state["cursor"]["source_sequence"] > paused["cursor"]["source_sequence"]:
+                    break
+                await asyncio.sleep(0.05)
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
 async def test_phase13_contract_position_disables_ordered_final_state_batch(
     tmp_path: Path,
 ) -> None:

@@ -9,13 +9,14 @@ from app.replay.constants import CommandType
 from app.replay.errors import ReplayDomainError, ReplayErrorCode
 from app.replay.training.models import ReplayV2CommandType as C
 from app.replay.training import tape_phases
-from tests.fixtures.replay.service_fakes import replay_config, INTERVAL_MS
+from tests.fixtures.replay.service_fakes import replay_config, replay_settings, INTERVAL_MS
 from tests.test_replay_service import _service, _command as adapter_command
 from tests.test_replay_v2_training_phase5 import (
     _trade_service,
     _trade_request,
     _command,
     _acquire,
+    _multi_trade_sources,
 )
 from tests.test_replay_v2_training_phase6 import _send
 
@@ -252,6 +253,78 @@ async def test_committed_tape_batch_resumes_parent_after_restart(tmp_path, monke
         duplicate = await service.training.command(run, kwargs["command"])
         assert duplicate == replay
         assert (await service.training.audit_account(run))["status"] == "PASS"
+    finally:
+        await service.shutdown(step_timeout=3)
+
+
+async def test_ordered_playback_after_restart_uses_new_tape_intent(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "tests.test_replay_v2_training_phase5._multi_trade_sources",
+        lambda *args, **kwargs: _multi_trade_sources(*args, trades_per_minute=3, **kwargs),
+    )
+    monkeypatch.setattr(
+        "tests.test_replay_v2_training_phase5.replay_settings",
+        lambda path: replace(
+            replay_settings(path),
+            replay_fast_forward_optimization_enabled=True,
+            controller_ttl_seconds=60,
+        ),
+    )
+
+    async def open_service():
+        return await _trade_service(
+            tmp_path / "run.db",
+            archive_root=tmp_path / "tape",
+            symbols=("BTCUSDT",),
+        )
+
+    async def play_one_tick(command_id, expected_sequence):
+        units = iter([1])
+        monkeypatch.setattr(
+            "app.replay.training.ordered_playback.discrete_playback_units",
+            lambda _elapsed, *, rate: next(units, 0),
+        )
+        await _send(
+            service, run_id=run, session_id=sid, command_id=command_id,
+            command_type=C.PLAY, payload={"basis": "BASE_BAR", "rate": 1},
+        )
+        async with asyncio.timeout(15):
+            while True:
+                projection = await service.training.get_market_tracks(run)
+                clock = projection["global_clock"]
+                assert clock["state"] == "PLAYING", clock["reason"]
+                state = await service.get_session_state(sid)
+                if state["cursor"]["source_sequence"] >= expected_sequence:
+                    assert state["cursor"]["source_sequence"] == expected_sequence
+                    break
+                await asyncio.sleep(0.05)
+        await _send(
+            service, run_id=run, session_id=sid, command_id=f"pause-{command_id}",
+            command_type=C.PAUSE, payload={},
+        )
+
+    async def intent_count():
+        return await service.store.run_extension_read(
+            lambda connection: connection.execute(
+                "SELECT count(*) FROM replay_training_advance_intent WHERE run_id = ?",
+                (run,),
+            ).fetchone()[0]
+        )
+
+    service = await open_service()
+    try:
+        created = await service.training.create_run(await _trade_request(service))
+        run, sid = created["run"]["run_id"], created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run, selected_session_id=sid, command_id="acquire")
+        await play_one_tick("play-first", 3)
+        assert await intent_count() == 1
+        await service.shutdown(step_timeout=3)
+
+        service = await open_service()
+        assert (await service.get_session_state(sid))["cursor"]["source_sequence"] == 3
+        await _acquire(service, run_id=run, selected_session_id=sid, command_id="reacquire")
+        await play_one_tick("play-after-restart", 6)
+        assert await intent_count() == 2
     finally:
         await service.shutdown(step_timeout=3)
 

@@ -281,3 +281,74 @@ async def test_fixed_funding_waits_for_same_time_trade_close_cohort(tmp_path, mo
         assert any(e["event_type"] == "FUNDING_SETTLEMENT" for e in review["events"])
     finally:
         await service.shutdown(step_timeout=1.0)
+
+
+@pytest.mark.parametrize("stop_on_event", [False, True], ids=["through", "stop"])
+async def test_fixed_funding_settles_after_dense_advance_to_cohort(
+    tmp_path, monkeypatch, stop_on_event,
+):
+    from tests import test_replay_v2_training_phase5 as tape
+
+    import_day = tape.ParquetRawAggTradeArchive.import_verified_day
+
+    def at_minute_boundary(archive, rows, metadata):
+        shifted = [
+            {**row, **{key: int(row[key]) - 1_000 for key in (
+                "trade_time_ms", "event_time_ms", "received_at_ms",
+            )}}
+            for row in rows
+        ]
+        return import_day(archive, shifted, replace(
+            metadata, first_trade_time_ms=metadata.first_trade_time_ms - 1_000,
+            last_trade_time_ms=metadata.last_trade_time_ms - 1_000,
+        ))
+
+    monkeypatch.setattr(tape.ParquetRawAggTradeArchive, "import_verified_day", at_minute_boundary)
+    sources = tape._multi_trade_sources
+    monkeypatch.setattr(
+        tape, "_multi_trade_sources",
+        lambda *args, **kwargs: sources(
+            *args, coalesce_trade_timestamps=True, trades_per_minute=33, **kwargs,
+        ),
+    )
+    service = await tape._trade_service(
+        tmp_path / "dense-fixed.db", archive_root=tmp_path / "tape", symbols=("BTCUSDT",),
+    )
+    try:
+        prepared = await prepare_hedge_request(
+            service, replace(await tape._trade_request(service), integrity_mode="SANDBOX"),
+            root=tmp_path, prefix="dense-fixed", book_mode="OFF",
+            mark_prices=["100"] * (tape.TRADE_REPLAY_MINUTES + 1),
+            funding_event_offset_bars=tape.TRADE_REPLAY_MINUTES,
+        )
+        request = replace(
+            prepared, funding_mode="SANDBOX_FIXED",
+            fixed_funding_rate="0.001", funding_interval_ms=60_000,
+        )
+        created = await service.training.create_run(request)
+        run, sid = created["run"]["run_id"], created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run, selected_session_id=sid, command_id="acquire")
+        await _place(service, run, sid, "long", "LONG", "1")
+        first = await _send(
+            service, run_id=run, session_id=sid, command_id="first-minute",
+            command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 1},
+        )
+        boundary = request.requested_start_ms + 60_000
+        target = boundary + 5_000
+        advanced = await _send(
+            service, run_id=run, session_id=sid, command_id="dense-boundary",
+            command_type=ReplayV2CommandType.ADVANCE_TO,
+            payload={"virtual_time_ms": target, "stop_on_event": stop_on_event},
+        )
+        portfolio = (await service.training.get_market_tracks(run))["portfolio"]
+        assert Decimal(portfolio["funding_cashflow"]) == Decimal("-0.10")
+        assert portfolio["next_funding_time_ms"] == boundary + 60_000
+        assert advanced["cursor"]["source_sequence"] == first["cursor"]["source_sequence"] + 33
+        assert advanced["cursor"]["virtual_time_ms"] == (boundary if stop_on_event else target)
+        if stop_on_event:
+            assert advanced["data"]["event_stop"] == {
+                "reason": "ACCOUNT_EVENT", "virtual_time_ms": boundary,
+            }
+        assert (await service.training.audit_account(run))["status"] == "PASS"
+    finally:
+        await service.shutdown(step_timeout=1.0)

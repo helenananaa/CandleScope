@@ -2444,13 +2444,23 @@ class TrainingRunService:
             return result
         actor = self._run_actors.setdefault(normalized, TrainingRunActor(normalized))
         ordered_pause_barrier = (
-            command.type is ReplayV2CommandType.PAUSE and actor.playback_is_active()
+            command.type is ReplayV2CommandType.PAUSE
+            and command.run_id == normalized
+            and actor.playback_is_active()
         )
-        if command.type is ReplayV2CommandType.PAUSE:
+        if ordered_pause_barrier:
+            generation = cast(int, actor.playback_snapshot()["generation"])
+            replayed = await self.store.get_command_result(
+                normalized, command.command_id, command.to_dict()
+            )
+            if replayed is not None:
+                return replayed
             # A pause is a barrier, not ordinary queued work. Signal the
             # server-owned loop before waiting for its serialization lock so a
             # high playback rate cannot consume the remaining dataset first.
-            actor.signal_ordered_stop()
+            ordered_pause_barrier = actor.playback_is_active(generation)
+            if ordered_pause_barrier:
+                actor.signal_ordered_stop()
         queued = perf_counter()
         with collect_timings(timings):
             async with actor.serialized():

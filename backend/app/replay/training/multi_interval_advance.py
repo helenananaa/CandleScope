@@ -231,6 +231,9 @@ async def try_advance(
                 actual_target, lane.times[lane.barrier_indices[barrier_at]] - 1
             )
         if lane.source_kind == "PUBLIC":
+            # The shared writer cannot advance pinned inputs for dormant tracks.
+            if lane.track_id not in full_ids:
+                return None
             lanes[lane.track_id] = (lane, a)
     for archive in context["archives"].values():
         actual_target = min(actual_target, archive["bound_range_end_ms"])
