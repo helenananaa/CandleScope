@@ -1161,3 +1161,57 @@ def test_pool_drops_the_reference_of_a_cancelled_start(monkeypatch) -> None:
         assert first._run_task is None and not first._running
 
     asyncio.run(_run())
+
+
+# ── Round-5 review cases ────────────────────────────────────
+
+
+def test_runtime_redials_when_settings_change_during_a_dial(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch)
+        dialing, release = asyncio.Event(), asyncio.Event()
+        plain = stream_module.connect
+
+        async def slow_first_dial(uri, **kwargs):
+            if not server.calls:
+                dialing.set()
+                await release.wait()
+            return await plain(uri, **kwargs)
+
+        monkeypatch.setattr(stream_module, "connect", slow_first_dial)
+        pool = AlpacaIexRuntimePool()
+        config = IngestionConfig(alpaca_api_key_id=KEY_ID, alpaca_api_secret_key=SECRET, proxy_mode="custom",
+                                 http_proxy="http://127.0.0.1:7890", ws_reconnect_delay_initial=0.01,
+                                 ws_reconnect_delay_max=0.02)
+        runtime = await pool.acquire(config)
+        listener = _Listener()
+        await runtime.subscribe(symbol="AAPL", bar_callback=listener.bar, lifecycle_callback=listener.state)
+        await dialing.wait()
+        # The proxy changes and another chart opens while the first dial is out.
+        config.update(http_proxy="http://127.0.0.1:7891")
+        assert await pool.acquire(config) is runtime
+        release.set()
+        await _until(lambda: listener.last() == "connected")
+        assert [kwargs["proxy"] for _, kwargs in server.calls] == ["http://127.0.0.1:7890", "http://127.0.0.1:7891"]
+        assert runtime.snapshot()["consecutive_failures"] == 0
+        await pool.release(runtime)
+        await pool.release(runtime)
+
+    asyncio.run(_run())
+
+
+def test_session_retries_a_sip_reply_without_bars(monkeypatch) -> None:
+    replies = [{"message": "upstream busy"}, {"bars": {"AAPL": []}, "next_page_token": None}]
+
+    async def fake_fetch(**kwargs):
+        return replies.pop(0)
+
+    monkeypatch.setattr(session_module, "fetch_catalog_json", fake_fetch)
+
+    async def _run() -> None:
+        start, end = _ms("2025-06-02T14:30:00"), _ms("2025-06-02T14:45:00")
+        with pytest.raises(ValueError, match="object with bars"):
+            await session_module.fetch_sip_bars(KEYS, _descriptor("5m"), start, end)
+        assert await session_module.fetch_sip_bars(KEYS, _descriptor("5m"), start, end) == ([], False)
+
+    asyncio.run(_run())

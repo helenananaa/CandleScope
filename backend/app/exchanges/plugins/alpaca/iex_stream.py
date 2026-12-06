@@ -267,6 +267,10 @@ class AlpacaIexRuntime:
                     logger=wire_logger,
                 )
                 self._socket = connection
+                if _network_settings(self._cfg) != self._connected_settings:
+                    # Settings changed while dialing, when there was no socket
+                    # to close: dial again with them (no failure counted).
+                    continue
                 await self._authenticate(connection)
                 self._route_pool_call("mark_ws_connected", self._route_lease)
                 async with self._lock:

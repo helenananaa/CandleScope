@@ -144,9 +144,13 @@ async def fetch_sip_bars(
         proxy=_rest_proxy(config),
         config=config,
     )
-    if not isinstance(payload, dict) or not isinstance(payload.get("bars", {}), (dict, type(None))):
+    # The shape history requires: a reply without ``bars`` (a proxy's status
+    # page, say) is a failed read, not an empty range.
+    if not isinstance(payload, dict) or "bars" not in payload:
         raise ValueError("Alpaca response must be an object with bars")
-    rows = (payload.get("bars") or {}).get(descriptor.symbol) or []
+    if not isinstance(payload["bars"], (dict, type(None))):
+        raise ValueError("Alpaca bars must be an object keyed by symbol")
+    rows = (payload["bars"] or {}).get(descriptor.symbol) or []
     if not isinstance(rows, list):
         raise ValueError("Alpaca bars of one symbol must be an array")
     return rows, payload.get("next_page_token") is not None
