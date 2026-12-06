@@ -81,12 +81,13 @@ async def _until(predicate, timeout: float = 2.0) -> None:
 class _Socket:
     """An Alpaca stream server for one connection."""
 
-    def __init__(self, *, greet: bool = True, auth_error: str | None = None) -> None:
+    def __init__(self, *, greet: bool = True, auth_error: str | None = None, valid_key: str | None = None) -> None:
         self.inbox: asyncio.Queue = asyncio.Queue()
         self.sent: list[dict] = []
         self.subscribed: set[str] = set()
         self.closed = False
         self.auth_error = auth_error
+        self.valid_key = valid_key
         if greet:
             self.push({"T": "success", "msg": "connected"})
 
@@ -106,7 +107,9 @@ class _Socket:
         message = json.loads(text)
         self.sent.append(message)
         if message["action"] == "auth":
-            if self.auth_error is not None:
+            if self.valid_key is not None and message["key"] != self.valid_key:
+                self.push({"T": "error", "code": 402, "msg": "auth failed"})
+            elif self.auth_error is not None:
                 self.push({"T": "error", "code": 402, "msg": self.auth_error})
             else:
                 self.push({"T": "success", "msg": "authenticated"})
@@ -294,13 +297,15 @@ def test_runtime_requires_a_secure_stream_url() -> None:
         runtime._uri()
 
 
-def test_pool_shares_one_runtime_per_key_pair(monkeypatch) -> None:
+def test_pool_shares_one_runtime_whatever_the_key_pair(monkeypatch) -> None:
     async def _run() -> None:
         _Server(monkeypatch)
         pool = AlpacaIexRuntimePool()
         first = await pool.acquire(KEYS)
-        again = await pool.acquire(KEYS)
-        other = await pool.acquire(IngestionConfig(alpaca_api_key_id="AKOTHERKEY000000", alpaca_api_secret_key="x" * 16))
+        # The free plan allows one connection: another pair shares it.
+        again = await pool.acquire(IngestionConfig(alpaca_api_key_id="AKOTHERKEY000000", alpaca_api_secret_key="x" * 16))
+        other = await pool.acquire(IngestionConfig(alpaca_api_key_id=KEY_ID, alpaca_api_secret_key=SECRET,
+                                                   proxy_mode="custom", http_proxy="http://127.0.0.1:7890"))
         assert first is again and other is not first
         assert pool.snapshot()["runtime_count"] == 2
         await pool.release(first)
@@ -308,6 +313,70 @@ def test_pool_shares_one_runtime_per_key_pair(monkeypatch) -> None:
         await pool.release(again)
         await pool.release(other)
         assert pool.snapshot()["runtime_count"] == 0
+
+    asyncio.run(_run())
+
+
+def test_runtime_uses_a_key_saved_after_it_started(monkeypatch) -> None:
+    async def _run() -> None:
+        pair = ["AKOLDKEY00000000", "old-secret-00000"]
+        monkeypatch.setattr(stream_module, "configured_alpaca_credentials", lambda config: tuple(pair))
+        server = _Server(monkeypatch, *[lambda: _Socket(valid_key="AKNEWKEY00000000")] * 50)
+        runtime = AlpacaIexRuntime(KEYS)
+        listener = _Listener()
+        await runtime.subscribe(symbol="AAPL", bar_callback=listener.bar, lifecycle_callback=listener.state)
+        await runtime.start()
+        await _until(lambda: any(event.state == "reconnecting" for event in listener.states))
+        # The user saves a new pair in Settings; the next connect uses it.
+        pair[:] = ["AKNEWKEY00000000", "new-secret-00000"]
+        await _until(lambda: listener.last() == "connected")
+        assert server.sockets[-1].sent[0] == {"action": "auth", "key": "AKNEWKEY00000000", "secret": "new-secret-00000"}
+        await runtime.close()
+
+    asyncio.run(_run())
+
+
+def _pool_config(exchanges: list[str]) -> IngestionConfig:
+    return IngestionConfig(
+        alpaca_api_key_id=KEY_ID, alpaca_api_secret_key=SECRET,
+        ws_reconnect_delay_initial=0.01, ws_reconnect_delay_max=0.02, ws_consecutive_failure_threshold=2,
+        proxy_mode="pool", proxy_routes=[{
+            "id": "route-a", "name": "route-a", "url": "http://127.0.0.1:7890", "enabled": True,
+            "exchanges": exchanges, "egress_group": "exit-a", "max_concurrency": 2,
+        }],
+    )
+
+
+def test_runtime_connects_through_a_multi_route_lease_and_releases_it(monkeypatch) -> None:
+    from app.core.proxy_pool import get_proxy_pool
+
+    async def _run() -> None:
+        server = _Server(monkeypatch)
+        runtime = AlpacaIexRuntime(_pool_config(["alpaca"]))
+        listener = _Listener()
+        await runtime.subscribe(symbol="AAPL", bar_callback=listener.bar, lifecycle_callback=listener.state)
+        await runtime.start()
+        await _until(lambda: listener.last() == "connected")
+        assert server.calls[0][1]["proxy"] == "http://127.0.0.1:7890"
+        assert len(get_proxy_pool()._ws_leases) == 1
+        await runtime.close()
+        assert get_proxy_pool()._ws_leases == {}
+
+    asyncio.run(_run())
+
+
+def test_runtime_without_an_allowed_route_does_not_connect(monkeypatch) -> None:
+    async def _run() -> None:
+        server = _Server(monkeypatch)
+        runtime = AlpacaIexRuntime(_pool_config(["binance"]))
+        listener = _Listener()
+        await runtime.subscribe(symbol="AAPL", bar_callback=listener.bar, lifecycle_callback=listener.state)
+        await runtime.start()
+        await _until(lambda: listener.last() == "unhealthy")
+        await runtime.close()
+        assert server.calls == []
+        assert "no enabled proxy route" in listener.states[-2].reason or any(
+            "no enabled proxy route" in event.reason for event in listener.states)
 
     asyncio.run(_run())
 
@@ -473,30 +542,35 @@ def test_session_fills_from_iex_rest_then_streams_forming_buckets_in_order() -> 
     asyncio.run(_run())
 
 
-def test_session_replaces_each_iex_bucket_with_its_sip_bar_once_readable() -> None:
-    async def _run() -> None:
-        def sip(start_ms, end_ms):
-            opens = range(start_ms, end_ms + 1, 5 * MINUTE)
-            rows = [{"t": _t(open_ms), "o": 30.0, "h": 31.0, "l": 29.0, "c": 30.5, "v": 9000, "n": 90, "vw": 30.2}
-                    for open_ms in opens]
-            return list(reversed(rows)), False
+def _sip_rows(start_ms: int, end_ms: int, **fields) -> list[dict]:
+    """SIP has a bar for every five minutes of [start_ms, end_ms], oldest first."""
+    bar = {"o": 30.0, "h": 31.0, "l": 29.0, "c": 30.5, "v": 9000, "n": 90, "vw": 30.2, **fields}
+    return [{"t": _t(open_ms), **bar} for open_ms in range(start_ms, end_ms + 1, 5 * MINUTE)]
 
-        chart = _Chart(now="2025-06-02T14:50:30", sip=sip)
+
+def test_session_replaces_every_bucket_with_its_sip_bar_once_readable() -> None:
+    async def _run() -> None:
+        chart = _Chart(now="2025-06-02T14:50:30", sip=lambda start, end: (_sip_rows(start, end), False))
         await chart.session.start()
         chart.runtime.connect(1)
+        # IEX has no trade from 14:30 to 14:40.
         for minute in ("14:40", "14:45", "14:50"):
             chart.runtime.bar(_minute(_ms(f"2025-06-02T{minute}:00")), _ms("2025-06-02T14:50:30"))
         await _until(lambda: len(chart.live()) == 3)
         await asyncio.sleep(0.05)
         assert chart.sip_reads == []  # nothing readable yet
 
-        # 14:40 and 14:45 are readable 16 minutes after they end.
+        # History served the chart through 14:25. 14:30 to 14:45 are readable
+        # 16 minutes after they end, IEX trades or not.
         chart.now_ms = _ms("2025-06-02T15:06:00")
         chart.session._confirm_wakeup.set()
-        await _until(lambda: len(chart.corrections()) == 2)
-        assert chart.sip_reads == [(_ms("2025-06-02T14:40:00"), _ms("2025-06-02T14:45:00"))]
+        await _until(lambda: len(chart.corrections()) == 4)
+        assert chart.sip_reads == [(_ms("2025-06-02T14:30:00"), _ms("2025-06-02T14:45:00"))]
         events = [chart.parse(message) for message in chart.messages if message.source == DataSource.PLUGIN]
-        assert [event.data["open_time"] for event in events] == [_ms("2025-06-02T14:40:00"), _ms("2025-06-02T14:45:00")]
+        assert [event.data["open_time"] for event in events] == [
+            _ms("2025-06-02T14:30:00"), _ms("2025-06-02T14:35:00"),
+            _ms("2025-06-02T14:40:00"), _ms("2025-06-02T14:45:00"),
+        ]
         for event in events:
             assert event.data["is_closed"] is True and event.data["is_correction"] is True
             assert event.data["provider_meta"]["feed"] == "sip" and "gap_evidence" not in event.data
@@ -511,43 +585,91 @@ def test_session_replaces_each_iex_bucket_with_its_sip_bar_once_readable() -> No
 
         chart.now_ms = _ms("2025-06-02T15:11:00")
         chart.session._confirm_wakeup.set()
-        await _until(lambda: len(chart.corrections()) == 3)
+        await _until(lambda: len(chart.corrections()) == 5)
         assert chart.sip_reads[-1] == (_ms("2025-06-02T14:50:00"), _ms("2025-06-02T14:50:00"))
-        assert chart.session.snapshot()["unconfirmed_buckets"] == 0
+        assert chart.session.snapshot()["sip_cursor_ms"] == _ms("2025-06-02T14:55:00")
         await chart.session.stop()
 
     asyncio.run(_run())
 
 
-def test_session_reads_again_what_a_short_or_failed_sip_read_missed(monkeypatch) -> None:
+def test_session_reads_again_what_a_short_failed_or_bad_sip_read_missed(monkeypatch) -> None:
     monkeypatch.setattr(session_module, "CONFIRM_RETRY_SECONDS", 0.01)
 
     async def _run() -> None:
+        window = (_ms("2025-06-02T14:30:00"), _ms("2025-06-02T14:45:00"))
         answers = [
             RuntimeError("Alpaca 500"),
-            # Cut short: only the newest bucket came back.
-            ([{"t": "2025-06-02T14:50:00Z", "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5, "v": 10}], True),
-            ([{"t": "2025-06-02T14:45:00Z", "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5, "v": 10},
-              {"t": "2025-06-02T14:40:00Z", "o": 1.0, "h": 2.0, "l": 0.5, "c": 1.5, "v": 10}], False),
+            # Cut short: only the oldest bucket came back.
+            (_sip_rows(window[0], window[0]), True),
+            # 14:40 has a bad volume: 14:35 is settled, 14:40 is read again.
+            (_sip_rows(_ms("2025-06-02T14:35:00"), _ms("2025-06-02T14:35:00"))
+             + _sip_rows(_ms("2025-06-02T14:40:00"), _ms("2025-06-02T14:45:00"), v=-1), False),
+            (_sip_rows(_ms("2025-06-02T14:40:00"), _ms("2025-06-02T14:45:00")), False),
         ]
         chart = _Chart(now="2025-06-02T14:50:30", sip=lambda start, end: answers.pop(0))
         await chart.session.start()
-        chart.runtime.connect(1)
-        for minute in ("14:40", "14:45", "14:50"):
-            chart.runtime.bar(_minute(_ms(f"2025-06-02T{minute}:00")), _ms("2025-06-02T14:50:30"))
-        await _until(lambda: len(chart.live()) == 3)
-        chart.now_ms = _ms("2025-06-02T15:11:00")
+        chart.now_ms = _ms("2025-06-02T15:06:00")
         chart.session._confirm_wakeup.set()
-        await _until(lambda: len(chart.corrections()) == 3)
+        await _until(lambda: len(chart.corrections()) == 4)
         assert chart.sip_reads == [
-            (_ms("2025-06-02T14:40:00"), _ms("2025-06-02T14:50:00")),
-            (_ms("2025-06-02T14:40:00"), _ms("2025-06-02T14:50:00")),
-            (_ms("2025-06-02T14:40:00"), _ms("2025-06-02T14:45:00")),
+            window, window,
+            (_ms("2025-06-02T14:35:00"), window[1]),
+            (_ms("2025-06-02T14:40:00"), window[1]),
         ]
         assert [row["t"] for row in chart.corrections()] == [
-            "2025-06-02T14:50:00Z", "2025-06-02T14:40:00Z", "2025-06-02T14:45:00Z"]
-        metrics = chart.session.snapshot()["metrics"]
-        assert json.dumps(metrics).count("confirm_failures") == 1
+            "2025-06-02T14:30:00Z", "2025-06-02T14:35:00Z", "2025-06-02T14:40:00Z", "2025-06-02T14:45:00Z"]
+        assert all(row["v"] == 9000 for row in chart.corrections())
+        await chart.session.stop()
+
+    asyncio.run(_run())
+
+
+def test_session_moves_past_a_sip_bar_that_stays_bad(monkeypatch) -> None:
+    monkeypatch.setattr(session_module, "CONFIRM_RETRY_SECONDS", 0.01)
+
+    async def _run() -> None:
+        def sip(start, end):
+            rows = _sip_rows(start, end)
+            for row in rows:
+                if row["t"] == "2025-06-02T14:35:00Z":
+                    row["c"] = float("nan")
+            return rows, False
+
+        chart = _Chart(now="2025-06-02T14:50:30", sip=sip)
+        await chart.session.start()
+        chart.now_ms = _ms("2025-06-02T15:06:00")
+        chart.session._confirm_wakeup.set()
+        await _until(lambda: len(chart.corrections()) == 3)
+        assert chart.session.snapshot()["sip_cursor_ms"] == _ms("2025-06-02T14:50:00")
+        assert [row["t"] for row in chart.corrections()] == [
+            "2025-06-02T14:30:00Z", "2025-06-02T14:40:00Z", "2025-06-02T14:45:00Z"]
+        assert len(chart.sip_reads) == session_module.CONFIRM_REJECT_LIMIT
+        await chart.session.stop()
+
+    asyncio.run(_run())
+
+
+def test_session_holds_a_reconnected_sockets_bars_until_its_rest_read() -> None:
+    async def _run() -> None:
+        chart = _Chart(now="2025-06-02T15:00:10")
+        await chart.session.start()
+        chart.runtime.connect(1)
+        await _until(lambda: len(chart.iex_reads) == 1)
+        chart.runtime.bar(_minute(_ms("2025-06-02T15:00:00")), _ms("2025-06-02T15:01:01"))
+        await _until(lambda: len(chart.live()) == 1)
+
+        # The socket drops at 15:01 and comes back at 15:12. Its first bar may
+        # be dispatched before any other task runs, or even before the
+        # connected notice.
+        chart.now_ms = _ms("2025-06-02T15:12:05")
+        chart.runtime.bar(_minute(_ms("2025-06-02T15:11:00")), _ms("2025-06-02T15:12:01"), generation=2)
+        chart.runtime.connect(2)
+        chart.runtime.bar(_minute(_ms("2025-06-02T15:11:00"), v=150), _ms("2025-06-02T15:12:02"), generation=2)
+        assert len(chart.live()) == 1
+        await _until(lambda: len(chart.iex_reads) == 2)
+        # The read starts at the bucket sent before the drop, not the new bar's.
+        assert chart.iex_reads[1] == (_ms("2025-06-02T15:00:00"), _ms("2025-06-02T15:12:05"))
         await chart.session.stop()
 
     asyncio.run(_run())

@@ -2,10 +2,11 @@
 
 IEX carries a small share of US volume, so its bars only update the chart's
 live tail: every bar is sent as forming and never closes. The host neither
-stores nor finalizes a bar without a close. Once SIP can serve a bucket the
-session sent (16 minutes after it ends), it reads that bucket's SIP bar and
-sends it as a provider correction, which closes the bucket with SIP values
-on the chart and in storage.
+stores nor finalizes a bar without a close. As each bucket becomes readable
+on SIP (16 minutes after it ends), the session reads its SIP bar and sends it
+as a provider correction, which closes the bucket with SIP values on the
+chart and in storage. It reads every bucket from the first one history could
+not serve when the chart opened, whether IEX had a trade in it or not.
 
 When the stream (re)connects, the session reads the minutes SIP cannot serve
 yet over REST with ``feed=iex`` (real time on the free plan), so the chart
@@ -39,6 +40,7 @@ from app.exchanges.rate_limits import RateLimitDeferred
 from .adapter import BARS_PATH, MAX_PAGE_SIZE, alpaca_auth_headers, data_base_urls
 from .built_bars import combine_rows
 from .identity import MARKET_TYPE, PROVIDER_ID, identity_is_supported
+from .normalizer import AlpacaNormalizer
 from .protocol import AlpacaExchangeProtocol
 from .iex_stream import (
     AlpacaIexRuntime,
@@ -55,6 +57,9 @@ QUEUE_SIZE = 1024
 SEED_ATTEMPTS = 5
 CONFIRM_RETRY_SECONDS = 30.0
 CONFIRM_RETRY_MAX_SECONDS = 300.0
+# Reads of one bucket whose SIP row the normalizer rejects before the session
+# moves past it (keeping its IEX bar), so later buckets are still replaced.
+CONFIRM_REJECT_LIMIT = 3
 
 
 def seed_window(interval: str, now_ms: int, *, after_ms: int | None = None) -> tuple[int, int] | None:
@@ -105,8 +110,8 @@ async def fetch_sip_bars(
 ) -> tuple[list[dict], bool]:
     """SIP bars of ``descriptor`` opening in [start_ms, end_ms], as history reads them.
 
-    Returns the regular-session rows, newest first, and whether Alpaca cut
-    the page short (older rows of the range are then missing).
+    Returns the regular-session rows, oldest first, and whether Alpaca cut
+    the page short (the newer rows of the range are then missing).
     """
     protocol = AlpacaExchangeProtocol()
     spec = protocol.rest_request(TransportRequest(
@@ -119,7 +124,8 @@ async def fetch_sip_bars(
         market_type=MARKET_TYPE,
         base_urls=spec.base_urls,
         path=spec.path,
-        params=spec.params,
+        # Oldest first: a page cut short then holds a whole prefix of the range.
+        params={**spec.params, "sort": "asc"},
         headers=spec.headers,
         timeout_seconds=float(config.http_timeout),
         proxy=config.http_proxy,
@@ -168,10 +174,11 @@ class AlpacaLiveSession:
         self._sent_bucket: int | None = None
         # The newest sent bucket's open, high, low and volume (see _send_bucket).
         self._sent_shape: tuple[float, float, float, float] | None = None
-        # Buckets sent from IEX that SIP has not closed yet, and the newest
-        # bucket it has: no IEX bar is sent for that one or older.
-        self._unconfirmed: set[int] = set()
+        # The oldest bucket SIP has not replaced yet, and the newest it has:
+        # no IEX bar is sent for that one or older.
+        self._sip_cursor: int | None = None
         self._confirmed_through: int | None = None
+        self._rejected: tuple[int, int] | None = None  # (bucket, reads)
         self._confirm_wakeup = asyncio.Event()
         self._confirm_task: asyncio.Task[None] | None = None
 
@@ -209,6 +216,11 @@ class AlpacaLiveSession:
         if identity is None or not identity_is_supported(identity, market_type=str(descriptor.market_type or "")):
             raise ValueError("Alpaca live bars need the stock series identity from the catalog")
         self._running = True
+        # History serves the chart up to the last readable bucket; SIP
+        # replaces the live bars from the next one on.
+        last = last_readable_open_ms(self._interval, self._now_ms())
+        if last is not None:
+            self._sip_cursor = calendar().next_expected_open(last, self._interval)
         await self._set_health(SessionHealth.CONNECTING, "Alpaca IEX stream starting")
         self._delivery_task = asyncio.create_task(
             self._delivery_loop(), name=f"alpaca_delivery_{descriptor.key}",
@@ -258,7 +270,7 @@ class AlpacaLiveSession:
             "feed": "iex",
             "health": self._health.value,
             "ready": self._ready,
-            "unconfirmed_buckets": len(self._unconfirmed),
+            "sip_cursor_ms": self._sip_cursor,
             "queue_size": self._queue.qsize(),
             "runtime": self._runtime.snapshot() if self._runtime else None,
             "metrics": self._metrics.snapshot(),
@@ -273,7 +285,8 @@ class AlpacaLiveSession:
         if open_ms is None:
             return
         self._minutes[open_ms] = event.payload
-        if self._ready:
+        # A bar of a connection whose REST read has not started is held.
+        if self._ready and event.generation <= self._seeded_generation:
             self._send_bucket(bucket_open_ms(self._interval, open_ms), event.received_at_ms)
 
     def _regular_open(self, row: dict[str, Any]) -> int | None:
@@ -323,8 +336,8 @@ class AlpacaLiveSession:
             received_at_ms=received_at_ms,
             endpoint="alpaca+wss://v2/iex/bars",
         ))
-        if bucket not in self._unconfirmed:
-            self._unconfirmed.add(bucket)
+        if self._sip_cursor is None:
+            self._sip_cursor = bucket
             self._confirm_wakeup.set()
 
     def _send_all(self, received_at_ms: int) -> None:
@@ -337,11 +350,22 @@ class AlpacaLiveSession:
     def _observe_lifecycle(self, event: IexLifecycleEvent) -> None:
         if not self._running:
             return
-        task = asyncio.create_task(self._apply_lifecycle(event), name=f"alpaca_health_{self._descriptor.key}")
+        if event.state == "connected" and event.generation > self._seeded_generation:
+            # Minutes may have been missed while disconnected: hold the
+            # stream's bars until the REST read has filled them in. Done
+            # here, before the socket can deliver this connection's bars.
+            self._seeded_generation = event.generation
+            self._ready = False
+            if self._seed_task is not None and not self._seed_task.done():
+                self._seed_task.cancel()
+            self._seed_task = asyncio.create_task(
+                self._seed(event.generation), name=f"alpaca_seed_{self._descriptor.key}",
+            )
+        task = asyncio.create_task(self._apply_health(event), name=f"alpaca_health_{self._descriptor.key}")
         self._lifecycle_tasks.add(task)
         task.add_done_callback(self._lifecycle_tasks.discard)
 
-    async def _apply_lifecycle(self, event: IexLifecycleEvent) -> None:
+    async def _apply_health(self, event: IexLifecycleEvent) -> None:
         health = {
             "connecting": SessionHealth.CONNECTING,
             "connected": SessionHealth.CONNECTED,
@@ -350,16 +374,6 @@ class AlpacaLiveSession:
             "disconnected": SessionHealth.DISCONNECTED,
         }.get(event.state, SessionHealth.RECONNECTING)
         await self._set_health(health, event.reason)
-        if event.state == "connected" and event.generation > self._seeded_generation:
-            # Minutes may have been missed while disconnected: hold the
-            # stream's bars until the REST read has filled them in.
-            self._seeded_generation = event.generation
-            self._ready = False
-            if self._seed_task is not None and not self._seed_task.done():
-                self._seed_task.cancel()
-            self._seed_task = asyncio.create_task(
-                self._seed(event.generation), name=f"alpaca_seed_{self._descriptor.key}",
-            )
 
     async def _seed(self, generation: int) -> None:
         now_ms = self._now_ms()
@@ -396,21 +410,25 @@ class AlpacaLiveSession:
     async def _confirm_loop(self) -> None:
         retry = CONFIRM_RETRY_SECONDS
         while self._running:
-            if not self._unconfirmed:
+            cursor = self._sip_cursor
+            if cursor is None:
                 self._confirm_wakeup.clear()
                 await self._confirm_wakeup.wait()
                 continue
             sessions = calendar()
             now_ms = self._now_ms()
-            due = {bucket: sessions.available_at_ms(bucket, self._interval) for bucket in self._unconfirmed}
-            readable = sorted(bucket for bucket, at_ms in due.items() if at_ms <= now_ms)
-            if not readable:
-                # Woken early by a new bucket; at most a minute, so a clock
-                # that jumped (a computer waking from sleep) is noticed.
-                await self._wait_for_wakeup(min(60.0, max(0.05, (min(due.values()) - now_ms) / 1000)))
+            readable_at = sessions.available_at_ms(cursor, self._interval)
+            if readable_at > now_ms:
+                # At most a minute, so a clock that jumped (a computer waking
+                # from sleep) is noticed.
+                await self._wait_for_wakeup(min(60.0, max(0.05, (readable_at - now_ms) / 1000)))
+                continue
+            through = last_readable_open_ms(self._interval, now_ms)
+            if through is None or through < cursor:
+                await self._wait_for_wakeup(1.0)
                 continue
             try:
-                rows, cut_short = await self._fetch_sip(self._cfg, self._descriptor, readable[0], readable[-1])
+                rows, cut_short = await self._fetch_sip(self._cfg, self._descriptor, cursor, through)
             except asyncio.CancelledError:
                 raise
             except RateLimitDeferred as exc:
@@ -425,9 +443,14 @@ class AlpacaLiveSession:
                 await asyncio.sleep(retry)
                 retry = min(retry * 2, CONFIRM_RETRY_MAX_SECONDS)
                 continue
-            retry = CONFIRM_RETRY_SECONDS
             self._metrics.inc("confirm_reads")
-            self._confirm(readable, rows, cut_short=cut_short)
+            if self._confirm(cursor, through, rows, cut_short=cut_short) is None:
+                # Nothing usable in the range yet: read it again later.
+                self._metrics.inc("confirm_retries")
+                await asyncio.sleep(retry)
+                retry = min(retry * 2, CONFIRM_RETRY_MAX_SECONDS)
+                continue
+            retry = CONFIRM_RETRY_SECONDS
 
     async def _wait_for_wakeup(self, seconds: float) -> None:
         self._confirm_wakeup.clear()
@@ -436,42 +459,62 @@ class AlpacaLiveSession:
         except asyncio.TimeoutError:
             pass
 
-    def _confirm(self, readable: list[int], rows: list[dict], *, cut_short: bool) -> None:
-        opens: list[tuple[int, dict]] = []
+    def _confirm(self, cursor: int, through: int, rows: list[dict], *, cut_short: bool) -> int | None:
+        """Send the SIP bars of [cursor, through]; return the newest bucket settled, or None.
+
+        A bucket is settled once SIP's bar for it is sent, or once a whole
+        read shows SIP has none (no trades on any venue). A row the
+        normalizer would reject stops the read there; it and the buckets
+        after it are read again.
+        """
+        sessions = calendar()
+        normalizer = AlpacaNormalizer(self._cfg, self._descriptor)
+        received_at_ms = self._now_ms()
+        accepted: list[tuple[int, RawMessage]] = []
+        settled: int | None = through
         for row in rows:
             try:
                 open_ms = bar_open_ms(self._interval, row.get("t"))
             except (TypeError, ValueError):
-                open_ms = None
-            if open_ms is not None:
-                opens.append((open_ms, row))
-        opens.sort(key=lambda item: item[0])
-        if cut_short:
-            # Alpaca returned the newest rows only; older buckets are read again.
-            oldest = opens[0][0] if opens else None
-            settled = [bucket for bucket in readable if oldest is not None and bucket >= oldest]
-        else:
-            # A bucket SIP has no bar for had no trades on the full feed either.
-            settled = readable
-        if not settled:
-            return
-        self._unconfirmed.difference_update(settled)
-        newest = settled[-1]
-        if self._confirmed_through is None or newest > self._confirmed_through:
-            self._confirmed_through = newest
-        received_at_ms = self._now_ms()
-        for open_ms, row in opens:
-            if open_ms < settled[0]:
+                # No usable open (an unusable page): settle what came before.
+                settled = accepted[-1][0] if accepted else None
+                break
+            if open_ms is None or open_ms < cursor or open_ms > through:
                 continue
-            # A provider correction: it revisits a bucket the stream has
+            # A provider correction: it revisits a bucket the stream may have
             # moved past without moving the stream's continuity cursor.
-            self._enqueue(RawMessage(
+            message = RawMessage(
                 payload=row,
                 source=DataSource.PLUGIN,
                 stream_type=StreamType.KLINE,
                 received_at_ms=received_at_ms,
                 endpoint="alpaca+https://v2/stocks/bars",
-            ))
+            )
+            if normalizer.parse(message) is None:
+                self._metrics.inc("confirm_rejected_rows")
+                reads = self._rejected[1] + 1 if self._rejected and self._rejected[0] == open_ms else 1
+                self._rejected = (open_ms, reads)
+                if reads >= CONFIRM_REJECT_LIMIT:
+                    logger.warning("Alpaca SIP bar %s of %s stays unreplaced: rejected %d times",
+                                   open_ms, self._descriptor.key, reads)
+                    continue
+                previous = sessions.previous_expected_open(open_ms, self._interval)
+                settled = previous if previous is not None and previous >= cursor else None
+                break
+            accepted.append((open_ms, message))
+        else:
+            if cut_short:
+                # Oldest first: the page holds the range up to its newest row.
+                settled = accepted[-1][0] if accepted else None
+        if settled is None:
+            return None
+        for open_ms, message in accepted:
+            if open_ms <= settled:
+                self._enqueue(message)
+        self._sip_cursor = sessions.next_expected_open(settled, self._interval)
+        if self._confirmed_through is None or settled > self._confirmed_through:
+            self._confirmed_through = settled
+        return settled
 
     # ── Delivery ─────────────────────────────────────────────
 

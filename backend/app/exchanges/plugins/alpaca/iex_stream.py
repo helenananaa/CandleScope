@@ -1,9 +1,10 @@
 """One shared Alpaca WebSocket for live IEX minute bars (ADR-DATA-002 §7.6, D7b).
 
 The free plan allows one stream connection per account and 30 symbols on it,
-so every chart shares one socket per key pair. A chart subscribes a symbol's
-minute bars (``bars``) and their late-trade updates (``updatedBars``); the
-socket keeps one subscription per symbol however many charts use it.
+so every chart shares one socket. A chart subscribes a symbol's minute bars
+(``bars``) and their late-trade updates (``updatedBars``); the socket keeps
+one subscription per symbol however many charts use it. The key pair is read
+at every connect, so a key saved in Settings is used on the next reconnect.
 
 Protocol: the server sends ``[{"T":"success","msg":"connected"}]``, the
 client authenticates with an ``auth`` message within ten seconds, then
@@ -23,6 +24,8 @@ from typing import Any, Callable
 from websockets.asyncio.client import ClientConnection, connect
 
 from app.data_engine.ingestion.config import IngestionConfig
+from app.data_engine.ingestion.models import StreamDescriptor, StreamType
+from app.exchanges.rate_limits import RateLimitDeferred
 
 from .adapter import configured_alpaca_credentials
 
@@ -85,14 +88,15 @@ def _error(item: dict[str, Any]) -> AlpacaStreamError:
 
 
 def _runtime_key(config: IngestionConfig) -> tuple[str, ...]:
-    key_id, secret_key = configured_alpaca_credentials(config)
-    secret_id = hashlib.sha256(f"{key_id}\0{secret_key}".encode("utf-8")).hexdigest()[:16]
+    # Not the key pair: the free plan allows one connection, and the runtime
+    # reads the current pair at every connect.
+    routes = json.dumps(getattr(config, "proxy_routes", None) or [], sort_keys=True, default=str)
     return (
         "alpaca",
         str(config.alpaca_data_ws_url).strip(),
-        secret_id,
         str(config.proxy_mode),
         str(config.http_proxy or ""),
+        hashlib.sha256(routes.encode("utf-8")).hexdigest()[:16],
     )
 
 
@@ -101,7 +105,8 @@ class AlpacaIexRuntime:
 
     def __init__(self, config: IngestionConfig) -> None:
         self._cfg = config
-        self._key_id, self._secret_key = configured_alpaca_credentials(config)
+        # The pair of the current connection attempt.
+        self._key_id = self._secret_key = ""
         self._subscriptions: dict[str, tuple[str, BarCallback, LifecycleCallback]] = {}
         self._symbol_references: dict[str, int] = {}
         self._confirmed: frozenset[str] = frozenset()
@@ -111,6 +116,9 @@ class AlpacaIexRuntime:
         # authenticated one; subscriptions are sent only on it.
         self._socket: ClientConnection | None = None
         self._connection: ClientConnection | None = None
+        # Settings → Network Connection → Multi-route: the route lease of the
+        # current connection.
+        self._route_lease: Any = None
         self._run_task: asyncio.Task[None] | None = None
         self._running = False
         self._generation = 0
@@ -164,6 +172,7 @@ class AlpacaIexRuntime:
             self._symbol_references[provider_symbol] = current + 1
             connected = self._connection is not None
         if should_send:
+            self._update_route_lease()
             try:
                 await self._send_symbols("subscribe", (provider_symbol,))
             except asyncio.CancelledError:
@@ -196,6 +205,7 @@ class AlpacaIexRuntime:
             else:
                 self._symbol_references[provider_symbol] = remaining
         if should_send and provider_symbol is not None:
+            self._update_route_lease()
             try:
                 await self._send_symbols("unsubscribe", (provider_symbol,))
             except Exception:
@@ -225,19 +235,27 @@ class AlpacaIexRuntime:
         while self._running:
             state = "connecting" if self._generation == 0 else "reconnecting"
             self._notify_lifecycle(state, "Alpaca IEX stream opening")
+            wait: float | None = None
             try:
+                self._key_id, self._secret_key = configured_alpaca_credentials(self._cfg)
+                uri = self._uri()
+                # Without a usable route in multi-route mode this fails
+                # rather than connecting directly.
+                self._route_lease = self._acquire_route_lease()
+                proxy = self._route_lease.route.url if self._route_lease is not None else self._proxy_setting()
                 connection = await connect(
-                    self._uri(),
+                    uri,
                     open_timeout=float(self._cfg.ws_open_timeout),
                     close_timeout=2,
                     ping_interval=float(self._cfg.ws_ping_interval),
                     ping_timeout=float(self._cfg.ws_ping_timeout),
-                    proxy=self._proxy_setting(),
+                    proxy=proxy,
                     max_queue=64,
                     logger=wire_logger,
                 )
                 self._socket = connection
                 await self._authenticate(connection)
+                self._route_pool_call("mark_ws_connected", self._route_lease)
                 async with self._lock:
                     # A chart subscribing from here on sends its own frame;
                     # one subscribing before is in ``symbols``.
@@ -256,6 +274,11 @@ class AlpacaIexRuntime:
             except asyncio.CancelledError:
                 break
             except Exception as exc:
+                if isinstance(exc, RateLimitDeferred):
+                    # Every allowed route is at capacity or cooling down.
+                    wait = float(exc.retry_after_seconds)
+                elif self._route_lease is not None:
+                    self._route_pool_call("record", self._route_lease.route, "alpaca", error=exc, kind="ws")
                 self._consecutive_failures += 1
                 self._reconnects += 1
                 threshold = max(1, int(self._cfg.ws_consecutive_failure_threshold))
@@ -265,9 +288,16 @@ class AlpacaIexRuntime:
                 self._notify_lifecycle(health, reason)
                 logger.warning("Alpaca IEX stream reconnecting: %s", reason)
             finally:
-                await self._close_connection()
+                lease, self._route_lease = self._route_lease, None
+                try:
+                    await self._close_connection()
+                finally:
+                    if lease is not None:
+                        self._route_pool_call("mark_ws_disconnected", lease)
+                        self._route_pool_call("release_ws", lease)
             if self._running:
-                await asyncio.sleep(min(delay, float(self._cfg.ws_reconnect_delay_max)))
+                pause = min(delay, float(self._cfg.ws_reconnect_delay_max))
+                await asyncio.sleep(max(pause, wait or 0.0))
                 delay = min(delay * 2, float(self._cfg.ws_reconnect_delay_max))
         self._notify_lifecycle("disconnected", "Alpaca IEX stream stopped")
 
@@ -392,6 +422,39 @@ class AlpacaIexRuntime:
             if secret:
                 value = value.replace(secret, "***")
         return f"{type(exc).__name__}: {value}"[:256]
+
+    def _lease_descriptors(self) -> list[StreamDescriptor]:
+        symbols = sorted(self._symbol_references) or ["*"]
+        return [
+            StreamDescriptor(symbol, StreamType.KLINE, interval="1m", exchange="alpaca", market_type="stock")
+            for symbol in symbols
+        ]
+
+    def _acquire_route_lease(self) -> Any:
+        if str(self._cfg.proxy_mode or "").strip().lower() != "pool":
+            return None
+        from app.core.proxy_pool import get_proxy_pool
+
+        return get_proxy_pool().acquire_ws(self._cfg, self._lease_descriptors())
+
+    def _update_route_lease(self) -> None:
+        lease = self._route_lease
+        if lease is None:
+            return
+        try:
+            from app.core.proxy_pool import get_proxy_pool
+
+            get_proxy_pool().update_ws(lease, self._lease_descriptors())
+        except Exception as exc:
+            # The route's subscription count is a local placement hint; the
+            # connection itself carries every symbol.
+            logger.info("Alpaca IEX route capacity not updated: %s", exc)
+
+    @staticmethod
+    def _route_pool_call(method: str, *args: Any, **kwargs: Any) -> None:
+        from app.core.proxy_pool import get_proxy_pool
+
+        getattr(get_proxy_pool(), method)(*args, **kwargs)
 
     def _proxy_setting(self) -> str | bool | None:
         mode = str(self._cfg.proxy_mode or "system").strip().lower()
