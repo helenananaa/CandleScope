@@ -239,7 +239,12 @@ export class BatchKlineStreamCoordinator {
         market_type: item.series.marketType,
         symbol: item.series.symbol,
         ...item.wireIdentity,
-        intervals: action === "unsubscribe" ? item.intervals : item.intervals.filter(interval => !item.rejectedIntervals.has(interval)),
+        // Closing drops the whole logical client. The server may still hold an
+        // interval asked for before the latest change was acknowledged, so an
+        // interval list here could leave that stream leased with no consumer.
+        ...(action === "unsubscribe" ? {} : {
+          intervals: item.intervals.filter(interval => !item.rejectedIntervals.has(interval)),
+        }),
       })),
     }));
     if (!sent && action === "subscribe") {

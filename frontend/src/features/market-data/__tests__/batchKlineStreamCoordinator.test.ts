@@ -421,3 +421,26 @@ test("a Cell mounted after socket open subscribes only after its intervals are k
   assert.equal(update.action, "update");
   assert.deepEqual(update.items[0]!.intervals, ["5m"]);
 });
+
+test("closing a client drops every interval the server may hold, not only the latest request", () => {
+  const socket = new FakeSocket();
+  const coordinator = new BatchKlineStreamCoordinator({ url: "ws://test/stream/klines_batch", socketFactory: () => socket });
+  const btc = coordinator.subscribe({ exchange: "binance", marketType: "spot", symbol: "BTCUSDT" }, { intervals: ["1m"] });
+  const eth = coordinator.subscribe({ exchange: "binance", marketType: "spot", symbol: "ETHUSDT" }, { intervals: ["1m"] });
+  socket.open();
+  const subscribe = JSON.parse(socket.sent[0]!) as { items: Array<{ clientId: string; intervals: string[] }> };
+  const btcId = subscribe.items[0]!.clientId;
+  assert.deepEqual(subscribe.items[0]!.intervals, ["1m"]);
+  // The interval changes before the server acknowledges 1m, then the chart unmounts.
+  btc.updateIntervals(["15m"]);
+  btc.close();
+  const unsubscribe = JSON.parse(socket.sent.at(-1)!) as { action: string; items: Array<Record<string, unknown>> };
+  assert.equal(unsubscribe.action, "unsubscribe");
+  assert.equal(unsubscribe.items.length, 1);
+  assert.equal(unsubscribe.items[0]!.clientId, btcId);
+  // No interval list: the server removes the whole logical client, including the pending 1m.
+  assert.equal(Object.hasOwn(unsubscribe.items[0]!, "intervals"), false);
+  assert.equal(socket.closed, false, "the other chart keeps the shared socket");
+  eth.close();
+  assert.equal(socket.closed, true);
+});

@@ -411,6 +411,30 @@ def test_batch_update_and_unsubscribe_release_only_owned_intervals() -> None:
     assert released.count("15m") == 1
 
 
+def test_batch_unsubscribe_without_intervals_releases_the_whole_client() -> None:
+    # The browser closes a chart this way: it cannot know which intervals the
+    # server holds while an earlier subscribe or update is unacknowledged.
+    dm = _BatchDataManager()
+    with _client(dm).websocket_connect("/api/v1/stream/klines_batch") as ws:
+        ws.receive_json()
+        ws.send_json({
+            "action": "subscribe",
+            "items": [_item("cell-1", "BTCUSDT", ["1m", "5m"])],
+        })
+        assert ws.receive_json()["active_intervals"] == ["1m", "5m"]
+
+        closing = {key: value for key, value in _item("cell-1", "BTCUSDT", ["1m"]).items() if key != "intervals"}
+        ws.send_json({"action": "unsubscribe", "items": [closing]})
+        ack = ws.receive_json()
+        assert ack["ok"] is True
+        assert ack["active_intervals"] == []
+
+        ws.send_json({"action": "unsubscribe", "items": [closing]})
+        assert ws.receive_json()["status"] == "already_absent"
+
+    assert sorted(call["interval"] for call in dm.release_calls) == ["1m", "5m"]
+
+
 def test_batch_capacity_rejects_new_items_without_disturbing_existing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
