@@ -541,8 +541,14 @@ class AlpacaIexRuntimePool:
                 self._entries[key] = entry
             entry.references += 1
             runtime = entry.runtime
-        await runtime.reconfigure(config)
-        await runtime.start()
+        try:
+            await runtime.reconfigure(config)
+            await runtime.start()
+        except BaseException:
+            # The caller never gets the runtime and cannot release it: an
+            # unreleased reference would keep the account's one socket open.
+            await asyncio.shield(self.release(runtime))
+            raise
         return runtime
 
     async def release(self, runtime: AlpacaIexRuntime) -> None:

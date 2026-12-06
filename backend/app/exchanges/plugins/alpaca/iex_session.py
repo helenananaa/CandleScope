@@ -34,6 +34,7 @@ from app.data_engine.ingestion.models import (
     TransportRequest,
 )
 from app.data_engine.ingestion.session_types import HealthCallback, MessageCallback
+from app.data_engine.ingestion.transport import resolve_configured_proxy
 from app.exchanges.catalog_http import fetch_catalog_json
 from app.exchanges.rate_limits import RateLimitDeferred
 
@@ -78,6 +79,17 @@ def seed_window(interval: str, now_ms: int, *, after_ms: int | None = None) -> t
     return (start, now_ms) if start <= now_ms else None
 
 
+def _rest_proxy(config: IngestionConfig) -> str | None:
+    """The proxy history requests use: in pool mode each request picks its route.
+
+    System mode resolves the app's own environment and the OS settings, which
+    Settings leaves out of ``http_proxy``.
+    """
+    if getattr(config, "proxy_mode", "system") == "pool":
+        return None
+    return resolve_configured_proxy(config)
+
+
 async def fetch_iex_minutes(config: IngestionConfig, symbol: str, start_ms: int, end_ms: int) -> list[dict]:
     """IEX minute bars in [start_ms, end_ms], oldest first, extended hours included."""
     payload = await fetch_catalog_json(
@@ -97,7 +109,7 @@ async def fetch_iex_minutes(config: IngestionConfig, symbol: str, start_ms: int,
         },
         headers=alpaca_auth_headers(config),
         timeout_seconds=float(config.http_timeout),
-        proxy=config.http_proxy,
+        proxy=_rest_proxy(config),
         config=config,
     )
     bars = payload.get("bars") if isinstance(payload, dict) else None
@@ -129,7 +141,7 @@ async def fetch_sip_bars(
         params={**spec.params, "sort": "asc"},
         headers=spec.headers,
         timeout_seconds=float(config.http_timeout),
-        proxy=config.http_proxy,
+        proxy=_rest_proxy(config),
         config=config,
     )
     if not isinstance(payload, dict) or not isinstance(payload.get("bars", {}), (dict, type(None))):

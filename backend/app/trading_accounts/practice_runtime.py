@@ -74,20 +74,12 @@ def _wall_ms() -> int:
 SYMBOL_INFO_TTL_S = 60.0
 
 
-# An exchange whose live K-lines are previews from a partial feed (Alpaca's
-# IEX bars, ADR-DATA-002 §7.6): orders match on its closed bars only.
-REALTIME_PREVIEWS = "kline.realtime_previews"
-# Newest candles read to find the latest closed one behind such previews.
-PREVIEW_TAIL_LIMIT = 500
-
-
 class DataManagerMarket:
     """``MarketPort`` over the live DataManager (call from worker threads)."""
 
     def __init__(self, data_manager: Any, *, symbol_metadata: Any = None) -> None:
         self.data_manager = data_manager
         self._calendars: dict[tuple[str, str, str, Any], Any] = {}
-        self._closed_only: dict[str, bool] = {}
         self._symbol_metadata = symbol_metadata
         self._symbol_infos: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
 
@@ -125,28 +117,13 @@ class DataManagerMarket:
             self._calendars[key] = found
         return session_calendar(found)
 
-    def closed_bars_only(self, exchange: str) -> bool:
-        """Whether this exchange's forming candles are previews that must not match orders."""
-        found = self._closed_only.get(exchange)
-        if found is None:
-            try:
-                from app.exchanges import get_exchange_registry
-
-                features = get_exchange_registry().get_capabilities(exchange).protocol_features
-            except Exception:
-                return False  # not known yet: ask again next time
-            found = REALTIME_PREVIEWS in {str(value).strip().lower() for value in features or ()}
-            self._closed_only[exchange] = found
-        return found
-
     def latest_bar(
         self, exchange: str, market_type: str, symbol: str, *, series_identity: Any = None,
     ) -> dict[str, Any] | None:
-        closed_only = self.closed_bars_only(exchange)
         result = self.data_manager.query_latest(
             symbol,
             INTERVAL,
-            limit=PREVIEW_TAIL_LIMIT if closed_only else 1,
+            limit=1,
             exchange=exchange,
             market_type=market_type,
             series_identity=series_identity,
@@ -155,8 +132,6 @@ class DataManagerMarket:
             backfill_requester="trading_accounts",
         )
         bars = list(getattr(result, "bars", None) or [])
-        if closed_only:
-            bars = [bar for bar in bars if getattr(bar, "is_closed", True)]
         return _bar_dict(bars[-1]) if bars else None
 
     def bars(
@@ -185,8 +160,6 @@ class DataManagerMarket:
             backfill_requester="trading_accounts",
         )
         bars = [_bar_dict(bar) for bar in (getattr(result, "bars", None) or [])]
-        if self.closed_bars_only(exchange):
-            bars = [bar for bar in bars if bar["is_closed"]]
         complete = not getattr(result, "missing_ranges", None)
         return bars, complete
 

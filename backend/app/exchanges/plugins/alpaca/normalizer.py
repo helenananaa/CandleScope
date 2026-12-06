@@ -78,6 +78,9 @@ class AlpacaNormalizer:
                 if not data["is_closed"]:
                     raise ValueError("Alpaca SIP bar is not final yet")
                 data["is_correction"] = True
+                # The complete final bar: it replaces every field of the IEX
+                # preview, whose extrema may include trades later cancelled.
+                data["authoritative_close"] = True
             # Events the stream session sends carry their series; without it
             # the bar would go to the exchange's default (crypto) series.
             identity = getattr(self._descriptor, "series_identity", None)

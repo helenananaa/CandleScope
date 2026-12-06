@@ -806,14 +806,14 @@ def test_data_manager_never_stores_iex_bars_and_stores_the_sip_correction(monkey
     from app.data_engine.data_manager.models import SeriesKey
 
     async def _run() -> None:
-        stored: list[tuple[str, int, float]] = []
+        stored: list[tuple[str, int, float, float]] = []
         published: list[tuple[str, int, float, bool]] = []
         persist = aggregator_bridge.AggregatorBridge._persist_bar_event
         publish = aggregator_bridge.AggregatorBridge._publish
 
         async def spy_persist(self, bar_state, event_type, source):
             if source is not None:
-                stored.append((source, bar_state.bucket_start_ms, bar_state.open))
+                stored.append((source, bar_state.bucket_start_ms, bar_state.open, bar_state.high))
             return await persist(self, bar_state, event_type, source)
 
         async def spy_publish(self, event):
@@ -864,11 +864,21 @@ def test_data_manager_never_stores_iex_bars_and_stores_the_sip_correction(monkey
         # SIP's bar for the first bucket opens elsewhere and replaces the IEX bar.
         await send({"t": "2025-06-02T14:40:00Z", "o": 9.8, "h": 11.9, "l": 8.9, "c": 11.1, "v": 4000},
                    DataSource.PLUGIN, _ms("2025-06-02T15:01:00"))
-        assert stored == [("data_manager_exchange_closed", first, 9.8)]
+        assert stored == [("data_manager_exchange_closed", first, 9.8, 11.9)]
         assert published[-1] == ("bar.closed", first, 9.8, True)
         key = SeriesKey("AAPL", "5m", exchange="alpaca", market_type="stock", **identity.to_dict())
-        cached = {bar.time_ms: (bar.open, bar.is_closed) for bar in manager.cache.get_latest(key, 5)}
-        assert cached == {first: (9.8, True), second: (11.2, False)}
+        cached = {bar.time_ms: (bar.open, bar.high, bar.is_closed) for bar in manager.cache.get_latest(key, 5)}
+        assert cached == {first: (9.8, 11.9, True), second: (11.2, 11.4, False)}
+
+        # The newest bucket is still forming when its SIP bar arrives. SIP has
+        # the same open but a lower high (an IEX trade was cancelled): the
+        # stored final bar is SIP's, not the larger range of both.
+        await send({"t": "2025-06-02T14:45:00Z", "o": 11.2, "h": 11.35, "l": 10.9, "c": 11.3, "v": 3000},
+                   DataSource.PLUGIN, _ms("2025-06-02T15:06:00"))
+        assert stored[-1] == ("data_manager_exchange_closed", second, 11.2, 11.35)
+        latest = {bar.time_ms: (bar.high, bar.low, bar.volume, bar.is_closed)
+                  for bar in manager.cache.get_latest(key, 5)}
+        assert latest[second] == (11.35, 10.9, 3000.0, True)
 
     asyncio.run(_run())
 
@@ -1015,40 +1025,6 @@ def test_runtime_uses_the_apps_own_system_proxy(monkeypatch) -> None:
 # ── Round-3 review cases ────────────────────────────────────
 
 
-def test_practice_matches_alpaca_orders_on_closed_bars_only() -> None:
-    from types import SimpleNamespace
-
-    from app.data_engine.data_manager.models import BarData
-    from app.trading_accounts.practice_runtime import DataManagerMarket
-
-    closed = BarData(time=1_748_872_800, open=10, high=11, low=9, close=10.5, volume=900, is_closed=True,
-                     source="backfill")
-    preview = BarData(time=1_748_872_860, open=10.5, high=13, low=10, close=12, volume=5, is_closed=False)
-
-    class Manager:
-        def __init__(self) -> None:
-            self.limits: list[int] = []
-
-        def query_latest(self, symbol, interval, *, limit, **kwargs):
-            self.limits.append(limit)
-            return SimpleNamespace(bars=[closed, preview][-limit:])
-
-        def query(self, symbol, interval, **kwargs):
-            return SimpleNamespace(bars=[closed, preview], missing_ranges=[])
-
-    manager = Manager()
-    market = DataManagerMarket(manager)
-    assert market.closed_bars_only("alpaca") and not market.closed_bars_only("binance")
-    # The IEX preview at 13 must not fill a sell limit there.
-    assert market.latest_bar("alpaca", "stock", "AAPL")["time"] == closed.time
-    bars, _ = market.bars("alpaca", "stock", "AAPL", "1m", 0, None, 10)
-    assert [bar["time"] for bar in bars] == [closed.time]
-    # Other exchanges' forming bars still match.
-    assert market.latest_bar("binance", "spot", "BTCUSDT")["time"] == preview.time
-    bars, _ = market.bars("binance", "spot", "BTCUSDT", "1m", 0, None, 10)
-    assert len(bars) == 2
-
-
 def test_runtime_counts_a_refused_subscription_as_a_failure(monkeypatch) -> None:
     class Refusing(_Socket):
         async def send(self, text: str) -> None:
@@ -1130,5 +1106,58 @@ def test_session_moves_past_a_sip_row_without_a_usable_time(monkeypatch) -> None
         assert [row["t"] for row in chart.corrections()] == [
             "2025-06-02T14:30:00Z", "2025-06-02T14:35:00Z", "2025-06-02T14:40:00Z", "2025-06-02T14:45:00Z"]
         await chart.session.stop()
+
+    asyncio.run(_run())
+
+
+# ── Round-4 review cases ────────────────────────────────────
+
+
+def test_live_rest_reads_use_the_apps_own_system_proxy(monkeypatch) -> None:
+    from app.data_engine.ingestion import transport as transport_module
+
+    calls: list[object] = []
+
+    async def fake_fetch(**kwargs):
+        calls.append(kwargs["proxy"])
+        return {"bars": {"AAPL": []}}
+
+    monkeypatch.setattr(transport_module, "app_getenv",
+                        lambda name, default=None: "http://127.0.0.1:8888" if name == "HTTPS_PROXY" else default)
+    monkeypatch.setattr(session_module, "fetch_catalog_json", fake_fetch)
+
+    async def _run() -> None:
+        start, end = _ms("2025-06-02T14:30:00"), _ms("2025-06-02T14:45:00")
+        # System mode leaves http_proxy empty; the app's own .env supplies the proxy.
+        await session_module.fetch_iex_minutes(KEYS, "AAPL", start, end)
+        await session_module.fetch_sip_bars(KEYS, _descriptor("5m"), start, end)
+        # Pool mode: catalog requests choose their route themselves.
+        await session_module.fetch_sip_bars(_pool_config(["alpaca"]), _descriptor("5m"), start, end)
+
+    asyncio.run(_run())
+    assert calls == ["http://127.0.0.1:8888", "http://127.0.0.1:8888", None]
+
+
+def test_pool_drops_the_reference_of_a_cancelled_start(monkeypatch) -> None:
+    async def _run() -> None:
+        _Server(monkeypatch)
+        pool = AlpacaIexRuntimePool()
+        first = await pool.acquire(KEYS)
+        entered, hold = asyncio.Event(), asyncio.Event()
+
+        async def slow_reconfigure(config) -> None:
+            entered.set()
+            await hold.wait()
+
+        monkeypatch.setattr(first, "reconfigure", slow_reconfigure)
+        second = asyncio.create_task(pool.acquire(KEYS))
+        await entered.wait()
+        second.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await second
+        # Only the first chart holds the runtime: releasing it closes the socket.
+        await pool.release(first)
+        assert pool.snapshot()["runtime_count"] == 0
+        assert first._run_task is None and not first._running
 
     asyncio.run(_run())
