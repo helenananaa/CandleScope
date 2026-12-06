@@ -85,3 +85,11 @@ test("backend state starts from the host endpoint and follows host events", asyn
   await bridge.restartBackend();
   assert.deepEqual(invoked, [["candlescope:desktop:backend-status:get"], ["candlescope:desktop:backend-restart"]]);
 });
+
+test("the capture guard reports a boolean on its own channel and returns the host reply", async () => {
+  const calls = [];
+  const bridge = load([], { port: 29126 }, { invoke: async (...args) => { calls.push(args); return { ok: true }; } });
+  assert.deepEqual(await bridge.reportControlCaptureGuard(true), { ok: true });
+  await bridge.reportControlCaptureGuard("yes");
+  assert.deepEqual(calls, [["candlescope:control:capture-guard", true], ["candlescope:control:capture-guard", false]]);
+});

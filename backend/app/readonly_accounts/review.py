@@ -108,7 +108,7 @@ class ReadOnlyReview(JournalService):
                 reason = cycle['reason']
                 if any(item['value']['contract']['kind'] != 'linear' for item in selected) or cycle['currency'] != 'USDT':
                     reason = 'unsupportedPosition'
-                elif (report['truncated'] or not report['current'] or not report['historyReady']
+                elif (not report['current'] or not report['historyReady']
                       or cycle['endMs'] is None or cycle['endMs'] > self.clock()):
                     reason = 'historyUnavailable'
                 elif report['fees']['status'] != 'matched':
@@ -131,7 +131,7 @@ class ReadOnlyReview(JournalService):
                 trade['readonlySource']['current'] = (trade['id'], trade['readonlySource']['version']) in verified
             trades.sort(key=lambda trade: (trade['openedAtMs'], trade['id']), reverse=True)
             return {'trades': trades, 'excluded': excluded, 'current': report['current'],
-                    'coverage': data['coverage'], 'gaps': data['gaps'], 'truncated': report['truncated'],
+                    'coverage': data['coverage'], 'gaps': data['gaps'], 'truncated': False,
                     'unmatchedFills': report['counts']['unmatchedFills'], 'stats': self.stats(trades)}
 
     @staticmethod

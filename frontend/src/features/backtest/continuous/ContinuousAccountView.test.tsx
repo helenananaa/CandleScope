@@ -4,11 +4,11 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { setLocale } from "../../../i18n/index.js";
 import type { ContinuousStrategyDataManager } from "../../market-data/manager/continuousStrategyDataManager.js";
-import { resultKinds } from "./continuousTypes.js";
+import { resultKinds, type ContinuousCreation } from "./continuousTypes.js";
 import type { ContinuousView } from "./continuousView.js";
 import ContinuousAccountView from "./ContinuousAccountView.js";
 import { readContinuousAccountRows } from "./continuousAccountRows.js";
-import { SavedContinuousAccounts } from "./SavedContinuousAccounts.js";
+import { SavedContinuousAccounts, WaitingPreparations } from "./SavedContinuousAccounts.js";
 
 test("committed account renderer keeps exact values and asks only for bounded matching-identity rows", () => {
   setLocale("en");
@@ -40,4 +40,16 @@ test("readonly entry initially renders no execution controls and performs no wor
   const html = renderToStaticMarkup(<SavedContinuousAccounts manager={manager} />);
   assert.match(html, /Read-only accounts saved in this profile/); assert.match(html, /Refresh account list/);
   assert.doesNotMatch(html, /Initialize a new run|Confirm and repair|Stop run|<input/);
+});
+
+test("a run that waits before its first account says why, and other preparations say nothing", () => {
+  setLocale("en");
+  const row = { request_key: "key", revision: 2, mode: "HISTORY_LIVE", from_ms: 0, cutoff_ms: 59999 };
+  const html = renderToStaticMarkup(<WaitingPreparations preparations={[
+    { ...row, run_id: "waits", phase: "PAUSED", error: { code: "EXTERNAL_CONNECTION", message: "stored" } },
+    { ...row, run_id: "paused", phase: "PAUSED", error: null },
+    { ...row, run_id: "prepares", phase: "WATCHED", error: { code: "CONTINUOUS_SOURCE_GAP", message: "gap" } },
+  ] as ContinuousCreation[]} />);
+  assert.match(html, /waits · PAUSED: This run is waiting for its model program/);
+  assert.doesNotMatch(html, /paused|prepares|stored|gap/);
 });

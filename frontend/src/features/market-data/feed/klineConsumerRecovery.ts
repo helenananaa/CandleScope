@@ -51,10 +51,15 @@ export class KlineConsumerRecovery {
     feed: SeriesDataFeed,
     series: MarketSeries,
     rows: readonly KlineBar[],
-    { discoverTail = false }: { discoverTail?: boolean } = {},
+    { discoverTail = false, rightTruncated = false }: { discoverTail?: boolean; rightTruncated?: boolean } = {},
   ): void {
     if (this.abort.signal.aborted) return;
     const key = feed.seriesKey(series);
+    // A historical window's last candle is not a live continuity checkpoint.
+    if (rightTruncated) {
+      this.pending.delete(key);
+      return;
+    }
     const pending = this.pending.get(key);
     const previous = pending && feed.isCurrent(series, pending.epoch) ? pending : undefined;
     const epoch = feed.fenceDisconnectedRequests(series);

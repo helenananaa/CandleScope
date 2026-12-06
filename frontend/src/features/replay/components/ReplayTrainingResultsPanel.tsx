@@ -200,7 +200,7 @@ export default function ReplayTrainingResultsPanel({
             <Stat label={t("replay.results.payoff")} value={decimal(summary.payoff_ratio, 2, locale)} />
             <Stat label={t("replay.results.net")} value={`${decimal(summary.net_realized_pnl, 2, locale)} ${summaryAsset}`.trim()}
               tone={net > 0 ? "success" : net < 0 ? "danger" : "neutral"} />
-            <Stat label={t("replay.results.drawdown")} value={`${decimal(summary.max_drawdown, 2, locale)} ${summaryAsset}`.trim()} />
+            <Stat label={t("replay.results.drawdown")} value={summary.max_drawdown === null ? "--" : `${decimal(summary.max_drawdown, 2, locale)} ${summaryAsset}`.trim()} />
             <Stat label={t("replay.results.avgR")} value={summary.average_r_multiple === null ? "--" : `${decimal(summary.average_r_multiple, 2, locale)}R`} />
             <Stat label={t("replay.results.avgHold")} value={duration(summary.average_holding_duration_ms, locale)} />
             <Stat label={t("replay.results.avgMae")} value={`${decimal(summary.average_mae, 2, locale)} ${summaryAsset}`.trim()} />

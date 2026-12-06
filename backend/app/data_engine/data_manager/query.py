@@ -64,9 +64,9 @@ from app.data_engine.history import (
     HistoryRequestPlanner,
     HistorySeriesKey,
     ResolvedHistoryContext,
-    containing_expected_open_ms,
     latest_closed_expected_open_ms,
 )
+from app.data_engine.history.calendar import last_expected_open_before_ms
 from app.exchanges import HistoryEmptyPageSemantics, supports_history_identity
 
 from .cache import BarCache, CacheReadToken
@@ -443,17 +443,6 @@ class QueryEngine:
             limit or self._cfg.default_limit,
             self._cfg.max_limit,
         )
-        history_end_ms = end_ms if end_ms is not None else int(time.time() * 1000)
-        if start_ms is not None:
-            history_start_ms = start_ms
-        else:
-            history_start_ms, _ = self._before_window(
-                key,
-                history_end_ms + 1,
-                effective_limit,
-            )
-        planned = self._plan_history_range(key, history_start_ms, history_end_ms)
-
         # Convert ms → seconds for cache queries
         start_s = start_ms // 1000 if start_ms is not None else None
         end_s = end_ms // 1000 if end_ms is not None else None
@@ -468,6 +457,15 @@ class QueryEngine:
             now_ms=now_ms,
             requested_end_ms=end_ms,
         )
+        history_end_ms = end_ms if end_ms is not None else now_ms
+        calendar = self._calendar_for(key) if start_ms is None else None
+        count_session_opens = calendar is not None and not isinstance(calendar, AlwaysOpenCalendar)
+        if start_ms is not None:
+            history_start_ms = start_ms
+        else:
+            count_end_ms = eligible_end_ms if count_session_opens and eligible_end_ms is not None else history_end_ms
+            history_start_ms, history_last_open_ms = self._before_window(key, count_end_ms + 1, effective_limit)
+        planned = self._plan_history_range(key, history_start_ms, history_end_ms)
         expected_closed_through_s = (
             eligible_end_ms // 1000 if eligible_end_ms is not None else None
         )
@@ -557,20 +555,23 @@ class QueryEngine:
         if not merged:
             # Detection is independent from submission: bounded wait re-queries
             # disable duplicate scheduling but must still report an open gap.
-            interval_secs = parse_custom_interval(key.interval) or 60
-
             trigger_start_ms = start_ms
+            trigger_end_ms = end_ms
             if trigger_start_ms is None:
-                trigger_start_ms = (end_ms or int(time.time() * 1000)) - (effective_limit * interval_secs * 1000)
+                if count_session_opens:
+                    trigger_start_ms, trigger_end_ms = history_start_ms, history_last_open_ms
+                else:
+                    interval_secs = parse_custom_interval(key.interval) or 60
+                    trigger_start_ms = (end_ms or now_ms) - (effective_limit * interval_secs * 1000)
 
             missing_range = self._trigger_backfill(
                 key,
                 trigger_start_ms,
-                end_ms,
+                trigger_end_ms,
                 reason="query_empty",
                 missing_bars=self._estimate_missing_bars(
                     trigger_start_ms,
-                    end_ms,
+                    trigger_end_ms,
                     key.interval,
                     key=key,
                 ),
@@ -675,12 +676,16 @@ class QueryEngine:
                 )
             else:
                 # Count-based shortfall — backfill backwards from earliest data
-                needed_ms = (effective_limit - len(merged)) * interval_secs * 1000
-                trigger_start = earliest_bar_ms - needed_ms
+                needed = effective_limit - len(merged)
+                if count_session_opens:
+                    trigger_start, trigger_end = self._before_window(key, earliest_bar_ms, needed)
+                else:
+                    trigger_start = earliest_bar_ms - needed * interval_secs * 1000
+                    trigger_end = earliest_bar_ms - interval_secs * 1000
                 missing_range = self._trigger_backfill(
                     key,
                     trigger_start,
-                    earliest_bar_ms - interval_secs * 1000,
+                    trigger_end,
                     reason="query_shortfall",
                     submit=allow_backfill,
                 )
@@ -1299,15 +1304,11 @@ class QueryEngine:
         """Return the expected-open window for a count-based left query."""
         calendar = self._calendar_for(key)
         if calendar is not None and not isinstance(calendar, AlwaysOpenCalendar):
-            last = containing_expected_open_ms(
-                calendar,
-                int(before_ms) - 1,
-                key.interval,
-            )
+            last = last_expected_open_before_ms(calendar, before_ms, key.interval)
             if last is not None:
                 first = last
                 for _ in range(max(0, int(limit) - 1)):
-                    previous = calendar.previous_expected_open(first, key.interval)
+                    previous = last_expected_open_before_ms(calendar, first, key.interval)
                     if previous is None:
                         break
                     first = previous

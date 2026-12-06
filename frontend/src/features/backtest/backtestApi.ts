@@ -271,6 +271,7 @@ export interface BacktestApiClient {
   listStrategyReferences?(kind: StrategyReferenceKind, prefix: string, signal?: AbortSignal): Promise<Array<{ key: string; value: unknown; updated_at_ms: number }>>;
   putStrategyReference?(kind: StrategyReferenceKind, key: string, value: unknown, signal?: AbortSignal): Promise<void>;
   removeStrategyReference?(kind: StrategyReferenceKind, key: string, signal?: AbortSignal): Promise<void>;
+  removePendingContinuousReference?(scope: string, requestKey: string, signal?: AbortSignal): Promise<void>;
   importStrategyReferences?(kind: StrategyReferenceKind, entries: Array<{ key: string; value: unknown }>, signal?: AbortSignal): Promise<{ imported: string[]; kept: string[] }>;
   getResultReplay?(cursor: BacktestResultReplayCursor, signal?: AbortSignal): Promise<BacktestResultReplayFrame>;
   saveResultReplayNote?(cursor: BacktestResultReplayCursor, note: BacktestResultReplayNoteDraft,
@@ -633,6 +634,10 @@ export function createBacktestApi(base = `${API_BASE}/backtests`, runsBase = str
     },
     async removeStrategyReference(kind, key, signal) {
       await readJson(await fetch(`${referencesBase}/${kind}/entry?key=${encodeURIComponent(key)}`, requestOptions({ method: "DELETE" }, signal)));
+    },
+    async removePendingContinuousReference(scope, requestKey, signal) {
+      const query = new URLSearchParams({ scope, request_key: requestKey });
+      await readJson(await fetch(`${referencesBase}/continuous-run/pending?${query}`, requestOptions({ method: "DELETE" }, signal)));
     },
     async importStrategyReferences(kind, entries, signal) {
       return readJson(await fetch(`${referencesBase}/${kind}/import`, requestOptions({

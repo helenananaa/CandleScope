@@ -274,7 +274,7 @@ class RetentionService:
                 else:
                     floor_keep_rows = current_rows
             unclamped_row_limit_keep = row_limit_keep_rows
-            if floor_keep_rows > 0:
+            if row_limit_keep_rows > 0 and floor_keep_rows > 0:
                 row_limit_keep_rows = max(row_limit_keep_rows, floor_keep_rows)
             row_limit_delete_rows = 0
             if row_limits_enabled and row_limit_keep_rows > 0 and current_rows > row_limit_keep_rows:

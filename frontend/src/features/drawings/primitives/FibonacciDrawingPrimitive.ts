@@ -9,6 +9,8 @@
  *   - Inverted mode (first click = level 1 instead of level 0)
  */
 
+import { isLogarithmicDrawingPriceScale } from "../../../chart-adapter/chartInstanceBridge.js";
+import { formatDrawingLevelPrice } from "../drawingPositionPresentation.js";
 import { drawingDataPointsToCoordinates } from "./coordinateUtils.js";
 import type {
   DrawingAttachedParameter,
@@ -28,15 +30,12 @@ interface FibRenderPoint {
 
 interface FibRenderData {
   points: FibRenderPoint[];
-  logicalAPrice: number;
-  logicalBPrice: number;
   color: string;
   lineWidth: number;
   selected: boolean;
   isPreview: boolean;
   hovered: boolean;
-  levels: FibonacciLevel[];
-  inverted: boolean;
+  levels: Array<{ color: string; y: number; labelText: string }>;
   hidden: boolean;
 }
 
@@ -75,7 +74,7 @@ class FibRenderer implements PrimitivePaneRenderer {
       const ctx = scope.context;
       const ratio = scope.horizontalPixelRatio;
       const vRatio = scope.verticalPixelRatio;
-      const { points, color, lineWidth, selected, isPreview, hovered, levels, inverted } = data;
+      const { points, color, lineWidth, selected, isPreview, hovered, levels } = data;
 
       const [a, b] = points;
       if (!a || !b || a.x == null || a.y == null || b.x == null || b.y == null) return;
@@ -87,18 +86,6 @@ class FibRenderer implements PrimitivePaneRenderer {
 
       const minX = Math.min(ax, bx);
       const maxX = Math.max(ax, bx);
-
-      // When inverted, A=level1, B=level0; otherwise A=level0, B=level1
-      const startY = inverted ? by : ay;
-      const endY = inverted ? ay : by;
-      const priceDiff = endY - startY;
-
-      const startPrice = inverted ? data.logicalBPrice : data.logicalAPrice;
-      const endPrice = inverted ? data.logicalAPrice : data.logicalBPrice;
-      const logicalPriceDiff = endPrice - startPrice;
-
-      // Use only enabled levels
-      const activeLevels = (levels || DEFAULT_FIB_LEVELS).filter((l) => l.enabled);
 
       ctx.save();
 
@@ -124,11 +111,7 @@ class FibRenderer implements PrimitivePaneRenderer {
       ctx.setLineDash([]);
 
       // Sort levels by Y for drawing backgrounds
-      const levelData = activeLevels.map((lvl) => {
-        const y = startY + priceDiff * lvl.level;
-        const logicalPrice = startPrice + logicalPriceDiff * lvl.level;
-        return { ...lvl, y, logicalPrice };
-      }).sort((a, b) => a.y - b.y);
+      const levelData = levels.map(level => ({ ...level, y: level.y * vRatio }));
 
       // Draw backgrounds between adjacent levels
       ctx.globalAlpha = 0.1;
@@ -156,8 +139,7 @@ class FibRenderer implements PrimitivePaneRenderer {
         ctx.lineTo(maxX, l.y);
         ctx.stroke();
 
-        const text = `${l.level} (${l.logicalPrice.toFixed(2)})`;
-        ctx.fillText(text, minX + 4 * ratio, l.y - 2 * vRatio);
+        ctx.fillText(l.labelText, minX + 4 * ratio, l.y - 2 * vRatio);
       }
 
       ctx.globalAlpha = 1;
@@ -267,15 +249,12 @@ class FibPaneView implements PrimitivePaneView {
     if (source._hidden) {
       this._renderer.update({
         points: [],
-        logicalAPrice: 0,
-        logicalBPrice: 0,
         color: source._color,
         lineWidth: source._lineWidth,
         selected: source._selected,
         isPreview: source._isPreview,
         hovered: source._hovered,
-        levels: source._levels,
-        inverted: source._inverted,
+        levels: [],
         hidden: true,
       });
       return;
@@ -297,17 +276,18 @@ class FibPaneView implements PrimitivePaneView {
       points.push({ x, y });
     }
 
+    const formatter = series.priceFormatter();
+    const levels = source.projectLevels(series).map(({ level, price, y, color }) => ({
+      y, color, labelText: `${level} (${formatDrawingLevelPrice(price, formatter.format(price))})`,
+    }));
     this._renderer.update({
       points,
-      logicalAPrice: source._dataPoints[0]?.price ?? 0,
-      logicalBPrice: source._dataPoints[1]?.price ?? 0,
       color: source._color,
       lineWidth: source._lineWidth,
       selected: source._selected,
       isPreview: source._isPreview,
       hovered: source._hovered,
-      levels: source._levels,
-      inverted: source._inverted,
+      levels: levels.sort((left, right) => left.y - right.y),
       hidden: source._hidden,
     });
   }
@@ -447,6 +427,21 @@ export class FibonacciDrawingPrimitive {
     this._requestUpdate?.();
   }
 
+  projectLevels(series: NonNullable<DrawingAttachedParameter["series"]>): Array<{ level: number; color: string; y: number; price: number }> {
+    const [first, second] = this._dataPoints;
+    if (!first || !second) return [];
+    const start = this._inverted ? second.price : first.price;
+    const end = this._inverted ? first.price : second.price;
+    const logarithmic = isLogarithmicDrawingPriceScale(series);
+    return this._levels.flatMap(level => {
+      if (!level.enabled) return [];
+      const price = start + (end - start) * level.level;
+      if (!Number.isFinite(price) || (logarithmic && price <= 0)) return [];
+      const y = series.priceToCoordinate(price);
+      return y === null ? [] : [{ level: level.level, color: level.color, y, price }];
+    });
+  }
+
   hitTestGeometry(x: number, y: number): DrawingHit | null {
     if (this._hidden) return null;
     if (!this._series || !this._chart) return null;
@@ -493,13 +488,8 @@ export class FibonacciDrawingPrimitive {
     const minX = Math.min(sa.x, sb.x);
     const maxX = Math.max(sa.x, sb.x);
     if (x >= minX - LINE_HIT_RADIUS && x <= maxX + LINE_HIT_RADIUS) {
-      const startY = this._inverted ? sb.y : sa.y;
-      const endY = this._inverted ? sa.y : sb.y;
-      const priceDiff = endY - startY;
-      const activeLevels = this._levels.filter((l) => l.enabled);
-      for (const lvl of activeLevels) {
-        const ly = startY + priceDiff * lvl.level;
-        if (Math.abs(y - ly) <= LINE_HIT_RADIUS) {
+      for (const level of this.projectLevels(series)) {
+        if (Math.abs(y - level.y) <= LINE_HIT_RADIUS) {
           return { pointIndex: -1 };
         }
       }

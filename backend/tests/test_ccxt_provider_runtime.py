@@ -618,6 +618,20 @@ def test_sparse_liquidation_session_does_not_fail_when_market_is_quiet() -> None
     asyncio.run(run())
 
 
+def test_funding_session_waits_longer_than_a_price_session() -> None:
+    def timeout(stream_type: StreamType, configured: float) -> float:
+        return CcxtProviderSession(
+            config=IngestionConfig(ws_stale_timeout=configured),
+            descriptor=StreamDescriptor("BTC-USDT-SWAP", stream_type, exchange="okx", market_type="futures"),
+            profile=_FakeProfile(),
+            pool=CcxtRuntimePool(),
+        )._stale_timeout()
+
+    assert timeout(StreamType.MARK_PRICE, 30.0) == 30.0
+    assert timeout(StreamType.FUNDING_RATE, 30.0) == 120.0
+    assert timeout(StreamType.FUNDING_RATE, 300.0) == 300.0
+
+
 def test_provider_session_reports_unhealthy_then_recovers_after_watch_failures() -> (
     None
 ):

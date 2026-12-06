@@ -19,6 +19,7 @@ _DAY_MS = 86_400_000
 _NEW_YORK = ZoneInfo("America/New_York")
 _SCHEDULE_START = date(2000, 1, 1)
 _SCHEDULE_END = date(2045, 12, 31)
+_INTRADAY_START_MS = int(datetime.combine(_SCHEDULE_START, time.min, _NEW_YORK).timestamp() * 1000)
 _REGULAR_US_SESSION = ((time(9, 30), time(16, 0)),)
 
 
@@ -31,6 +32,18 @@ class TwelveDataProviderDateCalendar(SessionCalendar):
         if is_monthly_interval(interval):
             return self._calendar_grid.expected_opens(start_ms, end_ms, interval)
         return super().expected_opens(start_ms, end_ms, interval)
+
+    # Other than monthly, opens are the plain session grid, so one boundary is
+    # found without emitting every open of a ten-year neighbour search.
+    def first_expected_open(self, start_ms: int, end_ms: int, interval: str) -> int | None:
+        if is_monthly_interval(interval):
+            return self._calendar_grid.first_expected_open(start_ms, end_ms, interval)
+        return self._first_grid_open(start_ms, end_ms, interval)
+
+    def last_expected_open(self, start_ms: int, end_ms: int, interval: str) -> int | None:
+        if is_monthly_interval(interval):
+            return self._calendar_grid.last_expected_open(start_ms, end_ms, interval)
+        return self._last_grid_open(start_ms, end_ms, interval)
 
 
 class TwelveDataUsEquityCalendar(SessionCalendar):
@@ -85,6 +98,9 @@ class TwelveDataUsEquityCalendar(SessionCalendar):
             return self._provider_dates.last_expected_open(start_ms, end_ms, interval)
         _require_intraday_schedule(start_ms, end_ms)
         return self._last_grid_open(start_ms, end_ms, interval)
+
+    def schedule_start_ms(self, interval: str) -> int:
+        return 0 if self._uses_provider_dates(interval) else _INTRADAY_START_MS
 
     def bucket_end_ms(self, open_ms: int, interval: str) -> int:
         if self._uses_provider_dates(interval):
@@ -183,15 +199,7 @@ def _clip_intraday_range(start_ms: int, end_ms: int) -> tuple[int, int] | None:
     clipped_start = int(start_ms)
     clipped_end = int(end_ms)
     if start_date < _SCHEDULE_START:
-        clipped_start = int(
-            datetime(
-                _SCHEDULE_START.year,
-                _SCHEDULE_START.month,
-                _SCHEDULE_START.day,
-                tzinfo=_NEW_YORK,
-            ).astimezone(timezone.utc).timestamp()
-            * 1000
-        )
+        clipped_start = _INTRADAY_START_MS
     if end_date > _SCHEDULE_END:
         clipped_end = int(
             datetime(

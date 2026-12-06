@@ -203,6 +203,65 @@ class TrainingMarketRepository:
             )
         return [portfolio_ops.market_track_from_row(row) for row in rows]
 
+    async def leverage_cap_change_inputs(self, run_id: str) -> dict[str, object]:
+        """Resting opening orders, the active cap and the active track rules.
+
+        A cap change compares the leverage these orders reserved at with the
+        leverage they would be booked at. Nothing is valued, so a run whose
+        stored cap cannot be valued can still change it.
+        """
+
+        def read(connection: sqlite3.Connection) -> dict[str, object]:
+            cap = connection.execute(
+                """
+                SELECT max_leverage FROM replay_training_leverage_policy
+                WHERE run_id = ?
+                ORDER BY effective_virtual_time_ms DESC,
+                         source_sequence DESC, revision DESC LIMIT 1
+                """,
+                (run_id,),
+            ).fetchone()
+            orders = [
+                {"order_id": str(row["order_id"]), "track_id": str(row["track_id"]), "status": str(row["status"])}
+                for row in connection.execute(
+                    """
+                    SELECT order_id, track_id, json_extract(order_json, '$.status') AS status
+                    FROM replay_training_contract_order
+                    WHERE run_id = ?
+                      AND json_extract(order_json, '$.status')
+                          IN ('OPEN', 'PARTIALLY_FILLED')
+                      AND json_extract(order_json, '$.reduce_only') IS NOT 1
+                    ORDER BY track_id, order_id
+                    """,
+                    (run_id,),
+                ).fetchall()
+            ]
+            rules = [
+                {"track_id": str(row["track_id"]), "rule": json.loads(str(row["rule_json"]))}
+                for row in connection.execute(
+                    """
+                    SELECT rule.track_id, rule.rule_json
+                    FROM replay_training_instrument_rule AS rule
+                    JOIN (
+                        SELECT track_id, MAX(revision) AS revision
+                        FROM replay_training_instrument_rule
+                        WHERE run_id = ? GROUP BY track_id
+                    ) AS latest
+                      ON latest.track_id = rule.track_id
+                     AND latest.revision = rule.revision
+                    WHERE rule.run_id = ? ORDER BY rule.track_id
+                    """,
+                    (run_id, run_id),
+                ).fetchall()
+            ]
+            return {
+                "leverage_cap": None if cap is None else str(cap["max_leverage"]),
+                "orders": orders,
+                "instrument_rules": rules,
+            }
+
+        return await self.base_store.run_extension_read(read)
+
     async def get_market_track(
         self,
         run_id: str,
@@ -495,6 +554,7 @@ class TrainingMarketRepository:
             account = connection.execute(
                 """
                 SELECT account.*, run.settlement_asset, run.integrity_mode,
+                       run.position_mode,
                        run.adapter_session_id, run.time_disclosure_policy,
                        run.active_rule_revision,
                        COALESCE(integrity.revealed, 0) AS revealed,
@@ -612,10 +672,10 @@ class TrainingMarketRepository:
                 old_policy = connection.execute(
                     """
                     SELECT * FROM replay_training_fee_policy
-                    WHERE run_id = ?
+                    WHERE run_id = ? AND effective_virtual_time_ms <= ?
                     ORDER BY effective_virtual_time_ms DESC, revision DESC LIMIT 1
                     """,
-                    (run_id,),
+                    (run_id, virtual_time_ms),
                 ).fetchone()
                 if old_policy is None:
                     raise TypeError("active fee policy is missing")
@@ -643,6 +703,23 @@ class TrainingMarketRepository:
                     "taker_fee_bps": str(payload["taker_fee_bps"]),
                     "fidelity": CONFIGURED_FEE_FIDELITY,
                 }
+                if account["position_mode"] == "HEDGE":
+                    # Fee changes saved before 1.1 have no extension of their own.
+                    hedge_terms = connection.execute(
+                        """
+                        SELECT extension.account_tier, extension.liquidation_fee_bps
+                        FROM replay_training_fee_policy_extension AS extension
+                        JOIN replay_training_fee_policy AS policy USING (run_id, revision)
+                        WHERE run_id = ? AND policy.effective_virtual_time_ms <= ?
+                        ORDER BY policy.effective_virtual_time_ms DESC, revision DESC LIMIT 1
+                        """,
+                        (run_id, virtual_time_ms),
+                    ).fetchone()
+                    policy.update(
+                        policy_version="RUN_CONFIGURED_FEE_V1",
+                        account_tier=hedge_terms["account_tier"],
+                        liquidation_fee_bps=hedge_terms["liquidation_fee_bps"],
+                    )
                 policy_hash = canonical_sha256(policy)
                 connection.execute(
                     """
@@ -664,6 +741,32 @@ class TrainingMarketRepository:
                         now_ms,
                     ),
                 )
+                if account["position_mode"] == "HEDGE":
+                    extension = {
+                        "schema_version": "replay.training.fee-policy-extension.v1",
+                        "run_id": run_id,
+                        "revision": revision,
+                        "policy_version": policy["policy_version"],
+                        "account_tier": policy["account_tier"],
+                        "liquidation_fee_bps": policy["liquidation_fee_bps"],
+                        "source_kind": "CONFIGURED",
+                        "source_id": command_id,
+                        "source_event_sequence": 0,
+                    }
+                    connection.execute(
+                        """
+                        INSERT INTO replay_training_fee_policy_extension(
+                            run_id, revision, policy_version, account_tier,
+                            liquidation_fee_bps, source_kind, source_id,
+                            source_event_sequence, component_hash, created_at_ms
+                        ) VALUES (?, ?, ?, ?, ?, 'CONFIGURED', ?, 0, ?, ?)
+                        """,
+                        (
+                            run_id, revision, policy["policy_version"], policy["account_tier"],
+                            policy["liquidation_fee_bps"], command_id,
+                            canonical_sha256(extension), now_ms,
+                        ),
+                    )
                 new_value = {
                     "maker_fee_bps": str(payload["maker_fee_bps"]),
                     "taker_fee_bps": str(payload["taker_fee_bps"]),

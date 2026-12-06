@@ -19,6 +19,12 @@ test("right drawers share resize handles and do not close from backdrop clicks",
   }
 });
 
+test("the open script editor is not closed by Escape or a backdrop click", () => {
+  const source = fs.readFileSync(path.join(srcRoot, "features/indicators/IndicatorPanel.tsx"), "utf8");
+  assert.match(source, /closeOnEscape=\{!editing\}/);
+  assert.match(source, /event\.target === event\.currentTarget && !isResizing && !editing\) onClose\(\)/);
+});
+
 test("workspace Escape handling only cancels an active rename", () => {
   const source = fs.readFileSync(
     path.join(srcRoot, "features/chart-workspace/WorkspacePanel.tsx"),

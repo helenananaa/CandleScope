@@ -96,3 +96,25 @@ test("bgcolor visible slicing preserves ordinal ordering", () => {
     typeof region.time === "object" && "order" in region.time ? region.time.order : null
   )), [2, 3, 4, 5]);
 });
+
+test("merged Pine markers keep finite absolute prices and unchanged relative positions", () => {
+  const markers = flattenIndicatorMarkers([
+    { data: [
+      { time: 30, position: "atPrice", value: 12.5, shape: "triangleup", text: "absolute" },
+      { time: 20, position: "atPrice", value: Number.NaN },
+    ] },
+    { data: [
+      { time: 10, position: "below", value: 99 },
+      { time: 30, position: "inBar" },
+      { time: 40, position: "atPrice", value: 0 },
+    ] },
+  ]);
+  assert.deepEqual(markers.map(({ time, position, price }) => [time, position, price]), [
+    [10, "belowBar", undefined],
+    [30, "atPriceMiddle", 12.5],
+    [30, "inBar", undefined],
+    [40, "atPriceMiddle", 0],
+  ]);
+  assert.equal(markers[1]?.shape, "arrowUp");
+  assert.equal(markers[1]?.text, "absolute");
+});

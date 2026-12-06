@@ -15,11 +15,13 @@ from fastapi import FastAPI
 from app.api.v1.data_preparation import router
 from app.data_engine.history.expected_bars import calendar_by_id
 from app.data_preparation.bar_adapter import BarPreparationAdapter
+from app.data_preparation.models import PreparationError, PreparationRequest, Requirement, split_requirement
 from app.data_preparation.replay_context import ReplayHistoryContext
 from app.data_preparation.repository import PreparationRepository
 from app.data_preparation.service import PreparationService
 from app.exchanges.plugins.twelvedata.adapter import EXCHANGE_DATE_CALENDAR_ID
 from app.exchanges.plugins.twelvedata.plugin import _register_calendars
+from app.local_data.service import LocalDatasetService
 from app.replay.bars.builder import ReplayDisplayBar
 from app.replay.constants import CommandType
 from app.replay.history_archive import ReplayHistoryRepository
@@ -40,6 +42,8 @@ DAY = 24 * HOUR
 TUE_OPEN = 1_795_530_600_000  # 2026-11-24 14:30 UTC
 WED_OPEN = TUE_OPEN + 86_400_000
 TUE_LAST = TUE_OPEN + 389 * MINUTE  # 20:59 UTC
+FRI_CLOSE = TUE_OPEN + 3 * DAY + 210 * MINUTE  # 2026-11-27 18:00 UTC
+MON_OPEN = TUE_OPEN + 6 * DAY
 STOCK = {"provider_id": "twelvedata", "venue": "xngs", "asset_class": "stock", "series_variant": "ohlcv",
          "price_adjustment": "raw", "session_variant": "regular", "volume_semantics": "shares"}
 
@@ -83,6 +87,56 @@ def _replay(tmp_path):
         replay_history_archive_dir=archive, controller_ttl_seconds=10),
         store=ReplaySQLiteStore(tmp_path / "replay.db"), repository=ReplayHistoryRepository(archive),
         native_intervals=lambda _: ("1m",))
+
+
+@async_test
+@pytest.mark.parametrize(("consumer", "start", "end", "counts"), [
+    ("REPLAY", FRI_CLOSE - 90 * MINUTE, MON_OPEN + 30 * MINUTE, [90, 0, 0, 30]),
+    ("REPLAY", WED_OPEN + 330 * MINUTE, TUE_OPEN + 3 * DAY + 60 * MINUTE, [60, 0, 60]),
+    ("REPLAY", FRI_CLOSE - 120 * MINUTE, MON_OPEN - 15 * HOUR, [120, 0, 0]),
+    ("REPLAY", FRI_CLOSE + 6 * HOUR, MON_OPEN - 15 * HOUR, [0, 0]),
+    ("STRATEGY", FRI_CLOSE - 90 * MINUTE, MON_OPEN + 30 * MINUTE, [90, 0, 0, 30]),
+    ("STRATEGY", FRI_CLOSE + 6 * HOUR, MON_OPEN - 15 * HOUR, [0, 0]),
+], ids=["weekend", "holiday", "trailing-weekend", "closed-replay", "strategy-weekend", "closed-strategy"])
+async def test_publication_handles_closed_stock_days(tmp_path, xnys, consumer, start, end, counts):
+    requirement = Requirement(exchange="twelvedata", market_type="stock", symbol="AAPL:NASDAQ",
+                              identity=STOCK, start_ms=start, end_ms=end)
+    request = PreparationRequest(idempotency_key="stock-closures", consumer=consumer, requirements=[requirement])
+    replay = _replay(tmp_path)
+    local = LocalDatasetService(tmp_path / "datasets")
+    adapter = BarPreparationAdapter(tmp_path / "chunks", coordinator=None, replay_service=replay, local_data=local,
+        query=lambda *args, **kw: [_row(t) for t in xnys.expected_opens(kw["start_ms"], kw["end_ms"], "1m")],
+        calendar_for=lambda *args, **kw: xnys)
+    chunks = []
+    for i, fragment in enumerate(split_requirement(requirement)):
+        key = f"fragment-{i}"
+        receipt, _ = await adapter.acquire(fragment, key)
+        chunks.append({"key": key, "requirement": fragment.model_dump(), "receipt": receipt})
+    assert [chunk["receipt"]["rows"] for chunk in chunks] == counts
+    if not any(counts):
+        with pytest.raises(PreparationError, match="no trading") as error:
+            await adapter.publish(request, chunks, "stock-closures")
+        assert error.value.code == "NO_TRADING_IN_RANGE"
+        assert not error.value.retryable
+        return
+
+    result = await adapter.publish(request, chunks, "stock-closures")
+    item = result["inputs"][0]
+    if consumer == "REPLAY":
+        from app.replay.history_archive import ReplayHistoryArchiveWriter
+
+        writer = ReplayHistoryArchiveWriter(tmp_path / "archive")
+        manifest = writer.current_manifest(_apple(), "1m")
+        assert manifest.catalog_epoch == item["source_revision"]
+        assert [obj.row_count for obj in manifest.objects] == [count for count in counts if count]
+        rows = replay._repository.query_bars_at_revision(item["source_revision"], "AAPL:NASDAQ", "1m",
+            start_ms=start, end_ms=end - 1, exchange="twelvedata", market_type="stock")
+        opens = [row["open_time"] for row in rows]
+    else:
+        _, rows = local.load_canonical_bars(item["dataset_id"], data_epoch=item["data_epoch"], max_rows=120)
+        opens = [row["open_time_ms"] for row in rows]
+    assert len(rows) == 120
+    assert opens == list(xnys.expected_opens(start, end - 1, "1m"))
 
 
 @asynccontextmanager

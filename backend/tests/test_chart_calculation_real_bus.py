@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from app.api.v1 import chart_calculation_stream
+from app.api.v1 import chart_calculation_stream, stream_indicators
 from app.data_engine.data_manager import DataManager
 from app.data_engine.data_manager.models import BarData
 from app.data_engine.bar_aggregator import BarEvent, BarEventType, BarFinality, BarState
@@ -61,6 +61,69 @@ def real_bus_wire(monkeypatch, request):
 def test_real_bus_delivers_forming_updates_deletions_and_corrections(real_bus_wire, caplog):
     transport.test_http_reads_and_ws_share_one_real_calculation_and_correction_generation(real_bus_wire)
     assert not [record for record in caplog.records if record.levelno >= 40]
+
+
+@pytest.mark.parametrize('delivery', ['bar', 'correction', 'both'])
+@pytest.mark.parametrize('calculation', [False, True])
+def test_real_bus_recovery_disposes_before_sending_one_notice(real_bus_wire, monkeypatch, delivery, calculation):
+    wire = real_bus_wire
+    bus = wire.source.event_bus
+    notices = []
+    expected = 'INDICATOR_CALCULATION_SOURCE_CHANGED' if calculation else 'resync_required'
+    enqueue = stream_indicators._queue_indicator_message
+    enqueue_critical = stream_indicators._queue_indicator_critical_message
+
+    def record(queue, message):
+        if message.get('type') == 'resync_required':
+            notices.append((message['type'], bus.snapshot()['callback_subscriptions'], len(wire.source.leases)))
+        enqueue(queue, message)
+
+    async def record_critical(queue, message):
+        if message.get('code') == expected:
+            notices.append((message['code'], bus.snapshot()['callback_subscriptions'], len(wire.source.leases)))
+        await enqueue_critical(queue, message)
+
+    monkeypatch.setattr(stream_indicators, '_queue_indicator_message', record)
+    monkeypatch.setattr(stream_indicators, '_queue_indicator_critical_message', record_critical)
+    if calculation:
+        initial = wire.client.post('/indicators/calculations', json=transport.open_request()).json()
+        assert initial['ok'], wire.host.diagnostics(include_stderr=True)['runtimes'][0]['stderrTail']
+    else:
+        message = transport.open_request(historyLimit=501)
+        for key in ('schemaVersion', 'start', 'end'):
+            del message[key]
+        message['action'] = 'subscribe'
+
+    async def lose_delivery():
+        events = set()
+        if delivery in {'bar', 'both'}:
+            events.add(transport.DataEventType.BAR_CLOSED)
+        if delivery in {'correction', 'both'}:
+            events.add(transport.DataEventType.BAR_AMENDED)
+        subscriptions = list(bus._callback_subs.values())
+        assert len(subscriptions) == 2
+        bus.require_recovery(transport.SeriesKey('BTCUSDT', '1m'), 'test_delivery_gap', event_types=events)
+        tasks = [sub.recovery_task for sub in subscriptions if sub.recovery_task is not None]
+        return await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 3)
+
+    with wire.client.websocket_connect('/ws') as ws:
+        if calculation:
+            transport.subscribe(ws, transport.ref(initial))
+        else:
+            ws.send_json(message)
+        assert transport.receive(ws, 'indicator.subscribed')['ok']
+        if calculation:
+            transport.receive(ws, 'indicator.snapshot')
+        results = wire.client.portal.call(lose_delivery)
+        assert notices == [(expected, 0, 0)]
+        if delivery != 'both':
+            assert results == [None]
+        else:
+            assert len(results) == 2 and results.count(None) >= 1
+        if calculation:
+            assert transport.receive(ws, 'error')['code'] == expected
+        else:
+            assert ws.receive() == {'type': 'websocket.close', 'code': 1013, 'reason': 'CONSUMER_RESYNC_REQUIRED'}
 
 
 @pytest.mark.parametrize('boundary_gap', [False, 'repair', 'close'])

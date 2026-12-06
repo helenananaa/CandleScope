@@ -19,12 +19,12 @@ from app.backtest.continuous_creation_journal import ContinuousCreationJournal
 from app.backtest.errors import BacktestError
 from app.core import config
 from app.data_engine.data_manager import DataManager
-from app.data_engine.data_manager.models import DataEvent, DataEventType
+from app.data_engine.data_manager.models import DataEvent, DataEventType, SeriesKey
 from app.data_engine.storage import klines_repo
 from tests.test_continuous_provider import spec
 from tests.test_kline_revision_contract import storage as storage
 from tests.test_query_cache_fencing import START, STEP, SOURCE, KEY, _row
-from tests.test_continuous_strategy_runtime import leases, wait_row
+from tests.test_continuous_strategy_runtime import leases, unplannable, wait_row
 
 
 def market(storage,monkeypatch,count=25):
@@ -413,6 +413,43 @@ def test_failed_cleanup_retains_profile_store_and_capacity_until_retry(storage,t
             assert not active and owner.resources_closed and owner.store.closed
             assert owner.executor.snapshot()["active"]==0
         finally:broken[0]=False;await owner.close();await manager.event_bus.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("end",["keep","cancel"])
+def test_failed_preparation_on_a_market_without_bar_boundaries_frees_its_slot(storage,tmp_path,monkeypatch,end):
+    """Nothing was acquired there, so the next forward run may start."""
+    real_release=DataManager.release_stream
+    manager,active,_=market(storage,monkeypatch)
+    real_ensure=manager.ensure_stream
+    fake_ensure,fake_release=manager.bars.ensure_stream,manager.release_stream
+    unplannable(monkeypatch,manager,"NOBASISUSDT")
+    # The broken market takes the Manager's own path; only the other feed is replaced.
+    async def ensure(symbol,*args,**kwargs):
+        if symbol=="NOBASISUSDT":return await real_ensure(symbol,*args,**kwargs)
+        return await fake_ensure(symbol,*args,**kwargs)
+    async def release(symbol,*args,**kwargs):
+        if symbol=="NOBASISUSDT":return await real_release(manager,symbol,*args,**kwargs)
+        return await fake_release(symbol,*args,**kwargs)
+    monkeypatch.setattr(manager.bars,"ensure_stream",ensure)
+    monkeypatch.setattr(manager,"release_stream",release)
+    async def scenario():
+        owner=await open_owner(tmp_path,manager,[START+20*STEP])
+        try:
+            await owner.create("broken",provider=spec(),execution={"account_model":"SPOT_CASH_V1"},
+                series=SeriesKey("NOBASISUSDT","1m"),mode="HISTORY_LIVE",from_ms=START)
+            job=owner.jobs.get("broken")
+            failed=await creation_phase(owner,"FAILED","broken")
+            assert "boundaries" in failed["error"]["message"]
+            if job is not None:await asyncio.wait_for(asyncio.wait({job.task}),10)
+            assert not owner.jobs and not manager._stream_leases
+            if end=="cancel":
+                assert (await owner.control("broken","cancel",revision=failed["revision"]))["phase"]=="CANCELLED"
+            accepted=await submit(owner)
+            await asyncio.wait_for(owner.wait_initial("request"),10)
+            await wait_row(owner.store,accepted["run_id"],lambda row:row["phase"]=="LIVE")
+        finally:await owner.close();await manager.event_bus.close()
+        assert owner.resources_closed and not active
     asyncio.run(scenario())
 
 

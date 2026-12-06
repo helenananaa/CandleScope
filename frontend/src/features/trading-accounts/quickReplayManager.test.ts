@@ -3,7 +3,7 @@ import test from "node:test";
 import { epochSeconds } from "../../test/testHelpers.js";
 import { MarketDataManager } from "../market-data/manager/marketDataManager.js";
 import type { KlineApi, KlineFetchResult, KlineStreamController, KlineStreamOptions } from "../market-data/klineContracts.js";
-import { createManagedReplayHistoryReader, loadReplayBars } from "./quickReplayData.js";
+import { createManagedReplayHistoryReader, loadReplayBars, quickReplayInstrument } from "./quickReplayData.js";
 
 const input = { exchange: "binance", marketType: "spot", symbol: "BTCUSDT", interval: "1m" };
 const row = (time: number, close = 10) => ({ time: epochSeconds(time), open: 10, high: 30, low: 0, close, volume: 1, is_closed: true });
@@ -103,4 +103,34 @@ test("unproven cached coverage cannot suppress repair of the replay range", asyn
   assert.equal(calls, 2);
   assert.equal(repairs[1], "wait");
   assert.equal(replay.bars.length, 2);
+});
+
+test("stock trade identity selects a distinct cache series at coarse and fine intervals", async (t) => {
+  const calls: Array<{ interval: string; identity: unknown }> = [];
+  const { manager } = setup(async (_symbol, interval, _start, _end, _market, _exchange, options) => {
+    calls.push({ interval, identity: options.seriesIdentity });
+    return proof(options.seriesIdentity?.assetClass === "stock" ? 22 : 10);
+  });
+  t.after(() => manager.closeAll());
+  const trade = { exchange: "twelvedata", marketType: "spot", symbol: "AAPL" };
+  const stock = quickReplayInstrument({ ...trade, identity: {
+    provider_id: "twelvedata", venue: "xnas", asset_class: "stock", series_variant: "native",
+    price_adjustment: "split_adjusted", session_variant: "regular", volume_semantics: "shares",
+  } });
+  const reader = createManagedReplayHistoryReader(manager);
+  await loadReplayBars({ ...trade, interval: "1m" }, 60, 120, undefined, reader);
+  for (const interval of ["5m", "1m"]) {
+    const replay = await loadReplayBars({ ...stock, interval }, 60, 120, undefined, reader);
+    assert.equal(replay.bars[0]?.close, 22);
+  }
+  const { exchange: _exchange, marketType: _market, symbol: _symbol, ...identity } = stock;
+  assert.deepEqual(identity, {
+    providerId: "twelvedata", venue: "xnas", assetClass: "stock", seriesVariant: "native",
+    priceAdjustment: "split_adjusted", sessionVariant: "regular", volumeSemantics: "shares",
+  });
+  for (const [index, interval] of ["5m", "1m"].entries()) {
+    assert.deepEqual(calls[index + 1], { interval, identity: { ...stock, interval } });
+  }
+  assert.equal((await loadReplayBars({ ...trade, interval: "1m" }, 60, 120, undefined, reader)).bars[0]?.close, 10);
+  assert.equal(calls.length, 3);
 });

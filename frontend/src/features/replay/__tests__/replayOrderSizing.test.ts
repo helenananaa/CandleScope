@@ -10,6 +10,7 @@ import {
   replayBoundClosingCapacity,
   replayOrderSideCapacity,
   replayQuantityForShare,
+  replayOneWayRunLeverage,
   replayQuantityForStep,
 } from "../replayOrderSizing.js";
 
@@ -226,4 +227,19 @@ test("aligned maximum quantities survive draft and preview quantization", () => 
   assert.equal(replayQuantityForStep("123456789.12345678", "1e-8"), "123456789.12345678");
   assert.equal(replayQuantityForStep(1.009, "0.005"), "1.005");
   assert.equal(replayQuantityForStep(0.000000029, "1e-8"), "0.00000002");
+});
+
+test("ONE_WAY run leverage is the smallest cap that applies, as its exact decimal text", () => {
+  assert.equal(replayOneWayRunLeverage(["3", "2", "5"]), "2");
+  // Missing caps (an older portfolio without leverage_cap, a track without a rule) are skipped.
+  assert.equal(replayOneWayRunLeverage(["3", undefined, null]), "3");
+  assert.equal(replayOneWayRunLeverage([undefined, null]), null);
+  // Exact comparison keeps digits a JavaScript number would drop.
+  assert.equal(replayOneWayRunLeverage(["3", "1.0000000000000001"]), "1.0000000000000001");
+  assert.equal(replayOneWayRunLeverage(["2.50", "2.5"]), "2.50");
+  assert.equal(replayOneWayRunLeverage(["0", "bad", "4"]), "4");
+  // Precision is not limited: a cap with more than 100 fractional digits still wins.
+  const precise = `2.${"0".repeat(100)}1`;
+  assert.equal(replayOneWayRunLeverage(["3", precise]), precise);
+  assert.equal(replayOneWayRunLeverage(["10", "9.99"]), "9.99");
 });

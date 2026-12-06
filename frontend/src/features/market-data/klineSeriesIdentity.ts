@@ -16,6 +16,15 @@ export interface KlineSeriesIdentityInput {
   volumeSemantics?: string;
 }
 
+const SESSION_BASED_MARKETS = new Set(["stock", "etf", "forex", "commodity", "index"]);
+
+export function hasScheduledMarketClosures({ assetClass, marketType }: {
+  assetClass?: string;
+  marketType: string;
+}): boolean {
+  return SESSION_BASED_MARKETS.has(marketType) || (assetClass !== undefined && SESSION_BASED_MARKETS.has(assetClass));
+}
+
 export interface ResolvedKlineSeriesIdentity {
   providerId: string;
   venue: string;

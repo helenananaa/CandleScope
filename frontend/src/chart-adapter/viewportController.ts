@@ -72,6 +72,18 @@ function sharedAxisIndex(timeScale: AdapterTimeScale | null, time: ChartTime): n
   }, null);
 }
 
+export function resolveContentLogicalRange(
+  timeScale: AdapterTimeScale,
+  rows: readonly ChartSeriesInputRow[],
+): ViewportLogicalRange | null {
+  const first = rows[0]?.time;
+  const last = rows.at(-1)?.time;
+  if (first == null || last == null) return null;
+  const from = timeScale.timeToIndex(first);
+  const to = first === last ? from : timeScale.timeToIndex(last);
+  return from === null || to === null ? null : { from, to };
+}
+
 function toLogicalRange(range: ViewportLogicalRange): LogicalRange {
   return {
     from: range.from as Logical,
@@ -254,7 +266,7 @@ export class ViewportController {
     return this.applyIntent(intent.name, intent.priority, intent.apply);
   }
 
-  private contentRange(): ViewportLogicalRange | null {
+  contentRange(): ViewportLogicalRange | null {
     const range = safeCall(() => this.contentLogicalRangeProvider?.() ?? null, null);
     return finiteNumber(range?.from) && finiteNumber(range?.to) && range.from <= range.to
       ? range : null;
@@ -307,14 +319,8 @@ export class ViewportController {
   }
 
   fitSemanticContent(timeScale: AdapterTimeScale): boolean {
-    const contentRangeProvider = this.contentLogicalRangeProvider;
-    const contentRange = contentRangeProvider
-      ? safeCall(() => contentRangeProvider(), null)
-      : null;
-    if (finiteNumber(contentRange?.from)
-      && finiteNumber(contentRange?.to)
-      && contentRange.from <= contentRange.to
-      && typeof timeScale?.setVisibleLogicalRange === "function") {
+    const contentRange = this.contentRange();
+    if (contentRange && typeof timeScale.setVisibleLogicalRange === "function") {
       const configuredRightOffset = safeCall(
         () => Number(timeScale.options?.().rightOffset),
         0,
@@ -501,8 +507,14 @@ export class ViewportController {
     });
   }
 
+  isScrolledAwayFromLatest(): boolean {
+    const last = this.contentRange()?.to;
+    const range = this.getTimeScale()?.getVisibleLogicalRange();
+    return last !== undefined && !!range && range.to < last - 2;
+  }
+
   followLatest(
-    contentLastLogical: number,
+    contentLastLogical?: number,
     {
       position = 0.5,
     }: {
@@ -512,7 +524,7 @@ export class ViewportController {
     return this.applyIntent("followLatest", PRIORITY.restore, (timeScale) => {
       const range = logicalRangeForLatestBarPosition({
         barSpacing: safeCall(() => Number(timeScale.options?.().barSpacing), Number.NaN),
-        contentLastLogical,
+        contentLastLogical: contentLastLogical ?? this.contentRange()?.to,
         position,
         width: safeCall(() => Number(timeScale.width?.()), Number.NaN),
       });

@@ -34,15 +34,17 @@ class ExternalCallJournal:
             _fail("invalid external Host session identity")
         self._start(connection_id, run_id, host_generation, context)
 
-    def start_next(self, connection_id: str, run_id: str, *, context: dict[str, Any]) -> int:
+    def start_next(self, connection_id: str, run_id: str, *, context: dict[str, Any],
+                   retry_after_cursor: int | None = None) -> int:
         """Take the session over with the next Host generation, fencing every earlier owner.
 
         A forward run (B-333c) has no lease generation of its own for a provider: each Host
         start is the session's next owner, and resumes an interrupted session.
         """
-        return self._start(connection_id, run_id, None, context)
+        return self._start(connection_id, run_id, None, context, retry_after_cursor=retry_after_cursor)
 
-    def _start(self, connection_id: str, run_id: str, host_generation: int | None, context: dict[str, Any]) -> int:
+    def _start(self, connection_id: str, run_id: str, host_generation: int | None, context: dict[str, Any],
+               *, retry_after_cursor: int | None = None) -> int:
         if type(run_id) is not str or not 1 <= len(run_id) <= 128:
             _fail("invalid external Host session identity")
         frozen = {"provider": self.manifest.identity(), "context": context}
@@ -63,6 +65,9 @@ class ExternalCallJournal:
                 status = session["status"]
                 if host_generation > session["host_generation"] and status == "INTERRUPTED":
                     status = "ACTIVE"
+                elif status == "FAILED" and retry_after_cursor is not None:
+                    self._discard_failed_call(connection, session, retry_after_cursor)
+                    status = "ACTIVE"
                 connection.execute("UPDATE external_provider_sessions SET host_generation = ?, status = ? WHERE run_id = ?",
                                    (host_generation, status, run_id))
                 return host_generation
@@ -74,6 +79,21 @@ class ExternalCallJournal:
                 (run_id, connection_id, host_generation, text, context_hash),
             )
             return host_generation
+
+    def _discard_failed_call(self, connection: sqlite3.Connection, session: sqlite3.Row, after_cursor: int) -> None:
+        run_id, cursor = session["run_id"], session["last_completed"]
+        call = self._call(connection, run_id, cursor)
+        if (type(after_cursor) is not int or not 0 <= after_cursor < cursor or call is None
+                or "error" not in (self._record(call)["reply"] or {})):
+            _fail("external checkpoint state is unavailable", "RECOVERY_NOT_ALLOWED")
+        # Keep successful replies for checkpoint replay. Neither kind of error commits model state.
+        state_hash = call["state_before_hash"]
+        self._state(connection, run_id, state_hash)
+        connection.execute("DELETE FROM external_provider_calls WHERE run_id = ? AND cursor = ?", (run_id, cursor))
+        self._reserve(connection, -(len(call["payload_json"].encode("utf-8")) + 512
+                                    + len(call["reply_json"].encode("utf-8")) + 128))
+        connection.execute("UPDATE external_provider_sessions SET last_completed = ?, state_hash = ? WHERE run_id = ?",
+                           (cursor - 1, state_hash, run_id))
 
     def enqueue(self, run_id: str, *, host_generation: int, cursor: int, operation: str,
                 payload: dict[str, Any], now_ms: int) -> dict[str, Any]:

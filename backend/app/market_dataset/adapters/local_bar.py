@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from app.data_engine.history.expected_bars import calendar_by_id, follows
-from app.data_engine.interval_policy import parse_interval_spec
+from app.data_engine.interval_policy import IntervalAlignment, parse_interval_spec
 from app.local_data.service import LocalDatasetError, LocalDatasetService
 from app.market_dataset.models import DatasetRef
 from app.market_dataset.adapters.contract_aux import (
@@ -29,14 +29,38 @@ UNMODELED_RULES = {
 
 
 def _suspension_in_range(calendar, interval: str, previous_open_ms: int, open_ms: int,
-                         start_ms: int, end_ms: int) -> dict[str, int] | None:
-    """The sessions missing between two rows, clipped to the run range (ADR-DATA-002 D2f)."""
+                         start_ms: int, end_ms: int, session_buckets: bool = False) -> dict[str, int] | None:
+    """The sessions missing between two rows, clipped to the run range (ADR-DATA-002 D2f).
+
+    Between two weeks or months (D2i), the whole buckets missing between them are reported
+    by their trading days, clipped to the range as for daily bars.
+    """
+    if session_buckets:
+        if calendar.first_expected_open(previous_open_ms + 1, open_ms - 1, interval) is None:
+            return None
+        previous_last_ms = calendar.bucket_end_ms(previous_open_ms, interval) - 1
+        return _suspension_in_range(calendar, "1d", previous_last_ms, open_ms, start_ms, end_ms)
     first = calendar.first_expected_open(max(previous_open_ms + 1, start_ms), min(open_ms - 1, end_ms), interval)
     if first is None:
         return None
     last = calendar.last_expected_open(first, min(open_ms - 1, end_ms), interval)
     return {"first_session_ms": first, "last_session_ms": last,
             "sessions": calendar.count_expected(first, last, interval)}
+
+
+def _sessions_in_range(calendar, open_ms: int, close_ms: int, first_ms: int, last_ms: int,
+                       start_ms: int, end_ms: int) -> bool:
+    """Whether every session a week or month can hold data for is one a daily run of the range takes.
+
+    ADR-DATA-002 D2i: such a bar spans its whole bucket, past its first and last sessions, so
+    overlapping the range is not enough; a session outside it would bring prices from outside the run.
+    """
+    low, high = max(open_ms, first_ms), min(close_ms, last_ms)
+    first = calendar.first_expected_open(low, high, "1d")
+    if first is None:
+        return True
+    last = calendar.last_expected_open(first, high, "1d")
+    return calendar.bucket_end_ms(first, "1d") - 1 >= start_ms and last <= end_ms
 
 
 class LocalBarSnapshotProvider:
@@ -96,19 +120,29 @@ class LocalBarSnapshotProvider:
         previous_open_ms: int | None = None
         previous_row_open_ms: int | None = None
         missing_sessions_are_suspensions = getattr(calendar, "missing_sessions_are_suspensions", False)
+        session_buckets = missing_sessions_are_suspensions and interval.alignment in (
+            IntervalAlignment.WEEKLY_MONDAY, IntervalAlignment.CALENDAR_MONTH)
         suspensions = []
+        if session_buckets:
+            first_ms, last_ms = int(manifest["first_open_ms"]), int(manifest["last_open_ms"])
+
+            def bucket_in_range(open_ms: int, close_ms: int) -> bool:
+                return _sessions_in_range(calendar, open_ms, close_ms, first_ms, last_ms,
+                                          ref.start_time_ms, ref.end_time_ms)
         for row in bars:
             open_ms = int(row["open_time_ms"])
             close_ms = int(row["close_time_ms"])
             if missing_sessions_are_suspensions and previous_row_open_ms is not None:
                 suspension = _suspension_in_range(
                     calendar, interval.canonical, previous_row_open_ms, open_ms,
-                    ref.start_time_ms, ref.end_time_ms,
+                    ref.start_time_ms, ref.end_time_ms, session_buckets,
                 )
                 if suspension is not None:
                     suspensions.append(suspension)
             previous_row_open_ms = open_ms
             if close_ms < ref.start_time_ms or open_ms > ref.end_time_ms:
+                continue
+            if session_buckets and not bucket_in_range(open_ms, close_ms):
                 continue
             sequence += (
                 1

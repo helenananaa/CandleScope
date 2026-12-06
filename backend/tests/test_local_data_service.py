@@ -458,12 +458,14 @@ def test_resolve_event_times_is_revision_scoped_and_gap_aware(tmp_path: Path) ->
     containing = service.resolve_event_times(
         manifest["dataset_id"],
         data_epoch=manifest["data_epoch"],
-        times_ms=[1704067230000, 1704067330000],
+        times_ms=[1704067230000, 1704067330000, 1704067100000, 1704067500000, 1704067439999],
         mode="containing",
     )
     assert containing["results"][0]["bar_open_ms"] == 1704067200000
     assert containing["results"][0]["delta_ms"] == 30000
-    assert containing["results"][1]["matched"] is False
+    # In a gap, before the first candle and after the last: no candle contains the time.
+    assert [item["matched"] for item in containing["results"][1:4]] == [False, False, False]
+    assert containing["results"][4]["bar_open_ms"] == 1704067380000
 
     with pytest.raises(LocalDatasetError) as stale:
         service.resolve_event_times(

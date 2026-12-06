@@ -40,11 +40,7 @@ from .bars.builder import ReplayBarBuilder, assess_bar_builder_capability
 from .bars.trade_builder import TradeReplayBarBuilder
 from .broker.execution import ConservativeBarBroker
 from .broker.models import (
-    AGG_TRADE_TOUCH_OR_TAPE_HEDGE_MODEL_VERSION,
-    AGG_TRADE_TOUCH_OR_TAPE_MODEL_VERSION,
     Account,
-    BAR_TOUCH_OR_TAPE_HEDGE_MODEL_VERSION,
-    BAR_TOUCH_OR_TAPE_MODEL_VERSION,
     BrokerConfig,
     BrokerLimits,
     InstrumentFilters,
@@ -54,6 +50,7 @@ from .broker.models import (
     PositionMode,
     ReplayOrder,
     TOUCH_OR_TAPE_EXECUTION_MODE,
+    TOUCH_OR_TAPE_MODEL_VERSIONS,
     position_state_from_dict,
 )
 from .broker.risk import build_order_capacity, build_order_preview
@@ -1660,6 +1657,9 @@ class ReplayService:
                     position=position_state_from_dict(raw_position),
                     account=Account(**raw_account),  # type: ignore[arg-type]
                     orders=(ReplayOrder.from_dict(item) for item in raw_orders),
+                    one_way_leverage_booked_by_account=(
+                        components.get("model_version") in TOUCH_OR_TAPE_MODEL_VERSIONS
+                    ),
                 )
             except ReplayDomainError:
                 raise
@@ -4311,13 +4311,7 @@ class ReplayService:
         component_state = payload.get("component_state")
         if not isinstance(component_state, Mapping):
             return None
-        model_version = component_state.get("model_version")
-        if model_version in {
-            BAR_TOUCH_OR_TAPE_MODEL_VERSION,
-            AGG_TRADE_TOUCH_OR_TAPE_MODEL_VERSION,
-            BAR_TOUCH_OR_TAPE_HEDGE_MODEL_VERSION,
-            AGG_TRADE_TOUCH_OR_TAPE_HEDGE_MODEL_VERSION,
-        }:
+        if component_state.get("model_version") in TOUCH_OR_TAPE_MODEL_VERSIONS:
             return TOUCH_OR_TAPE_EXECUTION_MODE
         return None
 

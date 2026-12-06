@@ -85,6 +85,29 @@ def packet(client, operation, cursor, *, state=None, observation=None):
     return call
 
 
+def test_example_takes_any_positive_quantity():
+    model = RollingMeanModel()
+    model.prepare({"parameters": {"quantity": "100"}})  # one lot of an A-share
+    assert model.quantity == "100"
+    for quantity in ("0", "-1", "NaN", "Infinity"):
+        with pytest.raises(ValueError, match="quantity must be positive"):
+            model.prepare({"parameters": {"quantity": quantity}})
+
+
+def test_a_model_error_is_shown_in_its_own_terminal_and_not_sent_to_the_host(tmp_path, capsys):
+    class Refusing(RollingMeanModel):
+        def prepare(self, context):
+            raise ValueError("quantity 0 is not allowed")
+
+    parsed = manifest()
+    client = ExternalClient(document(tmp_path, parsed), parsed, Refusing)
+    client._load_document()
+    client._generation = 1
+    reply = client._dispatch(packet(client, "prepare", 1))
+    assert reply == {"error": {"code": "PROVIDER_CRASH_UNRECOVERABLE", "message": "external model lifecycle failed"}}
+    assert "ValueError: quantity 0 is not allowed" in capsys.readouterr().err
+
+
 def test_example_restores_causal_warmup_state_and_never_reads_future_bars(tmp_path):
     parsed = manifest()
     client = ExternalClient(document(tmp_path, parsed), parsed, RollingMeanModel)

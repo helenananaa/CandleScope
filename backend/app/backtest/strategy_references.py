@@ -89,6 +89,11 @@ class StrategyReferences:
         _kind(kind)
         return {"kind": kind, "key": key, "removed": self.repository.delete_strategy_reference(kind, _key(key))}
 
+    def remove_pending_continuous(self, scope: str, request_key: str) -> dict[str, Any]:
+        archive = _key(f"{scope}::{request_key}")
+        removed = self.repository.delete_pending_continuous_reference(_key(scope), archive, request_key)
+        return {"removed": removed}
+
     def import_entries(self, kind: str, body: object, *, now_ms: int | None = None) -> dict[str, Any]:
         """Bring browser-storage entries in once; an entry the backend already holds is kept. Idempotent."""
         capacity, prune = _kind(kind)

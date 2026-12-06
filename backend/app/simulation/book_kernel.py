@@ -165,12 +165,12 @@ class BookAssistedKernel(TradeSimulationKernel):
         for order in open_orders:
             if self.order_policy is not None and not self.order_policy(order, event):
                 continue
-            if remaining <= 0:
-                break
             if order.status not in {"OPEN", "PARTIAL"}:
                 continue
             if order.type in {"STOP", "STOP_LIMIT"} and _print_triggers_stop(order, print_price):
                 order.activated = True
+            if remaining <= 0:
+                continue
             if order.type == "MARKET" or (order.type == "STOP" and order.activated):
                 price = ask if order.side == "BUY" else bid
                 slip = price * self.slippage_bps / Decimal("10000")

@@ -231,6 +231,10 @@ async function boot() {
   trustedIpc.on(DESKTOP_IPC.controlResult, (event, payload) => {
     workflowControl.service?.acceptResult(windowIdForSender(event.sender), payload);
   });
+  trustedIpc.handle(DESKTOP_IPC.controlCaptureGuard, (event, shown) => {
+    workflowControl.captureGuard.report(windowIdForSender(event.sender), shown);
+    return { ok: true };
+  });
   trustedIpc.handle(DESKTOP_IPC.controlFile, (event, operation, input) => {
     if (!workflowControl.service) throw new Error("CONTROL_DISABLED");
     return workflowControl.service.fileCall(windowIdForSender(event.sender), operation, input);

@@ -733,6 +733,7 @@ def bind_hedge_track_public_input(
     ):
         raise TypeError("HEDGE track public start projection is incomplete")
     if verify_account_fee_policy:
+        # A configured account fee does not change the pinned public data.
         account_fee = connection.execute(
             """
             SELECT policy.maker_fee_bps, policy.taker_fee_bps,
@@ -742,7 +743,7 @@ def bind_hedge_track_public_input(
             JOIN replay_training_fee_policy_extension AS extension
               ON extension.run_id = policy.run_id
              AND extension.revision = policy.revision
-            WHERE policy.run_id = ?
+            WHERE policy.run_id = ? AND extension.source_kind = 'PUBLIC'
             ORDER BY policy.effective_virtual_time_ms DESC,
                      policy.revision DESC LIMIT 1
             """,
@@ -2657,7 +2658,10 @@ class HedgeInputArchiveManager:
             JOIN replay_hedge_public_archive archive ON archive.archive_id=binding.public_archive_id
             JOIN replay_training_run run USING(run_id)
             JOIN replay_training_fee_policy fee USING(run_id)
+            JOIN replay_training_fee_policy_extension extension
+              ON extension.run_id=fee.run_id AND extension.revision=fee.revision
             WHERE binding.run_id=? AND binding.status='ACTIVE' AND run.book_mode='OFF'
+              AND extension.source_kind='PUBLIC'
               AND json_extract(archive.metadata_json, '$.source_identity')=?
             ORDER BY fee.revision DESC LIMIT 1""", (run_id, HYBRID_PUBLIC_SOURCE_IDENTITY)
         ).fetchone())

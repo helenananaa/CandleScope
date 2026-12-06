@@ -27,6 +27,7 @@ from app.simulation.kernel import (
     _decision_record,
     _flat_record,
     _fill_action,
+    execution_intent,
     reject_intent,
 )
 from app.simulation.execution_realism import (
@@ -646,7 +647,7 @@ class TradeSimulationKernel:
         *,
         current_sequence: int,
     ) -> None:
-        normalized = [dict(intent) for intent in intents]
+        normalized = [execution_intent(intent) for intent in intents]
         limits = [
             item
             for item in normalized
@@ -826,17 +827,21 @@ class TradeSimulationKernel:
         if self.order_policy is not None:
             for order in open_orders:
                 self.order_policy(order, event)
-        remaining = (
-            qty * self.participation_rate
-            if self.execution_model_revision == EXECUTION_REALISM_V2
-            else qty
-        )
+        realism = self.execution_model_revision == EXECUTION_REALISM_V2
+        remaining = qty * self.participation_rate if realism else qty
         for order in open_orders:
             if self.order_policy is not None and not self.order_policy(order, event):
                 continue
-            if remaining <= 0:
+            if remaining <= 0 and not realism:
                 break
             if order.status not in {"OPEN", "PARTIAL"}:
+                continue
+            # A trigger belongs to the print even when earlier orders took all its capacity.
+            if (realism and (order.type == "STOP" or (order.type == "STOP_LIMIT" and remaining <= 0))
+                    and self._order_tif.get(order.order_id) == "GTC"
+                    and not order.activated and _print_triggers_stop(order, price)):
+                order.activated = True
+            if remaining <= 0:
                 continue
             if order.type == "MARKET":
                 fill_qty = min(order.qty, remaining)
@@ -854,7 +859,7 @@ class TradeSimulationKernel:
                     "PRINT_THROUGH",
                     maker=_print_makes_order_maker(order, event),
                 )
-            elif order.type == "STOP" and _print_triggers_stop(order, price):
+            elif order.type == "STOP" and (order.activated or _print_triggers_stop(order, price)):
                 fill_qty = min(order.qty, remaining)
                 slip = price * self.slippage_bps / Decimal("10000")
                 fill_price = price + slip if order.side == "BUY" else price - slip

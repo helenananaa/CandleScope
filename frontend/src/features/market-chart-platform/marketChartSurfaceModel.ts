@@ -1,3 +1,4 @@
+import { hasScheduledMarketClosures } from "../market-data/klineSeriesIdentity.js";
 import type { RefAttributes } from "react";
 import type { ChartSurfaceHandle } from "../../chart-adapter/useChartSurfaceRuntime.js";
 import type { SingleChartPanesProps } from "../../components/SingleChartPanes.js";
@@ -35,6 +36,7 @@ export function bindMarketChartSurfaceProps(input: {
     interval: source.session.interval,
     datasetKey: source.datasetKey,
     seriesStore: source.marketData.view.seriesStore,
+    sessionBased: chartProps.sessionBased ?? hasScheduledMarketClosures(source.session),
     backendSyntheticSource: backendSyntheticSourceFor(source),
     loading: source.marketData.view.loading,
     dataMeta: source.marketData.view.meta,

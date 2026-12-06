@@ -12,6 +12,7 @@ import {
   EMPTY_STRATEGY_RESEARCH_STATE,
   loadStrategyResearchWorkspace,
   persistStrategyResearchWorkspace,
+  selectedResultInputStale,
   STRATEGY_RESEARCH_WORKSPACE_KEY,
   strategyResearchReducer,
 } from "../strategyResearchState.js";
@@ -206,4 +207,15 @@ test("result replay persists its committed cursor and both immutable hashes", ()
     if (original) Object.defineProperty(globalThis, "window", original);
     else Reflect.deleteProperty(globalThis, "window");
   }
+});
+
+test("changed inputs only make the result on screen stale", () => {
+  const selected = { runId: "run-new", stale: false, staleReason: null };
+  // Switching stock, then running: the old stock's result is still shown until the new run loads.
+  assert.equal(selectedResultInputStale(selected, true, "run-old"), false);
+  assert.equal(selectedResultInputStale(selected, true, null), false);
+  assert.equal(selectedResultInputStale(selected, false, "run-new"), false);
+  assert.equal(selectedResultInputStale(selected, true, "run-new"), true);
+  assert.equal(selectedResultInputStale({ ...selected, stale: true }, true, "run-new"), false);
+  assert.equal(selectedResultInputStale({ runId: null, stale: false, staleReason: null }, true, null), false);
 });

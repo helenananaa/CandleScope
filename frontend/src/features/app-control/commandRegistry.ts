@@ -6,12 +6,15 @@ export interface AppCommand {
   name: string; description: string; inputSchema: Record<string, unknown>; readOnly: boolean;
   interrupt: boolean; available(): boolean; validate(args: unknown): unknown; execute(args: unknown): unknown | Promise<unknown>;
   requiredScope?: string;
+  /** Why the command is unavailable right now, as a stable code; null when nothing blocks it. */
+  unavailableReason?(): string | null;
 }
 export function command<T>(name: string, description: string, input: CommandSchema<T>, execute: (args: T) => unknown | Promise<unknown>,
-  options: { readOnly?: boolean; available?: () => boolean; interrupt?: boolean; requiredScope?: string } = {}): AppCommand {
+  options: { readOnly?: boolean; available?: () => boolean; interrupt?: boolean; requiredScope?: string; unavailableReason?: () => string | null } = {}): AppCommand {
   return { name, description, inputSchema: input.jsonSchema, readOnly: options.readOnly ?? false,
     interrupt: options.interrupt ?? false, ...(options.requiredScope ? { requiredScope: options.requiredScope } : {}),
-    available: () => (!options.requiredScope || (typeof window !== "undefined" && window.candlescopeDesktop?.controlScopes?.includes(options.requiredScope) === true)) && (options.available?.() ?? true), validate: input.parse, execute: (args) => execute(args as T) };
+    ...(options.unavailableReason ? { unavailableReason: options.unavailableReason } : {}),
+    available: () => (!options.requiredScope || (typeof window !== "undefined" && window.candlescopeDesktop?.controlScopes?.includes(options.requiredScope) === true)) && (options.available?.() ?? true) && !options.unavailableReason?.(), validate: input.parse, execute: (args) => execute(args as T) };
 }
 export interface ControlCommandGroup {
   id: string; title: string; commands: readonly AppCommand[];
@@ -52,7 +55,11 @@ export class AppCommandRegistry {
   list() {
     return [...this.groups.values()].map((entry) => ({ id: entry.group.id, title: entry.group.title, context: entry.group.context(),
       contextToken: this.token(entry), commands: [{ name: "inspect", description: "Read the current UI/domain state.", inputSchema: empty.jsonSchema, readOnly: true, available: true },
-        ...entry.group.commands.map((item) => ({ name: item.name, description: item.description, inputSchema: item.inputSchema, readOnly: item.readOnly, requiredScope: item.requiredScope, available: item.available() }))] }));
+        ...entry.group.commands.map((item) => {
+          const reason = item.unavailableReason?.() ?? null;
+          return { name: item.name, description: item.description, inputSchema: item.inputSchema, readOnly: item.readOnly, requiredScope: item.requiredScope, available: item.available(),
+            ...(reason ? { unavailableReason: reason } : {}) };
+        })] }));
   }
   async execute(request: ControlRequest, windowId: string): Promise<ControlResult> {
     const result = await this.executeDomain(request, windowId);
@@ -92,7 +99,7 @@ export class AppCommandRegistry {
       if (!selected) throw new Error("COMMAND_UNAVAILABLE");
       if (query && !selected.readOnly) throw new Error("READ_ONLY_REQUIRED");
       if (!query && selected.readOnly) throw new Error("READ_ONLY_COMMAND");
-      if (!selected.available()) throw new Error("COMMAND_DISABLED");
+      if (!selected.available()) throw new Error(selected.unavailableReason?.() ?? "COMMAND_DISABLED");
       if (!query && this.token(entry) !== (input as ReturnType<typeof executeInput.parse>).expectedContext) throw new Error("CONTEXT_CONFLICT");
       const args = selected.validate(input.args ?? {});
       const readContext = query ? this.token(entry) : null;

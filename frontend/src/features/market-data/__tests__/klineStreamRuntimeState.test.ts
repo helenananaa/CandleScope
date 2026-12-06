@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import type { KlineStreamControlMessage } from "../klineContracts.js";
+import test, { type TestContext } from "node:test";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { epochSeconds, partialMock } from "../../../test/testHelpers.js";
+import { readLatestWindow } from "../readLatestWindow.js";
+import { SeriesWindowStore } from "../window/seriesWindowStore.js";
+import type { SeriesDataFeed } from "../feed/seriesDataFeed.js";
+import { asSeriesKey, type KlineBar, type MarketSeries } from "../marketDataTypes.js";
+import type { AppliedKlineResult, KlineStreamControlMessage, KlineStreamController, KlineStreamOptions } from "../klineContracts.js";
 
 import {
   acknowledgeKlineStreamInterval,
@@ -11,6 +18,9 @@ import {
   reduceKlineStreamControlMessage,
   retainTrackedKlineStreamRejections,
   WS_KLINE_FRESHNESS_MS,
+  useKlineStreamRuntime,
+  type UseKlineStreamRuntimeOptions,
+  type KlineWebSocketStatus,
 } from "../useKlineStreamRuntime.js";
 
 test("stream recovery shares the bounded derived-history policy", () => {
@@ -157,4 +167,140 @@ test("unsubscribed current intervals wait for a new ACK and removed failures can
 test("trade recovery bounds the history pull", () => {
   assert.equal(planKlineRecoveryCountBack("7s", ["1m"], 1500, true), 85);
   assert.equal(planKlineRecoveryCountBack("7s", ["1m"], 50, true), 50);
+});
+
+function streamRoot(t: TestContext) {
+  const document = Object.assign(new EventTarget(), {
+    nodeType: 9, nodeName: "#document", activeElement: null, visibilityState: "visible",
+  });
+  const globals = globalThis as Record<string, unknown>;
+  for (const [key, value] of Object.entries({
+    window: globalThis, document, HTMLIFrameElement: class {}, IS_REACT_ACT_ENVIRONMENT: true,
+  })) {
+    const previous = Object.getOwnPropertyDescriptor(globals, key);
+    globals[key] = value;
+    t.after(() => {
+      if (previous) Object.defineProperty(globals, key, previous);
+      else delete globals[key];
+    });
+  }
+  const container = { nodeType: 1, nodeName: "DIV", tagName: "DIV", namespaceURI: "http://www.w3.org/1999/xhtml",
+    ownerDocument: document, addEventListener() {}, removeEventListener() {} };
+  return { document, root: createRoot(container as unknown as Element) };
+}
+
+test("history-only repair polling settles and follows identity and unmount", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const { root } = streamRoot(t);
+  const noop = () => {};
+  const pending = new Set(["AAPL", "MSFT"]);
+  const requests: string[] = [];
+  const options = partialMock<UseKlineStreamRuntimeOptions>({
+    enabled: false, historyReady: true, webSocketEnabled: false, exchange: "twelvedata", marketType: "spot",
+    intervalRef: { current: "1m" }, trackedIntervals: ["1m"], nativeIntervalValues: ["1m"], setWsStatus: noop,
+    seriesDataFeed: partialMock<SeriesDataFeed>({
+      pendingRepairCount: (series: MarketSeries) => Number(pending.has(series.symbol)),
+      pollPendingRepairs: async (series: MarketSeries) => {
+        requests.push(series.symbol);
+        pending.delete(series.symbol);
+        return 1;
+      },
+    }),
+  });
+  function Host({ symbol }: { symbol: string }) {
+    useKlineStreamRuntime({ ...options, symbol });
+    return null;
+  }
+  const render = (symbol: string) => act(async () => { root.render(createElement(Host, { symbol })); });
+  const tick = () => act(async () => { t.mock.timers.tick(500); });
+  try {
+    await render("AAPL");
+    await tick();
+    await tick();
+    assert.deepEqual(requests, ["AAPL"]);
+    pending.add("AAPL");
+    await render("MSFT");
+    await tick();
+    assert.deepEqual(requests, ["AAPL", "MSFT"]);
+  } finally {
+    await act(async () => { root.unmount(); });
+  }
+  pending.add("MSFT");
+  await tick();
+  assert.deepEqual(requests, ["AAPL", "MSFT"]);
+});
+
+test("resume follows the stream for a 90-day-old window and recovers normally after returning live", async (t) => {
+  const { root, document } = streamRoot(t);
+  const now = Math.floor(Date.now() / 60_000) * 60;
+  const row = (time: number): KlineBar => ({
+    time: epochSeconds(time), open: 1, high: 1, low: 1, close: 1, volume: 1, is_closed: true,
+  });
+  const chart = new SeriesWindowStore({ rightTruncatedFuturePolicy: "reject" });
+  const old = row(now - 90 * 86_400);
+  const previous = row(now - 60);
+  const current = row(now);
+  chart.replace([old], {}, { rightEdgeCurrent: false });
+  const reads: Array<[unknown, unknown]> = [];
+  const proof: AppliedKlineResult = {
+    data: [previous, current], rows: [previous, current], committed: false, stale: false, active: true,
+    history_state: "ready", complete: true, retryable: false,
+    truncated: false, verified_contiguous: true, has_tail_gap: false, all_rows_final: true, missing_ranges: [],
+  };
+  const noop = () => {};
+  let stream: KlineStreamOptions | undefined;
+  let status: KlineWebSocketStatus = "idle";
+  let latestHistoryReads = 0;
+  const socket = partialMock<KlineStreamController>({ close: noop, updateIntervals: noop });
+  const feed = partialMock<SeriesDataFeed>({
+    subscribeBars: (_series, options) => { stream = options; return socket; },
+    getLatest: async () => proof,
+    getRange: async (_series, options) => { reads.push([options?.startSec, options?.endSec]); return proof; },
+    seriesKey: () => asSeriesKey("test"),
+    fenceDisconnectedRequests: () => 0,
+    isCurrent: () => true,
+    applyResult: (_series, result) => { chart.applyRange(result.data); return proof; },
+    getBars: async () => { latestHistoryReads += 1; return proof; },
+    recordRealtimeRows: noop,
+  });
+  const options = partialMock<UseKlineStreamRuntimeOptions>({
+    enabled: true, historyReady: true, webSocketEnabled: true, exchange: "binance", marketType: "spot", symbol: "BTCUSDT",
+    intervalRef: { current: "1m" }, trackedIntervals: ["1m"], nativeIntervalValues: ["1m"],
+    setWsStatus: (next) => { status = typeof next === "function" ? next(status) : next; },
+    seriesDataFeed: feed, getCacheRows: () => chart.snapshot(), isRightTruncated: () => chart.rightTruncated,
+    updateLastPrice: noop, updateRealtimePrice: noop,
+    commitPatchedChartData: (_symbol, _interval, rows) => { chart.applyRange(rows); },
+  });
+  function Host() { useKlineStreamRuntime(options); return null; }
+  const visibility = (visible: boolean) => act(async () => {
+    document.visibilityState = visible ? "visible" : "hidden";
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  try {
+    await act(async () => { root.render(createElement(Host)); });
+    stream!.onControlMessage?.({ type: "subscribed", intervals: ["1m"] }, socket);
+    await visibility(false);
+    await visibility(true);
+    assert.deepEqual(reads, []);
+    stream!.onKline?.({
+      interval: "1m", tick: current,
+      message: { type: "kline", interval: "1m", data: current, event_type: "bar.closed" },
+    }, socket);
+    assert.equal(status, "live");
+    assert.equal(chart.last()?.time, old.time);
+
+    const restored = await readLatestWindow({
+      read: () => feed.getBars({ exchange: "binance", marketType: "spot", symbol: "BTCUSDT", interval: "1m" }),
+      ownsRequest: () => true, signal: new AbortController().signal,
+    });
+    assert.equal(latestHistoryReads, 1);
+    assert.deepEqual(restored?.data, [previous, current]);
+    chart.replace(restored!.data);
+    await visibility(false);
+    await visibility(true);
+    assert.deepEqual(reads, [[previous.time, current.time]]);
+    assert.equal(status, "live");
+  } finally {
+    await act(async () => { root.unmount(); });
+  }
 });

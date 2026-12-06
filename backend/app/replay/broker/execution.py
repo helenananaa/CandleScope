@@ -30,7 +30,9 @@ from .models import (
     AGG_TRADE_TOUCH_OR_TAPE_HEDGE_MODEL_VERSION,
     AGG_TRADE_TOUCH_OR_TAPE_MODEL_VERSION,
     AGG_TRADE_TAPE_MODEL_VERSION,
+    BAR_TOUCH_OR_TAPE_HEDGE_LEGACY_MODEL_VERSION,
     BAR_TOUCH_OR_TAPE_HEDGE_MODEL_VERSION,
+    BAR_TOUCH_OR_TAPE_LEGACY_MODEL_VERSION,
     BAR_TOUCH_OR_TAPE_MODEL_VERSION,
     BROKER_MODEL_VERSION,
     PAPER_LINEAR_EXECUTION_MODE,
@@ -488,6 +490,9 @@ class ConservativeBarBroker:
             position=self._position,
             account=self._account,
             orders=self.orders,
+            one_way_leverage_booked_by_account=(
+                self._execution_mode == TOUCH_OR_TAPE_EXECUTION_MODE
+            ),
         )
 
     def order_capacity(self, request: OrderCapacityRequest) -> Mapping[str, object]:
@@ -541,6 +546,9 @@ class ConservativeBarBroker:
             position=self._position,
             account=self._account,
             open_orders=self.open_orders,
+            one_way_leverage_booked_by_account=(
+                self._execution_mode == TOUCH_OR_TAPE_EXECUTION_MODE
+            ),
         )
         ledger = self._ledger.clone()
         if Decimal(reservation) > 0:
@@ -1916,13 +1924,16 @@ class ConservativeBarBroker:
             )
             orders = (order,)
         elif normalized is CommandType.REPLACE_ORDER:
-            if set(values) != {
+            if set(values) - {"leverage"} != {
                 "order_id",
                 "client_order_id",
                 "quantity",
                 "limit_price",
                 "stop_price",
-            }:
+            } or (
+                "leverage" in values
+                and self.config.position_mode is PositionMode.HEDGE
+            ):
                 raise ReplayDomainError(
                     ReplayErrorCode.ORDER_REJECTED,
                     "replace_order payload is invalid",
@@ -1946,7 +1957,11 @@ class ConservativeBarBroker:
                         else str(values["stop_price"])
                     ),
                     position_side=existing.position_side,
-                    leverage=existing.leverage,
+                    leverage=(
+                        existing.leverage
+                        if values.get("leverage") is None
+                        else str(values["leverage"])
+                    ),
                 )
                 orders = self.replace_order(
                     str(values["order_id"]),
@@ -2567,7 +2582,11 @@ class ConservativeBarBroker:
                 if isinstance(self._bar_builder, TradeReplayBarBuilder)
                 else {
                     BROKER_MODEL_VERSION: PAPER_LINEAR_EXECUTION_MODE,
+                    BAR_TOUCH_OR_TAPE_LEGACY_MODEL_VERSION: TOUCH_OR_TAPE_EXECUTION_MODE,
                     BAR_TOUCH_OR_TAPE_MODEL_VERSION: TOUCH_OR_TAPE_EXECUTION_MODE,
+                    BAR_TOUCH_OR_TAPE_HEDGE_LEGACY_MODEL_VERSION: (
+                        TOUCH_OR_TAPE_EXECUTION_MODE
+                    ),
                     BAR_TOUCH_OR_TAPE_HEDGE_MODEL_VERSION: (
                         TOUCH_OR_TAPE_EXECUTION_MODE
                     ),
@@ -3235,11 +3254,17 @@ class ConservativeBarBroker:
             reason = FillReason.TAKE_PROFIT_TRIGGER
         if not touched:
             return None
-        conservative_reference = (
-            max(open_price, stop)
-            if order.side is OrderSide.BUY
-            else min(open_price, stop)
-        )
+        if reason is FillReason.TAKE_PROFIT_TRIGGER and self._model_version in {
+            BAR_TOUCH_OR_TAPE_MODEL_VERSION,
+            BAR_TOUCH_OR_TAPE_HEDGE_MODEL_VERSION,
+        }:
+            conservative_reference = stop
+        else:
+            conservative_reference = (
+                max(open_price, stop)
+                if order.side is OrderSide.BUY
+                else min(open_price, stop)
+            )
         return (
             adverse_market_price(
                 decimal_to_string(

@@ -624,6 +624,85 @@ class BarPreparationAdapter:
             created = selected
         return {**result, "run": created["run"]}
 
+    @staticmethod
+    def _unarchived_rows(reader, current, identity, rows):
+        if current is None:
+            return rows
+        first, last = rows[0]["open_time"], rows[-1]["open_time"]
+        start, end = first, last
+        # Partial overlaps can only clip the edges of the new object. Verify
+        # the retained rows before committing the slice that relies on them.
+        for item in current.objects:
+            if item.last_open_ms < first:
+                continue
+            if item.first_open_ms > last:
+                break
+            if first <= item.first_open_ms and item.last_open_ms <= last:
+                continue
+            overlap_start = max(first, item.first_open_ms)
+            overlap_end = min(last, item.last_open_ms)
+            archived = reader.query_bars_at_revision(current.catalog_epoch, identity.symbol, current.interval,
+                start_ms=overlap_start, end_ms=overlap_end, exchange=identity.exchange, market_type=identity.market_type)
+            expected = [(row["open_time"], row["close_time"]) for row in rows
+                        if overlap_start <= row["open_time"] <= overlap_end]
+            if (current.identity.series != identity.series
+                    or [(row["open_time"], row["close_time"]) for row in archived] != expected):
+                raise PreparationError("COVERAGE_INCOMPLETE", "Archived preparation coverage is incomplete", retryable=True)
+            if item.first_open_ms < first:
+                start = item.last_open_ms + 1
+            else:
+                end = item.first_open_ms - 1
+        return [row for row in rows if start <= row["open_time"] <= end]
+
+    def _publish_replay_fragment(self, writer, reader, identity, interval, fragment, rows, calendar):
+        from app.replay.history_archive import ReplayHistoryImportBatch, _archive_mutation_lock, _catalog_directory
+        from app.replay.shared_market_index import index_path
+
+        selection = fragment["requirement"]
+        origin = fragment["receipt"]["origin"]
+        if origin == "replay_archive":
+            current = writer.current_manifest(identity, interval)
+            # Acquisition already read these immutable archive rows.
+            archived = self._archive_rows(Requirement.model_validate(selection))
+            if current is None or archived != rows:
+                raise PreparationError("COVERAGE_INCOMPLETE",
+                    "Archived preparation input changed before publication", retryable=True)
+            return current
+
+        # Another job must not change the archive between the cut and the import.
+        with _archive_mutation_lock(writer.root / ".mutation.lock"):
+            current = writer.current_manifest(identity, interval)
+            selected = self._unarchived_rows(reader, current, identity, rows)
+            if not selected:
+                return current
+            key = fragment["key"]
+            source_period = f"{selection['start_ms']}:{selection['end_ms']}"
+            if len(selected) != len(rows) or fragment.get("source_requirement", selection) != selection:
+                # The writer replaces an object that has the same key, so each slice
+                # of one cached chunk needs its own.
+                source_period = f"{selected[0]['open_time']}:{selected[-1]['close_time'] + 1}"
+                key = f"{key}:{source_period}"
+            metadata_bytes = len(canonical(current.to_dict()).encode()) if current is not None else 0
+            with self._publication_space(selected, metadata_bytes=metadata_bytes) as reservation:
+                manifest = writer._import_batches_locked(identity, interval, [ReplayHistoryImportBatch(
+                    rows=selected, source_provider=f"automatic_{origin}_snapshot",
+                    source_object_key=key, source_period=source_period,
+                )], merge_current=True, listing_boundary_source="automatic_host_history_snapshot",
+                    source_bucket_anchor_ms=None, alignment_policy=None,
+                    calendar_id=None if calendar is None else calendar.calendar_id)
+                if self.publication_repository is not None:
+                    paths = []
+                    for item in manifest.objects:
+                        if item.source_object_key == key:
+                            path = writer.root / item.relative_path
+                            paths.extend([(path, "replay_bar"), (index_path(path), "replay_index")])
+                    catalog_dir = _catalog_directory(writer.root, identity, interval)
+                    paths.extend([(catalog_dir / "current.json", "replay_catalog"),
+                        (catalog_dir / (manifest.catalog_epoch.split(":")[-1] + ".json"), "replay_catalog")])
+                    self.publication_repository.register_publications(paths, reservation=reservation)
+                    self.publication_repository.check_physical_budget()
+                return manifest
+
     def _publish(self, request, chunks, job_id):
         result = {"job_id": job_id, "inputs": [], "consumer": request.consumer}
         trade_chunks = [chunk for chunk in chunks if chunk["requirement"]["role"] == "TRADES"]
@@ -651,50 +730,22 @@ class BarPreparationAdapter:
             series_identity = Requirement.model_validate(fragments[0]["requirement"]).series_identity()
             if request.consumer == "REPLAY":
                 from app.replay.catalog import ReplaySeriesIdentity
-                from app.replay.history_archive import (
-                    ReplayHistoryArchiveWriter,
-                    ReplayHistoryImportBatch,
-                )
+                from app.replay.history_archive import ReplayHistoryArchiveWriter, ReplayHistoryRepository
                 writer = ReplayHistoryArchiveWriter(self.replay_service.settings.replay_history_archive_dir)
+                reader = ReplayHistoryRepository(writer.root, discover_current=False)
                 identity = ReplaySeriesIdentity(exchange, market, symbol, series=series_identity)
                 # ADR-DATA-002 D2: the archive records the series' session calendar.
                 calendar = self._calendar(Requirement.model_validate(fragments[0]["requirement"]))
                 # Publish bounded fragments; already completed immutable objects
                 # survive interruption and are deduplicated by the writer.
+                manifest = None
                 for fragment in fragments:
                     rows = self.read(fragment)
-                    current = writer.current_manifest(identity, interval)
-                    if fragment["receipt"]["origin"] == "replay_archive":
-                        # Acquisition already read these immutable archive rows.
-                        # Importing the requested slice again would partially
-                        # overlap the larger object that owns it.
-                        archived = self._archive_rows(Requirement.model_validate(fragment["requirement"]))
-                        if current is None or archived != rows:
-                            raise PreparationError("COVERAGE_INCOMPLETE",
-                                "Archived preparation input changed before publication", retryable=True)
-                        manifest = current
+                    if not rows:
                         continue
-                    metadata_bytes = len(canonical(current.to_dict()).encode()) if current is not None else 0
-                    with self._publication_space(rows, metadata_bytes=metadata_bytes) as reservation:
-                        manifest = writer.import_batches(identity, interval, [ReplayHistoryImportBatch(
-                            rows=rows, source_provider=f"automatic_{fragment['receipt']['origin']}_snapshot",
-                            source_object_key=fragment["key"],
-                            source_period=f"{fragment['requirement']['start_ms']}:{fragment['requirement']['end_ms']}",
-                        )], listing_boundary_source="automatic_host_history_snapshot",
-                            calendar_id=None if calendar is None else calendar.calendar_id)
-                        if self.publication_repository is not None:
-                            from app.replay.shared_market_index import index_path
-                            paths = []
-                            for item in manifest.objects:
-                                if item.source_object_key == fragment["key"]:
-                                    path = writer.root / item.relative_path
-                                    paths.extend([(path, "replay_bar"), (index_path(path), "replay_index")])
-                            from app.replay.history_archive import _catalog_directory
-                            catalog_dir = _catalog_directory(writer.root, identity, interval)
-                            paths.extend([(catalog_dir / "current.json", "replay_catalog"),
-                                (catalog_dir / (manifest.catalog_epoch.split(":")[-1] + ".json"), "replay_catalog")])
-                            self.publication_repository.register_publications(paths, reservation=reservation)
-                            self.publication_repository.check_physical_budget()
+                    manifest = self._publish_replay_fragment(writer, reader, identity, interval, fragment, rows, calendar)
+                if manifest is None:
+                    raise PreparationError("NO_TRADING_IN_RANGE", "Requested range has no trading")
                 result["inputs"].append({"exchange": exchange, "market_type": market, "symbol": symbol,
                                          "interval": interval, "source_revision": manifest.catalog_epoch})
             else:
@@ -702,6 +753,8 @@ class BarPreparationAdapter:
                 if count > STRATEGY_BAR_INPUT_LIMIT:
                     raise PreparationError("STRATEGY_INPUT_LIMIT", f"Strategy BAR input exceeds {STRATEGY_BAR_INPUT_LIMIT} rows")
                 rows_by_time = {row["open_time"]: row for c in fragments for row in self.read(c)}
+                if not rows_by_time:
+                    raise PreparationError("NO_TRADING_IN_RANGE", "Requested range has no trading")
                 rows = [{**rows_by_time[key], "open_time_ms": key,
                          "close_time_ms": rows_by_time[key]["close_time"], "is_closed": True}
                         for key in sorted(rows_by_time)]

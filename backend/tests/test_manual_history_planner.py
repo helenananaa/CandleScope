@@ -1,5 +1,12 @@
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import UTC, datetime
+
+import pytest
+
+from app.data_engine.history import ExchangeHistoryPolicyResolver, HistoryAvailabilityService
+from app.data_engine.history.models import BoundaryReason, BoundaryState
 from app.data_engine.interval_policy import parse_interval_spec
 from app.data_engine.interval_resolution import (
     IntervalPurpose,
@@ -151,6 +158,39 @@ def test_start_after_last_closed_is_rejected() -> None:
     assert PlanErrorCode.START_AFTER_LAST_CLOSED in plan["blocking_reasons"]
 
 
+@pytest.mark.parametrize("listing", ["known", "unknown", "candidate", "too_late"])
+def test_plan_aligns_after_confirmed_listing(listing) -> None:
+    spec = parse_interval_spec("89m")
+    start = spec.floor_ms(START_MS)
+    listed_at = NOW_MS if listing == "too_late" else start + 60_001
+
+    class ListingPolicy(ExchangeHistoryPolicyResolver):
+        def resolve(self, key, **kwargs):
+            assert key.variant == "1m"
+            result = super().resolve(key, **kwargs)
+            if listing != "candidate":
+                return result
+            bound = replace(result.availability.data_start, state=BoundaryState.CANDIDATE)
+            return replace(result, availability=replace(result.availability, data_start=bound))
+
+    history_policy = ListingPolicy(
+        HistoryAvailabilityService(),
+        symbol_lookup=lambda *_: None if listing == "unknown" else {"listedAtMs": listed_at},
+    )
+    plan = _planner(history_policy=history_policy).plan(
+        exchange="binance", market_type="spot", symbols=["BTCUSDT"],
+        intervals=["89m"], start_ms=start,
+    )
+    target = plan["targets"][0]
+    effective_bound = listed_at if listing in {"known", "too_late"} else start
+    bucket = spec.floor_ms(effective_bound)
+    assert target["effective_start_ms"] == (spec.next_ms(bucket) if bucket < effective_bound else bucket)
+    assert target["boundary_reason"] == (
+        BoundaryReason.LISTING.value if listing in {"known", "too_late"} else None
+    )
+    assert target["error"] == (PlanErrorCode.START_AFTER_LAST_CLOSED if listing == "too_late" else None)
+
+
 def test_calendar_month_snaps_to_complete_bucket() -> None:
     # 15 Jan 2024 12:00 UTC is inside January; first complete month at/after
     # that instant is February 2024-02-01.
@@ -167,6 +207,18 @@ def test_calendar_month_snaps_to_complete_bucket() -> None:
     assert target["effective_start_ms"] >= mid_january
     assert target["effective_start_ms"] % 1 == 0
     assert target["error"] is None
+
+
+def test_monthly_plan_estimates_calendar_opens() -> None:
+    february = int(datetime(2026, 2, 1, tzinfo=UTC).timestamp() * 1000)
+    april = int(datetime(2026, 4, 1, tzinfo=UTC).timestamp() * 1000)
+    plan = _planner(measured_bytes_per_row=100).plan(
+        exchange="binance", market_type="spot", symbols=["BTCUSDT"],
+        intervals=["1M"], start_ms=february, now_ms=april,
+    )
+    target = plan["targets"][0]
+    assert target["estimated_target_rows"] == target["estimated_source_rows"] == 2
+    assert plan["storage"]["estimated_db_growth_bytes"] == 200
 
 
 def test_unknown_estimate_is_not_zero() -> None:

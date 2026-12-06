@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -361,6 +362,94 @@ def test_okx_summary_profile_combines_three_ccxt_channels() -> None:
             for value in concurrent
         )
         await profile.close()
+
+    asyncio.run(run())
+
+
+def test_okx_summary_runtime_pool_isolates_pending_tasks_by_symbol(monkeypatch) -> None:
+    class Exchange(_UnifiedFakeExchange):
+        def __init__(self):
+            super().__init__()
+            self.clients = {"wss://example.test": object()}
+            self.markets = {}
+            for base in ("BTC", "ETH"):
+                spot = f"{base}/USDT"
+                swap = f"{spot}:USDT"
+                self.markets[spot] = {"symbol": spot, "base": base, "quote": "USDT", "spot": True}
+                self.markets[swap] = {
+                    "symbol": swap, "base": base, "quote": "USDT", "swap": True, "linear": True,
+                    "id": f"{base}-USDT-SWAP",
+                }
+
+        def market(self, symbol):
+            return self.markets[symbol]
+
+        async def watch_mark_price(self, symbol):
+            return await marks[symbol].get()
+
+        async def watch_ticker(self, symbol, params):
+            assert params == {"channel": "index-tickers"}
+            await index_ready[symbol].wait()
+            return {"indexPrice": index_prices[symbol], "timestamp": 1001}
+
+        async def watch_funding_rate(self, symbol):
+            await asyncio.Future()
+
+    index_prices = {"BTC/USDT": 100, "ETH/USDT": 200}
+    marks = {f"{symbol}:USDT": asyncio.Queue() for symbol in index_prices}
+    index_ready = {symbol: asyncio.Event() for symbol in index_prices}
+    monkeypatch.setattr(OkxCombinedSummaryProfile, "create_exchange", lambda *_args, **_kwargs: Exchange())
+
+    async def run():
+        pool = CcxtRuntimePool()
+        profile = OkxCombinedSummaryProfile(get_ccxt_catalog_entry("okx"))
+        config = IngestionConfig()
+        btc_mark = StreamDescriptor("BTC-USDT-SWAP", StreamType.MARK_PRICE, exchange="okx", market_type="futures")
+        btc_index = StreamDescriptor("btc-usdt-swap", StreamType.INDEX_PRICE, exchange="okx", market_type="futures")
+        eth_mark = StreamDescriptor("ETH-USDT-SWAP", StreamType.MARK_PRICE, exchange="okx", market_type="futures")
+
+        @asynccontextmanager
+        async def leased(descriptor):
+            runtime = await pool.acquire(profile, config, descriptor)
+            try:
+                yield runtime
+            finally:
+                await pool.release(runtime, descriptor)
+
+        async with leased(eth_mark) as eth, leased(btc_mark) as btc:
+            async with leased(btc_index) as btc_summary:
+                assert btc_summary is btc
+                btc_symbol = btc.resolve_symbol(btc_mark)
+                marks[btc_symbol].put_nowait({"markPrice": 101, "timestamp": 1000})
+                first = await asyncio.wait_for(btc.watch(btc_mark, btc_symbol), timeout=1)
+                assert first["markPrice"] == 101
+                assert not btc.profile._tasks["index"].done()
+
+                eth_watch = asyncio.create_task(eth.watch(eth_mark, eth.resolve_symbol(eth_mark)))
+                index_ready["ETH/USDT"].set()
+                index_ready["BTC/USDT"].set()
+                eth_result = await asyncio.wait_for(eth_watch, timeout=1)
+                assert eth_result["indexPrice"] == 200
+                assert "markPrice" not in eth_result
+                btc_result = await asyncio.wait_for(btc_summary.watch(btc_index, btc_symbol), timeout=1)
+                assert (btc_result["markPrice"], btc_result["indexPrice"]) == (101, 100)
+                assert btc is not eth
+
+                diagnostics = pool.snapshot()["runtimes"]
+                assert sorted(row["references"] for row in diagnostics.values()) == [1, 2]
+                assert sum(row["physical_websockets"] for row in diagnostics.values()) == 2
+                assert await pool.recycle_all_websockets() == dict.fromkeys(diagnostics, 1)
+                assert btc.exchange.clean_ws_calls == eth.exchange.clean_ws_calls == 1
+                await asyncio.wait_for(btc.watch(btc_mark, btc_symbol), timeout=1)
+                pending_funding = btc.profile._tasks["funding"]
+
+            assert btc.exchange.close_calls == 0
+            assert not pending_funding.done()
+
+        assert btc.exchange.close_calls == eth.exchange.close_calls == 1
+        assert pending_funding.cancelled()
+        assert btc.profile._tasks == btc.profile._latest == {}
+        assert pool.snapshot() == {"runtimes": {}}
 
     asyncio.run(run())
 

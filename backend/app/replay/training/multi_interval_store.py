@@ -212,7 +212,7 @@ def reconstruct_portfolio_interval(basis, *, input_root, limit=5000, bucket_ms=6
     )
 
 
-async def risk_context(store, run_id, tracks, *, all_tracks=None):
+async def risk_context(store, run_id, tracks, *, all_tracks):
     def read(connection):
         account = connection.execute(
             "SELECT * FROM replay_training_contract_account WHERE run_id=?", (run_id,)
@@ -290,7 +290,7 @@ async def risk_context(store, run_id, tracks, *, all_tracks=None):
                     )
         portfolio = portfolio_ops.portfolio_projection(
             initial_equity=run["initial_equity"],
-            tracks=list(tracks if all_tracks is None else all_tracks),
+            tracks=all_tracks,
         )
         with localcontext() as context:
             context.prec = 60

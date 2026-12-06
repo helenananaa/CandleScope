@@ -507,6 +507,30 @@ class Acquisition:
             self.accepted[values] = int(row["revision"])
 
 
+@dataclass(kw_only=True)
+class ManualDerivedAcquisition(Acquisition):
+    source_key: tuple
+    start_ms: int
+    end_ms: int
+
+    def check(self, conn, values):
+        from .derived_history_fence import check_deletions
+
+        check_deletions(conn, self, self.source_key, values)
+        changed = {
+            key for key in (self.source_key, values)
+            if (row := series_change(conn, key)) is not None and row["revision"] > self.revision
+        }
+        if changed:
+            receipts = block_change_receipts(conn, self.revision, current_revision(conn))
+            if not receipts or any(
+                receipt["start_ms"] <= self.end_ms and receipt["end_ms"] >= self.start_ms
+                and tuple(receipt[name] for name in IDENTITY_COLUMNS) in changed
+                for receipt in receipts
+            ):
+                raise StaleAcquisition("manual history source or target changed during materialization")
+
+
 _acquisition: ContextVar[Acquisition | None] = ContextVar("kline_acquisition", default=None)
 
 

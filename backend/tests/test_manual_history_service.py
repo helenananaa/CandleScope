@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import sqlite3
 import threading
 import time
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 
 from app.core import config as core_config
 from app.data_engine.data_manager import DataManager
+from app.data_engine.interval_policy import parse_interval_spec
 from app.data_engine.manual_history.models import CollectionStatus, JobState
 from app.data_engine.manual_history.planner import ManualHistoryPlanner
 from app.data_engine.manual_history.repository import ManualHistoryRepository
@@ -185,7 +189,8 @@ async def test_gap_prevents_ready(monkeypatch, tmp_path) -> None:
     assert result.state.value == "FAILED"
     assert repo.get_collection(created.collection.collection_id).status is CollectionStatus.PARTIAL
     assert repo.list_job_targets(created.job.job_id)[0].state.value == "FAILED"
-    assert repo.active_protection_snapshot()[0].durable_owner_count == 0
+    assert repo.active_protection_snapshot() == ()
+    assert dm.durable_protections.clone() == {}
 
 
 @pytest.mark.anyio
@@ -386,6 +391,9 @@ async def test_blocked_storage_when_disk_is_critical(monkeypatch, tmp_path) -> N
     created = service.create_from_plan(_plan(), idempotency_key="disk-0")
     result = await service.run_job(created.job.job_id)
     assert result.state.value == "BLOCKED_STORAGE"
+    floors = repo.active_protection_snapshot()
+    assert floors[0].owner_ids == (f"JOB:{created.job.job_id}",)
+    assert dm.durable_protections.clone() == {floor.key: floor for floor in floors}
 
 
 @pytest.mark.anyio
@@ -410,9 +418,9 @@ async def test_blocked_storage_requeues_after_pressure_recovers(monkeypatch, tmp
 
 
 @pytest.mark.anyio
-async def test_derived_materialization_reads_source_in_bounded_pages(monkeypatch, tmp_path) -> None:
+@pytest.mark.parametrize("source_rows", [4_998, 5_000, 6_000, 10_000])
+async def test_derived_materialization_reads_source_in_bounded_pages(monkeypatch, tmp_path, source_rows) -> None:
     aligned = (START // (2 * STEP)) * (2 * STEP)
-    source_rows = 6_000
     final_source_open = aligned + (source_rows - 1) * STEP
     final_target_open = aligned + (source_rows - 2) * STEP
 
@@ -472,7 +480,8 @@ async def test_derived_materialization_reads_source_in_bounded_pages(monkeypatch
     created = service.create_from_plan(plan, idempotency_key="paged-derived")
     completed = await service.run_job(created.job.job_id)
     assert completed.state.value == "SUCCEEDED"
-    assert limits.count(5_000) >= 2
+    assert len(limits) >= (source_rows + 4_999) // 5_000
+    assert set(limits) == {5_000}
     derived_rows = original_query(
         "BTCUSDT",
         "2m",
@@ -780,3 +789,260 @@ async def test_runner_lifecycle_and_cancel_keep_sqlite_off_the_event_loop(monkey
     finally:
         await service.stop()
     assert probe.loop_calls == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("scenario", [
+    "cold", "source_amended", "target_amended", "live_tail", "contended",
+    "source_deleted", "target_deleted", "repair", "wide", "wide_amended",
+])
+async def test_derived_materialization_fences_source_reads(monkeypatch, tmp_path, scenario) -> None:
+    _, repo, dm = _setup(monkeypatch, tmp_path)
+    wide = scenario.startswith("wide")
+    width = 10_007 if wide else 2
+    interval = f"{width}m"
+    start = START // (width * STEP) * (width * STEP)
+    end = start + (width - 1) * STEP
+
+    def write(interval, *rows):
+        return klines_repo.upsert_klines(
+            "BTCUSDT", interval, rows, source="binance", exchange="binance", market_type="spot"
+        )
+
+    async def fetch(**kwargs):
+        rows = [_row(open_ms) for open_ms in range(kwargs["start_ms"], kwargs["end_ms"] + 1, STEP)]
+        written = await asyncio.create_task(
+            asyncio.to_thread(write, "1m", *rows), context=contextvars.Context()
+        )
+        if scenario == "repair":
+            assert not klines_repo.query_klines("BTCUSDT", interval, exchange="binance", market_type="spot")
+        return written
+
+    plan = _derived_plan(start, start)
+    plan["selection"]["intervals"] = [interval]
+    plan["targets"][0].update(requested_interval=interval, canonical_interval=interval)
+    service = _service(repo, dm, fetch_native=fetch, clock_ms=lambda: end + STEP)
+    if scenario == "repair":
+        write("1m", {**_row(start), "high": 6.0})
+        klines_repo.upsert_klines(
+            "BTCUSDT", interval, [{**_row(start), "close_time": end + STEP - 1}],
+            source="manual_history_derived", exchange="binance", market_type="spot",
+        )
+    created = service.create_from_plan(plan, idempotency_key=scenario)
+    if scenario.endswith("_deleted"):
+        deleted_interval = "1m" if scenario == "source_deleted" else interval
+        klines_repo.delete_klines("BTCUSDT", deleted_interval, exchange="binance", market_type="spot")
+
+    original_query = klines_repo.query_klines
+    original_upsert = klines_repo.upsert_klines
+    source_reads = []
+    published = []
+
+    def query(symbol, query_interval, **kwargs):
+        rows = original_query(symbol, query_interval, **kwargs)
+        if query_interval == "1m":
+            source_reads.append(kwargs["start_ms"])
+            if scenario in {"source_amended", "wide_amended"} and len(source_reads) == (2 if wide else 1):
+                contextvars.Context().run(write, "1m", {**_row(start), "high": 7.0})
+            elif scenario == "contended":
+                contextvars.Context().run(write, "1m", {**_row(start), "high": 2.0 + len(source_reads)})
+            elif scenario == "target_amended" and len(source_reads) == 1:
+                contextvars.Context().run(write, interval, {**_row(start), "close_time": end + STEP - 1})
+            elif scenario == "live_tail" and len(source_reads) == 1:
+                contextvars.Context().run(write, "1m", _row(end + STEP))
+        return rows
+
+    def upsert(symbol, write_interval, rows, **kwargs):
+        count = original_upsert(symbol, write_interval, rows, **kwargs)
+        if kwargs["source"] == "manual_history_derived":
+            published.extend(rows)
+        return count
+
+    monkeypatch.setattr(klines_repo, "query_klines", query)
+    monkeypatch.setattr(klines_repo, "upsert_klines", upsert)
+    result = await service.run_job(created.job.job_id)
+    target = repo.list_job_targets(created.job.job_id)[0]
+    if scenario.endswith("_deleted") or scenario == "contended":
+        assert result.state is JobState.FAILED
+        assert published == []
+        if scenario == "contended":
+            assert source_reads == [start] * 3
+            assert "changed during materialization" in target.last_error
+        else:
+            assert "deleted after" in target.last_error
+    else:
+        assert result.state is JobState.SUCCEEDED, target.last_error
+        assert target.state.value == "READY"
+        assert len(published) == 1
+        high = 7.0 if scenario in {"source_amended", "wide_amended"} else 2.0
+        assert published[0]["high"] == high
+        if scenario != "target_amended":
+            rows = original_query("BTCUSDT", interval, exchange="binance", market_type="spot")
+            assert [row["high"] for row in rows] == [high]
+        if scenario in {"source_amended", "target_amended", "wide_amended"}:
+            assert source_reads.count(start) == 2
+        else:
+            assert source_reads.count(start) == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("partial", [False, True], ids=["derived_success", "partial"])
+async def test_terminal_job_releases_only_its_transient_floors(monkeypatch, tmp_path, partial) -> None:
+    _, repo, dm = _setup(monkeypatch, tmp_path)
+    aligned = START // (2 * STEP) * (2 * STEP)
+    plan = _derived_plan(aligned, aligned)
+    if partial:
+        plan["targets"].append({**_plan()["targets"][0], "symbol": "ETHUSDT"})
+
+    async def fetch(*, symbol, **kwargs):
+        if symbol == "ETHUSDT":
+            raise RuntimeError("provider unavailable")
+        return await _write_range(**kwargs)
+
+    service = _service(repo, dm, fetch_native=fetch, clock_ms=lambda: aligned + 2 * STEP)
+    primary = service.create_from_plan(plan, idempotency_key="terminal-floors")
+    overlap = service.create_from_plan(_plan(), idempotency_key="overlap")
+    result = await service.run_job(primary.job.job_id)
+    assert result.state is (JobState.PARTIAL if partial else JobState.SUCCEEDED)
+
+    floors = repo.active_protection_snapshot()
+    assert {(floor.key.symbol, floor.key.interval): floor.owner_ids for floor in floors} == {
+        ("BTCUSDT", "1m"): (f"JOB:{overlap.job.job_id}",),
+        ("BTCUSDT", "2m"): (f"COLLECTION:{primary.collection.collection_id}",),
+    }
+    assert dm.durable_protections.clone() == {floor.key: floor for floor in floors}
+
+
+def test_startup_releases_leftover_terminal_floors_once(monkeypatch, tmp_path) -> None:
+    db_path, repo, dm = _setup(monkeypatch, tmp_path)
+    service = _service(repo, dm)
+    legacy = service.create_from_plan(_plan(), idempotency_key="legacy").job.job_id
+    blocked = service.create_from_plan(_plan(), idempotency_key="blocked").job.job_id
+    repo.cas_job_state(
+        blocked, from_state=JobState.QUEUED, to_state=JobState.BLOCKED_STORAGE
+    )
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE manual_history_jobs SET state='FAILED' WHERE job_id=?", (legacy,))
+        conn.execute(
+            "UPDATE manual_history_protections SET state='ACTIVE', released_at_ms=NULL WHERE owner_id=?",
+            (legacy,),
+        )
+
+    klines_repo.init_klines_storage()
+    dm.reload_durable_protections(repository=repo)
+    floors = repo.active_protection_snapshot()
+    assert floors[0].owner_ids == (f"JOB:{blocked}",)
+    assert dm.durable_protections.clone() == {floor.key: floor for floor in floors}
+    released = next(row for row in repo.list_protections() if row.owner_id == legacy)
+    assert released.state.value == "RELEASED"
+    assert released.released_at_ms is not None
+
+    klines_repo.init_klines_storage()
+    assert released in repo.list_protections()
+
+
+@pytest.mark.anyio
+async def test_job_seals_from_listing_without_prelisting_bars(monkeypatch, tmp_path) -> None:
+    from app.data_engine.data_manager.backfill_history import BackfillHistoryPlanner
+    from app.data_engine.history import ExchangeHistoryPolicyResolver, HistoryAvailabilityService
+
+    _, repo, dm = _setup(monkeypatch, tmp_path)
+    listed_at = START + STEP + 1
+    clock = lambda: START + BARS * STEP
+    availability = HistoryAvailabilityService()
+    history_policy = ExchangeHistoryPolicyResolver(
+        availability, symbol_lookup=lambda *_: {"listedAtMs": listed_at},
+    )
+    coordinator_planner = BackfillHistoryPlanner(
+        availability, lambda repair: history_policy.resolve(history_policy.series_key(
+            exchange=repair.exchange, market_type=repair.market_type,
+            symbol=repair.symbol, variant=repair.interval,
+        )),
+    )
+
+    async def request_and_wait(request):
+        admitted = coordinator_planner.prepare(request).request
+        await _write_range(start_ms=admitted.start_ms, end_ms=admitted.end_ms)
+
+    planner = ManualHistoryPlanner(resolver=FakeResolver(), history_policy=history_policy, clock_ms=clock)
+    plan = planner.plan(
+        exchange="binance", market_type="spot", symbols=["BTCUSDT"], intervals=["1m"], start_ms=START,
+    )
+    service = _service(repo, dm, coordinator=SimpleNamespace(request_and_wait=request_and_wait), clock_ms=clock)
+    created = service.create_from_plan(plan, idempotency_key="listing")
+    result = await service.run_job(created.job.job_id)
+    target = repo.list_job_targets(created.job.job_id)[0]
+    assert result.state is JobState.SUCCEEDED, target.last_error
+    assert target.state.value == "READY"
+    rows = klines_repo.query_klines("BTCUSDT", "1m", exchange="binance", market_type="spot")
+    assert [row["open_time"] for row in rows] == list(range(START + 2 * STEP, clock(), STEP))
+
+
+def _ms(month: int, day: int = 1) -> int:
+    return int(datetime(2026, month, day, tzinfo=UTC).timestamp() * 1000)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("interval,source_interval,start,now,target_close,source_opens", [
+    ("2M", "1M", _ms(1), _ms(3, 5), _ms(3) - 1, (_ms(1), _ms(2))),
+    ("2m", "1m", _ms(1), _ms(1) + 2 * STEP, _ms(1) + 2 * STEP - 1, (_ms(1), _ms(1) + STEP)),
+    ("2m~a1~60000", "1m", _ms(1) + STEP, _ms(1) + 3 * STEP, _ms(1) + 3 * STEP - 1,
+     (_ms(1) + STEP, _ms(1) + 2 * STEP)),
+])
+async def test_derived_job_uses_exact_interval_boundaries(
+    monkeypatch, tmp_path, interval, source_interval, start, now, target_close, source_opens
+) -> None:
+    _, repo, dm = _setup(monkeypatch, tmp_path)
+    source_spec = parse_interval_spec(source_interval)
+
+    async def fetch(*, start_ms, end_ms, **_kwargs):
+        rows = [
+            {**_row(open_ms), "close_time": source_spec.next_ms(open_ms) - 1}
+            for open_ms in source_opens if start_ms <= open_ms <= end_ms
+        ]
+        return klines_repo.upsert_klines(
+            "BTCUSDT", source_interval, rows, source="binance", exchange="binance", market_type="spot"
+        )
+
+    plan = ManualHistoryPlanner().plan(
+        exchange="binance", market_type="spot", symbols=["BTCUSDT"], intervals=[interval],
+        start_ms=start, now_ms=now,
+    )
+    assert plan["targets"][0]["source_interval"] == source_interval
+    service = _service(repo, dm, fetch_native=fetch, clock_ms=lambda: now)
+    created = service.create_from_plan(plan, idempotency_key="exact-intervals")
+    result = await service.run_job(created.job.job_id)
+    target = repo.list_job_targets(created.job.job_id)[0]
+    assert result.state is JobState.SUCCEEDED, target.last_error
+    assert target.state.value == "READY"
+    rows = klines_repo.query_klines("BTCUSDT", interval, exchange="binance", market_type="spot")
+    assert [(row["open_time"], row["close_time"]) for row in rows] == [(start, target_close)]
+    assert plan["targets"][0]["estimated_source_rows"] == len(source_opens)
+    assert plan["source_demands"][0]["end_open_ms"] == source_opens[-1]
+
+
+@pytest.mark.anyio
+async def test_monthly_native_tail_starts_at_next_calendar_open(monkeypatch, tmp_path) -> None:
+    _, repo, dm = _setup(monkeypatch, tmp_path)
+    plan = ManualHistoryPlanner().plan(
+        exchange="binance", market_type="spot", symbols=["BTCUSDT"],
+        intervals=["1M"], start_ms=_ms(1), now_ms=_ms(2),
+    )
+    clocks = iter((_ms(2), _ms(4)))
+    calls = []
+    month = parse_interval_spec("1M")
+
+    async def fetch(*, start_ms, end_ms, **_kwargs):
+        calls.append((start_ms, end_ms))
+        rows = [
+            {**_row(open_ms), "close_time": month.next_ms(open_ms) - 1}
+            for open_ms in (_ms(1), _ms(2), _ms(3)) if start_ms <= open_ms <= end_ms
+        ]
+        return klines_repo.upsert_klines(
+            "BTCUSDT", "1M", rows, source="binance", exchange="binance", market_type="spot"
+        )
+
+    service = _service(repo, dm, fetch_native=fetch, clock_ms=lambda: next(clocks))
+    created = service.create_from_plan(plan, idempotency_key="monthly-tail")
+    assert (await service.run_job(created.job.job_id)).state is JobState.SUCCEEDED
+    assert calls == [(_ms(1), _ms(1)), (_ms(2), _ms(3))]

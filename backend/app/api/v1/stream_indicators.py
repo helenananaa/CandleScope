@@ -488,9 +488,9 @@ async def _handle_indicator_subscribe(
                     client_meta=client_meta,custom_handles=custom_handles,custom_tasks=custom_tasks,
                     correction_state=script_correction_state,send_json=send_json,queue=queue,
                     queue_critical=_queue_indicator_critical_message,
-                    unsubscribe_client=lambda cid:_unsubscribe_indicator_client(cid,dm=dm,
+                    unsubscribe_client=lambda cid, **kwargs:_unsubscribe_indicator_client(cid,dm=dm,
                         indicator_engine=indicator_engine,subscribed=subscribed,custom_handles=custom_handles,
-                        custom_tasks=custom_tasks,client_meta=client_meta),
+                        custom_tasks=custom_tasks,client_meta=client_meta,**kwargs),
                     coordinator=getattr(indicator_engine,'backfill_coordinator',None))
                 return
             if "pineChartTransport" in msg and (
@@ -521,7 +521,7 @@ async def _handle_indicator_subscribe(
                 history_limit=history_limit,
                 send_json=send_json,
                 stream_consumer_id=stream_consumer_id,
-                unsubscribe_client=lambda cid: _unsubscribe_indicator_client(
+                unsubscribe_client=lambda cid, **kwargs: _unsubscribe_indicator_client(
                     cid,
                     dm=dm,
                     indicator_engine=indicator_engine,
@@ -529,6 +529,7 @@ async def _handle_indicator_subscribe(
                     custom_handles=custom_handles,
                     custom_tasks=custom_tasks,
                     client_meta=client_meta,
+                    **kwargs,
                 ),
                 queue_message=_queue_indicator_message,
                 queue_critical_message=_queue_indicator_critical_message,
@@ -971,6 +972,8 @@ async def _unsubscribe_indicator_client(
     custom_handles: dict[str, Any],
     custom_tasks: dict[str, asyncio.Task],
     client_meta: dict[str, dict],
+    *,
+    originating_task: asyncio.Task | None = None,
 ) -> None:
     meta = client_meta.get(client_id)
     if not any(client_id in table for table in (subscribed, custom_handles, custom_tasks, client_meta)):
@@ -981,6 +984,7 @@ async def _unsubscribe_indicator_client(
             meta["_disposed"] = True
         task = asyncio.create_task(_dispose_indicator_client(
             client_id, dm, indicator_engine, subscribed, custom_handles, custom_tasks, client_meta,
+            originating_task=originating_task,
         ), name="indicator-client-dispose")
         if meta is not None:
             meta["_disposeTask"] = task
@@ -989,6 +993,7 @@ async def _unsubscribe_indicator_client(
 
 async def _dispose_indicator_client(
     client_id, dm, indicator_engine, subscribed, custom_handles, custom_tasks, client_meta,
+    *, originating_task: asyncio.Task | None,
 ) -> None:
     meta = client_meta.get(client_id)
     if meta is not None:
@@ -1009,9 +1014,11 @@ async def _dispose_indicator_client(
         if isinstance(raw_handles, (list, tuple, set))
         else ([raw_handles] if raw_handles is not None else [])
     )
+    # A recovery callback awaiting this cleanup still has to notify the client.
+    unsubscribe_options = {"originating_task": originating_task} if originating_task is not None else {}
     for handle in handles:
         try:
-            dm.unsubscribe(handle)
+            dm.unsubscribe(handle, **unsubscribe_options)
         except Exception:
             pass
 
@@ -1034,7 +1041,7 @@ async def _dispose_indicator_client(
                     correction_handle = correction_state.get("handle")
                     if correction_handle is not None:
                         try:
-                            dm.unsubscribe(correction_handle)
+                            dm.unsubscribe(correction_handle, **unsubscribe_options)
                         except Exception:
                             pass
                     correction_state["handle"] = None

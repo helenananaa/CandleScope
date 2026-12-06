@@ -49,15 +49,19 @@ export async function checkQuickReplayStep() {
       low: 99, close: step === 300 ? 998 : 101, volume: 1, is_closed: true,
     })), complete: true, all_rows_final: true, history_state: "ready",
   });
+  const readIdentities: Array<{ interval: string; provider: string | undefined; venue: string | undefined }> = [];
   let minuteRange: [number, number] | undefined;
   const manager = partialMock<MarketDataManager>({
     read: () => partialMock<ReturnType<MarketDataManager["read"]>>({ complete: false }),
-    fetchKlinesRange: async (_symbol, interval, start, end) => {
+    fetchKlinesRange: async (_symbol, interval, start, end, _market, _exchange, options) => {
+      readIdentities.push({ interval, provider: options.seriesIdentity?.providerId, venue: options.seriesIdentity?.venue });
       if (interval === "1m") { minuteRange = [start, end]; return new Promise<KlineFetchResult>((resolve) => { resolveMinute = resolve; }); }
       return response(interval === "5m" ? 300 : 3600, start, end);
     },
   });
-  const trade: Trade = { id: "step-test", accountId: "qa", exchange: "binance", marketType: "spot", symbol: "BTCUSDT",
+  const trade: Trade = { id: "step-test", accountId: "qa", exchange: "twelvedata", marketType: "spot", symbol: "AAPL",
+    identity: { provider_id: "twelvedata", venue: "xnas", asset_class: "stock", series_variant: "ohlcv",
+      price_adjustment: "raw", session_variant: "regular", volume_semantics: "shares" },
     direction: "long", status: "closed", openedAtMs: entry * 1000, closedAtMs: (entry + 3600) * 1000,
     openQty: "0", maxQty: "1", entryQty: "1", exitQty: "1", avgEntryPrice: "100", avgExitPrice: "101",
     realizedPnl: "1", fees: "0", netPnl: "1", markPrice: null, unrealizedPnl: null,
@@ -134,6 +138,9 @@ export async function checkQuickReplayStep() {
     assert(renderedSurface().drawingsEnabled === false && !host.querySelector("[data-drawing-engine]"),
       "quick replay mounted a drawing engine with a live or legacy scope");
     select("1m"); await settle(); assert(resolveMinute && minuteRange, "minute load not pending");
+    assert(["1h", "5m", "1m"].every(interval => readIdentities.some(read => read.interval === interval
+      && read.provider === "twelvedata" && read.venue === "xnas")), "coarse or fine replay lost the stock identity");
+    assert(renderedSurface().datasetKey?.includes("twelvedata:xnas:stock"), "replay chart lost the stock identity");
     await move("ArrowRight");
     const pending = renderedBars();
     assert(!pending.some((bar) => bar.time >= entry), `old 5m bar leaked at the 1m cursor: ${JSON.stringify(pending.at(-1))}`);

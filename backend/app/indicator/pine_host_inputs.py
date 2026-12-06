@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import time
 
+from app.data_engine.history.calendar import AlwaysOpenCalendar, bounded_query_pages
 from app.data_engine.interval_policy import parse_interval_spec
 from app.exchanges.symbol_catalog import get_cached_symbol_metadata
 from app.backtest.pine_contract_metadata import catalog_chart_metadata, catalog_contract_profile
@@ -41,6 +42,7 @@ def requested_data(request, requirements, data_manager):
     last = bars[-1]
     chart_input = request.options.get("chartInput")
     clock = chart_input["sourceTimes"][-1] if chart_input else last.time
+    origin = chart_input["sourceTimes"][0] if chart_input else request.options.get("pineRequestOrigin", bars[0].time)
     asof = parse_interval_spec(request.context.interval).next_ms(clock * 1000)
     revealed = request.options.get("pineRevealedBoundaryMs")
     if revealed is not None:
@@ -54,6 +56,16 @@ def requested_data(request, requirements, data_manager):
         contexts = requested_contexts(request, requests)
     except ValueError as exc:
         return {"pineRequestError": str(exc)}
+    from app.data_preparation.models import PreparationError
+    from app.data_preparation.native_plan import requested_lookbacks
+
+    libraries = request.options.get("pineLibrarySources", {})
+    try:
+        lookbacks = requested_lookbacks("\n".join([request.source, *libraries.values()]),
+            symbol=chart_pine_symbol(request.context), interval=request.context.interval)
+    except PreparationError:
+        # A dynamic context or a lookback past the planner's cap: no finite bound covers every call.
+        lookbacks = {}
     supplied, symbol_metadata, symbol_profiles = {}, {}, {}
     total = 0
     for symbol, timeframe, market_type in contexts:
@@ -85,45 +97,48 @@ def requested_data(request, requirements, data_manager):
             if symbol in symbol_metadata and symbol_metadata[symbol] != frozen:
                 return {"pineRequestError": "One requested symbol cannot have conflicting metadata."}
             symbol_metadata[symbol] = frozen
+        candles = []
         try:
             interval = parse_interval_spec(
                 pine_interval(timeframe or request.context.interval)
             )
-            result = data_manager.query(
-                ticker,
-                interval.canonical,
-                end_ms=asof - 1,
-                limit=100_001 - total,
-                exchange=venue.lower(),
-                market_type=market_type,
-                auto_backfill=False,
-            )
+            market = {"exchange": venue.lower(), "market_type": market_type}
+            calendar = data_manager.series_calendar(ticker, interval.canonical, **market) or AlwaysOpenCalendar()
+            start_ms = interval.floor_ms(origin * 1000)
+            lookback = lookbacks.get((symbol, timeframe))
+            # Beyond the expression history: the last confirmed bar at the chart origin, plus one
+            # because a UTC floor can land inside a session-aligned candle still forming there.
+            # Unknown lookbacks keep one full query page, the most a context had before.
+            warmup = data_manager.query_row_limit if lookback is None else lookback + 2
+            prior = data_manager.query(ticker, interval.canonical, end_ms=start_ms - 1,
+                                       limit=warmup, auto_backfill=False, **market)
+            if prior.bars:
+                start_ms = prior.bars[0].time * 1000
+            pages = bounded_query_pages(
+                calendar, interval.canonical, start_ms, asof - 1, data_manager.query_row_limit)
+            if total + calendar.count_expected(start_ms, asof - 1, interval.canonical) > 100_000:
+                # Too long for a fixed start: read the newest rows the budget leaves, as before.
+                # That start moves with each new bar, so the Pine session restarts on every bar.
+                pages = [(None, asof - 1, min(data_manager.query_row_limit, max(1, 100_000 - total)))]
+            for first, last_ms, page_count in pages:
+                result = data_manager.query(ticker, interval.canonical, start_ms=first, end_ms=last_ms,
+                                            limit=page_count, auto_backfill=False, **market)
+                if result.missing_ranges or (not result.bars and result.history_state == "pending"):
+                    return {"pineRequestError": f"Prepare complete local data for {symbol} / {timeframe} first."}
+                if total + len(candles) + len(result.bars) > 100_000:
+                    return {"pineRequestError": "Requested contexts exceed the combined 100000-bar budget."}
+                candles.extend(result.bars)
         except (ValueError, KeyError) as exc:
             return {"pineRequestError": str(exc)}
-        if not result.bars or getattr(result, "missing_ranges", ()):
-            return {
-                "pineRequestError": f"Prepare complete local data for {symbol} / {timeframe} first."
-            }
-        if len(result.bars) + total > 100_000:
-            return {
-                "pineRequestError": "Requested contexts exceed the combined 100000-bar budget."
-            }
+        if not candles:
+            return {"pineRequestError": f"Prepare complete local data for {symbol} / {timeframe} first."}
         rows = []
-        for bar in result.bars:
-            timestamp = int(bar.time)
-            if (
-                getattr(bar, "is_closed", True)
-                and interval.next_ms(timestamp * 1000) <= asof
-            ):
-                rows.append(
-                    {
-                        "time": timestamp * 1000,
-                        **{
-                            key: float(getattr(bar, key))
-                            for key in ("open", "high", "low", "close", "volume")
-                        },
-                    }
-                )
+        for bar in candles:
+            timestamp = int(bar.time) * 1000
+            if bar.is_closed and interval.next_ms(timestamp) <= asof:
+                rows.append({"time": timestamp, **{
+                    key: float(getattr(bar, key)) for key in ("open", "high", "low", "close", "volume")
+                }})
         supplied[key] = rows
         total += len(rows)
     return {"pineRequestBars": supplied,

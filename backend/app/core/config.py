@@ -5,12 +5,16 @@ CandleScope global configuration.
 import json
 import logging
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
 from collections import ChainMap
 
 from dotenv import load_dotenv
+
+from app.core.external_model_setting import FILE_NAME as EXTERNAL_MODEL_SETTING_FILE
+from app.core.external_model_setting import ExternalModelSetting
 
 _ENVIRONMENT_KEYS_BEFORE_DOTENV = frozenset(os.environ)
 load_dotenv()
@@ -650,8 +654,16 @@ REPLAY_IDLE_TTL_SECONDS = REPLAY_SETTINGS.idle_ttl_seconds
 # Backtest is a default-on research product and owns a database separate from
 # K-lines and replay. Environment overrides may still disable capabilities or
 # tighten the frozen resource ceilings for rollback and constrained hosts.
+# External model connections are off unless turned on in Settings → AI MCP,
+# which the offline profile and the web version do not have: there only the
+# variable counts. The web build also may not read the data directory on import.
+EXTERNAL_MODEL_SETTING = ExternalModelSetting(
+    DATA_DIR / EXTERNAL_MODEL_SETTING_FILE, os.environ
+)
 BACKTEST_SETTINGS = load_backtest_settings(
-    os.environ,
+    EXTERNAL_MODEL_SETTING.apply(os.environ)
+    if RUNTIME_MODE == "LIVE" and sys.platform != "emscripten"
+    else os.environ,
     data_dir=DATA_DIR,
     klines_db_path=KLINES_DB_PATH,
     replay_db_path=REPLAY_DB_PATH,
