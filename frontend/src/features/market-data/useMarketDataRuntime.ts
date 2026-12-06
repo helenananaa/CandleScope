@@ -9,7 +9,7 @@ import {
 } from "../../utils/intervals.js";
 import type { MutableRefObject } from "react";
 import type { ChartSessionRuntime } from "../chart-session/chartSessionTypes.js";
-import { useKlineStreamRuntime } from "./useKlineStreamRuntime.js";
+import { klineFreshnessMsFor, useKlineStreamRuntime } from "./useKlineStreamRuntime.js";
 import type { KlineWebSocketStatus } from "./useKlineStreamRuntime.js";
 import {
   ChartBackgroundPrefetchPriorityGate,
@@ -430,6 +430,7 @@ export function useMarketDataRuntime({
     () => nativeIntervals.map((item) => item.value),
     [nativeIntervals],
   );
+  const klineFreshnessMs = klineFreshnessMsFor(exchangeConfig.protocolFeatures);
   const historyComposition = useMemo(() => resolveComposedHistoryCapability({
     exchange, marketType, identity: seriesIdentity, capability: exchangeConfig.raw,
     nativeIntervals: nativeIntervalValues,
@@ -1066,6 +1067,7 @@ export function useMarketDataRuntime({
     setWsStatus,
     hasCurrentSharedStream,
     isRightTruncated,
+    klineFreshnessMs,
   });
 
   const foregroundIndicatorRequestCount = indicatorRangeRequests.length;

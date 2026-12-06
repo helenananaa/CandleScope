@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime, timezone
 from typing import Any
 
 from app.data_engine.ingestion.models import StreamType
@@ -11,12 +10,15 @@ from app.exchanges.ws_protocol import WsSubscriptionMode, WsSubscriptionSpec
 from .adapter import BARS_PATH, MAX_PAGE_SIZE, alpaca_auth_headers, data_base_urls
 from .built_bars import build_bars
 from .identity import MARKET_TYPE, identity_is_supported
-from .timeline import BUILT_FROM, TIMEFRAMES, bar_open_ms, base_interval, parse_timestamp_ms, provider_window
-
-
-def _rfc3339(value_ms: int) -> str:
-    stamp = datetime.fromtimestamp(int(value_ms) / 1000, timezone.utc)
-    return stamp.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+from .timeline import (
+    BUILT_FROM,
+    TIMEFRAMES,
+    bar_open_ms,
+    base_interval,
+    parse_timestamp_ms,
+    provider_window,
+    rfc3339,
+)
 
 
 class AlpacaExchangeProtocol:
@@ -53,8 +55,8 @@ class AlpacaExchangeProtocol:
             params={
                 "symbols": descriptor.symbol,
                 "timeframe": timeframe,
-                "start": _rfc3339(start_ms),
-                "end": _rfc3339(end_ms),
+                "start": rfc3339(start_ms),
+                "end": rfc3339(end_ms),
                 "limit": limit,
                 # The full-market feed, unadjusted: the identity is raw prices.
                 "feed": "sip",

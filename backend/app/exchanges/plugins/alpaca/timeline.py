@@ -40,6 +40,9 @@ INTERVALS = (*INTRADAY_INTERVALS, *DAILY_INTERVALS)
 TIMEFRAMES = {"1m": "1Min", "5m": "5Min", "15m": "15Min", "30m": "30Min", "1d": "1Day"}
 # The intervals CandleScope builds, and the interval each is built from.
 BUILT_FROM = {"1h": "30m", "2h": "30m", "4h": "30m", "1w": "1d", "1M": "1d"}
+# Live from IEX minute bars (D7b1): the intervals whose session grid is also
+# the host aggregator's UTC grid. 1h and coarser need calendar buckets there.
+LIVE_INTERVALS = ("1m", "5m", "15m", "30m")
 
 
 def _utc_date(value_ms: int) -> date:
@@ -155,6 +158,11 @@ def provider_window(
     return new_york_midnight_ms(first), new_york_midnight_ms(last)
 
 
+def rfc3339(value_ms: int) -> str:
+    stamp = datetime.fromtimestamp(int(value_ms) / 1000, timezone.utc)
+    return stamp.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 def parse_timestamp_ms(value: object) -> int:
     text = str(value or "").strip()
     if not text:
@@ -203,6 +211,7 @@ __all__ = [
     "HISTORY_START_MS",
     "INTERVALS",
     "INTRADAY_INTERVALS",
+    "LIVE_INTERVALS",
     "SIP_DELAY_MS",
     "TIMEFRAMES",
     "bar_close_ms",
@@ -215,4 +224,5 @@ __all__ = [
     "new_york_midnight_ms",
     "parse_timestamp_ms",
     "provider_window",
+    "rfc3339",
 ]

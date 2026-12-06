@@ -558,7 +558,10 @@ class EventRouter:
                           if 'source_permission_floor' in data else {}),
                        "gate_close_source": data.get("gate_close_source") if exchange == "gate" else None,
                        "trade_coverage_verified": data.get("trade_coverage_verified") is True,
-                       "bybit_close_confirmed": exchange == "bybit" and data.get("bybit_close_confirmed") is True},
+                       "bybit_close_confirmed": exchange == "bybit" and data.get("bybit_close_confirmed") is True,
+                       # A provider's complete final bar for the bucket (language-neutral).
+                       "authoritative_close": (data.get("authoritative_close") is True
+                                               and bool(data.get("is_closed", False)))},
             )
         except (KeyError, ValueError, TypeError) as exc:
             logger.warning("Failed to convert kline event: %s", exc)

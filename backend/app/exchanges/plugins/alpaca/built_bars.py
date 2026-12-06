@@ -20,7 +20,7 @@ def _number(row: dict, field: str) -> float:
     return finite_float(row.get(field), _FIELDS[field])
 
 
-def _combine(open_ms: int, rows: list[dict]) -> dict[str, Any]:
+def combine_rows(open_ms: int, rows: list[dict]) -> dict[str, Any]:
     """One built bar from its base rows, oldest first."""
     try:
         # Every base bar must be one the normalizer would accept.
@@ -66,9 +66,9 @@ def build_bars(interval: str, rows: list[tuple[int, dict]], *, cut_ms: int | Non
     if cut_ms is not None and opens and opens[-1] < cut_ms:
         opens.pop()
     return [
-        _combine(open_ms, [row for _, row in sorted(buckets[open_ms], key=lambda item: item[0])])
+        combine_rows(open_ms, [row for _, row in sorted(buckets[open_ms], key=lambda item: item[0])])
         for open_ms in opens
     ]
 
 
-__all__ = ["build_bars"]
+__all__ = ["build_bars", "combine_rows"]
