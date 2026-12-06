@@ -9,7 +9,7 @@ import {
 } from "../../utils/intervals.js";
 import type { MutableRefObject } from "react";
 import type { ChartSessionRuntime } from "../chart-session/chartSessionTypes.js";
-import { klineFreshnessMsFor, useKlineStreamRuntime } from "./useKlineStreamRuntime.js";
+import { klineFreshnessMsFor, sharedKlineFreshnessMsFor, useKlineStreamRuntime } from "./useKlineStreamRuntime.js";
 import type { KlineWebSocketStatus } from "./useKlineStreamRuntime.js";
 import {
   ChartBackgroundPrefetchPriorityGate,
@@ -431,6 +431,18 @@ export function useMarketDataRuntime({
     [nativeIntervals],
   );
   const klineFreshnessMs = klineFreshnessMsFor(exchangeConfig.protocolFeatures);
+  const sharedMarketCache = workspaceResources?.dataManager.cache;
+  // Only the exchange's own catalog entry declares its cadence; the fallback
+  // config used while the catalog loads says nothing about it.
+  const sharedFreshnessMs = exchangeConfig.raw
+    ? sharedKlineFreshnessMsFor(exchangeConfig.protocolFeatures) : undefined;
+  useLayoutEffect(() => {
+    // Before the stream runtime asks whether a shared stream is current, so
+    // a chart joining between minute bars sees the owner's stream as live.
+    if (sharedMarketCache && sharedFreshnessMs !== undefined) {
+      sharedMarketCache.setStreamFreshness(exchange, sharedFreshnessMs);
+    }
+  }, [exchange, sharedFreshnessMs, sharedMarketCache]);
   const historyComposition = useMemo(() => resolveComposedHistoryCapability({
     exchange, marketType, identity: seriesIdentity, capability: exchangeConfig.raw,
     nativeIntervals: nativeIntervalValues,

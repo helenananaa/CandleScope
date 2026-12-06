@@ -36,11 +36,19 @@ export const WS_KLINE_FRESHNESS_MS = 30_000;
  */
 export const WS_MINUTE_CADENCE_KLINE_FRESHNESS_MS = 150_000;
 
+const KLINE_MINUTE_CADENCE_FEATURE = "ws.kline.minute_cadence";
+
 /** The live-status freshness window for an exchange's declared protocol features. */
 export function klineFreshnessMsFor(protocolFeatures: ReadonlySet<string>): number {
-  return protocolFeatures.has("ws.kline.minute_cadence")
-    ? WS_MINUTE_CADENCE_KLINE_FRESHNESS_MS
-    : WS_KLINE_FRESHNESS_MS;
+  return sharedKlineFreshnessMsFor(protocolFeatures) ?? WS_KLINE_FRESHNESS_MS;
+}
+
+/**
+ * The shared market cache's freshness for the exchange's series
+ * (``SharedMarketCache.setStreamFreshness``); null keeps the cache's default.
+ */
+export function sharedKlineFreshnessMsFor(protocolFeatures: ReadonlySet<string>): number | null {
+  return protocolFeatures.has(KLINE_MINUTE_CADENCE_FEATURE) ? WS_MINUTE_CADENCE_KLINE_FRESHNESS_MS : null;
 }
 const WS_INITIAL_FALLBACK_DELAY = 4_000;
 const POLLING_INTERVAL_MS = 1_000;

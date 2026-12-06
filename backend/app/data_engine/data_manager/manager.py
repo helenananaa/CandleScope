@@ -339,6 +339,8 @@ class DataManager(DataManagerCore):
             config=self._cfg.query,
             interval_resolver=self.interval_resolver,
         )
+        # Live bars of session markets carry their calendar predecessor.
+        self.event_bus.stream_versions.set_calendar_resolver(self.query_engine.calendar_for)
 
         # ── State ────────────────────────────────────────────
         self._started = False

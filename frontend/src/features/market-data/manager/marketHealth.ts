@@ -170,12 +170,13 @@ export class MarketHealthState {
     return true;
   }
 
-  status(historyCovered: boolean): MarketHealth {
+  /** ``freshMs`` is how long one live event keeps the tail fresh: longer for a slower feed. */
+  status(historyCovered: boolean, freshMs = this.freshMs): MarketHealth {
     const now = this.now();
     const sourceReady = !this.sourceGaps.size && !this.sourceGapsExhausted;
     const continuous = this.continuous && sourceReady;
-    const fresh = sourceReady && this.receivedAt !== null && now - this.receivedAt <= this.freshMs
-      && now - this.freshObservedAt <= this.freshMs && this.freshObservedAt <= now + 5_000;
+    const fresh = sourceReady && this.receivedAt !== null && now - this.receivedAt <= freshMs
+      && now - this.freshObservedAt <= freshMs && this.freshObservedAt <= now + 5_000;
     const reason = !historyCovered ? "missing-history" : !this.subscribed ? "unsubscribed"
       : !continuous ? "resync" : !fresh ? "stale-tail" : "healthy";
     return { historyCovered, subscribed: this.subscribed, continuous, fresh,
