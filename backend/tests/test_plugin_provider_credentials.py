@@ -2028,6 +2028,49 @@ async def test_a_failed_uninstall_that_changed_the_registry_reconciles(tmp_path:
 
 
 @_async_test
+async def test_uninstall_does_not_need_the_installers_whole_root_checks(tmp_path: Path) -> None:
+    installer, platform = await _keyed_platform(tmp_path)
+    registry = get_exchange_registry()
+
+    def unsafe(plugin_id: str) -> None:
+        raise RuntimeError("staging directory is a symlink")  # unrelated to uninstall
+
+    platform.installer.capture_activation_state = unsafe  # type: ignore[method-assign]
+    client, guard = _management_client(platform)
+    try:
+        async with client:
+            response = await client.post(
+                f"/api/v2/plugins/manage/{PLUGIN}/uninstall",
+                headers=guard.trusted_headers(user_action="uninstall-keyed"),
+            )
+        assert response.status_code == 200
+        assert _decisions(installer)["secrets.use"] == "revoked"
+    finally:
+        await platform.stop()
+        registry.unregister("keyed-fx")
+
+
+@_async_test
+async def test_an_unreadable_registry_refuses_uninstall_before_anything_stops(tmp_path: Path) -> None:
+    installer, platform = await _keyed_platform(tmp_path)
+    registry = get_exchange_registry()
+    client, guard = _management_client(platform)
+    try:
+        platform.installer.registry_path.write_text("{not json", encoding="utf-8")
+        async with client:
+            response = await client.post(
+                f"/api/v2/plugins/manage/{PLUGIN}/uninstall",
+                headers=guard.trusted_headers(user_action="uninstall-keyed"),
+            )
+        assert response.status_code >= 400
+        assert platform.providers.registered_exchanges() == ("keyed-fx",)
+        assert any(owner[0] == PLUGIN for owner in platform.manager.owner_keys())
+    finally:
+        await platform.stop()
+        registry.unregister("keyed-fx")
+
+
+@_async_test
 async def test_removing_providers_reports_what_it_retired_under_the_lock(tmp_path: Path) -> None:
     installer, platform = await _keyed_platform(tmp_path)
     registry = get_exchange_registry()

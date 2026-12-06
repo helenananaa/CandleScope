@@ -17,6 +17,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
 from app.plugin_installer_v2.errors import PlatformInstallerBaseError
+from app.plugin_installer_v2.registry import load_activation_registry
 from app.plugin_live_v2 import LiveBrokerError
 from app.plugin_marketplace_v2 import MarketplaceError
 from app.plugin_marketplace_v2.models import MAX_INDEX_BYTES
@@ -115,16 +116,23 @@ def _legacy_package_update() -> HTTPException:
     )
 
 
+async def _stored_activation(platform: CorePluginPlatform, plugin_id: str) -> Any:
+    """The plugin's stored activation record, read without the installer's
+    whole-root checks (an uninstall does not use every managed folder)."""
+    registry = await asyncio.to_thread(
+        load_activation_registry, platform.installer.registry_path
+    )
+    return registry.by_id().get(plugin_id)
+
+
 async def _activation_changed(
     platform: CorePluginPlatform, plugin_id: str, before: Any
 ) -> bool:
     try:
-        after = await asyncio.to_thread(
-            platform.installer.capture_activation_state, plugin_id
-        )
+        after = await _stored_activation(platform, plugin_id)
     except Exception:
         return True  # cannot tell: match the runtime to whatever is stored
-    return after.activation != before.activation
+    return after != before
 
 
 async def _guarded_legacy_platform(request: Request) -> CorePluginPlatform:
@@ -1679,9 +1687,8 @@ def create_core_plugin_router() -> APIRouter:
                     reason="plugin-uninstall",
                     trace_id=f"management-{action}",
                 )
-                before = await asyncio.to_thread(
-                    platform.installer.capture_activation_state, plugin_id
-                )
+                # An unreadable registry refuses the uninstall before anything stops.
+                before = await _stored_activation(platform, plugin_id)
                 # Uninstalling revokes secrets.use: close the provider streams
                 # first, while their closes may still use the plugin's keys.
                 removed = await platform.remove_providers(
