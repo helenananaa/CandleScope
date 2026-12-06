@@ -3325,11 +3325,18 @@ def build_display_projection(
         has_more = (
             has_more or mapper.public_bucket_ordinal(bars[0].open_time_ms) > 0
         )
+    session_calendar = replay_calendar(snapshot.provenance.calendar_id)
     for bar in bars:
+        # A session candle can finish trading before its nominal display close.
+        final_source_close_ms = (
+            bar.last_base_open_ms + base_interval_ms - 1
+            if session_calendar is not None
+            else bar.close_time_ms
+        )
         if (
             bar.open_time_ms > revealed_boundary_ms
             or bar.last_base_open_ms > revealed_boundary_ms
-            or (bar.is_closed and bar.close_time_ms > revealed_boundary_ms)
+            or (bar.is_closed and final_source_close_ms > revealed_boundary_ms)
         ):
             raise _fail(
                 "HISTORY_SOURCE_INCOMPLETE",
