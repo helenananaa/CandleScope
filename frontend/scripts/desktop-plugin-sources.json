@@ -3,16 +3,45 @@
   "pythonVersion": "3.12",
   "engines": {
     "pine-compat-runtime": {
-      "commit": "c0ecc3bde5eece9c4f2a63c6785aec9c5e571acc",
-      "version": "0.3.3+cs.1",
+      "commit": "b9666e36609410526d2f499729a8ebf9258e3aed",
+      "version": "0.4.0",
       "archive": {
-        "filename": "pine-compat-runtime-c0ecc3bde5eece9c4f2a63c6785aec9c5e571acc.tar.gz",
-        "url": "https://codeload.github.com/helenananaa/pine-compat-runtime/tar.gz/c0ecc3bde5eece9c4f2a63c6785aec9c5e571acc",
-        "sha256": "sha256:d7da1e620453bd978ea7afd76642717462d0bacf1000bc248f1acaa238a8b695"
+        "filename": "pine-compat-runtime-b9666e36609410526d2f499729a8ebf9258e3aed.tar.gz",
+        "url": "https://codeload.github.com/helenananaa/pine-compat-runtime/tar.gz/b9666e36609410526d2f499729a8ebf9258e3aed",
+        "sha256": "sha256:b2cea06270201c439bc32cfe9619674079535da25d64d60f113600aa86bc41a4"
       },
       "bridge": "candlescope-plugin-pine-compat",
-      "patch": "packages/candlescope-plugin-pine-compat/engine-patches/host-contracts-v7.patch",
-      "patchSha256": "sha256:44c828e84106444e3256cf9a8cff9324a6dd4dd85bd3778e3746ecc28eb9384b"
+      "manifest": {
+        "filename": "pine-compat-runtime-v0.4.0-manifest.json",
+        "url": "https://github.com/helenananaa/pine-compat-runtime/releases/download/v0.4.0/manifest.json",
+        "sha256": "sha256:acb97febaf9aeb49827657954046f0ef8ec3a056d228df65e0e09224d702aa63"
+      },
+      "wheels": {
+        "Windows-AMD64": {
+          "filename": "pine_compat_runtime-0.4.0-cp310-abi3-win_amd64.whl",
+          "url": "https://github.com/helenananaa/pine-compat-runtime/releases/download/v0.4.0/pine_compat_runtime-0.4.0-cp310-abi3-win_amd64.whl",
+          "sha256": "sha256:0e4e7b94c8c8acd0516101dd963f7141ed33d608b6e4d89bf192bbb85067cad6",
+          "size": 4613918
+        },
+        "Darwin-arm64": {
+          "filename": "pine_compat_runtime-0.4.0-cp310-abi3-macosx_11_0_arm64.whl",
+          "url": "https://github.com/helenananaa/pine-compat-runtime/releases/download/v0.4.0/pine_compat_runtime-0.4.0-cp310-abi3-macosx_11_0_arm64.whl",
+          "sha256": "sha256:f715640e9089315c4e177619f5da2844f68b0d896c0cdb5995c7ad654222e32b",
+          "size": 4362869
+        },
+        "Darwin-x86_64": {
+          "filename": "pine_compat_runtime-0.4.0-cp310-abi3-macosx_10_12_x86_64.whl",
+          "url": "https://github.com/helenananaa/pine-compat-runtime/releases/download/v0.4.0/pine_compat_runtime-0.4.0-cp310-abi3-macosx_10_12_x86_64.whl",
+          "sha256": "sha256:df32a652950648ca46db181deca9556b3643093c8155428043f463f4c9f04097",
+          "size": 4628751
+        },
+        "Linux-x86_64": {
+          "filename": "pine_compat_runtime-0.4.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+          "url": "https://github.com/helenananaa/pine-compat-runtime/releases/download/v0.4.0/pine_compat_runtime-0.4.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+          "sha256": "sha256:dc71260ebb0047f7cf4ec63eb0e10cce2e2158bedc2e30efa0776a1b2fd6bdd3",
+          "size": 4723914
+        }
+      }
     }
   },
   "numpy": {
@@ -51,7 +80,7 @@
   "bridgeProbes": {
     "candlescope-plugin-pine-compat": {
       "path": "packages/candlescope-plugin-pine-compat/release/source-probe.0.4.0.json",
-      "sha256": "sha256:bfcba0f9b8fc8b6b25e2e178a935c2bfbfacae60df9de531257188410bb0e866"
+      "sha256": "sha256:2999634465eb1d77238f8b1d00387ea9b91df4f16df5a232267cd1d36f06c702"
     }
   }
 }

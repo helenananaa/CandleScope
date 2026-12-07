@@ -1,9 +1,10 @@
 # CandleScope Pine bridge 0.4.0 candidate
 
-Targets Pine 0.3.3 at `c0ecc3bde5eece9c4f2a63c6785aec9c5e571acc`, with the
-digest-pinned `host-contracts-v2.patch` producing `0.3.3+cs.1`. This carries
-forward the published 0.3.3 bridge's frozen calendar boundaries while retaining
-the newer engine's Renko, calendar and prefix contracts. Adds shared library/metadata/clock inputs,
+Targets the official Pine 0.4.0 release (tag `v0.4.0`, commit
+`b9666e36609410526d2f499729a8ebf9258e3aed`): its four published wheels, verified
+against the release manifest, with no downstream engine patch. Frozen candle
+windows reach the engine as upstream host bar calendars, alongside its Renko event
+rows, ordered chart input, history extension and prefix contracts. Adds shared library/metadata/clock inputs,
 compiled dependency discovery, native drawing scenes, durable observed-session
 recovery, and opt-in confirmed live-bar notifications. Native and host-matched
 strategy entry points share the validated inputs. Host matching retains account

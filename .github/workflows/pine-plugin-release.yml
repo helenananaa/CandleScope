@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   qualify:
-    if: github.event_name == 'workflow_dispatch' || github.event.release.tag_name == 'candlescope-plugin-pine-compat-v0.3.3'
+    if: github.event_name == 'workflow_dispatch' || github.event.release.tag_name == 'candlescope-plugin-pine-compat-v0.4.0'
     name: Published Pine plugin (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20

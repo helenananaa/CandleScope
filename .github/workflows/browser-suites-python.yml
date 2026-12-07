@@ -49,23 +49,22 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.12.23"
-      - uses: dtolnay/rust-toolchain@stable
       - name: Install backend test dependencies
         working-directory: backend
         run: python -m pip install -r requirements.txt -r requirements-test.txt
-      - name: Restore the pinned Pine engine build
+      - name: Restore the pinned Pine engine downloads
         uses: actions/cache@v4
         with:
           path: output/pine-build-cache
-          key: pine-engine-${{ runner.os }}-py3.12-${{ hashFiles('frontend/scripts/desktop-plugin-sources.json', 'packages/candlescope-plugin-pine-compat/engine-patches/**') }}
-      - name: Build and install the pinned Pine engine
+          key: pine-engine-${{ runner.os }}-py3.12-${{ hashFiles('frontend/scripts/desktop-plugin-sources.json') }}
+      - name: Install the pinned Pine engine
         # The chart calculation fixtures run the repository Pine plugin, which
         # imports the pinned pine-compat-runtime engine from this interpreter.
-        # prepare-desktop-plugins.py verifies the source archive and patch, and
-        # reuses a cached wheel only when its recorded digest matches.
+        # prepare-desktop-plugins.py verifies the release wheel against the
+        # release manifest and reuses a cached download only when its digest matches.
         run: |
           python frontend/scripts/prepare-desktop-plugins.py --output output/pine-build --cache output/pine-build-cache --uv uv
-          wheels=(output/pine-build-cache/wheels/*/pine_compat_runtime-*.whl)
+          wheels=(output/pine-build-cache/downloads/pine_compat_runtime-*.whl)
           test "${#wheels[@]}" -eq 1
           python -m pip install --no-index --no-deps "${wheels[0]}"
           python -I -c "import pine_compat"
