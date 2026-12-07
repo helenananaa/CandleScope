@@ -25,7 +25,7 @@ class CommandExecutionMixin:
 
     async def _handle_command_request(self, request: _CommandRequest) -> None:
         if getattr(request.group, "phases", None):
-            from .multi_actor_batch import handle_batch
+            from ..multi_actor_batch import handle_batch
             await handle_batch(self, request)
             return
         command = request.command
@@ -730,7 +730,7 @@ class CommandExecutionMixin:
             self._revision += 1
             deferred = bool(getattr(_group, "defer_tape_projections", False))
             if getattr(_group, "tape_summary", False):
-                from .trade_summary import advance
+                from ..trade_summary import advance
 
                 consumed = await advance(self, target, expected_count, prepared=prepared)
             else:

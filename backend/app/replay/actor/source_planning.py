@@ -37,9 +37,9 @@ class SourcePlanningMixin:
                 await asyncio.sleep(0)
 
     async def _prepare_indexed_source(self, target, *, shared=True):
-        from .broker.execution import ConservativeBarBroker
-        from .bars.builder import ReplayBarBuilder
-        from .broker.prepared_cache import prepare
+        from ..broker.execution import ConservativeBarBroker
+        from ..bars.builder import ReplayBarBuilder
+        from ..broker.prepared_cache import prepare
 
         if (
             type(self._reducer) is not ConservativeBarBroker
@@ -56,7 +56,7 @@ class SourcePlanningMixin:
             rebase = getattr(index, "rebased", None) if shared else None
             index = rebase(self._source, self._reducer, self._event_chain_hash) if callable(rebase) else None
             if index is None and shared and callable(getattr(self._source, "shared_market_range", None)):
-                from .broker.shared_prepared import SharedPreparedInterval
+                from ..broker.shared_prepared import SharedPreparedInterval
                 try:
                     index = await asyncio.to_thread(SharedPreparedInterval, self._source.fork(),
                                                     self._reducer, self._event_chain_hash)
@@ -94,7 +94,7 @@ class SourcePlanningMixin:
         prepare_tape: bool = False,
     ) -> dict[str, object]:
         if prepare_tape and not screen_interactions and not preserve_valuation:
-            from .sources.prepared_tape import plan
+            from ..sources.prepared_tape import plan
             prepared = plan(self, target_time_ms, max_events)
             if prepared is not None:
                 return prepared
