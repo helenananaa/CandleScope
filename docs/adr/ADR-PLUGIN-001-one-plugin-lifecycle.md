@@ -1,0 +1,147 @@
+# ADR-PLUGIN-001：只留一套插件生命周期，合并插件层
+
+- 状态：Proposed（2026-12-08，等用户确认 §6 的 Q1–Q4）
+- 日期：2026-12-08
+- 基线：`main@433f93499`
+- 关联：#351（插件迁移收尾：Pine 原生接入与旧插件协议退役）、#182（统一插件体系总议题）、
+  #152（统一插件路径每次实时计算都清空增量基础，已并入 #351）、ADR-DATA-002 D6（D6e 等本 ADR）、
+  [统一插件实施记录](../UNIFIED_PLUGIN_IMPLEMENTATION_zh.md)
+- 不在本 ADR 内：新的插件能力；Pine 引擎和语言语义；Pyne（已退役，见 `AGENTS.md`）。
+
+## 1. 背景
+
+### 1.1 #351 已经做到哪里
+
+[实施记录](../UNIFIED_PLUGIN_IMPLEMENTATION_zh.md) §5 的第 1–9 批都已合入（#475–#480 及之后的 Pine、Python、
+可信扩展、市场包迁移）。产品里**执行**插件的只有统一生命周期 `app/plugin_lifecycle/`：
+
+- Pine 和 Python 指标、策略走统一包（`unified-pine.json`、`unified-python.json`），
+  调用经 `plugin_lifecycle/script_runtime.py` 的 `ScriptRuntimeHost`（`main.py:477`）。
+- 可信扩展（主题、布局、startup 接管）走统一激活。
+- 旧格式和旧安装记录留在用户磁盘上，产品只列出来并提示"需要更新"。
+
+#351 剩下两件事没做：**删除旧体系**，和**只留一套生命周期**。
+
+### 1.2 插件层现状
+
+16 个 `backend/app/plugin_*` 包，约 75,600 行 Python。"产品里的状态"按 `main@433f93499`
+读代码得出：谁在 `app/` 里 import 它，产品启动时会不会执行它。
+
+| 包 | 行数 | 作用 | 产品里的状态 |
+| --- | ---: | --- | --- |
+| `plugin_lifecycle` | 4,129 | 统一包存储、激活、执行器、脚本运行时 | **在用**：唯一执行插件的 owner |
+| `plugin_host` | 2,814 | 进程宿主、JSON-RPC 帧、监督、Windows Job | **在用**（统一执行器复用） |
+| `plugin_security_v2` | 6,774 | 沙箱、授权、信任、原子存储、审计、管理会话 | **在用**（统一生命周期、数据来源凭据、只读账户等） |
+| `plugin_core_v2` | 14,531 | Platform v2 组合根和 `/api/v2/plugins/*` | **部分在用**：目录、管理 API、市场桥接；v2 包不执行（见 §1.3） |
+| `plugin_installer_v2` | 6,473 | v2 包校验、`platform-registry-v2.json` | 只读：列出旧安装、市场迁移 |
+| `plugin_marketplace_v2` | 5,592 | 签名市场 | 默认关（环境变量），发布的 roots 为空；开启后只发统一包 |
+| `plugin_platform` | 541 | v2 贡献管理器 | 只经 `plugin_core_v2`，v2 包不执行 |
+| `plugin_gateway_v2` | 2,391 | 网络、文件、凭据网关 | **产品里够不着**（只服务 v2 包） |
+| `plugin_market_v2` | 2,247 | 行情读取、图表层、图表上下文 | **产品里够不着**：`main.py:767` 把 `DataManagerConsumerPort` 绑给 Platform v2，统一生命周期不 import 它 |
+| `plugin_provider_v2` | 1,663 | `symbol-provider`/`market-data-provider` 桥 | **产品里够不着**（D6a、D6b 只有测试能跑到） |
+| `plugin_paper_v2` | 1,857 | Paper 交易桥（Phase 11A） | 默认关，且只服务 v2 包 |
+| `plugin_live_v2` | 13,796 | 实盘 Broker 基础（Phase 11B WP-A～F） | 默认关，且只服务 v2 包；`app/` 里没有别处 import |
+| `plugin_runtime_registry_v3` | 4,044 | 运行时制品供应 | 默认关（`RUNTIME_REGISTRY_ENABLED`） |
+| `plugin_github_import_v3` | 3,285 | GitHub 评估和脚手架 | 只有 CLI 和测试用 |
+| `plugin_runtime` | 4,570 | v1 脚本运行时：schema-1 包、`runtime-registry.json`、安装器、监督 | **死代码**，只剩 `errors.py` 和一个路径函数被用到（§1.4） |
+| `plugin_compat_v1` | 885 | v1 运行时目录桥 | **死代码**：`app/` 里无人 import |
+
+### 1.3 还有两套生命周期，其中一套在产品里关着
+
+- **统一生命周期**（`plugin_lifecycle/store.py`）。清单 `candlescope.unified-plugin/1`，权限只接受空或
+  `chart.compute/1`（`store.py:42`、`:284`）。实施记录说明"统一 restricted capability 授权尚未接通，非空声明拒绝"。
+- **Platform v2 生命周期**（`plugin_core_v2` + `plugin_installer_v2` + `plugin_platform`）。它有 15 种贡献
+  （`plugin_core_v2/contracts.py:22`）：command、settings、notification、event-subscriber、job、chart-layer/1–2、
+  view、http-endpoint、symbol/market-data provider/1–2、account-provider、order-executor。
+  **产品构建它时传 `allow_legacy_execution=False`**（`plugin_core_v2/bootstrap.py:197`）。结果：
+  - `_refresh_static_state` 跳过所有 v2 包（`runtime.py:852`），`_add_live_plugin` 找不到包就返回，
+    没有任何 v2 插件进程会启动；
+  - v2 安装和启用请求返回 `PLUGIN_PLATFORM_PACKAGE_UPDATE_REQUIRED`（`api.py:109`、`:145`）；
+  - 测试直接构造 `CorePluginPlatform`，默认 `allow_legacy_execution=True`，所以测试能跑通。
+
+所以：**这 15 种 v2 能力在已发布的应用里，没有任何插件能用**。统一包能用的只有 command、
+`chart.compute/1`、full-trust 入口和私有目录。ADR-DATA-002 的 D6a（provider/2 的序列身份）和 D6b（凭据、额度）
+都做在 v2 provider 上，因此在产品里同样够不着，直到 provider 搬进统一生命周期（§3 P3）。
+
+### 1.4 产品不再调用的旧代码
+
+逐个模块用 AST 解析 import（相对 import 也算）统计调用方，`app/` 下除了自己的包都没有调用：
+
+| 代码 | 现在谁用 | 说明 |
+| --- | --- | --- |
+| `app/plugin_compat_v1/` | 3 个测试、1 个脚本 | v1 目录桥 |
+| `app/plugin_runtime/` 的 `bundle`、`installer`、`registry`、`service`、`supervisor`、`bootstrap`、`installer_cli` | 只有 `first_party_plugin_bootstrap.py` 和测试 | v1 安装和启动线路 |
+| `app/plugin_runtime/errors.py` | `main.py:418`、`indicator/runtime_service.py:32`、`plugin_core_v2/api.py:28` | 产品只用 `PluginHostError`、`PluginRequestError` |
+| `plugin_runtime/registry.py` 的 `default_runtime_registry_path` | `indicator/runtime_routes.py:178` | 只用来定位 `plugins/` 目录下的路由文件 |
+| `app/first_party_plugin_bootstrap.py`、`app/official-plugin-releases.json` | 2 个测试、`pine-plugin-release.yml:40`、一个 phase0 脚本 | 桌面版改用统一归档后没有调用方 |
+| `app/trusted_extensions/api.py`、`runtime.py` | 只有测试；`main.py` 没挂这个路由 | `store.py` 仍被 `plugin_lifecycle/legacy_extensions.py` 用来列出旧安装 |
+| `frontend/desktop/trusted-extension-host.mjs` | 只有它自己的测试 | 桌面改用 `unified-entry-host.mjs` |
+| 指标路由的 `legacy`、`shadow` 模式和 `legacy_languages` | `indicator/runtime_service.py` | 进程内适配器已删，产品构建时 `legacy_languages` 总是空（`runtime_service.py:972`、`:981`），这两个模式只剩"失败关闭"（`:177`） |
+
+### 1.5 #152：每次实时计算都清空增量基础
+
+`plugin_lifecycle/script_runtime.py:211` 用
+`replace(request, bars_stream=None, bars_base=None, output_base=None)` 发送请求，并丢掉已存的输出。
+Pine 的统一入口也一样清空（`packages/candlescope-plugin-pine-compat/src/candlescope_plugin_pine_compat/unified_entry.py:93`）。结果：整段输入窗口每次都发给 Pine，`native.result()` 整份渲染后作为快照
+发回浏览器（`stream_indicator_payloads.py:877`），即使只变了最后一根。
+
+## 2. 决定
+
+1. **唯一的生命周期 owner 是 `plugin_lifecycle`。** Platform v2 的安装、注册、监督和执行全部退役。
+   v2 里能复用的部分改成统一生命周期按激活身份授予的**能力服务**：进程宿主、沙箱、Grant Store、网关、
+   provider 桥、行情端口、私有存储、市场签名。它们不再各自决定"哪个版本在运行"。
+2. **先删产品不再调用的代码（§1.4），不改行为。** 用户磁盘上的旧文件、旧记录和历史 QA 证据全部保留；
+   旧格式继续明确拒绝并提示更新，不转换、不静默执行。Pyne 拒绝的回归测试保留。
+3. **能力只搬有消费者的。** 统一清单加 `contributions`，第一批只搬 provider（`symbol-provider/2` +
+   `market-data-provider/2`，含 D6b 的凭据和额度），因为 D6e 等着它，而且 D6a/D6b 已经做好。
+   其余 v2 能力见 Q1。
+4. **#152 在统一脚本路径里修**：在托管调用之间保留有效的输入和输出基础，普通 forming 更新只发变化区间；
+   修正、恢复、换激活身份时仍发快照。
+5. **包结构最后整理**（Q3）。删除和合并做完后，剩下的包没有版本后缀，按职责放进一个父包。
+
+## 3. 实施顺序
+
+每步一个 PR，基于 `main`，先本地 Codex 审查再推送。P1、P2 互不依赖。
+
+| 步 | 内容 | 退出条件 |
+| --- | --- | --- |
+| P1 删除旧代码 | 删 §1.4 列出的代码和对应测试；`PluginHostError`、`PluginRequestError` 移到 `plugin_host/errors.py`；路由文件目录改用普通路径函数；`legacy`/`shadow` 路由在加载时就拒绝，并提示更新路由文件；`pine-plugin-release.yml` 和 phase0 脚本去掉对 bootstrap 的引用（先确认该 workflow 发布的是不是 schema-1 包，是就一起退役） | 产品行为不变：启动、Pine/Python 指标和策略、可信扩展列表、旧包"需更新"提示照旧；新增 import 边界测试，禁止 `app/` 再 import 已删模块；Pyne 回归仍通过 |
+| P2 #152 | `ScriptRuntimeHost` 保留 `bars_base`/`output_base`，按激活身份和 output stream 失效；Pine 入口接受增量 | 长历史 `plot(close)` 的 forming 更新只发变化区间；切激活、修正、恢复仍发快照；与全量结果逐点一致 |
+| P3 统一能力授权 + provider | 统一清单 `hostApiVersion: 2` 加 `contributions`；Grant Store 绑定 `ActivationIdentity`；sidecar 执行器拿到能力句柄；`plugin_provider_v2`、网关凭据注入接到统一执行器；mock-fx-provider 改成统一包 | 产品里能安装并运行一个统一 provider 包，序列身份、凭据、额度和 D6a/D6b 测试一致；停用、升级时撤销句柄 |
+| P4 退役 Platform v2 生命周期 | `plugin_core_v2` 不再构建 v2 安装器、注册表和监督；删 `allow_legacy_execution` 分支和只服务 v2 包的代码（按 Q1、Q2 的决定）；旧 v2 记录按 Q4 处理 | 只有一个 owner 写"当前启用版本"；`/api/v2/plugins/*` 的目录和管理入口改由统一生命周期提供，或明确下线 |
+| P5 包结构 | 按 Q3 整理成一个父包，机械移动（同 #784 的做法：逐行核对、懒加载相对 import 守卫） | 只改位置；import 边界和架构测试通过 |
+| P6 收尾 | README、实施记录、#351/#182 勾选项（公开 issue 的改动先列给用户）；macOS 和 Windows 安装版验收按 #351 的规则分别记录 | #351 的关闭条件逐条有证据 |
+
+**和多资产会话的顺序**（2026-12-08 已约定）：D6c、D6d 不碰插件层，可以和 P1–P5 并行；
+D6e 改 provider 契约和 SDK `platform_v2`，等 P3 合入后再做，并直接做在统一 provider 上。
+P3、P5 移动 `plugin_provider_v2` 或 SDK `platform_v2` 之前，先把带路径的计划发给多资产会话。
+
+## 4. 约束
+
+- 不删、不改写用户数据：`plugin-platform-v2/`、`plugins/runtime-registry.json`、`trusted-extensions-v1/`、
+  旧归档和私有目录都留在原处。
+- 旧格式一律明确拒绝并说明怎么更新，不自动迁移成别的语言或别的包格式。
+- 安全边界不降级：loopback、Origin、CSRF、用户操作头、Grant Store、AppContainer 隔离、凭据不出网关。
+- 历史 QA 和证据文件不为了"零匹配"而改动。
+- 每步按 #351 的规则记录源码 SHA、包摘要、运行时版本、平台；源码测试不代替安装版验收。
+
+## 5. 风险
+
+- **P3 是新功能，不是删除。** 统一授权要覆盖撤销、升级和迟到结果，Windows AppContainer 下的 provider
+  需要单独验收。
+- **P4 改的是用户能看到的插件中心。** 旧 v2 安装的显示和市场迁移的回滚路径要保住（Q4）。
+- **P5 改动面大**：105 个测试文件和 28 个脚本 import 插件包。只移动不改逻辑，单独一个 PR，用守卫测试兜底。
+
+## 6. 待用户决定
+
+- **Q1 哪些 v2 能力搬进统一生命周期？** 提议：P3 只搬 provider。command 统一包已经有；chart-layer、
+  market 读取、settings、notification、event-subscriber、job、view、http-endpoint 现在产品里没人能用，
+  P4 删掉，以后有具体需求再按统一授权重新做。备选：全部搬，工作量大约翻倍。
+- **Q2 Paper 和实盘 Broker 基础**（`plugin_paper_v2` 1,857 行、`plugin_live_v2` 13,796 行），默认关，
+  只服务 v2 包，从没在发布版里开过。提议：P4 从产品代码删除，设计和证据文档保留，git 历史可找回。
+  备选：冻结保留，等统一授权以后再搬。
+- **Q3 包结构**。提议：P5 合并成 `app/plugins/`，子包 `host`、`security`、`lifecycle`、`capabilities`
+  （网关、provider、行情端口）、`marketplace`（含 GitHub 导入 CLI）、`runtimes`（运行时供应）、`api`，
+  去掉 v2/v3 后缀。备选：不改结构，只删除和合并 owner。
+- **Q4 旧 v2 安装记录**。提议：插件中心继续只读列出并提示"需要更新"，保留市场迁移的回滚路径，
+  不删文件。备选：不再列出（文件仍保留）。
