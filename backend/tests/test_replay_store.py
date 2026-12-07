@@ -291,6 +291,64 @@ async def test_dataset_gc_serializes_a_new_pending_object(
         await store.close()
 
 
+async def test_dataset_gc_preserves_snapshot_committed_after_reference_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = await _created_store(tmp_path / "dataset-gc-commit.db")
+    object_published, allow_commit = asyncio.Event(), asyncio.Event()
+    references_read, allow_sweep = asyncio.Event(), asyncio.Event()
+    original_write = store._write_async
+    original_read = store._read_async
+
+    async def gate_create_write(operation, **kwargs):
+        if asyncio.current_task() is create_task:
+            object_published.set()
+            await allow_commit.wait()
+        return await original_write(operation, **kwargs)
+
+    async def gate_gc_read(operation):
+        result = await original_read(operation)
+        if asyncio.current_task() is delete_task:
+            assert result == set()
+            references_read.set()
+            await allow_sweep.wait()
+        return result
+
+    monkeypatch.setattr(store, "_write_async", gate_create_write)
+    monkeypatch.setattr(store, "_read_async", gate_gc_read)
+    blob = b'{"rows":["created-during-gc"]}'
+    create_task = asyncio.create_task(store.create_session(
+        session_id="session-2",
+        config={"protocol": "replay.v1"},
+        broker_config={"model": "BAR_CONSERVATIVE_V1"},
+        session_state=_state(),
+        dataset_ref={"data_epoch": canonical_sha256({"dataset": 1})},
+        dataset_blob=blob,
+        actual_replay_start_ms=1_700_000_000_000,
+        actual_replay_end_ms=1_700_000_060_000,
+        synthetic_origin_ms=946_684_800_000,
+        initial_checkpoint=b"checkpoint-initial",
+    ))
+    delete_task = None
+    try:
+        async with asyncio.timeout(5):
+            await object_published.wait()
+            delete_task = asyncio.create_task(store.delete_session("session-1"))
+            await references_read.wait()
+            allow_commit.set()
+            await create_task
+            allow_sweep.set()
+            assert await delete_task is True
+        dataset = await store.load_dataset("session-2")
+        assert dataset is not None
+        assert dataset["snapshot_blob"] == blob
+    finally:
+        allow_commit.set()
+        allow_sweep.set()
+        await asyncio.gather(*(task for task in (create_task, delete_task) if task is not None), return_exceptions=True)
+        await store.close()
+
+
 async def test_newer_schema_fails_closed_without_mutating_version(
     tmp_path: Path,
 ) -> None:
