@@ -2,12 +2,16 @@
 
 The product no longer runs `.csext` extensions. `plugin_lifecycle.legacy_extensions`
 still reads this store to list old installs and to stage appearance-only packages
-for review (ADR-PLUGIN-001), so its validation stays covered.
+for review (ADR-PLUGIN-001), so its validation stays covered. The last case boots
+the current app over a profile with an approved executable `.csext`: the old
+install stays inert and listed, and its management routes answer 410.
 """
 from __future__ import annotations
 
 import io
 import json
+import subprocess
+import sys
 import zipfile
 
 import pytest
@@ -111,3 +115,59 @@ def test_dependencies_block_disable_and_incompatible_upgrade(tmp_path):
         enable(store, bundle(version="2.0.0"))
     store.change("disable-all", "")
     assert store.plan()["active"] == []
+
+
+def test_local_offline_boot_keeps_network_guard_and_protects_extension_management(tmp_path):
+    from app.plugin_lifecycle import PackageStore, build_package
+    from tests.source_checkout_testkit import BACKEND_ROOT, source_checkout_environment
+    store = ExtensionStore(tmp_path / "plugins")
+    enable(store, bundle(entries={"backend": "main.py"}, extra={"main.py":
+        "import socket\ndef prepare(ctx):\n    try:\n        socket.getaddrinfo('example.com', 443)\n    except OSError:\n        ctx.replace_service('extension_offline_probe', 'guarded')\n    else:\n        raise RuntimeError('Network guard must precede extension startup')\n"}))
+    unified = PackageStore(tmp_path / "plugins" / "unified")
+    example = BACKEND_ROOT.parent / "examples" / "unified-plugins" / "startup-takeover"
+    source = tmp_path / "startup.cspkg"
+    build_package(example, source)
+    approved = unified.stage(source)
+    unified.activate(approved.sha256, expected_revision=0, acknowledgement=f"full-trust:{approved.sha256}")
+    script = """
+from fastapi.testclient import TestClient
+from app.main import app
+class Peer:
+    def __init__(self, app): self.app = app
+    async def __call__(self, scope, receive, send):
+        if scope.get('type') in {'http', 'websocket'}:
+            scope = {**scope, 'client': ('127.0.0.1', 50000)}
+        await self.app(scope, receive, send)
+with TestClient(Peer(app), base_url='http://127.0.0.1:18080') as client:
+    assert not hasattr(app.state, 'extension_offline_probe')
+    assert client.get('/health').json()['local_offline']['network']['installed']
+    bound_replay = app.state.data_manager_core.replay.service
+    assert type(bound_replay).__name__ == 'TakeoverReplayService'
+    assert bound_replay is app.state.replay_runtime.service
+    assert client.get('/api/v1/replay/capabilities').json()['startupTakeover'] == 'example.startup-takeover'
+    assert not app.state.unified_plugin_runtime.errors
+    route = '/api/v2/plugins/manage/extensions'
+    assert client.get(route).status_code == 403
+    headers = app.state.unified_management_guard.trusted_headers()
+    assert client.get(route, headers=headers).status_code == 410
+    assert client.get(route + '/plan', headers=headers).status_code == 410
+    assert client.get(route + '/desktop', headers=headers).status_code == 410
+    result = client.get('/api/v2/plugins/manage/unified/legacy-extensions', headers=headers)
+    assert result.status_code == 200, result.text
+    assert len(result.json()) == 1 and not result.json()[0]['appearanceOnly']
+    assert client.get('/api/v2/plugins/manage/catalog', headers=headers).status_code == 403
+assert not hasattr(app.state, 'extension_offline_probe')
+"""
+    environment = source_checkout_environment()
+    environment.update({
+        "CANDLESCOPE_RUNTIME_MODE": "LOCAL_OFFLINE", "BACKTEST_ENABLED": "0", "REPLAY_ENABLED": "1",
+        "CANDLE_DATA_DIR": str(tmp_path / "data"),
+        "CANDLESCOPE_LOCAL_DATA_DIR": str(tmp_path / "local-data"),
+        "CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT": str(tmp_path / "plugins"),
+        "CANDLESCOPE_PLUGIN_PLATFORM_V2_ENABLED": "1", "CANDLESCOPE_EXTENSIONS_SAFE_MODE": "0",
+        "CANDLESCOPE_DESKTOP_PLUGIN_SESSION": "s" * 48, "CANDLESCOPE_DESKTOP_PLUGIN_CSRF": "c" * 48,
+        "CANDLESCOPE_PLUGIN_PLATFORM_V2_MANAGEMENT_ORIGINS": "http://127.0.0.1:15173",
+    })
+    result = subprocess.run([sys.executable, "-c", script], cwd=BACKEND_ROOT,
+        env=environment, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr

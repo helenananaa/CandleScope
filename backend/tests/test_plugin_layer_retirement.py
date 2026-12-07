@@ -22,6 +22,19 @@ RETIRED_MODULES = (
 )
 RETIRED_FILES = (
     "frontend/desktop/trusted-extension-host.mjs",
+    # Packaged smoke for executable `.csext` extensions and its probe packages.
+    "frontend/scripts/trusted-extensions-desktop-smoke.mjs",
+    "backend/tests/build_trusted_extension_probes.py",
+    # Qualified the published schema-1 Pine bundle, which the product cannot install.
+    ".github/workflows/pine-plugin-release.yml",
+)
+# Where a retired file could be launched from: desktop code, build and smoke
+# scripts, npm scripts and CI workflows.
+LAUNCHERS = (
+    ("frontend/desktop", "**/*.*js"),
+    ("frontend/scripts", "**/*"),
+    ("frontend", "package.json"),
+    (".github/workflows", "*.yml"),
 )
 # Python that runs in the product, the desktop build or CI.
 PYTHON_ROOTS = (
@@ -100,13 +113,14 @@ def test_nothing_imports_a_retired_plugin_module() -> None:
 
 
 @pytest.mark.parametrize("relative", RETIRED_FILES)
-def test_retired_desktop_host_is_absent(relative: str) -> None:
+def test_retired_file_is_absent_and_unlaunched(relative: str) -> None:
     assert not (REPO / relative).exists()
     name = Path(relative).name
     users = sorted(
         str(path.relative_to(REPO))
-        for path in (REPO / "frontend" / "desktop").glob("*.*js")
-        if name in path.read_text(encoding="utf-8")
+        for root, pattern in LAUNCHERS
+        for path in (REPO / root).glob(pattern)
+        if path.is_file() and name in path.read_text(encoding="utf-8")
     )
     assert users == []
 

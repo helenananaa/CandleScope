@@ -1,7 +1,7 @@
 name: Plugin layer retirement
 
 # ADR-PLUGIN-001: code the product no longer runs stays deleted. The guard scans
-# every root below, so a change to any of them runs it.
+# every path below, so a change to any of them runs it.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -11,7 +11,8 @@ on:
       - 'frontend/scripts/**'
       - 'frontend/desktop/**'
       - 'examples/**'
-      - '.github/workflows/plugin-layer-retirement.yml'
+      - 'frontend/package.json'
+      - '.github/workflows/**'
   push:
     branches: [main]
     paths:
@@ -20,7 +21,8 @@ on:
       - 'frontend/scripts/**'
       - 'frontend/desktop/**'
       - 'examples/**'
-      - '.github/workflows/plugin-layer-retirement.yml'
+      - 'frontend/package.json'
+      - '.github/workflows/**'
   workflow_dispatch:
 
 permissions:
