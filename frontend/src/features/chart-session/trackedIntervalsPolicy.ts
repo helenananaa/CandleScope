@@ -8,12 +8,18 @@ export function buildRealtimeTrackedIntervals(
   realtimeNativeIntervals: readonly unknown[],
   fallbackInterval: unknown = "1m",
   tradeCandlesAvailable = false,
+  basisUnknownIntervals: readonly unknown[] = [],
 ): string[] {
   const desired = [interval, fallbackInterval]
     .map((value) => canonicalizeIntervalValue(value))
     .filter((value) => (
       Boolean(value)
-      && canResolveIntervalFromNativeValues(value, realtimeNativeIntervals, tradeCandlesAvailable)
+      && canResolveIntervalFromNativeValues(
+        value,
+        realtimeNativeIntervals,
+        tradeCandlesAvailable,
+        basisUnknownIntervals,
+      )
     ));
   return Array.from(new Set(desired));
 }

@@ -29,6 +29,7 @@ export function buildIntervalSelectorViewModel({
         nativeIntervalValues,
         sessionView,
         sessionStatus.tradeCandlesAvailable,
+        sessionView.basisUnknownIntervals,
       ),
     nativeIntervals,
     intervalGroups,

@@ -5,11 +5,13 @@ import {
   buildExchangeCatalog,
   buildSortedIntervals,
   getBaseWsIntervals,
+  getBasisUnknownIntervals,
   getNativeIntervals,
   getIntervalDays,
   isNativeIntervalSupported,
 } from "../exchangeCatalogRuntime.js";
 import type { ExchangeCapabilityPayload } from "../../../services/apiPayloadParsers.js";
+import { canResolveIntervalFromNativeValues } from "../../../utils/intervals.js";
 
 function capability(
   exchange: string,
@@ -200,4 +202,56 @@ test("disabled catalog keeps a stable reference across renders", async () => {
   renderToStaticMarkup(createElement(DisabledChart));
   assert.strictEqual(catalogs[0], catalogs[1]);
   assert.deepEqual(catalogs[0], {});
+});
+
+function barSpec(interval: string, basis: string | null) {
+  return {
+    market_type: "spot", purpose: "history", interval,
+    qualification: basis === null ? "unknown" : "declared",
+    basis: basis === null ? null : { basis_id: `bar-basis/1:${basis}`, interval: basis },
+  };
+}
+
+function admits(catalog: ReturnType<typeof buildExchangeCatalog>, exchange: string, target: string): boolean {
+  return canResolveIntervalFromNativeValues(
+    target,
+    getNativeIntervals(exchange, catalog, "spot", "history").map((item) => item.value),
+    false,
+    getBasisUnknownIntervals(exchange, catalog, "spot", "history"),
+  );
+}
+
+test("labels with unknown bar boundaries are kept and refused like the backend", () => {
+  const kline = (interval: string[]) => [{
+    channel: "kline", market_types: ["spot"], history: true, realtime: false, params: { interval },
+  }];
+  const gate = buildExchangeCatalog([capability("gate", {
+    capability_schema_version: 3,
+    channels: kline(["1m", "5m"]),
+    native_bar_specs: [barSpec("1m", "1m"), barSpec("5m", null)],
+  })]);
+  assert.deepEqual(getNativeIntervals("gate", gate, "spot", "history").map((item) => item.value), ["1m"]);
+  assert.deepEqual(getBasisUnknownIntervals("gate", gate, "spot", "history"), ["5m"]);
+  assert.equal(admits(gate, "gate", "5m"), false);
+  assert.equal(admits(gate, "gate", "300s"), false);
+  assert.equal(admits(gate, "gate", "7m"), true);
+
+  // A declared basis answers natively before an unqualified label of the same period.
+  const weekly = buildExchangeCatalog([capability("weekly", {
+    capability_schema_version: 3,
+    channels: kline(["1d", "7d", "1w"]),
+    native_bar_specs: [barSpec("1d", "1d"), barSpec("7d", "1w"), barSpec("1w", null)],
+  })]);
+  assert.deepEqual(getBasisUnknownIntervals("weekly", weekly, "spot", "history"), []);
+  assert.equal(admits(weekly, "weekly", "1w"), true);
+
+  // The backend trims provider labels before it emits their bar specs.
+  const padded = buildExchangeCatalog([capability("padded", {
+    capability_schema_version: 3,
+    channels: kline(["1m", " 5m "]),
+    native_bar_specs: [barSpec("1m", "1m"), barSpec("5m", "5m")],
+  })]);
+  assert.deepEqual(getNativeIntervals("padded", padded, "spot", "history").map((item) => item.value), ["1m", "5m"]);
+  assert.deepEqual(getBasisUnknownIntervals("padded", padded, "spot", "history"), []);
+  assert.equal(admits(padded, "padded", "5m"), true);
 });

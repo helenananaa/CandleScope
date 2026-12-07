@@ -38,7 +38,7 @@ export async function checkIntervalAdmission() {
     venue: "seconds",
     interval: "1s",
     basis: { ...spec.basis, basis_id: "bar-basis/1:1s", interval: "1s" },
-  }));
+  })) as typeof secondSource.native_bar_specs;
   const requests: string[] = [];
   window.fetch = async (input) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -95,8 +95,9 @@ export async function checkIntervalAdmission() {
       <Cell id="source" initial={session("seconds", "7s")} />
       <Cell id="history" initial={session("history-only", "1m")} />
       <Cell id="market" initial={session("minute", "1m", "missing")} />
+      <Cell id="gate" initial={session("gate", "1m")} />
     </>));
-    await until(() => Object.values(runtimes).length === 5 && Object.values(runtimes).every(r => r.status.exchangeCatalogStatus === "ready"), "capabilities did not load");
+    await until(() => Object.values(runtimes).length === 6 && Object.values(runtimes).every(r => r.status.exchangeCatalogStatus === "ready"), "capabilities did not load");
     await nextFrame(); await nextFrame();
     assert(runtimes.restored!.view.interval === "7s", "restore silently changed 7s");
     assert(!runtimes.restored!.status.marketDataReady && !runtimes.restored!.status.webSocketReady, "unavailable restore admitted data work");
@@ -129,6 +130,30 @@ export async function checkIntervalAdmission() {
     assert(runtimes.history!.status.marketDataReady && !runtimes.history!.status.webSocketReady, "history-only gates are wrong");
     assert(host.querySelector('[data-cell="history"]')!.textContent!.includes(t("interval.historyOnly")), "history-only label is absent");
     checks.push("history-only mode remains ready and visibly discloses unavailable realtime");
+    // Gate spot serves 5m with undeclared boundaries; the backend refuses it
+    // (native_bar_basis_unknown) instead of deriving it from 1m.
+    assert(runtimes.gate!.view.basisUnknownIntervals.includes("5m"), "unqualified Gate 5m label was dropped");
+    let refused: ReturnType<ChartSessionRuntime["actions"]["createCustomInterval"]> | undefined;
+    flushSync(() => { refused = runtimes.gate!.actions.createCustomInterval("5m"); });
+    assert(refused && !refused.ok, "custom 5m was admitted over an unqualified native 5m");
+    await nextFrame();
+    assert(runtimes.gate!.view.interval === "1m" && !runtimes.gate!.view.savedCustomIntervals.includes("5m"), "refused 5m was saved or switched to");
+    flushSync(() => runtimes.gate!.actions.selectInterval("5m"));
+    await nextFrame();
+    assert(runtimes.gate!.view.interval === "1m" && Boolean(runtimes.gate!.view.intervalNotice), "selecting unqualified 5m was not rejected");
+    let derived: ReturnType<ChartSessionRuntime["actions"]["createCustomInterval"]> | undefined;
+    flushSync(() => { derived = runtimes.gate!.actions.createCustomInterval("7m"); });
+    assert(derived?.ok, "custom 7m was not derived from Gate 1m");
+    await until(() => runtimes.gate!.view.interval === "7m", "custom 7m was not selected");
+    assert(runtimes.gate!.status.marketDataReady && runtimes.gate!.status.webSocketReady, "derived 7m gates are closed");
+    // Let the parent acknowledge 7m before it pushes a new controlled identity.
+    await until(() => published.gate?.at(-1)?.interval === "7m", "7m was not published");
+    await nextFrame(); await nextFrame();
+    flushSync(() => controllers.gate!(session("gate", "5m")));
+    await until(() => runtimes.gate!.view.interval === "5m", "controlled Gate 5m restore was not applied");
+    await nextFrame(); await nextFrame();
+    assert(!runtimes.gate!.status.marketDataReady && !runtimes.gate!.status.webSocketReady, "restored unqualified 5m admitted data work");
+    checks.push("Gate spot: unqualified native 5m refused like the backend; 7m derives from 1m");
     assert(requests.length === 1, "concurrent cells did not share the capability read");
     return { passed: true, checks, requests, scope: "Real session hooks and UI with controlled capabilities; not live provider or packaged native acceptance" };
   } finally {

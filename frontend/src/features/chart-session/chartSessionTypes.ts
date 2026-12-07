@@ -184,6 +184,8 @@ export interface ChartSessionView extends KlineSeriesIdentityInput {
   exchangeConfig: ExchangeCatalogEntry;
   exchangeMarketTypes: string[];
   nativeIntervals: NativeInterval[];
+  /** History labels the provider declares without known bar boundaries; refused as targets. */
+  basisUnknownIntervals: IntervalString[];
   intervalGroups: GroupedAvailableIntervals;
   baseWsIntervals: IntervalString[];
   trackedIntervals: IntervalString[];
