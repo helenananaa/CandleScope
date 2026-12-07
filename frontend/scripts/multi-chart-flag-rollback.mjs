@@ -254,7 +254,7 @@ export async function run(argv) {
     const evidence = {
       schemaVersion: FLAG_ROLLBACK_SCHEMA,
       generatedAt: new Date().toISOString(),
-      build: { multiChart16Enabled: false, chartWindowBrokerEnabled: false, klineBatchEnabled: false },
+      build: { multiChart16Enabled: false },
       source: {
         inputDocumentSha256: sha256Json(bootstrap.record.document),
         inputCellCount: cellIds(bootstrap.record).length,

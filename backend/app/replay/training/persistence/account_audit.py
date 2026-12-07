@@ -2951,15 +2951,22 @@ def write_account_audit(
             """,
             (run_id,),
         ).fetchall()
-        full_count = sum(1 for track in tracks if track["subscription_tier"] == "FULL")
-        if len(projections) != full_count:
-            differences.append(
-                {
-                    "field": "exact_projection_count",
-                    "expected": full_count,
-                    "actual": len(projections),
-                }
-            )
+        # WARM tracks, and tracks demoted or removed after binding, keep a
+        # dormant pinned projection. Every FULL track needs one, and each pinned
+        # projection is checked below whatever its tier.
+        projected_track_ids = {str(projection["track_id"]) for projection in projections}
+        for track in tracks:
+            if (
+                track["subscription_tier"] == "FULL"
+                and str(track["track_id"]) not in projected_track_ids
+            ):
+                differences.append(
+                    {
+                        "field": f"track[{track['track_id']}].exact_projection",
+                        "expected": "ACTIVE_PINNED_PROJECTION",
+                        "actual": "MISSING",
+                    }
+                )
         for projection in projections:
             if projection["status"] != "READY" or projection["health"] != "READY":
                 differences.append(
@@ -3010,18 +3017,23 @@ def write_account_audit(
                             )
             applied = connection.execute(
                 """
-                SELECT event_hash FROM (
-                    SELECT archive_event_hash AS event_hash,
-                           archive_event_sequence
-                    FROM replay_account_history_applied_event
-                    WHERE run_id = ? AND track_id = ?
-                ) ORDER BY archive_event_sequence DESC LIMIT 1
+                SELECT archive_event_hash AS event_hash, archive_event_sequence
+                FROM replay_account_history_applied_event
+                WHERE run_id = ? AND track_id = ?
+                ORDER BY archive_event_sequence DESC LIMIT 1
                 """,
                 (run_id, projection["track_id"]),
             ).fetchone()
+            # A promoted flat track may have a verified dormant prefix with no receipts.
             if (
                 applied is not None
-                and applied["event_hash"] != projection["input_chain_hash"]
+                and (
+                    applied["archive_event_sequence"] > projection["last_event_sequence"]
+                    or (
+                        applied["archive_event_sequence"] == projection["last_event_sequence"]
+                        and applied["event_hash"] != projection["input_chain_hash"]
+                    )
+                )
             ):
                 differences.append(
                     {

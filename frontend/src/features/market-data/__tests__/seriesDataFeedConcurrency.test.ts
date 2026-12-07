@@ -33,8 +33,7 @@ function harness(shared = false, scheduler?: ChartWorkScheduler) {
   };
   const api: KlineApi = {
     fetchKlinesHistory: run, fetchKlinesBefore: run, fetchKlinesRange: run,
-    fetchLatestKlines: run, getMultiStreamUrl: () => "ws://test",
-  };
+    fetchLatestKlines: run, };
   const transport = shared ? new SharedKlineRequestCoordinator(api) : api;
   const feed = new SeriesDataFeed({
     api: transport, getActiveSeries: () => series,
@@ -276,36 +275,34 @@ test("production HTTP adapter dedupes fetch and keeps abort, source and commit l
   assert.deepEqual(commits, ["visible-owner"]);
 });
 
-for (const brokerEnabled of [true, false]) {
-  test(`production workspace injection retains shared HTTP ownership with broker=${brokerEnabled}`, async (t) => {
-    const location = Object.getOwnPropertyDescriptor(globalThis, "location");
-    Object.defineProperty(globalThis, "location", { value: { host: "example.test", protocol: "http:" }, configurable: true });
-    t.after(() => {
-      if (location) Object.defineProperty(globalThis, "location", location);
-      else Reflect.deleteProperty(globalThis, "location");
-    });
-    const capture = t.mock.fn((value: MarketDataWorkspaceResources | null) => Boolean(value));
-    renderToStaticMarkup(createElement(MarketDataWorkspaceProvider, { brokerEnabled, batchStreamEnabled: false },
-      createElement(MarketDataWorkspaceContext.Consumer, { children: capture })));
-    const resources = capture.mock.calls[0]?.arguments[0];
-    assert.ok(resources);
-    t.after(() => finalizeMarketDataWorkspaceResources(resources));
-    const work = deferred<Response>();
-    let calls = 0;
-    t.mock.method(globalThis, "fetch", () => { calls += 1; return work.promise; });
-    const first = new SeriesDataFeed({ api: resources.klineApi, chartWorkScheduler: resources.workScheduler,
-      chartWorkSchedulerCellId: "a", getActiveSeries: () => series });
-    const second = new SeriesDataFeed({ api: resources.klineApi, chartWorkScheduler: resources.workScheduler,
-      chartWorkSchedulerCellId: "b", getActiveSeries: () => series });
-    const reads = [first.getHistory(series), second.getHistory(series)];
-    await turn();
-    assert.equal(calls, 1);
-    assert.equal(resources.requestCoordinator?.diagnostics().logicalInflight, 2);
-    work.resolve(new Response(JSON.stringify({ data: [] })));
-    await Promise.all(reads);
-    assert.equal(resources.requestCoordinator?.diagnostics().totalPhysical, 1);
+test("production workspace injection retains shared HTTP ownership", async (t) => {
+  const location = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { value: { host: "example.test", protocol: "http:" }, configurable: true });
+  t.after(() => {
+    if (location) Object.defineProperty(globalThis, "location", location);
+    else Reflect.deleteProperty(globalThis, "location");
   });
-}
+  const capture = t.mock.fn((value: MarketDataWorkspaceResources | null) => Boolean(value));
+  renderToStaticMarkup(createElement(MarketDataWorkspaceProvider, null,
+    createElement(MarketDataWorkspaceContext.Consumer, { children: capture })));
+  const resources = capture.mock.calls[0]?.arguments[0];
+  assert.ok(resources);
+  t.after(() => finalizeMarketDataWorkspaceResources(resources));
+  const work = deferred<Response>();
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", () => { calls += 1; return work.promise; });
+  const first = new SeriesDataFeed({ api: resources.klineApi, chartWorkScheduler: resources.workScheduler,
+    chartWorkSchedulerCellId: "a", getActiveSeries: () => series });
+  const second = new SeriesDataFeed({ api: resources.klineApi, chartWorkScheduler: resources.workScheduler,
+    chartWorkSchedulerCellId: "b", getActiveSeries: () => series });
+  const reads = [first.getHistory(series), second.getHistory(series)];
+  await turn();
+  assert.equal(calls, 1);
+  assert.equal(resources.requestCoordinator?.diagnostics().logicalInflight, 2);
+  work.resolve(new Response(JSON.stringify({ data: [] })));
+  await Promise.all(reads);
+  assert.equal(resources.requestCoordinator?.diagnostics().totalPhysical, 1);
+});
 
 test("workspace shutdown rejects queued consumers and retracts physical admission", async () => {
   const scheduler = new ChartWorkScheduler({ maxConcurrent: 1 });

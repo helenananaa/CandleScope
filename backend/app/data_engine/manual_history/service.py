@@ -29,8 +29,9 @@ from app.data_engine.manual_history.models import (
     ManualHistoryTargetSpec,
     RouteKind,
 )
-from app.data_engine.manual_history.planner import ManualHistoryPlanner
+from app.data_engine.manual_history.planner import ManualHistoryPlanner, PlanErrorCode
 from app.data_engine.manual_history.repository import ManualHistoryRepository
+from app.data_engine.series_identity import KlineSeriesIdentity, requested_series_identity
 from app.data_engine.storage.klines_repo import KlinesRepoAdapter
 
 logger = logging.getLogger("candlescope.manual_history")
@@ -55,6 +56,27 @@ class _StorageBlocked(RuntimeError):
     def __init__(self, reason: str) -> None:
         self.reason = reason
         super().__init__(reason)
+
+
+def _identity_kwargs(identity: KlineSeriesIdentity | None) -> dict[str, KlineSeriesIdentity]:
+    """Storage arguments for a target's series; None is the exchange's own."""
+
+    return {} if identity is None else {"series_identity": identity}
+
+
+def _symbol_identity(collection_targets: Any, symbol: str) -> KlineSeriesIdentity | None:
+    """The one series a collection holds for ``symbol``.
+
+    The planner resolves a symbol once, so its targets share one identity.
+    Differing identities mean corrupt rows: fail instead of picking one.
+    """
+
+    identities = {
+        item.series_identity for item in collection_targets if item.symbol == symbol
+    }
+    if len(identities) > 1:
+        raise RuntimeError(f"collection targets for {symbol} name different series")
+    return next(iter(identities), None)
 
 
 class ManualHistoryService:
@@ -326,6 +348,12 @@ class ManualHistoryService:
         for item in plan["targets"]:
             if item.get("error"):
                 raise ValueError(item["error"])
+            # Every planned target names its series; a missing one is never
+            # read as the exchange's own.
+            raw_identity = item.get("series_identity")
+            if not isinstance(raw_identity, Mapping):
+                raise ValueError(PlanErrorCode.SERIES_IDENTITY_UNRESOLVED)
+            series_identity = requested_series_identity(selection["exchange"], raw_identity)
             targets.append(
                 ManualHistoryTargetSpec(
                     symbol=item["symbol"],
@@ -338,6 +366,7 @@ class ManualHistoryService:
                     estimated_rows=item.get("estimated_target_rows"),
                     expected_rows=item.get("estimated_target_rows"),
                     boundary_reason=item.get("boundary_reason"),
+                    series_identity=series_identity,
                 )
             )
         spec = ManualHistoryCreateSpec(
@@ -616,7 +645,13 @@ class ManualHistoryService:
         cursor = int(collection_target.effective_start_ms)
         while cursor <= source_end_ms:
             cursor = await self._durable(
-                self._materialize_page, collection, job, target, cursor, source_end_ms
+                self._materialize_page,
+                collection,
+                job,
+                target,
+                cursor,
+                source_end_ms,
+                collection_target.series_identity,
             )
         await self._durable(
             self._seal_derived_target, collection, job, target, collection_target, sealed_end
@@ -651,6 +686,7 @@ class ManualHistoryService:
             source_end_ms,
             exchange=collection.exchange,
             market_type=collection.market_type,
+            **_identity_kwargs(collection_target.series_identity),
         )
         return (
             collection_target,
@@ -666,16 +702,26 @@ class ManualHistoryService:
         target: Any,
         cursor: int,
         source_end_ms: int,
+        series_identity: KlineSeriesIdentity | None,
     ) -> int:
         for attempt in range(3):
             self._raise_if_interrupted(job.job_id)
             try:
-                return self._materialize_span(collection, target, cursor, source_end_ms)
+                return self._materialize_span(
+                    collection, target, cursor, source_end_ms, series_identity
+                )
             except StaleAcquisition:
                 if attempt == 2:
                     raise
 
-    def _materialize_span(self, collection: Any, target: Any, start_ms: int, source_end_ms: int) -> int:
+    def _materialize_span(
+        self,
+        collection: Any,
+        target: Any,
+        start_ms: int,
+        source_end_ms: int,
+        series_identity: KlineSeriesIdentity | None,
+    ) -> int:
         from app.data_engine.storage.klines_repo import query_klines, upsert_klines
 
         page_size = 5_000
@@ -695,6 +741,7 @@ class ManualHistoryService:
                 limit=page_size,
                 exchange=collection.exchange,
                 market_type=collection.market_type,
+                **_identity_kwargs(series_identity),
             )
             rows.extend(page)
             if len(page) < page_size:
@@ -722,7 +769,11 @@ class ManualHistoryService:
                 snapshot.revision,
                 delete_revision=snapshot.delete_revision,
                 source_key=series_values(
-                    target.symbol, target.source_interval, collection.exchange, collection.market_type
+                    target.symbol,
+                    target.source_interval,
+                    collection.exchange,
+                    collection.market_type,
+                    series_identity,
                 ),
                 start_ms=start_ms,
                 end_ms=span_end,
@@ -735,6 +786,7 @@ class ManualHistoryService:
                     source="manual_history_derived",
                     exchange=collection.exchange,
                     market_type=collection.market_type,
+                    **_identity_kwargs(series_identity),
                 )
         return cursor
 
@@ -761,6 +813,7 @@ class ManualHistoryService:
             sealed_end,
             exchange=collection.exchange,
             market_type=collection.market_type,
+            **_identity_kwargs(collection_target.series_identity),
         )
         if verification.get("verified_contiguous") is not True:
             raise RuntimeError(
@@ -844,6 +897,7 @@ class ManualHistoryService:
             sealed_end,
             exchange=collection.exchange,
             market_type=collection.market_type,
+            **_identity_kwargs(collection_target.series_identity),
         )
         if verification.get("verified_contiguous") is not True:
             raise RuntimeError(
@@ -901,7 +955,7 @@ class ManualHistoryService:
         start_ms: int | None = None,
         end_ms: int | None = None,
     ) -> int:
-        collection_target = await self._durable(
+        collection_target, series_identity = await self._durable(
             self._fetch_collection_target, job.job_id, collection.collection_id, symbol, interval
         )
         resolved_start = start_ms
@@ -932,6 +986,7 @@ class ManualHistoryService:
                     end_ms=int(resolved_end),
                     job_id=job.job_id,
                     collection_id=collection.collection_id,
+                    **_identity_kwargs(series_identity),
                 )
                 or 0
             )
@@ -940,7 +995,10 @@ class ManualHistoryService:
         coordinator = self.coordinator
         if coordinator is None:
             return 0
-        from app.data_engine.data_manager.backfill_contracts import RepairRequest
+        from app.data_engine.data_manager.backfill_contracts import (
+            RepairRequest,
+            series_identity_repair_metadata,
+        )
 
         request = RepairRequest(
             symbol=symbol,
@@ -959,6 +1017,12 @@ class ManualHistoryService:
                 "requires_trusted_finality": True,
                 "demand_owner_id": self._demand_owner_id(job.job_id),
                 "demand_scope": f"manual-history-job:{job.job_id}",
+                # The series the chart reads for this symbol (same encoding
+                # as chart repairs). The seal needs exact continuity, so the
+                # repair verifies exactly too.
+                **series_identity_repair_metadata(
+                    exchange, series_identity, exact_history=True
+                ),
             },
         )
         submit = getattr(coordinator, "request", None)
@@ -996,14 +1060,19 @@ class ManualHistoryService:
 
     def _fetch_collection_target(
         self, job_id: str, collection_id: str, symbol: str, interval: str
-    ) -> Any:
+    ) -> tuple[Any, KlineSeriesIdentity | None]:
+        """The collection target fetched (None for a source interval) and its series."""
         self._raise_if_interrupted(job_id)
-        return next(
-            (
-                item for item in self.repository.list_collection_targets(collection_id)
-                if item.symbol == symbol and item.canonical_interval == interval
+        collection_targets = self.repository.list_collection_targets(collection_id)
+        return (
+            next(
+                (
+                    item for item in collection_targets
+                    if item.symbol == symbol and item.canonical_interval == interval
+                ),
+                None,
             ),
-            None,
+            _symbol_identity(collection_targets, symbol),
         )
 
     async def _run_loop(self) -> None:

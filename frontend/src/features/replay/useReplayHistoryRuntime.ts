@@ -84,6 +84,7 @@ export function useReplayHistoryRuntime(
   viewer: ReplayViewerRuntime,
   viewportTransfer: SurfaceViewportSnapshot | null = null,
   warmupTargetBars = 0,
+  runRevealed = false,
 ): ReplayHistoryRuntime {
   const { api, request: managedRequest } = useReplayOperations(viewer.viewerState?.run_id, "history");
   const retryRequestedRef = useRef(false);
@@ -107,6 +108,7 @@ export function useReplayHistoryRuntime(
   const symbol = config?.symbol ?? null;
   const sourceKind = config?.source_kind ?? null;
   const baseInterval = config?.base_interval ?? null;
+  const barStartRevealed = sourceKind === "bar" && (runRevealed || runtime.store.revealed);
   const usesSourceBucketProjection = replayUsesAuthoritativeSourceBucketProjection(
     sourceKind,
     baseInterval,
@@ -132,11 +134,6 @@ export function useReplayHistoryRuntime(
     base_interval: baseInterval,
     display_interval: displayInterval,
   })), [baseInterval, displayInterval, exchange, marketType, sourceKind, symbol]);
-  const provider = useMemo(() => (
-    !displayReady || sessionId === null || identity === null || dataEpoch === null || trackId === null
-      ? null
-      : createReplayHistoryProvider({ request: managedRequest, sessionId, trackId, identity, sourceSequence: () => storeRef.current.sourceSequence })
-  ), [dataEpoch, displayReady, identity, managedRequest, sessionId, trackId]);
   const historyKey = useMemo(() => (
     sessionId === null || identity === null || dataEpoch === null || trackId === null
       ? null
@@ -145,6 +142,7 @@ export function useReplayHistoryRuntime(
         sessionId,
         trackId,
         dataEpoch,
+        barStartRevealed,
         identity.exchange,
         identity.market_type,
         identity.symbol,
@@ -152,7 +150,12 @@ export function useReplayHistoryRuntime(
         identity.base_interval,
         identity.display_interval,
       ])
-  ), [dataEpoch, identity, runtimeGeneration, sessionId, trackId]);
+  ), [barStartRevealed, dataEpoch, identity, runtimeGeneration, sessionId, trackId]);
+  const provider = useMemo(() => (
+    !displayReady || historyKey === null || sessionId === null || identity === null || trackId === null
+      ? null
+      : createReplayHistoryProvider({ request: managedRequest, sessionId, trackId, identity, sourceSequence: () => storeRef.current.sourceSequence })
+  ), [displayReady, historyKey, identity, managedRequest, sessionId, trackId]);
   const [historyState, setHistoryState] = useState<ReplayHistoryState>(() => (
     initialReplayHistoryState(historyKey)
   ));
@@ -348,7 +351,8 @@ export function useReplayHistoryRuntime(
         limit: 500,
       });
       const latest = storeRef.current;
-      if (latest.sessionId !== sessionId
+      if (currentHistoryRef.current.key !== historyKey
+        || latest.sessionId !== sessionId
         || latest.generation !== runtimeGeneration
         || latest.dataEpoch !== page.data_epoch
         || latest.virtualTimeMs === null

@@ -16,8 +16,6 @@ try {
     $env:VITE_MULTI_CHART_16_ENABLED = "1"
     $env:VITE_MULTI_WINDOW_ENABLED = "1"
     $env:VITE_MULTI_CHART_64_ENABLED = "0"
-    $env:VITE_CHART_WINDOW_BROKER_ENABLED = "1"
-    $env:VITE_KLINE_BATCH_STREAM_ENABLED = "1"
     $env:VITE_API_BASE = "http://127.0.0.1:$BackendPort/api/v1"
     $env:VITE_DEV_PORT = [string]$previewPort
     & npm.cmd run build

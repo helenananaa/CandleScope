@@ -18,7 +18,7 @@ function harness(api: Partial<KlineApi> = {}, gate?: ForegroundPreloadGate) {
   const streams: Array<{ options: KlineStreamOptions; controller: KlineStreamController; closed: boolean; intervals: readonly string[] }> = [];
   const timers = new Map<ReturnType<typeof setTimeout>, { callback: () => void; delay: number }>();
   let sequence = 0;
-  const data = new MarketDataManager({ api: { getMultiStreamUrl: () => "ws://fixture", ...api } as KlineApi, ...(gate ? { foregroundPreloadGate: gate } : {}), streams: {
+  const data = new MarketDataManager({ api: { ...api } as KlineApi, ...(gate ? { foregroundPreloadGate: gate } : {}), streams: {
     subscribe: (_series, options = {}) => {
       const state = { options, closed: false, intervals: options.intervals ?? [], controller: null as unknown as KlineStreamController };
       state.controller = { readyState: () => 1, isOpen: () => !state.closed, send: () => true, sendPing: () => true,

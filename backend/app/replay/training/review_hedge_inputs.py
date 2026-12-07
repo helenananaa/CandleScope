@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from app.replay.canonical import canonical_json, canonical_sha256
 
 from .errors import TrainingRunError
@@ -98,6 +100,7 @@ async def _prepare_selected_inputs(manager, run_binding, event_id):
 
 
 async def prepare_selected_inputs(manager, run_binding, event_id):
+    from .control_rules import virtual_event_time_ms
     from .persistence.review_insurance import rebuild_funds
     from .review import ReviewRecorder
 
@@ -126,9 +129,77 @@ async def prepare_selected_inputs(manager, run_binding, event_id):
             "JOIN replay_training_liquidation_case c USING(run_id,case_id) "
             "WHERE p.run_id=? ORDER BY p.asset,p.posting_sequence", (run_id,),
         )]
-        return historical, definitions, postings
+        live_inputs = {
+            (row["track_id"], row["public_archive_id"]) for row in connection.execute(
+                "SELECT track_id, public_archive_id FROM replay_hedge_track_public_binding WHERE run_id=?",
+                (run_id,),
+            )
+        }
+        detached = []
+        for binding in frozen["track_bindings"]:
+            track_id, archive_id = binding["track_id"], binding["public_archive_id"]
+            if (track_id, archive_id) in live_inputs:
+                continue
+            archive = connection.execute(
+                "SELECT * FROM replay_hedge_public_archive WHERE archive_id=? AND generation=? AND checksum_sha256=?",
+                (archive_id, binding["public_generation"], binding["public_checksum_sha256"]),
+            ).fetchone()
+            if archive is None:
+                raise TrainingRunError("REVIEW_HEDGE_INPUT_SNAPSHOT_UNAVAILABLE",
+                                       "detached review track's pinned public archive is unavailable", status_code=409)
+            spans = connection.execute(
+                "SELECT first_sequence, last_sequence FROM replay_hedge_mark_span "
+                "WHERE run_id=? AND track_id=? AND archive_id=? ORDER BY first_sequence", (run_id, track_id, archive_id),
+            ).fetchall()
+            detached.append((binding, archive, spans))
+        return historical, definitions, postings, detached
 
-    historical, definitions, postings = await manager.store.run_extension_read(read)
+    historical, definitions, postings, detached = await manager.store.run_extension_read(read)
+    if detached:
+        simulation_projection = next(row for row in frozen["projections"] if row["source_kind"] == "SIMULATION")
+        adl_snapshots = json.loads(simulation_projection["state_json"])["adl_snapshots"]
+        # The old detach cascaded the receipts, but the frame still pins the exact input prefix.
+        projections = {row["track_id"]: row for row in frozen["track_projections"]}
+        receipts = {}
+
+        def rebuild_receipts(binding, events, spans, last):
+            first = binding["initial_event_sequence"]
+            if first is None:
+                first = max((event.event_sequence for event in events
+                             if event.event_time_ms <= binding["bound_range_start_ms"]), default=0)
+            retained = iter(spans)
+            span = next(retained, None)
+            rebuilt = []
+            for event in events[first:last]:
+                sequence = event.event_sequence
+                while span is not None and span["last_sequence"] < sequence:
+                    span = next(retained, None)
+                if span is not None and span["first_sequence"] <= sequence:
+                    continue
+                rebuilt.append({
+                    "event_sequence": sequence, "event_time_ms": event.event_time_ms,
+                    "event_phase": event.event_phase, "event_kind": event.event_kind,
+                    "component_sequence": event.component_sequence, "source_event_hash": event.event_hash,
+                    "applied_virtual_time_ms": virtual_event_time_ms(run_binding, event.event_time_ms),
+                    "payload_json": canonical_json(event.payload),
+                })
+            return rebuilt
+
+        for binding, archive, spans in detached:
+            track_id = binding["track_id"]
+            # The public prefix does not pin the supplemental cohort's admission time.
+            if archive["symbol"] not in adl_snapshots:
+                raise TrainingRunError("REVIEW_HEDGE_INPUT_SNAPSHOT_UNAVAILABLE",
+                                       f"detached review track {track_id} has no recoverable ADL cohort", status_code=409)
+            path = await manager._guard_catalog_row(archive, source_kind="PUBLIC")
+            events = await manager._cached_verified_events(
+                source_kind="PUBLIC", path=path, checksum_sha256=binding["public_checksum_sha256"], track_id=track_id,
+            )
+            receipts[track_id] = await manager.store.run_worker(
+                "review_fork_detached_receipts", rebuild_receipts,
+                binding, events, spans, projections[track_id]["last_event_sequence"],
+            )
+        frozen["detached_track_receipts"] = receipts
     _, simulation = await manager.runtime_snapshot(run_id)
     frozen["insurance_funds"] = await manager.store.run_worker("review_fork_insurance", lambda: rebuild_funds(
         run_binding=run_binding, frozen=frozen, projection=historical,

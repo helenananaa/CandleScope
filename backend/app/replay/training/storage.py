@@ -25,7 +25,8 @@ from .persistence import run_records as run_records_ops
 
 import json
 import sqlite3
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation, getcontext
 from typing import cast
 
@@ -41,10 +42,11 @@ from app.replay.period_summary import (
 )
 from app.replay.storage.sqlite_store import ReplaySQLiteStore
 
-from .errors import TrainingRunError
+from .errors import MARKET_TRACK_CATCH_UP_FAILED, TrainingRunError
 from .phase_projection import PhaseSummary
 from .account_history import (
     AccountHistoryEvent,
+    AccountHistoryProjection,
     PreparedAccountHistoryBinding,
     account_rule_component_hash,
     bind_account_history_archive,
@@ -107,6 +109,7 @@ class TrainingRunStore:
         self._curves = TrainingCurveRepository(base_store)
         self._notes = TrainingNoteRepository(base_store)
         self._hedge_risk_fingerprints: dict[str, str] = {}
+        self._removing_market_adapters: set[str] = set()
 
     async def start(self) -> None:
         now = self.base_store._validated_now_ms()
@@ -228,6 +231,8 @@ class TrainingRunStore:
         checkpoint: bytes | None,
         now_ms: int,
     ) -> None:
+        if context.get("state_kind") == "shutdown" and session_id in self._removing_market_adapters:
+            return
         self._review.sync(
             connection,
             session_id,
@@ -2207,6 +2212,8 @@ class TrainingRunStore:
         parent_run_id: str,
         parent_event_id: str,
         parent_checkpoint_id: int,
+        root_subscription_tier: str,
+        root_viewed: bool,
         parent_timeline_sequence: int | None = None,
         parent_anchor_set_hash: str | None = None,
         hedge_input_snapshot: Mapping[str, object] | None = None,
@@ -2406,6 +2413,8 @@ class TrainingRunStore:
                 },
                 component_state=component_state,
                 now_ms=now_ms,
+                subscription_tier=root_subscription_tier,
+                viewed=root_viewed,
             )
             if str(parent["position_mode"]) == "HEDGE":
                 from .persistence.hedge_review_fork import reserve_review_tracks
@@ -3114,6 +3123,11 @@ class TrainingRunStore:
     ) -> dict[str, object]:
         return await self._markets.get_market_tracks(run_id, live_portfolio=live_portfolio)
 
+    async def withdrawal_limit(self, run_id: str) -> Decimal:
+        return await self.base_store.run_extension_read(
+            lambda connection: portfolio_ops.withdrawal_limit(connection, run_id=run_id)
+        )
+
     async def leverage_cap_change_inputs(self, run_id: str) -> dict[str, object]:
         return await self._markets.leverage_cap_change_inputs(run_id)
 
@@ -3167,8 +3181,13 @@ class TrainingRunStore:
         settlement_asset: str,
         source_kind: str,
         subscription_tier: str,
+        fork_ordinal: int | None = None,
     ) -> dict[str, object]:
-        return await self._markets.reserve_market_track(run_id=run_id, exchange=exchange, market_type=market_type, symbol=symbol, settlement_asset=settlement_asset, source_kind=source_kind, subscription_tier=subscription_tier)
+        return await self._markets.reserve_market_track(
+            run_id=run_id, exchange=exchange, market_type=market_type, symbol=symbol,
+            settlement_asset=settlement_asset, source_kind=source_kind,
+            subscription_tier=subscription_tier, fork_ordinal=fork_ordinal,
+        )
 
     def attach_market_track_writer(
         self,
@@ -3214,6 +3233,17 @@ class TrainingRunStore:
                 position, account, open_orders, public_price = run_records_ops.track_components(
                     component_state
                 )
+                forced_reasons = row["forced_full_reasons_json"]
+                selected_fork_track = False
+                if review_parent_run_id is not None:
+                    selected_fork_track = track_id == connection.execute(
+                        "SELECT selected_track_id FROM replay_training_viewer_state WHERE run_id = ?",
+                        (run_id,),
+                    ).fetchone()[0]
+                    forced_reasons = canonical_json(portfolio_ops.derived_full_reasons(
+                        stored_reasons=portfolio_ops.reason_list(row), selected=selected_fork_track,
+                        position=position, open_orders=open_orders,
+                    ))
                 connection.execute(
                     """
                     UPDATE replay_training_market_track
@@ -3221,7 +3251,7 @@ class TrainingRunStore:
                         subscription_tier = ?, dataset_epoch = ?,
                         virtual_time_ms = ?, source_sequence = ?, revision = ?,
                         public_price = ?, position_json = ?, account_json = ?,
-                        open_orders_json = ?, degraded_reason = NULL,
+                        open_orders_json = ?, forced_full_reasons_json = ?, degraded_reason = NULL,
                         updated_at_ms = ?
                     WHERE run_id = ? AND track_id = ?
                     """,
@@ -3242,11 +3272,24 @@ class TrainingRunStore:
                         canonical_json(position),
                         canonical_json(account),
                         canonical_json(open_orders),
+                        forced_reasons,
                         now_ms,
                         run_id,
                         track_id,
                     ),
                 )
+                if selected_fork_track:
+                    connection.execute(
+                        """
+                        UPDATE replay_training_run
+                        SET last_symbol = ?, current_equity = ?, revision = ?,
+                            summary_revision = ?, source_sequence = ?, virtual_time_ms = ?
+                        WHERE run_id = ? AND position_mode = 'ONE_WAY'
+                        """,
+                        (row["symbol"], account["equity"], session_state["revision"],
+                         session_state["revision"], session_state["source_sequence"],
+                         cursor["virtual_time_ms"], run_id),
+                    )
                 run_records_ops.insert_pin(
                     connection,
                     run_id=run_id,
@@ -3449,8 +3492,12 @@ class TrainingRunStore:
         track_id: str,
         reason: str,
         degraded: bool = False,
+        expected_session_id: str | None = None,
     ) -> None:
-        return await self._markets.mark_market_track_error(run_id=run_id, track_id=track_id, reason=reason, degraded=degraded)
+        await self._markets.mark_market_track_error(
+            run_id=run_id, track_id=track_id, reason=reason, degraded=degraded,
+            expected_session_id=expected_session_id,
+        )
 
     async def set_market_track_tier(
         self,
@@ -3459,8 +3506,9 @@ class TrainingRunStore:
         track_id: str,
         subscription_tier: str,
         historical_book_binding: PreparedHistoricalBookBinding | None = None,
+        account_catch_up: AccountHistoryProjection | None = None,
     ) -> dict[str, object]:
-        return await self._markets.set_market_track_tier(run_id=run_id, track_id=track_id, subscription_tier=subscription_tier, historical_book_binding=historical_book_binding)
+        return await self._markets.set_market_track_tier(run_id=run_id, track_id=track_id, subscription_tier=subscription_tier, historical_book_binding=historical_book_binding, account_catch_up=account_catch_up)
 
     async def clear_market_track_degradation(
         self,
@@ -3691,22 +3739,37 @@ class TrainingRunStore:
         run_id: str,
         *,
         materialize_portfolio: bool = True,
-        restore_fork_valuation: bool = False,
+        fork_root_session_id: str | None = None,
     ) -> dict[str, object]:
         def write(connection: sqlite3.Connection) -> dict[str, object]:
-            if restore_fork_valuation:
-                now_ms = self.base_store._validated_now_ms()
-                account_marks_ops.apply_hedge_mark_projection(connection, run_id=run_id, now_ms=now_ms)
-                liquidation_ops.detect_contract_liquidations(
-                    connection, run_id=run_id, now_ms=now_ms,
-                    include_dormant=True, detect_new_cases=False, refresh_current_equity=True,
-                )
+            now_ms = self.base_store._validated_now_ms()
+            if fork_root_session_id is not None:
+                account = connection.execute(
+                    "SELECT position_mode, account_model FROM replay_training_run "
+                    "LEFT JOIN replay_training_contract_account USING(run_id) WHERE run_id = ?",
+                    (run_id,),
+                ).fetchone()
+                if account is not None:
+                    if account["position_mode"] == "HEDGE":
+                        account_marks_ops.apply_hedge_mark_projection(connection, run_id=run_id, now_ms=now_ms)
+                        liquidation_ops.detect_contract_liquidations(
+                            connection, run_id=run_id, now_ms=now_ms,
+                            include_dormant=True, detect_new_cases=False, refresh_current_equity=True,
+                        )
+                    elif account["account_model"] == CONTRACT_ACCOUNT_MODEL:
+                        portfolio_ops.refresh_contract_current_equity(connection, run_id=run_id, now_ms=now_ms)
             result = portfolio_ops.insert_global_checkpoint(
                 connection,
                 run_id=run_id,
-                now_ms=self.base_store._validated_now_ms(),
+                now_ms=now_ms,
                 materialize_portfolio=materialize_portfolio,
             )
+            if fork_root_session_id is not None:
+                # Fork adapters suppress their individual initial Review frames.
+                self._append_review_timeline_event(
+                    connection, run_id=run_id, session_id=fork_root_session_id,
+                    context={"kind": "INITIAL"}, state=None, checkpoint=None, now_ms=now_ms,
+                )
             if run_id in getattr(self, "_tape_intent_runs", ()):
                 from .tape_phases import update_intent
                 update_intent(self, connection, run_id)
@@ -3720,8 +3783,24 @@ class TrainingRunStore:
     async def global_events(self, run_id: str) -> list[dict[str, object]]:
         return await self._markets.global_events(run_id)
 
-    async def remove_market_track(self, run_id: str, track_id: str) -> str | None:
-        return await self._markets.remove_market_track(run_id, track_id)
+    @contextmanager
+    def removing_market_adapter(self, session_id: str) -> Iterator[None]:
+        # The deletion fence checkpoints the adapter but must not create a Review anchor for it.
+        self._removing_market_adapters.add(session_id)
+        try:
+            yield
+        finally:
+            self._removing_market_adapters.remove(session_id)
+
+    async def check_market_track_removal(self, run_id: str, track_id: str, *, expected_session_id: str) -> None:
+        await self._markets.check_market_track_removal(run_id, track_id, expected_session_id=expected_session_id)
+
+    async def remove_market_track(
+        self, run_id: str, track_id: str, *, expected_session_id: str | None = None,
+    ) -> None:
+        await self._markets.remove_market_track(
+            run_id, track_id, expected_session_id=expected_session_id,
+        )
 
     async def history_archive_pin(
         self,
@@ -4509,7 +4588,7 @@ class TrainingRunStore:
         tier = "FULL" if reasons else str(track["subscription_tier"])
         track_state = (
             "ERROR"
-            if state["state"] == "ERROR"
+            if state["state"] == "ERROR" or track["degraded_reason"] == MARKET_TRACK_CATCH_UP_FAILED
             else ("DORMANT" if tier == "NONE" else "READY")
         )
         connection.execute(
@@ -4552,7 +4631,7 @@ class TrainingRunStore:
                 canonical_json(position),
                 canonical_json(account_payload),
                 canonical_json(open_orders),
-                state["state"],
+                track_state,
                 now_ms,
                 session_id,
             ),

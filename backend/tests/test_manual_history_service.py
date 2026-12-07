@@ -19,7 +19,11 @@ from app.data_engine.manual_history.repository import ManualHistoryRepository
 from app.data_engine.manual_history.service import ManualHistoryService
 from app.data_engine.storage import klines_repo
 from app.data_engine.storage.klines_repo import KlinesRepoAdapter
-from tests.test_manual_history_planner import FakeResolver
+from app.data_engine.series_identity import KlineSeriesIdentity
+from tests.test_manual_history_planner import FakeResolver, own_series_identities
+
+
+BINANCE_SERIES = KlineSeriesIdentity.for_exchange("binance").to_dict()
 
 
 START = 1_700_000_040_000
@@ -105,6 +109,7 @@ def _plan(end_open: int = START + (BARS - 1) * STEP) -> dict:
             "existing_coverage": "NONE",
             "error": None,
             "boundary_reason": None,
+            "series_identity": BINANCE_SERIES,
         }],
         "storage": {"estimated_db_growth_bytes": 1000, "estimated_temp_bytes": 100},
     }
@@ -150,7 +155,9 @@ async def test_native_job_seals_when_range_is_contiguous(monkeypatch, tmp_path) 
     db_path, repo, dm = _setup(monkeypatch, tmp_path)
     service = _service(
         repo, dm,
-        planner=ManualHistoryPlanner(resolver=FakeResolver()),
+        planner=ManualHistoryPlanner(
+            resolver=FakeResolver(), resolve_series_identities=own_series_identities
+        ),
         fetch_native=_write_range,
     )
     created = service.create_from_plan(_plan(), idempotency_key="k1")
@@ -304,6 +311,7 @@ async def test_shared_source_is_fetched_once_for_native_and_derived(monkeypatch,
                 "existing_coverage": "NONE",
                 "error": None,
                 "boundary_reason": None,
+                "series_identity": BINANCE_SERIES,
             },
             {
                 "symbol": "BTCUSDT",
@@ -319,6 +327,7 @@ async def test_shared_source_is_fetched_once_for_native_and_derived(monkeypatch,
                 "existing_coverage": "NONE",
                 "error": None,
                 "boundary_reason": None,
+                "series_identity": BINANCE_SERIES,
             },
         ],
         "storage": {},
@@ -468,6 +477,7 @@ async def test_derived_materialization_reads_source_in_bounded_pages(monkeypatch
             "existing_coverage": "NONE",
             "error": None,
             "boundary_reason": None,
+            "series_identity": BINANCE_SERIES,
         }],
         "storage": {},
     }
@@ -964,7 +974,10 @@ async def test_job_seals_from_listing_without_prelisting_bars(monkeypatch, tmp_p
         admitted = coordinator_planner.prepare(request).request
         await _write_range(start_ms=admitted.start_ms, end_ms=admitted.end_ms)
 
-    planner = ManualHistoryPlanner(resolver=FakeResolver(), history_policy=history_policy, clock_ms=clock)
+    planner = ManualHistoryPlanner(
+        resolver=FakeResolver(), history_policy=history_policy, clock_ms=clock,
+        resolve_series_identities=own_series_identities,
+    )
     plan = planner.plan(
         exchange="binance", market_type="spot", symbols=["BTCUSDT"], intervals=["1m"], start_ms=START,
     )
@@ -1004,7 +1017,7 @@ async def test_derived_job_uses_exact_interval_boundaries(
             "BTCUSDT", source_interval, rows, source="binance", exchange="binance", market_type="spot"
         )
 
-    plan = ManualHistoryPlanner().plan(
+    plan = ManualHistoryPlanner(resolve_series_identities=own_series_identities).plan(
         exchange="binance", market_type="spot", symbols=["BTCUSDT"], intervals=[interval],
         start_ms=start, now_ms=now,
     )
@@ -1024,7 +1037,7 @@ async def test_derived_job_uses_exact_interval_boundaries(
 @pytest.mark.anyio
 async def test_monthly_native_tail_starts_at_next_calendar_open(monkeypatch, tmp_path) -> None:
     _, repo, dm = _setup(monkeypatch, tmp_path)
-    plan = ManualHistoryPlanner().plan(
+    plan = ManualHistoryPlanner(resolve_series_identities=own_series_identities).plan(
         exchange="binance", market_type="spot", symbols=["BTCUSDT"],
         intervals=["1M"], start_ms=_ms(1), now_ms=_ms(2),
     )

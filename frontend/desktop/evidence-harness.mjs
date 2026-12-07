@@ -1771,8 +1771,6 @@ export function createEvidenceHarness({
         multiChart16Enabled: process.env.CANDLESCOPE_DESKTOP_ROLLBACK_MULTI16 === "1",
         multiWindowEnabled,
         multiChart64Enabled: process.env.CANDLESCOPE_DESKTOP_ROLLBACK_MULTI64 === "1",
-        chartWindowBrokerEnabled: process.env.CANDLESCOPE_DESKTOP_ROLLBACK_BROKER === "1",
-        klineBatchEnabled: process.env.CANDLESCOPE_DESKTOP_ROLLBACK_BATCH === "1",
       },
       userData: app.getPath("userData"),
       windows,

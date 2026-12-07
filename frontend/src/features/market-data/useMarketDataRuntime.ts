@@ -1056,7 +1056,8 @@ export function useMarketDataRuntime({
     }) === true
   ), [exchange, marketType, seriesIdentity, symbol, workspaceResources]);
 
-  const identityStreamReady = webSocketReady && (legacySeries || workspaceResources?.batchStreamEnabled === true);
+  // K-line streams run only through the workspace batch stream.
+  const identityStreamReady = webSocketReady && workspaceResources !== null;
   useKlineStreamRuntime({
     enabled: identityStreamReady,
     historyReady: marketDataReady,

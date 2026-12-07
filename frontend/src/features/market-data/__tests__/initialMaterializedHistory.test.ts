@@ -36,7 +36,6 @@ function harness(response: () => Promise<KlineFetchResult>, interval = "10007m",
       return response();
     },
     fetchKlinesBefore: forbidden, fetchKlinesRange: forbidden, fetchLatestKlines: forbidden,
-    getMultiStreamUrl: () => { throw new Error("no stream in history probe"); },
   };
   const feed = new SeriesDataFeed({ api, getActiveSeries: () => activeSeries,
     commitMergedChartData: (_symbol, _interval, rows) => { commits.push(rows); },

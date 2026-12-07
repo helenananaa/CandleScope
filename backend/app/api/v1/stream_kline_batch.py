@@ -141,7 +141,7 @@ class KlineBatchConnectionRegistry:
                 sent_by_type[event_type] = sent_by_type.get(event_type, 0) + int(count)
         return {
             "protocol": KLINE_BATCH_PROTOCOL,
-            "enabled": bool(config.KLINE_BATCH_STREAM_ENABLED),
+            "enabled": True,
             "websocket_connections": len(summaries),
             "logical_clients": sum(item["logical_series"] for item in summaries),
             "logical_series": sum(item["logical_series"] for item in summaries),

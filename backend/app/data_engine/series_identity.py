@@ -200,6 +200,39 @@ def requested_series_identity(
     return None if identity.is_legacy_default_for(exchange) else identity
 
 
+_CATALOG_ROW_FIELDS = {
+    "provider_id": "providerId",
+    "venue": "venue",
+    "asset_class": "assetClass",
+    "series_variant": "seriesVariant",
+    "price_adjustment": "priceAdjustment",
+    "session_variant": "sessionVariant",
+    "volume_semantics": "volumeSemantics",
+}
+
+
+def identity_from_catalog_row(
+    exchange: str,
+    row: Mapping[str, Any],
+) -> KlineSeriesIdentity:
+    """The series a symbol-catalog row names.
+
+    Catalog rows (``SymbolInfo.to_dict``) carry the identity as camelCase
+    fields. The chart reads the same fields with the same defaults, so both
+    name one series for a symbol. A field that is not a string is refused.
+    """
+
+    values: dict[str, Any] = {}
+    for field_name, key in _CATALOG_ROW_FIELDS.items():
+        value = row.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            raise ValueError(f"catalog {key} must be a string")
+        values[field_name] = value or None
+    return identity_from_mapping(exchange, values)
+
+
 def identity_from_metadata(
     exchange: str,
     metadata: dict[str, Any] | None,
@@ -223,6 +256,7 @@ __all__ = [
     "KlineSeriesIdentity",
     "IDENTITY_FIELDS",
     "SERIES_IDENTITY_METADATA_KEY",
+    "identity_from_catalog_row",
     "identity_from_mapping",
     "identity_from_metadata",
     "requested_series_identity",

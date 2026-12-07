@@ -850,7 +850,7 @@ class TrainingReviewRepository:
         ):
             event = connection.execute(
                 """
-                SELECT event.*, run.dataset_epoch, run.adapter_session_id
+                SELECT event.*, run.dataset_epoch, run.adapter_session_id, run.position_mode
                 FROM replay_review_timeline_event AS event
                 JOIN replay_training_run AS run USING(run_id)
                 WHERE event.run_id = ? AND event.event_id = ?
@@ -877,29 +877,25 @@ class TrainingReviewRepository:
                 connection,
                 event=event,
             )
-            # Older HEDGE review events linked only FULL actors. A dormant
-            # actor's frozen state hash identifies its exact anchor even when
-            # that unchanged state was archived later. The hash binds the data
-            # epoch, cursor, event chain and components; wall-clock save time
-            # does not indicate a different market/account state.
-            mode = connection.execute(
-                "SELECT position_mode FROM replay_training_run WHERE run_id=?", (run_id,),
-            ).fetchone()[0]
-            if mode == "HEDGE":
-                by_track = {row["track_id"]: row for row in anchors}
-                for track in projection["tracks"]:
-                    if track["track_id"] in by_track or track.get("state_hash") is None:
-                        continue
-                    exact = connection.execute(
-                        "SELECT * FROM replay_review_actor_anchor WHERE run_id=? AND track_id=? "
-                        "AND state_hash=? ORDER BY checkpoint_id DESC LIMIT 1",
-                        (run_id, track["track_id"], track["state_hash"]),
-                    ).fetchone()
-                    if exact is None:
-                        raise TrainingRunError("REVIEW_ANCHOR_UNAVAILABLE",
-                                               "dormant review track lacks its exact actor anchor", status_code=409)
-                    by_track[track["track_id"]] = exact
-                anchors = tuple(by_track[key] for key in sorted(by_track))
+            # Older frames can omit dormant actors. Recover only the exact
+            # state recorded in the frame, regardless of when it was archived.
+            by_track = {row["track_id"]: row for row in anchors}
+            for track in projection["tracks"]:
+                track_id = track["track_id"]
+                if event["position_mode"] != "HEDGE" and track_id != "track-1":
+                    continue
+                if track_id in by_track or track.get("state_hash") is None:
+                    continue
+                exact = connection.execute(
+                    "SELECT * FROM replay_review_actor_anchor WHERE run_id=? AND track_id=? "
+                    "AND state_hash=? ORDER BY checkpoint_id DESC LIMIT 1",
+                    (run_id, track_id, track["state_hash"]),
+                ).fetchone()
+                if exact is None:
+                    raise TrainingRunError("REVIEW_ANCHOR_UNAVAILABLE",
+                                           "dormant review track lacks its exact actor anchor", status_code=409)
+                by_track[track_id] = exact
+            anchors = tuple(by_track[key] for key in sorted(by_track))
             return event, anchors, projection
 
         result = await self.base_store.run_extension_read(read)
@@ -910,10 +906,14 @@ class TrainingReviewRepository:
                 status_code=404,
             )
         row, anchors, projection = result
-        if not anchors:
+        primary = next(
+            (anchor for anchor in anchors if anchor["adapter_session_id"] == row["adapter_session_id"]),
+            None,
+        )
+        if primary is None:
             raise TrainingRunError(
                 "REVIEW_ANCHOR_UNAVAILABLE",
-                "review event has no actor anchors",
+                "review event has no root actor anchor",
                 status_code=503,
             )
         decoded_payloads: dict[str, bytes] = {}
@@ -941,10 +941,6 @@ class TrainingReviewRepository:
                         "track_id": str(anchor["track_id"]),
                     },
                 ) from exc
-        primary = next(
-            (anchor for anchor in anchors if str(anchor["track_id"]) == "track-1"),
-            anchors[0],
-        )
         return {
             "run_id": run_id,
             "adapter_session_id": str(primary["adapter_session_id"]),

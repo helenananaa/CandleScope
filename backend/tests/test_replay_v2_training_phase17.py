@@ -398,6 +398,191 @@ async def test_review_timeline_cursor_drawing_and_multi_track_fork(
         await service.shutdown(step_timeout=1.0)
 
 
+@pytest.mark.parametrize("legacy_frame, acquire_root", [(False, True), (True, False), (True, True)])
+async def test_one_way_fork_preserves_warm_root_with_secondary_selected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy_frame: bool, acquire_root: bool,
+) -> None:
+    database = tmp_path / "fork-warm-root.db"
+    service = await _service(database, symbols=("ETHUSDT",))
+    try:
+        training = service.training
+        assert training is not None
+        created = await training.create_run(await _request(service))
+        run_id = created["run"]["run_id"]
+        primary_id = created["run"]["adapter_session_id"]
+        primary = await service.get_session(primary_id)
+        await training.command(run_id, _command(
+            run_id, "add-eth", ReplayV2CommandType.ADD_TRACK, primary,
+            {"exchange": "binance", "market_type": "spot", "symbol": "ETHUSDT",
+             "settlement_asset": "USDT", "subscription_tier": "FULL"},
+        ))
+        if acquire_root:
+            await _acquire(service, run_id=run_id, selected_session_id=primary_id,
+                           command_id="own-root")
+            primary = await service.get_session(primary_id)
+        with monkeypatch.context() as patch:
+            if legacy_frame:
+                load = review_module._AnchorBatch.load
+
+                def load_without_warm_root(connection, owner_id):
+                    batch = load(connection, owner_id)
+                    if batch.tracks[primary_id]["subscription_tier"] == "WARM":
+                        del batch.tracks[primary_id]
+                    return batch
+
+                patch.setattr(review_module._AnchorBatch, "load", staticmethod(load_without_warm_root))
+            selected = await training.command(run_id, _command(
+                run_id, "select-eth", ReplayV2CommandType.SELECT_TRACK, primary,
+                {"track_id": "track-2", "expected_viewer_revision": 0},
+            ))
+        secondary_id = selected["session_id"]
+        parent = await training.get_market_tracks(run_id)
+        assert [track["subscription_tier"] for track in parent["tracks"]] == ["WARM", "FULL"]
+        parent_hashes = [
+            (await service.get_session(session_id))["snapshot"]["state_hash"]
+            for session_id in (primary_id, secondary_id)
+        ]
+        review = await training.start_review(run_id, event_id=None)
+        assert review["events"][-1]["event_type"] == "SELECT_TRACK"
+        event_id = review["selected_event_id"]
+        with sqlite3.connect(database) as connection:
+            links = connection.execute(
+                "SELECT link.track_id FROM replay_review_event_anchor AS link "
+                "JOIN replay_review_timeline_event USING(run_id, timeline_sequence) "
+                "WHERE run_id = ? AND event_id = ? ORDER BY link.track_id",
+                (run_id, event_id),
+            ).fetchall()
+        assert links == ([("track-2",)] if legacy_frame else [("track-1",), ("track-2",)])
+        fork = await training.fork_run(run_id, event_id=event_id)
+        child = await training.get_market_tracks(fork["run"]["run_id"])
+        assert child["viewer_state"]["selected_track_id"] == "track-2"
+        assert fork["run"]["last_symbol"] == "ETHUSDT"
+        assert [track["subscription_tier"] for track in child["tracks"]] == ["WARM", "FULL"]
+        assert [track["forced_full_reasons"] for track in child["tracks"]] == [[], ["VIEWED"]]
+        assert [
+            (await service.get_session(track["adapter_session_id"]))["snapshot"]["state_hash"]
+            for track in child["tracks"]
+        ] == parent_hashes
+        assert [
+            (await service.get_session(session_id))["snapshot"]["state_hash"]
+            for session_id in (primary_id, secondary_id)
+        ] == parent_hashes
+        assert await training.get_market_tracks(run_id) == parent
+
+        child_id = fork["run"]["run_id"]
+        first_event = (await training.start_review(child_id, event_id=None))["events"][0]
+        assert first_event["event_type"] == "INITIAL_CHECKPOINT"
+        refork = await training.fork_run(child_id, event_id=first_event["event_id"])
+        grandchild = await training.get_market_tracks(refork["run"]["run_id"])
+        assert grandchild["viewer_state"]["selected_track_id"] == "track-2"
+        assert [track["subscription_tier"] for track in grandchild["tracks"]] == ["WARM", "FULL"]
+        assert [
+            (await service.get_session(track["adapter_session_id"]))["snapshot"]["state_hash"]
+            for track in grandchild["tracks"]
+        ] == parent_hashes
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+@pytest.mark.parametrize("order_type, limit_price, reasons", [
+    ("LIMIT", "1", ["OPEN_ORDER"]),
+    ("MARKET", None, ["LIQUIDATION_RISK", "OPEN_POSITION"]),
+])
+async def test_one_way_fork_protects_unselected_root_exposure(
+    tmp_path: Path, order_type: str, limit_price: str | None, reasons: list[str],
+) -> None:
+    service = await _service(tmp_path / "fork-root-exposure.db", symbols=("ETHUSDT",))
+    try:
+        training = service.training
+        assert training is not None
+        created = await training.create_run(await _request(service))
+        run_id = created["run"]["run_id"]
+        root_id = created["run"]["adapter_session_id"]
+        await _send(
+            service, run_id=run_id, session_id=root_id, command_id="add-eth",
+            command_type=ReplayV2CommandType.ADD_TRACK,
+            payload={"exchange": "binance", "market_type": "spot", "symbol": "ETHUSDT",
+                     "settlement_asset": "USDT", "subscription_tier": "FULL"},
+        )
+        await _acquire(service, run_id=run_id, selected_session_id=root_id,
+                       command_id="own-root")
+        await _send(
+            service, run_id=run_id, session_id=root_id, command_id="open-root-exposure",
+            command_type=ReplayV2CommandType.PLACE_ORDER,
+            payload={"client_order_id": "root-order", "side": "BUY", "order_type": order_type,
+                     "quantity": "1", "reduce_only": False, "limit_price": limit_price,
+                     "stop_price": None},
+        )
+        await _send(
+            service, run_id=run_id, session_id=root_id, command_id="view-eth",
+            command_type=ReplayV2CommandType.SELECT_TRACK,
+            payload={"track_id": "track-2", "expected_viewer_revision": 0},
+        )
+        parent = await training.get_market_tracks(run_id)
+        assert parent["tracks"][0]["forced_full_reasons"] == reasons
+        review = await training.start_review(run_id, event_id=None)
+        fork = await training.fork_run(run_id, event_id=review["selected_event_id"])
+        child_id = fork["run"]["run_id"]
+        child = await training.get_market_tracks(child_id)
+        assert child["viewer_state"]["selected_track_id"] == "track-2"
+        with pytest.raises(TrainingRunError) as downgrade:
+            await _send(
+                service, run_id=child_id, session_id=child["tracks"][1]["adapter_session_id"],
+                command_id="downgrade-root", command_type=ReplayV2CommandType.SET_SUBSCRIPTION_TIER,
+                payload={"track_id": "track-1", "subscription_tier": "WARM"},
+            )
+        assert downgrade.value.code == "MARKET_TRACK_FORCED_FULL"
+        assert downgrade.value.details["forced_full_reasons"] == reasons
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+async def test_fork_preserves_flat_one_way_isolated_allocation(tmp_path: Path) -> None:
+    database = tmp_path / "fork-flat-isolated.db"
+    service = await _service(database)
+    try:
+        training = service.training
+        assert training is not None
+        created = await training.create_run(
+            _sandbox_request(await _request(service), margin_mode="ISOLATED")
+        )
+        run_id = created["run"]["run_id"]
+        session_id = created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run_id, selected_session_id=session_id,
+                       command_id="allocate-controller")
+        await _send(
+            service, run_id=run_id, session_id=session_id, command_id="allocate-while-flat",
+            command_type=ReplayV2CommandType.ALLOCATE_ISOLATED_MARGIN,
+            payload={"track_id": "track-1", "position_side": None, "amount": "1000"},
+        )
+        review = await training.start_review(run_id, event_id=None)
+        assert review["events"][-1]["event_type"] == "ALLOCATE_ISOLATED_MARGIN"
+        fork = await training.fork_run(run_id, event_id=review["selected_event_id"])
+        child_id = fork["run"]["run_id"]
+        child_session = fork["run"]["adapter_session_id"]
+        child = await training.get_market_tracks(child_id)
+        assert child["portfolio"]["available_equity"] == "9000"
+        with sqlite3.connect(database) as connection:
+            margin_kinds = connection.execute(
+                "SELECT kind FROM replay_training_contract_ledger "
+                "WHERE run_id = ? AND kind IN ('MARGIN_ALLOCATION', 'MARGIN_RELEASE')",
+                (child_id,),
+            ).fetchall()
+        assert margin_kinds == [("MARGIN_ALLOCATION",)]
+        await _acquire(service, run_id=child_id, selected_session_id=child_session,
+                       command_id="child-controller")
+        await _send(
+            service, run_id=child_id, session_id=child_session, command_id="first-open",
+            command_type=ReplayV2CommandType.PLACE_ORDER,
+            payload={"client_order_id": "first-open", "side": "BUY", "order_type": "MARKET",
+                     "quantity": "1", "reduce_only": False, "limit_price": None, "stop_price": None},
+        )
+        opened = await training.get_market_tracks(child_id)
+        assert opened["portfolio"]["positions"][0]["position"]["quantity"] == "1"
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
 async def test_drawing_document_boundary_is_strict_and_atomic(
     tmp_path: Path,
 ) -> None:

@@ -11,8 +11,6 @@ $env:VITE_DESKTOP_BUILD = "1"
 $env:VITE_MULTI_CHART_16_ENABLED = "1"
 $env:VITE_MULTI_WINDOW_ENABLED = "1"
 $env:VITE_MULTI_CHART_64_ENABLED = "0"
-$env:VITE_CHART_WINDOW_BROKER_ENABLED = "1"
-$env:VITE_KLINE_BATCH_STREAM_ENABLED = "1"
 & npm.cmd run build
 if ($LASTEXITCODE -ne 0) { throw "Packaged desktop frontend build failed" }
 

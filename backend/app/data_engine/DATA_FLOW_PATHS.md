@@ -37,7 +37,7 @@ not by whether the target spelling appears in a global preset list.
 ## Realtime K-line Path
 
 ```text
-WS /stream/klines or /stream/klines_multi
+WS /stream/klines or /stream/klines_batch
   -> dm.ensure_stream(symbol, interval, exchange, market_type)
   -> StreamEnsurePlanner
      -> aggregation targets registered in BarAggregator

@@ -2327,8 +2327,14 @@ class BackfillScheduler:
 
         # Required mixed execution and optional bounded fine-source batches
         # are different contracts. A covered or merged consumer must not lose
-        # either one to a parent running under another.
-        contracts = ("required_history_composition", "bounded_history_batch_contract")
+        # either one to a parent running under another. Exact history (a
+        # Workbench download of a non-default series) must not run under a
+        # repair that may verify sparsely.
+        contracts = (
+            "required_history_composition",
+            "bounded_history_batch_contract",
+            "exact_history_required",
+        )
         return (_is_active_hydration(existing) == _is_active_hydration(new)
                 and all(existing.metadata.get(key) == new.metadata.get(key) for key in contracts))
 

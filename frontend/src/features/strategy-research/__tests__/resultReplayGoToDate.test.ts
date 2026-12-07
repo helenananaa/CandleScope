@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { findResultReplayCursor, RESULT_REPLAY_SEARCH_PROBES } from "../resultReplayTimeSearch.js";
+import { findResultReplayCursor, RESULT_REPLAY_SEARCH_PROBES, ResultReplayDateSearch } from "../resultReplayTimeSearch.js";
 
 const MINUTE = 60_000;
 const START = Date.UTC(2026, 0, 5);
@@ -65,12 +65,45 @@ test("targets outside the input land on its ends, and a broken engine is reporte
 test("strategy-result replay moves its own cursor, found through its own frames", () => {
   const replay = readFileSync(new URL("../StrategyResultReplay.tsx", import.meta.url), "utf8");
   assert.match(replay, /useGoToDateHotkey\(canGoToDate, /);
-  assert.match(replay, /findResultReplayCursor\(timeMs, total,\s*async cursor => \(await manager\.loadResultReplay\(\{ \.\.\.probe, cursor \}, controller\.signal\)\)\.time_ms/);
+  assert.match(replay, /findResultReplayCursor\(timeMs, total,\s*async cursor => \(await manager\.loadResultReplay\(\{ \.\.\.probe, cursor \}, signal\)\)\.time_ms/);
   // Probes carry no references or studies: only run, snapshot, report and interval.
   assert.match(replay, /const probe = \{ runId: request\.runId, snapshotHash: request\.snapshotHash, reportHash: request\.reportHash, interval: request\.interval \};/);
   // The result goes through the replay's normal navigation, which reloads the frame at that cursor.
   assert.match(replay, /navigate\(found\.cursor\);/);
-  // A newer search aborts an older one, and leaving the replay aborts it too.
-  assert.match(replay, /dateSearch\.current\?\.abort\(\);\s*const controller = new AbortController\(\);/);
-  assert.match(replay, /useEffect\(\(\) => \(\) => dateSearch\.current\?\.abort\(\), \[\]\);/);
+  // A newer search aborts an older one; leaving the replay, closing the dialog
+  // and any other navigation abort it too, so a late answer cannot move the replay.
+  assert.match(replay, /const signal = dateSearch\.begin\(\);/);
+  assert.match(replay, /useEffect\(\(\) => \(\) => dateSearch\.cancel\(\), \[dateSearch\]\);/);
+  assert.match(replay, /onClose=\{\(\) => \{ dateSearch\.cancel\(\); setDateOpen\(false\); \}\}/);
+  assert.match(replay, /\} = \{\}\) => \{\s*dateSearch\.cancel\(\);\s*setPlaying\(false\);/);
+  assert.match(replay, /if \(signal\.aborted\) return outcome\(\{ status: "superseded", requestedTimeMs: timeMs \}\);\s*if \(!found\) return outcome\(\{ status: "empty", requestedTimeMs: timeMs \}\);\s*navigate\(found\.cursor\);/);
+});
+
+test("a newer search, a closed dialog or other navigation aborts the search in flight", async () => {
+  const search = new ResultReplayDateSearch();
+  const first = search.begin();
+  const second = search.begin();
+  assert.equal(first.aborted, true);
+  assert.equal(second.aborted, false);
+  search.cancel();
+  assert.equal(second.aborted, true);
+  search.cancel(); // nothing left to abort
+});
+
+test("a search cancelled while its probe is pending reports aborted, not a cursor to move to", async () => {
+  const times = Array.from({ length: 100 }, (_, index) => START + index * MINUTE);
+  const search = new ResultReplayDateSearch();
+  const signal = search.begin();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const pending = findResultReplayCursor(START + 40 * MINUTE, times.length, async cursor => {
+    await gate;
+    return times[cursor - 1]!;
+  }, { toleranceMs: MINUTE });
+  search.cancel(); // the user closed the dialog or stepped the replay
+  release();
+  const found = await pending;
+  // The search itself still finishes; the caller must see the abort and not navigate.
+  assert.equal(found?.cursor, 41);
+  assert.equal(signal.aborted, true);
 });

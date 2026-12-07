@@ -402,20 +402,7 @@ export function getKlineStreamUrl(
   });
 }
 
-/** Multi-interval WebSocket URL — one connection for all intervals. */
-export function getMultiStreamUrl(
-  symbol = "BTCUSDT",
-  marketType = "spot",
-  exchange = "binance",
-): string {
-  return buildWsUrl("/stream/klines_multi", {
-    symbol,
-    exchange,
-    market_type: marketType,
-  });
-}
-
-/** Default-off multi-instrument K-line WebSocket URL. */
+/** Multi-instrument K-line WebSocket URL. */
 export function getBatchKlineStreamUrl(): string {
   return buildWsUrl("/stream/klines_batch");
 }

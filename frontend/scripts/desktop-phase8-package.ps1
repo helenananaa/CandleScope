@@ -51,8 +51,6 @@ $env:VITE_DESKTOP_BUILD = "1"
 $env:VITE_MULTI_CHART_16_ENABLED = "1"
 $env:VITE_MULTI_WINDOW_ENABLED = "1"
 $env:VITE_MULTI_CHART_64_ENABLED = "1"
-$env:VITE_CHART_WINDOW_BROKER_ENABLED = "1"
-$env:VITE_KLINE_BATCH_STREAM_ENABLED = "1"
 $env:VITE_API_BASE = "http://127.0.0.1:$BackendPort/api/v1"
 & npm.cmd run build
 if ($LASTEXITCODE -ne 0) { throw "Phase 8 packaged frontend build failed" }
@@ -93,7 +91,6 @@ for ($run = 1; $run -le 2; $run += 1) {
     }
     Remove-Item Env:CANDLESCOPE_DESKTOP_URL -ErrorAction SilentlyContinue
     $env:MULTI_WINDOW_ENABLED = "1"
-    $env:KLINE_BATCH_STREAM_ENABLED = "1"
     $env:CANDLESCOPE_DESKTOP_BACKEND_PORT = [string]$BackendPort
     $env:CANDLESCOPE_DESKTOP_PHASE8_OUT = $evidencePath
     $env:CANDLESCOPE_DESKTOP_PHASE8_MODE = "W3"

@@ -30,7 +30,6 @@ import {
 } from "../chart-session/visibleRangeStorage.js";
 import { t } from "../../i18n/index.js";
 import type { LocalDatasetManifest } from "../local-data/localDataTypes.js";
-import { BACKEND_SYNTHETIC_SERIES_ENABLED } from "../market-data/synthetic/backendSyntheticFeature.js";
 import {
   formatResearchRows,
 } from "../research-data/researchDataFormat.js";
@@ -344,11 +343,11 @@ export function StrategyResearchImportedWorkspace({
     seriesVersion,
   ]);
   const indicators = useLocalIndicatorRuntime({
-    chart: chartIndicatorSelection(BACKEND_SYNTHETIC_SERIES_ENABLED ? {
+    chart: chartIndicatorSelection({
       symbol: manifest.symbol, interval, exchange: "local", marketType: "local_dataset",
       syntheticSeriesKey: String(chartRuntime.seriesStore.seriesKey ?? "unavailable"),
       syntheticOrigin: { kind: "LOCAL_DATASET", dataset_id: manifest.dataset_id, data_epoch: manifest.data_epoch },
-    } : null, chartRuntime.seriesStore, settings),
+    }, chartRuntime.seriesStore, settings),
     manifest,
     interval,
     bars,

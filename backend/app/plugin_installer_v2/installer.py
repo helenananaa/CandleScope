@@ -39,6 +39,7 @@ from app.core.python_wheel_install import (
     venv_site_packages,
     verify_installed_dependencies,
 )
+from app.plugin_lifecycle.paths import is_link
 from app.plugin_security_v2.sandbox import SandboxPolicy
 from app.plugin_security_v2.storage import security_lock
 
@@ -81,6 +82,8 @@ DEFAULT_COMMAND_OUTPUT_BYTES = 1024 * 1024
 PROBE_RUNNER = Path(__file__).with_name("probe_runner.py").resolve()
 _STATE_TRANSACTION_ID = re.compile(r"^state-[0-9a-f]{32}$")
 _PLUGIN_ID = re.compile(r"^[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?$")
+# Receipt directories under history/<plugin_id>/.
+_HISTORY_RECORD_KINDS = ("activations", "rollbacks", "compensations")
 _RUNTIME_KIND = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 _PROVIDER_VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 _SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -1038,6 +1041,44 @@ class PlatformPluginInstaller:
                 "activation/grant transaction journal must be a regular file"
             )
 
+    def _assert_history_safe(
+        self,
+        plugin_id: str,
+        kinds: Sequence[str] = _HISTORY_RECORD_KINDS,
+    ) -> None:
+        """Refuse a link between the history root and a plugin's receipts.
+
+        Receipt writes create missing parents and then a temporary file, and both
+        follow links, so a linked ``history/<plugin>`` or receipt directory would
+        put receipts outside the managed root. ``is_link`` also sees Windows
+        junctions, which ``Path.is_symlink()`` does not. State changes call this
+        with the receipt kinds they can write before the Grant Store or registry
+        changes; the path builders call it again for the one receipt they address.
+        """
+        # Entry points check before the registry lookup, so the id may come
+        # straight from a caller; registry ids always match this pattern.
+        if _PLUGIN_ID.fullmatch(plugin_id) is None:
+            raise PlatformInstallerError("plugin id is invalid", plugin_id=plugin_id)
+        plugin_history = self.history_directory / plugin_id
+        for directory in (
+            self.history_directory,
+            plugin_history,
+            *(plugin_history / kind for kind in kinds),
+        ):
+            try:
+                linked = is_link(directory)
+            except OSError as exc:
+                raise PlatformInstallerError(
+                    f"unable to inspect plugin history: {exc}",
+                    plugin_id=plugin_id,
+                ) from exc
+            if linked:
+                raise PlatformInstallerError(
+                    "plugin history directory must not be a symbolic link: "
+                    + directory.relative_to(self.root).as_posix(),
+                    plugin_id=plugin_id,
+                )
+
     def _begin_state_transaction(
         self,
         *,
@@ -1120,6 +1161,7 @@ class PlatformPluginInstaller:
     def _record_state_compensation(
         self,
         transaction: Mapping[str, Any],
+        path: Path,
         *,
         before_registry: ActivationRegistry,
         before_grants: GrantDocument,
@@ -1154,7 +1196,6 @@ class PlatformPluginInstaller:
                 "grant-reconcile-audit",
             ],
         }
-        path = self._state_compensation_path(plugin_id, transaction_id)
         if path.exists():
             if _read_json(path, "state compensation receipt") != receipt:
                 raise PlatformInstallerError(
@@ -1163,6 +1204,21 @@ class PlatformPluginInstaller:
                 )
             return
         _atomic_write_json(path, receipt, replace_existing=False)
+
+    def _recover_pending_state_transaction(self) -> None:
+        """Recover an interrupted activation/grant transaction before a state change.
+
+        The caller holds the installer lock. Every journal writer holds it too, so no
+        journal can appear meanwhile, and the Grant Store lock is taken only when one
+        is pending.
+        """
+        if not self.state_transaction_path.exists():
+            return
+        with security_lock(
+            self.grant_store.lock_path,
+            self.grant_store.lock_timeout_seconds,
+        ):
+            self._recover_state_transaction()
 
     def _recover_state_transaction(self) -> None:
         if not self.state_transaction_path.exists():
@@ -1271,6 +1327,11 @@ class PlatformPluginInstaller:
                 "activation/grant transaction recovery target is invalid",
                 plugin_id=plugin_id,
             )
+        # Refuse a linked receipt directory before the registry or grants are
+        # rewritten, so a refused receipt leaves the journal's state untouched.
+        compensation_path = self._state_compensation_path(
+            plugin_id, transaction["transactionId"]
+        )
 
         current_registry = load_activation_registry(self.registry_path)
         allowed_registries = [before_registry.to_wire()]
@@ -1326,6 +1387,7 @@ class PlatformPluginInstaller:
                     ) from exc
         self._record_state_compensation(
             transaction,
+            compensation_path,
             before_registry=before_registry,
             before_grants=before_grants,
             after_registry=after_registry,
@@ -2319,25 +2381,23 @@ class PlatformPluginInstaller:
         }
         return current_wire == candidate_wire
 
+    def _history_record_path(self, plugin_id: str, kind: str, record_id: str) -> Path:
+        # Every receipt read or write builds its path here, so none can pass a link.
+        self._assert_history_safe(plugin_id, (kind,))
+        return self.history_directory / plugin_id / kind / f"{record_id}.json"
+
     def _history_path(self, plugin_id: str, activation_id: str) -> Path:
-        return (
-            self.history_directory / plugin_id / "activations" / f"{activation_id}.json"
-        )
+        return self._history_record_path(plugin_id, "activations", activation_id)
 
     def _rollback_audit_path(self, plugin_id: str, rollback_id: str) -> Path:
-        return self.history_directory / plugin_id / "rollbacks" / f"{rollback_id}.json"
+        return self._history_record_path(plugin_id, "rollbacks", rollback_id)
 
     def _state_compensation_path(
         self,
         plugin_id: str,
         transaction_id: str,
     ) -> Path:
-        return (
-            self.history_directory
-            / plugin_id
-            / "compensations"
-            / f"{transaction_id}.json"
-        )
+        return self._history_record_path(plugin_id, "compensations", transaction_id)
 
     def _commit_registry_change(
         self,
@@ -2393,6 +2453,7 @@ class PlatformPluginInstaller:
         final_path = self._installation_path(plugin_id, bundle.installation_id)
         with _installation_lock(self.lock_path, self.lock_timeout_seconds):
             self._assert_root_safe()
+            self._assert_history_safe(plugin_id, ("activations",))
             with security_lock(
                 self.grant_store.lock_path,
                 self.grant_store.lock_timeout_seconds,
@@ -2603,6 +2664,7 @@ class PlatformPluginInstaller:
         plugin_id = snapshot.plugin_id
         with _installation_lock(self.lock_path, self.lock_timeout_seconds):
             self._assert_root_safe()
+            self._assert_history_safe(plugin_id, ("compensations",))
             with security_lock(
                 self.grant_store.lock_path,
                 self.grant_store.lock_timeout_seconds,
@@ -2733,6 +2795,9 @@ class PlatformPluginInstaller:
         trace_id: str | None = None,
     ) -> PermissionChangeResult:
         with _installation_lock(self.lock_path, self.lock_timeout_seconds):
+            self._assert_root_safe()
+            self._assert_history_safe(plugin_id, ("activations",))
+            self._recover_pending_state_transaction()
             registry = load_activation_registry(self.registry_path)
             current, bundle = self._current_bundle(registry, plugin_id)
             arguments: dict[str, Any] = {
@@ -2867,7 +2932,12 @@ class PlatformPluginInstaller:
             raise PlatformInstallerError(
                 "plugin is not present in v2 activation registry"
             )
-        path = self._history_path(plugin_id, current.activation_id)
+        try:
+            # The same receipt directories rollback() refuses when linked.
+            self._assert_history_safe(plugin_id)
+            path = self._history_path(plugin_id, current.activation_id)
+        except PlatformInstallerBaseError:
+            return {"available": False, "reason": "ROLLBACK_HISTORY_INVALID"}
         if not path.exists():
             return {"available": False, "reason": "ROLLBACK_HISTORY_MISSING"}
         try:
@@ -2906,6 +2976,9 @@ class PlatformPluginInstaller:
 
     def _change_state(self, plugin_id: str, target_state: str) -> StateChangeResult:
         with _installation_lock(self.lock_path, self.lock_timeout_seconds):
+            self._assert_root_safe()
+            self._assert_history_safe(plugin_id, ("activations",))
+            self._recover_pending_state_transaction()
             registry = load_activation_registry(self.registry_path)
             current = registry.by_id().get(plugin_id)
             if current is None:
@@ -2962,6 +3035,10 @@ class PlatformPluginInstaller:
 
     def uninstall(self, plugin_id: str) -> StateChangeResult:
         with _installation_lock(self.lock_path, self.lock_timeout_seconds):
+            # Uninstall can write a compensation receipt as well as an
+            # activation one, so both directories are checked up front.
+            self._assert_root_safe()
+            self._assert_history_safe(plugin_id, ("activations", "compensations"))
             with security_lock(
                 self.grant_store.lock_path,
                 self.grant_store.lock_timeout_seconds,
@@ -3007,6 +3084,7 @@ class PlatformPluginInstaller:
     def rollback(self, plugin_id: str) -> RollbackResult:
         with _installation_lock(self.lock_path, self.lock_timeout_seconds):
             self._assert_root_safe()
+            self._assert_history_safe(plugin_id)
             with security_lock(
                 self.grant_store.lock_path,
                 self.grant_store.lock_timeout_seconds,

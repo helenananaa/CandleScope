@@ -132,8 +132,13 @@ test("shared coarse charts serialize requests, invalidate old epochs and release
   assert.equal(projection.getSnapshot().error, "history offline");
   projection.retry();
   assert.equal(requests.length, 3, "paused charts can explicitly recover without a new clock tick");
+  projection.setRunRevealed(true);
+  assert.equal(requests[2]!.signal?.aborted, true, "a run-level reveal fences the unselected adapter's blind request");
+  assert.equal(requests.length, 4);
+  projection.setRunRevealed(true);
+  assert.equal(requests.length, 4, "the same reveal does not restart the replacement request");
   releaseB();
-  assert.equal(requests[2]!.signal?.aborted, true);
+  assert.equal(requests[3]!.signal?.aborted, true);
 });
 
 
@@ -164,6 +169,50 @@ test("empty multi-chart projections publish independent bootstrap cursors and in
   listeners.forEach(notify => notify()); await settle();
   assert.ok(cells.every(cell => cell.getSnapshot().historyBootstrapBeforeMs == null));
   releases.forEach(release => release());
+});
+
+test("a paused daily chart restores the forming candle when time is revealed", async () => {
+  const dayOpenMs = Date.UTC(2000, 0, 1);
+  const boundary = dayOpenMs + 12 * 60 * 60 * 1_000;
+  const epoch = `sha256:${"a".repeat(64)}` as const;
+  let notify = () => {};
+  let store = { sessionConfig: { source_kind: "bar", base_interval: "1m", symbol: "BTCUSDT", exchange: "binance", market_type: "spot" },
+    virtualTimeMs: boundary, dataEpoch: epoch, sessionId: "session", generation: 1,
+    hasAuthoritativeSnapshot: true, revealed: false };
+  const lifecycle = { store: { seriesStore: new SeriesWindowStore() }, getSnapshot: () => ({ store }),
+    subscribe: (listener: () => void) => { notify = listener; return () => { notify = () => {}; }; },
+  } as unknown as ReplayRuntimeLifecycle;
+  const requests: number[] = [];
+  const projection = new ReplayChartProjection(lifecycle, "track-1", "1d", {
+    displayProjectionBySession: async (_session, binding) => {
+      requests.push(binding.revealedBoundaryMs);
+      return { protocol: "replay.v3", schema_version: "replay.display-projection.v1",
+        run_id: "run", projection_epoch: epoch, has_more: false, session_id: store.sessionId,
+        track_id: "track-1", data_epoch: epoch, display_interval: "1d", revealed_boundary_ms: boundary,
+        history_before_ms: dayOpenMs,
+        identity: { symbol: "BTCUSDT", exchange: "binance", market_type: "spot", source_kind: "BAR", base_interval: "1m", display_interval: "1d" },
+        bars: store.revealed ? [{ open_time_ms: dayOpenMs, close_time_ms: dayOpenMs + 86_400_000 - 1,
+          first_base_open_ms: dayOpenMs, last_base_open_ms: boundary - 60_000,
+          open: "10", high: "12", low: "9", close: "11", volume: "1",
+          quote_volume: null, trades: null, taker_buy_base: null, taker_buy_quote: null,
+          component_count: 720, expected_components: 1440, is_closed: false, synthetic: false }] : [],
+      };
+    },
+  });
+  const release = projection.retain();
+  try {
+    await settle();
+    assert.deepEqual(requests, [boundary]);
+    assert.equal(projection.getSnapshot().boundaryMs, boundary);
+    assert.equal(projection.seriesStore.barCount, 0);
+
+    store = { ...store, revealed: true };
+    notify();
+    await settle();
+    assert.deepEqual(requests, [boundary, boundary]);
+    assert.equal(projection.seriesStore.last()?.time, dayOpenMs / 1000);
+    assert.equal(projection.seriesStore.last()?.replayClosed, false);
+  } finally { release(); }
 });
 
 test("production tape cells use server prefixes, publish sampled boundaries and restore their own history window", async () => {

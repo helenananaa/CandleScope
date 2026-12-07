@@ -104,7 +104,9 @@ interface CellProps {
 function ReplayChartCell({ runId, cell, track, workspace, controller, pool, globalSettings,
   integrity, links, intervalTransfers, hosts, controls, preferences, noteRevision, onNoteSaved, onOpenTrack, pageExportRef, pageDrawingExports, exportVisible }: CellProps) {
   const runtime = useSharedReplayChartRuntime(pool, track.adapter_session_id!);
-  const projection = useReplayChartProjection(runtime, track.track_id, cell.session.interval, runId);
+  // Only the selected adapter receives the reveal event.
+  const runRevealed = integrity.integrity?.run_id === runId && integrity.integrity.revealed;
+  const projection = useReplayChartProjection(runtime, track.track_id, cell.session.interval, runId, runRevealed);
   const active = workspace.view.activeCellId === cell.id;
   const scope = `replay:${runId}:${workspace.view.activeWorkspaceId}:${cell.id}`;
   const surface = useChartSurfaceRuntime();

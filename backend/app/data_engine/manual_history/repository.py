@@ -7,6 +7,7 @@ transaction must not leave orphan collection/job/protection rows.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 import uuid
@@ -16,6 +17,11 @@ from typing import Any
 
 from app.core.config import KLINES_DB_PATH
 from app.data_engine.data_manager.models import SeriesKey
+from app.data_engine.series_identity import (
+    IDENTITY_FIELDS,
+    KlineSeriesIdentity,
+    identity_from_mapping,
+)
 from app.data_engine.storage.sqlite_runtime import SQLiteConnectionPolicy, open_sqlite
 
 from .models import (
@@ -29,6 +35,7 @@ from .models import (
     ManualHistoryCollectionTargetRecord,
     ManualHistoryCreateResult,
     ManualHistoryCreateSpec,
+    ManualHistoryError,
     ManualHistoryIdempotencyConflict,
     ManualHistoryIllegalTransition,
     ManualHistoryJobRecord,
@@ -79,6 +86,7 @@ CREATE TABLE IF NOT EXISTS manual_history_collection_targets (
     boundary_reason TEXT,
     last_error TEXT,
     updated_at_ms INTEGER NOT NULL,
+    series_identity_json TEXT,
     PRIMARY KEY (collection_id, symbol, canonical_interval),
     FOREIGN KEY (collection_id)
         REFERENCES manual_history_collections(collection_id)
@@ -213,6 +221,7 @@ def init_manual_history_storage(connection: sqlite3.Connection | None = None) ->
     try:
         conn.execute("PRAGMA foreign_keys=ON")
         conn.executescript(MANUAL_HISTORY_SCHEMA_SQL)
+        _add_series_identity_column(conn)
         now_ms = int(time.time() * 1000)
         with conn:
             conn.execute(
@@ -230,6 +239,48 @@ def init_manual_history_storage(connection: sqlite3.Connection | None = None) ->
     finally:
         if owns_connection:
             conn.close()
+
+
+def _add_series_identity_column(conn: sqlite3.Connection) -> None:
+    """Give collection targets created before identities their identity column.
+
+    The column is nullable and NULL names the exchange's own series, which is
+    what every such target was planned and written as. Older builds ignore it.
+    """
+
+    columns = {
+        str(row[1])
+        for row in conn.execute("PRAGMA table_info(manual_history_collection_targets)")
+    }
+    if "series_identity_json" not in columns:
+        conn.execute(
+            "ALTER TABLE manual_history_collection_targets ADD COLUMN series_identity_json TEXT"
+        )
+
+
+def _encode_series_identity(exchange: str, identity: KlineSeriesIdentity | None) -> str | None:
+    if identity is None or identity.is_legacy_default_for(exchange):
+        return None
+    return json.dumps(identity.to_dict(), sort_keys=True, separators=(",", ":"))
+
+
+def _decode_series_identity(exchange: str, raw: Any) -> KlineSeriesIdentity | None:
+    """Read a stored identity; a corrupt one fails closed instead of meaning the default."""
+
+    if raw is None:
+        return None
+    try:
+        values = json.loads(str(raw))
+    except ValueError as exc:
+        raise ManualHistoryError("corrupt collection_target.series_identity_json") from exc
+    if (
+        not isinstance(values, dict)
+        or set(values) != set(IDENTITY_FIELDS)
+        or not all(isinstance(value, str) and value for value in values.values())
+    ):
+        raise ManualHistoryError("corrupt collection_target.series_identity_json")
+    identity = identity_from_mapping(exchange, values)
+    return None if identity.is_legacy_default_for(exchange) else identity
 
 
 def _open(db_path: Path) -> sqlite3.Connection:
@@ -334,9 +385,10 @@ class ManualHistoryRepository:
                             requested_interval, canonical_interval, route_kind,
                             source_interval, effective_start_ms, continuous_end_ms,
                             status, expected_rows, verified_rows, verified_at_ms,
-                            boundary_reason, last_error, updated_at_ms
+                            boundary_reason, last_error, updated_at_ms,
+                            series_identity_json
                         ) VALUES (
-                            ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, NULL, ?, NULL, ?
+                            ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, NULL, ?, NULL, ?, ?
                         )
                         """,
                         (
@@ -353,6 +405,7 @@ class ManualHistoryRepository:
                             target.expected_rows,
                             target.boundary_reason,
                             now_ms,
+                            _encode_series_identity(spec.exchange, target.series_identity),
                         ),
                     )
                 conn.execute(
@@ -1408,6 +1461,9 @@ class ManualHistoryRepository:
             boundary_reason=_optional_str(row["boundary_reason"]),
             last_error=_optional_str(row["last_error"]),
             updated_at_ms=int(row["updated_at_ms"]),
+            series_identity=_decode_series_identity(
+                str(row["exchange"]), row["series_identity_json"]
+            ),
         )
 
     def _job_from_row(self, row: sqlite3.Row) -> ManualHistoryJobRecord:

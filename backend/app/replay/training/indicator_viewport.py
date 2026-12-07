@@ -118,16 +118,26 @@ class ViewportReplayIndicators:
 
     def compute(self, *, history, name, params, rows, cancelled=None):
         params = normalized_parameters(name, params)
-        render_bars = validated_render_bars(history, rows)
+        render_bars, clipped = validated_render_bars(history, rows)
         before = rows[0].open_time_ms
+        if clipped:
+            # The clipped opening candle is display-only. Math starts at the first
+            # complete candle, as it does for a window that begins there.
+            before = rows[0].close_time_ms + 1
+            rows, render_bars = rows[1:], render_bars[1:]
         warmup = replay_display_warmup_bars(name, params)
         lower = preceding_boundary(history, before, max(warmup, ANCHOR_STRIDE))
+        anchor_identity = {**history.identity, "display_math": SCHEMA}
+        mapper = getattr(history, "session_bucket_mapper", None)
+        if mapper is not None and mapper.monthly_count is not None:
+            # Old anchors can collide with the chart slots of later candles.
+            anchor_identity["monthly_session_boundary"] = "chart-slot"
         identity = checkpoint_key(
-            {**history.identity, "display_math": SCHEMA},
+            anchor_identity,
             name,
             math_parameters(name, params),
         )
-        known = self.anchors.between(
+        known = {} if clipped else self.anchors.between(
             identity, lower, rows[-1].close_time_ms + 1, name, params
         )
         prior = [at for at in known if at <= before]
@@ -159,7 +169,8 @@ class ViewportReplayIndicators:
             last_close = known[at]["last_close_ms"]
 
         def remember(at):
-            if at not in known:
+            # A clipped candle belongs to the render window, not reusable warmup.
+            if not clipped and at not in known:
                 pending[at] = {
                     "state": dump_state(instance),
                     "last_close_ms": last_close,

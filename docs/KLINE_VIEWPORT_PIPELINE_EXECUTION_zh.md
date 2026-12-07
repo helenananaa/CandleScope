@@ -42,7 +42,7 @@ flowchart TB
         BFC[BackfillCoordinator<br/>修复管线照常运行]
         BUS[EventBus<br/>事件分级 user_visible / internal]
         REST["/klines REST<br/>range 带 hard cap"]
-        WSS["/stream/klines_multi<br/>只转发 user_visible 事件"]
+        WSS["/stream/klines_batch<br/>只转发 user_visible 事件"]
         BFC --> SQ
         BFC --> BUS
         BUS --> WSS

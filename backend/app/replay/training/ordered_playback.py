@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
+from functools import partial
+from uuid import uuid4
 
 from app.data_engine.interval_policy import (
     parse_interval_ms,
@@ -32,6 +34,7 @@ from . import control_rules as control_rules_ops
 from . import order_rules as order_rules_ops
 from . import service_validation as service_validation_ops
 from .account_history import (
+    AccountHistoryProjection,
     FUNDING_EVENT_PHASE,
     MARK_INDEX_EVENT_PHASE,
     RULE_EVENT_PHASE,
@@ -583,15 +586,10 @@ class TrainingOrderedPlayback:
                 # The binding end can be a last-bucket open; only the source
                 # knows its inclusive terminal (also mapped for blind runs).
                 for track in ordered:
-                    boundary = await self.replay_service.scan_source_goal(
-                        service_validation_ops.track_session_id(track),
-                        max_events=1,
-                    )
                     target = min(
                         target,
-                        service_validation_ops._stored_counter(
-                            boundary["source_terminal_time_ms"],
-                            field_name="source_terminal_time_ms",
+                        await self._tape_terminal_time_ms(
+                            service_validation_ops.track_session_id(track)
                         ),
                     )
                 plan["target_virtual_time_ms"] = target
@@ -894,6 +892,8 @@ class TrainingOrderedPlayback:
         """Drive every FULL track from one wall-clock-independent ordered lane."""
 
         actor = self._run_actors[run_id]
+        # Tick intents survive a restart, but the actor's generation counter does not.
+        playback_id = uuid4().hex
         event_loop = asyncio.get_running_loop()
         last_advance_wall = event_loop.time()
         initial_clock = actor.playback_snapshot()
@@ -908,7 +908,8 @@ class TrainingOrderedPlayback:
             while not stop.is_set():
                 try:
                     async with actor.serialized():
-                        if not actor.playback_is_active(generation):
+                        await actor.wait_for_pause_lookup(generation)
+                        if stop.is_set() or not actor.playback_is_active(generation):
                             break
                         binding = await self.store.run_binding(run_id)
                         audit_at_terminal = (
@@ -936,7 +937,8 @@ class TrainingOrderedPlayback:
                             selected_snapshot.get("cursor"),
                             field_name="adapter cursor",
                         )
-                        if cursor.get("at_end") is True:
+                        # A tape cursor can be exhausted before the run-wide terminal barrier.
+                        if selected_snapshot["state"] == "ENDED":
                             terminal_state = "ENDED"
                             terminal_reason = "SOURCE_EXHAUSTED"
                             break
@@ -1116,11 +1118,16 @@ class TrainingOrderedPlayback:
                                     expected_snapshot=selected_snapshot,
                                 )
                                 if source_goal is None:
-                                    terminal_state = "ENDED"
-                                    terminal_reason = "SOURCE_EXHAUSTED"
-                                    break
-                                target = source_goal.target_virtual_time_ms
-                                consumed_wall_seconds = source_goal.planned_count / rate
+                                    if source_kind != "AGG_TRADE":
+                                        terminal_state = "ENDED"
+                                        terminal_reason = "SOURCE_EXHAUSTED"
+                                        break
+                                    target = await self._tape_terminal_time_ms(
+                                        selected_session_id
+                                    )
+                                else:
+                                    target = source_goal.target_virtual_time_ms
+                                    consumed_wall_seconds = source_goal.planned_count / rate
                                 timeout = 0.0
                             else:
                                 step_interval = (
@@ -1196,11 +1203,23 @@ class TrainingOrderedPlayback:
                                 consumed_wall_seconds = units / rate
                                 timeout = 0.0
                         if target is not None:
+                            if (
+                                source_kind == "AGG_TRADE"
+                                and basis is not AdvanceBasis.SOURCE_EVENT
+                                and target
+                                > control_rules_ops.training_terminal_time_ms(binding)
+                            ):
+                                target = min(
+                                    target,
+                                    await self._tape_terminal_time_ms(
+                                        selected_session_id
+                                    ),
+                                )
                             tick = actor.next_playback_tick(generation)
                             internal = ReplayV2Command(
                                 protocol="replay.v3",
                                 run_id=run_id,
-                                command_id=f"ordered-play-{generation}-{tick}",
+                                command_id=f"ordered-play-{playback_id}-{tick}",
                                 client_instance_id=str(actor.playback_client_id),
                                 expected_revision=service_validation_ops._stored_counter(
                                     selected_snapshot["revision"], field_name="revision"
@@ -1228,6 +1247,7 @@ class TrainingOrderedPlayback:
                                 tracks=tracks,
                                 target_virtual_time_ms=target,
                                 stop_event=stop,
+                                playback_generation=generation,
                                 allow_final_state_batch=True,
                                 audit_account_at_barrier=False,
                                 source_goal=(
@@ -1538,6 +1558,7 @@ class TrainingOrderedPlayback:
         target_virtual_time_ms: int,
         job: dict[str, object] | None = None,
         stop_event: asyncio.Event | None = None,
+        playback_generation: int | None = None,
         allow_final_state_batch: bool = False,
         audit_account_at_barrier: bool = True,
         source_goal: control_rules_ops._OrderedSourceGoal | None = None,
@@ -1585,9 +1606,23 @@ class TrainingOrderedPlayback:
             str(binding.get("book_mode", "OFF"))
             == BookMode.BOOK_ASSISTED_REQUIRED.value
         )
+        book_tape_final_open = (
+            control_rules_ops.training_terminal_time_ms(binding)
+            if book_required and binding.get("source_kind") == "AGG_TRADE"
+            else None
+        )
         all_events: list[StableMarketEvent] = []
         pending_global_events: list[StableMarketEvent] = []
+        stop_at_input = False
         cancel_event = stop_event
+        wait_for_pause_lookup = (
+            partial(
+                self._run_actors[command.run_id].wait_for_pause_lookup,
+                playback_generation,
+            )
+            if playback_generation is not None
+            else None
+        )
         if job is not None:
             job_cancel = job.get("cancel")
             if isinstance(job_cancel, asyncio.Event):
@@ -1611,6 +1646,8 @@ class TrainingOrderedPlayback:
         for _wave_index in coordinator_waves(
             self.store, command, binding, job, wave_budget
         ):
+            if wait_for_pause_lookup is not None and not pending_global_events:
+                await wait_for_pause_lookup()
             if (
                 cancel_event is not None
                 and cancel_event.is_set()
@@ -1733,6 +1770,7 @@ class TrainingOrderedPlayback:
                     target=target_virtual_time_ms,
                     runtime_snapshot=hedge_runtime_snapshot,
                     cancel_event=cancel_event,
+                    wait_for_pause_lookup=wait_for_pause_lookup,
                     completion=completion,
                 ) if source_goal is None else None)
                 completed_multi_interval = recorded is not None
@@ -2246,16 +2284,20 @@ class TrainingOrderedPlayback:
                 if job is not None:
                     job["status"] = "COMPLETED"
                     job["current_virtual_time_ms"] = current
-                terminal_time_ms = control_rules_ops.training_terminal_time_ms(binding)
                 if (
                     str(binding.get("source_kind")) == "AGG_TRADE"
-                    and current >= terminal_time_ms
+                    and current
+                    >= control_rules_ops.training_terminal_time_ms(binding)
                     and all(
                         service_validation_ops._stored_mapping(
                             snapshot.get("cursor"), field_name="adapter cursor"
                         ).get("at_end")
                         is True
                         for _track, snapshot in snapshots
+                    )
+                    and current
+                    >= await self._tape_terminal_time_ms(
+                        service_validation_ops.track_session_id(tracks[0])
                     )
                 ):
                     await self._finalize_deferred_full_tracks(
@@ -2287,6 +2329,18 @@ class TrainingOrderedPlayback:
                     tracks=tracks,
                     actual_time_ms=actual_wave_time,
                     virtual_time_ms=wave_time,
+                    clock_only_tape_tail=(
+                        book_tape_final_open is not None
+                        and wave_time > book_tape_final_open
+                        and wave_time not in (
+                            next_account_virtual, next_hedge_virtual, fixed_funding_boundary,
+                        )
+                        and all(snapshot["cursor"]["at_end"] for _, snapshot in snapshots)
+                        # An intermediate cursor must still pass the resume guard.
+                        and wave_time == await self._tape_terminal_time_ms(
+                            service_validation_ops.track_session_id(tracks[0])
+                        )
+                    ),
                 )
                 await self.historical_books.commit_run_projection(
                     run_id=command.run_id,
@@ -2351,6 +2405,7 @@ class TrainingOrderedPlayback:
                     != AccountDataMode.HISTORICAL_EXACT.value
                     and isinstance(hedge_runtime_snapshot, IndexedHedgeSnapshot)
                     and wave_time == target_virtual_time_ms
+                    and wave_time != fixed_funding_boundary
                     and not wave_events
                     and all(e.event_phase == 30 for e in pending_global_events)
                     and not account_events
@@ -2511,6 +2566,7 @@ class TrainingOrderedPlayback:
             )
 
             wave_checkpointed = False
+            fixed_funding_settled = False
             try:
                 wave_events.extend(
                     await self.store.apply_account_history_events(
@@ -2526,17 +2582,14 @@ class TrainingOrderedPlayback:
                         virtual_time_ms=wave_time,
                     )
                 )
-                stop_at_input = event_stop is not None and any(
-                    getattr(event, "event_kind", "MARK_INDEX") != "MARK_INDEX"
-                    for event in (
-                        *pre_hedge_events,
-                        *post_hedge_events,
-                        *simulation_hedge_events,
-                        *pre_account_events,
-                        *post_account_events,
+                # A phase-10 input may already be consumed when the next chunk starts.
+                if event_stop is not None:
+                    stop_at_input = (
+                        stop_at_input
+                        or any(event.event_kind != "MARK_INDEX" for _, event in account_events)
+                        or any(event.event_kind != "MARK_INDEX" for event in hedge_events)
                     )
-                )
-                if market_barrier or (stop_at_input and not market_cohort_incomplete):
+                if market_barrier or stop_at_input:
                     await advance_market_barrier()
                     market_barrier = True
                 if not market_cohort_incomplete and not atomic_market_wave:
@@ -2565,6 +2618,7 @@ class TrainingOrderedPlayback:
                             for event in post_hedge_events
                         )
                     )
+                    settle_fixed_funding = fixed_funding_boundary == wave_time
                     wave_events.extend(
                         await self.store.apply_account_history_events(
                             command.run_id,
@@ -2582,7 +2636,7 @@ class TrainingOrderedPlayback:
                             events=(*pending_global_events, *wave_events),
                             risk_virtual_time_ms=wave_time,
                             checkpoint_market_wave=checkpoint_hedge_wave,
-                            settle_fixed_funding=fixed_funding_boundary == wave_time,
+                            settle_fixed_funding=settle_fixed_funding,
                             event_virtual_times_ms=(
                                 batched_hedge_virtual_times
                                 if hedge_batch_wave_time == wave_time
@@ -2618,15 +2672,16 @@ class TrainingOrderedPlayback:
                                 command.run_id,
                                 risk_virtual_time_ms=wave_time,
                                 events=(*pending_global_events, *wave_events),
-                                settle_fixed_funding=fixed_funding_boundary == wave_time,
+                                settle_fixed_funding=settle_fixed_funding,
                             )
                         )
                     elif not combined_mark_wave:
                         await self.store.finalize_hedge_inputs(
                             command.run_id,
                             risk_virtual_time_ms=wave_time,
-                            settle_fixed_funding=fixed_funding_boundary == wave_time,
+                            settle_fixed_funding=settle_fixed_funding,
                         )
+                    fixed_funding_settled = settle_fixed_funding
                     wave_events.extend(
                         await self.store.apply_hedge_input_events(
                             command.run_id,
@@ -2739,20 +2794,11 @@ class TrainingOrderedPlayback:
                     # that timestamp's market cohort in a subsequent command.
                     return stable_market_event_order(all_events)
             stop_reason: str | None = "LIQUIDATION" if liquidations else None
-            if event_stop is not None and any(
-                getattr(event, "event_kind", "MARK_INDEX") != "MARK_INDEX"
-                for event in (
-                    *pre_hedge_events,
-                    *post_hedge_events,
-                    *simulation_hedge_events,
-                    *pre_account_events,
-                    *post_account_events,
-                )
-            ):
+            if stop_at_input:
                 stop_reason = stop_reason or "ACCOUNT_EVENT"
             after_wave_state: list[tuple[int, int]] = []
-            if fixed_funding_boundary == wave_time:
-                fixed_funding_boundary += int(binding["funding_interval_ms"])
+            if fixed_funding_settled:
+                fixed_funding_boundary = wave_time + int(binding["funding_interval_ms"])
                 if event_stop is not None:
                     stop_reason = stop_reason or "ACCOUNT_EVENT"
             for track in tracks:
@@ -2807,7 +2853,11 @@ class TrainingOrderedPlayback:
                     int(job["queue_high_water"]),
                     len(tracks),
                 )
-            if event_stop is not None and stop_reason is not None:
+            if (
+                event_stop is not None
+                and stop_reason is not None
+                and not (stop_at_input and market_cohort_incomplete)
+            ):
                 event_stop.update(reason=stop_reason, virtual_time_ms=wave_time)
                 if job is not None:
                     job["status"] = "COMPLETED"
@@ -3372,6 +3422,12 @@ class TrainingOrderedPlayback:
             return control_rules_ops.ORDERED_PLAYBACK_INTERACTIVE_BATCH_UNITS
         return 0
 
+    async def _tape_terminal_time_ms(self, session_id: str) -> int:
+        boundary = await self.replay_service.scan_source_goal(session_id, max_events=1)
+        return service_validation_ops._stored_counter(
+            boundary["source_terminal_time_ms"], field_name="source_terminal_time_ms"
+        )
+
     async def _next_global_event_time(
         self,
         *,
@@ -3415,7 +3471,6 @@ class TrainingOrderedPlayback:
                     control_rules_ops.virtual_event_time_ms(binding, next_hedge_actual)
                 )
         if not candidates and str(binding.get("source_kind")) == "AGG_TRADE":
-            terminal_time_ms = control_rules_ops.training_terminal_time_ms(binding)
             snapshots = [
                 service_validation_ops.adapter_snapshot(
                     await self.replay_service.get_session(
@@ -3424,19 +3479,21 @@ class TrainingOrderedPlayback:
                 )
                 for track in tracks
             ]
-            if all(
-                service_validation_ops._stored_mapping(
-                    snapshot.get("cursor"), field_name="adapter cursor"
-                ).get("at_end")
-                is True
-                for snapshot in snapshots
-            ):
-                current_times = [
-                    service_validation_ops.cursor_time(snapshot)
+            if (
+                any(snapshot["state"] == "PAUSED" for snapshot in snapshots)
+                and all(
+                    service_validation_ops._stored_mapping(
+                        snapshot.get("cursor"), field_name="adapter cursor"
+                    ).get("at_end")
+                    is True
                     for snapshot in snapshots
-                ]
-                if any(current < terminal_time_ms for current in current_times):
-                    candidates.append(terminal_time_ms)
+                )
+            ):
+                candidates.append(
+                    await self._tape_terminal_time_ms(
+                        service_validation_ops.track_session_id(tracks[0])
+                    )
+                )
         if not candidates:
             raise TrainingRunError(
                 "REPLAY_CONTROL_UNAVAILABLE",
@@ -4235,7 +4292,7 @@ class TrainingOrderedPlayback:
         command: ReplayV2Command,
         track: Mapping[str, object],
         target_virtual_time_ms: int,
-    ) -> None:
+    ) -> AccountHistoryProjection | None:
         session_id = track.get("adapter_session_id")
         if not isinstance(session_id, str):
             raise TrainingRunError(
@@ -4248,10 +4305,21 @@ class TrainingOrderedPlayback:
             client_instance_id=command.client_instance_id,
             command_id=command.command_id,
         )
+        account_catch_up = None
         if track.get("subscription_tier") != "FULL":
             from .hedge_track_readmission import catch_up_public_marks
 
             binding = await self.store.run_binding(command.run_id)
+            if binding.get("account_data_mode") == AccountDataMode.HISTORICAL_EXACT.value:
+                account_catch_up = await self.account_history.prepare_track_catch_up(
+                    run_id=command.run_id, track_id=str(track["track_id"]),
+                    source_kind=str(track["source_kind"]),
+                    base_interval=str(binding["base_interval"]),
+                    actual_time_ms=control_rules_ops.actual_event_time_ms(
+                        binding, target_virtual_time_ms
+                    ),
+                    virtual_time_ms=target_virtual_time_ms,
+                )
             await catch_up_public_marks(
                 manager=self.hedge_inputs, binding=binding,
                 track_ids=(str(track["track_id"]),),
@@ -4266,6 +4334,7 @@ class TrainingOrderedPlayback:
             track_id=str(track["track_id"]),
             initial_snapshot=snapshot,
         )
+        return account_catch_up
 
     def _plan_fast_forward(
         self,

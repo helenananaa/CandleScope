@@ -513,7 +513,7 @@ async def build_capacity_snapshot(
             if batch_registry is not None
             and callable(getattr(batch_registry, "snapshot", None))
             else {
-                "enabled": bool(config.KLINE_BATCH_STREAM_ENABLED),
+                "enabled": True,
                 "websocket_connections": 0,
                 "logical_clients": 0,
                 "logical_series": 0,
@@ -540,7 +540,7 @@ async def build_capacity_snapshot(
             "backfillCoordinatorMaxConcurrency": int(
                 config.BACKFILL_COORDINATOR_MAX_CONCURRENCY
             ),
-            "klineBatchEnabled": bool(config.KLINE_BATCH_STREAM_ENABLED),
+            "klineBatchEnabled": True,
             "klineBatchMaxSeriesPerClient": int(config.KLINE_BATCH_MAX_SERIES_PER_CLIENT),
             "klineBatchMaxIntervalsPerSeries": int(config.KLINE_BATCH_MAX_INTERVALS_PER_SERIES),
             "klineBatchMaxTotalSubscriptions": int(config.KLINE_BATCH_MAX_TOTAL_SUBSCRIPTIONS),

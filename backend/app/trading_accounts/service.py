@@ -1,6 +1,7 @@
 """Transport-independent facade for trading accounts and the trade journal."""
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 from dataclasses import dataclass, field, replace
@@ -502,21 +503,39 @@ class TradingAccountService(JournalService):
         try:
             summary = self.account_summary(account_id)
             try:
-                trades = self.list_trades(account_id)["trades"]
-                entries, journal_error = self.list_entries(account_id)["entries"], None
+                trades, journal_error = self.list_trades(account_id)["trades"], None
             except Exception:
                 # Keep financial views available if optional journal decoding
-                # fails. No empty journal is advertised as a successful read.
+                # fails. Trades then lack their journal links, and say so.
                 trades = [trade.to_dict(mark=self._trade_mark(trade)[0]
                                         if trade.status == "open" else None)
                           for trade in list(reversed(self._trades(account_id)))[:200]]
-                entries, journal_error = None, "Trading journal unavailable"
+                journal_error = "Trading journal unavailable"
+            # The journal itself is read on demand (list_entries); a full copy
+            # in every frame could outgrow what a client accepts.
             return {"cursor": cursor, "summary": summary, "trades": trades,
-                    "entries": entries, "journalError": journal_error}
+                    "journalRevision": self._journal_revision(account_id, cursor["epoch"]),
+                    "journalError": journal_error}
         finally:
             del self._projection_state.marks
             del self._projection_state.feeds
             del self._projection_state.trades
+
+    def _journal_revision(self, account_id: str, epoch: str) -> str:
+        """Changes whenever list_entries for this account may read differently.
+
+        Journal writes advance the stored counter. Entry views also show
+        phase, plan and position side from their linked trade, which fills
+        alone can change (a back-dated manual exit, a deleted fill).
+        """
+        trades = {trade.id: trade for trade in self._trades(account_id)}
+        linked = []
+        for trade_id in self.store.linked_trade_ids(account_id):
+            trade = trades.get(trade_id)
+            linked.append([trade_id] if trade is None else
+                          [trade_id, trade.opened_at_ms, trade.closed_at_ms, trade.position_side])
+        digest = hashlib.sha256(json.dumps(linked, separators=(",", ":")).encode()).hexdigest()[:16]
+        return f"{epoch}.{self.store.journal_revision(account_id)}.{digest}"
 
     @_ledger_snapshot
     def account_summary(self, account_id: str) -> dict[str, Any]:

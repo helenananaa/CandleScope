@@ -31,7 +31,7 @@ export async function checkChartIndicators() {
   // The key must match the regular source identity; captured origins explicitly name it.
   const reader=new SeriesWindowStore({seriesKey:"indicator-captured"});
   reader.replace(live.rows);
-  let source:BackendSyntheticSource=capturedSyntheticSource(market,reader.seriesKey,"indicator-browser",Date.now())!;
+  let source:BackendSyntheticSource=capturedSyntheticSource(market,reader.seriesKey,"indicator-browser",Date.now());
   let transform:SyntheticTransform="renko", box=2;
   let runtime:IndicatorRuntime|null=null;
   let surface:ReturnType<typeof useChartSurfaceRuntime>|null=null;

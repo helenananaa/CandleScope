@@ -1,7 +1,6 @@
 import { canonicalizeIntervalValue } from "../../../utils/intervals.js";
 import type { IntervalString } from "../../../utils/intervals.js";
 import type {
-  KlineApi,
   KlineStreamControlMessage,
   KlineStreamController,
   KlineStreamFactory,
@@ -11,7 +10,6 @@ import type {
 } from "../klineContracts.js";
 import { upstreamAvailabilityOf } from "../klineContracts.js";
 import { isLegacyKlineSeriesIdentity, klineSeriesIdentityKey } from "../klineSeriesIdentity.js";
-import { KlineStreamSubscription } from "./klineStreamSubscription.js";
 
 type StreamSeries = KlineStreamSeries;
 
@@ -42,7 +40,7 @@ interface SharedStreamEntry {
 }
 
 export interface SharedKlineStreamCoordinatorOptions {
-  createPhysicalStream?: PhysicalStreamFactory;
+  createPhysicalStream: PhysicalStreamFactory;
   /** The transport reconnects its own controller; a socket close is not lease disposal. */
   reconnects?: boolean;
 }
@@ -140,11 +138,9 @@ export class SharedKlineStreamCoordinator {
   readonly reconnects: boolean;
   private nextSubscriberId = 0;
 
-  constructor(api: KlineApi, options: SharedKlineStreamCoordinatorOptions = {}) {
+  constructor(options: SharedKlineStreamCoordinatorOptions) {
     this.reconnects = options.reconnects ?? false;
-    this.createPhysicalStream = options.createPhysicalStream || ((series, streamOptions) => (
-      new KlineStreamSubscription({ api, series, ...streamOptions })
-    ));
+    this.createPhysicalStream = options.createPhysicalStream;
   }
 
   readonly subscribe: KlineStreamFactory = (series, options = {}) => {

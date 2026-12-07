@@ -47,7 +47,7 @@ test("without an outage a quiet market stays waiting, not offline", () => {
 
 function sharedHarness() {
   const physical: Array<{ options: KlineStreamOptions; controller: KlineStreamController }> = [];
-  const coordinator = new SharedKlineStreamCoordinator({} as KlineApi, {
+  const coordinator = new SharedKlineStreamCoordinator({
     createPhysicalStream: (_series, options) => {
       const controller: KlineStreamController = {
         readyState: () => 1, isOpen: () => true, send: () => true, sendPing: () => true,
@@ -106,7 +106,7 @@ test("an exchange outage keeps the chart's live admission so recovery resumes wi
   });
   const streams: Array<{ options: KlineStreamOptions; controller: KlineStreamController }> = [];
   const manager = new MarketDataManager({
-    api: { getMultiStreamUrl: () => "ws://fixture" } as unknown as KlineApi,
+    api: {} as unknown as KlineApi,
     streams: {
       reconnects: true,
       subscribe: (_series: unknown, options: KlineStreamOptions = {}) => {
