@@ -179,8 +179,16 @@ async def test_hedge_withdrawal_counts_removed_track_cash_in_run_ledger(tmp_path
         sid = await select("track-2")
         await send("withdraw-second", C.WITHDRAW, {"amount": "9000", "reason": "withdraw"})
         sid = await select("track-1")
-        # Use the command's durable detachment step without deleting the review-anchored adapter.
-        assert await service.training.store.remove_market_track(run, "track-2") is not None
+        # Builds before review-anchored removal was refused detached the track row
+        # and kept its adapter; its ledger cash stays with the run.
+        def detach_like_older_build(connection):
+            for table in ("replay_training_market_track", "replay_archive_pin", "replay_data_segment_ref"):
+                connection.execute(f"DELETE FROM {table} WHERE run_id = ? AND track_id = 'track-2'", (run,))
+            connection.execute(
+                "DELETE FROM replay_training_pin WHERE run_id = ? AND pin_id = 'track-2-dataset'", (run,),
+            )
+
+        await service.training.store.base_store.run_extension_write(detach_like_older_build)
 
         before = await service.training.get_market_tracks(run)
         assert [track["track_id"] for track in before["tracks"]] == ["track-1", "track-3"]

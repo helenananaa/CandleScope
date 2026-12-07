@@ -54,7 +54,7 @@ from app.replay.period_summary import (
     ReplayPeriodSummary,
 )
 
-from .errors import TrainingRunError
+from .errors import MARKET_TRACK_CATCH_UP_FAILED, TrainingRunError
 from .commands import ReplayV2Command
 from .control import (
     MAX_CONTROL_COUNT,
@@ -1623,11 +1623,7 @@ class TrainingRunService:
                 "parent market tracks are unavailable",
                 status_code=503,
             )
-        parent_track_by_id = {
-            str(track["track_id"]): track
-            for track in tracks
-            if isinstance(track, Mapping)
-        }
+        settlement_asset = next(track["settlement_asset"] for track in tracks if track["track_id"] == "track-1")
         review_tracks = {track["track_id"]: track for track in event["projection"]["tracks"]}
         hedge_fork = market_tracks["portfolio"]["position_mode"] == "HEDGE"
         hedge_input_snapshot = None
@@ -1638,15 +1634,9 @@ class TrainingRunService:
                 self.hedge_inputs, await self.store.run_binding(normalized), normalized_event,
             )
         primary_anchor = next(
-            (
-                anchor
-                for anchor in anchors
-                if isinstance(anchor, Mapping) and anchor.get("track_id") == "track-1"
-            ),
-            anchors[0],
+            anchor for anchor in anchors
+            if anchor["adapter_session_id"] == event["adapter_session_id"]
         )
-        if not isinstance(primary_anchor, Mapping):
-            raise TypeError("primary review anchor is invalid")
         checkpoint_id = validate_v2_counter(
             primary_anchor["checkpoint_id"],
             field_name="review checkpoint_id",
@@ -1663,6 +1653,12 @@ class TrainingRunService:
             ),
             parent_anchor_set_hash=str(event["anchor_set_hash"]),
             hedge_input_snapshot=hedge_input_snapshot,
+            root_subscription_tier=(
+                "FULL" if hedge_fork else review_tracks["track-1"]["subscription_tier"]
+            ),
+            root_viewed=(
+                hedge_fork or event["projection"]["viewer_state"]["selected_track_id"] == "track-1"
+            ),
         )
         child_sessions: list[str] = []
         try:
@@ -1702,24 +1698,19 @@ class TrainingRunService:
             )
             for anchor in secondary_anchors:
                 parent_track_id = str(anchor["track_id"])
-                parent_track = parent_track_by_id.get(parent_track_id)
-                if parent_track is None:
-                    raise TrainingRunError(
-                        "REVIEW_FORK_MISMATCH",
-                        "review anchor references an unknown market track",
-                        status_code=409,
-                    )
+                review_track = review_tracks[parent_track_id]
                 reserved = (await self.store.get_market_track(child_run_id, parent_track_id)) if hedge_fork else await self.store.reserve_market_track(
                     run_id=child_run_id,
-                    exchange=str(parent_track["exchange"]),
-                    market_type=str(parent_track["market_type"]),
-                    symbol=str(parent_track["symbol"]),
-                    settlement_asset=str(parent_track["settlement_asset"]),
-                    source_kind=str(parent_track["source_kind"]),
+                    exchange=str(review_track["exchange"]),
+                    market_type=str(review_track["market_type"]),
+                    symbol=str(review_track["symbol"]),
+                    settlement_asset=str(settlement_asset),
+                    source_kind=str(review_track["source_kind"]),
                     subscription_tier="FULL",
+                    fork_ordinal=int(review_track["stable_ordinal"]),
                 )
                 child_track_id = str(reserved["track_id"])
-                requested_tier = review_tracks[parent_track_id]["subscription_tier"] if hedge_fork else "FULL"
+                requested_tier = review_track["subscription_tier"] if hedge_fork else "FULL"
                 attach = self.store.attach_market_track_writer(
                     run_id=child_run_id,
                     track_id=child_track_id,
@@ -1744,7 +1735,7 @@ class TrainingRunService:
                         "secondary forked actor does not match its review anchor",
                         status_code=409,
                     )
-            await self.store.checkpoint_market_tracks(child_run_id, restore_fork_valuation=hedge_fork)
+            await self.store.checkpoint_market_tracks(child_run_id, fork_root_session_id=child_sessions[0])
             if hedge_fork:
                 from .review_fork_valuation import assert_selected_valuation
 
@@ -3406,21 +3397,45 @@ class TrainingRunService:
                 subscription_tier=tier.value,
             )
             if tier is not SubscriptionTier.NONE:
+                track_id = str(track["track_id"])
                 try:
-                    track = await self._prepare_market_track(
-                        command=command,
-                        binding=binding,
-                        track=track,
-                        requested_tier=tier,
-                        target_virtual_time_ms=target_virtual_time_ms,
-                        historical_book_binding=historical_book_binding,
-                    )
-                except TrainingRunError:
-                    if track.get("adapter_session_id") is None:
-                        await self.store.remove_market_track(
-                            command.run_id,
-                            str(track["track_id"]),
+                    session_id = track["adapter_session_id"]
+                    if session_id is None:
+                        track = await self._prepare_market_track(
+                            command=command,
+                            binding=binding,
+                            track=track,
+                            requested_tier=tier,
+                            target_virtual_time_ms=target_virtual_time_ms,
+                            historical_book_binding=historical_book_binding,
                         )
+                    else:
+                        account_catch_up = await self._activate_existing_track(
+                            command=command, track=track, target_virtual_time_ms=target_virtual_time_ms,
+                        )
+                        if account_catch_up is not None:
+                            # Exact account state must follow the retry cursor, as on promotion.
+                            await self.store.set_market_track_tier(
+                                run_id=command.run_id, track_id=track_id,
+                                subscription_tier=tier.value, account_catch_up=account_catch_up,
+                            )
+                        if tier is SubscriptionTier.WARM:
+                            await self.replay_service.release_session_to_hub(session_id)
+                        track = await self.store.clear_market_track_degradation(run_id=command.run_id, track_id=track_id)
+                except (TrainingRunError, ReplayDomainError) as exc:
+                    try:
+                        current = await self.store.get_market_track(command.run_id, track_id)
+                        session_id = current["adapter_session_id"]
+                        if session_id is None:
+                            await self.store.remove_market_track(command.run_id, track_id)
+                        else:
+                            # An attached adapter can already be in Review. Keep it for retry.
+                            await self.store.mark_market_track_error(
+                                run_id=command.run_id, track_id=track_id, reason=MARKET_TRACK_CATCH_UP_FAILED,
+                                expected_session_id=session_id,
+                            )
+                    except (TrainingRunError, ReplayDomainError, sqlite3.Error) as cleanup_error:
+                        exc.add_note(f"Could not recover market track {track_id}: {cleanup_error}")
                     raise
                 except Exception as exc:
                     current = await self.store.get_market_track(command.run_id, str(track["track_id"]))
@@ -3464,9 +3479,20 @@ class TrainingRunService:
         track = await self.store.get_market_track(command.run_id, track_id)
 
         if command.type is ReplayV2CommandType.REMOVE_UNOWNED_TRACK:
-            session_id = await self.store.remove_market_track(command.run_id, track_id)
-            if session_id is not None:
-                await self.replay_service.discard_session(session_id)
+            session_id = track["adapter_session_id"]
+            if session_id is None:
+                await self.store.remove_market_track(command.run_id, track_id)
+            else:
+                await self.store.check_market_track_removal(
+                    command.run_id, track_id, expected_session_id=session_id,
+                )
+                with self.store.removing_market_adapter(session_id):
+                    await self.replay_service.delete_sessions_atomically(
+                        (session_id,),
+                        lambda: self.store.remove_market_track(
+                            command.run_id, track_id, expected_session_id=session_id,
+                        ),
+                    )
             return await self._market_track_result(
                 command=command,
                 session_id=str(binding["adapter_session_id"]),

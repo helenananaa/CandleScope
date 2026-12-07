@@ -54,6 +54,7 @@ from .history import (
     _progressive_repository,
     is_progressive_dataset,
     is_requested_horizon_dataset,
+    has_hidden_bar_start,
 )
 from .models import (
     AdvanceBasis,
@@ -210,6 +211,7 @@ class TrainingDisplayService:
         extend_context = (context is not None and context.preparation.enabled
                           and str(binding.get("base_interval")) == "1m"
                           and lookback.get("mode") == "ALL_AVAILABLE"
+                          and not has_hidden_bar_start(binding)
                           and (tape or binding.get("prepared_base_history") is True
                                or is_requested_horizon_dataset(persisted) or is_progressive_dataset(persisted)))
 
@@ -333,10 +335,7 @@ class TrainingDisplayService:
         )
         if requested_interval == base_interval or (
             not require_projection_grid
-            and (
-                not isinstance(lookback, Mapping)
-                or lookback.get("mode") != "ALL_AVAILABLE"
-            )
+            and (not isinstance(lookback, Mapping) or lookback.get("mode") != "ALL_AVAILABLE")
         ):
             return dict(binding)
 
@@ -876,6 +875,7 @@ class TrainingDisplayService:
         extend_context = (context is not None and context.preparation.enabled
                           and str(binding.get("base_interval")) == "1m"
                           and lookback.get("mode") == "ALL_AVAILABLE"
+                          and not has_hidden_bar_start(binding)
                           and (binding.get("prepared_base_history") is True
                                or is_requested_horizon_dataset(persisted) or is_progressive_dataset(persisted)))
         repository = self.replay_service.prepared_history_repository(normalized_session, data_epoch)
@@ -963,6 +963,7 @@ class TrainingDisplayService:
         if (context is not None and context.preparation.enabled
             and str(binding.get("base_interval")) == "1m"
             and lookback.get("mode") == "ALL_AVAILABLE"
+            and not has_hidden_bar_start(binding)
             and (binding.get("prepared_base_history") is True
                  or is_requested_horizon_dataset(persisted) or is_progressive_dataset(persisted))):
             context_repository, _ = _progressive_repository(

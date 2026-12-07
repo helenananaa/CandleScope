@@ -118,6 +118,39 @@ async def test_isolated_gap_loss_is_capped_and_deficit_recovers_once(
         await restored.shutdown(step_timeout=1)
 
 
+async def test_liquidation_result_links_to_completion_before_later_fill(tmp_path):
+    service = await _risk_service(tmp_path / "liquidation-results.db")
+    try:
+        run, sid, _ = await _isolated_case(
+            service, tmp_path, victim="LONG", book_mode="OFF", insurance="1000000",
+        )
+        training = service.training
+        await _send(
+            service, run_id=run, session_id=sid, command_id="crash",
+            command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 2},
+        )
+        settled = (await training.get_market_tracks(run))["portfolio"]
+        assert settled["status"] == "ACTIVE"
+        review = await training.start_review(run, event_id=None)
+        completion, = [event for event in review["events"] if event["event_type"] == "LIQUIDATION"]
+        await _send(
+            service, run_id=run, session_id=sid, command_id="close-surviving-short",
+            command_type=ReplayV2CommandType.CLOSE_POSITION,
+            payload={"quantity": None, "position_side": "SHORT"},
+        )
+        results = await training.training_results(run, limit=10)
+        trades = {item["position_side"]: item for item in results["items"]}
+        assert trades.keys() == {"BUY", "SELL"}
+        assert trades["SELL"]["review_event_id"] is not None
+        assert trades["BUY"]["review_event_id"] == completion["event_id"]
+        fork = await training.fork_run(run, event_id=trades["BUY"]["review_event_id"])
+        child_portfolio = (await training.get_market_tracks(fork["run"]["run_id"]))["portfolio"]
+        assert [position["position_side"] for position in child_portfolio["positions"]] == ["SHORT"]
+        assert child_portfolio["cash_balance"] == settled["cash_balance"]
+    finally:
+        await service.shutdown(step_timeout=1)
+
+
 @pytest.mark.parametrize("insurance", ["1000000", "0"])
 async def test_isolated_credit_review_fork_preserves_parent_and_child(
     tmp_path, insurance

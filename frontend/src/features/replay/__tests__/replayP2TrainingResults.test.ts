@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { TradeRow } from "../components/ReplayTrainingResultsPanel.js";
 
 import {
   parseReplayOrderPreview,
@@ -167,4 +170,24 @@ test("training results can omit the drawdown value for a multi-market run", () =
     summary: { ...payload.summary, max_drawdown: null },
   });
   assert.equal(parsed.summary.max_drawdown, null);
+});
+
+test("a detached trade cannot jump to Review but can still fork its saved frame", () => {
+  const item = parseReplayTrainingResultsResponse(trainingResults()).items[0]!;
+  const buttons = (liveTrackIds: readonly string[], reviewEventId = item.review_event_id) => {
+    const props = {
+      item: { ...item, review_event_id: reviewEventId },
+      liveTrackIds,
+      canReview: true,
+      jumping: false,
+      forking: false,
+      onJump() {},
+      onFork() {},
+    };
+    const html = renderToStaticMarkup(createElement(TradeRow, props));
+    return [...html.matchAll(/<button\b[^>]*>/g)].map(([button]) => /\bdisabled=/.test(button));
+  };
+  assert.deepEqual(buttons(["track-2"]), [true, false]);
+  assert.deepEqual(buttons([item.track_id]), [false, false]);
+  assert.deepEqual(buttons([item.track_id], null), [true, true]);
 });

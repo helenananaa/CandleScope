@@ -913,10 +913,13 @@ class TrainingRunRepository:
         ]:
             run = connection.execute(
                 """
-                SELECT r.run_id, r.time_disclosure_policy, a.account_model,
+                SELECT r.run_id, r.time_disclosure_policy, r.settlement_asset, a.account_model,
                        COALESCE(i.revealed, 0) AS revealed,
-                       (SELECT COUNT(*) FROM replay_training_market_track AS track
-                        WHERE track.run_id = r.run_id) AS track_count
+                       (SELECT COUNT(*) FROM (
+                           SELECT track_id FROM replay_training_market_track WHERE run_id = r.run_id
+                           UNION
+                           SELECT track_id FROM replay_training_trade_result WHERE run_id = r.run_id
+                       )) AS track_count
                 FROM replay_training_run AS r
                 LEFT JOIN replay_training_integrity AS i USING(run_id)
                 LEFT JOIN replay_training_contract_account AS a USING(run_id)
@@ -930,27 +933,68 @@ class TrainingRunRepository:
                     "training run does not exist",
                     status_code=404,
                 )
+            # Prefer the liquidation completion frame. Otherwise use the first FILL
+            # frame containing the fee receipt, excluding receipts inherited at fork.
+            # CROSS JOIN keeps the event lookup ahead of the point lookup for its ledger tail.
             rows = tuple(
                 connection.execute(
                     """
-                    SELECT result.*, track.symbol, track.settlement_asset,
-                           track.adapter_session_id,
-                           (
+                    WITH visible_results AS MATERIALIZED (
+                    SELECT result.*,
+                           CASE WHEN receipt.ledger_sequence IS NOT NULL THEN COALESCE((
                                SELECT event.event_id
                                FROM replay_review_timeline_event AS event
+                               CROSS JOIN replay_training_contract_ledger AS frame_tail
+                                 ON frame_tail.run_id = event.run_id
+                                AND frame_tail.entry_hash = event.ledger_tail_hash
                                WHERE event.run_id = result.run_id
-                                 AND event.track_id = result.track_id
-                                 AND event.source_sequence = result.exit_source_sequence
+                                 AND event.event_type = 'LIQUIDATION'
+                                 AND event.command_id = 'liquidation-complete:' || liquidation.case_id
+                                 AND frame_tail.ledger_sequence >= receipt.ledger_sequence
+                               ORDER BY event.timeline_sequence LIMIT 1
+                           ), (
+                               SELECT event.event_id
+                               FROM replay_review_timeline_event AS event
+                               CROSS JOIN replay_training_contract_ledger AS frame_tail
+                                 ON frame_tail.run_id = event.run_id
+                                AND frame_tail.entry_hash = event.ledger_tail_hash
+                               WHERE event.run_id = result.run_id
                                  AND event.category = 'FILL'
-                               ORDER BY event.timeline_sequence DESC LIMIT 1
-                           ) AS review_event_id
+                                 AND event.virtual_time_ms >= result.exit_time_ms
+                                 AND frame_tail.ledger_sequence >= receipt.ledger_sequence
+                               ORDER BY event.timeline_sequence LIMIT 1
+                           )) END AS review_event_id
                     FROM replay_training_trade_result AS result
-                    JOIN replay_training_market_track AS track
-                      ON track.run_id = result.run_id
-                     AND track.track_id = result.track_id
+                    LEFT JOIN replay_training_contract_ledger AS receipt
+                      ON receipt.run_id = result.run_id
+                     AND receipt.posting_id = 'fee:' || result.track_id || ':' || result.fill_id
+                     AND receipt.virtual_time_ms = result.exit_time_ms
+                     AND json_type(receipt.metadata_json, '$.fork_parent_run_id') IS NULL
+                    LEFT JOIN replay_training_liquidation_fill AS liquidation
+                      ON liquidation.run_id = result.run_id
+                     AND liquidation.order_id = result.track_id || ':' || result.closing_order_id
+                     AND liquidation.broker_fill_id = result.fill_id
                     WHERE result.run_id = ?
                     ORDER BY result.exit_time_ms DESC, result.track_id, result.trade_id
                     LIMIT ?
+                    )
+                    SELECT result.*, COALESCE(
+                        json_extract(frozen_track.value, '$.symbol'),
+                        (SELECT json_extract(session.config_json, '$.symbol')
+                         FROM replay_review_actor_anchor AS anchor
+                         JOIN replay_session AS session ON session.session_id = anchor.adapter_session_id
+                         WHERE anchor.run_id = result.run_id AND anchor.track_id = result.track_id
+                         ORDER BY anchor.checkpoint_id LIMIT 1),
+                        track.symbol
+                    ) AS symbol
+                    FROM visible_results AS result
+                    LEFT JOIN replay_review_timeline_event AS event
+                      ON event.run_id = result.run_id AND event.event_id = result.review_event_id
+                    LEFT JOIN json_each(event.projection_json, '$.tracks') AS frozen_track
+                      ON json_extract(frozen_track.value, '$.track_id') = result.track_id
+                    LEFT JOIN replay_training_market_track AS track
+                      ON track.run_id = result.run_id AND track.track_id = result.track_id
+                    ORDER BY result.exit_time_ms DESC, result.track_id, result.trade_id
                     """,
                     (run_id, limit),
                 ).fetchall()
@@ -1096,6 +1140,12 @@ class TrainingRunRepository:
         ]
         holding_values = [int(row["holding_duration_ms"]) for row in metric_rows]
         for row in rows:
+            if row["symbol"] is None:
+                raise TrainingRunError(
+                    "TRAINING_RESULTS_INTEGRITY_FAILED",
+                    "trade result has no retained market identity",
+                    status_code=503,
+                )
             plan_ids = json.loads(str(row["plan_ids_json"]))
             if not isinstance(plan_ids, list) or any(
                 not isinstance(plan_id, str) for plan_id in plan_ids
@@ -1129,7 +1179,7 @@ class TrainingRunRepository:
                     "episode_id": str(row["episode_id"]),
                     "track_id": str(row["track_id"]),
                     "symbol": str(row["symbol"]),
-                    "settlement_asset": str(row["settlement_asset"]),
+                    "settlement_asset": str(run["settlement_asset"]),
                     "fill_id": str(row["fill_id"]),
                     "position_side": str(row["position_side"]),
                     "quantity": str(row["quantity"]),
@@ -1282,8 +1332,10 @@ class TrainingRunRepository:
                 SELECT adapter_session_id
                 FROM replay_training_run
                 WHERE run_id = ? AND adapter_session_id IS NOT NULL
+                UNION
+                SELECT adapter_session_id FROM replay_review_actor_anchor WHERE run_id = ?
                 """,
-                (run_id, run_id),
+                (run_id, run_id, run_id),
             ).fetchall()
             return "V2", tuple(sorted(str(row[0]) for row in sessions))
 
@@ -1332,8 +1384,10 @@ class TrainingRunRepository:
                     SELECT adapter_session_id
                     FROM replay_training_run
                     WHERE run_id = ? AND adapter_session_id IS NOT NULL
+                    UNION
+                    SELECT adapter_session_id FROM replay_review_actor_anchor WHERE run_id = ?
                     """,
-                    (run_id, run_id),
+                    (run_id, run_id, run_id),
                 ).fetchall()
                 session_ids = tuple(sorted(str(row[0]) for row in sessions))
                 if session_ids != expected:

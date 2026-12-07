@@ -786,6 +786,66 @@ async def test_stop_on_event_checkpoints_exact_account_cohort(
         await service.shutdown(step_timeout=1.0)
 
 
+async def test_exact_funding_review_projects_public_receipts_and_can_fork(tmp_path: Path) -> None:
+    archive = tmp_path / "funding-review.sqlite3"
+    archive_id = "private-review-funding-source"
+    settlement_ms = REPLAY_START + 2 * INTERVAL_MS - 1
+    build_account_history_archive(
+        archive, archive_id=archive_id, range_start_ms=REPLAY_START, range_end_ms=ARCHIVE_END,
+        funding_anchor_ms=settlement_ms, price_at=lambda _: "100",
+    )
+    service = await _service(tmp_path / "funding-review.db")
+    try:
+        training = service.training
+        assert training is not None
+        exact, _ = await _import_and_plan(service, archive, _exact_request(await _base_request(service)))
+        created = await training.create_run(exact)
+        run_id = created["run"]["run_id"]
+        session_id = created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run_id, selected_session_id=session_id,
+                       command_id="funding-review-controller")
+        await _send(
+            service, run_id=run_id, session_id=session_id, command_id="hold-through-funding",
+            command_type=ReplayV2CommandType.PLACE_ORDER,
+            payload={"client_order_id": "funding-review-long", "side": "BUY",
+                     "order_type": "MARKET", "quantity": "1", "reduce_only": False,
+                     "limit_price": None, "stop_price": None},
+        )
+        before = await training.start_review(run_id, event_id=None)
+        assert not any(entry["kind"] == "FUNDING_SETTLEMENT"
+                       for entry in before["projection"]["ledger"])
+        for index in range(2):
+            await _send(
+                service, run_id=run_id, session_id=session_id, command_id=f"funding-step-{index}",
+                command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 1},
+            )
+        await training.record_review_marker(run_id, command_id="post-funding", text="After funding")
+        opened = await training.start_review(run_id, event_id=None)
+        assert opened["events"][-1]["category"] == "MARKER"
+        event_id = opened["selected_event_id"]
+        before = await training.start_review(run_id, event_id=before["selected_event_id"])
+        jumped = await training.control_review(
+            run_id, before["review_id"], action="JUMP", event_id=event_id,
+            expected_cursor_revision=before["cursor_revision"], playback_rate=None,
+        )
+        for frame in (opened, jumped):
+            receipt, = [entry for entry in frame["projection"]["ledger"]
+                        if entry["kind"] == "FUNDING_SETTLEMENT"]
+            assert receipt["cash_delta"] == "-0.1"
+            assert receipt["metadata"]["rate"] == "0.001"
+            assert receipt["metadata"]["mark_price"] == "100"
+            assert receipt["virtual_time_ms"] == settlement_ms
+            assert archive_id not in json.dumps(frame["projection"])
+            assert str(settlement_ms) not in receipt["posting_id"]
+            assert "actual_settlement_time_ms" not in receipt["metadata"]
+            assert frame["immutability_proof"]["verified"]
+
+        forked = await training.fork_run(run_id, event_id=event_id)
+        assert (await training.audit_account(forked["run"]["run_id"]))["status"] == "PASS"
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
 async def test_exact_account_only_waves_batch_until_market_barrier(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2122,6 +2182,77 @@ async def test_exact_warm_track_promotion_catches_up_without_old_funding(tmp_pat
             "SELECT COUNT(*) FROM replay_training_funding_settlement WHERE run_id = ? AND track_id = 'track-2'",
             (run_id,),
         ).fetchone()[0]) == 0
+        audit = await service.training.audit_account(run_id)
+        assert audit["status"] == "PASS", audit
+    finally:
+        await service.shutdown(step_timeout=1)
+
+
+async def test_exact_warm_add_retry_applies_account_state_at_retry_cursor(tmp_path, monkeypatch):
+    service = await _service(tmp_path / "warm-retry.db", symbols=("BTCUSDT", "ETHUSDT"))
+    try:
+        for symbol in ("BTCUSDT", "ETHUSDT"):
+            archive = tmp_path / f"{symbol}.sqlite3"
+            build_account_history_archive(
+                archive, archive_id=f"retry-{symbol}", symbol=symbol,
+                range_start_ms=REPLAY_START, range_end_ms=ARCHIVE_END,
+                funding_anchor_ms=REPLAY_START + INTERVAL_MS - 1,
+                rule_changes=[
+                    account_rule_fixture(sequence=1, effective_time_ms=REPLAY_START, source_kind="BAR"),
+                    account_rule_fixture(sequence=2, effective_time_ms=REPLAY_START + INTERVAL_MS,
+                                         source_kind="BAR", price_tick="0.5"),
+                ],
+                price_at=lambda time: str(100 + (time - REPLAY_START) // 30_000),
+            )
+            await service.training.account_history.import_archive(archive)
+        exact = _exact_request(await _base_request(service))
+        plan = await service.training.segment_plan(exact)
+        created = await service.training.create_run(_exact_request(
+            exact, reference=plan["account_history"]["account_history_ref"],
+        ))
+        run_id = created["run"]["run_id"]
+        session_id = created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run_id, selected_session_id=session_id, command_id="acquire")
+        await _send(
+            service, run_id=run_id, session_id=session_id, command_id="before-add",
+            command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 1},
+        )
+        add = {"exchange": "binance", "market_type": "futures", "symbol": "ETHUSDT",
+               "settlement_asset": "USDT", "subscription_tier": "WARM"}
+        failure = TrainingRunError("GLOBAL_CLOCK_DIVERGED", "injected catch-up failure")
+
+        async def fail_catch_up(*args, **kwargs):
+            raise failure
+
+        with monkeypatch.context() as patch:
+            patch.setattr(service, "plan_source_chunk", fail_catch_up)
+            with pytest.raises(TrainingRunError) as raised:
+                await _send(service, run_id=run_id, session_id=session_id, command_id="warm-eth",
+                            command_type=ReplayV2CommandType.ADD_TRACK, payload=add)
+        assert raised.value is failure
+        assert (await service.training.store.get_market_track(run_id, "track-2"))["state"] == "ERROR"
+        await _send(
+            service, run_id=run_id, session_id=session_id, command_id="before-retry",
+            command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 1},
+        )
+        await _send(service, run_id=run_id, session_id=session_id, command_id="retry-warm-eth",
+                    command_type=ReplayV2CommandType.ADD_TRACK, payload=add)
+        retried = await service.training.get_market_tracks(run_id)
+        tracks = {track["track_id"]: track for track in retried["tracks"]}
+        assert tracks["track-2"]["state"] == "READY"
+        # The exact account state follows the retry cursor, not the failed attempt's.
+        assert tracks["track-2"]["position"]["mark_price"] == "103"
+        assert any(
+            rule["track_id"] == "track-2" and rule["revision"] == 2
+            and rule["rule"]["price_tick"] == "0.5"
+            for rule in retried["portfolio"]["instrument_rules"]
+        )
+        # The auditor checks exact projections of FULL tracks.
+        await _send(
+            service, run_id=run_id, session_id=session_id, command_id="promote",
+            command_type=ReplayV2CommandType.SET_SUBSCRIPTION_TIER,
+            payload={"track_id": "track-2", "subscription_tier": "FULL"},
+        )
         audit = await service.training.audit_account(run_id)
         assert audit["status"] == "PASS", audit
     finally:

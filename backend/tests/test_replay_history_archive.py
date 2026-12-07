@@ -49,6 +49,8 @@ from scripts.import_binance_replay_history import (
 from tests.fixtures.replay.fakes import make_bar
 from tests.fixtures.replay.service_fakes import SessionIdFactory, replay_settings
 from tests.fixtures.replay.trade_fakes import make_trade_dataset
+from tests.test_replay_service import _command
+from tests.test_replay_v2_run_centric import _setup_payload
 
 
 INTERVAL_MS = 60_000
@@ -1806,6 +1808,207 @@ def test_archive_blind_weekly_projection_keeps_native_monday_buckets(
     assert bars[1]["close"] == "20259.5"
     assert bars[1]["open_time_ms"] - bars[0]["open_time_ms"] == 7 * 86_400_000
     assert str(monday_ms) not in json.dumps(projected, sort_keys=True)
+
+
+@pytest.mark.anyio
+async def test_blind_weekly_switch_shows_each_step_after_capped_warmup(tmp_path: Path) -> None:
+    week_ms = 7 * 24 * 60 * INTERVAL_MS
+    week_open = int(datetime(2024, 3, 4, tzinfo=timezone.utc).timestamp() * 1_000)
+    week_offset = (week_open - START_MS) // INTERVAL_MS
+    start_offset = week_offset + 2 * 24 * 60
+    actual_start = START_MS + start_offset * INTERVAL_MS
+    horizon = 24 * 60 * INTERVAL_MS
+    now = actual_start + horizon + INTERVAL_MS
+    root = tmp_path / "archive"
+    writer = ReplayHistoryArchiveWriter(root, now_ms=lambda: now)
+    writer.import_batches(IDENTITY, "1m", [_batch(
+        list(range(start_offset - 201, start_offset + 1440)), price_base=10_000,
+        source_key="weekly-switch-base", digest_character="3",
+    )])
+    native = writer.import_batches(IDENTITY, "1w", [_native_interval_batch(
+        [week_offset - 7 * 24 * 60], interval="1w", interval_ms=week_ms,
+        price_base=100_000, source_key="weekly-switch-native", digest_character="4",
+    )])
+    database = tmp_path / "replay.db"
+    service = ReplayService(
+        settings=replace(replay_settings(database), replay_history_archive_dir=root,
+                         max_warmup_bars=200, max_bar_dataset_rows=2_000),
+        store=ReplaySQLiteStore(database, now_ms=lambda: now), now_ms=lambda: now,
+        training_random_seed_factory=lambda: 1,
+        native_intervals=lambda _identity: ("1m",),
+    )
+    await service.start()
+    try:
+        catalog = await service.catalog(warmup_bars=200, horizon_ms=horizon,
+                                        quality_mode="exact", blind_mode=True)
+        setup = _setup_payload()
+        del setup["market_selection_hint"]
+        created = await service.training.create_run(TrainingRunCreateRequest.from_dict({
+            **setup, "catalog_epoch": catalog["catalog_epoch"],
+            "exchange": "binance", "market_type": "spot", "symbol": "BTCUSDT",
+            "base_interval": "1m", "display_interval": "1m", "start_mode": "RANDOM",
+            "requested_start_ms": None,
+            "indicator_warmup_bars": 200, "forward_cache_ms": horizon,
+            "visible_history_lookback": {"mode": "ALL_AVAILABLE", "duration_ms": None},
+        }))
+        session_id = str(created["run"]["adapter_session_id"])
+        persisted = await service.store.load_dataset(session_id)
+        actual_start = persisted["actual_replay_start_ms"]
+        start_offset = (actual_start - START_MS) // INTERVAL_MS
+        state = await service.get_session_state(session_id)
+        public_start = state["cursor"]["virtual_time_ms"]
+        assert public_start != actual_start
+        mapper = SourceBucketTimeMapper.create(
+            interval="1w", actual_replay_start_ms=actual_start, public_replay_start_ms=public_start,
+            source_bucket_anchor_ms=native.source_bucket_anchor_ms,
+        )
+        public_week_start = mapper.public_anchor_ms + actual_start - week_open
+        reply = await service.command(session_id, _command(
+            "weekly-owner", CommandType.ACQUIRE_CONTROLLER, revision=state["revision"],
+        ))
+        for count in (1, 2, 3):
+            reply = await service.command(session_id, _command(
+                f"weekly-step-{count}", CommandType.STEP, revision=reply["revision"], payload={"count": 1},
+            ))
+            projection = await service.training.display_projection(
+                session_id, track_id="track-1", display_interval="1w", limit=10,
+                data_epoch=state["data_epoch"], revealed_boundary_ms=public_start + count * INTERVAL_MS - 1,
+            )
+            [bar] = projection["bars"]
+            assert bar["open_time_ms"] == mapper.public_anchor_ms
+            assert bar["first_base_open_ms"] == public_week_start - 200 * INTERVAL_MS
+            assert bar["last_base_open_ms"] == public_week_start + (count - 1) * INTERVAL_MS
+            assert bar["open"] == str(10_000 + start_offset - 200)
+            assert bar["close"] == f"{10_000 + start_offset + count - 1}.5"
+            assert bar["component_count"] == 200 + count
+            assert bar["is_closed"] is False
+            assert projection["has_more"] is False
+            assert str(actual_start) not in json.dumps(projection)
+            boundary = public_start + count * INTERVAL_MS - 1
+            history = await service.training.history_page(
+                session_id, track_id="track-1", display_interval="1w", limit=10,
+                data_epoch=state["data_epoch"], revealed_boundary_ms=boundary,
+                before_ms=public_start, history_epoch=None,
+            )
+            assert history["bars"] == []
+            assert history["history_boundary_ms"] == boundary
+            request = dict(
+                track_id="track-1", display_interval="1w", data_epoch=state["data_epoch"],
+                revealed_boundary_ms=boundary, history_epoch=history["history_epoch"],
+                name="VOL", params={},
+            )
+            render_bar = {**bar, "quote_volume": None, "trades": None,
+                          "taker_buy_base": None, "taker_buy_quote": None}
+            for display_math in ("viewport-v1", "canonical"):
+                result = await service.training.canonical_indicator_compute(
+                    session_id, **request, bars=[render_bar], display_math=display_math,
+                )
+                assert result["status"] == "ready"
+                assert result["seed"]["origin_ms"] == bar["close_time_ms"] + 1
+                assert result["prefix_rows_read"] == 0
+                assert result["math_seed"]["state"]["_bar_count"] == 0
+                # The clipped candle is display-only, so a later window cannot change completed values.
+                assert result["math_seed"]["before_ms"] == bar["close_time_ms"] + 1
+                assert not any(line["data"] for line in result["payload"]["lines"])
+            with pytest.raises(TrainingRunError, match="canonical origin") as error:
+                await service.training.canonical_indicator_compute(
+                    session_id, **request, bars=[{**render_bar, "volume": "0"}],
+                )
+            assert error.value.code == "INDICATOR_PREFIX_INVALID"
+        with sqlite3.connect(database) as connection:
+            assert connection.execute(
+                "SELECT source_revision FROM replay_archive_pin WHERE base_interval = '1w'",
+            ).fetchone() == (native.catalog_epoch,)
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+@pytest.mark.anyio
+async def test_blind_weekly_indicator_starts_at_first_complete_bucket_without_native_pin(
+    tmp_path: Path,
+) -> None:
+    hour_ms = 60 * INTERVAL_MS
+    actual_start = int(datetime(2024, 3, 5, tzinfo=timezone.utc).timestamp() * 1_000)
+    start_offset = (actual_start - START_MS) // INTERVAL_MS
+    replay_hours = 13 * 24
+    horizon = (replay_hours + 2) * hour_ms
+    now = actual_start + horizon + hour_ms
+    root = tmp_path / "archive"
+    ReplayHistoryArchiveWriter(root, now_ms=lambda: now).import_batches(
+        IDENTITY, "1h", [_native_interval_batch(
+            list(range(start_offset - 120, start_offset + horizon // INTERVAL_MS, 60)),
+            interval="1h", interval_ms=hour_ms, price_base=10_000,
+            source_key="weekly-indicator-base", digest_character="3",
+        )],
+    )
+    database = tmp_path / "replay.db"
+
+    async def start_service() -> ReplayService:
+        service = ReplayService(
+            settings=replace(replay_settings(database), replay_history_archive_dir=root,
+                             event_buffer_size=512),
+            store=ReplaySQLiteStore(database, now_ms=lambda: now), now_ms=lambda: now,
+            training_random_seed_factory=lambda: 1,
+            native_intervals=lambda _identity: ("1h",),
+        )
+        await service.start()
+        return service
+
+    service = await start_service()
+    try:
+        catalog = await service.catalog(warmup_bars=2, horizon_ms=horizon,
+                                        quality_mode="exact", blind_mode=True)
+        setup = _setup_payload()
+        del setup["market_selection_hint"]
+        created = await service.training.create_run(TrainingRunCreateRequest.from_dict({
+            **setup, "catalog_epoch": catalog["catalog_epoch"],
+            "exchange": "binance", "market_type": "spot", "symbol": "BTCUSDT",
+            "base_interval": "1h", "display_interval": "1h", "start_mode": "RANDOM",
+            "requested_start_ms": None, "forward_cache_ms": horizon,
+            "visible_history_lookback": {"mode": "ALL_AVAILABLE", "duration_ms": None},
+        }))
+        session_id = str(created["run"]["adapter_session_id"])
+        state = await service.get_session_state(session_id)
+        public_start = state["cursor"]["virtual_time_ms"]
+        owner = await service.command(session_id, _command(
+            "weekly-owner", CommandType.ACQUIRE_CONTROLLER, revision=state["revision"],
+        ))
+        stepped = await service.command(session_id, _command(
+            "weekly-step", CommandType.STEP, revision=owner["revision"], payload={"count": replay_hours},
+        ))
+        request = dict(
+            track_id="track-1", display_interval="1w", data_epoch=state["data_epoch"],
+            revealed_boundary_ms=stepped["cursor"]["virtual_time_ms"],
+        )
+        projection = await service.training.display_projection(session_id, **request, limit=10)
+        opening, complete = projection["bars"]
+        assert not opening["is_closed"] and complete["is_closed"]
+        assert opening["close_time_ms"] + 1 == complete["open_time_ms"] > public_start
+        assert await service.training.store.history_archive_pin(
+            run_id=created["run"]["run_id"], track_id="track-1", interval="1w",
+        ) is None
+        history = await service.training.history_page(
+            session_id, **request, before_ms=complete["open_time_ms"], limit=10, history_epoch=None,
+        )
+        assert history["bars"] == []
+        for display_math in ("canonical", "viewport-v1"):
+            result = await service.training.canonical_indicator_compute(
+                session_id, **request, bars=[complete], history_epoch=history["history_epoch"],
+                name="MA", params={"period": 2}, display_math=display_math,
+            )
+            assert result["status"] == "ready"
+            assert result["seed"]["origin_ms"] == complete["open_time_ms"]
+            assert result["prefix_rows_read"] == 0
+            assert result["math_seed"]["state"]["_bar_count"] == 0
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+    recovered = await start_service()
+    try:
+        snapshot = (await recovered.get_session(session_id))["snapshot"]
+        assert snapshot["state_hash"] == stepped["state_hash"]
+    finally:
+        await recovered.shutdown(step_timeout=1.0)
 
 
 @pytest.mark.anyio

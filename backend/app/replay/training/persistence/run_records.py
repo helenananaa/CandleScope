@@ -1096,8 +1096,15 @@ def insert_track(
     cursor: Mapping[str, object],
     component_state: Mapping[str, object] | None,
     now_ms: int,
+    subscription_tier: str = "FULL",
+    viewed: bool = True,
 ) -> None:
+    from .portfolio import derived_full_reasons
+
     position, account, open_orders, public_price = track_components(component_state)
+    reasons = derived_full_reasons(
+        stored_reasons=[], selected=viewed, position=position, open_orders=open_orders,
+    )
     connection.execute(
         """
         INSERT INTO replay_training_market_track(
@@ -1108,7 +1115,7 @@ def insert_track(
             capabilities_json, public_price, position_json, account_json,
             open_orders_json, degraded_reason, created_at_ms, updated_at_ms
         ) VALUES (
-            ?, 'track-1', 1, ?, ?, ?, ?, ?, ?, 'READY', 'FULL', ?, ?, ?, ?,
+            ?, 'track-1', 1, ?, ?, ?, ?, ?, ?, 'READY', ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?, ?, NULL, ?, ?
         )
         """,
@@ -1120,6 +1127,7 @@ def insert_track(
             symbol,
             settlement_asset,
             source_kind,
+            "FULL" if reasons else subscription_tier,
             dataset_epoch,
             validate_v2_counter(
                 cursor["virtual_time_ms"], field_name="virtual_time_ms"
@@ -1128,7 +1136,7 @@ def insert_track(
                 cursor["source_sequence"], field_name="source_sequence"
             ),
             validate_v2_counter(cursor["revision"], field_name="revision"),
-            canonical_json(["VIEWED"]),
+            canonical_json(reasons),
             canonical_json(_phase1_capabilities(source_kind)),
             public_price,
             canonical_json(position),
