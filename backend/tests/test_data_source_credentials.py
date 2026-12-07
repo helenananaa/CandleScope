@@ -1,6 +1,9 @@
 """Settings → Data sources: keys in the host vault, masked, ahead of the environment."""
 import asyncio
+import gc
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import httpx
@@ -70,6 +73,66 @@ def no_active_service():
     credentials_module.activate(None)
     yield
     credentials_module.activate(None)
+
+
+@pytest.mark.parametrize("change", ["save", "remove"])
+def test_status_reports_a_key_change_still_running(tmp_path, change):
+    owner, vault, _ = service(tmp_path)
+    owner.save("twelvedata", "apiKey", KEY)
+    entered, release = threading.Event(), threading.Event()
+    store, delete = vault.store, vault.delete
+
+    def slow(call):
+        def wrapped(*args):
+            entered.set()
+            assert release.wait(5)
+            return call(*args)
+        return wrapped
+
+    vault.store, vault.delete = slow(store), slow(delete)
+    work = ((owner.save, ("twelvedata", "apiKey", NEW_KEY)) if change == "save"
+            else (owner.remove, ("twelvedata", "apiKey")))
+    worker = threading.Thread(target=work[0], args=work[1], daemon=True)
+    worker.start()
+    try:
+        # The OS store is still asking: Settings learns a change is running.
+        assert entered.wait(5)
+        assert owner.status()["changing"] is True
+    finally:
+        release.set()
+        worker.join(5)
+    assert owner.status()["changing"] is False
+    assert owner.secret("twelvedata", "apiKey") == (NEW_KEY if change == "save" else None)
+
+
+def test_key_changes_run_in_the_order_they_are_admitted(tmp_path):
+    owner, vault, _ = service(tmp_path)
+    # Both requests are admitted before either worker thread starts, as when
+    # the worker pool is busy: the later one must still not run first.
+    first_turn, second_turn = owner.admit_change(), owner.admit_change()
+    assert owner.status()["changing"] is True
+    second = threading.Thread(target=owner.save, args=("twelvedata", "apiKey", NEW_KEY),
+                              kwargs={"turn": second_turn}, daemon=True)
+    second.start()
+    second.join(0.2)
+    assert second.is_alive()  # waits for the first change's turn
+    first = threading.Thread(target=owner.save, args=("twelvedata", "apiKey", KEY),
+                             kwargs={"turn": first_turn}, daemon=True)
+    first.start()
+    first.join(5)
+    second.join(5)
+    assert not first.is_alive() and not second.is_alive()
+    assert owner.secret("twelvedata", "apiKey") == NEW_KEY
+    assert owner.status()["changing"] is False
+
+
+def test_a_refused_change_still_passes_its_turn_on(tmp_path):
+    owner, _, _ = service(tmp_path)
+    turn = owner.admit_change()
+    with pytest.raises(DataSourceCredentialError):
+        owner.save("twelvedata", "apiKey", "x", turn=turn)  # too short
+    owner.save("twelvedata", "apiKey", KEY)
+    assert owner.status()["changing"] is False
 
 
 def test_saved_key_is_masked_everywhere_outside_the_vault(tmp_path):
@@ -242,7 +305,7 @@ def test_invalid_values_are_rejected_before_the_vault(tmp_path, value):
 
 def test_unknown_sources_and_fields_are_rejected(tmp_path):
     owner, _, _ = service(tmp_path)
-    for source, name in [("alpaca", "apiKey"), ("twelvedata", "secret")]:
+    for source, name in [("polygon", "apiKey"), ("alpaca", "apiKey"), ("twelvedata", "secret")]:
         with pytest.raises(DataSourceCredentialError, match="DATA_SOURCE_FIELD_UNKNOWN"):
             owner.save(source, name, KEY)
         with pytest.raises(DataSourceCredentialError, match="DATA_SOURCE_FIELD_UNKNOWN"):
@@ -298,6 +361,57 @@ def api_fixture(tmp_path, monkeypatch, environment=None):
     return owner, vault, guard, transport, checked
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_cancelled_request_still_runs_its_queued_change(tmp_path, monkeypatch, fails):
+    async def run():
+        owner, vault, guard, transport, _ = api_fixture(tmp_path, monkeypatch)
+        vault.fail_store = fails
+        loop = asyncio.get_running_loop()
+        unhandled = []
+        loop.set_exception_handler(lambda loop, context: unhandled.append(context))
+        executor = ThreadPoolExecutor(max_workers=1)
+        loop.set_default_executor(executor)
+        busy = threading.Event()
+        blocker = loop.run_in_executor(None, busy.wait, 5)  # the only worker is busy
+        headers = guard.trusted_headers(user_action="data-sources.save")
+        try:
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as api:
+                request = asyncio.create_task(api.post(
+                    "/api/v1/data-sources/twelvedata/credentials/apiKey", json={"value": KEY}, headers=headers))
+                for _ in range(500):
+                    if owner._next_turn:
+                        break
+                    await asyncio.sleep(0.01)
+                assert owner._next_turn == 1  # admitted, its job queued behind the busy worker
+                request.cancel()
+                await asyncio.gather(request, return_exceptions=True)
+                request = None  # its traceback would keep the route's frames alive
+            busy.set()
+            await blocker
+            for _ in range(500):
+                if not owner.status()["changing"]:
+                    break
+                await asyncio.sleep(0.01)
+            # The queued save still ran, so its turn passed and later changes are not stuck.
+            assert owner.status()["changing"] is False
+            assert owner.secret("twelvedata", "apiKey") == (None if fails else KEY)
+            # Let the detached job finish (waiting does not retrieve its result),
+            # then let go of it: an unretrieved failure is reported when collected.
+            others = {task for task in asyncio.all_tasks() if task is not asyncio.current_task()}
+            if others:
+                done, waiting = await asyncio.wait(others, timeout=5)
+                assert not waiting  # the detached save finished
+            others = done = waiting = set()  # hold no task while collecting
+            gc.collect()
+            await asyncio.sleep(0)
+            assert unhandled == []  # a failure after the request is gone is still retrieved
+        finally:
+            busy.set()
+            executor.shutdown(wait=False)
+
+    asyncio.run(run())
+
+
 def test_routes_require_the_desktop_session_and_never_return_the_key(tmp_path, monkeypatch):
     async def run():
         owner, vault, guard, transport, checked = api_fixture(tmp_path, monkeypatch)
@@ -346,7 +460,7 @@ def test_rejected_inputs_are_never_echoed(tmp_path, monkeypatch):
                             '"SENTINEL1"', "SENTINEL" * 400, '{"value":"SENTINEL\\u00e9xxxxxxx"}']:
                 response = await api.post(base, content=content, headers=headers)
                 assert response.status_code == 409 and "SENTINEL" not in response.text
-            response = await api.post("/api/v1/data-sources/alpaca/credentials/apiKey",
+            response = await api.post("/api/v1/data-sources/polygon/credentials/apiKey",
                                       json={"value": KEY}, headers=headers)
             assert response.json()["error"]["code"] == "DATA_SOURCE_FIELD_UNKNOWN"
         assert vault.records == {}

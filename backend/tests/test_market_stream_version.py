@@ -197,3 +197,111 @@ def test_explicit_cache_invalidation_and_clear_revoke_server_incarnations():
     assert after["generation"] > before["generation"]
     manager.cache_clear()
     assert manager.event_bus.stream_versions.snapshot(KEY)["epoch"] != before["epoch"]
+
+
+# ── Session markets: the predecessor comes from the series' calendar ──────
+
+def _utc_ms(text):
+    from datetime import datetime, timezone
+    return int(datetime.fromisoformat(text).replace(tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def _stock_key(interval="1m"):
+    from app.exchanges.plugins.alpaca.identity import identity_for_venue
+    return SeriesKey.create("AAPL", interval, exchange="alpaca", market_type="stock",
+                            identity=identity_for_venue("xnas"))
+
+
+def _stock_event(kind, interval, open_text, at_text=None, *, closed=False):
+    bar = BarData(time=_utc_ms(open_text) // 1000, open=10, high=11, low=9, close=10, volume=1,
+                  is_closed=closed)
+    value = DataEvent(kind, _stock_key(interval), bar)
+    if at_text is not None:
+        value.timestamp_ms = _utc_ms(at_text)
+    return value
+
+
+def _previous_open(clock, value):
+    publish(clock, value)
+    previous = value.detail["previous_open_ms"]
+    assert _serialize_kline_event(value)["previous_open_ms"] == previous
+    return previous
+
+
+@pytest.mark.parametrize("interval,open_text,previous_text", [
+    ("1m", "2026-12-08T14:31", "2026-12-08T14:30"),   # within the session
+    ("1m", "2026-12-08T14:30", "2026-12-07T20:59"),   # overnight closure
+    ("30m", "2026-12-08T14:30", "2026-12-07T20:30"),
+    ("1m", "2026-12-07T14:30", "2026-12-04T20:59"),   # weekend
+    ("1m", "2026-11-27T14:30", "2026-11-25T20:59"),   # Thanksgiving
+    ("1m", "2026-11-30T14:30", "2026-11-27T17:59"),   # after the 13:00 early close
+])
+def test_session_series_bars_name_their_calendar_predecessor_across_closures(interval, open_text, previous_text):
+    from app.data_engine.history.us_equity_calendar import UsEquityCalendar
+
+    sessions = UsEquityCalendar(calendar_id="test.us-equity")
+    clock = StreamVersionClock()
+    clock.set_calendar_resolver(lambda key: sessions if key == _stock_key(interval) else None)
+    for kind, closed in ((DataEventType.BAR_CREATED, False), (DataEventType.BAR_CLOSED, True)):
+        value = _stock_event(kind, interval, open_text, closed=closed)
+        assert _previous_open(clock, value) == _utc_ms(previous_text)
+
+
+def test_session_series_without_a_calendar_or_off_its_grid_prove_nothing():
+    from app.data_engine.history.us_equity_calendar import UsEquityCalendar
+
+    # No resolver, or none for this series: no predecessor, as before.
+    assert _previous_open(StreamVersionClock(), _stock_event(
+        DataEventType.BAR_CLOSED, "1m", "2026-12-08T14:31", closed=True)) is None
+    clock = StreamVersionClock()
+    clock.set_calendar_resolver(lambda key: None)
+    assert _previous_open(clock, _stock_event(
+        DataEventType.BAR_CLOSED, "1m", "2026-12-08T14:31", closed=True)) is None
+    # A pre-market bar is no calendar open.
+    sessions = UsEquityCalendar(calendar_id="test.us-equity")
+    clock.set_calendar_resolver(lambda key: sessions)
+    assert _previous_open(clock, _stock_event(
+        DataEventType.BAR_UPDATED, "1m", "2026-12-08T13:00")) is None
+    # Outside the calendar's known schedule.
+    assert _previous_open(clock, _stock_event(
+        DataEventType.BAR_CLOSED, "1m", "2050-01-04T14:31", closed=True)) is None
+
+
+def test_a_forming_bar_on_a_delayed_source_expects_only_closes_due_by_now():
+    from app.exchanges.plugins.alpaca.timeline import calendar
+
+    # Alpaca's SIP bar replaces the IEX bar 16 minutes after the bucket ends,
+    # so a forming bar's predecessor is still forming until then. A forming
+    # bar names the newest bar readable two minutes (the delivery grace) ago.
+    clock = StreamVersionClock()
+    clock.set_calendar_resolver(lambda key: calendar())
+    assert _previous_open(clock, _stock_event(
+        DataEventType.BAR_CREATED, "1m", "2026-12-08T14:30", "2026-12-08T14:31")) == _utc_ms("2026-12-07T20:59")
+    # 14:52 was readable at 15:09; 14:53 only at 15:10.
+    assert _previous_open(clock, _stock_event(
+        DataEventType.BAR_UPDATED, "1m", "2026-12-08T15:10", "2026-12-08T15:11")) == _utc_ms("2026-12-08T14:52")
+    # Early in the session the newest readable bar is the last close.
+    assert _previous_open(clock, _stock_event(
+        DataEventType.BAR_UPDATED, "1m", "2026-12-08T14:45", "2026-12-08T14:46")) == _utc_ms("2026-12-07T20:59")
+    assert _previous_open(clock, _stock_event(
+        DataEventType.BAR_CREATED, "5m", "2026-12-08T14:30", "2026-12-08T14:31")) == _utc_ms("2026-12-07T20:55")
+    assert _previous_open(clock, _stock_event(
+        DataEventType.BAR_UPDATED, "5m", "2026-12-08T15:00", "2026-12-08T15:04")) == _utc_ms("2026-12-08T14:40")
+    # A closed (SIP) bar always names its predecessor: coverage extends with it.
+    assert _previous_open(clock, _stock_event(
+        DataEventType.BAR_CLOSED, "1m", "2026-12-08T14:44", "2026-12-08T15:01", closed=True)) == _utc_ms("2026-12-08T14:43")
+
+
+def test_data_manager_resolves_live_predecessors_from_the_series_calendar(monkeypatch):
+    from app.data_engine.history.us_equity_calendar import UsEquityCalendar
+
+    sessions = UsEquityCalendar(calendar_id="test.us-equity")
+    manager = DataManager()
+    monkeypatch.setattr(manager.query_engine, "_calendar_for",
+                        lambda key: sessions if key.exchange == "alpaca" else None)
+    stock = _stock_event(DataEventType.BAR_CLOSED, "1m", "2026-12-08T14:30", closed=True)
+    asyncio.run(manager.event_bus.emit(stock))
+    assert _serialize_kline_event(stock)["previous_open_ms"] == _utc_ms("2026-12-07T20:59")
+    crypto = event(DataEventType.BAR_CREATED)
+    asyncio.run(manager.event_bus.emit(crypto))
+    assert crypto.detail["previous_open_ms"] == 120_000

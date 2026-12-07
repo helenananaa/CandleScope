@@ -7,7 +7,9 @@ as the read-only account routes do. Responses carry only masked hints.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
+from collections.abc import Callable
 from typing import Any
 
 from candlescope_plugin_sdk.platform_v2 import PlatformContractError, loads_strict
@@ -17,9 +19,10 @@ from fastapi.responses import JSONResponse
 from app.plugin_security_v2.management import LocalManagementGuard
 
 from .credentials import DataSourceCredentialError, DataSourceCredentials
-from .registry import DATA_SOURCES
+from .registry import data_source
 
 router = APIRouter(prefix="/data-sources", tags=["data-sources"])
+logger = logging.getLogger(__name__)
 _MAX_BODY = 2048
 
 
@@ -61,7 +64,35 @@ async def _check(source_id: str, values: dict[str, str]) -> dict:
         from app.exchanges.plugins.twelvedata.credential_check import check_twelve_data_key
 
         return await check_twelve_data_key(values["apiKey"])
+    if source_id == "alpaca":
+        from app.exchanges.plugins.alpaca.credential_check import check_alpaca_key
+
+        return await check_alpaca_key(values["keyId"], values["secretKey"])
     raise DataSourceCredentialError("DATA_SOURCE_CHECK_UNSUPPORTED")
+
+
+async def _run_change(change: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Run an admitted save or removal in a worker thread to its end. It is
+    shielded: a cancelled request must not drop the queued job, or its turn
+    would never pass and every later change would wait for it. A failure after
+    the request is gone is still retrieved; that change simply did not happen."""
+    job = asyncio.ensure_future(asyncio.to_thread(change, *args, **kwargs))
+    job.add_done_callback(lambda done: done.cancelled() or done.exception())
+    return await asyncio.shield(job)
+
+
+def _retry_catalogs(source_id: str) -> None:
+    """A catalog that failed for want of this key is fetched again now (D7a2)."""
+    source = data_source(source_id)
+    if source is None:
+        return
+    from app.exchanges.symbol_catalog import retry_failed_catalogs
+
+    try:
+        retry_failed_catalogs(source.exchange or source.id)
+    except Exception:
+        # The key is saved either way; the catalog retries after its backoff.
+        logger.warning("Catalog retry after saving a %s key failed", source_id, exc_info=True)
 
 
 @router.get("")
@@ -78,9 +109,13 @@ async def save_credential(request: Request, source_id: str, field_id: str):
         try:
             if set(payload) != {"value"}:
                 raise DataSourceCredentialError("DATA_SOURCE_REQUEST_INVALID")
-            await asyncio.to_thread(owner.save, source_id, field_id, payload["value"])
+            # The turn is taken here, as the request arrives, not when a worker
+            # thread gets to it: changes run in arrival order.
+            turn = owner.admit_change()
+            await _run_change(owner.save, source_id, field_id, payload["value"], turn=turn)
         finally:
             payload.clear()
+        _retry_catalogs(source_id)
         return owner.status()
     except DataSourceCredentialError as exc:
         return _failure(exc.code)
@@ -94,7 +129,8 @@ async def remove_credential(request: Request, source_id: str, field_id: str):
     try:
         if await _body(request):
             raise DataSourceCredentialError("DATA_SOURCE_REQUEST_INVALID")
-        await asyncio.to_thread(owner.remove, source_id, field_id)
+        turn = owner.admit_change()
+        await _run_change(owner.remove, source_id, field_id, turn=turn)
         return owner.status()
     except DataSourceCredentialError as exc:
         return _failure(exc.code)
@@ -109,9 +145,11 @@ async def check_source(request: Request, source_id: str):
     try:
         if await _body(request):
             raise DataSourceCredentialError("DATA_SOURCE_REQUEST_INVALID")
-        source = DATA_SOURCES.get(source_id)
+        source = data_source(source_id)
         if source is None:
             raise DataSourceCredentialError("DATA_SOURCE_FIELD_UNKNOWN")
+        if source.plugin_id is not None:
+            raise DataSourceCredentialError("DATA_SOURCE_CHECK_UNSUPPORTED")
         values, origins = {}, set()
         for field in source.fields:
             status = owner.field_status(source_id, field)

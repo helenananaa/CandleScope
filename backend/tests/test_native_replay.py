@@ -91,7 +91,8 @@ def test_replay_pause_discards_late_work_and_survives_restart(runtime):
 
 def test_replay_clips_future_requested_and_magnifier_data(runtime):
     host, _ = runtime
-    wire = {"bars": [{"time": 0}, {"time": 60}], "contexts": [{"bars": [{"time": 0}, {"time": 60}, {"time": 120}]}],
+    wire = {"bars": [{"time": 0}, {"time": 60}], "context": {"symbol": "BTCUSDT", "timeframe": "1"},
+            "contexts": [{"symbol": "ETHUSDT", "timeframe": "1", "bars": [{"time": 0}, {"time": 60}, {"time": 120}]}],
             "magnifier": {"chartBars": [{"chartBarIndex": 0}, {"chartBarIndex": 1}]}}
     result = host.native.replay._prefix(wire, {"interval": "1m", "contexts": [{"interval": "1m"}]}, 1)
     assert result["contexts"][0]["bars"] == [{"time": 0}]

@@ -466,6 +466,15 @@ class QueryEngine:
             count_end_ms = eligible_end_ms if count_session_opens and eligible_end_ms is not None else history_end_ms
             history_start_ms, history_last_open_ms = self._before_window(key, count_end_ms + 1, effective_limit)
         planned = self._plan_history_range(key, history_start_ms, history_end_ms)
+        right_edge_ms = self._right_terminal_edge_ms(planned) if start_ms is None else None
+        if right_edge_ms is not None and right_edge_ms < history_last_open_ms:
+            # A delisted or expired series: count the latest bars back from
+            # its last one, not from now, where nothing can be fetched.
+            history_start_ms, history_last_open_ms = self._before_window(key, right_edge_ms + 1, effective_limit)
+            planned = self._plan_history_range(key, history_start_ms, history_end_ms)
+            # The wall-clock shortfall fallbacks below count back from now;
+            # use the expected-open window for an always-open calendar too.
+            count_session_opens = True
         expected_closed_through_s = (
             eligible_end_ms // 1000 if eligible_end_ms is not None else None
         )
@@ -858,6 +867,17 @@ class QueryEngine:
             effective_limit,
         )
         planned = self._plan_history_range(key, history_start_ms, history_end_ms)
+        right_edge_ms = self._right_terminal_edge_ms(planned)
+        if right_edge_ms is not None and right_edge_ms < history_end_ms:
+            # A right bound (delisting, expiry, upstream end) ends nothing on
+            # the left: page back from the series' last bar instead of
+            # reporting the page after it as the start of history.
+            history_start_ms, history_end_ms = self._before_window(
+                key,
+                right_edge_ms + 1,
+                effective_limit,
+            )
+            planned = self._plan_history_range(key, history_start_ms, history_end_ms)
         history_fetch_allowed = planned is None or planned[0].has_fetch_work
         eligible_end_ms = self._latest_eligible_open_ms(
             key,
@@ -1207,12 +1227,15 @@ class QueryEngine:
 
     @staticmethod
     def _history_series_key(key: SeriesKey) -> HistorySeriesKey:
-        return HistorySeriesKey(
+        # The same key backfill records learned boundaries under, so a stock
+        # series (ADR-DATA-002) plans with its own edges, never with those of
+        # the exchange's default series of the same symbol.
+        return HistorySeriesKey.for_kline(
             exchange=key.exchange,
             market_type=key.market_type,
             symbol=key.symbol,
-            channel="kline",
-            variant=key.interval,
+            interval=key.interval,
+            identity=key.identity,
         )
 
     def _plan_history_range(
@@ -1221,11 +1244,7 @@ class QueryEngine:
         start_ms: int,
         end_ms: int,
     ) -> tuple[HistoryPlan, ResolvedHistoryContext] | None:
-        if (
-            self._history_policy is None
-            or start_ms > end_ms
-            or not key.identity.is_legacy_default_for(key.exchange)
-        ):
+        if self._history_policy is None or start_ms > end_ms:
             return None
         request = HistoryRequest(
             series=self._history_series_key(key),
@@ -1304,6 +1323,14 @@ class QueryEngine:
         """Return the expected-open window for a count-based left query."""
         calendar = self._calendar_for(key)
         if calendar is not None and not isinstance(calendar, AlwaysOpenCalendar):
+            if callable(getattr(calendar, "available_at_ms", None)):
+                # A delayed source (ADR-DATA-002 D7): count the page back from
+                # the last bar it can serve, not from bars it cannot read yet.
+                readable = latest_closed_expected_open_ms(
+                    calendar, int(time.time() * 1000), key.interval,
+                )
+                if readable is not None:
+                    before_ms = min(int(before_ms), readable + 1)
             last = last_expected_open_before_ms(calendar, before_ms, key.interval)
             if last is not None:
                 first = last
@@ -1339,6 +1366,26 @@ class QueryEngine:
                 interval=key.interval,
             )
         return max(0, first), last
+
+    @staticmethod
+    def _right_terminal_edge_ms(
+        planned: tuple[HistoryPlan, ResolvedHistoryContext] | None,
+    ) -> int | None:
+        """The last instant a planned series can have a bar, where its plan stopped at one.
+
+        Read from the plan's own exclusions, so only a bound the planner
+        applied (confirmed, active, not retryable) moves a page.
+        """
+        if planned is None:
+            return None
+        edges = [
+            int(exclusion.bound.value_ms)
+            for exclusion in planned[0].exclusions
+            if exclusion.disposition is HistoryDisposition.TERMINAL
+            and exclusion.bound is not None
+            and exclusion.time_range.start_ms > exclusion.bound.value_ms
+        ]
+        return min(edges) if edges else None
 
     @staticmethod
     def _lower_history_bound(

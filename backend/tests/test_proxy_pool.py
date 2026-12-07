@@ -133,14 +133,16 @@ def test_invalid_saved_pool_never_falls_back_to_system_proxy(tmp_path, monkeypat
 
 @pytest.mark.anyio
 async def test_credentials_are_redacted_and_route_binding_does_not_mutate_config():
-    cfg = config(urls=["http://user:secret@localhost:7890", "http://localhost:7891"])
+    # A password no config field name contains (the snapshot lists every
+    # field, e.g. alpaca_api_secret_key, with its value redacted).
+    cfg = config(urls=["http://user:pw-7f3q9@localhost:7890", "http://localhost:7891"])
     route = get_proxy_pool().routes(cfg, "binance")[0]
     bound = route.bind(cfg)
     assert cfg.proxy_mode == "pool" and bound.proxy_mode == "custom"
     assert bound.http_proxy == route.url and bound.proxy_egress_group == "a"
     snapshot = get_proxy_pool().snapshot(cfg)
-    assert "secret" not in str(snapshot) and "user:" not in str(snapshot)
-    assert "secret" not in str(cfg.snapshot())
+    assert "pw-7f3q9" not in str(snapshot) and "user:" not in str(snapshot)
+    assert "pw-7f3q9" not in str(cfg.snapshot()) and "user:" not in str(cfg.snapshot())
     cfg.proxy_routes[0]["exchanges"] = ["okx"]
     cfg.proxy_routes[1]["enabled"] = False
     with pytest.raises(ValueError, match="no enabled"):

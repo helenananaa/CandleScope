@@ -31,13 +31,12 @@ from app.api.v1.stream_utils import (
 )
 from app.core import config
 from app.core.async_cleanup import finish_cleanup
-from app.data_engine.bar_basis import native_bar_spec
 from app.data_engine.data_manager import StreamCapacityError
 from app.data_engine.consumer_recovery import ConsumerRecoveryRequired
 from app.data_engine.data_manager.models import DataEventType
 from app.data_engine.interval_policy import parse_interval_spec
 from app.data_engine.series_identity import KlineSeriesIdentity, identity_from_mapping
-from app.exchanges import bootstrap_default_adapters, get_exchange_registry
+from app.exchanges import bootstrap_default_adapters, get_exchange_registry, supports_realtime_identity
 from app.exchanges.symbols import normalize_symbol
 
 
@@ -602,8 +601,10 @@ class KlineBatchConnection:
             raise _ItemError("invalid_series_identity", str(exc)) from exc
         if identity.is_legacy_default_for(exchange):
             identity = None
-        if identity is not None and any(
-            native_bar_spec(exchange, market_type, interval, "realtime").required_identity != identity
+        if identity is not None and not all(
+            supports_realtime_identity(
+                exchange=exchange, market_type=market_type, interval=interval, identity=identity,
+            )
             for interval in intervals
         ):
             raise _ItemError("series_identity_unsupported", "Series identity is not admitted for this realtime interval")

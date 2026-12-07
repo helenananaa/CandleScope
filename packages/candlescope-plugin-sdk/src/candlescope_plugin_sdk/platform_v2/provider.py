@@ -14,6 +14,9 @@ from .errors import contract_error
 
 
 PROVIDER_SYMBOLS_PAGE_V1 = "candlescope.provider-symbols-page/1"
+# Rows of a symbol-provider/2 contribution: v1 rows plus where each symbol
+# trades and how it is quoted (ADR-DATA-002 D6a).
+PROVIDER_SYMBOLS_PAGE_V2 = "candlescope.provider-symbols-page/2"
 PROVIDER_HISTORY_PAGE_V1 = "candlescope.provider-history-page/1"
 PROVIDER_STREAM_OPEN_V1 = "candlescope.provider-stream-open/1"
 PROVIDER_STREAM_BATCH_V1 = "candlescope.provider-stream-batch/1"
@@ -39,6 +42,9 @@ _SYMBOL = re.compile(r"^[A-Z0-9][A-Z0-9._:-]{0,63}$")
 _INTERVAL = re.compile(r"^[1-9][0-9]{0,5}[smhdwM]$")
 _OPAQUE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _DECIMAL = re.compile(r"^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$")
+_VENUE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_CURRENCY = re.compile(r"^[A-Z][A-Z0-9]{1,11}$")
+_SYMBOL_V2_FIELDS = frozenset({"venue", "currency", "displayName", "marginPerContract"})
 
 
 def _object(
@@ -343,7 +349,8 @@ def parse_provider_operation(
     raise contract_error("provider operation is unsupported", path="operation")
 
 
-def _symbol(value: Any, path: str) -> dict[str, Any]:
+def _symbol(value: Any, path: str, *, schema: str = PROVIDER_SYMBOLS_PAGE_V1) -> dict[str, Any]:
+    v2_fields = _SYMBOL_V2_FIELDS if schema == PROVIDER_SYMBOLS_PAGE_V2 else frozenset()
     data = _object(
         value,
         path,
@@ -369,7 +376,8 @@ def _symbol(value: Any, path: str) -> dict[str, Any]:
                 "contractMultiplier", "contractValueModel", "quantityStep", "minQuantity",
                 "quantityOrigin", "quantityRuleModel",
             }
-        ),
+        )
+        | v2_fields,
     )
     result: dict[str, Any] = {
         "symbol": _string(data["symbol"], f"{path}.symbol", maximum=64, pattern=_SYMBOL),
@@ -398,7 +406,17 @@ def _symbol(value: Any, path: str) -> dict[str, Any]:
     tick = result.get("priceTickSize")
     if tick is not None and (_DECIMAL.fullmatch(tick) is None or float(tick) <= 0):
         raise contract_error(f"{path}.priceTickSize is invalid", path=f"{path}.priceTickSize")
-    for name in ("contractMultiplier", "quantityStep", "minQuantity", "quantityOrigin"):
+    if "venue" in data:
+        result["venue"] = _string(data["venue"], f"{path}.venue", maximum=64, pattern=_VENUE)
+    if "currency" in data:
+        result["currency"] = _string(
+            data["currency"], f"{path}.currency", maximum=12, pattern=_CURRENCY
+        )
+    if "displayName" in data:
+        result["displayName"] = _string(data["displayName"], f"{path}.displayName", maximum=128)
+    for name in (
+        "contractMultiplier", "quantityStep", "minQuantity", "quantityOrigin", "marginPerContract",
+    ):
         if name not in data:
             continue
         text = _string(data[name], f"{path}.{name}", maximum=80)
@@ -425,7 +443,9 @@ def validate_provider_symbols_page(
     expected_exchange: str | None = None,
     expected_market_type: str | None = None,
     max_rows: int = 500,
+    expected_schema: str | None = None,
 ) -> dict[str, Any]:
+    """Validate one symbols page; ``expected_schema`` pins the contribution's page version."""
     data = _object(
         value,
         "providerSymbolsPage",
@@ -441,8 +461,11 @@ def validate_provider_symbols_page(
             }
         ),
     )
-    if data["schemaVersion"] != PROVIDER_SYMBOLS_PAGE_V1:
+    schema = data["schemaVersion"]
+    if schema not in (PROVIDER_SYMBOLS_PAGE_V1, PROVIDER_SYMBOLS_PAGE_V2):
         raise contract_error("provider symbols schema is unsupported", path="schemaVersion")
+    if expected_schema is not None and schema != expected_schema:
+        raise contract_error("provider symbols schema drifted", path="schemaVersion")
     exchange = _string(data["exchange"], "exchange", maximum=64, pattern=_EXCHANGE)
     market_type = _string(data["marketType"], "marketType", maximum=32, pattern=_MARKET_TYPE)
     if expected_exchange is not None and exchange != expected_exchange:
@@ -454,7 +477,9 @@ def validate_provider_symbols_page(
         raise contract_error("symbols must be an array", path="symbols")
     if len(raw_symbols) > max_rows:
         raise contract_error("symbols page exceeds Host row limit", path="symbols")
-    symbols = [_symbol(item, f"symbols[{index}]") for index, item in enumerate(raw_symbols)]
+    symbols = [
+        _symbol(item, f"symbols[{index}]", schema=schema) for index, item in enumerate(raw_symbols)
+    ]
     identities = [item["symbol"] for item in symbols]
     if identities != sorted(set(identities)):
         raise contract_error("symbols must be sorted and unique", path="symbols")
@@ -468,7 +493,7 @@ def validate_provider_symbols_page(
             path="nextCursor",
         )
     return {
-        "schemaVersion": PROVIDER_SYMBOLS_PAGE_V1,
+        "schemaVersion": schema,
         "exchange": exchange,
         "marketType": market_type,
         "symbols": symbols,

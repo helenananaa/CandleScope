@@ -1244,7 +1244,8 @@ class PlatformPluginInstaller:
         if (
             set(transaction) != expected
             or transaction.get("schemaVersion") != STATE_TRANSACTION_SCHEMA_VERSION
-            or transaction.get("operation") not in {"install", "restore", "rollback"}
+            or transaction.get("operation")
+            not in {"install", "restore", "rollback", "uninstall"}
             or not isinstance(transaction.get("transactionId"), str)
             or _STATE_TRANSACTION_ID.fullmatch(transaction["transactionId"]) is None
             or not isinstance(transaction.get("pluginId"), str)
@@ -2452,7 +2453,7 @@ class PlatformPluginInstaller:
         final_path = self._installation_path(plugin_id, bundle.installation_id)
         with _installation_lock(self.lock_path, self.lock_timeout_seconds):
             self._assert_root_safe()
-            self._assert_history_safe(plugin_id, ("activations", "compensations"))
+            self._assert_history_safe(plugin_id, ("activations",))
             with security_lock(
                 self.grant_store.lock_path,
                 self.grant_store.lock_timeout_seconds,
@@ -3034,16 +3035,43 @@ class PlatformPluginInstaller:
 
     def uninstall(self, plugin_id: str) -> StateChangeResult:
         with _installation_lock(self.lock_path, self.lock_timeout_seconds):
+            # Uninstall can write a compensation receipt as well as an
+            # activation one, so both directories are checked up front.
             self._assert_root_safe()
-            self._assert_history_safe(plugin_id, ("activations",))
-            self._recover_pending_state_transaction()
-            registry = load_activation_registry(self.registry_path)
-            current = registry.by_id().get(plugin_id)
-            if current is None:
-                raise PlatformInstallerError(
-                    "plugin is not present in v2 activation registry"
+            self._assert_history_safe(plugin_id, ("activations", "compensations"))
+            with security_lock(
+                self.grant_store.lock_path,
+                self.grant_store.lock_timeout_seconds,
+            ):
+                self._recover_state_transaction()
+                registry = load_activation_registry(self.registry_path)
+                current = registry.by_id().get(plugin_id)
+                if current is None:
+                    raise PlatformInstallerError(
+                        "plugin is not present in v2 activation registry"
+                    )
+                transaction = self._begin_state_transaction(
+                    operation="uninstall",
+                    plugin_id=plugin_id,
+                    registry=registry,
                 )
-            self._commit_registry_change(registry, plugin_id, current, None)
+                try:
+                    # Provider keys stay in the vault after an uninstall; the
+                    # approval to use them does not, so a reinstall asks again
+                    # (ADR-DATA-002 D6b). Read from the stored grant alone, so
+                    # a plugin whose files are broken can still be removed.
+                    self.grant_store._revoke_stored_locked(plugin_id, "secrets.use")
+                    self._set_state_transaction_after(
+                        transaction, registry.replace(plugin_id, None)
+                    )
+                    self._commit_registry_change(registry, plugin_id, current, None)
+                    self._finish_state_transaction()
+                except BaseException as exc:
+                    self._compensate_state_transaction(
+                        plugin_id=plugin_id,
+                        original=exc,
+                    )
+                    raise
             return StateChangeResult(
                 plugin_id,
                 current.state,

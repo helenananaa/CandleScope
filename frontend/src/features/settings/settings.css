@@ -846,11 +846,49 @@ html[lang="ru"] .st-theme-label {
 .st-sources .st-form-actions {
   margin: 0;
 }
+/* Some languages make these labels long: past half the row they wrap rather
+   than push the value out of a narrow window. */
+.st-sources .st-kv {
+  grid-template-columns: fit-content(50%) minmax(0, 1fr);
+}
+/* A plugin may name a key, itself or its source with one long word: break
+   it too, in the status row, the key field's label, the heading and the
+   plugin ID line. */
+.st-sources .st-kv dt,
+.st-source-key .ui-field-label,
+.st-source-head .st-group-title,
+.st-sources .st-group-desc {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.st-source-key > * {
+  min-width: 0;
+}
 .st-source-head {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+}
+/* Keys a data source plugin declared, one block per key. */
+.st-sources-title {
+  margin: 8px 0 0;
+  font-size: var(--font-size-md);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.st-source-key {
+  display: grid;
+  gap: 8px;
+}
+.st-source-key + .st-source-key {
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+.st-source-key .st-kv,
+.st-source-key .st-group-desc,
+.st-source-key .st-form-actions {
+  margin: 0;
 }
 
 /* ── Settings → 交易所 ───────────────────────────────────── */

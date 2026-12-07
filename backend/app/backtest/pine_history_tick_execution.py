@@ -47,7 +47,8 @@ def open_stream(plugin,wire,cancelled,deadline,*,resume=None,_resume_owned=False
             or wire["identity"].get("external_stream_contract")!=STREAM_CONTRACT):
         raise BacktestError("EXTERNAL_UNSUPPORTED","historical Pine ticks require the negotiated BAR stream")
     names={"protocol","identity","source","parameters","libraries","context","contexts","host_settings",
-           "risk_contract","closing_ticks","order_metadata_contract","currency_rates","request_update_contract","event_request_contract"}
+           "risk_contract","closing_ticks","order_metadata_contract","currency_rates","request_update_contract","event_request_contract",
+           "bar_boundaries"}
     opening={key:deepcopy(value) for key,value in wire.items() if key in names and key not in {"protocol","identity"}}
     if wire.get("request_update_contract"):
         opening["contexts"]=[{**item,"bars":[]} for item in opening.get("contexts",[])]

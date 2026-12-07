@@ -39,6 +39,11 @@ class ExchangeDateCalendar:
     # ADR-DATA-002 D2f: a dataset on this calendar holds one security, so a
     # session it lacks is that security's suspension, not missing data.
     missing_sessions_are_suspensions = True
+    # A provider serves no daily or coarser row dated on a date this calendar
+    # marks closed, so backfill may fetch one window across such closures
+    # (BackfillScheduler._session_windows). Intraday closures do not qualify:
+    # providers return extended-hours or 24x5 rows there.
+    closed_dates_have_no_rows = True
 
     def __init__(
         self,

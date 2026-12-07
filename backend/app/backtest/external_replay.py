@@ -79,8 +79,8 @@ def _validate_state_content(wire,state):
                 or clock.get("last_sequence")!=events[event_cursor-1]["sequence"]):
             raise BacktestError("NATIVE_IDENTITY_MISMATCH","external execution cursor differs")
         if wire.get("pine_v2_print_contract"):
-            from app.data_engine.interval_policy import parse_interval_spec
-            end = parse_interval_spec(wire["interval"]).next_ms(wire["bars"][cursor - 1]["time"] * 1000)
+            from .pine_workbench import chart_close_ms
+            end = chart_close_ms(wire, cursor - 1) + 1
             expected_cursor = sum(row["event_time_ms"] < end for row in events)
             expected_prints = sum(row["role"] == "TRADES" for row in events[:expected_cursor])
             if event_cursor != expected_cursor or state.get("kernel", {}).get("market_event_count") != expected_prints:

@@ -258,3 +258,30 @@ def test_background_audit_of_a_session_series_does_not_plan_a_1970_range() -> No
 
     assert (report.failed, report.errors, report.scanned) == (0, [], 1)
     assert scans[0]["symbol"] == "AAPL:NASDAQ"
+
+
+def test_background_audit_uses_a_calendar_the_policy_context_carries() -> None:
+    # A resolver may return a context with a calendar and no availability
+    # record. The audit used that calendar before it stopped planning 0..0.
+    from types import SimpleNamespace
+
+    from app.data_engine.data_manager.backfill_coordinator import BackfillCoordinator
+    from app.data_engine.history import AlwaysOpenCalendar
+
+    class Storage:
+        def scan_gaps(self, **kwargs):
+            return {"gaps": [], "scanned_bars": 1}
+
+    async def noop(*args, **kwargs):
+        pass
+
+    coordinator = BackfillCoordinator(
+        storage=Storage(), bars_backfilled=noop, emit_event=noop,
+        history_policy_resolver=lambda request: SimpleNamespace(calendar=AlwaysOpenCalendar()),
+    )
+
+    report = asyncio.run(coordinator.audit_storage_series(
+        [("binance", "spot", "BTCUSDT", "1m")], repair=False,
+    ))
+
+    assert (report.scanned, report.failed, report.errors) == (1, 0, [])

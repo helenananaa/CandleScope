@@ -54,10 +54,11 @@ def build_renko_stream(symbol,timeframe,physical_streams):
     from candlescope_plugin_sdk.event_requests import build_renko_stream as build
     return build(symbol,timeframe,physical_streams)
 
-def frozen_sources(context, bars, interval, requested):
+def frozen_sources(context, bars, interval, requested, closes=None):
+    """``closes`` are the chart bars' closes in the runtime; without them each closes on its grid."""
     spec = parse_interval_spec(interval)
     root = dict(symbol=context["symbol"], timeframe=context["timeframe"], bars=deepcopy(bars),
-        closes=[spec.next_ms(row["time"]*1000)-1 for row in bars],
+        closes=[spec.next_ms(row["time"]*1000)-1 for row in bars] if closes is None else list(closes),
         **({"metadata":deepcopy(context["metadata"])} if context.get("metadata") else {}))
     result = [root]
     for stream in requested:
@@ -69,23 +70,26 @@ def frozen_sources(context, bars, interval, requested):
     return result
 
 
-def attach(opening, identity, contract, bars, interval, requested):
+def attach(opening, identity, contract, bars, interval, requested, closes=None):
     if contract is None:
         return
     if contract != CONTRACT or identity.get("event_request_contract") != CONTRACT:
         raise ValueError("PINE_EVENT_REQUEST_UNSUPPORTED: compiled event contract differs from runtime")
     opening.update(event_request_contract=CONTRACT,
-        event_sources=frozen_sources(opening["context"],bars,interval,requested))
+        event_sources=frozen_sources(opening["context"],bars,interval,requested,closes))
 
 
 def attach_workbench(opening, wire):
     if not wire.get("event_request_contract"):
         return
-    requested=[]
-    for context, interval in zip(wire.get("contexts",[]),wire.get("context_intervals",[]),strict=True):
-        spec=parse_interval_spec(interval)
-        requested.append({**context,"closes":[spec.next_ms(row["time"]*1000)-1 for row in context["bars"]]})
-    attach(opening,wire["identity"],wire["event_request_contract"],wire["bars"],wire["interval"],requested)
+    from .pine_workbench import context_closes_ms, series_closes_ms
+    if len(wire.get("contexts",[]))!=len(wire.get("context_intervals",[])):
+        raise ValueError("PINE_EVENT_SOURCE_INVALID: requested intervals are missing")
+    # Physical sources close where the runtime closes them: a session cut bar at the session close.
+    requested=[{**context,"closes":context_closes_ms(wire,index)} for index,context in enumerate(wire.get("contexts",[]))]
+    chart=wire["context"]
+    attach(opening,wire["identity"],wire["event_request_contract"],wire["bars"],wire["interval"],requested,
+        series_closes_ms(wire,chart["symbol"],chart["timeframe"],wire["interval"],wire["bars"]))
 
 
 __all__ = ["CONTRACT", "build_renko_stream", "renko_descriptor", "frozen_sources", "attach", "attach_workbench"]

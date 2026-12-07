@@ -29,6 +29,27 @@ const WS_RECONNECT_MAX_DELAY = 60_000;
 const WS_MAX_RECONNECT_ATTEMPTS = 20;
 const WS_PING_INTERVAL = 30_000;
 export const WS_KLINE_FRESHNESS_MS = 30_000;
+/**
+ * Freshness for a feed whose live K-lines arrive about once a minute (Alpaca's
+ * IEX minute bars, protocol feature ``ws.kline.minute_cadence``): one bar a
+ * minute is a healthy stream, not a stale one.
+ */
+export const WS_MINUTE_CADENCE_KLINE_FRESHNESS_MS = 150_000;
+
+const KLINE_MINUTE_CADENCE_FEATURE = "ws.kline.minute_cadence";
+
+/** The live-status freshness window for an exchange's declared protocol features. */
+export function klineFreshnessMsFor(protocolFeatures: ReadonlySet<string>): number {
+  return sharedKlineFreshnessMsFor(protocolFeatures) ?? WS_KLINE_FRESHNESS_MS;
+}
+
+/**
+ * The shared market cache's freshness for the exchange's series
+ * (``SharedMarketCache.setStreamFreshness``); null keeps the cache's default.
+ */
+export function sharedKlineFreshnessMsFor(protocolFeatures: ReadonlySet<string>): number | null {
+  return protocolFeatures.has(KLINE_MINUTE_CADENCE_FEATURE) ? WS_MINUTE_CADENCE_KLINE_FRESHNESS_MS : null;
+}
 const WS_INITIAL_FALLBACK_DELAY = 4_000;
 const POLLING_INTERVAL_MS = 1_000;
 // This timer only checks whether an exact-range repair is due. The feed keeps
@@ -196,13 +217,14 @@ export function getKlineStreamIntervalStatus(
   interval: IntervalString,
   nowMs = Date.now(),
   sharedStreamCurrent = false,
+  freshnessMs = WS_KLINE_FRESHNESS_MS,
 ): Extract<KlineWebSocketStatus, "connecting" | "loading" | "live" | "fallback"> {
   if (state.activeIntervals.some((candidate) => (
     intervalsSemanticallyEquivalent(candidate, interval)
   ))) {
     const canonical = canonicalizeIntervalValue(interval) || interval;
     const observedAt = state.lastObservedAt[canonical];
-    return sharedStreamCurrent || (observedAt !== undefined && nowMs - observedAt >= 0 && nowMs - observedAt < WS_KLINE_FRESHNESS_MS)
+    return sharedStreamCurrent || (observedAt !== undefined && nowMs - observedAt >= 0 && nowMs - observedAt < freshnessMs)
       ? "live" : "loading";
   }
   if (state.rejectedIntervals.some((candidate) => (
@@ -238,6 +260,8 @@ export interface UseKlineStreamRuntimeOptions {
   setWsStatus: Dispatch<SetStateAction<KlineWebSocketStatus>>;
   isRightTruncated(interval: IntervalString): boolean;
   hasCurrentSharedStream?(interval: IntervalString): boolean;
+  /** How long an observed K-line keeps the stream live (``klineFreshnessMsFor``). */
+  klineFreshnessMs?: number;
 }
 
 export function useKlineStreamRuntime({
@@ -262,6 +286,7 @@ export function useKlineStreamRuntime({
   setWsStatus,
   hasCurrentSharedStream,
   isRightTruncated,
+  klineFreshnessMs = WS_KLINE_FRESHNESS_MS,
 }: UseKlineStreamRuntimeOptions): void {
   const subscriptionRef = useRef<KlineStreamController | null>(null);
   const trackedIntervalsRef = useRef(trackedIntervals);
@@ -275,6 +300,12 @@ export function useKlineStreamRuntime({
 
   useLayoutEffect(() => {
     const streamSeries = { exchange, marketType, symbol, ...seriesIdentity };
+    const intervalStatus = (
+      state: KlineStreamAcknowledgementState,
+      interval: IntervalString,
+      nowMs = Date.now(),
+      sharedStreamCurrent = false,
+    ) => getKlineStreamIntervalStatus(state, interval, nowMs, sharedStreamCurrent, klineFreshnessMs);
     const startPendingRepairPolling = (recoverConsumer?: () => void) => {
       let inFlight = false;
       // Query-triggered repairs may not emit a stream completion event.
@@ -319,6 +350,10 @@ export function useKlineStreamRuntime({
     let reconnectAttempts = 0;
     let needsReconnectHistory = false;
     let acknowledgementState = createKlineStreamAcknowledgementState();
+    // A newly joined chart can use the owner's still-current observation.
+    // Query it each time; do not manufacture a new per-chart freshness time.
+    const currentStatus = (interval: IntervalString) => intervalStatus(acknowledgementState, interval,
+      Date.now(), hasCurrentSharedStream?.(interval) ?? false);
 
     const stopPing = () => {
       if (pingTimer) {
@@ -368,10 +403,7 @@ export function useKlineStreamRuntime({
 
           const latestTick = result.data[result.data.length - 1];
           if (latestTick) updateLastPrice(latestTick, currentIntv);
-          const acknowledgedStatus = getKlineStreamIntervalStatus(
-            acknowledgementState,
-            currentIntv,
-          );
+          const acknowledgedStatus = currentStatus(currentIntv);
           setTransportStatus((previous) => {
             if (acknowledgedStatus === "live") return "live";
             if (acknowledgedStatus === "fallback") return "fallback";
@@ -395,10 +427,7 @@ export function useKlineStreamRuntime({
         return;
       }
       const currentIntv = intervalRef.current;
-      // A newly joined chart can use the owner's still-current observation.
-      // Query it each time; do not manufacture a new per-chart freshness time.
-      const status = getKlineStreamIntervalStatus(acknowledgementState, currentIntv,
-        Date.now(), hasCurrentSharedStream?.(currentIntv) ?? false);
+      const status = currentStatus(currentIntv);
       if (status === "live") {
         stopPolling();
         setTransportStatus("live");
@@ -435,7 +464,7 @@ export function useKlineStreamRuntime({
       if (!active || !consumerRecovery.required || Date.now() < nextConsumerRecoveryAt) return;
       nextConsumerRecoveryAt = Date.now() + 10_000;
       void consumerRecovery.recover(seriesDataFeed, (candidate) => {
-        const status = getKlineStreamIntervalStatus(acknowledgementState, candidate);
+        const status = intervalStatus(acknowledgementState, candidate);
         // ACK permits a readback. Only observed current data establishes live.
         return !webSocketEnabled || status === "loading" || status === "live";
       }).then((resumed) => {
@@ -445,7 +474,7 @@ export function useKlineStreamRuntime({
             updateLastPrice(result.latest, result.series.interval);
           }
         }
-        setTransportStatus(getKlineStreamIntervalStatus(acknowledgementState, intervalRef.current));
+        setTransportStatus(currentStatus(intervalRef.current));
       });
     };
 
@@ -563,7 +592,7 @@ export function useKlineStreamRuntime({
               if (intervalsSemanticallyEquivalent(msg.interval, intervalRef.current)) {
                 if (
                   msg.status === "live"
-                  && getKlineStreamIntervalStatus(
+                  && intervalStatus(
                     acknowledgementState,
                     intervalRef.current,
                   ) === "live"
@@ -747,10 +776,7 @@ export function useKlineStreamRuntime({
       if (
         active
         && !pollInterval
-        && getKlineStreamIntervalStatus(
-          acknowledgementState,
-          intervalRef.current,
-        ) !== "live"
+        && currentStatus(intervalRef.current) !== "live"
       ) {
         startPolling();
       }
@@ -786,6 +812,7 @@ export function useKlineStreamRuntime({
     historyReady,
     intervalRef,
     isRightTruncated,
+    klineFreshnessMs,
     marketType,
     nativeIntervalValues,
     tradeCandlesAvailable,

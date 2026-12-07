@@ -25,7 +25,11 @@ from candlescope_plugin_sdk.platform_v2 import (
     normalize_json,
 )
 
-from app.plugin_host import EntrypointProcessSpec, EntrypointSupervisor
+from app.plugin_host import (
+    EntrypointProcessSpec,
+    EntrypointSupervisor,
+    PlatformHostRequestError,
+)
 from app.plugin_installer_v2 import PlatformPluginInstaller
 from app.plugin_installer_v2.bundle import (
     VerifiedPlatformBundle,
@@ -101,6 +105,9 @@ CATALOG_SCHEMA_VERSION = "candlescope.plugin-catalog/2"
 UI_SCHEMA_VERSION = "candlescope.plugin-ui/1"
 MANAGEMENT_DETAIL_SCHEMA_VERSION = "candlescope.plugin-management-detail/1"
 TRUST_LEVELS = frozenset({"first-party-pinned", "local-trusted", "untrusted"})
+# How long a change that revokes a plugin's keys (uninstall) waits for its
+# provider streams to close before it goes ahead.
+PROVIDER_REMOVAL_GRACE_SECONDS = 15.0
 SandboxFactory = Callable[
     [ActivationRecord, VerifiedPlatformBundle, str], SandboxPolicy
 ]
@@ -282,9 +289,12 @@ class CorePluginPlatform:
             self.root / "platform-grants-v2.json",
             audit_log=self.audit_log,
             available_restricted_permissions=(
-                ("accounts.read", "trade.simulate")
-                if self.paper_trading_enabled
-                else ()
+                "secrets.use",
+                *(
+                    ("accounts.read", "trade.simulate")
+                    if self.paper_trading_enabled
+                    else ()
+                ),
             ),
         )
         base_python = Path(sys.base_prefix) / (
@@ -378,7 +388,9 @@ class CorePluginPlatform:
             resolve_contribution=self.resolve_contribution,
             deliver=self._deliver_market_batch,
         )
-        self.providers = PluginProviderRuntime(invoke=self._invoke_provider)
+        self.providers = PluginProviderRuntime(
+            invoke=self._invoke_provider, instance=self._provider_activation
+        )
         self.paper = PluginPaperRuntime(
             root=self.root,
             audit_log=self.audit_log,
@@ -1225,6 +1237,17 @@ class CorePluginPlatform:
             locale=locale,
         )
 
+    def _provider_activation(self, contribution: CoreContribution) -> int | None:
+        """The sidecar activation serving a provider, or None while none runs.
+        Generations never repeat for an entrypoint, across restarts too."""
+        try:
+            supervisor = self.manager.supervisor(
+                contribution.plugin_id, contribution.entrypoint_id
+            )
+        except PlatformHostRequestError:
+            return None
+        return supervisor.generation if supervisor.state == "active" else None
+
     async def _invoke_provider(
         self, contribution: CoreContribution, input_value: dict[str, Any]
     ) -> dict[str, Any]:
@@ -1816,6 +1839,26 @@ class CorePluginPlatform:
 
     async def export_live_audit(self) -> dict[str, Any]:
         return await self.live_broker.export_audit()
+
+    async def remove_providers(self, plugin_id: str, *, reason: str) -> bool:
+        """Tear the plugin's providers down now, while its grants still hold:
+        their stream closes may send requests that need its keys. Waits at most
+        ``PROVIDER_REMOVAL_GRACE_SECONDS`` in all, a wait for another reconcile
+        included; the teardown then goes on without holding up the change.
+        Reconciling the plugin afterwards registers the providers again if it
+        is still active. Returns whether this call retired any providers."""
+        retired = False
+
+        async def remove() -> None:
+            nonlocal retired
+            async with self._reconcile_lock:
+                # clear_plugin retires them before it first waits.
+                retired = self.providers.has_providers(plugin_id)
+                await self.providers.clear_plugin(plugin_id, reason=reason)
+
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(remove(), timeout=PROVIDER_REMOVAL_GRACE_SECONDS)
+        return retired
 
     async def reconcile_plugin(self, plugin_id: str) -> None:
         async with self._reconcile_lock:

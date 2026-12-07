@@ -40,6 +40,8 @@ export function buildPluginRegistries(
       item.available
       && item.kind !== "symbol-provider/1"
       && item.kind !== "market-data-provider/1"
+      && item.kind !== "symbol-provider/2"
+      && item.kind !== "market-data-provider/2"
       && item.kind !== "account-provider/1"
       && item.kind !== "order-executor/1"
     ));

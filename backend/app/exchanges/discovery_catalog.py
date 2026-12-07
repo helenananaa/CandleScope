@@ -20,6 +20,10 @@ async def refresh_discovery_catalogs() -> None:
     for adapter in adapters:
         if callable(getattr(adapter, "search_symbols", None)):
             continue
+        ready = getattr(adapter, "discovery_ready", None)
+        if callable(ready) and not ready():
+            # A catalog that needs the user's key would only fail and log.
+            continue
         # Eager catalogs keep their own TTL timers.  Lazy ones are only visited
         # here, and each CCXT catalog load costs seconds of event-loop CPU, so
         # re-download them on the much longer discovery interval.

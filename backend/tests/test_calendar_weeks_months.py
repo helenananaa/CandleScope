@@ -218,7 +218,7 @@ def test_native_pine_takes_the_weeks_and_months_of_the_dataset_range(tmp_path: P
                       "start_time_ms": start_ms, "end_time_ms": end_ms, "interval": interval,
                       "exchange": "local", "market_type": "spot"}
             snapshot = runtime.preview_snapshot(**range_)
-            bars, _ = runtime.native._freeze_with_quality({
+            bars, _, _ = runtime.native._freeze_with_quality({
                 **range_, "snapshot_hash": snapshot["snapshot_hash"],
                 "context": {"symbol": manifest["symbol"], "timeframe": timeframe(interval)}})
             days = [_day(bar["time"] * 1000) for bar in bars]

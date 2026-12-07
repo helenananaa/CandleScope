@@ -9,7 +9,7 @@ from .errors import BacktestError
 from .pine_ticker import pine_ticker_symbol
 
 
-def freeze_execution(native, payload, bars, *, allow_bar_callbacks=False):
+def freeze_execution(native, payload, bars, *, allow_bar_callbacks=False, closes=None):
     mode = payload.get("execution_fidelity", "BAR_APPROX")
     data = payload.get("execution_data")
     if mode == "BAR_APPROX":
@@ -31,7 +31,7 @@ def freeze_execution(native, payload, bars, *, allow_bar_callbacks=False):
             raise BacktestError("DATA_SNAPSHOT_MISMATCH", "execution symbol differs from chart")
         check_execution_market(data, payload)
         events = tuple(MarketEvent(sequence=i+1, event_time_ms=item["time_ms"], role=item["role"], payload=item["payload"]) for i,item in enumerate(data["events"]))
-    validate_execution(events, bars, payload["interval"], mode)
+    validate_execution(events, bars, payload["interval"], mode, closes=closes)
     return [{"sequence": e.sequence, "event_time_ms": e.event_time_ms, "role": e.role, "payload": dict(e.payload)} for e in events]
 
 
@@ -53,11 +53,14 @@ def check_execution_market(data, payload):
                             f"the execution data is for {exchange or run_exchange} {market or run_market}, not this chart's market")
 
 
-def validate_execution(events, bars, interval, mode):
+def validate_execution(events, bars, interval, mode, *, closes=None):
+    """``closes`` are the bars' frozen closes; without them each bar closes on the grid."""
     trades = tuple(e for e in events if e.role == "TRADES")
     assert_trade_stream(trades)
     step = parse_interval_spec(interval)
-    begin, end = bars[0]["time"] * 1000, step.next_ms(bars[-1]["time"] * 1000)
+    ends = ([step.next_ms(bar["time"] * 1000) for bar in bars] if closes is None
+            else [closed + 1 for closed in closes])
+    begin, end = bars[0]["time"] * 1000, ends[-1]
     previous_time = begin
     previous_id = None
     book_seen = False
@@ -102,10 +105,12 @@ def validate_execution(events, bars, interval, mode):
         assert_book_chain(tuple(events))
     # Chart history must be derived from this exact print tape, never unrelated OHLCV.
     cursor = 0
-    for bar in bars:
+    for bar, boundary in zip(bars, ends, strict=True):
         selected = []
-        boundary = step.next_ms(bar["time"] * 1000)
         while cursor < len(trades) and trades[cursor].event_time_ms < boundary:
+            if trades[cursor].event_time_ms < bar["time"] * 1000:
+                # After a session close and before the next open, e.g. a 16:05 print on XNYS.
+                raise BacktestError("DATA_GAP_REJECTED", "a print falls between chart bars")
             selected.append(trades[cursor])
             cursor += 1
         if not selected:
@@ -117,7 +122,7 @@ def validate_execution(events, bars, interval, mode):
 
 
 def run_print_clock(kernel, wire, strategy, cancelled, *, state=None, target=None):
-    interval = parse_interval_spec(wire["interval"])
+    from .pine_workbench import chart_close_ms
     from .pine_print_account import events as physical_events, apply_account, observe_market, record_decision, AUXILIARY
     events = physical_events(wire)
     kernel.source_kind = assert_trade_stream(tuple(e for e in events if e.role == "TRADES"))
@@ -125,11 +130,11 @@ def run_print_clock(kernel, wire, strategy, cancelled, *, state=None, target=Non
     target=len(wire["bars"]) if target is None else target
     bar_cursor,last_sequence=state.get("bar_cursor",0),state.get("last_sequence",0)
     event_cursor=state.get("event_cursor",0)
-    end=interval.next_ms(wire["bars"][target-1]["time"]*1000)
+    end=chart_close_ms(wire, target-1)+1
     def decide():
         nonlocal bar_cursor
         bar = wire["bars"][bar_cursor]
-        time_ms = interval.next_ms(bar["time"] * 1000) - 1
+        time_ms = chart_close_ms(wire, bar_cursor)
         decision_event = MarketEvent(last_sequence, time_ms, "TRADES", {"price": str(bar["close"]), "qty": "0"})
         kernel._last_event = decision_event
         observe_market(kernel, decision_event)
@@ -151,7 +156,7 @@ def run_print_clock(kernel, wire, strategy, cancelled, *, state=None, target=Non
             break
         if cancelled.is_set():
             raise BacktestError("NATIVE_CANCELLED", "execution cancelled")
-        while bar_cursor < len(wire["bars"]) and interval.next_ms(wire["bars"][bar_cursor]["time"] * 1000) <= event.event_time_ms:
+        while bar_cursor < len(wire["bars"]) and chart_close_ms(wire, bar_cursor) < event.event_time_ms:
             decide()
         kernel._last_event = event
         if event.role in AUXILIARY:

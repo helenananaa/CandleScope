@@ -89,7 +89,9 @@ def main():
         # ADR-BACKTEST-015 O1 (B-157a): extended Pine FOLLOW rebuilds equal full runs.
         "test_native_follow_sessions.py",
         # B-333b: a Pine forward run restarted mid-way equals the fixed Host run.
-        "test_continuous_pine_engine.py")]
+        "test_continuous_pine_engine.py",
+        # ADR-DATA-002 §7.6: a bar a stock session cuts short executes at the session close.
+        "test_pine_session_close_clock.py")]
     # Confirm every required file exists: a renamed gate must never silently disappear.
     for case in cases:
         if not case.is_file():
