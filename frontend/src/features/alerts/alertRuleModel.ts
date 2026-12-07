@@ -353,8 +353,21 @@ export function alertTargetSeriesIdentity(target: Partial<AlertTarget>): KlineSe
 
 /** The symbol a target watches, with its series when that is not the exchange's own. */
 export function alertTargetLabel(target: Partial<AlertTarget>, fallback = "--"): string {
-  const series = alertSeriesIdentityNote(target.exchange, alertTargetSeriesIdentity(target));
+  const series = target.unreadableIdentity !== undefined
+    ? "?"
+    : alertSeriesIdentityNote(target.exchange, alertTargetSeriesIdentity(target));
   return `${target.symbol || fallback}${series ? ` · ${series}` : ""}`;
+}
+
+/**
+ * A target as it is saved again. An identity this client cannot read goes
+ * back as received, so the server refuses it instead of the rule quietly
+ * moving to the exchange's own series.
+ */
+export function alertTargetForSave({ unreadableIdentity, ...target }: AlertTarget): AlertTarget {
+  return unreadableIdentity === undefined
+    ? target
+    : { ...target, identity: unreadableIdentity as NonNullable<AlertTarget["identity"]> };
 }
 
 export function buildAlertPayloadFromDraft({

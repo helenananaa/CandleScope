@@ -32,6 +32,7 @@ import {
   ALERT_RIGHT_TYPE_OPTIONS,
   alertPriceSourceOptions,
   alertSeriesIdentityNote,
+  alertTargetForSave,
   alertTargetLabel,
   alertTargetSeriesIdentity,
   buildAlertPayloadFromDraft,
@@ -976,7 +977,8 @@ export default function AlertsPanel({
 
     for (const rule of rules) {
       const target = rule.target;
-      if (!target?.symbol) continue;
+      // A series this client cannot read is not offered as some other product.
+      if (!target?.symbol || target.unreadableIdentity !== undefined) continue;
       const product = {
         symbol: target.symbol,
         marketType: target.marketType || "spot",
@@ -1218,7 +1220,14 @@ export default function AlertsPanel({
         interval: effectiveInterval,
       });
       if (editingRuleId) {
-        await updateAlertRule(editingRuleId, payload);
+        const saved = rules.find((rule) => rule.id === editingRuleId)?.target;
+        // Saving the same symbol again must not drop a saved series this client cannot read.
+        const keepsUnreadable = saved?.unreadableIdentity !== undefined && !payload.target.identity
+          && saved.exchange === payload.target.exchange && saved.marketType === payload.target.marketType
+          && saved.symbol === payload.target.symbol;
+        await updateAlertRule(editingRuleId, keepsUnreadable
+          ? { ...payload, target: alertTargetForSave({ ...payload.target, unreadableIdentity: saved.unreadableIdentity }) }
+          : payload);
       } else {
         await createAlertRule(payload);
       }
@@ -1241,6 +1250,7 @@ export default function AlertsPanel({
     effectiveInterval,
     loadAlerts,
     normalizedExchange,
+    rules,
     selectedProduct,
   ]);
 
@@ -1326,6 +1336,7 @@ export default function AlertsPanel({
       void lastTriggeredAt;
       await createAlertRule({
         ...payload,
+        target: alertTargetForSave(payload.target),
         name: t("alert.copyName", { name: rule.name || t("alert.fallbackName") }),
         enabled: false,
       });

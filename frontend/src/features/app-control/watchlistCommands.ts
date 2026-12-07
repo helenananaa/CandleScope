@@ -1,7 +1,7 @@
 import type { WatchlistRuntime } from "../watchlist/useWatchlistRuntime.js";
-import { createWatchlistId, WATCHLIST_COLORS, MIN_WATCHLIST_WIDTH, MAX_WATCHLIST_WIDTH } from "../watchlist/watchlistStore.js";
+import { createWatchlistId, parseWatchlistSeriesIdentity, WATCHLIST_COLORS, MIN_WATCHLIST_WIDTH, MAX_WATCHLIST_WIDTH } from "../watchlist/watchlistStore.js";
 import { command, type ControlCommandGroup } from "./commandRegistry.js";
-import { array, bool, choice, empty, number, object, optional, schema, text } from "./commandSchema.js";
+import { array, bool, choice, empty, number, object, optional, record, schema, text } from "./commandSchema.js";
 import { parseSymbolKey, symbolKey } from "../../utils/symbolKey.js";
 import { sortWatchlists } from "../watchlist/watchlistSort.js";
 import { publishControlFile, readControlFile } from "./controlFiles.js";
@@ -9,6 +9,17 @@ export const canonicalWatchlistSymbol = schema<string>({ type: "string", maxLeng
   const key = text(128).parse(value); const parsed = parseSymbolKey(key);
   if (!/^[a-z0-9_-]{1,64}$/.test(parsed.exchange) || !/^[a-z0-9_-]{1,32}$/.test(parsed.marketType) || !/^[A-Z0-9][A-Z0-9_./-]{0,95}$/.test(parsed.symbol) || symbolKey(parsed.symbol, parsed.marketType, parsed.exchange) !== key) throw new Error("SYMBOL_KEY_INVALID"); return key;
 });
+
+/** The saved series of the document's symbols; one that is not a series identity refuses the document. */
+function importedSeriesIdentities(identities: Record<string, unknown> | undefined, symbols: ReadonlySet<string>) {
+  const parsed: Record<string, NonNullable<ReturnType<typeof parseWatchlistSeriesIdentity>>> = {};
+  for (const [key, value] of Object.entries(identities ?? {})) {
+    const identity = symbols.has(key) ? parseWatchlistSeriesIdentity(key, value) : null;
+    if (!identity) throw new Error("WATCHLIST_DOCUMENT_INVALID");
+    parsed[key] = identity;
+  }
+  return parsed;
+}
 
 export function watchlistCommands(runtime: WatchlistRuntime): ControlCommandGroup {
   const { view, actions: a } = runtime;
@@ -42,11 +53,17 @@ export function watchlistCommands(runtime: WatchlistRuntime): ControlCommandGrou
       command("refresh", "Refresh subscriptions from the server.", empty, () => a.refreshSubscriptions()),
       command("prices", "Read a bounded current quote snapshot for a watchlist.", object({ listId: id, limit: number(1, 500, true) }), ({ listId, limit }) => requireList(listId).symbols.slice(0, limit).map((key) => ({ symbolKey: key, tick: view.priceStore.getSymbolSnapshot(key) ?? null })), { readOnly: true }),
       command("sort", "Sort lists using one quote snapshot and the UI's stable missing-quote/tier policy.", object({ column: choice(["symbol", "price", "change", "changePct"]), direction: choice(["asc", "desc"]) }), ({ column, direction }) => a.setWatchlists((lists) => sortWatchlists(lists, column, direction, view.priceStore.getSnapshot(), view.subscriptionTiers))),
-      command("export", "Export watchlists and layout to a bounded JSON fileRef.", empty, () => publishControlFile(new Blob([JSON.stringify({ schema: "candlescope.watchlists/1", watchlists: view.watchlists, layout: view.layout })], { type: "application/json" }), "watchlists.json")),
+      command("export", "Export watchlists, the series each symbol was saved with, and layout to a bounded JSON fileRef.", empty, () => {
+        const symbols = new Set(view.watchlists.flatMap((list) => list.symbols));
+        const seriesIdentities = Object.fromEntries(Object.entries(view.seriesIdentities).filter(([key]) => symbols.has(key)));
+        return publishControlFile(new Blob([JSON.stringify({ schema: "candlescope.watchlists/1", watchlists: view.watchlists, seriesIdentities, layout: view.layout })], { type: "application/json" }), "watchlists.json");
+      }),
       command("import", "Validate a staged JSON watchlist document and replace the lists with explicit confirmation.", object({ fileRef: text(96), confirmed: choice([true]) }), async ({ fileRef }) => {
-        const input = object({ schema: choice(["candlescope.watchlists/1"]), watchlists: array(object({ id, name: text(128), color: text(64), symbols: array(symbol, 1024) }), 256), layout: optional(object({ width: optional(number(MIN_WATCHLIST_WIDTH, MAX_WATCHLIST_WIDTH)), sidebarCollapsed: optional(bool), collapsedLists: optional(array(id, 256)) })) }).parse(JSON.parse(await (await readControlFile(fileRef)).text()));
+        const input = object({ schema: choice(["candlescope.watchlists/1"]), watchlists: array(object({ id, name: text(128), color: text(64), symbols: array(symbol, 1024) }), 256), seriesIdentities: optional(record), layout: optional(object({ width: optional(number(MIN_WATCHLIST_WIDTH, MAX_WATCHLIST_WIDTH)), sidebarCollapsed: optional(bool), collapsedLists: optional(array(id, 256)) })) }).parse(JSON.parse(await (await readControlFile(fileRef)).text()));
         if (!input.watchlists.length || new Set(input.watchlists.map((row) => row.id)).size !== input.watchlists.length || input.watchlists.some((row) => new Set(row.symbols).size !== row.symbols.length)) throw new Error("WATCHLIST_DOCUMENT_INVALID");
-        a.setWatchlists(input.watchlists); if (input.layout?.width !== undefined) a.setWidth(input.layout.width); if (input.layout?.sidebarCollapsed !== undefined) a.setSidebarCollapsed(input.layout.sidebarCollapsed); if (input.layout?.collapsedLists) a.setCollapsedLists(input.layout.collapsedLists);
+        // Documents exported before series identities have none: their symbols keep what is saved here.
+        const seriesIdentities = importedSeriesIdentities(input.seriesIdentities, new Set(input.watchlists.flatMap((row) => row.symbols)));
+        a.setWatchlists(input.watchlists); a.rememberSeriesIdentities(seriesIdentities); if (input.layout?.width !== undefined) a.setWidth(input.layout.width); if (input.layout?.sidebarCollapsed !== undefined) a.setSidebarCollapsed(input.layout.sidebarCollapsed); if (input.layout?.collapsedLists) a.setCollapsedLists(input.layout.collapsedLists);
       }),
     ] };
 }

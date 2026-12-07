@@ -5,8 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import AlertsPanel from "../../../components/alerts/AlertsPanel.js";
 import { t } from "../../../i18n/index.js";
-import { AlertPayloadError, parseAlertNotificationMessage, parseAlertRule } from "../alertTypes.js";
-import { alertTargetLabel, buildAlertPayloadFromDraft, createDefaultAlertDraft } from "../alertRuleModel.js";
+import { parseAlertNotificationMessage, parseAlertRule, parseAlertRules } from "../alertTypes.js";
+import { alertTargetForSave, alertTargetLabel, buildAlertPayloadFromDraft, createDefaultAlertDraft } from "../alertRuleModel.js";
 
 // Gate's BTC-settled perpetual: its 5m candles exist only as contract counts.
 const GATE_INVERSE = { volumeSemantics: "contract_count" } as const;
@@ -16,9 +16,9 @@ const GATE_INVERSE_WIRE = {
 };
 const gateProduct = { symbol: "BTC_USD", marketType: "swap.inverse", exchange: "gate" };
 
-function storedRule(target: Record<string, unknown>) {
+function storedRule(target: Record<string, unknown>, id = "alert-1") {
   return {
-    schemaVersion: 1, id: "alert-1", name: "Gate", description: "", enabled: true, target,
+    schemaVersion: 1, id, name: "Gate", description: "", enabled: true, target,
     triggerOn: "bar_close", expression: { left: "close", comparator: ">", right: { type: "number", value: 1 } },
     actions: [{ type: "in_app", enabled: true, config: {} }], cooldownMs: 0, expiresAt: null, maxTriggers: 1,
     afterTrigger: "auto_disable", tags: [], triggerCount: 0, lastTriggeredAt: null, createdAt: 1, updatedAt: 1,
@@ -47,7 +47,7 @@ test("the chart's series goes only with the chart's own symbol", () => {
   assert.equal("identity" in otherProduct.target, false);
 });
 
-test("a stored target keeps its series; one the client cannot read is refused, not shown as the default", () => {
+test("a stored target keeps its series; an older rule has none", () => {
   const rule = parseAlertRule(storedRule({ ...gateProduct, interval: "5m", identity: GATE_INVERSE_WIRE }));
   assert.deepEqual(rule.target.identity, GATE_INVERSE_WIRE);
   assert.equal(alertTargetLabel(rule.target), `BTC_USD · ${t("account.contracts")}`);
@@ -55,11 +55,22 @@ test("a stored target keeps its series; one the client cannot read is refused, n
   const legacy = parseAlertRule(storedRule({ ...gateProduct, interval: "1h" }));
   assert.equal("identity" in legacy.target, false);
   assert.equal(alertTargetLabel(legacy.target), "BTC_USD");
+});
 
-  assert.throws(() => parseAlertRule(storedRule({ ...gateProduct, interval: "5m", identity: { volume: "contracts" } })),
-    (error: unknown) => error instanceof AlertPayloadError && error.path === "rule.target.identity");
-  assert.throws(() => parseAlertRule(storedRule({ ...gateProduct, interval: "5m", identity: "contract_count" })),
-    AlertPayloadError);
+test("a series the client cannot read keeps the other rules listed and is never saved as the default", () => {
+  const raw = { volume: "contracts" };
+  const [bad, good] = parseAlertRules([
+    storedRule({ ...gateProduct, interval: "5m", identity: raw }, "alert-bad"),
+    storedRule({ ...gateProduct, interval: "5m", identity: GATE_INVERSE_WIRE }, "alert-good"),
+  ]);
+
+  assert.deepEqual(bad?.target.unreadableIdentity, raw);
+  assert.equal(bad?.target.identity, undefined);
+  assert.equal(alertTargetLabel(bad?.target ?? {}), "BTC_USD · ?");
+  assert.deepEqual(good?.target.identity, GATE_INVERSE_WIRE);
+  // Saved again (duplicate, edit), it goes back as received for the server to refuse.
+  assert.deepEqual(alertTargetForSave(bad?.target ?? { ...gateProduct, interval: "5m" }),
+    { ...gateProduct, interval: "5m", identity: raw });
 });
 
 test("a notification names the series it fired on", () => {

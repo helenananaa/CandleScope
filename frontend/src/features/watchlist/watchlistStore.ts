@@ -125,18 +125,18 @@ const IDENTITY_FIELDS = [
   "providerId", "venue", "assetClass", "seriesVariant", "priceAdjustment", "sessionVariant", "volumeSemantics",
 ] as const;
 
-/** A stored record; a field it lacks takes its default, a field that is not a string voids it. */
-function storedSeriesIdentity(key: string, value: unknown): ResolvedKlineSeriesIdentity | null {
+/**
+ * Read one saved series record. A field it lacks takes its default; anything
+ * that is not a record of string fields is not an identity (null).
+ */
+export function parseWatchlistSeriesIdentity(key: string, value: unknown): ResolvedKlineSeriesIdentity | null {
   if (!isRecord(value)) return null;
   const input: KlineSeriesIdentityInput = {};
-  for (const field of IDENTITY_FIELDS) {
-    const item = value[field];
-    if (item === undefined) continue;
-    if (typeof item !== "string") return null;
-    input[field] = item;
+  for (const [field, item] of Object.entries(value)) {
+    if (!(IDENTITY_FIELDS as readonly string[]).includes(field) || typeof item !== "string") return null;
+    input[field as typeof IDENTITY_FIELDS[number]] = item;
   }
-  const { exchange } = parseSymbolKey(key);
-  return isLegacyKlineSeriesIdentity(exchange, input) ? null : resolveKlineSeriesIdentity(exchange, input);
+  return resolveKlineSeriesIdentity(parseSymbolKey(key).exchange, input);
 }
 
 export function loadWatchlistSeriesIdentities(): WatchlistSeriesIdentities {
@@ -146,8 +146,10 @@ export function loadWatchlistSeriesIdentities(): WatchlistSeriesIdentities {
     if (!isRecord(parsed)) return EMPTY_SERIES_IDENTITIES;
     const identities: Record<string, ResolvedKlineSeriesIdentity> = {};
     for (const [key, value] of Object.entries(parsed)) {
-      const identity = storedSeriesIdentity(key, value);
-      if (identity) identities[normalizeWatchlistSymbol(key)] = identity;
+      const identity = parseWatchlistSeriesIdentity(key, value);
+      if (identity && !isLegacyKlineSeriesIdentity(parseSymbolKey(key).exchange, identity)) {
+        identities[normalizeWatchlistSymbol(key)] = identity;
+      }
     }
     return identities;
   } catch {
@@ -265,6 +267,18 @@ export function useWatchlistStore() {
     }));
   }, [setWatchlists]);
 
+  /** Record several saved series at once (an imported watchlist document). */
+  const rememberSeriesIdentities = useCallback((identities: Readonly<Record<string, KlineSeriesIdentityInput>>) => {
+    setSeriesIdentitiesState((prev) => {
+      const next = Object.entries(identities).reduce(
+        (current, [key, identity]) => rememberWatchlistSeriesIdentity(current, key, identity),
+        prev,
+      );
+      if (next !== prev) saveWatchlistSeriesIdentities(next);
+      return next;
+    });
+  }, []);
+
   const setWidth = useCallback((nextOrUpdater: SetStateAction<number>) => {
     setWidthState((prev) => {
       const rawNext = typeof nextOrUpdater === "function" ? nextOrUpdater(prev) : nextOrUpdater;
@@ -299,11 +313,13 @@ export function useWatchlistStore() {
   const actions = useMemo(() => ({
     setWatchlists,
     addToWatchlist,
+    rememberSeriesIdentities,
     setWidth,
     setSidebarCollapsed,
     setCollapsedLists,
   }), [
     addToWatchlist,
+    rememberSeriesIdentities,
     setCollapsedLists,
     setSidebarCollapsed,
     setWatchlists,

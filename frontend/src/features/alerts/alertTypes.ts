@@ -72,6 +72,12 @@ export interface AlertTarget {
   interval: string;
   /** The series beyond the route (ADR-DATA-002), snake case; absent for the exchange's own series. */
   identity?: KlineSeriesIdentityWire;
+  /**
+   * A saved identity this client cannot read (a hand-edited alerts.json), as
+   * received. The rule stays listed so it can be deleted; it is never shown
+   * or saved again as the exchange's own series.
+   */
+  unreadableIdentity?: unknown;
 }
 
 export interface AlertAction {
@@ -383,15 +389,14 @@ function parseStringArray(value: unknown, path: string): string[] {
   return value.map((item, index) => expectString(item, `${path}[${index}]`));
 }
 
-/** A target's series; a value that is not one is refused rather than read as the exchange's own. */
+/** A target's series; a value that is not one is kept apart, never read as the exchange's own. */
 function parseTargetIdentity(
   record: Record<string, unknown>,
   exchange: unknown,
-  path: string,
-): { identity?: KlineSeriesIdentityWire } {
+): Pick<AlertTarget, "identity" | "unreadableIdentity"> {
   if (record.identity === undefined || record.identity === null) return {};
   const identity = klineSeriesIdentityFromWire(exchange, record.identity);
-  if (!identity) throw new AlertPayloadError(`${path}.identity`, "expected a series identity");
+  if (!identity) return { unreadableIdentity: record.identity };
   const wire = klineSeriesIdentityQuery(exchange, identity);
   return Object.keys(wire).length ? { identity: wire } : {};
 }
@@ -404,7 +409,7 @@ function parseTarget(value: unknown, path: string): AlertTarget {
     marketType: expectString(record.marketType, `${path}.marketType`),
     symbol: expectString(record.symbol, `${path}.symbol`),
     interval: expectString(record.interval, `${path}.interval`),
-    ...parseTargetIdentity(record, exchange, path),
+    ...parseTargetIdentity(record, exchange),
   };
 }
 
@@ -414,7 +419,7 @@ function parsePartialTarget(value: unknown, path: string): Partial<AlertTarget> 
   for (const key of ["exchange", "marketType", "symbol", "interval"] as const) {
     if (record[key] !== undefined) target[key] = expectString(record[key], `${path}.${key}`);
   }
-  return { ...target, ...parseTargetIdentity(record, target.exchange || "binance", path) };
+  return { ...target, ...parseTargetIdentity(record, target.exchange || "binance") };
 }
 
 function parseAction(value: unknown, path: string): AlertAction {
