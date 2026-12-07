@@ -40,7 +40,7 @@
 | `plugin_market_v2` | 2,247 | 行情读取、图表层、图表上下文 | **产品里够不着**：`main.py:767` 把 `DataManagerConsumerPort` 绑给 Platform v2，统一生命周期不 import 它 |
 | `plugin_provider_v2` | 1,663 | `symbol-provider`/`market-data-provider` 桥 | **产品里够不着**（D6a、D6b 只有测试能跑到） |
 | `plugin_paper_v2` | 1,857 | Paper 交易桥（Phase 11A） | 默认关，且只服务 v2 包 |
-| `plugin_live_v2` | 13,796 | 实盘 Broker 基础（Phase 11B WP-A～F） | 默认关，且只服务 v2 包；`app/` 里没有别处 import |
+| `plugin_live_v2` | 13,796 | 实盘 Broker 基础（Phase 11B WP-A～F） | 默认关。显式开启后，`CorePluginPlatform.start()` 会自己启动 Broker（宿主状态、审计导出），和有没有 v2 插件无关；插件接入部分只服务 v2 包。`app/` 里没有别处 import |
 | `plugin_runtime_registry_v3` | 4,044 | 运行时制品供应 | 默认关（`RUNTIME_REGISTRY_ENABLED`） |
 | `plugin_github_import_v3` | 3,285 | GitHub 评估和脚手架 | 只有 CLI 和测试用 |
 | `plugin_runtime` | 4,570 | v1 脚本运行时：schema-1 包、`runtime-registry.json`、安装器、监督 | 运行时不再执行；产品只用 `errors.py` 和一个路径函数，**桌面构建**还用它的包构建和 wheel 检查（§1.4） |
@@ -109,11 +109,11 @@ Pine 的统一入口也一样清空（`packages/candlescope-plugin-pine-compat/s
 
 | 步 | 内容 | 退出条件 |
 | --- | --- | --- |
-| P1 删除旧代码 | 先换掉依赖再删 §1.4 的代码和对应测试：桌面构建用到的 wheel 检查和 release lock 校验移到中立的构建 helper，两个包的 `build_bundle.py` 不再 import `plugin_runtime`；`--qualification` 的旧安装探针一起退役或改用统一执行器；`test_pyne_removal.py` 的旧运行时自启动用例改成：当前应用用一个登记了已退役 Pyne 运行时的配置启动，确认它不会被启动（`AGENTS.md` 要求的回归）；`PluginHostError`、`PluginRequestError` 移到 `plugin_host/errors.py`；路由文件目录改用普通路径函数；`legacy`/`shadow` 路由在加载时就拒绝，并提示更新路由文件；`pine-plugin-release.yml` 和 phase0 脚本去掉对 bootstrap 的引用（先确认该 workflow 发布的是不是 schema-1 包，是就一起退役） | 产品行为不变：启动、Pine/Python 指标和策略、可信扩展列表、旧包"需更新"提示照旧；**普通桌面打包**（不带 `--qualification`）能产出统一 Pine 和 Python 归档；两个桌面 workflow 里的 `test_pyne_removal.py` 通过；新增 import 边界测试，禁止 `app/`、构建脚本和包脚本再 import 已删模块 |
-| P2 #152 | `ScriptRuntimeHost` 保留 `bars_base`/`output_base`，按激活身份和 output stream 失效；Pine 入口接受增量 | 长历史 `plot(close)` 的 forming 更新只发变化区间；切激活、修正、恢复仍发快照；与全量结果逐点一致 |
-| P3 统一能力授权 + provider | 统一清单 `hostApiVersion: 2` 加 `contributions`；Grant Store 绑定 `ActivationIdentity`；sidecar 执行器拿到能力句柄；`plugin_provider_v2`、网关凭据注入接到统一执行器；mock-fx-provider 改成统一包 | 产品里能安装并运行一个统一 provider 包，序列身份、凭据、额度和 D6a/D6b 测试一致；停用、升级时撤销句柄 |
-| P4 退役 Platform v2 生命周期 | `plugin_core_v2` 不再构建 v2 安装器、注册表和监督；删 `allow_legacy_execution` 分支和只服务 v2 包的代码（按 Q1、Q2 的决定）；旧 v2 记录按 Q4 处理。**同一个 PR 里**改插件中心前端：`usePluginPlatformRuntime.ts:225`–`:229`、`:265`–`:276` 同时取 `/catalog` 和 `/ui/snapshot`，任一失败就清空目录，所以下线或改动这两个路由前要先改调用方。市场迁移回滚现在靠 v2 安装器核对前任的激活、授权摘要和归档（`plugin_marketplace_v2/service.py:905`–`:946`），换成一个只读的前任校验器 | 只有一个 owner 写"当前启用版本"；设置 → 插件能正常打开、不报加载错误；去掉 v2 执行生命周期后，`test_platform_marketplace_migration.py` 的回滚用例仍通过 |
-| P5 包结构 | 按 Q3 整理成一个父包，机械移动（同 #784 的做法：逐行核对、懒加载相对 import 守卫） | 只改位置；import 边界和架构测试通过 |
+| P1 删除旧代码 | 先换掉依赖再删 §1.4 的代码和对应测试：桌面构建用到的 wheel 检查和 release lock 校验移到中立的构建 helper，两个包的 `build_bundle.py` 不再 import `plugin_runtime`；`--qualification` 的旧安装探针一起退役或改用统一执行器；`test_pyne_removal.py` 的旧运行时自启动用例改成：当前应用用一个登记了已退役 Pyne 运行时的配置启动，确认它不会被启动（`AGENTS.md` 要求的回归）；`PluginHostError`、`PluginRequestError` 移到 `plugin_host/errors.py`；路由文件目录改用普通路径函数；`legacy`/`shadow` 路由在加载时就拒绝，并提示更新路由文件；`pine-plugin-release.yml` 和 phase0 脚本去掉对 bootstrap 的引用（先确认该 workflow 发布的是不是 schema-1 包，是就一起退役） | 产品行为不变：启动、Pine/Python 指标和策略、可信扩展列表、旧包"需更新"提示照旧；**普通桌面打包**（不带 `--qualification`）能产出统一 Pine 和 Python 归档；`pine-host-contracts.yml` 在四个平台上的 `qualify_host_contracts.py` 改为消费统一归档后仍通过（它现在用 `--qualification` 导出 wheel 并读旧 `manifest.json`）；两个桌面 workflow 里的 `test_pyne_removal.py` 通过；新增 import 边界测试，禁止 `app/`、构建脚本和包脚本再 import 已删模块 |
+| P2 #152 | `ScriptRuntimeHost` 保留 `bars_base`/`output_base`，按激活身份和 output stream 失效；Pine 入口接受增量。Pine 对匹配的 `output_base` 会返回 `ok=True`、只有 `output_patch` 没有 `output`，而 `serialize_plugin_runtime_result()` 把缺 `output` 当成 `RUNTIME_EXECUTION_FAILED`：宿主要先把补丁应用到缓存的同一输出上再交给序列化；缓存的基础不在时改要快照 | 长历史 `plot(close)` 的 forming 更新只发变化区间，用真实 WebSocket 验证第二次 forming 更新的响应；切激活、修正、恢复仍发快照；与全量结果逐点一致 |
+| P3 统一能力授权 + provider | 统一清单 `hostApiVersion: 2` 加 `contributions`，**同时继续接受 1**（SDK `unified/manifest.py:218` 现在只接受恰好等于 `MAX_API_VERSION` 的值，随包的 Pine/Python 归档和已签名的统一包都是 1）；Grant Store 绑定 `ActivationIdentity`；sidecar 执行器拿到能力句柄；`plugin_provider_v2`、网关凭据注入接到统一执行器；mock-fx-provider 改成统一包 | 产品里能安装并运行一个统一 provider 包，序列身份、凭据、额度和 D6a/D6b 测试一致；停用、升级时撤销句柄；升级后原有的 v1 包（含随包 Pine/Python）照常加载 |
+| P4 退役 Platform v2 生命周期 | `plugin_core_v2` 不再构建 v2 安装器、注册表和监督；删 `allow_legacy_execution` 分支和只服务 v2 包的代码（按 Q1、Q2 的决定）；旧 v2 记录按 Q4 处理。**同一个 PR 里**改插件中心前端：`usePluginPlatformRuntime.ts:225`–`:229`、`:265`–`:276` 同时取 `/catalog` 和 `/ui/snapshot`，任一失败就清空目录，所以下线或改动这两个路由前要先改调用方。市场迁移回滚现在靠 v2 安装器核对前任的激活、授权摘要和归档（`plugin_marketplace_v2/service.py:905`–`:946`），换成一个只读的前任读取器。它同时服务**首次迁移**：`prepare()` 经 `_legacy_review()` 读前任的激活和发布者授权，确认时 `export_marketplace_data()` 复制设置和私有文件，这些也不能再依赖 v2 安装器。`windows-unified-plugin.yml:115`–`:128` 用打包后端跑 `seed_marketplace.py`，它构造 `CorePluginPlatform` 并用 `platform.installer.install()` 造前任：改成用固定版本的前任构建造种子，或使用它留下的夹具，历史 QA 证据不动 | 只有一个 owner 写"当前启用版本"；设置 → 插件能正常打开、不报加载错误；去掉 v2 执行生命周期后，从一个已有 v2 安装的配置端到端迁移（设置和私有文件带过去），再回滚，`test_platform_marketplace_migration.py` 和 Windows 安装版验收都通过 |
+| P5 包结构 | 按 Q3 整理成一个父包，机械移动（同 #784 的做法：逐行核对、懒加载相对 import 守卫）；同一个 PR 里更新 workflow 的路径过滤（`unified-plugin-contract.yml`、`windows-unified-plugin.yml` 等现在匹配 `backend/app/plugin_lifecycle/**` 这类旧路径） | 只改位置；import 边界和架构测试通过；改动新路径下的文件能触发原来那些 workflow |
 | P6 收尾 | README、实施记录、#351/#182 勾选项（公开 issue 的改动先列给用户）；macOS 和 Windows 安装版验收按 #351 的规则分别记录 | #351 的关闭条件逐条有证据 |
 
 **和多资产会话的顺序**（2026-12-08 已约定）：D6c、D6d 不碰插件层，可以和 P1–P5 并行；
@@ -142,9 +142,12 @@ P3、P5 移动 `plugin_provider_v2` 或 SDK `platform_v2` 之前，先把带路�
 - **Q1 哪些 v2 能力搬进统一生命周期？** 提议：P3 只搬 provider。command 统一包已经有；chart-layer、
   market 读取、settings、notification、event-subscriber、job、view、http-endpoint 现在产品里没人能用，
   P4 删掉，以后有具体需求再按统一授权重新做。备选：全部搬，工作量大约翻倍。
-- **Q2 Paper 和实盘 Broker 基础**（`plugin_paper_v2` 1,857 行、`plugin_live_v2` 13,796 行），默认关，
-  只服务 v2 包，从没在发布版里开过。提议：P4 从产品代码删除，设计和证据文档保留，git 历史可找回。
-  备选：冻结保留，等统一授权以后再搬。
+- **Q2 Paper 和实盘 Broker 基础**（`plugin_paper_v2` 1,857 行、`plugin_live_v2` 13,796 行），默认关。
+  要分开看两部分：插件接入（只服务 v2 包，产品里够不着）和宿主自己的 Broker 功能（Windows 上显式开启后，
+  即使没有 v2 插件也会启动，提供状态和审计导出）。发布版默认不开，但开过的安装会受影响。
+  提议：P4 删插件接入部分；宿主 Broker 功能也退役，开过的安装在启动时得到明确提示，
+  Broker 状态和审计文件留在磁盘上，设计和证据文档保留，git 历史可找回。
+  备选：插件接入删掉，宿主 Broker 功能冻结保留。
 - **Q3 包结构**。提议：P5 合并成 `app/plugins/`，子包 `host`、`security`、`lifecycle`、`capabilities`
   （网关、provider、行情端口）、`marketplace`（含 GitHub 导入 CLI）、`runtimes`（运行时供应）、`api`，
   去掉 v2/v3 后缀。备选：不改结构，只删除和合并 owner。
