@@ -3019,7 +3019,8 @@ def build_history_page(
         "identity": identity,
         "data_epoch": data_epoch,
         "history_epoch": history_epoch,
-        "history_boundary_ms": history_boundary_ms,
+        # The first eligible bucket may still be ahead of the cursor on an empty page.
+        "history_boundary_ms": min(history_boundary_ms, revealed_boundary_ms),
         "history_policy": public_policy,
         "revealed_boundary_ms": revealed_boundary_ms,
         "bars": [bar.to_dict() for bar in page_result.bars],

@@ -397,6 +397,68 @@ def test_blind_coarse_projection_respects_frozen_warmup_boundary(
     assert revealed["projection_epoch"] != initial["projection_epoch"]
 
 
+def test_blind_weekly_history_bootstrap_boundary_stays_revealed(tmp_path: Path) -> None:
+    actual_start = ANCHOR_MS + DAY_MS  # Tuesday
+    public_start = _ms("2000-01-01T00:00:00")
+    first_week = ANCHOR_MS + 7 * DAY_MS
+    actual_end = first_week + 7 * DAY_MS
+    public_end = _ms("2000-01-10T00:00:00")
+    revealed_end = public_start + actual_end - actual_start - 1
+    opens = list(range(actual_start - 2 * HOUR_MS, actual_end, HOUR_MS))
+    writer = ReplayHistoryArchiveWriter(tmp_path, now_ms=lambda: actual_end + HOUR_MS)
+    base = writer.import_batches(IDENTITY, "1h", [
+        _batch([make_bar(open_ms, interval_ms=HOUR_MS, source="binance_archive_verified")
+                for open_ms in opens], source_key="blind-week-base", digest_character="a"),
+    ])
+    native = writer.import_batches(IDENTITY, "1w", [
+        _batch([make_bar(open_ms, interval_ms=7 * DAY_MS, source="binance_archive_verified")
+                for open_ms in (ANCHOR_MS - 7 * DAY_MS, ANCHOR_MS, first_week)],
+               source_key="blind-week-native", digest_character="b"),
+    ])
+    snapshot = _snapshot_for_rows(
+        source_revision=base.catalog_epoch, base_interval="1h", base_interval_ms=HOUR_MS,
+        replay_start_ms=actual_start, row_opens=opens, source_earliest_open_ms=opens[0],
+        source_latest_open_ms=opens[-1], gap_count=0,
+    )
+    config = replace(replay_config(blind_mode=True), requested_start_ms=actual_start,
+                     base_interval="1h", display_interval="1w", warmup_bars=2,
+                     horizon_ms=actual_end - actual_start)
+    binding = _grid_binding(
+        snapshot=snapshot, config=config, display_interval="1w",
+        display_source_revision=native.catalog_epoch,
+        source_bucket_anchor_ms=native.source_bucket_anchor_ms,
+        alignment_policy=native.alignment_policy, durable_boundary_ms=revealed_end,
+        display_source_range_start_ms=native.earliest_open_ms,
+        display_source_range_end_ms=native.latest_open_ms,
+    )
+    binding.update(time_disclosure_policy="HIDE_ALL", revealed=False, start_time_known=False)
+    binding["history_policy"] = {
+        "schema_version": "replay.data-policy.v1", "indicator_warmup_bars": 2,
+        "visible_history_lookback": {"mode": "ALL_AVAILABLE", "duration_ms": None},
+        "visible_history_rows": 2, "actual_visible_history_start_ms": opens[0],
+        "actual_replay_start_ms": actual_start, "effective_warmup_bars": 2,
+        "forward_cache_ms": actual_end - actual_start, "interval_ms": HOUR_MS,
+        "policy_hash": "sha256:" + "7" * 64,
+    }
+    inputs = dict(
+        binding=binding,
+        persisted=_persisted(snapshot, actual_replay_start_ms=actual_start,
+                             synthetic_origin_ms=public_start),
+        data_epoch=snapshot.data_epoch, repository=ReplayHistoryRepository(tmp_path), limit=10,
+    )
+    page = build_history_page(**inputs, before_ms=public_start + 1,
+                              revealed_boundary_ms=public_start, expected_history_epoch=None)
+    assert page["bars"] == []
+    assert page["has_more"] is False
+    assert page["history_boundary_ms"] == page["revealed_boundary_ms"]
+
+    later = build_history_page(**inputs, before_ms=public_end,
+                               revealed_boundary_ms=revealed_end,
+                               expected_history_epoch=page["history_epoch"])
+    assert later["history_boundary_ms"] == _ms("2000-01-03T00:00:00")
+    assert [bar["open_time_ms"] for bar in later["bars"]] == [later["history_boundary_ms"]]
+
+
 @pytest.mark.anyio
 async def test_blind_history_pages_match_the_pinned_three_day_projection(tmp_path: Path) -> None:
     display_ms = 3 * DAY_MS

@@ -244,31 +244,49 @@ async def test_same_cursor_partial_exits_link_to_their_own_fill_frames(tmp_path:
         await service.shutdown(step_timeout=1.0)
 
 
-async def test_inherited_trades_do_not_link_to_child_fill_frames(tmp_path: Path) -> None:
+@pytest.mark.parametrize("secondary", [False, True], ids=["primary", "secondary"])
+async def test_inherited_trades_do_not_link_to_child_fill_frames(tmp_path: Path, secondary: bool) -> None:
     service = await _service(tmp_path / "inherited-exits.db")
     try:
         training = service.training
         assert training is not None
         run = (await training.create_run(await _request(service)))["run"]
+        await _acquire(service, run_id=run["run_id"],
+                       selected_session_id=run["adapter_session_id"], command_id="acquire")
+        track_id = "track-2" if secondary else "track-1"
+        if secondary:
+            await _add_track(service, run_id=run["run_id"],
+                             selected_session_id=run["adapter_session_id"],
+                             symbol="ETHUSDT", tier="FULL", command_id="add-eth")
+            await _send(service, run_id=run["run_id"], session_id=run["adapter_session_id"],
+                        command_id="select-eth", command_type=ReplayV2CommandType.SELECT_TRACK,
+                        payload={"track_id": track_id, "expected_viewer_revision": 0})
 
         async def send(run, command_id, kind, payload):
-            return await _send(service, run_id=run["run_id"], session_id=run["adapter_session_id"],
+            return await _send(service, run_id=run["run_id"], session_id=session_id,
                                command_id=command_id, command_type=kind, payload=payload)
 
         async def trade(run):
-            await _acquire(service, run_id=run["run_id"],
-                           selected_session_id=run["adapter_session_id"], command_id="acquire")
             await send(run, "open", ReplayV2CommandType.EXECUTE_POSITION_INTENT,
                        {"intent": "OPEN", "side": "BUY", "quantity": "1", "leverage": "3"})
             await send(run, "step", ReplayV2CommandType.STEP_BASE, {"count": 1})
             await send(run, "close", ReplayV2CommandType.CLOSE_POSITION, {"quantity": None})
 
+        async def trade_session(run):
+            tracks = (await training.get_market_tracks(run["run_id"]))["tracks"]
+            return next(track["adapter_session_id"] for track in tracks if track["track_id"] == track_id)
+
+        session_id = await trade_session(run)
         await trade(run)
         (parent_trade,) = (await training.training_results(run["run_id"], limit=10))["items"]
         child = (await training.fork_run(run["run_id"], event_id=parent_trade["review_event_id"]))["run"]
+        session_id = await trade_session(child)
+        await _acquire(service, run_id=child["run_id"],
+                       selected_session_id=session_id, command_id="acquire")
         await trade(child)
 
         new, inherited = (await training.training_results(child["run_id"], limit=10))["items"]
+        assert new["track_id"] == inherited["track_id"] == track_id
         assert inherited["fill_id"] == parent_trade["fill_id"]
         assert inherited["review_event_id"] is None
         frame = await training.start_review(child["run_id"], event_id=new["review_event_id"])

@@ -959,16 +959,7 @@ class TrainingRunRepository:
                                      WHERE receipt.run_id = result.run_id
                                        AND receipt.posting_id = 'fee:' || result.track_id || ':' || result.fill_id
                                        AND receipt.virtual_time_ms = result.exit_time_ms
-                                       AND NOT EXISTS (
-                                           SELECT 1
-                                           FROM replay_review_timeline_event AS initial
-                                           JOIN replay_training_contract_ledger AS initial_tail
-                                             ON initial_tail.run_id = initial.run_id
-                                            AND initial_tail.entry_hash = initial.ledger_tail_hash
-                                           WHERE initial.run_id = receipt.run_id
-                                             AND initial.timeline_sequence = 1
-                                             AND initial_tail.ledger_sequence >= receipt.ledger_sequence
-                                       )
+                                       AND json_type(receipt.metadata_json, '$.fork_parent_run_id') IS NULL
                                  )
                                ORDER BY event.timeline_sequence LIMIT 1
                            ) AS review_event_id

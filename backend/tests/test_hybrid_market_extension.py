@@ -1,8 +1,10 @@
 from dataclasses import replace
 from decimal import Decimal, ROUND_CEILING
+import sqlite3
 
 import pytest
 
+from app.replay.training.errors import TrainingRunError
 from app.replay.training.models import TrainingRunCreateRequest, ReplayV2CommandType
 from tests.test_replay_v2_training_phase5 import _acquire, _request
 from tests.test_replay_v2_training_phase6 import _risk_service, _sandbox_request, _send
@@ -160,6 +162,65 @@ async def test_hybrid_added_market_preserves_account_and_original_simulation(tmp
         child_audit = await service.training.audit_account(child_id)
         assert child_audit["status"] == "PASS", child_audit
         assert (await service.training.get_market_tracks(run_id))["portfolio"]["equity"] == final["equity"]
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+async def test_fork_rejects_detached_hybrid_track_without_adl_cohort(tmp_path):
+    database = tmp_path / "detached-hybrid.db"
+    service = await _risk_service(database, symbols=("BTCUSDT", "ETHUSDT"))
+    try:
+        training = service.training
+        payload = replace(_sandbox_request(await _request(service)), market_type="futures").to_dict()
+        payload.update(position_mode="HEDGE", account_data_mode="DETERMINISTIC_SIMULATION",
+            account_fidelity="PINNED_PUBLIC_INPUTS_DETERMINISTIC_SIMULATED_PRIVATE_STATE",
+            insurance_adl_fidelity="DETERMINISTIC_SIMULATION_NOT_HISTORICAL_EXCHANGE_FACT")
+        run = (await training.create_run(TrainingRunCreateRequest.from_dict(payload)))["run"]
+        run_id, session = run["run_id"], run["adapter_session_id"]
+        await _acquire(service, run_id=run_id, selected_session_id=session, command_id="acquire")
+
+        async def send(command_id, kind, payload):
+            return await _send(service, run_id=run_id, session_id=session, command_id=command_id,
+                               command_type=kind, payload=payload)
+
+        mode = ReplayV2CommandType
+        await send("step-before-admission", mode.STEP_BASE, {"count": 2})
+        await send("add-eth", mode.ADD_TRACK, {
+            "exchange": "binance", "market_type": "futures", "symbol": "ETHUSDT",
+            "settlement_asset": "USDT", "subscription_tier": "FULL",
+        })
+        root = session
+        selected = await send("view-eth", mode.SELECT_TRACK,
+                              {"track_id": "track-2", "expected_viewer_revision": 0})
+        session = selected["session_id"]
+        await send("open-eth", mode.EXECUTE_POSITION_INTENT, {
+            "intent": "OPEN", "side": "BUY", "quantity": "1", "leverage": "3", "position_side": "LONG",
+        })
+        await send("step", mode.STEP_BASE, {"count": 1})
+        await send("close-eth", mode.CLOSE_POSITION, {"quantity": None, "position_side": "LONG"})
+        trade, = (await training.training_results(run_id, limit=10))["items"]
+        await send("view-btc", mode.SELECT_TRACK, {"track_id": "track-1", "expected_viewer_revision": 1})
+        root_hash = (await service.get_session(root))["snapshot"]["state_hash"]
+
+        with sqlite3.connect(database) as connection:
+            connection.execute("PRAGMA foreign_keys = ON")
+            cohort = "SELECT track_id FROM replay_hedge_hybrid_extension WHERE run_id = ?"
+            assert connection.execute(cohort, (run_id,)).fetchall() == [("track-2",)]
+            # An older detach removed the binding before the adapter delete failed.
+            connection.execute("DELETE FROM replay_training_market_track WHERE run_id = ? AND track_id = 'track-2'",
+                               (run_id,))
+            with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+                connection.execute("DELETE FROM replay_session WHERE session_id = ?", (session,))
+            assert connection.execute(cohort, (run_id,)).fetchall() == []
+
+        with pytest.raises(TrainingRunError, match="ADL cohort") as failure:
+            await training.fork_run(run_id, event_id=trade["review_event_id"])
+        assert failure.value.code == "REVIEW_HEDGE_INPUT_SNAPSHOT_UNAVAILABLE"
+        assert failure.value.status_code == 409
+        with sqlite3.connect(database) as connection:
+            assert connection.execute("SELECT run_id FROM replay_training_run").fetchall() == [(run_id,)]
+            assert connection.execute("SELECT COUNT(*) FROM replay_session").fetchone() == (2,)
+        assert (await service.get_session(root))["snapshot"]["state_hash"] == root_hash
     finally:
         await service.shutdown(step_timeout=1.0)
 

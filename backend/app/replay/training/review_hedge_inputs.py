@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from app.replay.canonical import canonical_json, canonical_sha256
 
 from .errors import TrainingRunError
@@ -154,11 +156,17 @@ async def prepare_selected_inputs(manager, run_binding, event_id):
 
     historical, definitions, postings, detached = await manager.store.run_extension_read(read)
     if detached:
+        simulation_projection = next(row for row in frozen["projections"] if row["source_kind"] == "SIMULATION")
+        adl_snapshots = json.loads(simulation_projection["state_json"])["adl_snapshots"]
         # The old detach cascaded the receipts, but the frame still pins the exact input prefix.
         projections = {row["track_id"]: row for row in frozen["track_projections"]}
         receipts = {}
         for binding, archive, spans in detached:
             track_id = binding["track_id"]
+            # The public prefix does not pin the supplemental cohort's admission time.
+            if archive["symbol"] not in adl_snapshots:
+                raise TrainingRunError("REVIEW_HEDGE_INPUT_SNAPSHOT_UNAVAILABLE",
+                                       f"detached review track {track_id} has no recoverable ADL cohort", status_code=409)
             path = await manager._guard_catalog_row(archive, source_kind="PUBLIC")
             events = await manager._cached_verified_events(
                 source_kind="PUBLIC", path=path, checksum_sha256=binding["public_checksum_sha256"], track_id=track_id,
