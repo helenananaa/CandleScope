@@ -772,6 +772,56 @@ async def test_exact_archive_gc_claim_falls_through_to_next_archive(
         await service.shutdown(step_timeout=1.0)
 
 
+async def test_exact_track_retry_keeps_corruption_found_before_gc_claim(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = tmp_path / "track-retry-corrupt.db"
+    sources = []
+    for archive_id in ("track-retry-a", "track-retry-b"):
+        source = tmp_path / f"{archive_id}.sqlite3"
+        build_account_history_archive(
+            source,
+            archive_id=archive_id,
+            range_start_ms=REPLAY_START,
+            range_end_ms=ARCHIVE_END,
+        )
+        sources.append(source)
+    service = await _service(database)
+    try:
+        assert service.training is not None
+        manager = service.training.account_history
+        for source in sources:
+            await manager.import_archive(source)
+        exact = _exact_request(await _base_request(service))
+        broken = str((await manager.plan_for_request(exact))["account_history_ref"]["archive_id"])
+        with (manager.root / "objects" / f"{broken}.sqlite3").open("r+b") as handle:
+            handle.seek(-1, 2)
+            last = handle.read(1)
+            handle.seek(-1, 2)
+            handle.write(bytes([last[0] ^ 0xFF]))
+        gc = _GcClaimsMidCheck(manager, monkeypatch)
+        _strike_at("track-verify", gc, manager, monkeypatch)
+
+        with pytest.raises(TrainingRunError) as degraded:
+            await _prepare_track(manager)
+
+        # Selection skipped the broken archive, GC then took the other one.
+        assert degraded.value.code == "ACCOUNT_HISTORY_ARCHIVE_DEGRADED"
+        assert gc.claimed_archive_id not in (None, broken)
+        assert await gc.archive_state(broken) == (
+            "QUARANTINED",
+            "PLAN_OBJECT_VERIFICATION_FAILED",
+            f"objects/{broken}.sqlite3",
+        )
+        assert str((await gc.archive_state(gc.claimed_archive_id))[1]).startswith(
+            "GC_RECLAIMING:"
+        )
+        assert (await gc.finish())["reclaimed"] is True
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
 @pytest.mark.parametrize(
     ("entry", "code", "reason"),
     [

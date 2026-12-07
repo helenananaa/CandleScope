@@ -938,8 +938,9 @@ class TrainingRunRepository:
             # That frame is the first FILL frame at or after the exit time whose
             # ledger tail reaches the receipt. It cannot come before the first FILL
             # frame meeting either condition alone, so one sorted pass per condition
-            # gives both lower bounds and the scan starts at the later one. Frames
-            # before the page's earliest linked exit cannot match and are skipped.
+            # gives both lower bounds and the scan starts at the later one. Only
+            # results without a liquidation frame need this, and frames before the
+            # earliest of their exits cannot match.
             # Frames are appended with the cursor and ledger tail, so the scan
             # normally stops at its first row; other data costs time, not the answer.
             # CROSS JOIN keeps the event lookup ahead of the point lookup for its ledger tail.
@@ -947,7 +948,19 @@ class TrainingRunRepository:
                 connection.execute(
                     """
                     WITH page AS MATERIALIZED (
-                    SELECT ROW_NUMBER() OVER () AS page_row, limited.*
+                    SELECT ROW_NUMBER() OVER () AS page_row, limited.*,
+                           CASE WHEN limited.receipt_sequence IS NOT NULL THEN (
+                               SELECT event.event_id
+                               FROM replay_review_timeline_event AS event
+                               CROSS JOIN replay_training_contract_ledger AS frame_tail
+                                 ON frame_tail.run_id = event.run_id
+                                AND frame_tail.entry_hash = event.ledger_tail_hash
+                               WHERE event.run_id = limited.run_id
+                                 AND event.event_type = 'LIQUIDATION'
+                                 AND event.command_id = 'liquidation-complete:' || limited.liquidation_case_id
+                                 AND frame_tail.ledger_sequence >= limited.receipt_sequence
+                               ORDER BY event.timeline_sequence LIMIT 1
+                           ) END AS liquidation_event_id
                     FROM (
                         SELECT result.*,
                                receipt.ledger_sequence AS receipt_sequence,
@@ -978,6 +991,7 @@ class TrainingRunRepository:
                       AND event.virtual_time_ms >= (
                           SELECT MIN(exit_time_ms) FROM page
                           WHERE receipt_sequence IS NOT NULL
+                            AND liquidation_event_id IS NULL
                       )
                     ),
                     time_bound AS MATERIALIZED (
@@ -992,7 +1006,9 @@ class TrainingRunRepository:
                             FROM fill_frame
                             UNION ALL
                             SELECT page_row, exit_time_ms, 1, NULL
-                            FROM page WHERE receipt_sequence IS NOT NULL
+                            FROM page
+                            WHERE receipt_sequence IS NOT NULL
+                              AND liquidation_event_id IS NULL
                         )
                     ) WHERE page_row IS NOT NULL
                     ),
@@ -1008,24 +1024,16 @@ class TrainingRunRepository:
                             FROM fill_frame
                             UNION ALL
                             SELECT page_row, receipt_sequence, 1, NULL
-                            FROM page WHERE receipt_sequence IS NOT NULL
+                            FROM page
+                            WHERE receipt_sequence IS NOT NULL
+                              AND liquidation_event_id IS NULL
                         )
                     ) WHERE page_row IS NOT NULL
                     ),
                     visible_results AS MATERIALIZED (
                     SELECT result.*,
-                           CASE WHEN result.receipt_sequence IS NOT NULL THEN COALESCE((
-                               SELECT event.event_id
-                               FROM replay_review_timeline_event AS event
-                               CROSS JOIN replay_training_contract_ledger AS frame_tail
-                                 ON frame_tail.run_id = event.run_id
-                                AND frame_tail.entry_hash = event.ledger_tail_hash
-                               WHERE event.run_id = result.run_id
-                                 AND event.event_type = 'LIQUIDATION'
-                                 AND event.command_id = 'liquidation-complete:' || result.liquidation_case_id
-                                 AND frame_tail.ledger_sequence >= result.receipt_sequence
-                               ORDER BY event.timeline_sequence LIMIT 1
-                           ), (
+                           CASE WHEN result.receipt_sequence IS NOT NULL THEN COALESCE(
+                           result.liquidation_event_id, (
                                SELECT event.event_id
                                FROM replay_review_timeline_event AS event
                                CROSS JOIN replay_training_contract_ledger AS frame_tail

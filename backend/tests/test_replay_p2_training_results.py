@@ -744,6 +744,63 @@ async def test_recent_exit_skips_review_frames_before_the_page(
         await service.shutdown(step_timeout=1.0)
 
 
+async def test_liquidation_exit_skips_later_fill_frames(tmp_path: Path, monkeypatch) -> None:
+    """An old liquidation exit links by its completion frame without reading later fills."""
+
+    database = tmp_path / "liquidation-results.db"
+    service = await _service(database)
+    try:
+        training = service.training
+        assert training is not None
+        run_id = (await training.create_run(await _request(service)))["run"]["run_id"]
+        with closing(sqlite3.connect(database)) as source:
+            start = source.execute(
+                "SELECT virtual_time_ms FROM replay_training_run WHERE run_id = ?", (run_id,)
+            ).fetchone()[0]
+        later_fills = 1_000
+        exit_time = start + 1
+        projection = '{"tracks":[{"track_id":"track-1","symbol":"BTCUSDT"}]}'
+        ledger = [(1, "fee:track-1:fill-liq", exit_time, "{}", "tail-liq")] + [
+            (j + 2, f"entry-fee-{j}", exit_time + j + 1, "{}", f"tail-{j}")
+            for j in range(later_fills)
+        ]
+        frames = [
+            (1, "event-liq-fill", "FILL", "FILL", None, exit_time, "tail-liq", projection),
+            (2, "event-liq-done", "LIQUIDATION", "LIQUIDATION", "liquidation-complete:case-1",
+             exit_time, "tail-liq", projection),
+        ] + [
+            (j + 3, f"event-{j}", "FILL", "FILL", None, exit_time + j + 1, f"tail-{j}",
+             projection)
+            for j in range(later_fills)
+        ]
+        results = [("track-1", "trade-liq", "fill-liq", "order-liq", start, exit_time)]
+        with closing(sqlite3.connect(":memory:")) as connection:
+            with closing(sqlite3.connect(database)) as source:
+                source.backup(connection)
+            connection.row_factory = sqlite3.Row
+            _seed_results_lookup(connection, run_id, results=results, ledger=ledger,
+                                 frames=frames,
+                                 liquidations=[("case-1", "track-1:order-liq", "fill-liq")])
+
+            async def read(operation):
+                return operation(connection)
+
+            monkeypatch.setattr(service.store, "run_extension_read", read)
+            steps = 0
+
+            def progress():
+                nonlocal steps
+                steps += 1_000
+                return steps > 50_000
+
+            # Reading the 1,000 later FILL frames takes about 109,000 VM steps.
+            connection.set_progress_handler(progress, 1_000)
+            result = await training.training_results(run_id, limit=2_000)
+            assert [item["review_event_id"] for item in result["items"]] == ["event-liq-done"]
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
 async def test_same_cursor_partial_exits_link_to_their_own_fill_frames(tmp_path: Path) -> None:
     service = await _service(tmp_path / "same-cursor-exits.db")
     try:

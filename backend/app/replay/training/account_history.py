@@ -2175,6 +2175,7 @@ class AccountHistoryArchiveManager:
         # An archive GC claims between selection and verification is gone, not
         # broken: skip it and select again. Each pass excludes one more archive.
         excluded: frozenset[str] = frozenset()
+        failures: list[Exception] = []
         while True:
             selected = await self._select_archive(
                 exchange=exchange,
@@ -2187,7 +2188,17 @@ class AccountHistoryArchiveManager:
                 rule_range_end_ms=terminal_ms,
                 require_funding=require_funding,
                 excluded_archive_ids=excluded,
+                failures=failures,
             )
+            if selected is None and failures:
+                # An earlier pass quarantined a broken archive before GC took
+                # the one it returned; report the corruption, not missing data.
+                raise TrainingRunError(
+                    "ACCOUNT_HISTORY_ARCHIVE_DEGRADED",
+                    "account-history object failed immutable verification",
+                    status_code=409,
+                    details={"fallback_applied": False},
+                ) from failures[-1]
             if selected is None:
                 raise TrainingRunError(
                     "ACCOUNT_HISTORY_COVERAGE_UNAVAILABLE",
@@ -2622,7 +2633,15 @@ class AccountHistoryArchiveManager:
         require_funding: bool,
         coverage_padding_ms: int = 0,
         excluded_archive_ids: frozenset[str] = frozenset(),
+        failures: list[Exception] | None = None,
     ) -> tuple[sqlite3.Row, Path] | None:
+        """Return the first READY archive whose owned object verifies.
+
+        Archives found broken are quarantined. ``failures``, when given,
+        collects their errors for a caller that selects again, since a later
+        archive returned here hides them.
+        """
+
         rows = await self.store.run_extension_read(
             lambda connection: connection.execute(
                 """
@@ -2666,6 +2685,8 @@ class AccountHistoryArchiveManager:
                     generation=int(row["generation"]),
                 ):
                     failed = exc
+                    if failures is not None:
+                        failures.append(exc)
         if failed is not None:
             raise TrainingRunError(
                 "ACCOUNT_HISTORY_ARCHIVE_DEGRADED",
