@@ -123,7 +123,7 @@ test("an exchange outage ends the shared stream's freshness until a new bar arri
   let options!: KlineStreamOptions, controller!: KlineStreamController;
   const unexpected = async (): Promise<never> => { throw new Error("unexpected read"); };
   const manager = new MarketDataManager({ cache: { now: () => clock },
-    api: { getMultiStreamUrl: () => "ws://test", fetchKlinesHistory: unexpected, fetchKlinesRange: unexpected,
+    api: { fetchKlinesHistory: unexpected, fetchKlinesRange: unexpected,
       fetchKlinesBefore: unexpected, fetchLatestKlines: unexpected } satisfies KlineApi,
     streams: { subscribe: (_series, opts = {}) => {
       options = opts;
