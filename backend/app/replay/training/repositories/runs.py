@@ -935,34 +935,41 @@ class TrainingRunRepository:
                 )
             # Prefer the liquidation completion frame. Otherwise use the first FILL
             # frame containing the fee receipt, excluding receipts inherited at fork.
+            # CROSS JOIN keeps the event lookup ahead of the point lookup for its ledger tail.
             rows = tuple(
                 connection.execute(
                     """
                     WITH visible_results AS MATERIALIZED (
                     SELECT result.*,
-                           (
+                           CASE WHEN receipt.ledger_sequence IS NOT NULL THEN COALESCE((
                                SELECT event.event_id
                                FROM replay_review_timeline_event AS event
-                               JOIN replay_training_contract_ledger AS frame_tail
+                               CROSS JOIN replay_training_contract_ledger AS frame_tail
                                  ON frame_tail.run_id = event.run_id
                                 AND frame_tail.entry_hash = event.ledger_tail_hash
                                WHERE event.run_id = result.run_id
-                                 AND (
-                                     (event.category = 'FILL' AND event.virtual_time_ms >= result.exit_time_ms)
-                                     OR (event.event_type = 'LIQUIDATION'
-                                         AND event.command_id = 'liquidation-complete:' || liquidation.case_id)
-                                 )
-                                 AND frame_tail.ledger_sequence >= (
-                                     SELECT receipt.ledger_sequence
-                                     FROM replay_training_contract_ledger AS receipt
-                                     WHERE receipt.run_id = result.run_id
-                                       AND receipt.posting_id = 'fee:' || result.track_id || ':' || result.fill_id
-                                       AND receipt.virtual_time_ms = result.exit_time_ms
-                                       AND json_type(receipt.metadata_json, '$.fork_parent_run_id') IS NULL
-                                 )
-                               ORDER BY (event.category = 'LIQUIDATION') DESC, event.timeline_sequence LIMIT 1
-                           ) AS review_event_id
+                                 AND event.event_type = 'LIQUIDATION'
+                                 AND event.command_id = 'liquidation-complete:' || liquidation.case_id
+                                 AND frame_tail.ledger_sequence >= receipt.ledger_sequence
+                               ORDER BY event.timeline_sequence LIMIT 1
+                           ), (
+                               SELECT event.event_id
+                               FROM replay_review_timeline_event AS event
+                               CROSS JOIN replay_training_contract_ledger AS frame_tail
+                                 ON frame_tail.run_id = event.run_id
+                                AND frame_tail.entry_hash = event.ledger_tail_hash
+                               WHERE event.run_id = result.run_id
+                                 AND event.category = 'FILL'
+                                 AND event.virtual_time_ms >= result.exit_time_ms
+                                 AND frame_tail.ledger_sequence >= receipt.ledger_sequence
+                               ORDER BY event.timeline_sequence LIMIT 1
+                           )) END AS review_event_id
                     FROM replay_training_trade_result AS result
+                    LEFT JOIN replay_training_contract_ledger AS receipt
+                      ON receipt.run_id = result.run_id
+                     AND receipt.posting_id = 'fee:' || result.track_id || ':' || result.fill_id
+                     AND receipt.virtual_time_ms = result.exit_time_ms
+                     AND json_type(receipt.metadata_json, '$.fork_parent_run_id') IS NULL
                     LEFT JOIN replay_training_liquidation_fill AS liquidation
                       ON liquidation.run_id = result.run_id
                      AND liquidation.order_id = result.track_id || ':' || result.closing_order_id

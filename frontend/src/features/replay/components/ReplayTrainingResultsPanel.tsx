@@ -20,6 +20,7 @@ interface ReplayTrainingResultsPanelProps {
   readonly runId: string;
   readonly integrityRuntime: ReplayIntegrityRuntime;
   readonly trainingState: string | null;
+  readonly liveTrackIds: readonly string[];
   readonly onClose: () => void;
 }
 
@@ -43,8 +44,13 @@ function duration(valueMs: number, locale: LocaleId): string {
   return t("replay.results.day", { count: (valueMs / 86_400_000).toFixed(1) }, locale);
 }
 
-function TradeRow({
+function jumpReviewEventId(item: ReplayTrainingResultItem, liveTrackIds: readonly string[]): string | null {
+  return liveTrackIds.includes(item.track_id) ? item.review_event_id : null;
+}
+
+export function TradeRow({
   item,
+  liveTrackIds,
   jumping,
   forking,
   canReview,
@@ -52,6 +58,7 @@ function TradeRow({
   onFork,
 }: {
   readonly item: ReplayTrainingResultItem;
+  readonly liveTrackIds: readonly string[];
   readonly jumping: boolean;
   readonly forking: boolean;
   readonly canReview: boolean;
@@ -84,7 +91,7 @@ function TradeRow({
       <div className="replay-training-result-actions">
         <Button
           size="sm"
-          disabled={!canReview || item.review_event_id === null || jumping}
+          disabled={!canReview || jumpReviewEventId(item, liveTrackIds) === null || jumping}
           onClick={onJump}
         >{jumping ? t("replay.results.jumping") : t("replay.results.jump")}</Button>
         <Button
@@ -102,6 +109,7 @@ export default function ReplayTrainingResultsPanel({
   runId,
   integrityRuntime,
   trainingState,
+  liveTrackIds,
   onClose,
 }: ReplayTrainingResultsPanelProps) {
   const { api } = useReplayOperations(runId, "rail");
@@ -137,15 +145,16 @@ export default function ReplayTrainingResultsPanel({
 
   const canReview = trainingState === "PAUSED" || trainingState === "ENDED";
   const jump = async (item: ReplayTrainingResultItem) => {
-    if (item.review_event_id === null) return;
+    const eventId = jumpReviewEventId(item, liveTrackIds);
+    if (eventId === null) throw new Error("TRADE_REVIEW_UNAVAILABLE");
     setJumpingId(item.trade_id);
     setError(null);
     try {
       if (integrityRuntime.review === null) {
-        await integrityRuntime.actions.startReview(item.review_event_id);
+        await integrityRuntime.actions.startReview(eventId);
       } else {
         await integrityRuntime.actions.controlReview("JUMP", {
-          eventId: item.review_event_id,
+          eventId,
         });
       }
       onClose();
@@ -174,7 +183,7 @@ export default function ReplayTrainingResultsPanel({
   const controlId = useId();
   useControlCommands(() => ({ id: `replay-results:${controlId}`, title: "Replay training trade results", context: () => ({ runId, trainingState, jumpingId, forkingId, results }), snapshot: () => ({ runId, results, loading, error, jumpingId, forkingId, forkedRunId, canReview }), commands: [
     command("refresh", "Refresh public training results.", empty, () => { load(); }, { available: () => !loading }),
-    command("jump", "Review a listed trade with a domain review event, while paused/ended.", object({ tradeId: text(128) }), ({ tradeId }) => { const item = results?.items.find((item) => item.trade_id === tradeId); if (!item || item.review_event_id === null) throw new Error("TRADE_REVIEW_UNAVAILABLE"); return jump(item); }, { available: () => canReview && !jumpingId && !forkingId }),
+    command("jump", "Review a listed trade with a domain review event, while paused/ended.", object({ tradeId: text(128) }), ({ tradeId }) => { const item = results?.items.find((item) => item.trade_id === tradeId); if (!item) throw new Error("TRADE_REVIEW_UNAVAILABLE"); return jump(item); }, { available: () => canReview && !jumpingId && !forkingId }),
     command("fork", "Fork from a listed trade's review event using the existing domain workflow.", object({ tradeId: text(128) }), ({ tradeId }) => { const item = results?.items.find((item) => item.trade_id === tradeId); if (!item || item.review_event_id === null) throw new Error("TRADE_REVIEW_UNAVAILABLE"); return fork(item); }, { available: () => canReview && !jumpingId && !forkingId }),
     command("close", "Close training results.", empty, onClose),
   ] }));
@@ -219,6 +228,7 @@ export default function ReplayTrainingResultsPanel({
               <TradeRow
                 key={`${item.track_id}:${item.trade_id}`}
                 item={item}
+                liveTrackIds={liveTrackIds}
                 jumping={jumpingId === item.trade_id}
                 forking={forkingId === item.trade_id}
                 canReview={canReview}

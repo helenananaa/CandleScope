@@ -2613,6 +2613,11 @@ def _ensure_review_query_indexes(connection: sqlite3.Connection) -> None:
         ON replay_review_timeline_event(run_id, length(CAST(projection_json AS BLOB)))""")
     connection.execute("""CREATE INDEX IF NOT EXISTS idx_replay_equity_sample_window
         ON replay_equity_sample(run_id, resolution, bucket_id, source_sequence, revision)""")
+    connection.execute("""CREATE INDEX IF NOT EXISTS idx_replay_review_liquidation_command
+        ON replay_review_timeline_event(run_id, command_id, timeline_sequence)
+        WHERE event_type = 'LIQUIDATION'""")
+    connection.execute("""CREATE INDEX IF NOT EXISTS idx_replay_training_liquidation_fill_order
+        ON replay_training_liquidation_fill(run_id, order_id, broker_fill_id)""")
 
 
 TRAINING_SCHEMA_V26_ISOLATED_WALLETS = """
@@ -2742,6 +2747,8 @@ def migrate_training_schema(connection: sqlite3.Connection, *, now_ms: int) -> N
             from_version=current, to_version=TRAINING_SCHEMA_VERSION,
         )
         _execute_script(connection, TRAINING_SCHEMA_V30_TRACK_ORDINAL)
+        if current >= 26:
+            _ensure_review_query_indexes(connection)
     if current in {28, 29}:
         _execute_script(connection, TRAINING_SCHEMA_V29_NOTE_CAPTURES)
         connection.execute("UPDATE replay_training_schema_version SET version=?,applied_at_ms=? WHERE singleton=1",

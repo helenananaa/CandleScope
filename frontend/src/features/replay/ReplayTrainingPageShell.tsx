@@ -1467,6 +1467,7 @@ export default function ReplayTrainingPageShell({
               runId={integrityRuntime.runId}
               integrityRuntime={integrityRuntime}
               trainingState={effectiveState}
+              liveTrackIds={viewer.marketTracks?.tracks.map((track) => track.track_id) ?? []}
               onClose={() => setTrainingResultsOpen(false)}
             />
           </aside>

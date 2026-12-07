@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -252,6 +253,74 @@ async def test_hedge_legs_are_projected_as_two_independent_trade_results(
                 )
             }
         assert projected_track_ids == {"track-1#LONG", "track-1#SHORT"}
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+async def test_dense_results_bound_review_lookup_work(tmp_path: Path, monkeypatch) -> None:
+    database = tmp_path / "dense-results.db"
+    service = await _service(database)
+    try:
+        training = service.training
+        assert training is not None
+        run_id = (await training.create_run(await _request(service)))["run"]["run_id"]
+        with closing(sqlite3.connect(":memory:")) as connection:
+            with closing(sqlite3.connect(database)) as source:
+                source.backup(connection)
+            connection.row_factory = sqlite3.Row
+            start = connection.execute(
+                "SELECT virtual_time_ms FROM replay_training_run WHERE run_id = ?", (run_id,)
+            ).fetchone()[0]
+            connection.execute("DELETE FROM replay_review_timeline_event")
+            connection.executemany(
+                """
+                INSERT INTO replay_training_trade_result VALUES (
+                    ?, 'track-1', ?, 'episode', ?, ?, 'BUY', '1', '10', '11', '1',
+                    '0', '1', NULL, NULL, 1, ?, ?, 0, 1, '[]',
+                    'REVEALED_MARK_PATH_CONSERVATIVE', 'REALIZED_GROSS_EX_FEES', 0
+                )
+                """,
+                [(run_id, f"trade-{i}", f"fill-{i}", f"order-{i}", start + i, start + i + 1)
+                 for i in range(500)],
+            )
+            connection.executemany(
+                """
+                INSERT INTO replay_training_contract_ledger VALUES (
+                    ?, ?, ?, 'track-1', 'BROKER_FEE', '0', 'USDT', ?, 1,
+                    'EXACT', 1, 'FILL', '', '{}', '', ?, 0
+                )
+                """,
+                [(run_id, i + 10, f"fee:track-1:fill-{i // 8}" if i % 8 == 4 else f"posting-{i}",
+                  start + i // 8 + 1, f"tail-{i}") for i in range(4_000)],
+            )
+            connection.executemany(
+                """
+                INSERT INTO replay_review_timeline_event VALUES (
+                    ?, ?, ?, ?, ?, NULL, 'track-1', ?, 1, 1, '', '', ?, 0, '{}',
+                    '{"tracks":[{"track_id":"track-1","symbol":"BTCUSDT"}]}', ?, ?, ?, 0
+                )
+                """,
+                [(run_id, i + 1, f"event-{i}", category, category, start + i // 8 + 1,
+                  f"tail-{i}", "sha256:" + "0" * 64, "sha256:" + "0" * 64, f"sha256:{i:064x}")
+                 for i in range(4_000) for category in ["FILL" if i % 8 in (1, 5) else "ORDER"]],
+            )
+
+            async def read(operation):
+                return operation(connection)
+
+            monkeypatch.setattr(service.store, "run_extension_read", read)
+            steps = 0
+
+            def progress():
+                nonlocal steps
+                steps += 1_000
+                return steps > 8_000_000
+
+            connection.set_progress_handler(progress, 1_000)
+            result = await training.training_results(run_id, limit=500)
+            assert [item["review_event_id"] for item in result["items"]] == [
+                f"event-{i * 8 + 5}" for i in reversed(range(500))
+            ]
     finally:
         await service.shutdown(step_timeout=1.0)
 
