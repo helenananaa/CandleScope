@@ -61,6 +61,7 @@ export function canResolveIntervalForSeriesIdentity(
   nativeIntervalValues: readonly IntervalString[],
   seriesIdentity: KlineSeriesIdentityInput | null | undefined,
   tradeCandlesAvailable = false,
+  basisUnknownIntervalValues: readonly IntervalString[] = [],
 ): boolean {
   // Derived history is currently keyed only by the legacy exchange identity.
   // Keep semantic vendor/venue/session series on provider-native intervals so
@@ -69,7 +70,12 @@ export function canResolveIntervalForSeriesIdentity(
     intervalsSemanticallyEquivalent(nativeInterval, interval)
   ))) return true;
   return isLegacyKlineSeriesIdentity(exchange, seriesIdentity)
-    && canResolveIntervalFromNativeValues(interval, nativeIntervalValues, tradeCandlesAvailable);
+    && canResolveIntervalFromNativeValues(
+      interval,
+      nativeIntervalValues,
+      tradeCandlesAvailable,
+      basisUnknownIntervalValues,
+    );
 }
 
 export function hasTradeCandleSource(exchangeCatalog: ExchangeCatalog | null, exchange: ExchangeId, marketType: MarketType = "spot"): boolean {
@@ -100,6 +106,7 @@ export interface CustomIntervalRemoveFallbackOptions {
   exchangeCatalog?: ExchangeCatalog | null;
   isNativeIntervalSupported: NativeIntervalSupport;
   seriesIdentity?: KlineSeriesIdentityInput | null;
+  basisUnknownIntervals?: readonly IntervalString[];
 }
 
 export function getFallbackIntervalAfterCustomRemove({
@@ -111,6 +118,7 @@ export function getFallbackIntervalAfterCustomRemove({
   exchangeCatalog = null,
   isNativeIntervalSupported,
   seriesIdentity = null,
+  basisUnknownIntervals = [],
 }: CustomIntervalRemoveFallbackOptions): IntervalString {
   const nativeEquivalent = nativeIntervals.find((item) => (
     intervalsSemanticallyEquivalent(item.value, removedInterval)
@@ -134,6 +142,7 @@ export function getFallbackIntervalAfterCustomRemove({
         nativeValues,
         seriesIdentity,
         hasTradeCandleSource(exchangeCatalog, exchange, marketType),
+        basisUnknownIntervals,
       )
     ))
     .sort((left, right) => (right.lastUsedAt || 0) - (left.lastUsedAt || 0))[0];

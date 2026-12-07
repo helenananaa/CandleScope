@@ -4,6 +4,7 @@ import { useCustomIntervals } from "./customIntervalStore.js";
 import {
   buildSortedIntervals,
   getBaseWsIntervals,
+  getBasisUnknownIntervals,
   getExchangeConfig,
   getNativeIntervals,
   isNativeIntervalSupported,
@@ -142,6 +143,14 @@ export function useChartSession({
     () => nativeIntervals.map((item) => item.value),
     [nativeIntervals],
   );
+  const basisUnknownIntervals = useMemo(
+    () => getBasisUnknownIntervals(exchange, exchangeCatalog, marketType, "history"),
+    [exchange, exchangeCatalog, marketType],
+  );
+  const basisUnknownRealtimeIntervals = useMemo(
+    () => getBasisUnknownIntervals(exchange, exchangeCatalog, marketType, "realtime"),
+    [exchange, exchangeCatalog, marketType],
+  );
   const tradeCandlesAvailable = isLegacyKlineSeriesIdentity(exchange, seriesIdentity) && hasTradeCandleSource(exchangeCatalog, exchange, marketType);
   const derivedIntervalsAvailable = isLegacyKlineSeriesIdentity(exchange, seriesIdentity);
   const exchangeCapabilityAvailable = isExchangeIntervalCapabilityAvailable(
@@ -157,9 +166,10 @@ export function useChartSession({
         interval,
         nativeIntervalValues,
         seriesIdentity,
-      tradeCandlesAvailable,
+        tradeCandlesAvailable,
+        basisUnknownIntervals,
       ),
-    [exchange, exchangeCapabilityAvailable, interval, nativeIntervalValues, seriesIdentity, tradeCandlesAvailable],
+    [basisUnknownIntervals, exchange, exchangeCapabilityAvailable, interval, nativeIntervalValues, seriesIdentity, tradeCandlesAvailable],
   );
   const intervalGroups = useMemo(
     () => buildSortedIntervals(
@@ -181,17 +191,18 @@ export function useChartSession({
         interval,
         baseWsIntervals,
         seriesIdentity,
-      tradeCandlesAvailable,
+        tradeCandlesAvailable,
+        basisUnknownRealtimeIntervals,
       ),
-    [baseWsIntervals, exchange, exchangeCapabilityAvailable, interval, seriesIdentity, tradeCandlesAvailable],
+    [baseWsIntervals, basisUnknownRealtimeIntervals, exchange, exchangeCapabilityAvailable, interval, seriesIdentity, tradeCandlesAvailable],
   );
   const marketDataReady = exchangeCatalogStatus !== "loading" && historyIntervalAvailable;
   const webSocketReady = marketDataReady && realtimeIntervalAvailable;
   const trackedIntervals = useMemo(
     () => webSocketReady
-      ? buildRealtimeTrackedIntervals(interval, baseWsIntervals, "1m", tradeCandlesAvailable)
+      ? buildRealtimeTrackedIntervals(interval, baseWsIntervals, "1m", tradeCandlesAvailable, basisUnknownRealtimeIntervals)
       : [],
-    [baseWsIntervals, interval, webSocketReady, tradeCandlesAvailable],
+    [baseWsIntervals, basisUnknownRealtimeIntervals, interval, webSocketReady, tradeCandlesAvailable],
   );
   const prefetchIntervals = useMemo(
     () => rankWarmIntervals({ available: Array.from(new Set([
@@ -202,7 +213,8 @@ export function useChartSession({
           candidate,
           nativeIntervalValues,
           seriesIdentity,
-      tradeCandlesAvailable,
+          tradeCandlesAvailable,
+          basisUnknownIntervals,
         )
       )),
       ...(canResolveIntervalForSeriesIdentity(
@@ -210,11 +222,12 @@ export function useChartSession({
         interval,
         nativeIntervalValues,
         seriesIdentity,
-      tradeCandlesAvailable,
+        tradeCandlesAvailable,
+        basisUnknownIntervals,
       ) ? [interval] : []),
     ])), active: interval, pinned: [...favoriteIntervals, ...customIntervalRecords.filter(item => item.pinned).map(item => item.value)],
       usage: intervalUsage }),
-    [customIntervalRecords, exchange, favoriteIntervals, interval, intervalUsage, nativeIntervalValues, nativeIntervals, savedCustomIntervals, seriesIdentity, tradeCandlesAvailable],
+    [basisUnknownIntervals, customIntervalRecords, exchange, favoriteIntervals, interval, intervalUsage, nativeIntervalValues, nativeIntervals, savedCustomIntervals, seriesIdentity, tradeCandlesAvailable],
   );
   const trackedIntervalsRef = useRef(trackedIntervals);
   useEffect(() => {
@@ -394,7 +407,8 @@ export function useChartSession({
     const target = resolveSymbolTarget(input);
     if (buildChartSessionKey(target) === sessionKey) return;
     const native = getNativeIntervals(target.exchange, exchangeCatalog, target.marketType, "history").map(item => item.value);
-    if (native.length && canResolveIntervalForSeriesIdentity(target.exchange, target.interval, native, target)) {
+    const basisUnknown = getBasisUnknownIntervals(target.exchange, exchangeCatalog, target.marketType, "history");
+    if (native.length && canResolveIntervalForSeriesIdentity(target.exchange, target.interval, native, target, false, basisUnknown)) {
       onPreviewSeries(target, native);
     }
   }, [exchangeCatalog, exchangeCatalogStatus, onPreviewSeries, resolveSymbolTarget, sessionKey]);
@@ -402,9 +416,9 @@ export function useChartSession({
   const previewInterval = useCallback((nextInterval: IntervalString): void => {
     const canonical = canonicalizeIntervalValue(nextInterval);
     if (!onPreviewSeries || !exchangeCapabilityAvailable || exchangeCatalogStatus !== "ready" || !canonical || canonical === interval
-      || !canResolveIntervalForSeriesIdentity(exchange, canonical, nativeIntervalValues, seriesIdentity)) return;
+      || !canResolveIntervalForSeriesIdentity(exchange, canonical, nativeIntervalValues, seriesIdentity, false, basisUnknownIntervals)) return;
     onPreviewSeries({ exchange, marketType, symbol, interval: canonical, ...seriesIdentity }, nativeIntervalValues);
-  }, [exchange, exchangeCapabilityAvailable, exchangeCatalogStatus, interval, marketType, nativeIntervalValues, onPreviewSeries, seriesIdentity, symbol]);
+  }, [basisUnknownIntervals, exchange, exchangeCapabilityAvailable, exchangeCatalogStatus, interval, marketType, nativeIntervalValues, onPreviewSeries, seriesIdentity, symbol]);
   const cancelPreview = useCallback(() => onCancelPreview?.(), [onCancelPreview]);
 
   const selectSymbol = useCallback((newSymbolOrObj: SymbolCode | SelectSymbolInput): void => {
@@ -459,6 +473,7 @@ export function useChartSession({
       nativeIntervalValues,
       seriesIdentity,
       tradeCandlesAvailable,
+      basisUnknownIntervals,
     )) {
       showIntervalNotice({
         type: "error",
@@ -472,7 +487,7 @@ export function useChartSession({
     markIntervalUsed(canonicalInterval);
     recordIntervalUse(canonicalInterval);
     updateUserPref("lastInterval", canonicalInterval);
-  }, [exchange, exchangeCapabilityAvailable, exchangeCatalogStatus, interval, markIntervalUsed, marketType, nativeIntervalValues, publishTransition, saveCurrentVisibleRange, seriesIdentity, showIntervalNotice, tradeCandlesAvailable]);
+  }, [basisUnknownIntervals, exchange, exchangeCapabilityAvailable, exchangeCatalogStatus, interval, markIntervalUsed, marketType, nativeIntervalValues, publishTransition, saveCurrentVisibleRange, seriesIdentity, showIntervalNotice, tradeCandlesAvailable]);
 
   const selectMarketType = useCallback((nextMarketType: MarketType): void => {
     if (!nextMarketType || nextMarketType === marketType) return;
@@ -522,6 +537,7 @@ export function useChartSession({
       nativeIntervalValues,
       seriesIdentity,
       tradeCandlesAvailable,
+      basisUnknownIntervals,
     )) {
       return {
         ok: false,
@@ -533,7 +549,7 @@ export function useChartSession({
     selectInterval(result.value);
     showIntervalNotice({ type: "success", text: t("interval.addedAndSwitched", { value: formatIntervalLabel(result.value) }) });
     return { ok: true, added: result.added };
-  }, [addCustomInterval, exchange, exchangeCapabilityAvailable, exchangeCatalog, exchangeCatalogStatus, marketType, nativeIntervalValues, selectInterval, seriesIdentity, showIntervalNotice, tradeCandlesAvailable]);
+  }, [addCustomInterval, basisUnknownIntervals, exchange, exchangeCapabilityAvailable, exchangeCatalog, exchangeCatalogStatus, marketType, nativeIntervalValues, selectInterval, seriesIdentity, showIntervalNotice, tradeCandlesAvailable]);
 
   const removeCustomIntervalAction = useCallback((removedInterval: IntervalString): void => {
     const removed = removeCustomInterval(removedInterval);
@@ -549,6 +565,7 @@ export function useChartSession({
         exchangeCatalog,
         isNativeIntervalSupported,
         seriesIdentity,
+        basisUnknownIntervals,
       }));
     }
     showIntervalNotice({
@@ -557,7 +574,7 @@ export function useChartSession({
       actionLabel: t("interval.undo"),
       duration: 6500,
     });
-  }, [customIntervalRecords, exchange, exchangeCatalog, interval, marketType, nativeIntervals, removeCustomInterval, selectInterval, seriesIdentity, showIntervalNotice]);
+  }, [basisUnknownIntervals, customIntervalRecords, exchange, exchangeCatalog, interval, marketType, nativeIntervals, removeCustomInterval, selectInterval, seriesIdentity, showIntervalNotice]);
 
   const restoreCustomIntervalAction = useCallback((): void => {
     const restored = restoreCustomInterval(lastRemovedIntervalRef.current);
@@ -596,6 +613,7 @@ export function useChartSession({
       exchangeConfig,
       exchangeMarketTypes,
       nativeIntervals,
+      basisUnknownIntervals,
       intervalGroups,
       baseWsIntervals,
       trackedIntervals,

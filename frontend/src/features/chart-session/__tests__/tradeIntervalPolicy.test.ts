@@ -36,3 +36,13 @@ test("watchlist includes saved trade periods only for an admitted market", () =>
   const loading = resolveWatchlistFullSubscriptionInputs("kraken:spot:BTC/USD", catalog, custom, "loading");
   assert.ok(!getFullSubscriptionIntervals(loading).includes("7s"));
 });
+
+test("an unqualified native label is refused before the trade or derived route, as the backend does", () => {
+  // Backend IntervalResolver: declared native → native; raw label with unknown
+  // boundaries → native_bar_basis_unknown; only then a tiling base or trades.
+  assert.equal(canResolveIntervalForSeriesIdentity("kraken", "5m", ["1m"], undefined, true, ["5m"]), false);
+  assert.equal(canResolveIntervalForSeriesIdentity("kraken", "300s", ["1m"], undefined, false, ["5m"]), false);
+  assert.equal(canResolveIntervalForSeriesIdentity("kraken", "7m", ["1m"], undefined, true, ["5m"]), true);
+  assert.equal(canResolveIntervalForSeriesIdentity("kraken", "1h", ["1m", "60m"], undefined, false, ["1h"]), true);
+  assert.deepEqual(buildRealtimeTrackedIntervals("5m", ["1m"], "1m", true, ["5m"]), ["1m"]);
+});

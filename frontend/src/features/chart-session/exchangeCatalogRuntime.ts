@@ -184,58 +184,106 @@ export function buildExchangeCatalog(
   return catalog;
 }
 
-function getCapabilityKlineIntervals(
+interface ClassifiedKlineIntervals {
+  /** Labels whose candle boundaries are declared: native routes and derivation bases. */
+  qualified: NativeInterval[];
+  /** Labels the provider serves with undeclared boundaries. The backend refuses
+   * these targets (native_bar_basis_unknown) rather than deriving them from a
+   * finer base under the same series identity. */
+  basisUnknown: NativeInterval[];
+}
+
+/** The declared basis interval for a provider label, or null when its bar
+ * boundaries are unknown. Without bar specs every label counts as declared. */
+function declaredBasisInterval(
+  capability: ExchangeCapabilityPayload,
+  market: string,
+  purpose: NativeIntervalPurpose,
+  label: unknown,
+  matches: (specInterval: string, label: unknown) => boolean,
+): unknown {
+  if (!capability.native_bar_specs) return label;
+  const spec = capability.native_bar_specs.find(item => (
+    item.market_type === market && item.purpose === purpose
+    && matches(item.interval, label)
+    && item.qualification !== "unknown" && item.basis !== null
+  ));
+  if (!spec) return null;
+  const basisInterval = spec.basis?.interval;
+  return typeof basisInterval === "string" && basisInterval ? basisInterval : label;
+}
+
+function classifyCapabilityKlineIntervals(
   config: ExchangeCatalogEntry,
   marketType: unknown,
   purpose: NativeIntervalPurpose,
-): NativeInterval[] {
+): ClassifiedKlineIntervals {
   const capability = config.raw;
+  const normalizedMarketType = String(marketType || "spot").toLowerCase();
   if (!capability) {
-    const normalizedMarketType = String(marketType || "spot").toLowerCase();
     const unsupported = EXCHANGE_INTERVALS[config.id]
       ?.unsupportedIntervalsByMarket?.[normalizedMarketType] || [];
-    return uniqueNativeIntervals(config.nativeIntervals).filter((item) => (
-      !unsupported.some((value) => intervalsSemanticallyEquivalent(value, item.value))
-    ));
+    return {
+      qualified: uniqueNativeIntervals(config.nativeIntervals).filter((item) => (
+        !unsupported.some((value) => intervalsSemanticallyEquivalent(value, item.value))
+      )),
+      basisUnknown: [],
+    };
   }
 
+  const qualified: NativeInterval[] = [];
+  const unqualified: NativeInterval[] = [];
+  const declaredBases: unknown[] = [];
+  const classify = (
+    interval: NativeInterval,
+    label: unknown,
+    matches: (specInterval: string, label: unknown) => boolean,
+  ): void => {
+    const basis = declaredBasisInterval(capability, normalizedMarketType, purpose, label, matches);
+    if (basis === null) {
+      unqualified.push(interval);
+    } else {
+      // The backend admits by the declared basis; the provider label only names it.
+      qualified.push(intervalItemFromValue(basis) ?? interval);
+      declaredBases.push(basis);
+    }
+  };
   const schemaVersion = Number(capability.capability_schema_version ?? 1);
   if (!Array.isArray(capability.channels) || capability.channels.length === 0) {
     // The backend adds channels: [] when serializing legacy v1 plugins. That
     // shape means unknown channel detail, not an authoritative unsupported set.
-    if (schemaVersion !== 1) return [];
-    const market = String(marketType || "spot").toLowerCase();
-    return uniqueNativeIntervals(config.nativeIntervals).filter(item => (
-      !capability.native_bar_specs || capability.native_bar_specs.some(spec => (
-        spec.market_type === market && spec.purpose === purpose
-        && intervalsSemanticallyEquivalent(spec.interval, item.value)
-        && spec.qualification !== "unknown" && spec.basis !== null
-      ))
-    ));
-  }
-
-  const normalizedMarketType = String(marketType || "spot").toLowerCase();
-  const intervals: NativeInterval[] = [];
-  for (const channel of capability.channels) {
-    if (channel.channel.toLowerCase() !== "kline") continue;
-    if (!channel.market_types.some((value) => value.toLowerCase() === normalizedMarketType)) continue;
-    if (!channel[purpose]) continue;
-    const configuredIntervals = channel.params.interval;
-    const values = Array.isArray(configuredIntervals)
-      ? configuredIntervals
-      : typeof configuredIntervals === "string"
-        ? [configuredIntervals]
-        : [];
-    for (const value of values) {
-      if (capability.native_bar_specs && !capability.native_bar_specs.some(spec => (
-        spec.market_type === normalizedMarketType && spec.purpose === purpose && spec.interval === value
-        && spec.qualification !== "unknown" && spec.basis !== null
-      ))) continue;
-      const interval = intervalItemFromValue(value);
-      if (interval) intervals.push(interval);
+    if (schemaVersion !== 1) return { qualified, basisUnknown: [] };
+    for (const item of uniqueNativeIntervals(config.nativeIntervals)) {
+      classify(item, item.value, intervalsSemanticallyEquivalent);
+    }
+  } else {
+    for (const channel of capability.channels) {
+      if (channel.channel.toLowerCase() !== "kline") continue;
+      if (!channel.market_types.some((value) => value.toLowerCase() === normalizedMarketType)) continue;
+      if (!channel[purpose]) continue;
+      const configuredIntervals = channel.params.interval;
+      const values = Array.isArray(configuredIntervals)
+        ? configuredIntervals
+        : typeof configuredIntervals === "string"
+          ? [configuredIntervals]
+          : [];
+      for (const value of values) {
+        const interval = intervalItemFromValue(value);
+        if (!interval) continue;
+        // The backend trims provider labels before it emits their bar specs.
+        classify(interval, typeof value === "string" ? value.trim() : value, (left, right) => left === right);
+      }
     }
   }
-  return uniqueNativeIntervals(intervals);
+  return {
+    qualified: uniqueNativeIntervals(qualified),
+    // The backend answers a target equal to a declared basis natively before it
+    // looks for an unqualified label with the same period.
+    basisUnknown: uniqueNativeIntervals(unqualified).filter((item) => (
+      ![...qualified.map((native) => native.value), ...declaredBases]
+        .some((value) => intervalsSemanticallyEquivalent(value, item.value))
+    )),
+  };
 }
 
 export function getExchangeConfig(
@@ -265,11 +313,26 @@ export function getNativeIntervals(
   marketType: unknown = "spot",
   purpose: NativeIntervalPurpose = "history",
 ): NativeInterval[] {
-  return getCapabilityKlineIntervals(
+  return classifyCapabilityKlineIntervals(
     getExchangeConfig(exchange, catalog),
     marketType,
     purpose,
-  );
+  ).qualified;
+}
+
+/** Provider labels declared for this market/purpose whose bar boundaries are
+ * unknown. A target equal to one of them must be refused, not derived. */
+export function getBasisUnknownIntervals(
+  exchange: unknown,
+  catalog: ExchangeCatalog | null = null,
+  marketType: unknown = "spot",
+  purpose: NativeIntervalPurpose = "history",
+): IntervalString[] {
+  return classifyCapabilityKlineIntervals(
+    getExchangeConfig(exchange, catalog),
+    marketType,
+    purpose,
+  ).basisUnknown.map((item) => item.value);
 }
 
 export function getBaseWsIntervals(

@@ -98,6 +98,7 @@ def test_business_imports_and_lazy_launch_paths_work_without_http():
 
         adapter = BarPreparationAdapter.__new__(BarPreparationAdapter)
         adapter.local_data = object()
+        adapter.replay_library = None
         try:
             adapter.validate(NS(progressive=False, consumer="STRATEGY", requirements=(),
                                 intent={"replay_setup": {"unknown": True}}))
@@ -109,7 +110,7 @@ def test_business_imports_and_lazy_launch_paths_work_without_http():
         prior = {"run_id": "existing"}
         runtime = NS(service=NS(repository=NS(get_run_by_idempotency=lambda key: prior)))
         assert strategy_launcher.launch(runtime, {}, {}, "job") == prior
-        runtime = NS(native=NS(create=lambda payload, key: (payload, key)))
+        runtime = NS(native=NS(create=lambda payload, key, **_: (payload, key)))
         payload, key = native_plan.launch(runtime,
             {"language": "pine", "source": "plot(close)", "parameters": {}, "libraries": {}},
             [{"dataset_id": "dataset", "data_epoch": "epoch-123", "snapshot_hash": "hash-123",

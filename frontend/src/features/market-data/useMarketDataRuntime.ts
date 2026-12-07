@@ -226,6 +226,7 @@ export function useMarketDataRuntime({
     prefetchIntervals,
     exchangeConfig,
     nativeIntervals,
+    basisUnknownIntervals,
     providerId,
     venue,
     assetClass,
@@ -441,6 +442,7 @@ export function useMarketDataRuntime({
     marketDataReady,
     webSocketReady,
     nativeIntervalValues,
+    basisUnknownIntervals,
     tradeCandlesAvailable,
     historyComposition,
   });
@@ -453,10 +455,11 @@ export function useMarketDataRuntime({
       marketDataReady,
       webSocketReady,
       nativeIntervalValues,
+      basisUnknownIntervals,
       tradeCandlesAvailable,
       historyComposition,
     };
-  }, [exchange, marketDataReady, marketType, nativeIntervalValues, symbol, webSocketReady, tradeCandlesAvailable, historyComposition]);
+  }, [basisUnknownIntervals, exchange, marketDataReady, marketType, nativeIntervalValues, symbol, webSocketReady, tradeCandlesAvailable, historyComposition]);
 
   const activeChartReady = marketDataReady
     && chartData.length > 0
@@ -510,6 +513,7 @@ export function useMarketDataRuntime({
       candidate.interval,
       gate.nativeIntervalValues,
       gate.tradeCandlesAvailable,
+      gate.basisUnknownIntervals,
     );
   }, []);
   // The stream and initial-history runtimes mount in layout effects. Configure
