@@ -12,6 +12,7 @@ from app.data_engine.interval_policy import (
     compute_bucket_end_ms,
     compute_bucket_start_ms,
     is_monthly_interval,
+    is_weekly_interval,
     parse_interval_ms,
 )
 from app.replay.bars.builder import ReplayBarBuilder, ReplayDisplayBar
@@ -2800,16 +2801,23 @@ def build_history_page(
             "seam_policy": "AUTHORITATIVE_REVEALED_TAIL_THEN_NATIVE_HISTORY_V2",
         }
     elif source_bucket_mapper is not None:
-        assert display_interval_ms is not None
-        first_actual_bucket_ms = compute_bucket_start_ms(
-            actual_history_start_ms,
-            display_interval_ms,
-            interval=history_config.display_interval,
+        first_actual_bucket_ms = source_bucket_mapper.actual_containing_bucket_open(
+            actual_history_start_ms
         )
         if first_actual_bucket_ms < actual_history_start_ms:
-            first_actual_bucket_ms = source_bucket_mapper.actual_bucket_end(
-                first_actual_bucket_ms
+            calendar = (
+                _snapshot_calendar(snapshot, 0)
+                if source_bucket_mapper.monthly_count is not None
+                or is_weekly_interval(history_config.display_interval)
+                else None
             )
+            # The first week or month is complete if the source misses no scheduled opens.
+            if calendar is None or calendar.first_expected_open(
+                first_actual_bucket_ms, actual_history_start_ms - 1, history_config.base_interval
+            ) is not None:
+                first_actual_bucket_ms = source_bucket_mapper.actual_bucket_end(
+                    first_actual_bucket_ms
+                )
         history_boundary_ms = source_bucket_mapper.public_from_actual(
             first_actual_bucket_ms
         )

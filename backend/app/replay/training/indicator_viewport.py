@@ -123,7 +123,8 @@ class ViewportReplayIndicators:
         warmup = replay_display_warmup_bars(name, params)
         lower = preceding_boundary(history, before, max(warmup, ANCHOR_STRIDE))
         anchor_identity = {**history.identity, "display_math": SCHEMA}
-        if getattr(history, "monthly_session_mapper", None) is not None:
+        mapper = getattr(history, "session_bucket_mapper", None)
+        if mapper is not None and mapper.monthly_count is not None:
             # Old anchors can collide with the chart slots of later candles.
             anchor_identity["monthly_session_boundary"] = "chart-slot"
         identity = checkpoint_key(

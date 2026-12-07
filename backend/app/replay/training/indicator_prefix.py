@@ -112,10 +112,12 @@ def validated_render_bars(history, rows):
         raise ValueError("indicator prefix is ahead of the selected source sequence")
     previous = before - 1
     render_bars = []
-    mapper = getattr(history, "monthly_session_mapper", None)
+    mapper = getattr(history, "session_bucket_mapper", None)
     for index, row in enumerate(rows):
-        deadline = (row.close_time_ms if mapper is None else
-                    mapper.public_source_bucket_end(mapper.actual_from_public(row.open_time_ms)) - 1)
+        deadline = row.close_time_ms
+        # Forming weeks and months follow the source clock, not their chart slot.
+        if mapper is not None and (not row.is_closed or mapper.monthly_count is not None):
+            deadline = mapper.public_source_bucket_end(mapper.actual_from_public(row.open_time_ms)) - 1
         if (
             row.open_time_ms <= previous
             or row.open_time_ms > history.revealed_boundary_ms
