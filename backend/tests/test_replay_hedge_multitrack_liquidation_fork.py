@@ -65,30 +65,61 @@ async def two_track_cross(tmp_path, position_mode):
 
 
 @pytest.mark.parametrize("position_mode", ["HEDGE_FIXED"])
-async def test_hedge_fork_restores_detached_traded_track(tmp_path, two_track_cross, position_mode):
+async def test_hedge_fork_restores_detached_traded_track(tmp_path, two_track_cross, position_mode, monkeypatch):
     service, run, send = two_track_cross
+    training = service.training
     mode = ReplayV2CommandType
     selected = await send("view-eth", mode.SELECT_TRACK, {"track_id": "track-2", "expected_viewer_revision": 0})
     await send("open-eth", mode.EXECUTE_POSITION_INTENT, {
         "intent": "OPEN", "side": "BUY", "quantity": "1", "leverage": "3", "position_side": "LONG",
     })
-    await send("step", mode.STEP_BASE, {"count": 2})
+    await send("step", mode.STEP_BASE, {"count": 3})
     await send("close-eth", mode.CLOSE_POSITION, {"quantity": None, "position_side": "LONG"})
     await send("view-btc", mode.SELECT_TRACK, {"track_id": "track-1", "expected_viewer_revision": 1})
-    with sqlite3.connect(tmp_path / "cross.db") as connection:
+    database = tmp_path / "cross.db"
+    public, _ = await training.hedge_inputs.runtime_snapshot(run)
+    receipt_sql = ("SELECT event_sequence, event_time_ms, event_phase, event_kind, component_sequence, "
+                   "source_event_hash, applied_virtual_time_ms, payload_json "
+                   "FROM replay_hedge_track_public_applied_event WHERE run_id = ? AND track_id = 'track-2' "
+                   "ORDER BY event_sequence")
+    with sqlite3.connect(database) as connection:
         connection.execute("PRAGMA foreign_keys = ON")
+        original_receipts = connection.execute(receipt_sql, (run,)).fetchall()
+        applied = {row[0] for row in original_receipts}
+        # Model retained mark spans from the same archive as the detached receipts.
+        marks = [event for event in public if event.track_id == "track-2"
+                 and event.event_kind == "MARK_INDEX" and event.event_sequence in applied]
+        assert len(marks) >= 2
+        connection.executemany("INSERT INTO replay_hedge_mark_span VALUES (?,?,?,?,?,?,?)", [
+            (run, "track-2", event.event_sequence, event.event_sequence,
+             event.previous_hash, event.event_hash, event.source_id) for event in marks
+        ])
         connection.execute("DELETE FROM replay_training_market_track WHERE run_id = ? AND track_id = 'track-2'", (run,))
         with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
             connection.execute("DELETE FROM replay_session WHERE session_id = ?", (selected["session_id"],))
 
-    training = service.training
+    worker = service.store.run_worker
+    receipt_workers = []
+
+    async def record_worker(name, *args, **kwargs):
+        if name == "review_fork_detached_receipts":
+            receipt_workers.append(name)
+        return await worker(name, *args, **kwargs)
+
+    monkeypatch.setattr(service.store, "run_worker", record_worker)
     trade, = (await training.training_results(run, limit=10))["items"]
     fork = await training.fork_run(run, event_id=trade["review_event_id"])
+    assert len(receipt_workers) == 1
     assert [(track["track_id"], track["symbol"]) for track in fork["tracks"]] == [
         ("track-1", "BTCUSDT"), ("track-2", "ETHUSDT"),
     ]
     assert fork["account_audit"]["status"] == "PASS"
     child_id = fork["run"]["run_id"]
+    covered = {event.event_sequence for event in marks}
+    expected_receipts = [row for row in original_receipts if row[0] not in covered]
+    assert expected_receipts
+    with sqlite3.connect(database) as connection:
+        assert connection.execute(receipt_sql, (child_id,)).fetchall() == expected_receipts
     child_track = fork["tracks"][1]
     child_session = child_track["adapter_session_id"]
     await _acquire(service, run_id=child_id, selected_session_id=child_session, command_id="child-acquire")

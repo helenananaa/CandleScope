@@ -22,6 +22,53 @@ from tests.test_replay_v2_training_phase6 import _risk_service, _sandbox_request
 pytestmark = pytest.mark.anyio
 
 
+@pytest.mark.parametrize("selected_track", ["track-1", "track-2"])
+@pytest.mark.parametrize("btc_side", ["BUY", "SELL"])
+async def test_one_way_fork_hub_card_shows_shared_equity(tmp_path, selected_track, btc_side):
+    service = await _service(tmp_path / "fork-equity.db")
+    try:
+        created = await service.training.create_run(await _request(service))
+        run, session = created["run"]["run_id"], created["run"]["adapter_session_id"]
+        mode = ReplayV2CommandType
+        await _acquire(service, run_id=run, selected_session_id=session, command_id="acquire")
+        await _add_track(service, run_id=run, selected_session_id=session,
+                         symbol="ETHUSDT", tier="FULL", command_id="add-eth")
+
+        async def send(cid, kind, payload):
+            return await _send(service, run_id=run, session_id=session, command_id=cid,
+                               command_type=kind, payload=payload)
+
+        await send("open-btc", mode.EXECUTE_POSITION_INTENT,
+                   {"intent": "OPEN", "side": btc_side, "quantity": "1", "leverage": "3"})
+        await send("step-btc", mode.STEP_BASE, {"count": 2})
+        await send("close-btc", mode.CLOSE_POSITION, {"quantity": None})
+        btc_pnl = Decimal((await service.training.get_market_tracks(run))["portfolio"]["realized_pnl"])
+        assert btc_pnl > 0 if btc_side == "BUY" else btc_pnl < 0
+
+        selected = await send("select-eth", mode.SELECT_TRACK,
+                              {"track_id": "track-2", "expected_viewer_revision": 0})
+        session = selected["session_id"]
+        await send("open-eth", mode.EXECUTE_POSITION_INTENT,
+                   {"intent": "OPEN", "side": "BUY", "quantity": "1", "leverage": "3"})
+        await send("step-eth", mode.STEP_BASE, {"count": 2})
+        if selected_track == "track-1":
+            await send("select-btc", mode.SELECT_TRACK,
+                       {"track_id": "track-1", "expected_viewer_revision": 1})
+
+        marker = await service.training.record_review_marker(run, command_id="fork-point", text="Fork here")
+        fork = await service.training.fork_run(run, event_id=marker["event_id"])
+        child = fork["run"]["run_id"]
+        tracks = await service.training.get_market_tracks(child)
+        assert tracks["viewer_state"]["selected_track_id"] == selected_track
+        cards = await service.training.list_runs(limit=10, cursor=None, state=None,
+                                                 source_kind=None, compatibility=None)
+        card = next(card for card in cards["items"] if card["run_id"] == child)
+        assert card["equity_status"] == "CURRENT"
+        assert card["equity"] == tracks["portfolio"]["equity"]
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
 async def test_training_results_summary_does_not_follow_the_selected_market(tmp_path):
     service = await _service(tmp_path / "multi-results.db")
     try:

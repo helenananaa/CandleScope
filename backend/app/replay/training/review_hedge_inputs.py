@@ -149,7 +149,7 @@ async def prepare_selected_inputs(manager, run_binding, event_id):
                                        "detached review track's pinned public archive is unavailable", status_code=409)
             spans = connection.execute(
                 "SELECT first_sequence, last_sequence FROM replay_hedge_mark_span "
-                "WHERE run_id=? AND track_id=? AND archive_id=?", (run_id, track_id, archive_id),
+                "WHERE run_id=? AND track_id=? AND archive_id=? ORDER BY first_sequence", (run_id, track_id, archive_id),
             ).fetchall()
             detached.append((binding, archive, spans))
         return historical, definitions, postings, detached
@@ -161,6 +161,30 @@ async def prepare_selected_inputs(manager, run_binding, event_id):
         # The old detach cascaded the receipts, but the frame still pins the exact input prefix.
         projections = {row["track_id"]: row for row in frozen["track_projections"]}
         receipts = {}
+
+        def rebuild_receipts(binding, events, spans, last):
+            first = binding["initial_event_sequence"]
+            if first is None:
+                first = max((event.event_sequence for event in events
+                             if event.event_time_ms <= binding["bound_range_start_ms"]), default=0)
+            retained = iter(spans)
+            span = next(retained, None)
+            rebuilt = []
+            for event in events[first:last]:
+                sequence = event.event_sequence
+                while span is not None and span["last_sequence"] < sequence:
+                    span = next(retained, None)
+                if span is not None and span["first_sequence"] <= sequence:
+                    continue
+                rebuilt.append({
+                    "event_sequence": sequence, "event_time_ms": event.event_time_ms,
+                    "event_phase": event.event_phase, "event_kind": event.event_kind,
+                    "component_sequence": event.component_sequence, "source_event_hash": event.event_hash,
+                    "applied_virtual_time_ms": virtual_event_time_ms(run_binding, event.event_time_ms),
+                    "payload_json": canonical_json(event.payload),
+                })
+            return rebuilt
+
         for binding, archive, spans in detached:
             track_id = binding["track_id"]
             # The public prefix does not pin the supplemental cohort's admission time.
@@ -171,20 +195,10 @@ async def prepare_selected_inputs(manager, run_binding, event_id):
             events = await manager._cached_verified_events(
                 source_kind="PUBLIC", path=path, checksum_sha256=binding["public_checksum_sha256"], track_id=track_id,
             )
-            last = projections[track_id]["last_event_sequence"]
-            first = binding["initial_event_sequence"]
-            if first is None:
-                first = max((event.event_sequence for event in events
-                             if event.event_time_ms <= binding["bound_range_start_ms"]), default=0)
-            receipts[track_id] = [
-                {"event_sequence": event.event_sequence, "event_time_ms": event.event_time_ms,
-                 "event_phase": event.event_phase, "event_kind": event.event_kind,
-                 "component_sequence": event.component_sequence, "source_event_hash": event.event_hash,
-                 "applied_virtual_time_ms": virtual_event_time_ms(run_binding, event.event_time_ms),
-                 "payload_json": canonical_json(event.payload)}
-                for event in events[first:last]
-                if not any(span["first_sequence"] <= event.event_sequence <= span["last_sequence"] for span in spans)
-            ]
+            receipts[track_id] = await manager.store.run_worker(
+                "review_fork_detached_receipts", rebuild_receipts,
+                binding, events, spans, projections[track_id]["last_event_sequence"],
+            )
         frozen["detached_track_receipts"] = receipts
     _, simulation = await manager.runtime_snapshot(run_id)
     frozen["insurance_funds"] = await manager.store.run_worker("review_fork_insurance", lambda: rebuild_funds(

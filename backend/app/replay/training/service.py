@@ -1719,7 +1719,7 @@ class TrainingRunService:
                         "secondary forked actor does not match its review anchor",
                         status_code=409,
                     )
-            await self.store.checkpoint_market_tracks(child_run_id, restore_fork_valuation=hedge_fork)
+            await self.store.checkpoint_market_tracks(child_run_id, restore_fork_valuation=True)
             if hedge_fork:
                 from .review_fork_valuation import assert_selected_valuation
 
@@ -3422,6 +3422,9 @@ class TrainingRunService:
             if session_id is None:
                 await self.store.remove_market_track(command.run_id, track_id)
             else:
+                await self.store.check_market_track_removal(
+                    command.run_id, track_id, expected_session_id=session_id,
+                )
                 with self.store.removing_market_adapter(session_id):
                     await self.replay_service.delete_sessions_atomically(
                         (session_id,),

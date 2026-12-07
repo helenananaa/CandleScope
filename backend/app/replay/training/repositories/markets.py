@@ -1696,56 +1696,68 @@ class TrainingMarketRepository:
         rows = await self.base_store.run_extension_read(read)
         return [dict(row) for row in rows]
 
+    @staticmethod
+    def _check_market_track_removal(
+        connection: sqlite3.Connection, run_id: str, track_id: str, expected_session_id: str | None,
+    ) -> str | None:
+        viewer = connection.execute(
+            "SELECT selected_track_id FROM replay_training_viewer_state WHERE run_id = ?",
+            (run_id,),
+        ).fetchone()
+        row = connection.execute(
+            """
+            SELECT * FROM replay_training_market_track
+            WHERE run_id = ? AND track_id = ?
+            """,
+            (run_id, track_id),
+        ).fetchone()
+        if row is None:
+            raise TrainingRunError(
+                "MARKET_TRACK_NOT_FOUND",
+                "training market track does not exist",
+                status_code=404,
+            )
+        reasons = portfolio_ops.reason_list(row)
+        if (
+            viewer is not None
+            and viewer["selected_track_id"] == track_id
+            or reasons
+        ):
+            raise TrainingRunError(
+                "MARKET_TRACK_FORCED_FULL",
+                "owned market track cannot be removed",
+                status_code=409,
+                details={"forced_full_reasons": reasons},
+            )
+        session_id = row["adapter_session_id"]
+        if session_id != expected_session_id:
+            raise TrainingRunError(
+                "MARKET_TRACK_CONFLICT",
+                "market track adapter changed before removal",
+                status_code=409,
+            )
+        if session_id is not None and connection.execute(
+            "SELECT 1 FROM replay_review_actor_anchor "
+            "WHERE run_id = ? AND track_id = ? AND adapter_session_id = ? LIMIT 1",
+            (run_id, track_id, session_id),
+        ).fetchone() is not None:
+            raise TrainingRunError(
+                "MARKET_TRACK_REVIEW_RETAINED",
+                "market track is required by saved Review frames",
+                status_code=409,
+            )
+        return session_id
+
+    async def check_market_track_removal(self, run_id: str, track_id: str, *, expected_session_id: str) -> None:
+        await self.base_store.run_extension_read(
+            lambda connection: self._check_market_track_removal(connection, run_id, track_id, expected_session_id)
+        )
+
     async def remove_market_track(
         self, run_id: str, track_id: str, *, expected_session_id: str | None = None,
     ) -> None:
         def write(connection: sqlite3.Connection) -> None:
-            viewer = connection.execute(
-                "SELECT selected_track_id FROM replay_training_viewer_state WHERE run_id = ?",
-                (run_id,),
-            ).fetchone()
-            row = connection.execute(
-                """
-                SELECT * FROM replay_training_market_track
-                WHERE run_id = ? AND track_id = ?
-                """,
-                (run_id, track_id),
-            ).fetchone()
-            if row is None:
-                raise TrainingRunError(
-                    "MARKET_TRACK_NOT_FOUND",
-                    "training market track does not exist",
-                    status_code=404,
-                )
-            reasons = portfolio_ops.reason_list(row)
-            if (
-                viewer is not None
-                and viewer["selected_track_id"] == track_id
-                or reasons
-            ):
-                raise TrainingRunError(
-                    "MARKET_TRACK_FORCED_FULL",
-                    "owned market track cannot be removed",
-                    status_code=409,
-                    details={"forced_full_reasons": reasons},
-                )
-            session_id = row["adapter_session_id"]
-            if session_id != expected_session_id:
-                raise TrainingRunError(
-                    "MARKET_TRACK_CONFLICT",
-                    "market track adapter changed before removal",
-                    status_code=409,
-                )
-            if session_id is not None and connection.execute(
-                "SELECT 1 FROM replay_review_actor_anchor "
-                "WHERE run_id = ? AND track_id = ? AND adapter_session_id = ? LIMIT 1",
-                (run_id, track_id, session_id),
-            ).fetchone() is not None:
-                raise TrainingRunError(
-                    "MARKET_TRACK_REVIEW_RETAINED",
-                    "market track is required by saved Review frames",
-                    status_code=409,
-                )
+            session_id = self._check_market_track_removal(connection, run_id, track_id, expected_session_id)
             connection.execute(
                 "DELETE FROM replay_training_market_track WHERE run_id = ? AND track_id = ?",
                 (run_id, track_id),

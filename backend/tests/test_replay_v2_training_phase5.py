@@ -2045,6 +2045,38 @@ async def test_forced_full_downgrade_rejects_then_risk_release_checkpoints(
         await service.shutdown(step_timeout=1.0)
 
 
+async def test_remove_selected_track_preserves_running_adapter_and_controller_lease(tmp_path: Path) -> None:
+    service = await _service(tmp_path / "remove-selected-market.db")
+    try:
+        training = service.training
+        assert training is not None
+        created = await training.create_run(await _request(service))
+        run_id = created["run"]["run_id"]
+        root_id = created["run"]["adapter_session_id"]
+        await _add_track(service, run_id=run_id, selected_session_id=root_id,
+                         symbol="ETHUSDT", tier="FULL", command_id="add-eth")
+        selected = await training.command(run_id, _command(
+            run_id, "select-eth", ReplayV2CommandType.SELECT_TRACK, await service.get_session(root_id),
+            {"track_id": "track-2", "expected_viewer_revision": 0},
+        ))
+        eth_id = selected["session_id"]
+        await _acquire(service, run_id=run_id, selected_session_id=eth_id, command_id="acquire")
+        before = await service.get_session(eth_id)
+        handle = service._sessions[eth_id]
+        assert before["snapshot"]["controller_client_id"] == "phase5-browser"
+        with pytest.raises(TrainingRunError) as refused:
+            await training.command(run_id, _command(
+                run_id, "remove-selected", ReplayV2CommandType.REMOVE_UNOWNED_TRACK,
+                before, {"track_id": "track-2"},
+            ))
+        assert refused.value.code == "MARKET_TRACK_FORCED_FULL"
+        after = await service.get_session(eth_id)
+        assert after["snapshot"]["controller_client_id"] == "phase5-browser"
+        assert service._sessions[eth_id] is handle
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
 async def test_remove_previously_selected_track_preserves_review_and_registration(tmp_path: Path) -> None:
     database = tmp_path / "remove-reviewed-market.db"
     service = await _service(database)
@@ -2067,6 +2099,7 @@ async def test_remove_previously_selected_track_preserves_review_and_registratio
         ))
         eth_track = await training.store.get_market_track(run_id, "track-2")
         assert not eth_track["forced_full_reasons"]
+        handle = service._sessions[eth_id]
         with pytest.raises((TrainingRunError, ReplayDomainError)) as refused:
             await training.command(run_id, _command(
                 run_id, "remove-eth", ReplayV2CommandType.REMOVE_UNOWNED_TRACK,
@@ -2074,6 +2107,7 @@ async def test_remove_previously_selected_track_preserves_review_and_registratio
             ))
         assert await training.store.get_market_track(run_id, "track-2") == eth_track
         assert refused.value.code == "MARKET_TRACK_REVIEW_RETAINED"
+        assert service._sessions.get(eth_id) is handle
         assert await service.store.get_session(eth_id) is not None
         with sqlite3.connect(database) as connection:
             assert connection.execute(

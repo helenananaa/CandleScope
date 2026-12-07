@@ -3733,11 +3733,20 @@ class TrainingRunStore:
         def write(connection: sqlite3.Connection) -> dict[str, object]:
             if restore_fork_valuation:
                 now_ms = self.base_store._validated_now_ms()
-                account_marks_ops.apply_hedge_mark_projection(connection, run_id=run_id, now_ms=now_ms)
-                liquidation_ops.detect_contract_liquidations(
-                    connection, run_id=run_id, now_ms=now_ms,
-                    include_dormant=True, detect_new_cases=False, refresh_current_equity=True,
-                )
+                account = connection.execute(
+                    "SELECT position_mode, account_model FROM replay_training_run "
+                    "LEFT JOIN replay_training_contract_account USING(run_id) WHERE run_id = ?",
+                    (run_id,),
+                ).fetchone()
+                if account is not None:
+                    if account["position_mode"] == "HEDGE":
+                        account_marks_ops.apply_hedge_mark_projection(connection, run_id=run_id, now_ms=now_ms)
+                        liquidation_ops.detect_contract_liquidations(
+                            connection, run_id=run_id, now_ms=now_ms,
+                            include_dormant=True, detect_new_cases=False, refresh_current_equity=True,
+                        )
+                    elif account["account_model"] == CONTRACT_ACCOUNT_MODEL:
+                        portfolio_ops.refresh_contract_current_equity(connection, run_id=run_id, now_ms=now_ms)
             result = portfolio_ops.insert_global_checkpoint(
                 connection,
                 run_id=run_id,
@@ -3765,6 +3774,9 @@ class TrainingRunStore:
             yield
         finally:
             self._removing_market_adapters.remove(session_id)
+
+    async def check_market_track_removal(self, run_id: str, track_id: str, *, expected_session_id: str) -> None:
+        await self._markets.check_market_track_removal(run_id, track_id, expected_session_id=expected_session_id)
 
     async def remove_market_track(
         self, run_id: str, track_id: str, *, expected_session_id: str | None = None,

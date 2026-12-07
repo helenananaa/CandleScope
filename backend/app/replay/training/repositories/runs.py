@@ -933,8 +933,8 @@ class TrainingRunRepository:
                     "training run does not exist",
                     status_code=404,
                 )
-            # A liquidation records its close in the case completion frame.
-            # Other exits use the first FILL frame containing a fee receipt not inherited at fork.
+            # Prefer the liquidation completion frame. Otherwise use the first FILL
+            # frame containing the fee receipt, excluding receipts inherited at fork.
             rows = tuple(
                 connection.execute(
                     """
@@ -948,8 +948,7 @@ class TrainingRunRepository:
                                 AND frame_tail.entry_hash = event.ledger_tail_hash
                                WHERE event.run_id = result.run_id
                                  AND (
-                                     (liquidation.case_id IS NULL AND event.category = 'FILL'
-                                         AND event.virtual_time_ms >= result.exit_time_ms)
+                                     (event.category = 'FILL' AND event.virtual_time_ms >= result.exit_time_ms)
                                      OR (event.event_type = 'LIQUIDATION'
                                          AND event.command_id = 'liquidation-complete:' || liquidation.case_id)
                                  )
@@ -961,7 +960,7 @@ class TrainingRunRepository:
                                        AND receipt.virtual_time_ms = result.exit_time_ms
                                        AND json_type(receipt.metadata_json, '$.fork_parent_run_id') IS NULL
                                  )
-                               ORDER BY event.timeline_sequence LIMIT 1
+                               ORDER BY (event.category = 'LIQUIDATION') DESC, event.timeline_sequence LIMIT 1
                            ) AS review_event_id
                     FROM replay_training_trade_result AS result
                     LEFT JOIN replay_training_liquidation_fill AS liquidation
