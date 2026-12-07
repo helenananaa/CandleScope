@@ -2335,6 +2335,10 @@ class TrainingOrderedPlayback:
                             next_account_virtual, next_hedge_virtual, fixed_funding_boundary,
                         )
                         and all(snapshot["cursor"]["at_end"] for _, snapshot in snapshots)
+                        # An intermediate cursor must still pass the resume guard.
+                        and wave_time == await self._tape_terminal_time_ms(
+                            service_validation_ops.track_session_id(tracks[0])
+                        )
                     ),
                 )
                 await self.historical_books.commit_run_projection(

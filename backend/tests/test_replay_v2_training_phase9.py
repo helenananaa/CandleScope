@@ -896,7 +896,9 @@ async def test_warm_track_needs_no_book_but_cannot_upgrade_without_exact_l2(
         await service.shutdown(step_timeout=1.0)
 
 
-@pytest.mark.parametrize("admission", ["add", "upgrade", "legacy", "legacy-market"])
+@pytest.mark.parametrize(
+    "admission", ["add", "upgrade", "legacy", "legacy-market", "legacy-clock-only"]
+)
 async def test_full_tape_book_coverage_at_terminal(tmp_path, monkeypatch, admission):
     from app.data_engine.storage.raw_trade_archive import ParquetRawAggTradeArchive
 
@@ -973,7 +975,16 @@ async def test_full_tape_book_coverage_at_terminal(tmp_path, monkeypatch, admiss
         before = await service.training.store.get_market_track_heads(run_id)
         for row in before:
             state = await service.get_session_state(row["adapter_session_id"])
-            assert state["cursor"]["at_end"] == (admission == "legacy")
+            assert state["cursor"]["at_end"] == (admission != "legacy-market")
+        if admission == "legacy-clock-only":
+            with pytest.raises(TrainingRunError) as rejected:
+                await send(
+                    "advance-past-book", ReplayV2CommandType.ADVANCE_TO,
+                    {"virtual_time_ms": final_open + 1},
+                )
+            assert rejected.value.code == "HISTORICAL_BOOK_EXACT_COVERAGE_UNAVAILABLE"
+            after = await service.training.store.get_market_track_heads(run_id)
+            assert [row["cursor"] for row in after] == [row["cursor"] for row in before]
         playing = await send("play-terminal", ReplayV2CommandType.PLAY, {"basis": "VIRTUAL_TIME", "rate": 10_000})
         assert playing["state"] == "PLAYING"
         actor = service.training._run_actors[run_id]
