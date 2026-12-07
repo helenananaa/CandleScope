@@ -2342,10 +2342,17 @@ async def test_exact_warm_track_passes_account_audit(tmp_path):
         )
         moved = owned.with_suffix(".moved")
         owned.rename(moved)
-        with pytest.raises(TrainingRunError) as unavailable:
-            await service.training.audit_account(run_id)
-        assert unavailable.value.code == "ACCOUNT_HISTORY_ARCHIVE_DEGRADED"
-        assert unavailable.value.details["track_id"] == "track-2"
+        # Steps audit after their commit; a missing dormant object fails the
+        # audit without turning the committed step into an error.
+        await _send(
+            service, run_id=run_id, session_id=session_id, command_id="missing-warm-object",
+            command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 1},
+        )
+        unavailable = await service.training.audit_account(run_id)
+        assert unavailable["status"] == "FAIL"
+        assert "projection[track-2].authoritative_archive" in {
+            str(item["field"]) for item in unavailable["differences"]
+        }
         moved.rename(owned)
         assert (await service.training.audit_account(run_id))["status"] == "PASS"
 

@@ -2340,24 +2340,20 @@ class AccountHistoryArchiveManager:
         def read_projection(
             track_id: str,
             row: _AccountRow,
-        ) -> tuple[str, AccountHistoryProjection]:
+        ) -> tuple[str, AccountHistoryProjection | None]:
             try:
                 path = self._owned_file(row, True)
-                projection = _initial_projection(
+                return track_id, _initial_projection(
                     path,
                     archive_generation=int(row["pinned_generation"]),
                     actual_time_ms=int(row["as_of_actual_time_ms"]),
                     virtual_time_ms=int(row["as_of_virtual_time_ms"]),
                 )
-            except (OSError, ValueError, sqlite3.Error) as exc:
-                # guard_run only checks FULL objects; a dormant pin is read here first.
-                raise TrainingRunError(
-                    "ACCOUNT_HISTORY_ARCHIVE_DEGRADED",
-                    "exact account object is unavailable during the account audit",
-                    status_code=409,
-                    details={"track_id": track_id, "fallback_applied": False},
-                ) from exc
-            return track_id, projection
+            except (OSError, ValueError, sqlite3.Error):
+                # guard_run checks only FULL objects. Steps and playback audit
+                # after their commit, so an unreadable dormant pin is reported
+                # by the auditor as a missing re-read instead of raising here.
+                return track_id, None
 
         loaded = await asyncio.gather(
             *(
@@ -2365,7 +2361,11 @@ class AccountHistoryArchiveManager:
                 for track_id, row in bindings.items()
             )
         )
-        return {track_id: _projection_fields(projection) for track_id, projection in loaded}
+        return {
+            track_id: _projection_fields(projection)
+            for track_id, projection in loaded
+            if projection is not None
+        }
 
     async def next_event_time(
         self,
