@@ -36,7 +36,7 @@ def test_a_calendar_indicator_keeps_same_symbol_requests_on_their_closes():
     # Registering the chart's windows registers its symbol; its hourly request keeps the closes
     # the runtime gave it before (open + 1h) instead of failing for a missing timeframe.
     start, end = 1709960400000, 1710046800000
-    hours = [dict(time=(start + index * 3_600_000) // 1000, open=10, high=12, low=9, close=10 + index, volume=1)
+    hours = [dict(time=(start + index * 3_600_000) // 1000, open=10, high=40, low=9, close=10 + index, volume=1)
              for index in range(24)]
     request = ExecuteBatchRequest(
         source='''//@version=6
@@ -46,7 +46,7 @@ plot(request.security(syminfo.tickerid, "60", time_close))
 plot(request.security(syminfo.tickerid, "60", close))
 ''',
         context=MarketContext("binance", "spot", "BTCUSDT", "1d~c1~America/New_York"),
-        bars=(Bar(time=start // 1000, open=10, high=12, low=9, close=33, volume=1),),
+        bars=(Bar(time=start // 1000, open=10, high=40, low=9, close=33, volume=1),),
         options={
             "barBasis": {"id": "frozen-day/1", "windows": [[start, end]]},
             "pineHost": {"contexts": [{"symbol": "BINANCE:BTCUSDT", "timeframe": "60", "bars": hours}]},
