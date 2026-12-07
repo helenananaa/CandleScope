@@ -556,3 +556,107 @@ def test_official_availability_selects_full_day_then_downloads_on_demand(
     restarted_diagnostics = restarted.diagnostics()
     assert restarted_diagnostics["official_cache_hits"] == 1
     assert restarted_diagnostics["official_days_downloaded"] == 0
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("second_id", [101, 102], ids=["contiguous", "gap"])
+async def test_official_catalog_keeps_verified_day_boundary(tmp_path, second_id):
+    import httpx
+    from fastapi import FastAPI
+
+    from app.api.v1.replay import router
+    from app.data_engine.storage.raw_trade_archive import ParquetRawAggTradeArchive, VerifiedRawAggTradeDay
+    from app.replay.service import ReplayService
+    from app.replay.storage import ReplaySQLiteStore
+    from tests.fixtures.replay.fakes import FakeKlinesRepo, FixtureIdentity, make_bar
+    from tests.fixtures.replay.service_fakes import replay_settings
+
+    identity = {"exchange": "binance", "market_type": "futures", "symbol": "BTCUSDT"}
+    day_ms = 86_400_000
+    boundary = DAY_START_MS + day_ms
+    origin_root = tmp_path / "origin"
+    days = [date(2026, 5, 31), date(2026, 6, 1), date(2026, 6, 2), date(2026, 6, 3)]
+    listing = "<ListBucketResult>"
+    for day in days:
+        key = f"data/futures/um/daily/aggTrades/BTCUSDT/BTCUSDT-aggTrades-{day}.zip"
+        listing += f"<Contents><Key>{key}</Key></Contents><Contents><Key>{key}.CHECKSUM</Key></Contents>"
+    listing += "<IsTruncated>false</IsTruncated></ListBucketResult>"
+    sync_official_agg_trade_availability(
+        origin_root, **identity, as_of_date=date(2026, 6, 4),
+        opener=lambda *_args, **_kwargs: io.BytesIO(listing.encode()),
+    )
+    publish_remote_agg_trade_index(origin_root)
+
+    def unexpected_download(*_args, **_kwargs):
+        pytest.fail("catalog or verified days attempted a download")
+
+    archive = RemoteRawAggTradeArchive(tmp_path / "cache", origin_root, official_opener=unexpected_download)
+    local = ParquetRawAggTradeArchive(tmp_path / "cache")
+    cold = (RawAggTradeSelectionWindow(DAY_START_MS - day_ms, boundary + 2 * day_ms - 1, 4),)
+    epoch, windows = archive.selection_snapshot(**identity)
+    assert windows == cold
+
+    repository = FakeKlinesRepo()
+    repository.add_rows(FixtureIdentity(**identity), "1m",
+                        [make_bar(boundary + offset * INTERVAL_MS) for offset in range(-2, 2)])
+    db = tmp_path / "replay.db"
+    replay = ReplayService(
+        settings=replay_settings(db), store=ReplaySQLiteStore(db), repository=repository,
+        raw_trade_archive=archive, now_ms=lambda: boundary + 3 * INTERVAL_MS,
+        native_intervals=lambda _: ("1m",),
+    )
+    app = FastAPI()
+    app.state.replay_service = replay
+    app.include_router(router, prefix="/api/v1")
+    await replay.start()
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            async def catalog():
+                response = await client.get("/api/v1/replay/catalog", params={
+                    "source_kind": "AGG_TRADE", "warmup_bars": 1, "horizon_ms": 2 * INTERVAL_MS,
+                })
+                assert response.status_code == 200, response.text
+                return response.json()
+
+            before = await catalog()
+            [initial] = before["entries"][0]["eligible_ranges"]
+            assert (initial["first_start_ms"], initial["last_start_ms"]) == (boundary - INTERVAL_MS, boundary)
+            for day, trade_id, timestamp in (
+                (days[1], 100, boundary - 1), (days[2], second_id, boundary),
+            ):
+                url, _, filename = official_agg_trade_urls(market_type="futures", symbol="BTCUSDT", day=day)
+                local.import_verified_day([{
+                    **identity, "agg_trade_id": trade_id, "first_trade_id": trade_id, "last_trade_id": trade_id,
+                    "price": 100, "quantity": 1, "quote_quantity": 100, "trade_time_ms": timestamp,
+                    "event_time_ms": timestamp, "received_at_ms": timestamp, "is_buyer_maker": False,
+                    "source": "binance_public",
+                }], VerifiedRawAggTradeDay(
+                    **identity, date=day.isoformat(), source_url=url, source_file=filename,
+                    source_checksum_sha256=hashlib.sha256(filename.encode()).hexdigest(),
+                    row_count=1, first_agg_trade_id=trade_id, last_agg_trade_id=trade_id,
+                    first_trade_time_ms=timestamp, last_trade_time_ms=timestamp,
+                ))
+                if trade_id == 100:
+                    assert archive.selection_snapshot(**identity) == (epoch, cold)
+
+            freeze = dict(**identity, start_time_ms=boundary - INTERVAL_MS, end_time_ms=boundary + INTERVAL_MS - 1)
+            after = await catalog()
+            if second_id == 101:
+                assert archive.freeze_dataset(**freeze).row_count == 2
+                assert archive.selection_snapshot(**identity) == (epoch, cold)
+                assert after == before
+            else:
+                with pytest.raises(RuntimeError, match="aggregate-ID gap"):
+                    archive.freeze_dataset(**freeze)
+                [eligible] = after["entries"][0]["eligible_ranges"]
+                assert (eligible["first_start_ms"], eligible["last_start_ms"]) == (boundary, boundary)
+                assert before["catalog_epoch"] != after["catalog_epoch"]
+                split_epoch, split = archive.selection_snapshot(**identity)
+                assert split_epoch != epoch
+                assert split == (
+                    RawAggTradeSelectionWindow(DAY_START_MS - day_ms, boundary - 1, 2),
+                    RawAggTradeSelectionWindow(boundary, boundary + 2 * day_ms - 1, 2),
+                )
+                assert archive.selection_snapshot(**identity) == (split_epoch, split)
+    finally:
+        await replay.shutdown()

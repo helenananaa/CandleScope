@@ -1576,8 +1576,12 @@ def _merge_selection_windows(
     *,
     official: bool,
 ) -> tuple[RawAggTradeSelectionWindow, ...]:
-    # Verified windows already join contiguous IDs. At an advertised boundary
-    # IDs are unknown until the selected days are acquired and frozen.
+    # Adjacent local windows were kept apart because their IDs do not join.
+    cuts = [
+        right.start_time_ms
+        for left, right in zip(local, local[1:])
+        if right.start_time_ms == left.end_time_ms + 1
+    ]
     coverage = [(w.start_time_ms, w.end_time_ms, False) for w in local]
     coverage.extend((w.start_time_ms, w.end_time_ms, official) for w in remote)
     merged: list[tuple[int, int, bool]] = []
@@ -1591,10 +1595,15 @@ def _merge_selection_windows(
                     merged[-1] = (left_start, left_end, True)
                 continue
         merged.append((start, end, advertised))
-    return tuple(
-        RawAggTradeSelectionWindow(start, end, (end - start + 1) // _DAY_MS)
-        for start, end, _ in merged
-    )
+    windows = []
+    for start, end, _ in merged:
+        first = bisect_right(cuts, start)
+        last = bisect_right(cuts, end)
+        for cut in cuts[first:last]:
+            windows.append(RawAggTradeSelectionWindow(start, cut - 1, (cut - start) // _DAY_MS))
+            start = cut
+        windows.append(RawAggTradeSelectionWindow(start, end, (end - start + 1) // _DAY_MS))
+    return tuple(windows)
 
 
 def _exclude_retired_days(

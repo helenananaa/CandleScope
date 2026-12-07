@@ -48,6 +48,7 @@ class SourceBucketTimeMapper:
     public_anchor_ms: int
     monthly_count: int | None
     source_bucket_anchor_ms: int
+    replay_time_offset_ms: int
 
     @classmethod
     def create(
@@ -131,6 +132,7 @@ class SourceBucketTimeMapper:
             public_anchor_ms=public_anchor_ms,
             monthly_count=monthly_count,
             source_bucket_anchor_ms=resolved_source_anchor_ms,
+            replay_time_offset_ms=public_replay_start_ms - actual_replay_start_ms,
         )
 
     def actual_bucket_ordinal(self, actual_bucket_open_ms: int) -> int:
@@ -214,6 +216,10 @@ class SourceBucketTimeMapper:
             self.interval_ms,
             interval=self.interval,
         )
+
+    def public_source_bucket_end(self, actual_bucket_open_ms: int) -> int:
+        """Map the source deadline onto the replay clock, not the chart grid."""
+        return self.actual_bucket_end(actual_bucket_open_ms) + self.replay_time_offset_ms
 
     def public_bucket_end(self, public_bucket_open_ms: int) -> int:
         return compute_bucket_end_ms(

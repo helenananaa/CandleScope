@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from app.data_engine.interval_policy import (
     compute_bucket_end_ms,
     compute_bucket_start_ms,
+    is_weekly_interval,
     parse_interval_ms,
 )
 from app.data_engine.history.expected_bars import opens_before
@@ -103,6 +104,7 @@ class PinnedIndicatorHistory:
         # The calendar runs on the actual timeline; bars are public.
         self.calendar = _snapshot_calendar(snapshot, 0)
         self.public_minus_actual_ms = 0
+        self.session_bucket_mapper = None
         if self.calendar is not None:
             mapper = SourceBucketTimeMapper.create(
                 interval=display_interval,
@@ -110,6 +112,8 @@ class PinnedIndicatorHistory:
                 public_replay_start_ms=snapshot.replay_start_ms,
                 source_bucket_anchor_ms=binding.get("display_source_bucket_anchor_ms"),
             )
+            if mapper.monthly_count is not None or is_weekly_interval(display_interval):
+                self.session_bucket_mapper = mapper
             if mapper.monthly_count is None:
                 self.public_minus_actual_ms = mapper.public_anchor_ms - mapper.actual_anchor_ms
             else:
