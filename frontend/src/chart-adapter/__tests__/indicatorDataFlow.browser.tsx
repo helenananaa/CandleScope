@@ -51,7 +51,6 @@ export async function checkIndicatorDataFlow() {
   const result = (symbol: string): KlineFetchResult => ({ data: corpus.get(symbol)!, stream_version: wire(symbol), all_rows_final: true,
     complete: true, retryable: false, history_state: "ready", verified_contiguous: true, missing_ranges: [], has_tail_gap: false, truncated: false });
   const api: KlineApi = {
-    getMultiStreamUrl: () => "ws://controlled-flow",
     fetchKlinesHistory: async symbol => result(symbol), fetchKlinesBefore: async () => { throw new Error("unexpected pagination"); },
     fetchKlinesRange: async symbol => result(symbol), fetchLatestKlines: async symbol => result(symbol),
   };
@@ -136,7 +135,7 @@ export async function checkIndicatorDataFlow() {
     },
   });
   const dataFlow = new ChartDataFlowManager(market, indicators);
-  const resources: MarketDataWorkspaceResources = { brokerEnabled: true, dataManager: market, indicatorDataManager: indicators, dataFlow,
+  const resources: MarketDataWorkspaceResources = { dataManager: market, indicatorDataManager: indicators, dataFlow,
     klineApi: market, streamCoordinator: market, requestCoordinator: market.requestCoordinator,
     indicatorStreamCoordinator: streams, workScheduler: null, windowRegistry: new MarketWindowRegistry() };
   const hosts = ["left", "right"].map(id => {

@@ -23,6 +23,7 @@ from app.data_engine.data_manager.query import QueryEngine
 from app.data_engine.interval_resolution import IntervalResolutionError
 from app.data_engine.manual_history.models import StorageProtectionFloor
 from app.data_engine.manual_history.planner import ManualHistoryPlanner
+from tests.test_manual_history_planner import own_series_identities
 from app.data_engine.manual_history.repository import ManualHistoryRepository
 from app.data_engine.manual_history.service import ManualHistoryService
 from app.data_engine.storage import klines_repo
@@ -145,6 +146,7 @@ async def test_existing_manual_download_seals_seconds_and_protects_them(storage)
     dm = DataManager()
     dm.set_storage(storage)
     planner = ManualHistoryPlanner(clock_ms=lambda: now_ms, get_bounds=storage.get_bounds,
+                                   resolve_series_identities=own_series_identities,
                                    disk_snapshot=lambda: {"free_bytes": 10**10, "physical_size_bytes": 0})
     plan = planner.plan(exchange="binance", market_type="spot", symbols=[KEY.symbol], intervals=["1s"], start_ms=START)
     assert plan["can_start"] and plan["targets"][0]["source_strategy"] == "REST"

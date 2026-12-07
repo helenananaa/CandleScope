@@ -26,6 +26,7 @@ async def make_multi(
     quantity="0.1",
     initial_equity=None,
     funding_offset=0,
+    funding_mode="HISTORICAL_EXACT",
     warmup=2,
 ):
     root.mkdir(parents=True, exist_ok=True)
@@ -102,7 +103,7 @@ async def make_multi(
                 mark_prices=marks
                 or [str(100 + (i + j) % 11) for i in range(horizon + 1)],
             )
-        created = await s.training.create_run(req)
+        created = await s.training.create_run(replace(req, funding_mode=funding_mode))
         run = created["run"]["run_id"]
         session = created["run"]["adapter_session_id"]
 

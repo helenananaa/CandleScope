@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.core.executors import run_storage
 from app.core.bounded_executor import ExecutorBusyError
 from app.data_engine.data_manager.models import StreamNotReady
+from app.data_engine.data_manager.backfill_contracts import series_identity_repair_metadata
 from app.exchanges import (
     bootstrap_default_adapters,
     get_exchange_registry,
@@ -1603,20 +1604,8 @@ def _submit_verification_repairs(
                 "missing_bars": missing.get("missing_bars"),
                 **dict(demand_metadata or {}),
             }
-            if (
-                series_identity is not None
-                and not series_identity.is_legacy_default_for(
-                    str(missing["exchange"])
-                )
-            ):
-                # These fields select the physical storage partition and its
-                # verification contract. Callers may add annotations, but
-                # must not redirect a repair into a different series.
-                metadata.update({
-                    "series_identity": series_identity.to_dict(),
-                    "history_verification": "provider_authoritative_sparse",
-                    "requires_trusted_finality": True,
-                })
+            # Applied last: callers may annotate, never redirect the series.
+            metadata.update(series_identity_repair_metadata(str(missing["exchange"]), series_identity))
             outcome = _call_data_manager_method(
                 request_backfill,
                 str(missing["symbol"]),

@@ -383,14 +383,14 @@ K 线更新：
 
 客户端可发送文本 `ping`；服务端返回 `pong`。
 
-### `WS /stream/klines_multi`
+### `WS /stream/klines_batch`
 
-同一个 symbol、多周期复用 K 线流。
+一条 socket 承载多个品种、多个周期的 K 线流（协议 `candlescope.kline-batch/1`）。每张图是一个逻辑客户端，有自己的 `clientId`。`GET /stream/klines_batch/capabilities` 不开 socket 也能拿到同样的上限。
 
 URL：
 
 ```text
-ws://127.0.0.1:18080/api/v1/stream/klines_multi?symbol=BTCUSDT&exchange=binance&market_type=spot
+ws://127.0.0.1:18080/api/v1/stream/klines_batch
 ```
 
 初始消息：
@@ -398,50 +398,55 @@ ws://127.0.0.1:18080/api/v1/stream/klines_multi?symbol=BTCUSDT&exchange=binance&
 ```json
 {
   "type": "connected",
-  "exchange": "binance",
-  "symbol": "BTCUSDT",
-  "market_type": "spot"
+  "protocol": "candlescope.kline-batch/1",
+  "connection_id": "…",
+  "capabilities": {
+    "maxSeriesPerClient": 64,
+    "maxIntervalsPerSeries": 16,
+    "maxTotalSubscriptions": 128,
+    "outboxSize": 1024,
+    "appMaxActiveSeries": 128
+  }
 }
 ```
 
-客户端命令：
+客户端命令（`action` 为 `subscribe`、`update` 或 `unsubscribe`）：
 
 ```json
-{ "action": "subscribe", "intervals": ["1m", "5m", "1h"] }
-```
-
-```json
-{ "action": "unsubscribe", "intervals": ["5m"] }
+{
+  "action": "subscribe",
+  "request_id": "r-1",
+  "items": [
+    { "clientId": "cell-1", "exchange": "binance", "marketType": "spot", "symbol": "BTCUSDT", "intervals": ["1m", "1h"] }
+  ]
+}
 ```
 
 ```json
 "ping"
 ```
 
-服务端消息类型：
-
-- `subscribed`
-- `unsubscribed`
-- `warning`：跳过非法 interval
-- `error`：非法 JSON/action
-- `kline`
-- `backfill_completed`
-
-backfill 完成消息：
+每个 item 按命令顺序各回一条确认：
 
 ```json
 {
-  "type": "backfill_completed",
+  "type": "subscription_ack",
+  "protocol": "candlescope.kline-batch/1",
+  "action": "subscribe",
+  "ok": true,
+  "status": "ok",
+  "client_id": "cell-1",
   "exchange": "binance",
-  "symbol": "BTCUSDT",
-  "interval": "1h",
   "market_type": "spot",
-  "detail": {
-    "range_start_ms": 1700000000000,
-    "range_end_ms": 1700003600000
-  }
+  "symbol": "BTCUSDT",
+  "active_intervals": ["1h", "1m"],
+  "failed": [],
+  "request_id": "r-1",
+  "item_index": 0
 }
 ```
+
+部分周期被拒时 `status` 为 `partial`，被拒的周期列在 `failed` 里（含 `interval`、`code`、`message`）；整个 item 被拒时为 `failed`。`kline`、`backfill_completed`、`stream_status` 消息带上所属的 `client_id`，其余字段和 `WS /stream/klines` 相同。
 
 ### `WS /stream/prices`
 

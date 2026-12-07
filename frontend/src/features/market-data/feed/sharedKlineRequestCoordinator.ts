@@ -306,10 +306,6 @@ export class SharedKlineRequestCoordinator implements KlineApi {
     );
   }
 
-  getMultiStreamUrl(symbol: string, marketType: string, exchange: string): string {
-    return this.api.getMultiStreamUrl(symbol, marketType, exchange);
-  }
-
   diagnostics(now = Date.now()): SharedKlineRequestCoordinatorDiagnostics {
     let logicalInflight = 0;
     const requests = [...this.entries.values()].slice(0, 64).map((entry) => {

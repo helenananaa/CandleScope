@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
+import pkgutil
 from dataclasses import replace
 from functools import wraps
 
 import pytest
 
-import app.replay.actor as actor_module
+import app.replay.actor as actor_package
 from app.replay.actor import ReplaySessionActor
+from app.replay.canonical import canonical_sha256
 from app.replay.checkpoints import CheckpointCodec
 from app.replay.constants import (
     REPLAY_PROTOCOL,
@@ -212,11 +215,19 @@ def _actor(**kwargs) -> ReplaySessionActor:
     )
 
 
+def _patch_actor_hash(monkeypatch: pytest.MonkeyPatch, replacement) -> None:
+    # Each actor module imports the hash function, so patch every copy.
+    for info in pkgutil.iter_modules(actor_package.__path__):
+        module = importlib.import_module(f"{actor_package.__name__}.{info.name}")
+        if hasattr(module, "canonical_sha256"):
+            monkeypatch.setattr(module, "canonical_sha256", replacement)
+
+
 def test_public_snapshot_reuses_current_actor_state_hash(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     actor = _actor()
-    original = actor_module.canonical_sha256
+    original = canonical_sha256
     hash_calls = 0
 
     def counted_hash(value: object) -> str:
@@ -224,7 +235,7 @@ def test_public_snapshot_reuses_current_actor_state_hash(
         hash_calls += 1
         return original(value)
 
-    monkeypatch.setattr(actor_module, "canonical_sha256", counted_hash)
+    _patch_actor_hash(monkeypatch, counted_hash)
     actor._state_hash_cache_key = None  # noqa: SLF001
     actor._state_hash_cache = None  # noqa: SLF001
 
@@ -818,7 +829,7 @@ def test_lightweight_rollback_capture_reuses_hash_without_checkpoint_materializa
         raise AssertionError("rollback capture performed duplicate canonical work")
 
     monkeypatch.setattr(actor, "_checkpoint_payload", unexpected)
-    monkeypatch.setattr(actor_module, "canonical_sha256", unexpected)
+    _patch_actor_hash(monkeypatch, unexpected)
     rollback = actor._capture_rollback()
 
     assert rollback.expected_state_hash == expected_state_hash

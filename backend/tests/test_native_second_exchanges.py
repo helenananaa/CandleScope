@@ -338,7 +338,8 @@ async def test_failed_upbit_page_cannot_create_empty_evidence(monkeypatch):
 
 def test_manual_plan_clamps_only_native_second_retention():
     from app.data_engine.manual_history.planner import ManualHistoryPlanner
-    planner = ManualHistoryPlanner(clock_ms=lambda: NOW, disk_snapshot=lambda: {'free_bytes': 10**12, 'physical_size_bytes': 0}, archive_enabled=False)
+    from tests.test_manual_history_planner import own_series_identities
+    planner = ManualHistoryPlanner(clock_ms=lambda: NOW, resolve_series_identities=own_series_identities, disk_snapshot=lambda: {'free_bytes': 10**12, 'physical_size_bytes': 0}, archive_enabled=False)
     plan = planner.plan(exchange='okx', market_type='spot', symbols=['BTC-USDT'], intervals=['1s'], start_ms=NOW - 200 * 86400000)
     target = plan['targets'][0]
     assert target['boundary_reason'] == 'provider_retention'

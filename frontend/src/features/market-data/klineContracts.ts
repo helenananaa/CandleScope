@@ -247,7 +247,6 @@ export interface KlineApi {
     source: string,
     options: KlineLatestRequestOptions,
   ): Promise<KlineFetchResult>;
-  getMultiStreamUrl(symbol: string, marketType: string, exchange: string): string;
 }
 
 export type FeedCommitMode = "active" | "always" | "patch-active" | "patch-cache" | "cache" | "none";

@@ -108,7 +108,9 @@ class PreparedDisplay:
             if (bucket_end - bucket) % self.base_ms:
                 continue
             value = self.range(max(begin, bucket) - delta, min(end, bucket_end) - delta)
-            if value is None or not value[12] or value[10] + delta != bucket:
+            clipped = kw.get("include_clipped_start", False) and bucket < kw["actual_start_ms"] < bucket_end
+            first = kw["actual_start_ms"] if clipped else bucket
+            if value is None or not value[12] or value[10] + delta != first:
                 continue
             expected = (bucket_end - bucket) // self.base_ms
             complete = (
@@ -117,7 +119,7 @@ class PreparedDisplay:
             partial = (
                 kw.get("include_partial", False)
                 and value[9] < expected
-                and value[11] + delta + self.base_ms == end
+                and value[11] + delta + self.base_ms == (min(end, bucket_end) if clipped else end)
             )
             if not (complete or partial):
                 continue
@@ -132,11 +134,12 @@ class PreparedDisplay:
             public = mapper.public_from_actual(bucket)
             public_last = min(
                 mapper.public_bucket_end(public) - self.base_ms,
-                public + (value[9] - 1) * self.base_ms,
+                public + value[11] + delta - bucket,
                 end - delta - 1,
             )
             if public < 0 or public_last < public:
                 continue
+            public_first = min(public_last, public + value[10] + delta - bucket)
             rows.append(
                 {
                     "open_time_ms": public,
@@ -150,7 +153,7 @@ class PreparedDisplay:
                     "trades": value[6],
                     "taker_buy_base": text(value[7], "taker_buy_base", True),
                     "taker_buy_quote": text(value[8], "taker_buy_quote", True),
-                    "first_base_open_ms": public,
+                    "first_base_open_ms": public_first,
                     "last_base_open_ms": public_last,
                     "component_count": value[9],
                     "expected_components": expected,

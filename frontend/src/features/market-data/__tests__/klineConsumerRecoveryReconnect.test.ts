@@ -67,7 +67,6 @@ function reconnectHarness() {
   const series: MarketSeries = { ...base, interval: "1h" };
   const reads: string[] = [];
   const api: KlineApi = {
-    getMultiStreamUrl: () => "ws://recorded",
     fetchKlinesHistory: async () => ({ data: [], history_state: "pending", complete: false, retryable: true }),
     fetchKlinesBefore: async () => ({ data: [], history_state: "pending", complete: false, retryable: true }),
     fetchKlinesRange: async () => { reads.push("range"); return decoded(recordedRange, "range"); },

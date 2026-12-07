@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Button, Checkbox, Disclosure, Field, InlineAlert, Input, Select, Stat, Textarea } from "../../components/ui/index.js";
 import { t } from "../../i18n/index.js";
 import { describeError } from "../../i18n/serverErrors.js";
@@ -9,7 +9,7 @@ import type { StrategyDataManager } from "../market-data/manager/strategyDataMan
 import type { ChartTimeOutcomes } from "../market-data/chartTimeShortcuts.js";
 import { useGoToDateHotkey } from "../market-data/useGoToDateHotkey.js";
 import { formatIntervalLabel, parseIntervalSeconds } from "../../utils/intervals.js";
-import { findResultReplayCursor } from "./resultReplayTimeSearch.js";
+import { findResultReplayCursor, ResultReplayDateSearch } from "./resultReplayTimeSearch.js";
 
 import { StrategyResultReplayChart } from "./StrategyResultReplayChart.js";
 import { changeReplayChartDisplay, replayChartDisplay, replayDisplayKey, replayLayout, restoreReplayLayout, type ReplayDisplay, type ReplayChartDisplay, type ReplayChartSlot } from "./strategyResultReplayDisplay.js";
@@ -45,6 +45,8 @@ export default function StrategyResultReplay({ initial, manager, datasets, displ
   const [request, setRequest] = useState(() => restoreReplayLayout(initial, display));
   const [received, setReceived] = useState<{ request: BacktestResultReplayCursor; frame: BacktestResultReplayFrame } | null>(null);
   const [playing, setPlaying] = useState(false);
+  // Go to date (PL-6): any other navigation supersedes a search still in flight.
+  const [dateSearch] = useState(() => new ResultReplayDateSearch());
   const [target, setTarget] = useState(String(initial.cursor));
   const [error, setError] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState<BacktestResultReplayNoteDraft | null>(null);
@@ -99,6 +101,7 @@ export default function StrategyResultReplay({ initial, manager, datasets, displ
     comparisonMaPeriod?: number | undefined;
     additionalCharts?: BacktestReplayExtraCharts;
   } = {}) => {
+    dateSearch.cancel();
     setPlaying(false);
     setError(null);
     setTarget(String(cursor));
@@ -138,28 +141,25 @@ export default function StrategyResultReplay({ initial, manager, datasets, displ
 
   // ── go to date (PL-6): the cursor is found through the engine's own frames ──
   const [dateOpen, setDateOpen] = useState(false);
-  const dateSearch = useRef<AbortController | null>(null);
-  useEffect(() => () => dateSearch.current?.abort(), []);
+  useEffect(() => () => dateSearch.cancel(), [dateSearch]);
   const canGoToDate = noteDraft === null && total !== undefined && total > 0;
   useGoToDateHotkey(canGoToDate, () => setDateOpen(true));
   const goToTime = async (timeMs: number): Promise<ChartTimeOutcomes> => {
-    dateSearch.current?.abort();
-    const controller = new AbortController();
-    dateSearch.current = controller;
+    const signal = dateSearch.begin();
     const outcome = (result: ChartTimeOutcomes[number]["result"]): ChartTimeOutcomes => [{ cellId: DATE_TARGET, result }];
     if (total === undefined) return outcome({ status: "unavailable", requestedTimeMs: timeMs });
     // A bare frame per probe: no references or studies, same run, snapshot and report.
     const probe = { runId: request.runId, snapshotHash: request.snapshotHash, reportHash: request.reportHash, interval: request.interval };
     try {
       const found = await findResultReplayCursor(timeMs, total,
-        async cursor => (await manager.loadResultReplay({ ...probe, cursor }, controller.signal)).time_ms,
+        async cursor => (await manager.loadResultReplay({ ...probe, cursor }, signal)).time_ms,
         { toleranceMs: (parseIntervalSeconds(request.interval) ?? 0) * 1000 });
-      if (controller.signal.aborted) return outcome({ status: "superseded", requestedTimeMs: timeMs });
+      if (signal.aborted) return outcome({ status: "superseded", requestedTimeMs: timeMs });
       if (!found) return outcome({ status: "empty", requestedTimeMs: timeMs });
       navigate(found.cursor);
       return outcome({ status: "located", requestedTimeMs: timeMs, actualTimeMs: found.timeMs, exact: found.exact });
     } catch {
-      return outcome({ status: controller.signal.aborted ? "superseded" : "unavailable", requestedTimeMs: timeMs });
+      return outcome({ status: signal.aborted ? "superseded" : "unavailable", requestedTimeMs: timeMs });
     }
   };
 
@@ -390,7 +390,7 @@ export default function StrategyResultReplay({ initial, manager, datasets, displ
           </Disclosure>}
         </>}
       {dateOpen && <Suspense fallback={null}><ChartTimeNavigationDialog cellId={DATE_TARGET}
-        onClose={() => setDateOpen(false)} onSubmit={goToTime}
+        onClose={() => { dateSearch.cancel(); setDateOpen(false); }} onSubmit={goToTime}
         {...(frame?.time_ms == null ? {} : { initialTimeMs: frame.time_ms })}
         hint={t("chartTime.replayCursorHint")} /></Suspense>}
     </main>

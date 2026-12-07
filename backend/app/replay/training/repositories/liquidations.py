@@ -20,6 +20,7 @@ from ..account import (
     round_to_step,
 )
 from ..errors import TrainingRunError
+from ..control_rules import actual_event_time_ms
 from ..hedge_simulation_contract import (
     ADL_MODEL_VERSION,
     rank_adl_candidates,
@@ -208,7 +209,8 @@ class TrainingLiquidationRepository:
                 if isinstance(snapshots, Mapping)
                 else None
             )
-            if not isinstance(raw_snapshot, Mapping):
+            manifest_backed = isinstance(raw_snapshot, Mapping)
+            if not manifest_backed:
                 raw_snapshot = extension_snapshot(connection, run_id=run_id, symbol=str(plan["symbol"]))
             if not isinstance(raw_snapshot, Mapping):
                 raise TrainingRunError(
@@ -218,15 +220,20 @@ class TrainingLiquidationRepository:
                 )
             case = connection.execute(
                 """
-                SELECT trigger_virtual_time_ms, trigger_source_sequence
-                FROM replay_training_liquidation_case
-                WHERE run_id = ? AND case_id = ?
+                SELECT c.trigger_virtual_time_ms, c.trigger_source_sequence,
+                       d.actual_replay_start_ms, d.synthetic_origin_ms
+                FROM replay_training_liquidation_case c
+                JOIN replay_training_run r ON r.run_id = c.run_id
+                JOIN replay_dataset_ref d ON d.session_id = r.adapter_session_id
+                WHERE c.run_id = ? AND c.case_id = ?
                 """,
                 (run_id, liquidation_id),
             ).fetchone()
             if case is None:
                 raise TypeError("ADL liquidation case is missing")
             trigger_time = int(case["trigger_virtual_time_ms"])
+            if manifest_backed:
+                trigger_time = actual_event_time_ms(dict(case), trigger_time)
             if not (
                 int(raw_snapshot["effective_time_ms"])
                 <= trigger_time

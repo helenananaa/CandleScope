@@ -5,6 +5,8 @@ from __future__ import annotations
 from types import MappingProxyType
 from typing import Mapping
 
+MARKET_TRACK_CATCH_UP_FAILED = "MARKET_TRACK_CATCH_UP_FAILED"
+
 
 class TrainingRunError(Exception):
     """Stable replay.v3 domain failure with an HTTP-safe status."""

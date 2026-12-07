@@ -17,6 +17,7 @@ from app.data_engine.interval_resolution import (
 )
 from app.data_engine.manual_history.planner import ManualHistoryPlanner, PlanErrorCode
 from app.data_engine.manual_history.repository import ManualHistoryRepository
+from app.data_engine.series_identity import KlineSeriesIdentity
 from app.data_engine.storage import klines_repo
 
 
@@ -69,9 +70,15 @@ class FakeResolver:
         )
 
 
+def own_series_identities(exchange, market_type, symbols):
+    """A catalog in which every symbol is the exchange's own series."""
+    return {symbol: KlineSeriesIdentity.for_exchange(exchange) for symbol in symbols}
+
+
 def _planner(**kwargs) -> ManualHistoryPlanner:
     defaults = dict(
         resolver=FakeResolver(),
+        resolve_series_identities=own_series_identities,
         clock_ms=lambda: NOW_MS,
         get_bounds=lambda *args, **kw: {
             "earliest_open_time": None,

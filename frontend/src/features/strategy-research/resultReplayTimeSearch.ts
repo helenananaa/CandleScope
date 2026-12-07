@@ -63,3 +63,24 @@ export async function findResultReplayCursor(
   }
   return match(lo, loTime);
 }
+
+/**
+ * At most one go-to-date search runs at a time. Starting another, closing the
+ * dialog or navigating any other way aborts the one in flight, so its late
+ * answer cannot move the replay after the user has moved on.
+ */
+export class ResultReplayDateSearch {
+  private current: AbortController | null = null;
+
+  begin(): AbortSignal {
+    this.current?.abort();
+    const controller = new AbortController();
+    this.current = controller;
+    return controller.signal;
+  }
+
+  cancel(): void {
+    this.current?.abort();
+    this.current = null;
+  }
+}

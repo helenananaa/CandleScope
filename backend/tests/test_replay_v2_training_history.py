@@ -10,9 +10,14 @@ from app.exchanges.archive import ArchiveHttpStatusError
 from app.replay.history_archive import SOURCE_BUCKET_ALIGNMENT_CALENDAR_MONTH
 from app.replay.service import ReplayService
 from app.replay.storage import ReplaySQLiteStore
+from app.replay.training.commands import ReplayV2Command
 from app.replay.training.errors import TrainingRunError
 from app.replay.training.history import _resolve_native_display_context
-from app.replay.training.models import TrainingRunCreateRequest
+from app.replay.training.models import (
+    ReplayV2CommandType,
+    TrainingCursor,
+    TrainingRunCreateRequest,
+)
 
 from tests.fixtures.replay.service_fakes import (
     INTERVAL_MS,
@@ -111,6 +116,7 @@ async def _create_run(
     disclosure: str = "NONE",
     history_mode: str = "DURATION",
     requested_start_index: int = 4,
+    random_start: bool = False,
 ) -> tuple[dict[str, object], dict[str, object]]:
     catalog = await service.catalog(
         warmup_bars=2,
@@ -135,14 +141,16 @@ async def _create_run(
             "catalog_epoch": catalog["catalog_epoch"],
             "name": "Phase 2 history",
             "source_kind": "BAR",
-            "start_mode": "MANUAL",
+            "start_mode": "RANDOM" if random_start else "MANUAL",
             "exchange": "binance",
             "market_type": "spot",
             "symbol": "BTCUSDT",
             "settlement_asset": "USDT",
             "base_interval": "1m",
             "display_interval": "1m",
-            "requested_start_ms": START_MS + requested_start_index * INTERVAL_MS,
+            "requested_start_ms": (
+                None if random_start else START_MS + requested_start_index * INTERVAL_MS
+            ),
             **history_fields,
             "forward_cache_ms": 5 * INTERVAL_MS,
             "random_seed": 42,
@@ -151,14 +159,15 @@ async def _create_run(
             "maker_fee_bps": "2",
             "taker_fee_bps": "5",
             "market_slippage_bps": "1",
-            "integrity_mode": "CHALLENGE",
+            "integrity_mode": "PRACTICE" if random_start else "CHALLENGE",
+            "allowed_mutations": ["reveal_time"] if random_start else [],
             "time_disclosure_policy": disclosure,
             "book_mode": "OFF",
             "margin_mode": "CROSS",
             "position_mode": "ONE_WAY",
             "account_data_mode": "APPROX_PROXY",
             "funding_mode": "OFF",
-            "allow_rule_changes": False,
+            "allow_rule_changes": random_start,
         }
     )
     training = service.training
@@ -444,6 +453,66 @@ async def test_blind_history_uses_only_the_public_synthetic_timeline(
         assert str(START_MS) not in encoded
         assert "actual_replay" not in encoded
         assert all(bar["close_time_ms"] <= boundary for bar in page["bars"])
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+async def test_blind_all_available_history_is_capped_until_reveal(tmp_path: Path) -> None:
+    service, _repository = await _service(tmp_path / "blind-all-history.db")
+    try:
+        ordinary = await service.catalog(warmup_bars=2, horizon_ms=5 * INTERVAL_MS,
+                                         quality_mode="exact", blind_mode=False)
+        assert str(START_MS) in json.dumps(ordinary)
+        created, snapshot = await _create_run(
+            service, disclosure="HIDE_ALL", history_mode="ALL_AVAILABLE", random_start=True,
+        )
+        training = service.training
+        assert training is not None
+        run_id = created["run"]["run_id"]
+        boundary = snapshot["cursor"]["virtual_time_ms"]
+
+        async def page(before_ms, *, limit, history_epoch=None):
+            return await training.history_page(
+                "adapter-1", track_id="track-1", before_ms=before_ms,
+                revealed_boundary_ms=boundary, limit=limit,
+                data_epoch=snapshot["data_epoch"], history_epoch=history_epoch,
+            )
+
+        first = await page(boundary + 1, limit=1)
+        assert first["history_policy"]["visible_history_rows"] == 2
+        assert first["history_policy"]["visible_history_lookback"] == {
+            "mode": "DURATION", "duration_ms": 2 * INTERVAL_MS,
+        }
+        assert first["history_boundary_ms"] == boundary - 2 * INTERVAL_MS
+        assert first["has_more"]
+        last = await page(first["next_before_ms"], limit=10, history_epoch=first["history_epoch"])
+        assert [bar["open_time_ms"] for bar in last["bars"]] == [first["history_boundary_ms"]]
+        assert not last["has_more"]
+        empty = await page(last["next_before_ms"], limit=10, history_epoch=first["history_epoch"])
+        assert not empty["bars"] and not empty["has_more"]
+
+        for kind, payload in (
+            (ReplayV2CommandType.ACQUIRE_CONTROLLER, {"takeover": False}),
+            (ReplayV2CommandType.REVEAL_TIME, {"reason": "show all history"}),
+        ):
+            current = (await service.get_session("adapter-1"))["snapshot"]
+            await training.command(run_id, ReplayV2Command(
+                protocol="replay.v3", run_id=run_id, command_id=kind.value,
+                client_instance_id="history-test", expected_revision=current["revision"],
+                expected_cursor=TrainingCursor(
+                    boundary, current["cursor"]["source_sequence"], current["revision"],
+                ),
+                type=kind, payload=payload,
+            ))
+        revealed = await page(boundary + 1, limit=24)
+        assert revealed["history_policy"]["visible_history_lookback"]["mode"] == "ALL_AVAILABLE"
+        assert len(revealed["bars"]) > 2
+        assert revealed["history_boundary_ms"] == revealed["bars"][0]["open_time_ms"]
+        assert revealed["history_epoch"] != first["history_epoch"]
+        assert not revealed["has_more"]
+        with pytest.raises(TrainingRunError) as stale:
+            await page(boundary + 1, limit=24, history_epoch=first["history_epoch"])
+        assert stale.value.code == "HISTORY_EPOCH_MISMATCH"
     finally:
         await service.shutdown(step_timeout=1.0)
 

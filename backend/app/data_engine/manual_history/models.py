@@ -11,6 +11,7 @@ from enum import Enum
 from typing import Any, TypeVar
 
 from app.data_engine.data_manager.models import SeriesKey
+from app.data_engine.series_identity import KlineSeriesIdentity
 
 E = TypeVar("E", bound=Enum)
 
@@ -204,6 +205,8 @@ class ManualHistoryTargetSpec:
     estimated_rows: int | None = None
     expected_rows: int | None = None
     boundary_reason: str | None = None
+    # None is the exchange's own series.
+    series_identity: KlineSeriesIdentity | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,6 +266,9 @@ class ManualHistoryCollectionTargetRecord:
     boundary_reason: str | None
     last_error: str | None
     updated_at_ms: int
+    # The series every target of this symbol reads and writes; None is the
+    # exchange's own series (and every target stored before identities).
+    series_identity: KlineSeriesIdentity | None = None
 
 
 @dataclass(frozen=True, slots=True)

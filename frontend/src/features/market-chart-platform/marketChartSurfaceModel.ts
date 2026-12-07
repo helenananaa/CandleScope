@@ -3,13 +3,11 @@ import type { RefAttributes } from "react";
 import type { ChartSurfaceHandle } from "../../chart-adapter/useChartSurfaceRuntime.js";
 import type { SingleChartPanesProps } from "../../components/SingleChartPanes.js";
 import type { MarketChartSourceRuntime } from "./marketChartSourceRuntime.js";
-import { BACKEND_SYNTHETIC_SERIES_ENABLED } from "../market-data/synthetic/backendSyntheticFeature.js";
 import { capturedSyntheticSource } from "../market-data/synthetic/capturedSyntheticSource.js";
 
 export type MarketChartSurfaceChartProps = SingleChartPanesProps & RefAttributes<ChartSurfaceHandle>;
 
 export function backendSyntheticSourceFor(source: MarketChartSourceRuntime) {
-  if (!BACKEND_SYNTHETIC_SERIES_ENABLED) return null;
   if (source.mode === "LIVE_REFERENCE") return source.syntheticOrigin ? { ...source.session,
     syntheticOrigin: source.syntheticOrigin,
     syntheticSeriesKey: String(source.marketData.view.seriesStore?.seriesKey ?? "unavailable") } : source.session;

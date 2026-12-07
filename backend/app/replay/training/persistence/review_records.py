@@ -65,6 +65,22 @@ def public_review_projection(
     public.pop("_hedge_history_internal", None)
     public.pop("_book_history_internal", None)
     public.pop("_review_descriptor_internal", None)
+    for entry in public.get("ledger", ()):
+        if entry["kind"] == "FUNDING_SETTLEMENT" and entry["reference_type"] in {
+            "ACCOUNT_ARCHIVE_EVENT", "HEDGE_PUBLIC_EVENT",
+        }:
+            # Archive identifiers belong to the verified internal receipt only.
+            public_id = f"funding:{entry['ledger_sequence']}"
+            entry["posting_id"] = public_id
+            entry["reference_type"] = "FUNDING_SETTLEMENT"
+            entry["reference_id"] = public_id
+            entry["metadata"] = {
+                key: value for key, value in entry["metadata"].items()
+                if key in {
+                    "rate", "mark_price", "contract_size", "rounding", "position_side",
+                    "pre_settlement_signed_quantity", "pre_settlement_absolute_quantity",
+                }
+            }
     domain = public.get("domain")
     if isinstance(domain, dict):
         domain.pop("critical_ledger_count", None)

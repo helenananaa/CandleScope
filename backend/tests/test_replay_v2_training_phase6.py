@@ -33,7 +33,7 @@ from app.replay.training.account import (
     ledger_chain_hash,
     round_to_step,
 )
-from app.replay.training import order_rules
+from app.replay.training import order_rules, review
 from app.replay.training.errors import TrainingRunError
 from app.replay.training.models import (
     POLICY_MUTATION_VALUES,
@@ -1600,10 +1600,12 @@ async def test_cross_liquidation_counts_closed_warm_track_cash(
         await service.shutdown(step_timeout=1.0)
 
 
+@pytest.mark.parametrize("completion_fits", [True, False])
 async def test_simulated_liquidation_closes_normally_and_stays_distinct(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, completion_fits: bool,
 ) -> None:
-    service = await _risk_service(tmp_path / "liquidation.db")
+    database = tmp_path / "liquidation.db"
+    service = await _risk_service(database)
     try:
         request_value = _sandbox_request(
             await _request(service),
@@ -1642,15 +1644,47 @@ async def test_simulated_liquidation_closes_normally_and_stays_distinct(
             command_type=ReplayV2CommandType.STEP_BASE,
             payload={"count": 1},
         )
-        crashed = await _send(
-            service,
-            run_id=run_id,
-            session_id=session_id,
-            command_id="risk-crash",
-            command_type=ReplayV2CommandType.STEP_BASE,
-            payload={"count": 1},
-        )
-        assert crashed["data"]["simulated_account_liquidations"] == 1
+        async def crash():
+            return await _send(
+                service,
+                run_id=run_id,
+                session_id=session_id,
+                command_id="risk-crash",
+                command_type=ReplayV2CommandType.STEP_BASE,
+                payload={"count": 1},
+            )
+
+        if not completion_fits:
+            complete = service.training.store.commit_liquidation_complete
+
+            async def complete_at_capacity(**kwargs):
+                # Leave room for the close but not for its completion frame.
+                with sqlite3.connect(database) as connection:
+                    event_count = connection.execute(
+                        "SELECT COUNT(*) FROM replay_review_timeline_event WHERE run_id = ?", (run_id,),
+                    ).fetchone()[0]
+                with monkeypatch.context() as patch:
+                    patch.setattr(review, "REVIEW_CRITICAL_EVENT_LIMIT", event_count)
+                    await complete(**kwargs)
+
+            monkeypatch.setattr(service.training.store, "commit_liquidation_complete", complete_at_capacity)
+            with pytest.raises(TrainingRunError) as failed:
+                await crash()
+            assert failed.value.code == "LIQUIDATION_EXECUTION_FAILED"
+            assert failed.value.details["reason"] == "REVIEW_TIMELINE_BUDGET_EXCEEDED"
+        else:
+            crashed = await crash()
+            assert crashed["data"]["simulated_account_liquidations"] == 1
+
+        results = await service.training.training_results(run_id, limit=10)
+        (trade,) = results["items"]
+        assert trade["review_event_id"] is not None
+        frame = await service.training.start_review(run_id, event_id=trade["review_event_id"])
+        selected = next(item for item in frame["events"] if item["event_id"] == trade["review_event_id"])
+        assert selected["category"] == ("LIQUIDATION" if completion_fits else "FILL")
+        assert frame["projection"]["fills"][-1]["fill_id"] == trade["fill_id"]
+        if not completion_fits:
+            return
         projection = await service.training.get_market_tracks(run_id)  # type: ignore[union-attr]
         portfolio = projection["portfolio"]
         assert portfolio["status"] == "BANKRUPT"

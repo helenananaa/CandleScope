@@ -215,14 +215,13 @@ backend restart. Pending uploads cancel with their chart; registered input rows
 also count against the frontend shared-row budget. This is bounded window work,
 not a claim of constant-time stepping or durable synthetic checkpoints.
 
-## Default computation and explicit rollback
+## Backend computation
 
 Market chart surfaces, including frozen/result and strategy-research charts,
 replay training/review, imported candles, history study and quick trade review,
-use the backend by default for all five synthetic types. No environment opt-in
-is needed. `VITE_BACKEND_SYNTHETIC_SERIES=0` is an explicit build-time rollback
-to the old display owner. Backend failure in the normal default never invokes a
-browser transform. Pure renderer styles still use original bars. Historical
+use the backend for all five synthetic types. The build-time rollback
+`VITE_BACKEND_SYNTHETIC_SERIES=0` was removed in 1.2. A backend failure never
+falls back to a browser transform. Pure renderer styles still use original bars. Historical
 views retain their source-specific owners and captured clocks while computation
 runs on the backend; they are never redirected to current market data.
 

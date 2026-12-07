@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 from pathlib import Path
+
+import pytest
 
 
 BACKEND_ROOT = Path(__file__).parents[1]
@@ -47,6 +50,50 @@ def _forbidden_replay_imports(root: Path) -> list[str]:
             if forbidden_module or symbol in FORBIDDEN_SYMBOLS:
                 violations.append(f"{path.relative_to(root)}:{line}:{module}:{symbol or ''}")
     return violations
+
+
+def _unresolved_relative_imports(root: Path, package: str) -> list[str]:
+    """Return relative imports, lazy ones inside functions included, that name no module."""
+    unresolved: list[str] = []
+    for path in sorted(root.rglob("*.py")):
+        parts = (package, *path.relative_to(root).with_suffix("").parts)
+        current = ".".join(parts[:-1])  # the package a module (or __init__) imports from
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+            if not isinstance(node, ast.ImportFrom) or not node.level:
+                continue
+            target = importlib.util.resolve_name("." * node.level + (node.module or ""), current)
+            try:
+                found = importlib.util.find_spec(target) is not None
+            except ModuleNotFoundError:
+                found = False
+            if not found:
+                unresolved.append(f"{path.relative_to(root)}:{node.lineno}:{target}")
+    return unresolved
+
+
+def test_replay_relative_imports_name_existing_modules() -> None:
+    # A lazy import only fails on the path that reaches it, so check them all statically.
+    assert _unresolved_relative_imports(REPLAY_ROOT, "app.replay") == []
+
+
+def test_relative_import_guard_fails_closed_for_moved_lazy_import(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    package = tmp_path / "relative_guard_fixture"
+    (package / "inner").mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "helper.py").write_text("", encoding="utf-8")
+    (package / "inner" / "__init__.py").write_text("", encoding="utf-8")
+    (package / "inner" / "moved.py").write_text(
+        "from .. import helper\n"
+        "def run():\n"
+        "    from .helper import value\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    assert _unresolved_relative_imports(package, "relative_guard_fixture") == [
+        "inner/moved.py:3:relative_guard_fixture.inner.helper",
+    ]
 
 
 def test_replay_package_has_no_live_bus_or_private_trading_imports() -> None:

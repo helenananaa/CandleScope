@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import uuid
 from collections.abc import Mapping
@@ -38,6 +37,7 @@ class TrainingAdmissionService:
         replay_service,
         account_history,
         historical_books,
+        hedge_inputs,
         run_id_factory,
         random_seed_factory,
         instrument_metadata_resolver,
@@ -47,6 +47,7 @@ class TrainingAdmissionService:
         self.replay_service = replay_service
         self.account_history = account_history
         self.historical_books = historical_books
+        self.hedge_inputs = hedge_inputs
         self._run_id_factory = run_id_factory
         self._random_seed_factory = random_seed_factory
         self._instrument_metadata_resolver = instrument_metadata_resolver
@@ -268,8 +269,13 @@ class TrainingAdmissionService:
             None if _admission_cache is None else _admission_cache.get(admission_key)
         )
         if capability_admission is None:
-            capability_admission = await self._setup_capability_admission(settings)
-            if _admission_cache is not None:
+            if _admission_cache is None:
+                capability_admission = await self._setup_capability_admission(
+                    settings, run_id=normalized,
+                )
+            else:
+                # Only awaiting-market runs share this cache.
+                capability_admission = await self._setup_capability_admission(settings)
                 _admission_cache[admission_key] = capability_admission
         internal_by_identity = {
             admission_rules_ops.catalog_identity_key(entry): entry
@@ -790,6 +796,8 @@ class TrainingAdmissionService:
     async def _setup_capability_admission(
         self,
         settings: Mapping[str, object],
+        *,
+        run_id: str | None = None,
     ) -> dict[tuple[str, str, str], admission_rules_ops._MarketSetupAdmission]:
         require_book = settings.get("book_mode") == "BOOK_ASSISTED_REQUIRED"
         require_account = settings.get("account_data_mode") == "HISTORICAL_EXACT"
@@ -797,6 +805,11 @@ class TrainingAdmissionService:
             return {}
 
         settlement_asset = str(settings.get("settlement_asset", ""))
+        require_exact_hedge = settings.get("position_mode") == "HEDGE" and require_book
+        simulations = (
+            await self.hedge_inputs.eligible_setup_simulations(settlement_asset, run_id=run_id)
+            if require_exact_hedge else ()
+        )
 
         def read(
             connection: sqlite3.Connection,
@@ -865,35 +878,7 @@ class TrainingAdmissionService:
                 tuple[str, str, str],
                 list[tuple[int, int, int, int]],
             ] = {}
-            require_exact_hedge = (
-                settings.get("position_mode") == "HEDGE" and require_book
-            )
             if require_exact_hedge:
-                simulations: list[tuple[sqlite3.Row, set[str]]] = []
-                for simulation in connection.execute(
-                    """
-                    SELECT range_start_ms, range_end_ms, required_symbols_json,
-                           local_path
-                    FROM replay_hedge_simulation_manifest
-                    WHERE health = 'READY' AND settlement_asset = ?
-                    """,
-                    (settlement_asset,),
-                ).fetchall():
-                    if (
-                        not isinstance(simulation["local_path"], str)
-                        or not simulation["local_path"]
-                    ):
-                        continue
-                    try:
-                        required_symbols = json.loads(
-                            str(simulation["required_symbols_json"])
-                        )
-                    except (TypeError, ValueError, json.JSONDecodeError):
-                        continue
-                    if isinstance(required_symbols, list):
-                        simulations.append(
-                            (simulation, {str(item) for item in required_symbols})
-                        )
                 for public in connection.execute(
                     """
                     SELECT exchange, market_type, symbol, settlement_asset,
@@ -927,16 +912,16 @@ class TrainingAdmissionService:
                     if referenced_book is None or referenced_book[0] != key:
                         continue
                     _book_key, book_start, book_end = referenced_book
-                    for simulation, required_symbols in simulations:
-                        if symbol not in required_symbols:
+                    for simulation in simulations:
+                        if symbol not in simulation.required_symbols:
                             continue
                         start = max(
                             int(public["range_start_ms"]),
-                            int(simulation["range_start_ms"]),
+                            simulation.range_start_ms,
                         )
                         end = min(
                             int(public["range_end_ms"]),
-                            int(simulation["range_end_ms"]),
+                            simulation.range_end_ms,
                         )
                         if start <= end:
                             hedge_book_pairs.setdefault(key, []).append(

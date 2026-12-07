@@ -23,6 +23,7 @@ from app.data_engine.storage.raw_trade_archive import (
     VerifiedRawAggTradeDay,
 )
 from app.replay.constants import REPLAY_PROTOCOL, CommandType
+from app.replay.internal_commands import InternalCommandType
 from app.replay.storage import ReplaySQLiteStore
 from app.replay.models import ReplayCommand
 from app.replay.training.commands import ReplayV2Command
@@ -1226,7 +1227,11 @@ async def test_ordered_playback_uses_one_global_lane_and_pauses_aligned(
                 "speed-play-tracks",
                 ReplayV2CommandType.SET_SPEED,
                 selected,
-                {"speed": 600},
+                # One BAR per second. The run has 11 BARs left, so PAUSE lands
+                # long before the end. At 600 BARs per second the lane already
+                # waited at the penultimate close when the two-track wave was
+                # seen, and PAUSE had to win a ~2 ms race against the final step.
+                {"speed": 1},
             ),
         )
         selected = await service.get_session(selected_id)
@@ -1243,13 +1248,14 @@ async def test_ordered_playback_uses_one_global_lane_and_pauses_aligned(
         assert playing["state"] == "PLAYING"
         assert playing["data"]["global_clock"]["mode"] == "ORDERED"
 
-        for _ in range(100):
+        deadline = asyncio.get_running_loop().time() + 15
+        while True:
             events = await service.training.store.global_events(run_id)  # type: ignore[union-attr]
             if len(events) >= 4:
                 break
-            await asyncio.sleep(0.01)
-        else:
-            pytest.fail("ordered playback did not publish a two-track wave")
+            if asyncio.get_running_loop().time() >= deadline:
+                pytest.fail("ordered playback did not publish a two-track wave")
+            await asyncio.sleep(0.02)
 
         stale_but_safe = selected
         paused = await service.training.command(  # type: ignore[union-attr]
@@ -1920,6 +1926,152 @@ async def test_run_level_trade_commands_force_full_and_share_available_equity(
         await service.shutdown(step_timeout=1.0)
 
 
+async def test_withdrawal_preserves_selected_track_cash(tmp_path: Path) -> None:
+    service = await _service(tmp_path / "local-withdrawal.db")
+    try:
+        request = replace(
+            await _request(service),
+            integrity_mode="PRACTICE",
+            allow_rule_changes=True,
+            allowed_mutations=("deposit", "withdraw"),
+        )
+        created = await service.training.create_run(request)
+        run = created["run"]["run_id"]
+        session = created["run"]["adapter_session_id"]
+        mode = ReplayV2CommandType
+        await _acquire(service, run_id=run, selected_session_id=session, command_id="acquire")
+        await _add_track(service, run_id=run, selected_session_id=session,
+                         symbol="ETHUSDT", tier="FULL", command_id="add-eth")
+
+        async def send(cid, kind, payload):
+            current = await service.get_session(session)
+            return await service.training.command(run, _command(run, cid, kind, current, payload))
+
+        await send("deposit-btc", mode.DEPOSIT, {"amount": "12000", "reason": "deposit"})
+        selected = await send("select-eth", mode.SELECT_TRACK,
+                              {"track_id": "track-2", "expected_viewer_revision": 0})
+        session = selected["session_id"]
+        with pytest.raises(TrainingRunError) as rejected:
+            await send("withdraw-eth", mode.WITHDRAW, {"amount": "12000", "reason": "withdraw"})
+        assert rejected.value.code == "RISK_LIMIT_EXCEEDED"
+        assert (await service.training.get_market_tracks(run))["portfolio"]["cash_balance"] == "22000"
+
+        order = await send("open-eth", mode.EXECUTE_POSITION_INTENT,
+                           {"intent": "OPEN", "side": "BUY", "quantity": "1", "leverage": "3"})
+        assert order["data"]["position"]["quantity"] == "1"
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+@pytest.mark.parametrize("previously_pinned", (False, True), ids=("live", "saved"))
+async def test_withdrawal_respects_other_tracks_positions_and_orders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, previously_pinned: bool,
+) -> None:
+    path = tmp_path / "shared-withdrawal.db"
+    service = await _service(path)
+    try:
+        request = replace(
+            await _request(service),
+            integrity_mode="PRACTICE",
+            allow_rule_changes=True,
+            allowed_mutations=("deposit", "withdraw"),
+        )
+        created = await service.training.create_run(request)
+        run = created["run"]["run_id"]
+        session = created["run"]["adapter_session_id"]
+        mode = ReplayV2CommandType
+        await _acquire(service, run_id=run, selected_session_id=session, command_id="acquire")
+        await _add_track(service, run_id=run, selected_session_id=session,
+                         symbol="ETHUSDT", tier="FULL", command_id="add-eth")
+
+        async def send(cid, kind, payload):
+            current = await service.get_session(session)
+            return await service.training.command(run, _command(run, cid, kind, current, payload))
+
+        await send("open", mode.EXECUTE_POSITION_INTENT,
+                   {"intent": "OPEN", "side": "SELL", "quantity": "10", "leverage": "3"})
+        await _place_limit(service, run_id=run, selected_session_id=session,
+                           command_id="resting", client_order_id="resting",
+                           quantity="90", limit_price="60")
+        selected = await send("select-eth", mode.SELECT_TRACK,
+                              {"track_id": "track-2", "expected_viewer_revision": 0})
+        session = selected["session_id"]
+        before = (await service.training.get_market_tracks(run))["portfolio"]
+        assert Decimal(before["margin_used"]) > 0
+        assert Decimal(before["reserved_margin"]) > 0
+        available = Decimal(before["available_equity"])
+        assert available < Decimal(before["cash_balance"])
+
+        too_much = _command(
+            run, "too-much", mode.WITHDRAW, await service.get_session(session),
+            {"amount": format(available + Decimal("0.01"), "f"), "reason": "withdraw"},
+        )
+        with pytest.raises(TrainingRunError) as rejected:
+            await service.training.command(run, too_much)
+        assert rejected.value.code == "RISK_LIMIT_EXCEEDED"
+        assert (await service.training.get_market_tracks(run))["portfolio"] == before
+
+        selected = await send("select-btc", mode.SELECT_TRACK,
+                              {"track_id": "track-1", "expected_viewer_revision": 1})
+        session = selected["session_id"]
+        deposit = 3000 if previously_pinned else 1000
+        await send("deposit-on-peer", mode.DEPOSIT, {"amount": str(deposit), "reason": "deposit"})
+        selected = await send("select-eth-again", mode.SELECT_TRACK,
+                              {"track_id": "track-2", "expected_viewer_revision": 2})
+        session = selected["session_id"]
+        with pytest.raises(TrainingRunError) as retried:
+            await service.training.command(run, too_much)
+        assert retried.value.code == "RISK_LIMIT_EXCEEDED"
+
+        amount = str(available + deposit)
+        if previously_pinned:
+            # Save the input an older service sent to the adapter using only the shared limit.
+            snapshot = (await service.get_session(session))["snapshot"]
+            withdrawal = await service.command(
+                session,
+                ReplayCommand(
+                    protocol=REPLAY_PROTOCOL,
+                    command_id="exact",
+                    client_instance_id=too_much.client_instance_id,
+                    expected_revision=snapshot["revision"],
+                    type=InternalCommandType.ADJUST_CAPITAL,
+                    payload={
+                        "kind": "withdraw", "amount": amount, "reason": "withdraw",
+                        "withdrawal_limit": amount,
+                    },
+                ),
+                _training_internal=True,
+            )
+            assert Decimal(withdrawal["data"]["account"]["cash_balance"]) < 0
+        else:
+            withdrawal = await send("exact", mode.WITHDRAW,
+                                    {"amount": amount, "reason": "withdraw"})
+            assert Decimal(withdrawal["data"]["account"]["cash_balance"]) >= 0
+        after = (await service.training.get_market_tracks(run))["portfolio"]
+        assert after["available_equity"] == "0"
+        assert after["reserved_margin"] == before["reserved_margin"]
+        assert after["margin_used"] == before["margin_used"]
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+    load_checkpoints = ReplaySQLiteStore.load_valid_checkpoints
+
+    async def load_before_withdrawal(store, session_id):
+        checkpoints = await load_checkpoints(store, session_id)
+        if session_id == session:
+            return tuple(checkpoint for checkpoint in checkpoints if checkpoint.is_initial)
+        return checkpoints
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ReplaySQLiteStore, "load_valid_checkpoints", load_before_withdrawal)
+        recovered = await _service(path)
+        try:
+            snapshot = (await recovered.get_session(session))["snapshot"]
+            assert snapshot["state_hash"] == withdrawal["state_hash"]
+        finally:
+            await recovered.shutdown(step_timeout=1.0)
+
+
 async def test_forced_full_downgrade_rejects_then_risk_release_checkpoints(
     tmp_path: Path,
 ) -> None:
@@ -2036,6 +2188,182 @@ async def test_forced_full_downgrade_rejects_then_risk_release_checkpoints(
                 ).fetchone()[0]
                 >= 4
             )
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+async def test_remove_selected_track_preserves_running_adapter_and_controller_lease(tmp_path: Path) -> None:
+    service = await _service(tmp_path / "remove-selected-market.db")
+    try:
+        training = service.training
+        assert training is not None
+        created = await training.create_run(await _request(service))
+        run_id = created["run"]["run_id"]
+        root_id = created["run"]["adapter_session_id"]
+        await _add_track(service, run_id=run_id, selected_session_id=root_id,
+                         symbol="ETHUSDT", tier="FULL", command_id="add-eth")
+        selected = await training.command(run_id, _command(
+            run_id, "select-eth", ReplayV2CommandType.SELECT_TRACK, await service.get_session(root_id),
+            {"track_id": "track-2", "expected_viewer_revision": 0},
+        ))
+        eth_id = selected["session_id"]
+        await _acquire(service, run_id=run_id, selected_session_id=eth_id, command_id="acquire")
+        before = await service.get_session(eth_id)
+        handle = service._sessions[eth_id]
+        assert before["snapshot"]["controller_client_id"] == "phase5-browser"
+        with pytest.raises(TrainingRunError) as refused:
+            await training.command(run_id, _command(
+                run_id, "remove-selected", ReplayV2CommandType.REMOVE_UNOWNED_TRACK,
+                before, {"track_id": "track-2"},
+            ))
+        assert refused.value.code == "MARKET_TRACK_FORCED_FULL"
+        after = await service.get_session(eth_id)
+        assert after["snapshot"]["controller_client_id"] == "phase5-browser"
+        assert service._sessions[eth_id] is handle
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+async def test_remove_previously_selected_track_preserves_review_and_registration(tmp_path: Path) -> None:
+    database = tmp_path / "remove-reviewed-market.db"
+    service = await _service(database)
+    try:
+        training = service.training
+        assert training is not None
+        created = await training.create_run(await _request(service))
+        run_id = created["run"]["run_id"]
+        root_id = created["run"]["adapter_session_id"]
+        await _add_track(service, run_id=run_id, selected_session_id=root_id,
+                         symbol="ETHUSDT", tier="WARM", command_id="add-eth")
+        selected = await training.command(run_id, _command(
+            run_id, "select-eth", ReplayV2CommandType.SELECT_TRACK, await service.get_session(root_id),
+            {"track_id": "track-2", "expected_viewer_revision": 0},
+        ))
+        eth_id = selected["session_id"]
+        await training.command(run_id, _command(
+            run_id, "select-btc", ReplayV2CommandType.SELECT_TRACK, await service.get_session(eth_id),
+            {"track_id": "track-1", "expected_viewer_revision": 1},
+        ))
+        eth_track = await training.store.get_market_track(run_id, "track-2")
+        assert not eth_track["forced_full_reasons"]
+        handle = service._sessions[eth_id]
+        with pytest.raises((TrainingRunError, ReplayDomainError)) as refused:
+            await training.command(run_id, _command(
+                run_id, "remove-eth", ReplayV2CommandType.REMOVE_UNOWNED_TRACK,
+                await service.get_session(root_id), {"track_id": "track-2"},
+            ))
+        assert await training.store.get_market_track(run_id, "track-2") == eth_track
+        assert refused.value.code == "MARKET_TRACK_REVIEW_RETAINED"
+        assert service._sessions.get(eth_id) is handle
+        assert await service.store.get_session(eth_id) is not None
+        with sqlite3.connect(database) as connection:
+            assert connection.execute(
+                "SELECT COUNT(*) FROM replay_archive_pin WHERE run_id = ? AND track_id = 'track-2'",
+                (run_id,),
+            ).fetchone()[0] > 0
+        review = await training.start_review(run_id, event_id=None)
+        assert review["immutability_proof"]["verified"]
+        deleted = await training.delete_run(run_id)
+        assert eth_id in deleted["session_ids"]
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+@pytest.mark.parametrize("tier", ["WARM", "FULL"])
+async def test_add_track_retries_after_registered_adapter_catch_up_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tier: str,
+) -> None:
+    def resolve(exchange, market_type, symbol):
+        return {"exchange": exchange, "marketType": market_type, "symbol": symbol,
+                "baseAsset": symbol.removesuffix("USDT"), "quoteAsset": "USDT"}
+
+    service = await _service(tmp_path / "add-track-catch-up.db", instrument_metadata_resolver=resolve)
+    try:
+        training = service.training
+        created = await training.create_run(await _request(service))
+        run_id = created["run"]["run_id"]
+        root_id = created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run_id, selected_session_id=root_id, command_id="own-root")
+        await training.command(run_id, _command(
+            run_id, "step-root", ReplayV2CommandType.STEP_BASE,
+            await service.get_session(root_id), {"count": 1},
+        ))
+        failure = TrainingRunError("GLOBAL_CLOCK_DIVERGED", "injected catch-up failure")
+
+        async def fail_catch_up(session_id, **kwargs):
+            track = await training.store.get_market_track(run_id, "track-2")
+            assert track["adapter_session_id"] == session_id
+            assert session_id in service._sessions
+            raise failure
+
+        async def add(command_id):
+            plan = await training.market_track_plan(
+                run_id, exchange="binance", market_type="spot", symbol="ETHUSDT",
+                subscription_tier=tier,
+            )
+            return await training.command(run_id, _command(
+                run_id, command_id, ReplayV2CommandType.ADD_TRACK,
+                await service.get_session(root_id), {"plan_id": plan["plan_id"]},
+            ))
+
+        with monkeypatch.context() as patch:
+            patch.setattr(service, "plan_source_chunk", fail_catch_up)
+            with pytest.raises(TrainingRunError) as raised:
+                await add("add-eth")
+        assert raised.value is failure
+        failed = await training.store.get_market_track(run_id, "track-2")
+        assert failed["state"] == "ERROR"
+        await service.release_session_to_hub(failed["adapter_session_id"])
+        assert (await training.store.get_market_track(run_id, "track-2"))["state"] == "ERROR"
+
+        retried = (await add("retry-add-eth"))["data"]["track"]
+        assert retried["adapter_session_id"] == failed["adapter_session_id"]
+        assert retried["state"] == "READY"
+        assert retried["subscription_tier"] == tier
+        assert retried["degraded_reason"] is None
+        root = (await service.get_session(root_id))["snapshot"]
+        assert retried["cursor"]["virtual_time_ms"] == root["cursor"]["virtual_time_ms"]
+        with pytest.raises(TrainingRunError) as duplicate:
+            await add("duplicate-add-eth")
+        assert duplicate.value.code == "MARKET_TRACK_CONFLICT"
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+async def test_remove_unanchored_track_waits_for_a_successful_adapter_fence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = await _service(tmp_path / "remove-unanchored-market.db")
+    try:
+        training = service.training
+        assert training is not None
+        created = await training.create_run(await _request(service))
+        run_id = created["run"]["run_id"]
+        root_id = created["run"]["adapter_session_id"]
+        recorder = training.store._review
+        sync = recorder.sync
+
+        def sync_without_initial(connection, session_id, context, *args):
+            if context["kind"] != "INITIAL":
+                sync(connection, session_id, context, *args)
+
+        # Simulate a stored adapter created without an initial Review anchor.
+        with monkeypatch.context() as patch:
+            patch.setattr(recorder, "sync", sync_without_initial)
+            added = await _add_track(service, run_id=run_id, selected_session_id=root_id,
+                                     symbol="ETHUSDT", tier="FULL", command_id="add-eth")
+        eth_id = added["data"]["track"]["adapter_session_id"]
+        command = _command(run_id, "remove-eth", ReplayV2CommandType.REMOVE_UNOWNED_TRACK,
+                           await service.get_session(root_id), {"track_id": "track-2"})
+        async with service._lease_handle(eth_id):
+            with pytest.raises(ReplayDomainError) as busy:
+                await training.command(run_id, command)
+            assert busy.value.code is ReplayErrorCode.REVISION_CONFLICT
+            assert (await training.store.get_market_track(run_id, "track-2"))["adapter_session_id"] == eth_id
+        removed = await training.command(run_id, command)
+        assert removed["data"]["removed_track_id"] == "track-2"
+        assert await service.store.get_session(eth_id) is None
+        assert len((await training.get_market_tracks(run_id))["tracks"]) == 1
     finally:
         await service.shutdown(step_timeout=1.0)
 

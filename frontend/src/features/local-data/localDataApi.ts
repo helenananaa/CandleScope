@@ -704,8 +704,4 @@ export class LocalKlineApi implements KlineApi {
   ): Promise<KlineFetchResult> {
     return this.get("/latest", { interval, limit }, options.signal);
   }
-
-  getMultiStreamUrl(): string {
-    return "";
-  }
 }

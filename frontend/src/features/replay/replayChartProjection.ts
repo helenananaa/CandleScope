@@ -31,6 +31,8 @@ export class ReplayChartProjection {
   private request: AbortController | null = null;
   private authorityKey: string | null = null;
   private generation: number | null = null;
+  private runRevealed = false;
+  private projectionRevealed = false;
   private completedKey: string | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private leases = 0;
@@ -103,6 +105,9 @@ export class ReplayChartProjection {
     const boundary = store.virtualTimeMs;
     const epoch = store.dataEpoch;
     const sessionId = store.sessionId;
+    const sourceBucketProjection = !!config
+      && replayUsesAuthoritativeSourceBucketProjection(config.source_kind, config.base_interval, this.interval);
+    const revealed = sourceBucketProjection && (this.runRevealed || store.revealed === true);
     const authorityKey = JSON.stringify([sessionId, epoch, this.lifecycle.store.seriesStore.seriesKey]);
     const generationChanged = this.generation !== store.generation;
     const rewound = boundary !== null && this.state.boundaryMs !== null && boundary < this.state.boundaryMs;
@@ -113,9 +118,10 @@ export class ReplayChartProjection {
       && this.authorityKey === authorityKey && !rewound;
     if (sessionId !== null && epoch !== null) this.data.bind({ runId: this.runId,
       trackId: this.trackId, sessionId, dataEpoch: epoch, generation: store.generation, interval: this.interval }, { preserveWindow });
-    if (this.authorityKey !== authorityKey || generationChanged || rewound) {
+    if (this.authorityKey !== authorityKey || generationChanged || rewound || this.projectionRevealed !== revealed) {
       this.authorityKey = authorityKey;
       this.generation = store.generation;
+      this.projectionRevealed = revealed;
       this.request?.abort();
       this.request = null;
       this.tape?.dispose();
@@ -162,7 +168,7 @@ export class ReplayChartProjection {
       this.publish({ loading: false, error: null, boundaryMs: boundary });
       return;
     }
-    if (!replayUsesAuthoritativeSourceBucketProjection(config.source_kind, config.base_interval, this.interval)) {
+    if (!sourceBucketProjection) {
       try {
         rebuildReplayViewerSeries(this.seriesStore, source, config.base_interval, this.interval,
           { preserveContextHistory: !this.seriesStore.isEmpty(), publicTimeMs: boundary });
@@ -210,6 +216,11 @@ export class ReplayChartProjection {
     });
   };
 
+  setRunRevealed = (revealed: boolean) => {
+    this.runRevealed = revealed;
+    this.refresh();
+  };
+
   retry = () => {
     if (this.tape !== null) { void this.tape.restoreLatest(); return; }
     this.completedKey = null;
@@ -219,12 +230,13 @@ export class ReplayChartProjection {
   restoreLatest = () => this.tape?.restoreLatest() ?? Promise.resolve(false);
 }
 
-export function useReplayChartProjection(runtime: ReplayRuntime, trackId: string, interval: string, runId = "standalone") {
+export function useReplayChartProjection(runtime: ReplayRuntime, trackId: string, interval: string, runId = "standalone", runRevealed = false) {
   const dataManager = useReplayDataManager();
   // Only the source connection is pooled. Sharing a mutable paged SeriesWindowStore
   // would let one chart scrolling into history replace another chart's live edge.
   const projection = useMemo(() => new ReplayChartProjection(runtime.lifecycle, trackId, interval,
     undefined, undefined, dataManager?.replay, runId), [runtime.lifecycle, trackId, interval, dataManager, runId]);
+  useEffect(() => { projection.setRunRevealed(runRevealed); }, [projection, runRevealed]);
   useEffect(() => projection.retain(), [projection]);
   const state = useSyncExternalStore(projection.subscribe, projection.getSnapshot, projection.getSnapshot);
   const subscribeSeries = useCallback((notify: () => void) => {

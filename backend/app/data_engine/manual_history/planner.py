@@ -20,6 +20,11 @@ from app.data_engine.interval_policy import (
     last_closed_bar_open_ms,
     parse_interval_spec,
 )
+from app.data_engine.manual_history.identity import (
+    ResolveSeriesIdentities,
+    catalog_market_type,
+    resolve_catalog_series_identities,
+)
 from app.data_engine.manual_history.materializer import last_source_open_ms
 from app.data_engine.interval_resolution import (
     IntervalPurpose,
@@ -27,6 +32,8 @@ from app.data_engine.interval_resolution import (
     IntervalResolver,
     IntervalRouteKind,
 )
+from app.data_engine.series_identity import KlineSeriesIdentity
+from app.exchanges.history_identity import supports_history_identity
 from app.exchanges.symbols import normalize_symbol
 
 PLANNER_VERSION = "manual-history.planner.v1"
@@ -36,9 +43,39 @@ ARCHIVE_MIN_REST_PAGES = 3
 _BUCKET_CALENDAR = AlwaysOpenCalendar()
 
 
+# Market types the downloader serves, and the family each one plans as. Any
+# other market type (Twelve Data stocks, ETFs, forex, indices, commodities) is
+# refused with market_type_unsupported, and the Workbench picker hides it.
+_MARKET_FAMILIES = {
+    "": "spot",
+    "spot": "spot",
+    "futures": "futures",
+    "perpetual": "futures",
+    "perp": "futures",
+    "usdt-m": "futures",
+    **{
+        value: value
+        for value in (
+            "swap", "swap.linear", "swap.inverse",
+            "future", "future.linear", "future.inverse", "option",
+        )
+    },
+}
+MANUAL_HISTORY_MARKET_TYPES = tuple(sorted(value for value in _MARKET_FAMILIES if value))
+
+
+def manual_history_market_type(market_type: object) -> str | None:
+    """The market type a download plans as, or ``None`` when it is not served."""
+
+    return _MARKET_FAMILIES.get(str(market_type or "").strip().lower())
+
+
 class PlanErrorCode(str):
     FEATURE_FLAG_DISABLED = "feature_flag_disabled"
     INVALID_SELECTION = "invalid_selection"
+    MARKET_TYPE_UNSUPPORTED = "market_type_unsupported"
+    SERIES_IDENTITY_UNRESOLVED = "series_identity_unresolved"
+    SERIES_IDENTITY_UNSUPPORTED = "series_identity_unsupported"
     TOO_MANY_TARGETS = "too_many_targets"
     INTERVAL_UNROUTABLE = "interval_unroutable"
     START_IN_FUTURE = "start_in_future"
@@ -62,6 +99,8 @@ class PlannedTarget:
     existing_coverage: str
     error: str | None = None
     boundary_reason: str | None = None
+    # The resolved series; None only on a target that failed before resolving it.
+    series_identity: KlineSeriesIdentity | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +137,7 @@ class ManualHistoryPlanner:
         plan_ttl_seconds: int | None = None,
         feature_enabled: bool = True,
         normalize_symbol_fn: Callable[..., str] | None = None,
+        resolve_series_identities: ResolveSeriesIdentities | None = None,
     ) -> None:
         self._resolver = resolver or IntervalResolver()
         self._history_policy = history_policy
@@ -114,6 +154,9 @@ class ManualHistoryPlanner:
         self._plan_ttl_ms = int(plan_ttl_seconds or MANUAL_HISTORY_PLAN_TTL_SECONDS) * 1000
         self._feature_enabled = bool(feature_enabled)
         self._normalize_symbol = normalize_symbol_fn
+        self._resolve_series_identities = (
+            resolve_series_identities or resolve_catalog_series_identities
+        )
 
     def plan(
         self,
@@ -130,16 +173,16 @@ class ManualHistoryPlanner:
         warnings: list[str] = []
         normalized_exchange = str(exchange or "").strip().lower() or "binance"
         market_value = str(market_type or "spot").strip().lower()
-        if market_value in {"futures", "perpetual", "perp", "usdt-m"}:
-            normalized_market = "futures"
-        elif market_value in {"spot", ""}:
-            normalized_market = "spot"
-        else:
+        # Generic providers expose settlement-specific market families. The
+        # interval resolver below validates the venue capability too.
+        normalized_market = manual_history_market_type(market_value)
+        if normalized_market is None:
             normalized_market = market_value
-            # Generic providers expose settlement-specific market families.
-            # The interval resolver below validates the venue capability too.
-            if market_value not in {"swap", "swap.linear", "swap.inverse", "future", "future.linear", "future.inverse", "option"}:
-                blocking.append(PlanErrorCode.INVALID_SELECTION)
+            blocking.append(PlanErrorCode.MARKET_TYPE_UNSUPPORTED)
+        else:
+            # A legacy name plans, fetches and stores as the venue's own
+            # market (OKX "swap" is its "futures"), where its chart reads.
+            normalized_market = catalog_market_type(normalized_exchange, normalized_market)
 
         normalized_symbols = self._normalize_symbols(
             symbols, exchange=normalized_exchange, market_type=normalized_market
@@ -157,7 +200,13 @@ class ManualHistoryPlanner:
 
         targets: list[PlannedTarget] = []
         source_demands: dict[tuple[str, str, str, str], SourceDemand] = {}
-        if PlanErrorCode.INVALID_SELECTION not in blocking:
+        if not {
+            PlanErrorCode.INVALID_SELECTION,
+            PlanErrorCode.MARKET_TYPE_UNSUPPORTED,
+        } & set(blocking):
+            identities = self._resolve_series_identities(
+                normalized_exchange, normalized_market, tuple(normalized_symbols)
+            )
             for symbol in normalized_symbols:
                 for interval in normalized_intervals:
                     target = self._plan_target(
@@ -167,6 +216,7 @@ class ManualHistoryPlanner:
                         interval=interval,
                         requested_start_ms=int(start_ms),
                         captured_at_ms=captured_at_ms,
+                        identity=identities.get(symbol),
                     )
                     targets.append(target)
                     if target.error:
@@ -236,6 +286,14 @@ class ManualHistoryPlanner:
                     "route_kind": target.route_kind,
                     "source_interval": target.source_interval,
                     "effective_start_ms": target.effective_start_ms,
+                    # The exchange's own series keeps the hash it had before
+                    # identities existed (ADR-DATA-002 §3).
+                    **(
+                        {"series_identity": target.series_identity.to_dict()}
+                        if target.series_identity is not None
+                        and not target.series_identity.is_legacy_default_for(normalized_exchange)
+                        else {}
+                    ),
                 }
                 for target in targets
             ],
@@ -326,6 +384,7 @@ class ManualHistoryPlanner:
         interval: str,
         requested_start_ms: int,
         captured_at_ms: int,
+        identity: KlineSeriesIdentity | None,
     ) -> PlannedTarget:
         try:
             route = self._resolver.resolve(
@@ -352,6 +411,27 @@ class ManualHistoryPlanner:
                     if exc.code.value != "no_exact_base"
                     else PlanErrorCode.INTERVAL_UNROUTABLE
                 ),
+            )
+        identity_error = self._identity_error(
+            exchange=exchange,
+            market_type=market_type,
+            route=route,
+            identity=identity,
+        )
+        if identity_error is not None:
+            return PlannedTarget(
+                symbol=symbol,
+                requested_interval=interval,
+                canonical_interval=route.canonical_interval,
+                route_kind="UNROUTABLE",
+                source_interval=route.source_interval,
+                effective_start_ms=requested_start_ms,
+                initial_end_open_ms=requested_start_ms,
+                source_strategy="UNAVAILABLE",
+                estimated_target_rows=None,
+                estimated_source_rows=None,
+                existing_coverage="UNKNOWN",
+                error=identity_error,
             )
 
         from app.data_engine.history.native_seconds import native_second_history_start
@@ -404,6 +484,7 @@ class ManualHistoryPlanner:
             interval=route.canonical_interval,
             effective_start_ms=aligned,
             initial_end_open_ms=last_closed or aligned,
+            identity=identity,
         )
         return PlannedTarget(
             symbol=symbol,
@@ -419,7 +500,35 @@ class ManualHistoryPlanner:
             existing_coverage=coverage,
             error=error,
             boundary_reason=boundary_reason,
+            series_identity=identity,
         )
+
+    @staticmethod
+    def _identity_error(
+        *,
+        exchange: str,
+        market_type: str,
+        route: Any,
+        identity: KlineSeriesIdentity | None,
+    ) -> str | None:
+        """Refuse a target whose series is unknown or has no history route."""
+
+        if identity is None:
+            return PlanErrorCode.SERIES_IDENTITY_UNRESOLVED
+        try:
+            route.require_series_identity(identity)
+        except IntervalResolutionError:
+            return PlanErrorCode.SERIES_IDENTITY_UNSUPPORTED
+        if identity.is_legacy_default_for(exchange):
+            return None
+        if not supports_history_identity(
+            exchange=exchange,
+            market_type=market_type,
+            interval=route.source_interval,
+            identity=identity,
+        ):
+            return PlanErrorCode.SERIES_IDENTITY_UNSUPPORTED
+        return None
 
     def _existing_coverage(
         self,
@@ -430,6 +539,7 @@ class ManualHistoryPlanner:
         interval: str,
         effective_start_ms: int,
         initial_end_open_ms: int,
+        identity: KlineSeriesIdentity | None,
     ) -> str:
         if self._get_bounds is None:
             return "UNKNOWN"
@@ -438,6 +548,11 @@ class ManualHistoryPlanner:
             interval,
             exchange=exchange,
             market_type=market_type,
+            **(
+                {"series_identity": identity}
+                if identity is not None and not identity.is_legacy_default_for(exchange)
+                else {}
+            ),
         )
         earliest = bounds.get("earliest_open_time")
         latest = bounds.get("latest_open_time")
@@ -520,4 +635,9 @@ class ManualHistoryPlanner:
             "existing_coverage": target.existing_coverage,
             "error": target.error,
             "boundary_reason": target.boundary_reason,
+            "series_identity": (
+                target.series_identity.to_dict()
+                if target.series_identity is not None
+                else None
+            ),
         }

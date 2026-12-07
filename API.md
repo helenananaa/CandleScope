@@ -383,14 +383,14 @@ K-line update:
 
 Client can send text `ping`; server responds `pong`.
 
-### `WS /stream/klines_multi`
+### `WS /stream/klines_batch`
 
-Multiplexed K-line stream for one symbol and many intervals.
+K-line stream for many instruments and intervals on one socket (protocol `candlescope.kline-batch/1`). Each chart is a logical client with its own `clientId`. `GET /stream/klines_batch/capabilities` returns the same limits without opening a socket.
 
 URL:
 
 ```text
-ws://127.0.0.1:18080/api/v1/stream/klines_multi?symbol=BTCUSDT&exchange=binance&market_type=spot
+ws://127.0.0.1:18080/api/v1/stream/klines_batch
 ```
 
 Initial message:
@@ -398,50 +398,55 @@ Initial message:
 ```json
 {
   "type": "connected",
-  "exchange": "binance",
-  "symbol": "BTCUSDT",
-  "market_type": "spot"
+  "protocol": "candlescope.kline-batch/1",
+  "connection_id": "…",
+  "capabilities": {
+    "maxSeriesPerClient": 64,
+    "maxIntervalsPerSeries": 16,
+    "maxTotalSubscriptions": 128,
+    "outboxSize": 1024,
+    "appMaxActiveSeries": 128
+  }
 }
 ```
 
-Client commands:
+Client commands (`action` is `subscribe`, `update` or `unsubscribe`):
 
 ```json
-{ "action": "subscribe", "intervals": ["1m", "5m", "1h"] }
-```
-
-```json
-{ "action": "unsubscribe", "intervals": ["5m"] }
+{
+  "action": "subscribe",
+  "request_id": "r-1",
+  "items": [
+    { "clientId": "cell-1", "exchange": "binance", "marketType": "spot", "symbol": "BTCUSDT", "intervals": ["1m", "1h"] }
+  ]
+}
 ```
 
 ```json
 "ping"
 ```
 
-Server messages:
-
-- `subscribed`
-- `unsubscribed`
-- `warning` for invalid intervals skipped
-- `error` for invalid JSON/action
-- `kline`
-- `backfill_completed`
-
-Backfill completion message:
+Every item gets its own acknowledgement, in command order:
 
 ```json
 {
-  "type": "backfill_completed",
+  "type": "subscription_ack",
+  "protocol": "candlescope.kline-batch/1",
+  "action": "subscribe",
+  "ok": true,
+  "status": "ok",
+  "client_id": "cell-1",
   "exchange": "binance",
-  "symbol": "BTCUSDT",
-  "interval": "1h",
   "market_type": "spot",
-  "detail": {
-    "range_start_ms": 1700000000000,
-    "range_end_ms": 1700003600000
-  }
+  "symbol": "BTCUSDT",
+  "active_intervals": ["1h", "1m"],
+  "failed": [],
+  "request_id": "r-1",
+  "item_index": 0
 }
 ```
+
+`status` is `partial` when some intervals were rejected (they are listed in `failed` with `interval`, `code` and `message`), and `failed` when the whole item was rejected. `kline`, `backfill_completed` and `stream_status` messages carry the `client_id` they belong to; their other fields match `WS /stream/klines`.
 
 ### `WS /stream/prices`
 

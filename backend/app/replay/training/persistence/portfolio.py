@@ -38,6 +38,7 @@ from ..models import (
 from ..multitrack import (
     GLOBAL_ORDERING_VERSION,
 )
+from ..phase_projection import load_track_rules
 from . import account_math as account_math_ops
 from . import isolated_wallets as isolated_wallet_ops
 from . import public_time as public_time_ops
@@ -361,6 +362,80 @@ def other_track_cash_delta(
         if account != {}:
             delta += Decimal(account["cash_balance"]) - initial_equity
     return delta
+
+
+def withdrawal_limit(connection: sqlite3.Connection, *, run_id: str) -> Decimal:
+    """Read shared cash and spendable equity without constructing audit history."""
+    account = connection.execute(
+        """
+        SELECT run.position_mode, account.margin_mode, account.isolated_margin_json
+        FROM replay_training_contract_account AS account
+        JOIN replay_training_run AS run USING(run_id)
+        WHERE run_id = ?
+        """,
+        (run_id,),
+    ).fetchone()
+    if account is None:
+        raise TrainingRunError(
+            "TRAINING_RUN_STORAGE_DEGRADED", "withdrawal account is missing", status_code=503,
+        )
+    # The ledger retains cash from removed tracks. Sum only its cash column in Decimal.
+    cash = sum((Decimal(row[0]) for row in connection.execute(
+        "SELECT cash_delta FROM replay_training_contract_ledger WHERE run_id = ? ORDER BY ledger_sequence",
+        (run_id,),
+    )), Decimal(0))
+    hedge = account["position_mode"] == "HEDGE"
+    cross = account["margin_mode"] == "CROSS"
+    if hedge and not cross:
+        return min(cash, cash - sum(isolated_wallet_ops.read(connection, run_id).values(), Decimal(0)))
+
+    tracks = connection.execute(
+        """
+        SELECT track_id, position_json, open_orders_json FROM replay_training_market_track
+        WHERE run_id = ? ORDER BY stable_ordinal, track_id
+        """,
+        (run_id,),
+    ).fetchall()
+    unrealized = Decimal(0)
+    margin = Decimal(0)
+    if hedge:
+        for row in connection.execute(
+            """
+            SELECT unrealized_pnl, initial_margin FROM replay_training_position_leg
+            WHERE run_id = ? AND absolute_quantity <> '0' ORDER BY track_id, position_side
+            """,
+            (run_id,),
+        ):
+            unrealized += Decimal(row["unrealized_pnl"])
+            margin += Decimal(row["initial_margin"])
+    else:
+        positions = [(row["track_id"], json.loads(row["position_json"])) for row in tracks]
+        active = [(track_id, position) for track_id, position in positions if position and position["quantity"] != "0"]
+        unrealized = sum((Decimal(position["unrealized_pnl"]) for _, position in active), Decimal(0))
+        if not cross:
+            allocated = json.loads(account["isolated_margin_json"])
+            return min(cash, cash + unrealized - sum(map(Decimal, allocated.values()), Decimal(0)))
+        if active:
+            policy = connection.execute(
+                """
+                SELECT max_leverage FROM replay_training_leverage_policy WHERE run_id = ?
+                ORDER BY effective_virtual_time_ms DESC, source_sequence DESC, revision DESC LIMIT 1
+                """,
+                (run_id,),
+            ).fetchone()
+            max_leverage = Decimal(policy["max_leverage"])
+            rules = load_track_rules(connection, run_id, effective=False, include_dormant=True)
+            for track_id, position in active:
+                rule = InstrumentRule.from_mapping(json.loads(rules[track_id]["rule_json"]))
+                leverage = min(Decimal(position.get("leverage") or max_leverage), max_leverage, Decimal(rule.max_leverage))
+                margin += rule.initial_margin(Decimal(position["notional"]), leverage)
+
+    reserved = sum((
+        Decimal(order["reserved_margin"])
+        for track in tracks for order in json.loads(track["open_orders_json"])
+        if not order["reduce_only"]
+    ), Decimal(0))
+    return min(cash, cash + unrealized - margin - reserved)
 
 
 def contract_current_equity(

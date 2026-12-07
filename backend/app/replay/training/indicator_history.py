@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from app.data_engine.interval_policy import (
     compute_bucket_end_ms,
     compute_bucket_start_ms,
+    is_weekly_interval,
     parse_interval_ms,
 )
 from app.data_engine.history.expected_bars import opens_before
@@ -18,9 +19,13 @@ from .errors import TrainingRunError
 from .history import (
     MARKET_CLOSED_REASON,
     MAX_HISTORY_PAGE_BARS,
+    _actual_warmup_start_ms,
     _decode_bar_snapshot,
+    _display_projection_boundary_for_history_cursor,
     _snapshot_calendar,
+    build_display_projection,
     build_history_page,
+    has_hidden_bar_start,
 )
 
 
@@ -103,6 +108,7 @@ class PinnedIndicatorHistory:
         # The calendar runs on the actual timeline; bars are public.
         self.calendar = _snapshot_calendar(snapshot, 0)
         self.public_minus_actual_ms = 0
+        self.session_bucket_mapper = None
         if self.calendar is not None:
             mapper = SourceBucketTimeMapper.create(
                 interval=display_interval,
@@ -110,6 +116,8 @@ class PinnedIndicatorHistory:
                 public_replay_start_ms=snapshot.replay_start_ms,
                 source_bucket_anchor_ms=binding.get("display_source_bucket_anchor_ms"),
             )
+            if mapper.monthly_count is not None or is_weekly_interval(display_interval):
+                self.session_bucket_mapper = mapper
             if mapper.monthly_count is None:
                 self.public_minus_actual_ms = mapper.public_anchor_ms - mapper.actual_anchor_ms
             else:
@@ -150,6 +158,53 @@ class PinnedIndicatorHistory:
             "identity": page["identity"],
             "origin_ms": self.origin_ms,
         }
+
+    def verifies_clipped_opening(self, bar: ReplayDisplayBar) -> bool:
+        binding = self.arguments["binding"]
+        policy = binding["history_policy"]
+        if (
+            not has_hidden_bar_start(binding)
+            or policy["visible_history_lookback"]["mode"] != "ALL_AVAILABLE"
+        ):
+            return False
+        actual_start = int(policy["actual_replay_start_ms"])
+        mapper = SourceBucketTimeMapper.create(
+            interval=self.interval,
+            actual_replay_start_ms=actual_start,
+            public_replay_start_ms=self.snapshot.replay_start_ms,
+            source_bucket_anchor_ms=binding.get("display_source_bucket_anchor_ms"),
+        )
+        warmup_start = _actual_warmup_start_ms(self.snapshot, actual_start)
+        if bar.open_time_ms != mapper.public_anchor_ms or warmup_start <= mapper.actual_anchor_ms:
+            return False
+        calendar = (
+            _snapshot_calendar(self.snapshot, 0)
+            if mapper.monthly_count is not None or is_weekly_interval(self.interval)
+            else None
+        )
+        # As in history paging, a week or month that missed no scheduled open is complete.
+        if calendar is not None and calendar.first_expected_open(
+            mapper.actual_anchor_ms, warmup_start - 1, self.config.base_interval,
+        ) is None:
+            return False
+        # Verify only the opening slot, without reading past the selected cursor.
+        slot_boundary = _display_projection_boundary_for_history_cursor(
+            mapper=mapper, snapshot=self.snapshot, before_ms=mapper.public_bucket_open(1),
+            actual_replay_start_ms=actual_start,
+        )
+        projection = build_display_projection(limit=1, **{
+            **self.arguments, "revealed_boundary_ms": min(self.revealed_boundary_ms, slot_boundary),
+        })
+        return any(
+            all(raw[field] == getattr(bar, field) for field in (
+                "open_time_ms", "close_time_ms", "first_base_open_ms", "last_base_open_ms",
+                "component_count", "expected_components", "is_closed", "synthetic",
+            ))
+            and all(float(raw[field]) == float(getattr(bar, field)) for field in (
+                "open", "high", "low", "close", "volume",
+            ))
+            for raw in projection["bars"]
+        )
 
     def read_indexed(self, start_ms, stop_before_ms, interval, cancelled, *, include_auxiliary=True):
         from .indexed_tape_context import read_indexed_context

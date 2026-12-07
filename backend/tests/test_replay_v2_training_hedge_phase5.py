@@ -14,7 +14,7 @@ import pytest
 from app.replay.service import ReplayService
 from app.replay.canonical import canonical_json, canonical_sha256
 from app.replay.training.errors import TrainingRunError
-from app.replay.training.models import ReplayV2CommandType
+from app.replay.training.models import ReplayV2CommandType, TimeDisclosurePolicy
 from tests.fixtures.replay.hedge_input_fakes import prepare_hedge_request
 from tests.test_replay_v2_training_phase5 import _acquire, _request
 from tests.test_replay_v2_training_phase6 import _risk_service, _sandbox_request, _send
@@ -35,10 +35,12 @@ async def _create_bankrupt_hedge_run(
     book_level_quantities: list[str] | None = None,
     book_price_offset: str = "0",
     book_mode: str = "BOOK_ASSISTED_REQUIRED",
+    hide_time: bool = False,
 ) -> tuple[str, str]:
     request = replace(
         _sandbox_request(await _request(service), initial_equity=initial_equity),
         market_type="futures",
+        time_disclosure_policy=(TimeDisclosurePolicy.HIDE_ALL if hide_time else TimeDisclosurePolicy.NONE),
     )
     request = await prepare_hedge_request(
         service,
@@ -584,8 +586,9 @@ async def test_cross_margin_breach_creates_one_account_case_across_full_tracks(
         await service.shutdown(step_timeout=1.0)
 
 
+@pytest.mark.parametrize("hide_time", [False, True], ids=["visible", "hidden"])
 async def test_insurance_shortfall_executes_materialized_adl_counterparty_ledger(
-    tmp_path: Path,
+    tmp_path: Path, hide_time: bool,
 ) -> None:
     service = await _risk_service(tmp_path / "phase5-adl.db")
     try:
@@ -594,6 +597,7 @@ async def test_insurance_shortfall_executes_materialized_adl_counterparty_ledger
             root=tmp_path,
             prefix="phase5-adl",
             insurance_opening_balance="0",
+            hide_time=hide_time,
         )
         await _trigger_crash(
             service,

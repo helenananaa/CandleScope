@@ -15,7 +15,11 @@ from app.core.config import (
     MANUAL_HISTORY_TARGET_CONCURRENCY,
     OKX_HISTORY_ARCHIVE_ENABLED,
 )
-from app.data_engine.manual_history.planner import ManualHistoryPlanner
+from app.data_engine.manual_history.planner import (
+    MANUAL_HISTORY_MARKET_TYPES,
+    ManualHistoryPlanner,
+    manual_history_market_type,
+)
 from app.data_engine.manual_history.models import (
     ManualHistoryIdempotencyConflict,
     ManualHistoryIllegalTransition,
@@ -66,6 +70,8 @@ def manual_history_capabilities_payload() -> dict[str, Any]:
         "enabled": enabled,
         "reason": None if enabled else FEATURE_FLAG_DISABLED,
         "job_runner_available": bool(MANUAL_HISTORY_DOWNLOAD_ENABLED),
+        # The picker offers only these; the planner refuses any other market type.
+        "market_types": list(MANUAL_HISTORY_MARKET_TYPES),
         "archive": {
             "enabled": bool(HISTORY_ARCHIVE_ENABLED),
             "okx_enabled": bool(OKX_HISTORY_ARCHIVE_ENABLED),
@@ -151,6 +157,33 @@ def _build_planner(
     )
 
 
+async def _load_symbol_catalog(body: ManualHistoryPlanRequest) -> None:
+    """Load the catalog the planner reads each symbol's series identity from.
+
+    Symbols are typed as free text, so the market's catalog may not be loaded
+    yet. A catalog still loading is a retryable error, as in symbol search.
+    Any other failure leaves the symbols unresolved and the plan refuses them
+    (``series_identity_unresolved``) rather than assuming a series.
+    """
+
+    from app.api.v1.symbols import catalog_http_error
+    from app.data_engine.manual_history.identity import catalog_market_type
+    from app.exchanges.symbol_catalog import SymbolCatalogError, catalog_lists_market, ensure_catalog
+
+    market_type = manual_history_market_type(body.market_type)
+    if market_type is None:
+        return  # The planner refuses this market type before reading the catalog.
+    exchange = str(body.exchange or "").strip().lower() or "binance"
+    market_type = catalog_market_type(exchange, market_type)
+    if not catalog_lists_market(exchange, market_type):
+        return  # No catalog to load: the planner refuses the exchange or market.
+    try:
+        await ensure_catalog(exchange, market_type)
+    except SymbolCatalogError as exc:
+        if exc.retryable:
+            raise catalog_http_error(exc) from exc
+
+
 def _plan(
     body: ManualHistoryPlanRequest,
     *,
@@ -189,6 +222,7 @@ async def plan_manual_history_download(
 ) -> dict[str, Any]:
     """Expand targets and storage risk without creating jobs or protections."""
 
+    await _load_symbol_catalog(body)
     return await run_storage(
         _plan,
         body,
@@ -305,6 +339,13 @@ async def create_manual_history_download(
     service = _service(request)
     if service is None:
         _reject_write(enabled=True)
+    # A retry of a committed create answers from SQLite in _create; it must
+    # not fail on a catalog that is still loading.
+    existing = await run_storage(
+        service.repository.get_job_by_idempotency_key, body.idempotency_key
+    )
+    if existing is None:
+        await _load_symbol_catalog(body)
     return await service.admit(_create, service, body, request)
 
 

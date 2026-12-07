@@ -377,7 +377,7 @@ test("production Feed switching consumes a healthy warm series with no HTTP or p
   let calls = 0, currentSequence = 0, physical = 0, closeCount = 0, options!: KlineStreamOptions, controller!: KlineStreamController;
   const gate = new ForegroundPreloadGate({ quietDwellMs: 0 });
   const manager = new MarketDataManager({ cache: { now: () => now }, foregroundPreloadGate: gate,
-    api: { getMultiStreamUrl: () => "ws://test", fetchKlinesHistory: async () => { calls += 1; return proof(wire(currentSequence, currentSequence)); },
+    api: { fetchKlinesHistory: async () => { calls += 1; return proof(wire(currentSequence, currentSequence)); },
       fetchKlinesRange: async () => { throw new Error("unexpected range"); },
       fetchKlinesBefore: async () => { throw new Error("unexpected before"); },
       fetchLatestKlines: async () => { throw new Error("unexpected latest"); },
@@ -420,7 +420,6 @@ test("a storage correction rejects older range snapshots before they reach cache
   ];
   const manager = new MarketDataManager({
     api: {
-      getMultiStreamUrl: () => "ws://test",
       fetchKlinesHistory: async () => { throw new Error("unexpected history"); },
       fetchKlinesRange: async (_symbol, _interval, _start, _end, _market, _exchange, options) => {
         requests.push(options);
@@ -480,8 +479,7 @@ test("a storage correction rejects older range snapshots before they reach cache
 test("stream recovery admits repair instead of repeatedly issuing read-only viewport probes", async t => {
   let options!: KlineStreamOptions, controller!: KlineStreamController, reads = 0;
   const manager = new MarketDataManager({ cache: { now: () => now }, batchHistory: false,
-    api: { getMultiStreamUrl: () => "ws://test",
-      fetchKlinesHistory: async (_symbol, _interval, _days, _type, _exchange, request) => {
+    api: { fetchKlinesHistory: async (_symbol, _interval, _days, _type, _exchange, request) => {
         reads += 1;
         // The production history route makes zero-wait viewport probes read-only.
         if (request?.intent === "viewport" && request.maxWaitMs === 0) return {

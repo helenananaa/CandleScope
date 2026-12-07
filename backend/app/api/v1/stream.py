@@ -10,7 +10,7 @@ and initialized during application startup (see ``app/main.py``).
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Query, WebSocket
 
 from app.api.v1.stream_indicators import stream_indicators
 from app.api.v1.stream_kline_batch import (
@@ -19,7 +19,7 @@ from app.api.v1.stream_kline_batch import (
     kline_batch_registry_from_state,
     stream_batch_kline,
 )
-from app.api.v1.stream_klines import stream_multi_kline, stream_single_kline
+from app.api.v1.stream_klines import stream_single_kline
 from app.api.v1.stream_liquidations import stream_liquidations
 from app.api.v1.stream_market import stream_market
 from app.api.v1.stream_full_order_book import stream_full_order_book
@@ -42,7 +42,6 @@ from app.replay.models import MAX_COUNTER, validate_identifier
 from app.replay.constants import REPLAY_PROTOCOL
 from app.replay.training.errors import TrainingRunError
 from app.replay.training.models import REPLAY_V2_PROTOCOL
-from app.core import config
 
 router = APIRouter(prefix="/stream", tags=["stream"])
 # The offline composition exposes only these same replay handlers. Live market
@@ -65,7 +64,7 @@ async def kline_batch_capabilities() -> dict:
     """Advertise frozen client/app limits without opening a WebSocket."""
     return {
         "protocol": KLINE_BATCH_PROTOCOL,
-        "enabled": bool(config.KLINE_BATCH_STREAM_ENABLED),
+        "enabled": True,
         "limits": KlineBatchLimits.from_config().to_wire(),
     }
 
@@ -260,71 +259,10 @@ async def kline_stream(
     await stream_single_kline(websocket, dm, symbol, interval, exchange=exchange, market_type=market_type)
 
 
-@router.websocket("/klines_multi")
-async def kline_stream_multi(
-    websocket: WebSocket,
-    symbol: str = Query("BTCUSDT"),
-    exchange: str = Query("binance"),
-    market_type: str = Query("spot"),
-) -> None:
-    """Multi-interval WebSocket endpoint.
-
-    The client connects once and sends JSON commands to subscribe/unsubscribe
-    to multiple intervals.  All kline data for all subscribed intervals flows
-    through this single connection.
-
-    Commands:
-        {"action": "subscribe", "intervals": ["1m", "5m", "15m", "1h"]}
-        {"action": "unsubscribe", "intervals": ["1m"]}
-        "ping"  -> responds "pong"
-    """
-    symbol = symbol.upper().strip()
-    await websocket.accept()
-    try:
-        exchange = _normalize_exchange(exchange)
-    except ValueError as exc:
-        await _send_json_with_timeout(websocket, {"type": "error", "detail": str(exc)})
-        await websocket.close(code=1008)
-        return
-    market_type = _normalize_market_type(market_type)
-
-    try:
-        await _send_json_with_timeout(websocket, {
-            "type": "connected",
-            "exchange": exchange,
-            "symbol": symbol,
-            "market_type": market_type,
-        })
-    except (WebSocketDisconnect, RuntimeError, Exception):
-        # Client disconnected between accept() and first send — nothing to do
-        return
-
-    dm = _get_data_manager(websocket)
-
-    if dm is None:
-        await _send_json_with_timeout(websocket, {
-            "type": "error",
-            "detail": "DataManager not initialized. Server is not ready.",
-        })
-        await websocket.close(code=1013)
-        return
-
-    await stream_multi_kline(websocket, dm, symbol, exchange=exchange, market_type=market_type)
-
-
 @router.websocket("/klines_batch")
 async def kline_stream_batch(websocket: WebSocket) -> None:
-    """Default-off multi-instrument K-line stream with per-item ACKs."""
+    """Multi-instrument K-line stream with per-item ACKs."""
     await websocket.accept()
-    if not config.KLINE_BATCH_STREAM_ENABLED:
-        await _send_json_with_timeout(websocket, {
-            "type": "error",
-            "protocol": KLINE_BATCH_PROTOCOL,
-            "code": "kline_batch_disabled",
-            "message": "K-line batch stream is disabled",
-        })
-        await websocket.close(code=1008, reason="K-line batch stream disabled")
-        return
 
     dm = _get_data_manager(websocket)
     if dm is None:

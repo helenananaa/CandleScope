@@ -28,7 +28,6 @@ function fakeApi(
     fetchKlinesBefore: run as KlineApi["fetchKlinesBefore"],
     fetchKlinesRange: run as KlineApi["fetchKlinesRange"],
     fetchLatestKlines: run as KlineApi["fetchLatestKlines"],
-    getMultiStreamUrl: () => "ws://example/stream",
   };
 }
 

@@ -618,27 +618,14 @@ def copy_hedge_input_binding(
                 now_ms,
             ),
         )
-    track_mapping = {
-        str(row["parent_track_id"]): str(row["child_track_id"])
-        for row in connection.execute(
-            """
-            SELECT parent.track_id AS parent_track_id,
-                   child.track_id AS child_track_id
-            FROM replay_training_market_track AS parent
-            JOIN replay_training_market_track AS child
-              ON child.run_id = ?
-             AND child.stable_ordinal = parent.stable_ordinal
-             AND child.exchange = parent.exchange
-             AND child.market_type = parent.market_type
-             AND child.symbol = parent.symbol
-            WHERE parent.run_id = ?
-            """,
-            (child_run_id, parent_run_id),
-        ).fetchall()
+    child_tracks = {
+        row["track_id"] for row in connection.execute(
+            "SELECT track_id FROM replay_training_market_track WHERE run_id = ?", (child_run_id,),
+        )
     }
-    for parent_track_id, child_track_id in track_mapping.items():
-        track_binding = next((row for row in frozen["track_bindings"] if row["track_id"] == parent_track_id), None)
-        if track_binding is None:
+    for track_binding in frozen["track_bindings"]:
+        parent_track_id = child_track_id = track_binding["track_id"]
+        if child_track_id not in child_tracks:
             continue
         track_proof = canonical_sha256(
             {
@@ -721,17 +708,19 @@ def copy_hedge_input_binding(
                 now_ms,
             ),
         )
-        track_events = connection.execute(
-            """
-            SELECT * FROM replay_hedge_track_public_applied_event
-            WHERE run_id = ? AND track_id = ? ORDER BY event_sequence
-            """,
-            (parent_run_id, parent_track_id),
-        ).fetchall()
+        track_events = frozen.get("detached_track_receipts", {}).get(parent_track_id)
+        if track_events is None:
+            track_events = connection.execute(
+                """
+                SELECT * FROM replay_hedge_track_public_applied_event
+                WHERE run_id = ? AND track_id = ? ORDER BY event_sequence
+                """,
+                (parent_run_id, parent_track_id),
+            ).fetchall()
         connection.execute(
             "INSERT INTO replay_hedge_mark_span SELECT ?, ?, first_sequence,MIN(last_sequence,?),first_previous_hash,"
             "CASE WHEN last_sequence>? THEN ? ELSE last_event_hash END,archive_id "
-            "FROM replay_hedge_mark_span WHERE run_id=? AND track_id=? AND first_sequence<=?",
+            "FROM replay_hedge_mark_span WHERE run_id=? AND track_id=? AND archive_id=? AND first_sequence<=?",
             (
                 child_run_id,
                 child_track_id,
@@ -740,6 +729,7 @@ def copy_hedge_input_binding(
                 projection["input_chain_hash"],
                 parent_run_id,
                 parent_track_id,
+                track_binding["public_archive_id"],
                 projection["last_event_sequence"],
             ),
         )

@@ -2,7 +2,10 @@ from decimal import Decimal
 import json
 import time
 
-from app.backtest.result_replay import MAX_REVEALED_BARS, _display_chart
+import pytest
+
+from app.backtest.errors import BacktestError
+from app.backtest.result_replay import MAX_REVEALED_BARS, _display_chart, _fill_cursor
 from app.data_engine.interval_policy import parse_interval_spec
 from app.market_dataset.snapshot import MarketEvent
 from tests.test_backtest_chart_context import _runtime
@@ -254,3 +257,37 @@ def test_replay_ma_warms_first_visible_bar_from_bounded_revealed_history():
     assert chart["ma"]["points"][-1]["value"] == 168
     assert _display_chart(events, times, 171, spec, trade=False, source_interval="1m",
                           ma_period=5)["ma"]["points"][-1]["value"] == 334.8
+
+
+def _closed_bars(count):
+    return [MarketEvent(index + 1, START + index * 60_000 + 59_999, "BARS", {
+        "open_time_ms": START + index * 60_000, "close_time_ms": START + index * 60_000 + 59_999,
+        "open": 1, "high": 1, "low": 1, "close": 1, "volume": 1,
+    }) for index in range(count)]
+
+
+@pytest.mark.parametrize("kind", ["BAR", "SCRIPT_BAR_CLOSE", "SYNTHETIC_BAR_PATH"])
+def test_bar_fill_from_its_own_closed_bar_reveals_at_that_bar(kind):
+    # A Pine closing-tick fill (process_orders_on_close) and a synthetic-path
+    # fill carry their bar's own sequence and time, like the kernel stamps them.
+    events = _closed_bars(3)
+    times = [event.event_time_ms for event in events]
+    fill = {"sequence": 2, "source_sequence": 2, "source_event_kind": kind,
+            "source_event_time_ms": times[1], "event_time_ms": times[1], "reason": "PINE_BAR_CLOSE"}
+    assert _fill_cursor(fill, events, times, trade=False) == 2
+
+
+@pytest.mark.parametrize("change", [
+    {"source_event_kind": "AGG_TRADE"},
+    {"source_event_kind": "ACCOUNT_LIQUIDATION"},
+    {"source_event_time_ms": START + 60_000},
+    {"source_sequence": 4},
+])
+def test_bar_fill_without_a_matching_closed_bar_is_refused(change):
+    events = _closed_bars(3)
+    times = [event.event_time_ms for event in events]
+    fill = {"sequence": 2, "source_sequence": 2, "source_event_kind": "SCRIPT_BAR_CLOSE",
+            "source_event_time_ms": times[1], "event_time_ms": times[1], **change}
+    with pytest.raises(BacktestError) as refused:
+        _fill_cursor(fill, events, times, trade=False)
+    assert refused.value.code == "DATA_SNAPSHOT_MISMATCH"

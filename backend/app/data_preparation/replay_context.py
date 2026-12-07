@@ -147,9 +147,9 @@ class ReplayHistoryContext:
             payload.update(contract="prepared-replay-context.v2", source=origin.revision)
         return canonical_sha256(payload)
 
-    async def _rows(self, requirement, *, origin=None, deadline=None):
+    async def _rows(self, requirement, *, origin=None, deadline=None, cached_only=False):
         if origin is None:
-            return await self._prepared_rows(requirement, deadline=deadline)
+            return await self._prepared_rows(requirement, deadline=deadline, cached_only=cached_only)
         if requirement.start_ms < origin.start_ms or requirement.end_ms > origin.frozen_start_ms:
             raise PreparationError("HISTORY_ORIGIN_INVALID", "Context read crossed its pinned source bounds")
         # Every viewport and interval selects the same immutable daily objects.
@@ -170,7 +170,7 @@ class ReplayHistoryContext:
         async def prepare(part):
             if time.monotonic() >= deadline:
                 raise PreparationError("HISTORY_DOWNLOAD_PENDING", "Earlier history is still preparing; retry to continue", retryable=True)
-            return await self._prepared_rows(part, origin=origin, deadline=deadline)
+            return await self._prepared_rows(part, origin=origin, deadline=deadline, cached_only=cached_only)
 
         selections = []
         for offset in range(0, len(parts), 8):
@@ -186,7 +186,7 @@ class ReplayHistoryContext:
         await self.assert_origin(origin)
         return MarketRows.join(selections, requirement.start_ms, requirement.end_ms)
 
-    async def _prepared_rows(self, requirement, *, origin=None, deadline=None):
+    async def _prepared_rows(self, requirement, *, origin=None, deadline=None, cached_only=False):
         service = self.preparation
         request = PreparationRequest(
             idempotency_key="replay-context-" + (fingerprint(requirement.model_dump()) if origin is None
@@ -194,7 +194,12 @@ class ReplayHistoryContext:
             consumer="PREFETCH", requirements=[requirement],
             intent={"purpose": "replay_display_history"},
         )
-        job = await service.submit(request)
+        if cached_only:
+            job = await service.storage(service.repository.cached_replay_context, request)
+            if job is None:
+                raise PreparationError("HISTORY_CACHE_UNAVAILABLE", "Earlier history is not cached", retryable=True)
+        else:
+            job = await service.submit(request)
         if job["state"] in {"FAILED", "CANCELLED", "BLOCKED_STORAGE"}:
             try:
                 job = await service.retry(job["id"])
@@ -248,8 +253,8 @@ class ReplayHistoryContext:
         rows = await self.preparation.storage(cache.get, source, lambda: frozen_object(read()))
         return MarketRows(rows, ((source, start, end),), cache)
 
-    async def complete_projection(self, *, page, binding, persisted, repository):
-        """Complete a coarse forming bucket whose prefix predates the warmup."""
+    async def complete_projection(self, *, page, binding, persisted, repository, limit):
+        """Fill a projection bucket whose prefix predates the warmup."""
         config = ReplaySessionConfig.from_dict(binding["config"])
         snapshot = _decode_bar_snapshot(persisted, config=config)
         actual_start = int(binding["history_policy"]["actual_replay_start_ms"])
@@ -266,28 +271,34 @@ class ReplayHistoryContext:
                 start = mapper.actual_containing_bucket_open(opens_before(calendar, end, 1, "1m")[0])
             except LookupError:
                 return page
-        public_start = mapper.public_from_actual(start)
         origin = await self.origin(binding=binding, persisted=persisted, repository=repository)
-        if origin is not None and start < origin.start_ms:
-            return page
-        if any(bar["open_time_ms"] == public_start for bar in page["bars"]):
-            return page
-        frozen_start, _ = await asyncio.to_thread(_bound_source_start_ms,
-            repository=repository, config=config, snapshot=snapshot,
-            actual_replay_start_ms=actual_start,
-            fallback_start_ms=int(binding["history_policy"]["actual_visible_history_start_ms"]),
-            interval_ms=60_000)
-        if start >= frozen_start or start < 0 or public_start < 0:
+        frozen_start = origin.frozen_start_ms
+        include_active = True
+        cached_only = False
+        if calendar is not None and mapper.monthly_count is not None and len(page["bars"]) < limit:
+            previous = mapper.actual_containing_bucket_open(start - 1)
+            if previous < frozen_start < start:
+                # History paging owns cold preparation once the new candle is available.
+                cached_only = bool(page["bars"] and
+                    page["bars"][-1]["open_time_ms"] == mapper.public_from_actual(start))
+                start, end = previous, start
+                include_active = False
+        public_start = mapper.public_from_actual(start)
+        if (not origin.start_ms <= start < frozen_start or public_start < 0
+                or any(bar["open_time_ms"] == public_start for bar in page["bars"])):
             return page
         identity = snapshot.identity
         try:
-            rows = await self._rows(_context_requirement(snapshot, start, frozen_start,
-                                                         await self._series(snapshot)), origin=origin)
+            rows = await self._rows(
+                _context_requirement(snapshot, start, frozen_start, await self._series(snapshot)),
+                origin=origin, cached_only=cached_only)
             tail = await self._frozen_rows(repository, snapshot, config, frozen_start, end)
             rows = MarketRows.join((rows, tail), start, end)
             projected = await asyncio.to_thread(project_context, rows, start, end, mapper,
-                                               identity, include_active=True, calendar=calendar)
+                                               identity, include_active=include_active, calendar=calendar)
         except (PreparationError, ReplayDomainError) as exc:
+            if cached_only:
+                return page
             raise TrainingRunError(getattr(exc.code, "value", exc.code), str(exc), status_code=503,
                                    details={"retryable": True}) from exc
         if not projected:
@@ -575,9 +586,13 @@ def project_context(rows, start, end, mapper, identity, *, include_active=False,
         if calendar is not None:
             # ADR-DATA-002 D2: closures are not components; keep the traded span.
             shift = public - bar.open_time_ms
+            closed = bar.is_closed and (
+                not include_active or mapper.monthly_count is None or bar.close_time_ms < end
+            )
             result.append(replace(bar, open_time_ms=public, close_time_ms=public_end - 1,
                 first_base_open_ms=bar.first_base_open_ms + shift,
-                last_base_open_ms=bar.last_base_open_ms + shift).to_dict())
+                last_base_open_ms=min(bar.last_base_open_ms + shift, public_end - 60_000),
+                is_closed=closed).to_dict())
             continue
         components = (public_end - public) // 60_000
         result.append(replace(bar, open_time_ms=public, close_time_ms=public_end - 1,

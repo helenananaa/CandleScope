@@ -55,7 +55,7 @@ export async function checkChartAccountOverlays() {
         const event = { schema: "candlescope.trading-account-state/1", type: "snapshot", replacement: true,
           identity: { accountId: id, ledgerEpoch: epoch }, connectionEpoch: "b".repeat(32), sequence: 1,
           state: { cursor: { epoch, sequence: 1 }, summary: summary(id!), trades: [trade(id!)],
-            entries: journal(id!), journalError: null } };
+            journalRevision: `${epoch}.1.${"0".repeat(16)}`, journalError: null } };
         return new Response(new ReadableStream({ start(controller) {
           controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + "\n"));
           init?.signal?.addEventListener("abort", () => controller.close(), { once: true });
@@ -114,7 +114,10 @@ export async function checkChartAccountOverlays() {
     assert(tradingAccountsStore.getSnapshot().selected?.id === "a" && lines("cell-2")[0]?.id === "trading:entry:a-trade", "pinning a chart changed panel or sibling");
     assert(markers("cell-1").every(marker => marker.text?.includes("110")), "prior account fill remained after switch");
     await toggle(2);
-    assert(markers("cell-1").length === 2 && markers("cell-2").length === 1, "note visibility leaked to sibling or admitted an unloaded bar");
+    await waitFor(() => markers("cell-1").length === 2, "note markers did not load the pinned account journal");
+    assert(markers("cell-2").length === 1, "note visibility leaked to sibling or admitted an unloaded bar");
+    assert(requests.filter(r => r.path.endsWith("/b/journal")).length === 1 && requests.filter(r => r.path.endsWith("/a/journal")).length === 0,
+      "only the chart showing notes read its account journal, once");
     await act(async () => { store.applyRange([rows[30]!]); });
     await waitFor(() => markers("cell-1").length === 3, "filling an axis hole did not reveal its correctly anchored note");
     await choose("screenshots", 2);

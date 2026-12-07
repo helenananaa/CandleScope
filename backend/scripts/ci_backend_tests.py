@@ -100,6 +100,7 @@ STAGES = {
         "test_script_batch_input_scope.py",
     ),
     # Data engine: history, backfill, catalogs, ingestion, preparation, order books and trades.
+    # test_review_regressions.py sits here too: its alert indicator check reads stored bars.
     # Left out: test_generic_native_rows.py skips itself unless backend/native is built
     # (setup_native.py), so it would run no case here.
     "data": (
@@ -141,7 +142,8 @@ STAGES = {
         "test_liquidation_storage.py", "test_liquidation_stream.py",
         "test_manual_gap_audit.py", "test_manual_history_api.py",
         "test_manual_history_planner.py", "test_manual_history_repository.py",
-        "test_manual_history_runtime.py", "test_manual_history_service.py",
+        "test_manual_history_runtime.py", "test_manual_history_series_identity.py",
+        "test_manual_history_service.py",
         "test_market_data_catalog.py", "test_market_data_service.py",
         "test_market_dataset_architecture.py", "test_market_event_hub.py",
         "test_market_random.py", "test_market_source_capture_switch.py",
@@ -159,7 +161,8 @@ STAGES = {
         "test_preparation_publication_space.py", "test_preparation_session_objects.py",
         "test_preparation_storage_inventory.py", "test_preparation_waiting.py",
         "test_price_subscription_services.py", "test_progressive_preparation.py",
-        "test_query_engine_paths.py", "test_resting_trade_filter.py", "test_sampled_book.py",
+        "test_query_engine_paths.py", "test_resting_trade_filter.py",
+        "test_review_regressions.py", "test_sampled_book.py",
         "test_session_calendar_neighbours.py", "test_snapshot_replay_klines.py", "test_storage_gap_scan.py", "test_stream_api.py",
         "test_stream_transport_close.py", "test_symbol_catalog_contracts.py",
         "test_symbol_catalog_refresh.py", "test_symbol_discovery.py",
@@ -174,6 +177,11 @@ STAGES = {
         "test_alpaca_live.py", "test_session_buckets.py",
         "test_upstream_availability.py",
         "test_identity_history_planning.py",
+    ),
+    # Plugin platform v2 installer: install, activation, rollback, uninstall and the
+    # managed-root guards every state change runs first.
+    "plugins": (
+        "test_plugin_installer_v2.py",
     ),
 }
 

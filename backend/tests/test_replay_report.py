@@ -1,6 +1,12 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
+import pytest
+
+from app.replay.broker.execution import BROKER_STATE_HASH_SCHEMA_VERSION
 from app.replay.broker.models import FillReason, OrderSide
+from app.replay.canonical import canonical_sha256
 from tests.fixtures.replay.broker_fakes import bar, make_broker, request
 
 
@@ -73,3 +79,30 @@ def test_report_counts_explicit_ambiguous_bar_warnings() -> None:
     )
     broker.apply_bar(bar(1, 102))
     assert broker.build_report().ambiguous_bar_count == 1
+
+
+@pytest.mark.parametrize("legacy", (False, True), ids=("new-run", "old-checkpoint"))
+def test_drawdown_across_cash_flow_and_checkpoint(legacy: bool) -> None:
+    broker = make_broker()
+    if legacy:
+        checkpoint = broker.snapshot()
+        checkpoint["model_version"] = "BAR_CONSERVATIVE_V1"
+        del checkpoint["state_hash"]
+        checkpoint["state_hash"] = canonical_sha256(
+            {"schema_version": BROKER_STATE_HASH_SCHEMA_VERSION, "state": checkpoint}
+        )
+        broker.restore(checkpoint)
+    broker.place_order(request(client_order_id="long"), command_id="long")
+    broker.apply_bar(bar(0, 100))
+    broker.apply_bar(bar(1, 110))
+    broker.apply_bar(bar(2, 105))
+    broker.adjust_capital(
+        kind="deposit", amount="1000", source_sequence=3, event_time_ms=bar(2, 105).close_time_ms,
+    )
+    restored = make_broker()
+    restored.restore(broker.snapshot())
+    for candidate in (broker, restored):
+        candidate.apply_bar(bar(3, 102))
+        drawdown = Decimal(candidate.build_report().max_drawdown)
+        assert drawdown == Decimal("5" if legacy else "8")
+    assert restored.state_hash == broker.state_hash

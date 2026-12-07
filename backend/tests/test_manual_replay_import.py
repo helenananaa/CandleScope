@@ -6,8 +6,8 @@ from fastapi.testclient import TestClient
 
 from app.api.v1.manual_history import router
 from app.replay import manual_history_import as bridge
-from app.replay.catalog import ReplayCatalog
-from app.replay.history_archive import ReplayHistoryRepository
+from app.replay.catalog import ReplayCatalog, ReplaySeriesIdentity
+from app.replay.history_archive import ReplayHistoryArchiveWriter, ReplayHistoryRepository
 from tests.fixtures.replay.fakes import make_bar
 
 START = 1_710_000_000_000
@@ -17,7 +17,8 @@ def setup_job(tmp_path, monkeypatch, count=2000):
     collection = NS(exchange='binance', market_type='spot')
     target = NS(symbol='BTCUSDT', canonical_interval='1m', state='READY',
                 sealed_end_open_ms=START+(count-1)*60_000)
-    coverage = NS(symbol='BTCUSDT', canonical_interval='1m', status='READY', effective_start_ms=START)
+    coverage = NS(symbol='BTCUSDT', canonical_interval='1m', status='READY', effective_start_ms=START,
+                  series_identity=None)
     job = NS(state='SUCCEEDED', collection_id='collection')
     repo = NS(get_job=lambda _: job, get_collection=lambda _: collection,
               list_job_targets=lambda _: [target], list_collection_targets=lambda _: [coverage])
@@ -50,6 +51,49 @@ def test_completed_download_becomes_eligible_without_live_db_reader(tmp_path, mo
     pinned = reader.query_bars_at_revision(revision, 'BTCUSDT', '1m', start_ms=START, end_ms=START,
                                              exchange='binance', market_type='spot')
     assert float(pinned[0]['close']) == 100.5
+
+
+def test_multi_symbol_import_rejection_leaves_current_catalogs_unchanged(tmp_path, monkeypatch):
+    pytest.importorskip("pyarrow")
+    repo, service, rows, _, _, target, coverage = setup_job(tmp_path, monkeypatch, count=60)
+    target.symbol = coverage.symbol = "ETHUSDT"
+    rows[:] = [{**row, "symbol": "ETHUSDT"} for row in rows]
+    previous = bridge.import_completed_download(repo, service, "job:first")["imported"][0]["source_revision"]
+
+    def set_range(offset):
+        start = START + offset * 60_000
+        coverage.effective_start_ms = start
+        target.sealed_end_open_ms = start + 59 * 60_000
+        btc_target = NS(**{**vars(target), "symbol": "BTCUSDT"})
+        btc_coverage = NS(**{**vars(coverage), "symbol": "BTCUSDT"})
+        repo.list_job_targets = lambda _: [btc_target, target]
+        repo.list_collection_targets = lambda _: [btc_coverage, coverage]
+
+    monkeypatch.setattr(bridge, "query_klines", lambda symbol, interval, *, start_ms, **kwargs: [
+        {**make_bar(start_ms + offset * 60_000), "symbol": symbol} for offset in range(60)
+    ])
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1")
+    app.state.replay_service = service
+    app.state.data_engine_runtime = NS(manual_history_service=NS(repository=repo))
+    monkeypatch.setattr("app.api.v1.manual_history.MANUAL_HISTORY_DOWNLOAD_ENABLED", True)
+    writer = ReplayHistoryArchiveWriter(service.settings.replay_history_archive_dir)
+    btc, eth = (ReplaySeriesIdentity("binance", "spot", symbol) for symbol in ("BTCUSDT", "ETHUSDT"))
+    set_range(30)
+    with TestClient(app) as client:
+        for _ in range(2):
+            response = client.post("/api/v1/settings/storage/manual-downloads/job:second/replay-archive")
+            assert response.status_code == 503, response.text
+            assert response.json()["detail"]["code"] == "replay_archive_write_failed"
+            assert writer.current_manifest(btc, "1m") is None
+            assert writer.current_manifest(eth, "1m").catalog_epoch == previous
+
+        set_range(60)
+        response = client.post("/api/v1/settings/storage/manual-downloads/job:third/replay-archive")
+        assert response.status_code == 200, response.text
+        assert [item["symbol"] for item in response.json()["imported"]] == ["BTCUSDT", "ETHUSDT"]
+        assert writer.current_manifest(btc, "1m").total_count == 60
+        assert writer.current_manifest(eth, "1m").total_count == 120
 
 
 @pytest.mark.parametrize('mutation,reason', [

@@ -37,7 +37,7 @@ BarAggregator 的合并与关闭由 `MergeMode`（`SNAPSHOT`、`COMPONENT`、
 ## 实时 K 线路径
 
 ```text
-WS /stream/klines 或 /stream/klines_multi
+WS /stream/klines 或 /stream/klines_batch
   -> dm.ensure_stream(symbol, interval, exchange, market_type)
   -> StreamEnsurePlanner
      -> 在 BarAggregator 注册 aggregation targets
