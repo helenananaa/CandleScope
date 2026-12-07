@@ -23,8 +23,8 @@ test("alert drafts reject unknown fields and enforce expression node and nesting
   assert.throws(() => alertExpressionDraftSchema.parse(nested), /EXPRESSION_LIMIT/);
 });
 test("watchlist import accepts only canonical symbol identities", () => {
-  for (const key of ["spot:BTCUSDT", "okx:spot:BTC-USDT", "futures:ETHUSDT"]) assert.equal(canonicalWatchlistSymbol.parse(key), key);
-  for (const key of ["BTCUSDT", "spot:btcusdt", "binance:spot:BTCUSDT", "okx:spot:BTC-USDT:extra", "spot:", "spot:BTC USDT"]) assert.throws(() => canonicalWatchlistSymbol.parse(key));
+  for (const key of ["spot:BTCUSDT", "okx:spot:BTC-USDT", "futures:ETHUSDT", "gate:swap.inverse:BTC_USD", "twelvedata:stock:AAPL:NASDAQ", "twelvedata:forex:EUR/USD"]) assert.equal(canonicalWatchlistSymbol.parse(key), key);
+  for (const key of ["BTCUSDT", "spot:btcusdt", "binance:spot:BTCUSDT", "okx:spot:BTC-USDT:extra", "spot:", "spot:BTC USDT", "gate:.swap:BTC_USD", "twelvedata:stock:AAPL::NASDAQ", "twelvedata:stock::AAPL"]) assert.throws(() => canonicalWatchlistSymbol.parse(key));
 });
 
 // Retirement must also apply to the newly added desktop command surface.

@@ -91,6 +91,8 @@ test("the saved series follows the symbol key; a bare key keeps it and the excha
   // The catalog now lists the symbol as the exchange's own series.
   const cleared = rememberWatchlistSeriesIdentity(saved, GATE_KEY, { volumeSemantics: "base_asset" });
   assert.deepEqual(cleared, {});
+  // An import's empty identity is the exchange's own series too.
+  assert.deepEqual(rememberWatchlistSeriesIdentity(saved, GATE_KEY, {}), {});
   // Only other series are recorded.
   assert.deepEqual(rememberWatchlistSeriesIdentity({}, "spot:BTCUSDT", {}), {});
 });

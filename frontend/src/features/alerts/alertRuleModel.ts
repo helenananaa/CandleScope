@@ -10,6 +10,7 @@ import type {
   AlertGroupDraft,
   AlertLogicalOperator,
   AlertPayloadBuildInput,
+  AlertProductInput,
   AlertRight,
   AlertRule,
   AlertRulePayload,
@@ -22,6 +23,7 @@ import {
   isLegacyKlineSeriesIdentity,
   klineSeriesIdentityField,
   klineSeriesIdentityFromWire,
+  klineSeriesIdentityKey,
   resolveKlineSeriesIdentity,
   type KlineSeriesIdentityInput,
 } from "../market-data/klineSeriesIdentity.js";
@@ -370,6 +372,42 @@ export function alertTargetForSave({ unreadableIdentity, ...target }: AlertTarge
     : { ...target, identity: unreadableIdentity as NonNullable<AlertTarget["identity"]> };
 }
 
+/** One product per series: the same symbol in another series is another product (ADR-DATA-002). */
+export function alertProductKey(product: AlertProductInput): string {
+  const exchange = product.exchange || "binance";
+  const route = `${exchange}:${product.marketType || "spot"}:${product.symbol || ""}`;
+  return isLegacyKlineSeriesIdentity(exchange, product)
+    ? route
+    : `${route}|${klineSeriesIdentityKey(exchange, product)}`;
+}
+
+export interface AlertRuleProduct extends AlertProductInput {
+  symbol: string;
+  marketType: string;
+  exchange: string;
+  key: string;
+}
+
+/**
+ * The product a saved rule watches. A series this client cannot read is that
+ * rule's own product, so editing the rule cannot move it to another series
+ * unless the user picks one.
+ */
+export function alertRuleProduct(rule: Pick<AlertRule, "id" | "target">): AlertRuleProduct | null {
+  const target = rule.target;
+  if (!target?.symbol) return null;
+  const route = {
+    symbol: target.symbol,
+    marketType: target.marketType || "spot",
+    exchange: target.exchange || "binance",
+  };
+  if (target.unreadableIdentity !== undefined) {
+    return { ...route, key: `${alertProductKey(route)}|unreadable:${rule.id}`, unreadableIdentity: target.unreadableIdentity };
+  }
+  const product = { ...route, ...alertTargetSeriesIdentity(target) };
+  return { ...product, key: alertProductKey(product) };
+}
+
 export function buildAlertPayloadFromDraft({
   draft,
   product,
@@ -394,7 +432,10 @@ export function buildAlertPayloadFromDraft({
       marketType,
       symbol,
       interval: interval || "1m",
-      ...klineSeriesIdentityField(exchange, identity),
+      // A saved series this client cannot read goes back as received; the server decides whether it still stands.
+      ...(product?.unreadableIdentity !== undefined
+        ? { identity: product.unreadableIdentity as NonNullable<AlertTarget["identity"]> }
+        : klineSeriesIdentityField(exchange, identity)),
     },
     triggerOn: draft.triggerOn || "bar_close",
     expression: buildExpressionPayload(draft.expression),

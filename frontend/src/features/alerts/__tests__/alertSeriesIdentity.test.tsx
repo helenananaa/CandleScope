@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import AlertsPanel from "../../../components/alerts/AlertsPanel.js";
 import { t } from "../../../i18n/index.js";
 import { parseAlertNotificationMessage, parseAlertRule, parseAlertRules } from "../alertTypes.js";
-import { alertTargetForSave, alertTargetLabel, buildAlertPayloadFromDraft, createDefaultAlertDraft } from "../alertRuleModel.js";
+import { alertRuleProduct, alertTargetForSave, alertTargetLabel, buildAlertPayloadFromDraft, createDefaultAlertDraft } from "../alertRuleModel.js";
 
 // Gate's BTC-settled perpetual: its 5m candles exist only as contract counts.
 const GATE_INVERSE = { volumeSemantics: "contract_count" } as const;
@@ -71,6 +71,32 @@ test("a series the client cannot read keeps the other rules listed and is never 
   // Saved again (duplicate, edit), it goes back as received for the server to refuse.
   assert.deepEqual(alertTargetForSave(bad?.target ?? { ...gateProduct, interval: "5m" }),
     { ...gateProduct, interval: "5m", identity: raw });
+});
+
+test("editing a rule whose series the client cannot read keeps that series until another product is picked", () => {
+  const raw = { volume: "contracts" };
+  const [bad, good, legacy] = parseAlertRules([
+    storedRule({ ...gateProduct, interval: "5m", identity: raw }, "alert-bad"),
+    storedRule({ ...gateProduct, interval: "5m", identity: GATE_INVERSE_WIRE }, "alert-good"),
+    storedRule({ ...gateProduct, interval: "1h" }, "alert-legacy"),
+  ]);
+  assert.ok(bad && good && legacy);
+  const unreadable = alertRuleProduct(bad);
+  const contracts = alertRuleProduct(good);
+  const own = alertRuleProduct(legacy);
+
+  // The unreadable rule is its own product: neither the contract-count series nor the exchange's own.
+  assert.equal(contracts?.key, "gate:swap.inverse:BTC_USD|gate:gate:crypto:native:raw:continuous:contract_count");
+  assert.equal(own?.key, "gate:swap.inverse:BTC_USD");
+  assert.equal(unreadable?.key, "gate:swap.inverse:BTC_USD|unreadable:alert-bad");
+
+  // Saving it (a rename, say) sends the series back as received, for the server to refuse.
+  const draft = createDefaultAlertDraft({ symbol: "BTC_USD", interval: "5m" });
+  const saved = buildAlertPayloadFromDraft({ draft, product: unreadable, fallbackExchange: "binance",
+    fallbackSeriesIdentity: GATE_INVERSE, interval: "5m" });
+  assert.deepEqual(saved.target, { ...gateProduct, interval: "5m", identity: raw });
+  // Picking another product is the explicit replacement.
+  assert.deepEqual(buildAlertPayloadFromDraft({ draft, product: own, interval: "5m" }).target, { ...gateProduct, interval: "5m" });
 });
 
 test("a notification names the series it fired on", () => {

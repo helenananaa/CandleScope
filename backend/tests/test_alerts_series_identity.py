@@ -155,11 +155,27 @@ def test_a_series_is_refused_at_an_interval_its_source_does_not_serve(tmp_path: 
 
     assert refused.status_code == 400
     assert refused.json()["detail"] == (
-        "Alert target series (gate/gate, contract_count volume) is not served at 1m on gate swap.inverse. "
-        "Choose an interval the chart opens this series at.")
+        "Alert target series (gate/gate, contract_count volume) cannot be watched live at 1m on gate "
+        "swap.inverse: Native candle boundaries have not been declared for gate/swap.inverse/1m")
     assert created.status_code == 200
     assert moved.status_code == 400
     assert client.get(f"/api/v1/alerts/rules/{created.json()['id']}").json()["target"]["interval"] == "5m"
+
+
+def test_a_series_from_a_history_only_source_is_refused(tmp_path: Path) -> None:
+    from app.exchanges.plugins.twelvedata.identity import identity_for_instrument
+
+    client = _client(tmp_path / "alerts.json")
+    aapl = identity_for_instrument(market_type="stock", venue="XNAS").to_dict()
+
+    # Twelve Data K-lines are history-only here: the alert could seed but never see a live bar.
+    response = client.post("/api/v1/alerts/rules", json=_payload(
+        identity=aapl, exchange="twelvedata", marketType="stock", symbol="AAPL:NASDAQ", interval="1d"))
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == (
+        "Alert target series (twelvedata/xnas, shares volume) cannot be watched live at 1d on twelvedata "
+        "stock: K-line realtime is unavailable for market 'stock'")
 
 
 def test_indicator_conditions_on_another_series_are_refused_not_moved_to_the_default(tmp_path: Path) -> None:

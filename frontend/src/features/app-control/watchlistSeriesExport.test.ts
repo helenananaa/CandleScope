@@ -63,6 +63,18 @@ test("a watchlist export keeps each symbol's saved series and an import restores
   assert.deepEqual(imported.identities, { [EURUSD]: eurusd });
 });
 
+test("a symbol an identity-aware export saved on the exchange's own series is restored to it", async () => {
+  const GATE = "gate:swap.inverse:BTC_USD";
+  const { imported, run, stage } = harness({});
+  stage({ schema: "candlescope.watchlists/1", seriesIdentities: { [EURUSD]: eurusd },
+    watchlists: [{ id: "main", name: "Main", color: "#3b82f6", symbols: [EURUSD, GATE] }] });
+
+  await run("import", { fileRef: "staged", confirmed: true });
+
+  // An empty identity is the exchange's own series: it clears a series saved here since the export.
+  assert.deepEqual(imported.identities, { [EURUSD]: eurusd, [GATE]: {} });
+});
+
 test("an export made before series identities imports without touching saved series", async () => {
   const { imported, run, stage } = harness({});
   stage({ schema: "candlescope.watchlists/1", watchlists: [{ id: "main", name: "Main", color: "#3b82f6", symbols: [EURUSD] }] });

@@ -188,26 +188,38 @@ def _series_label(identity: KlineSeriesIdentity) -> str:
 def validate_alert_target_series(target: Mapping[str, Any], expression: Any) -> None:
     """Refuse a series the alert cannot watch, instead of watching the exchange's own.
 
-    Another series is served only at the intervals its source declares (the
-    check history queries make), so an alert at any other interval would never
-    see a bar. Indicator conditions run on live numeric subscriptions, which
-    serve only the exchange's own series so far; price and Pine conditions
-    follow any series.
+    An alert watches its series live and seeds from its history. Another
+    series is often served at fewer intervals than the exchange's own, or by a
+    history-only source, so the target must pass the realtime planner
+    ``ensure_stream`` runs and the history check queries make; otherwise the
+    saved rule would never see a bar. Indicator conditions run on live
+    numeric subscriptions, which serve only the exchange's own series so far;
+    price and Pine conditions follow any series.
     """
 
     identity = alert_target_series_identity(target)
     if identity is None:
         return
+    from app.data_engine.data_manager.stream_policy import StreamEnsurePlanner
     from app.exchanges.history_identity import supports_history_identity
 
     exchange = str(target.get("exchange") or "binance").strip().lower() or "binance"
     market_type = str(target.get("marketType") or "spot").strip().lower() or "spot"
+    symbol = str(target.get("symbol") or "").strip().upper()
     interval = str(target.get("interval") or "").strip()
+    where = f"at {interval} on {exchange} {market_type}"
+    try:
+        StreamEnsurePlanner().plan(symbol, interval, exchange=exchange, market_type=market_type,
+                                   series_identity=identity)
+    except ValueError as exc:
+        raise ValueError(
+            f"Alert target series ({_series_label(identity)}) cannot be watched live {where}: {exc}"
+        ) from None
     if not supports_history_identity(exchange=exchange, market_type=market_type, interval=interval,
                                      identity=identity):
         raise ValueError(
-            f"Alert target series ({_series_label(identity)}) is not served at {interval} "
-            f"on {exchange} {market_type}. Choose an interval the chart opens this series at."
+            f"Alert target series ({_series_label(identity)}) has no history {where}. "
+            "Choose an interval the chart opens this series at."
         )
     indicators = sorted(field for field in referenced_alert_fields(expression) if is_indicator_field(field))
     if indicators:

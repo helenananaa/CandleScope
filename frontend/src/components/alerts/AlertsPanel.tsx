@@ -31,10 +31,11 @@ import {
   ALERT_COMPARATOR_OPTIONS,
   ALERT_RIGHT_TYPE_OPTIONS,
   alertPriceSourceOptions,
+  alertProductKey,
+  alertRuleProduct,
   alertSeriesIdentityNote,
   alertTargetForSave,
   alertTargetLabel,
-  alertTargetSeriesIdentity,
   buildAlertPayloadFromDraft,
   createDefaultAlertDraft,
   createDraftFromRule,
@@ -51,6 +52,7 @@ import {
   labelForSource,
   referencedAlertIndicatorFields,
 } from "../../features/alerts/alertRuleModel";
+import type { AlertRuleProduct } from "../../features/alerts/alertRuleModel";
 import {
   alertIndicatorOptions,
   loadAlertIndicatorSpecs,
@@ -68,8 +70,6 @@ import {
   requestBrowserAlertPermission,
 } from "../../features/alerts/alertDeliveryClient.js";
 import {
-  isLegacyKlineSeriesIdentity,
-  klineSeriesIdentityKey,
   resolveKlineSeriesIdentity,
   type KlineSeriesIdentityInput,
 } from "../../features/market-data/klineSeriesIdentity.js";
@@ -112,11 +112,7 @@ interface AlertTestContext {
   values: Record<string, string>;
 }
 
-interface WatchlistAlertProduct extends AlertProductInput {
-  symbol: string;
-  marketType: string;
-  exchange: string;
-  key: string;
+interface WatchlistAlertProduct extends AlertRuleProduct {
   listNames: string[];
   color: string;
 }
@@ -177,17 +173,8 @@ function formatPrice(value: unknown): string {
 
 function formatMarket(product: AlertProductInput): string {
   const ex = String(product.exchange || "binance").toUpperCase();
-  const series = alertSeriesIdentityNote(product.exchange, product);
+  const series = product.unreadableIdentity === undefined ? alertSeriesIdentityNote(product.exchange, product) : "?";
   return `${ex} · ${alertMarketLabel(product.marketType)}${series ? ` · ${series}` : ""}`;
-}
-
-/** One product per series: the same symbol in another series is another product (ADR-DATA-002). */
-function buildProductKey(product: AlertProductInput): string {
-  const exchange = product.exchange || "binance";
-  const route = `${exchange}:${product.marketType || "spot"}:${product.symbol || ""}`;
-  return isLegacyKlineSeriesIdentity(exchange, product)
-    ? route
-    : `${route}|${klineSeriesIdentityKey(exchange, product)}`;
 }
 
 function buildWatchlistProducts(
@@ -201,7 +188,7 @@ function buildWatchlistProducts(
     for (const rawKey of symbols) {
       const parsed = watchlistSymbolSelection(rawKey, seriesIdentities);
       if (!parsed.symbol) continue;
-      const key = buildProductKey(parsed);
+      const key = alertProductKey(parsed);
       const existing = productMap.get(key);
       if (existing) {
         existing.listNames.push((list.name ? watchlistDisplayName(list) : t("alert.watchlistFallback", {}, locale)));
@@ -950,7 +937,7 @@ export default function AlertsPanel({
     () => ({ providerId, venue, assetClass, seriesVariant, priceAdjustment, sessionVariant, volumeSemantics }),
     [assetClass, priceAdjustment, providerId, seriesVariant, sessionVariant, venue, volumeSemantics],
   );
-  const currentProductKey = buildProductKey({
+  const currentProductKey = alertProductKey({
     ...(currentSymbol === undefined ? {} : { symbol: currentSymbol }),
     ...(currentMarketType === undefined ? {} : { marketType: currentMarketType }),
     ...(currentExchange === undefined ? {} : { exchange: currentExchange }),
@@ -976,16 +963,9 @@ export default function AlertsPanel({
     }
 
     for (const rule of rules) {
-      const target = rule.target;
-      // A series this client cannot read is not offered as some other product.
-      if (!target?.symbol || target.unreadableIdentity !== undefined) continue;
-      const product = {
-        symbol: target.symbol,
-        marketType: target.marketType || "spot",
-        exchange: target.exchange || "binance",
-        ...alertTargetSeriesIdentity(target),
-      };
-      const key = buildProductKey(product);
+      const ruleProduct = alertRuleProduct(rule);
+      if (!ruleProduct) continue;
+      const { key, ...product } = ruleProduct;
       if (key === currentProductKey || products.has(key)) continue;
       products.set(key, {
         ...product,
@@ -1220,14 +1200,7 @@ export default function AlertsPanel({
         interval: effectiveInterval,
       });
       if (editingRuleId) {
-        const saved = rules.find((rule) => rule.id === editingRuleId)?.target;
-        // Saving the same symbol again must not drop a saved series this client cannot read.
-        const keepsUnreadable = saved?.unreadableIdentity !== undefined && !payload.target.identity
-          && saved.exchange === payload.target.exchange && saved.marketType === payload.target.marketType
-          && saved.symbol === payload.target.symbol;
-        await updateAlertRule(editingRuleId, keepsUnreadable
-          ? { ...payload, target: alertTargetForSave({ ...payload.target, unreadableIdentity: saved.unreadableIdentity }) }
-          : payload);
+        await updateAlertRule(editingRuleId, payload);
       } else {
         await createAlertRule(payload);
       }
@@ -1250,7 +1223,6 @@ export default function AlertsPanel({
     effectiveInterval,
     loadAlerts,
     normalizedExchange,
-    rules,
     selectedProduct,
   ]);
 
@@ -1261,13 +1233,8 @@ export default function AlertsPanel({
     setDraft(createDraftFromRule(rule));
     setTestResult(null);
     setSelectedInterval(target.interval || "");
-    const nextProductKey = buildProductKey({
-      symbol: target.symbol,
-      marketType: target.marketType,
-      exchange: target.exchange,
-      ...alertTargetSeriesIdentity(target),
-    });
-    if (alertProducts.some((item) => item.key === nextProductKey)) {
+    const nextProductKey = alertRuleProduct(rule)?.key;
+    if (nextProductKey && alertProducts.some((item) => item.key === nextProductKey)) {
       setSelectedProductKey(nextProductKey);
     }
     setTab("add");

@@ -301,6 +301,8 @@ export interface AlertProductInput extends KlineSeriesIdentityInput {
   symbol?: string;
   marketType?: string;
   exchange?: string;
+  /** A saved rule's series this client cannot read: saved again as received, never as another series. */
+  unreadableIdentity?: unknown;
 }
 
 export interface AlertPayloadBuildInput {

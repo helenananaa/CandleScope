@@ -3,17 +3,26 @@ import { createWatchlistId, parseWatchlistSeriesIdentity, WATCHLIST_COLORS, MIN_
 import { command, type ControlCommandGroup } from "./commandRegistry.js";
 import { array, bool, choice, empty, number, object, optional, record, schema, text } from "./commandSchema.js";
 import { parseSymbolKey, symbolKey } from "../../utils/symbolKey.js";
+import type { KlineSeriesIdentityInput } from "../market-data/klineSeriesIdentity.js";
 import { sortWatchlists } from "../watchlist/watchlistSort.js";
 import { publishControlFile, readControlFile } from "./controlFiles.js";
-export const canonicalWatchlistSymbol = schema<string>({ type: "string", maxLength: 128, description: "Canonical symbol key: spot:BTCUSDT or okx:spot:BTC-USDT; use the app symbol catalog." }, (value) => {
+// Catalog keys include market types such as swap.inverse and provider symbols such as AAPL:NASDAQ.
+export const canonicalWatchlistSymbol = schema<string>({ type: "string", maxLength: 128, description: "Canonical symbol key: spot:BTCUSDT, okx:spot:BTC-USDT, gate:swap.inverse:BTC_USD or twelvedata:stock:AAPL:NASDAQ; use the app symbol catalog." }, (value) => {
   const key = text(128).parse(value); const parsed = parseSymbolKey(key);
-  if (!/^[a-z0-9_-]{1,64}$/.test(parsed.exchange) || !/^[a-z0-9_-]{1,32}$/.test(parsed.marketType) || !/^[A-Z0-9][A-Z0-9_./-]{0,95}$/.test(parsed.symbol) || symbolKey(parsed.symbol, parsed.marketType, parsed.exchange) !== key) throw new Error("SYMBOL_KEY_INVALID"); return key;
+  if (!/^[a-z0-9_-]{1,64}$/.test(parsed.exchange) || !/^[a-z0-9][a-z0-9_.-]{0,31}$/.test(parsed.marketType) || !/^[A-Z0-9][A-Z0-9_./:-]{0,95}$/.test(parsed.symbol) || symbolKey(parsed.symbol, parsed.marketType, parsed.exchange) !== key) throw new Error("SYMBOL_KEY_INVALID"); return key;
 });
 
-/** The saved series of the document's symbols; one that is not a series identity refuses the document. */
+/**
+ * The saved series of the document's symbols; one that is not a series
+ * identity refuses the document. A document that carries series opens every
+ * listed symbol it leaves out on the exchange's own series. A document from
+ * before series identities carries none, and its symbols keep what is saved here.
+ */
 function importedSeriesIdentities(identities: Record<string, unknown> | undefined, symbols: ReadonlySet<string>) {
-  const parsed: Record<string, NonNullable<ReturnType<typeof parseWatchlistSeriesIdentity>>> = {};
-  for (const [key, value] of Object.entries(identities ?? {})) {
+  const parsed: Record<string, KlineSeriesIdentityInput> = {};
+  if (identities === undefined) return parsed;
+  for (const key of symbols) parsed[key] = {};
+  for (const [key, value] of Object.entries(identities)) {
     const identity = symbols.has(key) ? parseWatchlistSeriesIdentity(key, value) : null;
     if (!identity) throw new Error("WATCHLIST_DOCUMENT_INVALID");
     parsed[key] = identity;
@@ -61,7 +70,6 @@ export function watchlistCommands(runtime: WatchlistRuntime): ControlCommandGrou
       command("import", "Validate a staged JSON watchlist document and replace the lists with explicit confirmation.", object({ fileRef: text(96), confirmed: choice([true]) }), async ({ fileRef }) => {
         const input = object({ schema: choice(["candlescope.watchlists/1"]), watchlists: array(object({ id, name: text(128), color: text(64), symbols: array(symbol, 1024) }), 256), seriesIdentities: optional(record), layout: optional(object({ width: optional(number(MIN_WATCHLIST_WIDTH, MAX_WATCHLIST_WIDTH)), sidebarCollapsed: optional(bool), collapsedLists: optional(array(id, 256)) })) }).parse(JSON.parse(await (await readControlFile(fileRef)).text()));
         if (!input.watchlists.length || new Set(input.watchlists.map((row) => row.id)).size !== input.watchlists.length || input.watchlists.some((row) => new Set(row.symbols).size !== row.symbols.length)) throw new Error("WATCHLIST_DOCUMENT_INVALID");
-        // Documents exported before series identities have none: their symbols keep what is saved here.
         const seriesIdentities = importedSeriesIdentities(input.seriesIdentities, new Set(input.watchlists.flatMap((row) => row.symbols)));
         a.setWatchlists(input.watchlists); a.rememberSeriesIdentities(seriesIdentities); if (input.layout?.width !== undefined) a.setWidth(input.layout.width); if (input.layout?.sidebarCollapsed !== undefined) a.setSidebarCollapsed(input.layout.sidebarCollapsed); if (input.layout?.collapsedLists) a.setCollapsedLists(input.layout.collapsedLists);
       }),
