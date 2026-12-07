@@ -37,13 +37,15 @@ interface BackendHooks {
   missing?: Array<[number, number]>;
   /** Ranges the source can never serve (outside its retention). */
   terminal?: Array<[number, number]>;
+  /** A confirmed retention boundary: older rows are gone; a read across it returns the verified suffix. */
+  retainedFrom?: number;
   /** Runs before each range page is served, with its 1-based call count and bounds. */
   onRange?: (call: number, start: number, end: number) => void;
   /** Runs before each latest read is served, with its 1-based call count. */
   onLatest?: (call: number) => void;
 }
 
-function backend(interval: string, initialLatestClosed: number, { missing = [], terminal = [], onRange, onLatest }: BackendHooks = {}) {
+function backend(interval: string, initialLatestClosed: number, { missing = [], terminal = [], retainedFrom, onRange, onLatest }: BackendHooks = {}) {
   const step = STEPS[interval]!;
   const reads: Array<[number, number]> = [];
   const corrections = new Map<number, number>();
@@ -69,6 +71,15 @@ function backend(interval: string, initialLatestClosed: number, { missing = [], 
           query_start_ms: queryStart * 1_000, query_end_ms: effective * 1_000, effective_end_ms: effective * 1_000,
           verified_contiguous: false, missing_ranges: [], complete: false, retryable: false,
           history_state: "exhausted", terminal_reason: "outside_retention", stream_version: version(interval, sequence++) };
+      }
+      if (retainedFrom !== undefined && queryStart < retainedFrom) {
+        const first = Math.max(queryStart, retainedFrom);
+        return { data: first > effective ? [] : span(first, effective, step).map((row) => stored(Number(row.time))),
+          truncated: false, next_end_ms: null, query_start_ms: queryStart * 1_000, query_end_ms: effective * 1_000,
+          effective_end_ms: effective * 1_000, reached_latest_closed_bar: endSec >= latestClosed,
+          verified_contiguous: true, all_rows_final: true, has_tail_gap: false, missing_ranges: [],
+          complete: true, retryable: false, history_state: "exhausted", terminal_reason: "outside_retention",
+          stream_version: version(interval, sequence++) };
       }
       return {
         data: holes.length ? [] : span(queryStart, effective, step).map((row) => stored(Number(row.time))),
@@ -601,4 +612,21 @@ test("holes left in an accepted break stay remembered however many blocks were f
     await recovery.recover(feed, () => true);
     assert.equal(recovery.required, false, `reconnect ${reconnect} settles without reading across a hole`);
   }
+});
+
+test("held rows behind a retention boundary stop blocking once the window evicts only them", async () => {
+  const held = span(T0, T0 + 1_499, 1);
+  const latestClosed = held.at(-1)!.time + CAP_BARS + 8_000;
+  const reloaded = span(latestClosed - 1_499, latestClosed, 1, 2);
+  const retainedFrom = T0 + 1_000;
+  const { series, store, feed, recovery } = harness("1s", latestClosed, [...held, ...reloaded], { retainedFrom });
+  recovery.capture(feed, series, held);
+  recovery.capture(feed, series, held.slice(-1), { discoverTail: true });
+  await recovery.recover(feed, () => true);
+  assert.equal(recovery.required, true, "held rows the source no longer serves keep recovery open");
+  // Healthy ticks push out only the rows before the retention boundary.
+  store.replace(store.snapshot().filter((row) => row.time >= retainedFrom));
+  await recovery.recover(feed, () => true);
+  assert.equal(recovery.required, false, "the retained suffix is read back without waiting for its own eviction");
+  assert.equal(store.getByTime(retainedFrom as EpochSeconds)?.close, 2);
 });

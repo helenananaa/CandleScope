@@ -372,10 +372,17 @@ export class KlineConsumerRecovery {
         if (!current() || part.stale) return null;
       }
       const times = timesOf(part);
-      if (!hasVerifiedRangeCoverage(part) || !times.has(partStart)
+      const covered = hasVerifiedRangeCoverage(part);
+      if (!covered || !times.has(partStart)
         || remaining.some((time) => time >= partStart && required.has(time) && !times.has(time))) {
         retryLater(part);
-        if (checkpoint.retryAt !== undefined && checkpoint.retryAt > Date.now()) checkpoint.heldBlockedThrough = last;
+        if (checkpoint.retryAt !== undefined && checkpoint.retryAt > Date.now()) {
+          // A verified read blocks only through the held rows it could not
+          // serve (such as a prefix behind a retention boundary); once the
+          // window evicts those, the rest is read again.
+          const unserved = covered ? remaining.filter((time) => time >= partStart && !times.has(time)).at(-1) : undefined;
+          checkpoint.heldBlockedThrough = unserved ?? last;
+        }
         return null;
       }
       parts.unshift(part);
