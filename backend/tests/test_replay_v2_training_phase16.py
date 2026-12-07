@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import sqlite3
@@ -2355,9 +2356,26 @@ async def test_exact_warm_track_passes_account_audit(tmp_path, monkeypatch):
                 "WHERE run_id = ? AND track_id = 'track-2'",
                 (original_mark, run_id),
             )
+        # A transient read error fails only this audit; the archive stays READY.
+        manager = service.training.account_history
+        owned_file = manager._owned_file  # noqa: SLF001
+
+        def too_many_open_files(row, verify_checksum):
+            if row["archive_id"] == archives["ETHUSDT"]["archive_id"]:
+                raise OSError(errno.EMFILE, "Too many open files")
+            return owned_file(row, verify_checksum)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(manager, "_owned_file", too_many_open_files)
+            transient = await service.training.audit_account(run_id)
+        assert transient["status"] == "FAIL"
+        assert "projection[track-2].authoritative_archive" in {
+            str(item["field"]) for item in transient["differences"]
+        }
+        assert (await service.training.audit_account(run_id))["status"] == "PASS"
+
         owned = (
-            service.training.account_history.root / "objects"
-            / f"{archives['ETHUSDT']['archive_id']}.sqlite3"
+            manager.root / "objects" / f"{archives['ETHUSDT']['archive_id']}.sqlite3"
         )
         moved = owned.with_suffix(".moved")
         owned.rename(moved)

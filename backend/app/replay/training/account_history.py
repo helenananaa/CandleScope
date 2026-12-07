@@ -2344,10 +2344,19 @@ class AccountHistoryArchiveManager:
             track_id: str,
             row: _AccountRow,
         ) -> tuple[str, AccountHistoryProjection | None, str | None]:
+            # Steps and playback audit after their commit, so a failed re-read
+            # is reported by the auditor as missing instead of raising here.
             try:
-                return track_id, self._audit_projection(row), None
-            except (OSError, ValueError, sqlite3.Error) as exc:
-                return track_id, None, type(exc).__name__
+                path = self._owned_file(row, True)
+            except (FileNotFoundError, ValueError) as exc:
+                # The object is gone or no longer the imported one.
+                return track_id, None, f"AUDIT_{type(exc).__name__}"
+            except OSError:
+                return track_id, None, None
+            try:
+                return track_id, self._audit_projection(row, path), None
+            except (OSError, ValueError, sqlite3.Error):
+                return track_id, None, None
 
         loaded = await asyncio.gather(
             *(
@@ -2355,15 +2364,16 @@ class AccountHistoryArchiveManager:
                 for track_id, row in bindings.items()
             )
         )
-        for track_id, _projection, failure in loaded:
-            if failure is not None:
-                # guard_run checks only FULL objects. Quarantine an unreadable
-                # dormant one as it would, so later in-process audits keep
-                # failing until rehydrate. Steps and playback audit after their
-                # commit, so the auditor reports the missing re-read instead of
-                # this raising.
+        for track_id, _projection, quarantine_reason in loaded:
+            if quarantine_reason is not None:
+                # guard_run checks only FULL objects. Quarantine a broken dormant
+                # one as it would, so later in-process audits keep failing until
+                # rehydrate; a newer generation means rehydrate already ran.
+                row = bindings[track_id]
                 await self._quarantine(
-                    str(bindings[track_id]["archive_id"]), f"AUDIT_{failure}"
+                    str(row["archive_id"]),
+                    quarantine_reason,
+                    generation=int(row["generation"]),
                 )
         return {
             track_id: _projection_fields(projection)
@@ -2371,7 +2381,7 @@ class AccountHistoryArchiveManager:
             if projection is not None
         }
 
-    def _audit_projection(self, row: _AccountRow) -> AccountHistoryProjection:
+    def _audit_projection(self, row: _AccountRow, path: Path) -> AccountHistoryProjection:
         """Rebuild a pin's projection from its verified object at the pin's cursor.
 
         The object is immutable, so the result is reused while the verified file
@@ -2379,7 +2389,6 @@ class AccountHistoryArchiveManager:
         archive tables need not be indexed by time.
         """
 
-        path = self._owned_file(row, True)
         stat = path.stat()
         cache_key = (
             str(path),
@@ -3144,17 +3153,27 @@ class AccountHistoryArchiveManager:
                 },
             )
 
-    async def _quarantine(self, archive_id: str, reason: str) -> None:
+    async def _quarantine(
+        self, archive_id: str, reason: str, *, generation: int | None = None
+    ) -> None:
+        """Quarantine an archive, only at ``generation`` when one is given."""
+
         now_ms = self.store._validated_now_ms()
+        generation_filter = "" if generation is None else "AND generation = ?"
         await self.store.run_extension_write(
             lambda connection: connection.execute(
-                """
+                f"""
                 UPDATE replay_account_history_archive
                 SET health = 'QUARANTINED', quarantine_reason = ?,
                     updated_at_ms = ?
-                WHERE archive_id = ?
+                WHERE archive_id = ? {generation_filter}
                 """,
-                (reason[:256], now_ms, archive_id),
+                (
+                    reason[:256],
+                    now_ms,
+                    archive_id,
+                    *(() if generation is None else (generation,)),
+                ),
             )
         )
 
