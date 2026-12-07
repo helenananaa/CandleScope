@@ -63,6 +63,12 @@ INTEGRATION_GATEWAY_MANIFEST = (
 MOCK_EXCHANGE_PROVIDER_MANIFEST = (
     SDK_SOURCE / "platform_v2" / "examples" / "mock-exchange-provider.manifest.json"
 )
+MOCK_FX_PROVIDER_MANIFEST = (
+    SDK_SOURCE / "platform_v2" / "examples" / "mock-fx-provider.manifest.json"
+)
+KEYED_FX_PROVIDER_MANIFEST = (
+    SDK_SOURCE / "platform_v2" / "examples" / "keyed-fx-provider.manifest.json"
+)
 PAPER_BROKER_MANIFEST = (
     SDK_SOURCE / "platform_v2" / "examples" / "paper-broker.manifest.json"
 )
@@ -429,9 +435,12 @@ def build_integration_gateway_bundle(directory: Path) -> PlatformBundleFixture:
     return PlatformBundleFixture(bundle, source, wheel_path, manifest)
 
 
-def build_mock_exchange_provider_bundle(directory: Path) -> PlatformBundleFixture:
+def build_mock_exchange_provider_bundle(
+    directory: Path, *, manifest_path: Path = MOCK_EXCHANGE_PROVIDER_MANIFEST
+) -> PlatformBundleFixture:
+    """Bundle a mock provider; ``manifest_path`` picks the SDK example (v1 by default)."""
     directory.mkdir(parents=True, exist_ok=True)
-    manifest = json.loads(MOCK_EXCHANGE_PROVIDER_MANIFEST.read_text(encoding="utf-8"))
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     source = directory / "source"
     (source / "wheels").mkdir(parents=True)
     (source / "schemas").mkdir()
@@ -439,7 +448,7 @@ def build_mock_exchange_provider_bundle(directory: Path) -> PlatformBundleFixtur
     wheel = build_platform_sdk_wheel(
         directory / "wheelhouse",
         manifest,
-        manifest_resource="platform_v2/examples/mock-exchange-provider.manifest.json",
+        manifest_resource=f"platform_v2/examples/{manifest_path.name}",
     )
     wheel_path = source / "wheels" / wheel.name
     shutil.copyfile(wheel, wheel_path)
@@ -465,7 +474,7 @@ def build_mock_exchange_provider_bundle(directory: Path) -> PlatformBundleFixtur
     )
     bundle = build_platform_bundle(
         source,
-        directory / "mock-exchange-provider-0.1.0.cspkg",
+        directory / f"{manifest_path.name.removesuffix('.manifest.json')}-0.1.0.cspkg",
     )
     return PlatformBundleFixture(bundle, source, wheel_path, manifest)
 

@@ -1107,6 +1107,7 @@ export const nativeTurkish: Record<keyof typeof nativeEnglish, string> = {
   "plugin.trust.scriptRuntimeExecution": "Yükleyici ayrı bir Python ortamı oluşturur ve paket doğrulama denetimini çalıştırır. Yeniden başlatmadan sonra betik kodu, işletim sistemi korumalı alanı olmadan geçerli kullanıcınız olarak çalışır. Dosyalar, ağ erişimi ve alt süreçler platformun eklenti izin özetiyle sınırlandırılmaz.",
   "pine.host.alerts": "Onaylanmış Pine uyarılarını bildirim merkezine gönder",
   "pine.host.alertHint": "Etkin bir grafik aboneliği gerektirir. Geçmiş ve önizlemeler asla bildirim göndermez. Oluşturulan Pine kuralının kanallarını ve duraklatma durumunu Uyarılar'da yönetin.",
+  "pine.host.alertsUnavailable": "Bu grafikte kullanılamaz: canlı gösterge aboneliği olmadığı için Pine uyarıları etkinleşemez.",
   "pine.host.recovered": "Pine durumu kaydedilmiş güncellemelerden geri yüklendi. Bağlantı kesikken kaçırılan tick'ler kurtarılamaz.",
   "pine.host.resetNotice": "Girdileri veya geçmişi değiştiği için Pine durumu yeniden başlatıldı; önceki çubuk içi durum temizlendi.",
   "pine.host.runtimeResetNotice": "Pine çalışma zamanı onaylanmış geçmişten yeniden başlatıldı. Önceki çubuk içi durum temizlendi.",

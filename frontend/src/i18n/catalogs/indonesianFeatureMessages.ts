@@ -1107,6 +1107,7 @@ export const nativeIndonesian: Record<keyof typeof nativeEnglish, string> = {
   "plugin.trust.scriptRuntimeExecution": "Penginstal membuat lingkungan Python terpisah dan menjalankan probe verifikasi paket. Setelah dimulai ulang, kode skrip berjalan sebagai pengguna Anda saat ini tanpa sandbox OS. File, akses jaringan, dan subproses tidak dibatasi oleh ringkasan izin plugin platform.",
   "pine.host.alerts": "Kirim peringatan Pine terkonfirmasi ke pusat notifikasi",
   "pine.host.alertHint": "Memerlukan langganan grafik yang aktif. Riwayat dan pratinjau tidak pernah memberi notifikasi. Kelola kanal dan status jeda aturan Pine yang dibuat di Peringatan.",
+  "pine.host.alertsUnavailable": "Tidak tersedia di grafik ini: tidak ada langganan indikator realtime, jadi peringatan Pine tidak dapat aktif.",
   "pine.host.recovered": "Status Pine dipulihkan dari pembaruan yang terekam. Tick yang terlewat saat terputus tidak dapat dipulihkan.",
   "pine.host.resetNotice": "Status Pine dimulai ulang karena input atau riwayatnya berubah; status intrabar sebelumnya dihapus.",
   "pine.host.runtimeResetNotice": "Runtime Pine dimulai ulang dari riwayat terkonfirmasi. Status intrabar sebelumnya dihapus.",

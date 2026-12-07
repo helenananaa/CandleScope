@@ -123,6 +123,7 @@ export class SharedMarketCache {
   private listenerErrors = 0;
   private capacityRejects = 0;
   private readonly pendingRealtime: Array<() => void> = [];
+  private readonly streamFreshMs = new Map<string, number>();
 
   constructor(private readonly options: MarketCacheOptions = {}) {
     this.maxSeries = Math.max(1, options.maxSeries ?? 128);
@@ -261,7 +262,11 @@ export class SharedMarketCache {
     const changed = this.merge(entry, [incoming]);
     if (version) entry.serverRowVersions.set(row.time, version.sequence);
     const accepted = entry.rows.get(row.time)!;
-    if (version && updatesFreshness && typeof previousOpenMs === "number" && Number.isSafeInteger(previousOpenMs)) {
+    // A live close behind the forming tail (a delayed source's SIP correction)
+    // still raises the expected closed bar, so a close that cannot extend the
+    // proof asks for verification at once. It does not refresh live status.
+    const liveClose = eventType === "bar.closed" && row.is_closed === true && !replayed;
+    if (version && (updatesFreshness || liveClose) && typeof previousOpenMs === "number" && Number.isSafeInteger(previousOpenMs)) {
       const expected = row.is_closed === true ? Number(row.time) : previousOpenMs / 1000;
       entry.expectedClosedTime = Math.max(entry.expectedClosedTime ?? expected, expected);
     }
@@ -270,7 +275,7 @@ export class SharedMarketCache {
     }
     // Only the backend calendar's predecessor and an unbroken barrier chain
     // can extend coverage. A timestamp jump never supplies its own proof.
-    if (version && eventType === "bar.closed" && entry.health.status(true).continuous
+    if (version && eventType === "bar.closed" && this.healthStatus(entry, true).continuous
       && typeof previousOpenMs === "number" && Number.isSafeInteger(previousOpenMs)) {
       for (const proof of entry.proofs) if (proof.to === previousOpenMs / 1000) proof.to = Number(row.time);
     }
@@ -311,20 +316,34 @@ export class SharedMarketCache {
   planHistory(series: MarketSeries, limit: number): { snapshot: MarketCacheSnapshot; health: MarketHealth; action: "reuse" | "load" | "subscribe-and-verify" | "verify" } {
     const snapshot = this.read(series, { limit, finalOnly: true });
     const entry = this.entries.get(String(buildSeriesWindowKey(series)));
-    const health = (entry?.health ?? new MarketHealthState(this.options.now, this.options.freshMs)).status(snapshot.complete && entry?.expectedClosedTime != null && Number(snapshot.rows.at(-1)?.time) >= entry.expectedClosedTime);
+    const covered = snapshot.complete && entry?.expectedClosedTime != null && Number(snapshot.rows.at(-1)?.time) >= entry.expectedClosedTime;
+    const health = entry ? this.healthStatus(entry, covered)
+      : new MarketHealthState(this.options.now, this.options.freshMs).status(covered);
     return { snapshot, health, action: health.healthy ? "reuse" : !snapshot.complete ? "load"
       : !health.subscribed ? "subscribe-and-verify" : "verify" };
   }
 
   /** Current stream evidence only; historical coverage remains a separate check. */
   hasCurrentStream(series: MarketSeries): boolean {
-    return this.entries.get(String(buildSeriesWindowKey(series)))?.health.status(true).healthy === true;
+    const entry = this.entries.get(String(buildSeriesWindowKey(series)));
+    return entry !== undefined && this.healthStatus(entry, true).healthy;
+  }
+
+  /**
+   * How long one live event keeps an exchange's series fresh, for a feed
+   * slower than the default (``ws.kline.minute_cadence``); null restores it.
+   * Every chart and reader of the shared series then agrees on its health.
+   */
+  setStreamFreshness(exchange: string, freshMs: number | null): void {
+    const key = exchange.trim().toLowerCase();
+    if (freshMs === null) this.streamFreshMs.delete(key);
+    else if (Number.isFinite(freshMs) && freshMs > 0) this.streamFreshMs.set(key, freshMs);
   }
 
   verificationDemand(series: MarketSeries): number {
     const entry = this.entries.get(String(buildSeriesWindowKey(series)));
     if (!entry?.historyDemand || !entry.health.version) return 0;
-    const status = entry.health.status(true);
+    const status = this.healthStatus(entry, true);
     // Inspect the demanded range with a binary index and bounded proof metadata;
     // never allocate or copy a 1,500-row snapshot on the tick hot path. A latest
     // read can prove the tail while an earlier correction revoked the history.
@@ -428,12 +447,18 @@ export class SharedMarketCache {
   }
 
   markDisconnected(instrument: Pick<MarketSeries, "exchange" | "marketType" | "symbol">, revokeReads = true): void {
-    for (const entry of this.entries.values()) {
-      if (entry.series.exchange.toLowerCase() !== instrument.exchange.toLowerCase()
-        || entry.series.marketType.toLowerCase() !== instrument.marketType.toLowerCase()
-        || entry.series.symbol.toUpperCase() !== instrument.symbol.toUpperCase()) continue;
-      this.disconnectEntry(entry, revokeReads);
-    }
+    for (const entry of this.instrumentEntries(instrument)) this.disconnectEntry(entry, revokeReads);
+  }
+
+  /** An exchange outage keeps the subscription, but no earlier observation stays current. */
+  markUpstream(instrument: Pick<MarketSeries, "exchange" | "marketType" | "symbol">, offline: boolean): void {
+    for (const entry of this.instrumentEntries(instrument)) entry.health.upstream(offline);
+  }
+
+  private instrumentEntries(instrument: Pick<MarketSeries, "exchange" | "marketType" | "symbol">): Entry[] {
+    return [...this.entries.values()].filter(entry => entry.series.exchange.toLowerCase() === instrument.exchange.toLowerCase()
+      && entry.series.marketType.toLowerCase() === instrument.marketType.toLowerCase()
+      && entry.series.symbol.toUpperCase() === instrument.symbol.toUpperCase());
   }
 
   private disconnectEntry(entry: Entry, revokeReads: boolean): void {
@@ -487,6 +512,10 @@ export class SharedMarketCache {
     entry.version = ++this.revision;
     entry.invalidations.push({ ...range, version: entry.version });
     if (entry.invalidations.length > 128) { entry.invalidations = []; entry.inputInvalidation += 1; }
+  }
+
+  private healthStatus(entry: Entry, historyCovered: boolean): MarketHealth {
+    return entry.health.status(historyCovered, this.streamFreshMs.get(entry.series.exchange.trim().toLowerCase()));
   }
 
   private entry(series: MarketSeries): Entry {

@@ -1107,6 +1107,7 @@ export const nativeGerman: Record<keyof typeof nativeEnglish, string> = {
   "plugin.trust.scriptRuntimeExecution": "Das Installationsprogramm erstellt eine separate Python-Umgebung und führt die Prüfsonde des Pakets aus. Nach dem Neustart läuft Skriptcode als Ihr aktueller Benutzer ohne Sandbox des Betriebssystems. Dateien, Netzwerkzugriff und Unterprozesse werden durch die Berechtigungsübersicht der Plugin-Plattform nicht eingeschränkt.",
   "pine.host.alerts": "Bestätigte Pine-Alarme an die Mitteilungszentrale senden",
   "pine.host.alertHint": "Erfordert ein aktives Chart-Abonnement. Historie und Vorschauen benachrichtigen nie. Kanäle und Pausenstatus der erstellten Pine-Regel verwalten Sie unter Alarme.",
+  "pine.host.alertsUnavailable": "Auf diesem Chart nicht verfügbar: Er hat kein Echtzeit-Indikatorabonnement, daher können Pine-Alarme nicht scharf geschaltet werden.",
   "pine.host.recovered": "Pine-Zustand aus aufgezeichneten Updates wiederhergestellt. Während der Trennung verpasste Ticks können nicht wiederhergestellt werden.",
   "pine.host.resetNotice": "Der Pine-Zustand wurde neu gestartet, weil sich Eingaben oder Historie geändert haben; der vorherige Zustand innerhalb der Kerze wurde gelöscht.",
   "pine.host.runtimeResetNotice": "Die Pine-Laufzeit wurde aus bestätigter Historie neu gestartet. Der vorherige Zustand innerhalb der Kerze wurde gelöscht.",

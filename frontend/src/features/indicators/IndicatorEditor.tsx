@@ -75,6 +75,12 @@ export interface IndicatorEditorProps {
   onForkBuiltin?: (value: IndicatorEditorValue) => void;
   readOnly?: boolean;
   previewState?: IndicatorEditorPreviewState | null;
+  /**
+   * False when no Pine alert rule can arm on this chart: alerts are observed
+   * only on live indicator subscriptions, which another series and provided
+   * bars never get.
+   */
+  pineAlertsSupported?: boolean;
   onToggleVisibility(id: string): void;
 }
 
@@ -87,6 +93,7 @@ export default function IndicatorEditor({
   onForkBuiltin,
   readOnly = false,
   previewState, // { id: string | null, error: string | null, visible: boolean, isComputing: boolean }
+  pineAlertsSupported = true,
   onToggleVisibility
 }: IndicatorEditorProps) {
   useLocale();
@@ -425,7 +432,11 @@ export default function IndicatorEditor({
                     <Button size="sm" disabled={readOnly} onClick={() => setSessionEpoch(crypto.randomUUID())}>{t("pine.host.reset")}</Button>
                     <p className="indicator-editor-hint">{t("pine.host.resetHint")}</p>
                   </div>
-                  <Checkbox label={t("pine.host.alerts")} description={t("pine.host.alertHint")} checked={pineAlerts} disabled={readOnly}
+                  {/* Unsupported here: shown off and locked, while the saved
+                      choice stays for a chart where the rule can arm. */}
+                  <Checkbox label={t("pine.host.alerts")}
+                    description={pineAlertsSupported ? t("pine.host.alertHint") : t("pine.host.alertsUnavailable")}
+                    checked={pineAlertsSupported && pineAlerts} disabled={readOnly || !pineAlertsSupported}
                     onChange={(event) => setPineAlerts(event.target.checked)} />
                 </div>
               </Disclosure>

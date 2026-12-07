@@ -32,6 +32,8 @@ CORE_CONTRIBUTION_KINDS = frozenset(
         "http-endpoint/1",
         "symbol-provider/1",
         "market-data-provider/1",
+        "symbol-provider/2",
+        "market-data-provider/2",
         "account-provider/1",
         "order-executor/1",
     }
@@ -92,6 +94,51 @@ _PROVIDER_CHANNEL_KINDS = frozenset({"kline", "full_depth"})
 _PROVIDER_QUALITY_LEVELS = frozenset(
     {"authoritative", "verified", "best-effort", "synthetic"}
 )
+# A provider exchange pairs one symbol and one market-data contribution of the
+# same contract version. v2 markets declare their series identity (ADR-DATA-002 D6a).
+SYMBOL_PROVIDER_KINDS = {"symbol-provider/1": 1, "symbol-provider/2": 2}
+MARKET_PROVIDER_KINDS = {"market-data-provider/1": 1, "market-data-provider/2": 2}
+_PROVIDER_ASSET_CLASSES = frozenset(
+    {"crypto", "stock", "etf", "forex", "index", "commodity", "futures"}
+)
+_PROVIDER_VOLUME_SEMANTICS = frozenset(
+    {"base_asset", "shares", "contract_count", "unavailable"}
+)
+# SymbolInfo.account_model without its "undeclared" value.
+_PROVIDER_ACCOUNT_MODELS = frozenset(
+    {"cash", "crypto_linear", "crypto_inverse", "futures_margin"}
+)
+_IDENTITY_ID = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+_VENUE_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_CURRENCY_ID = re.compile(r"^[A-Z][A-Z0-9]{1,11}$")
+# A market-data-provider/2 names the user's keys it needs; the Host gateway adds
+# them to the provider's HTTPS requests and the plugin never reads them
+# (ADR-DATA-002 D6b).
+_PROVIDER_CREDENTIAL_ID = re.compile(r"^[a-z][A-Za-z0-9]{0,31}$")
+_PROVIDER_CREDENTIAL_HEADER = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
+_PROVIDER_CREDENTIAL_QUERY = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
+_PROVIDER_CREDENTIAL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,31}$")
+# Headers a plugin sets itself or the Host transport owns.
+_PROVIDER_CREDENTIAL_RESERVED_HEADERS = frozenset(
+    {
+        "accept",
+        "accept-encoding",
+        "connection",
+        "content-length",
+        "content-type",
+        "cookie",
+        "host",
+        "if-modified-since",
+        "if-none-match",
+        "keep-alive",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+        "user-agent",
+    }
+)
+_PROVIDER_QUOTA_LIMITS = {"ratePerMinute": 60_000, "realtimeSymbols": 10_000}
 _PAPER_PROTOCOL = "candlescope.paper/1"
 _PAPER_ORDER_TYPES = frozenset({"market", "limit"})
 _PAPER_BROKER_ID = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
@@ -712,7 +759,7 @@ def _validate_contribution_localizations(
             schema = config["schema"]
         elif item.kind == "view/1" and config.get("renderer") != "sandbox":
             allowed.update({"fields", "emptyState"})
-        elif item.kind == "symbol-provider/1":
+        elif item.kind in SYMBOL_PROVIDER_KINDS:
             allowed.update({"displayName", "marketTypes"})
         elif item.kind == "account-provider/1":
             allowed.add("accounts")
@@ -984,8 +1031,78 @@ def _provider_string_list(
     return result
 
 
+def _validate_provider_market_identity(
+    raw: dict[str, Any], *, exchange: str, plugin_id: str, contribution_id: str
+) -> dict[str, Any]:
+    """The series identity one v2 market declares, with SeriesRef defaults filled in."""
+    from app.data_engine.series_identity import (
+        DEFAULT_PRICE_ADJUSTMENT,
+        DEFAULT_SERIES_VARIANT,
+        DEFAULT_SESSION_VARIANT,
+        DEFAULT_VOLUME_SEMANTICS,
+    )
+
+    def text(key: str, default: str | None = None, **kwargs: Any) -> str:
+        return _provider_string(
+            raw.get(key, default),
+            label=f"provider market type {key}",
+            plugin_id=plugin_id,
+            contribution_id=contribution_id,
+            **kwargs,
+        )
+
+    def choice(key: str, admitted: frozenset[str], default: str | None = None) -> str:
+        value = text(key, default, maximum=32)
+        if value not in admitted:
+            _fail(
+                f"provider market type {key} is unsupported",
+                plugin_id=plugin_id,
+                contribution_id=contribution_id,
+            )
+        return value
+
+    result: dict[str, Any] = {
+        "assetClass": choice("assetClass", _PROVIDER_ASSET_CLASSES),
+        "venues": _provider_string_list(
+            raw.get("venues", [exchange]),
+            label="provider market type venues",
+            plugin_id=plugin_id,
+            contribution_id=contribution_id,
+            minimum=1,
+            maximum=64,
+            pattern=_VENUE_ID,
+        ),
+        "seriesVariant": text("seriesVariant", DEFAULT_SERIES_VARIANT, maximum=32, pattern=_IDENTITY_ID),
+        "priceAdjustment": text(
+            "priceAdjustment", DEFAULT_PRICE_ADJUSTMENT, maximum=32, pattern=_IDENTITY_ID
+        ),
+        "sessionVariant": text("sessionVariant", DEFAULT_SESSION_VARIANT, maximum=32, pattern=_IDENTITY_ID),
+        "volumeSemantics": choice("volumeSemantics", _PROVIDER_VOLUME_SEMANTICS, DEFAULT_VOLUME_SEMANTICS),
+    }
+    if "currency" in raw:
+        result["currency"] = text("currency", maximum=12, pattern=_CURRENCY_ID)
+    if "accountModel" in raw:
+        result["accountModel"] = choice("accountModel", _PROVIDER_ACCOUNT_MODELS)
+    return result
+
+
+_PROVIDER_MARKET_KEYS = frozenset({"id", "productType", "label", "calendarId", "timezone"})
+_PROVIDER_MARKET_V2_KEYS = frozenset(
+    {
+        "assetClass",
+        "venues",
+        "currency",
+        "accountModel",
+        "seriesVariant",
+        "priceAdjustment",
+        "sessionVariant",
+        "volumeSemantics",
+    }
+)
+
+
 def _validate_symbol_provider_configuration(
-    config: dict[str, Any], *, plugin_id: str, contribution_id: str
+    config: dict[str, Any], *, plugin_id: str, contribution_id: str, version: int = 1
 ) -> dict[str, Any]:
     _exact_keys(
         config,
@@ -1029,7 +1146,7 @@ def _validate_symbol_provider_configuration(
             plugin_id=plugin_id,
             contribution_id=contribution_id,
         )
-    markets: list[dict[str, str]] = []
+    markets: list[dict[str, Any]] = []
     for raw in raw_markets:
         if not isinstance(raw, dict):
             _fail(
@@ -1039,25 +1156,33 @@ def _validate_symbol_provider_configuration(
             )
         _exact_keys(
             raw,
-            allowed={"id", "productType", "label", "calendarId", "timezone"},
-            required={"id", "productType", "label", "calendarId", "timezone"},
+            allowed=_PROVIDER_MARKET_KEYS | (_PROVIDER_MARKET_V2_KEYS if version == 2 else frozenset()),
+            required=_PROVIDER_MARKET_KEYS | ({"assetClass"} if version == 2 else frozenset()),
             label="provider market type",
             plugin_id=plugin_id,
             contribution_id=contribution_id,
         )
-        markets.append(
-            {
-                key: _provider_string(
-                    raw[key],
-                    label=f"provider market type {key}",
+        market: dict[str, Any] = {
+            key: _provider_string(
+                raw[key],
+                label=f"provider market type {key}",
+                plugin_id=plugin_id,
+                contribution_id=contribution_id,
+                maximum=64,
+                pattern=_MARKET_TYPE_ID if key == "id" else None,
+            )
+            for key in ("id", "productType", "label", "calendarId", "timezone")
+        }
+        if version == 2:
+            market.update(
+                _validate_provider_market_identity(
+                    raw,
+                    exchange=exchange,
                     plugin_id=plugin_id,
                     contribution_id=contribution_id,
-                    maximum=64,
-                    pattern=_MARKET_TYPE_ID if key == "id" else None,
                 )
-                for key in ("id", "productType", "label", "calendarId", "timezone")
-            }
-        )
+            )
+        markets.append(market)
     if len({item["id"] for item in markets}) != len(markets):
         _fail(
             "provider marketTypes contain duplicate ids",
@@ -1292,11 +1417,12 @@ def _validate_market_provider_channel(
 
 
 def _validate_market_provider_configuration(
-    config: dict[str, Any], *, plugin_id: str, contribution_id: str
+    config: dict[str, Any], *, plugin_id: str, contribution_id: str, version: int = 1
 ) -> dict[str, Any]:
     _exact_keys(
         config,
-        allowed={"exchange", "dataPlane", "channels", "sourceQuality"},
+        allowed={"exchange", "dataPlane", "channels", "sourceQuality"}
+        | ({"credentials", "quotas"} if version == 2 else set()),
         required={"exchange", "dataPlane", "channels", "sourceQuality"},
         label="market-data provider configuration",
         plugin_id=plugin_id,
@@ -1375,11 +1501,168 @@ def _validate_market_provider_configuration(
             plugin_id=plugin_id,
             contribution_id=contribution_id,
         )
-    return {
+    result = {
         "exchange": exchange,
         "dataPlane": _PROVIDER_DATA_PLANE,
         "channels": channels,
         "sourceQuality": normalized_quality,
+    }
+    if "credentials" in config:
+        result["credentials"] = _validate_provider_credentials(
+            config["credentials"], plugin_id=plugin_id, contribution_id=contribution_id
+        )
+    if "quotas" in config:
+        result["quotas"] = _validate_provider_quotas(
+            config["quotas"], plugin_id=plugin_id, contribution_id=contribution_id
+        )
+    return result
+
+
+def _validate_provider_credentials(
+    value: Any, *, plugin_id: str, contribution_id: str
+) -> list[dict[str, Any]]:
+    if not isinstance(value, list) or not 1 <= len(value) <= 4:
+        _fail(
+            "provider credentials must contain 1 to 4 entries",
+            plugin_id=plugin_id,
+            contribution_id=contribution_id,
+        )
+    result: list[dict[str, Any]] = []
+    for raw in value:
+        if not isinstance(raw, dict):
+            _fail(
+                "provider credential must be an object",
+                plugin_id=plugin_id,
+                contribution_id=contribution_id,
+            )
+        _exact_keys(
+            raw,
+            allowed={"id", "label", "domains", "inject"},
+            required={"id", "label", "domains", "inject"},
+            label="provider credential",
+            plugin_id=plugin_id,
+            contribution_id=contribution_id,
+        )
+        credential_id = _provider_string(
+            raw["id"],
+            label="provider credential id",
+            plugin_id=plugin_id,
+            contribution_id=contribution_id,
+            maximum=32,
+            pattern=_PROVIDER_CREDENTIAL_ID,
+        )
+        label = _provider_string(
+            raw["label"],
+            label="provider credential label",
+            plugin_id=plugin_id,
+            contribution_id=contribution_id,
+            maximum=64,
+        )
+        if any(ord(char) < 0x20 or ord(char) == 0x7F for char in label):
+            _fail(
+                "provider credential label contains control characters",
+                plugin_id=plugin_id,
+                contribution_id=contribution_id,
+            )
+        domains = _provider_string_list(
+            raw["domains"],
+            label="provider credential domains",
+            plugin_id=plugin_id,
+            contribution_id=contribution_id,
+            minimum=1,
+            maximum=8,
+            pattern=_DOMAIN,
+        )
+        for domain in domains:
+            try:
+                ipaddress.ip_address(domain)
+            except ValueError:
+                continue
+            _fail(
+                "provider credential domains must be DNS names",
+                plugin_id=plugin_id,
+                contribution_id=contribution_id,
+            )
+        inject = raw["inject"]
+        if not isinstance(inject, dict) or set(inject) not in (
+            {"header"},
+            {"header", "scheme"},
+            {"query"},
+        ):
+            _fail(
+                "provider credential inject names one header (with an optional scheme) or one query parameter",
+                plugin_id=plugin_id,
+                contribution_id=contribution_id,
+            )
+        if "header" in inject:
+            header = _provider_string(
+                inject["header"],
+                label="provider credential header",
+                plugin_id=plugin_id,
+                contribution_id=contribution_id,
+                maximum=64,
+                pattern=_PROVIDER_CREDENTIAL_HEADER,
+            )
+            if (
+                header in _PROVIDER_CREDENTIAL_RESERVED_HEADERS
+                or header.startswith(("proxy-", "sec-"))
+            ):
+                _fail(
+                    "provider credential header is reserved",
+                    plugin_id=plugin_id,
+                    contribution_id=contribution_id,
+                )
+            normalized_inject: dict[str, str] = {"header": header}
+            if "scheme" in inject:
+                normalized_inject["scheme"] = _provider_string(
+                    inject["scheme"],
+                    label="provider credential scheme",
+                    plugin_id=plugin_id,
+                    contribution_id=contribution_id,
+                    maximum=32,
+                    pattern=_PROVIDER_CREDENTIAL_SCHEME,
+                )
+        else:
+            normalized_inject = {
+                "query": _provider_string(
+                    inject["query"],
+                    label="provider credential query parameter",
+                    plugin_id=plugin_id,
+                    contribution_id=contribution_id,
+                    maximum=64,
+                    pattern=_PROVIDER_CREDENTIAL_QUERY,
+                )
+            }
+        result.append(
+            {
+                "id": credential_id,
+                "label": label,
+                "domains": domains,
+                "inject": normalized_inject,
+            }
+        )
+    return result
+
+
+def _validate_provider_quotas(
+    value: Any, *, plugin_id: str, contribution_id: str
+) -> dict[str, int]:
+    if not isinstance(value, dict) or not value or not set(value) <= set(_PROVIDER_QUOTA_LIMITS):
+        _fail(
+            "provider quotas declare ratePerMinute, realtimeSymbols or both",
+            plugin_id=plugin_id,
+            contribution_id=contribution_id,
+        )
+    return {
+        key: _bounded_int(
+            value[key],
+            minimum=1,
+            maximum=_PROVIDER_QUOTA_LIMITS[key],
+            label=f"provider quotas {key}",
+            plugin_id=plugin_id,
+            contribution_id=contribution_id,
+        )
+        for key in sorted(value)
     }
 
 
@@ -1789,17 +2072,19 @@ def _validate_paper_executor_configuration(
 def _validate_core_configuration(plugin_id: str, item: Contribution) -> dict[str, Any]:
     config = dict(item.configuration)
     config.pop("localizations", None)
-    if item.kind == "symbol-provider/1":
+    if item.kind in SYMBOL_PROVIDER_KINDS:
         config = _validate_symbol_provider_configuration(
             config,
             plugin_id=plugin_id,
             contribution_id=item.id,
+            version=SYMBOL_PROVIDER_KINDS[item.kind],
         )
-    elif item.kind == "market-data-provider/1":
+    elif item.kind in MARKET_PROVIDER_KINDS:
         config = _validate_market_provider_configuration(
             config,
             plugin_id=plugin_id,
             contribution_id=item.id,
+            version=MARKET_PROVIDER_KINDS[item.kind],
         )
     elif item.kind == "account-provider/1":
         config = _validate_paper_account_configuration(
@@ -2684,6 +2969,83 @@ def _validate_phase9_permissions(
                 )
 
 
+def _validate_provider_credential_permissions(
+    manifest: PluginManifest, contributions: tuple[CoreContribution, ...]
+) -> None:
+    """Keys a provider declares need a matching secrets.use request.
+
+    ``secrets.use`` exists only for these keys. Its scope lists every
+    (key, host) pair the key may be sent to, so an update that sends a key to
+    another host changes the scope and needs the user's approval again. The
+    hosts must be inside the plugin's ``network.connect`` scope.
+    """
+    requests = {
+        item.id: item.scope
+        for item in (*manifest.permissions.required, *manifest.permissions.optional)
+    }
+    declared = [
+        (contribution, credential)
+        for contribution in contributions
+        if contribution.kind in MARKET_PROVIDER_KINDS
+        for credential in contribution.configuration.get("credentials", ())
+    ]
+    if not declared:
+        if "secrets.use" in requests:
+            _fail(
+                "secrets.use is only for credentials a market-data-provider/2 declares",
+                plugin_id=manifest.plugin.id,
+                contribution_id=contributions[0].id if contributions else "permissions",
+            )
+        return
+    first = declared[0][0].id
+    ids = [credential["id"] for _, credential in declared]
+    targets = [
+        ("header", credential["inject"]["header"])
+        if "header" in credential["inject"]
+        else ("query", credential["inject"]["query"])
+        for _, credential in declared
+    ]
+    if len(set(ids)) != len(ids) or len(set(targets)) != len(targets):
+        _fail(
+            "provider credential ids, headers and query parameters must be unique within a plugin",
+            plugin_id=manifest.plugin.id,
+            contribution_id=first,
+        )
+    pairs = {
+        (credential["id"], domain)
+        for _, credential in declared
+        for domain in credential["domains"]
+    }
+    domains = {domain for _, domain in pairs}
+    scope = requests.get("secrets.use")
+    requested = scope.get("credentials") if isinstance(scope, dict) else None
+    if (
+        not isinstance(scope, dict)
+        or set(scope) != {"credentials"}
+        or not isinstance(requested, list)
+        or not all(
+            isinstance(item, dict)
+            and set(item) == {"id", "domain"}
+            and all(isinstance(item[key], str) for key in ("id", "domain"))
+            for item in requested
+        )
+        or len({(item["id"], item["domain"]) for item in requested}) != len(requested)
+        or {(item["id"], item["domain"]) for item in requested} != pairs
+    ):
+        _fail(
+            "secrets.use must list exactly each declared provider credential with each of its domains",
+            plugin_id=manifest.plugin.id,
+            contribution_id=first,
+        )
+    network = requests.get("network.connect")
+    if not isinstance(network, dict) or not domains <= set(network.get("domains", ())):
+        _fail(
+            "provider credential domains must be inside the network.connect scope",
+            plugin_id=manifest.plugin.id,
+            contribution_id=first,
+        )
+
+
 def _validate_phase11_permissions(
     manifest: PluginManifest, contributions: tuple[CoreContribution, ...]
 ) -> None:
@@ -2923,23 +3285,23 @@ def core_contributions(manifest: PluginManifest) -> tuple[CoreContribution, ...]
     symbol_providers = {
         item.configuration["exchange"]: item
         for item in result
-        if item.kind == "symbol-provider/1"
+        if item.kind in SYMBOL_PROVIDER_KINDS
     }
     market_providers = {
         item.configuration["exchange"]: item
         for item in result
-        if item.kind == "market-data-provider/1"
+        if item.kind in MARKET_PROVIDER_KINDS
     }
     provider_entries = [
         item
         for item in result
-        if item.kind in {"symbol-provider/1", "market-data-provider/1"}
+        if item.kind in SYMBOL_PROVIDER_KINDS or item.kind in MARKET_PROVIDER_KINDS
     ]
     if (
         len(symbol_providers)
-        != sum(item.kind == "symbol-provider/1" for item in provider_entries)
+        != sum(item.kind in SYMBOL_PROVIDER_KINDS for item in provider_entries)
         or len(market_providers)
-        != sum(item.kind == "market-data-provider/1" for item in provider_entries)
+        != sum(item.kind in MARKET_PROVIDER_KINDS for item in provider_entries)
         or set(symbol_providers) != set(market_providers)
     ):
         contribution = provider_entries[0] if provider_entries else None
@@ -2951,6 +3313,12 @@ def core_contributions(manifest: PluginManifest) -> tuple[CoreContribution, ...]
             )
     for exchange, market_provider in market_providers.items():
         symbol_provider = symbol_providers[exchange]
+        if SYMBOL_PROVIDER_KINDS[symbol_provider.kind] != MARKET_PROVIDER_KINDS[market_provider.kind]:
+            _fail(
+                "a provider exchange pairs symbol and market-data contributions of one contract version",
+                plugin_id=manifest.plugin.id,
+                contribution_id=market_provider.id,
+            )
         declared_markets = {
             item["id"] for item in symbol_provider.configuration["marketTypes"]
         }
@@ -3040,6 +3408,7 @@ def core_contributions(manifest: PluginManifest) -> tuple[CoreContribution, ...]
     values = tuple(result)
     _validate_phase9_permissions(manifest, values)
     _validate_phase11_permissions(manifest, values)
+    _validate_provider_credential_permissions(manifest, values)
     return values
 
 

@@ -136,10 +136,52 @@ def check_risk_response(orders, wire, response):
         orders.risk_stops.configure(expected)
 
 
-def bar_event(wire, index, sequence):
+def chart_close_ms(wire, index):
+    """The last millisecond of chart bar ``index``.
+
+    ``execution_times`` holds the clock frozen with the run: each bar's frozen
+    close, which a trading session may cut short (ADR-DATA-002 §7.6), except in
+    a host-matched run that requests data on a chart without session windows.
+    Wires frozen without it close on the grid.
+    """
+    clocks = wire.get("execution_times")
+    if clocks is not None:
+        return clocks[index]
     from app.data_engine.interval_policy import parse_interval_spec
+    return parse_interval_spec(wire["interval"]).next_ms(wire["bars"][index]["time"] * 1000) - 1
+
+
+def series_closes_ms(wire, symbol, timeframe, interval, bars):
+    """The last millisecond of each bar of one Pine series, as the Pine runtime closes it.
+
+    The host windows in ``bar_boundaries`` end a bar at its frozen close (exclusive
+    end), which a trading session may cut short; without windows the runtime closes
+    a bar at open + width. Requested data must cross the host clock on the same closes.
+    """
+    windows = (wire.get("bar_boundaries") or {}).get(f"{symbol}:{timeframe}")
+    if windows is None:
+        from app.data_engine.interval_policy import parse_interval_spec
+        spec = parse_interval_spec(interval)
+        return [spec.next_ms(bar["time"] * 1000) - 1 for bar in bars]
+    ends = {opened: end for opened, end in windows["windows"]}
+    closes = [ends.get(bar["time"] * 1000) for bar in bars]
+    if None in closes:
+        from .errors import BacktestError
+        raise BacktestError("DATA_QUALITY_FAILED", "a frozen Pine bar has no host window")
+    return [end - 1 for end in closes]
+
+
+def context_closes_ms(wire, index):
+    """``series_closes_ms`` of requested context ``index``."""
+    context = wire["contexts"][index]
+    intervals = wire.get("context_intervals")
+    return series_closes_ms(wire, context["symbol"], context["timeframe"],
+                            intervals[index] if intervals else context["interval"], context["bars"])
+
+
+def bar_event(wire, index, sequence):
     from app.market_dataset.snapshot import MarketEvent
     bar = wire["bars"][index]
-    end = parse_interval_spec(wire["interval"]).next_ms(bar["time"] * 1000) - 1
+    end = chart_close_ms(wire, index)
     return MarketEvent(sequence, end, "BARS", {"open_time_ms": bar["time"] * 1000,
         "close_time_ms": end, **{name: str(bar[name]) for name in ("open", "high", "low", "close", "volume")}})

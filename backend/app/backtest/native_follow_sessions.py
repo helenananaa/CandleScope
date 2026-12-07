@@ -83,7 +83,9 @@ class FollowSessions:
 
     def run(self, base, plugin, wire, cancelled):
         """The result of ``wire`` from the base's session, or None to run it in full."""
-        if wire.get("identity", {}).get("follow_session") != FOLLOW_CONTRACT or "host_settings" in wire:
+        # The adapter extends no history whose frozen windows (bar_boundaries) would have to grow with it.
+        if (wire.get("identity", {}).get("follow_session") != FOLLOW_CONTRACT or "host_settings" in wire
+                or wire.get("bar_boundaries")):
             return None
         key = digest(_static(wire))
         with self.lock:

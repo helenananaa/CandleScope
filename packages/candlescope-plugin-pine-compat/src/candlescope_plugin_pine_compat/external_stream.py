@@ -49,7 +49,8 @@ class Stream:
                    "host_settings", "risk_contract", "closing_ticks", "order_metadata_contract", "currency_rates",
                    "request_update_contract", "historical_plan", "requested_history", "execution_schedule_contract", "execution_tick_contract",
                    "external_stream_contract", "window_feedback_contract", "event_request_contract", "event_sources",
-                   "plan_state", "realtime_window_plan_contract", "signal_chart", "chart_signal_contract", "chart_event_contract"}
+                   "plan_state", "realtime_window_plan_contract", "signal_chart", "chart_signal_contract", "chart_event_contract",
+                   "bar_boundaries"}
         if set(request) - allowed:
             raise ValueError("PINE_STREAM_INVALID: unknown opening fields")
         if (request.get("external_stream_contract") != CONTRACT or not capabilities()

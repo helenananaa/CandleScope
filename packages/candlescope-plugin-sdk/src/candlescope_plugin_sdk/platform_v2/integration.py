@@ -24,6 +24,7 @@ _SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
 _FILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}$")
 _MEDIA_TYPE = re.compile(r"^[a-z0-9][a-z0-9.+-]{0,63}/[a-z0-9][a-z0-9.+-]{0,63}$")
 _DOWNLOAD_ID = re.compile(r"^ufd_[A-Za-z0-9_-]{40,128}$")
+_CREDENTIAL_ID = re.compile(r"^[a-z][A-Za-z0-9]{0,31}$")
 _HTTP_REQUEST_HEADERS = frozenset({"accept", "content-type", "if-modified-since", "if-none-match"})
 _HTTP_RESPONSE_HEADERS = frozenset({"cache-control", "content-type", "etag", "last-modified"})
 _ENDPOINT_REQUEST_HEADERS = frozenset({"accept", "content-type", "x-candlescope-event-id"})
@@ -110,10 +111,18 @@ def decode_body(
 
 @dataclass(frozen=True, slots=True)
 class HostHttpRequest:
+    """One HTTPS request the Host makes for the plugin.
+
+    ``credentials`` names keys a ``market-data-provider/2`` declares; the Host
+    adds the user's saved values to this request without showing them to the
+    plugin, and such a request does not follow redirects.
+    """
+
     method: str
     url: str
     headers: dict[str, str] = field(default_factory=dict)
     body: bytes = b""
+    credentials: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         method = _string(self.method, "http.method", maximum=16).upper()
@@ -134,14 +143,32 @@ class HostHttpRequest:
             raise contract_error("http.body exceeds its byte limit", path="http.body")
         if method == "GET" and self.body:
             raise contract_error("GET requests cannot contain a body", path="http.body")
+        credentials = tuple(self.credentials) if isinstance(self.credentials, (list, tuple)) else None
+        if (
+            credentials is None
+            or len(credentials) > 4
+            or not all(
+                isinstance(item, str) and _CREDENTIAL_ID.fullmatch(item) is not None
+                for item in credentials
+            )
+            or len(set(credentials)) != len(credentials)
+        ):
+            raise contract_error(
+                "http.credentials must name at most 4 distinct credential IDs",
+                path="http.credentials",
+            )
+        object.__setattr__(self, "credentials", credentials)
 
     def to_host_params(self) -> dict[str, Any]:
-        return {
+        params: dict[str, Any] = {
             "method": self.method,
             "url": self.url,
             "headers": dict(self.headers),
             "bodyBase64": encode_body(self.body),
         }
+        if self.credentials:
+            params["credentials"] = list(self.credentials)
+        return params
 
 
 @dataclass(frozen=True, slots=True)

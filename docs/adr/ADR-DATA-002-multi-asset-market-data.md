@@ -289,8 +289,8 @@ Binance 品种键规范化和 `i18n/t.ts` 的显示名属于命名，不是功�
 
 | 方式 | 谁 | 运行 | 网络与凭据 |
 | --- | --- | --- | --- |
-| 内置 | Binance、OKX、Twelve Data | 进程内 | 直接访问；凭据从宿主凭据库取 |
-| 可信包 | CCXT 连接器、Alpaca、天勤等第一方或用户审核过的包 | 进程内，沿用 `.cspkg` full-trust 后端入口与安装审核 | 同上 |
+| 内置 | Binance、OKX、Twelve Data、Alpaca（D7，2026-12-06 用户决定内置） | 进程内 | 直接访问；凭据从宿主凭据库取 |
+| 可信包 | CCXT 连接器、天勤等第一方或用户审核过的包 | 进程内，沿用 `.cspkg` full-trust 后端入口与安装审核 | 同上 |
 | 沙箱 sidecar | 社区插件 | 现有 sidecar 隔离 | 宿主代为联网：HTTPS（v2 先做），宿主托管的 WSS（之后）；凭据由网关按声明注入 |
 
 原有的 Binance、OKX、Twelve Data 和 CCXT 不重写，在宿主内部包一层适配器接到契约 v2 上。
@@ -317,6 +317,426 @@ Binance 品种键规范化和 `i18n/t.ts` 的显示名属于命名，不是功�
 | 写脚本 | Python 模板实现 `symbols`、`history`、可选 `stream`，加一份声明清单 | 从文件夹热加载开发；用 `packages/plugin-conformance` 做一致性检查；分页循环、限流、重连、缺口由宿主负责 |
 | 填 key | 内置来源在设置页填 key | §8 |
 
+### 7.5 D6 的拆分与 D6a 的契约
+
+D6 拆成五步（2026-11-30）。1.2 的插件层合并等 #351，不在 D6 里做。
+
+- **D6a 契约 v2 的声明和宿主适配。** 内容见下文。
+- **D6b 凭据和额度。** `credentials`（按声明注入请求头、查询参数）和 `quotas` 加到 `market-data-provider/2`。
+  沙箱 provider 只拿到凭据句柄，联网走宿主代理的 HTTPS（Q6）。凭据库沿用 D4。内容见下文「D6b 的决定」。
+- **D6c CCXT 连接器。** 按 §7.3 拆出边界，加版本检查：宿主声明能接受的版本范围和必需 schema，不满足就拒绝加载。
+- **D6d 本地 provider。** 导入的 CSV/Parquet 由一个本地 provider 提供，产出和其他来源一样的 SeriesRef（§7.4）。
+  #169/#170 里本地导入 K 线的部分由 D6d 负责。#170 的指标结果持久化不在 D6。
+- **D6e 逐笔和报价通道。** `trade`、`quote` 实时通道由宿主聚合成 K 线（`candlescope.stream/2`），
+  同时加通道的 `realtimeSourceQuality` 和 `delaySeconds`（§6）。
+
+顺序：D6a → D6b → D7 Alpaca → D6c → D6d → D6e。
+
+**D6a 的决定。** §7.1 的示例以这里为准。
+
+- 新增 `symbol-provider/2` 和 `market-data-provider/2`，必须成对。一个交易所 ID 的两个 contribution
+  版本必须相同，不能 v1、v2 混用。v1 manifest 不变，仍按默认加密身份处理。
+- 市场只在 `symbol-provider/2` 的 `marketTypes` 里声明一次。v1 已经在这里声明 `calendarId`，
+  所以 market-data 不再另列 `markets`。每个市场在 v1 字段上增加：
+  - `assetClass`（必填）：`crypto`、`stock`、`etf`、`forex`、`index`、`commodity`、`futures`。
+  - `venues`（可选，1–64 个小写 ID，默认只有交易所 ID）：这个市场的品种能在哪些交易场所。
+  - `currency`（可选）：大写币种代码，品种行可以覆盖。
+  - `accountModel`（可选）：取值同 `SymbolInfo.account_model`（`cash`、`crypto_linear`、
+    `crypto_inverse`、`futures_margin`）。
+  - `seriesVariant`、`priceAdjustment`、`sessionVariant`（可选，小写 ID），以及 `volumeSemantics`
+    （可选：`base_asset`、`shares`、`contract_count`、`unavailable`）。不填时取 SeriesRef 的默认值。
+- 宿主注册 v2 provider 时检查市场的 `calendarId` 和通道 `barBasis` 里的 `calendarId` 都已注册，
+  没注册就拒绝加载，不等到回补时才报错。v1 不加这条检查。
+- `symbols.list` 返回 `candlescope.provider-symbols-page/2`。品种行比 v1 多四个可选字段：
+  - `venue`：必须在所属市场的 `venues` 里。市场声明了多个 venue 时必填。
+  - `currency`。
+  - `displayName`。
+  - `marginPerContract`：只用于 `futures_margin` 市场。
+
+  v1 provider 返回 page/2，或 v2 provider 返回 page/1，都拒绝。
+- 序列身份：`provider_id` 是交易所 ID，`venue` 来自品种行，其余维度来自市场声明。
+  一个（市场，品种）只对应一个身份，所以 `history.read` 和 `stream.open` 的 descriptor 不变。
+  同一品种的复权、盘前盘后等变体，按不同市场声明。
+- 宿主把身份、币种、账户模型和每手保证金写进 `SymbolInfo`。`supports_history_identity` 只接受和声明一致的身份：
+  - `provider_id` 是交易所 ID。
+  - `venue` 在市场的 `venues` 里。
+  - 其余维度和市场声明相同。
+  - 周期在这个市场的历史 K 线通道里。
+- 这项检查不知道品种，所以只能核对市场声明的 venue。K 线的 `history.read` 和 `stream.open` 发出前，
+  宿主再核对一次：请求的身份必须正好是这个品种自己的身份，否则拒绝。
+  原因是 provider 只按品种回数据：如果按别的 venue 或交易所默认身份请求，同一份数据会存成第二条序列。
+  - 被拒的请求和其他出错的来源一样：回补失败，实时流按原样重试，不会存下数据。
+  - 品种行带着正确的身份，所以只有不带身份或带错身份的调用方才会被拒。
+  - 回补排队时不提前拦这类请求，因为默认身份的读取路径（日历解析、最新 K 线）也用同一个检查，
+    提前拦会影响已存数据的读取。
+  - 多 venue 市场按品种目录建 venue 索引，目录缓存有效期内不重复拉目录。
+- 数据面仍是 `candlescope.stream/1`，`candlescope.stream/2` 随 D6e。
+- 按品种覆盖日历（§4.1）还没做，和 D2d2 一起推迟。
+- 参考实现：SDK 示例 `mock_fx_provider`，合成外汇（EURUSD、USDJPY），有 1m 和 1d，
+  用已注册的工作日日历 `twelvedata.weekday.24x5.utc`（周一到周五全天，UTC）。
+  - 选外汇是因为 mock 的 K 线能和这个日历完全对上。
+  - 美股的 NYSE 日历有节假日和提前收盘，mock 要对上就得自己实现一遍交易所规则。
+  - 这两个日历 ID 都挂在 Twelve Data 名下。D7 给宿主加了美股日历（`UsEquityCalendar`），Alpaca 用它注册自己的 ID（见 §7.6）。
+
+D6a 改动的插件层文件（为 #351 的合并列出）：
+
+- `backend/app/plugin_core_v2/`：`contracts.py`、`README_zh.md`
+- `backend/app/plugin_provider_v2/`：`runtime.py`
+- `packages/candlescope-plugin-sdk/`：
+  - `src/candlescope_plugin_sdk/platform_v2/`：`provider.py`、`__init__.py`
+  - 新增：`examples/mock_fx_provider.py`、`examples/mock-fx-provider.manifest.json`
+  - `docs/protocol-v2.md`、`tests/test_platform_v2_market_provider.py`
+- `frontend/src/features/plugins/`：
+  - `pluginPlatformParsers.ts`、`pluginPlatformTypes.ts`、`pluginRegistries.ts`
+  - `pluginLocalization.ts`、`PluginManagementSections.tsx`、`PluginDetail.tsx`
+  - `__tests__/pluginPlatformParsers.test.ts`
+- 测试：`backend/tests/test_plugin_provider_v2.py`、`backend/tests/plugin_platform_bundle_testkit.py`
+
+**D6b 的决定。** §7.1 示例里的 `credentials` 和 `quotas` 以这里为准。D6b 拆成两步：
+
+- D6b1：契约、权限、网关注入、凭据库、额度。
+- D6b2：设置页「数据源」列出插件来源（见下方「D6b2 的内容」）。
+
+D6b1 的内容：
+
+- **声明。** 只有 `market-data-provider/2` 能声明 `credentials`（1–4 个），每个包括：
+  - `id`：小写字母开头的驼峰 ID。
+  - `label`：设置页显示的名字。
+  - `domains`：1–8 个 key 可以发往的主机。
+  - `inject`：放进一个请求头（可加 `scheme`，例如 `Bearer`），或者一个查询参数。
+
+  一个插件里的 ID、请求头、查询参数都不能重复。插件自己设置的请求头和宿主传输层管的请求头
+  （`user-agent`、`cookie`、`proxy-*` 等）不能用。`authorization` 可以用。
+- **权限。** 声明了 key 的插件必须申请 `secrets.use`，scope 列出每个 key 和它的每个主机：
+  `{"credentials": [{"id": "apiKey", "domain": "fx.example.com"}, ...]}`。这些主机也必须在 `network.connect` 的 scope 里。
+  - 按 key 和主机成对列出，插件更新时如果把某个 key 改发到别的主机，scope 就变了，要用户重新授予。
+  - 宿主开放 `secrets.use`，但契约只允许它用于这些声明的 key。没声明 key 的插件申请它，清单校验就拒绝。
+  - 目前没有已发布的插件申请过 `secrets.use`，这条规则不影响现有插件。
+  - 和其他权限一样，`secrets.use` 由用户在插件详情里授予，按 scope 显示 key 和主机。
+- **注入。** 插件在一次 `network.http.request` 里写明要用哪些 key（SDK `HostHttpRequest(credentials=...)`）。网关依次检查：
+  - 同一次激活持有 `secrets.use` 租约，租约覆盖这个 key 和这个主机，并且授权库里这项授予仍然有效（用户撤销后立即失效，不等插件重新激活）；
+  - 这个主机在 key 声明的 `domains` 里；
+  - 用户在设置页保存过这个 key。
+
+  检查通过后，网关把 key 加进请求头或查询参数。插件拿不到 key 的值。还有三条限制：
+  - 带 key 的请求不跟随重定向，因为重定向可能把 key 带到别处。
+  - 响应里原样出现，或任意字符被百分号编码、JSON 转义（`\uXXXX`、`\/`，大小写不限）后出现的 key，换成等长的 DEL 字符（0x7F）。响应长度不变，不会超出字节上限；保存的 key 不含这个字符，遮盖结果不会恰好等于 key；JSON 字符串里允许它，而被遮盖的裸数字会解析失败，不会悄悄变成另一个数。回显的第一个字节落在某个 JSON 转义（`\X` 或 `\uXXXX`）里时，遮盖从这个转义的开头算起，不会留下半个转义；在非 JSON 文本里这只会让遮盖范围变大。经过其他编码（例如 base64）的 key 不处理。
+  - 审计只记录 key ID。
+
+  没保存 key 时返回 `PLUGIN_CREDENTIAL_MISSING`。插件把这个错误码传回宿主，K 线读取失败，不会发出请求。密码库读不出的 key 也返回 `PLUGIN_CREDENTIAL_MISSING`（设置页显示为无法读取）；读得出但不合格式的值（例如在系统密码库里被改过）不发送，返回 `PLUGIN_CREDENTIAL_INVALID`：遮盖依赖这个格式。
+- **凭据库。** 沿用 D4 的 `data-sources` 存储。
+  - 插件的 key 记在来源 `<插件 ID>:<交易所 ID>` 下，没有环境变量，长度 8–1024。8 个字符起，替换响应里的 key 时不会误伤普通短词。key 不能含 `"` 和 `\`：这是 JSON 必须转义的两个字符，排除后网关能认出 key 在 JSON 里的每种写法。
+  - provider 注册时，宿主登记这个插件的来源；卸载或停用后撤销登记，撤销放在 provider 关完流之后（关流时可能还要发带 key 的请求）。每个插件的停用是一个独立的任务：调用方被取消，停用照样跑完；下一次停用（例如下一轮对账）等同一个任务结束，免得调用方在流关完之前停掉 sidecar。停用一开始，宿主只再给这个 provider 发关流请求：K 线读取、品种列表和开流都被拒（排队中的请求轮到时被拒，不计入频率和额度），免得关流期间打开的流没人关，key 也不再用于宿主发起的其他请求。插件自己在后台发的请求仍可能带 key，直到停用结束（sidecar 还在运行）。新的实时订阅失败（和交易所撤销登记之后一样，不会退成 HTTP 轮询）；已建好但还没启动的流会话拒绝启动；正在运行的流会话下一次轮询被拒时关掉自己的流并停止，不算故障，也不会因此退成 HTTP 轮询。已知限制：停用开始时已经排到、正在等 sidecar 写入的宿主请求仍会发出；只有历史数据的通道没有流会话，停用期间的新订阅仍按 HTTP 轮询建立，之后和停用前建立的订阅一样处理。
+  - 已保存的 key 留在库里，状态里显示为未注册（`registered: false`），只能删除。
+    插件更新后不再声明的 key 也一样，显示为 `declared: false`。
+  - 卸载时宿主撤销这个插件的 `secrets.use`（key 保留）。重新安装后可以直接用这个 key，但要用户再授予一次。撤销只改已存的授权记录，不读插件文件、不启动插件，和移出注册表放在同一个可恢复事务里提交：插件坏了也能卸载，注册表写失败时授权跟着复原。卸载接口在撤销之前先移除这个插件的 provider，关流时授权还在；最多等 15 秒（等别的对账也算在内），流还没关完也照样撤销（之后的关流不再带 key）。卸载失败时，移除过 provider 的插件由对账重新启动（provider 也重新建立，和启用一样），没有 provider 的插件不受影响。卸载拿到锁开始之后就会做完，请求中途断开也一样，运行时和安装记录不会不一致。已经在图表上的实时订阅不会自动接回加回来的 provider，这和其他对账（启用、停用、更新）一样。用户在插件详情里主动撤销 `secrets.use` 则立刻生效，之后的关流请求也不再带 key。
+- **额度。** `quotas` 有两项，可以只写一项：
+  - `ratePerMinute`：限制宿主发起的历史页读取和实时流打开，覆盖这个 provider 的所有市场和通道。
+    在真正发出调用的那一刻同时检查通道自己的 `ratePerMinute` 和这个额度，两者都满足才发出，并从这一刻推进两边的时钟；不提前预约时间，所以事件循环迟到时也不会让两个调用同时发出，等通道间隔的调用也不会占着额度挡住别的通道。每个通道按到达顺序放行调用；排在前面的读取在等额度时，后面不计额度的 `stream.poll`、`stream.close` 先走。一次只交出一个调用的轮次，由这个调用在真正开始时检查并推进两个时钟：交出后、开始前事件循环卡住也不会打乱间隔，这时被取消也不消耗额度；如果交接期间别的通道用掉了额度，它回到队首继续等。等待中的调用不占并发名额；每个通道只用一个定时器唤醒，不会每个间隔叫醒全部等待者。
+    品种页不计入：目录刷新有自己的时限，低额度会让多页目录刷不完。
+  - `realtimeSymbols`：同时开着实时流的品种上限。同一品种的不同周期只占一个名额。从打开到关闭完成，这个流都占着名额（从安排关闭的那一刻算起，直到关闭完成）。`stream.close` 的回应只要合规，就表示这个流已经不开着了：`closed` 为 `true` 是这次关掉的，为 `false` 是 provider 早已丢掉它。`stream.open` 报错时 provider 不能留下打开的流，名额随即释放；请求还没送到 sidecar 就被拒（插件未启用、sidecar 没在运行、在途请求已满），或者还在排队等额度时行情就被停掉（不会发出），也释放。宿主确认不了打开或关闭时（超时、回应不合规、SDK 拒收插件返回的结果，或请求发出后被取消），provider 可能还开着这个流，这个品种继续占着名额，但只在收到请求的那次 sidecar 激活期间有效：sidecar 重启或重新激活后不再计入（激活代数对同一入口从不重复），已经不在运行的 sidecar 不占名额，provider 停止时全部清掉。用户停掉行情时，正在进行的关闭会等它完成，不会被取消。超过上限时打开失败，按实时流的原有规则重试。
+
+  provider 自己在后台轮询发出的请求，宿主不计入额度，由 provider 控制在剩余额度内。宿主只能限制自己发起的调用。
+- **参考实现。** SDK 示例 `keyed_fx_provider`，和 `mock_fx_provider` 是同一个外汇市场。
+  - 每页历史是一次带 `apiKey` 的 HTTPS 请求，key 放在 `x-api-key` 请求头里。
+  - 测试用一个假的传输层代替供应商。
+- **暂不做。**
+  - WebSocket 登录帧注入，等宿主托管 WSS（Q6）。
+  - 插件来源的「测试连接」：接口返回 `DATA_SOURCE_CHECK_UNSUPPORTED`。
+  - 进程内可信包（D7 Alpaca）读取 key 的接口，归 D7。
+
+D6b1 改动的插件层文件：
+
+- `backend/app/plugin_core_v2/`：`contracts.py`、`runtime.py`（开放 `secrets.use`；告诉 provider 运行时当前的 sidecar 激活代数；`remove_providers`）、`api.py`（卸载前先关 provider 的流）、`README_zh.md`
+- `backend/app/plugin_gateway_v2/`：新增 `credentials.py`；`network.py`、`runtime.py`、`__init__.py`
+- `backend/app/plugin_provider_v2/`：`runtime.py`、`session.py`
+- `backend/app/plugin_security_v2/`：`grants.py`（开放 `secrets.use`；卸载用的 `_revoke_stored_locked`）、`capabilities.py`（`sibling_lease`）
+- `backend/app/plugin_installer_v2/`：`installer.py`（卸载在事务里撤销 `secrets.use`；事务日志接受 `uninstall`）
+- `backend/app/data_sources/`：`registry.py`、`credentials.py`、`api.py`（不属于插件层，列出供参考）
+- `packages/candlescope-plugin-sdk/`：
+  - `src/candlescope_plugin_sdk/platform_v2/integration.py`、`runtime.py`（`invoke()` 和 `complete_host_call()` 的非对象结果，错误都带上 `invoke.result` 路径）
+  - 新增：`examples/keyed_fx_provider.py`、`examples/keyed-fx-provider.manifest.json`
+  - `docs/protocol-v2.md`、`tests/test_platform_v2_integration_gateway.py`、`tests/test_platform_v2_runtime.py`
+- `frontend/src/features/plugins/`：`pluginPlatformParsers.ts`、`pluginPlatformTypes.ts`、
+  `__tests__/pluginPlatformParsers.test.ts`
+
+D6b2 的内容：
+
+- 设置页「数据源」在内置来源下面加「来自插件」一节，每个插件来源一组：来源名、插件 ID、CandleScope 为载入历史或开启实时数据发出的请求每分钟上限（发出就算，插件自己的后台轮询不算），以及实时品种上限，
+  以及每个 key 的保存、替换、删除。key 只显示末四位提示，和内置来源一样。插件来源暂不提供「测试连接」。
+- 插件不再声明的 key，以及没有已启用插件使用的来源（插件停用、卸载，或更新后不再要 key；本地服务分不出这三种）照样列出，只能删除，并说明为什么不再使用；这类 key 读不出来时，提示里也不叫用户重新保存。密码库打不开时，读不出的 key 显示「无法读取」，不叫用户重新保存（内置来源一样）。
+- 同一个窗口里，状态读取、保存和删除排一个队列（关掉再打开面板也是同一个），较慢的旧请求不会排到新请求后面，旧响应也不会盖掉新状态；面板关掉后还没轮到的状态读取直接跳过。两个窗口同时改同一个 key 时，以本地服务实际写入的先后为准，不保证按请求到达的顺序。
+- 保存或删除的请求超时（例如系统密码库弹窗等用户回应超过 30 秒），本地服务可能仍在写入。本地服务在请求到达时就给保存和删除排号（交给工作线程之前），按号逐个执行，超时的那个不会被同一窗口随后发出的改动超过。状态带 `changing`：有保存或删除还在进行或排队时为 `true`。面板看到它就显示「仍在保存」，每秒重读一次，直到写完（约两分钟后停止，读取失败也继续重试）；请求超时后面板也会这样跟进。启动时 key 还在载入的情况沿用同一个跟进。保存的 key 在表单底下变了（超时的改动后来完成，或另一个窗口改了），表单清掉过时的错误和提交过的输入；之后新输入的 key 保留。
+- 状态解析按内置来源同样的提示规则读 `pluginSources`；旧版本地服务没有这个字段时当作没有插件来源。
+- 插件详情的数据源部分列出 provider 声明的 key 和额度，并说明 key 由 CandleScope 添加、插件看不到；插件未启用时提示先启用，再去设置里添加（设置页只列出已启用插件的 key）。
+- 新文案进 30 个语言目录。
+
+D6b2 改动的插件层文件：
+
+- `frontend/src/features/plugins/`：`PluginManagementSections.tsx`（provider 的 key 和额度）、`PluginDetail.tsx`（插件是否启用）、新增 `__tests__/providerRows.test.tsx`
+- `frontend/src/features/data-sources/`：新增 `PluginDataSourceSection.tsx`、`useSavedKeyChange.ts`；`DataSourcesSettingsPanel.tsx`、
+  `dataSourcesApi.ts`、`dataSourceErrors.ts` 和测试；`backend/app/data_sources/credentials.py`（`changing`）和
+  `backend/tests/test_data_source_credentials.py`（不属于插件层，列出供参考）
+- 测试：新增 `backend/tests/test_plugin_provider_credentials.py`；`backend/tests/plugin_platform_bundle_testkit.py`
+
+### 7.6 D7 Alpaca
+
+2026-12-06 用户决定 Alpaca 内置，和 Twelve Data 一样随应用发布，代码在 `backend/app/exchanges/plugins/alpaca/`。
+#351 的插件层合并之后可以再挪进包里。凭据从宿主凭据库取，不经过网关。
+
+Alpaca 免费档（Basic，2026-12-06 核实）：
+
+- 历史：全市场 SIP 数据，2016 年起，但不能查最近 15 分钟。
+- 实时：只有 IEX（约 2.5% 的成交量），WebSocket 最多 30 个标的，一个连接。
+- 额度：行情 API 200 次/分；交易 API 另算 200 次/分。
+
+拆成五步：
+
+- **D7a1 历史。** 宿主美股日历、Alpaca 品种目录、SIP 历史、两项 key 和连接检查（后端）。
+- **D7a3 按交易时段合成。** Alpaca 插件自己用 30m 合成 1h、2h、4h，用日线合成 1w、1M，
+  存成和 Twelve Data 一样带日历的原生序列（`native_bar_specs` 带 `alpaca.us-equity.sip.utc`）。
+  - 为什么在插件里做：宿主的派生周期（`interval_resolution` 的 DERIVED）按 UTC 固定网格平铺，
+    几十处调用方都按这个假设；在插件里合成，宿主只多一处补数据的分块（见下）。
+  - 分桶：分钟级按 9:30 开盘的时段网格（1h 是 9:30、10:30……15:30），最后一根截到收盘，提前收盘也截。
+    周线、月线按 UTC 周一和自然月分桶，标签和收盘时间同 D2i（收在下一个桶开始前 1 毫秒）。
+  - 合成：开盘价取第一根，收盘价取最后一根，最高、最低取极值，成交量和成交笔数相加，均价按成交量加权。
+    Alpaca 没有成交的分钟不发 K 线，所以少一根 30m 不算缺口。周线、月线的成交量含盘前盘后（同日线）。
+  - 翻页：合成周期每页都要 10,000 根底层 K 线。响应带 `next_page_token` 说明这一页被截断
+    （Alpaca 的文档说不到 limit 也可能截断），这一页含有从它最老的一行（盘前盘后的也算）起的全部 K 线。
+    最老的桶如果开得比这一行早，可能缺开头几根，丢掉不发；下一页的终点在已发出的最老 K 线之前，
+    会把这个桶整个读回来。截在盘前盘后的页不丢桶。
+  - 截断的页里一根完整的 K 线都没有时（合成周期只落在一个桶里，或者原生周期只有盘前盘后的行），
+    协议层发一行由 normalizer 拒绝的行：这一页算不可用，补数据报错，下次重试；不发空页，空页会被当成历史到头。
+    要在这种页上接着翻，得跟 `next_page_token` 走，宿主的请求现在带不了供应商的翻页游标。
+  - 底层 K 线有坏值时（任何一根的开高低收量），合成的那根照样发出，由 normalizer 拒绝，和坏的原生行一样算不可用的页。
+  - 补数据分块：分钟级的 K 线原本一个交易时段一块（夜里有盘前盘后的行），冷启动 500 根 4h 要 250 多次请求。
+    Alpaca 的日历现在对合成的 1h、2h、4h 回答 `spans_intraday_closures`，补数据按预期根数跨夜分块
+    （`BackfillScheduler._closure_calendar`），500 根 4h 一次请求。它们每页都是 10,000 行，不会整页都是盘前盘后。
+    原生的 1m–30m 仍然一个时段一块：它们的页可能很小（宿主的批大小或剩余额度）。
+  - 已知限制（本地 Codex 第 2 轮，记下没改）：
+    - Pine 回测的执行时间原来按开盘加周期宽度算，已改：交易时段日历上的股票、ETF 日内 K 线按冻结快照里的收盘时间执行
+      （1h 的 15:30、4h 的 13:30 在 16:00 收，提前收盘日在 13:00 收）。原生 Pine 的执行时间、放大镜覆盖，
+      宿主撮合的 K 线事件、收盘撮合、逐笔时钟和逐笔数据核对都用这个收盘时间。日线及以上、UTC 固定周期、
+      外汇 24x5 日历（每天 23:59:59 结束，不是收盘）不变。
+      Pine 运行时自己只认名义收盘（开盘加周期宽度），所以宿主把收盘时间做成 `host-bar-boundaries/1` 窗口交给它
+      （窗口结束不含在内，是收盘加 1 毫秒）。只给真有 K 线被截短的序列（1h、2h、4h；1m–30m 不受影响），
+      图表和请求的股票序列都给。于是 `time_close`、`timenow`、请求数据的对齐和执行时间一致：4h 的 13:30 那根
+      `time_close` 是 16:00，请求的 24 小时品种（加密货币、外汇）看不到 16:00 以后的 K 线。宿主撮合（含逐笔）
+      也按这个收盘执行，随事件送去的请求 K 线、原生回放揭示的请求 K 线都按同一组收盘时间。
+      例外，下面几种一个窗口都不给，全按名义收盘；这时宿主撮合要是请求了数据，整段按名义收盘执行，和改之前一样：
+      - 脚本或它的库调用 `time()`、`time_close()`、`timeframe.change()`。在有窗口的序列上（图表或请求表达式），
+        运行时要每个用到的周期都有窗口，并拒绝交易时段参数（`E_BAR_BOUNDARIES_MISSING`、
+        `E_BAR_BOUNDARIES_SESSION_UNSUPPORTED`）。只看源码文本，去掉注释，字符串里出现也算。
+      - 用 `calc_bars_count`：图表有窗口时，请求图表自己那个序列的 `calc_bars_count` 不起作用。
+      - 宿主撮合请求了被截短的股票序列（比如 4h 图表请求同一只股票的 1h）。运行时把宿主送来的请求 K 线存在
+        不带窗口的周期下，读的时候却用带窗口的周期，读不到。
+      - 脚本或它的库用合成代码（`ticker.renko()` 等）。合成序列没有窗口，会按名义收盘，和截短的源序列对不上。
+      - 图表信号（Heikin-Ashi 等合成图表）：合成图表有自己的代码，窗口对不上。
+      - 用户自己在宿主输入里给了 `barCalendars`。
+      - 运行时不支持 `host-bar-boundaries/1`。
+      同一个 Pine 代码下的两份数据收盘时间对不上或 K 线互相重叠时，只有这个代码不给窗口。
+      有窗口的原生 Pine FOLLOW 每次整段重建，不再增量延长（结果不变）。Pine 指标的执行时间仍按周期宽度算。
+    - 一整个桶都没有成交时没有这根 K 线，日历仍然期望它，算缺口，补数据会重试。Alpaca 原生的分钟级（D7a1）也是这样。
+  - 什么时候算完成：沿用日历的 `available_at_ms`。分钟级在桶结束（截到收盘的）后满 16 分钟；
+    周线、月线要过了桶的最后一天之后的纽约午夜再满 16 分钟，所以周线到周一纽约 0:16 才完成。
+- **D7a2 设置页。** 设置 → 数据源能显示有多项 key 的内置来源（Alpaca 的 Key ID 和 Secret），文案进 30 个语言目录。
+  保存 key 后刷新 Alpaca 品种目录：没 key 时打开过目录的话，目录失败后要等退避结束才重试。
+  - 每项 key 一块：保存的 key、环境变量、保存 / 替换 / 删除。只有一项的来源（Twelve Data）还叫「API key」。
+  - 整个来源一个「测试连接」，每项都有 key（保存的或环境变量）才能点。保存后如果每项都有了，自动测一次。
+    同一个来源一次只做一件事（保存、删除或测试），测试结果只在测的那组 key 还在用时显示。
+    已知的窄边：保存请求超时、改动在两次刷新之间才完成时，这时点的测试会按界面上的旧 key 记下，
+    界面刷新后结果被隐藏（不会显示错的结果），再测一次即可。要彻底解决得让 `check` 返回它测的是哪个版本的 key。
+  - 保存 key 后，宿主让这个交易所失败过的品种目录马上重试（`retry_failed_catalogs`）。
+    只重试 `discovery_ready()` 为真的适配器：只填了一项 key 的 Alpaca、只能按关键词搜索的 Twelve Data 都不发请求。
+    从没打开过或已经加载成功的目录不动，下次打开照常加载。
+    保存时如果目录正在用旧 key 加载，等它失败后再试一次（遇到额度冷却就等冷却结束）。
+- **D7b 实时。** 拆成 D7b1、D7b2。2026-12-06 用户定：IEX 的 K 线只更新图表最右边那根，不存、不算 final；
+  连上或重连时用 REST（`feed=iex`）补上 SIP 还读不到的那几分钟；周期到 4h。
+  - **D7b1：1m、5m、15m、30m 实时（IEX）。**
+    - 连接：一个 WebSocket（`wss://stream.data.alpaca.markets/v2/iex`），所有图表共用（免费档只能有一个连接）。
+      订阅 `bars` 和 `updatedBars`（迟到成交的更新），同一标的只订一次，最多 30 个标的，第 31 个直接拒绝。
+      登录完成之后才发订阅。登录帧带 key，日志和快照里都没有 key。
+      服务端确认订阅（`subscription` 消息）之后才算连上；订阅被拒（比如 409，套餐不含这个数据）算一次连接失败，不报连上。
+      图表启动时被取消（比如等旧连接按新代理关掉的时候），对共用连接的引用当场退回，不会让连接在最后一个图表关掉后还开着。
+      每次连接时读当前的 key，设置里换了 key，下次重连就用新的。
+      代理设置变了以后再打开图表，同一个连接按新设置重连，不另开第二个连接（会被 406 拒绝）。
+      比的是连接时记下的设置，设置页原地改了配置对象也能发现；正在拨号时改了，拨通后按新设置重拨（不算失败）。
+      多线路模式（设置 → 网络连接）下每次连接向代理池要一条允许 Alpaca 的线路，没有就不连（不退回直连）；
+      新标的要先在这条线路上占到实时订阅容量才订，占不到就拒绝这个标的，已有的不受影响。
+      还没连上时也先看有没有允许 Alpaca 的线路放得下这么多标的，放不下就拒绝。
+      系统代理模式用应用自己解析的代理（含应用 `.env` 里的，进程环境里没有），再退回库自己的系统代理检测。
+    - 405（超出套餐的标的数）只把没确认的标的标成不健康。402 等错误断开重连，连续失败到阈值标成不健康。
+    - 会话自己的 REST 请求（连上时补分钟、SIP 替换）和历史一样用应用解析的代理；多线路模式下每个请求自己选线路。
+    - 不退回 HTTP 轮询：轮询 SIP 只能拿到 16 分钟前的 K 线，还占共用的 200 次/分。断线由连接自己重连。
+    - 每个图表一个会话。盘前盘后的分钟丢掉，按 9:30 时段网格把分钟合成该周期的桶，从旧到新发，标 `feed=iex`、未收盘。
+      图表已经过了的桶不再发。
+    - 合成的桶如果开盘价变了，或者最高最低、成交量变小（迟到成交的更新可能这样），保留已发的开盘价，
+      最高最低和成交量取已发的和新的较大范围：宿主只接受单调变化的未收盘更新，不然这个桶后面的更新都会被丢掉。SIP 会替换它。
+    - 连上或重连后先用 REST 读 SIP 还读不到的那几分钟：从第一根读不到的桶到现在，重连时从已发的最新那个桶起。
+      读完之前收到的分钟先存着；同一分钟流里的比 REST 的新，不覆盖。读失败（包括回复里没有 `bars`）隔 1、2、4、8 秒重试，
+      5 次都失败或者总共等满 30 秒（排队等 REST 名额也算；有 K 线存着时从第一根存着算起，中途重连不重新计时）就放行存着的分钟，缺的那几分钟等 SIP 补。
+      30 秒远小于图表 150 秒的新鲜度，REST 不通时 WebSocket 的 K 线也不会让图表变成「加载中」。
+      到时只是不再等，请求自己读完（429 的冷却照样记进共用的 REST 预算），读到的行丢掉。
+      收到「已连上」时当场停发，新连接的第一根 K 线不会在读 REST 之前发出去。
+      重连时 REST 的行可以覆盖上一个连接留下的分钟（断线期间可能漏了它的迟到成交更新），不覆盖新连接收到的。
+    - **SIP 替换（D7c 的主要内容，提前到这里）。** 从图表打开时历史读不到的第一个桶起，每个桶到 SIP 读得到时
+      （桶结束后满 16 分钟），会话用历史请求（从旧到新）读它的 SIP K 线，作为供应商修正发出（`DataSource.PLUGIN`，`is_correction`）。
+      IEX 在这个桶里有没有成交都读：IEX 没成交、别的交易所有成交的桶也要补上。
+      宿主按 SIP 的值把这个桶收盘、存下（`data_manager_exchange_closed`），图表上那根 IEX K 线换成 SIP 的。
+      - 为什么不等历史补数据：只看历史的图表打开后不再读尾部，IEX 的 K 线会一直留在打开的图表上。
+      - 为什么用修正：宿主的有序过滤（`RecoveryLayer`）丢掉比已发出的更早的 K 线；修正不动连续性游标。
+      - 回复里没有 `bars`（比如代理的状态页）算读失败，和历史的要求一样，不当成空的范围。
+      - 页被截断时，页里最新那根及以前的桶算替换过，其余的下次再读。读失败从 30 秒起退避、最多 5 分钟。
+        SIP 没有 K 线的桶（全市场都没成交）不再读。
+      - SIP 的行被 normalizer 拒绝时，它之前的桶算替换过，它和之后的下次再读；同一个桶被拒 3 次就跳过它
+        （留着 IEX 的 K 线），免得后面的桶永远替换不了。没有可用时间的行也一样，按它前面那根算。
+      - 用历史请求的额度：一个 1m 图表每分钟一次。
+      - 长时间断开后一次补很多根时，修正等队列有空位再放，不丢；修正最多占队列的一半，补的时候 IEX 的 K 线照样放得进去。
+    - **宿主改动：连续性检查。** IEX 只在 IEX 有成交的分钟发 K 线，而且从不收盘。连续性层（`ContinuityLayer`）
+      会把每次换桶当成缺口，给图表发 source_gap，再去补一段还读不到的数据。
+      K 线事件带 `gap_evidence: False` 时不做缺口检查，去重和顺序照旧。这个标记和语言无关，任何抽样的来源（一家交易场所的成交）都能用。
+    - **宿主改动：实时的身份准入。** 图表的批量 K 线流（`stream_kline_batch.py`）原来只收实时 K 线规格写死的那一个身份
+      （Gate 反向合约），Alpaca 的股票身份会被拒（`series_identity_unsupported`）。现在和历史一样问插件
+      （`supports_realtime_identity`，在 `exchanges/history_identity.py`）：规格写死身份的照旧只收那一个，
+      其他非默认身份由插件判断。Alpaca 收目录里的股票身份、1m–4h（1h–4h 是 D7b2 加的）。
+    - **宿主改动：完整的收盘 K 线**（`bar_aggregator/router.py`、`bar_state.py`）。SIP 修正到的时候这个桶可能还在合成
+      （最新的桶，或者交易少、还没有下一根 IEX K 线）。宿主合并未收盘的快照时最高取较大、最低取较小，
+      IEX 的最高最低如果来自后来取消的成交，就会被当成 final 存下。K 线事件带 `authoritative_close: True`
+      （而且已收盘）时，所有字段按它替换，和已确认的原生快照一样。这个标记和语言无关，Alpaca 只给 SIP 修正加。
+    - **前端改动：分钟节奏的新鲜度**（`useKlineStreamRuntime.ts`）。图表 30 秒没收到 K 线就从「实时」变成「加载中」，
+      再每秒轮询本地缓存。IEX 一分钟才发一次，正常也会这样来回跳。插件声明 `ws.kline.minute_cadence` 时这个时限是 150 秒。
+    - **宿主改动：会话市场的上一根 K 线**（`stream_version.py`）。实时 K 线事件的 `previous_open_ms` 原来只给连续交易的加密货币算。
+      股票没有，图表的共用缓存就证明不了历史接上了，每个实时事件都可能再要一次整个窗口的历史校验，共用每分钟 12 次的预算。
+      现在按序列的交易日历算，跨夜、周末、节假日和提前收盘都对；不在日历网格上的 K 线不给。
+      收盘的 K 线（SIP 修正）给日历上的上一根，证明跟着它往前走。还在合成的 K 线给的是「这时候应该已经收盘的最后一根」：
+      延迟的来源（日历有 `available_at_ms`）上一根要等 16 分钟后的 SIP 修正才 final，所以给两分钟前已经读得到的最新一根
+      （`DELAYED_CLOSE_GRACE_MS`）。SIP 修正停了而 IEX 还在来时，过了这两分钟图表就会要历史校验。Twelve Data 等其他会话市场也按各自的日历算。
+    - **前端改动：共用缓存的分钟节奏**（`sharedMarketCache.ts`、`useMarketDataRuntime.ts`）。共用缓存的新鲜度原来固定 15 秒，
+      同一个序列的第二个图表在两根 IEX K 线之间打开会显示「加载中」。现在图表按交易所目录告诉共用缓存这个交易所的节奏
+      （`setStreamFreshness`），声明 `ws.kline.minute_cadence` 的按 150 秒，其他交易所不变。
+      加入的图表在 4 秒的兜底计时、轮询和恢复里也看共用流（原来只在确认订阅时看），不会过几秒又跳回「加载中」。
+      交易所报中断（上游 offline）时共用缓存不再算新鲜，订阅留着；恢复（online）后要等之后送到的 K 线才算实时
+      （状态消息不带服务端时间，按送到的先后判断）。
+      SIP 修正到的时候最新那根是更晚的 IEX K 线，共用缓存也把这根修正当作应有的最后一根收盘 K 线（不算新鲜）。
+      接不上证明时（前一分钟没有 SIP K 线）马上要历史校验，不用等下一根 IEX K 线。
+    - 已知限制：
+      - 分钟 K 线在这一分钟结束后才发，图表最右边那根最多晚一分钟。
+      - 会话停了（图表关了）时还没被替换的桶留在内存缓存里，下次读历史时按不可信的行补数据换掉（查询的 finality 检查）。
+      - 同一标的开几个周期的图表，每个会话各读各的 SIP。
+      - 交易少的股票或者两分半钟没有 IEX 成交时，图表显示「加载中」，轮询本地缓存，直到下一根 K 线来。
+      - 提醒仍然按 IEX 的 K 线判断（没改）。
+      - IEX 没成交、SIP 有成交的股票，每分钟到的 SIP 修正让图表一直显示「实时」，最新那根其实是 16 分钟前的。
+        数据是对的（final 的 SIP）。要让图表分清，得把修正标记从聚合器一路带到浏览器；现成的 `continuity_replayed`
+        会让收盘提醒在 Alpaca 上永远不触发，不能借用。
+      - 有 K 线存着时又重连，新的 REST 读只剩到期前的时间，读不完的分钟等 SIP 补。
+      - 不再等的 REST 读如果还在排队等名额，之后照样发出去，多用一次共用的 REST 额度。共用的 `catalog_http.py`
+        分不出排队中和已发出，取消会让已发出的请求记不下 429 的冷却，这里选了多用一次额度。
+      - 连接已经开着时新订阅的标的，发出订阅帧就算订上，不等服务端的确认。超出套餐（405）照样只标没确认的标的；
+        服务端一直不回的情况没有超时。
+      - 模拟交易按 IEX 的 K 线撮合，和图表上看到的一致；市价单按最新的 IEX 价格成交（IEX 的成交也在 SIP 里）。
+        撮合走过一分钟就不再回头，只在别的交易场所成交到的限价单不成交。
+        只用收盘的 K 线撮合试过（第 3 轮），但那样市价单没有当前价可用，挂单要晚大约 17 分钟成交，改回来了。
+        IEX 没成交的分钟，撮合要等 SIP 补上才继续。
+      - SIP 修正进了队列就算送到。宿主的投递日志暂时收不下（`BarDeliveryUnavailable`）时，这个修正不会重读，
+        要等下次读历史时按不可信的行补数据换掉。一个事件投递出错不会停掉会话唯一的投递任务，后面的照常送。
+        （Twelve Data 的会话一出错投递任务就停，原来就这样，这次没改。）
+      - 全市场都没成交的分钟（交易少的股票）没有 SIP K 线，后面那根修正接不上已证明的历史，要靠历史校验接上。
+      - 共用缓存的节奏由这个交易所的图表告诉它。还没开过这个交易所的图表时（比如只在观察列表里悬停预热），仍按 15 秒判断。
+      - 只有批量 K 线流带身份。这个分支上还能关掉它（`VITE_KLINE_BATCH_STREAM_ENABLED=0`），退回的 `/stream/klines_multi`
+        不带身份，Alpaca 的图表就没有实时 K 线。main 已经删掉这个开关和旧接口（#757、#758），批量流是唯一的实时 K 线路径，
+        同步 main 后这条限制就没了。
+  - **D7b2：1h、2h、4h 实时（IEX）。** 和 D7b1 同一个连接、同一个会话：会话按 9:30 时段网格把 IEX 分钟合成
+    1h、2h、4h 的桶（和历史一样，最后一根在收盘截断：1h 的 15:30–16:00、4h 的 13:30–16:00，提前收盘那天在 13:00 截断），
+    SIP 读得到后同样换成 SIP 的。
+    - **宿主改动：实时聚合器按交易时段分桶**（`bar_aggregator/time_bucket.py` 的 `SessionBucketCalculator`、`aggregator.py`）。
+      宿主的实时聚合器原来所有周期都按 UTC 网格分桶，9:30 开盘的 1h K 线会被切到 9:00 和 10:00 的桶里，2h、4h 的网格还随夏令时变。
+      现在一个序列的历史日历是交易时段日历（`SessionCalendar`）时，它的日内周期按这个日历分桶：时段里从开盘起每满一个周期一根，
+      最后一根到收盘为止（`last_expected_open`、`bucket_end_ms`，和历史一样）。时段外的时间落进「空档桶」：UTC 网格的桶，
+      截到空档里，和时段里的桶不重叠。日历答不上来（超出它的日程）时退回 UTC 网格。
+      - 哪些流水线：非默认身份、日内（短于 1 天）、不带相位或时区的周期，历史日历是 `SessionCalendar`。默认的加密货币序列、
+        连续交易的日历（`AlwaysOpenCalendar`，含成交 K 线的日历）、日线及以上都不变。日历由 DataManager 按序列向历史策略要
+        （`calendar_resolver`），同一个市场的所有标的用同一个日历，所以流水线（周期 + 身份）共用它。
+      - 现在只有 Alpaca 的实时 K 线走这里（Twelve Data 的实时只有行情价，K 线只有历史）。1m–30m 的桶在时段里和原来一样。
+    - SIP 替换：1h、2h、4h 在历史里用 30m 合成，会话也一样：读这些桶的 30m SIP K 线，按桶合起来（`combine_rows`）再发修正。
+      页被截断或碰到没有可用时间的行时，最新那个可能不完整的桶不发，下次再读。
+      页在第一个桶里就被截断（Alpaca 可能不到上限就截断）时，按 `next_page_token` 接着读，最多再读 4 页，
+      还没有完整的桶就等下次再读（历史那边这种页是读失败、重试）。没有可用时间的行被拒满 3 次后跳过（和 1m–30m 一样）：
+      它两边的行所在的桶可能缺这一根，不发（但算处理过，游标照常往后走），等读历史时换掉；其他桶照常发。
+      每一行各自计数（按它前面那一行认，最多记 64 行），不同的坏行不会互相清零。判断要不要接着读下一页时不看坏行。
+      回复里这个标的的 K 线不是数组（哪怕是空对象）算读失败，不当成空页。
+    - 已知限制：
+      - 空档桶只是保底。Alpaca 会话只发常规时段的分钟（盘前盘后的 IEX K 线丢掉），图表上不会出现空档桶。
+      - 日历来自 DataManager 的历史策略（按交易所和市场给，不分标的）。没设历史策略的 DataManager（测试、工具脚本）仍按 UTC 网格。
+      - 日历答不上来时这个时间退回 UTC 网格，只记一次警告，9:30 开盘的桶又会分错，和 D7b2 之前一样。
+      - 按 token 接着读的进度不跨重试保留。Alpaca 如果每页只给很少几行，一次读 5 页还凑不出完整的桶，
+        就按退避（最长和其他重读一样）重读同样的几页。
+- **D7c 修正。** IEX 来源的 K 线在 SIP 读得到后替换为 final，已经并进 D7b1（见上）。
+  验收（修正后的序列和 REST 历史一致）：修正读的是和历史补数据同一个请求、同一个解析。
+
+**D7a1 的决定。**
+
+- **宿主美股日历（`UsEquityCalendar`）。** 分钟级按 XNYS 常规时段（纽约 9:30–16:00，含提前收盘），
+  节假日来自 `exchange_calendars` XNYS。日线、周线、月线按 XNYS 交易日，标在交易日期的 00:00 UTC（同 D2e、D2i）。
+  XNYS 时段数据从 Twelve Data 的日历挪到宿主模块，两边共用；Twelve Data 自己的日历 ID 不变。
+- **Alpaca 的日历 `alpaca.us-equity.sip.utc`。** 用上面的宿主日历，加上「什么时候读得到」（`available_at_ms`，见下文「K 线什么时候算完成」）。
+  宿主所有的右边界都经过 `latest_closed_expected_open_ms`，日历有这个方法就按它算：
+  图表取最近 N 根、缺口规划、补数据和请求用的是同一条边界，读不到的那一段既不请求也不当缺口反复补。
+- **身份。**
+  - `provider_id=alpaca`，`venue` 是挂牌交易所（资产的 `exchange` 转成 MIC：NYSE→xnys、NASDAQ→xnas、ARCA 和 NYSEARCA→arcx、AMEX→xase、BATS→bats）。
+  - OTC 资产不进目录：SIP 不含 OTC 成交，OTC 行情要另开权限。
+  - `asset_class=stock`：Alpaca 的资产列表不区分 ETF，ETF 也记为股票。
+  - `series_variant=ohlcv`、`price_adjustment=raw`、`session_variant=regular`、`volume_semantics=shares`。
+  - 存下来的序列是 SIP 全市场数据。
+  - 请求必须带目录里的股票身份。不带身份的请求会落到交易所默认的（加密货币）序列，协议层直接拒绝。
+- **周期。** D7a1 提供 Alpaca 原生的 1m、5m、15m、30m 和 1d。
+  - 分钟级：Alpaca 的分钟 K 线按整点时钟切分，盘前盘后的行在协议层丢掉（只剩盘前盘后的一页算空页，不算坏页）。
+    5、15、30 分钟的边界正好对上 9:30 和 16:00。收盘集合竞价的成交落在 16:00 那一分钟，不在常规时段的 K 线里。
+  - 日线：Alpaca 的日线标在纽约午夜，换成交易日期的 00:00 UTC，收盘时间取当天常规时段的收盘。
+    盘前盘后的成交计入日线成交量，不影响开盘价和收盘价，所以日线成交量和当天分钟成交量之和对不上。
+  - 1h、2h、4h、周线、月线由 D7a3 在插件里合成（见上）。Alpaca 的小时 K 线从整点开始，9:00 那根含盘前成交，不能直接用；
+    宿主的周期解析（`interval_resolution`）也不拿带交易日历的 K 线当合成基础。
+- **K 线什么时候算完成。** 免费档查不到最近 15 分钟的 SIP 数据，所以分钟级 K 线结束满 16 分钟才算完成。
+  日线收盘后还会计入盘后成交量（到纽约 20:00），所以过了次日纽约午夜再满 16 分钟才算完成。
+- **历史请求。**
+  - 单标的 `GET /v2/stocks/{symbol}/bars`，参数 `feed=sip`、`adjustment=raw`、`sort=desc`、`limit=10000`，倒序翻页（和 Twelve Data 一样）。
+  - 请求只到最后一根已完成的 K 线；范围里还没有已完成的 K 线就不发请求。最近这一段在 D7b1 由 IEX 实时补上。
+  - 历史从 2016-01-01 起（`available_from_ms`）。
+- **额度。** 行情 API 共用一个 200 次/分的桶，交易 API（品种目录）另一个。
+  容量、并发和 429 退避是常量，不读 `BACKFILL_RATE_LIMIT_SAFETY_FACTOR` 等设置：补数据和连接检查传进来的配置对象不同，
+  宿主的共用桶按先到的调用方定容量，读设置会让两边不一致。
+- **品种目录。** 交易 API `GET /v2/assets?status=active&asset_class=us_equity`，一次返回全部（约一万多个）。
+  打开时才加载；后台的目录巡检在两项 key 都有之前跳过 Alpaca。
+  模拟账户的 key（以 `PK` 开头）用 `paper-api.alpaca.markets`，其他用 `api.alpaca.markets`。
+- **Key。** 数据源 `alpaca`，两项：
+  - `keyId`，环境变量 `INGESTION_ALPACA_API_KEY_ID`。
+  - `secretKey`，环境变量 `INGESTION_ALPACA_API_SECRET_KEY`。
+  - 请求头 `APCA-API-KEY-ID` 和 `APCA-API-SECRET-KEY`。
+  - 连接检查读一次 SPY 最新 K 线（IEX），401/403 表示 key 被拒（`fetch_catalog_json` 汇总失败时保留最后一个端点的 HTTP 状态）。Alpaca 的响应不说是哪一档，设置页显示 Basic 的额度（200 次/分、30 个标的）。
+- **宿主还没跟上的地方（另做，不在 D7a1）。** 下面三处对所有非加密货币身份都一样（Twelve Data、导入的 A 股也受影响），D7a1 只做到不出错：
+  - **数据工作台下载**按交易所默认身份建请求。
+    核对后更正：原来写的「Twelve Data 的下载会存进默认（加密货币）序列」不对。下载规划只接受现货、合约和期权类市场，
+    Twelve Data、Alpaca 的股票、ETF、外汇、指数、商品市场在规划时就被拒（`invalid_selection`），不会下载，也不会存进加密货币序列。
+    能通过规划的只有 Gate 反向合约 5m（要合约张数身份），下载时在来源那里失败。工作台下载带上市场身份由另一个分支在 main 上做。
+  - **补数据按日历段拆请求。** 日线每个周末断一段，一段发一个请求：冷启动 500 根日线约 110 个请求（Alpaca 一个请求就能拿完）。
+    要在调度器里把只隔着休市的段合并、按应有 K 线数切块。
+    已修（日线及更粗）：调度器按 `history_calendar_id` 的日历把中间没有应有开盘的段合并，块按应有 K 线数切
+    （不超过块大小和来源的单页上限），冷启动 500 根 Alpaca 日线是一个请求。只合并声明了 `closed_dates_have_no_rows` 的日历
+    （美股 XNYS 日历即 Alpaca、交易所日期日历）：休市日期上来源不会给出日线。补数据引擎也按日历的应有开盘分页
+    （`GapInfo.calendar`），页的起止都是应有开盘。
+    Twelve Data 不合并：它的日线按工作日的来源日期排，所有交易场所共用。节假日也算应有开盘（来源不给行），
+    周日交易的场所在它标为休市的日期上有行。合并后一个两年的块留下约 19 个节假日空洞，重试时每个空洞一个请求，
+    超过 Twelve Data 的额度；额度延后不算重试次数，补数据一直完不成。要合并得先有按场所的日历。
+    分钟级仍一个交易时段一块：跨夜的窗口里来源会给出时段外的行（Alpaca 盘前盘后、Twelve Data 外汇的周日 UTC），
+    这些行被丢掉或通不过 K 线边界校验，会让翻页提前结束、整页作废。要合并分钟级，取数路径得先能按来源未过滤的游标翻页、
+    在校验前按时段过滤，并在额度延后时保留翻页进度。常开日历（含稀疏秒线、成交合成 K 线）照旧一段一块。
+  - **查询的历史边界**（`QueryEngine._plan_history_range`）跳过非默认身份，`available_from_ms` 用不上：往左翻到 2016 年之前会一直显示「待补」。
+    Alpaca 这边对 2016 年之前的范围不发请求。
+    已修：跳过的原因是学到的历史边界按不带身份的键读，而补数据按带身份的键写，规划股票序列会用上同一交易所同一代码默认序列学到的边界。
+    现在查询、补数据和策略解析用同一个键（`HistorySeriesKey.for_kline`：默认身份的键不变，其他身份算进 `params_hash`），查询对所有身份都做规划，
+    Alpaca 往左翻到 2016 年之前显示「已到头」。
+- **和 CCXT 的 `alpaca` 重名。** CCXT 自带一个 `alpaca` 交易所（Alpaca 的加密货币行情）。内置插件先注册，按注册表规则优先，
+  CCXT 的这个交易所就不再出现（CCXT 交易所从 105 个变成 104 个）。之前用它存的加密货币 K 线留在本地，但不会再更新。
+
 ## 8. 凭据
 
 - 把 `readonly_accounts/credentials.py` 的 Keychain 存储泛化成**宿主凭据库**，按 provider 和字段分记录；
@@ -333,7 +753,7 @@ Binance 品种键规范化和 `i18n/t.ts` 的显示名属于命名，不是功�
 | --- | --- | --- | --- | --- | --- |
 | 金、银、铂、钯、铜、原油、天然气、美股/港股/韩股（合约价格） | Binance TradFi 永续 | 否 | WS | REST + 月度归档 | 现有 Binance 插件，D0 |
 | 同上（链上） | Hyperliquid HIP-3 | 否 | 是 | 是 | 现有 CCXT，D0b |
-| 美股/ETF（交易所行情） | [Alpaca Basic](https://docs.alpaca.markets/docs/about-market-data-api)：IEX 实时、200 次/分、WS 约 30 个标的（较旧文档的数字） | 免费注册 | 分钟 K 线（IEX） | 2016 年起 SIP，不能查最近 15 分钟 | 可信包，D7 |
+| 美股/ETF（交易所行情） | [Alpaca Basic](https://docs.alpaca.markets/docs/about-market-data-api)：IEX 实时、200 次/分、WS 30 个标的 | 免费注册 | 分钟 K 线（IEX） | 2016 年起 SIP，不能查最近 15 分钟 | 内置，D7 |
 | 美股/外汇/商品 | Twelve Data Basic：8 次/分，800 credit/天，WS 最多 8 个标的 | 免费 | 仅价格 tick | 是 | 已接入 |
 | 美股/港股（有券商账户） | [长桥 OpenAPI](https://open.longbridge.com/zh-CN/docs/quote/pull/history-candlestick)：账户默认 LV1，有 K 线推送 | 账户 | 是 | 有月度标的配额 | 可信包或社区 |
 | 国内期货（au、ag、sc 等） | [天勤 TqSdk](https://doc.shinnytech.com/tqsdk/latest/usage/index.html)，快期账户 | 免费账户 | 是 | 免费版有限（具体额度未核实） | 可信包，D8 |
@@ -376,8 +796,8 @@ Binance 品种键规范化和 `i18n/t.ts` 的显示名属于命名，不是功�
 | D3 | 1.1 | §5 的名字判断全部改成能力（D3a 逐笔成交归档；D3b 回放训练；D3c 策略；D3d 高级行情） | 对 Binance/OKX 行为不变；无该能力的来源明确提示不支持 |
 | D4 | 1.1 | 宿主凭据库 + 设置页「数据源」；Twelve Data key 迁到界面 | 不设环境变量即可使用 Twelve Data；macOS 和 Windows 都能用 |
 | D5 | 1.1 | 模拟账户：现金股票、期货每手保证金、休市不成交和开盘跳空（D5a 休市和跳空；D5b 账户模型来自品种；D5c 现金股票；D5d 期货每手保证金） | 美股和期货品种在练习账户里能开平仓，财务结果有测试 |
-| D6 | 1.2 | 契约 v2 + 宿主侧适配；本地 provider（与 #169 合并）；网关凭据注入；CCXT 连接器拆边界并做版本检查 | mock provider v2 产出非加密身份序列，进入策略和回放；v1 manifest 仍可用 |
-| D7 | 1.2 | Alpaca provider：IEX 实时分钟 K 线，收盘后用 SIP 历史修正为 final | 美股盘中实时 K 线；修正后序列与 REST 历史一致 |
+| D6 | 1.2 | 契约 v2 + 宿主侧适配；本地 provider（与 #169 合并）；网关凭据注入；CCXT 连接器拆边界并做版本检查（拆成 D6a–D6e，见 §7.5） | mock provider v2 产出非加密身份序列，进入策略和回放；v1 manifest 仍可用 |
+| D7 | 1.2 | Alpaca provider（内置）：SIP 历史；IEX 实时分钟 K 线，满 15 分钟后用 SIP 历史修正为 final（拆成 D7a1、D7a2、D7a3、D7b1、D7b2、D7c，D7c 并进 D7b1，见 §7.6） | 美股盘中实时 K 线；修正后序列与 REST 历史一致 |
 | D8 | 1.2 之后 | 天勤 provider；单月合约与连续合约（换月规则） | 国内期货 au/sc 主连可用于策略和回放 |
 
 ## 12. 风险

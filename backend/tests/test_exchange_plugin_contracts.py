@@ -17,7 +17,11 @@ from tests.fixtures.exchanges.contract_cases import builtin_exchange_contract_ca
 def test_builtin_exchange_plugins_satisfy_runtime_contracts() -> None:
     bootstrap_default_adapters()
     registry = get_exchange_registry()
-    config = IngestionConfig(twelve_data_api_key="contract-test-key")
+    config = IngestionConfig(
+        twelve_data_api_key="contract-test-key",
+        alpaca_api_key_id="contract-test-key-id",
+        alpaca_api_secret_key="contract-test-secret",
+    )
 
     for plugin_id, plugin_cases in builtin_exchange_contract_cases().items():
         report = validate_exchange_plugin_contract(

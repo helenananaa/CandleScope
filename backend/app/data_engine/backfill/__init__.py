@@ -72,6 +72,7 @@ from ..kline_quality import (
     source_is_trusted_final,
 )
 from ..series_identity import identity_from_metadata
+from ..history.calendar import AlwaysOpenCalendar
 from ..interval_resolution import IntervalPurpose, IntervalResolutionError, IntervalResolutionErrorCode
 
 from .config import BackfillConfig
@@ -832,8 +833,21 @@ class BackfillEngine:
                 exchange=exchange,
                 market_type=market_type,
                 metadata={"repair_mode": "authoritative_refresh"},
+                calendar=self._market_schedule(exchange, market_type, symbol, spec.canonical),
             ))
         return gaps
+
+    def _market_schedule(self, exchange: str, market_type: str, symbol: str, interval: str):
+        """The series' calendar if it has closures, so refresh pages follow its opens."""
+        try:
+            calendar = self.detector.calendar_for(
+                exchange=exchange, market_type=market_type, symbol=symbol, interval=interval,
+            )
+        except Exception:
+            logger.warning("Calendar lookup failed for %s:%s:%s@%s", exchange, market_type,
+                           symbol, interval, exc_info=True)
+            return None
+        return None if calendar is None or isinstance(calendar, AlwaysOpenCalendar) else calendar
 
     # ── Public: Detect-only (dry run) ────────────────────────
 

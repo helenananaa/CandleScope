@@ -458,6 +458,44 @@ def test_symlinked_rollback_audit_history_blocks_only_rollback(
     assert list(outside.iterdir()) == []
 
 
+def test_symlinked_compensation_history_blocks_uninstall_before_any_change(
+    tmp_path: Path,
+) -> None:
+    # Uninstall runs an activation/grant transaction (D6b revokes secrets.use),
+    # so a failure would write a compensation receipt; check it before starting.
+    fixture = build_hello_platform_bundle(tmp_path / "bundle")
+    installer = PlatformPluginInstaller(root=tmp_path / "managed")
+    installed = installer.install(
+        fixture.bundle.path,
+        expected_sha256=fixture.bundle.sha256,
+        enabled=True,
+    )
+    compensations = installer.history_directory / installed.plugin_id / "compensations"
+    assert not compensations.exists()
+    outside = tmp_path / "outside-compensations"
+    outside.mkdir()
+    _link_history_directory(compensations, outside)
+    registry_before = installer.registry_path.read_bytes()
+    grants_before = installer.grant_store.path.read_bytes()
+
+    with pytest.raises(
+        PlatformInstallerError,
+        match=re.escape(
+            "plugin history directory must not be a symbolic link: "
+            f"history/{installed.plugin_id}/compensations"
+        ),
+    ):
+        installer.uninstall(installed.plugin_id)
+    assert installer.registry_path.read_bytes() == registry_before
+    assert installer.grant_store.path.read_bytes() == grants_before
+    assert not installer.state_transaction_path.exists()
+    assert list(outside.iterdir()) == []
+
+    compensations.unlink()
+    removed = installer.uninstall(installed.plugin_id)
+    assert removed.state is None
+
+
 def test_history_guard_refuses_a_junction_that_is_symlink_misses(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

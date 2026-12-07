@@ -56,6 +56,9 @@ def describe():
         "prefix_reply": REPLY_CONTRACT,
         "external_execution_times": getattr(pine_compat, "EXTERNAL_CLOCK_SCHEMA_VERSION", 0) == 1,
         "external_incremental": callable(getattr(pine_compat.Program, "external_session", None)),
+        # Session windows end the bars a trading session cuts short (ADR-DATA-002 §7.6).
+        **({"bar_boundaries": "host-bar-boundaries/1"}
+           if getattr(pine_compat, "BAR_BOUNDARY_SCHEMA", None) == "host-bar-boundaries/1" else {}),
     }
 
 
@@ -74,6 +77,10 @@ def request_environment(request):
             for item in request.get("contexts", [])
         },
     )
+    if request.get("bar_boundaries"):
+        if getattr(pine_compat, "BAR_BOUNDARY_SCHEMA", None) != "host-bar-boundaries/1":
+            raise ValueError("EXTERNAL_UNSUPPORTED: host-bar-boundaries/1 is required")
+        supplied["$boundaries"] = request["bar_boundaries"]
     tick = request.get("host_settings", {}).get("price_tick")
     if tick is not None:
         grid = chart_metadata({"priceTickSize": tick})

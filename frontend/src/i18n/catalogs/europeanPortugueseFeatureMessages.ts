@@ -1107,6 +1107,7 @@ export const nativeEuropeanPortuguese: Record<keyof typeof nativeEnglish, string
   "plugin.trust.scriptRuntimeExecution": "O instalador cria um ambiente Python separado e executa a sonda de verificação do pacote. Após reiniciar, o código dos scripts é executado com o seu utilizador actual, sem sandbox do sistema operativo. Os ficheiros, o acesso à rede e os subprocessos não são restringidos pelo resumo de permissões dos plugins da plataforma.",
   "pine.host.alerts": "Enviar alertas Pine confirmados para o centro de notificações",
   "pine.host.alertHint": "Requer uma subscrição activa do gráfico. O histórico e as pré-visualizações nunca notificam. Gira os canais e o estado de pausa da regra Pine criada em Alertas.",
+  "pine.host.alertsUnavailable": "Indisponível neste gráfico: não tem subscrição de indicadores em tempo real, por isso os alertas Pine não podem ser activados.",
   "pine.host.recovered": "Estado Pine restaurado a partir das actualizações registadas. Os ticks perdidos durante a desconexão não podem ser recuperados.",
   "pine.host.resetNotice": "O estado Pine foi reiniciado porque as suas entradas ou o histórico mudaram; o estado anterior dentro da barra foi apagado.",
   "pine.host.runtimeResetNotice": "O runtime Pine reiniciou a partir do histórico confirmado. O estado anterior dentro da barra foi apagado.",

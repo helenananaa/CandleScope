@@ -157,6 +157,7 @@ class StandardOHLCVMerge:
             bar_input.extra.get("source_ref")
             or bar_input.extra.get("gate_close_source")
             or bar_input.extra.get("bybit_close_confirmed") is True
+            or bar_input.extra.get("authoritative_close") is True
         ):
             # A confirmed native snapshot supplies its complete final extrema
             # and quantities, including any correction to a forming snapshot.

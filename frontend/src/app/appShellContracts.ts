@@ -99,6 +99,7 @@ export interface AppShellViewModelContext {
   indicatorActions: IndicatorShellRuntime["actions"];
   indicatorComputing: boolean;
   indicatorRealtimeMode: IndicatorRuntime["status"]["realtimeMode"];
+  indicatorRealtimeSupported: boolean;
   watchlistView: WatchlistRuntime["view"];
   watchlistActions: WatchlistRuntime["actions"];
   orderBookView: OrderBookRuntime["view"];

@@ -190,6 +190,11 @@ def latest_closed_expected_open_ms(
     Session calendars may anchor bars at offsets such as 09:30.  Applying a
     UTC-aligned closed edge first can therefore include a forming session bar
     or delay a newly closed one by almost a full interval.
+
+    A calendar for a delayed source may define ``available_at_ms(open_ms,
+    interval)``: when its closed bar can first be read (ADR-DATA-002 D7, the
+    free Alpaca plan cannot read the latest 15 minutes). Every right edge then
+    stops there, so the readable-later tail is neither fetched nor repaired.
     """
     width_ms = parse_interval_ms(interval)
     if width_ms is None or width_ms <= 0:
@@ -203,9 +208,14 @@ def latest_closed_expected_open_ms(
     # wall-clock value first.  Resolve the initial candidate through the range
     # contract, then use strict stepping only between canonical opens.
     candidate = _last_expected_open_through_ms(calendar, edge_ms, interval)
+    available_at = getattr(calendar, "available_at_ms", None)
     while candidate is not None:
-        bucket_end_ms = expected_bucket_end_ms(calendar, candidate, interval)
-        if bucket_end_ms <= int(now_ms):
+        ready_ms = (
+            int(available_at(candidate, interval))
+            if callable(available_at)
+            else expected_bucket_end_ms(calendar, candidate, interval)
+        )
+        if ready_ms <= int(now_ms):
             return candidate
         candidate = calendar.previous_expected_open(candidate, interval)
     return None

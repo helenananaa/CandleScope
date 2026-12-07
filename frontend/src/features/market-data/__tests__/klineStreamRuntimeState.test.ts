@@ -18,6 +18,8 @@ import {
   reduceKlineStreamControlMessage,
   retainTrackedKlineStreamRejections,
   WS_KLINE_FRESHNESS_MS,
+  WS_MINUTE_CADENCE_KLINE_FRESHNESS_MS,
+  klineFreshnessMsFor,
   useKlineStreamRuntime,
   type UseKlineStreamRuntimeOptions,
   type KlineWebSocketStatus,
@@ -93,6 +95,22 @@ test("ACK state treats fixed-duration aliases as the same interval", () => {
   assert.equal(getKlineStreamIntervalStatus(state, "60m"), "loading");
   const observed = acknowledgeKlineStreamInterval(state, "60m", 10_000);
   assert.equal(getKlineStreamIntervalStatus(observed, "1h", 10_001), "live");
+});
+
+test("a minute-cadence feed stays live between its minute bars", () => {
+  assert.equal(klineFreshnessMsFor(new Set(["ws.kline.minute_cadence"])), WS_MINUTE_CADENCE_KLINE_FRESHNESS_MS);
+  assert.equal(klineFreshnessMsFor(new Set(["ws.iex_minute_bars"])), WS_KLINE_FRESHNESS_MS);
+  let state = reduceKlineStreamControlMessage(createKlineStreamAcknowledgementState(), {
+    type: "subscribed", intervals: ["5m"], active_intervals: ["5m"],
+  });
+  state = acknowledgeKlineStreamInterval(state, "5m", 10_000);
+  // Alpaca sends a bar about once a minute: 70 seconds later it is still live.
+  const later = 10_000 + 70_000;
+  assert.equal(getKlineStreamIntervalStatus(state, "5m", later), "loading");
+  assert.equal(getKlineStreamIntervalStatus(state, "5m", later, false, WS_MINUTE_CADENCE_KLINE_FRESHNESS_MS), "live");
+  assert.equal(getKlineStreamIntervalStatus(
+    state, "5m", 10_000 + WS_MINUTE_CADENCE_KLINE_FRESHNESS_MS, false, WS_MINUTE_CADENCE_KLINE_FRESHNESS_MS,
+  ), "loading");
 });
 
 test("local ACK and repeated ACK cannot make silent upstream data live", () => {
@@ -300,6 +318,115 @@ test("resume follows the stream for a 90-day-old window and recovers normally af
     await visibility(true);
     assert.deepEqual(reads, [[previous.time, current.time]]);
     assert.equal(status, "live");
+  } finally {
+    await act(async () => { root.unmount(); });
+  }
+});
+
+for (const [label, freshness, expected] of [
+  ["a minute-cadence feed", WS_MINUTE_CADENCE_KLINE_FRESHNESS_MS, "live"],
+  ["a default feed", undefined, "loading"],
+] as const) {
+  test(`the heartbeat keeps ${label} ${expected} 70 seconds after its last bar`, async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: 1_800_000_000_000 });
+    const { root } = streamRoot(t);
+    const noop = () => {};
+    let stream: KlineStreamOptions | undefined;
+    let status: KlineWebSocketStatus = "idle";
+    let polls = 0;
+    const socket = partialMock<KlineStreamController>({ close: noop, updateIntervals: noop, sendPing: () => true });
+    const bar: KlineBar = { time: epochSeconds(1_800_000_000), open: 1, high: 1, low: 1, close: 1, volume: 1, is_closed: false };
+    const feed = partialMock<SeriesDataFeed>({
+      subscribeBars: (_series, options) => { stream = options; return socket; },
+      getLatest: async () => { polls += 1; throw new Error("not polled in this test"); },
+      pendingRepairCount: () => 0,
+      pollPendingRepairs: async () => 0,
+      seriesKey: () => asSeriesKey("test"),
+      fenceDisconnectedRequests: () => 0,
+      isCurrent: () => true,
+      recordRealtimeRows: noop,
+    });
+    const options = partialMock<UseKlineStreamRuntimeOptions>({
+      enabled: true, historyReady: true, webSocketEnabled: true, exchange: "alpaca", marketType: "stock", symbol: "AAPL",
+      intervalRef: { current: "5m" }, trackedIntervals: ["5m"], nativeIntervalValues: ["5m"],
+      setWsStatus: (next) => { status = typeof next === "function" ? next(status) : next; },
+      seriesDataFeed: feed, getCacheRows: () => [], isRightTruncated: () => false,
+      updateLastPrice: noop, updateRealtimePrice: noop, commitPatchedChartData: noop, patchCacheTick: noop,
+      ...(freshness === undefined ? {} : { klineFreshnessMs: freshness }),
+    });
+    function Host() { useKlineStreamRuntime(options); return null; }
+    try {
+      await act(async () => { root.render(createElement(Host)); });
+      await act(async () => { stream!.onOpen?.(socket); });
+      await act(async () => {
+        stream!.onControlMessage?.({ type: "subscribed", intervals: ["5m"], active_intervals: ["5m"] }, socket);
+        stream!.onKline?.({
+          interval: "5m", tick: bar,
+          message: { type: "kline", interval: "5m", data: bar, event_type: "bar.updated" },
+        }, socket);
+      });
+      assert.equal(status, "live");
+      await act(async () => { t.mock.timers.tick(70_000); });
+      assert.equal(status, expected);
+      if (expected === "live") assert.equal(polls, 0);
+    } finally {
+      await act(async () => { root.unmount(); });
+    }
+  });
+}
+
+test("a chart joining a current shared stream stays live through the fallback timer", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: 1_800_000_000_000 });
+  const { root } = streamRoot(t);
+  const noop = () => {};
+  let stream: KlineStreamOptions | undefined;
+  let status: KlineWebSocketStatus = "idle";
+  let shared = true;
+  let polls = 0;
+  const socket = partialMock<KlineStreamController>({ close: noop, updateIntervals: noop, sendPing: () => true });
+  const bar: KlineBar = { time: epochSeconds(1_800_000_000), open: 1, high: 1, low: 1, close: 1, volume: 1, is_closed: false };
+  const feed = partialMock<SeriesDataFeed>({
+    subscribeBars: (_series, options) => { stream = options; return socket; },
+    getLatest: async () => {
+      polls += 1;
+      return partialMock<AppliedKlineResult>({ data: [bar], rows: [bar], stale: false, active: true });
+    },
+    pendingRepairCount: () => 0,
+    pollPendingRepairs: async () => 0,
+    seriesKey: () => asSeriesKey("test"),
+    fenceDisconnectedRequests: () => 0,
+    isCurrent: () => true,
+    recordRealtimeRows: noop,
+  });
+  // The owner's last IEX bar was 30 seconds ago: the shared stream is current, this chart saw nothing.
+  const options = partialMock<UseKlineStreamRuntimeOptions>({
+    enabled: true, historyReady: true, webSocketEnabled: true, exchange: "alpaca", marketType: "stock", symbol: "AAPL",
+    intervalRef: { current: "5m" }, trackedIntervals: ["5m"], nativeIntervalValues: ["5m"],
+    setWsStatus: (next) => { status = typeof next === "function" ? next(status) : next; },
+    seriesDataFeed: feed, getCacheRows: () => [], isRightTruncated: () => false,
+    updateLastPrice: noop, updateRealtimePrice: noop, commitPatchedChartData: noop, patchCacheTick: noop,
+    hasCurrentSharedStream: () => shared, klineFreshnessMs: WS_MINUTE_CADENCE_KLINE_FRESHNESS_MS,
+  });
+  function Host() { useKlineStreamRuntime(options); return null; }
+  try {
+    await act(async () => { root.render(createElement(Host)); });
+    await act(async () => { stream!.onOpen?.(socket); });
+    await act(async () => {
+      stream!.onControlMessage?.({ type: "subscribed", intervals: ["5m"], active_intervals: ["5m"] }, socket);
+    });
+    assert.equal(status, "live");
+    // One second at a time, so timers started on the way fire too.
+    const advance = async (seconds: number) => {
+      for (let second = 0; second < seconds; second += 1) await act(async () => { t.mock.timers.tick(1_000); });
+    };
+    await advance(10);
+    assert.equal(status, "live");
+    assert.equal(polls, 0, "no polling fallback while the shared stream is current");
+    // Once the shared stream lapses, the heartbeat falls back to polling and loading.
+    shared = false;
+    await advance(25);
+    assert.equal(status, "loading");
+    assert.ok(polls > 0);
   } finally {
     await act(async () => { root.unmount(); });
   }

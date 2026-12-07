@@ -3,7 +3,6 @@ from copy import deepcopy
 from decimal import Decimal
 import time
 
-from app.data_engine.interval_policy import parse_interval_spec
 from app.market_dataset.snapshot import MarketEvent
 from app.market_dataset.trades import assert_trade_stream
 from .errors import BacktestError
@@ -44,7 +43,8 @@ def open_stream(plugin,wire,cancelled,deadline,*,resume=None,_resume_owned=False
             or wire["identity"].get("external_stream_contract")!=STREAM_CONTRACT):
         raise BacktestError("EXTERNAL_UNSUPPORTED","physical Pine ticks require the negotiated print stream")
     names={"source","parameters","libraries","context","contexts","host_settings","risk_contract",
-           "closing_ticks","order_metadata_contract","currency_rates","request_update_contract","event_request_contract"}
+           "closing_ticks","order_metadata_contract","currency_rates","request_update_contract","event_request_contract",
+           "bar_boundaries"}
     opening={key:deepcopy(value) for key,value in wire.items() if key in names}
     if opening.get("contexts") and not wire.get("request_update_contract"):
         raise BacktestError("EXTERNAL_UNSUPPORTED","physical tick requests require observed append-only feeds")
@@ -261,16 +261,16 @@ def run_clock(stream,kernel,orders,wire,*,state=None,target=None,discovery_only=
               compact_groups=True,_capture_owned=False,_consume_state=False,_chain_commits=True,_event_source=None):
     clock=PrintTickClock(stream,kernel,orders,wire,state=state,_compact_groups=compact_groups,
         _owned_state=_consume_state,_chain_commits=_chain_commits)
-    interval=parse_interval_spec(wire["interval"])
+    from .pine_workbench import chart_close_ms
     events=physical_events(wire) if _event_source is None else _event_source()
     kernel.source_kind=assert_trade_stream(tuple(event for event in events if event.role=="TRADES"))
     target=len(wire["bars"]) if target is None else target
-    end=interval.next_ms(wire["bars"][target-1]["time"]*1000)
+    end=chart_close_ms(wire,target-1)+1
     from .workbench_sensitivity import check_control
     for event in events[clock.event_cursor:]:
         if event.event_time_ms>=end: break
         check_control(stream.cancelled,stream.deadline)
-        while interval.next_ms(wire["bars"][clock.cursor]["time"]*1000)<=event.event_time_ms:
+        while chart_close_ms(wire,clock.cursor)<event.event_time_ms:
             clock.close_bar()
         kernel._last_event=event
         if event.role in AUXILIARY:

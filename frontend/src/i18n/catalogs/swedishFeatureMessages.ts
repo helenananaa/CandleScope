@@ -1107,6 +1107,7 @@ export const nativeSwedish: Record<keyof typeof nativeEnglish, string> = {
   "plugin.trust.scriptRuntimeExecution": "Installationsprogrammet skapar en separat Python-miljö och kör paketets verifieringskontroll. Efter omstart körs skriptkoden som din aktuella användare utan sandlåda i operativsystemet. Filer, nätverksåtkomst och underprocesser begränsas inte av plattformens sammanfattning av tilläggsbehörigheter.",
   "pine.host.alerts": "Skicka bekräftade Pine-larm till aviseringscentret",
   "pine.host.alertHint": "Kräver en aktiv diagramprenumeration. Historik och förhandsvisningar ger aldrig aviseringar. Hantera den skapade Pine-regelns kanaler och pausläge under Larm.",
+  "pine.host.alertsUnavailable": "Inte tillgängligt i det här diagrammet: det saknar en live-prenumeration på indikatorer, så Pine-larm kan inte aktiveras.",
   "pine.host.recovered": "Pines tillstånd återställt från registrerade uppdateringar. Tick som missades under frånkopplingen kan inte återställas.",
   "pine.host.resetNotice": "Pines tillstånd startades om eftersom dess indata eller historik ändrades; tidigare tillstånd inom stapeln rensades.",
   "pine.host.runtimeResetNotice": "Pine-körmiljön startades om från bekräftad historik. Tidigare tillstånd inom stapeln rensades.",

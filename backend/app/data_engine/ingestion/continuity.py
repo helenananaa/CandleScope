@@ -153,7 +153,12 @@ class ContinuityLayer:
 
         # ── Gap detection (only for ordered stream types) ──
         continuity_key = event.continuity_key
-        if continuity_key is not None and self._last_continuity_key is not None:
+        # A sampled feed (one venue's share of a market, such as Alpaca's
+        # IEX bars) has no bar for a bucket without trades on that venue and
+        # never closes its bars, so a missing bucket is not missing data.
+        # The provider replaces such bars itself (ADR-DATA-002 §7.6).
+        sampled = st == StreamType.KLINE and event.data.get("gap_evidence") is False
+        if continuity_key is not None and self._last_continuity_key is not None and not sampled:
             expected_next = self._compute_expected_next(st)
             if expected_next is not None and continuity_key > expected_next:
                 gap_count = self._estimate_gap_count(st, expected_next, continuity_key)

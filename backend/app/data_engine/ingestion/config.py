@@ -213,6 +213,34 @@ class IngestionConfig:
     fetch_twelve_data_credits_per_minute: int = field(
         default_factory=lambda: _env_int("INGESTION_TWELVE_DATA_CREDITS_PER_MINUTE", 8),
     )
+    # Alpaca (ADR-DATA-002 §7.6): a key pair sent as request headers. A key
+    # saved in Settings → Data sources takes precedence.
+    alpaca_api_key_id: str = field(
+        default_factory=lambda: _env_str("INGESTION_ALPACA_API_KEY_ID", ""),
+        repr=False,
+    )
+    alpaca_api_secret_key: str = field(
+        default_factory=lambda: _env_str("INGESTION_ALPACA_API_SECRET_KEY", ""),
+        repr=False,
+    )
+    alpaca_data_http_base_urls: list[str] = field(default_factory=lambda: _env_str_list(
+        "INGESTION_ALPACA_DATA_HTTP_BASE_URLS",
+        ["https://data.alpaca.markets"],
+    ))
+    # Empty: chosen by the key (paper keys start with PK).
+    alpaca_trading_http_base_url: str = field(
+        default_factory=lambda: _env_str("INGESTION_ALPACA_TRADING_HTTP_BASE_URL", ""),
+    )
+    # Live IEX minute bars (D7b). The test feed (``…/v2/test``, symbol
+    # FAKEPACA) streams at any hour.
+    alpaca_ws_enabled: bool = field(
+        default_factory=lambda: _env_bool("INGESTION_ALPACA_WS_ENABLED", True),
+    )
+    alpaca_data_ws_url: str = field(
+        default_factory=lambda: _env_str(
+            "INGESTION_ALPACA_DATA_WS_URL", "wss://stream.data.alpaca.markets/v2/iex",
+        ),
+    )
     # Premium Index history is split into independent fixed 1m ranges. Keep a
     # dedicated, bounded gate so those pages can overlap without widening all
     # futures REST traffic.
@@ -384,8 +412,9 @@ class IngestionConfig:
         snapshot["http_proxy"] = redact_proxy_url(snapshot.get("http_proxy")) or None
         for route in snapshot.get("proxy_routes", []):
             route["url"] = redact_proxy_url(route["url"])
-        if snapshot.get("twelve_data_api_key"):
-            snapshot["twelve_data_api_key"] = "***"
+        for secret in ("twelve_data_api_key", "alpaca_api_key_id", "alpaca_api_secret_key"):
+            if snapshot.get(secret):
+                snapshot[secret] = "***"
         return snapshot
 
     def get_http_urls(self, market_type: str = "spot") -> list[str]:

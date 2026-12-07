@@ -2115,9 +2115,19 @@ class AccountHistoryArchiveManager:
                 virtual_time_ms=virtual_time_ms,
             )
         except (OSError, TypeError, ValueError, sqlite3.Error) as exc:
-            await self._quarantine(
-                str(row["archive_id"]), f"PREPARE_{type(exc).__name__}"
-            )
+            if not await self._quarantine(
+                str(row["archive_id"]),
+                f"PREPARE_{type(exc).__name__}",
+                generation=int(row["generation"]),
+            ):
+                # GC claimed the planned archive (or another writer changed it)
+                # after it was read: the ref is stale, not the object broken.
+                raise TrainingRunError(
+                    "ACCOUNT_HISTORY_REF_STALE",
+                    "planned account-history ref is absent or changed",
+                    status_code=409,
+                    details={"fallback_applied": False},
+                ) from exc
             raise TrainingRunError(
                 "ACCOUNT_HISTORY_ARCHIVE_DEGRADED",
                 "account-history object failed immutable verification",
@@ -2162,54 +2172,74 @@ class AccountHistoryArchiveManager:
             )
         # The stored end is the final bucket's open, but playback includes its close.
         terminal_ms = _final_bucket_close_ms(bound_range_end_ms, base_interval)
-        selected = await self._select_archive(
-            exchange=exchange,
-            market_type=market_type,
-            symbol=symbol,
-            settlement_asset=settlement_asset,
-            source_kind=source_kind,
-            range_start_ms=bound_range_start_ms,
-            range_end_ms=terminal_ms,
-            rule_range_end_ms=terminal_ms,
-            require_funding=require_funding,
-        )
-        if selected is None:
-            raise TrainingRunError(
-                "ACCOUNT_HISTORY_COVERAGE_UNAVAILABLE",
-                "exact account track has no complete immutable archive",
-                status_code=409,
-                details={
-                    "exchange": exchange,
-                    "market_type": market_type,
-                    "symbol": symbol,
-                    "fallback_applied": False,
-                },
+        # An archive GC claims between selection and verification is gone, not
+        # broken: skip it and select again. Each pass excludes one more archive.
+        excluded: frozenset[str] = frozenset()
+        failures: list[Exception] = []
+        while True:
+            selected = await self._select_archive(
+                exchange=exchange,
+                market_type=market_type,
+                symbol=symbol,
+                settlement_asset=settlement_asset,
+                source_kind=source_kind,
+                range_start_ms=bound_range_start_ms,
+                range_end_ms=terminal_ms,
+                rule_range_end_ms=terminal_ms,
+                require_funding=require_funding,
+                excluded_archive_ids=excluded,
+                failures=failures,
             )
-        row, path = selected
-        try:
-            descriptor = await asyncio.to_thread(
-                verify_account_history_archive,
-                path,
-                trusted_origin=str(row["trusted_origin"]),
-            )
-            projection = await asyncio.to_thread(
-                _initial_projection,
-                path,
-                archive_generation=int(row["generation"]),
-                actual_time_ms=actual_time_ms,
-                virtual_time_ms=virtual_time_ms,
-            )
-        except Exception as exc:
-            await self._quarantine(
-                str(row["archive_id"]), f"TRACK_PREPARE_{type(exc).__name__}"
-            )
-            raise TrainingRunError(
-                "ACCOUNT_HISTORY_ARCHIVE_DEGRADED",
-                "added-track account archive failed immutable verification",
-                status_code=409,
-                details={"reason": str(exc)[:300], "fallback_applied": False},
-            ) from exc
-        return PreparedAccountHistoryBinding(descriptor, projection)
+            if selected is None and failures:
+                # An earlier pass quarantined a broken archive before GC took
+                # the one it returned; report the corruption, not missing data.
+                raise TrainingRunError(
+                    "ACCOUNT_HISTORY_ARCHIVE_DEGRADED",
+                    "account-history object failed immutable verification",
+                    status_code=409,
+                    details={"fallback_applied": False},
+                ) from failures[-1]
+            if selected is None:
+                raise TrainingRunError(
+                    "ACCOUNT_HISTORY_COVERAGE_UNAVAILABLE",
+                    "exact account track has no complete immutable archive",
+                    status_code=409,
+                    details={
+                        "exchange": exchange,
+                        "market_type": market_type,
+                        "symbol": symbol,
+                        "fallback_applied": False,
+                    },
+                )
+            row, path = selected
+            try:
+                descriptor = await asyncio.to_thread(
+                    verify_account_history_archive,
+                    path,
+                    trusted_origin=str(row["trusted_origin"]),
+                )
+                projection = await asyncio.to_thread(
+                    _initial_projection,
+                    path,
+                    archive_generation=int(row["generation"]),
+                    actual_time_ms=actual_time_ms,
+                    virtual_time_ms=virtual_time_ms,
+                )
+            except Exception as exc:
+                if not await self._quarantine(
+                    str(row["archive_id"]),
+                    f"TRACK_PREPARE_{type(exc).__name__}",
+                    generation=int(row["generation"]),
+                ):
+                    excluded = excluded | {str(row["archive_id"])}
+                    continue
+                raise TrainingRunError(
+                    "ACCOUNT_HISTORY_ARCHIVE_DEGRADED",
+                    "added-track account archive failed immutable verification",
+                    status_code=409,
+                    details={"reason": str(exc)[:300], "fallback_applied": False},
+                ) from exc
+            return PreparedAccountHistoryBinding(descriptor, projection)
 
     async def guard_run(
         self,
@@ -2264,8 +2294,13 @@ class AccountHistoryArchiveManager:
             try:
                 await asyncio.to_thread(self._owned_file, row, True)
             except Exception as exc:
+                # Pinned objects are not GC candidates, but the row may still
+                # change after the read (rehydrate, or a GC claim once the run's
+                # pins are deleted); leave such a row to its writer.
                 await self._quarantine(
-                    str(row["archive_id"]), f"GUARD_{type(exc).__name__}"
+                    str(row["archive_id"]),
+                    f"GUARD_{type(exc).__name__}",
+                    generation=int(row["generation"]),
                 )
                 await self._degrade_run(
                     run_id, track_id, "ACCOUNT_HISTORY_OBJECT_UNAVAILABLE"
@@ -2597,7 +2632,16 @@ class AccountHistoryArchiveManager:
         rule_range_end_ms: int,
         require_funding: bool,
         coverage_padding_ms: int = 0,
+        excluded_archive_ids: frozenset[str] = frozenset(),
+        failures: list[Exception] | None = None,
     ) -> tuple[sqlite3.Row, Path] | None:
+        """Return the first READY archive whose owned object verifies.
+
+        Archives found broken are quarantined. ``failures``, when given,
+        collects their errors for a caller that selects again, since a later
+        archive returned here hides them.
+        """
+
         rows = await self.store.run_extension_read(
             lambda connection: connection.execute(
                 """
@@ -2621,6 +2665,8 @@ class AccountHistoryArchiveManager:
         )
         failed = None
         for row in rows:
+            if str(row["archive_id"]) in excluded_archive_ids:
+                continue
             try:
                 path = await asyncio.to_thread(self._owned_file, row, True)
                 if await asyncio.to_thread(
@@ -2629,8 +2675,18 @@ class AccountHistoryArchiveManager:
                 ):
                     return row, path
             except (OSError, TypeError, ValueError, sqlite3.Error) as exc:
-                failed = exc
-                await self._quarantine(str(row["archive_id"]), "PLAN_OBJECT_VERIFICATION_FAILED")
+                # GC may claim the row and move its object after the SELECT, which
+                # bumps its generation. Only the generation that was read can be
+                # broken; a row that moved on is gone for this plan, and its GC
+                # token must survive.
+                if await self._quarantine(
+                    str(row["archive_id"]),
+                    "PLAN_OBJECT_VERIFICATION_FAILED",
+                    generation=int(row["generation"]),
+                ):
+                    failed = exc
+                    if failures is not None:
+                        failures.append(exc)
         if failed is not None:
             raise TrainingRunError(
                 "ACCOUNT_HISTORY_ARCHIVE_DEGRADED",
@@ -3165,29 +3221,48 @@ class AccountHistoryArchiveManager:
 
     async def _quarantine(
         self, archive_id: str, reason: str, *, generation: int | None = None
-    ) -> None:
-        """Quarantine an archive, or only a READY one at ``generation`` if given."""
+    ) -> bool:
+        """Quarantine an archive, or only a READY one at ``generation`` if given.
+
+        Returns whether the archive is now quarantined. With ``generation``, a
+        row another verification already quarantined at that generation counts
+        (the first reason is kept). False means the row moved on after the
+        caller read it: GC claims and restores, and rehydrate, all bump the
+        generation, so its state must be left alone.
+        """
 
         now_ms = self.store._validated_now_ms()
-        generation_filter = (
-            "" if generation is None else "AND generation = ? AND health = 'READY'"
-        )
-        await self.store.run_extension_write(
-            lambda connection: connection.execute(
-                f"""
+
+        def write(connection: sqlite3.Connection) -> bool:
+            if generation is None:
+                return connection.execute(
+                    """
+                    UPDATE replay_account_history_archive
+                    SET health = 'QUARANTINED', quarantine_reason = ?,
+                        updated_at_ms = ?
+                    WHERE archive_id = ?
+                    """,
+                    (reason[:256], now_ms, archive_id),
+                ).rowcount == 1
+            if connection.execute(
+                """
                 UPDATE replay_account_history_archive
                 SET health = 'QUARANTINED', quarantine_reason = ?,
                     updated_at_ms = ?
-                WHERE archive_id = ? {generation_filter}
+                WHERE archive_id = ? AND generation = ? AND health = 'READY'
                 """,
-                (
-                    reason[:256],
-                    now_ms,
-                    archive_id,
-                    *(() if generation is None else (generation,)),
-                ),
-            )
-        )
+                (reason[:256], now_ms, archive_id, generation),
+            ).rowcount == 1:
+                return True
+            return connection.execute(
+                """
+                SELECT 1 FROM replay_account_history_archive
+                WHERE archive_id = ? AND generation = ? AND health = 'QUARANTINED'
+                """,
+                (archive_id, generation),
+            ).fetchone() is not None
+
+        return await self.store.run_extension_write(write)
 
     async def _degrade_run(
         self,

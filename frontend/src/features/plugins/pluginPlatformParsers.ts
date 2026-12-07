@@ -20,6 +20,10 @@ import type {
   PluginLocalInstallCandidate,
   PluginLocalInstallPreview,
   PluginMarketProviderChannel,
+  PluginProviderCredential,
+  PluginProviderMarket,
+  PluginProviderMarketV2,
+  PluginProviderQuotas,
   PluginMarketplaceCandidate,
   PluginMarketplaceCatalog,
   PluginMarketplacePermissionDiff,
@@ -53,6 +57,7 @@ import type {
   PluginTrustSummary,
   PluginTrustUxStatus,
 } from "./pluginPlatformTypes.js";
+import { canonicalizeIntervalValue } from "../../utils/intervals.js";
 
 const PLUGIN_ID = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+$/;
 const LOCAL_ID = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/;
@@ -345,7 +350,7 @@ function validateContributionLocalizationTargets(
       allowed.add("fields");
       allowed.add("emptyState");
     }
-    if (kind === "symbol-provider/1") {
+    if (kind === "symbol-provider/1" || kind === "symbol-provider/2") {
       allowed.add("displayName");
       allowed.add("marketTypes");
     }
@@ -396,6 +401,55 @@ function providerStringList(
   return values;
 }
 
+const PROVIDER_MARKET_KEYS = ["id", "productType", "label", "calendarId", "timezone"];
+const PROVIDER_ASSET_CLASSES = new Set(["crypto", "stock", "etf", "forex", "index", "commodity", "futures"] as const);
+const PROVIDER_VOLUME_SEMANTICS = new Set(["base_asset", "shares", "contract_count", "unavailable"] as const);
+const PROVIDER_ACCOUNT_MODELS = new Set(["cash", "crypto_linear", "crypto_inverse", "futures_margin"] as const);
+const PROVIDER_IDENTITY_ID = /^[a-z][a-z0-9_]{0,31}$/;
+const PROVIDER_VENUE_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+function providerIdentityId(value: unknown, path: string): string {
+  const parsed = string(value, path, 32);
+  if (!PROVIDER_IDENTITY_ID.test(parsed)) fail(path);
+  return parsed;
+}
+
+/** The identity fields a symbol-provider/2 market declares; the Host has already filled defaults. */
+function providerMarketIdentity(market: RecordValue, path: string): Omit<PluginProviderMarketV2, keyof PluginProviderMarket> {
+  return {
+    assetClass: oneOf(market.assetClass, PROVIDER_ASSET_CLASSES, `${path}.assetClass`),
+    venues: providerStringList(market.venues, `${path}.venues`, 1, 64, PROVIDER_VENUE_ID),
+    ...(market.currency !== undefined ? { currency: string(market.currency, `${path}.currency`, 12) } : {}),
+    ...(market.accountModel !== undefined
+      ? { accountModel: oneOf(market.accountModel, PROVIDER_ACCOUNT_MODELS, `${path}.accountModel`) }
+      : {}),
+    seriesVariant: providerIdentityId(market.seriesVariant, `${path}.seriesVariant`),
+    priceAdjustment: providerIdentityId(market.priceAdjustment, `${path}.priceAdjustment`),
+    sessionVariant: providerIdentityId(market.sessionVariant, `${path}.sessionVariant`),
+    volumeSemantics: oneOf(market.volumeSemantics, PROVIDER_VOLUME_SEMANTICS, `${path}.volumeSemantics`),
+  };
+}
+
+function barBasis(value: unknown, intervals: string[], path: string): NonNullable<PluginMarketProviderChannel["barBasis"]> {
+  const data = record(value, path);
+  exact(data, ["schemaVersion", "intervals"], ["calendarId"], path);
+  if (data.schemaVersion !== 1) fail(`${path}.schemaVersion`);
+  const declared = record(data.intervals, `${path}.intervals`);
+  const keys = Object.keys(declared);
+  if (keys.length !== intervals.length || keys.some((key) => !intervals.includes(key))) fail(`${path}.intervals`);
+  // The Host admitted these as canonical bases, anchored ones (`5m~a1~60000`) included.
+  const basis = Object.fromEntries(keys.map((key) => {
+    const parsed = string(declared[key], `${path}.intervals.${key}`, 64);
+    if (!canonicalizeIntervalValue(parsed)) fail(`${path}.intervals.${key}`);
+    return [key, parsed];
+  }));
+  return {
+    schemaVersion: 1,
+    intervals: basis,
+    ...(data.calendarId !== undefined ? { calendarId: string(data.calendarId, `${path}.calendarId`, 160) } : {}),
+  };
+}
+
 function providerChannel(value: unknown, path: string): PluginMarketProviderChannel {
   const data = record(value, path);
   const kind = oneOf(data.kind, new Set(["kline", "full_depth"] as const), `${path}.kind`);
@@ -405,7 +459,7 @@ function providerChannel(value: unknown, path: string): PluginMarketProviderChan
     "ratePerMinute", "maxConcurrent",
   ];
   const depth = ["snapshot", "delta", "sequence", "resync", "maxDepthLevels"];
-  exact(data, kind === "full_depth" ? [...common, ...depth] : common, [], path);
+  exact(data, kind === "full_depth" ? [...common, ...depth] : common, kind === "kline" ? ["barBasis"] : [], path);
   const marketTypes = providerStringList(data.marketTypes, `${path}.marketTypes`, 1, 16);
   const intervals = providerStringList(
     data.intervals,
@@ -447,6 +501,7 @@ function providerChannel(value: unknown, path: string): PluginMarketProviderChan
       resync: "snapshot_replay" as const,
       maxDepthLevels: integer(data.maxDepthLevels, `${path}.maxDepthLevels`, 1, 5_000),
     } : {}),
+    ...(data.barBasis !== undefined ? { barBasis: barBasis(data.barBasis, intervals, `${path}.barBasis`) } : {}),
   };
 }
 
@@ -568,10 +623,67 @@ function paperExecutorContribution(
   };
 }
 
+const CREDENTIAL_ID = /^[a-z][A-Za-z0-9]{0,31}$/;
+const CREDENTIAL_HEADER = /^[a-z][a-z0-9-]{0,63}$/;
+const CREDENTIAL_QUERY = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+const CREDENTIAL_SCHEME = /^[A-Za-z][A-Za-z0-9._-]{0,31}$/;
+const CREDENTIAL_DOMAIN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+function providerCredentials(value: unknown, path: string): PluginProviderCredential[] {
+  const credentials = array(value, path, 4).map((raw, index): PluginProviderCredential => {
+    const itemPath = `${path}[${index}]`;
+    const item = record(raw, itemPath);
+    exact(item, ["id", "label", "domains", "inject"], [], itemPath);
+    const id = string(item.id, `${itemPath}.id`, 32);
+    if (!CREDENTIAL_ID.test(id)) fail(`${itemPath}.id`);
+    const domains = array(item.domains, `${itemPath}.domains`, 8).map((domain, domainIndex) => {
+      const text = string(domain, `${itemPath}.domains[${domainIndex}]`, 64);
+      if (!CREDENTIAL_DOMAIN.test(text)) fail(`${itemPath}.domains[${domainIndex}]`);
+      return text;
+    });
+    if (!domains.length || new Set(domains).size !== domains.length) fail(`${itemPath}.domains`);
+    const inject = record(item.inject, `${itemPath}.inject`);
+    let target: PluginProviderCredential["inject"];
+    if ("query" in inject) {
+      exact(inject, ["query"], [], `${itemPath}.inject`);
+      const query = string(inject.query, `${itemPath}.inject.query`, 64);
+      if (!CREDENTIAL_QUERY.test(query)) fail(`${itemPath}.inject.query`);
+      target = { query };
+    } else {
+      exact(inject, ["header"], ["scheme"], `${itemPath}.inject`);
+      const header = string(inject.header, `${itemPath}.inject.header`, 64);
+      if (!CREDENTIAL_HEADER.test(header)) fail(`${itemPath}.inject.header`);
+      if (inject.scheme === undefined) {
+        target = { header };
+      } else {
+        const scheme = string(inject.scheme, `${itemPath}.inject.scheme`, 32);
+        if (!CREDENTIAL_SCHEME.test(scheme)) fail(`${itemPath}.inject.scheme`);
+        target = { header, scheme };
+      }
+    }
+    return { id, label: string(item.label, `${itemPath}.label`, 64), domains, inject: target };
+  });
+  if (!credentials.length || new Set(credentials.map((item) => item.id)).size !== credentials.length) fail(path);
+  return credentials;
+}
+
+function providerQuotas(value: unknown, path: string): PluginProviderQuotas {
+  const data = record(value, path);
+  exact(data, [], ["ratePerMinute", "realtimeSymbols"], path);
+  if (!Object.keys(data).length) fail(path);
+  return {
+    ...(data.ratePerMinute === undefined ? {} : { ratePerMinute: integer(data.ratePerMinute, `${path}.ratePerMinute`, 1, 60_000) }),
+    ...(data.realtimeSymbols === undefined ? {} : { realtimeSymbols: integer(data.realtimeSymbols, `${path}.realtimeSymbols`, 1, 10_000) }),
+  };
+}
+
 function contribution(value: unknown, path: string, pluginId: string): PluginCatalogContribution | null {
   const data = record(value, path);
   const kind = string(data.kind, `${path}.kind`, 64);
-  if (!["command/1", "settings/1", "view/1", "symbol-provider/1", "market-data-provider/1", "account-provider/1", "order-executor/1"].includes(kind)) return null;
+  if (![
+    "command/1", "settings/1", "view/1", "symbol-provider/1", "market-data-provider/1",
+    "symbol-provider/2", "market-data-provider/2", "account-provider/1", "order-executor/1",
+  ].includes(kind)) return null;
   exact(data, ["id", "localId", "kind", "title", "entrypointId", "configuration", "available"], ["unavailableReason", "localizations"], path);
   const base = contributionBase(data, path, pluginId);
   const config = record(data.configuration, `${path}.configuration`);
@@ -582,27 +694,37 @@ function contribution(value: unknown, path: string, pluginId: string): PluginCat
   if (kind === "order-executor/1") {
     return paperExecutorContribution(config, `${path}.configuration`, base);
   }
-  if (kind === "symbol-provider/1") {
+  if (kind === "symbol-provider/1" || kind === "symbol-provider/2") {
     exact(config, ["exchange", "displayName", "marketTypes", "maxPageSize", "cacheTtlSeconds"], [], `${path}.configuration`);
     const exchange = string(config.exchange, `${path}.configuration.exchange`, 64);
     if (!EXCHANGE_ID.test(exchange)) fail(`${path}.configuration.exchange`);
+    const v2 = kind === "symbol-provider/2";
     const marketTypes = array(config.marketTypes, `${path}.configuration.marketTypes`, 16).map((raw, index) => {
-      const market = record(raw, `${path}.configuration.marketTypes[${index}]`);
-      exact(market, ["id", "productType", "label", "calendarId", "timezone"], [], `${path}.configuration.marketTypes[${index}]`);
-      const id = string(market.id, `${path}.configuration.marketTypes[${index}].id`, 64);
-      if (!MARKET_TYPE_ID.test(id)) fail(`${path}.configuration.marketTypes[${index}].id`);
-      return {
+      const marketPath = `${path}.configuration.marketTypes[${index}]`;
+      const market = record(raw, marketPath);
+      exact(
+        market,
+        v2
+          ? [...PROVIDER_MARKET_KEYS, "assetClass", "venues", "seriesVariant", "priceAdjustment", "sessionVariant", "volumeSemantics"]
+          : PROVIDER_MARKET_KEYS,
+        v2 ? ["currency", "accountModel"] : [],
+        marketPath,
+      );
+      const id = string(market.id, `${marketPath}.id`, 64);
+      if (!MARKET_TYPE_ID.test(id)) fail(`${marketPath}.id`);
+      const declared = {
         id,
-        productType: string(market.productType, `${path}.configuration.marketTypes[${index}].productType`, 64),
-        label: string(market.label, `${path}.configuration.marketTypes[${index}].label`, 64),
-        calendarId: string(market.calendarId, `${path}.configuration.marketTypes[${index}].calendarId`, 64),
-        timezone: string(market.timezone, `${path}.configuration.marketTypes[${index}].timezone`, 64),
+        productType: string(market.productType, `${marketPath}.productType`, 64),
+        label: string(market.label, `${marketPath}.label`, 64),
+        calendarId: string(market.calendarId, `${marketPath}.calendarId`, 64),
+        timezone: string(market.timezone, `${marketPath}.timezone`, 64),
       };
+      return v2 ? { ...declared, ...providerMarketIdentity(market, marketPath) } : declared;
     });
     if (!marketTypes.length || new Set(marketTypes.map((item) => item.id)).size !== marketTypes.length) fail(`${path}.configuration.marketTypes`);
     return {
       ...base,
-      kind: "symbol-provider/1",
+      kind: v2 ? "symbol-provider/2" : "symbol-provider/1",
       configuration: {
         exchange,
         displayName: string(config.displayName, `${path}.configuration.displayName`, 128),
@@ -612,8 +734,9 @@ function contribution(value: unknown, path: string, pluginId: string): PluginCat
       },
     };
   }
-  if (kind === "market-data-provider/1") {
-    exact(config, ["exchange", "dataPlane", "channels", "sourceQuality"], [], `${path}.configuration`);
+  if (kind === "market-data-provider/1" || kind === "market-data-provider/2") {
+    const v2 = kind === "market-data-provider/2";
+    exact(config, ["exchange", "dataPlane", "channels", "sourceQuality"], v2 ? ["credentials", "quotas"] : [], `${path}.configuration`);
     const exchange = string(config.exchange, `${path}.configuration.exchange`, 64);
     if (!EXCHANGE_ID.test(exchange) || config.dataPlane !== "candlescope.stream/1") fail(`${path}.configuration`);
     const channels = array(config.channels, `${path}.configuration.channels`, 16).map((item, index) => providerChannel(item, `${path}.configuration.channels[${index}]`));
@@ -623,7 +746,7 @@ function contribution(value: unknown, path: string, pluginId: string): PluginCat
     exact(quality, ["quality", "finality", "timestamp"], [], `${path}.configuration.sourceQuality`);
     return {
       ...base,
-      kind: "market-data-provider/1",
+      kind: v2 ? "market-data-provider/2" : "market-data-provider/1",
       configuration: {
         exchange,
         dataPlane: "candlescope.stream/1",
@@ -633,6 +756,8 @@ function contribution(value: unknown, path: string, pluginId: string): PluginCat
           finality: oneOf(quality.finality, new Set(["explicit", "inferred"] as const), `${path}.configuration.sourceQuality.finality`),
           timestamp: oneOf(quality.timestamp, PROVIDER_TIMESTAMP_OWNERS, `${path}.configuration.sourceQuality.timestamp`),
         },
+        ...(config.credentials === undefined ? {} : { credentials: providerCredentials(config.credentials, `${path}.configuration.credentials`) }),
+        ...(config.quotas === undefined ? {} : { quotas: providerQuotas(config.quotas, `${path}.configuration.quotas`) }),
       },
     };
   }

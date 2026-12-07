@@ -393,6 +393,29 @@ class ProxyPool:
             self._ws_load.pop(lease.route.url, None)
 
     @_http_locked
+    def ws_route_has_room(self, config: Any, descriptors: list[Any]) -> bool:
+        """Whether a route ``acquire_ws`` could choose now takes ``descriptors`` beside its load.
+
+        For a session between connections (holding no lease): ``acquire_ws``
+        will count every other session on the route as well, and skip routes
+        cooling down. Raises ValueError when no route allows the exchange.
+        """
+        keys = self._ws_keys(descriptors)
+        if not keys:
+            return True
+        exchange = keys[0][0]
+        routes = self.routes(config, exchange)
+        self._refresh_ws_circuits(routes, exchange)
+        now = time.monotonic()
+        for route in routes:
+            if self.health(route, exchange, "ws").retry_at > now:
+                continue
+            load = self._ws_load.get(route.url, {})
+            if len(load) + sum(key not in load for key in keys) <= route.max_ws_subscriptions:
+                return True
+        return False
+
+    @_http_locked
     def can_update_ws(self, lease: ProxyWsLease, descriptors: list[Any]) -> bool:
         load = self._ws_load.get(lease.route.url, {})
         keys = self._ws_keys(descriptors)
@@ -406,7 +429,9 @@ class ProxyPool:
         keys = self._ws_keys(descriptors)
         if keys and (not lease.keys or any(key[:2] != lease.keys[0][:2] for key in keys)):
             raise ValueError("websocket capacity updates must preserve the exchange and market")
-        if not self.can_update_ws(lease, descriptors):
+        # Dropping keys frees capacity even on a route that is over its limit
+        # (a route sharing its proxy address took load since).
+        if not set(keys) <= set(lease.keys) and not self.can_update_ws(lease, descriptors):
             raise self._ws_deferred(lease.route, "route_capacity", 0.25)
         self._remove_ws_keys(lease)
         lease.keys = keys

@@ -223,6 +223,9 @@ class BackfillHistoryPlanner:
                     calendar = self._history_service.calendars.get(plan.calendar_id)
                 return calendar
             context = resolved
+        explicit = getattr(context, "calendar", None)
+        if isinstance(explicit, TradingCalendar):
+            return explicit
         availability = self.availability(context)
         if availability is None:
             if self._history_policy_resolver is not None:
@@ -237,14 +240,12 @@ class BackfillHistoryPlanner:
 
     @staticmethod
     def series_key(request: RepairRequest) -> HistorySeriesKey:
-        identity = identity_from_metadata(request.exchange, request.metadata)
-        return HistorySeriesKey.from_params(
+        return HistorySeriesKey.for_kline(
             exchange=request.exchange,
             market_type=request.market_type,
             symbol=request.symbol,
-            channel="kline",
-            variant=request.interval,
-            params=(identity.to_dict() if identity is not None else None),
+            interval=request.interval,
+            identity=identity_from_metadata(request.exchange, request.metadata),
         )
 
     @staticmethod

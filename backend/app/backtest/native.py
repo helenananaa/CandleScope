@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import subprocess
 import tempfile
@@ -21,7 +22,7 @@ from app.core.committed_updates import committed_updates_for
 from app.backtest.pine_ticker import pine_ticker_symbol
 from app.core.config import runtime_environment
 from app.data_engine.history.expected_bars import calendar_by_id, follows, session_bucket_within, session_buckets
-from app.data_engine.interval_policy import parse_interval_spec
+from app.data_engine.interval_policy import IntervalAlignment, parse_interval_spec
 from .errors import BacktestError
 
 PROTOCOL = "candlescope.native-strategy/1"
@@ -71,6 +72,45 @@ def validate_context_grids(payload):
 def frozen_boundaries(interval, bars):
     from app.data_engine.bar_basis import frozen_boundary_windows
     return frozen_boundary_windows(interval, bars[0]["time"] * 1000, bars[-1]["time"] * 1000)
+
+
+SESSION_WINDOWS = "candlescope.session-closes/1"
+# String literals (kept: they may hold ``//``) and line comments (dropped). Every match succeeds, an
+# unclosed string ending at its line, so each character is read once even in malformed source.
+_LITERALS_AND_COMMENTS = re.compile(r'"(?:[^"\\\n]|\\.)*"?|\'(?:[^\'\\\n]|\\.)*\'?|//[^\n]*')
+_CALL = r"\s*(?:\)\s*)*\("  # the argument list, also after a grouped callee: (time_close)("D")
+_MEMBER = r"\s*(?:\)\s*)*\.\s*"  # also after a grouped namespace: (timeframe).change
+# Uses the Pine runtime cannot run on host windows:
+# - calls that read bar times of other timeframes or sessions: on a series with windows the runtime
+#   needs windows for each such timeframe and refuses session arguments (E_BAR_BOUNDARIES_MISSING,
+#   E_BAR_BOUNDARIES_SESSION_UNSUPPORTED);
+# - synthetic tickers (Renko bricks, ...): their series have no windows, so they would close at
+#   open + width while their source closes with the session;
+# - ``calc_bars_count``: a request of the chart's own series ignores it once the chart has windows.
+_NOMINAL_USES = re.compile(
+    rf"(?<![\w.])(?:time|time_close){_CALL}|(?<![\w.])timeframe{_MEMBER}change{_CALL}"
+    rf"|(?<![\w.])ticker{_MEMBER}(?:renko|heikinashi|kagi|linebreak|pointfigure){_CALL}"
+    r"|\bcalc_bars_count\b")
+
+
+def keeps_nominal_closes(payload):
+    """Whether the script or a library uses something the Pine runtime cannot run on session windows.
+
+    Comments do not count; strings do, and a false match only keeps the run on nominal closes.
+    """
+    def code(source):
+        return _LITERALS_AND_COMMENTS.sub(lambda match: "" if match[0].startswith("//") else match[0], source)
+
+    return any(_NOMINAL_USES.search(code(source)) for source in [payload["source"], *payload.get("libraries", {}).values()])
+
+
+def session_windows(closes):
+    """host-bar-boundaries/1 windows that end each bar at its frozen close, a session's for a cut bar.
+
+    ``closes`` maps each bar's open to its last millisecond; a window's end is exclusive.
+    """
+    windows = [[opened, closed + 1] for opened, closed in sorted(closes.items())]
+    return {"id": f"{SESSION_WINDOWS}:{digest(windows)[7:39]}", "windows": windows}
 
 
 def resolve_plugin(language):
@@ -220,6 +260,12 @@ class NativeBacktests:
         return self._freeze_with_quality(value)[0]
 
     def _freeze_with_quality(self, value):
+        """The frozen bars, the snapshot's quality, and the last millisecond of each bar.
+
+        A stock session cuts the last intraday bar of each day short (XNYS 1h at
+        15:30 ends at 16:00), so on a session calendar each such bar closes at its
+        stored close. Every other bar closes on the interval grid, as before.
+        """
         ref = self.runtime._dataset_ref(
             dataset_id=value["dataset_id"], data_epoch=value["data_epoch"],
             snapshot_hash=value["snapshot_hash"], start_time_ms=value["start_time_ms"],
@@ -227,12 +273,18 @@ class NativeBacktests:
             exchange=value.get("exchange", "binance"), market_type=value.get("market_type", "usdm"))
         snapshot = self.runtime.snapshots.open(ref)
         try:
-            bars = []
+            bars, closes = [], []
             interval = parse_interval_spec(value["interval"])
             try:
                 calendar = calendar_by_id(ref.calendar_id)
             except LookupError as exc:
                 raise BacktestError("DATA_QUALITY_FAILED", str(exc)) from exc
+            # Daily and coarser buckets close on the UTC grid on every calendar. Of the intraday
+            # bars, only stock and ETF sessions cut any short: the 24x5 forex calendar ends its
+            # days at 23:59:59, which no trading session does.
+            session_cut = (calendar is not None and ref.market_type.lower() in {"stock", "etf"}
+                           and interval.alignment is IntervalAlignment.FIXED_EPOCH
+                           and not interval.timezone and interval.nominal_ms < 86_400_000)
             calendar_buckets = session_buckets(calendar, interval)
             if calendar_buckets:
                 first_data_ms = int(self.runtime.local_data.revision_details(
@@ -255,11 +307,15 @@ class NativeBacktests:
                         interval.is_successor(bars[-1]["time"] * 1000, int(bar["open_time_ms"])) if calendar is None
                         else follows(calendar, interval.canonical, bars[-1]["time"] * 1000, int(bar["open_time_ms"])))):
                     raise BacktestError("DATA_QUALITY_FAILED", "native snapshot has missing bars")
-                bars.append({"time": int(bar["open_time_ms"]) // 1000,
+                opened, grid_close = int(bar["open_time_ms"]), interval.next_ms(int(bar["open_time_ms"])) - 1
+                if session_cut and not opened <= int(bar["close_time_ms"]) <= grid_close:
+                    raise BacktestError("DATA_QUALITY_FAILED", "native snapshot closes a bar outside its interval")
+                bars.append({"time": opened // 1000,
                              **{key: float(bar[key]) for key in ("open", "high", "low", "close", "volume")}})
+                closes.append(int(bar["close_time_ms"]) if session_cut else grid_close)
             if not bars:
                 raise BacktestError("DATA_QUALITY_FAILED", "native snapshot contains no bars")
-            return bars, snapshot.quality
+            return bars, snapshot.quality, closes
         finally:
             snapshot.close()
 
@@ -311,13 +367,28 @@ class NativeBacktests:
                 raise BacktestError("NATIVE_PROTOCOL_ERROR", "unsupported native plugin protocol")
             validate_context_grids(payload)
             needs_boundaries = any(parse_interval_spec(item["interval"]).timezone for item in [payload, *payload.get("contexts", [])])
-            if needs_boundaries and identity.get("bar_boundaries") != "host-bar-boundaries/1":
+            # Host matching takes windows only for bars a trading session cuts short.
+            if needs_boundaries and (external or identity.get("bar_boundaries") != "host-bar-boundaries/1"):
                 raise BacktestError("NATIVE_CAPABILITY_UNSUPPORTED", "Calendar bars require a Pine runtime with host-bar-boundaries/1 support")
-            bars, quality = self._freeze_with_quality(payload)
+            bars, quality, closes = self._freeze_with_quality(payload)
             manifest = self.runtime.local_data.get_manifest(payload["dataset_id"])
             if pine_ticker_symbol(payload["context"]["symbol"]) != manifest["symbol"] or payload["context"]["timeframe"] != timeframe(payload["interval"]):
                 raise BacktestError("DATA_SNAPSHOT_MISMATCH", "chart metadata differs from frozen dataset")
             contexts, keys = [], set()
+            # Each Pine key's frozen closes by bar open, whether a session cuts any of its bars short,
+            # and whether two of its datasets disagree on a close or overlap (that key then keeps
+            # nominal closes: the runtime refuses overlapping windows).
+            frozen_closes = {}
+
+            def keep_closes(key, interval, bars, closes):
+                grid = parse_interval_spec(interval)
+                series = frozen_closes.setdefault(key, {"closes": {}, "cut": False, "clash": False})
+                for bar, closed in zip(bars, closes, strict=True):
+                    series["clash"] |= series["closes"].setdefault(bar["time"] * 1000, closed) != closed
+                    series["cut"] |= closed != grid.next_ms(bar["time"] * 1000) - 1
+
+            chart_key = f"{payload['context']['symbol']}:{payload['context']['timeframe']}"
+            keep_closes(chart_key, payload["interval"], bars, closes)
             for context in payload.get("contexts", []):
                 pair = (context["symbol"], context["timeframe"])
                 if pair in keys:
@@ -335,7 +406,9 @@ class NativeBacktests:
                                                         context.get("market_type", "usdm"), requested["symbol"])
                     context_metadata = catalog_chart_metadata(cached, context_metadata)
                     context_profile = catalog_contract_profile(cached)
-                contexts.append({"symbol": pair[0], "timeframe": pair[1], "interval": parse_interval_spec(context["interval"]).canonical, "bars": self._freeze(context),
+                context_bars, _, context_closes = self._freeze_with_quality(context)
+                keep_closes(f"{pair[0]}:{pair[1]}", context["interval"], context_bars, context_closes)
+                contexts.append({"symbol": pair[0], "timeframe": pair[1], "interval": parse_interval_spec(context["interval"]).canonical, "bars": context_bars,
                     **({"metadata": context_metadata} if context_metadata else {}),
                     **({"contract_profile": context_profile} if context_profile else {})})
             magnifier = None
@@ -346,14 +419,14 @@ class NativeBacktests:
                 lower_manifest = self.runtime.local_data.get_manifest(lower_ref["dataset_id"])
                 if lower_manifest["symbol"] != manifest["symbol"]:
                     raise BacktestError("DATA_SNAPSHOT_MISMATCH", "Magnifier symbol differs from chart")
-                lower = self._freeze(lower_ref)
+                lower, _, lower_closes = self._freeze_with_quality(lower_ref)
                 chart_interval = parse_interval_spec(payload["interval"])
                 lower_interval = parse_interval_spec(lower_ref["interval"])
                 chart_bars, cursor = [], 0
                 for index, bar in enumerate(bars):
-                    start = bar["time"] * 1000
-                    end = chart_interval.next_ms(start)
-                    if lower_interval.next_ms(start) >= end:
+                    # A session may cut the chart bar short; the lower bars must cover it to its close.
+                    start, end = bar["time"] * 1000, closes[index] + 1
+                    if lower_interval.next_ms(start) >= chart_interval.next_ms(start):
                         raise BacktestError("NATIVE_INPUT_UNSUPPORTED", "Magnifier interval must be lower than chart")
                     while cursor < len(lower) and lower[cursor]["time"] * 1000 < start:
                         cursor += 1
@@ -361,10 +434,33 @@ class NativeBacktests:
                     while cursor < len(lower) and lower[cursor]["time"] * 1000 < end:
                         selected.append(lower[cursor])
                         cursor += 1
-                    if not selected or selected[0]["time"] * 1000 != start or lower_interval.next_ms(selected[-1]["time"] * 1000) != end:
+                    if not selected or selected[0]["time"] * 1000 != start or lower_closes[cursor - 1] + 1 != end:
                         raise BacktestError("DATA_QUALITY_FAILED", "Magnifier requires full intrabar coverage")
                     chart_bars.append({"chartBarIndex": index, "bars": selected})
                 magnifier = {"schemaVersion": 1, "chartBars": chart_bars}
+            # A session cuts the last intraday bar of each stock day short (ADR-DATA-002 §7.6). The
+            # runtime closes such a bar at the session close only through host windows; without
+            # them it closes every bar at open + width.
+            session = {}
+            # The runtime evaluates a script, and each requested expression, on its series' windows,
+            # which the calls ``keeps_nominal_closes`` finds cannot use. A chart signal runs on a
+            # synthetic chart whose symbol no window names, and explicit bar calendars are the user's.
+            if (identity.get("bar_boundaries") == "host-bar-boundaries/1" and not payload.get("signal_chart")
+                    and not (payload.get("host_inputs") or {}).get("barCalendars")
+                    and not keeps_nominal_closes(payload)):
+                # Not ``key``: that is the run's idempotency key.
+                for series_key, series in frozen_closes.items():
+                    rows = sorted(series["closes"].items())
+                    if (series["cut"] and not series["clash"]
+                            and all(opened > closed for (_, closed), (opened, _) in zip(rows, rows[1:]))):
+                        session[series_key] = series["closes"]
+                if external and set(session) - {chart_key}:
+                    # The runtime files host-fed requested bars under the plain timeframe but reads a
+                    # series bound to windows under its windowed one, so it would never find them.
+                    # Such a run keeps nominal closes and, with them, the grid clock. A request of the
+                    # chart's own series is read from the chart, so it keeps the windows.
+                    session = {}
+            nominal_chart = frozen_closes[chart_key]["cut"] and chart_key not in session
             wire = {"protocol": PROTOCOL, "identity": identity, "source": payload["source"],
                     "parameters": payload.get("parameters", {}), "bars": bars, "contexts": contexts,
                     "interval": parse_interval_spec(payload["interval"]).canonical,
@@ -388,8 +484,14 @@ class NativeBacktests:
                 if profile:
                     chart["contract_profile"] = profile
                 wire["context"] = chart
-                clock_interval = parse_interval_spec(payload["interval"])
-                wire["execution_times"] = [clock_interval.next_ms(bar["time"] * 1000) - 1 for bar in bars]
+                if external and contexts and nominal_chart:
+                    # Host matching sends requested bars with each event, and the runtime takes
+                    # them only once the chart bar's nominal close has passed. A chart without
+                    # session windows therefore keeps the grid clock (ADR-DATA-002 §7.6).
+                    grid = parse_interval_spec(payload["interval"])
+                    wire["execution_times"] = [grid.next_ms(bar["time"] * 1000) - 1 for bar in bars]
+                else:
+                    wire["execution_times"] = closes
             if payload["language"] == "pine":
                 from app.indicator.pine_host import symbol_metadata
                 inputs = {key: value for key, value in (payload.get("host_inputs") or {}).items() if value is not None}
@@ -408,15 +510,21 @@ class NativeBacktests:
                         inputs["symbolMetadata"].setdefault(context["symbol"], metadata)
                 wire["host_inputs"] = inputs
                 if not external and "executionTimes" not in inputs:
-                    interval_spec = parse_interval_spec(payload["interval"])
-                    inputs["executionTimes"] = [interval_spec.next_ms(bar["time"] * 1000) - 1 for bar in bars]
+                    inputs["executionTimes"] = list(closes)
                     wire["clock_policy"] = "historical-bar-close"
+                elif external:
+                    wire["clock_policy"] = "scheduled-observation"
                 else:
-                    wire["clock_policy"] = "scheduled-observation" if external else "host-supplied"
+                    # The script's own clock; the runtime refuses two different ones.
+                    wire["execution_times"] = list(inputs["executionTimes"])
+                    wire["clock_policy"] = "host-supplied"
             if needs_boundaries:
                 wire["bar_boundaries"] = {f"{payload['context']['symbol']}:{payload['context']['timeframe']}": frozen_boundaries(payload["interval"], bars)}
                 for context in contexts:
                     wire["bar_boundaries"][f"{context['symbol']}:{context['timeframe']}"] = frozen_boundaries(context["interval"], context["bars"])
+            if session:
+                wire.setdefault("bar_boundaries", {}).update(
+                    {key: session_windows(rows) for key, rows in sorted(session.items())})
             if external:
                 from .external import host_identity
                 from .external_market import freeze_execution
@@ -448,7 +556,7 @@ class NativeBacktests:
                 from .pine_workbench_v2 import freeze_account
                 freeze_account(wire, payload, settings=account_settings if payload["language"] == "pine" else None)
                 wire["execution_events"] = freeze_execution(self, payload, bars,
-                    allow_bar_callbacks=bool(wire.get("pine_bar_path_contract")))
+                    allow_bar_callbacks=bool(wire.get("pine_bar_path_contract")), closes=wire.get("execution_times"))
             if len(encoded(wire).encode()) > MAX_BYTES:
                 raise BacktestError("BUDGET_EXCEEDED", "native input exceeds 64 MiB")
             run_id = "native_" + uuid.uuid4().hex

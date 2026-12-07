@@ -1107,6 +1107,7 @@ export const nativeMalay: Record<keyof typeof nativeEnglish, string> = {
   "plugin.trust.scriptRuntimeExecution": "Pemasang mencipta persekitaran Python berasingan dan menjalankan probe pengesahan pakej. Selepas dimulakan semula, kod skrip berjalan sebagai pengguna semasa anda tanpa kotak pasir OS. Fail, akses rangkaian dan subproses tidak dihadkan oleh ringkasan kebenaran pemalam platform.",
   "pine.host.alerts": "Hantar amaran Pine yang disahkan ke pusat pemberitahuan",
   "pine.host.alertHint": "Memerlukan langganan carta yang aktif. Sejarah dan pratonton tidak pernah memberi pemberitahuan. Urus saluran dan keadaan jeda peraturan Pine yang dicipta dalam Amaran.",
+  "pine.host.alertsUnavailable": "Tidak tersedia pada carta ini: tiada langganan penunjuk masa nyata, jadi amaran Pine tidak boleh diaktifkan.",
   "pine.host.recovered": "Keadaan Pine dipulihkan daripada kemas kini yang dirakam. Tick yang terlepas semasa terputus sambungan tidak dapat dipulihkan.",
   "pine.host.resetNotice": "Keadaan Pine dimulakan semula kerana input atau sejarahnya berubah; keadaan dalam bar sebelumnya dikosongkan.",
   "pine.host.runtimeResetNotice": "Masa jalan Pine dimulakan semula daripada sejarah yang disahkan. Keadaan dalam bar sebelumnya dikosongkan.",

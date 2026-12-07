@@ -114,7 +114,7 @@ STAGES = {
         "test_backfill_diagnostics.py", "test_backfill_dispatch_context.py",
         "test_backfill_event_audience.py",
         "test_backfill_gap_detector.py", "test_backfill_history_availability.py",
-        "test_backfill_planned_coverage.py",
+        "test_backfill_planned_coverage.py", "test_backfill_closure_chunks.py",
         "test_backfill_reconciler.py", "test_backfill_retry_series_lane.py",
         "test_backfill_storage_availability.py", "test_backtest_chart_context.py",
         "test_bar_cache_history_capacity.py", "test_bar_cache_read_tokens.py",
@@ -179,7 +179,10 @@ STAGES = {
         "test_trade_candle_sources.py",
         "test_trade_candles.py", "test_trade_history_round3.py",
         "test_trade_snapshot_cache.py", "test_trade_tape.py", "test_transport_ws_urls.py",
-        "test_twelve_data_provider.py", "test_upstream_availability.py",
+        "test_twelve_data_provider.py", "test_twelve_data_live.py", "test_alpaca_provider.py",
+        "test_alpaca_live.py", "test_session_buckets.py",
+        "test_upstream_availability.py",
+        "test_identity_history_planning.py",
     ),
     # Plugin platform v2 installer: install, activation, rollback, uninstall and the
     # managed-root guards every state change runs first.

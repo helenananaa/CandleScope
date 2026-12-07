@@ -14,7 +14,6 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict
 
-from app.data_engine.interval_policy import parse_interval_spec
 from .errors import BacktestError
 
 _KEEP_STATE=object()
@@ -219,12 +218,16 @@ class NativeReplay:
         clipped["bars"] = copy.deepcopy(wire["bars"][:count])
         if "execution_times" in wire:
             clipped["execution_times"] = list(wire["execution_times"][:count])
-        boundary = parse_interval_spec(config["interval"]).next_ms(clipped["bars"][-1]["time"] * 1000)
+        # Reveal the requested bars the runtime takes by the prefix's last chart close, on the
+        # closes it gives them: a session's for a bar a session cuts short.
+        from .pine_workbench import series_closes_ms
+        chart = wire["context"]
+        (boundary,) = series_closes_ms(wire, chart["symbol"], chart["timeframe"], config["interval"], clipped["bars"][-1:])
         clipped["contexts"] = []
         for context, ref in zip(wire["contexts"], config.get("contexts", []), strict=True):
-            interval = parse_interval_spec(ref["interval"])
+            closes = series_closes_ms(wire, context["symbol"], context["timeframe"], ref["interval"], context["bars"])
             clipped["contexts"].append({**copy.deepcopy({key: value for key, value in context.items() if key != "bars"}),
-                "bars": copy.deepcopy([bar for bar in context["bars"] if interval.next_ms(bar["time"] * 1000) <= boundary])})
+                "bars": copy.deepcopy([bar for bar, closed in zip(context["bars"], closes, strict=True) if closed <= boundary])})
         clipped["magnifier"] = ({**copy.deepcopy({key: value for key, value in wire["magnifier"].items() if key != "chartBars"}),
                                 "chartBars": copy.deepcopy(wire["magnifier"]["chartBars"][:count])}
                                if wire.get("magnifier") else None)

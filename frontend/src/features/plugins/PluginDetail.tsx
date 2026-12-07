@@ -75,8 +75,9 @@ export default function PluginDetail({ selected, detail, loading, error, runtime
                     <ProviderRows providers={selected.contributions.filter(
                       (item): item is PluginProviderContribution => (
                         item.kind === "symbol-provider/1" || item.kind === "market-data-provider/1"
+                        || item.kind === "symbol-provider/2" || item.kind === "market-data-provider/2"
                       ),
-                    )} />
+                    )} active={selected.state === "active"} />
                     <PaperRows
                       contributions={selected.contributions.filter(
                         (item): item is PluginPaperContribution => (

@@ -1,4 +1,6 @@
 """Frozen chart boundaries coexist with explicit Pine Host inputs."""
+import pytest
+
 from candlescope_plugin_sdk import Bar, ExecuteBatchRequest, MarketContext
 from candlescope_plugin_pine_compat import PineCompatRuntimePlugin
 
@@ -28,3 +30,18 @@ plot(request.security("BINANCE:ETHUSDT", "1D", close))
     result = PineCompatRuntimePlugin().execute_batch(request)
     assert result.ok, result.diagnostics
     assert [[point.value for point in line.points] for line in result.output.series] == [[end], [0.01], [12]]
+
+
+def test_host_matching_hands_session_windows_to_the_runtime():
+    # ADR-DATA-002 §7.6: a stock session cuts the last bar of the day short; the windows end it there.
+    from candlescope_plugin_pine_compat import external_strategy
+    from candlescope_plugin_pine_compat.external_stream import Stream
+
+    assert external_strategy.describe()["bar_boundaries"] == "host-bar-boundaries/1"
+    windows = {"AAPL:240": {"id": "candlescope.session-closes/1:test", "windows": [[0, 14_400_000], [14_400_000, 23_400_000]]}}
+    request = {"context": {"symbol": "AAPL", "timeframe": "240"}, "contexts": [], "bar_boundaries": windows}
+    assert external_strategy.request_environment(request)["$boundaries"] == windows
+    assert "$boundaries" not in external_strategy.request_environment({**request, "bar_boundaries": None})
+    # A stream opening may carry them too: it passes the field check and stops at the contracts.
+    with pytest.raises(ValueError, match="explicit stream and tick contracts required"):
+        Stream({**request, "source": ""}, None, None)

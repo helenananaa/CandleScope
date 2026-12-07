@@ -240,9 +240,16 @@ async def fetch_catalog_json(
                 if route_entered:
                     pool.end(route)
 
+    # Keep the last endpoint's HTTP status: a caller tells a rejected key
+    # (401/403) from an unreachable host by it.
+    http = last_error if isinstance(last_error, CatalogHttpError) else None
     raise CatalogHttpError(
         f"Failed to load catalog for {exchange}:{market_type} from all endpoints: "
-        f"{last_error}"
+        f"{last_error}",
+        status_code=http.status_code if http else None,
+        headers=http.headers if http else None,
+        body_code=http.body_code if http else None,
+        retry_after=http.retry_after if http else None,
     ) from last_error
 
 

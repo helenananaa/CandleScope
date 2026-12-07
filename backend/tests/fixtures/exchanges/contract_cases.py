@@ -854,10 +854,33 @@ def builtin_exchange_channel_expectations(
             )
         )
 
+    alpaca = {
+        ("stock", MarketChannel.KLINE): ChannelCapabilityExpectation(
+            delivery=DeliveryClass.APPEND,
+            snapshot=True,
+            delta=False,
+            history=True,
+            sequence="timestamp",
+            resync="replace_snapshot",
+            connection_model="plugin_sidecar",
+            available_fields=twelve_data_base_fields | {"volume"},
+            realtime=True,
+            params=(("interval", ("1m", "5m", "15m", "30m", "1h", "2h", "4h", "1d", "1w", "1M")),),
+            limits=(("rest.max_limit", 10_000), ("websocket.max_symbols", 30)),
+            known_limitations=(
+                "Intraday bars are regular-session only",
+                "The free plan cannot read the latest 15 minutes of SIP data",
+                "Live bars come from IEX and stay forming until SIP history replaces them",
+            ),
+            realtime_transports=(TransportMode.PLUGIN_STREAM,),
+        ),
+    }
+
     return {
         "binance": ccxt_primary(binance),
         "okx": ccxt_primary(_OKX_CHANNEL_EXPECTATIONS),
         "twelvedata": twelve_data,
+        "alpaca": alpaca,
     }
 
 
@@ -919,7 +942,50 @@ def builtin_exchange_contract_cases() -> dict[str, list[ExchangeContractCase]]:
             _twelve_data_ticker_case(market_type)
             for market_type in ("stock", "etf", "forex", "commodity")
         ],
+        "alpaca": [_alpaca_case()],
     }
+
+
+def _alpaca_case() -> ExchangeContractCase:
+    from app.exchanges.plugins.alpaca.identity import identity_for_venue
+
+    descriptor = StreamDescriptor(
+        "AAPL",
+        StreamType.KLINE,
+        interval="1m",
+        exchange="alpaca",
+        market_type="stock",
+        series_identity=identity_for_venue("xnas"),
+    )
+    # 10:00 New York, inside the regular session.
+    row = {"t": "2023-11-14T15:00:00Z", "o": 100.0, "h": 102.0, "l": 99.0, "c": 101.0,
+           "v": 12345, "n": 120, "vw": 100.7}
+    return ExchangeContractCase(
+        descriptor=descriptor,
+        request=_request(descriptor),
+        sample_http_payload={"bars": {"AAPL": [row]}, "next_page_token": None},
+        expected_http_rows=1,
+        normalizer_samples=[
+            NormalizerContractSample(
+                payload=row,
+                source=DataSource.HTTP_BACKFILL,
+                required_data_fields={
+                    "interval", "open_time", "close_time", "open", "high", "low",
+                    "close", "is_closed", "volume",
+                },
+            ),
+            # A forming bar from the IEX stream session (D7b).
+            NormalizerContractSample(
+                payload={"open_ms": 1_699_974_000_000, "o": 100.0, "h": 102.0, "l": 99.0,
+                         "c": 101.0, "v": 345, "n": 12, "vw": 100.6, "feed": "iex"},
+                source=DataSource.WEBSOCKET,
+                required_data_fields={
+                    "interval", "open_time", "close_time", "open", "high", "low",
+                    "close", "is_closed", "volume", "series_identity",
+                },
+            ),
+        ],
+    )
 
 
 def _twelve_data_case(market_type: str) -> ExchangeContractCase:
