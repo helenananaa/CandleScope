@@ -16,6 +16,7 @@ from app.replay.training.account_history import (
     EXACT_ACCOUNT_FIDELITY,
     verify_account_history_archive,
 )
+from app.replay.training import account_history as account_history_module
 from app.replay.training.errors import TrainingRunError
 from app.replay.training.models import (
     ReplayV2CommandType,
@@ -2260,7 +2261,7 @@ async def test_exact_warm_add_retry_applies_account_state_at_retry_cursor(tmp_pa
         await service.shutdown(step_timeout=1)
 
 
-async def test_exact_warm_track_passes_account_audit(tmp_path):
+async def test_exact_warm_track_passes_account_audit(tmp_path, monkeypatch):
     database = tmp_path / "warm-audit.db"
     service = await _service(database, symbols=("BTCUSDT", "ETHUSDT"))
     try:
@@ -2312,6 +2313,24 @@ async def test_exact_warm_track_passes_account_audit(tmp_path):
         audit = await service.training.audit_account(run_id)
         assert audit["status"] == "PASS", audit
         assert audit["snapshot"]["authoritative_projection_verification"] == "VERIFIED_PINNED_ARCHIVE"
+
+        # The dormant pin's cursor does not move, so later audits reuse its rebuild.
+        rebuilt = []
+        rebuild = account_history_module._initial_projection
+
+        def counting_rebuild(path, **kwargs):
+            rebuilt.append(Path(path).name)
+            return rebuild(path, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(account_history_module, "_initial_projection", counting_rebuild)
+            await _send(
+                service, run_id=run_id, session_id=session_id, command_id="warm-audit-step",
+                command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 1},
+            )
+            assert (await service.training.audit_account(run_id))["status"] == "PASS"
+        assert f"{archives['BTCUSDT']['archive_id']}.sqlite3" in rebuilt
+        assert f"{archives['ETHUSDT']['archive_id']}.sqlite3" not in rebuilt
 
         # The dormant WARM pin is still checked against its archive.
         with sqlite3.connect(database) as connection:

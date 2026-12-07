@@ -1484,6 +1484,9 @@ class AccountHistoryArchiveManager:
         self._checksum_cache: OrderedDict[
             tuple[str, int, int, int], str
         ] = OrderedDict()
+        self._projection_cache: OrderedDict[
+            tuple[str, int, int, int, str, int, int, int], AccountHistoryProjection
+        ] = OrderedDict()
         self._checksum_cache_lock = threading.Lock()
 
     async def start(self) -> None:
@@ -2342,13 +2345,7 @@ class AccountHistoryArchiveManager:
             row: _AccountRow,
         ) -> tuple[str, AccountHistoryProjection | None]:
             try:
-                path = self._owned_file(row, True)
-                return track_id, _initial_projection(
-                    path,
-                    archive_generation=int(row["pinned_generation"]),
-                    actual_time_ms=int(row["as_of_actual_time_ms"]),
-                    virtual_time_ms=int(row["as_of_virtual_time_ms"]),
-                )
+                return track_id, self._audit_projection(row)
             except (OSError, ValueError, sqlite3.Error):
                 # guard_run checks only FULL objects. Steps and playback audit
                 # after their commit, so an unreadable dormant pin is reported
@@ -2366,6 +2363,44 @@ class AccountHistoryArchiveManager:
             for track_id, projection in loaded
             if projection is not None
         }
+
+    def _audit_projection(self, row: _AccountRow) -> AccountHistoryProjection:
+        """Rebuild a pin's projection from its verified object at the pin's cursor.
+
+        The object is immutable, so the result is reused while the verified file
+        and the cursor stay the same. A dormant WARM pin does not move, and its
+        archive tables need not be indexed by time.
+        """
+
+        path = self._owned_file(row, True)
+        stat = path.stat()
+        cache_key = (
+            str(path),
+            stat.st_size,
+            stat.st_mtime_ns,
+            _file_change_token(path, stat),
+            str(row["checksum_sha256"]),
+            int(row["pinned_generation"]),
+            int(row["as_of_actual_time_ms"]),
+            int(row["as_of_virtual_time_ms"]),
+        )
+        with self._checksum_cache_lock:
+            cached = self._projection_cache.get(cache_key)
+            if cached is not None:
+                self._projection_cache.move_to_end(cache_key)
+                return cached
+        projection = _initial_projection(
+            path,
+            archive_generation=int(row["pinned_generation"]),
+            actual_time_ms=int(row["as_of_actual_time_ms"]),
+            virtual_time_ms=int(row["as_of_virtual_time_ms"]),
+        )
+        with self._checksum_cache_lock:
+            self._projection_cache[cache_key] = projection
+            self._projection_cache.move_to_end(cache_key)
+            while len(self._projection_cache) > _CHECKSUM_CACHE_ENTRIES:
+                self._projection_cache.popitem(last=False)
+        return projection
 
     async def next_event_time(
         self,
@@ -2738,6 +2773,7 @@ class AccountHistoryArchiveManager:
             pass
         with self._checksum_cache_lock:
             self._checksum_cache.clear()
+            self._projection_cache.clear()
         return {
             "archive_id": archive_id,
             "reclaimed": True,
@@ -2915,6 +2951,7 @@ class AccountHistoryArchiveManager:
             raise
         with self._checksum_cache_lock:
             self._checksum_cache.clear()
+            self._projection_cache.clear()
 
     async def _recover_archive_degraded_runs(self, archive_id: str) -> None:
         if not self.enabled:
