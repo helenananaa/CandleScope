@@ -171,15 +171,29 @@ export function rememberWatchlistSeriesIdentity(
   compositeKey: string,
   identity: KlineSeriesIdentityInput | null | undefined,
 ): WatchlistSeriesIdentities {
-  if (identity === undefined || identity === null) return identities;
-  const key = normalizeWatchlistSymbol(compositeKey);
-  const { exchange } = parseSymbolKey(key);
-  if (isLegacyKlineSeriesIdentity(exchange, identity)) {
-    if (!(key in identities)) return identities;
-    const { [key]: _removed, ...rest } = identities;
-    return rest;
+  return rememberWatchlistSeriesIdentities(identities, [[compositeKey, identity]]);
+}
+
+/** Record several saved series in one pass (an imported watchlist document). */
+export function rememberWatchlistSeriesIdentities(
+  identities: WatchlistSeriesIdentities,
+  updates: Iterable<readonly [string, KlineSeriesIdentityInput | null | undefined]>,
+): WatchlistSeriesIdentities {
+  let next: Map<string, ResolvedKlineSeriesIdentity> | null = null;
+  for (const [compositeKey, identity] of updates) {
+    if (identity === undefined || identity === null) continue;
+    const key = normalizeWatchlistSymbol(compositeKey);
+    const { exchange } = parseSymbolKey(key);
+    if (isLegacyKlineSeriesIdentity(exchange, identity)) {
+      if (!(next ? next.has(key) : key in identities)) continue;
+      next ??= new Map(Object.entries(identities));
+      next.delete(key);
+    } else {
+      next ??= new Map(Object.entries(identities));
+      next.set(key, resolveKlineSeriesIdentity(exchange, identity));
+    }
   }
-  return { ...identities, [key]: resolveKlineSeriesIdentity(exchange, identity) };
+  return next ? Object.fromEntries(next) : identities;
 }
 
 /** What a watchlist row opens: its symbol and the series it was saved with. */
@@ -270,10 +284,7 @@ export function useWatchlistStore() {
   /** Record several saved series at once (an imported watchlist document). */
   const rememberSeriesIdentities = useCallback((identities: Readonly<Record<string, KlineSeriesIdentityInput>>) => {
     setSeriesIdentitiesState((prev) => {
-      const next = Object.entries(identities).reduce(
-        (current, [key, identity]) => rememberWatchlistSeriesIdentity(current, key, identity),
-        prev,
-      );
+      const next = rememberWatchlistSeriesIdentities(prev, Object.entries(identities));
       if (next !== prev) saveWatchlistSeriesIdentities(next);
       return next;
     });

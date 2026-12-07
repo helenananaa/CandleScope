@@ -11,6 +11,7 @@ import {
   loadWatchlistSeriesIdentities,
   loadWatchlists,
   rememberWatchlistSeriesIdentity,
+  rememberWatchlistSeriesIdentities,
   saveWatchlistSeriesIdentities,
   watchlistSymbolSelection,
 } from "../watchlistStore.js";
@@ -95,6 +96,15 @@ test("the saved series follows the symbol key; a bare key keeps it and the excha
   assert.deepEqual(rememberWatchlistSeriesIdentity(saved, GATE_KEY, {}), {});
   // Only other series are recorded.
   assert.deepEqual(rememberWatchlistSeriesIdentity({}, "spot:BTCUSDT", {}), {});
+});
+
+test("an imported document's series are recorded in one pass, later entries winning", () => {
+  const row = mustBeDefined(gateInverse, "catalog row");
+  const contracts = symbolSeriesIdentity(row);
+  const saved = rememberWatchlistSeriesIdentity({}, GATE_KEY, contracts);
+  assert.equal(rememberWatchlistSeriesIdentities(saved, [["spot:BTCUSDT", {}], [GATE_KEY, undefined]]), saved, "nothing changed");
+  assert.deepEqual(rememberWatchlistSeriesIdentities(saved, [[GATE_KEY, {}], [GATE_KEY, contracts]]), saved);
+  assert.deepEqual(rememberWatchlistSeriesIdentities(saved, [[GATE_KEY, contracts], [GATE_KEY, {}]]), {});
 });
 
 test("a stored record fills missing fields with defaults; one that is not an identity is ignored", () => {
