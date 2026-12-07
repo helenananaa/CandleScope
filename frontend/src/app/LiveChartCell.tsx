@@ -1043,8 +1043,16 @@ function LiveChartCell({
   ]);
   const featureSurfaces = useMemo(() => ({
     ...model.lazySurfaces,
-    settingsModal: { ...model.lazySurfaces.settingsModal, plugins },
-  }), [model.lazySurfaces, plugins]);
+    settingsModal: {
+      ...model.lazySurfaces.settingsModal,
+      plugins,
+      // Manual cleanup in Settings plans against the same all-pane total as auto-GC.
+      ...(chartCacheSources ? {
+        chartDataCacheDiagnostics: chartCacheSources.snapshot,
+        trimChartDataCacheEntries: chartCacheSources.trim,
+      } : {}),
+    },
+  }), [chartCacheSources, model.lazySurfaces, plugins]);
   const [drawingInteractionReady, setDrawingInteractionReady] = useState(false);
   const [drawingControlsHost, setDrawingControlsHost] = useState<HTMLSpanElement | null>(null);
   const drawingToolbarProps = useMemo(() => ({
