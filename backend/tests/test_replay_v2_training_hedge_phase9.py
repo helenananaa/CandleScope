@@ -467,11 +467,12 @@ async def test_high_rate_hedge_playback_yields_control_lock_after_each_bar(
             )
         )
         actor = service.training._run_actors[run_id]
-        for _attempt in range(100):
-            if actor._playback_stop.is_set():
-                break
-            await asyncio.sleep(0)
-        assert actor._playback_stop.is_set()
+        # PAUSE checks its stored reply in a worker thread before it signals playback.
+        async def playback_stop_signalled():
+            while not actor._playback_stop.is_set():
+                await asyncio.sleep(0.001)
+
+        await asyncio.wait_for(playback_stop_signalled(), timeout=1.0)
         release_first_bar.set()
 
         paused = await asyncio.wait_for(pause_task, timeout=1.0)
