@@ -20,7 +20,10 @@ export interface TradingAccountsState {
   selected: TradingAccount | null;
   summary: AccountSummary | null;
   trades: Trade[];
+  /** Loaded only while a consumer retains the journal (retain({ journal: true })). */
   entries: JournalEntry[];
+  journalLoaded: boolean;
+  journalRevision: string | null;
   loading: boolean;
   error: string | null;
   unavailable: boolean;
@@ -57,18 +60,22 @@ class TradingAccountsStore {
     summary: null,
     trades: [],
     entries: [],
+    journalLoaded: false,
+    journalRevision: null,
     loading: false,
     error: null,
     unavailable: false,
   };
   private readonly listeners = new Set<() => void>();
   private consumers = 0;
+  private journalConsumers = 0;
   private accountsRequested = false;
   private accountsFailed = false;
   private accountsRetry: ReturnType<typeof setTimeout> | null = null;
   private dataAccountId: string | null = null;
   private data: TradingAccountData | null = null;
   private releaseData: (() => void) | null = null;
+  private releaseJournal: (() => void) | null = null;
   private unsubscribeData: (() => void) | null = null;
 
   getSnapshot = (): TradingAccountsState => this.state;
@@ -78,18 +85,32 @@ class TradingAccountsStore {
     return () => { this.listeners.delete(listener); };
   };
 
-  /** Retains the selected account's data owner until the returned release runs. */
-  retain(): () => void {
+  /**
+   * Retains the selected account's data owner until the returned release runs.
+   * With `journal`, its journal entries are also read and kept current.
+   */
+  retain(options: { journal?: boolean } = {}): () => void {
+    const journal = options.journal === true;
     this.consumers += 1;
+    if (journal) this.journalConsumers += 1;
     if (this.consumers === 1) {
       if (!this.accountsRequested) void this.loadAccounts();
       this.syncSelection(true);
+    } else if (journal && this.journalConsumers === 1 && this.data) {
+      this.releaseJournal = this.data.retainJournal();
     }
     let released = false;
     return () => {
       if (released) return;
       released = true;
       this.consumers -= 1;
+      if (journal) {
+        this.journalConsumers -= 1;
+        if (this.journalConsumers === 0) {
+          this.releaseJournal?.();
+          this.releaseJournal = null;
+        }
+      }
       if (this.consumers === 0) this.stopPolling();
     };
   }
@@ -135,7 +156,8 @@ class TradingAccountsStore {
   }
 
   async refreshJournal(): Promise<void> {
-    // The pool shares this refresh with every chart using the account.
+    // The pool shares this refresh with every chart using the account; the
+    // journal follows the revision the refreshed stream reports.
     await this.data?.refreshAfterPending();
   }
 
@@ -166,17 +188,18 @@ class TradingAccountsStore {
     if (!changed && !firstConsumer) return;
     this.stopPolling();
     this.dataAccountId = nextId;
-    this.patch({ summary: null, trades: [], entries: [], loading: false, error: null });
+    this.patch({ summary: null, trades: [], entries: [], journalLoaded: false, journalRevision: null, loading: false, error: null });
     if (nextId === null || this.consumers === 0) return;
     const data = tradingAccountDataPool.account(nextId);
     this.data = data;
     const syncData = () => {
       if (this.data !== data || this.dataAccountId !== nextId) return;
-      const { summary, trades, entries, loading, error } = data.getSnapshot();
-      this.patch({ summary, trades, entries, loading, error });
+      const { summary, trades, entries, journalLoaded, journalRevision, loading, error } = data.getSnapshot();
+      this.patch({ summary, trades, entries, journalLoaded, journalRevision, loading, error });
     };
     this.unsubscribeData = data.subscribe(syncData);
     this.releaseData = data.retain();
+    if (this.journalConsumers > 0) this.releaseJournal = data.retainJournal();
     syncData();
   }
 
@@ -191,6 +214,8 @@ class TradingAccountsStore {
   private stopPolling(): void {
     this.unsubscribeData?.();
     this.unsubscribeData = null;
+    this.releaseJournal?.();
+    this.releaseJournal = null;
     this.releaseData?.();
     this.releaseData = null;
     this.data = null;

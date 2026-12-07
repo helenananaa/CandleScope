@@ -36,7 +36,11 @@ from app.replay.constants import (
     CommandType,
     StartPolicy,
 )
-from app.replay.broker.models import TOUCH_OR_TAPE_EXECUTION_MODE, decimal_to_string
+from app.replay.broker.models import (
+    MONEY_RULES_MODEL_VERSIONS,
+    TOUCH_OR_TAPE_EXECUTION_MODE,
+    decimal_to_string,
+)
 from app.replay.canonical import canonical_sha256
 from app.replay.timing import collect_timings
 from app.replay.errors import ReplayDomainError, ReplayErrorCode
@@ -5076,6 +5080,25 @@ class TrainingRunService:
                 "amount": normalized_amount,
                 "reason": normalized_reason,
             }
+            if (
+                command.type is ReplayV2CommandType.WITHDRAW
+                and snapshot["components"]["model_version"] in MONEY_RULES_MODEL_VERSIONS
+            ):
+                # Retries and recovery use the limit pinned on the first attempt.
+                stored = await self.replay_service.store.get_command(session_id, command.command_id)
+                if stored is None:
+                    shared_limit = await self.store.withdrawal_limit(command.run_id)
+                    local_account = snapshot["components"]["account"]
+                    v1_payload["withdrawal_limit"] = decimal_to_string(
+                        min(
+                            shared_limit,
+                            Decimal(local_account["cash_balance"]),
+                            Decimal(local_account["available_equity"]),
+                        ),
+                        field_name="withdrawal_limit",
+                    )
+                elif "withdrawal_limit" in stored.command["payload"]:
+                    v1_payload["withdrawal_limit"] = stored.command["payload"]["withdrawal_limit"]
         v1_command = ReplayCommand(
             protocol=REPLAY_PROTOCOL,
             command_id=command.command_id,

@@ -19,6 +19,8 @@ from app.replay.broker.models import (
 )
 from app.replay.canonical import canonical_sha256
 from app.replay.errors import ReplayDomainError, ReplayErrorCode
+from app.replay.internal_commands import InternalCommandType, REVEALED_REFERENCE_CLOSE_FIDELITY
+from app.replay.training.historical_book import HISTORICAL_L2_LIQUIDATION_FIDELITY
 from app.replay.training.models import ReplayV2CommandType
 from tests.fixtures.replay.broker_fakes import CONFIG, bar, make_broker, request
 from tests.test_replay_v2_training_phase5 import _acquire, _command, _request, _service
@@ -336,6 +338,56 @@ def test_bar_take_profit_closes_only_the_protected_hedge_leg() -> None:
     assert fill.price == "110.9"
     assert fill.position_side is PositionSide.LONG
     assert broker.position.short.quantity == "-1"
+
+
+@pytest.mark.parametrize("historical_book", [False, True], ids=["revealed-mark", "book"])
+def test_hedge_liquidation_delta_includes_committed_protection_cancellations(historical_book):
+    broker = make_broker(
+        config=replace(CONFIG, position_mode=PositionMode.HEDGE),
+        execution_mode=TOUCH_OR_TAPE_EXECUTION_MODE,
+    )
+    protections = {}
+    for side, leg, stop, take_profit in (
+        ("BUY", PositionSide.LONG, "90", "110"),
+        ("SELL", PositionSide.SHORT, "120", "80"),
+    ):
+        broker.execute_position_intent(
+            intent="OPEN", side=side, quantity="1", position_side=leg, command_id=side,
+        )
+        protections[leg] = broker.set_position_protection(
+            quantity=None, stop_loss_price=stop, take_profit_price=take_profit,
+            position_side=leg, command_id=f"protect-{side}",
+        )
+    if historical_book:
+        kind = InternalCommandType.EXECUTE_HISTORICAL_BOOK_CLOSE
+        payload = {
+            "side": "SELL",
+            "levels": [
+                {"book_level": 1, "price": "99", "quantity": "0.5"},
+                {"book_level": 2, "price": "98", "quantity": "0.5"},
+            ],
+            "book_hash": "sha256:" + "0" * 64,
+            "last_update_id": 1,
+            "execution_fidelity": HISTORICAL_L2_LIQUIDATION_FIDELITY,
+            "queue_exact": False,
+        }
+    else:
+        kind = InternalCommandType.EXECUTE_REVEALED_REFERENCE_CLOSE
+        payload = {
+            "reference_mark": "100", "market_slippage_bps": "1", "price_tick": "0.1",
+            "execution_price": "99.9", "execution_fidelity": REVEALED_REFERENCE_CLOSE_FIDELITY,
+        }
+    result = broker.apply_command(
+        kind, {**payload, "position_side": "LONG", "quantity": "1"},
+        command_id="liquidate", source_sequence=0, virtual_time_ms=0,
+    )
+
+    assert result["orders"][0]["order_id"] == result["fills"][0]["order_id"]
+    assert result["orders"][0]["status"] == "FILLED"
+    canceled = [broker.order(order.order_id) for order in protections[PositionSide.LONG]]
+    assert [order.status for order in canceled] == [OrderStatus.CANCELED] * 2
+    assert result["orders"][1:] == [order.to_dict() for order in canceled]
+    assert broker.open_orders == protections[PositionSide.SHORT]
 
 
 @pytest.mark.anyio

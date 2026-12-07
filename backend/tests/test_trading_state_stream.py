@@ -219,12 +219,12 @@ def test_snapshot_reads_fills_once_and_journal_failure_keeps_financial_views(tmp
     monkeypatch.setattr(store,'fills',fills)
     try:
         value=service.account_state(aid)
-        assert calls==[aid] and value['journalError'] is None
-        def journal(_):raise ValueError('corrupt optional note')
-        monkeypatch.setattr(service,'list_entries',journal)
+        assert calls==[aid] and value['journalError'] is None and 'entries' not in value
+        def journal(*_args,**_kwargs):raise ValueError('corrupt optional note')
+        monkeypatch.setattr(service,'list_trades',journal)
         value=service.account_state(aid)
         assert value['summary']['balance']=='1000' and value['trades']==[]
-        assert value['entries'] is None and value['journalError']
+        assert 'entries' not in value and value['journalError'] and value['journalRevision']
         assert calls==[aid,aid]
         assert not hasattr(service._projection_state,'trades')
     finally:core.close_trading();store.close()
@@ -234,15 +234,18 @@ def test_corrupt_optional_journal_metadata_cannot_hide_committed_positions(tmp_p
     store,service,aid,core,manager=make_fixture(tmp_path)
     try:
         service.place_order(aid,{**INSTRUMENT,'side':'buy','type':'market','qty':'1','referencePrice':'100'})
-        note=service.create_entry(aid,{**INSTRUMENT,'kind':'note','body':'original','fields':{}})
+        trade_id=service.list_trades(aid)['trades'][0]['id']
+        note=service.create_entry(aid,{**INSTRUMENT,'kind':'note','body':'original','fields':{},'tradeId':trade_id})
         expected=service.account_summary(aid)
         with store.transaction() as db:
             db.execute("UPDATE journal_revisions SET fields_json='{' WHERE entry_id=?",(note['id'],))
         state=service.account_state(aid)
-        assert state['summary']==expected and state['entries'] is None and state['journalError']
+        assert state['summary']==expected and 'entries' not in state and state['journalError']
         trade=state['trades'][0]
         for key in ('openQty','avgEntryPrice','markPrice','fees','unrealizedPnl'):
             assert trade[key]==expected['positions'][0][key]
+        # The journal read itself reports the damage to its consumers.
+        with pytest.raises(ValueError):service.list_entries(aid)
         # Damaged optional bytes remain available for diagnosis/recovery.
         assert store.one('SELECT fields_json FROM journal_revisions WHERE entry_id=?',(note['id'],))['fields_json']=='{'
     finally:core.close_trading();store.close()
@@ -311,3 +314,77 @@ def test_one_cancelled_prepare_cannot_cancel_the_sibling_shared_read(tmp_path):
             assert not manager._read_batches and manager.diagnostics()['read_jobs']==0
         finally:core.close_trading();store.close()
     asyncio.run(run())
+
+
+def test_oversized_journal_stays_out_of_frames_and_financial_state_still_streams(tmp_path):
+    """#342: the client drops any frame over 8M characters, so the journal is not sent."""
+    import json
+    async def run():
+        store,service,aid,core,manager=make_fixture(tmp_path)
+        try:
+            service.place_order(aid,{**INSTRUMENT,'side':'buy','type':'market','qty':'1','referencePrice':'100'})
+            body='x'*20_000
+            for _ in range(450):
+                service.create_entry(aid,{**INSTRUMENT,'kind':'quick','body':body})
+            journal=json.dumps(service.list_entries(aid),ensure_ascii=False,separators=(',',':'))
+            assert len(journal)>8*1024*1024
+            subscription=await manager.subscribe_state(aid);events=subscription.events()
+            try:
+                event=await anext(events)
+                text=json.dumps(event,ensure_ascii=False,allow_nan=False,separators=(',',':'))
+                assert len(text)<64*1024 and body not in text
+                state=event['state']
+                assert set(state)=={'cursor','summary','trades','journalRevision','journalError'}
+                assert state['journalError'] is None and len(state['summary']['positions'])==1
+                assert state['trades'][0]['openQty']=='1'
+                # A financial change still reaches the open stream after the journal grew.
+                service.place_order(aid,{**INSTRUMENT,'side':'sell','type':'market','qty':'1','referencePrice':'110'})
+                current=await anext(events)
+                assert current['type']=='snapshot' and current['state']['summary']['positions']==[]
+                assert current['state']['journalRevision']==state['journalRevision']
+            finally:await events.aclose()
+        finally:core.close_trading();store.close()
+    asyncio.run(run())
+
+
+def test_journal_revision_moves_with_journal_writes_only_for_its_account(tmp_path):
+    store,service,aid,core,manager=make_fixture(tmp_path)
+    other=service.create_account({'kind':'practice','name':'other','settings':{'positionMode':'ONE_WAY'}})['id']
+    try:
+        revision=lambda:service.account_state(aid)['journalRevision']
+        seen=[revision()]
+        def changed():
+            value=revision();assert value not in seen;seen.append(value)
+        note=service.create_entry(aid,{**INSTRUMENT,'kind':'note','body':'plan','fields':{}});changed()
+        service.save_entry(note['id'],{'body':'edited'});changed()
+        service.save_entry(note['id'],{'tags':['breakout']});changed()
+        service.add_snapshot(note['id'],{'state':{'interval':'1m'}});changed()
+        # Orders, other accounts' notes and repeated reads leave it alone.
+        service.place_order(aid,{**INSTRUMENT,'side':'buy','type':'limit','qty':'1','limitPrice':'90','referencePrice':'100'})
+        service.create_entry(other,{**INSTRUMENT,'kind':'quick','body':'elsewhere'})
+        assert revision()==seen[-1]==revision()
+        service.delete_entry(note['id']);changed()
+        reopened=TradingStore(tmp_path/'accounts.db')
+        try:assert reopened.journal_revision(aid)==store.journal_revision(aid)>0
+        finally:reopened.close()
+    finally:core.close_trading();store.close()
+
+
+def test_journal_revision_follows_linked_trade_changes_from_fills(tmp_path):
+    store,service,aid,core,manager=make_fixture(tmp_path)
+    manual=service.create_account({'kind':'manual','name':'manual'})['id']
+    try:
+        fill=service.add_fill(manual,{**INSTRUMENT,'side':'buy','qty':'1','price':'100','tsMs':T0-120_000})['fill']
+        trade=service.list_trades(manual)['trades'][0]
+        note=service.create_entry(manual,{**INSTRUMENT,'kind':'note','body':'review','fields':{},'tradeId':trade['id']})
+        assert service.list_entries(manual)['entries'][0]['stage']=='open'
+        linked=service.account_state(manual)['journalRevision']
+        # A back-dated exit closes the trade before the note: the note's stage
+        # changes without any journal write, so the revision must move.
+        service.add_fill(manual,{**INSTRUMENT,'side':'sell','qty':'1','price':'110','tsMs':T0-60_000})
+        assert service.list_entries(manual)['entries'][0]['stage']=='post'
+        closed=service.account_state(manual)['journalRevision'];assert closed!=linked
+        service.delete_fill(manual,fill['id'])
+        assert service.account_state(manual)['journalRevision'] not in (linked,closed)
+        assert service.entry_detail(note['id'])['tradeId']==trade['id']
+    finally:core.close_trading();store.close()

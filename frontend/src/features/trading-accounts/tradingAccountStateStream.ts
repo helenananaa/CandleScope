@@ -1,17 +1,21 @@
 import { API_BASE } from "../../services/apiConfig.js";
-import type { AccountSummary, Trade, JournalEntry } from "./tradingTypes.js";
+import type { AccountSummary, Trade } from "./tradingTypes.js";
 
+/** Financial state only. The journal is read on demand; `journalRevision`
+ * (opaque) changes whenever that read may differ. `journalError` means the
+ * trades arrived without their journal links. */
 export interface TradingAccountSnapshot {
   cursor: { epoch: string; sequence: number };
   summary: AccountSummary;
   trades: Trade[];
-  entries: JournalEntry[] | null;
+  journalRevision: string;
   journalError?: string | null;
 }
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 const epoch = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{32}$/.test(v);
 const sequence = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 const money = (v: unknown): v is string => typeof v === "string" && /^-?\d+(?:\.\d+)?$/.test(v);
+const revision = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 256;
 function invalid(): never { throw new Error("Invalid trading account stream response"); }
 
 function snapshot(value: unknown, accountId: string): TradingAccountSnapshot {
@@ -21,11 +25,9 @@ function snapshot(value: unknown, accountId: string): TradingAccountSnapshot {
   const summary = value.summary;
   for (const key of ["balance", "equity", "unrealizedPnl", "usedMargin", "available"]) if (!money(summary[key])) invalid();
   for (const key of ["positions", "workingOrders", "feeds"]) if (!Array.isArray(summary[key])) invalid();
-  if (!Array.isArray(value.trades) || !sequence(summary.closedTrades)
-    || (value.entries === null ? typeof value.journalError !== "string" : !Array.isArray(value.entries))) invalid();
+  if (!Array.isArray(value.trades) || !sequence(summary.closedTrades) || !revision(value.journalRevision)) invalid();
   if (value.journalError != null && typeof value.journalError !== "string") invalid();
-  const entries: unknown[] = Array.isArray(value.entries) ? value.entries : [];
-  for (const rows of [summary.positions, summary.workingOrders, value.trades, value.entries ?? []]) {
+  for (const rows of [summary.positions, summary.workingOrders, value.trades]) {
     if (!Array.isArray(rows) || rows.some(row => !record(row) || row.accountId !== accountId || typeof row.id !== "string")) invalid();
   }
   const trades: unknown[] = value.trades;
@@ -35,8 +37,6 @@ function snapshot(value: unknown, accountId: string): TradingAccountSnapshot {
     for (const key of ["openQty", "maxQty", "entryQty", "exitQty", "realizedPnl", "fees", "netPnl"]) if (!money(row[key])) invalid();
     for (const key of ["markPrice", "unrealizedPnl", "avgEntryPrice", "avgExitPrice"]) if (row[key] !== null && !money(row[key])) invalid();
   }
-  for (const entry of entries) if (!record(entry) || !Array.isArray(entry.tags) || !record(entry.fields)
-    || !Array.isArray(entry.snapshots) || !record(entry.fieldTiming) || typeof entry.body !== "string") invalid();
   return value as unknown as TradingAccountSnapshot;
 }
 

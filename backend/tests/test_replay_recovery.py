@@ -182,6 +182,51 @@ async def test_restart_recovers_rejected_step_at_intra_bar_cursor(tmp_path: Path
         await recovered_service.shutdown(step_timeout=1.0)
 
 
+@pytest.mark.parametrize(
+    "disposition, status",
+    [("preserve", "OPEN"), ("cancel", "CANCELED"), ("expire", "EXPIRED")],
+)
+async def test_mark_close_respects_protection_disposition_after_restart(
+    tmp_path: Path, disposition: str, status: str,
+) -> None:
+    path = tmp_path / "replay.db"
+    original = await _service(path)
+    created = await _create_current_bar_session(original, replay_config())
+    session_id = str(created["session_id"])
+    revision = 0
+    for kind, payload in (
+        (CommandType.ACQUIRE_CONTROLLER, {}),
+        (CommandType.PLACE_ORDER, {"client_order_id": "entry", "side": "BUY", "order_type": "MARKET",
+                                   "quantity": "1", "reduce_only": False, "limit_price": None, "stop_price": None}),
+        (CommandType.STEP, {"count": 1}),
+        (CommandType.SET_POSITION_PROTECTION, {"quantity": "1", "stop_loss_price": "90", "take_profit_price": "200"}),
+    ):
+        result = await original.command(session_id, _command(kind.value, kind, revision, payload))
+        revision = result["revision"]
+    ended = await original.command(session_id, _command("end", CommandType.END_SESSION, revision, {
+        "open_order_disposition": disposition, "position_disposition": "mark_close",
+    }))
+    report = (await original.report(session_id))["report"]
+    await original.shutdown(step_timeout=1.0)
+
+    protection = [order for order in report["orders"] if order["client_order_id"].startswith("protection-")]
+    assert [order["status"] for order in protection] == [status, status]
+    assert report["fills"][-1]["reason"] == "SESSION_END_MARK_CLOSE"
+
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE replay_checkpoint SET payload = X'00' WHERE state_hash = ?",
+            (ended["state_hash"],),
+        )
+    reopened = await _service(path)
+    try:
+        snapshot = (await reopened.get_session(session_id))["snapshot"]
+        assert snapshot["state_hash"] == ended["state_hash"]
+        assert (await reopened.report(session_id))["report"] == report
+    finally:
+        await reopened.shutdown(step_timeout=1.0)
+
+
 async def test_restart_preserves_current_paged_bar_retention(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

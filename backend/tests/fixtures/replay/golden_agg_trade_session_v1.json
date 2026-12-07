@@ -231,7 +231,7 @@
         ],
         "checks": {
           "checkpoint_restored": true,
-          "checkpoint_sha256": "175a39efc31d4cfcd85583ea5d656ae99fdc3d0e978c84dd47ca7b05e751b4b4"
+          "checkpoint_sha256": "9381f68a49d35e5e8850c5989ada0bb16973810f7d8f4b88d8cec3f98c1c905c"
         }
       },
       "restart": {
@@ -267,16 +267,16 @@
         ],
         "checks": {
           "checkpoint_restored": true,
-          "checkpoint_sha256": "175a39efc31d4cfcd85583ea5d656ae99fdc3d0e978c84dd47ca7b05e751b4b4",
+          "checkpoint_sha256": "9381f68a49d35e5e8850c5989ada0bb16973810f7d8f4b88d8cec3f98c1c905c",
           "process_count": 2
         }
       }
     }
   },
   "final": {
-    "actor_state_hash": "sha256:feb3795ae835fba81e38fbb3407ef0f9b0c4e3873dea6eb114052c1de0387562",
-    "broker_state_hash": "sha256:578d2f4a856ae7ad273fc9f8c27ac2276c215b700b76304b7cb5158b525db983",
-    "report_hash": "sha256:8915ba23f6be0711491fc79ee51e9883175f289611e790a2599e18a9a5a36b68",
+    "actor_state_hash": "sha256:aac1720381b4f23d392b8d7465996e764a0026f3f97475bcc7fbf1a366b43aae",
+    "broker_state_hash": "sha256:fa35f6fecde28b4e358d4911e699b70cbec0134895aac47a26332bfbb929d055",
+    "report_hash": "sha256:ba2679a74180ddb439d22014c5be5239e1d1faa92f02d96478b66fa343fbcde4",
     "ledger_tail_hash": "sha256:3e758880a230cd297ad1e6e0c819d990f7f3ad5a96db998df5a702665bcc08c7",
     "projection_hash": "sha256:9c75da5920280cb0d8b72295a4b7979ebd1ed7995b53493b9eb793e9fb108d81",
     "cursor": {
@@ -299,7 +299,7 @@
     "ledger_tail_hash": "sha256:3e758880a230cd297ad1e6e0c819d990f7f3ad5a96db998df5a702665bcc08c7",
     "cash_total": "10000.35980",
     "closed_realized_pnl": "0.4",
-    "report_hash": "sha256:8915ba23f6be0711491fc79ee51e9883175f289611e790a2599e18a9a5a36b68",
+    "report_hash": "sha256:ba2679a74180ddb439d22014c5be5239e1d1faa92f02d96478b66fa343fbcde4",
     "zero_difference": true
   },
   "equivalence": {
@@ -312,8 +312,8 @@
       "checkpoint",
       "restart"
     ],
-    "final_evidence_hash": "sha256:9029ea357f541ec12b123b87d8e5882e2da43ba36e202c1dbf9d6e8ea765deb8",
-    "ledger_audit_hash": "sha256:c05798f1e6e32ff64f8fafc25b18b62b57f75403778e2ee7122fc027974daf94",
+    "final_evidence_hash": "sha256:3c284cb319603a788dad65651abec46cf449847c5c4e5fcc83e5549d7bc0c67d",
+    "ledger_audit_hash": "sha256:ff7fdb57fd7e5a5266bb7d475053c15ee8bcd6c02ae12b91289cecf754339b81",
     "cross_process_repetitions": 2,
     "all_equal": true
   }
