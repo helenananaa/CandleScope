@@ -3410,9 +3410,15 @@ class TrainingRunService:
                             historical_book_binding=historical_book_binding,
                         )
                     else:
-                        await self._activate_existing_track(
+                        account_catch_up = await self._activate_existing_track(
                             command=command, track=track, target_virtual_time_ms=target_virtual_time_ms,
                         )
+                        if account_catch_up is not None:
+                            # Exact account state must follow the retry cursor, as on promotion.
+                            await self.store.set_market_track_tier(
+                                run_id=command.run_id, track_id=track_id,
+                                subscription_tier=tier.value, account_catch_up=account_catch_up,
+                            )
                         if tier is SubscriptionTier.WARM:
                             await self.replay_service.release_session_to_hub(session_id)
                         track = await self.store.clear_market_track_degradation(run_id=command.run_id, track_id=track_id)

@@ -1907,7 +1907,9 @@ async def test_blind_weekly_switch_shows_each_step_after_capped_warmup(tmp_path:
                 assert result["seed"]["origin_ms"] == bar["close_time_ms"] + 1
                 assert result["prefix_rows_read"] == 0
                 assert result["math_seed"]["state"]["_bar_count"] == 0
-                assert result["payload"]["lines"][0]["data"][0]["value"] == float(bar["volume"])
+                # The clipped candle is display-only, so a later window cannot change completed values.
+                assert result["math_seed"]["before_ms"] == bar["close_time_ms"] + 1
+                assert not any(line["data"] for line in result["payload"]["lines"])
             with pytest.raises(TrainingRunError, match="canonical origin") as error:
                 await service.training.canonical_indicator_compute(
                     session_id, **request, bars=[{**render_bar, "volume": "0"}],

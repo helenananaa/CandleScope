@@ -2188,6 +2188,77 @@ async def test_exact_warm_track_promotion_catches_up_without_old_funding(tmp_pat
         await service.shutdown(step_timeout=1)
 
 
+async def test_exact_warm_add_retry_applies_account_state_at_retry_cursor(tmp_path, monkeypatch):
+    service = await _service(tmp_path / "warm-retry.db", symbols=("BTCUSDT", "ETHUSDT"))
+    try:
+        for symbol in ("BTCUSDT", "ETHUSDT"):
+            archive = tmp_path / f"{symbol}.sqlite3"
+            build_account_history_archive(
+                archive, archive_id=f"retry-{symbol}", symbol=symbol,
+                range_start_ms=REPLAY_START, range_end_ms=ARCHIVE_END,
+                funding_anchor_ms=REPLAY_START + INTERVAL_MS - 1,
+                rule_changes=[
+                    account_rule_fixture(sequence=1, effective_time_ms=REPLAY_START, source_kind="BAR"),
+                    account_rule_fixture(sequence=2, effective_time_ms=REPLAY_START + INTERVAL_MS,
+                                         source_kind="BAR", price_tick="0.5"),
+                ],
+                price_at=lambda time: str(100 + (time - REPLAY_START) // 30_000),
+            )
+            await service.training.account_history.import_archive(archive)
+        exact = _exact_request(await _base_request(service))
+        plan = await service.training.segment_plan(exact)
+        created = await service.training.create_run(_exact_request(
+            exact, reference=plan["account_history"]["account_history_ref"],
+        ))
+        run_id = created["run"]["run_id"]
+        session_id = created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run_id, selected_session_id=session_id, command_id="acquire")
+        await _send(
+            service, run_id=run_id, session_id=session_id, command_id="before-add",
+            command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 1},
+        )
+        add = {"exchange": "binance", "market_type": "futures", "symbol": "ETHUSDT",
+               "settlement_asset": "USDT", "subscription_tier": "WARM"}
+        failure = TrainingRunError("GLOBAL_CLOCK_DIVERGED", "injected catch-up failure")
+
+        async def fail_catch_up(*args, **kwargs):
+            raise failure
+
+        with monkeypatch.context() as patch:
+            patch.setattr(service, "plan_source_chunk", fail_catch_up)
+            with pytest.raises(TrainingRunError) as raised:
+                await _send(service, run_id=run_id, session_id=session_id, command_id="warm-eth",
+                            command_type=ReplayV2CommandType.ADD_TRACK, payload=add)
+        assert raised.value is failure
+        assert (await service.training.store.get_market_track(run_id, "track-2"))["state"] == "ERROR"
+        await _send(
+            service, run_id=run_id, session_id=session_id, command_id="before-retry",
+            command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 1},
+        )
+        await _send(service, run_id=run_id, session_id=session_id, command_id="retry-warm-eth",
+                    command_type=ReplayV2CommandType.ADD_TRACK, payload=add)
+        retried = await service.training.get_market_tracks(run_id)
+        tracks = {track["track_id"]: track for track in retried["tracks"]}
+        assert tracks["track-2"]["state"] == "READY"
+        # The exact account state follows the retry cursor, not the failed attempt's.
+        assert tracks["track-2"]["position"]["mark_price"] == "103"
+        assert any(
+            rule["track_id"] == "track-2" and rule["revision"] == 2
+            and rule["rule"]["price_tick"] == "0.5"
+            for rule in retried["portfolio"]["instrument_rules"]
+        )
+        # The auditor checks exact projections of FULL tracks.
+        await _send(
+            service, run_id=run_id, session_id=session_id, command_id="promote",
+            command_type=ReplayV2CommandType.SET_SUBSCRIPTION_TIER,
+            payload={"track_id": "track-2", "subscription_tier": "FULL"},
+        )
+        audit = await service.training.audit_account(run_id)
+        assert audit["status"] == "PASS", audit
+    finally:
+        await service.shutdown(step_timeout=1)
+
+
 async def test_exact_multi_full_positions_share_clock_funding_and_audit(
     tmp_path: Path,
 ) -> None:

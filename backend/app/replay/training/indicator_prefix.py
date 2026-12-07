@@ -182,6 +182,11 @@ class CanonicalReplayIndicators:
         params = normalized_parameters(name, params)
         render_bars, clipped = validated_render_bars(history, rows)
         before = rows[0].open_time_ms
+        if clipped:
+            # The clipped opening candle is display-only. Math starts at the first
+            # complete candle, as it does for a window that begins there.
+            before = rows[0].close_time_ms + 1
+            rows, render_bars = rows[1:], render_bars[1:]
         identity = checkpoint_key(history.identity, name, params)
         start = prefix_start(history, name, params, before)
         saved = None if clipped else self.checkpoints.load(identity, before, start)

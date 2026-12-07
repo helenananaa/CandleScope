@@ -120,6 +120,11 @@ class ViewportReplayIndicators:
         params = normalized_parameters(name, params)
         render_bars, clipped = validated_render_bars(history, rows)
         before = rows[0].open_time_ms
+        if clipped:
+            # The clipped opening candle is display-only. Math starts at the first
+            # complete candle, as it does for a window that begins there.
+            before = rows[0].close_time_ms + 1
+            rows, render_bars = rows[1:], render_bars[1:]
         warmup = replay_display_warmup_bars(name, params)
         lower = preceding_boundary(history, before, max(warmup, ANCHOR_STRIDE))
         anchor_identity = {**history.identity, "display_math": SCHEMA}
