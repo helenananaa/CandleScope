@@ -1484,6 +1484,9 @@ class AccountHistoryArchiveManager:
         self._checksum_cache: OrderedDict[
             tuple[str, int, int, int], str
         ] = OrderedDict()
+        self._projection_cache: OrderedDict[
+            tuple[str, int, int, int, str, int, int, int], AccountHistoryProjection
+        ] = OrderedDict()
         self._checksum_cache_lock = threading.Lock()
 
     async def start(self) -> None:
@@ -2333,40 +2336,97 @@ class AccountHistoryArchiveManager:
         """Re-read pinned objects for an auditor independent of runtime projections."""
 
         await self.guard_run(run_id=run_id, tracks=tracks)
-        track_ids = tuple(
-            str(track["track_id"])
-            for track in tracks
-            if track.get("subscription_tier") == "FULL"
-        )
-        bindings = await self._active_bindings(run_id, track_ids)
+        # WARM tracks, and tracks demoted or removed after binding, keep a
+        # dormant pinned projection; the auditor checks every active pin.
+        bindings = await self._active_bindings(run_id, None)
 
         def read_projection(
             track_id: str,
             row: _AccountRow,
-        ) -> tuple[str, AccountHistoryProjection]:
-            path = self._owned_file(row, True)
-            return (
-                track_id,
-                _initial_projection(
-                    path,
-                    archive_generation=int(row["pinned_generation"]),
-                    actual_time_ms=int(row["as_of_actual_time_ms"]),
-                    virtual_time_ms=int(row["as_of_virtual_time_ms"]),
-                ),
-            )
+        ) -> tuple[str, AccountHistoryProjection | None, str | None]:
+            # Steps and playback audit after their commit, so a failed re-read
+            # is reported by the auditor as missing instead of raising here.
+            # A missing or changed object is quarantined. Anything else, such as
+            # running out of file descriptors, fails only this audit.
+            try:
+                path = self._owned_file(row, True)
+            except (FileNotFoundError, ValueError) as exc:
+                return track_id, None, f"AUDIT_{type(exc).__name__}"
+            except OSError:
+                return track_id, None, None
+            try:
+                return track_id, self._audit_projection(row, path), None
+            except (OSError, ValueError, sqlite3.Error):
+                pass
+            try:
+                # The object may have gone or changed between the check and
+                # the rebuild; a changed file misses the checksum cache.
+                self._owned_file(row, True)
+            except (FileNotFoundError, ValueError) as exc:
+                return track_id, None, f"AUDIT_{type(exc).__name__}"
+            except OSError:
+                pass
+            return track_id, None, None
 
         loaded = await asyncio.gather(
             *(
-                asyncio.to_thread(
-                    read_projection,
-                    track_id,
-                    bindings[track_id],
-                )
-                for track_id in track_ids
-                if track_id in bindings
+                asyncio.to_thread(read_projection, track_id, row)
+                for track_id, row in bindings.items()
             )
         )
-        return {track_id: _projection_fields(projection) for track_id, projection in loaded}
+        for track_id, _projection, quarantine_reason in loaded:
+            row = bindings[track_id]
+            if quarantine_reason is not None and row["health"] == "READY":
+                # guard_run checks only FULL objects. Quarantine a broken dormant
+                # one as it would, so later in-process audits keep failing until
+                # rehydrate; a newer generation means rehydrate already ran.
+                await self._quarantine(
+                    str(row["archive_id"]),
+                    quarantine_reason,
+                    generation=int(row["generation"]),
+                )
+        return {
+            track_id: _projection_fields(projection)
+            for track_id, projection, _failure in loaded
+            if projection is not None
+        }
+
+    def _audit_projection(self, row: _AccountRow, path: Path) -> AccountHistoryProjection:
+        """Rebuild a pin's projection from its verified object at the pin's cursor.
+
+        The object is immutable, so the result is reused while the verified file
+        and the cursor stay the same. A dormant WARM pin does not move, and its
+        archive tables need not be indexed by time.
+        """
+
+        stat = path.stat()
+        cache_key = (
+            str(path),
+            stat.st_size,
+            stat.st_mtime_ns,
+            _file_change_token(path, stat),
+            str(row["checksum_sha256"]),
+            int(row["pinned_generation"]),
+            int(row["as_of_actual_time_ms"]),
+            int(row["as_of_virtual_time_ms"]),
+        )
+        with self._checksum_cache_lock:
+            cached = self._projection_cache.get(cache_key)
+            if cached is not None:
+                self._projection_cache.move_to_end(cache_key)
+                return cached
+        projection = _initial_projection(
+            path,
+            archive_generation=int(row["pinned_generation"]),
+            actual_time_ms=int(row["as_of_actual_time_ms"]),
+            virtual_time_ms=int(row["as_of_virtual_time_ms"]),
+        )
+        with self._checksum_cache_lock:
+            self._projection_cache[cache_key] = projection
+            self._projection_cache.move_to_end(cache_key)
+            while len(self._projection_cache) > _CHECKSUM_CACHE_ENTRIES:
+                self._projection_cache.popitem(last=False)
+        return projection
 
     async def next_event_time(
         self,
@@ -2471,12 +2531,18 @@ class AccountHistoryArchiveManager:
     async def _active_bindings(
         self,
         run_id: str,
-        track_ids: Sequence[str],
+        track_ids: Sequence[str] | None,
     ) -> dict[str, _AccountRow]:
-        if not track_ids:
+        """Return active pins for ``track_ids``, or for every track when None."""
+
+        if track_ids is not None and not track_ids:
             return {}
-        placeholders = ", ".join("?" for _ in track_ids)
-        values = (run_id, *track_ids)
+        track_filter = (
+            ""
+            if track_ids is None
+            else f"AND ref.track_id IN ({', '.join('?' for _ in track_ids)})"
+        )
+        values = (run_id, *(track_ids or ()))
         rows = await self.store.run_extension_read(
             lambda connection: tuple(
                 connection.execute(
@@ -2499,7 +2565,7 @@ class AccountHistoryArchiveManager:
                      AND projection.track_id = ref.track_id
                      AND projection.archive_id = ref.archive_id
                     WHERE ref.run_id = ? AND ref.active = 1
-                      AND ref.track_id IN ({placeholders})
+                      {track_filter}
                     ORDER BY ref.track_id, ref.binding_generation DESC
                     """,
                     values,
@@ -2733,6 +2799,7 @@ class AccountHistoryArchiveManager:
             pass
         with self._checksum_cache_lock:
             self._checksum_cache.clear()
+            self._projection_cache.clear()
         return {
             "archive_id": archive_id,
             "reclaimed": True,
@@ -2910,6 +2977,7 @@ class AccountHistoryArchiveManager:
             raise
         with self._checksum_cache_lock:
             self._checksum_cache.clear()
+            self._projection_cache.clear()
 
     async def _recover_archive_degraded_runs(self, archive_id: str) -> None:
         if not self.enabled:
@@ -3095,17 +3163,29 @@ class AccountHistoryArchiveManager:
                 },
             )
 
-    async def _quarantine(self, archive_id: str, reason: str) -> None:
+    async def _quarantine(
+        self, archive_id: str, reason: str, *, generation: int | None = None
+    ) -> None:
+        """Quarantine an archive, or only a READY one at ``generation`` if given."""
+
         now_ms = self.store._validated_now_ms()
+        generation_filter = (
+            "" if generation is None else "AND generation = ? AND health = 'READY'"
+        )
         await self.store.run_extension_write(
             lambda connection: connection.execute(
-                """
+                f"""
                 UPDATE replay_account_history_archive
                 SET health = 'QUARANTINED', quarantine_reason = ?,
                     updated_at_ms = ?
-                WHERE archive_id = ?
+                WHERE archive_id = ? {generation_filter}
                 """,
-                (reason[:256], now_ms, archive_id),
+                (
+                    reason[:256],
+                    now_ms,
+                    archive_id,
+                    *(() if generation is None else (generation,)),
+                ),
             )
         )
 
