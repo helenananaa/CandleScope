@@ -1884,6 +1884,35 @@ async def test_blind_weekly_switch_shows_each_step_after_capped_warmup(tmp_path:
             assert bar["is_closed"] is False
             assert projection["has_more"] is False
             assert str(actual_start) not in json.dumps(projection)
+            boundary = public_start + count * INTERVAL_MS - 1
+            history = await service.training.history_page(
+                session_id, track_id="track-1", display_interval="1w", limit=10,
+                data_epoch=state["data_epoch"], revealed_boundary_ms=boundary,
+                before_ms=public_start, history_epoch=None,
+            )
+            assert history["bars"] == []
+            assert history["history_boundary_ms"] == boundary
+            request = dict(
+                track_id="track-1", display_interval="1w", data_epoch=state["data_epoch"],
+                revealed_boundary_ms=boundary, history_epoch=history["history_epoch"],
+                name="VOL", params={},
+            )
+            render_bar = {**bar, "quote_volume": None, "trades": None,
+                          "taker_buy_base": None, "taker_buy_quote": None}
+            for display_math in ("viewport-v1", "canonical"):
+                result = await service.training.canonical_indicator_compute(
+                    session_id, **request, bars=[render_bar], display_math=display_math,
+                )
+                assert result["status"] == "ready"
+                assert result["seed"]["origin_ms"] == bar["close_time_ms"] + 1
+                assert result["prefix_rows_read"] == 0
+                assert result["math_seed"]["state"]["_bar_count"] == 0
+                assert result["payload"]["lines"][0]["data"][0]["value"] == float(bar["volume"])
+            with pytest.raises(TrainingRunError, match="canonical origin") as error:
+                await service.training.canonical_indicator_compute(
+                    session_id, **request, bars=[{**render_bar, "volume": "0"}],
+                )
+            assert error.value.code == "INDICATOR_PREFIX_INVALID"
         with sqlite3.connect(database) as connection:
             assert connection.execute(
                 "SELECT source_revision FROM replay_archive_pin WHERE base_interval = '1w'",

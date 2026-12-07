@@ -18,9 +18,13 @@ from .errors import TrainingRunError
 from .history import (
     MARKET_CLOSED_REASON,
     MAX_HISTORY_PAGE_BARS,
+    _actual_warmup_start_ms,
     _decode_bar_snapshot,
+    _display_projection_boundary_for_history_cursor,
     _snapshot_calendar,
+    build_display_projection,
     build_history_page,
+    has_hidden_bar_start,
 )
 
 
@@ -150,6 +154,45 @@ class PinnedIndicatorHistory:
             "identity": page["identity"],
             "origin_ms": self.origin_ms,
         }
+
+    def verifies_clipped_opening(self, bar: ReplayDisplayBar) -> bool:
+        binding = self.arguments["binding"]
+        policy = binding["history_policy"]
+        if (
+            not has_hidden_bar_start(binding)
+            or policy["visible_history_lookback"]["mode"] != "ALL_AVAILABLE"
+        ):
+            return False
+        actual_start = int(policy["actual_replay_start_ms"])
+        mapper = SourceBucketTimeMapper.create(
+            interval=self.interval,
+            actual_replay_start_ms=actual_start,
+            public_replay_start_ms=self.snapshot.replay_start_ms,
+            source_bucket_anchor_ms=binding.get("display_source_bucket_anchor_ms"),
+        )
+        if (
+            bar.open_time_ms != mapper.public_anchor_ms
+            or _actual_warmup_start_ms(self.snapshot, actual_start) <= mapper.actual_anchor_ms
+        ):
+            return False
+        # Verify only the opening slot, without reading past the selected cursor.
+        slot_boundary = _display_projection_boundary_for_history_cursor(
+            mapper=mapper, snapshot=self.snapshot, before_ms=mapper.public_bucket_open(1),
+            actual_replay_start_ms=actual_start,
+        )
+        projection = build_display_projection(limit=1, **{
+            **self.arguments, "revealed_boundary_ms": min(self.revealed_boundary_ms, slot_boundary),
+        })
+        return any(
+            all(raw[field] == getattr(bar, field) for field in (
+                "open_time_ms", "close_time_ms", "first_base_open_ms", "last_base_open_ms",
+                "component_count", "expected_components", "is_closed", "synthetic",
+            ))
+            and all(float(raw[field]) == float(getattr(bar, field)) for field in (
+                "open", "high", "low", "close", "volume",
+            ))
+            for raw in projection["bars"]
+        )
 
     def read_indexed(self, start_ms, stop_before_ms, interval, cancelled, *, include_auxiliary=True):
         from .indexed_tape_context import read_indexed_context

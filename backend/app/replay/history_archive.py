@@ -3185,14 +3185,14 @@ class ReplayHistoryRepository:
                 continue
             public_bucket = mapper.public_from_actual(actual_bucket)
             public_bucket_end = mapper.public_bucket_end(public_bucket)
-            public_first_base = public_bucket + first_actual - actual_bucket
             public_last_base = min(
                 public_bucket_end - base_ms,
                 public_bucket + last_actual - actual_bucket,
                 public_revealed_ms,
             )
-            if public_bucket < 0 or public_last_base < public_first_base:
+            if public_bucket < 0 or public_last_base < public_bucket:
                 continue
+            public_first_base = min(public_last_base, public_bucket + first_actual - actual_bucket)
 
             def optional_text(name: str) -> str | None:
                 raw = value[name]

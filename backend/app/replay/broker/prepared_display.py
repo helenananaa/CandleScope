@@ -132,14 +132,14 @@ class PreparedDisplay:
                 return normalize_decimal_string(format(value, "f"), field_name=field)
 
             public = mapper.public_from_actual(bucket)
-            public_first = public + value[10] + delta - bucket
             public_last = min(
                 mapper.public_bucket_end(public) - self.base_ms,
                 public + value[11] + delta - bucket,
                 end - delta - 1,
             )
-            if public < 0 or public_last < public_first:
+            if public < 0 or public_last < public:
                 continue
+            public_first = min(public_last, public + value[10] + delta - bucket)
             rows.append(
                 {
                     "open_time_ms": public,

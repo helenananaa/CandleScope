@@ -118,7 +118,7 @@ class ViewportReplayIndicators:
 
     def compute(self, *, history, name, params, rows, cancelled=None):
         params = normalized_parameters(name, params)
-        render_bars = validated_render_bars(history, rows)
+        render_bars, clipped = validated_render_bars(history, rows)
         before = rows[0].open_time_ms
         warmup = replay_display_warmup_bars(name, params)
         lower = preceding_boundary(history, before, max(warmup, ANCHOR_STRIDE))
@@ -127,7 +127,7 @@ class ViewportReplayIndicators:
             name,
             math_parameters(name, params),
         )
-        known = self.anchors.between(
+        known = {} if clipped else self.anchors.between(
             identity, lower, rows[-1].close_time_ms + 1, name, params
         )
         prior = [at for at in known if at <= before]
@@ -159,7 +159,8 @@ class ViewportReplayIndicators:
             last_close = known[at]["last_close_ms"]
 
         def remember(at):
-            if at not in known:
+            # A clipped candle belongs to the render window, not reusable warmup.
+            if not clipped and at not in known:
                 pending[at] = {
                     "state": dump_state(instance),
                     "last_close_ms": last_close,

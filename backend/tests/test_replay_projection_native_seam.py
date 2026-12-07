@@ -416,6 +416,79 @@ def test_blind_coarse_projection_respects_frozen_warmup_boundary(
     assert revealed["projection_epoch"] != initial["projection_epoch"]
 
 
+@pytest.mark.parametrize("reducer", ["archive", "prepared", "streaming"])
+def test_blind_january_31_clipped_opening_fits_shorter_public_month(
+    tmp_path: Path, monkeypatch, reducer: str,
+) -> None:
+    actual_start = _ms("2024-01-31T12:00:00")
+    public_start = _ms("2000-01-01T00:00:00")
+    opens = [actual_start + offset * MINUTE_MS for offset in range(-201, 4)]
+    writer = ReplayHistoryArchiveWriter(tmp_path, now_ms=lambda: _ms("2024-02-02T00:00:00"))
+    base = writer.import_batches(IDENTITY, "1m", [_batch([
+        make_bar(open_ms, price=str(99 + index), source="binance_archive_verified")
+        for index, open_ms in enumerate(opens)
+    ], source_key="late-january-minutes", digest_character="a")])
+    native = writer.import_batches(IDENTITY, "1M", [_batch([{
+        **make_bar(ANCHOR_MS, interval_ms=31 * DAY_MS, source="binance_archive_verified"),
+        "interval": "1M",
+    }], source_key="late-january-month", digest_character="b")])
+    snapshot = _snapshot_for_rows(
+        source_revision=base.catalog_epoch, base_interval="1m", base_interval_ms=MINUTE_MS,
+        replay_start_ms=actual_start, row_opens=opens[1:],
+        source_earliest_open_ms=opens[0], source_latest_open_ms=opens[-1], gap_count=0,
+    )
+    config = replace(replay_config(blind_mode=True), requested_start_ms=actual_start,
+                     display_interval="1M", warmup_bars=200, horizon_ms=4 * MINUTE_MS)
+    binding = _grid_binding(
+        snapshot=snapshot, config=config, display_interval="1M",
+        display_source_revision=native.catalog_epoch,
+        source_bucket_anchor_ms=native.source_bucket_anchor_ms,
+        alignment_policy=native.alignment_policy,
+        durable_boundary_ms=public_start + 4 * MINUTE_MS - 1,
+        display_source_range_start_ms=native.earliest_open_ms,
+        display_source_range_end_ms=native.latest_open_ms,
+    )
+    binding.update(time_disclosure_policy="HIDE_ALL", revealed=False, start_time_known=False)
+    binding["history_policy"] = {"visible_history_lookback": {"mode": "ALL_AVAILABLE", "duration_ms": None}}
+    persisted = _persisted(snapshot, actual_replay_start_ms=actual_start, synthetic_origin_ms=public_start)
+    repository = ReplayHistoryRepository(tmp_path)
+    if reducer == "prepared":
+        public_snapshot = history_module._decode_bar_snapshot(persisted, config=config)
+
+        def unexpected_fallback(*args, **kwargs):
+            pytest.fail("the prepared reducer has the entire requested range")
+
+        monkeypatch.setattr(repository, "query_source_bucket_bars_at_revision", unexpected_fallback)
+        repository = PreparedDisplayRepository(repository, PreparedDisplay(
+            public_snapshot.rows, MINUTE_MS, base.catalog_epoch,
+        ))
+    elif reducer == "streaming":
+        class StreamingRepository(ReplayHistoryRepository):
+            query_source_bucket_bars_at_revision = query_source_bucket_projection
+
+        repository = StreamingRepository(tmp_path)
+
+    public_slot = _ms("1999-11-01T00:00:00")
+    public_end = _ms("1999-12-01T00:00:00")
+    for count in (1, 2):
+        projection = build_display_projection(
+            binding=binding, persisted=persisted, data_epoch=snapshot.data_epoch,
+            display_interval="1M", repository=repository, limit=10,
+            revealed_boundary_ms=public_start + count * MINUTE_MS - 1,
+        )
+        assert len(projection["bars"]) == 1
+        [bar] = projection["bars"]
+        assert bar["open_time_ms"] == public_slot
+        assert bar["close_time_ms"] == public_end - 1
+        assert bar["first_base_open_ms"] == bar["last_base_open_ms"] == public_end - MINUTE_MS
+        assert bar["component_count"] == 200 + count
+        assert bar["open"] == "100"
+        assert bar["low"] == "99"
+        assert bar["high"] == str(300 + count)
+        assert bar["close"] == f"{299 + count}.5"
+        assert bar["is_closed"] is False
+
+
 def test_blind_weekly_history_bootstrap_boundary_stays_revealed(tmp_path: Path) -> None:
     actual_start = ANCHOR_MS + DAY_MS  # Tuesday
     public_start = _ms("2000-01-01T00:00:00")

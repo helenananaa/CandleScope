@@ -117,10 +117,11 @@ def query_source_bucket_projection(repository, revision, symbol, base_interval, 
                 group)
         public = mapper.public_from_actual(bucket)
         public_end = mapper.public_bucket_end(public)
-        first_base = public + group["first"] - bucket
         last_base = min(public_end - base_ms, public + group["last"] - bucket, public_revealed)
-        if public < 0 or last_base < first_base:
+        if public < 0 or last_base < public:
             continue
+        # A shorter public month can clamp both bounds to the same base open.
+        first_base = min(last_base, public + group["first"] - bucket)
         result = {key: None if group[key] is None else normalize_decimal_string(format(group[key], "f"), field_name=key)
                   for key in ("open", "high", "low", "close", "volume", *optional)}
         result["trades"] = None if group["trades"] is None else int(group["trades"])

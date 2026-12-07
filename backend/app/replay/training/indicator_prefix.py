@@ -105,10 +105,17 @@ def validated_render_bars(history, rows):
     """Validate the complete requested source window before publishing math."""
     if not rows or len(rows) > 10_000:
         raise ValueError("indicator render window must contain 1..10000 bars")
-    before = rows[0].open_time_ms
-    if before < history.origin_ms:
+    first = rows[0]
+    before = first.open_time_ms
+    verify_opening = getattr(history, "verifies_clipped_opening", None)
+    clipped = (
+        not first.is_closed and first.first_base_open_ms > before
+        and verify_opening is not None and verify_opening(first)
+    )
+    if before < history.origin_ms and not clipped:
         raise ValueError("indicator window precedes its canonical origin")
     if before > getattr(history, "closed_before_ms", history.revealed_boundary_ms):
+        # A later public clock does not prove an unconsumed tape bucket closed.
         raise ValueError("indicator prefix is ahead of the selected source sequence")
     previous = before - 1
     render_bars = []
@@ -125,6 +132,7 @@ def validated_render_bars(history, rows):
             or (row.is_closed and row.close_time_ms > history.revealed_boundary_ms)
             or (
                 not row.is_closed
+                and not (index == 0 and clipped)
                 and (
                     index != len(rows) - 1
                     or row.close_time_ms < history.revealed_boundary_ms
@@ -136,7 +144,7 @@ def validated_render_bars(history, rows):
             )
         render_bars.append(indicator_bar(row))
         previous = row.close_time_ms
-    return render_bars
+    return render_bars, clipped
 
 
 class CanonicalReplayIndicators:
@@ -166,19 +174,11 @@ class CanonicalReplayIndicators:
     ):
         deadline = monotonic() + self.max_prefix_seconds
         params = normalized_parameters(name, params)
-        if not rows or len(rows) > 10_000:
-            raise ValueError("indicator render window must contain 1..10000 bars")
+        render_bars, clipped = validated_render_bars(history, rows)
         before = rows[0].open_time_ms
-        if before < history.origin_ms:
-            raise ValueError("indicator window precedes its canonical origin")
-        if before > getattr(history, "closed_before_ms", history.revealed_boundary_ms):
-            # A later public clock does not prove an unconsumed tape bucket
-            # closed. Recheck before loading a checkpoint from a later review.
-            raise ValueError("indicator prefix is ahead of the selected source sequence")
-        render_bars = validated_render_bars(history, rows)
         identity = checkpoint_key(history.identity, name, params)
         start = prefix_start(history, name, params, before)
-        saved = self.checkpoints.load(identity, before, start)
+        saved = None if clipped else self.checkpoints.load(identity, before, start)
         cursor, last_close = start, None
         instance = new_indicator(name, params)
         if saved is not None:
@@ -265,7 +265,8 @@ class CanonicalReplayIndicators:
             raise InterruptedError("indicator preparation cancelled")
         # Exact requested boundaries make differing chart left edges and a
         # process restart cheap without storing any chart's mutable window.
-        self.checkpoints.save(identity, before, last_close, dump_state(instance))
+        if not clipped:
+            self.checkpoints.save(identity, before, last_close, dump_state(instance))
         instance = restore_state(name, params, dump_state(instance))
         if last_close is not None and not continues(history, last_close, before):
             instance = new_indicator(name, params)
