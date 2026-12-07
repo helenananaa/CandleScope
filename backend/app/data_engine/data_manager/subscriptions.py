@@ -248,13 +248,15 @@ def series_full_intervals(
             plan = planner.plan(symbol, interval, exchange=exchange, market_type=market_type, series_identity=identity)
         except ValueError:
             continue
-        # Two spellings of one interval (5m, 300s) are one stream and one lease.
-        if plan.requested.interval in streams:
+        # Two spellings of one interval (5m, 300s) are one stream and one
+        # lease, so the followed list keeps the stream's own spelling.
+        canonical = plan.requested.interval
+        if canonical in streams:
             continue
-        checks = {"exchange": exchange, "market_type": market_type, "interval": interval, "identity": identity}
+        checks = {"exchange": exchange, "market_type": market_type, "interval": canonical, "identity": identity}
         if supports_realtime_identity(**checks) and supports_history_identity(**checks):
-            streams.add(plan.requested.interval)
-            followed.append(interval)
+            streams.add(canonical)
+            followed.append(canonical)
     return followed
 
 
@@ -370,6 +372,7 @@ class SubscriptionService:
         consumer_id: str | None = None,
         storage_intent: bool = True,
         series_identity: Any = None,
+        only_if_tier: SubscriptionTier | None = None,
     ) -> dict:
         """Set a symbol's tier.
 
@@ -377,13 +380,16 @@ class SubscriptionService:
         follows (ADR-DATA-002); absent, or the exchange's own, keeps the
         exchange's own series. Other tiers follow no candle series.
         ``storage_intent=False`` means the symbol has left the watchlist, so
-        its retention intents go too.
+        its retention intents go too. With ``only_if_tier``, nothing changes
+        unless the symbol still has that tier when its turn comes.
 
         A change that has started runs to the end even if its caller is
         cancelled, so the stored subscription always names the streams it holds.
         """
         key = self.normalize_symbol(symbol)
         async with self._symbol_lock(key):
+            if only_if_tier is not None and self.get_tier(key) != only_if_tier:
+                return {"symbol": key, "tier": self.get_tier(key).value, "changed": False}
             return await finish_cleanup(self._set_tier(
                 key,
                 tier,

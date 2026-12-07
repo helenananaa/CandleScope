@@ -40,7 +40,11 @@ const exchangeCatalog = buildExchangeCatalog([{
 interface Call { method: string; url: string; body: Record<string, unknown> | null }
 
 /** The backend as the watchlist sees it: a stored subscription list and a tier endpoint. */
-function backend(stored: Array<Record<string, unknown>>, holdList: Array<Promise<void>> = []) {
+function backend(
+  stored: Array<Record<string, unknown>>,
+  holdList: Array<Promise<void>> = [],
+  holdPut: Array<Promise<Response | null>> = [],
+) {
   const calls: Call[] = [];
   const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200,
     headers: { "Content-Type": "application/json" } });
@@ -57,6 +61,8 @@ function backend(stored: Array<Record<string, unknown>>, holdList: Array<Promise
     }
     if (method === "POST" && url.endsWith("/subscriptions/sync")) return json({ synced: 1, auto_registered: 0 });
     if (method === "PUT") {
+      const held = await holdPut.shift();
+      if (held) return held;
       const identity = body?.identity as Record<string, string> | undefined;
       return json({ symbol: GATE_INVERSE, tier: body?.tier, changed: true,
         ...(identity ? { identity, series_intervals: ["5m"] } : {}) });
@@ -77,7 +83,8 @@ function mount(options: UseWatchlistSubscriptionRuntimeOptions) {
   const root = createRoot(container as unknown as Element);
   const runtimeRef: { current: WatchlistSubscriptionRuntime | null } = { current: null };
   const onRuntime = (runtime: WatchlistSubscriptionRuntime) => { runtimeRef.current = runtime; };
-  return { root, runtimeRef, render: () => act(async () => { root.render(createElement(Probe, { options, onRuntime })); }) };
+  const render = (next = options) => act(async () => { root.render(createElement(Probe, { options: next, onRuntime })); });
+  return { root, runtimeRef, render };
 }
 
 function Probe({ options, onRuntime }: {
@@ -223,5 +230,33 @@ test("an older list read that answers last does not undo a newer one", async () 
   assert.equal(runtimeRef.current!.subscriptionTiers[GATE_INVERSE], "full");
   assert.equal(runtimeRef.current!.subscriptionSeries[GATE_INVERSE]?.identity.volumeSemantics, "contract_count");
   assert.deepEqual(calls.filter((call) => call.method === "PUT"), []);
+  await act(async () => { root.unmount(); });
+});
+
+test("a resync that fails after the row moved to another series is followed by one for that series", async () => {
+  let refuse: (response: Response | null) => void = () => {};
+  const refused = new Promise<Response | null>((resolve) => { refuse = resolve; });
+  // The backend holds Full on the exchange's own series at another interval set.
+  const calls = backend([{ symbol: GATE_INVERSE, tier: "full", intervals: ["1m"] }], [], [refused]);
+  const own = { ...options, seriesIdentities: {} };
+  const { root, runtimeRef, render } = mount(own);
+  await render(own);
+  await settle();
+  assert.equal(calls.filter((call) => call.method === "PUT").length, 1, "a resync of the exchange's own series is pending");
+
+  // The row is saved again with the contract-count series while that request waits.
+  await render(options);
+  await settle();
+  assert.equal(calls.filter((call) => call.method === "PUT").length, 1);
+
+  // Gate refuses the exchange's own series at 5m.
+  refuse(new Response(JSON.stringify({ detail: "gate/swap.inverse/5m requires volume_semantics=contract_count" }),
+    { status: 400, headers: { "Content-Type": "application/json" } }));
+  await settle();
+
+  const puts = calls.filter((call) => call.method === "PUT");
+  assert.equal(puts.length, 2);
+  assert.deepEqual(puts[1]!.body?.identity, CONTRACTS_WIRE);
+  assert.equal(runtimeRef.current!.subscriptionSeries[GATE_INVERSE]?.identity.volumeSemantics, "contract_count");
   await act(async () => { root.unmount(); });
 });

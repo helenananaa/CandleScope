@@ -162,6 +162,10 @@ export function useWatchlistSubscriptionRuntime({
   // a list read that started earlier cannot replace it with an older snapshot.
   const confirmationClockRef = useRef(0);
   const confirmedAtRef = useRef(new Map<string, number>());
+  // The latest resync each symbol wants, so a request that settles after the
+  // row changed (another saved series, say) has the effect look again.
+  const desiredResyncRef = useRef(new Map<string, string>());
+  const [resyncPass, setResyncPass] = useState(0);
   const {
     exchangeCatalog = null,
     exchangeCatalogStatus = "loading",
@@ -384,6 +388,7 @@ export function useWatchlistSubscriptionRuntime({
       // A row saved with another series moves its subscription to that series.
       const desiredSeriesKey = watchlistSeriesKey(symbol, seriesIdentity);
       const desiredSignature = buildFullSubscriptionIntervalSignature(desiredIntervals, desiredSeriesKey);
+      desiredResyncRef.current.set(symbol, desiredSignature);
       if (!shouldResyncFullSubscriptionIntervals({
         tier,
         desiredIntervals,
@@ -418,6 +423,11 @@ export function useWatchlistSubscriptionRuntime({
           if (fullIntervalSyncInFlightRef.current.get(symbol) === desiredSignature) {
             fullIntervalSyncInFlightRef.current.delete(symbol);
           }
+          // An unchanged request that failed is not retried here.
+          if (lifecycleGenerationRef.current === lifecycleGeneration
+            && desiredResyncRef.current.get(symbol) !== desiredSignature) {
+            setResyncPass((pass) => pass + 1);
+          }
         });
     }
   }, [
@@ -425,6 +435,7 @@ export function useWatchlistSubscriptionRuntime({
     publishSubscriptionSeries,
     publishSubscriptionTiers,
     resolveFullSubscriptionInputs,
+    resyncPass,
     seriesIdentities,
     subscriptionIntervalSignatures,
     subscriptionSeries,

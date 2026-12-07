@@ -98,13 +98,15 @@ async def sync_watchlist(request: Request, body: SyncWatchlistRequest):
     if callable(sync_intents):
         sync_intents(watchlist_set)
 
-    # Auto-register new symbols as PRICE_ONLY
+    # Auto-register new symbols as PRICE_ONLY. The tier is checked again when
+    # the symbol's turn comes, so a Full choice made meanwhile is kept.
     results = []
     for sym in watchlist_set:
         current = mgr.get_tier(sym)
         if current == SubscriptionTier.NONE:
-            r = await mgr.set_tier(sym, SubscriptionTier.PRICE_ONLY)
-            results.append(r)
+            r = await mgr.set_tier(sym, SubscriptionTier.PRICE_ONLY, only_if_tier=SubscriptionTier.NONE)
+            if r.get("changed"):
+                results.append(r)
 
     # Downgrade removed symbols (symbols in backend but not in watchlist)
     for sub in mgr.get_all():

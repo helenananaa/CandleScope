@@ -326,8 +326,43 @@ def test_two_spellings_of_one_interval_are_one_followed_stream(tmp_path) -> None
         assert result["series_intervals"] == ["5m"]
 
         await service.set_tier(GATE_INVERSE, SubscriptionTier.FULL, intervals=["5m"], series_identity=GATE_INVERSE_WIRE)
+        await service.set_tier(GATE_INVERSE, SubscriptionTier.FULL, intervals=["300s"], series_identity=GATE_INVERSE_WIRE)
 
-        # Dropping the second spelling releases nothing: the one stream is still followed.
+        # Changing the spelling releases nothing: the one stream is still followed.
+        assert dm.series == [("ensure", "5m", GATE_INVERSE_CONTRACTS)]
+
+    asyncio.run(_run())
+
+
+def test_watchlist_sync_keeps_a_full_choice_made_while_it_waited(tmp_path) -> None:
+    """Sync read the tier before Full committed; its Price registration must not undo Full."""
+
+    async def _run() -> None:
+        service, dm = _service(tmp_path)
+        starting = asyncio.Event()
+        proceed = asyncio.Event()
+        ensure = dm.ensure_stream
+
+        async def _slow_ensure(*args, **kwargs):
+            starting.set()
+            await proceed.wait()
+            await ensure(*args, **kwargs)
+
+        dm.ensure_stream = _slow_ensure
+        full = asyncio.create_task(service.set_tier(
+            GATE_INVERSE, SubscriptionTier.FULL, intervals=["5m"], series_identity=GATE_INVERSE_WIRE,
+        ))
+        await starting.wait()
+        assert service.get_tier(GATE_INVERSE) == SubscriptionTier.NONE
+        register = asyncio.create_task(service.set_tier(
+            GATE_INVERSE, SubscriptionTier.PRICE_ONLY, only_if_tier=SubscriptionTier.NONE,
+        ))
+        await asyncio.sleep(0)
+        proceed.set()
+        await full
+
+        assert (await register)["changed"] is False
+        assert service.get_tier(GATE_INVERSE) == SubscriptionTier.FULL
         assert dm.series == [("ensure", "5m", GATE_INVERSE_CONTRACTS)]
 
     asyncio.run(_run())

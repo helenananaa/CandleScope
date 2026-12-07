@@ -143,6 +143,7 @@ class _SubscriptionService:
         consumer_id=None,
         storage_intent=True,
         series_identity=None,
+        only_if_tier=None,
     ) -> dict:
         self.set_tier_calls.append({
             "symbol": symbol,
@@ -151,6 +152,7 @@ class _SubscriptionService:
             "consumer_id": consumer_id,
             "storage_intent": storage_intent,
             **({} if series_identity is None else {"series_identity": series_identity}),
+            **({} if only_if_tier is None else {"only_if_tier": only_if_tier}),
         })
         self.subscriptions[symbol] = {
             "symbol": symbol,
@@ -401,6 +403,7 @@ def test_sync_watchlist_does_not_forward_interval_details() -> None:
         "intervals": None,
         "consumer_id": None,
         "storage_intent": True,
+        "only_if_tier": SubscriptionTier.NONE,
     }]
 
 
