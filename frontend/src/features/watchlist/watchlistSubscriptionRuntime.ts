@@ -21,13 +21,17 @@ import {
   getFullSubscriptionResourceSummary,
   getSubscriptionTierRequestOptions,
   shouldResyncFullSubscriptionIntervals,
+  subscriptionFullSeries,
+  subscriptionSeriesKey,
+  watchlistSeriesKey,
 } from "./watchlistSubscriptionPolicy.js";
 import { createWatchlistPriceStore } from "./watchlistPriceStore.js";
 import type {
   WatchlistPriceStore,
   WatchlistPriceTick,
 } from "./watchlistPriceStore.js";
-import type { SubscriptionTier, WatchlistGroup } from "./watchlistTypes.js";
+import type { SubscriptionTier, WatchlistFullSeries, WatchlistGroup } from "./watchlistTypes.js";
+import type { KlineSeriesIdentityInput } from "../market-data/klineSeriesIdentity.js";
 import { createWatchlistPriceSocketSession } from "./watchlistPriceSocketSession.js";
 import {
   WatchlistTierMutationCoordinator,
@@ -47,11 +51,15 @@ export interface WatchlistSubscriptionContext {
 
 export interface UseWatchlistSubscriptionRuntimeOptions {
   watchlists: WatchlistGroup[];
+  /** The series each row was saved with, by symbol key; a row without one is the exchange's own. */
+  seriesIdentities?: Readonly<Record<string, KlineSeriesIdentityInput>>;
   subscriptionContext?: WatchlistSubscriptionContext;
 }
 
 export interface WatchlistSubscriptionRuntime {
   subscriptionTiers: Record<string, SubscriptionTier>;
+  /** Full subscriptions of another series than the exchange's own, as the backend follows them. */
+  subscriptionSeries: Record<string, WatchlistFullSeries>;
   subscriptionResourceSummaries: Record<string, ReturnType<typeof getFullSubscriptionResourceSummary>>;
   setSubscriptionTiers: Dispatch<SetStateAction<Record<string, SubscriptionTier>>>;
   priceStore: WatchlistPriceStore;
@@ -132,12 +140,16 @@ export function canIssueWatchlistFullSubscriptionRequest({
   return nativeIntervals.length > 0;
 }
 
+const NO_SERIES_IDENTITIES: Readonly<Record<string, KlineSeriesIdentityInput>> = Object.freeze({});
+
 export function useWatchlistSubscriptionRuntime({
   watchlists,
+  seriesIdentities = NO_SERIES_IDENTITIES,
   subscriptionContext = {},
 }: UseWatchlistSubscriptionRuntimeOptions): WatchlistSubscriptionRuntime {
   const [subscriptionTiers, setSubscriptionTiers] = useState<Record<string, SubscriptionTier>>({});
   const [subscriptionIntervalSignatures, setSubscriptionIntervalSignatures] = useState<Record<string, string>>({});
+  const [subscriptionSeries, setSubscriptionSeries] = useState<Record<string, WatchlistFullSeries>>({});
   const [priceStoreController] = useState(createWatchlistPriceStore);
   const [tierCoordinator] = useState(() => new WatchlistTierMutationCoordinator());
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -188,6 +200,24 @@ export function useWatchlistSubscriptionRuntime({
     });
   }, []);
 
+  const publishSubscriptionSeries = useCallback((
+    symbol: string,
+    series: WatchlistFullSeries | null,
+  ) => {
+    setSubscriptionSeries((current) => {
+      if (series === null) {
+        if (!Object.prototype.hasOwnProperty.call(current, symbol)) return current;
+        const next = { ...current };
+        delete next[symbol];
+        return next;
+      }
+      const known = current[symbol];
+      if (known?.seriesKey === series.seriesKey
+        && known.intervals.join("|") === series.intervals.join("|")) return current;
+      return { ...current, [symbol]: series };
+    });
+  }, []);
+
   const refreshSubscriptions = useCallback(async () => {
     const lifecycleGeneration = lifecycleGenerationRef.current;
     const refresh = tierCoordinator.beginRefresh();
@@ -206,13 +236,14 @@ export function useWatchlistSubscriptionRuntime({
         publishSubscriptionIntervalSignature(
           subscription.symbol,
           subscription.tier === "full"
-            ? buildFullSubscriptionIntervalSignature(subscription.intervals || [])
+            ? buildFullSubscriptionIntervalSignature(subscription.intervals || [], subscriptionSeriesKey(subscription))
             : null,
         );
+        publishSubscriptionSeries(subscription.symbol, subscriptionFullSeries(subscription));
       }
     }
     return response;
-  }, [publishSubscriptionIntervalSignature, publishSubscriptionTiers, tierCoordinator]);
+  }, [publishSubscriptionIntervalSignature, publishSubscriptionSeries, publishSubscriptionTiers, tierCoordinator]);
 
   const resolveFullSubscriptionInputs = useCallback((symbol: string) => {
     return resolveWatchlistFullSubscriptionInputs(
@@ -245,6 +276,7 @@ export function useWatchlistSubscriptionRuntime({
       symbol,
       tier,
       ...fullSubscriptionInputs,
+      seriesIdentity: seriesIdentities[symbol],
     });
     tierMutationInFlightRef.current.add(symbol);
     publishSubscriptionTiers({ ...subscriptionTiersRef.current, [symbol]: tier });
@@ -260,9 +292,13 @@ export function useWatchlistSubscriptionRuntime({
         publishSubscriptionIntervalSignature(
           resolution.symbol,
           response.tier === "full"
-            ? buildFullSubscriptionIntervalSignature(response.intervals || options.intervals || [])
+            ? buildFullSubscriptionIntervalSignature(
+              response.intervals || options.intervals || [],
+              subscriptionSeriesKey(response),
+            )
             : null,
         );
+        publishSubscriptionSeries(resolution.symbol, subscriptionFullSeries(response));
       })
       .catch((err) => {
         if (lifecycleGenerationRef.current !== lifecycleGeneration) return;
@@ -279,8 +315,10 @@ export function useWatchlistSubscriptionRuntime({
       });
   }, [
     publishSubscriptionIntervalSignature,
+    publishSubscriptionSeries,
     publishSubscriptionTiers,
     resolveFullSubscriptionInputs,
+    seriesIdentities,
     tierCoordinator,
   ]);
 
@@ -316,16 +354,21 @@ export function useWatchlistSubscriptionRuntime({
       if (tier !== "full" || tierMutationInFlightRef.current.has(symbol)) continue;
       const fullSubscriptionInputs = resolveFullSubscriptionInputs(symbol);
       if (!canIssueWatchlistFullSubscriptionRequest(fullSubscriptionInputs)) continue;
+      const seriesIdentity = seriesIdentities[symbol];
       const options = getSubscriptionTierRequestOptions({
         symbol,
         tier,
         ...fullSubscriptionInputs,
+        seriesIdentity,
       });
       const desiredIntervals = options.intervals || [];
-      const desiredSignature = buildFullSubscriptionIntervalSignature(desiredIntervals);
+      // A row saved with another series moves its subscription to that series.
+      const desiredSeriesKey = watchlistSeriesKey(symbol, seriesIdentity);
+      const desiredSignature = buildFullSubscriptionIntervalSignature(desiredIntervals, desiredSeriesKey);
       if (!shouldResyncFullSubscriptionIntervals({
         tier,
         desiredIntervals,
+        desiredSeriesKey,
         observedSignature: subscriptionIntervalSignatures[symbol],
         inFlightSignature: fullIntervalSyncInFlightRef.current.get(symbol),
       })) continue;
@@ -340,9 +383,11 @@ export function useWatchlistSubscriptionRuntime({
               [symbol]: response.tier,
             });
             publishSubscriptionIntervalSignature(symbol, null);
+            publishSubscriptionSeries(symbol, null);
             return;
           }
           publishSubscriptionIntervalSignature(symbol, desiredSignature);
+          publishSubscriptionSeries(symbol, subscriptionFullSeries(response));
         })
         .catch((error) => {
           if (lifecycleGenerationRef.current === lifecycleGeneration) {
@@ -357,8 +402,10 @@ export function useWatchlistSubscriptionRuntime({
     }
   }, [
     publishSubscriptionIntervalSignature,
+    publishSubscriptionSeries,
     publishSubscriptionTiers,
     resolveFullSubscriptionInputs,
+    seriesIdentities,
     subscriptionIntervalSignatures,
     subscriptionTiers,
     watchlists,
@@ -428,6 +475,7 @@ export function useWatchlistSubscriptionRuntime({
 
   return {
     subscriptionTiers,
+    subscriptionSeries,
     subscriptionResourceSummaries,
     setSubscriptionTiers,
     priceStore: priceStoreController.store,

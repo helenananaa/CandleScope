@@ -1,0 +1,135 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { act, createElement, useEffect } from "react";
+import { createRoot } from "react-dom/client";
+
+import { buildExchangeCatalog } from "../../chart-session/exchangeCatalogRuntime.js";
+import { resolveKlineSeriesIdentity } from "../../market-data/klineSeriesIdentity.js";
+import {
+  useWatchlistSubscriptionRuntime,
+  type UseWatchlistSubscriptionRuntimeOptions,
+  type WatchlistSubscriptionRuntime,
+} from "../watchlistSubscriptionRuntime.js";
+
+const scope = globalThis as Record<string, unknown>;
+scope.window ??= globalThis;
+scope.IS_REACT_ACT_ENVIRONMENT = true;
+scope.HTMLIFrameElement ??= class {};
+scope.location ??= { protocol: "http:", host: "localhost" };
+
+const GATE_INVERSE = "gate:swap.inverse:BTC_USD";
+const CONTRACTS = resolveKlineSeriesIdentity("gate", { volumeSemantics: "contract_count" });
+const CONTRACTS_WIRE = {
+  provider_id: "gate", venue: "gate", asset_class: "crypto", series_variant: "native",
+  price_adjustment: "raw", session_variant: "continuous", volume_semantics: "contract_count",
+};
+
+const exchangeCatalog = buildExchangeCatalog([{
+  exchange: "gate",
+  name: "Gate",
+  capability_schema_version: 3,
+  markets: [{ market_type: "swap.inverse", product_type: "perpetual", label: "Inverse" }],
+  native_intervals: ["5m"],
+  channels: [{ channel: "kline", market_types: ["swap.inverse"], history: true, realtime: true,
+    params: { interval: ["5m"] } }],
+  protocol_features: [],
+  limits: {},
+  known_limitations: [],
+}]);
+
+interface Call { method: string; url: string; body: Record<string, unknown> | null }
+
+/** The backend as the watchlist sees it: a stored subscription list and a tier endpoint. */
+function backend(stored: Array<Record<string, unknown>>) {
+  const calls: Call[] = [];
+  const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200,
+    headers: { "Content-Type": "application/json" } });
+  scope.fetch = async (input: unknown, init: RequestInit = {}) => {
+    const url = String(input);
+    const method = init.method ?? "GET";
+    const body = typeof init.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : null;
+    calls.push({ method, url, body });
+    if (method === "GET" && url.endsWith("/subscriptions/")) return json({ subscriptions: stored });
+    if (method === "POST" && url.endsWith("/subscriptions/sync")) return json({ synced: 1, auto_registered: 0 });
+    if (method === "PUT") {
+      const identity = body?.identity as Record<string, string> | undefined;
+      return json({ symbol: GATE_INVERSE, tier: body?.tier, changed: true,
+        ...(identity ? { identity, series_intervals: ["5m"] } : {}) });
+    }
+    throw new Error(`unexpected ${method} ${url}`);
+  };
+  scope.WebSocket = class { close() {} };
+  return calls;
+}
+
+function mount(options: UseWatchlistSubscriptionRuntimeOptions) {
+  const noop = () => {};
+  const document: Record<string, unknown> = { nodeType: 9, nodeName: "#document", activeElement: null,
+    addEventListener: noop, removeEventListener: noop };
+  const container = { nodeType: 1, nodeName: "DIV", tagName: "DIV", namespaceURI: "http://www.w3.org/1999/xhtml",
+    ownerDocument: document, addEventListener: noop, removeEventListener: noop };
+  document.documentElement = container; document.body = container;
+  const root = createRoot(container as unknown as Element);
+  const runtimeRef: { current: WatchlistSubscriptionRuntime | null } = { current: null };
+  const onRuntime = (runtime: WatchlistSubscriptionRuntime) => { runtimeRef.current = runtime; };
+  return { root, runtimeRef, render: () => act(async () => { root.render(createElement(Probe, { options, onRuntime })); }) };
+}
+
+function Probe({ options, onRuntime }: {
+  options: UseWatchlistSubscriptionRuntimeOptions;
+  onRuntime: (runtime: WatchlistSubscriptionRuntime) => void;
+}) {
+  const runtime = useWatchlistSubscriptionRuntime(options);
+  useEffect(() => { onRuntime(runtime); });
+  return null;
+}
+
+const settle = () => act(async () => { for (let turn = 0; turn < 10; turn += 1) await new Promise(setImmediate); });
+
+const options: UseWatchlistSubscriptionRuntimeOptions = {
+  watchlists: [{ id: "main", name: "Main", color: "#3b82f6", symbols: [GATE_INVERSE] }],
+  seriesIdentities: { [GATE_INVERSE]: CONTRACTS },
+  subscriptionContext: { exchangeCatalog, exchangeCatalogStatus: "ready", customIntervalRecords: [] },
+};
+
+test("choosing Full on a Gate inverse row subscribes the contract-count series it was saved with", async () => {
+  const calls = backend([{ symbol: GATE_INVERSE, tier: "price", intervals: [] }]);
+  const { root, runtimeRef, render } = mount(options);
+  await render();
+  await settle();
+
+  await act(async () => { runtimeRef.current!.handleTierChange(GATE_INVERSE, "full"); });
+  await settle();
+
+  const puts = calls.filter((call) => call.method === "PUT");
+  assert.deepEqual(puts.map((call) => call.body), [{
+    tier: "full", consumer_id: `watchlist:global:${GATE_INVERSE}`, intervals: ["5m"], identity: CONTRACTS_WIRE,
+  }], "one request, and no resync once the backend follows the series");
+  assert.deepEqual(runtimeRef.current!.subscriptionSeries[GATE_INVERSE]?.intervals, ["5m"]);
+  assert.equal(runtimeRef.current!.subscriptionSeries[GATE_INVERSE]?.identity.volumeSemantics, "contract_count");
+  await act(async () => { root.unmount(); });
+});
+
+test("a Full subscription left on the exchange's own series moves to the row's saved series", async () => {
+  const calls = backend([{ symbol: GATE_INVERSE, tier: "full", intervals: ["5m"] }]);
+  const { root, runtimeRef, render } = mount(options);
+  await render();
+  await settle();
+
+  const puts = calls.filter((call) => call.method === "PUT");
+  assert.equal(puts.length, 1);
+  assert.deepEqual(puts[0]!.body?.identity, CONTRACTS_WIRE);
+  assert.equal(runtimeRef.current!.subscriptionSeries[GATE_INVERSE]?.identity.volumeSemantics, "contract_count");
+  await act(async () => { root.unmount(); });
+});
+
+test("a Full subscription of the exchange's own series is left as it was", async () => {
+  const calls = backend([{ symbol: GATE_INVERSE, tier: "full", intervals: ["5m"] }]);
+  const { root, runtimeRef, render } = mount({ ...options, seriesIdentities: {} });
+  await render();
+  await settle();
+
+  assert.deepEqual(calls.filter((call) => call.method === "PUT"), []);
+  assert.deepEqual(runtimeRef.current!.subscriptionSeries, {});
+  await act(async () => { root.unmount(); });
+});

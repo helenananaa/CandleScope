@@ -60,6 +60,9 @@ depend on legacy flat fields.
 - `none`: no watchlist-owned ticker or K-line keepalive.
 - `price`: ticker price stream only.
 - `full`: ticker price stream plus every frontend-switchable interval for the symbol's exchange. The interval set is exchange native intervals plus saved custom intervals.
+  A row saved with another series than the exchange's own (ADR-DATA-002) sends that series with the request.
+  The backend follows it only at the intervals that series is served at and reports them as `series_intervals`;
+  full-tier warming streams and preloads exactly those, and nothing until the subscription follows the row's series.
 
 The tier API request includes `consumer_id` so DataManager can reuse existing
 backend streams for duplicate frontend or chart consumers instead of opening

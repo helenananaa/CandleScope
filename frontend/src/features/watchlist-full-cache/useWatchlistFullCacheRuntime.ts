@@ -13,6 +13,8 @@ import type {
 } from "./watchlistFullCacheTypes.js";
 
 const MAX_PRELOAD_JOBS = 16;
+const NO_SERIES_IDENTITIES: NonNullable<FullCacheTargetOptions["seriesIdentities"]> = Object.freeze({});
+const NO_SUBSCRIPTION_SERIES: NonNullable<FullCacheTargetOptions["subscriptionSeries"]> = Object.freeze({});
 
 export interface UseWatchlistFullCacheRuntimeOptions extends FullCacheTargetOptions {
   data: MarketDataService | null;
@@ -30,6 +32,8 @@ export function useWatchlistFullCacheRuntime({
   exchangeCatalogStatus = "loading",
   customIntervalRecords = [],
   currentSession = {},
+  seriesIdentities = NO_SERIES_IDENTITIES,
+  subscriptionSeries = NO_SUBSCRIPTION_SERIES,
   enabled = true,
   data,
 }: UseWatchlistFullCacheRuntimeOptions): WatchlistFullCacheRuntime {
@@ -52,6 +56,8 @@ export function useWatchlistFullCacheRuntime({
       exchangeCatalog,
       exchangeCatalogStatus,
       customIntervalRecords,
+      seriesIdentities,
+      subscriptionSeries,
       currentSession: {
         ...(currentExchange === undefined ? {} : { exchange: currentExchange }),
         ...(currentInterval === undefined ? {} : { interval: currentInterval }),
@@ -69,6 +75,8 @@ export function useWatchlistFullCacheRuntime({
       customIntervalRecords,
       exchangeCatalog,
       exchangeCatalogStatus,
+      seriesIdentities,
+      subscriptionSeries,
       subscriptionTiers,
       watchlists,
     ],
@@ -81,6 +89,8 @@ export function useWatchlistFullCacheRuntime({
       exchangeCatalog,
       exchangeCatalogStatus,
       customIntervalRecords,
+      seriesIdentities,
+      subscriptionSeries,
       currentSession: {
         ...(currentExchange === undefined ? {} : { exchange: currentExchange }),
         interval: null,
@@ -95,6 +105,8 @@ export function useWatchlistFullCacheRuntime({
       customIntervalRecords,
       exchangeCatalog,
       exchangeCatalogStatus,
+      seriesIdentities,
+      subscriptionSeries,
       subscriptionTiers,
       watchlists,
     ],

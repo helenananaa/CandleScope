@@ -5,8 +5,10 @@ import type {
 import type {
   IntervalCandidate,
   SubscriptionTier,
+  WatchlistFullSeries,
   WatchlistGroup,
 } from "../watchlist/watchlistTypes.js";
+import type { KlineSeriesIdentityInput } from "../market-data/klineSeriesIdentity.js";
 
 export interface WatchlistSession {
   exchange?: string | null;
@@ -23,9 +25,14 @@ export interface FullCacheTargetOptions {
   exchangeCatalogStatus?: ExchangeCatalogStatus;
   customIntervalRecords?: IntervalCandidate[];
   currentSession?: WatchlistSession;
+  /** The series each row was saved with; a row without one is the exchange's own. */
+  seriesIdentities?: Readonly<Record<string, KlineSeriesIdentityInput>>;
+  /** Full subscriptions of another series, with the intervals the backend follows them at. */
+  subscriptionSeries?: Readonly<Record<string, WatchlistFullSeries>>;
 }
 
-export interface FullCacheTarget {
+/** A target names its series only when it is not the exchange's own. */
+export interface FullCacheTarget extends KlineSeriesIdentityInput {
   symbolKey: string;
   symbol: string;
   exchange: string;

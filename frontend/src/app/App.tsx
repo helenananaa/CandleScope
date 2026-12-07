@@ -499,6 +499,8 @@ function LiveWorkspaceApp() {
     enabled: currentActiveEnvironment?.value.marketDataReady === true,
     watchlists: watchlist.view.watchlists,
     subscriptionTiers: watchlist.view.subscriptionTiers,
+    seriesIdentities: watchlist.view.seriesIdentities,
+    subscriptionSeries: watchlist.view.subscriptionSeries,
     exchangeCatalog: activeSubscriptionContext?.exchangeCatalog ?? null,
     exchangeCatalogStatus: activeSubscriptionContext?.exchangeCatalogStatus ?? "loading",
     customIntervalRecords: activeSubscriptionContext?.customIntervalRecords ?? [],

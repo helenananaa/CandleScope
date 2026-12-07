@@ -1,4 +1,8 @@
 import type { IntervalString } from "../../utils/intervals.js";
+import type {
+  KlineSeriesIdentityInput,
+  KlineSeriesIdentityWire,
+} from "../market-data/klineSeriesIdentity.js";
 
 export type SubscriptionTier = "none" | "price" | "full";
 
@@ -25,15 +29,29 @@ export interface FullSubscriptionOptions {
 export interface SubscriptionTierRequestOptions extends FullSubscriptionOptions {
   symbol?: unknown;
   tier?: SubscriptionTier;
+  /** The series the row was saved with; absent for the exchange's own. */
+  seriesIdentity?: KlineSeriesIdentityInput | null | undefined;
 }
 
 export interface SubscriptionRequestOptions {
   consumerId?: string;
   intervals?: IntervalString[];
+  identity?: KlineSeriesIdentityWire;
 }
 
 export interface SubscriptionTierRequestBody {
   tier: SubscriptionTier;
   consumer_id?: string;
   intervals?: IntervalString[];
+  identity?: KlineSeriesIdentityWire;
+}
+
+/**
+ * The series a Full subscription follows when it is not the exchange's own,
+ * and the intervals the backend follows it at (ADR-DATA-002).
+ */
+export interface WatchlistFullSeries {
+  seriesKey: string;
+  identity: KlineSeriesIdentityInput;
+  intervals: IntervalString[];
 }
