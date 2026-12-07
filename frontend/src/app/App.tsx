@@ -42,6 +42,7 @@ import { useChartSettingsRuntime } from "../features/settings/chartAppearanceSet
 import { useCacheLimitsSync } from "../features/settings/cacheLimitSettingsRuntime.js";
 import type { IndicatorDefinition } from "../features/indicators/indicatorTypes.js";
 import { useFrontendAutoGcRuntime } from "../features/cache-gc/useFrontendAutoGcRuntime.js";
+import { createChartCacheSourceSet } from "../features/cache-gc/chartCacheSources.js";
 import { useWatchlistRuntime } from "../features/watchlist/useWatchlistRuntime.js";
 import { useWatchlistFullCacheRuntime } from "../features/watchlist-full-cache/useWatchlistFullCacheRuntime.js";
 import { useMarketDataWorkspaceResources } from "../features/market-data/marketDataWorkspaceContext.js";
@@ -483,10 +484,12 @@ function LiveWorkspaceApp() {
   const frontendAutoGcPolicy = useMemo(() => ({
     maxEstimatedBytes: frontendCacheBudgetBytes,
   }), [frontendCacheBudgetBytes]);
+  // Every mounted chart pane holds K-line windows; the budget and trims cover all of them.
+  const [chartCacheSources] = useState(createChartCacheSourceSet);
   useFrontendAutoGcRuntime({
-    chartDataCacheDiagnostics: currentActiveEnvironment?.value.cacheDiagnostics ?? null,
+    chartDataCacheDiagnostics: chartCacheSources.snapshot,
     policy: frontendAutoGcPolicy,
-    trimChartDataCacheEntries: currentActiveEnvironment?.value.trimCacheEntries ?? null,
+    trimChartDataCacheEntries: chartCacheSources.trim,
   });
 
   const activeSession = currentActiveEnvironment?.value.session ?? workspace.view.activeCell.session;
@@ -714,6 +717,7 @@ function LiveWorkspaceApp() {
                       onStrategyTesterModeChange={workspace.actions.updateCellStrategyTesterMode}
                       onOpenReplayLauncher={openReplayLauncher}
                       onActiveEnvironmentChange={handleActiveEnvironmentChange}
+                      chartCacheSources={chartCacheSources}
                       {...(window.candlescopeDesktop?.controlEnabled ? { onControlObservation: appControl.reportCell } : {})}
                     />
                   )}
