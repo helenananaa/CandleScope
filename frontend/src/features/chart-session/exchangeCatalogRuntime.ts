@@ -193,18 +193,24 @@ interface ClassifiedKlineIntervals {
   basisUnknown: NativeInterval[];
 }
 
-function hasQualifiedBarSpec(
+/** The declared basis interval for a provider label, or null when its bar
+ * boundaries are unknown. Without bar specs every label counts as declared. */
+function declaredBasisInterval(
   capability: ExchangeCapabilityPayload,
   market: string,
   purpose: NativeIntervalPurpose,
-  value: unknown,
-  matches: (specInterval: string, value: unknown) => boolean,
-): boolean {
-  return !capability.native_bar_specs || capability.native_bar_specs.some(spec => (
-    spec.market_type === market && spec.purpose === purpose
-    && matches(spec.interval, value)
-    && spec.qualification !== "unknown" && spec.basis !== null
+  label: unknown,
+  matches: (specInterval: string, label: unknown) => boolean,
+): unknown {
+  if (!capability.native_bar_specs) return label;
+  const spec = capability.native_bar_specs.find(item => (
+    item.market_type === market && item.purpose === purpose
+    && matches(item.interval, label)
+    && item.qualification !== "unknown" && item.basis !== null
   ));
+  if (!spec) return null;
+  const basisInterval = spec.basis?.interval;
+  return typeof basisInterval === "string" && basisInterval ? basisInterval : label;
 }
 
 function classifyCapabilityKlineIntervals(
@@ -226,43 +232,55 @@ function classifyCapabilityKlineIntervals(
   }
 
   const qualified: NativeInterval[] = [];
-  const basisUnknown: NativeInterval[] = [];
+  const unqualified: NativeInterval[] = [];
+  const declaredBases: unknown[] = [];
+  const classify = (
+    interval: NativeInterval,
+    label: unknown,
+    matches: (specInterval: string, label: unknown) => boolean,
+  ): void => {
+    const basis = declaredBasisInterval(capability, normalizedMarketType, purpose, label, matches);
+    if (basis === null) {
+      unqualified.push(interval);
+    } else {
+      qualified.push(interval);
+      declaredBases.push(basis);
+    }
+  };
   const schemaVersion = Number(capability.capability_schema_version ?? 1);
   if (!Array.isArray(capability.channels) || capability.channels.length === 0) {
     // The backend adds channels: [] when serializing legacy v1 plugins. That
     // shape means unknown channel detail, not an authoritative unsupported set.
-    if (schemaVersion !== 1) return { qualified, basisUnknown };
+    if (schemaVersion !== 1) return { qualified, basisUnknown: [] };
     for (const item of uniqueNativeIntervals(config.nativeIntervals)) {
-      (hasQualifiedBarSpec(capability, normalizedMarketType, purpose, item.value, intervalsSemanticallyEquivalent)
-        ? qualified
-        : basisUnknown).push(item);
+      classify(item, item.value, intervalsSemanticallyEquivalent);
     }
-    return { qualified, basisUnknown };
-  }
-
-  for (const channel of capability.channels) {
-    if (channel.channel.toLowerCase() !== "kline") continue;
-    if (!channel.market_types.some((value) => value.toLowerCase() === normalizedMarketType)) continue;
-    if (!channel[purpose]) continue;
-    const configuredIntervals = channel.params.interval;
-    const values = Array.isArray(configuredIntervals)
-      ? configuredIntervals
-      : typeof configuredIntervals === "string"
-        ? [configuredIntervals]
-        : [];
-    for (const value of values) {
-      const interval = intervalItemFromValue(value);
-      if (!interval) continue;
-      (hasQualifiedBarSpec(capability, normalizedMarketType, purpose, value, (left, right) => left === right)
-        ? qualified
-        : basisUnknown).push(interval);
+  } else {
+    for (const channel of capability.channels) {
+      if (channel.channel.toLowerCase() !== "kline") continue;
+      if (!channel.market_types.some((value) => value.toLowerCase() === normalizedMarketType)) continue;
+      if (!channel[purpose]) continue;
+      const configuredIntervals = channel.params.interval;
+      const values = Array.isArray(configuredIntervals)
+        ? configuredIntervals
+        : typeof configuredIntervals === "string"
+          ? [configuredIntervals]
+          : [];
+      for (const value of values) {
+        const interval = intervalItemFromValue(value);
+        if (!interval) continue;
+        // The backend trims provider labels before it emits their bar specs.
+        classify(interval, typeof value === "string" ? value.trim() : value, (left, right) => left === right);
+      }
     }
   }
-  const qualifiedIntervals = uniqueNativeIntervals(qualified);
   return {
-    qualified: qualifiedIntervals,
-    basisUnknown: uniqueNativeIntervals(basisUnknown).filter((item) => (
-      !qualifiedIntervals.some((native) => intervalsSemanticallyEquivalent(native.value, item.value))
+    qualified: uniqueNativeIntervals(qualified),
+    // The backend answers a target equal to a declared basis natively before it
+    // looks for an unqualified label with the same period.
+    basisUnknown: uniqueNativeIntervals(unqualified).filter((item) => (
+      ![...qualified.map((native) => native.value), ...declaredBases]
+        .some((value) => intervalsSemanticallyEquivalent(value, item.value))
     )),
   };
 }
