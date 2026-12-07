@@ -68,6 +68,7 @@ from .control import (
 )
 from .account_history import (
     AccountHistoryArchiveManager,
+    AccountHistoryProjection,
 )
 from .historical_book import HistoricalBookArchiveManager, PreparedHistoricalBookBinding
 from .hedge_timeline import IndexedHedgeSnapshot
@@ -76,6 +77,7 @@ from .hedge_inputs import (
     HedgeInputArchiveManager,
     HybridInputSpec,
     PreparedHedgeInputBinding,
+    public_input_fidelity,
 )
 from .account import isolated_margin_key, round_to_step
 from .fast_forward import FastForwardDecision, FastForwardPlanner
@@ -211,6 +213,7 @@ class TrainingRunService:
             replay_service=self.replay_service,
             account_history=self.account_history,
             historical_books=self.historical_books,
+            hedge_inputs=self.hedge_inputs,
             run_id_factory=self._run_id_factory,
             random_seed_factory=self._random_seed_factory,
             instrument_metadata_resolver=self._instrument_metadata_resolver,
@@ -234,7 +237,7 @@ class TrainingRunService:
             fast_forward_planner=self._fast_forward_planner,
             display=self._display_service,
             notify_market_tracks=self._notify_market_tracks,
-            audit_account=self.audit_account,
+            audit_account=self._audit_account_serialized,
         )
 
         self._advance_service = TrainingAdvanceService(
@@ -743,9 +746,12 @@ class TrainingRunService:
             max_dataset_rows=self.replay_service.settings.max_bar_dataset_rows,
         )
         hedge_plan = await self._hedge_plan_with_playable_fallback(request)
+        l2_ref = hedge_plan.get("historical_l2_ref")
         return {
             **plan,
-            "historical_book": await self.historical_books.plan_for_request(request),
+            "historical_book": await self.historical_books.plan_for_request(
+                request, archive_id=str(l2_ref["archive_id"]) if isinstance(l2_ref, Mapping) else None
+            ),
             "account_history": await self.account_history.plan_for_request(request),
             "hedge_inputs": hedge_plan,
         }
@@ -891,6 +897,12 @@ class TrainingRunService:
 
     async def audit_account(self, run_id: str) -> dict[str, object]:
         normalized = self._identifier(run_id, field_name="run_id")
+        actor = self._run_actors.setdefault(normalized, TrainingRunActor(normalized))
+        # Keep the input proof, account projection and any failure pause on one run boundary.
+        async with actor.serialized():
+            return await self._audit_account_serialized(normalized)
+
+    async def _audit_account_serialized(self, normalized: str) -> dict[str, object]:
         hedge_input_audit = await self.hedge_inputs.audit_run(normalized)
         projection = await self.store.get_market_tracks(normalized)
         portfolio = projection.get("portfolio")
@@ -1903,6 +1915,7 @@ class TrainingRunService:
             selection,
             max_dataset_rows=self.replay_service.settings.max_bar_dataset_rows,
         )
+        public_descriptor = None
         if request.position_mode.value == "HEDGE":
             if (
                 request.hedge_public_history_ref is None
@@ -1928,11 +1941,11 @@ class TrainingRunService:
                         ),
                     )
             if request.hedge_public_history_ref is not None:
-                public_fidelity = await self.hedge_inputs.fidelity_for_public_ref(
+                public_descriptor = await self.hedge_inputs.descriptor_for_public_ref(
                     request.hedge_public_history_ref
                 )
                 if (
-                    public_fidelity == HYBRID_PUBLIC_INPUT_FIDELITY
+                    public_input_fidelity(public_descriptor) == HYBRID_PUBLIC_INPUT_FIDELITY
                     and request.funding_mode is FundingMode.HISTORICAL_EXACT
                 ):
                     request = replace(
@@ -2008,6 +2021,16 @@ class TrainingRunService:
                     status_code=409,
                     details={"fallback_applied": False},
                 )
+            book_archive_id = None
+            if public_descriptor is not None:
+                if public_descriptor.historical_l2_ref is None:
+                    raise TrainingRunError(
+                        "HEDGE_L2_REF_MISMATCH",
+                        "public archive has no historical L2 ref",
+                        status_code=409,
+                        details={"fallback_applied": False},
+                    )
+                book_archive_id = public_descriptor.historical_l2_ref["archive_id"]
             historical_book_binding = await self.historical_books.prepare_binding(
                 exchange=request.exchange,
                 market_type=request.market_type,
@@ -2020,6 +2043,7 @@ class TrainingRunService:
                 ),
                 actual_time_ms=input_binding_request.requested_start_ms,
                 virtual_time_ms=input_binding_request.requested_start_ms,
+                archive_id=book_archive_id,
             )
         hedge_input_binding: PreparedHedgeInputBinding | None = None
         if request.position_mode.value == "HEDGE":
@@ -3453,6 +3477,7 @@ class TrainingRunService:
         if command.type is ReplayV2CommandType.SET_SUBSCRIPTION_TIER:
             recovered = False
             tier_book_binding = None
+            account_catch_up = None
             try:
                 tier = SubscriptionTier(str(payload["subscription_tier"]))
             except ValueError as exc:
@@ -3478,11 +3503,17 @@ class TrainingRunService:
                         != SubscriptionTier.FULL.value
                     ):
                         target_virtual_time_ms = self._cursor_time(selected_snapshot)
+                        book_archive_id = None
+                        if binding.get("position_mode") == "HEDGE":
+                            book_archive_id = await self.hedge_inputs.pinned_track_l2_archive_id(
+                                command.run_id, track_id
+                            )
                         tier_book_binding = await self._prepare_market_track_book(
                             binding, str(track["exchange"]), str(track["market_type"]),
                             str(track["symbol"]), target_virtual_time_ms,
+                            archive_id=book_archive_id,
                         )
-                    await self._activate_existing_track(
+                    account_catch_up = await self._activate_existing_track(
                         command=command,
                         track=track,
                         target_virtual_time_ms=self._cursor_time(selected_snapshot),
@@ -3511,6 +3542,7 @@ class TrainingRunService:
                 track_id=track_id,
                 subscription_tier=tier.value,
                 historical_book_binding=tier_book_binding,
+                account_catch_up=account_catch_up,
             )
             if tier is not SubscriptionTier.FULL and track["adapter_session_id"]:
                 await self.replay_service.release_session_to_hub(
@@ -3544,6 +3576,7 @@ class TrainingRunService:
                 "expected_viewer_revision must be a non-negative integer",
                 status_code=422,
             )
+        account_catch_up = None
         if track["adapter_session_id"] is None:
             track = await self._prepare_market_track(
                 command=command,
@@ -3553,7 +3586,7 @@ class TrainingRunService:
                 target_virtual_time_ms=self._cursor_time(selected_snapshot),
             )
         else:
-            await self._activate_existing_track(
+            account_catch_up = await self._activate_existing_track(
                 command=command,
                 track=track,
                 target_virtual_time_ms=self._cursor_time(selected_snapshot),
@@ -3562,6 +3595,7 @@ class TrainingRunService:
             run_id=command.run_id,
             track_id=track_id,
             subscription_tier="FULL",
+            account_catch_up=account_catch_up,
         )
         await self._pause_ready_full_tracks(command.run_id, command.client_instance_id)
         viewer = await self.store.select_market_track(
@@ -3595,6 +3629,8 @@ class TrainingRunService:
         market_type: str,
         symbol: str,
         virtual_time_ms: int,
+        *,
+        archive_id: str | None = None,
     ) -> PreparedHistoricalBookBinding:
         range_end_ms = service_validation_ops._stored_counter(
             binding["actual_replay_end_ms"], field_name="actual_replay_end_ms",
@@ -3613,6 +3649,7 @@ class TrainingRunService:
             range_end_ms=range_end_ms,
             actual_time_ms=self._actual_event_time_ms(binding, virtual_time_ms),
             virtual_time_ms=virtual_time_ms,
+            archive_id=archive_id,
         )
 
     async def _prepare_market_track(
@@ -3663,6 +3700,7 @@ class TrainingRunService:
                 symbol=str(track["symbol"]),
                 settlement_asset=str(track["settlement_asset"]),
                 source_kind=str(track["source_kind"]),
+                base_interval=config.base_interval,
                 bound_range_start_ms=service_validation_ops._stored_counter(
                     binding["actual_replay_start_ms"],
                     field_name="actual_replay_start_ms",
@@ -4400,7 +4438,7 @@ class TrainingRunService:
         command: ReplayV2Command,
         track: Mapping[str, object],
         target_virtual_time_ms: int,
-    ) -> None:
+    ) -> AccountHistoryProjection | None:
         return await self._ordered_playback._activate_existing_track(command=command, track=track, target_virtual_time_ms=target_virtual_time_ms)
 
     async def _execute_multi_track_control(
@@ -4548,7 +4586,7 @@ class TrainingRunService:
             fingerprint = await self.replay_service.store.run_extension_read(
                 lambda connection:account_marks_ops.hedge_risk_fingerprint(connection,run_id=run_id))
             if self.store._hedge_risk_fingerprints.get(run_id) != fingerprint:
-                audit = await self.audit_account(run_id)
+                audit = await self._audit_account_serialized(run_id)
                 if audit['status'] != 'PASS':
                     raise TrainingRunError('TRAINING_ACCOUNT_AUDIT_FAILED',
                         'account validation failed during interval preparation',status_code=409)

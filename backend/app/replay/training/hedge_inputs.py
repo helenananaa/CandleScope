@@ -28,9 +28,11 @@ from app.replay.models import validate_identifier, validate_timestamp_ms
 from app.replay.storage import ReplaySQLiteStore
 
 from .account import MaintenanceTier, instrument_rule_from_broker_config
+from .control import compatible_step_interval_ms
 from .errors import TrainingRunError
 from .hedge_timeline import IndexedHedgeSnapshot, OwnedMarkPayload
 from .hedge_simulation_contract import (
+    ADLSnapshotCoverageError,
     MODEL_VERSION,
     SIMULATION_MANIFEST_SCHEMA_VERSION,
     contract_hash,
@@ -1317,13 +1319,15 @@ def verify_hedge_public_history(path: Path) -> HedgePublicArchiveDescriptor:
     return validate_hedge_public_history(payload, source_path=source)
 
 
-def verify_hedge_simulation_manifest(path: Path) -> HedgeSimulationDescriptor:
+def verify_hedge_simulation_manifest(
+    path: Path, *, allow_legacy_coverage: bool = False
+) -> HedgeSimulationDescriptor:
     source = path.expanduser().resolve(strict=True)
     raw_text = source.read_text(encoding="utf-8")
     payload = json.loads(raw_text)
     if not isinstance(payload, Mapping):
         raise TypeError("simulation manifest root must be an object")
-    manifest_hash = validate_simulation_manifest(payload)
+    manifest_hash = validate_simulation_manifest(payload, allow_legacy_coverage=allow_legacy_coverage)
     required = payload["required_symbols"]
     insurance = payload["insurance_events"]
     snapshots = payload["adl_snapshots"]
@@ -1537,7 +1541,8 @@ def _public_events_from_payload(payload, descriptor, *, track_id=None):
 
 
 def _read_simulation_events(path: Path) -> tuple[HedgeInputEvent, ...]:
-    descriptor = verify_hedge_simulation_manifest(path)
+    # An already pinned manifest must still replay exactly as admitted.
+    descriptor = verify_hedge_simulation_manifest(path, allow_legacy_coverage=True)
     payload = json.loads(path.read_text(encoding="utf-8"))
     materialized: list[tuple[int, str, int, str, Mapping[str, object]]] = []
     for event in payload["insurance_events"]:
@@ -1918,6 +1923,40 @@ class HedgeInputArchiveManager:
             "fallback_applied": True,
         }
 
+    async def _verify_simulation_for_admission(
+        self, row: sqlite3.Row, *, allow_legacy_coverage: bool = False,
+    ) -> HedgeSimulationDescriptor:
+        path = await self._guard_catalog_row(row, source_kind="SIMULATION")
+        return await asyncio.to_thread(
+            verify_hedge_simulation_manifest, path, allow_legacy_coverage=allow_legacy_coverage,
+        )
+
+    async def eligible_setup_simulations(
+        self, settlement_asset: str, *, run_id: str | None,
+    ) -> tuple[HedgeSimulationDescriptor, ...]:
+        rows = await self.store.run_extension_read(
+            lambda connection: connection.execute(
+                """
+                SELECT s.*, b.run_id IS NOT NULL AS already_bound
+                FROM replay_hedge_simulation_manifest s
+                LEFT JOIN replay_hedge_input_binding b
+                  ON b.run_id = ? AND b.simulation_manifest_id = s.manifest_id
+                WHERE s.health = 'READY' AND s.settlement_asset = ?
+                  AND (s.manifest_id NOT LIKE 'hybrid-simulation-%' OR b.run_id IS NOT NULL)
+                """,
+                (run_id, settlement_asset),
+            ).fetchall()
+        )
+        simulations = []
+        for row in rows:
+            try:
+                simulations.append(await self._verify_simulation_for_admission(
+                    row, allow_legacy_coverage=bool(row["already_bound"]),
+                ))
+            except (OSError, TypeError, ValueError, TrainingRunError):
+                continue
+        return tuple(simulations)
+
     async def plan_for_request(
         self,
         request: TrainingRunCreateRequest,
@@ -1989,36 +2028,30 @@ class HedgeInputArchiveManager:
             tuple[sqlite3.Row, ...],
             bool,
         ]:
-            book = connection.execute(
-                """
-                SELECT * FROM replay_historical_book_archive
-                WHERE exchange = ? AND market_type = ? AND symbol = ?
-                  AND health = 'READY' AND coverage_state = 'EXACT'
-                  AND continuity_state = 'CONTIGUOUS'
-                  AND range_start_ms <= ? AND range_end_ms >= ?
-                ORDER BY byte_size, range_start_ms DESC, archive_id
-                LIMIT 1
-                """,
-                (
-                    request.exchange,
-                    request.market_type,
-                    request.symbol,
-                    requested_start,
-                    requested_end,
-                ),
-            ).fetchone()
-            public = None
-            if request.book_mode.value == "BOOK_ASSISTED_REQUIRED" and book is not None:
+            book = public = None
+            if request.book_mode is BookMode.BOOK_ASSISTED_REQUIRED:
+                book_end = requested_end + compatible_step_interval_ms(
+                    base_interval=request.base_interval,
+                    step_interval=request.display_interval,
+                )
                 public = connection.execute(
                     """
-                    SELECT * FROM replay_hedge_public_archive
-                    WHERE exchange = ? AND market_type = ? AND symbol = ?
-                      AND settlement_asset = ? AND health = 'READY'
-                      AND range_start_ms <= ? AND range_end_ms >= ?
-                      AND l2_archive_id = ? AND l2_dataset_epoch = ?
-                      AND l2_checksum_sha256 = ?
-                      AND (? IS NULL OR archive_id = ?)
-                    ORDER BY byte_size, range_start_ms DESC, archive_id
+                    SELECT p.* FROM replay_hedge_public_archive p
+                    JOIN replay_historical_book_archive b
+                      ON b.archive_id = p.l2_archive_id
+                     AND b.dataset_epoch = p.l2_dataset_epoch
+                     AND b.checksum_sha256 = p.l2_checksum_sha256
+                     AND b.exchange = p.exchange AND b.market_type = p.market_type
+                     AND b.symbol = p.symbol
+                    WHERE p.exchange = ? AND p.market_type = ? AND p.symbol = ?
+                      AND p.settlement_asset = ? AND p.health = 'READY'
+                      AND p.range_start_ms <= ? AND p.range_end_ms >= ?
+                      AND b.health = 'READY' AND b.coverage_state = 'EXACT'
+                      AND b.continuity_state = 'CONTIGUOUS'
+                      AND b.range_start_ms <= ? AND b.range_end_ms >= ?
+                      AND (? IS NULL OR p.archive_id = ?)
+                    ORDER BY b.byte_size, b.range_start_ms DESC, b.archive_id,
+                             p.byte_size, p.range_start_ms DESC, p.archive_id
                     LIMIT 1
                     """,
                     (
@@ -2028,14 +2061,18 @@ class HedgeInputArchiveManager:
                         request.settlement_asset,
                         requested_start,
                         requested_end,
-                        book["archive_id"],
-                        book["dataset_epoch"],
-                        book["checksum_sha256"],
+                        requested_start,
+                        book_end,
                         public_archive_id,
                         public_archive_id,
                     ),
                 ).fetchone()
-            elif request.book_mode.value == "OFF":
+                if public is not None:
+                    book = connection.execute(
+                        "SELECT * FROM replay_historical_book_archive WHERE archive_id = ?",
+                        (public["l2_archive_id"],),
+                    ).fetchone()
+            elif request.book_mode is BookMode.OFF:
                 public = connection.execute(
                     """
                     SELECT * FROM replay_hedge_public_archive
@@ -2065,13 +2102,14 @@ class HedgeInputArchiveManager:
                         public_archive_id,
                     ),
                 ).fetchone()
+            # Generated manifests belong to their seed, not to an automatic coverage match.
             simulations = tuple(
                 connection.execute(
                     """
                     SELECT * FROM replay_hedge_simulation_manifest
                     WHERE settlement_asset = ? AND health = 'READY'
                       AND range_start_ms <= ? AND range_end_ms >= ?
-                      AND (? IS NULL OR manifest_id = ?)
+                      AND (manifest_id = ? OR (? IS NULL AND manifest_id NOT LIKE 'hybrid-simulation-%'))
                     ORDER BY byte_size, range_start_ms DESC, manifest_id
                     """,
                     (
@@ -2124,15 +2162,14 @@ class HedgeInputArchiveManager:
                 str(symbol) for symbol in symbols
             }
 
-        simulation_row = next(
-            (row for row in simulation_rows if covers_requested_symbol(row)),
-            None,
+        simulation_rows = tuple(
+            row for row in simulation_rows if covers_requested_symbol(row)
         )
         book_required = request.book_mode.value == "BOOK_ASSISTED_REQUIRED"
         if (
             (book_required and book_row is None)
             or public_row is None
-            or simulation_row is None
+            or not simulation_rows
         ):
             return {
                 **base,
@@ -2145,22 +2182,36 @@ class HedgeInputArchiveManager:
                 "hedge_public_history_ref": None,
                 "simulation_manifest_ref": None,
             }
+        simulation = None
+        verification_failed = False
         try:
             public_path = await self._guard_catalog_row(
                 public_row, source_kind="PUBLIC"
             )
-            simulation_path = await self._guard_catalog_row(
-                simulation_row, source_kind="SIMULATION"
-            )
             public = await asyncio.to_thread(verify_hedge_public_history, public_path)
-            simulation = await asyncio.to_thread(
-                verify_hedge_simulation_manifest, simulation_path
-            )
+            for simulation_row in simulation_rows:
+                try:
+                    simulation = await self._verify_simulation_for_admission(simulation_row)
+                except ADLSnapshotCoverageError:
+                    # Older imports can have gaps under the current coverage rule.
+                    continue
+                break
         except (OSError, TypeError, ValueError, TrainingRunError):
+            verification_failed = True
+        if simulation is None:
+            verification_failed = (
+                verification_failed or book_required
+                or public_archive_id is not None or simulation_manifest_id is not None
+            )
             return {
                 **base,
-                "capability_state": "DEGRADED",
-                "reason": "INPUT_OBJECT_VERIFICATION_FAILED",
+                "capability_state": (
+                    "DEGRADED" if verification_failed or degraded else "UNSUPPORTED_NO_HISTORY"
+                ),
+                "reason": (
+                    "INPUT_OBJECT_VERIFICATION_FAILED" if verification_failed
+                    else "NO_COMPLETE_CROSS_VERIFIED_INPUT_SET"
+                ),
                 "coverage": None,
                 "historical_l2_ref": None,
                 "hedge_public_history_ref": None,
@@ -2232,7 +2283,7 @@ class HedgeInputArchiveManager:
             },
         }
 
-    async def fidelity_for_public_ref(self, ref: object) -> str:
+    async def descriptor_for_public_ref(self, ref: object) -> HedgePublicArchiveDescriptor:
         archive_id = getattr(ref, "archive_id", None)
         dataset_epoch = getattr(ref, "dataset_epoch", None)
         checksum_sha256 = getattr(ref, "checksum_sha256", None)
@@ -2263,7 +2314,7 @@ class HedgeInputArchiveManager:
                 status_code=409,
                 details={"fallback_applied": False},
             )
-        return public_input_fidelity(public)
+        return public
 
     def _ensure_dirs(self) -> None:
         for name in ("public", "simulation", "generated", ".tmp", ".quarantine"):
@@ -2666,6 +2717,42 @@ class HedgeInputArchiveManager:
             ORDER BY fee.revision DESC LIMIT 1""", (run_id, HYBRID_PUBLIC_SOURCE_IDENTITY)
         ).fetchone())
 
+    async def pinned_track_l2_archive_id(self, run_id: str, track_id: str) -> str:
+        def read(connection: sqlite3.Connection) -> sqlite3.Row | None:
+            row = connection.execute(
+                """
+                SELECT archive.l2_archive_id
+                FROM replay_hedge_track_public_binding AS binding
+                JOIN replay_hedge_public_archive AS archive
+                  ON archive.archive_id = binding.public_archive_id
+                WHERE binding.run_id = ? AND binding.track_id = ?
+                """,
+                (run_id, track_id),
+            ).fetchone()
+            if row is not None or track_id != "track-1":
+                return row
+            # Older runs keep the root track's public input only in the run binding.
+            return connection.execute(
+                """
+                SELECT archive.l2_archive_id
+                FROM replay_hedge_input_binding AS binding
+                JOIN replay_hedge_public_archive AS archive
+                  ON archive.archive_id = binding.public_archive_id
+                WHERE binding.run_id = ?
+                """,
+                (run_id,),
+            ).fetchone()
+
+        row = await self.store.run_extension_read(read)
+        if row is None or row["l2_archive_id"] == _NO_HISTORICAL_L2_ARCHIVE_ID:
+            raise TrainingRunError(
+                "HEDGE_L2_REF_MISMATCH",
+                "pinned track public input has no historical L2 ref",
+                status_code=409,
+                details={"track_id": track_id, "fallback_applied": False},
+            )
+        return str(row["l2_archive_id"])
+
     async def prepare_track_public_binding(
         self,
         *,
@@ -2790,7 +2877,7 @@ class HedgeInputArchiveManager:
             simulation_row, source_kind="SIMULATION"
         )
         simulation = await asyncio.to_thread(
-            verify_hedge_simulation_manifest, simulation_path
+            verify_hedge_simulation_manifest, simulation_path, allow_legacy_coverage=True
         )
         if (
             simulation.settlement_asset != settlement_asset
@@ -3989,6 +4076,7 @@ class HedgeInputArchiveManager:
             if source_kind == "PUBLIC"
             else verify_hedge_simulation_manifest,
             trusted,
+            **({"allow_legacy_coverage": True} if source_kind == "SIMULATION" else {}),
         )
         if (
             descriptor.checksum_sha256 != row["checksum_sha256"]

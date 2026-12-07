@@ -39,6 +39,7 @@ from tests.fixtures.replay.service_fakes import (
 )
 from tests.fixtures.replay.trade_service_fakes import (
     TRADE_NOW_MS,
+    TRADE_REPLAY_MINUTES,
     TRADE_REPLAY_START_MS,
 )
 from tests.test_replay_v2_training_phase5 import (
@@ -315,6 +316,75 @@ async def _send(
         run_id,
         _command(run_id, command_id, command_type, session, payload),
     )
+
+
+@pytest.mark.parametrize("first_rule", ["AGG_TRADE", "BOTH"], ids=["initial", "future"])
+async def test_exact_bar_plan_skips_smaller_source_incompatible_archive(tmp_path, first_rule):
+    from app.replay.training.models import TrainingRunMarketSelectionRequest, TrainingRunSetupRequest
+
+    service = await _service(tmp_path / "source-kind.db")
+    try:
+        exact = _exact_request(await _base_request(service), funding=False)
+        small = tmp_path / "small.sqlite3"
+        build_account_history_archive(
+            small, archive_id="smaller-incompatible", range_start_ms=REPLAY_START,
+            range_end_ms=ARCHIVE_END, mark_interval_ms=60_000, funding_interval_ms=0,
+            rule_changes=[
+                account_rule_fixture(sequence=1, effective_time_ms=REPLAY_START, source_kind=first_rule),
+                account_rule_fixture(sequence=2, effective_time_ms=REPLAY_START + 5 * INTERVAL_MS,
+                                     source_kind="AGG_TRADE"),
+            ],
+        )
+        incompatible = await service.training.account_history.import_archive(small)
+        shell = await service.training.create_empty_run(TrainingRunSetupRequest.from_market_request(exact))
+        run_id = shell["run"]["run_id"]
+        selection = {
+            "catalog_epoch": exact.catalog_epoch, "exchange": exact.exchange,
+            "market_type": exact.market_type, "symbol": exact.symbol,
+            "base_interval": exact.base_interval, "display_interval": exact.display_interval,
+            "account_history_ref": None, "hedge_public_history_ref": None,
+            "simulation_manifest_ref": None,
+        }
+        without_match = await service.training.initial_market_plan(
+            run_id, TrainingRunMarketSelectionRequest.from_dict(selection)
+        )
+        assert without_match["account_history"]["capability_state"] == "UNSUPPORTED_NO_HISTORY"
+        assert without_match["account_history"]["account_history_ref"] is None
+
+        large = tmp_path / "large.sqlite3"
+        build_account_history_archive(
+            large, archive_id="larger-bar", range_start_ms=REPLAY_START, range_end_ms=ARCHIVE_END,
+            source_kind="BAR", mark_interval_ms=1_000, funding_interval_ms=0,
+            rule_changes=[
+                account_rule_fixture(sequence=1, effective_time_ms=REPLAY_START, source_kind="BAR"),
+                account_rule_fixture(sequence=2, effective_time_ms=REPLAY_START + exact.forward_cache_ms + 30_000,
+                                     source_kind="AGG_TRADE"),
+            ],
+        )
+        compatible = await service.training.account_history.import_archive(large)
+        assert incompatible["byte_size"] < compatible["byte_size"]
+        with_match = await service.training.initial_market_plan(
+            run_id, TrainingRunMarketSelectionRequest.from_dict(selection)
+        )
+        account_plan = with_match["account_history"]
+        assert account_plan["capability_state"] == "AVAILABLE_EXACT"
+        assert account_plan["account_history_ref"]["archive_id"] == compatible["archive_id"]
+        selection["account_history_ref"] = {
+            **account_plan["account_history_ref"],
+            **{key: incompatible[key] for key in ("archive_id", "dataset_epoch", "checksum_sha256")},
+        }
+        with pytest.raises(TrainingRunError) as rejected:
+            await service.training.select_initial_market(
+                run_id, TrainingRunMarketSelectionRequest.from_dict(selection)
+            )
+        assert rejected.value.code == "ACCOUNT_HISTORY_SOURCE_UNSUPPORTED"
+        selection["account_history_ref"] = account_plan["account_history_ref"]
+        created = await service.training.select_initial_market(
+            run_id, TrainingRunMarketSelectionRequest.from_dict(selection)
+        )
+        assert created["run"]["adapter_session_id"]
+    finally:
+        await service.shutdown(step_timeout=1)
 
 
 def test_account_archive_verifier_is_stable_and_rejects_component_drift(
@@ -749,18 +819,13 @@ async def test_exact_account_only_waves_batch_until_market_barrier(
         )
         before = await service.get_session(session_id)
         audit_calls = 0
-        real_audit_account = service.training.audit_account  # type: ignore[union-attr]
+        real_audit_account = service.training._ordered_playback.audit_account  # type: ignore[union-attr]
 
         async def counted_audit_account(target_run_id: str) -> dict[str, object]:
             nonlocal audit_calls
             audit_calls += 1
             return await real_audit_account(target_run_id)
 
-        monkeypatch.setattr(
-            service.training,
-            "audit_account",
-            counted_audit_account,
-        )
         monkeypatch.setattr(
             service.training._ordered_playback,
             "audit_account",
@@ -1047,6 +1112,369 @@ async def test_owned_archive_tamper_degrades_without_proxy_fallback(
         assert projection["tracks"][0]["position"]["mark_price"] != "999"
     finally:
         await service.shutdown(step_timeout=1.0)
+
+
+@pytest.mark.parametrize("damaged_cursor", [False, True], ids=["verified", "damaged-cursor"])
+async def test_rehydrate_exact_archive_recovers_only_verified_saved_run(tmp_path, damaged_cursor):
+    from tests.test_replay_v2_training_api import _app, _request as http_request
+
+    database = tmp_path / "rehydrate-run.db"
+    source = tmp_path / "source.sqlite3"
+    build_account_history_archive(source, range_start_ms=REPLAY_START, range_end_ms=ARCHIVE_END)
+    service = await _service(database)
+    try:
+        exact, archive = await _import_and_plan(service, source, _exact_request(await _base_request(service)))
+        created = await service.training.create_run(exact)
+        run_id = created["run"]["run_id"]
+        session_id = created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run_id, selected_session_id=session_id, command_id="acquire")
+        await _send(
+            service, run_id=run_id, session_id=session_id, command_id="held-position",
+            command_type=ReplayV2CommandType.PLACE_ORDER,
+            payload={"client_order_id": "held", "side": "BUY", "order_type": "MARKET",
+                     "quantity": "1", "reduce_only": False, "limit_price": None, "stop_price": None},
+        )
+        await _send(
+            service, run_id=run_id, session_id=session_id, command_id="before-loss",
+            command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 3},
+        )
+        owned = service.training.account_history.root / "objects" / f"{archive['archive_id']}.sqlite3"
+        owned.unlink()
+        with pytest.raises(TrainingRunError) as unavailable:
+            await _send(
+                service, run_id=run_id, session_id=session_id, command_id="detect-loss",
+                command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 1},
+            )
+        assert unavailable.value.code == "ACCOUNT_HISTORY_ARCHIVE_DEGRADED"
+        state = await service.get_session_state(session_id)
+
+        def history(c):
+            return [
+                tuple(tuple(row) for row in c.execute(f"SELECT * FROM {table} WHERE run_id = ?", (run_id,)))
+                for table in ("replay_account_history_ref", "replay_account_history_applied_event",
+                              "replay_training_contract_ledger", "replay_training_global_event")
+            ]
+
+        committed = await service.store.run_extension_read(history)
+        if damaged_cursor:
+            await service.store.run_extension_write(lambda c: c.execute(
+                "UPDATE replay_account_history_projection SET last_event_sequence = last_event_sequence + 1 WHERE run_id = ?",
+                (run_id,),
+            ))
+        response = await http_request(
+            _app(service), "POST", f"/api/v1/replay/runs/account-history/{archive['archive_id']}/rehydrate",
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["health"] == "READY"
+        assert await service.store.run_extension_read(history) == committed
+        if damaged_cursor:
+            binding = await service.training.store.run_binding(run_id)
+            assert binding["account_history_status"] == "DEGRADED"
+            return
+    finally:
+        await service.shutdown(step_timeout=1)
+
+    restarted = await _service(database)
+    try:
+        assert (await restarted.get_session_state(session_id))["state_hash"] == state["state_hash"]
+        run = await restarted.training.get_run(run_id)
+        assert run["compatibility"] == "READY"
+        assert run["state"] == "PAUSED"
+        audit = await restarted.training.audit_account(run_id)
+        assert audit["status"] == "PASS", audit
+        await _acquire(restarted, run_id=run_id, selected_session_id=session_id, command_id="reacquire")
+        after = await _send(
+            restarted, run_id=run_id, session_id=session_id, command_id="after-rehydrate",
+            command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 1},
+        )
+        assert after["cursor"]["source_sequence"] == state["cursor"]["source_sequence"] + 1
+    finally:
+        await restarted.shutdown(step_timeout=1)
+
+
+@pytest.mark.parametrize("rule_offset_ms", [0, -1], ids=["next-open", "final-close"])
+async def test_exact_bar_admission_checks_rules_through_final_close(tmp_path, rule_offset_ms):
+    service = await _service(tmp_path / "bar-rule-boundary.db")
+    try:
+        base = await _base_request(service)
+        next_open_ms = REPLAY_START + base.forward_cache_ms
+        archive = tmp_path / "bar-rule-boundary.sqlite3"
+        build_account_history_archive(
+            archive, range_start_ms=REPLAY_START, range_end_ms=next_open_ms + INTERVAL_MS,
+            funding_interval_ms=0,
+            rule_changes=[
+                account_rule_fixture(sequence=1, effective_time_ms=REPLAY_START, source_kind="BAR"),
+                account_rule_fixture(sequence=2, effective_time_ms=next_open_ms + rule_offset_ms,
+                                     source_kind="AGG_TRADE"),
+            ],
+        )
+        imported = await service.training.account_history.import_archive(archive)
+        reference = {
+            "schema_version": "replay.account-history-ref.v1",
+            **{key: imported[key] for key in ("archive_id", "dataset_epoch", "checksum_sha256")},
+        }
+        exact = _exact_request(base, reference=reference, funding=False)
+        plan = await service.training.segment_plan(exact)
+        if rule_offset_ms == 0:
+            assert plan["account_history"]["account_history_ref"] == reference
+            created = await service.training.create_run(exact)
+            run_id = created["run"]["run_id"]
+            session_id = created["run"]["adapter_session_id"]
+            await _acquire(service, run_id=run_id, selected_session_id=session_id, command_id="acquire")
+            stepped = await _send(
+                service, run_id=run_id, session_id=session_id, command_id="through-final-close",
+                command_type=ReplayV2CommandType.STEP_BASE, payload={"count": base.forward_cache_ms // INTERVAL_MS},
+            )
+            assert stepped["cursor"]["virtual_time_ms"] == next_open_ms - 1
+        else:
+            assert plan["account_history"]["capability_state"] == "UNSUPPORTED_NO_HISTORY"
+            with pytest.raises(TrainingRunError) as rejected:
+                await service.training.create_run(exact)
+            assert rejected.value.code == "ACCOUNT_HISTORY_SOURCE_UNSUPPORTED"
+    finally:
+        await service.shutdown(step_timeout=1)
+
+
+async def test_exact_trade_admission_ignores_bar_rule_after_final_bucket(tmp_path: Path) -> None:
+    service = await _agg_service(tmp_path / "next-bucket.db", tmp_path / "trades")
+    try:
+        base = await _trade_request(service)
+        next_open_ms = TRADE_REPLAY_START_MS + base.forward_cache_ms
+        archive = tmp_path / "next-bucket.sqlite3"
+        build_account_history_archive(
+            archive, range_start_ms=TRADE_REPLAY_START_MS,
+            range_end_ms=next_open_ms + INTERVAL_MS,
+            source_kind="AGG_TRADE", funding_interval_ms=0,
+            rule_changes=[
+                account_rule_fixture(sequence=1, effective_time_ms=TRADE_REPLAY_START_MS,
+                                     source_kind="AGG_TRADE"),
+                account_rule_fixture(sequence=2, effective_time_ms=next_open_ms, source_kind="BAR"),
+            ],
+        )
+        imported = await service.training.account_history.import_archive(archive)
+        reference = {
+            "schema_version": "replay.account-history-ref.v1",
+            **{key: imported[key] for key in ("archive_id", "dataset_epoch", "checksum_sha256")},
+        }
+        exact = _exact_request(base, reference=reference, funding=False)
+        plan = await service.training.segment_plan(exact)
+        assert plan["account_history"]["account_history_ref"] == reference
+        created = await service.training.create_run(exact)
+        assert created["run"]["run_id"]
+    finally:
+        await service.shutdown(step_timeout=1)
+
+
+async def test_exact_trade_admission_rejects_bar_rule_in_final_bucket(tmp_path: Path) -> None:
+    service = await _agg_service(
+        tmp_path / "final-bucket.db", tmp_path / "trades", symbols=("BTCUSDT", "ETHUSDT"),
+    )
+    try:
+        manager = service.training.account_history
+        base = await _trade_request(service)
+        final_open_ms = TRADE_REPLAY_START_MS + base.forward_cache_ms - INTERVAL_MS
+        for symbol in ("BTCUSDT", "ETHUSDT"):
+            archive = tmp_path / f"{symbol}.sqlite3"
+            build_account_history_archive(
+                archive, archive_id=f"final-bucket-{symbol}", symbol=symbol,
+                range_start_ms=TRADE_REPLAY_START_MS,
+                range_end_ms=TRADE_REPLAY_START_MS + 6 * INTERVAL_MS,
+                source_kind="AGG_TRADE", funding_interval_ms=0,
+                rule_changes=None if symbol == "BTCUSDT" else [
+                    account_rule_fixture(sequence=1, effective_time_ms=TRADE_REPLAY_START_MS,
+                                         source_kind="AGG_TRADE"),
+                    account_rule_fixture(sequence=2, effective_time_ms=final_open_ms + 1,
+                                         source_kind="BAR"),
+                ],
+            )
+            imported = await manager.import_archive(archive)
+
+        eth = _exact_request(replace(base, symbol="ETHUSDT"), funding=False)
+        plan = await service.training.segment_plan(eth)
+        assert plan["account_history"]["capability_state"] == "UNSUPPORTED_NO_HISTORY"
+        reference = {
+            "schema_version": "replay.account-history-ref.v1",
+            **{key: imported[key] for key in ("archive_id", "dataset_epoch", "checksum_sha256")},
+        }
+        with pytest.raises(TrainingRunError) as rejected:
+            await service.training.create_run(_exact_request(eth, reference=reference, funding=False))
+        assert rejected.value.code == "ACCOUNT_HISTORY_SOURCE_UNSUPPORTED"
+
+        btc = _exact_request(base, funding=False)
+        plan = await service.training.segment_plan(btc)
+        created = await service.training.create_run(_exact_request(
+            btc, reference=plan["account_history"]["account_history_ref"], funding=False,
+        ))
+        run_id = created["run"]["run_id"]
+        session_id = created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run_id, selected_session_id=session_id, command_id="acquire")
+        with pytest.raises(TrainingRunError) as rejected:
+            await _send(
+                service, run_id=run_id, session_id=session_id, command_id="add-eth",
+                command_type=ReplayV2CommandType.ADD_TRACK,
+                payload={"exchange": "binance", "market_type": "futures", "symbol": "ETHUSDT",
+                         "settlement_asset": "USDT", "subscription_tier": "FULL"},
+            )
+        assert rejected.value.code == "ACCOUNT_HISTORY_COVERAGE_UNAVAILABLE"
+    finally:
+        await service.shutdown(step_timeout=1)
+
+
+@pytest.mark.parametrize(
+    "legacy_step_offset", [None, -1, 1],
+    ids=["new-pin", "legacy-before-final-open", "legacy-after-final-open"],
+)
+async def test_exact_warm_trade_track_requires_archive_coverage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy_step_offset: int | None,
+) -> None:
+    database = tmp_path / "warm-trades.db"
+    trades = tmp_path / "trades"
+    symbols = ("BTCUSDT", "ETHUSDT")
+    service = await _agg_service(database, trades, symbols=symbols)
+    try:
+        manager = service.training.account_history
+        base = await _trade_request(service)
+        next_open_ms = TRADE_REPLAY_START_MS + base.forward_cache_ms
+        final_open_ms = next_open_ms - INTERVAL_MS
+        for symbol, end_ms in (("BTCUSDT", next_open_ms + INTERVAL_MS), ("ETHUSDT", final_open_ms)):
+            archive = tmp_path / f"{symbol}.sqlite3"
+            build_account_history_archive(
+                archive, archive_id=f"warm-trades-{symbol}", symbol=symbol,
+                range_start_ms=TRADE_REPLAY_START_MS, range_end_ms=end_ms,
+                source_kind="AGG_TRADE", funding_interval_ms=0,
+                rule_changes=[account_rule_fixture(
+                    sequence=1, effective_time_ms=TRADE_REPLAY_START_MS, source_kind="AGG_TRADE",
+                )],
+            )
+            await manager.import_archive(archive)
+        exact = _exact_request(base, funding=False)
+        plan = await service.training.segment_plan(exact)
+        created = await service.training.create_run(_exact_request(
+            exact, reference=plan["account_history"]["account_history_ref"], funding=False,
+        ))
+        run_id = created["run"]["run_id"]
+        session_id = created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run_id, selected_session_id=session_id, command_id="acquire")
+
+        async def add_warm_track() -> None:
+            await _send(
+                service, run_id=run_id, session_id=session_id, command_id="add-eth",
+                command_type=ReplayV2CommandType.ADD_TRACK,
+                payload={"exchange": "binance", "market_type": "futures", "symbol": "ETHUSDT",
+                         "settlement_asset": "USDT", "subscription_tier": "WARM"},
+            )
+
+        if legacy_step_offset is None:
+            with pytest.raises(TrainingRunError) as rejected:
+                await add_warm_track()
+            assert rejected.value.code == "ACCOUNT_HISTORY_COVERAGE_UNAVAILABLE"
+            return
+
+        select = manager._select_archive
+
+        async def select_using_legacy_coverage(**kwargs):
+            return await select(**{**kwargs, "range_end_ms": final_open_ms})
+
+        with monkeypatch.context() as patch:
+            patch.setattr(manager, "_select_archive", select_using_legacy_coverage)
+            await add_warm_track()
+        stepped = await _send(
+            service, run_id=run_id, session_id=session_id, command_id="before-promotion",
+            command_type=ReplayV2CommandType.STEP_EVENT,
+            payload={"count": 2 * (TRADE_REPLAY_MINUTES - 1) + legacy_step_offset},
+        )
+        expected_ms = final_open_ms + 1_000 - (INTERVAL_MS if legacy_step_offset == -1 else 0)
+        assert stepped["cursor"]["virtual_time_ms"] == expected_ms
+        saved = await service.get_session_state(session_id)
+    finally:
+        await service.shutdown(step_timeout=1)
+
+    service = await _agg_service(database, trades, symbols=symbols)
+    try:
+        assert (await service.get_session_state(session_id))["state_hash"] == saved["state_hash"]
+        await _acquire(service, run_id=run_id, selected_session_id=session_id, command_id="reacquire")
+        with pytest.raises(TrainingRunError) as rejected:
+            await _send(
+                service, run_id=run_id, session_id=session_id, command_id="promote-eth",
+                command_type=ReplayV2CommandType.SET_SUBSCRIPTION_TIER,
+                payload={"track_id": "track-2", "subscription_tier": "FULL"},
+            )
+        assert rejected.value.code == "ACCOUNT_HISTORY_COVERAGE_UNAVAILABLE"
+        track = await service.training.store.get_market_track(run_id, "track-2")
+        assert track["subscription_tier"] == "WARM"
+    finally:
+        await service.shutdown(step_timeout=1)
+
+
+async def test_rehydrate_exact_trade_archive_after_final_bucket_open(tmp_path: Path) -> None:
+    database = tmp_path / "rehydrate-trade-run.db"
+    trades = tmp_path / "trades"
+    source = tmp_path / "trade-account.sqlite3"
+    build_account_history_archive(
+        source,
+        source_kind="AGG_TRADE",
+        range_start_ms=TRADE_REPLAY_START_MS,
+        range_end_ms=TRADE_REPLAY_START_MS + 6 * INTERVAL_MS,
+        mark_interval_ms=1_000,
+        funding_interval_ms=0,
+    )
+    service = await _agg_service(database, trades)
+    try:
+        base = await _trade_request(service)
+        exact, archive = await _import_and_plan(service, source, _exact_request(base, funding=False))
+        created = await service.training.create_run(exact)
+        run_id = created["run"]["run_id"]
+        session_id = created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run_id, selected_session_id=session_id, command_id="acquire")
+        stepped = await _send(
+            service, run_id=run_id, session_id=session_id, command_id="first-final-bucket-trade",
+            command_type=ReplayV2CommandType.STEP_EVENT, payload={"count": 2 * TRADE_REPLAY_MINUTES - 1},
+        )
+        assert not stepped["cursor"]["at_end"]
+        with sqlite3.connect(database) as connection:
+            bound_end, mark_time = connection.execute(
+                """
+                SELECT ref.bound_range_end_ms, p.as_of_actual_time_ms
+                FROM replay_account_history_ref ref
+                JOIN replay_account_history_projection p USING(run_id, track_id)
+                WHERE ref.run_id = ? AND ref.active = 1
+                """,
+                (run_id,),
+            ).fetchone()
+        assert bound_end == TRADE_REPLAY_START_MS + (TRADE_REPLAY_MINUTES - 1) * INTERVAL_MS
+        assert mark_time == bound_end + 1_000
+
+        manager = service.training.account_history
+        owned = manager.root / "objects" / f"{archive['archive_id']}.sqlite3"
+        owned.unlink()
+        with pytest.raises(TrainingRunError) as unavailable:
+            await _send(
+                service, run_id=run_id, session_id=session_id, command_id="detect-loss",
+                command_type=ReplayV2CommandType.STEP_EVENT, payload={"count": 1},
+            )
+        assert unavailable.value.code == "ACCOUNT_HISTORY_ARCHIVE_DEGRADED"
+        assert (await service.training.store.run_binding(run_id))["account_history_status"] == "DEGRADED"
+        saved = await service.get_session_state(session_id)
+        restored = await manager.rehydrate_archive(archive["archive_id"])
+        assert restored["health"] == "READY"
+        assert (await service.training.store.run_binding(run_id))["account_history_status"] == "ACTIVE"
+    finally:
+        await service.shutdown(step_timeout=1)
+
+    restarted = await _agg_service(database, trades)
+    try:
+        assert (await restarted.get_session_state(session_id))["state_hash"] == saved["state_hash"]
+        run = await restarted.training.get_run(run_id)
+        assert run["state"] == "PAUSED"
+        assert run["compatibility"] == "READY"
+        await _acquire(restarted, run_id=run_id, selected_session_id=session_id, command_id="reacquire")
+        resumed = await _send(
+            restarted, run_id=run_id, session_id=session_id, command_id="after-rehydrate",
+            command_type=ReplayV2CommandType.STEP_EVENT, payload={"count": 1},
+        )
+        assert resumed["cursor"]["source_sequence"] == saved["cursor"]["source_sequence"] + 1
+    finally:
+        await restarted.shutdown(step_timeout=1)
 
 
 async def test_account_auditor_detects_ledger_tamper(tmp_path: Path) -> None:
@@ -1526,6 +1954,178 @@ async def test_exact_rule_revision_filters_new_orders_without_rewriting_old_fill
         assert audit["status"] == "PASS", audit
     finally:
         await service.shutdown(step_timeout=1.0)
+
+
+@pytest.mark.parametrize(
+    "case", ["warm-short-pin", "full-short-pin", "full-final-rule", "legacy-warm-final-rule"],
+)
+async def test_secondary_exact_bar_track_uses_final_close(tmp_path, monkeypatch, case):
+    database = tmp_path / "secondary-bar-boundary.db"
+    symbols = ("BTCUSDT", "ETHUSDT")
+    service = await _service(database, symbols=symbols)
+    try:
+        manager = service.training.account_history
+        exact = _exact_request(await _base_request(service), funding=False)
+        next_open = REPLAY_START + exact.forward_cache_ms
+        final_open = next_open - INTERVAL_MS
+        rule_at_close = case.endswith("final-rule")
+        for symbol, end in (
+            (symbols[0], ARCHIVE_END),
+            (symbols[1], next_open if rule_at_close else final_open),
+        ):
+            rules = [account_rule_fixture(sequence=1, effective_time_ms=REPLAY_START, source_kind="BAR")]
+            if symbol == symbols[1] and rule_at_close:
+                rules.append(account_rule_fixture(
+                    sequence=2, effective_time_ms=next_open - 1, source_kind="AGG_TRADE",
+                ))
+            archive = tmp_path / f"{symbol}.sqlite3"
+            build_account_history_archive(
+                archive, archive_id=symbol, symbol=symbol,
+                range_start_ms=REPLAY_START, range_end_ms=end, funding_interval_ms=0,
+                rule_changes=rules,
+            )
+            await manager.import_archive(archive)
+        if case == "warm-short-pin":
+            covering = tmp_path / "covering.sqlite3"
+            build_account_history_archive(
+                covering, archive_id="covering-eth", symbol=symbols[1],
+                range_start_ms=REPLAY_START - 1, range_end_ms=next_open - 1, funding_interval_ms=0,
+                rule_changes=[account_rule_fixture(
+                    sequence=1, effective_time_ms=REPLAY_START - 1, source_kind="BAR",
+                )],
+            )
+            await manager.import_archive(covering)
+
+        plan = await service.training.segment_plan(exact)
+        created = await service.training.create_run(_exact_request(
+            exact, reference=plan["account_history"]["account_history_ref"], funding=False,
+        ))
+        run_id = created["run"]["run_id"]
+        session_id = created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run_id, selected_session_id=session_id, command_id="acquire")
+
+        async def add_track(tier):
+            return await _send(
+                service, run_id=run_id, session_id=session_id, command_id="add-eth",
+                command_type=ReplayV2CommandType.ADD_TRACK,
+                payload={"exchange": "binance", "market_type": "futures", "symbol": symbols[1],
+                         "settlement_asset": "USDT", "subscription_tier": tier},
+            )
+
+        if case.startswith("full"):
+            with pytest.raises(TrainingRunError) as rejected:
+                await add_track("FULL")
+            assert rejected.value.code == "ACCOUNT_HISTORY_COVERAGE_UNAVAILABLE"
+            return
+
+        if case == "warm-short-pin":
+            await add_track("WARM")
+            await _send(
+                service, run_id=run_id, session_id=session_id, command_id="promote-eth",
+                command_type=ReplayV2CommandType.SET_SUBSCRIPTION_TIER,
+                payload={"track_id": "track-2", "subscription_tier": "FULL"},
+            )
+            stepped = await _send(
+                service, run_id=run_id, session_id=session_id, command_id="through-final-close",
+                command_type=ReplayV2CommandType.STEP_BASE,
+                payload={"count": exact.forward_cache_ms // INTERVAL_MS},
+            )
+            assert stepped["cursor"]["virtual_time_ms"] == next_open - 1
+            return
+
+        select = manager._select_archive
+
+        async def select_using_legacy_boundary(**kwargs):
+            return await select(**{**kwargs, "range_end_ms": final_open, "rule_range_end_ms": final_open})
+
+        with monkeypatch.context() as patch:
+            patch.setattr(manager, "_select_archive", select_using_legacy_boundary)
+            await add_track("WARM")
+        saved = await service.get_session_state(session_id)
+    finally:
+        await service.shutdown(step_timeout=1)
+
+    service = await _service(database, symbols=symbols)
+    try:
+        assert (await service.get_session_state(session_id))["state_hash"] == saved["state_hash"]
+        await _acquire(service, run_id=run_id, selected_session_id=session_id, command_id="reacquire")
+        with pytest.raises(TrainingRunError) as rejected:
+            await _send(
+                service, run_id=run_id, session_id=session_id, command_id="promote-eth",
+                command_type=ReplayV2CommandType.SET_SUBSCRIPTION_TIER,
+                payload={"track_id": "track-2", "subscription_tier": "FULL"},
+            )
+        assert rejected.value.code == "ACCOUNT_HISTORY_SOURCE_UNSUPPORTED"
+        assert (await service.training.store.get_market_track(run_id, "track-2"))["subscription_tier"] == "WARM"
+    finally:
+        await service.shutdown(step_timeout=1)
+
+
+async def test_exact_warm_track_promotion_catches_up_without_old_funding(tmp_path):
+    service = await _service(tmp_path / "warm.db", symbols=("BTCUSDT", "ETHUSDT"))
+    try:
+        for symbol in ("BTCUSDT", "ETHUSDT"):
+            archive = tmp_path / f"{symbol}.sqlite3"
+            build_account_history_archive(
+                archive, archive_id=f"warm-{symbol}", symbol=symbol,
+                range_start_ms=REPLAY_START, range_end_ms=ARCHIVE_END,
+                funding_anchor_ms=REPLAY_START + INTERVAL_MS - 1,
+                rule_changes=[
+                    account_rule_fixture(sequence=1, effective_time_ms=REPLAY_START, source_kind="BAR"),
+                    account_rule_fixture(sequence=2, effective_time_ms=REPLAY_START + INTERVAL_MS,
+                                         source_kind="BAR", price_tick="0.5"),
+                ],
+                price_at=lambda time: str(100 + (time - REPLAY_START) // 30_000),
+            )
+            await service.training.account_history.import_archive(archive)
+        exact = _exact_request(await _base_request(service))
+        plan = await service.training.segment_plan(exact)
+        created = await service.training.create_run(_exact_request(
+            exact, reference=plan["account_history"]["account_history_ref"],
+        ))
+        run_id = created["run"]["run_id"]
+        session_id = created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run_id, selected_session_id=session_id, command_id="acquire")
+        await _send(
+            service, run_id=run_id, session_id=session_id, command_id="warm-eth",
+            command_type=ReplayV2CommandType.ADD_TRACK,
+            payload={"exchange": "binance", "market_type": "futures", "symbol": "ETHUSDT",
+                     "settlement_asset": "USDT", "subscription_tier": "WARM"},
+        )
+        stepped = await _send(
+            service, run_id=run_id, session_id=session_id, command_id="before-promotion",
+            command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 2},
+        )
+        await _send(
+            service, run_id=run_id, session_id=session_id, command_id="promote",
+            command_type=ReplayV2CommandType.SET_SUBSCRIPTION_TIER,
+            payload={"track_id": "track-2", "subscription_tier": "FULL"},
+        )
+        promoted = await service.training.get_market_tracks(run_id)
+        tracks = {track["track_id"]: track for track in promoted["tracks"]}
+        assert tracks["track-2"]["position"]["mark_price"] == "103"
+        assert any(
+            rule["track_id"] == "track-2" and rule["revision"] == 2
+            and rule["rule"]["price_tick"] == "0.5"
+            for rule in promoted["portfolio"]["instrument_rules"]
+        )
+        advanced = await _send(
+            service, run_id=run_id, session_id=session_id, command_id="after-promotion",
+            command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 1},
+        )
+        assert advanced["cursor"]["source_sequence"] == stepped["cursor"]["source_sequence"] + 1
+        projection = await service.training.get_market_tracks(run_id)
+        assert {track["cursor"]["virtual_time_ms"] for track in projection["tracks"]} == {
+            advanced["cursor"]["virtual_time_ms"]
+        }
+        assert await service.store.run_extension_read(lambda c: c.execute(
+            "SELECT COUNT(*) FROM replay_training_funding_settlement WHERE run_id = ? AND track_id = 'track-2'",
+            (run_id,),
+        ).fetchone()[0]) == 0
+        audit = await service.training.audit_account(run_id)
+        assert audit["status"] == "PASS", audit
+    finally:
+        await service.shutdown(step_timeout=1)
 
 
 async def test_exact_multi_full_positions_share_clock_funding_and_audit(

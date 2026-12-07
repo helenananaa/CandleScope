@@ -1079,6 +1079,56 @@ async def test_historical_book_gc_protects_pins_and_rehydrates_exact_object(
         await service.shutdown(step_timeout=1.0)
 
 
+@pytest.mark.parametrize("finalized", [False, True], ids=["claimed", "evicted"])
+async def test_historical_book_gc_recovers_interrupted_rename(tmp_path, finalized):
+    database = tmp_path / "book-gc-recovery.db"
+    archive_root = tmp_path / "trades"
+    service = await _service(database, archive_root=archive_root)
+    try:
+        archive = await service.training.historical_books.import_archive(
+            _book_archive(tmp_path / "source.sqlite3", symbol="ETHUSDT")
+        )
+        archive_id = archive["archive_id"]
+        token = "a" * 32
+        root = service.training.historical_books.root
+        owned = root / "objects" / f"{archive_id}.sqlite3"
+        trash = root / ".trash" / f"{archive_id}-{token}.trash"
+        await service.store.run_extension_write(lambda c: c.execute(
+            """
+            UPDATE replay_historical_book_archive
+            SET health = 'ERROR', quarantine_reason = ?, generation = generation + 1
+            WHERE archive_id = ?
+            """,
+            (f"GC_RECLAIMING:{token}", archive_id),
+        ))
+        owned.replace(trash)
+        if finalized:
+            await service.store.run_extension_write(lambda c: c.execute(
+                """
+                UPDATE replay_historical_book_archive
+                SET health = 'EVICTED', local_path = NULL, quarantine_reason = NULL
+                WHERE archive_id = ?
+                """,
+                (archive_id,),
+            ))
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+    restarted = await _service(database, archive_root=archive_root)
+    try:
+        plan = await restarted.training.historical_book_gc_plan(
+            target_reclaim_bytes=1, max_archives=10,
+        )
+        assert [row["archive_id"] for row in plan["candidates"]] == (
+            [] if finalized else [archive_id]
+        )
+        assert plan["current_local_bytes"] == (0 if finalized else archive["byte_size"])
+        assert owned.exists() is not finalized
+        assert not trash.exists()
+    finally:
+        await restarted.shutdown(step_timeout=1.0)
+
+
 async def test_flag_off_restart_clears_book_and_never_falls_back_to_touch(
     tmp_path: Path,
 ) -> None:

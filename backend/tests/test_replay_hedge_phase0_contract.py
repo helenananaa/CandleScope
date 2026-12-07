@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from app.replay.canonical import canonical_sha256
+
 from app.replay.training.hedge_simulation_contract import (
     ADL_SORT_KEYS,
     CONTRACT_SCHEMA_VERSION,
@@ -142,6 +144,30 @@ def test_phase0_manifest_rejects_adl_coverage_gap() -> None:
     manifest["range_end_ms"] = 2500
 
     with pytest.raises(ValueError, match="coverage gap for BTCUSDT"):
+        validate_simulation_manifest(manifest)
+
+
+@pytest.mark.parametrize(
+    "effective, expires",
+    [(900, 1030), (1001, 1030), (1001, 2000)],
+    ids=["same-time-supersession", "later-supersession", "inclusive-end"],
+)
+def test_phase0_manifest_checks_latest_effective_adl_coverage(effective, expires):
+    manifest = _manifest()
+    replacement = dict(manifest["adl_snapshots"][0], sequence=2,
+                       effective_time_ms=effective, valid_until_ms=expires)
+    replacement.pop("snapshot_hash")
+    replacement["snapshot_hash"] = canonical_sha256({
+        "schema_version": manifest["schema_version"],
+        "manifest_id": manifest["manifest_id"],
+        **replacement,
+    })
+    manifest["adl_snapshots"].append(replacement)
+    if expires < manifest["range_end_ms"]:
+        with pytest.raises(ValueError, match="coverage gap for BTCUSDT"):
+            validate_simulation_manifest(manifest)
+        validate_simulation_manifest(manifest, allow_legacy_coverage=True)
+    else:
         validate_simulation_manifest(manifest)
 
 

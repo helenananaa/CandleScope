@@ -16,6 +16,7 @@ from ..account import (
     CONTRACT_ACCOUNT_MODEL,
     isolated_margin_key,
 )
+from ..account_history import AccountHistoryProjection, catch_up_account_history_projection
 from ..errors import TrainingRunError
 from ..prepared_display import uses_prepared_base_history
 from ..historical_book import (
@@ -29,6 +30,7 @@ from ..models import (
 from ..multitrack import (
     GLOBAL_ORDERING_VERSION,
 )
+from ..persistence import account_marks as account_marks_ops
 from ..persistence import ledger as ledger_ops
 from ..persistence import liquidation as liquidation_ops
 from ..persistence import portfolio as portfolio_ops
@@ -1191,6 +1193,7 @@ class TrainingMarketRepository:
         track_id: str,
         subscription_tier: str,
         historical_book_binding: PreparedHistoricalBookBinding | None = None,
+        account_catch_up: AccountHistoryProjection | None = None,
     ) -> dict[str, object]:
         def write(connection: sqlite3.Connection) -> sqlite3.Row:
             row = connection.execute(
@@ -1272,6 +1275,21 @@ class TrainingMarketRepository:
                         status_code=409,
                         details={"fallback_applied": False},
                     )
+            if account_catch_up is not None:
+                if row["virtual_time_ms"] != account_catch_up.as_of_virtual_time_ms:
+                    raise TrainingRunError(
+                        "ACCOUNT_HISTORY_CURSOR_BEHIND_MARKET",
+                        "track adapter did not reach its exact account promotion boundary",
+                        status_code=409,
+                    )
+                catch_up_account_history_projection(
+                    connection, run_id=run_id, track_id=track_id,
+                    source_kind=str(row["source_kind"]), projection=account_catch_up,
+                    now_ms=now_ms,
+                )
+                account_marks_ops.apply_exact_mark_projection(
+                    connection, run_id=run_id, track_id=track_id, now_ms=now_ms,
+                )
             if run["book_mode"] == "BOOK_ASSISTED_REQUIRED":
                 if subscription_tier == "FULL":
                     active = connection.execute(
