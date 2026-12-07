@@ -270,9 +270,10 @@ export class KlineConsumerRecovery {
     let publishForming: (() => void) | undefined;
     const tipStart = Number(latest?.time);
     if (current() && hasVerifiedRangeCoverage(result) && !times.has(end) && formingEnd === end
-      && times.has(rangeStart) && (result.pageCount ?? 1) > 1 && Number.isFinite(tipStart)) {
+      && times.has(rangeStart) && ((result.pageCount ?? 1) > 1 || older.length > 0) && Number.isFinite(tipStart)) {
       // A paged read ends on its oldest page, and a fast series closes more
-      // bars while it pages. Prove the tail from one fresh page instead.
+      // bars while it pages or while held rows are read after it. Prove the
+      // tail from one fresh page instead.
       const tip = await read(tipStart, end, "consumer-resync-tip");
       if (!current() || tip.stale) return undefined;
       if (hasVerifiedRangeCoverage(tip) && timesOf(tip).has(tipStart)) {
@@ -450,8 +451,10 @@ export class KlineConsumerRecovery {
     const retainedFrom = this.windowFirst(checkpoint.series);
     const kept = entry?.epoch === checkpoint.epoch ? entry.breaks : [];
     const breaks = [...kept, ...found.filter((item) => !kept.some((old) => old.from === item.from && old.to === item.to))]
-      // A break whose older side left the window has nothing left to split.
-      .filter((item) => retainedFrom === null || item.from >= retainedFrom)
+      // Backfilled rows inside a break can still bracket a hole after its
+      // older edge left the window; only a break with no retained row
+      // before its newer side has nothing left to split.
+      .filter((item) => retainedFrom === null || item.to > retainedFrom)
       .slice(-MAX_ACCEPTED_BREAKS);
     if (breaks.length) this.accepted.set(key, { epoch: checkpoint.epoch, breaks });
     else this.accepted.delete(key);
