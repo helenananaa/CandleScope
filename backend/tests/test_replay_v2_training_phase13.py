@@ -748,11 +748,12 @@ async def test_phase13_pause_interrupts_high_rate_batch_at_committed_wave(
             )
         )
         actor = service.training._run_actors[str(run["run_id"])]
-        for _attempt in range(100):
-            if actor._playback_stop.is_set():
-                break
-            await asyncio.sleep(0)
-        assert actor._playback_stop.is_set()
+        # PAUSE checks its stored reply in a worker thread before it signals playback.
+        async def playback_stop_signalled():
+            while not actor._playback_stop.is_set():
+                await asyncio.sleep(0.001)
+
+        await asyncio.wait_for(playback_stop_signalled(), timeout=1.0)
         release_first_wave.set()
 
         paused = await asyncio.wait_for(pause_task, timeout=1.0)
