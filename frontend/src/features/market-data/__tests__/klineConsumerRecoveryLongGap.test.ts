@@ -35,8 +35,8 @@ const version = (interval: string, sequence: number) => ({
  */
 interface BackendHooks {
   missing?: Array<[number, number]>;
-  /** Runs before each range page is served, with its 1-based call count. */
-  onRange?: (call: number) => void;
+  /** Runs before each range page is served, with its 1-based call count and bounds. */
+  onRange?: (call: number, start: number, end: number) => void;
   /** Runs before each latest read is served, with its 1-based call count. */
   onLatest?: (call: number) => void;
 }
@@ -56,7 +56,7 @@ function backend(interval: string, initialLatestClosed: number, { missing = [], 
       const startSec = Number(start);
       const endSec = Number(end);
       reads.push([startSec, endSec]);
-      onRange?.(reads.length);
+      onRange?.(reads.length, startSec, endSec);
       const latestClosed = state.latestClosed;
       const effective = Math.min(endSec, latestClosed);
       const queryStart = Math.max(startSec, effective - (PAGE - 1) * step);
@@ -341,4 +341,80 @@ test("a tail that closed while it was read does not move the last price behind s
   assert.equal(recovery.required, false);
   assert.deepEqual(resumed, [], "the recovered tail is older than the streamed forming bar");
   assert.equal(store.last()?.time, forming + 1);
+});
+
+test("an accepted break partly filled since still splits where its hole remains", async () => {
+  const held = [bar(T0)];
+  const reloaded = span(T0 + 99_001, T0 + 100_000, 1, 2);
+  const missing: Array<[number, number]> = [[T0 + 1, T0 + 99_000]];
+  const { series, server, store, feed, recovery } = harness("1s", reloaded.at(-1)!.time, [...held, ...reloaded], { missing });
+  recovery.capture(feed, series, held);
+  recovery.capture(feed, series, held, { discoverTail: true });
+  await recovery.recover(feed, () => true);
+  assert.equal(recovery.required, false);
+  // The held-window gap scan then fills the newest 300 bars of the break.
+  missing[0]![1] = reloaded[0]!.time - 301;
+  store.applyRange(span(reloaded[0]!.time - 300, reloaded[0]!.time - 1, 1, 2));
+
+  const suspended = store.snapshot().slice(-1);
+  recovery.capture(feed, series, store.snapshot());
+  server.state.latestClosed = reloaded[0]!.time + 100_498;
+  store.applyRange(span(server.state.latestClosed - 499, server.state.latestClosed, 1, 2));
+  recovery.capture(feed, series, suspended, { discoverTail: true });
+  await recovery.recover(feed, () => true);
+  assert.equal(recovery.required, false, "the filled edge is read with the newer side, the hole is left");
+});
+
+test("window rows captured after an earlier readback are read back too", async () => {
+  const held = span(T0, T0 + 299, 1);
+  const reloaded = span(T0 + 99_301, T0 + 100_300, 1, 2);
+  const missing: Array<[number, number]> = [[T0 + 300, T0 + 99_300]];
+  const { series, server, store, feed, recovery } = harness("1s", reloaded.at(-1)!.time, [...held, ...reloaded], { missing });
+  recovery.capture(feed, series, held);
+  recovery.capture(feed, series, held.slice(-1), { discoverTail: true });
+  await recovery.recover(feed, () => true);
+  assert.equal(recovery.required, false);
+
+  // Stored rows behind the break are corrected while a single-row amendment
+  // readback is pending; then the socket closes holding the whole window.
+  for (const row of held) server.corrections.set(Number(row.time), 5);
+  recovery.capture(feed, series, [store.getByTime(held[100]!.time)!]);
+  const suspended = store.snapshot().slice(-1);
+  recovery.capture(feed, series, store.snapshot());
+  // Asleep past reach again, and this break cannot be filled either.
+  const lastHeld = Number(suspended[0]!.time);
+  server.state.latestClosed = lastHeld + 100_500;
+  missing.push([lastHeld + 1, server.state.latestClosed - 500]);
+  store.applyRange(span(server.state.latestClosed - 499, server.state.latestClosed, 1, 2));
+  recovery.capture(feed, series, suspended, { discoverTail: true });
+  await recovery.recover(feed, () => true);
+  assert.equal(recovery.required, false);
+  assert.ok(held.every((row) => store.getByTime(row.time)?.close === 5), "no retained held row is skipped");
+});
+
+test("a remembered forming tick does not report a price the stream has since closed past", async () => {
+  const held = span(T0, T0 + 1_499, 1);
+  const latestClosed = held.at(-1)!.time + CAP_BARS + 8_000;
+  const reloaded = span(latestClosed - 1_499, latestClosed, 1, 2);
+  const forming = latestClosed + 1;
+  const hooks: BackendHooks = {
+    onRange: (_call, start, end) => {
+      // While the held rows are read, the stream sends the forming bar and
+      // then closes it at another price.
+      if (start !== T0 || end !== held.at(-1)!.time) return;
+      const { feed, series, recovery, store, server } = context;
+      recovery.observeRealtime(feed, series, bar(forming, 3, false), version("1s", 1_000));
+      store.applyTick(bar(forming, 3, false));
+      server.state.latestClosed = forming;
+      store.applyTick(bar(forming, 9, true));
+    },
+  };
+  const context = harness("1s", latestClosed, [...held, ...reloaded], hooks);
+  const { series, feed, recovery } = context;
+  recovery.capture(feed, series, held);
+  recovery.capture(feed, series, held.slice(-1), { discoverTail: true });
+  const resumed = await recovery.recover(feed, () => true);
+  assert.equal(recovery.required, false);
+  assert.deepEqual(resumed.map((item) => [Number(item.latest.time), item.latest.close, item.latest.is_closed]),
+    [[forming, 9, true]]);
 });

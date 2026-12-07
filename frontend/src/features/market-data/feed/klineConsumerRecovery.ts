@@ -34,7 +34,7 @@ interface Checkpoint {
   forming?: FormingObservation;
 }
 
-/** A gap a settled recovery could not reach: rows `from` and `to` are its two verified sides. */
+/** A gap a settled recovery could not reach: rows `from` and `to` were its two verified sides. */
 interface AcceptedBreak { from: number; to: number }
 
 /** Stored history rewritten while a recovery attempt was reading it (`storage_history_changed`). */
@@ -171,11 +171,15 @@ export class KlineConsumerRecovery {
         this.changes = [];
         try {
           const latest = await this.recoverCheckpoint(feed, key, checkpoint);
-          // Streamed ticks may have moved past a tail that closed while it was read.
-          const newest = Number(this.windowRows(checkpoint.series).at(-1)?.time);
           if (latest && checkpoint.discoverTail && !this.pending.has(key)
-            && feed.isCurrent(checkpoint.series, checkpoint.epoch)
-            && !(Number(latest.time) < newest)) resumed.push({ series: checkpoint.series, latest });
+            && feed.isCurrent(checkpoint.series, checkpoint.epoch)) {
+            // Streamed ticks may have moved past, or closed, a tail that
+            // changed while it was read: report the window's own newest row.
+            const newest = this.windowRows(checkpoint.series).at(-1);
+            const newestTime = Number(newest?.time);
+            if (newest && newestTime === Number(latest.time)) resumed.push({ series: checkpoint.series, latest: newest });
+            else if (!(Number(latest.time) < newestTime)) resumed.push({ series: checkpoint.series, latest });
+          }
         } catch {
           // Keep the explicit recovery state. The owner retries with backoff.
         }
@@ -220,8 +224,7 @@ export class KlineConsumerRecovery {
     const held = [...new Set([...checkpoint.times, checkpoint.start, checkpoint.end])].filter(Number.isFinite);
     const candidates = tailStart === null ? held : [...held, tailStart];
     // A break an earlier recovery accepted stays a gap: prove each side alone.
-    const acceptedTo = this.acceptedBreakWithin(feed, key, checkpoint, start, end);
-    let liveStart = acceptedTo === null ? start : this.splitPoint(series, acceptedTo, end, candidates);
+    let liveStart = this.acceptedSplit(feed, key, checkpoint, this.points(series, candidates, start, end)) ?? start;
     let rangeStart = readStart(series.interval, liveStart, end, formingEnd);
     let result = await read(rangeStart, end, "consumer-resync");
     for (let splits = 0; result.pagination_stop_reason === "cap"; splits += 1) {
@@ -240,11 +243,13 @@ export class KlineConsumerRecovery {
     let obligations = checkpoint.times;
     let older: FeedResult[] = [];
     if (liveStart > start) {
-      // Rows before the window's first bar were evicted by its budget.
+      // Every row the window retains behind the split is read back, not only
+      // the first capture's timestamps; rows before the window's first bar
+      // were evicted by its budget.
       const retainedFrom = this.windowFirst(series);
-      const heldParts = await this.readHeld(feed, key, checkpoint, read, current, retryLater, held
-        .filter((time) => time < liveStart && (retainedFrom === null || time >= retainedFrom))
-        .sort((left, right) => left - right));
+      const heldPoints = this.points(series, held, start, liveStart)
+        .filter((time) => time < liveStart && (retainedFrom === null || time >= retainedFrom));
+      const heldParts = await this.readHeld(feed, key, checkpoint, read, current, retryLater, heldPoints, new Set(held));
       if (!heldParts) return undefined;
       older = heldParts;
       obligations = checkpoint.times.filter((time) => time >= liveStart);
@@ -328,6 +333,7 @@ export class KlineConsumerRecovery {
    * Reads back held rows behind a break, newest first. A read that crosses an
    * accepted break, or stops at the page cap, is split again there, so every
    * held row the window retains is verified however many breaks lie between.
+   * `points` (sorted) bound the reads; `required` rows must be present.
    */
   private async readHeld(
     feed: SeriesDataFeed,
@@ -336,16 +342,16 @@ export class KlineConsumerRecovery {
     read: (startSec: number, endSec: number, source: string) => Promise<FeedResult>,
     current: () => boolean,
     retryLater: (result: FeedResult) => void,
-    held: readonly number[],
+    points: readonly number[],
+    required: ReadonlySet<number>,
   ): Promise<FeedResult[] | null> {
     const { series } = checkpoint;
     const parts: FeedResult[] = [];
-    let remaining = held;
+    let remaining = points;
     while (remaining.length) {
       const first = remaining[0]!;
       const last = remaining.at(-1)!;
-      const acceptedTo = this.acceptedBreakWithin(feed, key, checkpoint, first, last);
-      let partStart = acceptedTo === null ? first : this.splitPoint(series, acceptedTo, last, remaining);
+      let partStart = this.acceptedSplit(feed, key, checkpoint, remaining) ?? first;
       let part = await read(partStart, last, "consumer-resync-held");
       if (!current() || part.stale) return null;
       if (part.pagination_stop_reason === "cap") {
@@ -357,7 +363,7 @@ export class KlineConsumerRecovery {
       }
       const times = timesOf(part);
       if (!hasVerifiedRangeCoverage(part) || !times.has(partStart)
-        || remaining.some((time) => time >= partStart && !times.has(time))) {
+        || remaining.some((time) => time >= partStart && required.has(time) && !times.has(time))) {
         retryLater(part);
         return null;
       }
@@ -365,6 +371,18 @@ export class KlineConsumerRecovery {
       remaining = remaining.filter((time) => time < partStart);
     }
     return parts;
+  }
+
+  /** Retained window rows and the given obligations within [low, high], sorted. */
+  private points(series: MarketSeries, obligations: readonly number[], low: number, high: number): number[] {
+    const found = new Set<number>();
+    for (const row of this.windowRows(series)) {
+      const time = Number(row.time);
+      if (time > high) break;
+      if (time >= low) found.add(time);
+    }
+    for (const time of obligations) if (time >= low && time <= high) found.add(time);
+    return [...found].sort((left, right) => left - right);
   }
 
   /** The oldest retained row or obligation at or after `from`: where a break's newer side starts. */
@@ -388,15 +406,31 @@ export class KlineConsumerRecovery {
     return Number.isFinite(first) ? first : null;
   }
 
-  /** The newer side of the newest accepted break that lies inside [low, high]. */
-  private acceptedBreakWithin(feed: SeriesDataFeed, key: string, checkpoint: Checkpoint, low: number, high: number): number | null {
+  /**
+   * Where the newest accepted break inside `points` still leaves a hole: the
+   * point after the widest jump between its two sides. Backfill may since
+   * have filled either edge of it; a fully filled break no longer splits.
+   */
+  private acceptedSplit(feed: SeriesDataFeed, key: string, checkpoint: Checkpoint, points: readonly number[]): number | null {
     const entry = this.accepted.get(key);
-    if (!entry || !feed.isCurrent(checkpoint.series, entry.epoch)) return null;
-    let to: number | null = null;
+    const first = points[0];
+    const last = points.at(-1);
+    if (!entry || first === undefined || last === undefined || !feed.isCurrent(checkpoint.series, entry.epoch)) return null;
+    let split: number | null = null;
     for (const item of entry.breaks) {
-      if (item.from >= low && item.to <= high && (to === null || item.to > to)) to = item.to;
+      if (item.from < first || item.to > last) continue;
+      let widest: [number, number] | null = null;
+      let previous: number | null = null;
+      for (const time of points) {
+        if (time < item.from) continue;
+        if (time > item.to) break;
+        if (previous !== null && (widest === null || time - previous > widest[1] - widest[0])) widest = [previous, time];
+        previous = time;
+      }
+      if (widest && nextIntervalTime(checkpoint.series.interval, widest[0]) !== widest[1]
+        && (split === null || widest[1] > split)) split = widest[1];
     }
-    return to;
+    return split;
   }
 
   /** Remembers the gaps between committed reads, so later recoveries do not re-prove them. */
@@ -416,7 +450,8 @@ export class KlineConsumerRecovery {
     const retainedFrom = this.windowFirst(checkpoint.series);
     const kept = entry?.epoch === checkpoint.epoch ? entry.breaks : [];
     const breaks = [...kept, ...found.filter((item) => !kept.some((old) => old.from === item.from && old.to === item.to))]
-      .filter((item) => retainedFrom === null || item.to >= retainedFrom)
+      // A break whose older side left the window has nothing left to split.
+      .filter((item) => retainedFrom === null || item.from >= retainedFrom)
       .slice(-MAX_ACCEPTED_BREAKS);
     if (breaks.length) this.accepted.set(key, { epoch: checkpoint.epoch, breaks });
     else this.accepted.delete(key);
