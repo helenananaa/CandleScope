@@ -575,3 +575,30 @@ test("a streamed amendment to a row the window does not hold yet is not overwrit
   assert.equal(recovery.required, false);
   assert.equal(store.getByTime(amendedTime as EpochSeconds)?.close, 9);
 });
+
+test("holes left in an accepted break stay remembered however many blocks were filled in it", async () => {
+  const held = [bar(T0)];
+  const reloaded = span(T0 + 99_001, T0 + 100_000, 1, 2);
+  const missing: Array<[number, number]> = [[T0 + 1, T0 + 99_000]];
+  const { series, server, store, feed, recovery } = harness("1s", reloaded.at(-1)!.time, [...held, ...reloaded], { missing });
+  recovery.capture(feed, series, held);
+  recovery.capture(feed, series, held, { discoverTail: true });
+  await recovery.recover(feed, () => true);
+  assert.equal(recovery.required, false);
+  // Backfill fills 20 scattered blocks inside the break, leaving 21 holes.
+  const blocks = Array.from({ length: 20 }, (_, index) => T0 + 1_000 + index * 2_000);
+  const holes: Array<[number, number]> = [[T0 + 1, blocks[0]! - 1]];
+  blocks.forEach((first, index) => holes.push([first + 100, (blocks[index + 1] ?? T0 + 99_001) - 1]));
+  missing.splice(0, missing.length, ...holes);
+  for (const first of blocks) store.applyRange(span(first, first + 99, 1, 2));
+
+  for (let reconnect = 1; reconnect <= 2; reconnect += 1) {
+    const suspended = store.snapshot().slice(-1);
+    recovery.capture(feed, series, store.snapshot());
+    server.state.latestClosed += 500;
+    store.applyRange(span(server.state.latestClosed - 499, server.state.latestClosed, 1, 2));
+    recovery.capture(feed, series, suspended, { discoverTail: true });
+    await recovery.recover(feed, () => true);
+    assert.equal(recovery.required, false, `reconnect ${reconnect} settles without reading across a hole`);
+  }
+});

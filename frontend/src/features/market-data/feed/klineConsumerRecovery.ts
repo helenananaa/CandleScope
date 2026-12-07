@@ -450,11 +450,18 @@ export class KlineConsumerRecovery {
     const entry = this.accepted.get(key);
     const retainedFrom = this.windowFirst(checkpoint.series);
     const kept = entry?.epoch === checkpoint.epoch ? entry.breaks : [];
-    const breaks = [...kept, ...found.filter((item) => !kept.some((old) => old.from === item.from && old.to === item.to))]
+    const merged = [...kept, ...found];
+    const breaks = merged
+      // A hole left inside a remembered break is already covered by it
+      // (`acceptedSplit` splits at every hole inside one), so remembering
+      // each hole would only crowd out the breaks themselves.
+      .filter((item, index) => !merged.some((other, otherIndex) => other.from <= item.from && item.to <= other.to
+        && (other.from !== item.from || other.to !== item.to || otherIndex < index)))
       // Backfilled rows inside a break can still bracket a hole after its
       // older edge left the window; only a break with no retained row
       // before its newer side has nothing left to split.
       .filter((item) => retainedFrom === null || item.to > retainedFrom)
+      .sort((left, right) => left.from - right.from)
       .slice(-MAX_ACCEPTED_BREAKS);
     if (breaks.length) this.accepted.set(key, { epoch: checkpoint.epoch, breaks });
     else this.accepted.delete(key);
