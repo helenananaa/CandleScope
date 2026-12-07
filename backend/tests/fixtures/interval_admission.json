@@ -1229,6 +1229,285 @@
           "code": "no_native_intervals"
         }
       ]
+    },
+    {
+      "capability": {
+        "exchange": "gate",
+        "name": "Gate",
+        "plugin_api_version": "1.0",
+        "capability_schema_version": 3,
+        "markets": [
+          {
+            "market_type": "spot",
+            "product_type": "spot",
+            "label": "Spot",
+            "contract_family": null,
+            "calendar_id": "crypto.24x7.utc",
+            "timezone": "UTC"
+          }
+        ],
+        "channels": [
+          {
+            "channel": "kline",
+            "market_types": [
+              "spot"
+            ],
+            "realtime": true,
+            "history": true,
+            "realtime_transports": [
+              "plugin_stream",
+              "rest_poll"
+            ],
+            "history_transports": [
+              "rest_history"
+            ],
+            "delivery": "latest",
+            "snapshot": true,
+            "delta": false,
+            "sequence": "timestamp",
+            "checksum": false,
+            "resync": "none",
+            "params": {
+              "interval": [
+                "1m",
+                "5m",
+                "15m"
+              ]
+            },
+            "update_intervals_ms": [],
+            "available_fields": [
+              "interval",
+              "open_time",
+              "close_time",
+              "open",
+              "high",
+              "low",
+              "close",
+              "volume",
+              "is_closed"
+            ],
+            "unavailable_fields": [
+              "quote_volume",
+              "trades",
+              "taker_buy_base",
+              "taker_buy_quote"
+            ],
+            "derived_fields": [],
+            "connection_model": "plugin_sidecar",
+            "limits": {},
+            "known_limitations": [],
+            "history_policy": {
+              "cadence": "regular",
+              "empty_page_semantics": "authoritative_range_empty",
+              "calendar_id": "crypto.24x7.utc",
+              "timezone": "UTC",
+              "max_age_ms": null,
+              "max_window_ms": null,
+              "max_page_size": 1000,
+              "available_from_ms": null,
+              "available_to_ms": null
+            }
+          }
+        ],
+        "native_intervals": [
+          "1m",
+          "5m",
+          "15m"
+        ],
+        "native_bar_specs": [
+          {
+            "provider": "gate",
+            "venue": "gate",
+            "market_type": "spot",
+            "channel": "kline",
+            "purpose": "history",
+            "interval": "1m",
+            "basis": {
+              "schema_version": 1,
+              "basis_id": "bar-basis/1:1m",
+              "interval": "1m",
+              "alignment": "fixed_epoch",
+              "phase_ms": 0,
+              "boundary_convention": "[open,end)",
+              "stored_close": "end-1ms"
+            },
+            "qualification": "fixture_verified",
+            "evidence": "docs/architecture/GATE_SPOT_1M_BASIS.md",
+            "protocol": {
+              "rest_parameters": {
+                "interval": "1m"
+              },
+              "ws_channel": "spot.candlesticks",
+              "ws_payload": [
+                "1m",
+                "{currency_pair}"
+              ],
+              "finality_evidence": "REST row[7]=true; unified WS successor observed"
+            },
+            "protocol_version": "gate/spot-minute/1",
+            "calendar_id": null,
+            "close_convention": "inclusive_ms"
+          },
+          {
+            "provider": "gate",
+            "venue": "gate",
+            "market_type": "spot",
+            "channel": "kline",
+            "purpose": "history",
+            "interval": "5m",
+            "basis": null,
+            "qualification": "unknown",
+            "evidence": null,
+            "protocol": null,
+            "protocol_version": "ccxt-4.5.60/utc-v1",
+            "calendar_id": null,
+            "close_convention": "inclusive_ms"
+          },
+          {
+            "provider": "gate",
+            "venue": "gate",
+            "market_type": "spot",
+            "channel": "kline",
+            "purpose": "history",
+            "interval": "15m",
+            "basis": null,
+            "qualification": "unknown",
+            "evidence": null,
+            "protocol": null,
+            "protocol_version": "ccxt-4.5.60/utc-v1",
+            "calendar_id": null,
+            "close_convention": "inclusive_ms"
+          },
+          {
+            "provider": "gate",
+            "venue": "gate",
+            "market_type": "spot",
+            "channel": "kline",
+            "purpose": "realtime",
+            "interval": "1m",
+            "basis": {
+              "schema_version": 1,
+              "basis_id": "bar-basis/1:1m",
+              "interval": "1m",
+              "alignment": "fixed_epoch",
+              "phase_ms": 0,
+              "boundary_convention": "[open,end)",
+              "stored_close": "end-1ms"
+            },
+            "qualification": "fixture_verified",
+            "evidence": "docs/architecture/GATE_SPOT_1M_BASIS.md",
+            "protocol": {
+              "rest_parameters": {
+                "interval": "1m"
+              },
+              "ws_channel": "spot.candlesticks",
+              "ws_payload": [
+                "1m",
+                "{currency_pair}"
+              ],
+              "finality_evidence": "REST row[7]=true; unified WS successor observed"
+            },
+            "protocol_version": "gate/spot-minute/1",
+            "calendar_id": null,
+            "close_convention": "inclusive_ms"
+          },
+          {
+            "provider": "gate",
+            "venue": "gate",
+            "market_type": "spot",
+            "channel": "kline",
+            "purpose": "realtime",
+            "interval": "5m",
+            "basis": null,
+            "qualification": "unknown",
+            "evidence": null,
+            "protocol": null,
+            "protocol_version": "ccxt-4.5.60/utc-v1",
+            "calendar_id": null,
+            "close_convention": "inclusive_ms"
+          },
+          {
+            "provider": "gate",
+            "venue": "gate",
+            "market_type": "spot",
+            "channel": "kline",
+            "purpose": "realtime",
+            "interval": "15m",
+            "basis": null,
+            "qualification": "unknown",
+            "evidence": null,
+            "protocol": null,
+            "protocol_version": "ccxt-4.5.60/utc-v1",
+            "calendar_id": null,
+            "close_convention": "inclusive_ms"
+          }
+        ],
+        "supports_multi_symbol_ticker": false,
+        "supports_symbol_search": true,
+        "ws_connection_model": "plugin_sidecar",
+        "protocol_features": [],
+        "limits": {},
+        "known_limitations": [],
+        "roles": []
+      },
+      "checks": [
+        {
+          "target": "1m",
+          "purpose": "history",
+          "market": "spot",
+          "kind": "native",
+          "source": "1m"
+        },
+        {
+          "target": "5m",
+          "purpose": "history",
+          "market": "spot",
+          "kind": "unavailable",
+          "code": "native_bar_basis_unknown"
+        },
+        {
+          "target": "7m",
+          "purpose": "history",
+          "market": "spot",
+          "kind": "derived",
+          "source": "1m"
+        },
+        {
+          "target": "1m",
+          "purpose": "realtime",
+          "market": "spot",
+          "kind": "native",
+          "source": "1m"
+        },
+        {
+          "target": "5m",
+          "purpose": "realtime",
+          "market": "spot",
+          "kind": "unavailable",
+          "code": "native_bar_basis_unknown"
+        },
+        {
+          "target": "7m",
+          "purpose": "realtime",
+          "market": "spot",
+          "kind": "derived",
+          "source": "1m"
+        },
+        {
+          "target": "15m",
+          "purpose": "history",
+          "market": "spot",
+          "kind": "unavailable",
+          "code": "native_bar_basis_unknown"
+        },
+        {
+          "target": "10m",
+          "purpose": "history",
+          "market": "spot",
+          "kind": "derived",
+          "source": "1m"
+        }
+      ]
     }
   ]
 }

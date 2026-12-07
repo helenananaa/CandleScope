@@ -238,18 +238,24 @@ export function formatIntervalLabel(interval: string): string {
   return spec?.phaseSeconds ? `${interval.split("~")[0]} ↔ +${spec.phaseSeconds / 60}m` : interval;
 }
 
-/** Resolve a target from the purpose-specific native values supplied by capabilities. */
+/** Resolve a target from the purpose-specific native values supplied by capabilities.
+ * Mirrors the backend IntervalResolver order: a native label with declared
+ * boundaries wins; a provider label with unknown boundaries is refused
+ * (native_bar_basis_unknown) instead of derived from a finer base; then an
+ * exact tiling base or the trade-candle route. */
 export function canResolveIntervalFromNativeValues(
   target: unknown,
   nativeValues: readonly unknown[],
   tradeCandlesAvailable = false,
+  basisUnknownValues: readonly unknown[] = [],
 ): boolean {
   const targetSpec = getIntervalSemanticSpec(target);
   if (!targetSpec) return false;
+  if (nativeValues.some((nativeValue) => intervalsSemanticallyEquivalent(nativeValue, target))) return true;
+  if (basisUnknownValues.some((value) => intervalsSemanticallyEquivalent(value, target))) return false;
   if (tradeCandlesAvailable && /^\d+[smhd]$/.test(String(target))) return true;
   const targetNominalSeconds = intervalNominalSeconds(targetSpec);
   return nativeValues.some((nativeValue) => {
-    if (intervalsSemanticallyEquivalent(nativeValue, target)) return true;
     const sourceSpec = getIntervalSemanticSpec(nativeValue);
     return sourceSpec != null
       && intervalNominalSeconds(sourceSpec) < targetNominalSeconds
