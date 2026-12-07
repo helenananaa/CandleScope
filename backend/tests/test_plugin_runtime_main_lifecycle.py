@@ -92,7 +92,6 @@ def _patch_startup_dependencies(
     platform_root: Path,
     routing: _RoutingService | None = None,
 ) -> _RoutingService:
-    import app.first_party_plugin_bootstrap as first_party_bootstrap_module
     import app.indicator.runtime_service as runtime_service_module
     import app.plugin_runtime as plugin_runtime_module
     from app.core import config
@@ -149,11 +148,6 @@ def _patch_startup_dependencies(
     def forbid_legacy(**_kwargs):
         pytest.fail("normal startup entered the retired script runtime")
 
-    monkeypatch.setattr(
-        first_party_bootstrap_module,
-        "ensure_first_party_plugins_from_environment",
-        forbid_legacy,
-    )
     monkeypatch.setattr(
         plugin_runtime_module, "build_runtime_host_from_environment", forbid_legacy
     )

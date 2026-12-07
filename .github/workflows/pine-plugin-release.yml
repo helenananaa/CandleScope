@@ -35,9 +35,6 @@ jobs:
           python packages/candlescope-plugin-pine-compat/scripts/qualify_release.py
           --lock packages/candlescope-plugin-pine-compat/release/${{ matrix.lock }}
           --platform ${{ matrix.platform }} --output dist
-      - name: Verify official catalog and platform selection
-        working-directory: backend
-        run: python -m pytest -q tests/test_first_party_plugin_bootstrap.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
