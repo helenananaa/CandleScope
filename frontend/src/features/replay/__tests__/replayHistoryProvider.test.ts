@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { act, createElement } from "react";
+import { act, createElement, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 
 import { SeriesWindowStore } from "../../market-data/window/seriesWindowStore.js";
@@ -902,9 +902,10 @@ test("revealing a blind BAR start reopens exhausted chart history on the same tr
         exchange: "binance", market_type: "spot", symbol: "BTCUSDT", source_kind: "bar", base_interval: "1m",
       }),
     });
-    probe.history = useReplayHistoryRuntime(partialMock<ReplayRuntime>({
+    const history = useReplayHistoryRuntime(partialMock<ReplayRuntime>({
       store, replayStore: partialMock<ReplayRuntime["replayStore"]>({ seriesStore }),
     }), viewer);
+    useLayoutEffect(() => { probe.history = history; });
     return null;
   }
   try {
