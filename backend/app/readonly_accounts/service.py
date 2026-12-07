@@ -10,7 +10,8 @@ from .credentials import AccountVault, credential_store, validate_credentials
 from .normalization import AccountDataError
 from .okx import ReadOnlyOkx, account_identity
 from .repository import AccountRepository
-from .sync import TERMINAL_ERRORS, AccountSynchronizer, RouteFailover, error_code, three_months_before
+from .sync import (CONNECTOR_REFUSED, TERMINAL_ERRORS, AccountSynchronizer, RouteFailover, error_code,
+                   three_months_before)
 
 # Pool health for the private session is kept apart from public REST and WebSocket health.
 ROUTE_KIND = "account"
@@ -106,6 +107,12 @@ class ReadOnlyAccountService:
         return self.vault_factory(self.root)
 
     def _client(self, credentials, current=None):
+        # Account sync is the CCXT connector's second contribution: a build the
+        # host refuses is refused here too (ADR-DATA-002 D6c), never retried.
+        from app.exchanges.ccxt_ext.connector import connector_status
+
+        if not connector_status().compatible:
+            raise AccountDataError(CONNECTOR_REFUSED)
         options = dict(self.network_options(current))
         route = options.pop("route", None)
         return self.client_factory(credentials, **options), route, (options.get("proxy"), options.get("trust_environment"))

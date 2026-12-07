@@ -89,6 +89,8 @@ class ExchangeRegistry:
         self._capabilities: dict[str, Any] = {}
         self._load_statuses: dict[str, ExchangePluginLoadStatus] = {}
         self._external_loader_fingerprints: set[str] = set()
+        # Connector compatibility checks (ADR-DATA-002 D6c), refused ones included.
+        self._connector_statuses: dict[str, dict[str, Any]] = {}
 
     def register(
         self,
@@ -228,8 +230,21 @@ class ExchangeRegistry:
             "supported_capability_schema_version": SUPPORTED_CAPABILITY_SCHEMA_VERSION,
             "count": len(statuses),
             "plugins": [status.to_dict() for status in statuses],
-            "connectors": [provider.diagnostics() for provider in self._providers.values()],
+            "connectors": [
+                {**provider.diagnostics(), "compatibility": self._connector_statuses.get(provider.id)}
+                for provider in self._providers.values()
+            ] + [
+                {"connector_id": connector_id, "venues": [], "compatibility": status}
+                for connector_id, status in sorted(self._connector_statuses.items())
+                if connector_id not in self._providers
+            ],
         }
+
+    def record_connector_status(self, connector_id: str, status: dict[str, Any]) -> None:
+        self._connector_statuses[connector_id] = dict(status)
+
+    def connector_statuses(self) -> list[dict[str, Any]]:
+        return [dict(status) for _, status in sorted(self._connector_statuses.items())]
 
     def record_load_error(self, plugin_id: str, *, source: str, error: Exception | str) -> None:
         self._load_statuses[plugin_id] = ExchangePluginLoadStatus(
@@ -422,6 +437,34 @@ def read_capabilities(registry: Any, exchange: str) -> Any:
     view = getattr(registry, "capabilities_view", None)
     return view(exchange) if callable(view) else registry.get_capabilities(exchange)
 
+def _bootstrap_ccxt_connector() -> None:
+    """Register the CCXT venues only when the installed build meets the contract.
+
+    A refused build leaves every CCXT venue unregistered (no fallback to plain
+    CCXT or native clients) and the reason in the diagnostics; the rest of the
+    registry still loads (ADR-DATA-002 D6c).
+    """
+    try:
+        from .ccxt_ext.connector import CONNECTOR_ID, connector_status
+
+        status = connector_status()
+    except Exception as exc:  # the CCXT package itself cannot be imported
+        _registry.record_connector_status("ccxt", {
+            "connector_id": "ccxt", "status": "refused",
+            "problems": [f"the CCXT connector cannot be imported: {type(exc).__name__}"],
+        })
+        return
+    _registry.record_connector_status(CONNECTOR_ID, status.to_dict())
+    if not status.compatible:
+        return
+    ccxt_fingerprint = f"builtin:ccxt:{status.version}:{status.source_commit}"
+    if not _registry.has_external_loader_fingerprint(ccxt_fingerprint):
+        from .ccxt_ext.generic import register_ccxt_plugins
+
+        register_ccxt_plugins(_registry)
+        _registry.mark_external_loader_fingerprint(ccxt_fingerprint)
+
+
 def bootstrap_default_adapters() -> ExchangeRegistry:
     """Register built-in adapters once; safe to call from request worker threads."""
     with _bootstrap_lock:
@@ -442,14 +485,7 @@ def _bootstrap_default_adapters_unlocked() -> ExchangeRegistry:
         from .plugins.alpaca import create_plugin as create_alpaca_plugin
 
         _registry.register(create_alpaca_plugin(), source="builtin:alpaca:history-first")
-    from .ccxt_ext.binance_usdm import SUPPORTED_CCXT_VERSION
-
-    ccxt_fingerprint = f"builtin:ccxt:{SUPPORTED_CCXT_VERSION}"
-    if not _registry.has_external_loader_fingerprint(ccxt_fingerprint):
-        from .ccxt_ext.generic import register_ccxt_plugins
-
-        register_ccxt_plugins(_registry)
-        _registry.mark_external_loader_fingerprint(ccxt_fingerprint)
+    _bootstrap_ccxt_connector()
     from .loader import load_external_plugins_from_env
 
     load_external_plugins_from_env(_registry)

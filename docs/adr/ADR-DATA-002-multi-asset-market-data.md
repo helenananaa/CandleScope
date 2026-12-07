@@ -304,7 +304,7 @@ Binance 品种键规范化和 `i18n/t.ts` 的显示名属于命名，不是功�
   深度和成交数据的延迟也会变差。
 - **版本管理用现成的**：`backend/ccxt-fork.lock.json`（上游与 fork 提交、wheel 摘要、自定义 schema）、
   `backend/scripts/verify_ccxt_runtime.py`（必需方法检查）、插件发布标签 `candlescope-plugin-*`。
-  宿主声明能接受的连接器版本范围和必需 schema；不满足就拒绝加载，不回退。
+  宿主声明能接受的连接器版本范围和必需 schema；不满足就拒绝加载，不回退（D6c 已做，见 §7.5「D6c 的决定」）。
 - **它是交易所连接器，不只是数据插件**：行情 + 账户（#176），契约按两个 contribution 设计。
 - **独立发版本身不会开放更多品种**：品种来自交易所运行时返回的目录。TradFi 分类按交易所写在
   `exchanges/venue_underlyings.py`（原生目录和 CCXT 目录共用），不依赖升级 CCXT。
@@ -478,6 +478,46 @@ D6b2 改动的插件层文件：
   `dataSourcesApi.ts`、`dataSourceErrors.ts` 和测试；`backend/app/data_sources/credentials.py`（`changing`）和
   `backend/tests/test_data_source_credentials.py`（不属于插件层，列出供参考）
 - 测试：新增 `backend/tests/test_plugin_provider_credentials.py`；`backend/tests/plugin_platform_bundle_testkit.py`
+
+**D6c 的决定（2026-12-08）。** CCXT 仍随应用打包（Q3），这一步只拆出边界、加版本检查，诊断里显示版本。
+
+- **兼容契约在一处。** `backend/app/exchanges/ccxt_ext/connector.py` 每个进程检查一次已装的 CCXT。
+  连接器的两个 contribution 用 CCXT 之前都先问它：行情是 `CcxtProvider`，只读账户是 `ReadOnlyAccountService._client`。
+  原来分散的检查都改成问它，包括 `hooks.py`、`binance_usdm.py`、`catalog.py` 里的 `ccxt.__version__ == "4.5.60"`，
+  以及 `fork_kline.require_fork` 每建一个客户端就读锁文件比对源码提交。
+- **宿主接受的构建。** 以下几项都要满足：
+  - 版本在 `>=4.5.60,<4.6` 内。用户选了同一 minor，从合格的补丁版本起。
+  - 有 CandleScope fork 的构建记录 `candlescope_build.json`：上游版本等于 `ccxt.__version__`，记有源码提交，
+    schema 为 `candlescope.binance.usdm.kline.v1`。
+  - `binance`、`binanceusdm`、`okx` 三个类带有 fork 的 K 线接口。各自声明的 K 线契约中，schema 依次为 USD-M、USD-M、OKX，
+    upstream 等于已装版本。
+- **合格构建。** 版本和源码提交都和 `ccxt-fork.lock.json` 一致，才算合格构建。
+  - 范围内的其他构建照样加载，日志记一条警告，诊断里标出不是合格构建。
+  - 保留的验证证据按确切版本绑定，对这样的构建不适用：交易所设置页不再显示 shadow 和 soak 级别。
+- **不满足就拒绝，不回退。** 用户选了后端照常启动。
+  - CCXT 的交易所一个都不注册，包括 Binance、OKX 和其余 CCXT 交易所。Alpaca、Twelve Data 和本地数据照常可用。
+  - 不会退回普通 CCXT，也不会退回已退役的原生客户端。
+  - 只读账户连接时返回 `ACCOUNT_CONNECTOR_INCOMPATIBLE`。这个错误是终止性的，不会重试。
+  - 拒绝原因写在 `/api/v1/exchanges/diagnostics` 的 `connectors[].compatibility` 和 `/api/v1/exchanges` 的 `ccxt.connector` 里，
+    日志另记一条错误。
+  - 以前版本不符时，后端在启动时直接失败。
+- **打包不变。** 仍锁定一个确切的 wheel：`requirements.txt`、`ccxt-fork.lock.json` 和 `scripts/verify_ccxt_runtime.py` 都没改。
+- **诊断里的版本。**
+  - 设置 → 关于 → 环境信息多一行「CCXT」，显示版本。不是合格构建时附上构建提交的前 12 位；被拒绝时显示「不可用」和版本。
+  - `/api/v1/support/diagnostics` 加了 `connectors`，诊断包和「提交问题」的环境信息里带上 `ccxt_connector`。
+  - 旧版后端不发 `connectors`，前端按空列表处理。
+- **源 K 线的来源记录。** `_source_build` 记的是已装的构建，不再从锁文件抄，免得把范围内的其他构建记成锁定的提交。
+- **目录。** 目录文档、`ccxt.version` 限制和 `ccxt.version.*` 协议特性都改用已装版本。
+  预先计算的目录（浏览器版）必须和已装版本一致。
+- **import 边界。** `backend/app` 里只有 `ccxt_ext/` 和下面三个模块可以 import ccxt：
+  `readonly_accounts/okx.py`、`readonly_accounts/sync.py`，以及判断 CCXT 限流错误的 `data_engine/ingestion/transport.py`。
+  测试 `test_ccxt_is_imported_only_inside_the_connector_boundary` 守着这条边界。
+- **已知限制。**
+  - 每个进程只检查一次。运行中替换 CCXT 包，要重启后才会重新检查。
+  - 范围只核对版本号和 K 线契约。原始消息钩子（Binance 深度增量、聚合成交，OKX ticker 等）依赖上游的内部方法，
+    范围内的新补丁版本可能改动这些方法，这类回归只有升级时跑的 shadow 矩阵才能发现（`ccxt_ext/README.md`）。
+- **独立更新渠道。** 仍不做（Q3）。
+- **D6c 改动的插件层文件：** 没有，供 #351 参考。
 
 ### 7.6 D7 Alpaca
 

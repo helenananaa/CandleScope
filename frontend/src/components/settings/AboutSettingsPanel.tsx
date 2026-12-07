@@ -22,6 +22,17 @@ function creditedLibraries(): string {
         .replace(/(?<=[A-Za-z0-9])(和|及)(?=[A-Za-z0-9])/g, " $1 ");
 }
 
+/**
+ * The bundled CCXT connector's version; its build when it is not the qualified one,
+ * and "unavailable" (with the version) when the backend refused it.
+ */
+function ccxtValue(backend: BackendSupport | null, unavailable: string): string {
+    const connector = backend?.connectors.find(item => item.id === "ccxt");
+    if (!connector) return unavailable;
+    if (connector.status === "refused") return `${unavailable} (${connector.version ?? "?"})`;
+    return connector.qualified ? connector.version ?? "?" : `${connector.version} · ${connector.build ?? "?"}`;
+}
+
 export type AboutSettingsPanelProps = Record<string, never>;
 
 export default function AboutSettingsPanel(props: AboutSettingsPanelProps) {
@@ -105,6 +116,8 @@ export default function AboutSettingsPanel(props: AboutSettingsPanelProps) {
                     [t("settings.support.build"), APP_BUILD],
                     [t("settings.support.backend"), checking ? t("settings.support.checking") : backend?.version ?? t("settings.support.unavailable")],
                     [t("settings.support.engine"), checking ? t("settings.support.checking") : t(backend?.data_engine === "active" ? "settings.support.active" : backend ? "settings.support.notReady" : "settings.support.unavailable")],
+                    // Product name, not translated; the value is a version or the usual status words.
+                    ["CCXT", checking ? t("settings.support.checking") : ccxtValue(backend, t("settings.support.unavailable"))],
                     [t("settings.support.system"), `${environment.os} · ${environment.browser}`],
                 ].map(([label, value]) => <div className="st-stack-item" key={label}><span className="st-stack-label">{label}</span><span className="st-stack-value">{value}</span></div>)}
             </div>

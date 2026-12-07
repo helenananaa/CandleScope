@@ -7,7 +7,6 @@ import sys
 import aiohttp
 from ccxt.pro.binance import binance as CcxtBinanceSpot
 
-from .binance_usdm import SUPPORTED_CCXT_VERSION
 from .hooks import build_hooked_exchange_class
 from .tls import SharedSslContextMixin
 from .admission import PublicCcxtAdmissionMixin
@@ -16,7 +15,6 @@ _HookedBinanceSpot = build_hooked_exchange_class(
     CcxtBinanceSpot,
     exchange_id="binance",
     market_type="spot",
-    supported_ccxt_version=SUPPORTED_CCXT_VERSION,
 )
 
 

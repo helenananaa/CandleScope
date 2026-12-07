@@ -122,11 +122,13 @@ def serialize_exchange_support(plugin: Any, capabilities: Any) -> dict[str, Any]
     if ccxt_version_value in (None, "") and provider == "ccxt_primary":
         # Primary profiles are merged with native plugins, whose legacy limits
         # intentionally omit CCXT metadata.  The provider feature is enough to
-        # bind retained evidence to the installed pinned kernel version.
+        # bind retained evidence to the installed connector version; evidence
+        # recorded with another version does not apply.
         try:
-            from app.exchanges.ccxt_ext.binance_usdm import SUPPORTED_CCXT_VERSION
+            from app.exchanges.ccxt_ext.connector import connector_status
 
-            ccxt_version_value = SUPPORTED_CCXT_VERSION
+            status = connector_status()
+            ccxt_version_value = status.version if status.compatible else None
         except ImportError:
             ccxt_version_value = None
     ccxt_version = (

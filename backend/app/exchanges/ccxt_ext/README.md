@@ -76,8 +76,17 @@ Backend startup builds the default context on a thread before feeds open.
 
 ## Quality boundaries
 
-- The CCXT version is pinned in `backend/requirements.txt`; a version mismatch
-  fails before catalog registration.
+- Packaging pins one exact fork wheel (`backend/requirements.txt`,
+  `backend/ccxt-fork.lock.json`, `scripts/verify_ccxt_runtime.py`). At runtime
+  `connector.py` is the connector's compatibility contract (ADR-DATA-002 D6c):
+  it accepts CCXT `>=4.5.60,<4.6` with the CandleScope fork build record and
+  the Binance/OKX K-line contracts, checked once per process. A build outside
+  it is refused before catalog registration: no CCXT venue is registered,
+  read-only accounts refuse to connect, and the rest of the backend starts.
+  A build inside the range other than the locked one loads but is reported as
+  not qualified, and retained qualification evidence no longer applies.
+- Only `ccxt_ext/` (and the three modules listed in
+  `tests/test_ccxt_connector.py`) may import `ccxt`.
 - Capability metadata is network-free and fail-closed. Product/symbol support
   is revalidated against live `load_markets()` data.
 - A raw queue overflow, crossed CCXT order-book cache, unresolved symbol, or

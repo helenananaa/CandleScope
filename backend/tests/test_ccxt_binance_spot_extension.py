@@ -10,18 +10,25 @@ from ccxt.pro.binance import binance as CcxtBinanceSpot
 from app.data_engine.ingestion.config import IngestionConfig
 from app.data_engine.ingestion.models import StreamDescriptor, StreamType
 from app.exchanges.ccxt_ext.binance_spot import CandleScopeBinanceSpot
-from app.exchanges.ccxt_ext.binance_usdm import SUPPORTED_CCXT_VERSION
 from app.exchanges.ccxt_ext.profiles import BinanceSpotCcxtProfile
+from app.exchanges.ccxt_ext import connector as ccxt_connector
+
+
+def _refuse_connector(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ccxt_connector, "_status", ccxt_connector.ConnectorStatus(
+        version="0.0.0", source_commit=None,
+        problems=("ccxt 0.0.0 is outside >=4.5.60,<4.6",),
+    ))
 
 
 class _Client:
     url = "wss://stream.binance.com/ws"
 
 
-def test_spot_hook_is_version_pinned(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("app.exchanges.ccxt_ext.hooks.ccxt.__version__", "0.0.0")
+def test_spot_hook_refuses_a_connector_outside_the_contract(monkeypatch: pytest.MonkeyPatch) -> None:
+    _refuse_connector(monkeypatch)
 
-    with pytest.raises(RuntimeError, match=SUPPORTED_CCXT_VERSION):
+    with pytest.raises(ccxt_connector.CcxtCompatibilityError, match=r">=4\.5\.60,<4\.6"):
         CandleScopeBinanceSpot()
 
 
