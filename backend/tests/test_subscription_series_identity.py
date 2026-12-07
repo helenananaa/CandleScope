@@ -107,7 +107,7 @@ def test_exchange_own_series_keeps_its_entry_and_calls(tmp_path) -> None:
     asyncio.run(_run())
 
 
-def test_moving_to_another_series_releases_the_old_one_first(tmp_path) -> None:
+def test_moving_to_another_series_starts_it_before_releasing_the_old_one(tmp_path) -> None:
     async def _run() -> None:
         service, dm = _service(tmp_path)
         await service.set_tier(GATE_INVERSE, SubscriptionTier.FULL, intervals=["5m"])
@@ -117,8 +117,10 @@ def test_moving_to_another_series_releases_the_old_one_first(tmp_path) -> None:
         )
 
         assert result["changed"] is True
-        assert dm.series == [("ensure", "5m", None), ("release", "5m", None),
-                             ("ensure", "5m", GATE_INVERSE_CONTRACTS)]
+        assert dm.series == [("ensure", "5m", None), ("ensure", "5m", GATE_INVERSE_CONTRACTS),
+                             ("release", "5m", None)]
+        # Both series use the same storage intent source; it stays registered for the new one.
+        assert dm.storage_intents[-1]["source"] == f"watchlist-full:{GATE_INVERSE}:5m"
 
         unchanged = await service.set_tier(
             GATE_INVERSE, SubscriptionTier.FULL, intervals=["5m"], series_identity=GATE_INVERSE_WIRE,

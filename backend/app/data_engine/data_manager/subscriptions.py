@@ -582,9 +582,17 @@ class SubscriptionService:
         same_series: bool,
         consumer_id: str | None = None,
     ) -> None:
-        # Another series shares no stream with the old one, so all of it moves.
-        old_set = set(old_intervals) if same_series else set()
-        next_set = set(next_intervals) if same_series else set()
+        if not same_series:
+            # Another series shares no stream with the old one. Start it first:
+            # if it fails, the old series keeps streaming as the stored
+            # subscription says. The caller registers the new storage intents.
+            if next_intervals:
+                await self._activate_full(key, next_intervals, series_identity=next_identity, consumer_id=consumer_id)
+            if old_intervals:
+                await self._deactivate_full(key, old_intervals, series_identity=old_identity, consumer_id=consumer_id)
+            return
+        old_set = set(old_intervals)
+        next_set = set(next_intervals)
         removed = [interval for interval in old_intervals if interval not in next_set]
         added = [interval for interval in next_intervals if interval not in old_set]
         if removed:
