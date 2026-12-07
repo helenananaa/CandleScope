@@ -968,7 +968,7 @@ class TrainingDisplayService:
             context_repository, _ = _progressive_repository(
                 persisted, repository, lambda: self.replay_service.progressive_history)
             page = await context.complete_projection(page=page, binding=binding,
-                persisted=persisted, repository=context_repository)
+                persisted=persisted, repository=context_repository, limit=limit)
         # A session bucket may have all its traded bars before its display slot ends.
         for bar in page["bars"]:
             if bar["is_closed"] and bar["close_time_ms"] > revealed_boundary_ms:

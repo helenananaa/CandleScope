@@ -262,9 +262,9 @@ async def test_monthly_stock_projection_forms_from_first_traded_minute(tmp_path,
         assert cursor == NOV_FIRST + shift + MINUTE - 1
         [bar] = await _stock_projection(replay, session, after, "1M")
         assert not bar["is_closed"] and bar["component_count"] == 1
-        assert bar["close_time_ms"] == DEC_START + shift - 1 > cursor
         if disclosure == "NONE":
             assert bar["open_time_ms"] == NOV_START - 31 * DAY
+            assert bar["close_time_ms"] == NOV_START - 1
         assert bar["first_base_open_ms"] == bar["last_base_open_ms"]
         assert bar["first_base_open_ms"] - bar["open_time_ms"] == NOV_FIRST - NOV_START
         assert bar["expected_components"] == xnys.count_expected(NOV_START, DEC_START - 1, "1m")
@@ -280,7 +280,27 @@ async def test_monthly_stock_context_projection_uses_source_month_close(tmp_path
         replay.history_context = ReplayHistoryContext(preparation)
         [bar] = await _stock_projection(replay, session, after, "1M")
         assert not bar["is_closed"] and bar["component_count"] == 391
-        assert bar["close_time_ms"] == DEC_START - 1 > after["cursor"]["virtual_time_ms"]
+        assert bar["close_time_ms"] == NOV_START - 1
+
+
+@async_test
+@pytest.mark.parametrize("disclosure", ["NONE", "HIDE_ALL"])
+async def test_monthly_stock_context_projection_keeps_candle_at_rollover(tmp_path, xnys, disclosure):
+    last_november = xnys.last_expected_open(NOV_START, DEC_START - 1, "1m")
+    async with _stock_run(tmp_path, xnys, start_ms=last_november, steps=1, disclosure=disclosure) as run:
+        replay, preparation, session, _, after = run
+        assert await _stock_projection(replay, session, after, "1M") == []
+        replay.history_context = ReplayHistoryContext(preparation)
+        [forming] = await _stock_projection(replay, session, after, "1M")
+        assert not forming["is_closed"]
+        assert forming["component_count"] == forming["expected_components"]
+
+        await replay.command(session, _command("rollover", CommandType.STEP,
+                                               revision=after["revision"], payload={"count": 1}))
+        rolled = await replay.get_session_state(session)
+        november, december = await _stock_projection(replay, session, rolled, "1M")
+        assert november == {**forming, "is_closed": True, "close_time_ms": december["open_time_ms"] - 1}
+        assert not december["is_closed"] and december["component_count"] == 1
 
 
 def test_monthly_stock_archive_closes_after_all_traded_minutes(tmp_path, xnys):
@@ -319,7 +339,12 @@ async def test_monthly_stock_projection_finalizes_when_history_can_page_it(tmp_p
         [fully_traded] = await _stock_projection(replay, session, after, "1M", boundary=last_trade)
         assert not fully_traded["is_closed"]
         assert fully_traded["component_count"] == len(opens)
-        assert forming["close_time_ms"] == fully_traded["close_time_ms"] == april - 1
+        assert forming["close_time_ms"] == fully_traded["close_time_ms"] == march - 1
+        computed = await replay.training.canonical_indicator_compute(session,
+            track_id="track-1", revealed_boundary_ms=last_trade, data_epoch=after["data_epoch"],
+            display_interval="1M", name="MA", params={"period": 2}, bars=[fully_traded],
+            display_math="viewport-v1")
+        assert computed["status"] == "ready"
 
         async def history(boundary):
             return await replay.training.history_page(session, track_id="track-1", before_ms=april,
@@ -330,10 +355,67 @@ async def test_monthly_stock_projection_finalizes_when_history_can_page_it(tmp_p
         [closed] = await _stock_projection(replay, session, after, "1M", boundary=april - 1)
         assert closed == {**fully_traded, "is_closed": True}
         [paged] = (await history(april - 1))["bars"]
-        assert paged == {**closed, "close_time_ms": march - 1}
+        assert paged == closed
         previous, current = await _stock_projection(replay, session, after, "1M")
         assert previous == paged
         assert previous["close_time_ms"] + 1 == current["open_time_ms"]
+
+
+def test_monthly_stock_viewport_anchors_use_chart_slots(tmp_path, xnys):
+    from app.replay.display_time import SourceBucketTimeMapper
+    from app.replay.history_archive import ReplayHistoryArchiveWriter
+    from tests.test_replay_indicator_prefix import History
+    from tests.test_replay_indicator_viewport import compute
+
+    january, february, march = (int(datetime(2026, month, 1, tzinfo=timezone.utc).timestamp() * 1_000)
+                                for month in (1, 2, 3))
+    first_march = xnys.first_expected_open(march, march + DAY * 7, "1m")
+    batches = []
+    for start, end, price in [(january, february - 1, 100), (february, march - 1, 200),
+                              (march, first_march, 400)]:
+        opens = list(xnys.expected_opens(start, end, "1m"))
+        batches.append(replace(_archive_batch(opens, str(start)), rows=[
+            {**_row(t), "open": price, "high": price, "low": price, "close": price} for t in opens]))
+    writer = ReplayHistoryArchiveWriter(tmp_path / "archive", now_ms=lambda: first_march + MINUTE)
+    manifest = writer.import_batches(_apple(), "1m", batches, calendar_id=EXCHANGE_DATE_CALENDAR_ID)
+    repository = ReplayHistoryRepository(tmp_path / "archive")
+    mapper = SourceBucketTimeMapper.create(interval="1M", actual_replay_start_ms=january,
+                                          public_replay_start_ms=january)
+    path = tmp_path / "indicators.db"
+    params = {"period": 2}
+
+    def projection(end):
+        page = repository.query_source_bucket_bars_at_revision(
+            manifest.catalog_epoch, "AAPL:NASDAQ", "1m", "1M", actual_start_ms=january,
+            actual_end_ms=end, actual_replay_start_ms=january, public_replay_start_ms=january,
+            limit=3, include_partial=True, exchange="twelvedata", market_type="stock")
+        return [ReplayDisplayBar.from_dict(bar) for bar in page["bars"]]
+
+    def viewport(rows, end, *, legacy=False):
+        history = History(rows, boundary=end - 1)
+        history.origin_ms = mapper.public_anchor_ms
+        history.identity["origin_ms"] = history.origin_ms
+        history.identity["identity"].update(display_interval="1M", market_type="stock")
+        if not legacy:
+            history.monthly_session_mapper = mapper
+        return compute(path, history, rows, "MA", params)
+
+    after_deadline = projection(february)
+    assert after_deadline[0].is_closed
+    viewport(after_deadline, february)
+    end = first_march + MINUTE
+    rows = projection(end)
+    assert lines(viewport(rows, end)["payload"]) == lines(reference("MA", params, rows))
+    assert after_deadline[0].close_time_ms == rows[1].open_time_ms - 1
+
+    # Simulate the saved January anchor from before the chart-slot fix.
+    viewport([replace(after_deadline[0], close_time_ms=february - 1)], february, legacy=True)
+    assert lines(viewport(rows, end)["payload"]) == lines(reference("MA", params, rows))
+
+    before_deadline = february - MINUTE
+    [forming] = projection(before_deadline)
+    assert forming == replace(after_deadline[0], is_closed=False)
+    viewport([forming], before_deadline)
 
 
 @pytest.mark.parametrize("missing", [None, TUE_LAST, TUE_LAST - MINUTE],

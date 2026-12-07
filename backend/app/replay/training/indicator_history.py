@@ -103,6 +103,7 @@ class PinnedIndicatorHistory:
         # The calendar runs on the actual timeline; bars are public.
         self.calendar = _snapshot_calendar(snapshot, 0)
         self.public_minus_actual_ms = 0
+        self.monthly_session_mapper = None
         if self.calendar is not None:
             mapper = SourceBucketTimeMapper.create(
                 interval=display_interval,
@@ -115,6 +116,7 @@ class PinnedIndicatorHistory:
             else:
                 # Every calendar month trades: monthly bars are contiguous.
                 self.calendar = None
+                self.monthly_session_mapper = mapper
         self.base_ms = parse_interval_ms(config.base_interval)
         if not self.interval_ms or not self.base_ms:
             raise TrainingRunError(

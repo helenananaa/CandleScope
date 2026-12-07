@@ -3176,7 +3176,6 @@ class ReplayHistoryRepository:
             - 1
         )
         calendar = _manifest_session_calendar(manifest)
-        tail_bucket = max(buckets, default=None)
         bars: list[dict[str, object]] = []
         for actual_bucket, value in sorted(buckets.items()):
             actual_bucket_end = mapper.actual_bucket_end(actual_bucket)
@@ -3233,14 +3232,11 @@ class ReplayHistoryRepository:
                 continue
             public_bucket = mapper.public_from_actual(actual_bucket)
             public_bucket_end = mapper.public_bucket_end(public_bucket)
-            # The viewer uses the tail's source deadline for finality. Older
-            # candles and history pages use non-overlapping chart slots.
-            public_close = (
-                mapper.public_source_bucket_end(actual_bucket)
-                if (include_partial and actual_bucket == tail_bucket
-                    and calendar is not None and mapper.monthly_count is not None)
-                else public_bucket_end
-            ) - 1
+            # The monthly source deadline decides finality, not the chart slot.
+            closed = complete and (
+                not include_partial or calendar is None or mapper.monthly_count is None
+                or actual_bucket_end <= actual_end_ms
+            )
             public_first_base = public_bucket + first_actual - actual_bucket
             public_last_base = min(
                 public_bucket_end - base_ms,
@@ -3261,7 +3257,7 @@ class ReplayHistoryRepository:
             bars.append(
                 {
                     "open_time_ms": public_bucket,
-                    "close_time_ms": public_close,
+                    "close_time_ms": public_bucket_end - 1,
                     "open": decimal_text(value["open"], "open"),
                     "high": decimal_text(value["high"], "high"),
                     "low": decimal_text(value["low"], "low"),
@@ -3283,7 +3279,7 @@ class ReplayHistoryRepository:
                     "last_base_open_ms": public_last_base,
                     "component_count": component_count,
                     "expected_components": expected_components,
-                    "is_closed": complete,
+                    "is_closed": closed,
                     "synthetic": False,
                 }
             )

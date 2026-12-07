@@ -248,8 +248,8 @@ class ReplayHistoryContext:
         rows = await self.preparation.storage(cache.get, source, lambda: frozen_object(read()))
         return MarketRows(rows, ((source, start, end),), cache)
 
-    async def complete_projection(self, *, page, binding, persisted, repository):
-        """Complete a coarse forming bucket whose prefix predates the warmup."""
+    async def complete_projection(self, *, page, binding, persisted, repository, limit):
+        """Fill a projection bucket whose prefix predates the warmup."""
         config = ReplaySessionConfig.from_dict(binding["config"])
         snapshot = _decode_bar_snapshot(persisted, config=config)
         actual_start = int(binding["history_policy"]["actual_replay_start_ms"])
@@ -266,18 +266,18 @@ class ReplayHistoryContext:
                 start = mapper.actual_containing_bucket_open(opens_before(calendar, end, 1, "1m")[0])
             except LookupError:
                 return page
-        public_start = mapper.public_from_actual(start)
         origin = await self.origin(binding=binding, persisted=persisted, repository=repository)
-        if origin is not None and start < origin.start_ms:
-            return page
-        if any(bar["open_time_ms"] == public_start for bar in page["bars"]):
-            return page
-        frozen_start, _ = await asyncio.to_thread(_bound_source_start_ms,
-            repository=repository, config=config, snapshot=snapshot,
-            actual_replay_start_ms=actual_start,
-            fallback_start_ms=int(binding["history_policy"]["actual_visible_history_start_ms"]),
-            interval_ms=60_000)
-        if start >= frozen_start or start < 0 or public_start < 0:
+        frozen_start = origin.frozen_start_ms
+        include_active = True
+        if calendar is not None and mapper.monthly_count is not None and len(page["bars"]) < limit:
+            previous = mapper.actual_containing_bucket_open(start - 1)
+            if previous < frozen_start < start:
+                # The archive still lacks this month's prefix after rollover.
+                start, end = previous, start
+                include_active = False
+        public_start = mapper.public_from_actual(start)
+        if (not origin.start_ms <= start < frozen_start or public_start < 0
+                or any(bar["open_time_ms"] == public_start for bar in page["bars"])):
             return page
         identity = snapshot.identity
         try:
@@ -286,7 +286,7 @@ class ReplayHistoryContext:
             tail = await self._frozen_rows(repository, snapshot, config, frozen_start, end)
             rows = MarketRows.join((rows, tail), start, end)
             projected = await asyncio.to_thread(project_context, rows, start, end, mapper,
-                                               identity, include_active=True, calendar=calendar)
+                                               identity, include_active=include_active, calendar=calendar)
         except (PreparationError, ReplayDomainError) as exc:
             raise TrainingRunError(getattr(exc.code, "value", exc.code), str(exc), status_code=503,
                                    details={"retryable": True}) from exc
@@ -575,11 +575,13 @@ def project_context(rows, start, end, mapper, identity, *, include_active=False,
         if calendar is not None:
             # ADR-DATA-002 D2: closures are not components; keep the traded span.
             shift = public - bar.open_time_ms
-            close = (mapper.public_source_bucket_end(bar.open_time_ms)
-                     if include_active and mapper.monthly_count is not None else public_end) - 1
-            result.append(replace(bar, open_time_ms=public, close_time_ms=close,
+            closed = bar.is_closed and (
+                not include_active or mapper.monthly_count is None or bar.close_time_ms < end
+            )
+            result.append(replace(bar, open_time_ms=public, close_time_ms=public_end - 1,
                 first_base_open_ms=bar.first_base_open_ms + shift,
-                last_base_open_ms=bar.last_base_open_ms + shift).to_dict())
+                last_base_open_ms=min(bar.last_base_open_ms + shift, public_end - 60_000),
+                is_closed=closed).to_dict())
             continue
         components = (public_end - public) // 60_000
         result.append(replace(bar, open_time_ms=public, close_time_ms=public_end - 1,
