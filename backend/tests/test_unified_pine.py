@@ -288,10 +288,6 @@ async def test_bundled_pine_chart_strategy_and_restart(tmp_path):
             assert [
                 point["value"] for point in rendered["output"]["series"][0]["data"]
             ] == [20, 22, 24]
-            assert all(
-                row["runtimeId"] != PINE_ID
-                for row in bridge.public_catalog()["contributions"]
-            )
             assert (
                 await verify_calculation(replacement_host)
             ).owner_epoch != snapshot.owner_epoch

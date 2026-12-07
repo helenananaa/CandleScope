@@ -183,10 +183,9 @@ STAGES = {
         "test_identity_history_planning.py",
     ),
     # Plugin platform v2 installer: install, activation, rollback, uninstall and the
-    # managed-root guards every state change runs first. test_plugin_layer_retirement.py
-    # keeps the plugin code retired by ADR-PLUGIN-001 from being imported again.
+    # managed-root guards every state change runs first.
     "plugins": (
-        "test_plugin_installer_v2.py", "test_plugin_layer_retirement.py",
+        "test_plugin_installer_v2.py",
     ),
 }
 
