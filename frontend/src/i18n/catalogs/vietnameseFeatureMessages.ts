@@ -1107,6 +1107,7 @@ export const nativeVietnamese: Record<keyof typeof nativeEnglish, string> = {
   "plugin.trust.scriptRuntimeExecution": "Trình cài đặt tạo một môi trường Python riêng và chạy bước thăm dò xác minh gói. Sau khi khởi động lại, mã script chạy dưới người dùng hiện tại mà không có sandbox của hệ điều hành. Tệp, truy cập mạng và tiến trình con không bị giới hạn bởi bản tóm tắt quyền plugin của nền tảng.",
   "pine.host.alerts": "Gửi cảnh báo Pine đã xác nhận tới trung tâm thông báo",
   "pine.host.alertHint": "Cần một đăng ký biểu đồ đang hoạt động. Lịch sử và bản xem trước không bao giờ gửi thông báo. Quản lý kênh và trạng thái tạm dừng của quy tắc Pine đã tạo trong Cảnh báo.",
+  "pine.host.alertsUnavailable": "Không khả dụng trên biểu đồ này: không có thuê bao chỉ báo thời gian thực nên cảnh báo Pine không thể kích hoạt.",
   "pine.host.recovered": "Đã khôi phục trạng thái Pine từ các cập nhật đã ghi. Không thể khôi phục các tick bị lỡ khi mất kết nối.",
   "pine.host.resetNotice": "Trạng thái Pine đã khởi động lại vì đầu vào hoặc lịch sử thay đổi; trạng thái trong nến trước đó đã bị xóa.",
   "pine.host.runtimeResetNotice": "Môi trường chạy Pine đã khởi động lại từ lịch sử đã xác nhận. Trạng thái trong nến trước đó đã bị xóa.",

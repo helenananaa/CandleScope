@@ -47,6 +47,13 @@ export interface IndicatorRuntime {
   status: {
     computing: boolean;
     realtimeMode: IndicatorRealtimeMode;
+    /**
+     * False when this chart's indicators can never run on the live stream:
+     * a series other than the exchange's own (the backend refuses realtime
+     * subscriptions for it) or provided bars. `realtimeMode` adds the
+     * passing states, such as a closed socket, on top of this.
+     */
+    realtimeSupported: boolean;
   };
 }
 

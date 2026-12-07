@@ -151,6 +151,8 @@ export interface IndicatorPanelProps {
   // A provided-data surface may supply its own truthful modeNotice instead
   // of the live-market finality badge (for example, a revealed replay tail).
   realtimeMode?: "enabled" | "degraded" | "historical-only" | null;
+  /** False when no Pine alert rule can arm on this chart (see IndicatorEditor). */
+  pineAlertsSupported?: boolean;
   onRecompute?: (force?: boolean) => void;
   marketStudies?: readonly IndicatorPanelMarketStudy[];
   onAddMarketStudy?: (studyId: string) => void;
@@ -271,6 +273,7 @@ export default function IndicatorPanel({
   onUpdateScript,
   computing,
   realtimeMode = "enabled",
+  pineAlertsSupported = true,
   onRecompute,
   marketStudies = [],
   onAddMarketStudy,
@@ -719,6 +722,7 @@ export default function IndicatorPanel({
             onForkBuiltin={handleForkBuiltin}
             readOnly={isBuiltinIndicator(editingIndicator)}
             previewState={previewState}
+            pineAlertsSupported={pineAlertsSupported}
             onToggleVisibility={onToggleVisibility}
           />
         ) : (

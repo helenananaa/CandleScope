@@ -367,6 +367,7 @@ function useProvidedBarsIndicatorCore({
     status: {
       computing,
       realtimeMode: "historical-only",
+      realtimeSupported: false,
     },
   };
 }

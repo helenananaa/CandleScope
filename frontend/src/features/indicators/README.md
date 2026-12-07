@@ -33,12 +33,20 @@ exposes:
     ensureVisibleIndicatorRange,
     requestIndicatorRange,
   },
-  status: { computing, realtimeMode },
+  status: { computing, realtimeMode, realtimeSupported },
 }
 ```
 
 The hook returns only `view`, `actions`, and `status`; callers must not depend
 on legacy flat fields.
+
+`realtimeSupported` is false when the chart can never open a live indicator
+subscription: a series other than the exchange's own (the backend refuses
+realtime indicator subscriptions for it) or provided bars (synthetic
+transforms, replay, imported data), which recalculate over HTTP. Pine alerts
+are observed only on that subscription, so every indicator drawer passes this
+value and the editor shows the Pine alert toggle off and locked, with a note.
+The saved `__pineAlerts` choice is kept for a chart where the rule can arm.
 
 ## Execution Routing
 

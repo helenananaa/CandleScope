@@ -513,6 +513,7 @@ export function StrategyResearchImportedWorkspace({
       onUpdateScript={indicators.actions.updateIndicatorScript}
       computing={indicators.status.computing}
       realtimeMode="historical-only"
+      pineAlertsSupported={indicators.status.realtimeSupported}
       onRecompute={indicators.actions.recompute}
       resolveIndicatorSupport={(indicator) => resolveLocalIndicatorSupport(
         indicator,

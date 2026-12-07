@@ -1421,6 +1421,7 @@ export default function ReplayTrainingPageShell({
               onUpdateScript={indicators.actions.updateIndicatorScript}
               computing={indicators.status.computing}
               realtimeMode={null}
+              pineAlertsSupported={indicators.status.realtimeSupported}
               onRecompute={indicators.actions.recompute}
               marketStudies={indicators.marketStudies}
               onAddMarketStudy={indicators.marketStudyActions.add}

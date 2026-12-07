@@ -48,6 +48,7 @@ function buildAppShellViewModelContext({
     indicatorActions: indicators.actions,
     indicatorComputing: indicatorStatus.computing,
     indicatorRealtimeMode: indicatorStatus.realtimeMode,
+    indicatorRealtimeSupported: indicatorStatus.realtimeSupported,
     watchlistView: watchlist.view,
     watchlistActions: watchlist.actions,
     orderBookView: orderBook.view,
