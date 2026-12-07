@@ -356,6 +356,28 @@ async def test_blind_weekly_stock_indicator_keeps_week_whose_warmup_starts_at_it
 
 
 @async_test
+async def test_blind_daily_stock_indicator_treats_opening_day_after_warmup_as_display_only(tmp_path, xnys):
+    # History paging asks the calendar only for weeks and months, so this UTC day stays clipped.
+    async with _stock_run(tmp_path, xnys, disclosure="HIDE_ALL", start_ms=MON_OPEN + 90 * MINUTE,
+                          steps=5, random_start=True) as run:
+        replay, _, session, _, after = run
+        [forming] = await _stock_projection(replay, session, after, "1d")
+        assert not forming["is_closed"] and forming["first_base_open_ms"] > forming["open_time_ms"]
+        args = dict(track_id="track-1", revealed_boundary_ms=after["cursor"]["virtual_time_ms"],
+                    data_epoch=after["data_epoch"], display_interval="1d")
+        page = await replay.training.history_page(session, before_ms=forming["open_time_ms"],
+                                                  limit=4, history_epoch=None, **args)
+        assert page["history_boundary_ms"] == forming["close_time_ms"] + 1
+        for display_math in ("viewport-v1", "canonical"):
+            computed = await replay.training.canonical_indicator_compute(
+                session, name="VOL", params={}, bars=[forming], history_epoch=page["history_epoch"],
+                display_math=display_math, **args)
+            assert computed["status"] == "ready"
+            assert computed["math_seed"]["before_ms"] == forming["close_time_ms"] + 1
+            assert not any(line["data"] for line in computed["payload"]["lines"])
+
+
+@async_test
 async def test_monthly_stock_context_projection_uses_source_month_close(tmp_path, xnys):
     async with _stock_run(tmp_path, xnys, start_ms=NOV_FIRST + DAY, steps=1) as run:
         replay, preparation, session, _, after = run
