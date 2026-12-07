@@ -616,6 +616,9 @@ export function useKlineStreamRuntime({
               const effect = assessRealtimeEffect(tick, message.event_type, held, latest?.time ?? null);
               const fresh = message.continuity_replayed !== true;
               if (!effect.accepted) return;
+              // A staged recovery read of this bucket is older than the amendment.
+              const amended = message.event_type === "bar.amended";
+              if (amended) consumerRecovery.observeAmendment(series, tick);
               if (effect.requiresReadback && held) {
                 consumerRecovery.capture(seriesDataFeed, series, [held]);
               }
@@ -659,7 +662,7 @@ export function useKlineStreamRuntime({
               // Admission is ordered and independent of visibility or RAF. The
               // display subscriber coalesces only after the owner has committed.
               commitTick();
-              if (effect.requiresReadback) recoverConsumer();
+              if (effect.requiresReadback || amended) recoverConsumer();
             },
             onParseError: (parseErr) => {
               console.error("WS parse failed:", parseErr);

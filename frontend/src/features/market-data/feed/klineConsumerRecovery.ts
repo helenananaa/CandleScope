@@ -546,6 +546,22 @@ export class KlineConsumerRecovery {
     if (change && this.running) this.changes.push(change);
   }
 
+  /**
+   * A streamed amendment the owner has already committed. Reads of the
+   * running attempt and closed proofs that cover its bucket are older than
+   * it, so they are read again instead of overwriting it. (An amendment to a
+   * row the window held is also captured by the owner as a new obligation.)
+   */
+  observeAmendment(series: MarketSeries, row: KlineBar): void {
+    const time = Number(row.time);
+    if (this.abort.signal.aborted || !Number.isFinite(time)) return;
+    const change: StoredHistoryChange = { interval: series.interval, startMs: time * 1_000, endMs: time * 1_000 };
+    for (const checkpoint of this.pending.values()) {
+      if (checkpoint.proof && this.rewritten(checkpoint.series, checkpoint.proof.parts, [change])) delete checkpoint.proof;
+    }
+    if (this.running) this.changes.push(change);
+  }
+
   close(): void {
     this.abort.abort();
     this.pending.clear();

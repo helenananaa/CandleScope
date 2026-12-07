@@ -546,3 +546,32 @@ test("an accepted break survives its older edge while backfilled rows still brac
   await recovery.recover(feed, () => true);
   assert.equal(recovery.required, false);
 });
+
+test("a streamed amendment to a row the window does not hold yet is not overwritten by staged reads", async () => {
+  const held = span(T0, T0 + 1_499, 1);
+  const latestClosed = held.at(-1)!.time + CAP_BARS + 8_000;
+  // The reconnect reload has not populated the newest closed rows yet.
+  const reloaded = span(latestClosed - 1_499, latestClosed - 10, 1, 2);
+  const amendedTime = latestClosed - 5;
+  const amended = bar(amendedTime, 9);
+  const hooks: BackendHooks = {
+    onRange: (_call, start, end) => {
+      // The live side is staged; the amendment arrives while held rows are read.
+      if (start !== T0 || end !== held.at(-1)!.time || context.server.corrections.has(amendedTime)) return;
+      context.server.corrections.set(amendedTime, 9);
+      context.feed.recordRealtimeRows(context.series, [amended]);
+      context.store.applyTick(amended);
+      context.recovery.observeAmendment(context.series, amended);
+    },
+  };
+  const context = harness("1s", latestClosed, [...held, ...reloaded], hooks);
+  const { series, store, feed, recovery } = context;
+  recovery.capture(feed, series, held);
+  recovery.capture(feed, series, held.slice(-1), { discoverTail: true });
+  await recovery.recover(feed, () => true);
+  assert.equal(store.getByTime(amendedTime as EpochSeconds)?.close, 9, "the amendment is not rolled back");
+  assert.equal(recovery.required, true, "the attempt that read the older row does not commit it");
+  await recovery.recover(feed, () => true);
+  assert.equal(recovery.required, false);
+  assert.equal(store.getByTime(amendedTime as EpochSeconds)?.close, 9);
+});
