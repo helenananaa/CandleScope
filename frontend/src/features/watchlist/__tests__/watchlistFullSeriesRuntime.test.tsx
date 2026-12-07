@@ -260,3 +260,31 @@ test("a resync that fails after the row moved to another series is followed by o
   assert.equal(runtimeRef.current!.subscriptionSeries[GATE_INVERSE]?.identity.volumeSemantics, "contract_count");
   await act(async () => { root.unmount(); });
 });
+
+test("a list read that started before an automatic resync was confirmed keeps the confirmed tier", async () => {
+  let answerPut: (response: Response | null) => void = () => {};
+  const put = new Promise<Response | null>((resolve) => { answerPut = resolve; });
+  let answerList = () => {};
+  const listed = new Promise<void>((resolve) => { answerList = resolve; });
+  const stored: Array<Record<string, unknown>> = [{ symbol: GATE_INVERSE, tier: "full", intervals: ["5m"] }];
+  const calls = backend(stored, [Promise.resolve(), listed], [put]);
+  const { root, runtimeRef, render } = mount(options);
+  await render();
+  await settle();
+  assert.equal(calls.filter((call) => call.method === "PUT").length, 1, "the resync to the saved series waits");
+
+  // A read sees Price (another window turned Full off) before the resync's Full lands.
+  stored[0] = { symbol: GATE_INVERSE, tier: "price", intervals: [] };
+  let read: Promise<unknown> = Promise.resolve();
+  await act(async () => { read = runtimeRef.current!.refreshSubscriptions(); });
+  answerPut(null);
+  await settle();
+  answerList();
+  await act(async () => { await read; });
+  await settle();
+
+  assert.equal(runtimeRef.current!.subscriptionTiers[GATE_INVERSE], "full");
+  assert.equal(runtimeRef.current!.subscriptionSeries[GATE_INVERSE]?.identity.volumeSemantics, "contract_count");
+  assert.equal(calls.filter((call) => call.method === "PUT").length, 1);
+  await act(async () => { root.unmount(); });
+});

@@ -234,16 +234,23 @@ export function useWatchlistSubscriptionRuntime({
     const response = await fetchSubscriptions();
     // A refresh that started later answers for every symbol; this one's snapshot is older.
     if (lifecycleGenerationRef.current === lifecycleGeneration && tierCoordinator.isLatestRefresh(refresh)) {
-      publishSubscriptionTiers(tierCoordinator.mergeRefresh(
-        refresh,
-        subscriptionTiersRef.current,
-        buildTierMap(response.subscriptions),
-      ));
+      // A symbol the backend confirmed after this read started (an automatic
+      // Full resync included) keeps what it confirmed, its tier too.
+      const confirmedSince = (symbol: string) => (confirmedAtRef.current.get(symbol) ?? 0) > confirmedBefore;
+      const current = subscriptionTiersRef.current;
+      const server: Record<string, SubscriptionTier> = {};
+      for (const [symbol, tier] of Object.entries(buildTierMap(response.subscriptions))) {
+        if (!confirmedSince(symbol)) server[symbol] = tier;
+      }
+      for (const symbol of Object.keys(current)) {
+        if (confirmedSince(symbol)) server[symbol] = current[symbol] as SubscriptionTier;
+      }
+      publishSubscriptionTiers(tierCoordinator.mergeRefresh(refresh, current, server));
       for (const subscription of response.subscriptions) {
         if (
           tierMutationInFlightRef.current.has(subscription.symbol)
           || fullIntervalSyncInFlightRef.current.has(subscription.symbol)
-          || (confirmedAtRef.current.get(subscription.symbol) ?? 0) > confirmedBefore
+          || confirmedSince(subscription.symbol)
         ) continue;
         publishSubscriptionIntervalSignature(
           subscription.symbol,
