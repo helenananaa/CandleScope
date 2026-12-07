@@ -97,9 +97,28 @@ def _retired(name: str) -> str | None:
     )
 
 
+def _has_code(directory: Path) -> bool:
+    """A directory holds code unless every file sits in an ignored bytecode cache."""
+    return any(
+        path.is_file() and "__pycache__" not in path.relative_to(directory).parts
+        for path in directory.rglob("*")
+    )
+
+
+def _loadable(module: str) -> bool:
+    spec = importlib.util.find_spec(module)
+    if spec is None:
+        return False
+    if spec.origin not in (None, "namespace"):
+        return True
+    # Git removes a deleted package's sources but leaves its ignored __pycache__,
+    # which Python reports as an empty namespace package. That is not a restore.
+    return any(_has_code(Path(location)) for location in spec.submodule_search_locations or ())
+
+
 @pytest.mark.parametrize("module", RETIRED_MODULES)
 def test_retired_plugin_module_is_absent(module: str) -> None:
-    assert importlib.util.find_spec(module) is None
+    assert not _loadable(module)
 
 
 def test_nothing_imports_a_retired_plugin_module() -> None:
@@ -120,9 +139,19 @@ def test_retired_file_is_absent_and_unlaunched(relative: str) -> None:
         str(path.relative_to(REPO))
         for root, pattern in LAUNCHERS
         for path in (REPO / root).glob(pattern)
-        if path.is_file() and name in path.read_text(encoding="utf-8")
+        if path.is_file()
+        and "__pycache__" not in path.parts
+        and name.encode() in path.read_bytes()
     )
     assert users == []
+
+
+def test_cache_only_directory_is_not_code(tmp_path: Path) -> None:
+    (tmp_path / "__pycache__").mkdir()
+    (tmp_path / "__pycache__" / "bridge.cpython-312.pyc").write_bytes(b"\x00\xff")
+    assert not _has_code(tmp_path)
+    (tmp_path / "bridge.py").write_text("", encoding="utf-8")
+    assert _has_code(tmp_path)
 
 
 def test_guard_sees_lazy_imports(tmp_path: Path) -> None:
