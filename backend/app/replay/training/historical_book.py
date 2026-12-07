@@ -1001,6 +1001,7 @@ class HistoricalBookArchiveManager:
         tracks: Sequence[Mapping[str, object]],
         actual_time_ms: int,
         virtual_time_ms: int,
+        clock_only_tape_tail: bool = False,
     ) -> tuple[tuple[str, HistoricalBookProjection], ...]:
         if not self.enabled:
             await self._degrade_run(
@@ -1037,14 +1038,25 @@ class HistoricalBookArchiveManager:
                     status_code=409,
                     details={"track_id": track_id, "fallback_applied": False},
                 )
+            archive_end_ms = _counter(row["range_end_ms"], "range_end_ms")
+            if actual_time_ms > archive_end_ms and not clock_only_tape_tail:
+                raise TrainingRunError(
+                    "HISTORICAL_BOOK_EXACT_COVERAGE_UNAVAILABLE",
+                    "the requested time is past the pinned historical book archive",
+                    status_code=409,
+                    details={"track_id": track_id, "fallback_applied": False},
+                )
+            # A legacy archive may end at the last bucket open. Keep its true
+            # as-of time when only the exhausted tapes' clocks are advancing.
+            projection_time_ms = min(actual_time_ms, archive_end_ms)
             try:
                 path = await asyncio.to_thread(self._owned_file, row, True)
                 projection = await asyncio.to_thread(
                     self._projection_from_path,
                     row,
                     path,
-                    actual_time_ms,
-                    virtual_time_ms,
+                    projection_time_ms,
+                    virtual_time_ms - (actual_time_ms - projection_time_ms),
                     cache_key=(run_id, track_id),
                 )
                 prepared.append((track_id, projection))

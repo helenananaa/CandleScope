@@ -16,7 +16,7 @@ The Accounts view is host-owned (`hostOwned` in `marketRailTypes.ts`): plugin
 rail contributions cannot replace it, because it can place orders.
 
 `tradingAccountsStore.ts` holds the selected account's accounts, summary, trades
-and journal once per window. The rail panel (`useTradingAccountsRuntime`) and
+and (for journal consumers) journal once per window. The rail panel (`useTradingAccountsRuntime`) and
 every live chart cell (`useTradingChartOverlay`) read it and keep it retained;
 one per-account NDJSON state stream runs while anything is retained. Practice
 accounts use committed replacements instead of the old 2 s / 15 s polling.
@@ -26,8 +26,16 @@ they have no practice valuation lease. Injected read ports without streaming
 keep the legacy read interface.
 
 Each connection starts with a complete snapshot and orders replacements by its
-own epoch/sequence. The separate persistent ledger cursor covers summary,
-trades and journal in one read-only WAL snapshot. Unflushed quote observations
+own epoch/sequence. The separate persistent ledger cursor covers summary and
+trades in one read-only WAL snapshot. The stream carries financial state only,
+never the journal: a large journal could outgrow the 8M-character frame limit
+and stall orders, positions and balances (#342). Each view carries an opaque
+`journalRevision` instead. Journal consumers (the panel through
+`retain({ journal: true })`, charts showing notes through
+`TradingAccountData.retainJournal()`) read `/accounts/{id}/journal` once per
+revision; a failed read keeps the previous entries beside its error and is
+retried after 10 s or at the next revision. History study re-reads its at-time
+notes when the revision moves. Unflushed quote observations
 may advance connection sequence without advancing the ledger cursor. The
 matcher still flushes a no-fill cursor at its existing 10 s cadence. Heartbeats
 perform no database reads; silent connections expire after 30 s and reconnect

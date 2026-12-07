@@ -722,6 +722,70 @@ async def test_exact_plan_create_binding_ordering_funding_and_restart(
         await restored.shutdown(step_timeout=1.0)
 
 
+@pytest.mark.parametrize("funding", [True, False], ids=["funding", "rule"])
+async def test_stop_on_event_checkpoints_exact_account_cohort(
+    tmp_path: Path, funding: bool,
+) -> None:
+    boundary = REPLAY_START + 90_000
+    archive = tmp_path / "stop-account.sqlite3"
+    build_account_history_archive(
+        archive,
+        range_start_ms=REPLAY_START,
+        range_end_ms=ARCHIVE_END,
+        funding_interval_ms=240_000 if funding else 0,
+        funding_anchor_ms=boundary,
+        rule_changes=None if funding else (
+            account_rule_fixture(sequence=1, effective_time_ms=REPLAY_START, source_kind="BAR"),
+            account_rule_fixture(
+                sequence=2, effective_time_ms=boundary, source_kind="BAR", price_tick="0.5",
+            ),
+        ),
+    )
+    service = await _service(tmp_path / "stop-account.db")
+    try:
+        assert service.training is not None
+        exact, _ = await _import_and_plan(
+            service, archive, _exact_request(await _base_request(service), funding=funding),
+        )
+        created = await service.training.create_run(exact)
+        run_id = str(created["run"]["run_id"])
+        session_id = str(created["run"]["adapter_session_id"])
+        await _acquire(service, run_id=run_id, selected_session_id=session_id, command_id="acquire")
+        await _send(
+            service, run_id=run_id, session_id=session_id, command_id="open",
+            command_type=ReplayV2CommandType.PLACE_ORDER,
+            payload={
+                "client_order_id": "open", "side": "BUY", "order_type": "MARKET",
+                "quantity": "1", "reduce_only": False, "limit_price": None, "stop_price": None,
+            },
+        )
+        first_bar = await _send(
+            service, run_id=run_id, session_id=session_id, command_id="first-bar",
+            command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 1},
+        )
+        stopped = await _send(
+            service, run_id=run_id, session_id=session_id, command_id="advance",
+            command_type=ReplayV2CommandType.ADVANCE_TO,
+            payload={"virtual_time_ms": REPLAY_START + 3 * INTERVAL_MS - 1, "stop_on_event": True},
+        )
+        assert stopped["data"]["event_stop"] == {
+            "reason": "ACCOUNT_EVENT", "virtual_time_ms": boundary,
+        }
+        assert stopped["data"]["target_reached"] is False
+        assert stopped["cursor"]["virtual_time_ms"] == boundary
+        assert stopped["cursor"]["source_sequence"] == first_bar["cursor"]["source_sequence"]
+        phases = [
+            event["event_phase"] for event in await service.training.store.global_events(run_id)
+            if event["actual_event_time_ms"] == boundary
+        ]
+        assert phases == ([30, 40] if funding else [10, 30])
+        if funding:
+            projection = await service.training.get_market_tracks(run_id)
+            assert Decimal(projection["portfolio"]["funding_cashflow"]) < 0
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
 async def test_exact_account_only_waves_batch_until_market_barrier(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

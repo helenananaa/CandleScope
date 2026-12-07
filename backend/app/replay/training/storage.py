@@ -3115,6 +3115,11 @@ class TrainingRunStore:
     ) -> dict[str, object]:
         return await self._markets.get_market_tracks(run_id, live_portfolio=live_portfolio)
 
+    async def withdrawal_limit(self, run_id: str) -> Decimal:
+        return await self.base_store.run_extension_read(
+            lambda connection: portfolio_ops.withdrawal_limit(connection, run_id=run_id)
+        )
+
     async def leverage_cap_change_inputs(self, run_id: str) -> dict[str, object]:
         return await self._markets.leverage_cap_change_inputs(run_id)
 

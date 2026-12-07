@@ -4321,6 +4321,12 @@ class ReplayService:
         dataset: BarDatasetSnapshot,
     ) -> BrokerConfig:
         first = dataset.replay_rows[0]
+        # Trade runs start with a closed warm-up bar, before the first tape print.
+        initial_mark = (
+            dataset.warmup_rows[-1].close
+            if config.source_kind is SourceKind.AGG_TRADE and dataset.warmup_rows
+            else first.open
+        )
         scale = max(
             8,
             *(
@@ -4330,6 +4336,7 @@ class ReplayService:
                     first.high,
                     first.low,
                     first.close,
+                    initial_mark,
                 )
             ),
         )
@@ -4345,7 +4352,7 @@ class ReplayService:
             maker_bps=config.fee_model.maker_bps,
             taker_bps=config.fee_model.taker_bps,
             market_slippage_bps=config.slippage_model.market_bps,
-            initial_mark_price=first.open,
+            initial_mark_price=initial_mark,
             position_mode=PositionMode(config.position_mode),
             instrument=InstrumentFilters(
                 price_tick=tick,

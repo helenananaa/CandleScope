@@ -25,9 +25,13 @@ const actions: TradingAccountsRuntime["actions"] = {
   reportError: (cause) => tradingAccountsStore.reportError(cause),
 };
 
-/** The selected account's shared data; its retained stream runs while enabled. */
-export function useTradingAccountsRuntime(enabled: boolean): TradingAccountsRuntime {
+/**
+ * The selected account's shared data; its retained stream runs while enabled.
+ * `journal` also keeps the selected account's journal entries loaded.
+ */
+export function useTradingAccountsRuntime(enabled: boolean, options: { journal?: boolean } = {}): TradingAccountsRuntime {
+  const journal = options.journal === true;
   const view = useSyncExternalStore(tradingAccountsStore.subscribe, tradingAccountsStore.getSnapshot);
-  useEffect(() => (enabled ? tradingAccountsStore.retain() : undefined), [enabled]);
+  useEffect(() => (enabled ? tradingAccountsStore.retain({ journal }) : undefined), [enabled, journal]);
   return useMemo(() => ({ view, actions }), [view]);
 }
