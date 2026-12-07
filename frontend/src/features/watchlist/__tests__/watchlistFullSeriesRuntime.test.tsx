@@ -40,7 +40,7 @@ const exchangeCatalog = buildExchangeCatalog([{
 interface Call { method: string; url: string; body: Record<string, unknown> | null }
 
 /** The backend as the watchlist sees it: a stored subscription list and a tier endpoint. */
-function backend(stored: Array<Record<string, unknown>>) {
+function backend(stored: Array<Record<string, unknown>>, holdList: Array<Promise<void>> = []) {
   const calls: Call[] = [];
   const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200,
     headers: { "Content-Type": "application/json" } });
@@ -49,7 +49,12 @@ function backend(stored: Array<Record<string, unknown>>) {
     const method = init.method ?? "GET";
     const body = typeof init.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : null;
     calls.push({ method, url, body });
-    if (method === "GET" && url.endsWith("/subscriptions/")) return json({ subscriptions: stored });
+    if (method === "GET" && url.endsWith("/subscriptions/")) {
+      // Snapshot when the server reads the list, answered when the test lets it.
+      const snapshot = structuredClone(stored);
+      await holdList.shift();
+      return json({ subscriptions: snapshot });
+    }
     if (method === "POST" && url.endsWith("/subscriptions/sync")) return json({ synced: 1, auto_registered: 0 });
     if (method === "PUT") {
       const identity = body?.identity as Record<string, string> | undefined;
@@ -131,5 +136,27 @@ test("a Full subscription of the exchange's own series is left as it was", async
 
   assert.deepEqual(calls.filter((call) => call.method === "PUT"), []);
   assert.deepEqual(runtimeRef.current!.subscriptionSeries, {});
+  await act(async () => { root.unmount(); });
+});
+
+test("a list read that started before Full was confirmed keeps the confirmed series", async () => {
+  let answerList = () => {};
+  const held = new Promise<void>((resolve) => { answerList = resolve; });
+  const calls = backend([{ symbol: GATE_INVERSE, tier: "price", intervals: [] }], [Promise.resolve(), held]);
+  const { root, runtimeRef, render } = mount(options);
+  await render();
+  await settle();
+
+  let refreshed: Promise<unknown> = Promise.resolve();
+  await act(async () => { refreshed = runtimeRef.current!.refreshSubscriptions(); });
+  await act(async () => { runtimeRef.current!.handleTierChange(GATE_INVERSE, "full"); });
+  await settle();
+  answerList();
+  await act(async () => { await refreshed; });
+  await settle();
+
+  assert.equal(runtimeRef.current!.subscriptionTiers[GATE_INVERSE], "full");
+  assert.equal(runtimeRef.current!.subscriptionSeries[GATE_INVERSE]?.identity.volumeSemantics, "contract_count");
+  assert.equal(calls.filter((call) => call.method === "PUT").length, 1, "the older list read starts no second request");
   await act(async () => { root.unmount(); });
 });

@@ -157,6 +157,10 @@ export function useWatchlistSubscriptionRuntime({
   const lifecycleGenerationRef = useRef(0);
   const tierMutationInFlightRef = useRef(new Set<string>());
   const fullIntervalSyncInFlightRef = useRef(new Map<string, string>());
+  // When each symbol's subscription was last confirmed by a tier response, so
+  // a list read that started earlier cannot replace it with an older snapshot.
+  const confirmationClockRef = useRef(0);
+  const confirmedAtRef = useRef(new Map<string, number>());
   const {
     exchangeCatalog = null,
     exchangeCatalogStatus = "loading",
@@ -221,6 +225,7 @@ export function useWatchlistSubscriptionRuntime({
   const refreshSubscriptions = useCallback(async () => {
     const lifecycleGeneration = lifecycleGenerationRef.current;
     const refresh = tierCoordinator.beginRefresh();
+    const confirmedBefore = confirmationClockRef.current;
     const response = await fetchSubscriptions();
     if (lifecycleGenerationRef.current === lifecycleGeneration) {
       publishSubscriptionTiers(tierCoordinator.mergeRefresh(
@@ -232,6 +237,7 @@ export function useWatchlistSubscriptionRuntime({
         if (
           tierMutationInFlightRef.current.has(subscription.symbol)
           || fullIntervalSyncInFlightRef.current.has(subscription.symbol)
+          || (confirmedAtRef.current.get(subscription.symbol) ?? 0) > confirmedBefore
         ) continue;
         publishSubscriptionIntervalSignature(
           subscription.symbol,
@@ -299,6 +305,7 @@ export function useWatchlistSubscriptionRuntime({
             : null,
         );
         publishSubscriptionSeries(resolution.symbol, subscriptionFullSeries(response));
+        confirmedAtRef.current.set(resolution.symbol, ++confirmationClockRef.current);
       })
       .catch((err) => {
         if (lifecycleGenerationRef.current !== lifecycleGeneration) return;
@@ -377,6 +384,7 @@ export function useWatchlistSubscriptionRuntime({
       updateSubscriptionTier(symbol, "full", options)
         .then((response) => {
           if (lifecycleGenerationRef.current !== lifecycleGeneration) return;
+          confirmedAtRef.current.set(symbol, ++confirmationClockRef.current);
           if (response.tier !== "full") {
             publishSubscriptionTiers({
               ...subscriptionTiersRef.current,

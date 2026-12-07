@@ -112,3 +112,19 @@ test("the watchlist stream and warm-up name the saved series, and a new series i
   consumer.dispose();
   data.closeAll();
 });
+
+test("a row of the exchange's own series warms nothing while the backend still follows another series", () => {
+  const own = { ...options(followed), seriesIdentities: {} };
+  assert.deepEqual(buildWatchlistFullCacheTargets(own).map((target) => target.symbolKey), [GATE_SPOT]);
+  assert.deepEqual(buildWatchlistFullSocketTargets(own).map((target) => target.symbolKey), [GATE_SPOT]);
+});
+
+test("the active chart's series is left out of preloading only when it is the same series", () => {
+  const [history] = buildWatchlistFullCacheTargets(options(followed));
+  const chartOn = (seriesKey: string) => buildFullCachePreloadJobs([history!], {
+    excludeSeries: { symbolKey: GATE_INVERSE, interval: "5m", seriesKey },
+  }).length;
+
+  assert.equal(chartOn(""), 1, "a chart on the exchange's own series does not load the contract-count series");
+  assert.equal(chartOn(watchlistSeriesKey(GATE_INVERSE, CONTRACTS)), 0);
+});

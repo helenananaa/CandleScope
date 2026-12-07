@@ -1,6 +1,7 @@
 """Subscription models and persistence for DataManager-owned workflows."""
 from __future__ import annotations
 
+import asyncio
 import enum
 import json
 import logging
@@ -321,6 +322,10 @@ class SubscriptionService:
         self._db_path = str(db_path)
         self._subs: dict[str, SymbolSubscription] = {}
         self._data_manager: SubscriptionDataManagerLike | None = None
+        # One change per symbol at a time: a change reads the subscription,
+        # waits on streams, then writes it, so an overlapping change (a
+        # watchlist downgrade during a Full start) would act on a stale one.
+        self._symbol_locks: dict[str, asyncio.Lock] = {}
         self._init_db()
         self._load_from_db()
 
@@ -332,16 +337,23 @@ class SubscriptionService:
 
     async def start(self) -> None:
         """Restore FULL subscriptions and watched price streams."""
-        for sub in list(self._subs.values()):
-            try:
-                self._register_watchlist_storage_intent(sub.symbol, sub.tier, sub.full_intervals())
-                if sub.tier == SubscriptionTier.FULL:
-                    await self._activate_full(sub.symbol, sub.full_intervals(), series_identity=sub.series_identity)
-                    await self._activate_price(sub.symbol)
-                elif sub.tier == SubscriptionTier.PRICE_ONLY:
-                    await self._activate_price(sub.symbol)
-            except Exception as exc:
-                logger.warning("Failed to restore subscription for %s: %s", sub.symbol, exc)
+        for key in list(self._subs):
+            async with self._symbol_lock(key):
+                sub = self._subs.get(key)
+                if sub is None:
+                    continue
+                try:
+                    self._register_watchlist_storage_intent(key, sub.tier, sub.full_intervals())
+                    if sub.tier == SubscriptionTier.FULL:
+                        await self._activate_full(key, sub.full_intervals(), series_identity=sub.series_identity)
+                        await self._activate_price(key)
+                    elif sub.tier == SubscriptionTier.PRICE_ONLY:
+                        await self._activate_price(key)
+                except Exception as exc:
+                    logger.warning("Failed to restore subscription for %s: %s", key, exc)
+
+    def _symbol_lock(self, key: str) -> asyncio.Lock:
+        return self._symbol_locks.setdefault(key, asyncio.Lock())
 
     async def set_tier(
         self,
@@ -360,6 +372,26 @@ class SubscriptionService:
         exchange's own series. Other tiers follow no candle series.
         """
         key = self.normalize_symbol(symbol)
+        async with self._symbol_lock(key):
+            return await self._set_tier(
+                key,
+                tier,
+                intervals=intervals,
+                consumer_id=consumer_id,
+                storage_intent=storage_intent,
+                series_identity=series_identity,
+            )
+
+    async def _set_tier(
+        self,
+        key: str,
+        tier: SubscriptionTier,
+        *,
+        intervals: Any | None,
+        consumer_id: str | None,
+        storage_intent: bool,
+        series_identity: Any,
+    ) -> dict:
         now_ms = int(time.time() * 1000)
 
         old_sub = self._subs.get(key)
@@ -484,6 +516,10 @@ class SubscriptionService:
 
     async def remove(self, symbol: str) -> None:
         key = self.normalize_symbol(symbol)
+        async with self._symbol_lock(key):
+            await self._remove(key)
+
+    async def _remove(self, key: str) -> None:
         old_sub = self._subs.get(key)
         if old_sub is not None:
             self._unregister_watchlist_storage_intents(key)

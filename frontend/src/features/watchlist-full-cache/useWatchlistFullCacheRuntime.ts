@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { symbolKey } from "../../utils/symbolKey.js";
+import { watchlistSeriesKey } from "../watchlist/watchlistSubscriptionPolicy.js";
 import {
   buildFullCachePreloadJobs,
   buildWatchlistFullSocketTargets,
@@ -48,6 +49,8 @@ export function useWatchlistFullCacheRuntime({
     () => symbolKey(currentSymbol, currentMarketType, currentExchange),
     [currentExchange, currentMarketType, currentSymbol],
   );
+  // The chart loads only its own series; another series of the symbol still needs warming.
+  const currentSeriesKey = watchlistSeriesKey(currentSymbolKey, currentSession);
 
   const targets = useMemo(
     () => buildWatchlistFullCacheTargets({
@@ -134,10 +137,11 @@ export function useWatchlistFullCacheRuntime({
       excludeSeries: {
         symbolKey: currentSymbolKey,
         ...(currentInterval === undefined ? {} : { interval: currentInterval }),
+        seriesKey: currentSeriesKey,
       },
       maxJobs: MAX_PRELOAD_JOBS,
     }),
-    [currentInterval, currentSymbolKey, targets],
+    [currentInterval, currentSeriesKey, currentSymbolKey, targets],
   );
 
   useEffect(() => {

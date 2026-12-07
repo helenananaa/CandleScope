@@ -1,4 +1,5 @@
 import { getFullSubscriptionIntervals, watchlistSeriesKey } from "../watchlist/watchlistSubscriptionPolicy.js";
+import { isLegacyKlineSeriesIdentity, klineSeriesIdentityKey } from "../market-data/klineSeriesIdentity.js";
 import { resolveWatchlistNativeIntervals } from "../watchlist/watchlistIntervalCapabilityPolicy.js";
 import { parseSymbolKey } from "../../utils/symbolKey.js";
 import type { IntervalCandidate, WatchlistGroup } from "../watchlist/watchlistTypes.js";
@@ -75,21 +76,24 @@ function buildWatchlistFullTargets({
       );
       // Another series is served at fewer intervals, and the host refuses the
       // rest rather than serving the exchange's own series. Warm what the
-      // backend follows for it, and nothing until the subscription is on it.
+      // backend follows for it. Until the subscription follows the row's
+      // series (in either direction), warm nothing: the other one may be refused.
       const seriesKey = watchlistSeriesKey(symbolKey, seriesIdentities[symbolKey]);
-      const series = seriesKey ? subscriptionSeries[symbolKey] : undefined;
-      const intervals = !seriesKey
-        ? getFullSubscriptionIntervals({
-          nativeIntervals: targetNativeIntervals,
-          customIntervalRecords: targetNativeIntervals.length > 0 ? customIntervalRecords : [],
-        })
-        : series?.seriesKey === seriesKey && targetNativeIntervals.length > 0 ? series.intervals : [];
+      const followed = subscriptionSeries[symbolKey];
+      const intervals = (followed?.seriesKey ?? "") !== seriesKey
+        ? []
+        : followed
+          ? targetNativeIntervals.length > 0 ? followed.intervals : []
+          : getFullSubscriptionIntervals({
+            nativeIntervals: targetNativeIntervals,
+            customIntervalRecords: targetNativeIntervals.length > 0 ? customIntervalRecords : [],
+          });
       return {
         symbolKey,
         symbol: parsed.symbol,
         exchange: parsed.exchange,
         marketType: parsed.marketType,
-        ...(series ? series.identity : {}),
+        ...(followed ? followed.identity : {}),
         nativeIntervals: targetNativeIntervals.flatMap(item => typeof item === "string" ? [item]
           : typeof item.value === "string" ? [item.value] : []),
         intervals,
@@ -129,13 +133,19 @@ export function buildWatchlistFullSocketTargets(
   });
 }
 
+/** A target's series as a key; empty for the exchange's own. */
+function targetSeriesKey(target: FullCacheTarget): string {
+  return isLegacyKlineSeriesIdentity(target.exchange, target) ? "" : klineSeriesIdentityKey(target.exchange, target);
+}
+
 export function buildFullCachePreloadJobs(targets: FullCacheTarget[], {
   currentSymbolKey = null,
   excludeSeries = null,
   maxJobs = DEFAULT_MAX_PRELOAD_JOBS,
 }: {
   currentSymbolKey?: string | null;
-  excludeSeries?: { symbolKey?: string | null; interval?: string | null } | null;
+  /** The active chart's series, which the chart loads itself; ``seriesKey`` is empty for the exchange's own. */
+  excludeSeries?: { symbolKey?: string | null; interval?: string | null; seriesKey?: string } | null;
   maxJobs?: number;
 } = {}): FullCachePreloadJob[] {
   const sortedTargets = [...targets].sort((left, right) => {
@@ -149,6 +159,7 @@ export function buildFullCachePreloadJobs(targets: FullCacheTarget[], {
       if (
         excludeSeries?.symbolKey === target.symbolKey
         && excludeSeries.interval === interval
+        && (excludeSeries.seriesKey ?? "") === targetSeriesKey(target)
       ) continue;
       jobs.push({ ...target, interval });
       if (jobs.length >= maxJobs) return jobs;

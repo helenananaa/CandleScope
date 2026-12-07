@@ -229,3 +229,37 @@ def test_data_manager_streams_the_contract_count_series_and_releases_it(tmp_path
         assert stopped == [contracts] and dm._stream_leases == {}
 
     asyncio.run(_run())
+
+
+def test_a_downgrade_during_a_series_switch_waits_and_releases_the_new_series(tmp_path) -> None:
+    """Removing a row while its Full subscription moves to the saved series leaves nothing held."""
+
+    async def _run() -> None:
+        service, dm = _service(tmp_path)
+        await service.set_tier(GATE_INVERSE, SubscriptionTier.FULL, intervals=["5m"])
+        starting = asyncio.Event()
+        proceed = asyncio.Event()
+        ensure = dm.ensure_stream
+
+        async def _slow_ensure(*args, **kwargs):
+            if kwargs.get("series_identity") is not None:
+                starting.set()
+                await proceed.wait()
+            await ensure(*args, **kwargs)
+
+        dm.ensure_stream = _slow_ensure
+        switch = asyncio.create_task(service.set_tier(
+            GATE_INVERSE, SubscriptionTier.FULL, intervals=["5m"], series_identity=GATE_INVERSE_WIRE,
+        ))
+        await starting.wait()
+        downgrade = asyncio.create_task(service.set_tier(GATE_INVERSE, SubscriptionTier.NONE, storage_intent=False))
+        await asyncio.sleep(0)
+        proceed.set()
+        await switch
+        await downgrade
+
+        assert service.get_tier(GATE_INVERSE) == SubscriptionTier.NONE
+        assert dm.series == [("ensure", "5m", None), ("ensure", "5m", GATE_INVERSE_CONTRACTS),
+                             ("release", "5m", None), ("release", "5m", GATE_INVERSE_CONTRACTS)]
+
+    asyncio.run(_run())

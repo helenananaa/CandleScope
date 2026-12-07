@@ -10,7 +10,8 @@ import type {
 } from "../watchlist/watchlistTypes.js";
 import type { KlineSeriesIdentityInput } from "../market-data/klineSeriesIdentity.js";
 
-export interface WatchlistSession {
+/** The active chart's symbol, interval and series. */
+export interface WatchlistSession extends KlineSeriesIdentityInput {
   exchange?: string | null;
   marketType?: string | null;
   symbol?: string | null;
