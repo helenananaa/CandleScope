@@ -2359,8 +2359,9 @@ class AccountHistoryArchiveManager:
             except (OSError, ValueError, sqlite3.Error):
                 pass
             try:
-                # The object may have gone between the check and the rebuild.
-                self._owned_file(row, False)
+                # The object may have gone or changed between the check and
+                # the rebuild; a changed file misses the checksum cache.
+                self._owned_file(row, True)
             except (FileNotFoundError, ValueError) as exc:
                 return track_id, None, f"AUDIT_{type(exc).__name__}"
             except OSError:
