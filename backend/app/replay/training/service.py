@@ -209,6 +209,7 @@ class TrainingRunService:
             replay_service=self.replay_service,
             account_history=self.account_history,
             historical_books=self.historical_books,
+            hedge_inputs=self.hedge_inputs,
             run_id_factory=self._run_id_factory,
             random_seed_factory=self._random_seed_factory,
             instrument_metadata_resolver=self._instrument_metadata_resolver,

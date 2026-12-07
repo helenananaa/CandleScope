@@ -16,7 +16,7 @@ from app.replay.training.hedge_inputs import (
     verify_hedge_public_history,
     verify_hedge_simulation_manifest,
 )
-from app.replay.training.models import BookMode, ReplayV2CommandType
+from app.replay.training.models import BookMode, ReplayV2CommandType, TrainingRunSetupRequest
 from app.replay.training.schema import TRAINING_SCHEMA_VERSION
 from tests.fixtures.replay import hedge_input_fakes
 from tests.fixtures.replay.hedge_input_fakes import prepare_hedge_request
@@ -305,6 +305,70 @@ async def test_hedge_plan_offers_hybrid_only_for_unpinned_legacy_coverage_gap(
             assert portfolio["funding_mode"] == "OFF"
     finally:
         await service.shutdown(step_timeout=1)
+
+
+async def test_book_assisted_hedge_setup_rejects_legacy_adl_gap_but_bound_run_reopens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = tmp_path / "legacy-adl-setup.db"
+    service = await _risk_service(database)
+    try:
+        training = service.training
+        base = replace(_sandbox_request(await _request(service)), market_type="futures")
+        validate = hedge_inputs_module.validate_simulation_manifest
+
+        def build_with_gap(path, **kwargs):
+            snapshots = kwargs["adl_snapshots"]
+            start = kwargs["range_start_ms"]
+            snapshots.append({**snapshots[0], "effective_time_ms": start + 1, "valid_until_ms": start + 1})
+            return build_hedge_simulation_manifest(path, **kwargs)
+
+        with monkeypatch.context() as legacy:
+            legacy.setattr(hedge_input_fakes, "build_hedge_simulation_manifest", build_with_gap)
+            legacy.setattr(
+                hedge_inputs_module, "validate_simulation_manifest",
+                lambda payload, **_: validate(payload, allow_legacy_coverage=True),
+            )
+            pinned = await prepare_hedge_request(service, base, root=tmp_path, prefix="legacy-adl")
+            created = await training.create_run(pinned)
+
+        setup = TrainingRunSetupRequest.from_market_request(pinned)
+        plan = (await training.segment_plan(replace(
+            pinned, hedge_public_history_ref=None, simulation_manifest_ref=None,
+        )))["hedge_inputs"]
+        assert plan["reason"] == "INPUT_OBJECT_VERIFICATION_FAILED"
+        with pytest.raises(TrainingRunError) as rejected:
+            await training.create_empty_run(setup)
+        assert rejected.value.code == "NO_SETUP_COMPATIBLE_SOURCE_MARKET"
+        with sqlite3.connect(database) as connection:
+            assert connection.execute(
+                "SELECT COUNT(*) FROM replay_training_run"
+            ).fetchone() == (1,)
+            assert connection.execute(
+                "SELECT COUNT(*) FROM replay_training_time_commitment"
+            ).fetchone() == (0,)
+
+        run_id = created["run"]["run_id"]
+        session_id = created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run_id, selected_session_id=session_id, command_id="acquire")
+        await _send(
+            service, run_id=run_id, session_id=session_id, command_id="step",
+            command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 2},
+        )
+        saved = await service.get_session_state(session_id)
+    finally:
+        await service.shutdown(step_timeout=1)
+
+    restored = await _risk_service(database)
+    try:
+        assert (await restored.get_session_state(session_id))["state_hash"] == saved["state_hash"]
+        assert (await restored.training.get_run(run_id))["compatibility"] == "READY"
+        assert (await restored.training.hedge_inputs.audit_run(run_id))["status"] == "PASS"
+        catalog = await restored.training.market_catalog(run_id)
+        futures = next(entry for entry in catalog["entries"] if entry["identity"]["market_type"] == "futures")
+        assert futures["start_compatibility"]["state"] == "READY"
+    finally:
+        await restored.shutdown(step_timeout=1)
 
 
 async def test_run_binds_owned_inputs_orders_same_ms_and_rehydrates_offline(

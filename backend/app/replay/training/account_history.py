@@ -30,6 +30,7 @@ from .models import (
     AccountHistoryRef,
     CapabilityState,
     FundingMode,
+    ReplaySource,
     StartMode,
     TrainingRunCreateRequest,
 )
@@ -1026,6 +1027,11 @@ def _archive_events(
         return tuple(result)
 
 
+def _primary_rule_end_ms(source_kind: ReplaySource, forward_end_ms: int) -> int:
+    # The trade tape ends at the final bucket's inclusive close.
+    return forward_end_ms - 1 if source_kind is ReplaySource.AGG_TRADE else forward_end_ms
+
+
 def _supports_source(
     path: Path, *, source_kind: str, range_start_ms: int, range_end_ms: int
 ) -> bool:
@@ -1945,7 +1951,7 @@ class AccountHistoryArchiveManager:
                         source_kind=request.source_kind.value,
                         range_start_ms=requested_start,
                         range_end_ms=range_end_ms,
-                        rule_range_end_ms=range_end_ms,
+                        rule_range_end_ms=_primary_rule_end_ms(request.source_kind, range_end_ms),
                         require_funding=request.funding_mode is FundingMode.HISTORICAL_EXACT,
                         coverage_padding_ms=compatible_step_interval_ms(
                             base_interval=request.base_interval,
@@ -2086,7 +2092,8 @@ class AccountHistoryArchiveManager:
             path = await asyncio.to_thread(self._owned_file, row, True)
             if not await asyncio.to_thread(
                 _supports_source, path, source_kind=request.source_kind.value,
-                range_start_ms=bound_range_start_ms, range_end_ms=bound_range_end_ms,
+                range_start_ms=bound_range_start_ms,
+                range_end_ms=_primary_rule_end_ms(request.source_kind, bound_range_end_ms),
             ):
                 raise TrainingRunError(
                     "ACCOUNT_HISTORY_SOURCE_UNSUPPORTED",
@@ -2152,10 +2159,10 @@ class AccountHistoryArchiveManager:
                 status_code=409,
                 details={"fallback_applied": False},
             )
-        rule_range_end_ms = bound_range_end_ms
+        terminal_ms = bound_range_end_ms
         if source_kind == "AGG_TRADE":
             # The stored end is the final bucket's open, not its last trade time.
-            rule_range_end_ms += fixed_interval_ms(base_interval, field_name="base_interval") - 1
+            terminal_ms += fixed_interval_ms(base_interval, field_name="base_interval") - 1
         selected = await self._select_archive(
             exchange=exchange,
             market_type=market_type,
@@ -2163,8 +2170,8 @@ class AccountHistoryArchiveManager:
             settlement_asset=settlement_asset,
             source_kind=source_kind,
             range_start_ms=bound_range_start_ms,
-            range_end_ms=bound_range_end_ms,
-            rule_range_end_ms=rule_range_end_ms,
+            range_end_ms=terminal_ms,
+            rule_range_end_ms=terminal_ms,
             require_funding=require_funding,
         )
         if selected is None:
@@ -2280,6 +2287,13 @@ class AccountHistoryArchiveManager:
                 "ACCOUNT_HISTORY_BINDING_MISSING",
                 "exact account track has no active archive pin",
                 status_code=409,
+            )
+        if actual_time_ms > int(row["range_end_ms"]):
+            raise TrainingRunError(
+                "ACCOUNT_HISTORY_COVERAGE_UNAVAILABLE",
+                "pinned account-history archive ends before the track promotion time",
+                status_code=409,
+                details={"track_id": track_id, "fallback_applied": False},
             )
 
         def read() -> AccountHistoryProjection:

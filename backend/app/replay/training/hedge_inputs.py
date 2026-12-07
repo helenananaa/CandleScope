@@ -1923,6 +1923,40 @@ class HedgeInputArchiveManager:
             "fallback_applied": True,
         }
 
+    async def _verify_simulation_for_admission(
+        self, row: sqlite3.Row, *, allow_legacy_coverage: bool = False,
+    ) -> HedgeSimulationDescriptor:
+        path = await self._guard_catalog_row(row, source_kind="SIMULATION")
+        return await asyncio.to_thread(
+            verify_hedge_simulation_manifest, path, allow_legacy_coverage=allow_legacy_coverage,
+        )
+
+    async def eligible_setup_simulations(
+        self, settlement_asset: str, *, run_id: str | None,
+    ) -> tuple[HedgeSimulationDescriptor, ...]:
+        rows = await self.store.run_extension_read(
+            lambda connection: connection.execute(
+                """
+                SELECT s.*, b.run_id IS NOT NULL AS already_bound
+                FROM replay_hedge_simulation_manifest s
+                LEFT JOIN replay_hedge_input_binding b
+                  ON b.run_id = ? AND b.simulation_manifest_id = s.manifest_id
+                WHERE s.health = 'READY' AND s.settlement_asset = ?
+                  AND (s.manifest_id NOT LIKE 'hybrid-simulation-%' OR b.run_id IS NOT NULL)
+                """,
+                (run_id, settlement_asset),
+            ).fetchall()
+        )
+        simulations = []
+        for row in rows:
+            try:
+                simulations.append(await self._verify_simulation_for_admission(
+                    row, allow_legacy_coverage=bool(row["already_bound"]),
+                ))
+            except (OSError, TypeError, ValueError, TrainingRunError):
+                continue
+        return tuple(simulations)
+
     async def plan_for_request(
         self,
         request: TrainingRunCreateRequest,
@@ -2156,13 +2190,8 @@ class HedgeInputArchiveManager:
             )
             public = await asyncio.to_thread(verify_hedge_public_history, public_path)
             for simulation_row in simulation_rows:
-                simulation_path = await self._guard_catalog_row(
-                    simulation_row, source_kind="SIMULATION"
-                )
                 try:
-                    simulation = await asyncio.to_thread(
-                        verify_hedge_simulation_manifest, simulation_path
-                    )
+                    simulation = await self._verify_simulation_for_admission(simulation_row)
                 except ADLSnapshotCoverageError:
                     # Older imports can have gaps under the current coverage rule.
                     continue
