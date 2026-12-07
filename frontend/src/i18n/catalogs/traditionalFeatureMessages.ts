@@ -604,6 +604,7 @@ export const nativeTraditional: Record<keyof typeof nativeEnglish, string> = {
   "plugin.trust.scriptRuntimeExecution": "安裝程式會建立獨立的 Python 環境並執行套件校驗探針。重新啟動後，指令碼以目前使用者身分執行，沒有作業系統沙箱；檔案、網路和子處理程序存取不受平台外掛權限摘要的限制。",
   "pine.host.alerts": "將收盤確認的 Pine 提醒傳送到通知中心",
   "pine.host.alertHint": "需要圖表保持訂閱。歷史計算和預覽不會通知；可在提醒面板管理自動建立的 Pine 規則、通知管道和暫停狀態。",
+  "pine.host.alertsUnavailable": "此圖表不支援：指標不會即時更新，因此 Pine 提醒無法生效。",
   "pine.host.recovered": "Pine 已從記錄的行情更新還原狀態；斷線期間未收到的逐筆更新無法補回。",
   "pine.host.resetNotice": "輸入或歷史有所變更，Pine 已重新開始，先前的盤中狀態已清除。",
   "pine.host.runtimeResetNotice": "Pine 執行環境已從確認的歷史重新計算，先前的盤中狀態已清除。",

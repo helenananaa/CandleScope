@@ -341,6 +341,7 @@ export const workbenchJapanese: Record<keyof typeof workbenchEnglish, string> = 
 export const pineJapanese: Record<keyof typeof pineEnglish, string> = {
   "pine.host.alerts": "確定した Pine のアラートを通知センターに送信",
   "pine.host.alertHint": "チャートの購読が有効である必要があります。履歴計算とプレビューでは通知しません。自動作成された Pine ルールのチャネルと一時停止は「アラート」で管理します。",
+  "pine.host.alertsUnavailable": "このチャートでは使用できません。インジケーターがリアルタイムで更新されないため、Pine のアラートは有効になりません。",
   "pine.host.recovered": "記録した更新から Pine の状態を復元しました。切断中に受け取れなかったティックは復元できません。",
   "pine.host.resetNotice": "入力または履歴が変わったため Pine の状態を再開しました。足内の以前の状態は消去されました。",
   "pine.host.runtimeResetNotice": "Pine ランタイムを確定済みの履歴から再開しました。足内の以前の状態は消去されました。",

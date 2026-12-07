@@ -356,6 +356,7 @@ export const zhCN = {
   "serverError.withDetail": "{summary}（{detail}）",
   "pine.host.alerts": "将收盘确认的 Pine 提醒发送到通知中心",
   "pine.host.alertHint": "需要图表保持订阅。历史计算和预览不通知；可在提醒面板管理自动创建的 Pine 规则、通知渠道和暂停状态。",
+  "pine.host.alertsUnavailable": "此图表不支持：指标不会实时更新，因此 Pine 提醒无法生效。",
   "pine.host.recovered": "Pine 已从记录的行情更新恢复状态；断线期间未收到的逐笔更新无法补回。",
   "pine.host.resetNotice": "输入或历史发生变化，Pine 已重新开始，之前的盘中状态已清除。",
   "pine.host.runtimeResetNotice": "Pine 运行时已从确认历史重新计算，之前的盘中状态已清除。",

@@ -3467,6 +3467,7 @@ export function useIndicatorRuntime(
     symbol,
   ]);
 
+  const realtimeSupported = isLegacyKlineSeriesIdentity(exchange, seriesIdentity);
   const status = useMemo(() => ({
     computing,
     realtimeMode: !realtimeEnabled
@@ -3474,7 +3475,8 @@ export function useIndicatorRuntime(
       : hasRealtimeUnavailableHostedIndicator
         ? "degraded" as const
         : "enabled" as const,
-  }), [computing, hasRealtimeUnavailableHostedIndicator, realtimeEnabled]);
+    realtimeSupported,
+  }), [computing, hasRealtimeUnavailableHostedIndicator, realtimeEnabled, realtimeSupported]);
 
   return {
     view,

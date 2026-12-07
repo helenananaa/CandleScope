@@ -1107,6 +1107,7 @@ export const nativeCzech: Record<keyof typeof nativeEnglish, string> = {
   "plugin.trust.scriptRuntimeExecution": "Instalátor vytvoří samostatné prostředí Python a spustí ověřovací test balíčku. Po restartu se kód skriptů spouští pod vaším aktuálním uživatelem bez sandboxu operačního systému. Soubory, přístup k síti a podprocesy nejsou omezeny souhrnem oprávnění pluginů platformy.",
   "pine.host.alerts": "Odesílat potvrzená upozornění Pine do centra oznámení",
   "pine.host.alertHint": "Vyžaduje aktivní odběr grafu. Historie a náhledy nikdy neodesílají oznámení. Kanály a stav pozastavení vytvořeného pravidla Pine spravujte v Upozorněních.",
+  "pine.host.alertsUnavailable": "Na tomto grafu nedostupné: indikátory se neaktualizují živě, takže upozornění Pine nelze aktivovat.",
   "pine.host.recovered": "Stav Pine obnoven ze zaznamenaných aktualizací. Ticky zmeškané během odpojení nelze obnovit.",
   "pine.host.resetNotice": "Stav Pine byl restartován, protože se změnily jeho vstupy nebo historie; předchozí stav uvnitř svíčky byl vymazán.",
   "pine.host.runtimeResetNotice": "Prostředí Pine se restartovalo z potvrzené historie. Předchozí stav uvnitř svíčky byl vymazán.",

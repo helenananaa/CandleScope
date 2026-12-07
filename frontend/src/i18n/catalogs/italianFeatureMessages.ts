@@ -1107,6 +1107,7 @@ export const nativeItalian: Record<keyof typeof nativeEnglish, string> = {
   "plugin.trust.scriptRuntimeExecution": "Il programma di installazione crea un ambiente Python separato ed esegue la verifica del pacchetto. Dopo il riavvio, il codice degli script viene eseguito con il tuo utente attuale, senza sandbox del sistema operativo. File, accesso alla rete e sottoprocessi non sono limitati dal riepilogo delle autorizzazioni dei plugin della piattaforma.",
   "pine.host.alerts": "Invia gli avvisi Pine confermati al centro notifiche",
   "pine.host.alertHint": "Richiede un abbonamento attivo al grafico. Lo storico e le anteprime non inviano mai notifiche. Gestisci i canali e lo stato di pausa della regola Pine creata in Avvisi.",
+  "pine.host.alertsUnavailable": "Non disponibile su questo grafico: gli indicatori non si aggiornano in tempo reale, quindi gli avvisi Pine non possono attivarsi.",
   "pine.host.recovered": "Stato Pine ripristinato dagli aggiornamenti registrati. I tick persi durante la disconnessione non possono essere recuperati.",
   "pine.host.resetNotice": "Lo stato Pine è stato riavviato perché i suoi input o lo storico sono cambiati; lo stato intrabarra precedente è stato cancellato.",
   "pine.host.runtimeResetNotice": "Il runtime Pine è ripartito dallo storico confermato. Lo stato intrabarra precedente è stato cancellato.",

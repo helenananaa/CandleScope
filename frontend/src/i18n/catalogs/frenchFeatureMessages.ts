@@ -1107,6 +1107,7 @@ export const nativeFrench: Record<keyof typeof nativeEnglish, string> = {
   "plugin.trust.scriptRuntimeExecution": "L’installateur crée un environnement Python distinct et exécute la sonde de vérification du paquet. Après le redémarrage, le code du script s’exécute sous votre utilisateur actuel, sans sandbox du système. Les fichiers, l’accès réseau et les sous-processus ne sont pas restreints par le résumé des permissions des plugins de la plateforme.",
   "pine.host.alerts": "Envoyer les alertes Pine confirmées au centre de notifications",
   "pine.host.alertHint": "Nécessite un abonnement de graphique actif. L’historique et les aperçus ne notifient jamais. Gérez les canaux et la pause de la règle Pine créée dans Alertes.",
+  "pine.host.alertsUnavailable": "Indisponible sur ce graphique : ses indicateurs ne se mettent pas à jour en temps réel, les alertes Pine ne peuvent donc pas s’activer.",
   "pine.host.recovered": "État Pine restauré à partir des mises à jour enregistrées. Les ticks manqués pendant la déconnexion ne peuvent pas être récupérés.",
   "pine.host.resetNotice": "L’état Pine a redémarré car ses entrées ou son historique ont changé ; l’état intrabarre précédent a été effacé.",
   "pine.host.runtimeResetNotice": "L’environnement d’exécution Pine a redémarré depuis l’historique confirmé. L’état intrabarre précédent a été effacé.",
