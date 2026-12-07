@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
@@ -7,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from app.core.config import load_replay_settings
+from app.replay.training import account_history as account_history_module
 from app.replay.training.anchor_codec import (
     ANCHOR_PAYLOAD_ENCODING_RAW,
     ANCHOR_PAYLOAD_ENCODING_ZLIB_V1,
@@ -33,8 +35,10 @@ from tests.test_replay_v2_training_phase5 import (
 )
 from tests.test_replay_v2_training_phase16 import (
     ARCHIVE_END,
+    INTERVAL_MS,
     REPLAY_START,
     _base_request,
+    _exact_request,
     _import_and_plan,
     _service,
 )
@@ -541,6 +545,305 @@ async def test_account_gc_interrupted_claim_recovers_owned_object_on_start(
         assert not trash.exists()
     finally:
         await restarted.shutdown(step_timeout=1.0)
+
+
+class _GcClaimsMidCheck:
+    """Let real GC claim and move an archive at a chosen point of another call.
+
+    The first hooked call, made from a worker thread, runs ``_reclaim_archive``
+    on the loop up to its finalize write and blocks until the object is in
+    ``.trash``; ``finish`` then lets GC finalize.
+    """
+
+    def __init__(self, manager, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.manager = manager
+        self.loop = asyncio.get_running_loop()
+        self.finalize_reached = asyncio.Event()
+        self.release_finalize = asyncio.Event()
+        self.task: asyncio.Task[dict[str, object]] | None = None
+        self.claimed_archive_id: str | None = None
+        original_write = manager.store.run_extension_write
+
+        async def gated_write(operation, **kwargs):
+            if getattr(operation, "__qualname__", "").endswith(
+                "_reclaim_archive.<locals>.finalize"
+            ):
+                self.finalize_reached.set()
+                await self.release_finalize.wait()
+            return await original_write(operation, **kwargs)
+
+        monkeypatch.setattr(manager.store, "run_extension_write", gated_write)
+
+    def strike(self, archive_id: str) -> None:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            return  # GC's own synchronous checks run on the loop.
+        if self.claimed_archive_id is not None:
+            return
+        self.claimed_archive_id = archive_id
+        asyncio.run_coroutine_threadsafe(
+            self._claim(archive_id), self.loop
+        ).result(timeout=30)
+
+    async def _claim(self, archive_id: str) -> None:
+        row = await self.manager.store.run_extension_read(
+            lambda connection: connection.execute(
+                """
+                SELECT archive_id, generation, byte_size
+                FROM replay_account_history_archive WHERE archive_id = ?
+                """,
+                (archive_id,),
+            ).fetchone()
+        )
+
+        async def reclaim() -> dict[str, object]:
+            async with self.manager._lock:
+                return await self.manager._reclaim_archive(dict(row))
+
+        self.task = asyncio.create_task(reclaim())
+        await self.finalize_reached.wait()
+
+    async def archive_state(self, archive_id: str) -> tuple[object, ...]:
+        row = await self.manager.store.run_extension_read(
+            lambda connection: connection.execute(
+                """
+                SELECT health, quarantine_reason, local_path
+                FROM replay_account_history_archive WHERE archive_id = ?
+                """,
+                (archive_id,),
+            ).fetchone()
+        )
+        return tuple(row)
+
+    async def finish(self) -> dict[str, object]:
+        assert self.task is not None
+        self.release_finalize.set()
+        return await self.task
+
+
+def _strike_at(entry: str, gc: _GcClaimsMidCheck, manager, monkeypatch) -> None:
+    if entry == "track-verify":
+        original_verify = account_history_module.verify_account_history_archive
+
+        def verify(path, **kwargs):
+            gc.strike(Path(path).stem)
+            return original_verify(path, **kwargs)
+
+        monkeypatch.setattr(
+            account_history_module, "verify_account_history_archive", verify
+        )
+        return
+    original_owned_file = manager._owned_file
+
+    def owned_file(row, verify_checksum):
+        gc.strike(str(row["archive_id"]))
+        return original_owned_file(row, verify_checksum)
+
+    monkeypatch.setattr(manager, "_owned_file", owned_file)
+
+
+async def _prepare_track(manager) -> object:
+    return await manager.prepare_track_binding(
+        exchange="binance",
+        market_type="futures",
+        symbol="BTCUSDT",
+        settlement_asset="USDT",
+        source_kind="BAR",
+        base_interval="1m",
+        bound_range_start_ms=REPLAY_START,
+        bound_range_end_ms=REPLAY_START + 10 * INTERVAL_MS,
+        actual_time_ms=REPLAY_START,
+        virtual_time_ms=REPLAY_START,
+        require_funding=True,
+    )
+
+
+async def _exact_entry(service, entry: str, exact) -> str:
+    """Run one exact-account entry point and return its outcome code."""
+
+    manager = service.training.account_history
+    if entry == "plan":
+        plan = await manager.plan_for_request(exact)
+        return f"{plan['capability_state']}:{plan['reason']}"
+    try:
+        if entry == "create":
+            await service.training.create_run(exact)
+        else:
+            await _prepare_track(manager)
+    except TrainingRunError as exc:
+        return exc.code
+    return "OK"
+
+
+@pytest.mark.parametrize("entry", ["plan", "create", "track", "track-verify"])
+async def test_exact_archive_gc_claim_after_selection_is_skipped_not_quarantined(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    entry: str,
+) -> None:
+    database = tmp_path / "plan-gc-race.db"
+    source = tmp_path / "plan-gc-race-source.sqlite3"
+    build_account_history_archive(
+        source,
+        archive_id="plan-gc-race",
+        range_start_ms=REPLAY_START,
+        range_end_ms=ARCHIVE_END,
+    )
+    service = await _service(database)
+    try:
+        assert service.training is not None
+        manager = service.training.account_history
+        exact, imported = await _import_and_plan(
+            service, source, _exact_request(await _base_request(service))
+        )
+        archive_id = str(imported["archive_id"])
+        gc = _GcClaimsMidCheck(manager, monkeypatch)
+        _strike_at(entry, gc, manager, monkeypatch)
+
+        outcome = await _exact_entry(service, entry, exact)
+
+        assert gc.claimed_archive_id == archive_id
+        # The entry point saw a missing object but left GC's claim alone.
+        health, reason, _path = await gc.archive_state(archive_id)
+        assert health == "QUARANTINED"
+        assert str(reason).startswith("GC_RECLAIMING:")
+        assert outcome == {
+            "plan": "UNSUPPORTED_NO_HISTORY:NO_COMPLETE_PINNABLE_ARCHIVE",
+            "create": "ACCOUNT_HISTORY_REF_STALE",
+            "track": "ACCOUNT_HISTORY_COVERAGE_UNAVAILABLE",
+            "track-verify": "ACCOUNT_HISTORY_COVERAGE_UNAVAILABLE",
+        }[entry]
+
+        result = await gc.finish()
+        assert result["reclaimed"] is True
+        assert await gc.archive_state(archive_id) == ("EVICTED", None, None)
+        assert list((manager.root / ".trash").iterdir()) == []
+        assert not (manager.root / "objects" / f"{archive_id}.sqlite3").exists()
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+@pytest.mark.parametrize("entry", ["plan", "track", "track-verify"])
+async def test_exact_archive_gc_claim_falls_through_to_next_archive(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    entry: str,
+) -> None:
+    database = tmp_path / "plan-gc-next.db"
+    sources = []
+    for archive_id in ("plan-gc-next-a", "plan-gc-next-b"):
+        source = tmp_path / f"{archive_id}.sqlite3"
+        build_account_history_archive(
+            source,
+            archive_id=archive_id,
+            range_start_ms=REPLAY_START,
+            range_end_ms=ARCHIVE_END,
+        )
+        sources.append(source)
+    service = await _service(database)
+    try:
+        assert service.training is not None
+        manager = service.training.account_history
+        for source in sources:
+            await manager.import_archive(source)
+        exact = _exact_request(await _base_request(service))
+        first = (await manager.plan_for_request(exact))["account_history_ref"]
+        first_id = str(first["archive_id"])
+        gc = _GcClaimsMidCheck(manager, monkeypatch)
+        _strike_at(entry, gc, manager, monkeypatch)
+
+        if entry == "plan":
+            plan = await manager.plan_for_request(exact)
+            assert plan["capability_state"] == "AVAILABLE_EXACT"
+            chosen = str(plan["account_history_ref"]["archive_id"])
+        else:
+            prepared = await _prepare_track(manager)
+            chosen = prepared.descriptor.archive_id
+
+        assert gc.claimed_archive_id == first_id
+        assert chosen != first_id
+        assert (await gc.archive_state(chosen))[0] == "READY"
+        assert (await gc.finish())["reclaimed"] is True
+        assert (await gc.archive_state(first_id))[0] == "EVICTED"
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+@pytest.mark.parametrize(
+    ("entry", "code", "reason"),
+    [
+        (
+            "plan",
+            "DEGRADED:ARCHIVE_OBJECT_UNAVAILABLE",
+            "PLAN_OBJECT_VERIFICATION_FAILED",
+        ),
+        ("create", "ACCOUNT_HISTORY_ARCHIVE_DEGRADED", "PREPARE_ValueError"),
+        (
+            "track",
+            "ACCOUNT_HISTORY_ARCHIVE_DEGRADED",
+            "PLAN_OBJECT_VERIFICATION_FAILED",
+        ),
+        (
+            "track-verify",
+            "ACCOUNT_HISTORY_ARCHIVE_DEGRADED",
+            "TRACK_PREPARE_ValueError",
+        ),
+    ],
+)
+async def test_exact_archive_real_corruption_still_quarantines_and_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    entry: str,
+    code: str,
+    reason: str,
+) -> None:
+    database = tmp_path / "plan-corrupt.db"
+    source = tmp_path / "plan-corrupt-source.sqlite3"
+    build_account_history_archive(
+        source,
+        archive_id="plan-corrupt",
+        range_start_ms=REPLAY_START,
+        range_end_ms=ARCHIVE_END,
+    )
+    service = await _service(database)
+    try:
+        assert service.training is not None
+        manager = service.training.account_history
+        exact, imported = await _import_and_plan(
+            service, source, _exact_request(await _base_request(service))
+        )
+        archive_id = str(imported["archive_id"])
+        if entry == "track-verify":
+            def verify(path, **kwargs):
+                raise ValueError("archive event chain is broken")
+
+            monkeypatch.setattr(
+                account_history_module, "verify_account_history_archive", verify
+            )
+        else:
+            owned = manager.root / "objects" / f"{archive_id}.sqlite3"
+            with owned.open("r+b") as handle:
+                handle.seek(-1, 2)
+                last = handle.read(1)
+                handle.seek(-1, 2)
+                handle.write(bytes([last[0] ^ 0xFF]))
+
+        assert await _exact_entry(service, entry, exact) == code
+        rows = await service.store.run_extension_read(
+            lambda connection: connection.execute(
+                """
+                SELECT health, quarantine_reason, generation
+                FROM replay_account_history_archive WHERE archive_id = ?
+                """,
+                (archive_id,),
+            ).fetchone()
+        )
+        assert tuple(rows) == ("QUARANTINED", reason, imported["generation"])
+    finally:
+        await service.shutdown(step_timeout=1.0)
 
 
 async def test_phase18_storage_and_account_gc_http_contract(
