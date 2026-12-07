@@ -43,7 +43,7 @@
 | `plugin_live_v2` | 13,796 | 实盘 Broker 基础（Phase 11B WP-A～F） | 默认关，且只服务 v2 包；`app/` 里没有别处 import |
 | `plugin_runtime_registry_v3` | 4,044 | 运行时制品供应 | 默认关（`RUNTIME_REGISTRY_ENABLED`） |
 | `plugin_github_import_v3` | 3,285 | GitHub 评估和脚手架 | 只有 CLI 和测试用 |
-| `plugin_runtime` | 4,570 | v1 脚本运行时：schema-1 包、`runtime-registry.json`、安装器、监督 | **死代码**，只剩 `errors.py` 和一个路径函数被用到（§1.4） |
+| `plugin_runtime` | 4,570 | v1 脚本运行时：schema-1 包、`runtime-registry.json`、安装器、监督 | 运行时不再执行；产品只用 `errors.py` 和一个路径函数，**桌面构建**还用它的包构建和 wheel 检查（§1.4） |
 | `plugin_compat_v1` | 885 | v1 运行时目录桥 | **死代码**：`app/` 里无人 import |
 
 ### 1.3 还有两套生命周期，其中一套在产品里关着
@@ -65,12 +65,16 @@
 
 ### 1.4 产品不再调用的旧代码
 
-逐个模块用 AST 解析 import（相对 import 也算）统计调用方，`app/` 下除了自己的包都没有调用：
+逐个模块用 AST 解析 import（相对 import 也算）统计 `backend/app`、`backend/tests`、`backend/scripts` 里的调用方，
+再用 `git grep` 查 `packages/*/scripts`、`frontend/scripts`、`examples/` 和 workflow。产品运行时不再调用下面这些代码，
+但有几处构建和测试还依赖它们，删之前要先换掉：
 
 | 代码 | 现在谁用 | 说明 |
 | --- | --- | --- |
 | `app/plugin_compat_v1/` | 3 个测试、1 个脚本 | v1 目录桥 |
-| `app/plugin_runtime/` 的 `bundle`、`installer`、`registry`、`service`、`supervisor`、`bootstrap`、`installer_cli` | 只有 `first_party_plugin_bootstrap.py` 和测试 | v1 安装和启动线路 |
+| `app/plugin_runtime/` 的 `installer`、`registry`、`service`、`supervisor`、`bootstrap`、`installer_cli` | `first_party_plugin_bootstrap.py`、测试；`prepare-desktop-plugins.py:291` 只在 `--qualification` 时用 `PluginInstaller` | v1 安装和启动线路 |
+| `app/plugin_runtime/bundle.py` | **普通桌面构建**：`prepare-desktop-plugins.py:204`、`:253` 加载两个包的 `scripts/build_bundle.py`，它们在模块加载时 import `bundle`（`inspect_wheel`、`build_plugin_bundle`） | 直接删会让桌面打包在产出统一 Pine/Python 归档之前失败 |
+| `plugin_runtime/bootstrap.py`、`registry.py` 用于 Pyne 回归 | `backend/tests/test_pyne_removal.py:16`、`:59`–`:68`（旧运行时自启动用例），`macos-desktop.yml`、`windows-desktop.yml` 都跑这个文件 | 回归要保留，但要改成测当前启动路径 |
 | `app/plugin_runtime/errors.py` | `main.py:418`、`indicator/runtime_service.py:32`、`plugin_core_v2/api.py:28` | 产品只用 `PluginHostError`、`PluginRequestError` |
 | `plugin_runtime/registry.py` 的 `default_runtime_registry_path` | `indicator/runtime_routes.py:178` | 只用来定位 `plugins/` 目录下的路由文件 |
 | `app/first_party_plugin_bootstrap.py`、`app/official-plugin-releases.json` | 2 个测试、`pine-plugin-release.yml:40`、一个 phase0 脚本 | 桌面版改用统一归档后没有调用方 |
@@ -105,10 +109,10 @@ Pine 的统一入口也一样清空（`packages/candlescope-plugin-pine-compat/s
 
 | 步 | 内容 | 退出条件 |
 | --- | --- | --- |
-| P1 删除旧代码 | 删 §1.4 列出的代码和对应测试；`PluginHostError`、`PluginRequestError` 移到 `plugin_host/errors.py`；路由文件目录改用普通路径函数；`legacy`/`shadow` 路由在加载时就拒绝，并提示更新路由文件；`pine-plugin-release.yml` 和 phase0 脚本去掉对 bootstrap 的引用（先确认该 workflow 发布的是不是 schema-1 包，是就一起退役） | 产品行为不变：启动、Pine/Python 指标和策略、可信扩展列表、旧包"需更新"提示照旧；新增 import 边界测试，禁止 `app/` 再 import 已删模块；Pyne 回归仍通过 |
+| P1 删除旧代码 | 先换掉依赖再删 §1.4 的代码和对应测试：桌面构建用到的 wheel 检查和 release lock 校验移到中立的构建 helper，两个包的 `build_bundle.py` 不再 import `plugin_runtime`；`--qualification` 的旧安装探针一起退役或改用统一执行器；`test_pyne_removal.py` 的旧运行时自启动用例改成：当前应用用一个登记了已退役 Pyne 运行时的配置启动，确认它不会被启动（`AGENTS.md` 要求的回归）；`PluginHostError`、`PluginRequestError` 移到 `plugin_host/errors.py`；路由文件目录改用普通路径函数；`legacy`/`shadow` 路由在加载时就拒绝，并提示更新路由文件；`pine-plugin-release.yml` 和 phase0 脚本去掉对 bootstrap 的引用（先确认该 workflow 发布的是不是 schema-1 包，是就一起退役） | 产品行为不变：启动、Pine/Python 指标和策略、可信扩展列表、旧包"需更新"提示照旧；**普通桌面打包**（不带 `--qualification`）能产出统一 Pine 和 Python 归档；两个桌面 workflow 里的 `test_pyne_removal.py` 通过；新增 import 边界测试，禁止 `app/`、构建脚本和包脚本再 import 已删模块 |
 | P2 #152 | `ScriptRuntimeHost` 保留 `bars_base`/`output_base`，按激活身份和 output stream 失效；Pine 入口接受增量 | 长历史 `plot(close)` 的 forming 更新只发变化区间；切激活、修正、恢复仍发快照；与全量结果逐点一致 |
 | P3 统一能力授权 + provider | 统一清单 `hostApiVersion: 2` 加 `contributions`；Grant Store 绑定 `ActivationIdentity`；sidecar 执行器拿到能力句柄；`plugin_provider_v2`、网关凭据注入接到统一执行器；mock-fx-provider 改成统一包 | 产品里能安装并运行一个统一 provider 包，序列身份、凭据、额度和 D6a/D6b 测试一致；停用、升级时撤销句柄 |
-| P4 退役 Platform v2 生命周期 | `plugin_core_v2` 不再构建 v2 安装器、注册表和监督；删 `allow_legacy_execution` 分支和只服务 v2 包的代码（按 Q1、Q2 的决定）；旧 v2 记录按 Q4 处理 | 只有一个 owner 写"当前启用版本"；`/api/v2/plugins/*` 的目录和管理入口改由统一生命周期提供，或明确下线 |
+| P4 退役 Platform v2 生命周期 | `plugin_core_v2` 不再构建 v2 安装器、注册表和监督；删 `allow_legacy_execution` 分支和只服务 v2 包的代码（按 Q1、Q2 的决定）；旧 v2 记录按 Q4 处理。**同一个 PR 里**改插件中心前端：`usePluginPlatformRuntime.ts:225`–`:229`、`:265`–`:276` 同时取 `/catalog` 和 `/ui/snapshot`，任一失败就清空目录，所以下线或改动这两个路由前要先改调用方。市场迁移回滚现在靠 v2 安装器核对前任的激活、授权摘要和归档（`plugin_marketplace_v2/service.py:905`–`:946`），换成一个只读的前任校验器 | 只有一个 owner 写"当前启用版本"；设置 → 插件能正常打开、不报加载错误；去掉 v2 执行生命周期后，`test_platform_marketplace_migration.py` 的回滚用例仍通过 |
 | P5 包结构 | 按 Q3 整理成一个父包，机械移动（同 #784 的做法：逐行核对、懒加载相对 import 守卫） | 只改位置；import 边界和架构测试通过 |
 | P6 收尾 | README、实施记录、#351/#182 勾选项（公开 issue 的改动先列给用户）；macOS 和 Windows 安装版验收按 #351 的规则分别记录 | #351 的关闭条件逐条有证据 |
 
@@ -129,7 +133,8 @@ P3、P5 移动 `plugin_provider_v2` 或 SDK `platform_v2` 之前，先把带路�
 
 - **P3 是新功能，不是删除。** 统一授权要覆盖撤销、升级和迟到结果，Windows AppContainer 下的 provider
   需要单独验收。
-- **P4 改的是用户能看到的插件中心。** 旧 v2 安装的显示和市场迁移的回滚路径要保住（Q4）。
+- **P1 碰到构建链。** 桌面打包和两个桌面 workflow 依赖旧模块，P1 必须在本地跑一次普通桌面打包。
+- **P4 改的是用户能看到的插件中心。** 前端调用、旧 v2 安装的显示和市场迁移的回滚路径要一起保住（Q4）。
 - **P5 改动面大**：105 个测试文件和 28 个脚本 import 插件包。只移动不改逻辑，单独一个 PR，用守卫测试兜底。
 
 ## 6. 待用户决定
@@ -143,5 +148,5 @@ P3、P5 移动 `plugin_provider_v2` 或 SDK `platform_v2` 之前，先把带路�
 - **Q3 包结构**。提议：P5 合并成 `app/plugins/`，子包 `host`、`security`、`lifecycle`、`capabilities`
   （网关、provider、行情端口）、`marketplace`（含 GitHub 导入 CLI）、`runtimes`（运行时供应）、`api`，
   去掉 v2/v3 后缀。备选：不改结构，只删除和合并 owner。
-- **Q4 旧 v2 安装记录**。提议：插件中心继续只读列出并提示"需要更新"，保留市场迁移的回滚路径，
-  不删文件。备选：不再列出（文件仍保留）。
+- **Q4 旧 v2 安装记录**。提议：插件中心继续只读列出并提示"需要更新"，保留市场迁移的回滚路径
+  （用只读前任校验器，见 P4），不删文件。备选：不再列出（文件仍保留），这样也就不再提供迁移回滚。
