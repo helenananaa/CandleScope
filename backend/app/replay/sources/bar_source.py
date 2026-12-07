@@ -369,6 +369,15 @@ class PagedBarReplaySource:
     def peek(self) -> ReplayBar | None:
         return self._archive.row_at(self._index)
 
+    def next_close_time_ms(self) -> int | None:
+        if self.exhausted():
+            return None
+        return compute_bucket_end_ms(
+            self._archive.open_at_index(self._index),
+            self._archive.interval_ms,
+            interval=self._archive.snapshot.interval,
+        ) - 1
+
     def next(self) -> ReplayBar | None:
         event = self.peek()
         if event is not None:

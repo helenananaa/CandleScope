@@ -3010,18 +3010,23 @@ def write_account_audit(
                             )
             applied = connection.execute(
                 """
-                SELECT event_hash FROM (
-                    SELECT archive_event_hash AS event_hash,
-                           archive_event_sequence
-                    FROM replay_account_history_applied_event
-                    WHERE run_id = ? AND track_id = ?
-                ) ORDER BY archive_event_sequence DESC LIMIT 1
+                SELECT archive_event_hash AS event_hash, archive_event_sequence
+                FROM replay_account_history_applied_event
+                WHERE run_id = ? AND track_id = ?
+                ORDER BY archive_event_sequence DESC LIMIT 1
                 """,
                 (run_id, projection["track_id"]),
             ).fetchone()
+            # A promoted flat track may have a verified dormant prefix with no receipts.
             if (
                 applied is not None
-                and applied["event_hash"] != projection["input_chain_hash"]
+                and (
+                    applied["archive_event_sequence"] > projection["last_event_sequence"]
+                    or (
+                        applied["archive_event_sequence"] == projection["last_event_sequence"]
+                        and applied["event_hash"] != projection["input_chain_hash"]
+                    )
+                )
             ):
                 differences.append(
                     {

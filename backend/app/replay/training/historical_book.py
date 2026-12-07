@@ -712,6 +712,7 @@ class HistoricalBookArchiveManager:
 
     async def start(self) -> None:
         await asyncio.to_thread(self._ensure_dirs)
+        await self._recover_gc_claims()
         if not self.enabled:
             await self._disable_existing_runs()
 
@@ -855,6 +856,8 @@ class HistoricalBookArchiveManager:
     async def plan_for_request(
         self,
         request: TrainingRunCreateRequest,
+        *,
+        archive_id: str | None = None,
     ) -> dict[str, object]:
         state = CapabilityState.UNSUPPORTED_NO_HISTORY.value
         reason = "FEATURE_DISABLED"
@@ -885,6 +888,7 @@ class HistoricalBookArchiveManager:
                     symbol=request.symbol,
                     range_start_ms=requested_start,
                     range_end_ms=_counter(requested_end, "requested_end_ms"),
+                    archive_id=archive_id,
                 )
                 if archive is None:
                     degraded = await self.store.run_extension_read(
@@ -941,6 +945,7 @@ class HistoricalBookArchiveManager:
         actual_time_ms: int,
         virtual_time_ms: int,
         projection_cache_key: tuple[str, str] | None = None,
+        archive_id: str | None = None,
     ) -> PreparedHistoricalBookBinding:
         if not self.enabled:
             raise TrainingRunError(
@@ -955,6 +960,7 @@ class HistoricalBookArchiveManager:
             symbol=symbol,
             range_start_ms=range_start_ms,
             range_end_ms=range_end_ms,
+            archive_id=archive_id,
         )
         if archive is None:
             raise TrainingRunError(
@@ -995,6 +1001,7 @@ class HistoricalBookArchiveManager:
         tracks: Sequence[Mapping[str, object]],
         actual_time_ms: int,
         virtual_time_ms: int,
+        clock_only_tape_tail: bool = False,
     ) -> tuple[tuple[str, HistoricalBookProjection], ...]:
         if not self.enabled:
             await self._degrade_run(
@@ -1031,14 +1038,25 @@ class HistoricalBookArchiveManager:
                     status_code=409,
                     details={"track_id": track_id, "fallback_applied": False},
                 )
+            archive_end_ms = _counter(row["range_end_ms"], "range_end_ms")
+            if actual_time_ms > archive_end_ms and not clock_only_tape_tail:
+                raise TrainingRunError(
+                    "HISTORICAL_BOOK_EXACT_COVERAGE_UNAVAILABLE",
+                    "the requested time is past the pinned historical book archive",
+                    status_code=409,
+                    details={"track_id": track_id, "fallback_applied": False},
+                )
+            # A legacy archive may end at the last bucket open. Keep its true
+            # as-of time when only the exhausted tapes' clocks are advancing.
+            projection_time_ms = min(actual_time_ms, archive_end_ms)
             try:
                 path = await asyncio.to_thread(self._owned_file, row, True)
                 projection = await asyncio.to_thread(
                     self._projection_from_path,
                     row,
                     path,
-                    actual_time_ms,
-                    virtual_time_ms,
+                    projection_time_ms,
+                    virtual_time_ms - (actual_time_ms - projection_time_ms),
                     cache_key=(run_id, track_id),
                 )
                 prepared.append((track_id, projection))
@@ -1597,6 +1615,53 @@ class HistoricalBookArchiveManager:
             "reason": "TRUSTED_SOURCE_MANIFEST_RETAINED",
         }
 
+    async def _recover_gc_claims(self) -> None:
+        rows = await self.store.run_extension_read(lambda connection: connection.execute(
+            """
+            SELECT * FROM replay_historical_book_archive
+            WHERE health = 'EVICTED'
+               OR (health = 'ERROR' AND quarantine_reason LIKE 'GC_RECLAIMING:%')
+            """
+        ).fetchall())
+
+        def valid_token(token: str) -> bool:
+            return len(token) == 32 and all(c in "0123456789abcdef" for c in token)
+
+        evicted = set()
+        for row in rows:
+            archive_id = str(row["archive_id"])
+            if row["health"] == "EVICTED":
+                evicted.add(archive_id)
+                continue
+            claim = str(row["quarantine_reason"])
+            token = claim.partition(":")[2]
+            relative = f"objects/{archive_id}.sqlite3"
+            if not valid_token(token) or row["local_path"] != relative:
+                continue
+            trash_relative = f".trash/{archive_id}-{token}.trash"
+            try:
+                source = self._owned_path(relative)
+                if not source.exists():
+                    trash = await asyncio.to_thread(
+                        self._owned_file, dict(row, local_path=trash_relative), True
+                    )
+                    await asyncio.to_thread(os.replace, trash, source)
+                else:
+                    await asyncio.to_thread(self._owned_file, row, True)
+            except (OSError, ValueError):
+                # Leave the claim non-pinnable if neither owned copy can be recovered.
+                continue
+            await self._restore_gc_claim(archive_id, claim, "GC_RECOVERED", ready=True)
+
+        for trash in (self.root / ".trash").glob("*.trash"):
+            archive_id, _, token = trash.stem.rpartition("-")
+            if archive_id in evicted and valid_token(token):
+                try:
+                    self._owned_path(f".trash/{trash.name}")
+                    await asyncio.to_thread(trash.unlink, missing_ok=True)
+                except (OSError, ValueError):
+                    continue
+
     async def _restore_gc_claim(
         self,
         archive_id: str,
@@ -1687,6 +1752,7 @@ class HistoricalBookArchiveManager:
         symbol: str,
         range_start_ms: int,
         range_end_ms: int,
+        archive_id: str | None = None,
     ) -> _BookRow | None:
         return await self.store.run_extension_read(
             lambda connection: connection.execute(
@@ -1696,10 +1762,11 @@ class HistoricalBookArchiveManager:
                   AND health = 'READY' AND coverage_state = 'EXACT'
                   AND continuity_state = 'CONTIGUOUS'
                   AND range_start_ms <= ? AND range_end_ms >= ?
+                  AND (? IS NULL OR archive_id = ?)
                 ORDER BY byte_size, range_start_ms DESC, archive_id
                 LIMIT 1
                 """,
-                (exchange, market_type, symbol, range_start_ms, range_end_ms),
+                (exchange, market_type, symbol, range_start_ms, range_end_ms, archive_id, archive_id),
             ).fetchone()
         )
 

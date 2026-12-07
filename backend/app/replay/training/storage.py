@@ -46,6 +46,7 @@ from .errors import MARKET_TRACK_CATCH_UP_FAILED, TrainingRunError
 from .phase_projection import PhaseSummary
 from .account_history import (
     AccountHistoryEvent,
+    AccountHistoryProjection,
     PreparedAccountHistoryBinding,
     account_rule_component_hash,
     bind_account_history_archive,
@@ -3122,6 +3123,11 @@ class TrainingRunStore:
     ) -> dict[str, object]:
         return await self._markets.get_market_tracks(run_id, live_portfolio=live_portfolio)
 
+    async def withdrawal_limit(self, run_id: str) -> Decimal:
+        return await self.base_store.run_extension_read(
+            lambda connection: portfolio_ops.withdrawal_limit(connection, run_id=run_id)
+        )
+
     async def leverage_cap_change_inputs(self, run_id: str) -> dict[str, object]:
         return await self._markets.leverage_cap_change_inputs(run_id)
 
@@ -3500,8 +3506,9 @@ class TrainingRunStore:
         track_id: str,
         subscription_tier: str,
         historical_book_binding: PreparedHistoricalBookBinding | None = None,
+        account_catch_up: AccountHistoryProjection | None = None,
     ) -> dict[str, object]:
-        return await self._markets.set_market_track_tier(run_id=run_id, track_id=track_id, subscription_tier=subscription_tier, historical_book_binding=historical_book_binding)
+        return await self._markets.set_market_track_tier(run_id=run_id, track_id=track_id, subscription_tier=subscription_tier, historical_book_binding=historical_book_binding, account_catch_up=account_catch_up)
 
     async def clear_market_track_degradation(
         self,

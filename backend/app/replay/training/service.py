@@ -36,7 +36,11 @@ from app.replay.constants import (
     CommandType,
     StartPolicy,
 )
-from app.replay.broker.models import TOUCH_OR_TAPE_EXECUTION_MODE, decimal_to_string
+from app.replay.broker.models import (
+    MONEY_RULES_MODEL_VERSIONS,
+    TOUCH_OR_TAPE_EXECUTION_MODE,
+    decimal_to_string,
+)
 from app.replay.canonical import canonical_sha256
 from app.replay.timing import collect_timings
 from app.replay.errors import ReplayDomainError, ReplayErrorCode
@@ -64,14 +68,16 @@ from .control import (
 )
 from .account_history import (
     AccountHistoryArchiveManager,
+    AccountHistoryProjection,
 )
-from .historical_book import HistoricalBookArchiveManager
+from .historical_book import HistoricalBookArchiveManager, PreparedHistoricalBookBinding
 from .hedge_timeline import IndexedHedgeSnapshot
 from .hedge_inputs import (
     HYBRID_PUBLIC_INPUT_FIDELITY,
     HedgeInputArchiveManager,
     HybridInputSpec,
     PreparedHedgeInputBinding,
+    public_input_fidelity,
 )
 from .account import isolated_margin_key, round_to_step
 from .fast_forward import FastForwardDecision, FastForwardPlanner
@@ -207,6 +213,7 @@ class TrainingRunService:
             replay_service=self.replay_service,
             account_history=self.account_history,
             historical_books=self.historical_books,
+            hedge_inputs=self.hedge_inputs,
             run_id_factory=self._run_id_factory,
             random_seed_factory=self._random_seed_factory,
             instrument_metadata_resolver=self._instrument_metadata_resolver,
@@ -230,7 +237,7 @@ class TrainingRunService:
             fast_forward_planner=self._fast_forward_planner,
             display=self._display_service,
             notify_market_tracks=self._notify_market_tracks,
-            audit_account=self.audit_account,
+            audit_account=self._audit_account_serialized,
         )
 
         self._advance_service = TrainingAdvanceService(
@@ -739,9 +746,12 @@ class TrainingRunService:
             max_dataset_rows=self.replay_service.settings.max_bar_dataset_rows,
         )
         hedge_plan = await self._hedge_plan_with_playable_fallback(request)
+        l2_ref = hedge_plan.get("historical_l2_ref")
         return {
             **plan,
-            "historical_book": await self.historical_books.plan_for_request(request),
+            "historical_book": await self.historical_books.plan_for_request(
+                request, archive_id=str(l2_ref["archive_id"]) if isinstance(l2_ref, Mapping) else None
+            ),
             "account_history": await self.account_history.plan_for_request(request),
             "hedge_inputs": hedge_plan,
         }
@@ -887,6 +897,12 @@ class TrainingRunService:
 
     async def audit_account(self, run_id: str) -> dict[str, object]:
         normalized = self._identifier(run_id, field_name="run_id")
+        actor = self._run_actors.setdefault(normalized, TrainingRunActor(normalized))
+        # Keep the input proof, account projection and any failure pause on one run boundary.
+        async with actor.serialized():
+            return await self._audit_account_serialized(normalized)
+
+    async def _audit_account_serialized(self, normalized: str) -> dict[str, object]:
         hedge_input_audit = await self.hedge_inputs.audit_run(normalized)
         projection = await self.store.get_market_tracks(normalized)
         portfolio = projection.get("portfolio")
@@ -1890,6 +1906,7 @@ class TrainingRunService:
             selection,
             max_dataset_rows=self.replay_service.settings.max_bar_dataset_rows,
         )
+        public_descriptor = None
         if request.position_mode.value == "HEDGE":
             if (
                 request.hedge_public_history_ref is None
@@ -1915,11 +1932,11 @@ class TrainingRunService:
                         ),
                     )
             if request.hedge_public_history_ref is not None:
-                public_fidelity = await self.hedge_inputs.fidelity_for_public_ref(
+                public_descriptor = await self.hedge_inputs.descriptor_for_public_ref(
                     request.hedge_public_history_ref
                 )
                 if (
-                    public_fidelity == HYBRID_PUBLIC_INPUT_FIDELITY
+                    public_input_fidelity(public_descriptor) == HYBRID_PUBLIC_INPUT_FIDELITY
                     and request.funding_mode is FundingMode.HISTORICAL_EXACT
                 ):
                     request = replace(
@@ -1995,6 +2012,16 @@ class TrainingRunService:
                     status_code=409,
                     details={"fallback_applied": False},
                 )
+            book_archive_id = None
+            if public_descriptor is not None:
+                if public_descriptor.historical_l2_ref is None:
+                    raise TrainingRunError(
+                        "HEDGE_L2_REF_MISMATCH",
+                        "public archive has no historical L2 ref",
+                        status_code=409,
+                        details={"fallback_applied": False},
+                    )
+                book_archive_id = public_descriptor.historical_l2_ref["archive_id"]
             historical_book_binding = await self.historical_books.prepare_binding(
                 exchange=request.exchange,
                 market_type=request.market_type,
@@ -2007,6 +2034,7 @@ class TrainingRunService:
                 ),
                 actual_time_ms=input_binding_request.requested_start_ms,
                 virtual_time_ms=input_binding_request.requested_start_ms,
+                archive_id=book_archive_id,
             )
         hedge_input_binding: PreparedHedgeInputBinding | None = None
         if request.position_mode.value == "HEDGE":
@@ -2434,14 +2462,24 @@ class TrainingRunService:
             self._notify_market_tracks(normalized)
             return result
         actor = self._run_actors.setdefault(normalized, TrainingRunActor(normalized))
-        ordered_pause_barrier = (
-            command.type is ReplayV2CommandType.PAUSE and actor.playback_is_active()
-        )
-        if command.type is ReplayV2CommandType.PAUSE:
-            # A pause is a barrier, not ordinary queued work. Signal the
-            # server-owned loop before waiting for its serialization lock so a
-            # high playback rate cannot consume the remaining dataset first.
-            actor.signal_ordered_stop()
+        pause_generation = None
+        ordered_pause_barrier = False
+        if (
+            command.type is ReplayV2CommandType.PAUSE
+            and command.run_id == normalized
+            and actor.playback_is_active()
+        ):
+            # Hold the next wave while checking for a retry. Only a fresh pause
+            # signals the generation that was active when the request arrived.
+            with actor.hold_playback_for_pause_lookup() as pause_generation:
+                replayed = await self.store.get_command_result(
+                    normalized, command.command_id, command.to_dict()
+                )
+                if replayed is not None:
+                    return replayed
+                ordered_pause_barrier = actor.playback_is_active(pause_generation)
+                if ordered_pause_barrier:
+                    actor.signal_ordered_stop()
         queued = perf_counter()
         with collect_timings(timings):
             async with actor.serialized():
@@ -2451,6 +2489,7 @@ class TrainingRunService:
                 result = await self._command_serialized(
                     normalized,
                     command,
+                    pause_generation=pause_generation,
                     ordered_pause_barrier=ordered_pause_barrier,
                 )
                 if timings is not None:
@@ -2516,6 +2555,7 @@ class TrainingRunService:
         run_id: str,
         command: ReplayV2Command,
         *,
+        pause_generation: int | None = None,
         ordered_pause_barrier: bool = False,
     ) -> dict[str, object]:
         normalized_run = self._identifier(run_id, field_name="run_id")
@@ -2535,8 +2575,18 @@ class TrainingRunService:
         )
         if replayed is not None:
             return replayed
-
         binding = await self.store.run_binding(normalized_run)
+        if (
+            pause_generation is not None
+            and self._run_actors[normalized_run].playback_snapshot()["generation"]
+            != pause_generation
+        ):
+            raise TrainingRunError(
+                "REVISION_CONFLICT",
+                "playback generation changed while the pause was pending",
+                status_code=409,
+            )
+
         if binding["compatibility"] == "INPUT_PAUSED" and binding.get("position_mode") == "HEDGE":
             from .hedge_track_readmission import catch_up_public_marks
 
@@ -3326,6 +3376,7 @@ class TrainingRunService:
                 settlement_asset=settlement_asset,
             )
             target_virtual_time_ms = self._cursor_time(selected_snapshot)
+            historical_book_binding = None
             if (
                 str(binding.get("book_mode", "OFF"))
                 == BookMode.BOOK_ASSISTED_REQUIRED.value
@@ -3333,23 +3384,8 @@ class TrainingRunService:
             ):
                 # Prove exact L2 coverage before reserving the track. A failed
                 # capability check must not leave a phantom FULL track behind.
-                await self.historical_books.prepare_binding(
-                    exchange=exchange,
-                    market_type=market_type,
-                    symbol=symbol,
-                    range_start_ms=service_validation_ops._stored_counter(
-                        binding["actual_replay_start_ms"],
-                        field_name="actual_replay_start_ms",
-                    ),
-                    range_end_ms=service_validation_ops._stored_counter(
-                        binding["actual_replay_end_ms"],
-                        field_name="actual_replay_end_ms",
-                    ),
-                    actual_time_ms=self._actual_event_time_ms(
-                        binding,
-                        target_virtual_time_ms,
-                    ),
-                    virtual_time_ms=target_virtual_time_ms,
+                historical_book_binding = await self._prepare_market_track_book(
+                    binding, exchange, market_type, symbol, target_virtual_time_ms,
                 )
             track = await self.store.reserve_market_track(
                 run_id=command.run_id,
@@ -3371,6 +3407,7 @@ class TrainingRunService:
                             track=track,
                             requested_tier=tier,
                             target_virtual_time_ms=target_virtual_time_ms,
+                            historical_book_binding=historical_book_binding,
                         )
                     else:
                         await self._activate_existing_track(
@@ -3460,6 +3497,7 @@ class TrainingRunService:
         if command.type is ReplayV2CommandType.SET_SUBSCRIPTION_TIER:
             recovered = False
             tier_book_binding = None
+            account_catch_up = None
             try:
                 tier = SubscriptionTier(str(payload["subscription_tier"]))
             except ValueError as exc:
@@ -3485,25 +3523,17 @@ class TrainingRunService:
                         != SubscriptionTier.FULL.value
                     ):
                         target_virtual_time_ms = self._cursor_time(selected_snapshot)
-                        tier_book_binding = await self.historical_books.prepare_binding(
-                            exchange=str(track["exchange"]),
-                            market_type=str(track["market_type"]),
-                            symbol=str(track["symbol"]),
-                            range_start_ms=service_validation_ops._stored_counter(
-                                binding["actual_replay_start_ms"],
-                                field_name="actual_replay_start_ms",
-                            ),
-                            range_end_ms=service_validation_ops._stored_counter(
-                                binding["actual_replay_end_ms"],
-                                field_name="actual_replay_end_ms",
-                            ),
-                            actual_time_ms=self._actual_event_time_ms(
-                                binding,
-                                target_virtual_time_ms,
-                            ),
-                            virtual_time_ms=target_virtual_time_ms,
+                        book_archive_id = None
+                        if binding.get("position_mode") == "HEDGE":
+                            book_archive_id = await self.hedge_inputs.pinned_track_l2_archive_id(
+                                command.run_id, track_id
+                            )
+                        tier_book_binding = await self._prepare_market_track_book(
+                            binding, str(track["exchange"]), str(track["market_type"]),
+                            str(track["symbol"]), target_virtual_time_ms,
+                            archive_id=book_archive_id,
                         )
-                    await self._activate_existing_track(
+                    account_catch_up = await self._activate_existing_track(
                         command=command,
                         track=track,
                         target_virtual_time_ms=self._cursor_time(selected_snapshot),
@@ -3532,6 +3562,7 @@ class TrainingRunService:
                 track_id=track_id,
                 subscription_tier=tier.value,
                 historical_book_binding=tier_book_binding,
+                account_catch_up=account_catch_up,
             )
             if tier is not SubscriptionTier.FULL and track["adapter_session_id"]:
                 await self.replay_service.release_session_to_hub(
@@ -3565,6 +3596,7 @@ class TrainingRunService:
                 "expected_viewer_revision must be a non-negative integer",
                 status_code=422,
             )
+        account_catch_up = None
         if track["adapter_session_id"] is None:
             track = await self._prepare_market_track(
                 command=command,
@@ -3574,7 +3606,7 @@ class TrainingRunService:
                 target_virtual_time_ms=self._cursor_time(selected_snapshot),
             )
         else:
-            await self._activate_existing_track(
+            account_catch_up = await self._activate_existing_track(
                 command=command,
                 track=track,
                 target_virtual_time_ms=self._cursor_time(selected_snapshot),
@@ -3583,6 +3615,7 @@ class TrainingRunService:
             run_id=command.run_id,
             track_id=track_id,
             subscription_tier="FULL",
+            account_catch_up=account_catch_up,
         )
         await self._pause_ready_full_tracks(command.run_id, command.client_instance_id)
         viewer = await self.store.select_market_track(
@@ -3609,6 +3642,36 @@ class TrainingRunService:
             },
         )
 
+    async def _prepare_market_track_book(
+        self,
+        binding: Mapping[str, object],
+        exchange: str,
+        market_type: str,
+        symbol: str,
+        virtual_time_ms: int,
+        *,
+        archive_id: str | None = None,
+    ) -> PreparedHistoricalBookBinding:
+        range_end_ms = service_validation_ops._stored_counter(
+            binding["actual_replay_end_ms"], field_name="actual_replay_end_ms",
+        )
+        if binding["source_kind"] == "AGG_TRADE":
+            range_end_ms += fixed_interval_ms(
+                str(binding["base_interval"]), field_name="base_interval",
+            ) - 1
+        return await self.historical_books.prepare_binding(
+            exchange=exchange,
+            market_type=market_type,
+            symbol=symbol,
+            range_start_ms=service_validation_ops._stored_counter(
+                binding["actual_replay_start_ms"], field_name="actual_replay_start_ms",
+            ),
+            range_end_ms=range_end_ms,
+            actual_time_ms=self._actual_event_time_ms(binding, virtual_time_ms),
+            virtual_time_ms=virtual_time_ms,
+            archive_id=archive_id,
+        )
+
     async def _prepare_market_track(
         self,
         *,
@@ -3617,6 +3680,7 @@ class TrainingRunService:
         track: Mapping[str, object],
         requested_tier: SubscriptionTier,
         target_virtual_time_ms: int,
+        historical_book_binding: PreparedHistoricalBookBinding | None = None,
     ) -> dict[str, object]:
         config_payload = binding.get("adapter_config")
         if not isinstance(config_payload, Mapping):
@@ -3638,7 +3702,6 @@ class TrainingRunService:
             ),
             display_interval=base_config.base_interval,
         )
-        historical_book_binding = None
         account_history_binding = None
         hedge_track_public_binding = None
         if str(
@@ -3657,6 +3720,7 @@ class TrainingRunService:
                 symbol=str(track["symbol"]),
                 settlement_asset=str(track["settlement_asset"]),
                 source_kind=str(track["source_kind"]),
+                base_interval=config.base_interval,
                 bound_range_start_ms=service_validation_ops._stored_counter(
                     binding["actual_replay_start_ms"],
                     field_name="actual_replay_start_ms",
@@ -3673,27 +3737,13 @@ class TrainingRunService:
                 ),
             )
         if (
-            str(binding.get("book_mode")) == BookMode.BOOK_ASSISTED_REQUIRED.value
+            historical_book_binding is None
+            and str(binding.get("book_mode")) == BookMode.BOOK_ASSISTED_REQUIRED.value
             and requested_tier is SubscriptionTier.FULL
         ):
-            actual_time_ms = self._actual_event_time_ms(
-                binding,
-                target_virtual_time_ms,
-            )
-            historical_book_binding = await self.historical_books.prepare_binding(
-                exchange=str(track["exchange"]),
-                market_type=str(track["market_type"]),
-                symbol=str(track["symbol"]),
-                range_start_ms=service_validation_ops._stored_counter(
-                    binding["actual_replay_start_ms"],
-                    field_name="actual_replay_start_ms",
-                ),
-                range_end_ms=service_validation_ops._stored_counter(
-                    binding["actual_replay_end_ms"],
-                    field_name="actual_replay_end_ms",
-                ),
-                actual_time_ms=actual_time_ms,
-                virtual_time_ms=target_virtual_time_ms,
+            historical_book_binding = await self._prepare_market_track_book(
+                binding, str(track["exchange"]), str(track["market_type"]),
+                str(track["symbol"]), target_virtual_time_ms,
             )
         if (
             str(binding.get("position_mode")) == "HEDGE"
@@ -4408,7 +4458,7 @@ class TrainingRunService:
         command: ReplayV2Command,
         track: Mapping[str, object],
         target_virtual_time_ms: int,
-    ) -> None:
+    ) -> AccountHistoryProjection | None:
         return await self._ordered_playback._activate_existing_track(command=command, track=track, target_virtual_time_ms=target_virtual_time_ms)
 
     async def _execute_multi_track_control(
@@ -4556,7 +4606,7 @@ class TrainingRunService:
             fingerprint = await self.replay_service.store.run_extension_read(
                 lambda connection:account_marks_ops.hedge_risk_fingerprint(connection,run_id=run_id))
             if self.store._hedge_risk_fingerprints.get(run_id) != fingerprint:
-                audit = await self.audit_account(run_id)
+                audit = await self._audit_account_serialized(run_id)
                 if audit['status'] != 'PASS':
                     raise TrainingRunError('TRAINING_ACCOUNT_AUDIT_FAILED',
                         'account validation failed during interval preparation',status_code=409)
@@ -5096,6 +5146,25 @@ class TrainingRunService:
                 "amount": normalized_amount,
                 "reason": normalized_reason,
             }
+            if (
+                command.type is ReplayV2CommandType.WITHDRAW
+                and snapshot["components"]["model_version"] in MONEY_RULES_MODEL_VERSIONS
+            ):
+                # Retries and recovery use the limit pinned on the first attempt.
+                stored = await self.replay_service.store.get_command(session_id, command.command_id)
+                if stored is None:
+                    shared_limit = await self.store.withdrawal_limit(command.run_id)
+                    local_account = snapshot["components"]["account"]
+                    v1_payload["withdrawal_limit"] = decimal_to_string(
+                        min(
+                            shared_limit,
+                            Decimal(local_account["cash_balance"]),
+                            Decimal(local_account["available_equity"]),
+                        ),
+                        field_name="withdrawal_limit",
+                    )
+                elif "withdrawal_limit" in stored.command["payload"]:
+                    v1_payload["withdrawal_limit"] = stored.command["payload"]["withdrawal_limit"]
         v1_command = ReplayCommand(
             protocol=REPLAY_PROTOCOL,
             command_id=command.command_id,

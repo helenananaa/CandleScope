@@ -968,8 +968,12 @@ class TrainingDisplayService:
                  or is_requested_horizon_dataset(persisted) or is_progressive_dataset(persisted))):
             context_repository, _ = _progressive_repository(
                 persisted, repository, lambda: self.replay_service.progressive_history)
-            return await context.complete_projection(page=page, binding=binding,
-                persisted=persisted, repository=context_repository)
+            page = await context.complete_projection(page=page, binding=binding,
+                persisted=persisted, repository=context_repository, limit=limit)
+        # A session bucket may have all its traded bars before its display slot ends.
+        for bar in page["bars"]:
+            if bar["is_closed"] and bar["close_time_ms"] > revealed_boundary_ms:
+                bar["is_closed"] = False
         return page
 
     async def _set_display_interval(

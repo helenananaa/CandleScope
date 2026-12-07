@@ -215,6 +215,47 @@ def test_same_bar_add_does_not_suppress_existing_position_take_profit() -> None:
     assert not result.warnings
 
 
+@pytest.mark.parametrize("legacy", (False, True), ids=("new-run", "old-checkpoint"))
+def test_plain_bar_limit_close_does_not_leave_protection_for_next_position(
+    legacy: bool,
+) -> None:
+    from app.replay.broker.execution import BROKER_STATE_HASH_SCHEMA_VERSION
+    from app.replay.canonical import canonical_sha256
+
+    broker = make_broker(execution_mode=TOUCH_OR_TAPE_EXECUTION_MODE)
+    if legacy:
+        checkpoint = broker.snapshot()
+        checkpoint["model_version"] = "BAR_TOUCH_OR_TAPE_V3"
+        del checkpoint["state_hash"]
+        checkpoint["state_hash"] = canonical_sha256(
+            {"schema_version": BROKER_STATE_HASH_SCHEMA_VERSION, "state": checkpoint}
+        )
+        broker.restore(checkpoint)
+
+    broker.place_order(request(client_order_id="entry"), command_id="entry")
+    broker.apply_bar(bar(0, 100))
+    stop, = broker.set_position_protection(
+        quantity="1", stop_loss_price="90", take_profit_price=None, command_id="protect",
+    )
+    broker.place_order(
+        request(client_order_id="exit", side="SELL", order_type="LIMIT", limit_price="110"),
+        command_id="exit",
+    )
+
+    restored = make_broker(execution_mode=TOUCH_OR_TAPE_EXECUTION_MODE)
+    restored.restore(broker.snapshot())
+    for candidate in (broker, restored):
+        candidate.apply_bar(bar(1, 110))
+        assert candidate.position.quantity == "0"
+        assert candidate.order(stop.order_id).status is (
+            OrderStatus.OPEN if legacy else OrderStatus.CANCELED
+        )
+        candidate.place_order(request(client_order_id="new-entry"), command_id="new-entry")
+        candidate.apply_bar(bar(2, 85))
+        assert candidate.position.quantity == ("0" if legacy else "1")
+    assert restored.state_hash == broker.state_hash
+
+
 def test_failed_source_event_rolls_back_broker_builder_and_ledger() -> None:
     broker = make_broker()
     broker.place_order(request(client_order_id="market"), command_id="cmd-market")

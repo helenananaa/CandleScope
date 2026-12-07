@@ -922,6 +922,45 @@ async def test_trade_flow_reads_only_revealed_prefix_with_bounded_resync_pages(
         await service.shutdown(step_timeout=1.0)
 
 
+async def test_trade_flow_archive_error_releases_lease_and_keeps_actor_alive(
+    tmp_path: Path,
+) -> None:
+    archive_root = tmp_path / "flow-archive"
+    service = await _trade_service(
+        tmp_path / "flow.db", archive_root=archive_root, symbols=("BTCUSDT",),
+    )
+    try:
+        run_id, session_id = await _create_trade_run(service, acquire_id="flow-acquire")
+        current = await service.get_session(session_id)
+        advanced = await service.training.command(
+            run_id, _command(run_id, "reveal-three-trades", ReplayV2CommandType.STEP_EVENT, current, {"count": 3}),
+        )
+        handle = service._sessions[session_id]
+        parquet = min(archive_root.rglob("*.parquet"))
+        offline = parquet.rename(parquet.with_suffix(".offline"))
+        try:
+            with pytest.raises(TrainingRunError) as degraded:
+                await asyncio.wait_for(service.training.trade_flow_page(
+                    run_id, track_id="track-1", after_sequence=0, limit=2,
+                ), timeout=2)
+            assert degraded.value.code == "REPLAY_TRADE_FLOW_DEGRADED"
+            assert degraded.value.status_code == 409
+            assert degraded.value.details["clear_projection"] is True
+            assert degraded.value.details["reason"] == "ARCHIVE_DEGRADED"
+            assert handle.in_flight == 0
+        finally:
+            offline.rename(parquet)
+
+        recovered_page = await service.training.trade_flow_page(
+            run_id, track_id="track-1", after_sequence=0, limit=2,
+        )
+        assert [trade["source_sequence"] for trade in recovered_page["tape"]] == [1, 2]
+        assert service._sessions[session_id] is handle
+        assert (await service.get_session(session_id))["snapshot"]["state_hash"] == advanced["state_hash"]
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
 def test_trade_flow_gap_requires_clear_and_resync() -> None:
     page = {
         "data_epoch": "sha256:" + "3" * 64,

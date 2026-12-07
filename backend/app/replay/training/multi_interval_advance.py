@@ -163,6 +163,7 @@ async def try_advance(
     target,
     runtime_snapshot,
     cancel_event=None,
+    wait_for_pause_lookup=None,
     command_target=None,
     completion=None,
 ):
@@ -231,6 +232,9 @@ async def try_advance(
                 actual_target, lane.times[lane.barrier_indices[barrier_at]] - 1
             )
         if lane.source_kind == "PUBLIC":
+            # The shared writer cannot advance pinned inputs for dormant tracks.
+            if lane.track_id not in full_ids:
+                return None
             lanes[lane.track_id] = (lane, a)
     for archive in context["archives"].values():
         actual_target = min(actual_target, archive["bound_range_end_ms"])
@@ -465,6 +469,8 @@ async def try_advance(
         return None
     group = groups[-1]
     plans = groups[0]["tracks"]
+    if wait_for_pause_lookup is not None:
+        await wait_for_pause_lookup()
     if cancel_event is not None and cancel_event.is_set():
         return (), start_time
     registry = getattr(store, "_multi_interval_plans", None)

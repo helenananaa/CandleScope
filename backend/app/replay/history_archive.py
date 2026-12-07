@@ -1382,6 +1382,27 @@ class ReplayHistoryArchiveWriter:
         alignment_policy: str | None = None,
         calendar_id: str | None = None,
     ) -> ReplayHistoryCatalogManifest:
+        manifest = self._stage_catalog(
+            identity, interval, new_objects, merge_current=merge_current,
+            listing_boundary_source=listing_boundary_source,
+            source_bucket_anchor_ms=source_bucket_anchor_ms,
+            alignment_policy=alignment_policy, calendar_id=calendar_id,
+        )
+        self._publish_current(manifest)
+        return manifest
+
+    def _stage_catalog(
+        self,
+        identity: ReplaySeriesIdentity,
+        interval: str,
+        new_objects: Sequence[ReplayHistoryObject],
+        *,
+        merge_current: bool = True,
+        listing_boundary_source: str = "first_checksum_verified_archive_bar",
+        source_bucket_anchor_ms: int | None = None,
+        alignment_policy: str | None = None,
+        calendar_id: str | None = None,
+    ) -> ReplayHistoryCatalogManifest:
         interval_ms = parse_interval_ms(interval)
         if interval_ms is None or interval_ms <= 0:
             raise ReplayHistoryArchiveError(
@@ -1532,15 +1553,40 @@ class ReplayHistoryArchiveWriter:
             manifest = persisted
         else:
             _atomic_write_json(manifest_path, manifest.to_dict())
+        return manifest
+
+    def _publish_current(self, manifest: ReplayHistoryCatalogManifest) -> None:
+        catalog_dir = _catalog_directory(self.root, manifest.identity, manifest.interval)
         _atomic_write_json(
             catalog_dir / "current.json",
             {
                 "schema_version": REPLAY_HISTORY_POINTER_SCHEMA_VERSION,
                 "catalog_epoch": manifest.catalog_epoch,
-                "manifest": manifest_path.name,
+                "manifest": f"{_digest_token(manifest.catalog_epoch)}.json",
             },
         )
-        return manifest
+
+    def import_series_batches(
+        self,
+        interval: str,
+        batches: Sequence[tuple[ReplaySeriesIdentity, ReplayHistoryImportBatch]],
+        *,
+        listing_boundary_source: str,
+    ) -> list[ReplayHistoryCatalogManifest]:
+        with _archive_mutation_lock(self.root / ".mutation.lock"):
+            # Validate and stage each series before changing any current pointer.
+            manifests = [
+                self._stage_catalog(
+                    identity, interval, [self.write_object(identity, interval, batch)],
+                    listing_boundary_source=listing_boundary_source,
+                    source_bucket_anchor_ms=batch.source_bucket_anchor_ms,
+                    alignment_policy=batch.alignment_policy,
+                )
+                for identity, batch in batches
+            ]
+            for manifest in manifests:
+                self._publish_current(manifest)
+            return manifests
 
     def publish_catalog_if_current(
         self,
@@ -2479,7 +2525,11 @@ class ReplayHistoryRepository:
                 }
             )
         query = {
-            "schema_version": "replay-history-source-bucket-query.v2",
+            "schema_version": (
+                "replay-history-source-bucket-query.v3"
+                if mapper.monthly_count is not None and manifest.calendar_id != REPLAY_HISTORY_CALENDAR_ID
+                else "replay-history-source-bucket-query.v2"
+            ),
             "source_revision": manifest.catalog_epoch,
             "identity": manifest.identity.to_dict(),
             "base_interval": manifest.interval,
@@ -3128,9 +3178,7 @@ class ReplayHistoryRepository:
             - actual_replay_start_ms
             - 1
         )
-        calendar = (
-            _manifest_session_calendar(manifest) if mapper.monthly_count is None else None
-        )
+        calendar = _manifest_session_calendar(manifest)
         bars: list[dict[str, object]] = []
         for actual_bucket, value in sorted(buckets.items()):
             actual_bucket_end = mapper.actual_bucket_end(actual_bucket)
@@ -3174,8 +3222,19 @@ class ReplayHistoryRepository:
                 include_partial
                 and not complete
                 and component_count < expected_components
-                and (last_actual + base_ms == actual_end_ms
-                     or (clipped and actual_bucket_end <= actual_end_ms and last_actual == last_expected))
+                and (
+                    (
+                        actual_end_ms < actual_bucket_end
+                        and (
+                            last_actual + base_ms == actual_end_ms
+                            if calendar is None
+                            else last_actual == calendar.last_expected_open(
+                                actual_bucket, actual_end_ms - 1, manifest.interval
+                            )
+                        )
+                    )
+                    or (clipped and actual_bucket_end <= actual_end_ms and last_actual == last_expected)
+                )
             )
             if (
                 not contiguous
@@ -3185,6 +3244,11 @@ class ReplayHistoryRepository:
                 continue
             public_bucket = mapper.public_from_actual(actual_bucket)
             public_bucket_end = mapper.public_bucket_end(public_bucket)
+            # The monthly source deadline decides finality, not the chart slot.
+            closed = complete and (
+                not include_partial or calendar is None or mapper.monthly_count is None
+                or actual_bucket_end <= actual_end_ms
+            )
             public_last_base = min(
                 public_bucket_end - base_ms,
                 public_bucket + last_actual - actual_bucket,
@@ -3227,7 +3291,7 @@ class ReplayHistoryRepository:
                     "last_base_open_ms": public_last_base,
                     "component_count": component_count,
                     "expected_components": expected_components,
-                    "is_closed": complete,
+                    "is_closed": closed,
                     "synthetic": False,
                 }
             )

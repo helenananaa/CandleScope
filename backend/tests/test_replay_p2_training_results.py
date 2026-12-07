@@ -164,6 +164,39 @@ async def test_single_market_training_results_use_configured_fees(tmp_path, chan
         await service.shutdown(step_timeout=1.0)
 
 
+async def test_training_results_drawdown_excludes_deposits_and_withdrawals(tmp_path):
+    service = await _service(tmp_path / "capital-drawdown.db")
+    try:
+        request = replace(
+            await _request(service),
+            integrity_mode="PRACTICE",
+            allowed_mutations=("deposit", "withdraw"),
+            allow_rule_changes=True,
+        )
+        created = await service.training.create_run(request)
+        run = created["run"]["run_id"]
+        session = created["run"]["adapter_session_id"]
+        mode = ReplayV2CommandType
+        await _acquire(service, run_id=run, selected_session_id=session, command_id="acquire")
+
+        async def send(cid, kind, payload):
+            return await _send(service, run_id=run, session_id=session, command_id=cid,
+                               command_type=kind, payload=payload)
+
+        await send("open", mode.EXECUTE_POSITION_INTENT,
+                   {"intent": "OPEN", "side": "SELL", "quantity": "1", "leverage": "3"})
+        await send("step", mode.STEP_BASE, {"count": 1})
+        before = (await service.training.training_results(run, limit=100))["summary"]
+        assert Decimal(before["max_drawdown"]) > 0
+
+        for kind in (mode.WITHDRAW, mode.DEPOSIT):
+            await send(kind.value, kind, {"amount": "1000", "reason": "practice capital"})
+            after = (await service.training.training_results(run, limit=100))["summary"]
+            assert after["max_drawdown"] == before["max_drawdown"]
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
 async def test_hedge_legs_are_projected_as_two_independent_trade_results(
     tmp_path: Path,
 ) -> None:

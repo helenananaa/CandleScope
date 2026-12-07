@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { normalizeChartAccountOverlay, type ChartAccountOverlaySettings } from "../chart-workspace/chartAccountOverlaySettings.js";
 import type { MarketSeries } from "../market-data/marketDataTypes.js";
-import { tradingAccountDataPool, type TradingAccountDataState } from "../trading-accounts/tradingAccountDataPool.js";
+import { emptyTradingAccountData, tradingAccountDataPool } from "../trading-accounts/tradingAccountDataPool.js";
 import { tradingAccountsStore } from "../trading-accounts/tradingAccountsStore.js";
 import type { StudyJournalData, StudyJournalView } from "./historyStudyJournal.js";
 import type { HistoryStudyDataManager } from "./historyStudyDataManager.js";
 import { tradingErrorMessage } from "../trading-accounts/tradingErrors.js";
 
-const empty: TradingAccountDataState = { accountId: "", summary: null, trades: [], entries: [], loading: false, error: null };
+const empty = emptyTradingAccountData("");
 const noSubscribe = () => () => {};
 const emptySnapshot = () => empty;
 
@@ -37,9 +37,9 @@ export function useHistoryStudyJournal(manager: HistoryStudyDataManager, setting
       if (!controller.signal.aborted) setLoaded({ key, data: result, error: null });
     }).catch(error => { if (!controller.signal.aborted) setLoaded({ key, data: null, error: tradingErrorMessage(error) }); });
     return () => controller.abort();
-    // The existing account observer's read cycle also invalidates text changes
-    // while paused. It remains the sole owner of that account's polling.
-  }, [accountId, cursorMs, data.entries, key, manager, noteFilter, noteSource, refresh, series]);
+    // The account stream's journal revision invalidates text changes while
+    // paused. The stream remains the sole owner of that account's updates.
+  }, [accountId, cursorMs, data.journalRevision, key, manager, noteFilter, noteSource, refresh, series]);
   const current = loaded?.key === key ? loaded : null;
   return useMemo(() => ({ enabled: settings.notes, accountId, accountName, cursorMs,
     loading: !!accountId && !current, error: current?.error ?? null,

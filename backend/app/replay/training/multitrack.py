@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from functools import lru_cache
-from collections.abc import Iterable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from typing import AsyncIterator
 
@@ -158,6 +158,8 @@ class TrainingRunActor:
         self._playback_tick = 0
         self._playback_stop = asyncio.Event()
         self._playback_task: asyncio.Task[None] | None = None
+        self._pause_lookups = 0
+        self._pause_lookup_ready = asyncio.Event()
 
     @asynccontextmanager
     async def serialized(self) -> AsyncIterator[None]:
@@ -193,6 +195,7 @@ class TrainingRunActor:
         self._playback_reason = None
         self._playback_stop = asyncio.Event()
         self._playback_task = None
+        self._pause_lookups = 0
         return self._playback_generation, self._playback_stop
 
     def attach_ordered_playback_task(
@@ -211,17 +214,39 @@ class TrainingRunActor:
     ) -> asyncio.Task[None] | None:
         """Signal the loop without awaiting it while the actor lock is held."""
 
-        if self._playback_state == "PLAYING":
-            self._playback_state = "PAUSED"
-            self._playback_reason = reason
-            self._playback_stop.set()
+        self.signal_ordered_stop(reason=reason)
         return self._playback_task
 
-    def signal_ordered_stop(self) -> None:
-        """Trip the pause barrier without changing state before serialization."""
+    def signal_ordered_stop(self, *, reason: str | None = None) -> None:
+        """Trip the pause barrier, leaving state unchanged without a reason."""
 
         if self._playback_state == "PLAYING":
             self._playback_stop.set()
+            self._pause_lookup_ready.set()
+            if reason is not None:
+                self._playback_state = "PAUSED"
+                self._playback_reason = reason
+
+    @contextmanager
+    def hold_playback_for_pause_lookup(self) -> Iterator[int]:
+        generation = self._playback_generation
+        self._pause_lookups += 1
+        self._pause_lookup_ready.clear()
+        try:
+            yield generation
+        finally:
+            if generation == self._playback_generation:
+                self._pause_lookups -= 1
+                if not self._pause_lookups or self._playback_stop.is_set():
+                    self._pause_lookup_ready.set()
+
+    async def wait_for_pause_lookup(self, generation: int) -> None:
+        while (
+            self.playback_is_active(generation)
+            and not self._playback_stop.is_set()
+            and self._pause_lookups
+        ):
+            await self._pause_lookup_ready.wait()
 
     def update_ordered_profile(
         self,

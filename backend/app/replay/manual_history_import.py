@@ -80,20 +80,20 @@ def import_completed_download(repository: Any, replay_service: Any, job_id: str)
                 for index, row in enumerate(rows)
             )):
                 raise ManualReplayImportError("download_coverage_changed")
-            prepared.append((target, start, end, rows, series))
-        writer = ReplayHistoryArchiveWriter(replay_service.settings.replay_history_archive_dir)
-        imported = []
-        for target, start, end, rows, series in prepared:
             identity = ReplaySeriesIdentity(collection.exchange, collection.market_type, target.symbol,
                                             series=series)
-            manifest = writer.import_batches(identity, "1m", [ReplayHistoryImportBatch(
+            prepared.append((identity, ReplayHistoryImportBatch(
                 rows=rows,
                 source_provider="local_manual_history_snapshot",
                 source_object_key=job_id,
                 source_period=f"{start}:{end}",
-            )], listing_boundary_source="local_manual_history_snapshot")
-            imported.append({**identity.to_dict(), "interval": "1m", "rows": len(rows),
-                             "source_revision": manifest.catalog_epoch})
+            )))
+        writer = ReplayHistoryArchiveWriter(replay_service.settings.replay_history_archive_dir)
+        manifests = writer.import_series_batches("1m", prepared, listing_boundary_source="local_manual_history_snapshot")
+        imported = [
+            {**identity.to_dict(), "interval": "1m", "rows": len(batch.rows), "source_revision": manifest.catalog_epoch}
+            for (identity, batch), manifest in zip(prepared, manifests)
+        ]
         return {"status": "ok", "job_id": job_id, "imported": imported, "rows": total_rows}
     finally:
         _IMPORT_LOCK.release()
