@@ -793,12 +793,14 @@ async def test_exact_archive_gc_claim_falls_through_to_next_archive(
         ),
     ],
 )
+@pytest.mark.parametrize("verifier", ["alone", "after-another"])
 async def test_exact_archive_real_corruption_still_quarantines_and_fails(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     entry: str,
     code: str,
     reason: str,
+    verifier: str,
 ) -> None:
     database = tmp_path / "plan-corrupt.db"
     source = tmp_path / "plan-corrupt-source.sqlite3"
@@ -816,8 +818,23 @@ async def test_exact_archive_real_corruption_still_quarantines_and_fails(
             service, source, _exact_request(await _base_request(service))
         )
         archive_id = str(imported["archive_id"])
+        loop = asyncio.get_running_loop()
+
+        def other_verifier_first() -> None:
+            # Another request read the same generation and quarantined it first.
+            if verifier == "after-another":
+                asyncio.run_coroutine_threadsafe(
+                    manager._quarantine(
+                        archive_id,
+                        "OTHER_VERIFIER",
+                        generation=int(imported["generation"]),
+                    ),
+                    loop,
+                ).result(timeout=30)
+
         if entry == "track-verify":
             def verify(path, **kwargs):
+                other_verifier_first()
                 raise ValueError("archive event chain is broken")
 
             monkeypatch.setattr(
@@ -830,8 +847,21 @@ async def test_exact_archive_real_corruption_still_quarantines_and_fails(
                 last = handle.read(1)
                 handle.seek(-1, 2)
                 handle.write(bytes([last[0] ^ 0xFF]))
+            original_owned_file = manager._owned_file
+            checked = False
+
+            def owned_file(row, verify_checksum):
+                nonlocal checked
+                if not checked:
+                    checked = True
+                    other_verifier_first()
+                return original_owned_file(row, verify_checksum)
+
+            monkeypatch.setattr(manager, "_owned_file", owned_file)
 
         assert await _exact_entry(service, entry, exact) == code
+        if verifier == "after-another":
+            reason = "OTHER_VERIFIER"
         rows = await service.store.run_extension_read(
             lambda connection: connection.execute(
                 """

@@ -2656,9 +2656,10 @@ class AccountHistoryArchiveManager:
                 ):
                     return row, path
             except (OSError, TypeError, ValueError, sqlite3.Error) as exc:
-                # GC may claim the row and move its object after the SELECT. Only
-                # a row still READY at the read generation is broken; anything
-                # else is gone for this plan, and its GC token must survive.
+                # GC may claim the row and move its object after the SELECT, which
+                # bumps its generation. Only the generation that was read can be
+                # broken; a row that moved on is gone for this plan, and its GC
+                # token must survive.
                 if await self._quarantine(
                     str(row["archive_id"]),
                     "PLAN_OBJECT_VERIFICATION_FAILED",
@@ -3202,32 +3203,45 @@ class AccountHistoryArchiveManager:
     ) -> bool:
         """Quarantine an archive, or only a READY one at ``generation`` if given.
 
-        Returns whether a row changed. With ``generation``, False means another
-        writer (a GC claim, rehydrate or an earlier quarantine) changed the row
-        after the caller read it, and its state must be left alone.
+        Returns whether the archive is now quarantined. With ``generation``, a
+        row another verification already quarantined at that generation counts
+        (the first reason is kept). False means the row moved on after the
+        caller read it: GC claims and restores, and rehydrate, all bump the
+        generation, so its state must be left alone.
         """
 
         now_ms = self.store._validated_now_ms()
-        generation_filter = (
-            "" if generation is None else "AND generation = ? AND health = 'READY'"
-        )
-        return await self.store.run_extension_write(
-            lambda connection: connection.execute(
-                f"""
+
+        def write(connection: sqlite3.Connection) -> bool:
+            if generation is None:
+                return connection.execute(
+                    """
+                    UPDATE replay_account_history_archive
+                    SET health = 'QUARANTINED', quarantine_reason = ?,
+                        updated_at_ms = ?
+                    WHERE archive_id = ?
+                    """,
+                    (reason[:256], now_ms, archive_id),
+                ).rowcount == 1
+            if connection.execute(
+                """
                 UPDATE replay_account_history_archive
                 SET health = 'QUARANTINED', quarantine_reason = ?,
                     updated_at_ms = ?
-                WHERE archive_id = ? {generation_filter}
+                WHERE archive_id = ? AND generation = ? AND health = 'READY'
                 """,
-                (
-                    reason[:256],
-                    now_ms,
-                    archive_id,
-                    *(() if generation is None else (generation,)),
-                ),
-            ).rowcount
-            == 1
-        )
+                (reason[:256], now_ms, archive_id, generation),
+            ).rowcount == 1:
+                return True
+            return connection.execute(
+                """
+                SELECT 1 FROM replay_account_history_archive
+                WHERE archive_id = ? AND generation = ? AND health = 'QUARANTINED'
+                """,
+                (archive_id, generation),
+            ).fetchone() is not None
+
+        return await self.store.run_extension_write(write)
 
     async def _degrade_run(
         self,
