@@ -3,8 +3,23 @@ import type { SetStateAction } from "react";
 import { parseSymbolKey, symbolKey } from "../../utils/symbolKey";
 import type { WatchlistGroup } from "./watchlistTypes.js";
 import { MARKET_RAIL_MAX_WIDTH } from "../../shared/marketRailLayout.js";
+import {
+  isLegacyKlineSeriesIdentity,
+  resolveKlineSeriesIdentity,
+  type KlineSeriesIdentityInput,
+  type ResolvedKlineSeriesIdentity,
+} from "../market-data/klineSeriesIdentity.js";
+import type { SymbolSelection } from "../symbol-search/useSymbolSearchRuntime.js";
 
 export const WATCHLISTS_KEY = "candlescope-watchlists";
+/**
+ * Series identity of watched symbols (ADR-DATA-002), keyed by symbol key.
+ * Kept beside the lists, not in them: the lists keep their format, an entry
+ * without a record is the exchange's own series, and moving a symbol between
+ * lists keeps its series. Only identities other than the exchange's own are
+ * recorded.
+ */
+export const WATCHLIST_SERIES_IDENTITIES_KEY = "candlescope-watchlist-series-identities";
 export const SIDEBAR_WIDTH_KEY = "candlescope-sidebar-width";
 export const SIDEBAR_COLLAPSED_KEY = "candlescope-sidebar-collapsed";
 export const COLLAPSED_LISTS_KEY = "candlescope-collapsed-lists";
@@ -103,6 +118,78 @@ export function saveWatchlists(lists: WatchlistGroup[]): void {
   localStorage.setItem(WATCHLISTS_KEY, JSON.stringify(lists));
 }
 
+export type WatchlistSeriesIdentities = Readonly<Record<string, ResolvedKlineSeriesIdentity>>;
+
+const EMPTY_SERIES_IDENTITIES: WatchlistSeriesIdentities = Object.freeze({});
+const IDENTITY_FIELDS = [
+  "providerId", "venue", "assetClass", "seriesVariant", "priceAdjustment", "sessionVariant", "volumeSemantics",
+] as const;
+
+/** A stored record; a field it lacks takes its default, a field that is not a string voids it. */
+function storedSeriesIdentity(key: string, value: unknown): ResolvedKlineSeriesIdentity | null {
+  if (!isRecord(value)) return null;
+  const input: KlineSeriesIdentityInput = {};
+  for (const field of IDENTITY_FIELDS) {
+    const item = value[field];
+    if (item === undefined) continue;
+    if (typeof item !== "string") return null;
+    input[field] = item;
+  }
+  const { exchange } = parseSymbolKey(key);
+  return isLegacyKlineSeriesIdentity(exchange, input) ? null : resolveKlineSeriesIdentity(exchange, input);
+}
+
+export function loadWatchlistSeriesIdentities(): WatchlistSeriesIdentities {
+  try {
+    const raw = localStorage.getItem(WATCHLIST_SERIES_IDENTITIES_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    if (!isRecord(parsed)) return EMPTY_SERIES_IDENTITIES;
+    const identities: Record<string, ResolvedKlineSeriesIdentity> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      const identity = storedSeriesIdentity(key, value);
+      if (identity) identities[normalizeWatchlistSymbol(key)] = identity;
+    }
+    return identities;
+  } catch {
+    return EMPTY_SERIES_IDENTITIES;
+  }
+}
+
+export function saveWatchlistSeriesIdentities(identities: WatchlistSeriesIdentities): void {
+  localStorage.setItem(WATCHLIST_SERIES_IDENTITIES_KEY, JSON.stringify(identities));
+}
+
+/**
+ * Record the series a symbol was added with. The exchange's own series needs
+ * no record, so adding it clears one; no identity at all (a bare symbol key)
+ * keeps what is recorded.
+ */
+export function rememberWatchlistSeriesIdentity(
+  identities: WatchlistSeriesIdentities,
+  compositeKey: string,
+  identity: KlineSeriesIdentityInput | null | undefined,
+): WatchlistSeriesIdentities {
+  if (identity === undefined || identity === null) return identities;
+  const key = normalizeWatchlistSymbol(compositeKey);
+  const { exchange } = parseSymbolKey(key);
+  if (isLegacyKlineSeriesIdentity(exchange, identity)) {
+    if (!(key in identities)) return identities;
+    const { [key]: _removed, ...rest } = identities;
+    return rest;
+  }
+  return { ...identities, [key]: resolveKlineSeriesIdentity(exchange, identity) };
+}
+
+/** What a watchlist row opens: its symbol and the series it was saved with. */
+export function watchlistSymbolSelection(
+  compositeKey: string,
+  identities: WatchlistSeriesIdentities | null | undefined,
+): SymbolSelection {
+  const { symbol, marketType, exchange } = parseSymbolKey(compositeKey);
+  const identity = identities?.[normalizeWatchlistSymbol(compositeKey)];
+  return { symbol, marketType, exchange, ...resolveKlineSeriesIdentity(exchange, identity) };
+}
+
 export function loadSidebarWidth(): number {
   try {
     const width = parseInt(localStorage.getItem(SIDEBAR_WIDTH_KEY) || "", 10)
@@ -147,6 +234,7 @@ export function saveCollapsedLists(ids: string[]): void {
 
 export function useWatchlistStore() {
   const [watchlists, setWatchlistsState] = useState(loadWatchlists);
+  const [seriesIdentities, setSeriesIdentitiesState] = useState(loadWatchlistSeriesIdentities);
   const [width, setWidthState] = useState(loadSidebarWidth);
   const [sidebarCollapsed, setSidebarCollapsedState] = useState(loadSidebarCollapsed);
   const [collapsedLists, setCollapsedListsState] = useState(loadCollapsedLists);
@@ -159,7 +247,16 @@ export function useWatchlistStore() {
     });
   }, []);
 
-  const addToWatchlist = useCallback((watchlistId: string, symbol: string) => {
+  const addToWatchlist = useCallback((
+    watchlistId: string,
+    symbol: string,
+    identity?: KlineSeriesIdentityInput | null,
+  ) => {
+    setSeriesIdentitiesState((prev) => {
+      const next = rememberWatchlistSeriesIdentity(prev, symbol, identity);
+      if (next !== prev) saveWatchlistSeriesIdentities(next);
+      return next;
+    });
     setWatchlists((prev) => prev.map((watchlist) => {
       if (watchlist.id === watchlistId && !watchlist.symbols.includes(symbol)) {
         return { ...watchlist, symbols: [...watchlist.symbols, symbol] };
@@ -215,6 +312,7 @@ export function useWatchlistStore() {
 
   return {
     watchlists,
+    seriesIdentities,
     layout,
     actions,
   };

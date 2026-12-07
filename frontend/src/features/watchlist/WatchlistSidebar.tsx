@@ -20,6 +20,8 @@ import type { SubscriptionTier, WatchlistGroup } from "./watchlistTypes.js";
 import {
   createWatchlistId,
   WATCHLIST_COLORS,
+  watchlistSymbolSelection,
+  type WatchlistSeriesIdentities,
 } from "./watchlistStore";
 import { Icon } from "../../components/icons/Icon.js";
 import { Button, IconButton, isContextMenuKey, MenuItemButton, moveMenuFocus, OptionButton, useAnchoredPopup } from "../../components/ui/index.js";
@@ -202,6 +204,8 @@ export interface WatchlistSidebarProps {
   currentExchange?: string;
   onSelectSymbol(selection: SymbolSelection): void;
   watchlists?: WatchlistGroup[];
+  /** The series each symbol was saved with; a symbol without one opens the exchange's own series. */
+  seriesIdentities?: WatchlistSeriesIdentities;
   onWatchlistsChange?: (watchlists: WatchlistGroup[]) => void;
   layout?: WatchlistLayout;
   actions?: Partial<WatchlistActions>;
@@ -220,7 +224,7 @@ export interface WatchlistSidebarProps {
 // ═══════════════════════════════════════════════════════════════
 export default function WatchlistSidebar({
   currentSymbol, currentMarketType, currentExchange = "binance", onSelectSymbol,
-  watchlists = [], onWatchlistsChange,
+  watchlists = [], seriesIdentities, onWatchlistsChange,
   layout,
   actions,
   priceStore, subscriptionTiers, subscriptionResourceSummaries, onTierChange,
@@ -624,7 +628,7 @@ export default function WatchlistSidebar({
           onDragLeave={() => {
             if (dropTarget?.type === "symbol" && dropTarget.listId === wl.id && dropTarget.index === idx) setDropTarget(null);
           }}
-          onClick={() => onSelectSymbol({ symbol: sym, marketType: mt, exchange: ex })}
+          onClick={() => onSelectSymbol(watchlistSymbolSelection(compositeKey, seriesIdentities))}
           onContextMenu={(e) => handleContextMenu(e, compositeKey, wl.id)}
         >
           {/* Drag grip */}

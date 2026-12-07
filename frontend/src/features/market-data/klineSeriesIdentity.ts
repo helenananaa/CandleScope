@@ -102,6 +102,36 @@ export function klineSeriesIdentityField(
   return Object.keys(wire).length ? { identity: wire } : {};
 }
 
+const WIRE_FIELDS = {
+  provider_id: "providerId",
+  venue: "venue",
+  asset_class: "assetClass",
+  series_variant: "seriesVariant",
+  price_adjustment: "priceAdjustment",
+  session_variant: "sessionVariant",
+  volume_semantics: "volumeSemantics",
+} as const satisfies Record<string, keyof KlineSeriesIdentityInput>;
+
+/**
+ * Read a snake-case identity back from a saved reference or a response.
+ * Returns null for anything that is not one (not an object, an unknown
+ * field, a value that is not a string), so a caller can refuse it instead of
+ * opening the exchange's own series.
+ */
+export function klineSeriesIdentityFromWire(
+  exchange: unknown,
+  wire: unknown,
+): ResolvedKlineSeriesIdentity | null {
+  if (!wire || typeof wire !== "object" || Array.isArray(wire)) return null;
+  const input: KlineSeriesIdentityInput = {};
+  for (const [field, value] of Object.entries(wire)) {
+    const key = WIRE_FIELDS[field as keyof typeof WIRE_FIELDS];
+    if (key === undefined || (value !== null && typeof value !== "string")) return null;
+    if (typeof value === "string") input[key] = value;
+  }
+  return resolveKlineSeriesIdentity(exchange, input);
+}
+
 export function klineSeriesIdentityQuery(
   exchange: unknown,
   identity: KlineSeriesIdentityInput | null | undefined,

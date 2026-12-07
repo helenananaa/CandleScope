@@ -719,6 +719,7 @@ def _script_runtime_request(
             ),
         },
         transport=transport,
+        series_identity=identity_kwargs(meta).get("series_identity"),
     )
 
 

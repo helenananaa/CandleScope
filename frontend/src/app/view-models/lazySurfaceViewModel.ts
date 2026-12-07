@@ -3,6 +3,7 @@ import type { AppShellViewModelContext } from "../appShellContracts.js";
 import type { LazyFeatureSurfaceModels } from "../LazyFeatureSurfaces.js";
 import type { IndicatorPanelMarketStudyStatus } from "../../features/indicators/IndicatorPanel.js";
 import { isMarketMetricId } from "../../features/advanced-market-data/marketMetricSelectionTypes.js";
+import { resolveKlineSeriesIdentity } from "../../features/market-data/klineSeriesIdentity.js";
 import {
   isTradeFlowIndicatorId,
   TRADE_FLOW_INDICATOR_DEFINITIONS,
@@ -138,10 +139,12 @@ export function buildLazySurfaceViewModel({
       currentSymbol: symbol,
       currentMarketType: marketType,
       currentExchange: exchange,
+      currentSeriesIdentity: resolveKlineSeriesIdentity(exchange, sessionView),
       currentInterval: interval,
       ...(displayPrice === undefined ? {} : { displayPrice }),
       wsStatus: marketView.wsStatus,
       watchlists: watchlistView.watchlists,
+      watchlistSeriesIdentities: watchlistView.seriesIdentities,
     },
     settingsModal: {
       isOpen: settingsView.isOpen,

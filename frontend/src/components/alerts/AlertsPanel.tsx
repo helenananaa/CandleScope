@@ -31,6 +31,9 @@ import {
   ALERT_COMPARATOR_OPTIONS,
   ALERT_RIGHT_TYPE_OPTIONS,
   alertPriceSourceOptions,
+  alertSeriesIdentityNote,
+  alertTargetLabel,
+  alertTargetSeriesIdentity,
   buildAlertPayloadFromDraft,
   createDefaultAlertDraft,
   createDraftFromRule,
@@ -63,7 +66,13 @@ import {
   takePendingAlertDraft,
   requestBrowserAlertPermission,
 } from "../../features/alerts/alertDeliveryClient.js";
-import { parseSymbolKey } from "../../utils/symbolKey";
+import {
+  isLegacyKlineSeriesIdentity,
+  klineSeriesIdentityKey,
+  resolveKlineSeriesIdentity,
+  type KlineSeriesIdentityInput,
+} from "../../features/market-data/klineSeriesIdentity.js";
+import { watchlistSymbolSelection, type WatchlistSeriesIdentities } from "../../features/watchlist/watchlistStore.js";
 import type {
   Dispatch,
   ReactNode,
@@ -165,21 +174,31 @@ function formatPrice(value: unknown): string {
   return num.toFixed(8);
 }
 
-function formatMarket(exchange: string | undefined, marketType: string | undefined): string {
-  const ex = String(exchange || "binance").toUpperCase();
-  return `${ex} · ${alertMarketLabel(marketType)}`;
+function formatMarket(product: AlertProductInput): string {
+  const ex = String(product.exchange || "binance").toUpperCase();
+  const series = alertSeriesIdentityNote(product.exchange, product);
+  return `${ex} · ${alertMarketLabel(product.marketType)}${series ? ` · ${series}` : ""}`;
 }
 
-function buildProductKey({ symbol, marketType, exchange }: AlertProductInput): string {
-  return `${exchange || "binance"}:${marketType || "spot"}:${symbol || ""}`;
+/** One product per series: the same symbol in another series is another product (ADR-DATA-002). */
+function buildProductKey(product: AlertProductInput): string {
+  const exchange = product.exchange || "binance";
+  const route = `${exchange}:${product.marketType || "spot"}:${product.symbol || ""}`;
+  return isLegacyKlineSeriesIdentity(exchange, product)
+    ? route
+    : `${route}|${klineSeriesIdentityKey(exchange, product)}`;
 }
 
-function buildWatchlistProducts(watchlists: WatchlistGroup[] = [], locale = getLocale()): WatchlistAlertProduct[] {
+function buildWatchlistProducts(
+  watchlists: WatchlistGroup[] = [],
+  seriesIdentities: WatchlistSeriesIdentities | undefined = undefined,
+  locale = getLocale(),
+): WatchlistAlertProduct[] {
   const productMap = new Map<string, WatchlistAlertProduct>();
   for (const list of watchlists) {
     const symbols = Array.isArray(list?.symbols) ? list.symbols : [];
     for (const rawKey of symbols) {
-      const parsed = parseSymbolKey(rawKey);
+      const parsed = watchlistSymbolSelection(rawKey, seriesIdentities);
       if (!parsed.symbol) continue;
       const key = buildProductKey(parsed);
       const existing = productMap.get(key);
@@ -848,11 +867,14 @@ export interface AlertsPanelProps {
   currentSymbol?: string;
   currentMarketType?: string;
   currentExchange?: string;
+  /** The current chart's series; an alert on the current chart watches the same series. */
+  currentSeriesIdentity?: KlineSeriesIdentityInput;
   currentInterval?: string;
   displayPrice?: number | null;
   /** Accepted for callers; the drawer no longer repeats the chart's connection state. */
   wsStatus?: string;
   watchlists?: WatchlistGroup[];
+  watchlistSeriesIdentities?: WatchlistSeriesIdentities;
 }
 
 function errorMessage(error: unknown, fallback: string): string {
@@ -870,9 +892,11 @@ export default function AlertsPanel({
   currentSymbol,
   currentMarketType,
   currentExchange,
+  currentSeriesIdentity,
   currentInterval,
   displayPrice,
   watchlists = [],
+  watchlistSeriesIdentities,
 }: AlertsPanelProps) {
   const locale = useLocale();
   const [tab, setTab] = useState<AlertTab>("add");
@@ -913,11 +937,23 @@ export default function AlertsPanel({
   const symbolLabel = currentSymbol || "--";
   const intervalLabel = currentInterval || "--";
 
-  const watchlistProducts = useMemo(() => buildWatchlistProducts(watchlists, locale), [locale, watchlists]);
+  const watchlistProducts = useMemo(
+    () => buildWatchlistProducts(watchlists, watchlistSeriesIdentities, locale),
+    [locale, watchlistSeriesIdentities, watchlists],
+  );
+  const {
+    providerId, venue, assetClass, seriesVariant, priceAdjustment, sessionVariant, volumeSemantics,
+  } = resolveKlineSeriesIdentity(normalizedExchange, currentSeriesIdentity);
+  // Callers build the identity object on every render; the product list follows its values.
+  const currentIdentity = useMemo(
+    () => ({ providerId, venue, assetClass, seriesVariant, priceAdjustment, sessionVariant, volumeSemantics }),
+    [assetClass, priceAdjustment, providerId, seriesVariant, sessionVariant, venue, volumeSemantics],
+  );
   const currentProductKey = buildProductKey({
     ...(currentSymbol === undefined ? {} : { symbol: currentSymbol }),
     ...(currentMarketType === undefined ? {} : { marketType: currentMarketType }),
     ...(currentExchange === undefined ? {} : { exchange: currentExchange }),
+    ...currentIdentity,
   });
   const alertProducts = useMemo(() => {
     const products = new Map<string, WatchlistAlertProduct>();
@@ -930,6 +966,7 @@ export default function AlertsPanel({
         symbol: currentSymbol.toUpperCase(),
         marketType: currentMarketType || "spot",
         exchange: normalizedExchange,
+        ...currentIdentity,
         key: currentProductKey,
         listNames: Array.from(new Set([t("alert.currentChart", {}, locale), ...(existing?.listNames || [])])),
         color: existing?.color || "#3b82f6",
@@ -940,12 +977,16 @@ export default function AlertsPanel({
     for (const rule of rules) {
       const target = rule.target;
       if (!target?.symbol) continue;
-      const key = buildProductKey(target);
-      if (key === currentProductKey || products.has(key)) continue;
-      products.set(key, {
+      const product = {
         symbol: target.symbol,
         marketType: target.marketType || "spot",
         exchange: target.exchange || "binance",
+        ...alertTargetSeriesIdentity(target),
+      };
+      const key = buildProductKey(product);
+      if (key === currentProductKey || products.has(key)) continue;
+      products.set(key, {
+        ...product,
         key,
         listNames: [t("alert.existingRules", {}, locale)],
         color: "var(--text-muted)",
@@ -956,7 +997,7 @@ export default function AlertsPanel({
       ...(currentChartProduct ? [currentChartProduct] : []),
       ...Array.from(products.values()).sort((a, b) => a.symbol.localeCompare(b.symbol)),
     ];
-  }, [currentMarketType, currentProductKey, currentSymbol, locale, normalizedExchange, rules, watchlistProducts]);
+  }, [currentIdentity, currentMarketType, currentProductKey, currentSymbol, locale, normalizedExchange, rules, watchlistProducts]);
   const selectedProductExists = alertProducts.some((item) => item.key === selectedProductKey);
   const defaultProductKey = currentSymbol ? currentProductKey : (alertProducts[0]?.key || "");
   const effectiveSelectedProductKey = selectedProductExists ? selectedProductKey : defaultProductKey;
@@ -1041,7 +1082,7 @@ export default function AlertsPanel({
       return [
         rule.name,
         rule.description,
-        target.symbol,
+        alertTargetLabel(target),
         target.exchange,
         target.marketType,
         describeAlertRule(rule),
@@ -1137,6 +1178,7 @@ export default function AlertsPanel({
         ...(currentSymbol === undefined ? {} : { fallbackSymbol: currentSymbol }),
         ...(currentMarketType === undefined ? {} : { fallbackMarketType: currentMarketType }),
         fallbackExchange: normalizedExchange,
+        fallbackSeriesIdentity: currentIdentity,
         interval: effectiveInterval,
       });
       const result = await evaluateAlertExpression({
@@ -1151,6 +1193,7 @@ export default function AlertsPanel({
     }
   }, [
     canCreateAlert,
+    currentIdentity,
     currentMarketType,
     currentSymbol,
     draft,
@@ -1171,6 +1214,7 @@ export default function AlertsPanel({
         ...(currentSymbol === undefined ? {} : { fallbackSymbol: currentSymbol }),
         ...(currentMarketType === undefined ? {} : { fallbackMarketType: currentMarketType }),
         fallbackExchange: normalizedExchange,
+        fallbackSeriesIdentity: currentIdentity,
         interval: effectiveInterval,
       });
       if (editingRuleId) {
@@ -1188,6 +1232,7 @@ export default function AlertsPanel({
     }
   }, [
     canCreateAlert,
+    currentIdentity,
     currentMarketType,
     currentSymbol,
     draft,
@@ -1210,6 +1255,7 @@ export default function AlertsPanel({
       symbol: target.symbol,
       marketType: target.marketType,
       exchange: target.exchange,
+      ...alertTargetSeriesIdentity(target),
     });
     if (alertProducts.some((item) => item.key === nextProductKey)) {
       setSelectedProductKey(nextProductKey);
@@ -1354,7 +1400,7 @@ export default function AlertsPanel({
 
   const productNote = selectedProduct
     ? [
-        formatMarket(selectedProduct.exchange, selectedProduct.marketType),
+        formatMarket(selectedProduct),
         selectedProduct.listNames.join(" / "),
         ...(selectedProduct.key === currentProductKey && formattedPrice !== "--" ? [`${t("alert.price")} ${formattedPrice}`] : []),
       ].filter(Boolean).join(" · ")
@@ -1421,7 +1467,7 @@ export default function AlertsPanel({
                         <Select value={effectiveSelectedProductKey} onChange={(event) => setSelectedProductKey(event.target.value)}>
                           {alertProducts.map((item) => (
                             <option key={item.key} value={item.key}>
-                              {item.symbol} · {formatMarket(item.exchange, item.marketType)}
+                              {item.symbol} · {formatMarket(item)}
                             </option>
                           ))}
                         </Select>
@@ -1512,7 +1558,7 @@ export default function AlertsPanel({
                     <RuleListCard
                       key={rule.id}
                       title={rule.name}
-                      symbol={rule.target?.symbol || "--"}
+                      symbol={alertTargetLabel(rule.target || {})}
                       summary={describeAlertRule(rule)}
                       status={`${alertRuntimeRuleStateLabel(runtimeRuleStateById.get(rule.id)?.state, rule.enabled)} · ${t("alert.triggeredTimes", { count: rule.triggerCount || 0 })}`}
                       expiry={rule.maxTriggers ? t("alert.maxN", { count: rule.maxTriggers }) : t("alert.noLimit")}
@@ -1574,7 +1620,7 @@ export default function AlertsPanel({
                       <HistoryItem
                         key={event.id}
                         time={formatAlertTime(event.createdAt)}
-                        symbol={target.symbol || rule?.target?.symbol || "--"}
+                        symbol={alertTargetLabel(target.symbol ? target : rule?.target || {})}
                         title={event.message || t("alert.hitTitle", { name: rule?.name || t("alert.fallbackName") })}
                         value={String(valueText)}
                         channels={describeAlertDispatch(event)}

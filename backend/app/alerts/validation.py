@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from typing import Any
 
 from app.alerts.indicator_requests import (
     INDICATOR_FIELD_PREFIX,
+    is_indicator_field,
     parse_indicator_field,
     rule_outputs,
 )
+from app.data_engine.series_identity import KlineSeriesIdentity, requested_series_identity
 
 
 ALERT_EXPRESSION_MAX_DEPTH = 32
@@ -159,6 +162,42 @@ def referenced_alert_fields(expression: Any) -> set[str]:
 
     visit(expression)
     return fields
+
+
+def alert_target_series_identity(target: Mapping[str, Any]) -> KlineSeriesIdentity | None:
+    """The series an alert target names beyond its route; ``None`` for the exchange's own.
+
+    A target carries the series as an optional snake_case ``identity`` object,
+    like chart-context requests (ADR-DATA-002). A target without one, which is
+    every target saved before identities existed, and a target naming the
+    exchange's own series both resolve to ``None``. An identity that cannot be
+    read is refused, never read as the exchange's own series.
+    """
+
+    exchange = str(target.get("exchange") or "binance").strip().lower() or "binance"
+    try:
+        return requested_series_identity(exchange, target.get("identity"))
+    except ValueError as exc:
+        raise ValueError(f"Alert target identity is invalid: {exc}") from None
+
+
+def validate_alert_target_series(target: Mapping[str, Any], expression: Any) -> None:
+    """Refuse a series the alert cannot watch, instead of watching the exchange's own.
+
+    Indicator conditions run on live numeric subscriptions, which serve only
+    the exchange's own series so far. Price and Pine conditions follow any series.
+    """
+
+    identity = alert_target_series_identity(target)
+    if identity is None:
+        return
+    indicators = sorted(field for field in referenced_alert_fields(expression) if is_indicator_field(field))
+    if indicators:
+        raise ValueError(
+            "Alert indicator conditions are not available for this series yet "
+            f"({identity.provider_id}/{identity.venue}, {identity.volume_semantics} volume): "
+            f"{', '.join(indicators)}. Use price conditions, or alert on the exchange's own series."
+        )
 
 
 def _finite_number(value: Any, path: str) -> float:

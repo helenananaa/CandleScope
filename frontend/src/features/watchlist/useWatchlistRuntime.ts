@@ -13,6 +13,7 @@ export interface UseWatchlistRuntimeOptions {
 export interface WatchlistRuntime {
   view: {
     watchlists: ReturnType<typeof useWatchlistStore>["watchlists"];
+    seriesIdentities: ReturnType<typeof useWatchlistStore>["seriesIdentities"];
     layout: ReturnType<typeof useWatchlistStore>["layout"];
     priceStore: WatchlistSubscriptionRuntime["priceStore"];
     subscriptionTiers: WatchlistSubscriptionRuntime["subscriptionTiers"];
@@ -38,12 +39,14 @@ export function useWatchlistRuntime({
 
   const view = useMemo(() => ({
     watchlists: store.watchlists,
+    seriesIdentities: store.seriesIdentities,
     layout: store.layout,
     priceStore: subscriptions.priceStore,
     subscriptionTiers: subscriptions.subscriptionTiers,
     subscriptionResourceSummaries: subscriptions.subscriptionResourceSummaries,
   }), [
     store.layout,
+    store.seriesIdentities,
     store.watchlists,
     subscriptions.subscriptionResourceSummaries,
     subscriptions.subscriptionTiers,

@@ -15,6 +15,7 @@ from __future__ import annotations
 import math
 
 from app.data_engine.data_manager.models import SeriesKey
+from app.data_engine.series_identity import requested_series_identity
 from app.indicator import registry
 from app.indicator.query_contracts import BuiltinOutput, IndicatorQuery
 
@@ -133,8 +134,11 @@ def rule_outputs(fields) -> tuple[BuiltinOutput, ...]:
 
 
 def request_for(target, fields):
-    return IndicatorQuery(SeriesKey(target['symbol'], target['interval'],
-        exchange=target['exchange'], market_type=target['marketType']),
+    # The target's own series: a live subscription refuses one it cannot serve
+    # rather than reading the exchange's own series instead.
+    identity = requested_series_identity(target['exchange'], target.get('identity'))
+    return IndicatorQuery(SeriesKey.create(target['symbol'], target['interval'],
+        exchange=target['exchange'], market_type=target['marketType'], identity=identity),
         rule_outputs(fields))
 
 

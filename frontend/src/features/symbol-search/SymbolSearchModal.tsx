@@ -216,7 +216,7 @@ export default function SymbolSearchModal(props: SymbolSearchModalProps) {
                       onClick={() => selectSymbol(symbol)}
                       onMouseEnter={() => { setHighlightIndex(realIndex); previewSymbol(symbol); }}
                       onMouseLeave={props.onCancelPreview}
-                      onContextMenu={(event) => openContextMenu(event, symbol.symbol, symbol._key)}
+                      onContextMenu={(event) => openContextMenu(event, symbol)}
                     >
                       <span className="sym-modal-col-fav">
                         <IconButton

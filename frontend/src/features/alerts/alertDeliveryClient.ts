@@ -1,5 +1,6 @@
 import { t } from "../../i18n/index.js";
 import type { AlertNotificationMessage } from "./alertTypes.js";
+import { alertTargetLabel } from "./alertRuleModel.js";
 
 export const ALERT_RULE_STATE_CHANGED_EVENT = "candlescope:alert-rule-state-changed";
 export const ALERT_PANEL_OPEN_REQUEST_EVENT = "candlescope:alert-panel-open-request";
@@ -80,7 +81,7 @@ export async function deliverAlertNotification(
     if (window.Notification.permission !== "granted") {
       return { status: "denied", detail: `permission_${window.Notification.permission}` };
     }
-    const symbol = notification.target.symbol || "CandleScope";
+    const symbol = alertTargetLabel(notification.target, "CandleScope");
     const browserNotification = new window.Notification(t("alert.toastHit", { symbol }), {
       body: notification.message,
       tag: notification.ruleId,
