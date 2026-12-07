@@ -54,4 +54,10 @@ export interface WatchlistFullSeries {
   seriesKey: string;
   identity: KlineSeriesIdentityInput;
   intervals: IntervalString[];
+  /**
+   * The backend keeps a series this client cannot read and follows nothing
+   * for it. It is neither the row's series nor the exchange's own, so nothing
+   * is warmed and only the user's next tier choice replaces it.
+   */
+  unreadable?: true;
 }

@@ -128,3 +128,12 @@ test("the active chart's series is left out of preloading only when it is the sa
   assert.equal(chartOn(""), 1, "a chart on the exchange's own series does not load the contract-count series");
   assert.equal(chartOn(watchlistSeriesKey(GATE_INVERSE, CONTRACTS)), 0);
 });
+
+test("a backend series this client cannot read is warmed for no row", () => {
+  const unreadable = { [GATE_INVERSE]: { seriesKey: "unreadable", identity: {}, intervals: [], unreadable: true as const } };
+  for (const seriesIdentities of [{}, { [GATE_INVERSE]: CONTRACTS }]) {
+    const keep = { ...options(unreadable), seriesIdentities };
+    assert.deepEqual(buildWatchlistFullCacheTargets(keep).map((target) => target.symbolKey), [GATE_SPOT]);
+    assert.deepEqual(buildWatchlistFullSocketTargets(keep).map((target) => target.symbolKey), [GATE_SPOT]);
+  }
+});

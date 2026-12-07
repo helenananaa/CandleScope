@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from app.core.async_cleanup import finish_cleanup
 from app.data_engine.interval_policy import parse_custom_interval
 from app.data_engine.series_identity import KlineSeriesIdentity, requested_series_identity
 from app.exchanges.history_identity import supports_history_identity, supports_realtime_identity
@@ -370,17 +371,22 @@ class SubscriptionService:
         ``series_identity`` is the snake_case series a Full subscription
         follows (ADR-DATA-002); absent, or the exchange's own, keeps the
         exchange's own series. Other tiers follow no candle series.
+        ``storage_intent=False`` means the symbol has left the watchlist, so
+        its retention intents go too.
+
+        A change that has started runs to the end even if its caller is
+        cancelled, so the stored subscription always names the streams it holds.
         """
         key = self.normalize_symbol(symbol)
         async with self._symbol_lock(key):
-            return await self._set_tier(
+            return await finish_cleanup(self._set_tier(
                 key,
                 tier,
                 intervals=intervals,
                 consumer_id=consumer_id,
                 storage_intent=storage_intent,
                 series_identity=series_identity,
-            )
+            ))
 
     async def _set_tier(
         self,
@@ -444,6 +450,8 @@ class SubscriptionService:
         if old_tier == tier and same_series and (intervals is None or old_intervals == next_intervals):
             if storage_intent:
                 self._register_watchlist_storage_intent(key, tier, old_full)
+            else:
+                self._unregister_watchlist_storage_intents(key)
             if tier == SubscriptionTier.FULL:
                 await self._activate_full(
                     key,
@@ -478,6 +486,8 @@ class SubscriptionService:
 
         if storage_intent:
             self._register_watchlist_storage_intent(key, tier, next_full)
+        else:
+            self._unregister_watchlist_storage_intents(key)
 
         warning = None
         if tier == SubscriptionTier.FULL:
@@ -517,7 +527,7 @@ class SubscriptionService:
     async def remove(self, symbol: str) -> None:
         key = self.normalize_symbol(symbol)
         async with self._symbol_lock(key):
-            await self._remove(key)
+            await finish_cleanup(self._remove(key))
 
     async def _remove(self, key: str) -> None:
         old_sub = self._subs.get(key)

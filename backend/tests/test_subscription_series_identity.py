@@ -29,6 +29,19 @@ class _SeriesRecorder(_RecordingSubscriptionDataManager):
     def __init__(self) -> None:
         super().__init__()
         self.series: list[tuple[str, str, object]] = []
+        self.held_intents: set[str] = set()
+
+    def register_storage_intent(self, symbol, interval="*", *, source, **kwargs):
+        self.held_intents.add(source)
+        return super().register_storage_intent(symbol, interval, source=source, **kwargs)
+
+    def unregister_storage_intent(self, symbol, interval="*", *, source, **kwargs):
+        self.held_intents.discard(source)
+        super().unregister_storage_intent(symbol, interval, source=source, **kwargs)
+
+    def unregister_storage_intents_for_source(self, source_prefix):
+        self.held_intents = {source for source in self.held_intents if not source.startswith(source_prefix)}
+        return super().unregister_storage_intents_for_source(source_prefix)
 
     async def ensure_stream(self, symbol, interval, exchange="binance", market_type="spot", **kwargs):
         self.series.append(("ensure", interval, kwargs.pop("series_identity", None)))
@@ -252,6 +265,8 @@ def test_a_downgrade_during_a_series_switch_waits_and_releases_the_new_series(tm
             GATE_INVERSE, SubscriptionTier.FULL, intervals=["5m"], series_identity=GATE_INVERSE_WIRE,
         ))
         await starting.wait()
+        # What POST /subscriptions/sync does for a row that left the watchlist.
+        service.sync_watchlist_storage_intents(set())
         downgrade = asyncio.create_task(service.set_tier(GATE_INVERSE, SubscriptionTier.NONE, storage_intent=False))
         await asyncio.sleep(0)
         proceed.set()
@@ -259,6 +274,42 @@ def test_a_downgrade_during_a_series_switch_waits_and_releases_the_new_series(tm
         await downgrade
 
         assert service.get_tier(GATE_INVERSE) == SubscriptionTier.NONE
+        assert dm.series == [("ensure", "5m", None), ("ensure", "5m", GATE_INVERSE_CONTRACTS),
+                             ("release", "5m", None), ("release", "5m", GATE_INVERSE_CONTRACTS)]
+        # The removed row keeps no retention intent.
+        assert dm.held_intents == set()
+
+    asyncio.run(_run())
+
+
+def test_a_cancelled_series_switch_still_finishes_so_nothing_is_left_held(tmp_path) -> None:
+    async def _run() -> None:
+        service, dm = _service(tmp_path)
+        await service.set_tier(GATE_INVERSE, SubscriptionTier.FULL, intervals=["5m"])
+        releasing = asyncio.Event()
+        proceed = asyncio.Event()
+        release = dm.release_stream
+
+        async def _slow_release(*args, **kwargs):
+            releasing.set()
+            await proceed.wait()
+            await release(*args, **kwargs)
+
+        dm.release_stream = _slow_release
+        switch = asyncio.create_task(service.set_tier(
+            GATE_INVERSE, SubscriptionTier.FULL, intervals=["5m"], series_identity=GATE_INVERSE_WIRE,
+        ))
+        await releasing.wait()
+        switch.cancel()
+        await asyncio.sleep(0)
+        proceed.set()
+        with pytest.raises(asyncio.CancelledError):
+            await switch
+
+        # The stored subscription names the new series, so the next change releases it.
+        assert service.get(GATE_INVERSE).to_dict()["identity"] == GATE_INVERSE_WIRE
+        dm.release_stream = release
+        await service.set_tier(GATE_INVERSE, SubscriptionTier.NONE)
         assert dm.series == [("ensure", "5m", None), ("ensure", "5m", GATE_INVERSE_CONTRACTS),
                              ("release", "5m", None), ("release", "5m", GATE_INVERSE_CONTRACTS)]
 

@@ -18,6 +18,7 @@ import { parseSymbolKey } from "../../utils/symbolKey.js";
 import { resolveWatchlistNativeIntervals } from "./watchlistIntervalCapabilityPolicy.js";
 import {
   buildFullSubscriptionIntervalSignature,
+  getFollowedSeriesResourceSummary,
   getFullSubscriptionResourceSummary,
   getSubscriptionTierRequestOptions,
   shouldResyncFullSubscriptionIntervals,
@@ -264,10 +265,16 @@ export function useWatchlistSubscriptionRuntime({
     const summaries: Record<string, ReturnType<typeof getFullSubscriptionResourceSummary>> = {};
     const symbols = new Set(watchlists.flatMap((watchlist) => watchlist.symbols || []));
     for (const symbol of symbols) {
-      summaries[symbol] = getFullSubscriptionResourceSummary(resolveFullSubscriptionInputs(symbol));
+      const inputs = resolveFullSubscriptionInputs(symbol);
+      const followed = subscriptionSeries[symbol];
+      // Once the backend follows the row's series, count what it follows, not what was asked for.
+      summaries[symbol] = followed && !followed.unreadable
+        && followed.seriesKey === watchlistSeriesKey(symbol, seriesIdentities[symbol])
+        ? getFollowedSeriesResourceSummary(inputs.nativeIntervals, followed.intervals)
+        : getFullSubscriptionResourceSummary(inputs);
     }
     return summaries;
-  }, [resolveFullSubscriptionInputs, watchlists]);
+  }, [resolveFullSubscriptionInputs, seriesIdentities, subscriptionSeries, watchlists]);
 
   const handleTierChange = useCallback((symbol: string, tier: SubscriptionTier) => {
     const prevTier = subscriptionTiersRef.current[symbol] || "none";
@@ -359,6 +366,9 @@ export function useWatchlistSubscriptionRuntime({
     for (const symbol of symbols) {
       const tier = subscriptionTiers[symbol] || "none";
       if (tier !== "full" || tierMutationInFlightRef.current.has(symbol)) continue;
+      // A series the backend keeps but this client cannot read is replaced
+      // only by the user's own tier choice, never by an automatic resync.
+      if (subscriptionSeries[symbol]?.unreadable) continue;
       const fullSubscriptionInputs = resolveFullSubscriptionInputs(symbol);
       if (!canIssueWatchlistFullSubscriptionRequest(fullSubscriptionInputs)) continue;
       const seriesIdentity = seriesIdentities[symbol];
@@ -415,6 +425,7 @@ export function useWatchlistSubscriptionRuntime({
     resolveFullSubscriptionInputs,
     seriesIdentities,
     subscriptionIntervalSignatures,
+    subscriptionSeries,
     subscriptionTiers,
     watchlists,
   ]);

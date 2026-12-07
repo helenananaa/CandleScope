@@ -94,7 +94,11 @@ export function subscriptionSeriesKey(subscription: SubscriptionPayload): string
  * watchlist derives from the exchange catalog.
  */
 export function subscriptionFullSeries(subscription: SubscriptionPayload): WatchlistFullSeries | null {
-  if (subscription.tier !== "full" || subscription.identity === undefined) return null;
+  if (subscription.tier !== "full") return null;
+  if (subscriptionSeriesKey(subscription) === UNREADABLE_SERIES_KEY) {
+    return { seriesKey: UNREADABLE_SERIES_KEY, identity: {}, intervals: [], unreadable: true };
+  }
+  if (subscription.identity === undefined) return null;
   const { exchange } = parseSymbolKey(subscription.symbol);
   const identity = klineSeriesIdentityFromWire(exchange, subscription.identity);
   if (!identity || isLegacyKlineSeriesIdentity(exchange, identity)) return null;
@@ -123,17 +127,30 @@ export function shouldResyncFullSubscriptionIntervals({
   return observedSignature !== desiredSignature && inFlightSignature === undefined;
 }
 
-export function getFullSubscriptionResourceSummary({
-  nativeIntervals = [],
-  customIntervalRecords = [],
-  tradeCandlesAvailable = false,
-}: FullSubscriptionOptions = {}): {
+export interface FullSubscriptionResourceSummary {
   nativeCount: number;
   customCount: number;
   totalIntervals: number;
   shortText: string;
   tooltip: string;
-} {
+}
+
+function intervalCountSummary(nativeCount: number, customCount: number): FullSubscriptionResourceSummary {
+  const totalIntervals = nativeCount + customCount;
+  return {
+    nativeCount,
+    customCount,
+    totalIntervals,
+    shortText: totalIntervals > 0 ? t("watchlist.fullSummary", { n: totalIntervals }) : t("watchlist.tier.price.label"),
+    tooltip: t("watchlist.fullTooltip", { native: nativeCount, custom: customCount }),
+  };
+}
+
+export function getFullSubscriptionResourceSummary({
+  nativeIntervals = [],
+  customIntervalRecords = [],
+  tradeCandlesAvailable = false,
+}: FullSubscriptionOptions = {}): FullSubscriptionResourceSummary {
   const nativeValues = normalizedUniqueValues(nativeIntervals);
   const nativeSet = new Set(nativeValues);
   const customValues = normalizedUniqueValues(customIntervalRecords)
@@ -141,15 +158,21 @@ export function getFullSubscriptionResourceSummary({
       !nativeSet.has(value)
       && canResolveIntervalFromNativeValues(value, nativeValues, tradeCandlesAvailable)
     ));
-  const totalIntervals = nativeValues.length + customValues.length;
+  return intervalCountSummary(nativeValues.length, customValues.length);
+}
 
-  return {
-    nativeCount: nativeValues.length,
-    customCount: customValues.length,
-    totalIntervals,
-    shortText: totalIntervals > 0 ? t("watchlist.fullSummary", { n: totalIntervals }) : t("watchlist.tier.price.label"),
-    tooltip: t("watchlist.fullTooltip", { native: nativeValues.length, custom: customValues.length }),
-  };
+/**
+ * The intervals the backend follows another series at, counted as the
+ * exchange's native ones and the rest; they are fewer than a request names.
+ */
+export function getFollowedSeriesResourceSummary(
+  nativeIntervals: IntervalCandidate[],
+  followedIntervals: IntervalCandidate[],
+): FullSubscriptionResourceSummary {
+  const native = new Set(normalizedUniqueValues(nativeIntervals));
+  const followed = normalizedUniqueValues(followedIntervals);
+  const nativeCount = followed.filter((value) => native.has(value)).length;
+  return intervalCountSummary(nativeCount, followed.length - nativeCount);
 }
 
 export function buildWatchlistConsumerId(symbol: unknown): string {

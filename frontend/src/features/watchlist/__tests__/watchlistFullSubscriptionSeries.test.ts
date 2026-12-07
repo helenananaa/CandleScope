@@ -6,6 +6,7 @@ import { buildSubscriptionTierRequestBody } from "../../../services/subscription
 import { parseSubscription } from "../../../services/apiPayloadParsers.js";
 import {
   buildFullSubscriptionIntervalSignature,
+  getFollowedSeriesResourceSummary,
   getSubscriptionTierRequestOptions,
   shouldResyncFullSubscriptionIntervals,
   subscriptionFullSeries,
@@ -74,8 +75,17 @@ test("a backend series this client cannot read is never taken for a saved one", 
 
   for (const subscription of [unreadable, unknownField]) {
     assert.equal(subscriptionSeriesKey(subscription), "unreadable");
-    assert.equal(subscriptionFullSeries(subscription), null);
+    // Neither the exchange's own series nor any saved one.
+    assert.deepEqual(subscriptionFullSeries(subscription),
+      { seriesKey: "unreadable", identity: {}, intervals: [], unreadable: true });
   }
   assert.throws(() => parseSubscription({ symbol: GATE_INVERSE, tier: "full", identity: "contract_count" }),
     /identity/);
+});
+
+test("a followed series is counted at the intervals the backend follows it at", () => {
+  const summary = getFollowedSeriesResourceSummary(["5m"], ["5m"]);
+  assert.deepEqual([summary.nativeCount, summary.customCount, summary.totalIntervals], [1, 0, 1]);
+  const derived = getFollowedSeriesResourceSummary(["1m", "1h"], ["1h", "2h"]);
+  assert.deepEqual([derived.nativeCount, derived.customCount, derived.totalIntervals], [1, 1, 2]);
 });

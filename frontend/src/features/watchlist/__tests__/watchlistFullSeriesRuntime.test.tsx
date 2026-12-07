@@ -160,3 +160,40 @@ test("a list read that started before Full was confirmed keeps the confirmed ser
   assert.equal(calls.filter((call) => call.method === "PUT").length, 1, "the older list read starts no second request");
   await act(async () => { root.unmount(); });
 });
+
+test("a backend series this client cannot read waits for the user's own tier choice", async () => {
+  const calls = backend([{ symbol: GATE_INVERSE, tier: "full", intervals: ["5m"], identity_unreadable: true }]);
+  const { root, runtimeRef, render } = mount(options);
+  await render();
+  await settle();
+
+  assert.deepEqual(calls.filter((call) => call.method === "PUT"), [], "no automatic replacement");
+  assert.equal(runtimeRef.current!.subscriptionSeries[GATE_INVERSE]?.unreadable, true);
+
+  await act(async () => { runtimeRef.current!.handleTierChange(GATE_INVERSE, "full"); });
+  await settle();
+  const puts = calls.filter((call) => call.method === "PUT");
+  assert.equal(puts.length, 1);
+  assert.deepEqual(puts[0]!.body?.identity, CONTRACTS_WIRE);
+  assert.equal(runtimeRef.current!.subscriptionSeries[GATE_INVERSE]?.identity.volumeSemantics, "contract_count");
+  await act(async () => { root.unmount(); });
+});
+
+test("the Full menu counts the intervals the series is followed at, not the ones asked for", async () => {
+  const custom = { value: "10m", createdAt: 1, lastUsedAt: 1, usageCount: 1, pinned: false, order: 0 };
+  const calls = backend([{ symbol: GATE_INVERSE, tier: "price", intervals: [] }]);
+  const { root, runtimeRef, render } = mount({
+    ...options,
+    subscriptionContext: { exchangeCatalog, exchangeCatalogStatus: "ready", customIntervalRecords: [custom] },
+  });
+  await render();
+  await settle();
+  assert.equal(runtimeRef.current!.subscriptionResourceSummaries[GATE_INVERSE]?.totalIntervals, 2);
+
+  await act(async () => { runtimeRef.current!.handleTierChange(GATE_INVERSE, "full"); });
+  await settle();
+
+  assert.deepEqual(calls.find((call) => call.method === "PUT")?.body?.intervals, ["5m", "10m"]);
+  assert.equal(runtimeRef.current!.subscriptionResourceSummaries[GATE_INVERSE]?.totalIntervals, 1);
+  await act(async () => { root.unmount(); });
+});
