@@ -35,13 +35,15 @@ const version = (interval: string, sequence: number) => ({
  */
 interface BackendHooks {
   missing?: Array<[number, number]>;
+  /** Ranges the source can never serve (outside its retention). */
+  terminal?: Array<[number, number]>;
   /** Runs before each range page is served, with its 1-based call count and bounds. */
   onRange?: (call: number, start: number, end: number) => void;
   /** Runs before each latest read is served, with its 1-based call count. */
   onLatest?: (call: number) => void;
 }
 
-function backend(interval: string, initialLatestClosed: number, { missing = [], onRange, onLatest }: BackendHooks = {}) {
+function backend(interval: string, initialLatestClosed: number, { missing = [], terminal = [], onRange, onLatest }: BackendHooks = {}) {
   const step = STEPS[interval]!;
   const reads: Array<[number, number]> = [];
   const corrections = new Map<number, number>();
@@ -62,6 +64,12 @@ function backend(interval: string, initialLatestClosed: number, { missing = [], 
       const queryStart = Math.max(startSec, effective - (PAGE - 1) * step);
       const truncated = queryStart > startSec;
       const holes = missing.filter(([from, to]) => from <= effective && to >= queryStart);
+      if (terminal.some(([from, to]) => from <= effective && to >= queryStart)) {
+        return { data: [], truncated, next_end_ms: truncated ? (queryStart - step) * 1_000 : null,
+          query_start_ms: queryStart * 1_000, query_end_ms: effective * 1_000, effective_end_ms: effective * 1_000,
+          verified_contiguous: false, missing_ranges: [], complete: false, retryable: false,
+          history_state: "exhausted", terminal_reason: "outside_retention", stream_version: version(interval, sequence++) };
+      }
       return {
         data: holes.length ? [] : span(queryStart, effective, step).map((row) => stored(Number(row.time))),
         truncated, next_end_ms: truncated ? (queryStart - step) * 1_000 : null,
@@ -461,4 +469,31 @@ test("backfill written into the skipped break does not block the sides it lies b
   recovery.capture(feed, series, held.slice(-1), { discoverTail: true });
   await recovery.recover(feed, () => true);
   assert.equal(recovery.required, false);
+});
+
+test("held rows the source can no longer serve stop blocking once the window evicts them", async () => {
+  const held = span(T0, T0 + 1_499, 1);
+  const latestClosed = held.at(-1)!.time + CAP_BARS + 8_000;
+  const reloaded = span(latestClosed - 1_499, latestClosed, 1, 2);
+  const terminal: Array<[number, number]> = [[T0, held.at(-1)!.time]];
+  const { series, store, feed, recovery } = harness("1s", latestClosed, [...held, ...reloaded], { terminal });
+  recovery.capture(feed, series, held);
+  recovery.capture(feed, series, held.slice(-1), { discoverTail: true });
+  await recovery.recover(feed, () => true);
+  assert.equal(recovery.required, true, "a retained held row that cannot be verified keeps recovery open");
+  await recovery.recover(feed, () => true);
+  assert.equal(recovery.required, true);
+  // Healthy ticks then push those rows out of the window.
+  store.replace(store.snapshot().filter((row) => row.time > held.at(-1)!.time));
+  await recovery.recover(feed, () => true);
+  assert.equal(recovery.required, false);
+});
+
+test("a forming-only window keeps the closed bucket recovery read before it", async () => {
+  const latestClosed = T0 + 600;
+  const { series, store, feed, recovery } = harness("1s", latestClosed, [bar(latestClosed + 1, 3, false)]);
+  recovery.capture(feed, series, store.snapshot());
+  await recovery.recover(feed, () => true);
+  assert.equal(recovery.required, false);
+  assert.deepEqual(times(store.snapshot()), [latestClosed, latestClosed + 1]);
 });

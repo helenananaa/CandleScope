@@ -5,6 +5,7 @@ import type { KlineBar, MarketSeries } from "../marketDataTypes.js";
 import { nextIntervalTime, previousIntervalTime } from "../../../utils/intervalTimeline.js";
 import { intervalsSemanticallyEquivalent } from "../../../utils/intervals.js";
 import { parseMarketVersion, sameStream, type MarketStreamVersion } from "../manager/marketHealth.js";
+import { MAX_SERIES_BARS } from "../phase1WindowPolicy.js";
 
 /** One strict readback pages back at most this far from its end. */
 const RECOVERY_MAX_PAGES = 20;
@@ -30,6 +31,8 @@ interface Checkpoint {
   discoverTail: boolean;
   epoch: number;
   retryAt?: number;
+  /** A held read through this row failed with a retry verdict; its eviction lifts that verdict. */
+  heldBlockedThrough?: number;
   proof?: ClosedRangeProof;
   forming?: FormingObservation;
 }
@@ -166,6 +169,12 @@ export class KlineConsumerRecovery {
         if (!feed.isCurrent(checkpoint.series, checkpoint.epoch)) {
           this.pending.delete(key);
           continue;
+        }
+        // Held rows the window has since evicted are no longer an obligation.
+        if (checkpoint.heldBlockedThrough !== undefined
+          && (this.windowFirst(checkpoint.series) ?? -Infinity) > checkpoint.heldBlockedThrough) {
+          checkpoint.retryAt = 0;
+          delete checkpoint.heldBlockedThrough;
         }
         if (!isSubscribed(checkpoint.series.interval) || Date.now() < (checkpoint.retryAt ?? 0)) continue;
         this.changes = [];
@@ -365,6 +374,7 @@ export class KlineConsumerRecovery {
       if (!hasVerifiedRangeCoverage(part) || !times.has(partStart)
         || remaining.some((time) => time >= partStart && required.has(time) && !times.has(time))) {
         retryLater(part);
+        if (checkpoint.retryAt !== undefined && checkpoint.retryAt > Date.now()) checkpoint.heldBlockedThrough = last;
         return null;
       }
       parts.unshift(part);
@@ -465,14 +475,32 @@ export class KlineConsumerRecovery {
   }
 
   /**
-   * Commits verified reads oldest first. Recovery reads back and extends what
-   * the window retains; rows before its first bar were evicted by its budget,
-   * and merging them back would make the store keep the oldest bars instead.
+   * Rows of a read the window can take without moving into history. Recovery
+   * reads back and extends what the window retains. A merge that adds only
+   * rows before its first bar and must then trim keeps the oldest bars and
+   * drops the live edge, so older rows are kept only while nothing is trimmed.
    */
+  private retainable(series: MarketSeries, rows: KlineBar[]): KlineBar[] {
+    const window = this.windowRows(series);
+    const first = Number(window[0]?.time);
+    if (!Number.isFinite(first)) return rows;
+    const held = new Set(window.map((row) => Number(row.time)));
+    let added = 0;
+    let older = 0;
+    for (const row of rows) {
+      const time = Number(row.time);
+      if (!held.has(time)) added += 1;
+      if (time < first) older += 1;
+    }
+    const room = MAX_SERIES_BARS - window.length - (added - older);
+    const dropped = older - Math.max(0, room);
+    return dropped > 0 ? rows.slice(dropped) : rows;
+  }
+
+  /** Commits verified reads oldest first. */
   private commit(feed: SeriesDataFeed, key: string, checkpoint: Checkpoint, parts: readonly FeedResult[]): void {
     for (const part of parts) {
-      const first = this.windowFirst(checkpoint.series);
-      const rows = first === null ? part.data : part.data.filter((row) => Number(row.time) >= first);
+      const rows = this.retainable(checkpoint.series, part.data);
       if (rows.length === 0 && part.data.length > 0) continue;
       feed.applyResult(checkpoint.series, rows === part.data ? part : { ...part, data: rows, rows }, {
         epoch: checkpoint.epoch, source: "consumer-resync", mode: "range", commit: "active",
