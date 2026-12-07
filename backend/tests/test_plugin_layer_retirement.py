@@ -6,11 +6,12 @@ inside a function.
 """
 from __future__ import annotations
 
-import ast
 import importlib.util
 from pathlib import Path
 
 import pytest
+
+from scripts.check_architecture import dependencies
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -35,6 +36,7 @@ LAUNCHERS = (
     ("frontend/scripts", "**/*"),
     ("frontend", "package.json"),
     (".github/workflows", "*.yml"),
+    (".github/workflows", "*.yaml"),
 )
 # Python that runs in the product, the desktop build or CI.
 PYTHON_ROOTS = (
@@ -43,40 +45,32 @@ PYTHON_ROOTS = (
     "backend/tests",
     "packages",
     "frontend/scripts",
+    "frontend/browser/host",
     "examples",
 )
 
 
-def _module_of(path: Path) -> str | None:
-    try:
-        relative = path.relative_to(REPO / "backend")
-    except ValueError:
-        return None
-    parts = list(relative.with_suffix("").parts)
+def _module_of(path: Path) -> str:
+    """The import name of a backend file; elsewhere a path-shaped name that only
+    resolves the file's own relative imports and can never name `app`."""
+    root = next(
+        (base for base in (REPO / "backend", REPO) if path.is_relative_to(base)), path.parent
+    )
+    parts = list(path.relative_to(root).with_suffix("").parts)
     if parts[-1] == "__init__":
         parts = parts[:-1]
     return ".".join(parts)
 
 
 def _imported_names(path: Path) -> set[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    module = _module_of(path)
-    package = (module if path.name == "__init__.py" else (module or "").rpartition(".")[0]) or ""
-    names: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            names.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            if node.level:
-                if not package:
-                    continue
-                base = package.split(".")[: len(package.split(".")) - (node.level - 1)]
-                name = ".".join(base + ([node.module] if node.module else []))
-            else:
-                name = node.module or ""
-            names.add(name)
-            names.update(f"{name}.{alias.name}" for alias in node.names)
-    return names
+    """Static and literal dynamic imports, as the architecture check reads them."""
+    return {
+        dependency.target
+        for dependency in dependencies(
+            path.read_text(encoding="utf-8"), _module_of(path),
+            is_package=path.name == "__init__.py",
+        )
+    }
 
 
 def _python_files():
@@ -161,3 +155,13 @@ def test_guard_sees_lazy_imports(tmp_path: Path) -> None:
     )
     assert _retired("app.plugin_compat_v1.bridge") == "app.plugin_compat_v1"
     assert "app.plugin_compat_v1.bridge" in _imported_names(sample)
+
+
+def test_guard_sees_dynamic_imports(tmp_path: Path) -> None:
+    sample = tmp_path / "sample.py"
+    sample.write_text(
+        "import importlib\n"
+        "def later():\n    return importlib.import_module('app.trusted_extensions.runtime')\n",
+        encoding="utf-8",
+    )
+    assert "app.trusted_extensions.runtime" in _imported_names(sample)
