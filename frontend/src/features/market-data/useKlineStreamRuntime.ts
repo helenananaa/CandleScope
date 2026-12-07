@@ -19,7 +19,7 @@ import { upstreamAvailabilityOf } from "./klineContracts.js";
 import { observeMarketWindowVisibility } from "./marketWindowVisibility.js";
 import type { KlineSeriesIdentityInput } from "./klineSeriesIdentity.js";
 import type { KlineBar } from "./marketDataTypes.js";
-import { KlineConsumerRecovery } from "./feed/klineConsumerRecovery.js";
+import { KlineConsumerRecovery, storedHistoryChangeOf } from "./feed/klineConsumerRecovery.js";
 import type { SeriesDataFeed } from "./feed/seriesDataFeed.js";
 import { planTargetBarRequest } from "./intervalRequestBudget.js";
 import { planInitialViewportCountBack } from "./useChartInitialLoad.js";
@@ -598,7 +598,7 @@ export function useKlineStreamRuntime({
               if (handled && (!msg.symbol || msg.symbol === symbol)
                 && (!msg.exchange || msg.exchange === exchange)
                 && (!msg.market_type || msg.market_type === marketType)) {
-                consumerRecovery.observeAvailability();
+                consumerRecovery.observeAvailability(storedHistoryChangeOf(msg));
                 recoverConsumer();
               }
               return handled;

@@ -1,12 +1,17 @@
 import { hasVerifiedRangeCoverage, recoveryRetryDecision } from "../quality/klineQualityPolicy.js";
 import type { SeriesDataFeed } from "./seriesDataFeed.js";
-import type { FeedResult } from "../klineContracts.js";
+import type { BackfillCompletedMessage, FeedResult } from "../klineContracts.js";
 import type { KlineBar, MarketSeries } from "../marketDataTypes.js";
 import { nextIntervalTime, previousIntervalTime } from "../../../utils/intervalTimeline.js";
+import { intervalsSemanticallyEquivalent } from "../../../utils/intervals.js";
 import { parseMarketVersion, sameStream, type MarketStreamVersion } from "../manager/marketHealth.js";
 
 /** One strict readback pages back at most this far from its end. */
 const RECOVERY_MAX_PAGES = 20;
+/** A live read that stops at the cap again (its end kept closing) is split again at most this often. */
+const MAX_LIVE_SPLITS = 3;
+/** Accepted breaks remembered per series; older ones have left any 10,000-bar window. */
+const MAX_ACCEPTED_BREAKS = 16;
 
 interface FormingObservation { row: KlineBar; version: MarketStreamVersion }
 
@@ -27,6 +32,26 @@ interface Checkpoint {
   retryAt?: number;
   proof?: ClosedRangeProof;
   forming?: FormingObservation;
+}
+
+/** A gap a settled recovery could not reach: rows `from` and `to` are its two verified sides. */
+interface AcceptedBreak { from: number; to: number }
+
+/** Stored history rewritten while a recovery attempt was reading it (`storage_history_changed`). */
+export interface StoredHistoryChange { interval?: string; startMs?: number; endMs?: number }
+
+/** The rewrite a `storage_history_changed` notification announces; other completions add missing rows. */
+export function storedHistoryChangeOf(message: BackfillCompletedMessage): StoredHistoryChange | undefined {
+  const detail = message.detail;
+  if (detail?.reason !== "storage_history_changed") return undefined;
+  const bound = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
+  const startMs = bound(detail.range_start_ms);
+  const endMs = bound(detail.range_end_ms);
+  return {
+    ...(message.interval ? { interval: message.interval } : {}),
+    ...(startMs === undefined ? {} : { startMs }),
+    ...(endMs === undefined ? {} : { endMs }),
+  };
 }
 
 export interface KlineConsumerRecoveryOptions {
@@ -56,12 +81,16 @@ function readStart(interval: string, start: number, end: number, formingEnd: num
 
 /**
  * The oldest bucket a read stopped at the page cap still covered: its last
- * page's query start, even when that page held no rows yet.
+ * page's query start, even when that page held no rows yet. The pages count
+ * back from the newest closed bucket, so a still-forming `end` that closes
+ * before the next read moves its reach one bucket forward.
  */
-function reachedStart(result: FeedResult, start: number, end: number): number | null {
+function reachedStart(result: FeedResult, interval: string, start: number, end: number): number | null {
   const queryStartMs = Number(result.pages?.at(-1)?.query_start_ms);
-  const reach = Number.isSafeInteger(queryStartMs) ? queryStartMs / 1_000 : Number(result.data[0]?.time);
-  return Number.isFinite(reach) && reach > start && reach <= end ? reach : null;
+  let reach: number | null = Number.isSafeInteger(queryStartMs) ? queryStartMs / 1_000 : Number(result.data[0]?.time);
+  const newestEndMs = Number(result.pages?.[0]?.effective_end_ms);
+  if (Number.isSafeInteger(newestEndMs) && newestEndMs / 1_000 < end) reach = nextIntervalTime(interval, reach);
+  return reach !== null && Number.isFinite(reach) && reach > start && reach <= end ? reach : null;
 }
 
 const timesOf = (result: FeedResult) => new Set(result.data.map((row) => Number(row.time)));
@@ -69,6 +98,9 @@ const timesOf = (result: FeedResult) => new Set(result.data.map((row) => Number(
 /** A disconnected consumer cannot prove continuity from a recent-tail reload. */
 export class KlineConsumerRecovery {
   private readonly pending = new Map<string, Checkpoint>();
+  private readonly accepted = new Map<string, { epoch: number; breaks: AcceptedBreak[] }>();
+  /** Rewrites observed during the running attempt; each attempt only checks its own. */
+  private changes: StoredHistoryChange[] = [];
   private running = false;
   private readonly abort = new AbortController();
   private readonly windowRows: (series: MarketSeries) => readonly KlineBar[];
@@ -136,16 +168,21 @@ export class KlineConsumerRecovery {
           continue;
         }
         if (!isSubscribed(checkpoint.series.interval) || Date.now() < (checkpoint.retryAt ?? 0)) continue;
+        this.changes = [];
         try {
           const latest = await this.recoverCheckpoint(feed, key, checkpoint);
+          // Streamed ticks may have moved past a tail that closed while it was read.
+          const newest = Number(this.windowRows(checkpoint.series).at(-1)?.time);
           if (latest && checkpoint.discoverTail && !this.pending.has(key)
-            && feed.isCurrent(checkpoint.series, checkpoint.epoch)) resumed.push({ series: checkpoint.series, latest });
+            && feed.isCurrent(checkpoint.series, checkpoint.epoch)
+            && !(Number(latest.time) < newest)) resumed.push({ series: checkpoint.series, latest });
         } catch {
           // Keep the explicit recovery state. The owner retries with backoff.
         }
       }
     } finally {
       this.running = false;
+      this.changes = [];
     }
     return resumed;
   }
@@ -180,32 +217,37 @@ export class KlineConsumerRecovery {
       end = latestTime;
       if (end > checkpoint.end) formingEnd = latest.data.at(-1)?.is_closed === false ? end : null;
     }
-    let obligations = checkpoint.times;
-    let older: FeedResult[] = [];
-    let rangeStart = readStart(series.interval, start, end, formingEnd);
+    const held = [...new Set([...checkpoint.times, checkpoint.start, checkpoint.end])].filter(Number.isFinite);
+    const candidates = tailStart === null ? held : [...held, tailStart];
+    // A break an earlier recovery accepted stays a gap: prove each side alone.
+    const acceptedTo = this.acceptedBreakWithin(feed, key, checkpoint, start, end);
+    let liveStart = acceptedTo === null ? start : this.splitPoint(series, acceptedTo, end, candidates);
+    let rangeStart = readStart(series.interval, liveStart, end, formingEnd);
     let result = await read(rangeStart, end, "consumer-resync");
-    if (!current() || result.stale) return undefined;
-    if (result.pagination_stop_reason === "cap") {
+    for (let splits = 0; result.pagination_stop_reason === "cap"; splits += 1) {
       // The break lies further back than one strict read reaches; reading it
       // again cannot reach further. Prove the live side from the oldest row
       // the window retains within reach, read back the held rows behind the
       // break separately, and leave the break itself as a gap.
-      const reach = reachedStart(result, rangeStart, end);
+      if (!current() || result.stale || splits >= MAX_LIVE_SPLITS) return undefined;
+      const reach = reachedStart(result, series.interval, rangeStart, end);
       if (reach === null) return undefined;
-      const held = [...new Set([...checkpoint.times, checkpoint.start, checkpoint.end])].filter(Number.isFinite);
-      const liveStart = this.splitPoint(series, reach, end, tailStart === null ? held : [...held, tailStart]);
+      liveStart = this.splitPoint(series, reach, end, candidates);
+      rangeStart = readStart(series.interval, liveStart, end, formingEnd);
+      result = await read(rangeStart, end, "consumer-resync");
+    }
+    if (!current() || result.stale) return undefined;
+    let obligations = checkpoint.times;
+    let older: FeedResult[] = [];
+    if (liveStart > start) {
       // Rows before the window's first bar were evicted by its budget.
       const retainedFrom = this.windowFirst(series);
-      const heldParts = await this.readHeld(series, read, current, retryLater, held
+      const heldParts = await this.readHeld(feed, key, checkpoint, read, current, retryLater, held
         .filter((time) => time < liveStart && (retainedFrom === null || time >= retainedFrom))
         .sort((left, right) => left - right));
       if (!heldParts) return undefined;
       older = heldParts;
       obligations = checkpoint.times.filter((time) => time >= liveStart);
-      start = liveStart;
-      rangeStart = readStart(series.interval, start, end, formingEnd);
-      result = await read(rangeStart, end, "consumer-resync");
-      if (!current() || result.stale) return undefined;
     }
     const times = timesOf(result);
     const parts = [...older, result];
@@ -233,7 +275,8 @@ export class KlineConsumerRecovery {
       && typeof proofResult.effective_end_ms === "number" && Number.isSafeInteger(proofResult.effective_end_ms)
       && proofResult.query_end_ms === proofResult.effective_end_ms
       && times.has(proofResult.effective_end_ms / 1000)
-      && nextIntervalTime(series.interval, proofResult.effective_end_ms / 1000) === end) {
+      && nextIntervalTime(series.interval, proofResult.effective_end_ms / 1000) === end
+      && !this.rewritten(series, parts)) {
       const closedVersion = parseMarketVersion(proofResult.stream_version, series);
       if (closedVersion?.stable === true && closedVersion.observed_at_ms > 0) {
         // The backend omits its forming row while its exchange stream
@@ -266,11 +309,14 @@ export class KlineConsumerRecovery {
     }
     if (current() && parts.every((part) => !part.stale && hasVerifiedRangeCoverage(part))
       && times.has(rangeStart) && times.has(end) && obligations.every((time) => times.has(time))) {
+      // Stored history rewritten while this attempt read it would be
+      // overwritten by the older snapshot; read it again instead.
+      if (this.rewritten(series, parts)) return undefined;
       this.pending.delete(key);
       // A suspended consumer owns one full snapshot obligation. Publishing
       // partial pages would create deferred indicator owners with no
       // independent repair callback, especially across repeated gaps.
-      this.commit(feed, checkpoint, parts);
+      this.commit(feed, key, checkpoint, parts);
       publishForming?.();
       return latest;
     }
@@ -279,27 +325,31 @@ export class KlineConsumerRecovery {
   }
 
   /**
-   * Reads back held rows behind a break, newest first. A read that stops at
-   * the page cap is split again at what it reached, so every held row that
-   * the window retains is verified however many breaks lie between them.
+   * Reads back held rows behind a break, newest first. A read that crosses an
+   * accepted break, or stops at the page cap, is split again there, so every
+   * held row the window retains is verified however many breaks lie between.
    */
   private async readHeld(
-    series: MarketSeries,
+    feed: SeriesDataFeed,
+    key: string,
+    checkpoint: Checkpoint,
     read: (startSec: number, endSec: number, source: string) => Promise<FeedResult>,
     current: () => boolean,
     retryLater: (result: FeedResult) => void,
     held: readonly number[],
   ): Promise<FeedResult[] | null> {
+    const { series } = checkpoint;
     const parts: FeedResult[] = [];
     let remaining = held;
     while (remaining.length) {
       const first = remaining[0]!;
       const last = remaining.at(-1)!;
-      let partStart = first;
-      let part = await read(first, last, "consumer-resync-held");
+      const acceptedTo = this.acceptedBreakWithin(feed, key, checkpoint, first, last);
+      let partStart = acceptedTo === null ? first : this.splitPoint(series, acceptedTo, last, remaining);
+      let part = await read(partStart, last, "consumer-resync-held");
       if (!current() || part.stale) return null;
       if (part.pagination_stop_reason === "cap") {
-        const reach = reachedStart(part, first, last);
+        const reach = reachedStart(part, series.interval, partStart, last);
         if (reach === null) return null;
         partStart = this.splitPoint(series, reach, last, remaining);
         part = await read(partStart, last, "consumer-resync-held");
@@ -317,18 +367,18 @@ export class KlineConsumerRecovery {
     return parts;
   }
 
-  /** The oldest retained row or obligation within reach: where a break's newer side starts. */
-  private splitPoint(series: MarketSeries, reach: number, end: number, obligations: readonly number[]): number {
+  /** The oldest retained row or obligation at or after `from`: where a break's newer side starts. */
+  private splitPoint(series: MarketSeries, from: number, end: number, obligations: readonly number[]): number {
     let point = end;
     for (const row of this.windowRows(series)) {
       const time = Number(row.time);
-      if (time >= reach) {
+      if (time >= from) {
         if (time < point) point = time;
         break;
       }
     }
     for (const time of obligations) {
-      if (time >= reach && time < point) point = time;
+      if (time >= from && time < point) point = time;
     }
     return point;
   }
@@ -338,12 +388,64 @@ export class KlineConsumerRecovery {
     return Number.isFinite(first) ? first : null;
   }
 
+  /** The newer side of the newest accepted break that lies inside [low, high]. */
+  private acceptedBreakWithin(feed: SeriesDataFeed, key: string, checkpoint: Checkpoint, low: number, high: number): number | null {
+    const entry = this.accepted.get(key);
+    if (!entry || !feed.isCurrent(checkpoint.series, entry.epoch)) return null;
+    let to: number | null = null;
+    for (const item of entry.breaks) {
+      if (item.from >= low && item.to <= high && (to === null || item.to > to)) to = item.to;
+    }
+    return to;
+  }
+
+  /** Remembers the gaps between committed reads, so later recoveries do not re-prove them. */
+  private acceptBreaks(key: string, checkpoint: Checkpoint, parts: readonly FeedResult[]): void {
+    const spans = parts.filter((part) => part.data.length > 0)
+      .map((part) => [Number(part.data[0]!.time), Number(part.data.at(-1)!.time)] as const)
+      .sort((left, right) => left[0] - right[0]);
+    const found: AcceptedBreak[] = [];
+    let reached = -Infinity;
+    for (const [first, last] of spans) {
+      if (Number.isFinite(reached) && first > reached && nextIntervalTime(checkpoint.series.interval, reached) !== first) {
+        found.push({ from: reached, to: first });
+      }
+      reached = Math.max(reached, last);
+    }
+    const entry = this.accepted.get(key);
+    const retainedFrom = this.windowFirst(checkpoint.series);
+    const kept = entry?.epoch === checkpoint.epoch ? entry.breaks : [];
+    const breaks = [...kept, ...found.filter((item) => !kept.some((old) => old.from === item.from && old.to === item.to))]
+      .filter((item) => retainedFrom === null || item.to >= retainedFrom)
+      .slice(-MAX_ACCEPTED_BREAKS);
+    if (breaks.length) this.accepted.set(key, { epoch: checkpoint.epoch, breaks });
+    else this.accepted.delete(key);
+  }
+
+  /** Whether stored history under any of these rows was rewritten while the attempt read it. */
+  private rewritten(series: MarketSeries, parts: readonly FeedResult[], changes = this.changes): boolean {
+    if (!changes.length) return false;
+    let firstMs = Infinity;
+    let lastMs = -Infinity;
+    for (const part of parts) {
+      for (const row of part.data) {
+        const timeMs = Number(row.time) * 1_000;
+        if (timeMs < firstMs) firstMs = timeMs;
+        if (timeMs > lastMs) lastMs = timeMs;
+      }
+    }
+    return firstMs <= lastMs && changes.some((change) => (
+      (!change.interval || intervalsSemanticallyEquivalent(change.interval, series.interval))
+      && !(typeof change.endMs === "number" && change.endMs < firstMs)
+      && !(typeof change.startMs === "number" && change.startMs > lastMs)));
+  }
+
   /**
    * Commits verified reads oldest first. Recovery reads back and extends what
    * the window retains; rows before its first bar were evicted by its budget,
    * and merging them back would make the store keep the oldest bars instead.
    */
-  private commit(feed: SeriesDataFeed, checkpoint: Checkpoint, parts: readonly FeedResult[]): void {
+  private commit(feed: SeriesDataFeed, key: string, checkpoint: Checkpoint, parts: readonly FeedResult[]): void {
     for (const part of parts) {
       const first = this.windowFirst(checkpoint.series);
       const rows = first === null ? part.data : part.data.filter((row) => Number(row.time) >= first);
@@ -352,6 +454,7 @@ export class KlineConsumerRecovery {
         epoch: checkpoint.epoch, source: "consumer-resync", mode: "range", commit: "active",
       });
     }
+    this.acceptBreaks(key, checkpoint, parts);
   }
 
   /**
@@ -370,19 +473,27 @@ export class KlineConsumerRecovery {
     const proof = checkpoint.proof;
     if (!proof || !formsProof(proof, checkpoint.forming)) return false;
     this.pending.delete(key);
-    this.commit(feed, checkpoint, proof.parts);
+    this.commit(feed, key, checkpoint, proof.parts);
     return true;
   }
 
-  observeAvailability(): void {
-    // A backfill notification is permission to re-read, never recovery proof.
+  /**
+   * A backfill notification is permission to re-read, never recovery proof.
+   * A rewrite of stored history also retires closed proofs read before it.
+   */
+  observeAvailability(change?: StoredHistoryChange): void {
     for (const checkpoint of this.pending.values()) {
       if (checkpoint.retryAt !== undefined) checkpoint.retryAt = 0;
+      if (change && checkpoint.proof && this.rewritten(checkpoint.series, checkpoint.proof.parts, [change])) {
+        delete checkpoint.proof;
+      }
     }
+    if (change && this.running) this.changes.push(change);
   }
 
   close(): void {
     this.abort.abort();
     this.pending.clear();
+    this.accepted.clear();
   }
 }
