@@ -2951,15 +2951,22 @@ def write_account_audit(
             """,
             (run_id,),
         ).fetchall()
-        full_count = sum(1 for track in tracks if track["subscription_tier"] == "FULL")
-        if len(projections) != full_count:
-            differences.append(
-                {
-                    "field": "exact_projection_count",
-                    "expected": full_count,
-                    "actual": len(projections),
-                }
-            )
+        # WARM tracks, and tracks demoted or removed after binding, keep a
+        # dormant pinned projection. Every FULL track needs one, and each pinned
+        # projection is checked below whatever its tier.
+        projected_track_ids = {str(projection["track_id"]) for projection in projections}
+        for track in tracks:
+            if (
+                track["subscription_tier"] == "FULL"
+                and str(track["track_id"]) not in projected_track_ids
+            ):
+                differences.append(
+                    {
+                        "field": f"track[{track['track_id']}].exact_projection",
+                        "expected": "ACTIVE_PINNED_PROJECTION",
+                        "actual": "MISSING",
+                    }
+                )
         for projection in projections:
             if projection["status"] != "READY" or projection["health"] != "READY":
                 differences.append(

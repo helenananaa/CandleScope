@@ -2247,11 +2247,117 @@ async def test_exact_warm_add_retry_applies_account_state_at_retry_cursor(tmp_pa
             and rule["rule"]["price_tick"] == "0.5"
             for rule in retried["portfolio"]["instrument_rules"]
         )
-        # The auditor checks exact projections of FULL tracks.
+        audit = await service.training.audit_account(run_id)
+        assert audit["status"] == "PASS", audit
         await _send(
             service, run_id=run_id, session_id=session_id, command_id="promote",
             command_type=ReplayV2CommandType.SET_SUBSCRIPTION_TIER,
             payload={"track_id": "track-2", "subscription_tier": "FULL"},
+        )
+        audit = await service.training.audit_account(run_id)
+        assert audit["status"] == "PASS", audit
+    finally:
+        await service.shutdown(step_timeout=1)
+
+
+async def test_exact_warm_track_passes_account_audit(tmp_path):
+    database = tmp_path / "warm-audit.db"
+    service = await _service(database, symbols=("BTCUSDT", "ETHUSDT"))
+    try:
+        archives = {}
+        for symbol in ("BTCUSDT", "ETHUSDT"):
+            archive = tmp_path / f"{symbol}.sqlite3"
+            build_account_history_archive(
+                archive, archive_id=f"warm-audit-{symbol}", symbol=symbol,
+                range_start_ms=REPLAY_START, range_end_ms=ARCHIVE_END,
+                funding_anchor_ms=REPLAY_START + INTERVAL_MS - 1,
+                price_at=lambda time: str(100 + (time - REPLAY_START) // 30_000),
+            )
+            archives[symbol] = await service.training.account_history.import_archive(archive)
+        exact = _exact_request(await _base_request(service))
+        plan = await service.training.segment_plan(exact)
+        created = await service.training.create_run(_exact_request(
+            exact, reference=plan["account_history"]["account_history_ref"],
+        ))
+        run_id = created["run"]["run_id"]
+        session_id = created["run"]["adapter_session_id"]
+        await _acquire(service, run_id=run_id, selected_session_id=session_id, command_id="acquire")
+        await _send(
+            service, run_id=run_id, session_id=session_id, command_id="before-add",
+            command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 1},
+        )
+        await _send(
+            service, run_id=run_id, session_id=session_id, command_id="warm-eth",
+            command_type=ReplayV2CommandType.ADD_TRACK,
+            payload={"exchange": "binance", "market_type": "futures", "symbol": "ETHUSDT",
+                     "settlement_asset": "USDT", "subscription_tier": "WARM"},
+        )
+        await _send(
+            service, run_id=run_id, session_id=session_id, command_id="after-add",
+            command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 1},
+        )
+        # An order writes the in-process audit that the run panel shows.
+        await _send(
+            service, run_id=run_id, session_id=session_id, command_id="warm-audit-open",
+            command_type=ReplayV2CommandType.PLACE_ORDER,
+            payload={"client_order_id": "warm-audit-open", "side": "BUY", "order_type": "MARKET",
+                     "quantity": "1", "reduce_only": False, "limit_price": None, "stop_price": None},
+        )
+        projection = await service.training.get_market_tracks(run_id)
+        tracks = {track["track_id"]: track for track in projection["tracks"]}
+        assert tracks["track-2"]["subscription_tier"] == "WARM"
+        assert projection["portfolio"]["account_history"]["auditor"]["status"] == "PASS", (
+            projection["portfolio"]["account_history"]["auditor"]
+        )
+        audit = await service.training.audit_account(run_id)
+        assert audit["status"] == "PASS", audit
+        assert audit["snapshot"]["authoritative_projection_verification"] == "VERIFIED_PINNED_ARCHIVE"
+
+        # The dormant WARM pin is still checked against its archive.
+        with sqlite3.connect(database) as connection:
+            original_mark = connection.execute(
+                "SELECT mark_price FROM replay_account_history_projection "
+                "WHERE run_id = ? AND track_id = 'track-2'",
+                (run_id,),
+            ).fetchone()[0]
+            connection.execute(
+                "UPDATE replay_account_history_projection SET mark_price = '999' "
+                "WHERE run_id = ? AND track_id = 'track-2'",
+                (run_id,),
+            )
+        tampered = await service.training.audit_account(run_id)
+        assert tampered["status"] == "FAIL"
+        assert "projection[track-2].mark_price" in {
+            str(item["field"]) for item in tampered["differences"]
+        }
+        with sqlite3.connect(database) as connection:
+            connection.execute(
+                "UPDATE replay_account_history_projection SET mark_price = ? "
+                "WHERE run_id = ? AND track_id = 'track-2'",
+                (original_mark, run_id),
+            )
+        owned = (
+            service.training.account_history.root / "objects"
+            / f"{archives['ETHUSDT']['archive_id']}.sqlite3"
+        )
+        moved = owned.with_suffix(".moved")
+        owned.rename(moved)
+        with pytest.raises(TrainingRunError) as unavailable:
+            await service.training.audit_account(run_id)
+        assert unavailable.value.code == "ACCOUNT_HISTORY_ARCHIVE_DEGRADED"
+        assert unavailable.value.details["track_id"] == "track-2"
+        moved.rename(owned)
+        assert (await service.training.audit_account(run_id))["status"] == "PASS"
+
+        # A track demoted to NONE keeps its pin dormant as well.
+        await _send(
+            service, run_id=run_id, session_id=session_id, command_id="eth-none",
+            command_type=ReplayV2CommandType.SET_SUBSCRIPTION_TIER,
+            payload={"track_id": "track-2", "subscription_tier": "NONE"},
+        )
+        await _send(
+            service, run_id=run_id, session_id=session_id, command_id="after-none",
+            command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 1},
         )
         audit = await service.training.audit_account(run_id)
         assert audit["status"] == "PASS", audit

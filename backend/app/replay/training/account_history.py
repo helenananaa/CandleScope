@@ -2333,37 +2333,36 @@ class AccountHistoryArchiveManager:
         """Re-read pinned objects for an auditor independent of runtime projections."""
 
         await self.guard_run(run_id=run_id, tracks=tracks)
-        track_ids = tuple(
-            str(track["track_id"])
-            for track in tracks
-            if track.get("subscription_tier") == "FULL"
-        )
-        bindings = await self._active_bindings(run_id, track_ids)
+        # WARM tracks, and tracks demoted or removed after binding, keep a
+        # dormant pinned projection; the auditor checks every active pin.
+        bindings = await self._active_bindings(run_id, None)
 
         def read_projection(
             track_id: str,
             row: _AccountRow,
         ) -> tuple[str, AccountHistoryProjection]:
-            path = self._owned_file(row, True)
-            return (
-                track_id,
-                _initial_projection(
+            try:
+                path = self._owned_file(row, True)
+                projection = _initial_projection(
                     path,
                     archive_generation=int(row["pinned_generation"]),
                     actual_time_ms=int(row["as_of_actual_time_ms"]),
                     virtual_time_ms=int(row["as_of_virtual_time_ms"]),
-                ),
-            )
+                )
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                # guard_run only checks FULL objects; a dormant pin is read here first.
+                raise TrainingRunError(
+                    "ACCOUNT_HISTORY_ARCHIVE_DEGRADED",
+                    "exact account object is unavailable during the account audit",
+                    status_code=409,
+                    details={"track_id": track_id, "fallback_applied": False},
+                ) from exc
+            return track_id, projection
 
         loaded = await asyncio.gather(
             *(
-                asyncio.to_thread(
-                    read_projection,
-                    track_id,
-                    bindings[track_id],
-                )
-                for track_id in track_ids
-                if track_id in bindings
+                asyncio.to_thread(read_projection, track_id, row)
+                for track_id, row in bindings.items()
             )
         )
         return {track_id: _projection_fields(projection) for track_id, projection in loaded}
@@ -2471,12 +2470,18 @@ class AccountHistoryArchiveManager:
     async def _active_bindings(
         self,
         run_id: str,
-        track_ids: Sequence[str],
+        track_ids: Sequence[str] | None,
     ) -> dict[str, _AccountRow]:
-        if not track_ids:
+        """Return active pins for ``track_ids``, or for every track when None."""
+
+        if track_ids is not None and not track_ids:
             return {}
-        placeholders = ", ".join("?" for _ in track_ids)
-        values = (run_id, *track_ids)
+        track_filter = (
+            ""
+            if track_ids is None
+            else f"AND ref.track_id IN ({', '.join('?' for _ in track_ids)})"
+        )
+        values = (run_id, *(track_ids or ()))
         rows = await self.store.run_extension_read(
             lambda connection: tuple(
                 connection.execute(
@@ -2499,7 +2504,7 @@ class AccountHistoryArchiveManager:
                      AND projection.track_id = ref.track_id
                      AND projection.archive_id = ref.archive_id
                     WHERE ref.run_id = ? AND ref.active = 1
-                      AND ref.track_id IN ({placeholders})
+                      {track_filter}
                     ORDER BY ref.track_id, ref.binding_generation DESC
                     """,
                     values,
