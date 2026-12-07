@@ -243,7 +243,8 @@ function classifyCapabilityKlineIntervals(
     if (basis === null) {
       unqualified.push(interval);
     } else {
-      qualified.push(interval);
+      // The backend admits by the declared basis; the provider label only names it.
+      qualified.push(intervalItemFromValue(basis) ?? interval);
       declaredBases.push(basis);
     }
   };
