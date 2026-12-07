@@ -76,6 +76,8 @@ def _descriptor(
 
 def test_pinned_catalog_registers_all_ids_with_ccxt_primary_venues() -> None:
     summary = ccxt_catalog_summary()
+    connector = summary.pop("connector")
+    assert connector["status"] == "loaded" and connector["qualified"] is True
     assert summary == {
         "version": "4.5.60",
         "rest_exchange_ids": 105,

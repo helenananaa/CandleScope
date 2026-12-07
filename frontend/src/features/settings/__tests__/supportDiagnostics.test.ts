@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSupportBundle, environmentInfo, fetchBackendSupport, issueUrl, parseBackendSupport } from "../supportDiagnostics.js";
+import { connectorSummary, createSupportBundle, environmentInfo, fetchBackendSupport, issueUrl, parseBackendSupport } from "../supportDiagnostics.js";
 import { frontendSupportLogs, recordSupportEvent } from "../supportLog.js";
 import { supportArchive } from "../supportArchive.js";
 
@@ -66,4 +66,39 @@ test("support fetch reports HTTP failure and validates success without exposing 
     globalThis.fetch = async () => Response.json(sample());
     assert.equal((await fetchBackendSupport(15)).version, "0.3.0");
   } finally { globalThis.fetch = original; }
+});
+
+test("connectors are optional, allowlisted, and summarized for the environment", () => {
+  // A backend from before D6c sends no connectors.
+  assert.deepEqual(parseBackendSupport(sample()).connectors, []);
+  assert.equal(environmentInfo(parseBackendSupport(sample())).ccxt_connector, "unknown");
+
+  const loaded = { ...sample(), connectors: [{ id: "ccxt", status: "loaded", version: "4.5.60", build: "43f7d748b227",
+    accepted: ">=4.5.60,<4.6", qualified: true, qualified_version: "4.5.60", problem_count: 0, note: "secret" }] };
+  const parsed = parseBackendSupport(loaded);
+  assert.deepEqual(parsed.connectors, [{ id: "ccxt", status: "loaded", version: "4.5.60", build: "43f7d748b227", qualified: true }]);
+  assert.ok(!JSON.stringify(parsed).includes("secret"));
+  assert.equal(environmentInfo(parsed).ccxt_connector, "4.5.60");
+
+  const other = { ...sample(), connectors: [{ id: "ccxt", status: "loaded", version: "4.5.61", build: "0123456789ab", qualified: false }] };
+  assert.equal(environmentInfo(parseBackendSupport(other)).ccxt_connector, "4.5.61 (build 0123456789ab, not the qualified build)");
+  const refused = { ...sample(), connectors: [{ id: "ccxt", status: "refused", version: "4.6.1", build: null, qualified: false }] };
+  assert.equal(connectorSummary(parseBackendSupport(refused).connectors[0]), "refused (4.6.1)");
+
+  // A refused prerelease build is still reported, and nothing about a connector
+  // can cost the rest of the response.
+  const prerelease = parseBackendSupport({ ...sample(), connectors: [{ id: "ccxt", status: "refused", version: "4.5.61rc1", build: null, qualified: false }] });
+  assert.equal(environmentInfo(prerelease).ccxt_connector, "refused (4.5.61rc1)");
+  assert.equal(prerelease.logs.events.length, 1);
+  const odd = parseBackendSupport({ ...sample(), connectors: [
+    { id: "ccxt", status: "refused", version: "4.6.1; rm -rf", build: "not-hex", qualified: "yes" },
+    { id: "../ccxt", status: "loaded", version: "4.5.60", qualified: true },
+    { id: "ccxt", status: "loading", version: "4.5.60", qualified: true },
+    { id: "ccxt", status: ["refused"], version: "4.5.61rc1", qualified: false },
+    { id: "ccxt", status: { toString: null }, version: "4.5.60", qualified: true },
+    "ccxt",
+  ] });
+  assert.deepEqual(odd.connectors, [{ id: "ccxt", status: "refused", version: null, build: null, qualified: false }]);
+  assert.equal(odd.logs.events.length, 1);
+  assert.deepEqual(parseBackendSupport({ ...sample(), connectors: {} }).connectors, []);
 });

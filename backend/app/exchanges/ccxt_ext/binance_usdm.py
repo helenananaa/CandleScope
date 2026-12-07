@@ -7,7 +7,6 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 import aiohttp
-import ccxt
 from ccxt.pro.binanceusdm import binanceusdm as CcxtBinanceUSDM
 
 from app.exchanges.rate_limits import (
@@ -19,13 +18,14 @@ from .models import CcxtLifecycleEvent, CcxtRawMarketEvent
 from .tls import SharedSslContextMixin
 from .admission import PublicCcxtAdmissionMixin
 
-SUPPORTED_CCXT_VERSION = "4.5.60"
+from .connector import CcxtCompatibilityError, QUALIFIED_VERSION, require_compatible_connector
+
+# The qualified build (release lock and retained evidence). Runtime accepts the
+# connector range in ``connector.py``; this name stays for existing callers.
+SUPPORTED_CCXT_VERSION = QUALIFIED_VERSION
 
 RawEventSink = Callable[[CcxtRawMarketEvent], None]
 LifecycleSink = Callable[[CcxtLifecycleEvent], None]
-
-class CcxtCompatibilityError(RuntimeError):
-    """Raised when the installed CCXT build is outside the tested contract."""
 
 
 class CandleScopeBinanceUSDM(PublicCcxtAdmissionMixin, SharedSslContextMixin, CcxtBinanceUSDM):
@@ -48,11 +48,8 @@ class CandleScopeBinanceUSDM(PublicCcxtAdmissionMixin, SharedSslContextMixin, Cc
         enforce_version: bool = True,
         fork_kline_enabled: bool = False,
     ) -> None:
-        if enforce_version and ccxt.__version__ != SUPPORTED_CCXT_VERSION:
-            raise CcxtCompatibilityError(
-                "CandleScope CCXT extension was tested with "
-                f"ccxt=={SUPPORTED_CCXT_VERSION}, found {ccxt.__version__}",
-            )
+        if enforce_version:
+            require_compatible_connector()
         super().__init__(dict(config or {}))
         self._candlescope_fork_kline_enabled = fork_kline_enabled
         if fork_kline_enabled:

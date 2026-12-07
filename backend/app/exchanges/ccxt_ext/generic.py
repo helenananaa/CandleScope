@@ -1163,13 +1163,11 @@ def _create_exchange(
         from dataclasses import replace
         from .hooks import build_hooked_exchange_class
         from .source_capture import RAW_ONLY
-        from .binance_usdm import SUPPORTED_CCXT_VERSION
 
         exchange_class = build_hooked_exchange_class(
             exchange_class,
             exchange_id=entry.exchange_id,
             market_type=market_type,
-            supported_ccxt_version=SUPPORTED_CCXT_VERSION,
         )
 
         def capture(event):

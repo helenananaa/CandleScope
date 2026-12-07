@@ -90,6 +90,26 @@ def install_support_logging() -> None:
     root.addHandler(support_logs)
 
 
+def connector_diagnostics() -> list[dict]:
+    """In-process connectors and whether the host loaded them (ADR-DATA-002 D6c)."""
+    try:
+        from app.exchanges.ccxt_ext.connector import connector_status
+
+        status = connector_status()
+    except Exception:  # the connector package cannot even be imported
+        return [{"id": "ccxt", "status": "refused", "version": None, "qualified": False}]
+    return [{
+        "id": status.connector_id,
+        "status": "loaded" if status.compatible else "refused",
+        "version": status.version,
+        "build": (status.source_commit or "")[:12] or None,
+        "accepted": status.accepted,
+        "qualified": status.qualified,
+        "qualified_version": status.qualified_version,
+        "problem_count": len(status.problems),
+    }]
+
+
 @router.get("/diagnostics")
 def diagnostics(request: Request, response: Response,
                 minutes: int = Query(default=15, ge=1, le=60)) -> dict:
@@ -99,5 +119,6 @@ def diagnostics(request: Request, response: Response,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "version": APP_VERSION,
         "data_engine": "active" if getattr(request.app.state, "data_manager", None) is not None else "not_initialized",
+        "connectors": connector_diagnostics(),
         "logs": support_logs.snapshot(minutes),
     }

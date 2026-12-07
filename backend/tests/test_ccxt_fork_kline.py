@@ -343,17 +343,30 @@ def test_numeric_fields_round_trip_through_isolated_sqlite(tmp_path, monkeypatch
     assert "source_candle" not in rows[0]
 
 
-def test_guard_rejects_a_different_source_pin(tmp_path, monkeypatch):
-    from app.exchanges.ccxt_ext import CcxtCompatibilityError
-    from app.exchanges.ccxt_ext import fork_kline
+def test_a_build_other_than_the_lock_is_accepted_but_not_qualified(tmp_path, monkeypatch):
+    # D6c: runtime accepts the connector range; the release lock only decides
+    # whether the installed build is the qualified one.
+    from app.exchanges.ccxt_ext import connector, fork_kline
 
     exchange = fork_exchange()
     lock = json.loads(fork_kline.LOCK_PATH.read_text())
     lock["source_commit"] = "0" * 40
     path = tmp_path / "lock.json"
     path.write_text(json.dumps(lock))
-    monkeypatch.setattr(fork_kline, "LOCK_PATH", path)
-    with pytest.raises(CcxtCompatibilityError, match="source commit"):
+    status = connector.inspect_connector(lock_path=path)
+    assert status.compatible and not status.qualified
+    monkeypatch.setattr(connector, "_status", status)
+    fork_kline.require_fork(exchange)
+
+
+def test_guard_rejects_a_client_whose_contract_differs_from_the_installed_build(monkeypatch):
+    from app.exchanges.ccxt_ext import CcxtCompatibilityError
+    from app.exchanges.ccxt_ext import fork_kline
+
+    exchange = fork_exchange()
+    monkeypatch.setattr(exchange, "candlescope_kline_contract",
+                        lambda: {"upstream": "4.5.60", "schema": "candlescope.binance.usdm.kline.v2"})
+    with pytest.raises(CcxtCompatibilityError, match="K-line schema"):
         fork_kline.require_fork(exchange)
 
 

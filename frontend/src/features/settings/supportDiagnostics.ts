@@ -5,10 +5,19 @@ import { supportArchive } from "./supportArchive.js";
 export { APP_BUILD, APP_VERSION } from "../../shared/appVersion.js";
 
 export const SUPPORT_REPOSITORY = "https://github.com/helenananaa/CandleScope";
+/** An in-process connector (CCXT) and whether the backend loaded it (ADR-DATA-002 D6c). */
+export interface BackendConnector {
+  id: string;
+  status: "loaded" | "refused";
+  version: string | null;
+  build: string | null;
+  qualified: boolean;
+}
 export interface BackendSupport {
   schema_version: 1;
   version: string;
   data_engine: "active" | "not_initialized";
+  connectors: BackendConnector[];
   logs: {
     started_at: number;
     capacity: number;
@@ -18,6 +27,33 @@ export interface BackendSupport {
 }
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+// A version label: digits first, then only label characters (prerelease builds
+// such as 4.5.61rc1 are refused by the backend and still reported).
+const CONNECTOR_VERSION = /^\d[0-9A-Za-z.+-]{0,31}$/;
+
+/**
+ * Older backends send no connectors. An entry that is not the allowlisted shape
+ * is dropped, and an unreadable version becomes null: connector metadata never
+ * costs the rest of the support response (logs, data engine state).
+ */
+function parseConnectors(value: unknown): BackendConnector[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 8).flatMap(item => {
+    if (!record(item) || typeof item.id !== "string" || !/^[a-z][a-z0-9_-]{0,31}$/.test(item.id)
+      || (item.status !== "loaded" && item.status !== "refused")) return [];
+    const version = typeof item.version === "string" && CONNECTOR_VERSION.test(item.version) ? item.version : null;
+    const build = typeof item.build === "string" && /^[0-9a-f]{1,40}$/.test(item.build) ? item.build : null;
+    return [{ id: item.id, status: item.status, version, build,
+      qualified: item.qualified === true }];
+  });
+}
+
+/** One line for the environment summary: version, and whether it is the qualified build. */
+export function connectorSummary(connector: BackendConnector | undefined): string {
+  if (!connector) return "unknown";
+  if (connector.status === "refused") return `refused (${connector.version ?? "no version"})`;
+  return connector.qualified ? `${connector.version}` : `${connector.version} (build ${connector.build ?? "unknown"}, not the qualified build)`;
+}
 
 /** Reconstruct an allowlisted payload: never forward arbitrary server fields. */
 export function parseBackendSupport(value: unknown): BackendSupport {
@@ -38,6 +74,7 @@ export function parseBackendSupport(value: unknown): BackendSupport {
       ...(exceptionType ? { exception_type: exceptionType } : {}) };
   });
   return { schema_version: 1, version: value.version, data_engine: value.data_engine as BackendSupport["data_engine"],
+    connectors: parseConnectors(value.connectors),
     logs: { started_at: logs.started_at, capacity: logs.capacity, dropped_since_start: logs.dropped_since_start, events } };
 }
 
@@ -60,7 +97,9 @@ export function environmentInfo(backend: BackendSupport | null) {
   const os = /Windows NT [\d.]+|Android [\d.]+|Mac OS X [\d_]+|Linux|iPhone OS [\d_]+/.exec(ua)?.[0] ?? "unknown";
   return { application: "CandleScope", frontend_version: APP_VERSION, build: APP_BUILD,
     backend_version: backend?.version ?? "unavailable", backend_connection: backend ? "reachable" : "unavailable",
-    data_engine: backend?.data_engine ?? "unknown", os, browser,
+    data_engine: backend?.data_engine ?? "unknown",
+    ccxt_connector: backend ? connectorSummary(backend.connectors.find(item => item.id === "ccxt")) : "unknown",
+    os, browser,
     shell: /Electron\/[\d.]+/.exec(ua)?.[0] ?? "web",
     timezone_offset_minutes: new Date().getTimezoneOffset() };
 }

@@ -36,7 +36,7 @@ from app.exchanges.models import (
 )
 from app.exchanges.roles import GATE_OI_GRID, OPEN_INTEREST_NATIVE_GRID
 
-from .binance_usdm import SUPPORTED_CCXT_VERSION
+from .connector import connector_status, installed_version, require_compatible_connector
 from app.exchanges.trade_candles import supports_trade_candles, trade_candle_profile
 
 
@@ -105,15 +105,13 @@ class CcxtCatalogEntry:
 
 
 def assert_supported_ccxt_version() -> None:
-    if ccxt.__version__ != SUPPORTED_CCXT_VERSION:
-        raise RuntimeError(
-            f"CandleScope requires ccxt=={SUPPORTED_CCXT_VERSION}, "
-            f"found {ccxt.__version__}",
-        )
+    """Refuse a CCXT build outside the connector contract (``connector.py``)."""
+
+    require_compatible_connector()
 
 
-# A host may ship the catalog it computed at build time for the same pinned
-# package, so that starting does not construct every exchange class.
+# A host may ship the catalog it computed at build time for the same CCXT
+# version, so that starting does not construct every exchange class.
 PRECOMPUTED_CATALOG_ENV = "CANDLESCOPE_CCXT_CATALOG"
 
 
@@ -121,17 +119,18 @@ def ccxt_catalog_document(entries: tuple[CcxtCatalogEntry, ...] | None = None) -
     """Serialize the catalog for ``CANDLESCOPE_CCXT_CATALOG``."""
 
     return {
-        "ccxt_version": SUPPORTED_CCXT_VERSION,
+        "ccxt_version": installed_version(),
         "entries": [asdict(entry) for entry in (get_ccxt_catalog() if entries is None else entries)],
     }
 
 
 def _precomputed_ccxt_catalog(path: str) -> tuple[CcxtCatalogEntry, ...]:
     document = json.loads(Path(path).read_text(encoding="utf-8"))
-    if document.get("ccxt_version") != SUPPORTED_CCXT_VERSION:
+    version = installed_version()
+    if document.get("ccxt_version") != version:
         raise RuntimeError(
             f"Precomputed CCXT catalog {path} is for ccxt=={document.get('ccxt_version')}, "
-            f"not {SUPPORTED_CCXT_VERSION}",
+            f"not {version}",
         )
     return tuple(
         CcxtCatalogEntry(
@@ -150,7 +149,7 @@ def _precomputed_ccxt_catalog(path: str) -> tuple[CcxtCatalogEntry, ...]:
 
 @lru_cache(maxsize=1)
 def get_ccxt_catalog() -> tuple[CcxtCatalogEntry, ...]:
-    """Return the deterministic catalog for the pinned CCXT package."""
+    """Return the deterministic catalog for the installed CCXT package."""
 
     assert_supported_ccxt_version()
     precomputed = os.environ.get(PRECOMPUTED_CATALOG_ENV, "").strip()
@@ -207,9 +206,12 @@ def get_ccxt_catalog_entry(exchange_id: str) -> CcxtCatalogEntry:
 
 
 def ccxt_catalog_summary() -> dict[str, Any]:
-    catalog = get_ccxt_catalog()
+    # A refused connector lists no exchanges; the summary still answers.
+    status = connector_status()
+    catalog = get_ccxt_catalog() if status.compatible else ()
     return {
-        "version": SUPPORTED_CCXT_VERSION,
+        "version": status.version,
+        "connector": status.to_dict(),
         "rest_exchange_ids": len(catalog),
         "pro_exchange_ids": sum(entry.pro for entry in catalog),
         "watch_ohlcv": sum(entry.supports("watchOHLCV") for entry in catalog),
@@ -647,7 +649,7 @@ def build_ccxt_capabilities(entry: CcxtCatalogEntry) -> ExchangeCapabilities:
         ),
         protocol_features=[
             "provider.ccxt_unified",
-            f"ccxt.version.{SUPPORTED_CCXT_VERSION}",
+            f"ccxt.version.{installed_version()}",
             "capability.runtime_market_validation",
             "orderbook.ccxt_managed_snapshot",
             "derivatives.ccxt_unified",
@@ -658,7 +660,7 @@ def build_ccxt_capabilities(entry: CcxtCatalogEntry) -> ExchangeCapabilities:
                 market: trade_candle_profile(entry.exchange_id, market).retention_ms
                 for market in entry.market_types if supports_trade_candles(entry.exchange_id, market)
             },
-            "ccxt.version": SUPPORTED_CCXT_VERSION,
+            "ccxt.version": installed_version(),
             "ccxt.pro": entry.pro,
             "ccxt.rate_limit_ms": entry.rate_limit_ms,
             "rest.kline.max_limit": entry.history_limit,

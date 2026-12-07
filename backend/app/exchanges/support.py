@@ -119,16 +119,21 @@ def serialize_exchange_support(plugin: Any, capabilities: Any) -> dict[str, Any]
 
     limits = dict(getattr(capabilities, "limits", {}) or {})
     ccxt_version_value = limits.get("ccxt.version")
+    # Retained evidence was recorded with the qualified build only (the
+    # version and fork commit the release lock pins). Another accepted build,
+    # even one with the same version, gets none of it (ADR-DATA-002 D6c).
+    try:
+        from app.exchanges.ccxt_ext.connector import connector_status
+
+        status = connector_status()
+        qualified_build = status.compatible and status.qualified
+    except ImportError:
+        status, qualified_build = None, False
     if ccxt_version_value in (None, "") and provider == "ccxt_primary":
         # Primary profiles are merged with native plugins, whose legacy limits
         # intentionally omit CCXT metadata.  The provider feature is enough to
-        # bind retained evidence to the installed pinned kernel version.
-        try:
-            from app.exchanges.ccxt_ext.binance_usdm import SUPPORTED_CCXT_VERSION
-
-            ccxt_version_value = SUPPORTED_CCXT_VERSION
-        except ImportError:
-            ccxt_version_value = None
+        # bind retained evidence to the installed connector version.
+        ccxt_version_value = status.version if status is not None and status.compatible else None
     ccxt_version = (
         str(ccxt_version_value).strip() if ccxt_version_value not in (None, "") else None
     )
@@ -139,7 +144,7 @@ def serialize_exchange_support(plugin: Any, capabilities: Any) -> dict[str, Any]
     qualifications = tuple(
         item
         for item in retained
-        if routable and ccxt_version == item.ccxt_version
+        if routable and qualified_build and ccxt_version == item.ccxt_version
     )
     if not qualifications:
         qualification_payload = None

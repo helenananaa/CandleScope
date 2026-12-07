@@ -1,4 +1,6 @@
-"""Strict boundary for the opt-in, source-pinned CandleScope CCXT fork.
+"""Strict boundary for the CandleScope CCXT fork's K-line contract.
+
+Which fork builds are accepted is decided once, in ``connector.py``.
 
 Source evidence is retained in the source journal before downstream delivery.
 """
@@ -6,11 +8,9 @@ Source evidence is retained in the source journal before downstream delivery.
 from __future__ import annotations
 
 import copy
-import importlib.resources
 import json
 import math
 from decimal import Decimal, InvalidOperation
-from pathlib import Path
 from typing import Any
 
 from app.data_engine.ingestion.models import (
@@ -21,11 +21,14 @@ from app.data_engine.ingestion.models import (
     StreamType,
 )
 
-SCHEMA = "candlescope.binance.usdm.kline.v1"
-SPOT_SCHEMA = "candlescope.binance.spot.kline.v1"
-OKX_SCHEMA = "candlescope.okx.kline.v1"
-SCHEMAS = frozenset({SCHEMA, SPOT_SCHEMA, OKX_SCHEMA})
-LOCK_PATH = Path(__file__).resolve().parents[3] / "ccxt-fork.lock.json"
+from .connector import (  # re-exported under the names callers use
+    KLINE_SCHEMAS as SCHEMAS,
+    LOCK_PATH,
+    OKX_KLINE_SCHEMA as OKX_SCHEMA,
+    SPOT_KLINE_SCHEMA as SPOT_SCHEMA,
+    USDM_KLINE_SCHEMA as SCHEMA,
+)
+
 # Binance REST closes a candle by exchange clock alone, but its kline cache can
 # still serve the pre-close snapshot several seconds later (RC 35: 2203 of the
 # final 2264 trades with the exchange clock 3.4 s past the close). A REST candle
@@ -48,8 +51,8 @@ def rest_payload_pending(payload: dict) -> bool:
 
 
 def require_fork(exchange: Any) -> None:
-    """Reject vanilla CCXT, an incompatible schema, or an unpinned fork build."""
-    from .binance_usdm import CcxtCompatibilityError
+    """Reject plain CCXT, a client without the fork K-line API, or a refused build."""
+    from .connector import CcxtCompatibilityError, require_compatible_connector
 
     required = (
         "candlescope_kline_contract",
@@ -62,28 +65,15 @@ def require_fork(exchange: Any) -> None:
         raise CcxtCompatibilityError(
             "CCXT fork required: run backend/scripts/install_ccxt_fork.py in an isolated venv"
         )
-    lock = json.loads(LOCK_PATH.read_text())
-    try:
-        build = json.loads(
-            importlib.resources.files("ccxt")
-            .joinpath("candlescope_build.json")
-            .read_text()
-        )
-    except (FileNotFoundError, ValueError) as exc:
-        raise CcxtCompatibilityError("CCXT fork build provenance is missing") from exc
+    # The installed build (version range, build record, K-line contracts) is
+    # checked once per process; this client must declare the same contract.
+    status = require_compatible_connector()
     if exchange.candlescope_kline_contract() != {
-        "upstream": lock["upstream_version"],
+        "upstream": status.version,
         "schema": OKX_SCHEMA if getattr(exchange, "id", None) == "okx" else SCHEMA,
     }:
         raise CcxtCompatibilityError(
-            "CCXT fork contract differs from the qualified schema"
-        )
-    if (
-        build.get("source_commit") != lock["source_commit"]
-        or build.get("schema") != SCHEMA
-    ):
-        raise CcxtCompatibilityError(
-            "CCXT fork source commit differs from ccxt-fork.lock.json"
+            "CCXT fork contract differs from the accepted K-line schema"
         )
 
 
@@ -389,15 +379,21 @@ async def prepare_source_messages(messages, descriptor, *, watermark=None, histo
     ]
     if not unrecorded:
         return
-    build = json.loads(LOCK_PATH.read_text())
+    # The build that produced the payloads: the installed connector, which
+    # may be another accepted build than the one the release lock pins.
+    from .connector import require_compatible_connector
+
+    status = require_compatible_connector()
+    build = {
+        "source_commit": status.source_commit,
+        "upstream_version": status.version,
+        "schema": SCHEMA,
+    }
     for message in unrecorded:
         message.payload = dict(
             message.payload,
             _source_delivery_owner="history" if history_projection else "market",
-            _source_build={
-                key: build[key]
-                for key in ("source_commit", "upstream_version", "schema")
-            },
+            _source_build=dict(build),
         )
     events = [normalize_fork_kline(message, descriptor) for message in unrecorded]
     if (

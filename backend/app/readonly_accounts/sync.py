@@ -20,8 +20,11 @@ HISTORY = {
     "orders":("privateGetTradeOrdersHistoryArchive","ordId",normal.order),
 }
 FUNDING_PAGES = 10  # Per list: at most 1,000 deposits, withdrawals or transfers in three months.
+# The installed CCXT build is outside the connector contract (ccxt_ext/connector.py).
+CONNECTOR_REFUSED = "ACCOUNT_CONNECTOR_INCOMPATIBLE"
 TERMINAL_ERRORS = frozenset({"READONLY_KEY_REQUIRED", "HEDGE_ACCOUNT_REQUIRED",
-                            "ACCOUNT_AUTHENTICATION_FAILED", "ACCOUNT_IDENTITY_CHANGED"}) | OKX_AUTH_ERRORS
+                            "ACCOUNT_AUTHENTICATION_FAILED", "ACCOUNT_IDENTITY_CHANGED",
+                            CONNECTOR_REFUSED}) | OKX_AUTH_ERRORS
 
 
 class RouteFailover(Exception):

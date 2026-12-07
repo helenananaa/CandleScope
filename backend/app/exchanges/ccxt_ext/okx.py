@@ -8,7 +8,6 @@ from typing import Any
 import aiohttp
 from ccxt.pro.okx import okx as CcxtOkx
 
-from .binance_usdm import SUPPORTED_CCXT_VERSION
 from .hooks import build_hooked_exchange_class
 from .tls import SharedSslContextMixin
 from .admission import PublicCcxtAdmissionMixin
@@ -18,13 +17,11 @@ _HookedOkx = build_hooked_exchange_class(
     CcxtOkx,
     exchange_id="okx",
     market_type="futures",
-    supported_ccxt_version=SUPPORTED_CCXT_VERSION,
 )
 _HookedOkxSpot = build_hooked_exchange_class(
     CcxtOkx,
     exchange_id="okx",
     market_type="spot",
-    supported_ccxt_version=SUPPORTED_CCXT_VERSION,
 )
 
 

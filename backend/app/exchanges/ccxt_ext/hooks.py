@@ -7,7 +7,6 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Any, TypeVar
 
-import ccxt
 
 from .models import CcxtLifecycleEvent, CcxtRawMarketEvent
 
@@ -100,7 +99,6 @@ def build_hooked_exchange_class(
     *,
     exchange_id: str,
     market_type: str,
-    supported_ccxt_version: str,
 ) -> type[ExchangeT]:
     """Create a raw-observable CCXT class without forking upstream source."""
 
@@ -114,11 +112,10 @@ def build_hooked_exchange_class(
             enforce_version: bool = True,
             fork_kline_enabled: bool = False,
         ) -> None:
-            if enforce_version and ccxt.__version__ != supported_ccxt_version:
-                raise RuntimeError(
-                    f"CCXT hook was tested with ccxt=={supported_ccxt_version}, "
-                    f"found {ccxt.__version__}"
-                )
+            if enforce_version:
+                from .connector import require_compatible_connector
+
+                require_compatible_connector()
             super().__init__(dict(config or {}))
             self._candlescope_fork_kline_enabled = fork_kline_enabled
             if fork_kline_enabled:

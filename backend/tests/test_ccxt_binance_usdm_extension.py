@@ -14,7 +14,6 @@ from app.data_engine.ingestion.models import (
     StreamType,
 )
 from app.exchanges.ccxt_ext import (
-    SUPPORTED_CCXT_VERSION,
     CandleScopeBinanceUSDM,
     CcxtCompatibilityError,
 )
@@ -43,9 +42,13 @@ class _TrackingRateLimitManager(RateLimitManager):
 
 
 def test_supported_ccxt_version_is_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("app.exchanges.ccxt_ext.binance_usdm.ccxt.__version__", "0.0.0")
+    from app.exchanges.ccxt_ext import connector as ccxt_connector
 
-    with pytest.raises(CcxtCompatibilityError, match=SUPPORTED_CCXT_VERSION):
+    monkeypatch.setattr(ccxt_connector, "_status", ccxt_connector.ConnectorStatus(
+        version="0.0.0", source_commit=None,
+        problems=("ccxt 0.0.0 is outside >=4.5.60,<4.6",),
+    ))
+    with pytest.raises(CcxtCompatibilityError, match=r"ccxt 0\.0\.0 is outside"):
         CandleScopeBinanceUSDM()
 
 

@@ -243,7 +243,6 @@ def test_generic_hook_captures_decoded_envelope_before_projection() -> None:
         _UpstreamExchange,
         exchange_id="okx",
         market_type="swap",
-        supported_ccxt_version="test-only",
     )
     exchange = hooked_class(
         {"newUpdates": True},
