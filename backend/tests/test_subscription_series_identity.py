@@ -314,3 +314,20 @@ def test_a_cancelled_series_switch_still_finishes_so_nothing_is_left_held(tmp_pa
                              ("release", "5m", None), ("release", "5m", GATE_INVERSE_CONTRACTS)]
 
     asyncio.run(_run())
+
+
+def test_two_spellings_of_one_interval_are_one_followed_stream(tmp_path) -> None:
+    async def _run() -> None:
+        service, dm = _service(tmp_path)
+
+        result = await service.set_tier(
+            GATE_INVERSE, SubscriptionTier.FULL, intervals=["5m", "300s"], series_identity=GATE_INVERSE_WIRE,
+        )
+        assert result["series_intervals"] == ["5m"]
+
+        await service.set_tier(GATE_INVERSE, SubscriptionTier.FULL, intervals=["5m"], series_identity=GATE_INVERSE_WIRE)
+
+        # Dropping the second spelling releases nothing: the one stream is still followed.
+        assert dm.series == [("ensure", "5m", GATE_INVERSE_CONTRACTS)]
+
+    asyncio.run(_run())

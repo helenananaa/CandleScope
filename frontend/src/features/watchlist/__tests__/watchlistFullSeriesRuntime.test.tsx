@@ -169,6 +169,8 @@ test("a backend series this client cannot read waits for the user's own tier cho
 
   assert.deepEqual(calls.filter((call) => call.method === "PUT"), [], "no automatic replacement");
   assert.equal(runtimeRef.current!.subscriptionSeries[GATE_INVERSE]?.unreadable, true);
+  assert.equal(runtimeRef.current!.subscriptionResourceSummaries[GATE_INVERSE]?.totalIntervals, 0,
+    "it follows no candles");
 
   await act(async () => { runtimeRef.current!.handleTierChange(GATE_INVERSE, "full"); });
   await settle();
@@ -195,5 +197,31 @@ test("the Full menu counts the intervals the series is followed at, not the ones
 
   assert.deepEqual(calls.find((call) => call.method === "PUT")?.body?.intervals, ["5m", "10m"]);
   assert.equal(runtimeRef.current!.subscriptionResourceSummaries[GATE_INVERSE]?.totalIntervals, 1);
+  await act(async () => { root.unmount(); });
+});
+
+test("an older list read that answers last does not undo a newer one", async () => {
+  let answerOlder = () => {};
+  const older = new Promise<void>((resolve) => { answerOlder = resolve; });
+  const stored: Array<Record<string, unknown>> = [{ symbol: GATE_INVERSE, tier: "price", intervals: [] }];
+  const calls = backend(stored, [Promise.resolve(), older, Promise.resolve()]);
+  const { root, runtimeRef, render } = mount(options);
+  await render();
+  await settle();
+
+  let olderRead: Promise<unknown> = Promise.resolve();
+  await act(async () => { olderRead = runtimeRef.current!.refreshSubscriptions(); });
+  await settle();
+  // Another window turns Full on for the row's series; a newer read sees it.
+  stored[0] = { symbol: GATE_INVERSE, tier: "full", intervals: ["5m"], identity: CONTRACTS_WIRE, series_intervals: ["5m"] };
+  await act(async () => { await runtimeRef.current!.refreshSubscriptions(); });
+  await settle();
+  answerOlder();
+  await act(async () => { await olderRead; });
+  await settle();
+
+  assert.equal(runtimeRef.current!.subscriptionTiers[GATE_INVERSE], "full");
+  assert.equal(runtimeRef.current!.subscriptionSeries[GATE_INVERSE]?.identity.volumeSemantics, "contract_count");
+  assert.deepEqual(calls.filter((call) => call.method === "PUT"), []);
   await act(async () => { root.unmount(); });
 });

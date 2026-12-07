@@ -228,7 +228,8 @@ export function useWatchlistSubscriptionRuntime({
     const refresh = tierCoordinator.beginRefresh();
     const confirmedBefore = confirmationClockRef.current;
     const response = await fetchSubscriptions();
-    if (lifecycleGenerationRef.current === lifecycleGeneration) {
+    // A refresh that started later answers for every symbol; this one's snapshot is older.
+    if (lifecycleGenerationRef.current === lifecycleGeneration && tierCoordinator.isLatestRefresh(refresh)) {
       publishSubscriptionTiers(tierCoordinator.mergeRefresh(
         refresh,
         subscriptionTiersRef.current,
@@ -267,9 +268,10 @@ export function useWatchlistSubscriptionRuntime({
     for (const symbol of symbols) {
       const inputs = resolveFullSubscriptionInputs(symbol);
       const followed = subscriptionSeries[symbol];
-      // Once the backend follows the row's series, count what it follows, not what was asked for.
-      summaries[symbol] = followed && !followed.unreadable
-        && followed.seriesKey === watchlistSeriesKey(symbol, seriesIdentities[symbol])
+      // Once the backend follows the row's series, count what it follows, not what
+      // was asked for; a series it keeps unread follows nothing.
+      summaries[symbol] = followed && (followed.unreadable
+        || followed.seriesKey === watchlistSeriesKey(symbol, seriesIdentities[symbol]))
         ? getFollowedSeriesResourceSummary(inputs.nativeIntervals, followed.intervals)
         : getFullSubscriptionResourceSummary(inputs);
     }

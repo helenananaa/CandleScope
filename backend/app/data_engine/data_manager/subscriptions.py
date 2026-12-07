@@ -242,13 +242,18 @@ def series_full_intervals(
     exchange, market_type, symbol = parse_subscription_key(key)
     planner = StreamEnsurePlanner()
     followed: list[str] = []
+    streams: set[str] = set()
     for interval in effective_full_intervals(intervals):
         try:
-            planner.plan(symbol, interval, exchange=exchange, market_type=market_type, series_identity=identity)
+            plan = planner.plan(symbol, interval, exchange=exchange, market_type=market_type, series_identity=identity)
         except ValueError:
+            continue
+        # Two spellings of one interval (5m, 300s) are one stream and one lease.
+        if plan.requested.interval in streams:
             continue
         checks = {"exchange": exchange, "market_type": market_type, "interval": interval, "identity": identity}
         if supports_realtime_identity(**checks) and supports_history_identity(**checks):
+            streams.add(plan.requested.interval)
             followed.append(interval)
     return followed
 
