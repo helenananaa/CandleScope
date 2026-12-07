@@ -1,7 +1,7 @@
 import type { WatchlistRuntime } from "../watchlist/useWatchlistRuntime.js";
 import { createWatchlistId, parseWatchlistSeriesIdentity, WATCHLIST_COLORS, MIN_WATCHLIST_WIDTH, MAX_WATCHLIST_WIDTH } from "../watchlist/watchlistStore.js";
 import { command, type ControlCommandGroup } from "./commandRegistry.js";
-import { array, bool, choice, empty, number, object, optional, record, schema, text } from "./commandSchema.js";
+import { array, bool, choice, empty, number, object, optional, schema, text } from "./commandSchema.js";
 import { parseSymbolKey, symbolKey } from "../../utils/symbolKey.js";
 import type { KlineSeriesIdentityInput } from "../market-data/klineSeriesIdentity.js";
 import { sortWatchlists } from "../watchlist/watchlistSort.js";
@@ -10,6 +10,16 @@ import { publishControlFile, readControlFile } from "./controlFiles.js";
 export const canonicalWatchlistSymbol = schema<string>({ type: "string", maxLength: 128, description: "Canonical symbol key: spot:BTCUSDT, okx:spot:BTC-USDT, gate:swap.inverse:BTC_USD or twelvedata:stock:AAPL:NASDAQ; use the app symbol catalog." }, (value) => {
   const key = text(128).parse(value); const parsed = parseSymbolKey(key);
   if (!/^[a-z0-9_-]{1,64}$/.test(parsed.exchange) || !/^[a-z0-9][a-z0-9_.-]{0,31}$/.test(parsed.marketType) || !/^[A-Z0-9][A-Z0-9_./:-]{0,95}$/.test(parsed.symbol) || symbolKey(parsed.symbol, parsed.marketType, parsed.exchange) !== key) throw new Error("SYMBOL_KEY_INVALID"); return key;
+});
+
+/**
+ * The series map of a watchlist document. It is as large as the lists: every
+ * key must be one of their symbols, which is checked against the lists below,
+ * so the generic 256-key argument cap does not apply.
+ */
+const seriesIdentityMap = schema<Record<string, unknown>>({ type: "object", description: "Saved series by canonical symbol key." }, (value) => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("WATCHLIST_DOCUMENT_INVALID");
+  return value as Record<string, unknown>;
 });
 
 /**
@@ -68,7 +78,7 @@ export function watchlistCommands(runtime: WatchlistRuntime): ControlCommandGrou
         return publishControlFile(new Blob([JSON.stringify({ schema: "candlescope.watchlists/1", watchlists: view.watchlists, seriesIdentities, layout: view.layout })], { type: "application/json" }), "watchlists.json");
       }),
       command("import", "Validate a staged JSON watchlist document and replace the lists with explicit confirmation.", object({ fileRef: text(96), confirmed: choice([true]) }), async ({ fileRef }) => {
-        const input = object({ schema: choice(["candlescope.watchlists/1"]), watchlists: array(object({ id, name: text(128), color: text(64), symbols: array(symbol, 1024) }), 256), seriesIdentities: optional(record), layout: optional(object({ width: optional(number(MIN_WATCHLIST_WIDTH, MAX_WATCHLIST_WIDTH)), sidebarCollapsed: optional(bool), collapsedLists: optional(array(id, 256)) })) }).parse(JSON.parse(await (await readControlFile(fileRef)).text()));
+        const input = object({ schema: choice(["candlescope.watchlists/1"]), watchlists: array(object({ id, name: text(128), color: text(64), symbols: array(symbol, 1024) }), 256), seriesIdentities: optional(seriesIdentityMap), layout: optional(object({ width: optional(number(MIN_WATCHLIST_WIDTH, MAX_WATCHLIST_WIDTH)), sidebarCollapsed: optional(bool), collapsedLists: optional(array(id, 256)) })) }).parse(JSON.parse(await (await readControlFile(fileRef)).text()));
         if (!input.watchlists.length || new Set(input.watchlists.map((row) => row.id)).size !== input.watchlists.length || input.watchlists.some((row) => new Set(row.symbols).size !== row.symbols.length)) throw new Error("WATCHLIST_DOCUMENT_INVALID");
         const seriesIdentities = importedSeriesIdentities(input.seriesIdentities, new Set(input.watchlists.flatMap((row) => row.symbols)));
         a.setWatchlists(input.watchlists); a.rememberSeriesIdentities(seriesIdentities); if (input.layout?.width !== undefined) a.setWidth(input.layout.width); if (input.layout?.sidebarCollapsed !== undefined) a.setSidebarCollapsed(input.layout.sidebarCollapsed); if (input.layout?.collapsedLists) a.setCollapsedLists(input.layout.collapsedLists);

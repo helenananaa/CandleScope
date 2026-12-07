@@ -63,6 +63,18 @@ test("a watchlist export keeps each symbol's saved series and an import restores
   assert.deepEqual(imported.identities, { [EURUSD]: eurusd });
 });
 
+test("an export with more saved series than a command argument may hold still imports", async () => {
+  const symbols = Array.from({ length: 300 }, (_, index) => `twelvedata:stock:S${index}:NASDAQ`);
+  const stock = resolveKlineSeriesIdentity("twelvedata", { providerId: "twelvedata", venue: "NASDAQ", assetClass: "stock" });
+  const { imported, run, stage } = harness({});
+  stage({ schema: "candlescope.watchlists/1", seriesIdentities: Object.fromEntries(symbols.map((key) => [key, stock])),
+    watchlists: [{ id: "main", name: "Main", color: "#3b82f6", symbols }] });
+
+  await run("import", { fileRef: "staged", confirmed: true });
+
+  assert.equal(Object.keys(imported.identities ?? {}).length, 300);
+});
+
 test("a symbol an identity-aware export saved on the exchange's own series is restored to it", async () => {
   const GATE = "gate:swap.inverse:BTC_USD";
   const { imported, run, stage } = harness({});
