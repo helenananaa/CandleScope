@@ -1,6 +1,6 @@
 # ADR-PLUGIN-001：只留一套插件生命周期，合并插件层
 
-- 状态：Proposed（2026-12-08，等用户确认 §6 的 Q1–Q4）
+- 状态：Proposed（2026-12-08，等用户确认 §6 的 Q1–Q5）
 - 日期：2026-12-08
 - 基线：`main@433f93499`
 - 关联：#351（插件迁移收尾：Pine 原生接入与旧插件协议退役）、#182（统一插件体系总议题）、
@@ -75,6 +75,7 @@
 | `app/plugin_runtime/` 的 `installer`、`registry`、`service`、`supervisor`、`bootstrap`、`installer_cli` | `first_party_plugin_bootstrap.py`、测试；`prepare-desktop-plugins.py:291` 只在 `--qualification` 时用 `PluginInstaller` | v1 安装和启动线路 |
 | `app/plugin_runtime/bundle.py` | **普通桌面构建**：`prepare-desktop-plugins.py:204`、`:253` 加载两个包的 `scripts/build_bundle.py`，它们在模块加载时 import `bundle`（`inspect_wheel`、`build_plugin_bundle`） | 直接删会让桌面打包在产出统一 Pine/Python 归档之前失败 |
 | `plugin_runtime/bootstrap.py`、`registry.py` 用于 Pyne 回归 | `backend/tests/test_pyne_removal.py:16`、`:59`–`:68`（旧运行时自启动用例），`macos-desktop.yml`、`windows-desktop.yml` 都跑这个文件 | 回归要保留，但要改成测当前启动路径 |
+| `plugin_runtime/registry.py`、`service.py` 用于浏览器测试夹具 | `backend/tests/chart_calculation_browser_server.py:37`–`:38`，`browser-suites-python.yml` 启动它 | 夹具要先改用 `ScriptRuntimeHost` |
 | `app/plugin_runtime/errors.py` | `main.py:418`、`indicator/runtime_service.py:32`、`plugin_core_v2/api.py:28` | 产品只用 `PluginHostError`、`PluginRequestError` |
 | `plugin_runtime/registry.py` 的 `default_runtime_registry_path` | `indicator/runtime_routes.py:178` | 只用来定位 `plugins/` 目录下的路由文件 |
 | `app/first_party_plugin_bootstrap.py`、`app/official-plugin-releases.json` | 2 个测试、`pine-plugin-release.yml:40`、一个 phase0 脚本 | 桌面版改用统一归档后没有调用方 |
@@ -95,7 +96,9 @@ Pine 的统一入口也一样清空（`packages/candlescope-plugin-pine-compat/s
    v2 里能复用的部分改成统一生命周期按激活身份授予的**能力服务**：进程宿主、沙箱、Grant Store、网关、
    provider 桥、行情端口、私有存储、市场签名。它们不再各自决定"哪个版本在运行"。
 2. **先删产品不再调用的代码（§1.4），不改行为。** 用户磁盘上的旧文件、旧记录和历史 QA 证据全部保留；
-   旧格式继续明确拒绝并提示更新，不转换、不静默执行。Pyne 拒绝的回归测试保留。
+   旧的可执行格式继续明确拒绝并提示更新，不转换、不静默执行。唯一保留的转换是现有的外观迁移：
+   旧主题、布局这类纯数据，用户在插件中心点"审核外观迁移"（`/manage/unified/stage-appearance`）后重新打包，
+   经审核再启用，旧文件不动。Pyne 拒绝的回归测试保留。
 3. **能力只搬有消费者的。** 统一清单加 `contributions`，第一批只搬 provider（`symbol-provider/2` +
    `market-data-provider/2`，含 D6b 的凭据和额度），因为 D6e 等着它，而且 D6a/D6b 已经做好。
    其余 v2 能力见 Q1。
@@ -109,8 +112,8 @@ Pine 的统一入口也一样清空（`packages/candlescope-plugin-pine-compat/s
 
 | 步 | 内容 | 退出条件 |
 | --- | --- | --- |
-| P1 删除旧代码 | 先换掉依赖再删 §1.4 的代码和对应测试：桌面构建用到的 wheel 检查和 release lock 校验移到中立的构建 helper，两个包的 `build_bundle.py` 不再 import `plugin_runtime`；`--qualification` 的旧安装探针一起退役或改用统一执行器；`test_pyne_removal.py` 的旧运行时自启动用例改成：当前应用用一个登记了已退役 Pyne 运行时的配置启动，确认它不会被启动（`AGENTS.md` 要求的回归）；`PluginHostError`、`PluginRequestError` 移到 `plugin_host/errors.py`；路由文件目录改用普通路径函数；`legacy`/`shadow` 路由在加载时就拒绝，并提示更新路由文件；`pine-plugin-release.yml` 和 phase0 脚本去掉对 bootstrap 的引用（先确认该 workflow 发布的是不是 schema-1 包，是就一起退役） | 产品行为不变：启动、Pine/Python 指标和策略、可信扩展列表、旧包"需更新"提示照旧；**普通桌面打包**（不带 `--qualification`）能产出统一 Pine 和 Python 归档；`pine-host-contracts.yml` 在四个平台上的 `qualify_host_contracts.py` 改为消费统一归档后仍通过（它现在用 `--qualification` 导出 wheel 并读旧 `manifest.json`）；两个桌面 workflow 里的 `test_pyne_removal.py` 通过；新增 import 边界测试，禁止 `app/`、构建脚本和包脚本再 import 已删模块 |
-| P2 #152 | `ScriptRuntimeHost` 保留 `bars_base`/`output_base`，按激活身份和 output stream 失效；Pine 入口接受增量。Pine 对匹配的 `output_base` 会返回 `ok=True`、只有 `output_patch` 没有 `output`，而 `serialize_plugin_runtime_result()` 把缺 `output` 当成 `RUNTIME_EXECUTION_FAILED`：宿主要先把补丁应用到缓存的同一输出上再交给序列化；缓存的基础不在时改要快照 | 长历史 `plot(close)` 的 forming 更新只发变化区间，用真实 WebSocket 验证第二次 forming 更新的响应；切激活、修正、恢复仍发快照；与全量结果逐点一致 |
+| P1 删除旧代码 | 先换掉依赖再删 §1.4 的代码和对应测试：桌面构建用到的 wheel 检查和 release lock 校验移到中立的构建 helper，两个包的 `build_bundle.py` 不再 import `plugin_runtime`；`--qualification` 的旧安装探针一起退役或改用统一执行器；`test_pyne_removal.py` 的旧运行时自启动用例改成：当前应用用一个登记了已退役 Pyne 运行时的配置启动，确认它不会被启动（`AGENTS.md` 要求的回归）；`chart_calculation_browser_server.py` 改用 `ScriptRuntimeHost`（这样 P2 的 WebSocket 检查也走产品路径）；`PluginHostError`、`PluginRequestError` 移到 `plugin_host/errors.py`；路由文件目录改用普通路径函数；`legacy`/`shadow` 路由在加载时就拒绝，并提示更新路由文件；`pine-plugin-release.yml` 和 phase0 脚本去掉对 bootstrap 的引用（先确认该 workflow 发布的是不是 schema-1 包，是就一起退役） | 产品行为不变：启动、Pine/Python 指标和策略、可信扩展列表、旧包"需更新"提示照旧；**普通桌面打包**（不带 `--qualification`）能产出统一 Pine 和 Python 归档；`pine-host-contracts.yml` 在四个平台上的 `qualify_host_contracts.py` 改为消费统一归档后仍通过（它现在用 `--qualification` 导出 wheel 并读旧 `manifest.json`）；两个桌面 workflow 里的 `test_pyne_removal.py` 通过；`browser-suites-python.yml` 通过；新增 import 边界测试，禁止 `app/`、构建脚本和包脚本再 import 已删模块 |
+| P2 #152 | `ScriptRuntimeHost` 保留 `bars_base`/`output_base`，按激活身份和 output stream 失效；Pine 入口接受增量。Pine 对匹配的 `output_base` 会返回 `ok=True`、只有 `output_patch` 没有 `output`，而 `serialize_plugin_runtime_result()` 把缺 `output` 当成 `RUNTIME_EXECUTION_FAILED`：宿主要先把补丁应用到缓存的同一输出上再交给序列化；缓存的基础不在时改要快照。只有当前 sidecar 确认了 `barsRevision` 之后才发缩短的输入窗口：用户回滚到旧的统一 Pine 归档时，它的 `describe` 仍声称支持补丁，但它的入口会丢掉 `bars_base`，只收到尾部就会丢失均线这类指标需要的回看 | 长历史 `plot(close)` 的 forming 更新只发变化区间，用真实 WebSocket 验证第二次 forming 更新的响应；切激活、修正、恢复仍发快照；与全量结果逐点一致；回滚到旧 Pine 归档后结果仍正确 |
 | P3 统一能力授权 + provider | 统一清单 `hostApiVersion: 2` 加 `contributions`，**同时继续接受 1**（SDK `unified/manifest.py:218` 现在只接受恰好等于 `MAX_API_VERSION` 的值，随包的 Pine/Python 归档和已签名的统一包都是 1）；Grant Store 绑定 `ActivationIdentity`；sidecar 执行器拿到能力句柄；`plugin_provider_v2`、网关凭据注入接到统一执行器；mock-fx-provider 改成统一包 | 产品里能安装并运行一个统一 provider 包，序列身份、凭据、额度和 D6a/D6b 测试一致；停用、升级时撤销句柄；升级后原有的 v1 包（含随包 Pine/Python）照常加载 |
 | P4 退役 Platform v2 生命周期 | `plugin_core_v2` 不再构建 v2 安装器、注册表和监督；删 `allow_legacy_execution` 分支和只服务 v2 包的代码（按 Q1、Q2 的决定）；旧 v2 记录按 Q4 处理。**同一个 PR 里**改插件中心前端：`usePluginPlatformRuntime.ts:225`–`:229`、`:265`–`:276` 同时取 `/catalog` 和 `/ui/snapshot`，任一失败就清空目录，所以下线或改动这两个路由前要先改调用方。市场迁移回滚现在靠 v2 安装器核对前任的激活、授权摘要和归档（`plugin_marketplace_v2/service.py:905`–`:946`），换成一个只读的前任读取器。它同时服务**首次迁移**：`prepare()` 经 `_legacy_review()` 读前任的激活和发布者授权，确认时 `export_marketplace_data()` 复制设置和私有文件，这些也不能再依赖 v2 安装器。`windows-unified-plugin.yml:115`–`:128` 用打包后端跑 `seed_marketplace.py`，它构造 `CorePluginPlatform` 并用 `platform.installer.install()` 造前任：改成用固定版本的前任构建造种子，或使用它留下的夹具，历史 QA 证据不动 | 只有一个 owner 写"当前启用版本"；设置 → 插件能正常打开、不报加载错误；去掉 v2 执行生命周期后，从一个已有 v2 安装的配置端到端迁移（设置和私有文件带过去），再回滚，`test_platform_marketplace_migration.py` 和 Windows 安装版验收都通过 |
 | P5 包结构 | 按 Q3 整理成一个父包，机械移动（同 #784 的做法：逐行核对、懒加载相对 import 守卫）；同一个 PR 里更新 workflow 的路径过滤（`unified-plugin-contract.yml`、`windows-unified-plugin.yml` 等现在匹配 `backend/app/plugin_lifecycle/**` 这类旧路径） | 只改位置；import 边界和架构测试通过；改动新路径下的文件能触发原来那些 workflow |
@@ -124,7 +127,8 @@ P3、P5 移动 `plugin_provider_v2` 或 SDK `platform_v2` 之前，先把带路�
 
 - 不删、不改写用户数据：`plugin-platform-v2/`、`plugins/runtime-registry.json`、`trusted-extensions-v1/`、
   旧归档和私有目录都留在原处。
-- 旧格式一律明确拒绝并说明怎么更新，不自动迁移成别的语言或别的包格式。
+- 旧的可执行格式一律明确拒绝并说明怎么更新，不自动迁移成别的语言或别的包格式。
+  纯数据的外观迁移照旧由用户审核后进行。
 - 安全边界不降级：loopback、Origin、CSRF、用户操作头、Grant Store、AppContainer 隔离、凭据不出网关。
 - 历史 QA 和证据文件不为了"零匹配"而改动。
 - 每步按 #351 的规则记录源码 SHA、包摘要、运行时版本、平台；源码测试不代替安装版验收。
@@ -153,3 +157,6 @@ P3、P5 移动 `plugin_provider_v2` 或 SDK `platform_v2` 之前，先把带路�
   去掉 v2/v3 后缀。备选：不改结构，只删除和合并 owner。
 - **Q4 旧 v2 安装记录**。提议：插件中心继续只读列出并提示"需要更新"，保留市场迁移的回滚路径
   （用只读前任校验器，见 P4），不删文件。备选：不再列出（文件仍保留），这样也就不再提供迁移回滚。
+- **Q5 GitHub 导入 CLI 的 build 命令**。`backend/scripts/candlescope_plugin.py` 的 `v3 build` 调用
+  `plugin_github_import_v3/build.py`，产出的是 Platform v2 包，统一安装器装不了。提议：P4 之前把 build 改成产出统一包；
+  评估和脚手架照旧。备选：退役 build 命令，只留评估和脚手架。
