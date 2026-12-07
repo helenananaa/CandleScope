@@ -1128,6 +1128,49 @@ async def test_rehydrate_exact_archive_recovers_only_verified_saved_run(tmp_path
         await restarted.shutdown(step_timeout=1)
 
 
+@pytest.mark.parametrize("rule_offset_ms", [0, -1], ids=["next-open", "final-close"])
+async def test_exact_bar_admission_checks_rules_through_final_close(tmp_path, rule_offset_ms):
+    service = await _service(tmp_path / "bar-rule-boundary.db")
+    try:
+        base = await _base_request(service)
+        next_open_ms = REPLAY_START + base.forward_cache_ms
+        archive = tmp_path / "bar-rule-boundary.sqlite3"
+        build_account_history_archive(
+            archive, range_start_ms=REPLAY_START, range_end_ms=next_open_ms + INTERVAL_MS,
+            funding_interval_ms=0,
+            rule_changes=[
+                account_rule_fixture(sequence=1, effective_time_ms=REPLAY_START, source_kind="BAR"),
+                account_rule_fixture(sequence=2, effective_time_ms=next_open_ms + rule_offset_ms,
+                                     source_kind="AGG_TRADE"),
+            ],
+        )
+        imported = await service.training.account_history.import_archive(archive)
+        reference = {
+            "schema_version": "replay.account-history-ref.v1",
+            **{key: imported[key] for key in ("archive_id", "dataset_epoch", "checksum_sha256")},
+        }
+        exact = _exact_request(base, reference=reference, funding=False)
+        plan = await service.training.segment_plan(exact)
+        if rule_offset_ms == 0:
+            assert plan["account_history"]["account_history_ref"] == reference
+            created = await service.training.create_run(exact)
+            run_id = created["run"]["run_id"]
+            session_id = created["run"]["adapter_session_id"]
+            await _acquire(service, run_id=run_id, selected_session_id=session_id, command_id="acquire")
+            stepped = await _send(
+                service, run_id=run_id, session_id=session_id, command_id="through-final-close",
+                command_type=ReplayV2CommandType.STEP_BASE, payload={"count": base.forward_cache_ms // INTERVAL_MS},
+            )
+            assert stepped["cursor"]["virtual_time_ms"] == next_open_ms - 1
+        else:
+            assert plan["account_history"]["capability_state"] == "UNSUPPORTED_NO_HISTORY"
+            with pytest.raises(TrainingRunError) as rejected:
+                await service.training.create_run(exact)
+            assert rejected.value.code == "ACCOUNT_HISTORY_SOURCE_UNSUPPORTED"
+    finally:
+        await service.shutdown(step_timeout=1)
+
+
 async def test_exact_trade_admission_ignores_bar_rule_after_final_bucket(tmp_path: Path) -> None:
     service = await _agg_service(tmp_path / "next-bucket.db", tmp_path / "trades")
     try:
@@ -1213,13 +1256,17 @@ async def test_exact_trade_admission_rejects_bar_rule_in_final_bucket(tmp_path: 
         await service.shutdown(step_timeout=1)
 
 
-@pytest.mark.parametrize("legacy_pin", [False, True], ids=["new-pin", "legacy-pin"])
+@pytest.mark.parametrize(
+    "legacy_step_offset", [None, -1, 1],
+    ids=["new-pin", "legacy-before-final-open", "legacy-after-final-open"],
+)
 async def test_exact_warm_trade_track_requires_archive_coverage(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy_pin: bool,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy_step_offset: int | None,
 ) -> None:
-    service = await _agg_service(
-        tmp_path / "warm-trades.db", tmp_path / "trades", symbols=("BTCUSDT", "ETHUSDT"),
-    )
+    database = tmp_path / "warm-trades.db"
+    trades = tmp_path / "trades"
+    symbols = ("BTCUSDT", "ETHUSDT")
+    service = await _agg_service(database, trades, symbols=symbols)
     try:
         manager = service.training.account_history
         base = await _trade_request(service)
@@ -1253,7 +1300,7 @@ async def test_exact_warm_trade_track_requires_archive_coverage(
                          "settlement_asset": "USDT", "subscription_tier": "WARM"},
             )
 
-        if not legacy_pin:
+        if legacy_step_offset is None:
             with pytest.raises(TrainingRunError) as rejected:
                 await add_warm_track()
             assert rejected.value.code == "ACCOUNT_HISTORY_COVERAGE_UNAVAILABLE"
@@ -1268,10 +1315,20 @@ async def test_exact_warm_trade_track_requires_archive_coverage(
             patch.setattr(manager, "_select_archive", select_using_legacy_coverage)
             await add_warm_track()
         stepped = await _send(
-            service, run_id=run_id, session_id=session_id, command_id="into-final-bucket",
-            command_type=ReplayV2CommandType.STEP_EVENT, payload={"count": 2 * TRADE_REPLAY_MINUTES - 1},
+            service, run_id=run_id, session_id=session_id, command_id="before-promotion",
+            command_type=ReplayV2CommandType.STEP_EVENT,
+            payload={"count": 2 * (TRADE_REPLAY_MINUTES - 1) + legacy_step_offset},
         )
-        assert stepped["cursor"]["virtual_time_ms"] == final_open_ms + 1_000
+        expected_ms = final_open_ms + 1_000 - (INTERVAL_MS if legacy_step_offset == -1 else 0)
+        assert stepped["cursor"]["virtual_time_ms"] == expected_ms
+        saved = await service.get_session_state(session_id)
+    finally:
+        await service.shutdown(step_timeout=1)
+
+    service = await _agg_service(database, trades, symbols=symbols)
+    try:
+        assert (await service.get_session_state(session_id))["state_hash"] == saved["state_hash"]
+        await _acquire(service, run_id=run_id, selected_session_id=session_id, command_id="reacquire")
         with pytest.raises(TrainingRunError) as rejected:
             await _send(
                 service, run_id=run_id, session_id=session_id, command_id="promote-eth",

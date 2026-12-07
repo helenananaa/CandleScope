@@ -4257,6 +4257,7 @@ class TrainingOrderedPlayback:
             if binding.get("account_data_mode") == AccountDataMode.HISTORICAL_EXACT.value:
                 account_catch_up = await self.account_history.prepare_track_catch_up(
                     run_id=command.run_id, track_id=str(track["track_id"]),
+                    base_interval=str(binding["base_interval"]),
                     actual_time_ms=control_rules_ops.actual_event_time_ms(
                         binding, target_virtual_time_ms
                     ),

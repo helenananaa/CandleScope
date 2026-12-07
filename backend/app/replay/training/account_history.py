@@ -30,7 +30,6 @@ from .models import (
     AccountHistoryRef,
     CapabilityState,
     FundingMode,
-    ReplaySource,
     StartMode,
     TrainingRunCreateRequest,
 )
@@ -1027,11 +1026,6 @@ def _archive_events(
         return tuple(result)
 
 
-def _primary_rule_end_ms(source_kind: ReplaySource, forward_end_ms: int) -> int:
-    # The trade tape ends at the final bucket's inclusive close.
-    return forward_end_ms - 1 if source_kind is ReplaySource.AGG_TRADE else forward_end_ms
-
-
 def _supports_source(
     path: Path, *, source_kind: str, range_start_ms: int, range_end_ms: int
 ) -> bool:
@@ -1951,7 +1945,7 @@ class AccountHistoryArchiveManager:
                         source_kind=request.source_kind.value,
                         range_start_ms=requested_start,
                         range_end_ms=range_end_ms,
-                        rule_range_end_ms=_primary_rule_end_ms(request.source_kind, range_end_ms),
+                        rule_range_end_ms=range_end_ms - 1,
                         require_funding=request.funding_mode is FundingMode.HISTORICAL_EXACT,
                         coverage_padding_ms=compatible_step_interval_ms(
                             base_interval=request.base_interval,
@@ -2093,7 +2087,7 @@ class AccountHistoryArchiveManager:
             if not await asyncio.to_thread(
                 _supports_source, path, source_kind=request.source_kind.value,
                 range_start_ms=bound_range_start_ms,
-                range_end_ms=_primary_rule_end_ms(request.source_kind, bound_range_end_ms),
+                range_end_ms=bound_range_end_ms - 1,
             ):
                 raise TrainingRunError(
                     "ACCOUNT_HISTORY_SOURCE_UNSUPPORTED",
@@ -2279,7 +2273,8 @@ class AccountHistoryArchiveManager:
                 ) from exc
 
     async def prepare_track_catch_up(
-        self, *, run_id: str, track_id: str, actual_time_ms: int, virtual_time_ms: int
+        self, *, run_id: str, track_id: str, base_interval: str,
+        actual_time_ms: int, virtual_time_ms: int,
     ) -> AccountHistoryProjection:
         row = await self._active_binding(run_id, track_id)
         if row is None:
@@ -2288,10 +2283,14 @@ class AccountHistoryArchiveManager:
                 "exact account track has no active archive pin",
                 status_code=409,
             )
-        if actual_time_ms > int(row["range_end_ms"]):
+        # A pin records the final bucket's open, but playback includes its close.
+        terminal_ms = int(row["bound_range_end_ms"]) + fixed_interval_ms(
+            base_interval, field_name="base_interval",
+        ) - 1
+        if int(row["range_end_ms"]) < max(actual_time_ms, terminal_ms):
             raise TrainingRunError(
                 "ACCOUNT_HISTORY_COVERAGE_UNAVAILABLE",
-                "pinned account-history archive ends before the track promotion time",
+                "pinned account-history archive does not cover the remaining track range",
                 status_code=409,
                 details={"track_id": track_id, "fallback_applied": False},
             )
@@ -2471,7 +2470,7 @@ class AccountHistoryArchiveManager:
             lambda connection: tuple(
                 connection.execute(
                     f"""
-                    SELECT ref.track_id, archive.*,
+                    SELECT ref.track_id, archive.*, ref.bound_range_end_ms,
                            ref.archive_generation AS pinned_generation,
                            projection.last_event_sequence,
                            projection.last_rule_sequence,
