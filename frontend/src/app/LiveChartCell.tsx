@@ -79,6 +79,8 @@ import {
   shouldEnableWorkspaceIntervalPrefetch,
 } from "../features/market-data/useChartInitialLoad.js";
 import { useMarketDataWorkspaceResources } from "../features/market-data/marketDataWorkspaceContext.js";
+import type { ChartCacheSourceSet } from "../features/cache-gc/chartCacheSources.js";
+import { useChartCacheSourceRegistration } from "../features/cache-gc/useChartCacheSourceRegistration.js";
 import { ChartMarketController } from "../features/market-data/manager/chartMarketController.js";
 import type { ForegroundPreloadGate } from "../features/market-data/foregroundPreloadGate.js";
 import { useAdvancedMarketDataRuntime } from "../features/advanced-market-data/useAdvancedMarketDataRuntime.js";
@@ -168,8 +170,6 @@ export interface ActiveChartEnvironment {
   session: ChartSession;
   subscriptionContext: WatchlistSubscriptionContext;
   marketDataReady: boolean;
-  cacheDiagnostics: () => Record<string, unknown>;
-  trimCacheEntries: ReturnType<typeof useMarketDataRuntime>["status"]["trimCacheEntries"];
 }
 
 export interface LiveChartCellProps {
@@ -229,6 +229,8 @@ export interface LiveChartCellProps {
   onRetiredStrategyAttachmentRemove?(cellId: ChartCellId): void;
   onOpenReplayLauncher(): void;
   onActiveEnvironmentChange(cellId: ChartCellId, environment: ActiveChartEnvironment): void;
+  /** Every mounted pane registers its K-line windows for the frontend cache budget. */
+  chartCacheSources?: ChartCacheSourceSet | null;
 }
 
 function LiveChartCell({
@@ -277,6 +279,7 @@ function LiveChartCell({
   onStrategyTesterModeChange,
   onOpenReplayLauncher,
   onActiveEnvironmentChange,
+  chartCacheSources = null,
 }: LiveChartCellProps) {
   recordMultiChartCellRender(cell.id);
   useLocale();
@@ -1063,8 +1066,6 @@ function LiveChartCell({
         customIntervalRecords: chartSession.view.customIntervalRecords,
       },
       marketDataReady: chartSession.status.marketDataReady,
-      cacheDiagnostics: sourceMarketData.status.cacheDiagnostics,
-      trimCacheEntries: sourceMarketData.status.trimCacheEntries,
     });
   }, [
     active,
@@ -1074,10 +1075,9 @@ function LiveChartCell({
     chartSession.view.customIntervalRecords,
     chartSession.view.exchangeCatalog,
     liveSourceSession,
-    sourceMarketData.status.cacheDiagnostics,
-    sourceMarketData.status.trimCacheEntries,
     onActiveEnvironmentChange,
   ]);
+  useChartCacheSourceRegistration(chartCacheSources, sourceMarketData.status);
 
   const activate = useCallback(() => onActivate(cell.id), [cell.id, onActivate]);
   const toggleMaximize = useCallback(() => {
