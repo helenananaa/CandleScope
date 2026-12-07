@@ -104,6 +104,7 @@ STAGES = {
     # test_api_dependency_boundaries.py sits here too: it runs the preparation, catalog and
     # launch paths without importing the HTTP layer.
     # test_alerts_series_identity.py sits here too: alert targets keep their series identity (#455).
+    # test_subscription_series_identity.py sits here too: watchlist Full follows a row's series.
     # Left out: test_generic_native_rows.py skips itself unless backend/native is built
     # (setup_native.py), so it would run no case here.
     "data": (
@@ -168,7 +169,8 @@ STAGES = {
         "test_query_engine_paths.py", "test_resting_trade_filter.py",
         "test_review_regressions.py", "test_sampled_book.py",
         "test_session_calendar_neighbours.py", "test_snapshot_replay_klines.py", "test_storage_gap_scan.py", "test_stream_api.py",
-        "test_stream_transport_close.py", "test_symbol_catalog_contracts.py",
+        "test_stream_transport_close.py", "test_subscription_series_identity.py",
+        "test_symbol_catalog_contracts.py",
         "test_symbol_catalog_refresh.py", "test_symbol_discovery.py",
         "test_symbol_history_coordinator_executor.py",
         "test_symbol_history_planner.py", "test_symbol_history_router.py",

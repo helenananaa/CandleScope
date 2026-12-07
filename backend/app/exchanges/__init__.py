@@ -28,7 +28,7 @@ from .pagination import (
     ReverseTimePaginationPolicy,
 )
 from .plugin import ExchangePlugin, ProviderStreamPlugin, SymbolNormalizer
-from .history_identity import supports_history_identity
+from .history_identity import supports_history_identity, supports_realtime_identity
 from .protocol import AdapterBackedProtocol, ExchangeProtocol, RestRequestSpec, WsConnectionSpec
 from .rate_limits import (
     HistoricalRequest,
@@ -102,4 +102,5 @@ __all__ = [
     "validate_exchange_capabilities",
     "validate_exchange_plugin_contract",
     "supports_history_identity",
+    "supports_realtime_identity",
 ]

@@ -11,7 +11,11 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from app.data_engine.interval_policy import parse_custom_interval
+from app.data_engine.series_identity import KlineSeriesIdentity, requested_series_identity
+from app.exchanges.history_identity import supports_history_identity, supports_realtime_identity
 from app.exchanges.symbols import normalize_symbol as normalize_exchange_symbol
+
+from .stream_policy import StreamEnsurePlanner
 
 logger = logging.getLogger("data_manager.subscriptions")
 
@@ -26,6 +30,7 @@ class SubscriptionDataManagerLike(Protocol):
         exchange: str = "binance",
         market_type: str = "spot",
         *,
+        series_identity: KlineSeriesIdentity | None = None,
         focus_scope: str = "foreground",
         subscription_tier: str | None = None,
         consumer_id: str | None = None,
@@ -39,6 +44,7 @@ class SubscriptionDataManagerLike(Protocol):
         exchange: str = "binance",
         market_type: str = "spot",
         *,
+        series_identity: KlineSeriesIdentity | None = None,
         consumer_id: str | None = None,
         focus_scope: str = "foreground",
         subscription_tier: str | None = None,
@@ -207,27 +213,102 @@ def normalize_subscription_intervals(intervals: Any) -> list[str]:
     return normalized
 
 
+FULL_TIER_SOFT_LIMIT = 5
+LEGACY_FULL_INTERVALS = ["1m"]
+
+
+def effective_full_intervals(intervals: Any) -> list[str]:
+    normalized = normalize_subscription_intervals(intervals)
+    return normalized or list(LEGACY_FULL_INTERVALS)
+
+
+def series_full_intervals(
+    key: str,
+    intervals: Any,
+    identity: KlineSeriesIdentity,
+) -> list[str]:
+    """The requested intervals another series can be followed at.
+
+    A series other than the exchange's own (ADR-DATA-002) is often served at
+    fewer intervals: Gate's inverse contracts only at 5m, a stock listing only
+    at the intervals its provider admits. The host refuses the rest instead of
+    serving the exchange's own series, so a Full subscription follows the
+    intervals this series streams live, through the same realtime planner
+    ``ensure_stream`` runs, and also serves history at, which warm-up and the
+    watchlist's preload read.
+    """
+    exchange, market_type, symbol = parse_subscription_key(key)
+    planner = StreamEnsurePlanner()
+    followed: list[str] = []
+    for interval in effective_full_intervals(intervals):
+        try:
+            planner.plan(symbol, interval, exchange=exchange, market_type=market_type, series_identity=identity)
+        except ValueError:
+            continue
+        checks = {"exchange": exchange, "market_type": market_type, "interval": interval, "identity": identity}
+        if supports_realtime_identity(**checks) and supports_history_identity(**checks):
+            followed.append(interval)
+    return followed
+
+
 @dataclass(slots=True)
 class SymbolSubscription:
     symbol: str
     tier: SubscriptionTier = SubscriptionTier.NONE
     added_at: int = 0
     intervals: list[str] | None = None
+    # The series a Full subscription follows; ``None`` for the exchange's own.
+    series_identity: KlineSeriesIdentity | None = None
+    # A stored series this version cannot read (one a newer version saved, say).
+    # The subscription then follows nothing, never the exchange's own series.
+    unreadable_identity: str | None = None
+    # Intervals ``series_identity`` is followed at, worked out once so the
+    # streams released are the ones that were ensured.
+    series_intervals: list[str] | None = None
 
     def __post_init__(self) -> None:
         self.intervals = normalize_subscription_intervals(self.intervals)
 
+    def full_intervals(self) -> list[str]:
+        """The intervals whose streams this subscription holds while it is Full."""
+        if self.tier != SubscriptionTier.FULL or self.unreadable_identity is not None:
+            return []
+        if self.series_identity is None:
+            return effective_full_intervals(self.intervals)
+        if self.series_intervals is None:
+            self.series_intervals = series_full_intervals(self.symbol, self.intervals, self.series_identity)
+        return list(self.series_intervals)
+
     def to_dict(self) -> dict:
-        return {
+        result = {
             "symbol": self.symbol,
             "tier": self.tier.value,
             "added_at": self.added_at,
             "intervals": list(self.intervals or []),
         }
+        # Absent for the exchange's own series, so those entries read as before.
+        if self.series_identity is not None:
+            result["identity"] = self.series_identity.to_dict()
+            result["series_intervals"] = self.full_intervals()
+        if self.unreadable_identity is not None:
+            result["identity_unreadable"] = True
+        return result
+
+    def identity_json(self) -> str:
+        if self.unreadable_identity is not None:
+            return self.unreadable_identity
+        if self.series_identity is None:
+            return ""
+        return json.dumps(self.series_identity.to_dict(), separators=(",", ":"), sort_keys=True)
 
 
-FULL_TIER_SOFT_LIMIT = 5
-LEGACY_FULL_INTERVALS = ["1m"]
+def _identity_kwargs(identity: KlineSeriesIdentity | None) -> dict[str, KlineSeriesIdentity]:
+    # Absent for the exchange's own series, so those calls stay as they were.
+    return {} if identity is None else {"series_identity": identity}
+
+
+def _series_label(identity: KlineSeriesIdentity) -> str:
+    return f"{identity.provider_id}/{identity.venue}, {identity.volume_semantics} volume"
 
 
 class SubscriptionService:
@@ -253,9 +334,9 @@ class SubscriptionService:
         """Restore FULL subscriptions and watched price streams."""
         for sub in list(self._subs.values()):
             try:
-                self._register_watchlist_storage_intent(sub.symbol, sub.tier, sub.intervals)
+                self._register_watchlist_storage_intent(sub.symbol, sub.tier, sub.full_intervals())
                 if sub.tier == SubscriptionTier.FULL:
-                    await self._activate_full(sub.symbol, sub.intervals)
+                    await self._activate_full(sub.symbol, sub.full_intervals(), series_identity=sub.series_identity)
                     await self._activate_price(sub.symbol)
                 elif sub.tier == SubscriptionTier.PRICE_ONLY:
                     await self._activate_price(sub.symbol)
@@ -270,7 +351,14 @@ class SubscriptionService:
         intervals: Any | None = None,
         consumer_id: str | None = None,
         storage_intent: bool = True,
+        series_identity: Any = None,
     ) -> dict:
+        """Set a symbol's tier.
+
+        ``series_identity`` is the snake_case series a Full subscription
+        follows (ADR-DATA-002); absent, or the exchange's own, keeps the
+        exchange's own series. Other tiers follow no candle series.
+        """
         key = self.normalize_symbol(symbol)
         now_ms = int(time.time() * 1000)
 
@@ -295,51 +383,77 @@ class SubscriptionService:
             raise ValueError("Full subscriptions require intervals.")
         next_intervals = requested_intervals if tier == SubscriptionTier.FULL else []
         old_intervals = list(old_sub.intervals or []) if old_sub is not None else []
-        if old_tier == tier and (intervals is None or old_intervals == next_intervals):
+        exchange, market_type, _raw_symbol = parse_subscription_key(key)
+        try:
+            next_identity = (
+                requested_series_identity(exchange, series_identity)
+                if tier == SubscriptionTier.FULL else None
+            )
+        except ValueError as exc:
+            raise ValueError(f"Subscription identity is invalid: {exc}") from None
+        sub = SymbolSubscription(
+            symbol=key,
+            tier=tier,
+            added_at=old_sub.added_at if old_sub else now_ms,
+            intervals=next_intervals,
+            series_identity=next_identity,
+        )
+        next_full = sub.full_intervals()
+        if next_identity is not None and not next_full:
+            # Refused before anything is released, so the current subscription stands.
+            raise ValueError(
+                f"This series ({_series_label(next_identity)}) cannot be followed live at "
+                f"{', '.join(next_intervals)} on {exchange} {market_type}."
+            )
+        old_full = old_sub.full_intervals() if old_sub is not None else []
+        same_series = old_sub is not None and old_sub.unreadable_identity is None and (
+            old_sub.series_identity == next_identity
+        )
+        if old_tier == tier and same_series and (intervals is None or old_intervals == next_intervals):
             if storage_intent:
-                self._register_watchlist_storage_intent(key, tier, next_intervals)
+                self._register_watchlist_storage_intent(key, tier, old_full)
             if tier == SubscriptionTier.FULL:
                 await self._activate_full(
                     key,
-                    old_intervals,
+                    old_full,
+                    series_identity=old_sub.series_identity,
                     consumer_id=consumer_id,
                 )
                 await self._activate_price(key)
             elif tier == SubscriptionTier.PRICE_ONLY:
                 await self._activate_price(key)
-            return {"symbol": key, "tier": tier.value, "changed": False}
+            return {"symbol": key, "tier": tier.value, "changed": False, **self._series_fields(old_sub)}
 
         if old_tier == SubscriptionTier.FULL and tier == SubscriptionTier.FULL:
             await self._sync_full_intervals(
                 key,
-                old_intervals=old_intervals,
-                next_intervals=next_intervals,
+                old_intervals=old_full,
+                old_identity=old_sub.series_identity,
+                next_intervals=next_full,
+                next_identity=next_identity,
+                same_series=same_series,
                 consumer_id=consumer_id,
             )
         elif old_tier == SubscriptionTier.FULL:
             await self._deactivate_full(
                 key,
-                old_intervals,
+                old_full,
+                series_identity=old_sub.series_identity,
                 consumer_id=consumer_id,
             )
         if old_tier in (SubscriptionTier.FULL, SubscriptionTier.PRICE_ONLY) and tier == SubscriptionTier.NONE:
             await self._deactivate_price(key)
 
-        sub = SymbolSubscription(
-            symbol=key,
-            tier=tier,
-            added_at=old_sub.added_at if old_sub else now_ms,
-            intervals=next_intervals if tier == SubscriptionTier.FULL else [],
-        )
         if storage_intent:
-            self._register_watchlist_storage_intent(key, tier, sub.intervals)
+            self._register_watchlist_storage_intent(key, tier, next_full)
 
         warning = None
         if tier == SubscriptionTier.FULL:
             if old_tier != SubscriptionTier.FULL:
                 await self._activate_full(
                     key,
-                    next_intervals,
+                    next_full,
+                    series_identity=next_identity,
                     consumer_id=consumer_id,
                 )
             await self._activate_price(key)
@@ -357,10 +471,16 @@ class SubscriptionService:
         self._subs[key] = sub
         self._save_to_db(key, sub)
 
-        result = {"symbol": key, "tier": tier.value, "changed": True}
+        result = {"symbol": key, "tier": tier.value, "changed": True, **self._series_fields(sub)}
         if warning:
             result["warning"] = warning
         return result
+
+    @staticmethod
+    def _series_fields(sub: SymbolSubscription) -> dict[str, Any]:
+        """The series fields of a subscription's entry; none for the exchange's own."""
+        entry = sub.to_dict()
+        return {name: entry[name] for name in ("identity", "series_intervals", "identity_unreadable") if name in entry}
 
     async def remove(self, symbol: str) -> None:
         key = self.normalize_symbol(symbol)
@@ -368,7 +488,7 @@ class SubscriptionService:
         if old_sub is not None:
             self._unregister_watchlist_storage_intents(key)
         if old_sub is not None and old_sub.tier == SubscriptionTier.FULL:
-            await self._deactivate_full(key, old_sub.intervals)
+            await self._deactivate_full(key, old_sub.full_intervals(), series_identity=old_sub.series_identity)
         if old_sub is not None and old_sub.tier in (SubscriptionTier.FULL, SubscriptionTier.PRICE_ONLY):
             await self._deactivate_price(key)
         self._subs.pop(key, None)
@@ -395,7 +515,7 @@ class SubscriptionService:
             self._register_watchlist_storage_intent(
                 key,
                 sub.tier if sub is not None else SubscriptionTier.NONE,
-                sub.intervals if sub is not None else [],
+                sub.full_intervals() if sub is not None else [],
             )
         for key in list(self._subs):
             if key not in normalized:
@@ -404,21 +524,23 @@ class SubscriptionService:
     async def _activate_full(
         self,
         key: str,
-        intervals: Any,
+        intervals: list[str],
         *,
+        series_identity: KlineSeriesIdentity | None = None,
         consumer_id: str | None = None,
     ) -> None:
         if self._data_manager is None:
             return
         exchange, market_type, raw_symbol = parse_subscription_key(key)
         consumer = self._subscription_consumer_id(key, consumer_id)
-        for interval in self._effective_full_intervals(intervals):
+        for interval in intervals:
             self._register_watchlist_full_storage_intent(key, interval)
             await self._data_manager.ensure_stream(
                 raw_symbol,
                 interval,
                 exchange=exchange,
                 market_type=market_type,
+                **_identity_kwargs(series_identity),
                 focus_scope="subscription",
                 subscription_tier=SubscriptionTier.FULL.value,
                 consumer_id=consumer,
@@ -427,21 +549,23 @@ class SubscriptionService:
     async def _deactivate_full(
         self,
         key: str,
-        intervals: Any,
+        intervals: list[str],
         *,
+        series_identity: KlineSeriesIdentity | None = None,
         consumer_id: str | None = None,
     ) -> None:
         if self._data_manager is None:
             return
         exchange, market_type, raw_symbol = parse_subscription_key(key)
         consumer = self._subscription_consumer_id(key, consumer_id)
-        for interval in self._effective_full_intervals(intervals):
+        for interval in intervals:
             self._unregister_watchlist_full_storage_intent(key, interval)
             await self._data_manager.release_stream(
                 raw_symbol,
                 interval,
                 exchange=exchange,
                 market_type=market_type,
+                **_identity_kwargs(series_identity),
                 focus_scope="subscription",
                 subscription_tier=SubscriptionTier.FULL.value,
                 consumer_id=consumer,
@@ -451,25 +575,22 @@ class SubscriptionService:
         self,
         key: str,
         *,
-        old_intervals: Any,
-        next_intervals: Any,
+        old_intervals: list[str],
+        old_identity: KlineSeriesIdentity | None,
+        next_intervals: list[str],
+        next_identity: KlineSeriesIdentity | None,
+        same_series: bool,
         consumer_id: str | None = None,
     ) -> None:
-        old_effective = self._effective_full_intervals(old_intervals)
-        next_effective = self._effective_full_intervals(next_intervals)
-        old_set = set(old_effective)
-        next_set = set(next_effective)
-        removed = [interval for interval in old_effective if interval not in next_set]
-        added = [interval for interval in next_effective if interval not in old_set]
+        # Another series shares no stream with the old one, so all of it moves.
+        old_set = set(old_intervals) if same_series else set()
+        next_set = set(next_intervals) if same_series else set()
+        removed = [interval for interval in old_intervals if interval not in next_set]
+        added = [interval for interval in next_intervals if interval not in old_set]
         if removed:
-            await self._deactivate_full(key, removed, consumer_id=consumer_id)
+            await self._deactivate_full(key, removed, series_identity=old_identity, consumer_id=consumer_id)
         if added:
-            await self._activate_full(key, added, consumer_id=consumer_id)
-
-    @staticmethod
-    def _effective_full_intervals(intervals: Any) -> list[str]:
-        normalized = normalize_subscription_intervals(intervals)
-        return normalized or list(LEGACY_FULL_INTERVALS)
+            await self._activate_full(key, added, series_identity=next_identity, consumer_id=consumer_id)
 
     @staticmethod
     def _subscription_consumer_id(key: str, consumer_id: str | None) -> str:
@@ -499,7 +620,7 @@ class SubscriptionService:
         self,
         key: str,
         tier: SubscriptionTier,
-        intervals: Any,
+        full_intervals: list[str],
     ) -> None:
         if self._data_manager is None:
             return
@@ -539,7 +660,7 @@ class SubscriptionService:
                 detail={"tier": tier.value, "scope": "watchlist"},
             )
         if tier == SubscriptionTier.FULL:
-            for interval in self._effective_full_intervals(intervals):
+            for interval in full_intervals:
                 self._register_watchlist_full_storage_intent(key, interval)
 
     def _register_watchlist_full_storage_intent(self, key: str, interval: str) -> None:
@@ -593,7 +714,8 @@ class SubscriptionService:
                     symbol   TEXT PRIMARY KEY,
                     tier     TEXT NOT NULL DEFAULT 'none',
                     added_at INTEGER NOT NULL DEFAULT 0,
-                    intervals_json TEXT NOT NULL DEFAULT '[]'
+                    intervals_json TEXT NOT NULL DEFAULT '[]',
+                    series_identity_json TEXT NOT NULL DEFAULT ''
                 )
             """)
             columns = {
@@ -605,15 +727,21 @@ class SubscriptionService:
                     "ALTER TABLE subscriptions "
                     "ADD COLUMN intervals_json TEXT NOT NULL DEFAULT '[]'"
                 )
+            # Empty for the exchange's own series, which every older row follows.
+            if "series_identity_json" not in columns:
+                conn.execute(
+                    "ALTER TABLE subscriptions "
+                    "ADD COLUMN series_identity_json TEXT NOT NULL DEFAULT ''"
+                )
             conn.commit()
 
     def _load_from_db(self) -> None:
         with sqlite3.connect(self._db_path) as conn:
             rows = conn.execute(
-                "SELECT symbol, tier, added_at, intervals_json FROM subscriptions"
+                "SELECT symbol, tier, added_at, intervals_json, series_identity_json FROM subscriptions"
             ).fetchall()
-        rewrites: list[tuple[str, str, int, str, str]] = []
-        for symbol, tier_str, added_at, intervals_json in rows:
+        rewrites: list[tuple[str, str, int, str, str, str]] = []
+        for symbol, tier_str, added_at, intervals_json, identity_json in rows:
             try:
                 tier = SubscriptionTier(tier_str)
             except ValueError:
@@ -625,48 +753,75 @@ class SubscriptionService:
             intervals = normalize_subscription_intervals(raw_intervals)
             stored_intervals = intervals if tier == SubscriptionTier.FULL else []
             normalized = self.normalize_symbol(symbol)
-            self._subs[normalized] = SymbolSubscription(
+            series_identity, unreadable_identity = (
+                self._read_identity(normalized, identity_json)
+                if tier == SubscriptionTier.FULL else (None, None)
+            )
+            sub = SymbolSubscription(
                 symbol=normalized,
                 tier=tier,
                 added_at=added_at,
                 intervals=stored_intervals,
+                series_identity=series_identity,
+                unreadable_identity=unreadable_identity,
             )
+            self._subs[normalized] = sub
             normalized_intervals_json = json.dumps(stored_intervals, separators=(",", ":"))
-            if normalized != symbol or normalized_intervals_json != (intervals_json or "[]"):
+            normalized_identity_json = sub.identity_json()
+            if (
+                normalized != symbol
+                or normalized_intervals_json != (intervals_json or "[]")
+                or normalized_identity_json != (identity_json or "")
+            ):
                 rewrites.append((
                     normalized,
                     tier.value,
                     added_at,
                     normalized_intervals_json,
+                    normalized_identity_json,
                     symbol,
                 ))
         if rewrites:
             with sqlite3.connect(self._db_path) as conn:
-                for normalized, tier_value, added_at, intervals_json, original in rewrites:
+                for normalized, tier_value, added_at, intervals_json, identity_json, original in rewrites:
                     conn.execute("DELETE FROM subscriptions WHERE symbol = ?", (original,))
                     conn.execute(
                         """
                         INSERT OR REPLACE INTO subscriptions
-                            (symbol, tier, added_at, intervals_json)
-                        VALUES (?, ?, ?, ?)
+                            (symbol, tier, added_at, intervals_json, series_identity_json)
+                        VALUES (?, ?, ?, ?, ?)
                         """,
-                        (normalized, tier_value, added_at, intervals_json),
+                        (normalized, tier_value, added_at, intervals_json, identity_json),
                     )
                 conn.commit()
+
+    @staticmethod
+    def _read_identity(key: str, raw: str | None) -> tuple[KlineSeriesIdentity | None, str | None]:
+        """A stored Full series, or the stored text when this version cannot read it."""
+        text = (raw or "").strip()
+        if not text:
+            return None, None
+        exchange = parse_subscription_key(key)[0]
+        try:
+            return requested_series_identity(exchange, json.loads(text)), None
+        except ValueError as exc:
+            logger.warning("Subscription %s keeps a series this version cannot read: %s", key, exc)
+            return None, text
 
     def _save_to_db(self, symbol: str, sub: SymbolSubscription) -> None:
         with sqlite3.connect(self._db_path) as conn:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO subscriptions
-                    (symbol, tier, added_at, intervals_json)
-                VALUES (?, ?, ?, ?)
+                    (symbol, tier, added_at, intervals_json, series_identity_json)
+                VALUES (?, ?, ?, ?, ?)
                 """,
                 (
                     sub.symbol,
                     sub.tier.value,
                     sub.added_at,
                     json.dumps(list(sub.intervals or []), separators=(",", ":")),
+                    sub.identity_json(),
                 ),
             )
             conn.commit()

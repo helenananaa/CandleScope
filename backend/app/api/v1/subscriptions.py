@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
@@ -33,6 +34,9 @@ class SetTierRequest(BaseModel):
     tier: str  # "full" | "price" | "none"
     intervals: list[str] | None = None
     consumer_id: str | None = None
+    # The snake_case series a Full subscription follows (ADR-DATA-002);
+    # absent for the exchange's own.
+    identity: dict[str, Any] | None = None
 
 
 class SyncWatchlistRequest(BaseModel):
@@ -136,6 +140,7 @@ async def set_subscription_tier(request: Request, symbol: str, body: SetTierRequ
             tier,
             intervals=body.intervals,
             consumer_id=body.consumer_id,
+            series_identity=body.identity,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
