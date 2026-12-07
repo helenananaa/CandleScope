@@ -11,6 +11,45 @@ from tests.fixtures.replay.shared_market_fakes import install_shared_market
 
 
 @pytest.mark.anyio
+async def test_multi_interval_with_warm_public_lane_uses_scalar_order(tmp_path, monkeypatch):
+    install_shared_market(monkeypatch, tmp_path / "market")
+    s, run, _session, send = await make_multi(
+        tmp_path / "run", tracks=3, sides=(), funding_mode="OFF"
+    )
+    try:
+        await send(
+            "warm", C.SET_SUBSCRIPTION_TIER,
+            {"track_id": "track-1", "subscription_tier": "WARM"},
+        )
+        await send(
+            "full", C.SET_SUBSCRIPTION_TIER,
+            {"track_id": "track-2", "subscription_tier": "FULL"},
+        )
+        await send("refresh-risk", C.STEP_BASE, {"count": 1})
+        before = await s.training.store.get_market_track_heads(run)
+        assert [track["subscription_tier"] for track in before] == ["WARM", "FULL", "FULL"]
+        target = before[2]["cursor"]["virtual_time_ms"] + 60_000
+        advanced = await send(
+            "advance", C.ADVANCE_TO, {"virtual_time_ms": target, "stop_on_event": False},
+        )
+        assert advanced["cursor"]["virtual_time_ms"] == target
+        after = await s.training.store.get_market_track_heads(run)
+        assert after[0]["subscription_tier"] == "WARM"
+        assert after[0]["cursor"] == before[0]["cursor"]
+        assert [track["cursor"]["virtual_time_ms"] for track in after[1:]] == [target, target]
+        mark_time = await s.store.run_extension_read(
+            lambda c: c.execute(
+                "SELECT as_of_virtual_time_ms FROM replay_hedge_track_public_projection"
+                " WHERE run_id=? AND track_id='track-1'", (run,),
+            ).fetchone()[0]
+        )
+        assert before[2]["cursor"]["virtual_time_ms"] < mark_time <= target
+        assert (await s.training.audit_account(run))["status"] == "PASS"
+    finally:
+        await s.shutdown(step_timeout=5)
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "tracks,margin,sides",
     [

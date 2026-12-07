@@ -5,6 +5,7 @@ import sqlite3
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -52,8 +53,10 @@ def _dense_trade_sources(
     root: Path,
     *,
     dense_count: int,
+    tail_minute: int = 1,
 ) -> tuple[FakeKlinesRepo, ParquetRawAggTradeArchive]:
     identity = FixtureIdentity("binance", "futures", "BTCUSDT")
+    tail_time = TRADE_REPLAY_START_MS + tail_minute * INTERVAL_MS + 1_000
     rows: list[dict[str, object]] = []
     for minute in range(-2, TRADE_REPLAY_MINUTES + 2):
         open_ms = TRADE_REPLAY_START_MS + minute * INTERVAL_MS
@@ -62,7 +65,7 @@ def _dense_trade_sources(
             volume = dense_count
             trades = dense_count
             taker_buy_base = dense_count // 2
-        elif minute == 1:
+        elif minute == tail_minute:
             price = 101
             volume = 1
             trades = 1
@@ -130,9 +133,9 @@ def _dense_trade_sources(
             "price": 101,
             "quantity": 1,
             "quote_quantity": 101,
-            "trade_time_ms": TAIL_EVENT_TIME_MS,
-            "event_time_ms": TAIL_EVENT_TIME_MS,
-            "received_at_ms": TAIL_EVENT_TIME_MS,
+            "trade_time_ms": tail_time,
+            "event_time_ms": tail_time,
+            "received_at_ms": tail_time,
             "is_buyer_maker": False,
             "source": "binance_public",
         }
@@ -145,13 +148,13 @@ def _dense_trade_sources(
         source_url="https://data.binance.vision/BTCUSDT-dense-fixture.zip",
         source_file="BTCUSDT-dense-fixture.zip",
         source_checksum_sha256=sha256(
-            f"dense-source-event:{dense_count}".encode("utf-8")
+            f"dense-source-event:{dense_count}:{tail_minute}".encode("utf-8")
         ).hexdigest(),
         row_count=len(trades_payload),
         first_agg_trade_id=first_agg_trade_id,
         last_agg_trade_id=first_agg_trade_id + len(trades_payload) - 1,
         first_trade_time_ms=DENSE_EVENT_TIME_MS,
-        last_trade_time_ms=TAIL_EVENT_TIME_MS,
+        last_trade_time_ms=tail_time,
     )
     archive.import_verified_day(trades_payload, metadata)
     return repository, archive
@@ -191,14 +194,19 @@ async def _dense_service(
 async def _asymmetric_dense_service(
     database: Path,
     archive_root: Path,
+    *,
+    tail_minute: int = 1,
 ) -> ReplayService:
-    repository, archive = _dense_trade_sources(archive_root, dense_count=2)
+    repository, archive = _dense_trade_sources(
+        archive_root, dense_count=2, tail_minute=tail_minute
+    )
+    tail_time = ASYMMETRIC_TAIL_EVENT_TIME_MS + (tail_minute - 1) * INTERVAL_MS
     identity = FixtureIdentity("binance", "futures", "ETHUSDT")
     rows: list[dict[str, object]] = []
     for minute in range(-2, TRADE_REPLAY_MINUTES + 2):
         open_ms = TRADE_REPLAY_START_MS + minute * INTERVAL_MS
-        price = 200 + minute
-        active = minute in {0, 1}
+        price = 201 if minute == tail_minute else 200 + minute
+        active = minute in {0, tail_minute}
         rows.append(
             {
                 "open_time": open_ms,
@@ -235,7 +243,7 @@ async def _asymmetric_dense_service(
             "source": "binance_public",
         }
         for index, (price, event_time) in enumerate(
-            ((200, DENSE_EVENT_TIME_MS), (201, ASYMMETRIC_TAIL_EVENT_TIME_MS))
+            ((200, DENSE_EVENT_TIME_MS), (201, tail_time))
         )
     ]
     archive.import_verified_day(
@@ -252,7 +260,7 @@ async def _asymmetric_dense_service(
             first_agg_trade_id=first_agg_trade_id,
             last_agg_trade_id=first_agg_trade_id + len(trades) - 1,
             first_trade_time_ms=DENSE_EVENT_TIME_MS,
-            last_trade_time_ms=ASYMMETRIC_TAIL_EVENT_TIME_MS,
+            last_trade_time_ms=tail_time,
         ),
     )
     settings = replay_settings(database)
@@ -1115,6 +1123,33 @@ async def test_dense_cohort_defers_post_market_inputs_until_the_cohort_closes(
         await service.shutdown(step_timeout=1.0)
 
 
+async def test_stop_on_historical_funding_checkpoints_entire_dense_cohort(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "dense-stop.db"
+    service = await _dense_service(database, tmp_path / "trades", dense_count=33)
+    try:
+        run_id, session_id = await _create_run(service, root=tmp_path / "inputs")
+        initial_inputs = _input_cursors(database, run_id)
+        stopped = await _send(
+            service,
+            run_id=run_id,
+            session_id=session_id,
+            command_id="stop-on-dense-funding",
+            command_type=ReplayV2CommandType.ADVANCE_TO,
+            payload={"virtual_time_ms": TAIL_EVENT_TIME_MS, "stop_on_event": True},
+        )
+        assert stopped["data"]["event_stop"] == {
+            "reason": "ACCOUNT_EVENT", "virtual_time_ms": DENSE_EVENT_TIME_MS,
+        }
+        assert stopped["cursor"]["source_sequence"] == 33
+        events = await _dense_time_events(service, run_id)
+        assert [event["event_phase"] for event in events] == [*([20] * 33), 30, 40, 70, 70]
+        assert _input_cursors(database, run_id)["PUBLIC"] == initial_inputs["PUBLIC"] + 2
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
 async def test_dense_source_event_playback_never_commits_an_empty_due_batch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1326,9 +1361,11 @@ async def test_exact_source_event_boundary_accepts_terminal_cursor_overshoot(
         await service.shutdown(step_timeout=1.0)
 
 
+@pytest.mark.parametrize("resume_tail", [False, True], ids=["from-start", "after-last-trade"])
 async def test_source_event_playback_finishes_as_source_exhausted(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    resume_tail: bool,
 ) -> None:
     service = await _dense_service(
         tmp_path / "terminal-play.db",
@@ -1342,6 +1379,17 @@ async def test_source_event_playback_finishes_as_source_exhausted(
             root=tmp_path / "terminal-play-inputs",
             tail_mark_price="103",
         )
+        if resume_tail:
+            deferred = await _send(
+                service,
+                run_id=run_id,
+                session_id=session_id,
+                command_id="play-advance-to-last-trade",
+                command_type=ReplayV2CommandType.ADVANCE_TO,
+                payload={"virtual_time_ms": TAIL_EVENT_TIME_MS},
+            )
+            assert deferred["state"] == "PAUSED"
+            assert deferred["cursor"]["at_end"] is True
         monkeypatch.setattr(
             "app.replay.training.ordered_playback.discrete_playback_units",
             lambda _elapsed_seconds, *, rate: 128,
@@ -1594,12 +1642,19 @@ async def test_multitrack_asymmetric_same_time_cohort_is_globally_ordered(
         await service.shutdown(step_timeout=1.0)
 
 
+@pytest.mark.parametrize("automatic", [False, True], ids=["step-event", "virtual-time"])
 async def test_multitrack_different_last_trade_times_drain_to_one_terminal_clock(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    automatic: bool,
 ) -> None:
+    tail_minute = TRADE_REPLAY_MINUTES - 1 if automatic else 1
+    tail_offset = (tail_minute - 1) * INTERVAL_MS
+    terminal_time = TRADE_REPLAY_START_MS + TRADE_REPLAY_MINUTES * INTERVAL_MS - 1
     service = await _asymmetric_dense_service(
         tmp_path / "asymmetric-terminal.db",
         tmp_path / "asymmetric-terminal-trades",
+        tail_minute=tail_minute,
     )
     try:
         assert service.training is not None
@@ -1629,23 +1684,65 @@ async def test_multitrack_different_last_trade_times_drain_to_one_terminal_clock
             payload={"takeover": False},
         )
 
-        terminal = await _send(
-            service,
-            run_id=run_id,
-            session_id=primary_session_id,
-            command_id="asymmetric-terminal-step",
-            command_type=ReplayV2CommandType.STEP_EVENT,
-            payload={"count": 4},
-        )
-        assert terminal["state"] == "ENDED"
-        assert terminal["cursor"]["at_end"] is True
+        if automatic:
+            playback_asyncio = Mock(wraps=asyncio, CancelledError=asyncio.CancelledError)
+            playback_asyncio.get_running_loop.return_value = Mock()
+            tail_wall = tail_minute * 60 + 2
+            playback_asyncio.get_running_loop.return_value.time.side_effect = [
+                0, 2, tail_wall, tail_wall + 10, TRADE_REPLAY_MINUTES * 60,
+            ]
+            monkeypatch.setattr(
+                "app.replay.training.ordered_playback.asyncio", playback_asyncio
+            )
+            ordered = service.training._ordered_playback
+            finalize = ordered._finalize_deferred_full_tracks
+            finalized_at = []
+
+            async def observe_finalization(**kwargs):
+                cursors = []
+                for track in kwargs["tracks"]:
+                    state = await service.get_session_state(track["adapter_session_id"])
+                    cursors.append(state["cursor"]["virtual_time_ms"])
+                finalized_at.append(cursors)
+                await finalize(**kwargs)
+
+            monkeypatch.setattr(
+                ordered, "_finalize_deferred_full_tracks", observe_finalization
+            )
+            playing = await _send(
+                service,
+                run_id=run_id,
+                session_id=primary_session_id,
+                command_id="asymmetric-terminal-play",
+                command_type=ReplayV2CommandType.PLAY,
+                payload={"basis": "VIRTUAL_TIME", "rate": 1},
+            )
+            assert playing["state"] == "PLAYING"
+            for _ in range(100):
+                projection = await service.training.get_market_tracks(run_id)
+                if projection["global_clock"]["state"] != "PLAYING":
+                    break
+                await asyncio.sleep(0.01)
+            assert projection["global_clock"]["reason"] == "SOURCE_EXHAUSTED"
+            assert finalized_at == [[terminal_time, terminal_time]]
+        else:
+            terminal = await _send(
+                service,
+                run_id=run_id,
+                session_id=primary_session_id,
+                command_id="asymmetric-terminal-step",
+                command_type=ReplayV2CommandType.STEP_EVENT,
+                payload={"count": 4},
+            )
+            assert terminal["state"] == "ENDED"
+            assert terminal["cursor"]["at_end"] is True
 
         expected = [
             (DENSE_EVENT_TIME_MS, 20, "track-1", 1),
             (DENSE_EVENT_TIME_MS, 20, "track-1", 2),
             (DENSE_EVENT_TIME_MS, 20, "track-2", 1),
-            (TAIL_EVENT_TIME_MS, 20, "track-1", 3),
-            (ASYMMETRIC_TAIL_EVENT_TIME_MS, 20, "track-2", 2),
+            (TAIL_EVENT_TIME_MS + tail_offset, 20, "track-1", 3),
+            (ASYMMETRIC_TAIL_EVENT_TIME_MS + tail_offset, 20, "track-2", 2),
         ]
         durable_keys = [
             (
@@ -1660,9 +1757,6 @@ async def test_multitrack_different_last_trade_times_drain_to_one_terminal_clock
 
         projection = await service.training.get_market_tracks(run_id)
         assert projection["global_clock"]["state"] == "ENDED"
-        terminal_time = (
-            TRADE_REPLAY_START_MS + TRADE_REPLAY_MINUTES * INTERVAL_MS - 1
-        )
         track_cursors: dict[str, tuple[int, int]] = {}
         for track in projection["tracks"]:
             session = await service.get_session(str(track["adapter_session_id"]))

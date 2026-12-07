@@ -10,6 +10,69 @@ from tests.fixtures.replay.shared_market_fakes import install_shared_market
 
 
 @pytest.mark.anyio
+async def test_pending_pause_holds_prepared_shared_bar_batch(tmp_path, monkeypatch):
+    from app.replay.training import multi_interval_advance
+
+    install_shared_market(monkeypatch, tmp_path / "market")
+    service, run, _, send = await make_multi(
+        tmp_path / "run", horizon=40,
+    )
+    preparing = asyncio.Event()
+    release_preparation = asyncio.Event()
+    looking_up_pause = asyncio.Event()
+    release_lookup = asyncio.Event()
+    commit_started = asyncio.Event()
+    pause = None
+    try:
+        await service.training.prepare_indexed_run(run)
+        before = await service.training.store.get_market_track_heads(run)
+        risk_context = multi_interval_advance.risk_context
+        get_result = service.training.store.get_command_result
+        commit = multi_interval_advance.commit_actor_commands
+
+        async def prepare(*args, **kwargs):
+            preparing.set()
+            await release_preparation.wait()
+            return await risk_context(*args, **kwargs)
+
+        async def lookup(run_id, command_id, command):
+            if command_id == "pause-prepared":
+                looking_up_pause.set()
+                await release_lookup.wait()
+            return await get_result(run_id, command_id, command)
+
+        async def observe_commit(*args, **kwargs):
+            commit_started.set()
+            return await commit(*args, **kwargs)
+
+        monkeypatch.setattr(multi_interval_advance, "risk_context", prepare)
+        monkeypatch.setattr(multi_interval_advance, "commit_actor_commands", observe_commit)
+        monkeypatch.setattr(service.training.store, "get_command_result", lookup)
+        monkeypatch.setattr(
+            "app.replay.training.ordered_playback.discrete_playback_units",
+            lambda _elapsed, *, rate: 5,
+        )
+        playing = await send("play-prepared", C.PLAY, {"basis": "BASE_BAR", "rate": 1})
+        assert playing["state"] == "PLAYING"
+        await asyncio.wait_for(preparing.wait(), 5)
+        pause = asyncio.create_task(send("pause-prepared", C.PAUSE, {}))
+        await asyncio.wait_for(looking_up_pause.wait(), 5)
+        release_preparation.set()
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(commit_started.wait(), 0.5)
+        release_lookup.set()
+        assert (await asyncio.wait_for(pause, 5))["state"] == "PAUSED"
+        after = await service.training.store.get_market_track_heads(run)
+        assert [track["cursor"] for track in after] == [track["cursor"] for track in before]
+    finally:
+        release_preparation.set()
+        release_lookup.set()
+        if pause is not None:
+            await asyncio.gather(pause, return_exceptions=True)
+        await service.shutdown(step_timeout=5)
+
+
+@pytest.mark.anyio
 async def test_unsupported_atomic_pair_fails_without_waiting_for_builders():
     from app.replay.multi_phase_commit import commit_actor_phases
     from app.replay.models import ReplayCommand
