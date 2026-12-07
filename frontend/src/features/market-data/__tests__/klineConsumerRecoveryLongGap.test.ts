@@ -418,3 +418,47 @@ test("a remembered forming tick does not report a price the stream has since clo
   assert.deepEqual(resumed.map((item) => [Number(item.latest.time), item.latest.close, item.latest.is_closed]),
     [[forming, 9, true]]);
 });
+
+test("every hole left inside a partly filled accepted break splits the held reads", async () => {
+  const held = [bar(T0)];
+  const reloaded = span(T0 + 99_001, T0 + 100_000, 1, 2);
+  const missing: Array<[number, number]> = [[T0 + 1, T0 + 99_000]];
+  const { series, server, store, feed, recovery } = harness("1s", reloaded.at(-1)!.time, [...held, ...reloaded], { missing });
+  recovery.capture(feed, series, held);
+  recovery.capture(feed, series, held, { discoverTail: true });
+  await recovery.recover(feed, () => true);
+  assert.equal(recovery.required, false);
+  // A block in the middle of the break is filled since, leaving two holes.
+  missing.splice(0, 1, [T0 + 1, T0 + 39_999], [T0 + 40_300, T0 + 99_000]);
+  store.applyRange(span(T0 + 40_000, T0 + 40_299, 1, 2));
+
+  const suspended = store.snapshot().slice(-1);
+  recovery.capture(feed, series, store.snapshot());
+  server.state.latestClosed = reloaded[0]!.time + 100_498;
+  store.applyRange(span(server.state.latestClosed - 499, server.state.latestClosed, 1, 2));
+  recovery.capture(feed, series, suspended, { discoverTail: true });
+  await recovery.recover(feed, () => true);
+  assert.equal(recovery.required, false);
+  assert.ok(server.reads.some(([start, end]) => start === T0 + 40_000 && end === T0 + 40_299),
+    "the filled block is proved on its own");
+});
+
+test("backfill written into the skipped break does not block the sides it lies between", async () => {
+  const held = span(T0, T0 + 1_499, 1);
+  const latestClosed = held.at(-1)!.time + CAP_BARS + 8_000;
+  const reloaded = span(latestClosed - 1_499, latestClosed, 1, 2);
+  const inside = (held.at(-1)!.time + 50_000) * 1_000;
+  const hooks: BackendHooks = {
+    onRange: (_call, start, end) => {
+      if (start === T0 && end === held.at(-1)!.time) {
+        context.recovery.observeAvailability({ interval: "1s", startMs: inside, endMs: inside + 4_999_000 });
+      }
+    },
+  };
+  const context = harness("1s", latestClosed, [...held, ...reloaded], hooks);
+  const { series, feed, recovery } = context;
+  recovery.capture(feed, series, held);
+  recovery.capture(feed, series, held.slice(-1), { discoverTail: true });
+  await recovery.recover(feed, () => true);
+  assert.equal(recovery.required, false);
+});

@@ -407,30 +407,20 @@ export class KlineConsumerRecovery {
   }
 
   /**
-   * Where the newest accepted break inside `points` still leaves a hole: the
-   * point after the widest jump between its two sides. Backfill may since
-   * have filled either edge of it; a fully filled break no longer splits.
+   * Where the newest hole left inside an accepted break lies between `points`:
+   * the point after it. Backfill may since have filled parts of a break, so
+   * every remaining hole inside one splits; a filled break splits nowhere.
    */
   private acceptedSplit(feed: SeriesDataFeed, key: string, checkpoint: Checkpoint, points: readonly number[]): number | null {
     const entry = this.accepted.get(key);
-    const first = points[0];
-    const last = points.at(-1);
-    if (!entry || first === undefined || last === undefined || !feed.isCurrent(checkpoint.series, entry.epoch)) return null;
-    let split: number | null = null;
-    for (const item of entry.breaks) {
-      if (item.from < first || item.to > last) continue;
-      let widest: [number, number] | null = null;
-      let previous: number | null = null;
-      for (const time of points) {
-        if (time < item.from) continue;
-        if (time > item.to) break;
-        if (previous !== null && (widest === null || time - previous > widest[1] - widest[0])) widest = [previous, time];
-        previous = time;
-      }
-      if (widest && nextIntervalTime(checkpoint.series.interval, widest[0]) !== widest[1]
-        && (split === null || widest[1] > split)) split = widest[1];
+    if (!entry?.breaks.length || !feed.isCurrent(checkpoint.series, entry.epoch)) return null;
+    for (let index = points.length - 1; index > 0; index -= 1) {
+      const before = points[index - 1]!;
+      const after = points[index]!;
+      if (nextIntervalTime(checkpoint.series.interval, before) !== after
+        && entry.breaks.some((item) => item.from <= before && after <= item.to)) return after;
     }
-    return split;
+    return null;
   }
 
   /** Remembers the gaps between committed reads, so later recoveries do not re-prove them. */
@@ -457,22 +447,21 @@ export class KlineConsumerRecovery {
     else this.accepted.delete(key);
   }
 
-  /** Whether stored history under any of these rows was rewritten while the attempt read it. */
+  /**
+   * Whether stored history under any of these reads was rewritten while the
+   * attempt read it. Each read is checked on its own, so writes into a gap
+   * between them (backfill of a skipped break) do not count.
+   */
   private rewritten(series: MarketSeries, parts: readonly FeedResult[], changes = this.changes): boolean {
-    if (!changes.length) return false;
-    let firstMs = Infinity;
-    let lastMs = -Infinity;
-    for (const part of parts) {
-      for (const row of part.data) {
-        const timeMs = Number(row.time) * 1_000;
-        if (timeMs < firstMs) firstMs = timeMs;
-        if (timeMs > lastMs) lastMs = timeMs;
-      }
-    }
-    return firstMs <= lastMs && changes.some((change) => (
-      (!change.interval || intervalsSemanticallyEquivalent(change.interval, series.interval))
-      && !(typeof change.endMs === "number" && change.endMs < firstMs)
-      && !(typeof change.startMs === "number" && change.startMs > lastMs)));
+    const relevant = changes.filter((change) => !change.interval
+      || intervalsSemanticallyEquivalent(change.interval, series.interval));
+    return relevant.length > 0 && parts.some((part) => {
+      const firstMs = Number(part.data[0]?.time) * 1_000;
+      const lastMs = Number(part.data.at(-1)?.time) * 1_000;
+      return Number.isFinite(firstMs) && Number.isFinite(lastMs) && relevant.some((change) => (
+        !(typeof change.endMs === "number" && change.endMs < firstMs)
+        && !(typeof change.startMs === "number" && change.startMs > lastMs)));
+    });
   }
 
   /**
