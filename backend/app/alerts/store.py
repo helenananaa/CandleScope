@@ -13,7 +13,12 @@ from pathlib import Path
 from typing import Any
 
 from app.alerts.models import DELIVERABLE_ACTION_TYPES, VALID_ACTION_TYPES, VALID_TRIGGER_ON
-from app.alerts.validation import normalize_after_trigger, validate_alert_expression
+from app.alerts.validation import (
+    alert_target_series_identity,
+    normalize_after_trigger,
+    validate_alert_expression,
+    validate_alert_target_series,
+)
 from app.alerts.webhook import WebhookSettings, validate_webhook_action_config
 from app.core.config import DATA_DIR
 
@@ -470,15 +475,21 @@ class AlertStore:
         return int(value)
 
     @staticmethod
-    def _normalize_target(value: Any) -> dict[str, str]:
+    def _normalize_target(value: Any) -> dict[str, Any]:
         target = value if isinstance(value, dict) else {}
         market_type = target.get("marketType", target.get("market_type", "spot"))
-        return {
+        normalized: dict[str, Any] = {
             "exchange": str(target.get("exchange") or "binance").strip().lower() or "binance",
             "marketType": str(market_type or "spot").strip().lower() or "spot",
             "symbol": str(target.get("symbol") or "").strip().upper(),
             "interval": str(target.get("interval") or "1m").strip() or "1m",
         }
+        # Only another series is written, so a target of the exchange's own
+        # series keeps the shape (and definition fingerprint) it always had.
+        identity = alert_target_series_identity({**target, "exchange": normalized["exchange"]})
+        if identity is not None:
+            normalized["identity"] = identity.to_dict()
+        return normalized
 
     @staticmethod
     def _normalize_actions(value: Any) -> list[dict[str, Any]]:
@@ -514,6 +525,7 @@ class AlertStore:
         if not isinstance(item.get("expression"), dict) or not item["expression"]:
             raise ValueError("Alert expression must be a non-empty object")
         validate_alert_expression(item["expression"], allow_pine_alert=allow_pine_alert)
+        validate_alert_target_series(target, item["expression"])
         normalize_after_trigger(item.get("afterTrigger"))
         max_triggers = item.get("maxTriggers")
         if max_triggers is not None and int(max_triggers) <= 0:

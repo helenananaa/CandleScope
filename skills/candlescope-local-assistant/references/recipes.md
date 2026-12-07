@@ -51,7 +51,7 @@ Browser or system notification permission is the user's OS-level choice. Say so 
 
 ## Watchlists
 
-`watchlist` inspect gives lists with canonical symbol keys (`spot:BTCUSDT`, `futures:BTCUSDT`, `okx:spot:BTC-USDT`). Commands: `create {name, color?}` (the new list's `id` is in the output or the next inspect), `addSymbol {listId, symbolKey}`, `removeSymbol`, `setSymbols` (replaces the list), `reorder`, `prices` (read), `export` / `import`. Use key formats exactly as inspect shows them.
+`watchlist` inspect gives lists with canonical symbol keys (`spot:BTCUSDT`, `futures:BTCUSDT`, `okx:spot:BTC-USDT`). Commands: `create {name, color?}` (the new list's `id` is in the output or the next inspect), `addSymbol {listId, symbolKey, providerId?, venue?, assetClass?, seriesVariant?, priceAdjustment?, sessionVariant?, volumeSemantics?}` (pass a search row's series fields when the row is not the exchange's own series, such as Twelve Data symbols or Gate inverse contracts; without them the row opens the series already saved for that key, else the exchange's own), `removeSymbol`, `setSymbols` (replaces the list), `reorder`, `prices` (read), `export` / `import`. Use key formats exactly as inspect shows them.
 
 ## Settings
 

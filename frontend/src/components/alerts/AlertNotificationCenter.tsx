@@ -19,6 +19,7 @@ import {
   parseAlertNotificationMessage,
 } from "../../features/alerts/alertTypes.js";
 import type { AlertNotificationMessage } from "../../features/alerts/alertTypes.js";
+import { alertTargetLabel } from "../../features/alerts/alertRuleModel.js";
 
 export interface AlertNotificationCenterProps {
   onOpenAlerts(): void;
@@ -45,7 +46,7 @@ export default function AlertNotificationCenter({ onOpenAlerts }: AlertNotificat
   }, []);
 
   const publishToast = useCallback((notification: AlertNotificationMessage) => {
-    const symbol = notification.target.symbol || "--";
+    const symbol = alertTargetLabel(notification.target);
     show(notification.dispatchId, {
       tone: "info",
       title: t("alert.toastHit", { symbol }),

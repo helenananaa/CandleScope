@@ -10,13 +10,23 @@ import type {
   AlertGroupDraft,
   AlertLogicalOperator,
   AlertPayloadBuildInput,
+  AlertProductInput,
   AlertRight,
   AlertRule,
   AlertRulePayload,
   AlertHistoryEvent,
+  AlertTarget,
 } from "./alertTypes.js";
 import { parseAlertExpression } from "./alertTypes.js";
 import { getLocale, t, type MessageKey } from "../../i18n/index.js";
+import {
+  isLegacyKlineSeriesIdentity,
+  klineSeriesIdentityField,
+  klineSeriesIdentityFromWire,
+  klineSeriesIdentityKey,
+  resolveKlineSeriesIdentity,
+  type KlineSeriesIdentityInput,
+} from "../market-data/klineSeriesIdentity.js";
 
 let nodeCounter = 0;
 
@@ -317,17 +327,101 @@ export function expressionDraftReducer(
   }
 }
 
+/**
+ * What sets a series apart from the exchange's own (ADR-DATA-002), for a
+ * target label; empty for the exchange's own series.
+ */
+export function alertSeriesIdentityNote(
+  exchange: string | undefined,
+  identity: KlineSeriesIdentityInput | null | undefined,
+): string {
+  const route = exchange || "binance";
+  if (isLegacyKlineSeriesIdentity(route, identity)) return "";
+  const resolved = resolveKlineSeriesIdentity(route, identity);
+  const parts: string[] = [];
+  if (resolved.venue !== route.toLowerCase()) parts.push(resolved.venue.toUpperCase());
+  if (resolved.volumeSemantics === "contract_count") parts.push(t("account.contracts"));
+  if (resolved.priceAdjustment !== "raw") parts.push(resolved.priceAdjustment);
+  if (!parts.length) parts.push(resolved.providerId);
+  return parts.join(" · ");
+}
+
+/** A parsed target's series. Parsing already refused targets whose identity it cannot read. */
+export function alertTargetSeriesIdentity(target: Partial<AlertTarget>): KlineSeriesIdentityInput {
+  const exchange = target.exchange || "binance";
+  return (target.identity && klineSeriesIdentityFromWire(exchange, target.identity))
+    || resolveKlineSeriesIdentity(exchange);
+}
+
+/** The symbol a target watches, with its series when that is not the exchange's own. */
+export function alertTargetLabel(target: Partial<AlertTarget>, fallback = "--"): string {
+  const series = target.unreadableIdentity !== undefined
+    ? "?"
+    : alertSeriesIdentityNote(target.exchange, alertTargetSeriesIdentity(target));
+  return `${target.symbol || fallback}${series ? ` · ${series}` : ""}`;
+}
+
+/**
+ * A target as it is saved again. An identity this client cannot read goes
+ * back as received, so the server refuses it instead of the rule quietly
+ * moving to the exchange's own series.
+ */
+export function alertTargetForSave({ unreadableIdentity, ...target }: AlertTarget): AlertTarget {
+  return unreadableIdentity === undefined
+    ? target
+    : { ...target, identity: unreadableIdentity as NonNullable<AlertTarget["identity"]> };
+}
+
+/** One product per series: the same symbol in another series is another product (ADR-DATA-002). */
+export function alertProductKey(product: AlertProductInput): string {
+  const exchange = product.exchange || "binance";
+  const route = `${exchange}:${product.marketType || "spot"}:${product.symbol || ""}`;
+  return isLegacyKlineSeriesIdentity(exchange, product)
+    ? route
+    : `${route}|${klineSeriesIdentityKey(exchange, product)}`;
+}
+
+export interface AlertRuleProduct extends AlertProductInput {
+  symbol: string;
+  marketType: string;
+  exchange: string;
+  key: string;
+}
+
+/**
+ * The product a saved rule watches. A series this client cannot read is that
+ * rule's own product, so editing the rule cannot move it to another series
+ * unless the user picks one.
+ */
+export function alertRuleProduct(rule: Pick<AlertRule, "id" | "target">): AlertRuleProduct | null {
+  const target = rule.target;
+  if (!target?.symbol) return null;
+  const route = {
+    symbol: target.symbol,
+    marketType: target.marketType || "spot",
+    exchange: target.exchange || "binance",
+  };
+  if (target.unreadableIdentity !== undefined) {
+    return { ...route, key: `${alertProductKey(route)}|unreadable:${rule.id}`, unreadableIdentity: target.unreadableIdentity };
+  }
+  const product = { ...route, ...alertTargetSeriesIdentity(target) };
+  return { ...product, key: alertProductKey(product) };
+}
+
 export function buildAlertPayloadFromDraft({
   draft,
   product,
   fallbackSymbol,
   fallbackMarketType,
   fallbackExchange,
+  fallbackSeriesIdentity,
   interval,
 }: AlertPayloadBuildInput): AlertRulePayload {
   const symbol = product?.symbol || fallbackSymbol || "";
   const marketType = product?.marketType || fallbackMarketType || "spot";
   const exchange = product?.exchange || fallbackExchange || "binance";
+  // A product names its own series; the fallback series belongs to the fallback symbol only.
+  const identity = product ? product : fallbackSeriesIdentity;
 
   return {
     name: draft.name?.trim() || t("alert.defaultRuleName", { symbol: symbol || t("alert.unnamedSymbol") }),
@@ -338,6 +432,10 @@ export function buildAlertPayloadFromDraft({
       marketType,
       symbol,
       interval: interval || "1m",
+      // A saved series this client cannot read goes back as received; the server decides whether it still stands.
+      ...(product?.unreadableIdentity !== undefined
+        ? { identity: product.unreadableIdentity as NonNullable<AlertTarget["identity"]> }
+        : klineSeriesIdentityField(exchange, identity)),
     },
     triggerOn: draft.triggerOn || "bar_close",
     expression: buildExpressionPayload(draft.expression),
@@ -355,6 +453,7 @@ export function buildDefaultAlertRulePayload({
   fallbackSymbol,
   fallbackMarketType,
   fallbackExchange,
+  fallbackSeriesIdentity,
   interval,
   price,
 }: AlertDefaultPayloadInput): AlertRulePayload {
@@ -371,6 +470,7 @@ export function buildDefaultAlertRulePayload({
     ...(fallbackSymbol === undefined ? {} : { fallbackSymbol }),
     ...(fallbackMarketType === undefined ? {} : { fallbackMarketType }),
     ...(fallbackExchange === undefined ? {} : { fallbackExchange }),
+    ...(fallbackSeriesIdentity === undefined ? {} : { fallbackSeriesIdentity }),
     ...(interval === undefined ? {} : { interval }),
   });
 }

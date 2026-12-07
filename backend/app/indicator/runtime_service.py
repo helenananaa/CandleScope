@@ -81,6 +81,10 @@ class IndicatorRuntimeRequest:
     params: dict[str, Any] = field(default_factory=dict)
     options: dict[str, Any] = field(default_factory=dict)
     transport: str = "indicator"
+    # The bars' series beyond the route (a ``KlineSeriesIdentity``); ``None``
+    # for the exchange's own. Host-side only: Pine alerts name it in their
+    # target. It is not sent to the script runtime.
+    series_identity: Any = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.source, str):

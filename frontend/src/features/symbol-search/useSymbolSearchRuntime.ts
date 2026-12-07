@@ -24,6 +24,7 @@ import type {
 import {
   resolveKlineSeriesIdentity,
   type KlineSeriesIdentityInput,
+  type ResolvedKlineSeriesIdentity,
 } from "../market-data/klineSeriesIdentity.js";
 
 const EMPTY_SYMBOLS: SymbolSearchItem[] = [];
@@ -34,11 +35,24 @@ export interface SymbolSelection extends KlineSeriesIdentityInput {
   exchange: string;
 }
 
+/** The series a catalog row names (ADR-DATA-002); a watchlist saves it with the symbol. */
+export function symbolSeriesIdentity(entry: SymbolSearchItem): ResolvedKlineSeriesIdentity {
+  return resolveKlineSeriesIdentity(entry.exchange || "binance", entry);
+}
+
+/** What selecting a catalog row opens: its symbol in the row's series. */
+export function symbolSelectionFor(entry: SymbolSearchItem): SymbolSelection {
+  return { symbol: entry.symbol, marketType: entry.marketType, exchange: entry.exchange || "binance",
+    ...symbolSeriesIdentity(entry) };
+}
+
 export interface SymbolContextMenu {
   x: number;
   y: number;
   symbol: string;
   _key: string;
+  /** The row's series, saved with the symbol so the watchlist reopens the same series. */
+  identity: ResolvedKlineSeriesIdentity;
 }
 
 export interface UseSymbolSearchRuntimeOptions {
@@ -53,7 +67,7 @@ export interface UseSymbolSearchRuntimeOptions {
   onCancelPreview?: () => void;
   exchangeCatalog?: ExchangeCatalog | null;
   watchlists?: WatchlistGroup[] | null;
-  onAddToWatchlist?: ((watchlistId: string, symbolKey: string) => void) | null;
+  onAddToWatchlist?: ((watchlistId: string, symbolKey: string, identity?: KlineSeriesIdentityInput) => void) | null;
 }
 
 export function useSymbolSearchRuntime({
@@ -144,18 +158,14 @@ export function useSymbolSearchRuntime({
 
   const selectSymbol = useCallback((entry: SymbolSearchItem) => {
     if (catalog.stale) return;
-    const exchange = entry.exchange || "binance";
     rememberRecentSymbol(entry._key);
-    onSelect({ symbol: entry.symbol, marketType: entry.marketType, exchange,
-      ...resolveKlineSeriesIdentity(exchange, entry) });
+    onSelect(symbolSelectionFor(entry));
     onClose();
   }, [catalog.stale, onClose, onSelect]);
 
   const previewSymbol = useCallback((entry: SymbolSearchItem) => {
     if (catalog.stale) return;
-    const exchange = entry.exchange || "binance";
-    onPreview?.({ symbol: entry.symbol, marketType: entry.marketType, exchange,
-      ...resolveKlineSeriesIdentity(exchange, entry) });
+    onPreview?.(symbolSelectionFor(entry));
   }, [catalog.stale, onPreview]);
   useEffect(() => () => onCancelPreview?.(), [onCancelPreview]);
 
@@ -169,11 +179,12 @@ export function useSymbolSearchRuntime({
     setMarketType(""); setQuoteFilter("ALL"); setVenue("");
   }, []);
 
-  const openContextMenu = useCallback((event: ReactMouseEvent, symbol: string, symbolKey: string) => {
+  const openContextMenu = useCallback((event: ReactMouseEvent, entry: SymbolSearchItem) => {
     event.preventDefault();
     event.stopPropagation();
     if (!watchlists || watchlists.length === 0) return;
-    setContextMenu({ x: event.clientX, y: event.clientY, symbol, _key: symbolKey });
+    setContextMenu({ x: event.clientX, y: event.clientY, symbol: entry.symbol, _key: entry._key,
+      identity: symbolSeriesIdentity(entry) });
   }, [watchlists]);
 
   const closeContextMenu = useCallback(() => {
@@ -182,7 +193,7 @@ export function useSymbolSearchRuntime({
 
   const addContextSymbolToWatchlist = useCallback((watchlistId: string) => {
     if (contextMenu && onAddToWatchlist) {
-      onAddToWatchlist(watchlistId, contextMenu._key);
+      onAddToWatchlist(watchlistId, contextMenu._key, contextMenu.identity);
     }
     setContextMenu(null);
   }, [contextMenu, onAddToWatchlist]);

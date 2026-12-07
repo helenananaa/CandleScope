@@ -207,6 +207,7 @@ export function buildChartWorkspaceViewModel({
       currentExchange: exchange,
       onSelectSymbol: sessionActions.selectSymbol,
       watchlists: watchlistView.watchlists,
+      seriesIdentities: watchlistView.seriesIdentities,
       layout: watchlistView.layout,
       actions: watchlistActions,
       priceStore: watchlistView.priceStore,

@@ -11,22 +11,45 @@ from app.core.executors import run_storage
 from app.alerts.facade import AlertFacade
 from app.alerts.indicator_context import indicator_readiness
 from app.alerts.indicator_requests import empty_values, is_indicator_field, request_for, values_from
-from app.alerts.validation import referenced_alert_fields
+from app.alerts.validation import alert_target_series_identity, referenced_alert_fields
 from app.data_engine.data_manager.models import BarData, DataEvent, DataEventType, SubscriptionHandle
+from app.data_engine.series_identity import KlineSeriesIdentity
 
 logger = logging.getLogger("alerts.runtime")
 
 
 
+def _series_identity(target: dict[str, Any]) -> KlineSeriesIdentity | None:
+    """The series a normalized target names beyond its route; ``None`` for the exchange's own."""
+    return alert_target_series_identity(target)
+
+
+def _identity_kwargs(identity: KlineSeriesIdentity | None) -> dict[str, KlineSeriesIdentity]:
+    # Absent for the exchange's own series, so those calls stay as they were.
+    return {} if identity is None else {"series_identity": identity}
+
+
+def _target_key(target: dict[str, Any]) -> tuple[str, str, str, str, str]:
+    identity = _series_identity(target)
+    return (
+        target["exchange"],
+        target["marketType"],
+        target["symbol"],
+        target["interval"],
+        "" if identity is None else ":".join(identity.storage_values),
+    )
+
+
 @dataclass(slots=True)
 class _RuleSubscription:
     rule_id: str
-    target_key: tuple[str, str, str, str]
+    target_key: tuple[str, str, str, str, str]
     event_types: set[DataEventType]
     consumer_id: str
     handle: Any
     definition_revision: str
     numeric: bool = False
+    series_identity: KlineSeriesIdentity | None = None
 
 
 class AlertRuntimeEngine:
@@ -150,12 +173,19 @@ class AlertRuntimeEngine:
         if rule_id in self._recovery_required:
             return
 
-        target = self._target(rule)
+        try:
+            target = self._target(rule)
+        except ValueError as exc:
+            # A series this runtime cannot read is never watched as the exchange's own.
+            await self._remove_rule(rule_id)
+            self._record_error(exc, rule_id=rule_id)
+            return
         if not target["symbol"] or not target["interval"]:
             await self._remove_rule(rule_id)
             return
 
-        target_key = (target["exchange"], target["marketType"], target["symbol"], target["interval"])
+        target_key = _target_key(target)
+        series_identity = _series_identity(target)
         existing = self._subscriptions.get(rule_id)
         event_types = self._event_types_for_rule(rule)
         if existing and existing.target_key == target_key and existing.event_types == event_types and existing.definition_revision == rule.get("definitionRevision"):
@@ -214,6 +244,7 @@ class AlertRuntimeEngine:
                     target["interval"],
                     exchange=target["exchange"],
                     market_type=target["marketType"],
+                    **_identity_kwargs(series_identity),
                     focus_scope="background",
                     subscription_tier="alerts",
                     consumer_id=consumer_id,
@@ -232,6 +263,7 @@ class AlertRuntimeEngine:
                     exchange=target["exchange"],
                     market_type=target["marketType"],
                     event_types=event_types,
+                    **_identity_kwargs(series_identity),
                 )
         except (Exception, asyncio.CancelledError) as exc:
             if not isinstance(exc, asyncio.CancelledError):
@@ -242,6 +274,7 @@ class AlertRuntimeEngine:
                     target["interval"],
                     exchange=target["exchange"],
                     market_type=target["marketType"],
+                    **_identity_kwargs(series_identity),
                     focus_scope="background",
                     subscription_tier="alerts",
                     consumer_id=consumer_id,
@@ -259,6 +292,7 @@ class AlertRuntimeEngine:
             handle=handle,
             definition_revision=rule["definitionRevision"],
             numeric=numeric,
+            series_identity=series_identity,
         )
         current = self.facade.get_rule(rule_id)
         if not self._started or not current or current.get("definitionRevision") != rule["definitionRevision"]:
@@ -297,13 +331,14 @@ class AlertRuntimeEngine:
         except Exception:
             logger.exception("Failed to unsubscribe alert rule %s", rule_id)
 
-        exchange, market_type, symbol, interval = sub.target_key
+        exchange, market_type, symbol, interval, _identity_key = sub.target_key
         try:
             await self.data_manager.release_stream(
                 symbol,
                 interval,
                 exchange=exchange,
                 market_type=market_type,
+                **_identity_kwargs(sub.series_identity),
                 focus_scope="background",
                 subscription_tier="alerts",
                 consumer_id=sub.consumer_id,
@@ -336,10 +371,10 @@ class AlertRuntimeEngine:
             await self.remove_rule(rule_id)
             return None
 
-        target = self._target(rule)
         definition = rule["definitionRevision"]
         if expected_definition is not None and definition != expected_definition:
             return None
+        target = self._target(rule)
         fields = self._required_indicator_fields(rule)
         if fields:
             if snapshot is None:
@@ -465,6 +500,8 @@ class AlertRuntimeEngine:
                         "marketType": item.target_key[1],
                         "symbol": item.target_key[2],
                         "interval": item.target_key[3],
+                        **({} if item.series_identity is None
+                           else {"identity": item.series_identity.to_dict()}),
                     },
                 }
                 for item in self._subscriptions.values()
@@ -472,14 +509,19 @@ class AlertRuntimeEngine:
         }
 
     @staticmethod
-    def _target(rule: dict[str, Any] | None) -> dict[str, str]:
+    def _target(rule: dict[str, Any] | None) -> dict[str, Any]:
+        """The rule's target; raises ``ValueError`` for an identity it cannot read."""
         raw = rule.get("target") if isinstance(rule, dict) and isinstance(rule.get("target"), dict) else {}
-        return {
+        target: dict[str, Any] = {
             "exchange": str(raw.get("exchange") or "binance").strip().lower() or "binance",
             "marketType": str(raw.get("marketType") or raw.get("market_type") or "spot").strip().lower() or "spot",
             "symbol": str(raw.get("symbol") or "").strip().upper(),
             "interval": str(raw.get("interval") or "1m").strip() or "1m",
         }
+        identity = alert_target_series_identity({**raw, "exchange": target["exchange"]})
+        if identity is not None:
+            target["identity"] = identity.to_dict()
+        return target
 
     @staticmethod
     def _is_rule_active(rule: dict[str, Any] | None) -> bool:
@@ -528,7 +570,7 @@ class AlertRuntimeEngine:
     async def _seed_previous_values(
         self,
         rule_id: str,
-        target: dict[str, str],
+        target: dict[str, Any],
         *,
         rule: dict[str, Any],
         auto_backfill: bool,
@@ -547,6 +589,7 @@ class AlertRuntimeEngine:
             if rule_id in self._require_recovery_seed:
                 raise RuntimeError("Alert recovery requires a canonical history snapshot")
             return []
+        series_identity = _series_identity(target)
         try:
             result = query_latest(
                 target["symbol"],
@@ -557,8 +600,16 @@ class AlertRuntimeEngine:
                 auto_backfill=auto_backfill,
                 backfill_reason="alert_indicator_warmup" if auto_backfill else None,
                 backfill_requester="alert_runtime_seed",
+                **_identity_kwargs(series_identity),
             )
         except TypeError:
+            if series_identity is not None:
+                # The short legacy call reads the exchange's own series; never
+                # seed another series from it.
+                if rule_id in self._require_recovery_seed:
+                    raise
+                logger.debug("Failed to seed previous alert values for %s", rule_id, exc_info=True)
+                return []
             result = query_latest(
                 target["symbol"],
                 target["interval"],
@@ -628,7 +679,7 @@ class AlertRuntimeEngine:
     def _schedule_backfill_wait(
         self,
         rule_id: str,
-        target: dict[str, str],
+        target: dict[str, Any],
         request_ids: list[str],
     ) -> None:
         wait_for_request = getattr(self.backfill_coordinator, "wait_for_request", None)
@@ -662,12 +713,7 @@ class AlertRuntimeEngine:
                 if not self._started:
                     return
                 sub = self._subscriptions.get(rule_id)
-                if sub is None or sub.target_key != (
-                    target["exchange"],
-                    target["marketType"],
-                    target["symbol"],
-                    target["interval"],
-                ):
+                if sub is None or sub.target_key != _target_key(target):
                     return
                 rule = self.facade.get_rule(rule_id)
                 if self._is_rule_active(rule):

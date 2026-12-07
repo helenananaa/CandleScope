@@ -18,6 +18,11 @@ class PineAlerts:
             return
         target = {"exchange": request.exchange, "marketType": request.market_type,
                   "symbol": request.symbol, "interval": request.interval}
+        identity = request.series_identity
+        if identity is not None and not identity.is_legacy_default_for(request.exchange):
+            # The series the script ran on (ADR-DATA-002). The exchange's own
+            # series adds nothing, so its rule id and target stay as they were.
+            target["identity"] = identity.to_dict()
         identity = json.dumps([request.source, request.params, request.options.get("pineAlertInputs"), target],
                               sort_keys=True, separators=(",", ":"))
         rule_id = "pine-" + hashlib.sha256(identity.encode()).hexdigest()[:32]

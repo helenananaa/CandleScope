@@ -29,6 +29,9 @@ class AlertTarget(BaseModel):
     marketType: str = "spot"
     symbol: str = ""
     interval: str = "1m"
+    # The series beyond the route, snake_case like chart-context requests
+    # (ADR-DATA-002); absent for the exchange's own series. Checked by the store.
+    identity: dict[str, Any] | None = None
 
 
 class AlertAction(BaseModel):
