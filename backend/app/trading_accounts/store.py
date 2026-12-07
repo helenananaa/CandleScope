@@ -144,6 +144,26 @@ CREATE TABLE IF NOT EXISTS snapshots (
 CREATE INDEX IF NOT EXISTS snapshots_entry ON snapshots(entry_id, created_at_ms);
 """
 
+def _journal_revision_trigger(table: str, operation: str) -> str:
+    """Advance the journal counter of every account a journal write touches."""
+    refs = {"INSERT": ("NEW",), "UPDATE": ("OLD", "NEW"), "DELETE": ("OLD",)}[operation]
+    if table == "journal_entries":
+        accounts = " UNION ".join(f"SELECT {ref}.account_id AS account_id" for ref in refs)
+    else:
+        # Revisions and snapshots reach their account through the entry, which
+        # foreign keys keep present while they exist.
+        ids = ", ".join(f"{ref}.entry_id" for ref in refs)
+        accounts = f"SELECT account_id FROM journal_entries WHERE id IN ({ids})"
+    return (
+        f"CREATE TRIGGER IF NOT EXISTS journal_state_{table}_{operation.lower()} "
+        f"AFTER {operation} ON {table} BEGIN "
+        "INSERT OR IGNORE INTO journal_state_revision(account_id, sequence) "
+        f"SELECT account_id, 0 FROM ({accounts}) WHERE account_id IS NOT NULL; "
+        f"UPDATE journal_state_revision SET sequence = sequence + 1 WHERE account_id IN ({accounts}); "
+        "END"
+    )
+
+
 _DECIMAL_COLUMNS = {
     "qty", "limit_price", "stop_price", "bracket_stop", "bracket_target", "fill_price",
     "filled_qty", "price", "fee", "amount", "seen_high", "seen_low", "last_close",
@@ -202,11 +222,17 @@ class TradingStore:
             keep_pre_migration_copy(self._conn, schema="trading-accounts", from_version=stored, to_version=SCHEMA_VERSION)
         self._conn.executescript(_SCHEMA)
         self._conn.execute("CREATE TABLE IF NOT EXISTS ledger_state_revision (id INTEGER PRIMARY KEY CHECK(id=1), epoch TEXT NOT NULL, sequence INTEGER NOT NULL)")
+        # Per-account journal change counter. The account stream carries it in
+        # place of the journal itself; additive, so older builds keep working.
+        self._conn.execute("CREATE TABLE IF NOT EXISTS journal_state_revision (account_id TEXT PRIMARY KEY NOT NULL, sequence INTEGER NOT NULL)")
         with self.transaction() as conn:
             conn.execute("INSERT OR IGNORE INTO ledger_state_revision VALUES(1,?,0)", (uuid.uuid4().hex,))
             for table in ("accounts", "cash_flows", "orders", "fills", "practice_cursors", "journal_entries", "journal_revisions", "snapshots"):
                 for operation in ("INSERT", "UPDATE", "DELETE"):
                     conn.execute(f"CREATE TRIGGER IF NOT EXISTS ledger_state_{table}_{operation.lower()} AFTER {operation} ON {table} BEGIN UPDATE ledger_state_revision SET sequence=sequence+1 WHERE id=1; END")
+            for table in ("journal_entries", "journal_revisions", "snapshots"):
+                for operation in ("INSERT", "UPDATE", "DELETE"):
+                    conn.execute(_journal_revision_trigger(table, operation))
             order_columns = {row[1] for row in conn.execute("PRAGMA table_info(orders)")}
             if "cancelled_at_ms" not in order_columns:
                 conn.execute("ALTER TABLE orders ADD COLUMN cancelled_at_ms INTEGER")
@@ -465,6 +491,19 @@ class TradingStore:
         for row in rows:
             row["tags"] = json.loads(row.pop("tags_json"))
         return rows
+
+    def journal_revision(self, account_id: str) -> int:
+        """Count of journal writes to this account; 0 before the first one."""
+        row = self.one("SELECT sequence FROM journal_state_revision WHERE account_id = ?", (account_id,))
+        return int(row["sequence"]) if row is not None else 0
+
+    def linked_trade_ids(self, account_id: str) -> list[str]:
+        rows = self.all(
+            "SELECT DISTINCT trade_id FROM journal_entries "
+            "WHERE account_id = ? AND deleted = 0 AND trade_id IS NOT NULL ORDER BY trade_id",
+            (account_id,),
+        )
+        return [row["trade_id"] for row in rows]
 
     def revisions(self, entry_id: str) -> list[dict[str, Any]]:
         rows = self.all(
