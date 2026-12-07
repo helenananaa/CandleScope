@@ -10,10 +10,54 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 import threading
+from typing import Any, Callable
 import uuid
 
+from app.data_engine.history.calendar import latest_closed_expected_open_ms
 from app.data_engine.interval_policy import parse_interval_spec
 from .models import DataEvent, DataEventType, SeriesKey
+
+
+# The series' trading calendar (``TradingCalendar``), or None when unknown.
+CalendarResolver = Callable[[SeriesKey], Any]
+
+
+# How late a delayed source may deliver a bar it can read before clients
+# treat the missing close as a gap (the SIP correction, ADR-DATA-002 D7b1).
+DELAYED_CLOSE_GRACE_MS = 120_000
+
+
+def _previous_session_open_ms(calendar: Any, event: DataEvent, start: int) -> int | None:
+    """The calendar open before ``start`` that clients may expect closed; None proves nothing.
+
+    A bar off the calendar's grid (an out-of-session row) gets no predecessor.
+    A closed bar names its calendar predecessor: coverage extends with it.
+    A forming bar tells clients which closed bar they should already hold. On
+    a delayed source (a calendar with ``available_at_ms``, Alpaca's IEX bars
+    final only once SIP can be read) that is the newest open readable a grace
+    period ago, so a correction that stalls shows as a gap.
+    """
+    interval = event.key.interval
+    try:
+        if calendar.first_expected_open(start, start, interval) != start:
+            return None
+        previous = calendar.previous_expected_open(start, interval)
+        if previous is None or int(previous) >= start:
+            return None
+        previous = int(previous)
+        available_at = getattr(calendar, "available_at_ms", None)
+        # Browsers read a bar as closed from its event type (stream_klines.py).
+        forming = event.event_type in (DataEventType.BAR_CREATED, DataEventType.BAR_UPDATED)
+        if forming and callable(available_at):
+            delivered_by = event.timestamp_ms - DELAYED_CLOSE_GRACE_MS
+            lag = int(available_at(previous, interval)) - previous
+            if previous + lag > delivered_by:
+                # Start where a bar with the same lag became readable, not one open at a time.
+                previous = latest_closed_expected_open_ms(calendar, delivered_by, interval, delivered_by - lag)
+    except ValueError:
+        # Outside the calendar's known schedule.
+        return None
+    return None if previous is None else int(previous)
 
 
 @dataclass
@@ -34,6 +78,26 @@ class StreamVersionClock:
         self._entries: OrderedDict[SeriesKey, _Cursor] = OrderedDict()
         self._mutations: dict[SeriesKey, int] = {}
         self._lock = threading.RLock()
+        self._calendar_for: CalendarResolver | None = None
+
+    def set_calendar_resolver(self, resolver: CalendarResolver | None) -> None:
+        """Where a session series' previous expected open comes from."""
+        self._calendar_for = resolver
+
+    def _previous_open_ms(self, event: DataEvent, start: int) -> int | None:
+        """The backend calendar's predecessor of a bar, which clients use as coverage proof."""
+        key = event.key
+        spec = parse_interval_spec(key.interval)
+        if spec is None:
+            return None
+        if key.asset_class == "crypto" and key.session_variant == "continuous":
+            return spec.previous_ms(start)
+        resolver = self._calendar_for
+        calendar = resolver(key) if resolver is not None else None
+        if calendar is None:
+            return None
+        # Closures, holidays and early closes come from the series' calendar.
+        return _previous_session_open_ms(calendar, event, start)
 
     def _entry(self, key: SeriesKey) -> _Cursor:
         cursor = self._entries.get(key)
@@ -93,6 +157,9 @@ class StreamVersionClock:
             DataEventType.SOURCE_GAP, DataEventType.SOURCE_GAP_RESOLVED,
         }:
             return None
+        # The calendar lookup reads plugin capabilities: keep it outside the lock.
+        previous = (self._previous_open_ms(event, int(event.bar.time * 1000))
+                    if event.bar is not None else None)
         with self._lock:
             cursor = self._entry(event.key)
             cursor.sequence += 1
@@ -111,12 +178,6 @@ class StreamVersionClock:
             event.detail = {**event.detail, "stream_version": version}
             if event.bar is not None:
                 start = int(event.bar.time * 1000)
-                # Calendar arithmetic belongs here. Other session calendars
-                # deliberately receive no automatic coverage-extension proof.
-                spec = parse_interval_spec(event.key.interval)
-                previous = (spec.previous_ms(start) if spec is not None
-                            and event.key.asset_class == "crypto"
-                            and event.key.session_variant == "continuous" else None)
                 event.detail["affected_range"] = {"from_ms": start, "to_ms": start}
                 event.detail["previous_open_ms"] = previous
             else:

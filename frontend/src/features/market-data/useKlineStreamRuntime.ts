@@ -36,11 +36,19 @@ export const WS_KLINE_FRESHNESS_MS = 30_000;
  */
 export const WS_MINUTE_CADENCE_KLINE_FRESHNESS_MS = 150_000;
 
+const KLINE_MINUTE_CADENCE_FEATURE = "ws.kline.minute_cadence";
+
 /** The live-status freshness window for an exchange's declared protocol features. */
 export function klineFreshnessMsFor(protocolFeatures: ReadonlySet<string>): number {
-  return protocolFeatures.has("ws.kline.minute_cadence")
-    ? WS_MINUTE_CADENCE_KLINE_FRESHNESS_MS
-    : WS_KLINE_FRESHNESS_MS;
+  return sharedKlineFreshnessMsFor(protocolFeatures) ?? WS_KLINE_FRESHNESS_MS;
+}
+
+/**
+ * The shared market cache's freshness for the exchange's series
+ * (``SharedMarketCache.setStreamFreshness``); null keeps the cache's default.
+ */
+export function sharedKlineFreshnessMsFor(protocolFeatures: ReadonlySet<string>): number | null {
+  return protocolFeatures.has(KLINE_MINUTE_CADENCE_FEATURE) ? WS_MINUTE_CADENCE_KLINE_FRESHNESS_MS : null;
 }
 const WS_INITIAL_FALLBACK_DELAY = 4_000;
 const POLLING_INTERVAL_MS = 1_000;
@@ -342,6 +350,10 @@ export function useKlineStreamRuntime({
     let reconnectAttempts = 0;
     let needsReconnectHistory = false;
     let acknowledgementState = createKlineStreamAcknowledgementState();
+    // A newly joined chart can use the owner's still-current observation.
+    // Query it each time; do not manufacture a new per-chart freshness time.
+    const currentStatus = (interval: IntervalString) => intervalStatus(acknowledgementState, interval,
+      Date.now(), hasCurrentSharedStream?.(interval) ?? false);
 
     const stopPing = () => {
       if (pingTimer) {
@@ -391,10 +403,7 @@ export function useKlineStreamRuntime({
 
           const latestTick = result.data[result.data.length - 1];
           if (latestTick) updateLastPrice(latestTick, currentIntv);
-          const acknowledgedStatus = intervalStatus(
-            acknowledgementState,
-            currentIntv,
-          );
+          const acknowledgedStatus = currentStatus(currentIntv);
           setTransportStatus((previous) => {
             if (acknowledgedStatus === "live") return "live";
             if (acknowledgedStatus === "fallback") return "fallback";
@@ -418,10 +427,7 @@ export function useKlineStreamRuntime({
         return;
       }
       const currentIntv = intervalRef.current;
-      // A newly joined chart can use the owner's still-current observation.
-      // Query it each time; do not manufacture a new per-chart freshness time.
-      const status = intervalStatus(acknowledgementState, currentIntv,
-        Date.now(), hasCurrentSharedStream?.(currentIntv) ?? false);
+      const status = currentStatus(currentIntv);
       if (status === "live") {
         stopPolling();
         setTransportStatus("live");
@@ -468,7 +474,7 @@ export function useKlineStreamRuntime({
             updateLastPrice(result.latest, result.series.interval);
           }
         }
-        setTransportStatus(intervalStatus(acknowledgementState, intervalRef.current));
+        setTransportStatus(currentStatus(intervalRef.current));
       });
     };
 
@@ -770,10 +776,7 @@ export function useKlineStreamRuntime({
       if (
         active
         && !pollInterval
-        && intervalStatus(
-          acknowledgementState,
-          intervalRef.current,
-        ) !== "live"
+        && currentStatus(intervalRef.current) !== "live"
       ) {
         startPolling();
       }
