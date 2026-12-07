@@ -45,6 +45,7 @@ from candlescope_plugin_sdk import (
 )
 
 from .host_inputs import chart_metadata, execution_times, indicator_request_bars, host_inputs, diagnostic_code, SOURCE_FIELDS, normalize_indicator_options
+from . import bar_grids
 from .libraries import LIBRARY_PARAMETER, library_digests, library_sources
 from .currency_inputs import currency_rates
 from .object_scene import object_scenes
@@ -402,10 +403,39 @@ def _native_analysis(engine, source: str, libraries=()) -> dict[str, Any]:
     return analysis
 
 
+def _grid_calendars(supplied: Mapping[str, Any], bindings: Mapping[str, Any], boundary: Mapping[str, Any],
+                    explicit: Any = None) -> dict[str, Any]:
+    """Hand the chart's frozen windows to the runtime as its symbol's bar calendar.
+
+    The registered symbol keeps its other requested timeframes on the closes
+    the runtime gave them before. A request of the chart's own timeframe under
+    another spelling (``D`` on a ``1D`` chart) must open on the chart's windows.
+    """
+    symbol, timeframe = bindings["chartSymbol"], bindings["chartTimeframe"]
+    grids = {f"{symbol}:{timeframe}": dict(boundary)}
+    for key, rows in supplied.items():
+        if key.startswith("$"):
+            continue
+        requested_symbol, requested_timeframe = bar_grids.split_key(key)
+        if requested_symbol != symbol or bar_grids.same_timeframe(requested_timeframe, timeframe) or not rows:
+            continue
+        try:
+            grids[key] = bar_grids.nominal_windows(requested_timeframe, [int(row["time"]) for row in rows])
+        except ValueError as exc:
+            code, _, message = str(exc).partition(": ")
+            raise BridgeError(code, message) from exc
+    try:
+        calendars = bar_grids.calendars(grids, explicit or None)
+    except ValueError as exc:
+        code, _, message = str(exc).partition(": ")
+        raise BridgeError(code, message) from exc
+    return {**supplied, "$barCalendars": calendars}
+
+
 def _analyze_native(source: str, context: Any, options=None) -> tuple[dict[str, Any], tuple[Diagnostic, ...]]:
     engine, _version = _engine_contract()
-    if "~" in str(context.interval) and getattr(engine, "BAR_BOUNDARY_SCHEMA", None) != "host-bar-boundaries/1":
-        raise BridgeError("PINE_HOST_CAPABILITY_UNSUPPORTED", "This candle grid requires a runtime with host-bar-boundaries/1 support.")
+    if "~" in str(context.interval) and not bar_grids.supported(engine):
+        raise BridgeError("PINE_HOST_CAPABILITY_UNSUPPORTED", "This candle grid requires a runtime with host bar calendars.")
     options = normalize_indicator_options(options or {})
     supplied = host_inputs(options.get("pineHost"))
     try:
@@ -1843,8 +1873,8 @@ class PineCompatRuntimePlugin(BaseRuntimePlugin):
                 boundary = request.options.get("barBasis")
                 if not isinstance(boundary, Mapping) or not bindings["chartSymbol"] or not bindings["chartTimeframe"]:
                     raise BridgeError("PINE_HOST_CAPABILITY_UNSUPPORTED", "Frozen candle boundaries and chart identity are required.")
-                options["request_bars"] = {**options.get("request_bars", {}),
-                    "$boundaries": {f"{bindings['chartSymbol']}:{bindings['chartTimeframe']}": dict(boundary)}}
+                options["request_bars"] = _grid_calendars(options.get("request_bars", {}), bindings, boundary,
+                                                          host_environment.get("barCalendars"))
             session_id = request.options.get("pineSessionId")
             if session_id is not None and (
                 not isinstance(session_id, str) or not session_id or len(session_id) > 128
