@@ -27,21 +27,24 @@ export interface BackendSupport {
 }
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
-const CONNECTOR_VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,6}$/;
+// A version label: digits first, then only label characters (prerelease builds
+// such as 4.5.61rc1 are refused by the backend and still reported).
+const CONNECTOR_VERSION = /^\d[0-9A-Za-z.+-]{0,31}$/;
 
-/** Older backends send no connectors; anything else must be the allowlisted shape. */
+/**
+ * Older backends send no connectors. An entry that is not the allowlisted shape
+ * is dropped, and an unreadable version becomes null: connector metadata never
+ * costs the rest of the support response (logs, data engine state).
+ */
 function parseConnectors(value: unknown): BackendConnector[] {
-  if (value === undefined) return [];
-  if (!Array.isArray(value) || value.length > 8) throw new Error("Invalid support connectors");
-  return value.map(item => {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 8).flatMap(item => {
     if (!record(item) || typeof item.id !== "string" || !/^[a-z][a-z0-9_-]{0,31}$/.test(item.id)
-      || !["loaded", "refused"].includes(String(item.status)) || typeof item.qualified !== "boolean"
-      || !(item.version === null || (typeof item.version === "string" && CONNECTOR_VERSION.test(item.version)))
-      || !(item.build === undefined || item.build === null || (typeof item.build === "string" && /^[0-9a-f]{1,40}$/.test(item.build)))) {
-      throw new Error("Invalid support connector");
-    }
-    return { id: item.id, status: item.status as BackendConnector["status"], version: item.version as string | null,
-      build: typeof item.build === "string" ? item.build : null, qualified: item.qualified };
+      || (item.status !== "loaded" && item.status !== "refused")) return [];
+    const version = typeof item.version === "string" && CONNECTOR_VERSION.test(item.version) ? item.version : null;
+    const build = typeof item.build === "string" && /^[0-9a-f]{1,40}$/.test(item.build) ? item.build : null;
+    return [{ id: item.id, status: item.status, version, build,
+      qualified: item.qualified === true }];
   });
 }
 

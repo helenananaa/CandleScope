@@ -332,6 +332,15 @@ D6 拆成五步（2026-11-30）。1.2 的插件层合并等 #351，不在 D6 里
 
 顺序：D6a → D6b → D7 Alpaca → D6c → D6d → D6e。
 
+**与 ADR-PLUGIN-001 的关系（2026-12-08，用户已接受 ADR-PLUGIN-001）。**
+
+- 应用构建 Platform v2 时用 `allow_legacy_execution=False`（`plugin_core_v2/bootstrap.py`），v2 bundle 在打包后的应用里一个都不会启动。
+  所以 D6a 和 D6b 的 `symbol-provider/2`、`market-data-provider/2`（序列身份、凭据、额度）是宿主契约，目前只有测试能用到，用户还用不了沙箱 provider 插件。
+- ADR-PLUGIN-001 的 P3 把 provider 移进统一插件的生命周期（Q1），之后沙箱 provider 才能在应用里运行。
+- D6e（逐笔和报价通道）放在 P3 之后，基于统一 provider 做，不在 Platform v2 上做。
+- P5 会把这些包挪到 `app/plugins/` 下（Q3），`plugin_provider_v2` 和网关进 `app/plugins/capabilities/`。本节和 D6a、D6b 列出的插件层路径到时以 ADR-PLUGIN-001 为准。
+- D6c 和 D6d 不依赖 P3：D6c 不改插件层文件，D6d 按内置方式做。
+
 **D6a 的决定。** §7.1 的示例以这里为准。
 
 - 新增 `symbol-provider/2` 和 `market-data-provider/2`，必须成对。一个交易所 ID 的两个 contribution
@@ -493,7 +502,7 @@ D6b2 改动的插件层文件：
     upstream 等于已装版本。
 - **合格构建。** 版本和源码提交都和 `ccxt-fork.lock.json` 一致，才算合格构建。
   - 范围内的其他构建照样加载，日志记一条警告，诊断里标出不是合格构建。
-  - 保留的验证证据按确切版本绑定，对这样的构建不适用：交易所设置页不再显示 shadow 和 soak 级别。
+  - 保留的验证证据只对合格构建有效（版本相同、源码提交不同的构建也不行）：交易所设置页不再显示 shadow 和 soak 级别。
 - **不满足就拒绝，不回退。** 用户选了后端照常启动。
   - CCXT 的交易所一个都不注册，包括 Binance、OKX 和其余 CCXT 交易所。Alpaca、Twelve Data 和本地数据照常可用。
   - 不会退回普通 CCXT，也不会退回已退役的原生客户端。
@@ -516,6 +525,15 @@ D6b2 改动的插件层文件：
   - 每个进程只检查一次。运行中替换 CCXT 包，要重启后才会重新检查。
   - 范围只核对版本号和 K 线契约。原始消息钩子（Binance 深度增量、聚合成交，OKX ticker 等）依赖上游的内部方法，
     范围内的新补丁版本可能改动这些方法，这类回归只有升级时跑的 shadow 矩阵才能发现（`ccxt_ext/README.md`）。
+  - 拒绝针对的是能导入、但不在契约内的构建（版本不对、普通 CCXT、K 线契约不符）。
+    CCXT 包整个缺失或导入就出错时，后端仍在启动时失败，和以前一样。
+    原因是宿主有多处在导入时就引用 CCXT（交易所路由、`ccxt_ext` 包、只读账户），而 CCXT 是锁定的依赖，随应用一起打包。
+  - 连接器被拒时，只读账户界面显示 `ACCOUNT_CONNECTOR_INCOMPATIBLE` 和通用的出错提示，没有专门的恢复说明。
+    这种状态打包后的构建不会出现，加一条专门说明要补 30 种语言的翻译，所以没做。原因可以在「关于」页的 CCXT 一行看到。
+  - 支持诊断里，前端读不了的版本标签按空值处理，形状不对的条目直接丢掉。连接器信息出错不影响其余诊断。
+  - 保留的验证证据（`qualification_manifest.json`）只记 CCXT 版本，没记 fork 的源码提交。D6c 让它只对合格构建生效，
+    但不能证明证据就是用锁定的这个提交跑出来的。例如 Bybit 的 soak 是 8 月跑的，早于锁定的 10 月 fork。
+    这一点 D6c 之前就是这样。要按提交绑定，得先给证据记上提交，再重跑验证，留给下次升级 CCXT 时一起做。
 - **独立更新渠道。** 仍不做（Q3）。
 - **D6c 改动的插件层文件：** 没有，供 #351 参考。
 
