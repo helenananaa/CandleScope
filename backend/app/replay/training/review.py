@@ -2479,8 +2479,15 @@ class ReviewRecorder:
             JOIN replay_training_funding_policy AS funding
               ON funding.run_id = track.run_id AND funding.revision = 1
             WHERE track.adapter_session_id = ?
+              AND (? <> 'INITIAL' OR NOT EXISTS (
+                  SELECT 1 FROM replay_review_fork_lineage AS fork
+                  WHERE fork.child_run_id = track.run_id AND NOT EXISTS (
+                      SELECT 1 FROM replay_training_global_checkpoint
+                      WHERE run_id = fork.child_run_id
+                  )
+              ))
             """,
-            (session_id,),
+            (session_id, context.get("kind", "")),
         ).fetchone()
         if run is None:
             return

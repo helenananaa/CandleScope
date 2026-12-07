@@ -16,7 +16,7 @@ from ..account import (
     CONTRACT_ACCOUNT_MODEL,
     isolated_margin_key,
 )
-from ..errors import TrainingRunError
+from ..errors import MARKET_TRACK_CATCH_UP_FAILED, TrainingRunError
 from ..prepared_display import uses_prepared_base_history
 from ..historical_book import (
     PreparedHistoricalBookBinding,
@@ -1077,6 +1077,12 @@ class TrainingMarketRepository:
                 (run_id, exchange, market_type, symbol),
             ).fetchone()
             if duplicate is not None:
+                if (
+                    fork_ordinal is None
+                    and duplicate["degraded_reason"] == MARKET_TRACK_CATCH_UP_FAILED
+                    and duplicate["subscription_tier"] == subscription_tier
+                ):
+                    return duplicate
                 raise TrainingRunError(
                     "MARKET_TRACK_CONFLICT",
                     "training market track already exists",
@@ -1179,18 +1185,21 @@ class TrainingMarketRepository:
         track_id: str,
         reason: str,
         degraded: bool = False,
+        expected_session_id: str | None = None,
     ) -> None:
         state = "DEGRADED" if degraded else "ERROR"
 
         def write(connection: sqlite3.Connection) -> None:
             row = connection.execute(
                 """
-                SELECT forced_full_reasons_json
+                SELECT forced_full_reasons_json, adapter_session_id
                 FROM replay_training_market_track
                 WHERE run_id = ? AND track_id = ?
                 """,
                 (run_id, track_id),
             ).fetchone()
+            if expected_session_id is not None and (row is None or row["adapter_session_id"] != expected_session_id):
+                raise TrainingRunError("MARKET_TRACK_CONFLICT", "market track adapter changed before recovery")
             if row is None:
                 return
             reasons = json.loads(str(row["forced_full_reasons_json"]))
@@ -1549,10 +1558,11 @@ class TrainingMarketRepository:
                 """
                 UPDATE replay_training_market_track
                 SET subscription_tier = 'FULL', forced_full_reasons_json = ?,
+                    degraded_reason = NULLIF(degraded_reason, ?),
                     updated_at_ms = ?
                 WHERE run_id = ? AND track_id = ?
                 """,
-                (canonical_json(sorted(target_reasons)), now_ms, run_id, track_id),
+                (canonical_json(sorted(target_reasons)), MARKET_TRACK_CATCH_UP_FAILED, now_ms, run_id, track_id),
             )
             updated = ViewerState(
                 run_id=current.run_id,

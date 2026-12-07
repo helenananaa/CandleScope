@@ -30,7 +30,7 @@ def _remember_bucket(repository, key, group):
 
 def query_source_bucket_projection(repository, revision, symbol, base_interval, display_interval, *,
         actual_start_ms, actual_end_ms, actual_replay_start_ms, public_replay_start_ms, limit,
-        include_partial=False, source_bucket_anchor_ms=None, exchange=None, market_type=None,
+        include_partial=False, include_clipped_start=False, source_bucket_anchor_ms=None, exchange=None, market_type=None,
         max_base_rows=None):
     from decimal import Decimal
 
@@ -106,8 +106,10 @@ def query_source_bucket_projection(repository, revision, symbol, base_interval, 
         bucket_end = mapper.actual_bucket_end(bucket)
         expected = (bucket_end - bucket) // base_ms
         complete = group["count"] == expected and group["last"] + base_ms == bucket_end
-        partial = include_partial and group["count"] < expected and group["last"] + base_ms == actual_end_ms
-        if not group["contiguous"] or group["first"] != bucket or not (complete or partial):
+        clipped = include_clipped_start and bucket < actual_start_ms < bucket_end
+        partial_end = min(actual_end_ms, bucket_end) if clipped else actual_end_ms
+        partial = include_partial and group["count"] < expected and group["last"] + base_ms == partial_end
+        if not group["contiguous"] or group["first"] != (actual_start_ms if clipped else bucket) or not (complete or partial):
             continue
         if complete:
             _remember_bucket(repository,
@@ -115,14 +117,15 @@ def query_source_bucket_projection(repository, revision, symbol, base_interval, 
                 group)
         public = mapper.public_from_actual(bucket)
         public_end = mapper.public_bucket_end(public)
-        last_base = min(public_end - base_ms, public + (group["count"] - 1) * base_ms, public_revealed)
-        if public < 0 or last_base < public:
+        first_base = public + group["first"] - bucket
+        last_base = min(public_end - base_ms, public + group["last"] - bucket, public_revealed)
+        if public < 0 or last_base < first_base:
             continue
         result = {key: None if group[key] is None else normalize_decimal_string(format(group[key], "f"), field_name=key)
                   for key in ("open", "high", "low", "close", "volume", *optional)}
         result["trades"] = None if group["trades"] is None else int(group["trades"])
         bars.append({**result, "open_time_ms": public, "close_time_ms": public_end - 1,
-            "first_base_open_ms": public, "last_base_open_ms": last_base,
+            "first_base_open_ms": first_base, "last_base_open_ms": last_base,
             "component_count": group["count"], "expected_components": expected,
             "is_closed": complete, "synthetic": False})
     return {"bars": bars[-(limit + 1):], "has_more": first > actual_start_ms or len(bars) > limit}

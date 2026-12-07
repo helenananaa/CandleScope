@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.replay.broker.prepared_display import PreparedDisplay, PreparedDisplayRepository
 from app.replay.canonical import canonical_sha256
 from app.replay.catalog import ReplaySeriesIdentity
 from app.replay.dataset import (
@@ -28,6 +29,7 @@ from app.replay.history_archive import (
 )
 from app.replay.market_halts import DEFAULT_VERIFIED_MARKET_HALTS
 from app.replay.display_time import SourceBucketTimeMapper
+from app.replay.source_bucket_projection import query_source_bucket_projection
 from app.replay.training.history import build_display_projection, build_history_page
 from app.replay.training import history as history_module
 from app.replay.training.display_service import TrainingDisplayService
@@ -324,8 +326,9 @@ def test_persisted_bar_snapshot_decode_is_reused_across_projection_reads() -> No
 
 
 @pytest.mark.parametrize("minutes_into_hour", [0, 30])
+@pytest.mark.parametrize("reducer", ["archive", "prepared", "streaming"])
 def test_blind_coarse_projection_respects_frozen_warmup_boundary(
-    tmp_path: Path, minutes_into_hour: int,
+    tmp_path: Path, minutes_into_hour: int, reducer: str,
 ) -> None:
     writer = ReplayHistoryArchiveWriter(tmp_path, now_ms=lambda: ANCHOR_MS + 4 * HOUR_MS)
     row_opens = [ANCHOR_MS + minute * MINUTE_MS for minute in range(3 * 60)]
@@ -369,12 +372,23 @@ def test_blind_coarse_projection_respects_frozen_warmup_boundary(
         "forward_cache_ms": horizon, "interval_ms": MINUTE_MS,
         "policy_hash": "sha256:" + "7" * 64,
     }
+    persisted = _persisted(snapshot, actual_replay_start_ms=actual_start, synthetic_origin_ms=public_start)
+    repository = ReplayHistoryRepository(tmp_path)
+    if reducer == "prepared":
+        public_snapshot = history_module._decode_bar_snapshot(persisted, config=config)
+        repository = PreparedDisplayRepository(repository, PreparedDisplay(
+            public_snapshot.rows, MINUTE_MS, base.catalog_epoch,
+        ))
+    elif reducer == "streaming":
+        class StreamingRepository(ReplayHistoryRepository):
+            query_source_bucket_bars_at_revision = query_source_bucket_projection
+
+        repository = StreamingRepository(tmp_path)
     inputs = {
         "binding": binding,
-        "persisted": _persisted(snapshot, actual_replay_start_ms=actual_start,
-                                synthetic_origin_ms=public_start),
+        "persisted": persisted,
         "data_epoch": snapshot.data_epoch, "display_interval": "1h",
-        "repository": ReplayHistoryRepository(tmp_path), "limit": 10,
+        "repository": repository, "limit": 10,
     }
     page = build_history_page(**inputs, before_ms=public_start + 1,
                               revealed_boundary_ms=public_start, expected_history_epoch=None)
@@ -388,8 +402,13 @@ def test_blind_coarse_projection_respects_frozen_warmup_boundary(
 
     advanced = build_display_projection(**inputs, revealed_boundary_ms=public_start + horizon - 1)
     assert [bar["open_time_ms"] for bar in advanced["bars"]] == [
-        mapper.public_bucket_open(ordinal) for ordinal in ([1] if minutes_into_hour else [0, 1])
+        mapper.public_bucket_open(ordinal) for ordinal in (0, 1)
     ]
+    first = advanced["bars"][0]
+    assert first["is_closed"] is (minutes_into_hour == 0)
+    if minutes_into_hour:
+        assert first["first_base_open_ms"] == mapper.public_anchor_ms + 28 * MINUTE_MS
+        assert first["component_count"] == 32
     assert advanced["has_more"] is False
     binding["revealed"] = True
     revealed = build_display_projection(**inputs, revealed_boundary_ms=public_start)

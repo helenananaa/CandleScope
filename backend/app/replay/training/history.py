@@ -1528,6 +1528,8 @@ def _build_revealed_display_projection_page(
         data_epoch=data_epoch,
         display_interval=config.display_interval,
         repository=repository,
+        # History pages contain only complete candles.
+        include_clipped_start=False,
     )
     raw_bars = projection.get("bars")
     raw_has_more = projection.get("has_more")
@@ -3054,6 +3056,7 @@ def build_display_projection(
     display_interval: str,
     repository: KlinesReadRepository | None,
     progressive_history_factory=None,
+    include_clipped_start: bool = True,
 ) -> dict[str, object]:
     """Build the revealed viewer tail from native source buckets.
 
@@ -3273,17 +3276,25 @@ def build_display_projection(
         else actual_start_ms
     )
     first_allowed_ordinal = 0
+    clipped_start = False
     capped = has_hidden_bar_start(binding) and _history_mode(
         cast(Mapping[str, object], binding["history_policy"])
     ) == "ALL_AVAILABLE"
     if capped:
         warmup_start_ms = _actual_warmup_start_ms(snapshot, actual_replay_start_ms)
         first_allowed_open_ms = mapper.actual_containing_bucket_open(warmup_start_ms)
-        # A coarse bucket crossing the warmup boundary would include hidden bars.
+        # Native candles cannot represent a clipped warmup bucket.
         if first_allowed_open_ms < warmup_start_ms:
             first_allowed_open_ms = mapper.actual_bucket_end(first_allowed_open_ms)
         first_allowed_ordinal = max(0, mapper.actual_bucket_ordinal(first_allowed_open_ms))
-        aggregate_start_ms = max(aggregate_start_ms, first_allowed_open_ms)
+        clipped_start = (
+            include_clipped_start
+            and actual_start_ms < warmup_start_ms
+            and actual_replay_start_ms < actual_end_ms
+        )
+        aggregate_start_ms = max(
+            aggregate_start_ms, warmup_start_ms if clipped_start else first_allowed_open_ms,
+        )
     aggregate_limit = limit
     aggregate_required = 0 <= aggregate_start_ms < actual_end_ms
     if display_source_revision is not None and not initial_context_only:
@@ -3313,11 +3324,12 @@ def build_display_projection(
                 and mapper.actual_bucket_open(last_closed_ordinal)
                 <= display_source_range_end_ms
             )
-        if not forming_bucket and native_covers_closed_tail:
+        clipped_bucket_in_tail = clipped_start and last_observed_ordinal <= limit
+        if not forming_bucket and native_covers_closed_tail and not clipped_bucket_in_tail:
             # Every requested bucket is both closed and covered by the
             # pinned native revision; no base aggregation is needed.
             aggregate_required = False
-        elif forming_bucket and native_covers_closed_tail:
+        elif forming_bucket and native_covers_closed_tail and not clipped_bucket_in_tail:
             # Native candles are forbidden for the still-forming bucket.
             # Aggregate only that one bucket from the revealed base prefix.
             aggregate_start_ms = last_observed_open_ms
@@ -3335,6 +3347,7 @@ def build_display_projection(
                 public_replay_start_ms=snapshot.replay_start_ms,
                 limit=aggregate_limit,
                 include_partial=True,
+                **({"include_clipped_start": True} if clipped_start else {}),
                 source_bucket_anchor_ms=display_source_bucket_anchor_ms,
                 exchange=config.exchange,
                 market_type=config.market_type,
@@ -3375,9 +3388,8 @@ def build_display_projection(
         verified_halts=verified_halts,
     )
     if display_source_revision is not None and bars:
-        has_more = (
-            has_more or mapper.public_bucket_ordinal(bars[0].open_time_ms) > first_allowed_ordinal
-        )
+        first_projected_ordinal = 0 if clipped_start else first_allowed_ordinal
+        has_more = has_more or mapper.public_bucket_ordinal(bars[0].open_time_ms) > first_projected_ordinal
     for bar in bars:
         if (
             bar.open_time_ms > revealed_boundary_ms

@@ -50,7 +50,7 @@ from app.replay.period_summary import (
     ReplayPeriodSummary,
 )
 
-from .errors import TrainingRunError
+from .errors import MARKET_TRACK_CATCH_UP_FAILED, TrainingRunError
 from .commands import ReplayV2Command
 from .control import (
     MAX_CONTROL_COUNT,
@@ -1719,7 +1719,7 @@ class TrainingRunService:
                         "secondary forked actor does not match its review anchor",
                         status_code=409,
                     )
-            await self.store.checkpoint_market_tracks(child_run_id, restore_fork_valuation=True)
+            await self.store.checkpoint_market_tracks(child_run_id, fork_root_session_id=child_sessions[0])
             if hedge_fork:
                 from .review_fork_valuation import assert_selected_valuation
 
@@ -3361,20 +3361,38 @@ class TrainingRunService:
                 subscription_tier=tier.value,
             )
             if tier is not SubscriptionTier.NONE:
+                track_id = str(track["track_id"])
                 try:
-                    track = await self._prepare_market_track(
-                        command=command,
-                        binding=binding,
-                        track=track,
-                        requested_tier=tier,
-                        target_virtual_time_ms=target_virtual_time_ms,
-                    )
-                except TrainingRunError:
-                    if track.get("adapter_session_id") is None:
-                        await self.store.remove_market_track(
-                            command.run_id,
-                            str(track["track_id"]),
+                    session_id = track["adapter_session_id"]
+                    if session_id is None:
+                        track = await self._prepare_market_track(
+                            command=command,
+                            binding=binding,
+                            track=track,
+                            requested_tier=tier,
+                            target_virtual_time_ms=target_virtual_time_ms,
                         )
+                    else:
+                        await self._activate_existing_track(
+                            command=command, track=track, target_virtual_time_ms=target_virtual_time_ms,
+                        )
+                        if tier is SubscriptionTier.WARM:
+                            await self.replay_service.release_session_to_hub(session_id)
+                        track = await self.store.clear_market_track_degradation(run_id=command.run_id, track_id=track_id)
+                except (TrainingRunError, ReplayDomainError) as exc:
+                    try:
+                        current = await self.store.get_market_track(command.run_id, track_id)
+                        session_id = current["adapter_session_id"]
+                        if session_id is None:
+                            await self.store.remove_market_track(command.run_id, track_id)
+                        else:
+                            # An attached adapter can already be in Review. Keep it for retry.
+                            await self.store.mark_market_track_error(
+                                run_id=command.run_id, track_id=track_id, reason=MARKET_TRACK_CATCH_UP_FAILED,
+                                expected_session_id=session_id,
+                            )
+                    except (TrainingRunError, ReplayDomainError, sqlite3.Error) as cleanup_error:
+                        exc.add_note(f"Could not recover market track {track_id}: {cleanup_error}")
                     raise
                 except Exception as exc:
                     current = await self.store.get_market_track(command.run_id, str(track["track_id"]))

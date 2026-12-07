@@ -2386,6 +2386,7 @@ class ReplayHistoryRepository:
         public_replay_start_ms: int,
         limit: int,
         include_partial: bool = False,
+        include_clipped_start: bool = False,
         source_bucket_anchor_ms: int | None = None,
         exchange: str | None = None,
         market_type: str | None = None,
@@ -2526,6 +2527,7 @@ class ReplayHistoryRepository:
             actual_replay_start_ms=actual_replay_start_ms,
             public_replay_start_ms=public_replay_start_ms,
             include_partial=include_partial,
+            include_clipped_start=include_clipped_start,
         )
         selected = bars[-(limit + 1) :]
         result = {
@@ -2938,6 +2940,7 @@ class ReplayHistoryRepository:
         actual_replay_start_ms: int,
         public_replay_start_ms: int,
         include_partial: bool,
+        include_clipped_start: bool,
     ) -> list[dict[str, object]]:
         try:
             import numpy as np
@@ -3163,11 +3166,16 @@ class ReplayHistoryRepository:
                 component_count == expected_components
                 and last_actual == last_expected
             )
+            clipped = include_clipped_start and actual_bucket < start_ms < actual_bucket_end
+            if clipped:
+                first_expected = (start_ms if calendar is None else
+                                  calendar.first_expected_open(start_ms, actual_bucket_end - 1, interval))
             partial = (
                 include_partial
                 and not complete
                 and component_count < expected_components
-                and last_actual + base_ms == actual_end_ms
+                and (last_actual + base_ms == actual_end_ms
+                     or (clipped and actual_bucket_end <= actual_end_ms and last_actual == last_expected))
             )
             if (
                 not contiguous

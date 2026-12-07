@@ -468,6 +468,18 @@ async def test_one_way_fork_preserves_warm_root_with_secondary_selected(
             for session_id in (primary_id, secondary_id)
         ] == parent_hashes
         assert await training.get_market_tracks(run_id) == parent
+
+        child_id = fork["run"]["run_id"]
+        first_event = (await training.start_review(child_id, event_id=None))["events"][0]
+        assert first_event["event_type"] == "INITIAL_CHECKPOINT"
+        refork = await training.fork_run(child_id, event_id=first_event["event_id"])
+        grandchild = await training.get_market_tracks(refork["run"]["run_id"])
+        assert grandchild["viewer_state"]["selected_track_id"] == "track-2"
+        assert [track["subscription_tier"] for track in grandchild["tracks"]] == ["WARM", "FULL"]
+        assert [
+            (await service.get_session(track["adapter_session_id"]))["snapshot"]["state_hash"]
+            for track in grandchild["tracks"]
+        ] == parent_hashes
     finally:
         await service.shutdown(step_timeout=1.0)
 

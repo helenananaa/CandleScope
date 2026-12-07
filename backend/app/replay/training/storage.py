@@ -42,7 +42,7 @@ from app.replay.period_summary import (
 )
 from app.replay.storage.sqlite_store import ReplaySQLiteStore
 
-from .errors import TrainingRunError
+from .errors import MARKET_TRACK_CATCH_UP_FAILED, TrainingRunError
 from .phase_projection import PhaseSummary
 from .account_history import (
     AccountHistoryEvent,
@@ -3486,8 +3486,12 @@ class TrainingRunStore:
         track_id: str,
         reason: str,
         degraded: bool = False,
+        expected_session_id: str | None = None,
     ) -> None:
-        return await self._markets.mark_market_track_error(run_id=run_id, track_id=track_id, reason=reason, degraded=degraded)
+        await self._markets.mark_market_track_error(
+            run_id=run_id, track_id=track_id, reason=reason, degraded=degraded,
+            expected_session_id=expected_session_id,
+        )
 
     async def set_market_track_tier(
         self,
@@ -3728,11 +3732,11 @@ class TrainingRunStore:
         run_id: str,
         *,
         materialize_portfolio: bool = True,
-        restore_fork_valuation: bool = False,
+        fork_root_session_id: str | None = None,
     ) -> dict[str, object]:
         def write(connection: sqlite3.Connection) -> dict[str, object]:
-            if restore_fork_valuation:
-                now_ms = self.base_store._validated_now_ms()
+            now_ms = self.base_store._validated_now_ms()
+            if fork_root_session_id is not None:
                 account = connection.execute(
                     "SELECT position_mode, account_model FROM replay_training_run "
                     "LEFT JOIN replay_training_contract_account USING(run_id) WHERE run_id = ?",
@@ -3750,9 +3754,15 @@ class TrainingRunStore:
             result = portfolio_ops.insert_global_checkpoint(
                 connection,
                 run_id=run_id,
-                now_ms=self.base_store._validated_now_ms(),
+                now_ms=now_ms,
                 materialize_portfolio=materialize_portfolio,
             )
+            if fork_root_session_id is not None:
+                # Fork adapters suppress their individual initial Review frames.
+                self._append_review_timeline_event(
+                    connection, run_id=run_id, session_id=fork_root_session_id,
+                    context={"kind": "INITIAL"}, state=None, checkpoint=None, now_ms=now_ms,
+                )
             if run_id in getattr(self, "_tape_intent_runs", ()):
                 from .tape_phases import update_intent
                 update_intent(self, connection, run_id)
@@ -4571,7 +4581,7 @@ class TrainingRunStore:
         tier = "FULL" if reasons else str(track["subscription_tier"])
         track_state = (
             "ERROR"
-            if state["state"] == "ERROR"
+            if state["state"] == "ERROR" or track["degraded_reason"] == MARKET_TRACK_CATCH_UP_FAILED
             else ("DORMANT" if tier == "NONE" else "READY")
         )
         connection.execute(
@@ -4614,7 +4624,7 @@ class TrainingRunStore:
                 canonical_json(position),
                 canonical_json(account_payload),
                 canonical_json(open_orders),
-                state["state"],
+                track_state,
                 now_ms,
                 session_id,
             ),
