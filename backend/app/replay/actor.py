@@ -2514,8 +2514,7 @@ class ReplaySessionActor:
             else:
                 event_limit = 1 if stop_after_interaction else maximum
                 while consumed < event_limit:
-                    event = self._source.peek()
-                    if event is None or self._event_time_ms(event) > target:
+                    if self._peek_source_through(self._source, target) is None:
                         break
                     _, _, published = await self._apply_source_event_candidate(
                         publish=False,
@@ -2527,11 +2526,9 @@ class ReplaySessionActor:
                         published_projection_events += 1
                     if consumed % COMMAND_EVENT_LOOP_YIELD_INTERVAL == 0:
                         await asyncio.sleep(0)
-            next_event = self._source.peek()
             target_reached = (
                 self._state is SessionState.ENDED
-                or next_event is None
-                or self._event_time_ms(next_event) > target
+                or self._peek_source_through(self._source, target) is None
             )
             if target_reached and self._state is not SessionState.ENDED:
                 self._clock.advance_to(target)
@@ -3065,12 +3062,10 @@ class ReplaySessionActor:
         source = self._fork_current_source()
         events: list[object] = []
         while len(events) < max_events:
-            event = source.peek()
+            event = self._peek_source_through(source, target_time_ms)
             if event is None:
                 break
             event_time = self._event_time_ms(event)
-            if event_time > target_time_ms:
-                break
             if event_time < self._clock.virtual_time_ms:
                 raise ReplayDomainError(
                     ReplayErrorCode.DATASET_MISMATCH,
@@ -3101,12 +3096,10 @@ class ReplaySessionActor:
     ) -> int:
         events: list[object] = []
         while len(events) < max_events:
-            event = self._source.peek()
+            event = self._peek_source_through(self._source, target_time_ms)
             if event is None:
                 break
             event_time = self._event_time_ms(event)
-            if event_time > target_time_ms:
-                break
             if event_time < self._clock.virtual_time_ms:
                 raise ReplayDomainError(
                     ReplayErrorCode.DATASET_MISMATCH,

@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import replace
 import json
 import sqlite3
@@ -103,6 +104,68 @@ async def test_progressive_session_preserves_full_horizon_through_sqlite_restart
         assert retained_revisions(archive.root) == ()
     finally:
         await restarted.shutdown()
+
+
+@async_test
+async def test_flat_base_bar_autoplay_waits_at_last_published_close_and_resumes(tmp_path, monkeypatch):
+    from app.replay.training.models import ReplayV2CommandType
+    from tests.test_replay_v2_training_phase1 import _request
+    from tests.test_replay_v2_training_phase3 import _v2_command
+
+    history, feed_id, publish, archive, _identity = fixture(tmp_path)
+    history.publish(feed_id, publish(-1, 3), START, START + 120_000)
+    path = tmp_path / "training.db"
+    settings = replace(replay_settings(path), replay_history_archive_dir=archive.root)
+    runtime = ReplayService(settings=settings, store=ReplaySQLiteStore(path),
+        repository=archive, native_intervals=lambda _: ("1m",))
+    runtime._progressive_history = history
+    monkeypatch.setattr(
+        "app.replay.training.ordered_playback.discrete_playback_units",
+        lambda _elapsed_seconds, *, rate: 1,
+    )
+    await runtime.start()
+    try:
+        catalog = await runtime.catalog(warmup_bars=1, horizon_ms=120_000,
+            quality_mode="exact", blind_mode=False)
+        request = replace(await _request(runtime), catalog_epoch=catalog["catalog_epoch"],
+            requested_start_ms=START, warmup_bars=1, visible_history_lookback=None,
+            forward_cache_ms=360_000)
+        training = runtime.training
+        assert training is not None
+        run = (await training.create_run(request, _progressive_feed_id=feed_id,
+            _progressive_initial_horizon_ms=120_000))["run"]
+        run_id, session_id = run["run_id"], run["adapter_session_id"]
+
+        async def command(command_id, command_type, payload):
+            return await training.command(run_id, _v2_command(run_id=run_id,
+                command_id=command_id, command_type=command_type,
+                snapshot=await runtime.get_session(session_id), payload=payload))
+
+        async def playback_until(predicate):
+            async with asyncio.timeout(5):
+                while True:
+                    projection = await training.get_market_tracks(run_id)
+                    if predicate(projection["global_clock"]):
+                        return projection
+                    await asyncio.sleep(0.01)
+
+        await command("acquire", ReplayV2CommandType.ACQUIRE_CONTROLLER, {"takeover": False})
+        playing = await command("play", ReplayV2CommandType.PLAY, {})
+        assert playing["data"]["global_clock"]["basis"] == "BASE_BAR"
+        waiting = await playback_until(lambda clock: clock["reason"] is not None)
+        assert waiting["global_clock"]["state"] == "PLAYING", waiting["global_clock"]
+        assert waiting["global_clock"]["reason"] == "DATASET_PENDING"
+        track = waiting["tracks"][0]
+        assert track["cursor"]["source_sequence"] == 2
+        assert track["cursor"]["virtual_time_ms"] == START + 119_999
+        assert track["state"] != "DEGRADED"
+
+        history.publish(feed_id, publish(2, 4), START + 120_000, START + 360_000)
+        ended = await playback_until(lambda clock: clock["state"] != "PLAYING")
+        assert ended["global_clock"]["state"] == "ENDED", ended["global_clock"]
+        assert ended["tracks"][0]["cursor"]["source_sequence"] == 6
+    finally:
+        await runtime.shutdown()
 
 
 @async_test
