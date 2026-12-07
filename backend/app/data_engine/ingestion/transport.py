@@ -158,6 +158,75 @@ def resolve_configured_proxy(config: Any) -> str | None:
     return config.http_proxy or None
 
 
+def _host_port(url: str) -> str | None:
+    """``host:port`` of ``url``; None for a URL that cannot be parsed (it fails when used)."""
+    from urllib.parse import urlsplit
+
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port or (443 if parsed.scheme in ("https", "wss") else 80)
+    except ValueError:
+        return None
+    return f"{parsed.hostname}:{port}" if parsed.hostname else None
+
+
+def _app_bypasses(host_port: str) -> bool:
+    """Whether the app's own ``NO_PROXY`` (its ``.env`` included) exempts the host."""
+    import urllib.request
+
+    no_proxy = app_getenv("NO_PROXY") or app_getenv("no_proxy")
+    return bool(no_proxy) and bool(urllib.request.proxy_bypass_environment(host_port, {"no": no_proxy}))
+
+
+def resolve_websocket_proxy(config: Any, uri: str) -> str | bool | None:
+    """The ``proxy`` argument of ``websockets.connect`` outside multi-route mode.
+
+    System mode lets websockets read the process environment and the OS
+    itself whenever they name a proxy for ``uri`` or exempt its host, so
+    ``wss_proxy``, SOCKS and ``NO_PROXY`` keep their meaning. Only when they
+    say nothing do the app's own ``.env`` settings apply, which the process
+    environment does not carry: its ``NO_PROXY``, then the proxy the rest of
+    the app uses.
+    """
+    import urllib.request
+
+    mode = str(getattr(config, "proxy_mode", "system") or "system").strip().lower()
+    if mode == "none":
+        return None
+    if mode == "custom":
+        return getattr(config, "http_proxy", None) or None
+    host_port = _host_port(uri)
+    if host_port is not None and urllib.request.proxy_bypass(host_port):
+        return True
+    proxies = urllib.request.getproxies()
+    schemes = ("wss", "socks", "https") if uri.startswith("wss:") else ("ws", "socks", "https", "http")
+    if any(proxies.get(scheme) for scheme in schemes):
+        return True
+    if host_port is not None and _app_bypasses(host_port):
+        return None
+    return resolve_configured_proxy(config) or True
+
+
+def resolve_rest_proxy(config: Any, url: str) -> str | None:
+    """The proxy a REST request to ``url`` passes to aiohttp; None in multi-route mode.
+
+    In multi-route mode the request picks its route itself. System mode
+    resolves the app's own environment and the OS settings, which Settings
+    leaves out of ``http_proxy``, unless they exempt the host (``NO_PROXY``,
+    the app's own included, or the OS bypass list).
+    """
+    import urllib.request
+
+    mode = str(getattr(config, "proxy_mode", "system") or "system").strip().lower()
+    if mode == "pool":
+        return None
+    if mode == "system":
+        host_port = _host_port(url)
+        if host_port is not None and (urllib.request.proxy_bypass(host_port) or _app_bypasses(host_port)):
+            return None
+    return resolve_configured_proxy(config)
+
+
 class TransportLayer:
     """Async HTTP + WS transport with endpoint rotation.
 
