@@ -2378,14 +2378,36 @@ async def test_exact_warm_track_passes_account_audit(tmp_path, monkeypatch):
             manager.root / "objects" / f"{archives['ETHUSDT']['archive_id']}.sqlite3"
         )
         moved = owned.with_suffix(".moved")
-        owned.rename(moved)
-        # Steps audit after their commit; a missing dormant object fails the
-        # audit without turning the committed step into an error.
-        await _send(
-            service, run_id=run_id, session_id=session_id, command_id="missing-warm-object",
-            command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 1},
-        )
-        unavailable = await service.training.audit_account(run_id)
+        audit_projection = manager._audit_projection  # noqa: SLF001
+
+        def vanish_during_rebuild(row, path):
+            if row["archive_id"] == archives["ETHUSDT"]["archive_id"]:
+                owned.rename(moved)
+                raise sqlite3.OperationalError("unable to open database file")
+            return audit_projection(row, path)
+
+        # Steps audit after their commit. An object that goes missing during
+        # the step's rebuild fails the audit and is quarantined, but the
+        # committed step is not turned into an error.
+        with monkeypatch.context() as patch:
+            patch.setattr(manager, "_audit_projection", vanish_during_rebuild)
+            await _send(
+                service, run_id=run_id, session_id=session_id, command_id="missing-warm-object",
+                command_type=ReplayV2CommandType.STEP_BASE, payload={"count": 1},
+            )
+        assert not owned.exists()
+        quarantines = []
+        quarantine = manager._quarantine  # noqa: SLF001
+
+        async def counting_quarantine(*args, **kwargs):
+            quarantines.append(args)
+            await quarantine(*args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(manager, "_quarantine", counting_quarantine)
+            unavailable = await service.training.audit_account(run_id)
+        # The archive is already quarantined, so the audit writes nothing more.
+        assert quarantines == []
         assert unavailable["status"] == "FAIL"
         assert {
             "projection[track-2].authoritative_archive",

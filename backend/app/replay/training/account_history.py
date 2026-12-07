@@ -2346,17 +2346,26 @@ class AccountHistoryArchiveManager:
         ) -> tuple[str, AccountHistoryProjection | None, str | None]:
             # Steps and playback audit after their commit, so a failed re-read
             # is reported by the auditor as missing instead of raising here.
+            # A missing or changed object is quarantined. Anything else, such as
+            # running out of file descriptors, fails only this audit.
             try:
                 path = self._owned_file(row, True)
             except (FileNotFoundError, ValueError) as exc:
-                # The object is gone or no longer the imported one.
                 return track_id, None, f"AUDIT_{type(exc).__name__}"
             except OSError:
                 return track_id, None, None
             try:
                 return track_id, self._audit_projection(row, path), None
             except (OSError, ValueError, sqlite3.Error):
-                return track_id, None, None
+                pass
+            try:
+                # The object may have gone between the check and the rebuild.
+                self._owned_file(row, False)
+            except (FileNotFoundError, ValueError) as exc:
+                return track_id, None, f"AUDIT_{type(exc).__name__}"
+            except OSError:
+                pass
+            return track_id, None, None
 
         loaded = await asyncio.gather(
             *(
@@ -2365,11 +2374,11 @@ class AccountHistoryArchiveManager:
             )
         )
         for track_id, _projection, quarantine_reason in loaded:
-            if quarantine_reason is not None:
+            row = bindings[track_id]
+            if quarantine_reason is not None and row["health"] == "READY":
                 # guard_run checks only FULL objects. Quarantine a broken dormant
                 # one as it would, so later in-process audits keep failing until
                 # rehydrate; a newer generation means rehydrate already ran.
-                row = bindings[track_id]
                 await self._quarantine(
                     str(row["archive_id"]),
                     quarantine_reason,
@@ -3156,10 +3165,12 @@ class AccountHistoryArchiveManager:
     async def _quarantine(
         self, archive_id: str, reason: str, *, generation: int | None = None
     ) -> None:
-        """Quarantine an archive, only at ``generation`` when one is given."""
+        """Quarantine an archive, or only a READY one at ``generation`` if given."""
 
         now_ms = self.store._validated_now_ms()
-        generation_filter = "" if generation is None else "AND generation = ?"
+        generation_filter = (
+            "" if generation is None else "AND generation = ? AND health = 'READY'"
+        )
         await self.store.run_extension_write(
             lambda connection: connection.execute(
                 f"""
