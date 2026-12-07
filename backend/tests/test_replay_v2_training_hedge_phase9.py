@@ -1200,6 +1200,108 @@ async def test_setup_admission_never_cross_pairs_public_ref_with_another_book(
         await service.shutdown(step_timeout=1.0)
 
 
+async def test_promoting_warm_hedge_track_keeps_public_pinned_book(tmp_path: Path) -> None:
+    database = tmp_path / "promotion-pinned-book.db"
+    symbols = ("BTCUSDT", "ETHUSDT")
+    service = await _risk_service(database, symbols=symbols)
+    try:
+        request = await prepare_hedge_request(
+            service, replace(_sandbox_request(await _request(service)), market_type="futures"),
+            root=tmp_path, prefix="promotion", required_symbols=list(symbols),
+            book_level_quantities=["1"] * 50,
+        )
+        assert service.training is not None
+        assert request.requested_start_ms is not None
+        assert request.hedge_public_history_ref is not None
+        await import_hedge_track_public_inputs(
+            service, request, root=tmp_path, prefix="promotion", symbol=symbols[1],
+        )
+        start = request.requested_start_ms
+        competing_book = await service.training.historical_books.import_archive(
+            build_book_archive(
+                tmp_path / "promotion-competing-book.sqlite3",
+                exchange=request.exchange, market_type=request.market_type, symbol=request.symbol,
+                range_start_ms=start, range_end_ms=start + request.forward_cache_ms + 120_000,
+                price_offset="25",
+            ),
+            trusted_origin="TEST_CAPTURE",
+        )
+        assert competing_book["byte_size"] < (tmp_path / "promotion-book.sqlite3").stat().st_size
+        public = await service.training.hedge_inputs.descriptor_for_public_ref(
+            request.hedge_public_history_ref,
+        )
+        assert public.historical_l2_ref is not None
+        book_id = public.historical_l2_ref["archive_id"]
+
+        created = await service.training.create_run(request)
+        run_id = created["run"]["run_id"]
+        primary_session = created["run"]["adapter_session_id"]
+
+        def active_book_id():
+            with sqlite3.connect(database) as connection:
+                return connection.execute(
+                    "SELECT archive_id FROM replay_historical_book_ref "
+                    "WHERE run_id = ? AND track_id = 'track-1' AND active = 1",
+                    (run_id,),
+                ).fetchone()
+
+        assert active_book_id() == (book_id,)
+        manager = service.training.hedge_inputs
+
+        async def read_without_root_track_binding(operation):
+            def read(connection):
+                # Older runs have no track binding for the root; roll the deletion back.
+                connection.execute("SAVEPOINT legacy_root_binding")
+                try:
+                    connection.execute(
+                        "DELETE FROM replay_hedge_track_public_binding WHERE run_id = ? AND track_id = 'track-1'",
+                        (run_id,),
+                    )
+                    return operation(connection)
+                finally:
+                    connection.execute("ROLLBACK TO legacy_root_binding")
+                    connection.execute("RELEASE legacy_root_binding")
+
+            return await manager.store.run_extension_write(read)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(manager.store, "run_extension_read", read_without_root_track_binding)
+            assert await manager.pinned_track_l2_archive_id(run_id, "track-1") == book_id
+        await _acquire(service, run_id=run_id, selected_session_id=primary_session, command_id="acquire")
+        added = await _send(
+            service, run_id=run_id, session_id=primary_session, command_id="add-eth",
+            command_type=ReplayV2CommandType.ADD_TRACK,
+            payload={
+                "exchange": request.exchange, "market_type": request.market_type,
+                "symbol": symbols[1], "settlement_asset": request.settlement_asset,
+                "subscription_tier": "FULL",
+            },
+        )
+        selected = await _send(
+            service, run_id=run_id, session_id=primary_session, command_id="select-eth",
+            command_type=ReplayV2CommandType.SELECT_TRACK,
+            payload={"track_id": added["data"]["track"]["track_id"], "expected_viewer_revision": 0},
+        )
+        assert (await service.training.get_market_tracks(run_id))["tracks"][0]["subscription_tier"] == "WARM"
+        await _send(
+            service, run_id=run_id, session_id=selected["session_id"], command_id="promote-btc",
+            command_type=ReplayV2CommandType.SET_SUBSCRIPTION_TIER,
+            payload={"track_id": "track-1", "subscription_tier": "FULL"},
+        )
+        assert active_book_id() == (book_id,)
+        saved_hash = (await service.get_session(primary_session))["snapshot"]["state_hash"]
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+    restarted = await _risk_service(database, symbols=symbols)
+    try:
+        restored = (await restarted.get_session(primary_session))["snapshot"]
+        assert restored["state_hash"] == saved_hash
+        assert active_book_id() == (book_id,)
+    finally:
+        await restarted.shutdown(step_timeout=1.0)
+
+
 async def test_hedge_without_imported_archives_materializes_playable_hybrid(
     tmp_path: Path,
 ) -> None:

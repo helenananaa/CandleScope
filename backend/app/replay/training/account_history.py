@@ -1026,6 +1026,10 @@ def _archive_events(
         return tuple(result)
 
 
+def _final_bucket_close_ms(final_open_ms: int, base_interval: str) -> int:
+    return final_open_ms + fixed_interval_ms(base_interval, field_name="base_interval") - 1
+
+
 def _supports_source(
     path: Path, *, source_kind: str, range_start_ms: int, range_end_ms: int
 ) -> bool:
@@ -2153,10 +2157,8 @@ class AccountHistoryArchiveManager:
                 status_code=409,
                 details={"fallback_applied": False},
             )
-        terminal_ms = bound_range_end_ms
-        if source_kind == "AGG_TRADE":
-            # The stored end is the final bucket's open, not its last trade time.
-            terminal_ms += fixed_interval_ms(base_interval, field_name="base_interval") - 1
+        # The stored end is the final bucket's open, but playback includes its close.
+        terminal_ms = _final_bucket_close_ms(bound_range_end_ms, base_interval)
         selected = await self._select_archive(
             exchange=exchange,
             market_type=market_type,
@@ -2273,7 +2275,7 @@ class AccountHistoryArchiveManager:
                 ) from exc
 
     async def prepare_track_catch_up(
-        self, *, run_id: str, track_id: str, base_interval: str,
+        self, *, run_id: str, track_id: str, source_kind: str, base_interval: str,
         actual_time_ms: int, virtual_time_ms: int,
     ) -> AccountHistoryProjection:
         row = await self._active_binding(run_id, track_id)
@@ -2283,10 +2285,7 @@ class AccountHistoryArchiveManager:
                 "exact account track has no active archive pin",
                 status_code=409,
             )
-        # A pin records the final bucket's open, but playback includes its close.
-        terminal_ms = int(row["bound_range_end_ms"]) + fixed_interval_ms(
-            base_interval, field_name="base_interval",
-        ) - 1
+        terminal_ms = _final_bucket_close_ms(int(row["bound_range_end_ms"]), base_interval)
         if int(row["range_end_ms"]) < max(actual_time_ms, terminal_ms):
             raise TrainingRunError(
                 "ACCOUNT_HISTORY_COVERAGE_UNAVAILABLE",
@@ -2296,8 +2295,20 @@ class AccountHistoryArchiveManager:
             )
 
         def read() -> AccountHistoryProjection:
+            path = self._owned_file(row, True)
+            # Older BAR pins were only checked through the final open.
+            if not _supports_source(
+                path, source_kind=source_kind,
+                range_start_ms=actual_time_ms, range_end_ms=terminal_ms,
+            ):
+                raise TrainingRunError(
+                    "ACCOUNT_HISTORY_SOURCE_UNSUPPORTED",
+                    "pinned account-history rules do not support the remaining track range",
+                    status_code=409,
+                    details={"track_id": track_id, "fallback_applied": False},
+                )
             return _initial_projection(
-                self._owned_file(row, True),
+                path,
                 archive_generation=int(row["pinned_generation"]),
                 actual_time_ms=actual_time_ms,
                 virtual_time_ms=virtual_time_ms,

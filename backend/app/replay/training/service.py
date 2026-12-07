@@ -3490,6 +3490,11 @@ class TrainingRunService:
                         != SubscriptionTier.FULL.value
                     ):
                         target_virtual_time_ms = self._cursor_time(selected_snapshot)
+                        book_archive_id = None
+                        if binding.get("position_mode") == "HEDGE":
+                            book_archive_id = await self.hedge_inputs.pinned_track_l2_archive_id(
+                                command.run_id, track_id
+                            )
                         tier_book_binding = await self.historical_books.prepare_binding(
                             exchange=str(track["exchange"]),
                             market_type=str(track["market_type"]),
@@ -3507,6 +3512,7 @@ class TrainingRunService:
                                 target_virtual_time_ms,
                             ),
                             virtual_time_ms=target_virtual_time_ms,
+                            archive_id=book_archive_id,
                         )
                     account_catch_up = await self._activate_existing_track(
                         command=command,

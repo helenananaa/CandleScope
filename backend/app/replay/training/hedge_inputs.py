@@ -2717,6 +2717,42 @@ class HedgeInputArchiveManager:
             ORDER BY fee.revision DESC LIMIT 1""", (run_id, HYBRID_PUBLIC_SOURCE_IDENTITY)
         ).fetchone())
 
+    async def pinned_track_l2_archive_id(self, run_id: str, track_id: str) -> str:
+        def read(connection: sqlite3.Connection) -> sqlite3.Row | None:
+            row = connection.execute(
+                """
+                SELECT archive.l2_archive_id
+                FROM replay_hedge_track_public_binding AS binding
+                JOIN replay_hedge_public_archive AS archive
+                  ON archive.archive_id = binding.public_archive_id
+                WHERE binding.run_id = ? AND binding.track_id = ?
+                """,
+                (run_id, track_id),
+            ).fetchone()
+            if row is not None or track_id != "track-1":
+                return row
+            # Older runs keep the root track's public input only in the run binding.
+            return connection.execute(
+                """
+                SELECT archive.l2_archive_id
+                FROM replay_hedge_input_binding AS binding
+                JOIN replay_hedge_public_archive AS archive
+                  ON archive.archive_id = binding.public_archive_id
+                WHERE binding.run_id = ?
+                """,
+                (run_id,),
+            ).fetchone()
+
+        row = await self.store.run_extension_read(read)
+        if row is None or row["l2_archive_id"] == _NO_HISTORICAL_L2_ARCHIVE_ID:
+            raise TrainingRunError(
+                "HEDGE_L2_REF_MISMATCH",
+                "pinned track public input has no historical L2 ref",
+                status_code=409,
+                details={"track_id": track_id, "fallback_applied": False},
+            )
+        return str(row["l2_archive_id"])
+
     async def prepare_track_public_binding(
         self,
         *,
