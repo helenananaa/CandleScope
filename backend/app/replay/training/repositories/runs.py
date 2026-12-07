@@ -939,8 +939,9 @@ class TrainingRunRepository:
             # ledger tail reaches the receipt. It cannot come before the first FILL
             # frame meeting either condition alone, so one sorted pass per condition
             # gives both lower bounds and the scan starts at the later one. Frames
-            # are appended with the cursor and ledger tail, so the scan normally
-            # stops at its first row; other data costs time, not the answer.
+            # before the page's earliest linked exit cannot match and are skipped.
+            # Frames are appended with the cursor and ledger tail, so the scan
+            # normally stops at its first row; other data costs time, not the answer.
             # CROSS JOIN keeps the event lookup ahead of the point lookup for its ledger tail.
             rows = tuple(
                 connection.execute(
@@ -974,6 +975,10 @@ class TrainingRunRepository:
                       ON frame_tail.run_id = event.run_id
                      AND frame_tail.entry_hash = event.ledger_tail_hash
                     WHERE event.run_id = :run_id AND event.category = 'FILL'
+                      AND event.virtual_time_ms >= (
+                          SELECT MIN(exit_time_ms) FROM page
+                          WHERE receipt_sequence IS NOT NULL
+                      )
                     ),
                     time_bound AS MATERIALIZED (
                     SELECT page_row, first_sequence FROM (

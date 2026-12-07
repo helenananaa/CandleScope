@@ -690,6 +690,60 @@ async def test_results_at_limit_link_frames_in_linear_work(
         await service.shutdown(step_timeout=1.0)
 
 
+async def test_recent_exit_skips_review_frames_before_the_page(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A long run with one recent close reads only the frames after that close."""
+
+    database = tmp_path / "sparse-results.db"
+    service = await _service(database)
+    try:
+        training = service.training
+        assert training is not None
+        run_id = (await training.create_run(await _request(service)))["run"]["run_id"]
+        with closing(sqlite3.connect(database)) as source:
+            start = source.execute(
+                "SELECT virtual_time_ms FROM replay_training_run WHERE run_id = ?", (run_id,)
+            ).fetchone()[0]
+        entries = 2_000
+        close_time = start + entries + 1
+        projection = '{"tracks":[{"track_id":"track-1","symbol":"BTCUSDT"}]}'
+        ledger = [
+            (j + 1, f"entry-fee-{j}", start + j + 1, "{}", f"tail-{j}")
+            for j in range(entries)
+        ] + [(entries + 1, "fee:track-1:fill-close", close_time, "{}", "tail-close")]
+        frames = [
+            (j + 1, f"event-{j}", "FILL", "FILL", None, start + j + 1, f"tail-{j}", projection)
+            for j in range(entries)
+        ] + [(entries + 1, "event-close", "FILL", "FILL", None, close_time, "tail-close",
+              projection)]
+        results = [("track-1", "trade-close", "fill-close", "order-close", start, close_time)]
+        with closing(sqlite3.connect(":memory:")) as connection:
+            with closing(sqlite3.connect(database)) as source:
+                source.backup(connection)
+            connection.row_factory = sqlite3.Row
+            _seed_results_lookup(connection, run_id, results=results, ledger=ledger,
+                                 frames=frames)
+
+            async def read(operation):
+                return operation(connection)
+
+            monkeypatch.setattr(service.store, "run_extension_read", read)
+            steps = 0
+
+            def progress():
+                nonlocal steps
+                steps += 1_000
+                return steps > 50_000
+
+            # Reading all 2,000 earlier frames takes about 216,000 VM steps.
+            connection.set_progress_handler(progress, 1_000)
+            result = await training.training_results(run_id, limit=2_000)
+            assert [item["review_event_id"] for item in result["items"]] == ["event-close"]
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
 async def test_same_cursor_partial_exits_link_to_their_own_fill_frames(tmp_path: Path) -> None:
     service = await _service(tmp_path / "same-cursor-exits.db")
     try:
