@@ -19,7 +19,7 @@ import { upstreamAvailabilityOf } from "./klineContracts.js";
 import { observeMarketWindowVisibility } from "./marketWindowVisibility.js";
 import type { KlineSeriesIdentityInput } from "./klineSeriesIdentity.js";
 import type { KlineBar } from "./marketDataTypes.js";
-import { KlineConsumerRecovery } from "./feed/klineConsumerRecovery.js";
+import { KlineConsumerRecovery, storedHistoryChangeOf } from "./feed/klineConsumerRecovery.js";
 import type { SeriesDataFeed } from "./feed/seriesDataFeed.js";
 import { planTargetBarRequest } from "./intervalRequestBudget.js";
 import { planInitialViewportCountBack } from "./useChartInitialLoad.js";
@@ -325,7 +325,7 @@ export function useKlineStreamRuntime({
       return historyReady ? startPendingRepairPolling() : undefined;
     }
     let active = true;
-    const consumerRecovery = new KlineConsumerRecovery();
+    const consumerRecovery = new KlineConsumerRecovery({ windowRows: (series) => getCacheRows(series) });
     let nextConsumerRecoveryAt = 0;
     let windowVisible = true;
     let upstreamOffline = false;
@@ -627,7 +627,7 @@ export function useKlineStreamRuntime({
               if (handled && (!msg.symbol || msg.symbol === symbol)
                 && (!msg.exchange || msg.exchange === exchange)
                 && (!msg.market_type || msg.market_type === marketType)) {
-                consumerRecovery.observeAvailability();
+                consumerRecovery.observeAvailability(storedHistoryChangeOf(msg));
                 recoverConsumer();
               }
               return handled;
@@ -645,6 +645,9 @@ export function useKlineStreamRuntime({
               const effect = assessRealtimeEffect(tick, message.event_type, held, latest?.time ?? null);
               const fresh = message.continuity_replayed !== true;
               if (!effect.accepted) return;
+              // A staged recovery read of this bucket is older than the amendment.
+              const amended = message.event_type === "bar.amended";
+              if (amended) consumerRecovery.observeAmendment(series, tick);
               if (effect.requiresReadback && held) {
                 consumerRecovery.capture(seriesDataFeed, series, [held]);
               }
@@ -688,7 +691,7 @@ export function useKlineStreamRuntime({
               // Admission is ordered and independent of visibility or RAF. The
               // display subscriber coalesces only after the owner has committed.
               commitTick();
-              if (effect.requiresReadback) recoverConsumer();
+              if (effect.requiresReadback || amended) recoverConsumer();
             },
             onParseError: (parseErr) => {
               console.error("WS parse failed:", parseErr);
