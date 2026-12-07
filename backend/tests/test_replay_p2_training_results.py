@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import random
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
@@ -354,6 +356,336 @@ async def test_dense_results_bound_review_lookup_work(tmp_path: Path, monkeypatc
             assert [item["review_event_id"] for item in result["items"]] == [
                 f"event-{i * 8 + 5}" for i in reversed(range(500))
             ]
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+# The results lookup before it was made linear, kept as the oracle for the rewrite.
+_PREVIOUS_RESULTS_SQL = """
+WITH visible_results AS MATERIALIZED (
+SELECT result.*,
+       CASE WHEN receipt.ledger_sequence IS NOT NULL THEN COALESCE((
+           SELECT event.event_id
+           FROM replay_review_timeline_event AS event
+           CROSS JOIN replay_training_contract_ledger AS frame_tail
+             ON frame_tail.run_id = event.run_id
+            AND frame_tail.entry_hash = event.ledger_tail_hash
+           WHERE event.run_id = result.run_id
+             AND event.event_type = 'LIQUIDATION'
+             AND event.command_id = 'liquidation-complete:' || liquidation.case_id
+             AND frame_tail.ledger_sequence >= receipt.ledger_sequence
+           ORDER BY event.timeline_sequence LIMIT 1
+       ), (
+           SELECT event.event_id
+           FROM replay_review_timeline_event AS event
+           CROSS JOIN replay_training_contract_ledger AS frame_tail
+             ON frame_tail.run_id = event.run_id
+            AND frame_tail.entry_hash = event.ledger_tail_hash
+           WHERE event.run_id = result.run_id
+             AND event.category = 'FILL'
+             AND event.virtual_time_ms >= result.exit_time_ms
+             AND frame_tail.ledger_sequence >= receipt.ledger_sequence
+           ORDER BY event.timeline_sequence LIMIT 1
+       )) END AS review_event_id
+FROM replay_training_trade_result AS result
+LEFT JOIN replay_training_contract_ledger AS receipt
+  ON receipt.run_id = result.run_id
+ AND receipt.posting_id = 'fee:' || result.track_id || ':' || result.fill_id
+ AND receipt.virtual_time_ms = result.exit_time_ms
+ AND json_type(receipt.metadata_json, '$.fork_parent_run_id') IS NULL
+LEFT JOIN replay_training_liquidation_fill AS liquidation
+  ON liquidation.run_id = result.run_id
+ AND liquidation.order_id = result.track_id || ':' || result.closing_order_id
+ AND liquidation.broker_fill_id = result.fill_id
+WHERE result.run_id = ?
+ORDER BY result.exit_time_ms DESC, result.track_id, result.trade_id
+LIMIT ?
+)
+SELECT result.*, COALESCE(
+    json_extract(frozen_track.value, '$.symbol'),
+    (SELECT json_extract(session.config_json, '$.symbol')
+     FROM replay_review_actor_anchor AS anchor
+     JOIN replay_session AS session ON session.session_id = anchor.adapter_session_id
+     WHERE anchor.run_id = result.run_id AND anchor.track_id = result.track_id
+     ORDER BY anchor.checkpoint_id LIMIT 1),
+    track.symbol
+) AS symbol
+FROM visible_results AS result
+LEFT JOIN replay_review_timeline_event AS event
+  ON event.run_id = result.run_id AND event.event_id = result.review_event_id
+LEFT JOIN json_each(event.projection_json, '$.tracks') AS frozen_track
+  ON json_extract(frozen_track.value, '$.track_id') = result.track_id
+LEFT JOIN replay_training_market_track AS track
+  ON track.run_id = result.run_id AND track.track_id = result.track_id
+ORDER BY result.exit_time_ms DESC, result.track_id, result.trade_id
+"""
+
+
+def _seed_results_lookup(
+    connection: sqlite3.Connection,
+    run_id: str,
+    *,
+    results: list[tuple],
+    ledger: list[tuple],
+    frames: list[tuple],
+    liquidations: list[tuple] = (),
+) -> None:
+    """Replace one run's results, ledger, Review frames and liquidation fills."""
+
+    for table in (
+        "replay_training_trade_result",
+        "replay_training_contract_ledger",
+        "replay_review_timeline_event",
+        "replay_training_liquidation_fill",
+    ):
+        connection.execute(f"DELETE FROM {table} WHERE run_id = ?", (run_id,))
+    connection.executemany(
+        """
+        INSERT INTO replay_training_trade_result VALUES (
+            ?, ?, ?, 'episode', ?, ?, 'BUY', '1', '10', '11', '1',
+            '0', '1', NULL, NULL, 1, ?, ?, 0, 1, '[]',
+            'REVEALED_MARK_PATH_CONSERVATIVE', 'REALIZED_GROSS_EX_FEES', 0
+        )
+        """,
+        [(run_id, *row) for row in results],
+    )
+    connection.executemany(
+        """
+        INSERT INTO replay_training_contract_ledger VALUES (
+            ?, ?, ?, NULL, 'BROKER_FEE', '0', 'USDT', ?, 1,
+            'EXACT', 1, 'FILL', '', ?, '', ?, 0
+        )
+        """,
+        [(run_id, *row) for row in ledger],
+    )
+    zero = "sha256:" + "0" * 64
+    connection.executemany(
+        """
+        INSERT INTO replay_review_timeline_event VALUES (
+            ?, ?, ?, ?, ?, ?, 'track-1', ?, 1, 1, '', '', ?, 0, '{}',
+            ?, ?, ?, ?, 0
+        )
+        """,
+        [
+            (run_id, sequence, event_id, category, event_type, command_id,
+             virtual_time_ms, tail_hash, projection, zero, zero, f"sha256:{sequence:064x}")
+            for sequence, event_id, category, event_type, command_id,
+                virtual_time_ms, tail_hash, projection in frames
+        ],
+    )
+    connection.executemany(
+        """
+        INSERT INTO replay_training_liquidation_fill VALUES (
+            ?, ?, ?, ?, ?, 1, '1', '1', '1', '0', '0', NULL, 0, 0, ?, 0
+        )
+        """,
+        [
+            (run_id, case_id, order_id, f"liq-fill-{index}", broker_fill_id,
+             f"sha256:{index:064x}")
+            for index, (case_id, order_id, broker_fill_id) in enumerate(liquidations)
+        ],
+    )
+
+
+def _dense_results_lookup(start: int, *, exits: int, frames_per_exit: int):
+    """Each exit has one ORDER frame, one FILL frame holding its fee receipt, and padding."""
+
+    results = [
+        ("track-1", f"trade-{i:05d}", f"fill-{i}", f"order-{i}", start + i, start + i + 1)
+        for i in range(exits)
+    ]
+    ledger = []
+    frames = []
+    projection = '{"tracks":[{"track_id":"track-1","symbol":"BTCUSDT"}]}'
+    for j in range(exits * frames_per_exit):
+        exit_index, slot = divmod(j, frames_per_exit)
+        posting = f"fee:track-1:fill-{exit_index}" if slot == 1 else f"posting-{j}"
+        ledger.append((j + 10, posting, start + exit_index + 1, "{}", f"tail-{j}"))
+        category = "FILL" if slot == 1 else "ORDER"
+        frames.append((j + 1, f"event-{j}", category, category, None,
+                       start + exit_index + 1, f"tail-{j}", projection))
+    expected = [f"event-{i * frames_per_exit + 1}" for i in reversed(range(exits))]
+    return results, ledger, frames, expected
+
+
+async def test_results_lookup_matches_previous_query_on_random_runs(
+    tmp_path: Path, monkeypatch
+) -> None:
+    database = tmp_path / "random-results.db"
+    service = await _service(database)
+    try:
+        training = service.training
+        assert training is not None
+        run_id = (await training.create_run(await _request(service)))["run"]["run_id"]
+        with closing(sqlite3.connect(database)) as source:
+            start = source.execute(
+                "SELECT virtual_time_ms FROM replay_training_run WHERE run_id = ?", (run_id,)
+            ).fetchone()[0]
+        connection = sqlite3.connect(":memory:")
+        with closing(sqlite3.connect(database)) as source:
+            source.backup(connection)
+        connection.row_factory = sqlite3.Row
+
+        # A second market whose symbol comes from its track row when no frame froze it.
+        track = dict(connection.execute(
+            "SELECT * FROM replay_training_market_track WHERE run_id = ? AND track_id = 'track-1'",
+            (run_id,),
+        ).fetchone())
+        track.update(track_id="track-2", symbol="ETHUSDT", adapter_session_id=None,
+                     stable_ordinal=int(track["stable_ordinal"]) + 1)
+        connection.execute(
+            f"INSERT INTO replay_training_market_track ({', '.join(track)}) "
+            f"VALUES ({', '.join('?' for _ in track)})",
+            tuple(track.values()),
+        )
+
+        async def read(operation):
+            return operation(connection)
+
+        monkeypatch.setattr(service.store, "run_extension_read", read)
+        linked = unlinked = liquidated = 0
+        for seed in range(60):
+            rng = random.Random(seed)
+            tracks = ["track-1", "track-2"]
+            exits = rng.randint(0, 40)
+            times = [start + rng.randint(1, 60) for _ in range(exits)]
+            results = [
+                (rng.choice(tracks), f"trade-{i:03d}", f"fill-{i}", f"order-{i}",
+                 time_ms - rng.randint(0, 1), time_ms)
+                for i, time_ms in enumerate(times)
+            ]
+            monotone = seed % 2 == 0
+            ledger = []
+            sequence = 0
+            for track_id, _trade, fill_id, _order, _entry, exit_ms in results:
+                if rng.random() < 0.85:
+                    sequence += rng.randint(1, 3)
+                    metadata = (
+                        json.dumps({"fork_parent_run_id": "parent"})
+                        if rng.random() < 0.15 else "{}"
+                    )
+                    receipt_time = exit_ms if rng.random() < 0.9 else exit_ms + 1
+                    ledger.append((sequence, f"fee:{track_id}:{fill_id}",
+                                   receipt_time, metadata, f"entry-{sequence}"))
+            for _ in range(rng.randint(0, 30)):
+                sequence += rng.randint(1, 3)
+                ledger.append((sequence, f"other-{sequence}", start, "{}", f"entry-{sequence}"))
+            if monotone:
+                ledger.sort()
+            else:
+                rng.shuffle(ledger)
+                ledger = [(index + 1, *row[1:]) for index, row in enumerate(ledger)]
+            hashes = [row[4] for row in ledger]
+            cases = [f"case-{index}" for index in range(3)]
+            liquidations = [
+                (rng.choice(cases), f"{track_id}:{order_id}", fill_id)
+                for track_id, _trade, fill_id, order_id, _entry, _exit in results
+                if rng.random() < 0.2
+            ]
+            frame_count = rng.randint(0, 120)
+            frame_times = sorted(start + rng.randint(0, 62) for _ in range(frame_count))
+            if not monotone:
+                rng.shuffle(frame_times)
+            tails = [
+                rng.choice(hashes) if hashes and rng.random() < 0.9 else f"missing-{i}"
+                for i in range(frame_count)
+            ]
+            if monotone and hashes:
+                order = {value: index for index, value in enumerate(hashes)}
+                kept = sorted((tail for tail in tails if tail in order), key=order.__getitem__)
+                tails = kept + [tail for tail in tails if tail not in order]
+                if rng.random() < 0.1:
+                    rng.shuffle(tails)
+            frames = []
+            for index, (time_ms, tail_hash) in enumerate(zip(frame_times, tails)):
+                roll = rng.random()
+                if roll < 0.45:
+                    category, event_type, command_id = "FILL", "FILL", None
+                elif roll < 0.6:
+                    category, event_type = "LIQUIDATION", "LIQUIDATION"
+                    command_id = rng.choice(
+                        [f"liquidation-complete:{case}" for case in cases] + ["liquidation-start"]
+                    )
+                else:
+                    category = rng.choice(["ORDER", "POSITION", "EQUITY"])
+                    event_type, command_id = category, None
+                frozen = rng.sample(tracks, rng.randint(0, 2))
+                projection = json.dumps(
+                    {"tracks": [{"track_id": track, "symbol": f"SYM-{track}-{index}"}
+                                for track in frozen]}
+                )
+                frames.append((index + 1, f"event-{index:04d}", category, event_type,
+                               command_id, time_ms, tail_hash, projection))
+            _seed_results_lookup(connection, run_id, results=results, ledger=ledger,
+                                 frames=frames, liquidations=liquidations)
+            limit = rng.choice([2_000, max(1, exits // 2)])
+            previous = [
+                (row["track_id"], row["trade_id"], row["review_event_id"], row["symbol"])
+                for row in connection.execute(_PREVIOUS_RESULTS_SQL, (run_id, limit))
+            ]
+            current = [
+                (item["track_id"], item["trade_id"], item["review_event_id"], item["symbol"])
+                for item in (await training.training_results(run_id, limit=limit))["items"]
+            ]
+            assert current == previous, seed
+            linked += sum(row[2] is not None for row in previous)
+            unlinked += sum(row[2] is None for row in previous)
+            liquidated += sum(
+                row[2] is not None
+                and connection.execute(
+                    """
+                    SELECT category FROM replay_review_timeline_event
+                    WHERE run_id = ? AND event_id = ?
+                    """,
+                    (run_id, row[2]),
+                ).fetchone()[0] == "LIQUIDATION"
+                for row in previous
+            )
+        # The random runs cover linked, unlinked and liquidation-linked trades.
+        assert linked > 100 and unlinked > 100 and liquidated > 5
+        connection.close()
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+@pytest.mark.parametrize("frames_per_exit", [2, 4])
+async def test_results_at_limit_link_frames_in_linear_work(
+    tmp_path: Path, monkeypatch, frames_per_exit: int
+) -> None:
+    database = tmp_path / "limit-results.db"
+    service = await _service(database)
+    try:
+        training = service.training
+        assert training is not None
+        run_id = (await training.create_run(await _request(service)))["run"]["run_id"]
+        with closing(sqlite3.connect(database)) as source:
+            start = source.execute(
+                "SELECT virtual_time_ms FROM replay_training_run WHERE run_id = ?", (run_id,)
+            ).fetchone()[0]
+        results, ledger, frames, expected = _dense_results_lookup(
+            start, exits=2_000, frames_per_exit=frames_per_exit
+        )
+        with closing(sqlite3.connect(":memory:")) as connection:
+            with closing(sqlite3.connect(database)) as source:
+                source.backup(connection)
+            connection.row_factory = sqlite3.Row
+            _seed_results_lookup(connection, run_id, results=results, ledger=ledger,
+                                 frames=frames)
+
+            async def read(operation):
+                return operation(connection)
+
+            monkeypatch.setattr(service.store, "run_extension_read", read)
+            steps = 0
+
+            def progress():
+                nonlocal steps
+                steps += 1_000
+                return steps > 4_000_000
+
+            connection.set_progress_handler(progress, 1_000)
+            result = await training.training_results(run_id, limit=2_000)
+            assert [item["review_event_id"] for item in result["items"]] == expected
     finally:
         await service.shutdown(step_timeout=1.0)
 

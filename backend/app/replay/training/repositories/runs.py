@@ -935,13 +935,81 @@ class TrainingRunRepository:
                 )
             # Prefer the liquidation completion frame. Otherwise use the first FILL
             # frame containing the fee receipt, excluding receipts inherited at fork.
+            # That frame is the first FILL frame at or after the exit time whose
+            # ledger tail reaches the receipt. It cannot come before the first FILL
+            # frame meeting either condition alone, so one sorted pass per condition
+            # gives both lower bounds and the scan starts at the later one. Frames
+            # are appended with the cursor and ledger tail, so the scan normally
+            # stops at its first row; other data costs time, not the answer.
             # CROSS JOIN keeps the event lookup ahead of the point lookup for its ledger tail.
             rows = tuple(
                 connection.execute(
                     """
-                    WITH visible_results AS MATERIALIZED (
+                    WITH page AS MATERIALIZED (
+                    SELECT ROW_NUMBER() OVER () AS page_row, limited.*
+                    FROM (
+                        SELECT result.*,
+                               receipt.ledger_sequence AS receipt_sequence,
+                               liquidation.case_id AS liquidation_case_id
+                        FROM replay_training_trade_result AS result
+                        LEFT JOIN replay_training_contract_ledger AS receipt
+                          ON receipt.run_id = result.run_id
+                         AND receipt.posting_id = 'fee:' || result.track_id || ':' || result.fill_id
+                         AND receipt.virtual_time_ms = result.exit_time_ms
+                         AND json_type(receipt.metadata_json, '$.fork_parent_run_id') IS NULL
+                        LEFT JOIN replay_training_liquidation_fill AS liquidation
+                          ON liquidation.run_id = result.run_id
+                         AND liquidation.order_id = result.track_id || ':' || result.closing_order_id
+                         AND liquidation.broker_fill_id = result.fill_id
+                        WHERE result.run_id = :run_id
+                        ORDER BY result.exit_time_ms DESC, result.track_id, result.trade_id
+                        LIMIT :limit
+                    ) AS limited
+                    ),
+                    fill_frame AS MATERIALIZED (
+                    SELECT event.timeline_sequence, event.virtual_time_ms,
+                           frame_tail.ledger_sequence AS tail_sequence
+                    FROM replay_review_timeline_event AS event
+                    CROSS JOIN replay_training_contract_ledger AS frame_tail
+                      ON frame_tail.run_id = event.run_id
+                     AND frame_tail.entry_hash = event.ledger_tail_hash
+                    WHERE event.run_id = :run_id AND event.category = 'FILL'
+                    ),
+                    time_bound AS MATERIALIZED (
+                    SELECT page_row, first_sequence FROM (
+                        SELECT page_row, MIN(timeline_sequence) OVER (
+                            ORDER BY bound DESC, is_query
+                            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                        ) AS first_sequence
+                        FROM (
+                            SELECT NULL AS page_row, virtual_time_ms AS bound,
+                                   0 AS is_query, timeline_sequence
+                            FROM fill_frame
+                            UNION ALL
+                            SELECT page_row, exit_time_ms, 1, NULL
+                            FROM page WHERE receipt_sequence IS NOT NULL
+                        )
+                    ) WHERE page_row IS NOT NULL
+                    ),
+                    tail_bound AS MATERIALIZED (
+                    SELECT page_row, first_sequence FROM (
+                        SELECT page_row, MIN(timeline_sequence) OVER (
+                            ORDER BY bound DESC, is_query
+                            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                        ) AS first_sequence
+                        FROM (
+                            SELECT NULL AS page_row, tail_sequence AS bound,
+                                   0 AS is_query, timeline_sequence
+                            FROM fill_frame
+                            UNION ALL
+                            SELECT page_row, receipt_sequence, 1, NULL
+                            FROM page WHERE receipt_sequence IS NOT NULL
+                        )
+                    ) WHERE page_row IS NOT NULL
+                    ),
+                    visible_results AS MATERIALIZED (
                     SELECT result.*,
-                           CASE WHEN receipt.ledger_sequence IS NOT NULL THEN COALESCE((
+                           CASE WHEN result.receipt_sequence IS NOT NULL THEN COALESCE((
                                SELECT event.event_id
                                FROM replay_review_timeline_event AS event
                                CROSS JOIN replay_training_contract_ledger AS frame_tail
@@ -949,8 +1017,8 @@ class TrainingRunRepository:
                                 AND frame_tail.entry_hash = event.ledger_tail_hash
                                WHERE event.run_id = result.run_id
                                  AND event.event_type = 'LIQUIDATION'
-                                 AND event.command_id = 'liquidation-complete:' || liquidation.case_id
-                                 AND frame_tail.ledger_sequence >= receipt.ledger_sequence
+                                 AND event.command_id = 'liquidation-complete:' || result.liquidation_case_id
+                                 AND frame_tail.ledger_sequence >= result.receipt_sequence
                                ORDER BY event.timeline_sequence LIMIT 1
                            ), (
                                SELECT event.event_id
@@ -959,24 +1027,16 @@ class TrainingRunRepository:
                                  ON frame_tail.run_id = event.run_id
                                 AND frame_tail.entry_hash = event.ledger_tail_hash
                                WHERE event.run_id = result.run_id
-                                 AND event.category = 'FILL'
-                                 AND event.virtual_time_ms >= result.exit_time_ms
-                                 AND frame_tail.ledger_sequence >= receipt.ledger_sequence
+                                 AND event.timeline_sequence
+                                     >= max(time_bound.first_sequence, tail_bound.first_sequence)
+                                 AND +event.category = 'FILL'
+                                 AND +event.virtual_time_ms >= result.exit_time_ms
+                                 AND frame_tail.ledger_sequence >= result.receipt_sequence
                                ORDER BY event.timeline_sequence LIMIT 1
                            )) END AS review_event_id
-                    FROM replay_training_trade_result AS result
-                    LEFT JOIN replay_training_contract_ledger AS receipt
-                      ON receipt.run_id = result.run_id
-                     AND receipt.posting_id = 'fee:' || result.track_id || ':' || result.fill_id
-                     AND receipt.virtual_time_ms = result.exit_time_ms
-                     AND json_type(receipt.metadata_json, '$.fork_parent_run_id') IS NULL
-                    LEFT JOIN replay_training_liquidation_fill AS liquidation
-                      ON liquidation.run_id = result.run_id
-                     AND liquidation.order_id = result.track_id || ':' || result.closing_order_id
-                     AND liquidation.broker_fill_id = result.fill_id
-                    WHERE result.run_id = ?
-                    ORDER BY result.exit_time_ms DESC, result.track_id, result.trade_id
-                    LIMIT ?
+                    FROM page AS result
+                    LEFT JOIN time_bound ON time_bound.page_row = result.page_row
+                    LEFT JOIN tail_bound ON tail_bound.page_row = result.page_row
                     )
                     SELECT result.*, COALESCE(
                         json_extract(frozen_track.value, '$.symbol'),
@@ -996,7 +1056,7 @@ class TrainingRunRepository:
                       ON track.run_id = result.run_id AND track.track_id = result.track_id
                     ORDER BY result.exit_time_ms DESC, result.track_id, result.trade_id
                     """,
-                    (run_id, limit),
+                    {"run_id": run_id, "limit": limit},
                 ).fetchall()
             )
             plans = tuple(
