@@ -2343,14 +2343,11 @@ class AccountHistoryArchiveManager:
         def read_projection(
             track_id: str,
             row: _AccountRow,
-        ) -> tuple[str, AccountHistoryProjection | None]:
+        ) -> tuple[str, AccountHistoryProjection | None, str | None]:
             try:
-                return track_id, self._audit_projection(row)
-            except (OSError, ValueError, sqlite3.Error):
-                # guard_run checks only FULL objects. Steps and playback audit
-                # after their commit, so an unreadable dormant pin is reported
-                # by the auditor as a missing re-read instead of raising here.
-                return track_id, None
+                return track_id, self._audit_projection(row), None
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                return track_id, None, type(exc).__name__
 
         loaded = await asyncio.gather(
             *(
@@ -2358,9 +2355,19 @@ class AccountHistoryArchiveManager:
                 for track_id, row in bindings.items()
             )
         )
+        for track_id, _projection, failure in loaded:
+            if failure is not None:
+                # guard_run checks only FULL objects. Quarantine an unreadable
+                # dormant one as it would, so later in-process audits keep
+                # failing until rehydrate. Steps and playback audit after their
+                # commit, so the auditor reports the missing re-read instead of
+                # this raising.
+                await self._quarantine(
+                    str(bindings[track_id]["archive_id"]), f"AUDIT_{failure}"
+                )
         return {
             track_id: _projection_fields(projection)
-            for track_id, projection in loaded
+            for track_id, projection, _failure in loaded
             if projection is not None
         }
 

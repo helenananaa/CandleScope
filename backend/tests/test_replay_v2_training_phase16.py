@@ -2369,10 +2369,20 @@ async def test_exact_warm_track_passes_account_audit(tmp_path, monkeypatch):
         )
         unavailable = await service.training.audit_account(run_id)
         assert unavailable["status"] == "FAIL"
-        assert "projection[track-2].authoritative_archive" in {
-            str(item["field"]) for item in unavailable["differences"]
-        }
-        moved.rename(owned)
+        assert {
+            "projection[track-2].authoritative_archive",
+            "projection[track-2].status",
+        } <= {str(item["field"]) for item in unavailable["differences"]}
+        # The quarantine keeps the in-process audit failing until rehydrate.
+        await _send(
+            service, run_id=run_id, session_id=session_id, command_id="warm-audit-close",
+            command_type=ReplayV2CommandType.PLACE_ORDER,
+            payload={"client_order_id": "warm-audit-close", "side": "SELL", "order_type": "MARKET",
+                     "quantity": "1", "reduce_only": True, "limit_price": None, "stop_price": None},
+        )
+        auditor = (await service.training.get_market_tracks(run_id))["portfolio"]["account_history"]["auditor"]
+        assert auditor["status"] == "FAIL", auditor
+        await service.training.rehydrate_account_history_archive(archives["ETHUSDT"]["archive_id"])
         assert (await service.training.audit_account(run_id))["status"] == "PASS"
 
         # A track demoted to NONE keeps its pin dormant as well.
