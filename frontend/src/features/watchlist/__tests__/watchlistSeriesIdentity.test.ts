@@ -65,6 +65,28 @@ test("a Gate inverse 5m symbol reopens from the watchlist in the series search o
   });
 });
 
+test("a stock row saves and reopens its whole series identity, every field as the catalog names it", () => {
+  // The host refuses a stock request whose identity is not the symbol's own, field for field.
+  const [stock] = enrichSymbols([{
+    symbol: "AAPL", exchange: "alpaca", marketType: "stock", providerId: "alpaca", venue: "XNAS", assetClass: "stock",
+    seriesVariant: "native", priceAdjustment: "raw", sessionVariant: "regular", volumeSemantics: "shares",
+  }]);
+  const row = mustBeDefined(stock, "catalog row");
+  const storage = new Map([[WATCHLISTS_KEY, JSON.stringify([{ id: "main", name: "Main", color: "#3b82f6", symbols: [row._key] }])]]);
+
+  withStorage(storage, () => {
+    saveWatchlistSeriesIdentities(rememberWatchlistSeriesIdentity({}, row._key, symbolSeriesIdentity(row)));
+  });
+  withStorage(storage, () => {
+    const reopened = watchlistSymbolSelection(row._key, loadWatchlistSeriesIdentities());
+    assert.deepEqual(reopened, symbolSelectionFor(row));
+    assert.deepEqual(klineSeriesIdentityQuery("alpaca", reopened), {
+      provider_id: "alpaca", venue: "xnas", asset_class: "stock", series_variant: "native",
+      price_adjustment: "raw", session_variant: "regular", volume_semantics: "shares",
+    });
+  });
+});
+
 test("a watchlist entry saved before identities opens the exchange's own series, and storage is not rewritten", () => {
   const lists = JSON.stringify([{ id: "main", name: "Main", color: "#3b82f6", symbols: [GATE_KEY, "spot:BTCUSDT"] }]);
   const storage = new Map([[WATCHLISTS_KEY, lists]]);
