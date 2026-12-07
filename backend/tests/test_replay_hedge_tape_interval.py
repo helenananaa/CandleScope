@@ -4,6 +4,7 @@ from decimal import Decimal
 from time import perf_counter
 
 import pytest
+from app.replay.training.errors import TrainingRunError
 from app.replay.training import tape_phases
 from app.replay.training.models import ReplayV2CommandType as C
 from app.replay.training.multi_interval_store import reconstruct_portfolio_interval
@@ -155,6 +156,87 @@ async def make_run(
         },
     )
     return service, run, sid, request, send
+
+
+async def test_hedge_withdrawal_counts_removed_track_cash_in_run_ledger(tmp_path):
+    service, run, sid, _, _ = await make_run(
+        tmp_path / "removed-track", enabled=False, sides=(), track_count=3,
+    )
+    try:
+        async def send(key, kind, payload):
+            return await _send(service, run_id=run, session_id=sid, command_id=key,
+                               command_type=kind, payload=payload)
+
+        async def select(track_id):
+            viewer = await service.training.get_viewer_state(run)
+            selected = await send("select-" + track_id, C.SELECT_TRACK, {
+                "track_id": track_id,
+                "expected_viewer_revision": viewer["semantic_view_revision"],
+            })
+            return selected["session_id"]
+
+        await send("deposit-third", C.DEPOSIT, {"amount": "5000", "reason": "deposit"})
+        sid = await select("track-2")
+        await send("withdraw-second", C.WITHDRAW, {"amount": "9000", "reason": "withdraw"})
+        sid = await select("track-1")
+        # Use the command's durable detachment step without deleting the review-anchored adapter.
+        assert await service.training.store.remove_market_track(run, "track-2") is not None
+
+        before = await service.training.get_market_tracks(run)
+        assert [track["track_id"] for track in before["tracks"]] == ["track-1", "track-3"]
+        assert before["portfolio"]["cash_balance"] == "6000"
+        assert before["portfolio"]["ledger"]["cash_total"] == "6000"
+        with pytest.raises(TrainingRunError) as rejected:
+            await send("over-ledger-limit", C.WITHDRAW, {"amount": "9000", "reason": "withdraw"})
+        assert rejected.value.code == "RISK_LIMIT_EXCEEDED"
+        assert (await service.training.get_market_tracks(run))["portfolio"] == before["portfolio"]
+
+        await send("exact-ledger-limit", C.WITHDRAW, {"amount": "6000", "reason": "withdraw"})
+        after = (await service.training.get_market_tracks(run))["portfolio"]
+        assert after["cash_balance"] == after["ledger"]["cash_total"] == "0"
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+
+@pytest.mark.parametrize("margin", ["CROSS", "ISOLATED"])
+async def test_hedge_fixed_funding_withdrawal_reads_limits_without_audit_projection(
+    tmp_path, monkeypatch, margin,
+):
+    service, run, sid, request, send = await make_run(
+        tmp_path / "withdrawal", enabled=False, margin=margin, sides=("LONG",),
+    )
+    try:
+        await send("fixed-funding", C.CHANGE_FUNDING_POLICY, {
+            "funding_mode": "SANDBOX_FIXED", "fixed_funding_rate": "0.001",
+            "funding_interval_ms": 60_000, "reason": "practice funding",
+        })
+        from app.replay.training.control_rules import virtual_event_time_ms
+
+        binding = await service.training.store.run_binding(run)
+        await send("apply-funding", C.ADVANCE_TO, {
+            "virtual_time_ms": virtual_event_time_ms(binding, request.requested_start_ms + 75_010),
+            "stop_on_event": False,
+        })
+        portfolio = (await service.training.get_market_tracks(run))["portfolio"]
+        assert Decimal(portfolio["funding_cashflow"]) < 0
+        snapshot = (await service.get_session(sid))["snapshot"]
+        local = snapshot["components"]["account"]
+        expected = min(
+            Decimal(account[key]) for account in (portfolio, local)
+            for key in ("cash_balance", "available_equity")
+        )
+
+        async def unexpected_projection(*args, **kwargs):
+            pytest.fail("withdrawal built the full market and audit projection")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(service.training.store, "get_market_tracks", unexpected_projection)
+            await send("withdraw-with-funding", C.WITHDRAW, {"amount": "1", "reason": "practice"})
+
+        stored = await service.store.get_command(sid, "withdraw-with-funding")
+        assert Decimal(stored.command["payload"]["withdrawal_limit"]) == expected
+    finally:
+        await service.shutdown(step_timeout=1.0)
 
 
 @pytest.mark.parametrize(

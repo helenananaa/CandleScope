@@ -591,8 +591,11 @@ def parse_command(command: ReplayCommand) -> ParsedCommand:
             )
         return ParsedCommand(command_type, {"reason": normalized_reason})
     if command_type is InternalCommandType.ADJUST_CAPITAL:
-        _exact_keys(payload, {"kind", "amount", "reason"})
-        kind = payload["kind"]
+        kind = payload.get("kind")
+        fields = {"kind", "amount", "reason"}
+        if kind == "withdraw" and "withdrawal_limit" in payload:
+            fields.add("withdrawal_limit")
+        _exact_keys(payload, fields)
         amount = payload["amount"]
         reason = payload["reason"]
         if kind not in {"deposit", "withdraw"}:
@@ -628,10 +631,18 @@ def parse_command(command: ReplayCommand) -> ParsedCommand:
                 ReplayErrorCode.INVALID_STATE_TRANSITION,
                 f"capital adjustment reason must contain 1-{MAX_POLICY_REASON_CHARS} characters",
             )
-        return ParsedCommand(
-            command_type,
-            {"kind": kind, "amount": amount, "reason": normalized_reason},
-        )
+        values = {"kind": kind, "amount": amount, "reason": normalized_reason}
+        if "withdrawal_limit" in fields:
+            try:
+                values["withdrawal_limit"] = normalize_decimal_string(
+                    payload["withdrawal_limit"], field_name="withdrawal_limit",
+                )
+            except (TypeError, ValueError) as exc:
+                raise ReplayDomainError(
+                    ReplayErrorCode.INVALID_STATE_TRANSITION,
+                    "withdrawal limit must be a Decimal string",
+                ) from exc
+        return ParsedCommand(command_type, values)
     if command_type is InternalCommandType.EXECUTE_REVEALED_REFERENCE_CLOSE:
         _exact_keys(
             payload,
