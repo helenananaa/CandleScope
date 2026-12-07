@@ -29,13 +29,15 @@ function harness(seriesIdentities: Record<string, ReturnType<typeof resolveKline
     let data = ""; for (const byte of bytes) data += String.fromCharCode(byte);
     return { committed: true, size: bytes.length, data: btoa(data) };
   } };
-  const imported: { lists: WatchlistGroup[] | null; identities: Record<string, KlineSeriesIdentityInput> | null } = { lists: null, identities: null };
+  const imported: { lists: WatchlistGroup[] | null; identities: Record<string, KlineSeriesIdentityInput> | null;
+    added: [string, string, KlineSeriesIdentityInput | undefined][] } = { lists: null, identities: null, added: [] };
   const runtime = {
     view: { watchlists: [{ id: "main", name: "Main", color: "#3b82f6", symbols: [EURUSD] }], seriesIdentities, layout: {},
       subscriptionTiers: {}, subscriptionResourceSummaries: {} },
     actions: {
       setWatchlists: (lists: WatchlistGroup[]) => { imported.lists = lists; },
       rememberSeriesIdentities: (identities: Record<string, KlineSeriesIdentityInput>) => { imported.identities = identities; },
+      addToWatchlist: (listId: string, key: string, identity?: KlineSeriesIdentityInput) => { imported.added.push([listId, key, identity]); },
     },
   } as unknown as WatchlistRuntime;
   const group = watchlistCommands(runtime);
@@ -105,4 +107,28 @@ test("a document whose saved series is not an identity, or names no listed symbo
       /WATCHLIST_DOCUMENT_INVALID/);
     assert.equal(imported.lists, null, "nothing is replaced");
   }
+});
+
+test("app control adds a catalog symbol with its series; a bare key keeps what is saved", async () => {
+  const GATE = "gate:swap.inverse:BTC_USD";
+  const { imported, run } = harness({});
+
+  await run("addSymbol", { listId: "main", symbolKey: GATE, volumeSemantics: "contract_count" });
+  await run("addSymbol", { listId: "main", symbolKey: EURUSD });
+
+  assert.deepEqual(imported.added, [
+    ["main", GATE, resolveKlineSeriesIdentity("gate", { volumeSemantics: "contract_count" })],
+    ["main", EURUSD, undefined],
+  ]);
+  await assert.rejects(Promise.resolve().then(() => run("addSymbol", { listId: "main", symbolKey: GATE, venue: "x".repeat(65) })));
+  await assert.rejects(Promise.resolve().then(() => run("addSymbol", { listId: "main", symbolKey: GATE, volume: "contracts" })));
+});
+
+test("a document whose saved series has a field longer than the server accepts is refused", async () => {
+  const { imported, run, stage } = harness({});
+  stage({ schema: "candlescope.watchlists/1", seriesIdentities: { [EURUSD]: { ...eurusd, venue: "x".repeat(65) } },
+    watchlists: [{ id: "main", name: "Main", color: "#3b82f6", symbols: [EURUSD] }] });
+
+  await assert.rejects(Promise.resolve().then(() => run("import", { fileRef: "staged", confirmed: true })), /WATCHLIST_DOCUMENT_INVALID/);
+  assert.equal(imported.lists, null, "nothing is replaced");
 });

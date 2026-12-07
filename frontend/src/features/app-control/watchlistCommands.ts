@@ -40,6 +40,11 @@ function importedSeriesIdentities(identities: Record<string, unknown> | undefine
   return parsed;
 }
 
+// The same series fields as chart.session; a field left out takes the exchange's default.
+const dimension = optional(text(64));
+const seriesFields = { providerId: dimension, venue: dimension, assetClass: dimension, seriesVariant: dimension,
+  priceAdjustment: dimension, sessionVariant: dimension, volumeSemantics: dimension };
+
 export function watchlistCommands(runtime: WatchlistRuntime): ControlCommandGroup {
   const { view, actions: a } = runtime;
   const id = text(96), symbol = canonicalWatchlistSymbol;
@@ -58,7 +63,13 @@ export function watchlistCommands(runtime: WatchlistRuntime): ControlCommandGrou
       command("setSymbols", "Replace/reorder a list's symbols using the canonical symbol keys returned by inspect.", object({ listId: id, symbols: array(symbol, 1024) }), ({ listId, symbols }) => {
         requireList(listId); if (new Set(symbols).size !== symbols.length) throw new Error("DUPLICATE_SYMBOL"); a.setWatchlists((lists) => lists.map((list) => list.id === listId ? { ...list, symbols } : list));
       }),
-      command("addSymbol", "Add a canonical symbol key to a watchlist.", object({ listId: id, symbolKey: symbol }), ({ listId, symbolKey }) => { requireList(listId); a.addToWatchlist(listId, symbolKey); }),
+      command("addSymbol", "Add a canonical symbol key to a watchlist. For a catalog row that is not the exchange's own series, pass its series fields (providerId, venue, assetClass, seriesVariant, priceAdjustment, sessionVariant, volumeSemantics) so the row opens that series; without them a series already saved for the key is kept.",
+        object({ listId: id, symbolKey: symbol, ...seriesFields }), ({ listId, symbolKey, ...series }) => {
+          requireList(listId);
+          const identity = Object.keys(series).length ? parseWatchlistSeriesIdentity(symbolKey, series) : undefined;
+          if (identity === null) throw new Error("SERIES_IDENTITY_INVALID");
+          a.addToWatchlist(listId, symbolKey, identity);
+        }),
       command("removeSymbol", "Remove a symbol from a watchlist.", object({ listId: id, symbolKey: symbol }), ({ listId, symbolKey }) => {
         requireList(listId); a.setWatchlists((lists) => lists.map((list) => list.id === listId ? { ...list, symbols: list.symbols.filter((key) => key !== symbolKey) } : list));
       }),

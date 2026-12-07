@@ -125,9 +125,12 @@ const IDENTITY_FIELDS = [
   "providerId", "venue", "assetClass", "seriesVariant", "priceAdjustment", "sessionVariant", "volumeSemantics",
 ] as const;
 
+const SERIES_DIMENSION_MAX_LENGTH = 64;
+
 /**
  * Read one saved series record. A field it lacks takes its default; anything
- * that is not a record of string fields is not an identity (null).
+ * that is not a record of string fields, or has a field the server would
+ * refuse as too long, is not an identity (null).
  */
 export function parseWatchlistSeriesIdentity(key: string, value: unknown): ResolvedKlineSeriesIdentity | null {
   if (!isRecord(value)) return null;
@@ -136,7 +139,9 @@ export function parseWatchlistSeriesIdentity(key: string, value: unknown): Resol
     if (!(IDENTITY_FIELDS as readonly string[]).includes(field) || typeof item !== "string") return null;
     input[field as typeof IDENTITY_FIELDS[number]] = item;
   }
-  return resolveKlineSeriesIdentity(parseSymbolKey(key).exchange, input);
+  const identity = resolveKlineSeriesIdentity(parseSymbolKey(key).exchange, input);
+  // The server refuses a series dimension longer than this, so the row could never open.
+  return IDENTITY_FIELDS.every((field) => identity[field].length <= SERIES_DIMENSION_MAX_LENGTH) ? identity : null;
 }
 
 export function loadWatchlistSeriesIdentities(): WatchlistSeriesIdentities {
