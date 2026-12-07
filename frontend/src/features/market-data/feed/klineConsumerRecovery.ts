@@ -5,10 +5,16 @@ import type { KlineBar, MarketSeries } from "../marketDataTypes.js";
 import { nextIntervalTime, previousIntervalTime } from "../../../utils/intervalTimeline.js";
 import { parseMarketVersion, sameStream, type MarketStreamVersion } from "../manager/marketHealth.js";
 
+/** One strict readback pages back at most this far from its end. */
+const RECOVERY_MAX_PAGES = 20;
+
 interface FormingObservation { row: KlineBar; version: MarketStreamVersion }
 
-/** A verified strict range of closed rows that still lacks its forming bucket. */
-interface ClosedRangeProof { result: FeedResult; version: MarketStreamVersion; end: number }
+/**
+ * A verified strict range of closed rows that still lacks its forming bucket.
+ * `parts` are every verified read of the attempt, oldest first, committed together.
+ */
+interface ClosedRangeProof { parts: readonly FeedResult[]; version: MarketStreamVersion; end: number }
 
 interface Checkpoint {
   series: MarketSeries;
@@ -23,6 +29,11 @@ interface Checkpoint {
   forming?: FormingObservation;
 }
 
+export interface KlineConsumerRecoveryOptions {
+  /** The rows the consumer's window holds now (oldest first). */
+  windowRows?: (series: MarketSeries) => readonly KlineBar[];
+}
+
 /**
  * The forming row must be newer than the closed-range snapshot in the same
  * stream incarnation, with no critical fact (create, close, amend, backfill,
@@ -35,11 +46,36 @@ function formsProof(proof: ClosedRangeProof, forming: FormingObservation): boole
     && forming.version.observed_at_ms >= proof.version.observed_at_ms;
 }
 
+/**
+ * Range endpoints contain closed rows only. A forming-only window needs its
+ * preceding closed bucket as an independent proof anchor.
+ */
+function readStart(interval: string, start: number, end: number, formingEnd: number | null): number {
+  return start === end && formingEnd === end ? previousIntervalTime(interval, end) ?? start : start;
+}
+
+/**
+ * The oldest bucket a read stopped at the page cap still covered: its last
+ * page's query start, even when that page held no rows yet.
+ */
+function reachedStart(result: FeedResult, start: number, end: number): number | null {
+  const queryStartMs = Number(result.pages?.at(-1)?.query_start_ms);
+  const reach = Number.isSafeInteger(queryStartMs) ? queryStartMs / 1_000 : Number(result.data[0]?.time);
+  return Number.isFinite(reach) && reach > start && reach <= end ? reach : null;
+}
+
+const timesOf = (result: FeedResult) => new Set(result.data.map((row) => Number(row.time)));
+
 /** A disconnected consumer cannot prove continuity from a recent-tail reload. */
 export class KlineConsumerRecovery {
   private readonly pending = new Map<string, Checkpoint>();
   private running = false;
   private readonly abort = new AbortController();
+  private readonly windowRows: (series: MarketSeries) => readonly KlineBar[];
+
+  constructor({ windowRows = () => [] }: KlineConsumerRecoveryOptions = {}) {
+    this.windowRows = windowRows;
+  }
 
   get required(): boolean { return this.pending.size > 0; }
 
@@ -101,93 +137,9 @@ export class KlineConsumerRecovery {
         }
         if (!isSubscribed(checkpoint.series.interval) || Date.now() < (checkpoint.retryAt ?? 0)) continue;
         try {
-          let start = checkpoint.start;
-          let end = checkpoint.end;
-          let formingEnd = checkpoint.formingEnd;
-          if (checkpoint.discoverTail) {
-            // Discovery is not recovery proof and must not publish a partial
-            // tail before the suspended range has been verified.
-            const latest = await feed.getLatest(checkpoint.series, {
-              limit: 2, source: "consumer-resume-tail", commit: "none", signal: this.abort.signal,
-            });
-            if (this.pending.get(key) !== checkpoint || latest.stale || !latest.data.length) continue;
-            const latestTime = Number(latest.data.at(-1)?.time);
-            if (!Number.isFinite(latestTime) || latestTime < end) continue;
-            start = Math.min(start, Number(latest.data[0]?.time));
-            end = latestTime;
-            if (end > checkpoint.end) formingEnd = latest.data.at(-1)?.is_closed === false ? end : null;
-          }
-          // Range endpoints contain closed rows only. A forming-only window
-          // needs its preceding closed bucket as an independent proof anchor.
-          if (start === end && formingEnd === end) {
-            start = previousIntervalTime(checkpoint.series.interval, end) ?? start;
-          }
-          const result = await feed.getRange(checkpoint.series, {
-            startSec: start,
-            endSec: end,
-            source: "consumer-resync", strict: true, maxPages: 20, commit: "none",
-            signal: this.abort.signal,
-          });
-          const times = new Set(result.data.map((row) => Number(row.time)));
-          let latest = result.data.at(-1);
-          let publishForming: (() => void) | undefined;
-          if (this.pending.get(key) === checkpoint && !result.stale && hasVerifiedRangeCoverage(result)
-            && !times.has(end) && formingEnd === end && times.has(start)
-            && checkpoint.times.every((time) => time === end || times.has(time))
-            && result.reached_latest_closed_bar === true && result.all_rows_final === true
-            && typeof result.effective_end_ms === "number" && Number.isSafeInteger(result.effective_end_ms)
-            && result.query_end_ms === result.effective_end_ms
-            && times.has(result.effective_end_ms / 1000)
-            && nextIntervalTime(checkpoint.series.interval, result.effective_end_ms / 1000) === end) {
-            const closedVersion = parseMarketVersion(result.stream_version, checkpoint.series);
-            if (closedVersion?.stable === true && closedVersion.observed_at_ms > 0) {
-              // The backend omits its forming row while its exchange stream
-              // reconnects, so the HTTP tail can stay closed-only for minutes.
-              // Keep the closed proof for a fresh streamed forming row instead.
-              const proof: ClosedRangeProof = { result, version: closedVersion, end };
-              checkpoint.proof = proof;
-              const tail = await feed.getLatest(checkpoint.series, {
-                limit: 2, source: "consumer-resync-forming", commit: "none", signal: this.abort.signal,
-              });
-              const tailVersion = parseMarketVersion(tail.stream_version, checkpoint.series);
-              const row = tail.data.at(-1);
-              // A correction or a new closed bucket invalidates the combined
-              // proof; retry the strict range instead of reopening a final row.
-              if (this.pending.get(key) === checkpoint && feed.isCurrent(checkpoint.series, checkpoint.epoch)
-                && !tail.stale && row && tailVersion?.stable === true && formsProof(proof, { row, version: tailVersion })) {
-                publishForming = () => {
-                  feed.applyResult(checkpoint.series, { ...tail, data: [row] }, {
-                    epoch: checkpoint.epoch, source: "consumer-resync-forming", mode: "tick", commit: "patch-active",
-                  });
-                };
-                times.add(end);
-                latest = row;
-              } else if (this.pending.get(key) === checkpoint && checkpoint.forming
-                && formsProof(proof, checkpoint.forming)) {
-                // Already committed by the stream owner; nothing to publish.
-                times.add(end);
-                latest = checkpoint.forming.row;
-              }
-            }
-          }
-          if (this.pending.get(key) === checkpoint
-            && !result.stale && hasVerifiedRangeCoverage(result)
-            && times.has(start) && times.has(end)
-            && checkpoint.times.every((time) => times.has(time))) {
-            this.pending.delete(key);
-            // A suspended consumer owns one full snapshot obligation. Publishing
-            // partial pages would create deferred indicator owners with no
-            // independent repair callback, especially across repeated gaps.
-            feed.applyResult(checkpoint.series, result, {
-              epoch: checkpoint.epoch, source: "consumer-resync", mode: "range", commit: "active",
-            });
-            publishForming?.();
-            if (checkpoint.discoverTail && latest && !this.pending.has(key)
-              && feed.isCurrent(checkpoint.series, checkpoint.epoch)) resumed.push({ series: checkpoint.series, latest });
-          } else if (this.pending.get(key) === checkpoint && !result.stale) {
-            const decision = recoveryRetryDecision(result, Date.now());
-            if (decision) checkpoint.retryAt = decision.retryAt;
-          }
+          const latest = await this.recoverCheckpoint(feed, key, checkpoint);
+          if (latest && checkpoint.discoverTail && !this.pending.has(key)
+            && feed.isCurrent(checkpoint.series, checkpoint.epoch)) resumed.push({ series: checkpoint.series, latest });
         } catch {
           // Keep the explicit recovery state. The owner retries with backoff.
         }
@@ -196,6 +148,210 @@ export class KlineConsumerRecovery {
       this.running = false;
     }
     return resumed;
+  }
+
+  /** Returns the newest recovered row once the checkpoint has been committed. */
+  private async recoverCheckpoint(feed: SeriesDataFeed, key: string, checkpoint: Checkpoint): Promise<KlineBar | undefined> {
+    const { series } = checkpoint;
+    const current = () => this.pending.get(key) === checkpoint;
+    const read = (startSec: number, endSec: number, source: string) => feed.getRange(series, {
+      startSec, endSec, source, strict: true, maxPages: RECOVERY_MAX_PAGES, commit: "none", signal: this.abort.signal,
+    });
+    const retryLater = (result: FeedResult) => {
+      if (!current() || result.stale) return;
+      const decision = recoveryRetryDecision(result, Date.now());
+      if (decision) checkpoint.retryAt = decision.retryAt;
+    };
+    let start = checkpoint.start;
+    let end = checkpoint.end;
+    let formingEnd = checkpoint.formingEnd;
+    let tailStart: number | null = null;
+    if (checkpoint.discoverTail) {
+      // Discovery is not recovery proof and must not publish a partial
+      // tail before the suspended range has been verified.
+      const latest = await feed.getLatest(series, {
+        limit: 2, source: "consumer-resume-tail", commit: "none", signal: this.abort.signal,
+      });
+      if (!current() || latest.stale || !latest.data.length) return undefined;
+      const latestTime = Number(latest.data.at(-1)?.time);
+      if (!Number.isFinite(latestTime) || latestTime < end) return undefined;
+      tailStart = Number(latest.data[0]?.time);
+      start = Math.min(start, tailStart);
+      end = latestTime;
+      if (end > checkpoint.end) formingEnd = latest.data.at(-1)?.is_closed === false ? end : null;
+    }
+    let obligations = checkpoint.times;
+    let older: FeedResult[] = [];
+    let rangeStart = readStart(series.interval, start, end, formingEnd);
+    let result = await read(rangeStart, end, "consumer-resync");
+    if (!current() || result.stale) return undefined;
+    if (result.pagination_stop_reason === "cap") {
+      // The break lies further back than one strict read reaches; reading it
+      // again cannot reach further. Prove the live side from the oldest row
+      // the window retains within reach, read back the held rows behind the
+      // break separately, and leave the break itself as a gap.
+      const reach = reachedStart(result, rangeStart, end);
+      if (reach === null) return undefined;
+      const held = [...new Set([...checkpoint.times, checkpoint.start, checkpoint.end])].filter(Number.isFinite);
+      const liveStart = this.splitPoint(series, reach, end, tailStart === null ? held : [...held, tailStart]);
+      // Rows before the window's first bar were evicted by its budget.
+      const retainedFrom = this.windowFirst(series);
+      const heldParts = await this.readHeld(series, read, current, retryLater, held
+        .filter((time) => time < liveStart && (retainedFrom === null || time >= retainedFrom))
+        .sort((left, right) => left - right));
+      if (!heldParts) return undefined;
+      older = heldParts;
+      obligations = checkpoint.times.filter((time) => time >= liveStart);
+      start = liveStart;
+      rangeStart = readStart(series.interval, start, end, formingEnd);
+      result = await read(rangeStart, end, "consumer-resync");
+      if (!current() || result.stale) return undefined;
+    }
+    const times = timesOf(result);
+    const parts = [...older, result];
+    let proofResult = result;
+    let latest = result.data.at(-1);
+    let publishForming: (() => void) | undefined;
+    const tipStart = Number(latest?.time);
+    if (current() && hasVerifiedRangeCoverage(result) && !times.has(end) && formingEnd === end
+      && times.has(rangeStart) && (result.pageCount ?? 1) > 1 && Number.isFinite(tipStart)) {
+      // A paged read ends on its oldest page, and a fast series closes more
+      // bars while it pages. Prove the tail from one fresh page instead.
+      const tip = await read(tipStart, end, "consumer-resync-tip");
+      if (!current() || tip.stale) return undefined;
+      if (hasVerifiedRangeCoverage(tip) && timesOf(tip).has(tipStart)) {
+        for (const row of tip.data) times.add(Number(row.time));
+        parts.push(tip);
+        proofResult = tip;
+        latest = tip.data.at(-1) ?? latest;
+      }
+    }
+    if (current() && hasVerifiedRangeCoverage(result) && hasVerifiedRangeCoverage(proofResult)
+      && !times.has(end) && formingEnd === end && times.has(rangeStart)
+      && obligations.every((time) => time === end || times.has(time))
+      && proofResult.reached_latest_closed_bar === true && proofResult.all_rows_final === true
+      && typeof proofResult.effective_end_ms === "number" && Number.isSafeInteger(proofResult.effective_end_ms)
+      && proofResult.query_end_ms === proofResult.effective_end_ms
+      && times.has(proofResult.effective_end_ms / 1000)
+      && nextIntervalTime(series.interval, proofResult.effective_end_ms / 1000) === end) {
+      const closedVersion = parseMarketVersion(proofResult.stream_version, series);
+      if (closedVersion?.stable === true && closedVersion.observed_at_ms > 0) {
+        // The backend omits its forming row while its exchange stream
+        // reconnects, so the HTTP tail can stay closed-only for minutes.
+        // Keep the closed proof for a fresh streamed forming row instead.
+        const proof: ClosedRangeProof = { parts, version: closedVersion, end };
+        checkpoint.proof = proof;
+        const tail = await feed.getLatest(series, {
+          limit: 2, source: "consumer-resync-forming", commit: "none", signal: this.abort.signal,
+        });
+        const tailVersion = parseMarketVersion(tail.stream_version, series);
+        const row = tail.data.at(-1);
+        // A correction or a new closed bucket invalidates the combined
+        // proof; retry the strict range instead of reopening a final row.
+        if (current() && feed.isCurrent(series, checkpoint.epoch)
+          && !tail.stale && row && tailVersion?.stable === true && formsProof(proof, { row, version: tailVersion })) {
+          publishForming = () => {
+            feed.applyResult(series, { ...tail, data: [row] }, {
+              epoch: checkpoint.epoch, source: "consumer-resync-forming", mode: "tick", commit: "patch-active",
+            });
+          };
+          times.add(end);
+          latest = row;
+        } else if (current() && checkpoint.forming && formsProof(proof, checkpoint.forming)) {
+          // Already committed by the stream owner; nothing to publish.
+          times.add(end);
+          latest = checkpoint.forming.row;
+        }
+      }
+    }
+    if (current() && parts.every((part) => !part.stale && hasVerifiedRangeCoverage(part))
+      && times.has(rangeStart) && times.has(end) && obligations.every((time) => times.has(time))) {
+      this.pending.delete(key);
+      // A suspended consumer owns one full snapshot obligation. Publishing
+      // partial pages would create deferred indicator owners with no
+      // independent repair callback, especially across repeated gaps.
+      this.commit(feed, checkpoint, parts);
+      publishForming?.();
+      return latest;
+    }
+    retryLater(result);
+    return undefined;
+  }
+
+  /**
+   * Reads back held rows behind a break, newest first. A read that stops at
+   * the page cap is split again at what it reached, so every held row that
+   * the window retains is verified however many breaks lie between them.
+   */
+  private async readHeld(
+    series: MarketSeries,
+    read: (startSec: number, endSec: number, source: string) => Promise<FeedResult>,
+    current: () => boolean,
+    retryLater: (result: FeedResult) => void,
+    held: readonly number[],
+  ): Promise<FeedResult[] | null> {
+    const parts: FeedResult[] = [];
+    let remaining = held;
+    while (remaining.length) {
+      const first = remaining[0]!;
+      const last = remaining.at(-1)!;
+      let partStart = first;
+      let part = await read(first, last, "consumer-resync-held");
+      if (!current() || part.stale) return null;
+      if (part.pagination_stop_reason === "cap") {
+        const reach = reachedStart(part, first, last);
+        if (reach === null) return null;
+        partStart = this.splitPoint(series, reach, last, remaining);
+        part = await read(partStart, last, "consumer-resync-held");
+        if (!current() || part.stale) return null;
+      }
+      const times = timesOf(part);
+      if (!hasVerifiedRangeCoverage(part) || !times.has(partStart)
+        || remaining.some((time) => time >= partStart && !times.has(time))) {
+        retryLater(part);
+        return null;
+      }
+      parts.unshift(part);
+      remaining = remaining.filter((time) => time < partStart);
+    }
+    return parts;
+  }
+
+  /** The oldest retained row or obligation within reach: where a break's newer side starts. */
+  private splitPoint(series: MarketSeries, reach: number, end: number, obligations: readonly number[]): number {
+    let point = end;
+    for (const row of this.windowRows(series)) {
+      const time = Number(row.time);
+      if (time >= reach) {
+        if (time < point) point = time;
+        break;
+      }
+    }
+    for (const time of obligations) {
+      if (time >= reach && time < point) point = time;
+    }
+    return point;
+  }
+
+  private windowFirst(series: MarketSeries): number | null {
+    const first = Number(this.windowRows(series)[0]?.time);
+    return Number.isFinite(first) ? first : null;
+  }
+
+  /**
+   * Commits verified reads oldest first. Recovery reads back and extends what
+   * the window retains; rows before its first bar were evicted by its budget,
+   * and merging them back would make the store keep the oldest bars instead.
+   */
+  private commit(feed: SeriesDataFeed, checkpoint: Checkpoint, parts: readonly FeedResult[]): void {
+    for (const part of parts) {
+      const first = this.windowFirst(checkpoint.series);
+      const rows = first === null ? part.data : part.data.filter((row) => Number(row.time) >= first);
+      if (rows.length === 0 && part.data.length > 0) continue;
+      feed.applyResult(checkpoint.series, rows === part.data ? part : { ...part, data: rows, rows }, {
+        epoch: checkpoint.epoch, source: "consumer-resync", mode: "range", commit: "active",
+      });
+    }
   }
 
   /**
@@ -214,9 +370,7 @@ export class KlineConsumerRecovery {
     const proof = checkpoint.proof;
     if (!proof || !formsProof(proof, checkpoint.forming)) return false;
     this.pending.delete(key);
-    feed.applyResult(checkpoint.series, proof.result, {
-      epoch: checkpoint.epoch, source: "consumer-resync", mode: "range", commit: "active",
-    });
+    this.commit(feed, checkpoint, proof.parts);
     return true;
   }
 

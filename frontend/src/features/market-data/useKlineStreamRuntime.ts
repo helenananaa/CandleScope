@@ -294,7 +294,7 @@ export function useKlineStreamRuntime({
       return historyReady ? startPendingRepairPolling() : undefined;
     }
     let active = true;
-    const consumerRecovery = new KlineConsumerRecovery();
+    const consumerRecovery = new KlineConsumerRecovery({ windowRows: (series) => getCacheRows(series) });
     let nextConsumerRecoveryAt = 0;
     let windowVisible = true;
     let upstreamOffline = false;
