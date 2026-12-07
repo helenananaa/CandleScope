@@ -2858,11 +2858,9 @@ def build_history_page(
             history_boundary_ms = source_bucket_mapper.public_from_actual(
                 first_actual_bucket_ms
             )
-        if history_boundary_ms > snapshot.replay_start_ms:
+        if not capped and history_boundary_ms > snapshot.replay_start_ms:
             # A short warmup can contain no complete coarse bucket. This is
-            # an empty prefix, not a corrupt policy. Keep its public seam so
-            # prepared display context can page backwards without inventing
-            # a partial candle or crossing the revealed cursor.
+            # an empty prefix. Keep the seam for prepared display context.
             history_boundary_ms = max(0, source_bucket_mapper.public_anchor_ms)
         native_context = None
         history_source = {

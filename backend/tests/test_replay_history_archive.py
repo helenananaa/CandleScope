@@ -1922,6 +1922,94 @@ async def test_blind_weekly_switch_shows_each_step_after_capped_warmup(tmp_path:
 
 
 @pytest.mark.anyio
+async def test_blind_weekly_indicator_starts_at_first_complete_bucket_without_native_pin(
+    tmp_path: Path,
+) -> None:
+    hour_ms = 60 * INTERVAL_MS
+    actual_start = int(datetime(2024, 3, 5, tzinfo=timezone.utc).timestamp() * 1_000)
+    start_offset = (actual_start - START_MS) // INTERVAL_MS
+    replay_hours = 13 * 24
+    horizon = (replay_hours + 2) * hour_ms
+    now = actual_start + horizon + hour_ms
+    root = tmp_path / "archive"
+    ReplayHistoryArchiveWriter(root, now_ms=lambda: now).import_batches(
+        IDENTITY, "1h", [_native_interval_batch(
+            list(range(start_offset - 120, start_offset + horizon // INTERVAL_MS, 60)),
+            interval="1h", interval_ms=hour_ms, price_base=10_000,
+            source_key="weekly-indicator-base", digest_character="3",
+        )],
+    )
+    database = tmp_path / "replay.db"
+
+    async def start_service() -> ReplayService:
+        service = ReplayService(
+            settings=replace(replay_settings(database), replay_history_archive_dir=root,
+                             event_buffer_size=512),
+            store=ReplaySQLiteStore(database, now_ms=lambda: now), now_ms=lambda: now,
+            training_random_seed_factory=lambda: 1,
+            native_intervals=lambda _identity: ("1h",),
+        )
+        await service.start()
+        return service
+
+    service = await start_service()
+    try:
+        catalog = await service.catalog(warmup_bars=2, horizon_ms=horizon,
+                                        quality_mode="exact", blind_mode=True)
+        setup = _setup_payload()
+        del setup["market_selection_hint"]
+        created = await service.training.create_run(TrainingRunCreateRequest.from_dict({
+            **setup, "catalog_epoch": catalog["catalog_epoch"],
+            "exchange": "binance", "market_type": "spot", "symbol": "BTCUSDT",
+            "base_interval": "1h", "display_interval": "1h", "start_mode": "RANDOM",
+            "requested_start_ms": None, "forward_cache_ms": horizon,
+            "visible_history_lookback": {"mode": "ALL_AVAILABLE", "duration_ms": None},
+        }))
+        session_id = str(created["run"]["adapter_session_id"])
+        state = await service.get_session_state(session_id)
+        public_start = state["cursor"]["virtual_time_ms"]
+        owner = await service.command(session_id, _command(
+            "weekly-owner", CommandType.ACQUIRE_CONTROLLER, revision=state["revision"],
+        ))
+        stepped = await service.command(session_id, _command(
+            "weekly-step", CommandType.STEP, revision=owner["revision"], payload={"count": replay_hours},
+        ))
+        request = dict(
+            track_id="track-1", display_interval="1w", data_epoch=state["data_epoch"],
+            revealed_boundary_ms=stepped["cursor"]["virtual_time_ms"],
+        )
+        projection = await service.training.display_projection(session_id, **request, limit=10)
+        opening, complete = projection["bars"]
+        assert not opening["is_closed"] and complete["is_closed"]
+        assert opening["close_time_ms"] + 1 == complete["open_time_ms"] > public_start
+        assert await service.training.store.history_archive_pin(
+            run_id=created["run"]["run_id"], track_id="track-1", interval="1w",
+        ) is None
+        history = await service.training.history_page(
+            session_id, **request, before_ms=complete["open_time_ms"], limit=10, history_epoch=None,
+        )
+        assert history["bars"] == []
+        for display_math in ("canonical", "viewport-v1"):
+            result = await service.training.canonical_indicator_compute(
+                session_id, **request, bars=[complete], history_epoch=history["history_epoch"],
+                name="MA", params={"period": 2}, display_math=display_math,
+            )
+            assert result["status"] == "ready"
+            assert result["seed"]["origin_ms"] == complete["open_time_ms"]
+            assert result["prefix_rows_read"] == 0
+            assert result["math_seed"]["state"]["_bar_count"] == 0
+    finally:
+        await service.shutdown(step_timeout=1.0)
+
+    recovered = await start_service()
+    try:
+        snapshot = (await recovered.get_session(session_id))["snapshot"]
+        assert snapshot["state_hash"] == stepped["state_hash"]
+    finally:
+        await recovered.shutdown(step_timeout=1.0)
+
+
+@pytest.mark.anyio
 async def test_aligned_initial_display_projection_survives_service_recovery(
     tmp_path: Path,
 ) -> None:
