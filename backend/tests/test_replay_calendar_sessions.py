@@ -146,11 +146,12 @@ async def test_publication_handles_closed_stock_days(tmp_path, xnys, consumer, s
 
 @asynccontextmanager
 async def _stock_run(tmp_path, xnys, *, disclosure="NONE", progressive=False, origin=None,
-                     steps=10, start_ms=TUE_LAST - 4 * MINUTE):
+                     steps=10, start_ms=TUE_LAST - 4 * MINUTE, random_start=False):
     """An AAPL run starting five bars before Tuesday's close by default.
 
     Yields (replay, preparation, session, shift, after): ``shift`` is the blind
-    clock's offset and ``after`` the state once stepped.
+    clock's offset and ``after`` the state once stepped. ``random_start`` draws
+    the start from a one-minute random range, so a blind run hides its start.
     """
     replay = _replay(tmp_path)
     await replay.start()
@@ -173,6 +174,9 @@ async def _stock_run(tmp_path, xnys, *, disclosure="NONE", progressive=False, or
                  "indicator_warmup_bars": 90, "forward_cache_ms": max(30, steps) * MINUTE,
                  "visible_history_lookback": {"mode": "ALL_AVAILABLE", "duration_ms": None},
                  "time_disclosure_policy": disclosure}
+        if random_start:
+            setup.update(start_mode="RANDOM", requested_start_ms=None,
+                         random_range_start_ms=start_ms, random_range_end_ms=start_ms)
         app = FastAPI(); app.state.data_preparation_service = preparation; app.include_router(router)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post("/data-preparations/replay", json={
@@ -324,6 +328,31 @@ async def test_blind_weekly_stock_indicator_accepts_forming_candle_on_thanksgivi
         assert computed["status"] == "ready"
         assert page["history_boundary_ms"] == forming["open_time_ms"]
         assert computed["seed"]["origin_ms"] == page["history_boundary_ms"]
+
+
+@async_test
+async def test_blind_weekly_stock_indicator_keeps_week_whose_warmup_starts_at_its_first_open(tmp_path, xnys):
+    # The 90-bar warmup starts at Monday's first scheduled minute: the week missed no trading.
+    async with _stock_run(tmp_path, xnys, disclosure="HIDE_ALL", start_ms=MON_OPEN + 90 * MINUTE,
+                          steps=5, random_start=True) as run:
+        replay, _, session, _, after = run
+        [forming] = await _stock_projection(replay, session, after, "1w")
+        assert not forming["is_closed"] and forming["component_count"] == 95
+        assert forming["first_base_open_ms"] > forming["open_time_ms"]
+        args = dict(track_id="track-1", revealed_boundary_ms=after["cursor"]["virtual_time_ms"],
+                    data_epoch=after["data_epoch"], display_interval="1w")
+        page = await replay.training.history_page(session, before_ms=forming["open_time_ms"],
+                                                  limit=4, history_epoch=None, **args)
+        assert page["history_boundary_ms"] == forming["open_time_ms"]
+        for name, display_math in ((n, m) for n in ("VOL", "EMA") for m in ("viewport-v1", "canonical")):
+            computed = await replay.training.canonical_indicator_compute(
+                session, name=name, params={}, bars=[forming], history_epoch=page["history_epoch"],
+                display_math=display_math, **args)
+            assert computed["status"] == "ready"
+            # The week is an ordinary forming candle, not a clipped display-only one.
+            assert computed["math_seed"]["before_ms"] == forming["open_time_ms"]
+            if name == "VOL":
+                assert computed["payload"]["lines"][0]["data"][-1]["value"] == float(forming["volume"])
 
 
 @async_test

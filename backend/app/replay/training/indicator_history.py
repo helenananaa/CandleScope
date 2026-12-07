@@ -174,10 +174,14 @@ class PinnedIndicatorHistory:
             public_replay_start_ms=self.snapshot.replay_start_ms,
             source_bucket_anchor_ms=binding.get("display_source_bucket_anchor_ms"),
         )
-        if (
-            bar.open_time_ms != mapper.public_anchor_ms
-            or _actual_warmup_start_ms(self.snapshot, actual_start) <= mapper.actual_anchor_ms
-        ):
+        warmup_start = _actual_warmup_start_ms(self.snapshot, actual_start)
+        if bar.open_time_ms != mapper.public_anchor_ms or warmup_start <= mapper.actual_anchor_ms:
+            return False
+        calendar = _snapshot_calendar(self.snapshot, 0)
+        # As in history paging, a session bucket that missed no scheduled open is complete.
+        if calendar is not None and calendar.first_expected_open(
+            mapper.actual_anchor_ms, warmup_start - 1, self.config.base_interval,
+        ) is None:
             return False
         # Verify only the opening slot, without reading past the selected cursor.
         slot_boundary = _display_projection_boundary_for_history_cursor(
