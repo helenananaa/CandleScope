@@ -1107,7 +1107,7 @@ export const nativeDutch: Record<keyof typeof nativeEnglish, string> = {
   "plugin.trust.scriptRuntimeExecution": "Het installatieprogramma maakt een aparte Python-omgeving en voert de verificatieprobe van het pakket uit. Na een herstart draait scriptcode als je huidige gebruiker, zonder sandbox van het besturingssysteem. Bestanden, netwerktoegang en subprocessen worden niet beperkt door het overzicht van pluginrechten van het platform.",
   "pine.host.alerts": "Bevestigde Pine-meldingen naar het meldingencentrum sturen",
   "pine.host.alertHint": "Vereist een actief grafiekabonnement. Geschiedenis en voorvertoningen sturen nooit meldingen. Beheer de kanalen en de pauzestatus van de aangemaakte Pine-regel onder Meldingen.",
-  "pine.host.alertsUnavailable": "Niet beschikbaar op deze grafiek: de indicatoren worden niet live bijgewerkt, dus Pine-meldingen kunnen niet worden geactiveerd.",
+  "pine.host.alertsUnavailable": "Niet beschikbaar op deze grafiek: er is geen live indicatorabonnement, dus Pine-meldingen kunnen niet worden geactiveerd.",
   "pine.host.recovered": "Pine-status hersteld uit vastgelegde updates. Ticks die tijdens de verbroken verbinding zijn gemist, kunnen niet worden hersteld.",
   "pine.host.resetNotice": "De Pine-status is opnieuw gestart omdat de invoer of de geschiedenis is gewijzigd; eerdere status binnen de bar is gewist.",
   "pine.host.runtimeResetNotice": "De Pine-runtime is opnieuw gestart vanaf de bevestigde geschiedenis. Eerdere status binnen de bar is gewist.",

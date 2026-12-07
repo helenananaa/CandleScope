@@ -1107,7 +1107,7 @@ export const nativeHungarian: Record<keyof typeof nativeEnglish, string> = {
   "plugin.trust.scriptRuntimeExecution": "A telepítő külön Python-környezetet hoz létre, és lefuttatja a csomag ellenőrző tesztjét. Újraindítás után a szkriptkód az aktuális felhasználóként fut, operációsrendszer-szintű sandbox nélkül. A fájlokat, a hálózati hozzáférést és az alfolyamatokat a platform bővítményjogosultsági összesítője nem korlátozza.",
   "pine.host.alerts": "Megerősített Pine-riasztások küldése az értesítési központba",
   "pine.host.alertHint": "Aktív diagram-előfizetést igényel. Az előzmények és az előnézetek soha nem küldenek értesítést. A létrehozott Pine-szabály csatornáit és szüneteltetését a Riasztásokban kezelheti.",
-  "pine.host.alertsUnavailable": "Ezen a diagramon nem érhető el: az indikátorok nem frissülnek élőben, így a Pine-riasztások nem aktiválhatók.",
+  "pine.host.alertsUnavailable": "Ezen a diagramon nem érhető el: nincs élő indikátor-előfizetése, így a Pine-riasztások nem aktiválhatók.",
   "pine.host.recovered": "A Pine állapota a rögzített frissítésekből visszaállítva. A kapcsolat megszakadása alatt kimaradt tickek nem állíthatók vissza.",
   "pine.host.resetNotice": "A Pine állapota újraindult, mert a bemenetei vagy az előzmények megváltoztak; a korábbi gyertyán belüli állapot törlődött.",
   "pine.host.runtimeResetNotice": "A Pine futtatókörnyezet a megerősített előzményekből újraindult. A korábbi gyertyán belüli állapot törlődött.",

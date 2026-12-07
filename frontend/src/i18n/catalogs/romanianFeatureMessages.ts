@@ -1107,7 +1107,7 @@ export const nativeRomanian: Record<keyof typeof nativeEnglish, string> = {
   "plugin.trust.scriptRuntimeExecution": "Programul de instalare creează un mediu Python separat și rulează testul de verificare a pachetului. După repornire, codul scripturilor rulează ca utilizatorul dvs. curent, fără sandbox al sistemului de operare. Fișierele, accesul la rețea și subprocesele nu sunt restricționate de rezumatul permisiunilor pluginurilor platformei.",
   "pine.host.alerts": "Trimite alertele Pine confirmate în centrul de notificări",
   "pine.host.alertHint": "Necesită un abonament activ la grafic. Istoricul și previzualizările nu trimit niciodată notificări. Gestionați canalele și starea de pauză a regulii Pine create în Alerte.",
-  "pine.host.alertsUnavailable": "Indisponibil pe acest grafic: indicatorii nu se actualizează în timp real, așa că alertele Pine nu pot fi activate.",
+  "pine.host.alertsUnavailable": "Indisponibil pe acest grafic: nu are abonament la indicatori în timp real, așa că alertele Pine nu pot fi activate.",
   "pine.host.recovered": "Starea Pine a fost restaurată din actualizările înregistrate. Tickurile ratate în timpul deconectării nu pot fi recuperate.",
   "pine.host.resetNotice": "Starea Pine a fost repornită deoarece intrările sau istoricul s-au schimbat; starea anterioară din interiorul lumânării a fost ștearsă.",
   "pine.host.runtimeResetNotice": "Mediul Pine a repornit din istoricul confirmat. Starea anterioară din interiorul lumânării a fost ștearsă.",

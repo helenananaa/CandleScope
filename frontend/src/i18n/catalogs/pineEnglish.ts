@@ -1,7 +1,7 @@
 export const pineEnglish = {
   "pine.host.alerts": "Send confirmed Pine alerts to the notification center",
   "pine.host.alertHint": "Requires an active chart subscription. History and previews never notify. Manage the created Pine rule's channels and pause state in Alerts.",
-  "pine.host.alertsUnavailable": "Not available on this chart: its indicators do not update live, so Pine alerts cannot arm.",
+  "pine.host.alertsUnavailable": "Not available on this chart: it has no live indicator subscription, so Pine alerts cannot arm.",
   "pine.host.recovered": "Pine state restored from recorded updates. Ticks missed while disconnected can't be recovered.",
   "pine.host.resetNotice": "Pine state restarted because its inputs or history changed; prior intrabar state was cleared.",
   "pine.host.runtimeResetNotice": "The Pine runtime restarted from confirmed history. Prior intrabar state was cleared.",

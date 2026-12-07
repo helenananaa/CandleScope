@@ -71,7 +71,7 @@ test("on a Gate inverse 5m chart the Pine alert toggle is off, locked and says w
   const checkbox = pineAlertCheckbox(panelPineAlertsSupported(status));
   assert.match(checkbox, /<input type="checkbox"[^>]*disabled=""/);
   assert.doesNotMatch(checkbox, /checked=""/, "a saved choice does not look armed here");
-  assert.match(checkbox, /此图表不支持：指标不会实时更新，因此 Pine 提醒无法生效。/);
+  assert.match(checkbox, /此图表不支持：没有实时指标订阅，因此 Pine 提醒无法生效。/);
   assert.doesNotMatch(checkbox, /需要图表保持订阅/);
 });
 

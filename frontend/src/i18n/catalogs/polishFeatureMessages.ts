@@ -1107,7 +1107,7 @@ export const nativePolish: Record<keyof typeof nativeEnglish, string> = {
   "plugin.trust.scriptRuntimeExecution": "Instalator tworzy osobne środowisko Python i uruchamia test weryfikacyjny pakietu. Po ponownym uruchomieniu kod skryptów działa jako bieżący użytkownik, bez piaskownicy systemu operacyjnego. Pliki, dostęp do sieci i podprocesy nie są ograniczane przez podsumowanie uprawnień wtyczek platformy.",
   "pine.host.alerts": "Wysyłaj potwierdzone alerty Pine do centrum powiadomień",
   "pine.host.alertHint": "Wymaga aktywnej subskrypcji wykresu. Historia i podglądy nigdy nie wysyłają powiadomień. Kanałami i stanem wstrzymania utworzonej reguły Pine zarządzaj w Alertach.",
-  "pine.host.alertsUnavailable": "Niedostępne na tym wykresie: wskaźniki nie aktualizują się na żywo, więc alerty Pine nie mogą zostać aktywowane.",
+  "pine.host.alertsUnavailable": "Niedostępne na tym wykresie: brak subskrypcji wskaźników w czasie rzeczywistym, więc alerty Pine nie mogą zostać aktywowane.",
   "pine.host.recovered": "Stan Pine przywrócony z zapisanych aktualizacji. Ticków pominiętych podczas rozłączenia nie można odzyskać.",
   "pine.host.resetNotice": "Stan Pine uruchomiono ponownie, bo zmieniły się jego dane wejściowe lub historia; poprzedni stan wewnątrz świecy wyczyszczono.",
   "pine.host.runtimeResetNotice": "Środowisko Pine uruchomiło się ponownie od potwierdzonej historii. Poprzedni stan wewnątrz świecy wyczyszczono.",
