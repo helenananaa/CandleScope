@@ -204,6 +204,8 @@ def main():
             lock = json.loads((bridge / "release" / "release-lock.json").read_text())
             records = {r.package: r for r in (builder.inspect_wheel(p) for p in built.glob("*.whl"))}
             engine_record = builder.inspect_wheel(engine_wheels[name])
+            if engine_record.version != engine["version"]:
+                raise ValueError(f"{name} wheel is {engine_record.version}, but the source recipe pins {engine['version']}")
             records[name] = engine_record
             lock["releaseStatus"] = "desktop-source-build-unpublished"
             # Published locks remain immutable; source builds get a new lock.
@@ -229,6 +231,8 @@ def main():
                 }
             lock_path = args.output / f"{engine['bridge']}.lock.json"
             lock_path.write_text(json.dumps(lock, indent=2) + "\n")
+            # The written lock must still pair this bridge with its engine version.
+            builder.load_release_lock(lock_path)
             locked_paths = [records[p].path for p in lock["wheels"]]
             locked = builder.collect_locked_wheels(locked_paths, lock)
             unified_bundle = args.output / f"candlescope-pine-unified-{lock['plugin']['version']}-{target}.cspkg"

@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 
@@ -23,15 +22,10 @@ def main():
     subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "--force-reinstall",
                     *map(str, output.glob("*.whl"))], check=True)
     subprocess.run([sys.executable, "-c", "import pine_compat as p; assert p.BAR_BOUNDARY_SCHEMA == 'host-bar-boundaries/1'; assert p.EVENT_REQUEST_SERIES_CONTRACT == 'renko-event-rows/1'; assert p.ORDERED_CHART_INPUT_CONTRACT == 'ordered-chart-input/1'"], check=True)
-    python_wheels = output / "python-indicator-wheels"
-    python_wheels.mkdir(exist_ok=True)
-    for name in ("candlescope_plugin_python_indicator", "candlescope_plugin_sdk"):
-        (wheel,) = output.glob(f"{name}-*.whl")
-        shutil.copy2(wheel, python_wheels / wheel.name)
     env = {**os.environ, "NATIVE_CALENDAR_TEST": "1", "NATIVE_TEST_PYTHON": sys.executable,
            "NATIVE_TEST_PINE_PYTHON": sys.executable, "PINE_EVENT_TEST_PYTHON": sys.executable,
            "CANDLESCOPE_TEST_QUALIFIED_PINE_DESCRIPTOR": str(output / "unified-pine.json"),
-           "CANDLESCOPE_TEST_UNIFIED_PYTHON_WHEELS": str(python_wheels),
+           "CANDLESCOPE_TEST_QUALIFIED_PYTHON_DESCRIPTOR": str(output / "unified-python.json"),
            "DATA_DIR": str(output / "data"), "CANDLE_DATA_DIR": str(output / "data"),
            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
     cases = [output / "engine-source/python/tests" / name for name in (
