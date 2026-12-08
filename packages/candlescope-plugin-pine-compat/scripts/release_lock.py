@@ -1,13 +1,15 @@
-"""Build the platform-specific Pine compatibility bundle from locked wheels."""
+"""Read the Pine release lock and check a wheel set against it.
+
+The desktop build (`frontend/scripts/prepare-desktop-plugins.py`) uses these
+checks before it packs the unified Pine archive. They only read files: nothing
+here builds, installs or imports the application.
+"""
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import re
-import sys
-import tempfile
 import zipfile
 from dataclasses import dataclass
 from email.parser import BytesParser
@@ -16,9 +18,6 @@ from typing import Any
 
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
-REPOSITORY_ROOT = PACKAGE_ROOT.parents[1]
-BACKEND_ROOT = REPOSITORY_ROOT / "backend"
-SDK_SOURCE_ROOT = REPOSITORY_ROOT / "packages" / "candlescope-plugin-sdk" / "src"
 DEFAULT_LOCK_PATH = PACKAGE_ROOT / "release" / "release-lock.json"
 EXPECTED_WHEEL_ORDER = (
     "candlescope-plugin-pine-compat",
@@ -26,13 +25,6 @@ EXPECTED_WHEEL_ORDER = (
     "pine-compat-runtime",
 )
 _SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
-
-for source_root in (SDK_SOURCE_ROOT, BACKEND_ROOT):
-    if str(source_root) not in sys.path:
-        sys.path.insert(0, str(source_root))
-
-from app.plugin_runtime.bundle import VerifiedBundle, build_plugin_bundle  # noqa: E402
-from app.plugin_runtime.errors import PluginBundleError  # noqa: E402
 
 
 class ReleaseLockError(ValueError):
@@ -166,99 +158,3 @@ def collect_locked_wheels(
         if pinned is not None and records[package].sha256 != pinned:
             raise ReleaseLockError(f"{package} wheel SHA-256 does not match the release lock")
     return tuple(records[package] for package in EXPECTED_WHEEL_ORDER)
-
-
-def _manifest(lock: dict[str, Any], wheels: tuple[WheelRecord, ...]) -> dict[str, Any]:
-    plugin = lock["plugin"]
-    return {
-        "schemaVersion": 1,
-        "plugin": {
-            "id": plugin["id"],
-            "name": "Pine Compatibility Runtime",
-            "version": plugin["version"],
-            "package": plugin["package"],
-            "protocol": "candlescope.script-runtime/1",
-        },
-        "python": dict(lock["python"]),
-        "wheels": [
-            {
-                "path": f"wheels/{record.path.name}",
-                "package": record.package,
-                "version": record.version,
-            }
-            for record in wheels
-        ],
-        "probe": dict(lock["probe"]),
-    }
-
-
-def build_locked_bundle(
-    wheel_paths: list[Path | str] | tuple[Path | str, ...],
-    output_path: Path | str,
-    *,
-    lock_path: Path = DEFAULT_LOCK_PATH,
-    force: bool = False,
-) -> VerifiedBundle:
-    lock = load_release_lock(lock_path)
-    wheels = collect_locked_wheels(wheel_paths, lock)
-    with tempfile.TemporaryDirectory(prefix="candlescope-pine-compat-bundle-") as raw:
-        manifest_path = Path(raw) / "manifest.json"
-        manifest_path.write_text(
-            json.dumps(_manifest(lock, wheels), ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        return build_plugin_bundle(
-            manifest_path,
-            tuple(record.path for record in wheels),
-            output_path,
-            force=force,
-        )
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Build a locked candlescope.pine-compat .cspkg"
-    )
-    parser.add_argument(
-        "--wheel",
-        action="append",
-        required=True,
-        type=Path,
-        help="Repeat exactly three times: bridge, SDK, and Pine engine wheels.",
-    )
-    parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--force", action="store_true")
-    parser.add_argument("--lock", type=Path, default=DEFAULT_LOCK_PATH)
-    parser.add_argument("--json", action="store_true")
-    args = parser.parse_args(argv)
-    try:
-        bundle = build_locked_bundle(args.wheel, args.output, lock_path=args.lock, force=args.force)
-    except (PluginBundleError, ReleaseLockError) as exc:
-        payload = {
-            "ok": False,
-            "error": {"code": "PINE_COMPAT_BUNDLE_BUILD_FAILED", "message": str(exc)},
-        }
-        if args.json:
-            print(json.dumps(payload, ensure_ascii=False, sort_keys=True))
-        else:
-            print(f"error: {exc}", file=sys.stderr)
-        return 1
-    payload = {
-        "ok": True,
-        "path": str(bundle.path),
-        "sha256": bundle.sha256,
-        "size": bundle.size,
-        "runtimeId": bundle.manifest.runtime_id,
-        "version": bundle.manifest.version,
-        "wheels": [wheel.to_wire() for wheel in bundle.manifest.wheels],
-    }
-    if args.json:
-        print(json.dumps(payload, ensure_ascii=False, sort_keys=True))
-    else:
-        print(f"built {bundle.path}")
-        print(f"sha256 {bundle.sha256}")
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

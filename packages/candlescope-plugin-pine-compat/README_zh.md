@@ -74,8 +74,9 @@ plotchar/plotarrow/plotbar/plotcandle 和垂直渐变填充也已接入同一呈
 旧引擎保留批算回退。输出仍是完整快照，因此没有消除全部随历史长度增长的传输成本。
 
 上游独立分支 `codex/external-incremental-host` 基于官方 0.3.2 提交构建增量引擎；
-`qualify_source_candidate.py --engine-wheel <候选whl>` 可生成并离线验收绑定该摘要的
-独立候选包。正式发布锁与用户已激活插件不变。
+桌面构建把 `frontend/scripts/desktop-plugin-sources.json` 固定的引擎打进统一 Pine 归档，
+由 `scripts/qualify_host_contracts.py` 验收。schema-1 候选包构建器和相关发布脚本已按
+ADR-PLUGIN-001 退役。正式发布锁与用户已激活插件不变。
 
 本地运行：
 
@@ -84,9 +85,8 @@ python -m pip install --no-index --find-links <候选wheel目录> candlescope-pl
 python -m candlescope_plugin_pine_compat
 ```
 
-构建器接受三个 wheel：本 bridge、SDK `0.2.1` 和锁定的 Pine 引擎 wheel。
-构建候选包时传入 `--lock release/release-lock.candidate.json`，以及三次 `--wheel`
-和一个 `--output`。候选包须通过安装器和真实 sidecar 验证后再启用。
+桌面构建打包前，`scripts/release_lock.py` 检查本 bridge、SDK `0.2.1` 和锁定的 Pine
+引擎 wheel 与发布锁一致。
 
 ## 回测安装边界
 

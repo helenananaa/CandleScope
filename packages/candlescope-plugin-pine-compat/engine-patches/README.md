@@ -75,7 +75,8 @@ tests instead of claiming support.
 The local candidate retains the upstream package version but has a different
 wheel digest. Use a separate lock with `releaseStatus` set to
 `local-remediation-candidate-unpublished`, the exact generated wheel SHA-256,
-the source commit and patch SHA-256. Build it using `scripts/build_bundle.py`.
+the source commit and patch SHA-256. (This candidate was built with
+`scripts/build_bundle.py`, a schema-1 builder retired by ADR-PLUGIN-001.)
 Do not substitute its digest into the official published release locks or
 claim that this candidate is the upstream release. Preserve the official
 bundle for rollback. Publishing a separately versioned engine/plugin release

@@ -28,6 +28,20 @@ RETIRED_FILES = (
     "backend/tests/build_trusted_extension_probes.py",
     # Qualified the published schema-1 Pine bundle, which the product cannot install.
     ".github/workflows/pine-plugin-release.yml",
+    # Schema-1 `.cspkg` builders and the release scripts built on them. The desktop
+    # build packs unified archives; `release_lock.py` keeps the lock and wheel checks.
+    "packages/candlescope-plugin-pine-compat/scripts/build_bundle.py",
+    "packages/candlescope-plugin-pine-compat/scripts/qualify_release.py",
+    "packages/candlescope-plugin-pine-compat/scripts/qualify_source_candidate.py",
+    "packages/candlescope-plugin-pine-compat/scripts/prepare_qualified_release.py",
+    "packages/candlescope-plugin-python-indicator/scripts/build_bundle.py",
+)
+# The v1 script runtime still backs some tests until it is deleted, but nothing
+# that builds the desktop app may depend on it again.
+BUILD_ONLY_RETIRED_MODULES = ("app.plugin_runtime",)
+BUILD_ROOTS = (
+    ("frontend/scripts", "**/*.py"),
+    ("packages", "*/scripts/**/*.py"),
 )
 # Where a retired file could be launched from: desktop code, build and smoke
 # scripts, npm scripts and CI workflows.
@@ -138,6 +152,18 @@ def test_retired_file_is_absent_and_unlaunched(relative: str) -> None:
         and name.encode() in path.read_bytes()
     )
     assert users == []
+
+
+def test_desktop_build_does_not_import_the_v1_runtime() -> None:
+    offenders = sorted(
+        f"{path.relative_to(REPO)} imports {name}"
+        for root, pattern in BUILD_ROOTS
+        for path in (REPO / root).glob(pattern)
+        if "__pycache__" not in path.parts
+        for name in _imported_names(path)
+        if any(name == module or name.startswith(module + ".") for module in BUILD_ONLY_RETIRED_MODULES)
+    )
+    assert offenders == []
 
 
 def test_cache_only_directory_is_not_code(tmp_path: Path) -> None:

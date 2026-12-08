@@ -1,4 +1,4 @@
-"""Qualify the exact combined calendar/Renko wheel and packaged offline runtime."""
+"""Qualify the exact combined calendar/Renko wheel and the unified Pine and Python archives."""
 from __future__ import annotations
 import argparse
 import json
@@ -28,22 +28,10 @@ def main():
     for name in ("candlescope_plugin_python_indicator", "candlescope_plugin_sdk"):
         (wheel,) = output.glob(f"{name}-*.whl")
         shutil.copy2(wheel, python_wheels / wheel.name)
-    from importlib.metadata import version
-    registry = output / "native-runtime-registry.json"
-    registry.write_text(json.dumps({"schemaVersion": 1, "plugins": [{
-        "id": "candlescope.pine-compat", "package": "candlescope-plugin-pine-compat",
-        "version": version("candlescope-plugin-pine-compat"), "enabled": True,
-        "required": False, "autoStart": False, "launch": {
-            "executable": sys.executable, "args": ["-I", "-m", "candlescope_plugin_pine_compat"],
-            "workingDirectory": str(output),
-        },
-    }]}), encoding="utf-8")
     env = {**os.environ, "NATIVE_CALENDAR_TEST": "1", "NATIVE_TEST_PYTHON": sys.executable,
            "NATIVE_TEST_PINE_PYTHON": sys.executable, "PINE_EVENT_TEST_PYTHON": sys.executable,
            "CANDLESCOPE_TEST_QUALIFIED_PINE_DESCRIPTOR": str(output / "unified-pine.json"),
            "CANDLESCOPE_TEST_UNIFIED_PYTHON_WHEELS": str(python_wheels),
-           "CANDLESCOPE_NATIVE_RUNTIME_REGISTRY": str(registry),
-           "CANDLESCOPE_RUNTIME_REGISTRY": str(registry),
            "DATA_DIR": str(output / "data"), "CANDLE_DATA_DIR": str(output / "data"),
            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
     cases = [output / "engine-source/python/tests" / name for name in (
@@ -106,8 +94,8 @@ def main():
         "head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),
         "python": sys.version, "contracts": ["host-bar-boundaries/1", "renko-event-rows/1", "ordered-chart-input/1"],
         "checks": [str(p.relative_to(repo)) if p.is_relative_to(repo) else p.name for p in cases],
-        "bundle_manifest": json.loads((output / "manifest.json").read_text()),
         "unified_pine": json.loads((output / "unified-pine.json").read_text(encoding="utf-8")),
+        "unified_python": json.loads((output / "unified-python.json").read_text(encoding="utf-8")),
     }, indent=2) + "\n", encoding="utf-8")
 
 
