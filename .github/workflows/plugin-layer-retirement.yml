@@ -1,0 +1,52 @@
+name: Plugin layer retirement
+
+# ADR-PLUGIN-001: code the product no longer runs stays deleted. The guard scans
+# every path below, so a change to any of them runs it.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'backend/**'
+      - 'packages/**'
+      - 'frontend/scripts/**'
+      - 'frontend/desktop/**'
+      - 'frontend/browser/host/**'
+      - 'examples/**'
+      - 'frontend/package.json'
+      - '.github/workflows/**'
+  push:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - 'packages/**'
+      - 'frontend/scripts/**'
+      - 'frontend/desktop/**'
+      - 'frontend/browser/host/**'
+      - 'examples/**'
+      - 'frontend/package.json'
+      - '.github/workflows/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pytest
+        run: python -m pip install pytest==7.4.4
+      - name: Retired plugin modules and hosts stay absent
+        working-directory: backend
+        env:
+          PYTHONPATH: '.'
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        run: python -m pytest -q -p no:cacheprovider tests/test_plugin_layer_retirement.py

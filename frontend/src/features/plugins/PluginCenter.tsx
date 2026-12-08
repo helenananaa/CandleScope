@@ -92,7 +92,7 @@ export function PluginSettingsPanel({ runtime, initialSection = "installed", onB
       navigate("installed");
     }}>
     <div className="pc-toolbar">
-      <Tabs id={tabsId} className="pc-navigation" label={t("plugin.title")} value={section} onChange={navigate}
+      <Tabs id={tabsId} label={t("plugin.title")} value={section} onChange={navigate}
         tabs={TABS.map((item) => ({
           value: item,
           disabled: installBusy,

@@ -185,7 +185,6 @@ async def removed_in_process_runtime() -> dict[str, Any]:
 LegacyExecutor = Callable[[], Awaitable[dict[str, Any]]]
 SidecarAdapter = Callable[[ExecuteBatchResult], dict[str, Any]]
 FailureAdapter = Callable[[IndicatorRuntimeFailure], dict[str, Any]]
-CatalogProjector = Callable[[Mapping[str, Any]], dict[str, Any]]
 
 
 def _value(item: Any, *names: str, default: Any = None) -> Any:
@@ -333,7 +332,6 @@ class IndicatorRuntimeService:
         self._started = False
         self._runtime_descriptors: dict[str, RuntimeDescriptor] = {}
         self._route_failures: dict[str, IndicatorRuntimeFailure] = {}
-        self._catalog_projector: CatalogProjector | None = None
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._pending_shadow = 0
         self._lock = threading.Lock()
@@ -476,17 +474,6 @@ class IndicatorRuntimeService:
         if tasks:
             await asyncio.gather(*tasks)
 
-    def bind_catalog_projector(self, projector: CatalogProjector) -> None:
-        """Bind the Phase 13 unified-catalog projection exactly once."""
-
-        if not callable(projector):
-            raise TypeError("catalog projector must be callable")
-        if self._catalog_projector is not None and self._catalog_projector != projector:
-            raise IndicatorRuntimeRoutesError(
-                "script runtime catalog projector is already bound"
-            )
-        self._catalog_projector = projector
-
     def compatibility_source_catalog(self) -> dict[str, Any]:
         """Return the validated native v1 projection for the compatibility bridge.
 
@@ -569,13 +556,10 @@ class IndicatorRuntimeService:
         }
 
     async def public_catalog(self) -> dict[str, Any]:
-        """Project routed script languages through the unified Phase 13 catalog."""
+        """Return the routed script languages and their runtimes."""
 
         await self.start()
-        source = self.compatibility_source_catalog()
-        if self._catalog_projector is None:
-            return source
-        return self._catalog_projector(source)
+        return self.compatibility_source_catalog()
 
     def route_for(self, language: str) -> IndicatorRuntimeRoute:
         return self.routes.for_language(language)
