@@ -23,6 +23,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 RECIPE = Path(__file__).with_name("desktop-plugin-sources.json")
+# The Python indicator archive ships exactly these wheel versions; its version is the indicator's.
+PYTHON_INDICATOR_WHEELS = {"candlescope-plugin-python-indicator": "0.1.0", "candlescope-plugin-sdk": "0.2.1"}
 
 
 def sha(path: Path) -> str:
@@ -244,8 +246,14 @@ def main():
         python_package = REPO / "packages/candlescope-plugin-python-indicator"
         python_wheels = [next(built.glob("candlescope_plugin_python_indicator-*.whl")),
                          next(built.glob("candlescope_plugin_sdk-*.whl"))]
-        python_bundle = args.output / f"candlescope-plugin-python-indicator-0.1.0-{target}.cspkg"
-        python_result = build_script_package(PYTHON_ID, python_wheels, "0.1.0", python_bundle)
+        inspector = module(REPO / "packages/candlescope-plugin-pine-compat/scripts/release_lock.py",
+                           "desktop_wheel_inspector")
+        found = {record.package: record.version for record in map(inspector.inspect_wheel, python_wheels)}
+        if found != PYTHON_INDICATOR_WHEELS:
+            raise ValueError(f"the Python indicator archive needs {PYTHON_INDICATOR_WHEELS}, built {found}")
+        indicator_version = PYTHON_INDICATOR_WHEELS["candlescope-plugin-python-indicator"]
+        python_bundle = args.output / f"candlescope-plugin-python-indicator-{indicator_version}-{target}.cspkg"
+        python_result = build_script_package(PYTHON_ID, python_wheels, indicator_version, python_bundle)
         (args.output / "unified-python.json").write_text(json.dumps({
             "schema": "candlescope.bundled-unified-python/1", "filename": python_bundle.name,
             "sha256": python_result.sha256, "size": python_result.size,
