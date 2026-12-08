@@ -60,7 +60,9 @@ def main():
         "test_runtime.py", "test_native_sessions.py", "test_event_strategy.py", "test_chart_indicator_input.py",
         "test_host_completion.py", "test_host_boundary_inputs.py", "test_prefix_reply.py",
         # Frozen candle windows as host bar calendars (the former host-bar-boundaries/1 scenarios).
-        "test_bar_calendar_grids.py",
+        # Its basename differs from the engine's own test_bar_calendar_grids.py, which this run
+        # also collects: pytest imports both test directories as top-level modules.
+        "test_plugin_bar_calendar_grids.py",
         "test_ordered_chart_strategy.py", "test_chart_event_stream.py", "test_native_follow.py")]
     cases += [repo / "backend/tests" / name for name in (
         "test_native_calendar_basis.py", "test_native_fixed_anchor.py",
@@ -102,6 +104,10 @@ def main():
     for case in cases:
         if not case.is_file():
             raise FileNotFoundError(case)
+    # The test directories have no packages, so pytest imports every case under its basename.
+    names = [case.name for case in cases]
+    if clashes := sorted({name for name in names if names.count(name) > 1}):
+        raise ValueError(f"test modules in one run need unique basenames: {clashes}")
     command = [sys.executable, "-m", "pytest", "-q", "-o", "pythonpath=", "-p", "pytest_asyncio.plugin",
                "-p", "anyio.pytest_plugin", "-p", "pytest_timeout", "--timeout=120",
                f"--junitxml={output / 'host-contracts.xml'}", f"--basetemp={output / 'pytest-tmp'}", *map(str, cases)]

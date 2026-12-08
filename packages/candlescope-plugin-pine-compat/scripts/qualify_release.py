@@ -99,7 +99,7 @@ def main() -> None:
                     str(repository / "packages/candlescope-plugin-pine-compat/tests/test_native_sessions.py"),
                     str(repository / "packages/candlescope-plugin-pine-compat/tests/test_event_strategy.py"),
                     str(repository / "packages/candlescope-plugin-pine-compat/tests/test_chart_indicator_input.py"),
-                    str(repository / "packages/candlescope-plugin-pine-compat/tests/test_bar_calendar_grids.py"),
+                    str(repository / "packages/candlescope-plugin-pine-compat/tests/test_plugin_bar_calendar_grids.py"),
                     str(repository / "backend/tests/test_native_calendar_basis.py")], env=env, check=True)
     print(f"Qualified {bundle_path.name}: {bundle.sha256}")
 
