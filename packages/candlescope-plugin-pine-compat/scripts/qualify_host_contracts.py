@@ -26,7 +26,8 @@ def main():
               if not wheel.name.startswith("candlescope_plugin_python_indicator-")]
     subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "--force-reinstall",
                     *map(str, wheels)], check=True)
-    subprocess.run([sys.executable, "-c", "import importlib.util as u; "
+    # Look as the sidecar does (-I): only an installed copy it could import counts.
+    subprocess.run([sys.executable, "-I", "-c", "import importlib.util as u; "
                     "assert u.find_spec('candlescope_plugin_python_indicator') is None, "
                     "'uninstall candlescope-plugin-python-indicator before qualifying its archive'"], check=True)
     subprocess.run([sys.executable, "-c", "import pine_compat as p; from candlescope_plugin_pine_compat.bar_grids import supported; assert supported(p), 'host bar calendars'; assert p.EVENT_REQUEST_SERIES_CONTRACT == 'renko-event-rows/1'; assert p.ORDERED_CHART_INPUT_CONTRACT == 'ordered-chart-input/1'"], check=True)
