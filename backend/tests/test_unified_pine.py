@@ -20,7 +20,6 @@ from app.indicator.runtime_service import (
     IndicatorRuntimeService,
     removed_in_process_runtime,
 )
-from app.plugin_compat_v1 import V1ScriptRuntimeCompatibilityBridge
 from app.plugin_lifecycle.pine import (
     PINE_ID,
     bind_strategy_runtime,
@@ -30,7 +29,6 @@ from app.plugin_lifecycle.runtime import UnifiedRuntime
 from app.plugin_lifecycle.script_bundle import PINE_ENTRY, build_pine_package
 from app.plugin_lifecycle.script_runtime import ScriptRuntimeHost
 from app.plugin_lifecycle.store import LifecycleError, PackageStore
-from app.plugin_runtime import RuntimeHostService
 from candlescope_plugin_sdk import (
     AnalyzeRequest,
     Bar,
@@ -253,9 +251,6 @@ async def test_bundled_pine_chart_strategy_and_restart(tmp_path):
             rebound = pin_native_launch(launch, restore=True)
             assert rebound["installation"] == launch["installation"]
             assert rebound["instanceId"] != launch["instanceId"]
-            legacy = RuntimeHostService.disabled(
-                host_name="CandleScope", host_version="test"
-            )
             replacement_host = ScriptRuntimeHost(replacement)
             indicators = IndicatorRuntimeService(
                 IndicatorRuntimeRoutes.first_party_sidecar_default(),
@@ -263,13 +258,6 @@ async def test_bundled_pine_chart_strategy_and_restart(tmp_path):
                 legacy_languages=frozenset(),
             )
             app.state.indicator_runtime_service = indicators
-            bridge = V1ScriptRuntimeCompatibilityBridge(
-                root=tmp_path / "compatibility",
-                indicator_source=indicators,
-                runtime_host=legacy,
-                excluded_runtime_ids=frozenset({PINE_ID}),
-            )
-            indicators.bind_catalog_projector(bridge.project_indicator_catalog)
 
             async def pine_available():
                 catalog = await indicators.public_catalog()
@@ -300,10 +288,6 @@ async def test_bundled_pine_chart_strategy_and_restart(tmp_path):
             assert [
                 point["value"] for point in rendered["output"]["series"][0]["data"]
             ] == [20, 22, 24]
-            assert all(
-                row["runtimeId"] != PINE_ID
-                for row in bridge.public_catalog()["contributions"]
-            )
             assert (
                 await verify_calculation(replacement_host)
             ).owner_epoch != snapshot.owner_epoch
