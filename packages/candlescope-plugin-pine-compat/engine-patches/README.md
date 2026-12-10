@@ -2,7 +2,31 @@
 
 ## Current combined Host source
 
-`host-contracts-v6.patch` is the current patch. It is v5 plus
+`host-contracts-v7.patch` is the current patch. It is v6 without the
+`host-bar-boundaries/1` hunks: `BAR_BOUNDARY_SCHEMA`, `request_bars["$boundaries"]`
+parsing, the boundary id and windows on `RequestTimeframe` (and its equality),
+`RequestEnvironment::bind_timeframe`, the `E_BAR_BOUNDARIES_*` paths in
+`time`/`time_close`/`timeframe.change`, and `python/tests/test_host_bar_boundaries.py`.
+Every other v6 hunk is unchanged. It applies to the same commit and keeps the
+`0.3.3+cs.1` label; runtime identities bind the installed code digests.
+
+Frozen candle windows now reach the runtime as upstream host bar calendars
+(`request_bars["$barCalendars"]`, schema 1, in the engine since 0.3.3). The
+adapter's `bar_grids.py` turns the wire's `bar_boundaries` windows into one
+`Etc/UTC` calendar per symbol, each window labelled with the UTC date of its
+open, so only bar boundaries change (`syminfo.timezone`, calendar components,
+`time_tradingday` and implicit VWAP anchors keep their continuous-UTC values).
+A registered symbol has no continuous-UTC fallback: the host supplies windows
+for every frozen series of that symbol, and the indicator bridge gives a grid
+chart's other same-symbol requested timeframes the windows of their previous
+nominal closes. An explicit `barCalendars` Host input keeps the symbols it
+names. The adapter declares `bar_calendars: host-bar-calendars/1` in place of
+`bar_boundaries: host-bar-boundaries/1`.
+`packages/candlescope-plugin-pine-compat/tests/test_bar_calendar_grids.py`
+carries the former boundary scenarios; upstream pins the same grids in
+`python/tests/test_bar_calendar_grids.py` (pine-compat-runtime PR #32).
+
+`host-contracts-v6.patch` is v5 plus
 `HistoricalSession.extend(bars, execution_times=None)` for Pine FOLLOW
 (ADR-BACKTEST-015 O1, B-157a). A session advanced to its horizon accepts bars
 that follow its last bar, and executing them gives the same result as one

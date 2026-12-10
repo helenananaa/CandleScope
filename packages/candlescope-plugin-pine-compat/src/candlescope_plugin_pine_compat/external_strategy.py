@@ -6,6 +6,7 @@ from functools import lru_cache
 import pine_compat
 from candlescope_plugin_sdk.native_strategy import identity, serve, serve_evaluator
 
+from . import bar_grids
 from .event_requests import run_with_event_requests
 from .host_inputs import chart_metadata, native_request_bars, normalize_native_request, require_price_grid, require_quote_currency
 from .libraries import library_sources
@@ -56,9 +57,9 @@ def describe():
         "prefix_reply": REPLY_CONTRACT,
         "external_execution_times": getattr(pine_compat, "EXTERNAL_CLOCK_SCHEMA_VERSION", 0) == 1,
         "external_incremental": callable(getattr(pine_compat.Program, "external_session", None)),
-        # Session windows end the bars a trading session cuts short (ADR-DATA-002 §7.6).
-        **({"bar_boundaries": "host-bar-boundaries/1"}
-           if getattr(pine_compat, "BAR_BOUNDARY_SCHEMA", None) == "host-bar-boundaries/1" else {}),
+        # Session windows end the bars a trading session cuts short (ADR-DATA-002 §7.6);
+        # the runtime takes them as host bar calendars.
+        **({"bar_calendars": bar_grids.CONTRACT} if bar_grids.supported(pine_compat) else {}),
     }
 
 
@@ -78,9 +79,11 @@ def request_environment(request):
         },
     )
     if request.get("bar_boundaries"):
-        if getattr(pine_compat, "BAR_BOUNDARY_SCHEMA", None) != "host-bar-boundaries/1":
-            raise ValueError("EXTERNAL_UNSUPPORTED: host-bar-boundaries/1 is required")
-        supplied["$boundaries"] = request["bar_boundaries"]
+        if not bar_grids.supported(pine_compat):
+            raise ValueError("EXTERNAL_UNSUPPORTED: host bar calendars are required")
+        # Host matching feeds requested bars with its events under their own keys,
+        # so only the calendar is supplied here, never an aliased stream.
+        supplied["$barCalendars"] = bar_grids.calendars(request["bar_boundaries"])
     tick = request.get("host_settings", {}).get("price_tick")
     if tick is not None:
         grid = chart_metadata({"priceTickSize": tick})

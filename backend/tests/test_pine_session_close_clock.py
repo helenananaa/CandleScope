@@ -3,8 +3,8 @@
 On XNYS the last intraday bar of each day ends at the close: the 4h bar opening
 at 13:30 New York ends at 16:00, or at 13:00 on an early close. Pine's execution
 times and the host's BAR clocks follow the frozen close, not open + width. The
-runtime learns those closes from host-bar-boundaries/1 windows, so ``time_close``
-and requested data agree with the clock.
+runtime learns those closes from the frozen windows, which the plugin hands it as
+host bar calendars, so ``time_close`` and requested data agree with the clock.
 """
 from __future__ import annotations
 
@@ -79,8 +79,8 @@ def _range(runtime, interval: str, *, exchange: str = "alpaca", market_type: str
     return {**item, "snapshot_hash": snapshot["snapshot_hash"], "symbol": symbol, "timeframe": timeframe(interval)}
 
 
-# A runtime that takes host windows for bars a trading session cuts short.
-WINDOWS = {"bar_boundaries": "host-bar-boundaries/1"}
+# A runtime that takes frozen windows, as host bar calendars, for bars a trading session cuts short.
+WINDOWS = {"bar_calendars": "host-bar-calendars/1"}
 
 
 def _native_wire(runtime, chart: dict, *, identity=None, **extra) -> dict:
@@ -182,6 +182,24 @@ def test_session_windows_close_the_cut_bars_for_the_runtime(runtime) -> None:
     prefix = NativeReplay._prefix(None, wire, {"interval": "4h", "contexts": [{"interval": "1h"}, {"interval": "1h"}]}, 2)
     assert [len(context["bars"]) for context in prefix["contexts"]] == [7, 21]
     assert prefix["bar_boundaries"] == wire["bar_boundaries"]
+
+
+def test_every_series_of_a_windowed_symbol_gets_windows(runtime) -> None:
+    # A symbol with a calendar has no continuous-UTC fallback, so its 30m series, which no
+    # session cuts, gets windows too; they end where its grid does.
+    sessions = calendar_by_id(ALPACA_CALENDAR_ID)
+    chart, thirty = _range(runtime, "4h", calendar=sessions), _range(runtime, "30m", calendar=sessions)
+    for extra in ({}, HOST):
+        wire = _native_wire(runtime, chart, contexts=[thirty], identity=WINDOWS, **extra)
+        assert set(wire["bar_boundaries"]) == {"AAPL:240", "AAPL:30"}
+        ends = [end for _, end in wire["bar_boundaries"]["AAPL:30"]["windows"]]
+        assert ends == [opened + 1_800_000 for opened, _ in wire["bar_boundaries"]["AAPL:30"]["windows"]]
+        assert [_ny(wire["execution_times"][index]) for index in (1, 3, 5, 6)] == SESSION_CLOSES
+    # A clashing series of the symbol keeps every series of it on nominal closes.
+    utc = _range(runtime, "4h", hours=120)
+    wire = _native_wire(runtime, chart, contexts=[thirty, {**utc, "symbol": "AAPL", "timeframe": "240"}],
+                        identity=WINDOWS)
+    assert "bar_boundaries" not in wire
 
 
 def test_windowed_runs_keep_their_own_run_keys(runtime) -> None:
@@ -372,6 +390,28 @@ def test_the_pine_runtime_runs_a_session_cut_series_with_requested_data(runtime,
     result = terminal(runtime.native, record["run_id"], timeout=60)
     assert result["state"] == "COMPLETED", result.get("error")
     assert result["result"]["orders"], result["result"]
+
+
+@pytest.mark.skipif(not os.environ.get("NATIVE_TEST_PYTHON"), reason="requires the installed Pine runtime")
+@pytest.mark.parametrize("mode", ["NATIVE", "CANDLESCOPE"])
+def test_the_pine_runtime_reads_an_uncut_series_of_a_windowed_symbol(runtime, mode) -> None:
+    from tests.test_native_backtests import terminal
+    from tests.test_native_strategy_plugins import plugin
+
+    sessions = calendar_by_id(ALPACA_CALENDAR_ID)
+    chart, thirty = _range(runtime, "4h", calendar=sessions), _range(runtime, "30m", calendar=sessions)
+    runtime.native.resolver = plugin
+    source = ('//@version=6\nstrategy("thirty")\n'
+              'plot(request.security("AAPL", "30", time_close))\nplot(time_close)\n')
+    record = runtime.native.create(_runtime_payload(chart, source, [thirty], mode), f"thirty-{mode}")
+    result = terminal(runtime.native, record["run_id"], timeout=60)
+    assert result["state"] == "COMPLETED", result.get("error")
+    requested, closes = _plots(result)
+    # The registered symbol resolves its 30m series (no missing calendar timeframe), whose last
+    # bar in each chart bar ends with it, at the session close for a cut chart bar.
+    assert [closes[index] for index in (1, 3, 5, 6)] == [
+        "11-24 16:00:00.000", "11-25 16:00:00.000", "11-26 16:00:00.000", "11-28 13:00:00.000"]
+    assert requested == closes
 
 
 @pytest.mark.skipif(not os.environ.get("NATIVE_TEST_PYTHON"), reason="requires the installed Pine runtime")

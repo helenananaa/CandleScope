@@ -7,6 +7,7 @@ from .strategy_time import engine_bars, engine_magnifier, chart_records
 from .event_requests import run_with_event_requests
 from .host_inputs import require_price_grid, require_quote_currency
 from .libraries import library_sources
+from . import bar_grids
 from candlescope_plugin_sdk.native_strategy import identity, serve
 
 
@@ -19,8 +20,8 @@ def describe():
     result = identity("candlescope-plugin-pine-compat", "pine-compat-runtime",
                     adapter="pine-native/3")
     result["historical_session"] = "fixed-history/1"
-    if getattr(pine_compat, "BAR_BOUNDARY_SCHEMA", None) == "host-bar-boundaries/1":
-        result["bar_boundaries"] = "host-bar-boundaries/1"
+    if bar_grids.supported(pine_compat):
+        result["bar_calendars"] = bar_grids.CONTRACT
     from .native_follow import FOLLOW_CONTRACT, available
     if available():
         result["follow_session"] = FOLLOW_CONTRACT
@@ -29,10 +30,16 @@ def describe():
 
 def requested_bars(request):
     supplied = {f"{item['symbol']}:{item['timeframe']}": engine_bars(item["bars"]) for item in request.get("contexts", [])}
-    if request.get("bar_boundaries"):
-        if getattr(pine_compat, "BAR_BOUNDARY_SCHEMA", None) != "host-bar-boundaries/1":
-            raise ValueError("NATIVE_CAPABILITY_UNSUPPORTED: host-bar-boundaries/1 is required")
-        supplied["$boundaries"] = request["bar_boundaries"]
+    grids = request.get("bar_boundaries")
+    if grids:
+        # Frozen candle windows reach the runtime as host bar calendars; the
+        # user's explicit calendars keep the symbols they name.
+        if not bar_grids.supported(pine_compat):
+            raise ValueError("NATIVE_CAPABILITY_UNSUPPORTED: host bar calendars are required")
+        supplied["$barCalendars"] = bar_grids.calendars(grids, (request.get("host_inputs") or {}).get("barCalendars"))
+        context = request.get("context") or {}
+        bar_grids.alias_streams(supplied, grids, f"{context.get('symbol')}:{context.get('timeframe')}",
+                                engine_bars(request["bars"]) if request.get("bars") else None)
     return supplied
 
 

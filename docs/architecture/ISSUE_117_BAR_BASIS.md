@@ -106,13 +106,17 @@ will intentionally isolate its unversioned rows again if reopened.
 ## Pine dependency and acceptance
 
 Fixed minute anchors work with the qualified existing Pine engine. Calendar
-execution requires the host-neutral **host-bar-boundaries/1** extension. The
+execution hands the frozen windows to Pine as upstream host bar calendars
+(`$barCalendars` schema 1, `host-bar-calendars/1` in the adapter identity;
+see `packages/candlescope-plugin-pine-compat/engine-patches/README.md`). The
 host freezes actual windows per chart/request context; Pine uses them for
 `time`, `time_close`, `timeframe.change`, security alignment, batch and replay.
-Aliases share a schedule. Missing cross-timeframe windows and unsupported
-custom sessions fail explicitly instead of substituting UTC.
+`D`/`1D`, `W`/`1W` and `M`/`1M` share a schedule, and the adapter supplies a
+windowed stream under both spellings. Missing cross-timeframe windows fail
+explicitly (`missing bar calendar timeframe/coverage`) instead of substituting UTC.
 
-The candidate is built from official v0.3.2 source plus
+Historically, the downstream **host-bar-boundaries/1** extension carried the
+windows. That candidate was built from official v0.3.2 source plus
 `packages/candlescope-plugin-pine-compat/engine-patches/host-bar-boundaries-v1.patch`.
 It is unpublished, distinct from the official binary. Official release locks
 remain unchanged; older installed engines reject calendar execution clearly.
