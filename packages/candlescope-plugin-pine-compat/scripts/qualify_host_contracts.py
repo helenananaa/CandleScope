@@ -19,8 +19,16 @@ def main():
     subprocess.run([sys.executable, str(repo / "frontend/scripts/prepare-desktop-plugins.py"),
                     "--output", str(output), "--cache", str(args.cache.resolve()),
                     "--uv", args.uv, "--qualification"], check=True)
+    # The engine and package tests import the Pine wheels from this interpreter. The Python
+    # indicator runs only from its unified archive, whose sidecar uses this interpreter too:
+    # keep its wheel out, so an archive that lacks the module cannot pass on an installed copy.
+    wheels = [wheel for wheel in output.glob("*.whl")
+              if not wheel.name.startswith("candlescope_plugin_python_indicator-")]
     subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "--force-reinstall",
-                    *map(str, output.glob("*.whl"))], check=True)
+                    *map(str, wheels)], check=True)
+    subprocess.run([sys.executable, "-c", "import importlib.util as u; "
+                    "assert u.find_spec('candlescope_plugin_python_indicator') is None, "
+                    "'uninstall candlescope-plugin-python-indicator before qualifying its archive'"], check=True)
     subprocess.run([sys.executable, "-c", "import pine_compat as p; from candlescope_plugin_pine_compat.bar_grids import supported; assert supported(p), 'host bar calendars'; assert p.EVENT_REQUEST_SERIES_CONTRACT == 'renko-event-rows/1'; assert p.ORDERED_CHART_INPUT_CONTRACT == 'ordered-chart-input/1'"], check=True)
     env = {**os.environ, "NATIVE_CALENDAR_TEST": "1", "NATIVE_TEST_PYTHON": sys.executable,
            "NATIVE_TEST_PINE_PYTHON": sys.executable, "PINE_EVENT_TEST_PYTHON": sys.executable,
