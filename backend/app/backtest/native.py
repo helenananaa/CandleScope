@@ -75,18 +75,20 @@ def frozen_boundaries(interval, bars):
 
 
 SESSION_WINDOWS = "candlescope.session-closes/1"
+# The plugin hands frozen windows (``bar_boundaries``) to the runtime as host bar calendars.
+BAR_CALENDARS = "host-bar-calendars/1"
 # String literals (kept: they may hold ``//``) and line comments (dropped). Every match succeeds, an
 # unclosed string ending at its line, so each character is read once even in malformed source.
 _LITERALS_AND_COMMENTS = re.compile(r'"(?:[^"\\\n]|\\.)*"?|\'(?:[^\'\\\n]|\\.)*\'?|//[^\n]*')
 _CALL = r"\s*(?:\)\s*)*\("  # the argument list, also after a grouped callee: (time_close)("D")
 _MEMBER = r"\s*(?:\)\s*)*\.\s*"  # also after a grouped namespace: (timeframe).change
-# Uses the Pine runtime cannot run on host windows:
-# - calls that read bar times of other timeframes or sessions: on a series with windows the runtime
-#   needs windows for each such timeframe and refuses session arguments (E_BAR_BOUNDARIES_MISSING,
-#   E_BAR_BOUNDARIES_SESSION_UNSUPPORTED);
+# Uses that keep a run on nominal closes rather than session windows:
+# - calls that read bar times of other timeframes or sessions: a symbol with a calendar needs
+#   intervals for each such timeframe (``missing bar calendar timeframe``), and session arguments
+#   were never qualified on session windows (host-bar-boundaries/1 refused them);
 # - synthetic tickers (Renko bricks, ...): their series have no windows, so they would close at
 #   open + width while their source closes with the session;
-# - ``calc_bars_count``: a request of the chart's own series ignores it once the chart has windows.
+# - ``calc_bars_count``: host-bar-boundaries/1 ignored it on a request of the chart's own series.
 _NOMINAL_USES = re.compile(
     rf"(?<![\w.])(?:time|time_close){_CALL}|(?<![\w.])timeframe{_MEMBER}change{_CALL}"
     rf"|(?<![\w.])ticker{_MEMBER}(?:renko|heikinashi|kagi|linebreak|pointfigure){_CALL}"
@@ -105,12 +107,18 @@ def keeps_nominal_closes(payload):
 
 
 def session_windows(closes):
-    """host-bar-boundaries/1 windows that end each bar at its frozen close, a session's for a cut bar.
+    """Frozen windows that end each bar at its frozen close, a session's for a cut bar.
 
     ``closes`` maps each bar's open to its last millisecond; a window's end is exclusive.
     """
     windows = [[opened, closed + 1] for opened, closed in sorted(closes.items())]
     return {"id": f"{SESSION_WINDOWS}:{digest(windows)[7:39]}", "windows": windows}
+
+
+def _ordered(closes):
+    """Whether bars, given as open -> last millisecond, end before the next one opens."""
+    rows = sorted(closes.items())
+    return all(opened > closed for (_, closed), (opened, _) in zip(rows, rows[1:]))
 
 
 def resolve_plugin(language):
@@ -368,8 +376,8 @@ class NativeBacktests:
             validate_context_grids(payload)
             needs_boundaries = any(parse_interval_spec(item["interval"]).timezone for item in [payload, *payload.get("contexts", [])])
             # Host matching takes windows only for bars a trading session cuts short.
-            if needs_boundaries and (external or identity.get("bar_boundaries") != "host-bar-boundaries/1"):
-                raise BacktestError("NATIVE_CAPABILITY_UNSUPPORTED", "Calendar bars require a Pine runtime with host-bar-boundaries/1 support")
+            if needs_boundaries and (external or identity.get("bar_calendars") != BAR_CALENDARS):
+                raise BacktestError("NATIVE_CAPABILITY_UNSUPPORTED", "Calendar bars require a Pine runtime with host bar calendars")
             bars, quality, closes = self._freeze_with_quality(payload)
             manifest = self.runtime.local_data.get_manifest(payload["dataset_id"])
             if pine_ticker_symbol(payload["context"]["symbol"]) != manifest["symbol"] or payload["context"]["timeframe"] != timeframe(payload["interval"]):
@@ -445,20 +453,26 @@ class NativeBacktests:
             # The runtime evaluates a script, and each requested expression, on its series' windows,
             # which the calls ``keeps_nominal_closes`` finds cannot use. A chart signal runs on a
             # synthetic chart whose symbol no window names, and explicit bar calendars are the user's.
-            if (identity.get("bar_boundaries") == "host-bar-boundaries/1" and not payload.get("signal_chart")
+            if (identity.get("bar_calendars") == BAR_CALENDARS and not payload.get("signal_chart")
                     and not (payload.get("host_inputs") or {}).get("barCalendars")
                     and not keeps_nominal_closes(payload)):
-                # Not ``key``: that is the run's idempotency key.
-                for series_key, series in frozen_closes.items():
-                    rows = sorted(series["closes"].items())
-                    if (series["cut"] and not series["clash"]
-                            and all(opened > closed for (_, closed), (opened, _) in zip(rows, rows[1:]))):
-                        session[series_key] = series["closes"]
-                if external and set(session) - {chart_key}:
-                    # The runtime files host-fed requested bars under the plain timeframe but reads a
-                    # series bound to windows under its windowed one, so it would never find them.
-                    # Such a run keeps nominal closes and, with them, the grid clock. A request of the
-                    # chart's own series is read from the chart, so it keeps the windows.
+                # A symbol with a calendar has no continuous-UTC fallback, so every frozen series of a
+                # symbol with a cut series gets windows (a whole bar's window ends at its grid close
+                # anyway), or none does when one of them clashes or overlaps itself.
+                by_symbol = {}
+                for series_key in frozen_closes:  # Not ``key``: that is the run's idempotency key.
+                    by_symbol.setdefault(series_key.rpartition(":")[0], []).append(series_key)
+                for series_keys in by_symbol.values():
+                    if any(frozen_closes[item]["cut"] for item in series_keys) and all(
+                            not frozen_closes[item]["clash"] and _ordered(frozen_closes[item]["closes"])
+                            for item in series_keys):
+                        session.update({item: frozen_closes[item]["closes"] for item in series_keys})
+                if external and {item for item in session if frozen_closes[item]["cut"]} - {chart_key}:
+                    # Host matching kept requested cut series on nominal closes under
+                    # host-bar-boundaries/1, which could not find host-fed bars of a windowed
+                    # series. Calendars can; until that is qualified, such a run keeps nominal
+                    # closes and the grid clock as before. A request of the chart's own series is
+                    # read from the chart, so it keeps the windows.
                     session = {}
             nominal_chart = frozen_closes[chart_key]["cut"] and chart_key not in session
             wire = {"protocol": PROTOCOL, "identity": identity, "source": payload["source"],

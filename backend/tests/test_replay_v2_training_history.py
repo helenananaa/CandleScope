@@ -95,7 +95,7 @@ async def test_pinned_calendar_month_history_uses_calendar_bucket_ordinals() -> 
     ) == context.mapper.public_bucket_open(0)
 
 
-async def _service(path: Path) -> tuple[ReplayService, object]:
+async def _service(path: Path, *, random_seed: int = 1) -> tuple[ReplayService, object]:
     repository = replay_repository()
     service = ReplayService(
         settings=replay_settings(path),
@@ -105,6 +105,8 @@ async def _service(path: Path) -> tuple[ReplayService, object]:
         session_id_factory=SessionIdFactory("adapter"),
         training_run_id_factory=SessionIdFactory("run"),
         native_intervals=lambda _identity: ("1m",),
+        # The server, not the request, seeds a random start; pin it so the start is known.
+        training_random_seed_factory=lambda: random_seed,
     )
     await service.start()
     return service, repository
@@ -457,8 +459,15 @@ async def test_blind_history_uses_only_the_public_synthetic_timeline(
         await service.shutdown(step_timeout=1.0)
 
 
-async def test_blind_all_available_history_is_capped_until_reveal(tmp_path: Path) -> None:
-    service, _repository = await _service(tmp_path / "blind-all-history.db")
+# Seed 1 starts with 12 earlier bars; seed 27 starts at the earliest eligible bar, where
+# all available history is the 2-bar warmup cap itself.
+@pytest.mark.parametrize(("random_seed", "earlier_bars"), [(1, 12), (27, 2)])
+async def test_blind_all_available_history_is_capped_until_reveal(
+    tmp_path: Path, random_seed: int, earlier_bars: int,
+) -> None:
+    service, _repository = await _service(
+        tmp_path / "blind-all-history.db", random_seed=random_seed,
+    )
     try:
         ordinary = await service.catalog(warmup_bars=2, horizon_ms=5 * INTERVAL_MS,
                                          quality_mode="exact", blind_mode=False)
@@ -506,7 +515,7 @@ async def test_blind_all_available_history_is_capped_until_reveal(tmp_path: Path
             ))
         revealed = await page(boundary + 1, limit=24)
         assert revealed["history_policy"]["visible_history_lookback"]["mode"] == "ALL_AVAILABLE"
-        assert len(revealed["bars"]) > 2
+        assert len(revealed["bars"]) == earlier_bars
         assert revealed["history_boundary_ms"] == revealed["bars"][0]["open_time_ms"]
         assert revealed["history_epoch"] != first["history_epoch"]
         assert not revealed["has_more"]

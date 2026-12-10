@@ -12,7 +12,7 @@ from tests.test_native_backtests import terminal
 from tests.test_native_replay import settle
 from tests.test_native_strategy_plugins import plugin
 
-pytestmark = pytest.mark.skipif(not os.environ.get("NATIVE_CALENDAR_TEST"), reason="requires host-bar-boundaries/1 candidate")
+pytestmark = pytest.mark.skipif(not os.environ.get("NATIVE_CALENDAR_TEST"), reason="requires the qualified Pine runtime with host bar calendars")
 
 
 def test_real_pine_calendar_closes_requests_replay_and_restart(tmp_path):
@@ -40,6 +40,8 @@ plot(time_close)
 plot(request.security(syminfo.tickerid, timeframe.period, time_close))
 plot(request.security(syminfo.tickerid, "2D", time_close))
 plot(time_close("", 1))
+plot(request.security(syminfo.tickerid, "D", time_close))
+plot(time_tradingday)
 '''
         request = {**reference("1d~c1~America/New_York"), "language": "pine", "source": source,
                    "context": {"symbol": "BINANCE:BTCUSDT", "timeframe": "1D"},
@@ -53,8 +55,12 @@ plot(time_close("", 1))
         assert plots[1]["values"] == edges[1:]
         assert plots[2]["values"] == [None, edges[2], edges[2], edges[4], edges[4], edges[6], edges[6], edges[8]]
         assert plots[3]["values"] == edges[:-1]
+        # "D" names the chart's windowed series too, and the trading day stays the UTC date of each open.
+        assert plots[4]["values"] == edges[1:]
+        assert plots[5]["values"] == [edge // 86_400_000 * 86_400_000 for edge in edges[:-1]]
         wire = json.loads(runtime.native.db.execute("SELECT wire FROM native_inputs WHERE id=?", (run["run_id"],)).fetchone()[0])
         assert wire["bar_boundaries"]["BINANCE:BTCUSDT:1D"]["definition"]["tzdb_version"] == "2026c"
+        assert wire["identity"]["bar_calendars"] == "host-bar-calendars/1"
         replay = runtime.native.replay
         record = replay.create(run["run_id"])
         replay.command(record["replay_id"], record["revision"], "seek", 3)

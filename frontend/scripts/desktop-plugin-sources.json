@@ -11,8 +11,8 @@
         "sha256": "sha256:d7da1e620453bd978ea7afd76642717462d0bacf1000bc248f1acaa238a8b695"
       },
       "bridge": "candlescope-plugin-pine-compat",
-      "patch": "packages/candlescope-plugin-pine-compat/engine-patches/host-contracts-v6.patch",
-      "patchSha256": "sha256:a5826d4f8dcb90987108adf25293795081aba969f929109b269910f5993a9633"
+      "patch": "packages/candlescope-plugin-pine-compat/engine-patches/host-contracts-v7.patch",
+      "patchSha256": "sha256:44c828e84106444e3256cf9a8cff9324a6dd4dd85bd3778e3746ecc28eb9384b"
     }
   },
   "numpy": {
