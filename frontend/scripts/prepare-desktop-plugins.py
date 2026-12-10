@@ -119,6 +119,9 @@ def main():
     args.cache.mkdir(parents=True, exist_ok=True)
     downloads = args.cache / "downloads"
     downloads.mkdir(exist_ok=True)
+    if (args.output / "manifest.json").exists():
+        # Written only by the retired schema-1 qualification; never mix it with unified output.
+        raise ValueError(f"{args.output} holds a retired qualification manifest.json; use a fresh --output")
     args.output.mkdir(parents=True, exist_ok=True)
     sources_out = args.output / "sources"
     sources_out.mkdir(exist_ok=True)
