@@ -6,6 +6,22 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
+
+# Tests that start the exported unified archives; the receipt needs each of them to pass.
+ARCHIVE_SMOKE_TESTS = (
+    ("test_unified_script_runtime", "test_python_indicator_runs_from_bundled_activation"),
+    ("test_strategy_run_oracles_pine", "test_host_pine_engine_oracle"),
+)
+
+
+def archive_smoke_failures(junit: Path) -> list[str]:
+    passed = {
+        (case.get("classname", "").rpartition(".")[2], case.get("name", "").partition("[")[0])
+        for case in ET.parse(junit).getroot().iter("testcase")
+        if not any(child.tag in {"failure", "error", "skipped"} for child in case)
+    }
+    return [f"{module}::{name}" for module, name in ARCHIVE_SMOKE_TESTS if (module, name) not in passed]
 
 
 def main():
@@ -93,7 +109,12 @@ def main():
                "-p", "anyio.pytest_plugin", "-p", "pytest_timeout", "--timeout=120",
                f"--junitxml={output / 'host-contracts.xml'}", f"--basetemp={output / 'pytest-tmp'}", *map(str, cases)]
     env["PYTHONPATH"] = str(repo / "backend")
+    # An inherited -k or -m must not narrow the gate.
+    env.pop("PYTEST_ADDOPTS", None)
     subprocess.run(command, cwd=repo / "backend", env=env, check=True)
+    missing = archive_smoke_failures(output / "host-contracts.xml")
+    if missing:
+        raise SystemExit(f"unified archive smoke tests did not pass: {', '.join(missing)}")
     (output / "qualification-receipt.json").write_text(json.dumps({
         "schema": "candlescope.host-contracts-qualification/1", "qualified": True,
         "head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),
