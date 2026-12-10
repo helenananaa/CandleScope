@@ -5,7 +5,9 @@
 桥接到公开的 `candlescope.script-runtime/1` SDK。包内只有适配代码，不包含 Pine
 引擎源码快照，也不导入 CandleScope 后端私有模块。
 
-适配器 `0.4.0` 是使用官方 `pine-compat-runtime==0.3.3` wheel 的源码候选；
+适配器 `0.4.0` 是使用官方 `pine-compat-runtime==0.4.0` wheel 的源码候选（发布标签 `v0.4.0`，
+发布提交 `b9666e36609410526d2f499729a8ebf9258e3aed`）。桌面包和宿主契约门禁直接安装按发布清单
+校验过的官方 wheel，不再对引擎打补丁，也不本地编译引擎；
 `release/release-lock.json` 锁定引擎、SDK 和 bridge 的内容哈希，旧发布锁
 保存在 `release-lock.0.2.0.json`、`release-lock.0.3.0.json`、`release-lock.0.3.1.json` 和 `release-lock.0.3.2*.json`。
 当前锁文件对应未发布的 0.4.0 候选包；Linux/macOS 的离线安装验收由 PR CI 执行。

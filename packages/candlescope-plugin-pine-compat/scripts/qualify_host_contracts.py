@@ -1,4 +1,4 @@
-"""Qualify the exact combined calendar/Renko wheel and packaged offline runtime."""
+"""Qualify the pinned release engine wheel with the bridge and packaged offline runtime."""
 from __future__ import annotations
 import argparse
 import json
@@ -17,12 +17,14 @@ def main():
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[3]
     output = args.output.resolve()
+    recipe = json.loads((repo / "frontend/scripts/desktop-plugin-sources.json").read_text(encoding="utf-8"))
+    engine_version = recipe["engines"]["pine-compat-runtime"]["version"]
     subprocess.run([sys.executable, str(repo / "frontend/scripts/prepare-desktop-plugins.py"),
                     "--output", str(output), "--cache", str(args.cache.resolve()),
                     "--uv", args.uv, "--qualification"], check=True)
     subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "--force-reinstall",
                     *map(str, output.glob("*.whl"))], check=True)
-    subprocess.run([sys.executable, "-c", "import pine_compat as p; from candlescope_plugin_pine_compat.bar_grids import supported; assert supported(p), 'host bar calendars'; assert p.EVENT_REQUEST_SERIES_CONTRACT == 'renko-event-rows/1'; assert p.ORDERED_CHART_INPUT_CONTRACT == 'ordered-chart-input/1'"], check=True)
+    subprocess.run([sys.executable, "-c", "import sys, importlib.metadata as m, pine_compat as p; from candlescope_plugin_pine_compat.bar_grids import supported; assert m.version('pine-compat-runtime') == sys.argv[1], m.version('pine-compat-runtime'); assert supported(p), 'host bar calendars'; assert p.EVENT_REQUEST_SERIES_CONTRACT == 'renko-event-rows/1'; assert p.ORDERED_CHART_INPUT_CONTRACT == 'ordered-chart-input/1'", engine_version], check=True)
     python_wheels = output / "python-indicator-wheels"
     python_wheels.mkdir(exist_ok=True)
     for name in ("candlescope_plugin_python_indicator", "candlescope_plugin_sdk"):
@@ -49,14 +51,18 @@ def main():
     cases = [output / "engine-source/python/tests" / name for name in (
         "test_renko_event_requests.py", "test_realtime_session.py",
         "test_bar_calendars.py", "test_external_ordered_chart_contract.py",
-        "test_external_ordered_chart_events.py",
+        "test_external_ordered_chart_events.py", "test_ordered_chart_input.py",
+        # Frozen candle grids as host bar calendars, pinned upstream.
+        "test_bar_calendar_grids.py",
         # ADR-BACKTEST-015 O1 (B-157a): an extended fixed history equals the complete dataset.
         "test_historical_extension.py")]
     cases += [repo / "packages/candlescope-plugin-pine-compat/tests" / name for name in (
         "test_runtime.py", "test_native_sessions.py", "test_event_strategy.py", "test_chart_indicator_input.py",
         "test_host_completion.py", "test_host_boundary_inputs.py", "test_prefix_reply.py",
         # Frozen candle windows as host bar calendars (the former host-bar-boundaries/1 scenarios).
-        "test_bar_calendar_grids.py",
+        # Its basename differs from the engine's own test_bar_calendar_grids.py, which this run
+        # also collects: pytest imports both test directories as top-level modules.
+        "test_plugin_bar_calendar_grids.py",
         "test_ordered_chart_strategy.py", "test_chart_event_stream.py", "test_native_follow.py")]
     cases += [repo / "backend/tests" / name for name in (
         "test_native_calendar_basis.py", "test_native_fixed_anchor.py",
@@ -98,6 +104,10 @@ def main():
     for case in cases:
         if not case.is_file():
             raise FileNotFoundError(case)
+    # The test directories have no packages, so pytest imports every case under its basename.
+    names = [case.name for case in cases]
+    if clashes := sorted({name for name in names if names.count(name) > 1}):
+        raise ValueError(f"test modules in one run need unique basenames: {clashes}")
     command = [sys.executable, "-m", "pytest", "-q", "-o", "pythonpath=", "-p", "pytest_asyncio.plugin",
                "-p", "anyio.pytest_plugin", "-p", "pytest_timeout", "--timeout=120",
                f"--junitxml={output / 'host-contracts.xml'}", f"--basetemp={output / 'pytest-tmp'}", *map(str, cases)]
@@ -106,7 +116,7 @@ def main():
     (output / "qualification-receipt.json").write_text(json.dumps({
         "schema": "candlescope.host-contracts-qualification/1", "qualified": True,
         "head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),
-        "python": sys.version, "contracts": ["host-bar-calendars/1", "renko-event-rows/1", "ordered-chart-input/1"],
+        "python": sys.version, "engine": engine_version, "contracts": ["host-bar-calendars/1", "renko-event-rows/1", "ordered-chart-input/1"],
         "checks": [str(p.relative_to(repo)) if p.is_relative_to(repo) else p.name for p in cases],
         "bundle_manifest": json.loads((output / "manifest.json").read_text()),
         "unified_pine": json.loads((output / "unified-pine.json").read_text(encoding="utf-8")),

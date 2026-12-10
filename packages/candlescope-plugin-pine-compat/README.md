@@ -6,12 +6,13 @@ the public `candlescope.script-runtime/1` SDK. It contains adapter code only: no
 Pine engine source snapshot and no imports from CandleScope private backend
 packages.
 
-Bridge `0.4.0` is a source candidate targeting the official `pine-compat-runtime==0.3.3` wheels.
+Bridge `0.4.0` is a source candidate targeting the official `pine-compat-runtime==0.4.0` wheels.
 Installation checks run for Windows, Linux and both macOS architectures in the PR CI matrix.
-Its producer manifest records tag `v0.3.3`, release commit
-`c0ecc3bde5eece9c4f2a63c6785aec9c5e571acc`, and producer commit
-`28f54b97a37422eef5357832bd73fb189b988d85`. This local qualification does not publish
-a CandleScope release or establish TradingView equivalence.
+Its release manifest records tag `v0.4.0` and release commit
+`b9666e36609410526d2f499729a8ebf9258e3aed`. Desktop packages and the host-contract gates
+install those exact wheels, verified against the release manifest and `SHA256SUMS`;
+no engine patch is applied and no engine is compiled. This local qualification does not
+publish a CandleScope release or establish TradingView equivalence.
 `release/release-lock.json` pins the engine, SDK and bridge wheel hashes.
 Previous locks are archived as `release-lock.0.2.0.json`, `release-lock.0.3.0.json`
 `release-lock.0.3.1.json` and `release-lock.0.3.2.json`. Previous Linux and macOS locks are archived under `release-lock.0.3.2.*.json`.

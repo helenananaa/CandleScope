@@ -1,4 +1,9 @@
-"""Freeze a release from four successful native CI artifacts, without rebuilding."""
+"""Freeze a release from four successful native CI artifacts, without rebuilding.
+
+The bridge and SDK wheels and the bundles become CandleScope release assets. The
+Pine engine is the official pine-compat-runtime release: locks point at its own
+wheel and manifest, which the qualification artifacts must match exactly.
+"""
 from __future__ import annotations
 
 import argparse
@@ -6,6 +11,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import tomllib
 import xml.etree.ElementTree as ET
 
 
@@ -36,8 +42,10 @@ def main() -> None:
     release = repo / "packages/candlescope-plugin-pine-compat/release"
     recipe = json.loads((repo / "frontend/scripts/desktop-plugin-sources.json").read_text())
     provenance = recipe["engines"]["pine-compat-runtime"]
-    assert digest(repo / provenance["patch"]) == provenance["patchSha256"]
-    tag = "candlescope-plugin-pine-compat-v0.3.3"
+    assert "patch" not in provenance and "patchSha256" not in provenance, "engine must be the official release"
+    version = tomllib.loads((repo / "packages/candlescope-plugin-pine-compat/pyproject.toml").read_text(
+        encoding="utf-8"))["project"]["version"]
+    tag = f"candlescope-plugin-pine-compat-v{version}"
     base = f"https://github.com/helenananaa/CandleScope/releases/download/{tag}"
     assets: dict[str, Path] = {}
     locks = {}
@@ -53,22 +61,33 @@ def main() -> None:
         tests = sum(int(s.attrib["tests"]) for s in suites)
         assert tests > 0
         lock = json.loads((root / "candlescope-plugin-pine-compat.lock.json").read_text())
-        assert lock["plugin"]["version"] == "0.3.3" and lock["engineProvenance"] == provenance
+        assert lock["plugin"]["version"] == version and lock["engineProvenance"] == provenance
+        assert receipt.get("engine") == provenance["version"], platform
         manifest = json.loads((root / "manifest.json").read_text())
         assert manifest == receipt["bundle_manifest"]
         entry, = manifest["plugins"]
-        for record in [*lock["wheels"].values(), entry]:
+        engine = lock["wheels"]["pine-compat-runtime"]
+        pinned = provenance["wheels"][f"{entry['platform']['system']}-{entry['platform']['machine']}"]
+        assert (engine["version"], engine["artifactFilename"], engine["sha256"], engine["size"]) == (
+            provenance["version"], pinned["filename"], pinned["sha256"], pinned["size"]), platform
+        engine_path = root / engine["artifactFilename"]
+        assert digest(engine_path) == engine["sha256"] and engine_path.stat().st_size == engine["size"], engine_path
+        hosted = {package: record for package, record in lock["wheels"].items() if package != "pine-compat-runtime"}
+        for record in [*hosted.values(), entry]:
             filename = record.get("artifactFilename", record.get("filename"))
             path = root / filename
             assert digest(path) == record["sha256"] and path.stat().st_size == record["size"], path
             if filename in assets:
                 assert digest(assets[filename]) == digest(path), f"Cross-platform wheel mismatch: {filename}"
             assets[filename] = path
-        lock["releaseStatus"] = "pinned-downstream-engine"
+        lock["releaseStatus"] = "pinned-official-engine"
         lock["qualification"] = {"head": args.head, "runUrl": args.run_url, "tests": tests, "platform": platform}
-        for record in lock["wheels"].values():
+        for record in hosted.values():
             record.update(source="github-release", releaseTag=tag,
                           releaseUrl=f"{base}/{record['artifactFilename']}")
+        engine.update(source="github-release", releaseTag="v" + provenance["version"], releaseUrl=pinned["url"],
+                      releaseCommit=provenance["commit"], manifestUrl=provenance["manifest"]["url"],
+                      manifestSha256=provenance["manifest"]["sha256"])
         entry["url"] = f"{base}/{entry['filename']}"
         lock["bundle"] = entry
         locks[lock_name] = lock
@@ -78,19 +97,7 @@ def main() -> None:
     args.output.mkdir(parents=True, exist_ok=False)
     for name, path in assets.items():
         shutil.copy2(path, args.output / name)
-    engine_manifest = {
-        "schemaVersion": 1, "version": provenance["version"], "commit": provenance["commit"],
-        "downstreamSource": {"head": args.head, "patch": provenance["patch"], "patchSha256": provenance["patchSha256"]},
-        "qualification": qualifications,
-        "assets": [{"filename": name, "sha256": digest(path).removeprefix("sha256:"), "size": path.stat().st_size}
-                   for name, path in sorted(assets.items()) if name.startswith("pine_compat_runtime-")],
-    }
-    manifest_path = args.output / "engine-manifest.json"
-    write(manifest_path, engine_manifest)
     for name, lock in locks.items():
-        lock["wheels"]["pine-compat-runtime"].update(
-            releaseCommit=provenance["commit"], manifestUrl=f"{base}/engine-manifest.json",
-            manifestSha256=digest(manifest_path), patchSha256=provenance["patchSha256"])
         current = release / name
         previous = json.loads(current.read_text())
         if previous["plugin"]["version"] != lock["plugin"]["version"]:
@@ -105,7 +112,6 @@ def main() -> None:
     write(repo / "backend/app/official-plugin-releases.json", catalog)
     write(args.output / "manifest.json", catalog)
     write(args.output / "qualification.json", qualifications)
-    shutil.copy2(repo / provenance["patch"], args.output / "host-contracts-v1.patch")
     shutil.copy2(repo / "frontend/scripts/desktop-plugin-sources.json", args.output / "desktop-plugin-sources.json")
     for platform in PLATFORMS:
         root = args.artifacts / f"pine-host-contracts-{platform}"

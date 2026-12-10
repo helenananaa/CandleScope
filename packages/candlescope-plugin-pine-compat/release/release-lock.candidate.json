@@ -26,17 +26,16 @@
       "size": 464124
     },
     "pine-compat-runtime": {
-      "version": "0.3.3",
+      "version": "0.4.0",
       "source": "github-release",
-      "artifactFilename": "pine_compat_runtime-0.3.3-cp310-abi3-win_amd64.whl",
-      "sha256": "sha256:d465365c6ea6e2cd7a25e61ef68d5abcf26440f01881435a214f440e83b7903d",
-      "size": 4577738,
-      "releaseTag": "v0.3.3",
-      "releaseUrl": "https://github.com/helenananaa/pine-compat-runtime/releases/download/v0.3.3/pine_compat_runtime-0.3.3-cp310-abi3-win_amd64.whl",
-      "releaseCommit": "c0ecc3bde5eece9c4f2a63c6785aec9c5e571acc",
-      "producerCommit": "28f54b97a37422eef5357832bd73fb189b988d85",
-      "manifestUrl": "https://github.com/helenananaa/pine-compat-runtime/releases/download/v0.3.3/manifest.json",
-      "manifestSha256": "sha256:46302c44c14c9fe2c1b1e291d49fa89f61fada87952d5928f5f4b7f36b671edf"
+      "artifactFilename": "pine_compat_runtime-0.4.0-cp310-abi3-win_amd64.whl",
+      "sha256": "sha256:0e4e7b94c8c8acd0516101dd963f7141ed33d608b6e4d89bf192bbb85067cad6",
+      "size": 4613918,
+      "releaseTag": "v0.4.0",
+      "releaseUrl": "https://github.com/helenananaa/pine-compat-runtime/releases/download/v0.4.0/pine_compat_runtime-0.4.0-cp310-abi3-win_amd64.whl",
+      "releaseCommit": "b9666e36609410526d2f499729a8ebf9258e3aed",
+      "manifestUrl": "https://github.com/helenananaa/pine-compat-runtime/releases/download/v0.4.0/manifest.json",
+      "manifestSha256": "sha256:acb97febaf9aeb49827657954046f0ef8ec3a056d228df65e0e09224d702aa63"
     }
   },
   "probe": {
@@ -69,7 +68,7 @@
     ],
     "params": {},
     "options": {},
-    "analysisSha256": "sha256:50cb14c7713a4f942f5dd906310ee7aaa785c3090cd2d3886f3c82a6e0ee5b62",
-    "executionSha256": "sha256:b18b584f5bff54a253b0028a03cf267f83eac1fec364d252a2e453f99e35de57"
+    "analysisSha256": "sha256:9927d92351a6a206adce38e6ede4514718bb85fd0a2f9387de8f7cadce784b98",
+    "executionSha256": "sha256:175edaedbfb65270275c21e3fa9cdfb5e81cc216e9753892ab629d80f2130751"
   }
 }

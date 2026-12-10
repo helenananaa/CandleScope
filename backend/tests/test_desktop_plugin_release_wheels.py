@@ -71,3 +71,24 @@ def test_corrupt_cached_inputs_unsupported_targets_and_unapplied_patches_reject(
     with pytest.raises(ValueError):
         builder.release_engine_wheel(engine, target, cache, sources)
     assert list(sources.iterdir()) == []
+
+
+def test_the_desktop_recipe_pins_the_official_engine_release_for_every_platform():
+    # No downstream engine patch: every packaged platform installs the official
+    # release wheel the bridge depends on, verified against its release manifest.
+    import tomllib
+
+    repo = SCRIPT.parents[2]
+    recipe = json.loads((repo / "frontend/scripts/desktop-plugin-sources.json").read_text())
+    engine = recipe["engines"]["pine-compat-runtime"]
+    bridge = tomllib.loads((repo / "packages" / engine["bridge"] / "pyproject.toml").read_text())["project"]
+    assert "patch" not in engine and "patchSha256" not in engine
+    assert f"pine-compat-runtime=={engine['version']}" in bridge["dependencies"]
+    assert set(engine["wheels"]) == set(recipe["platforms"])
+    release = f"https://github.com/helenananaa/pine-compat-runtime/releases/download/v{engine['version']}/"
+    assert engine["manifest"]["url"] == release + "manifest.json"
+    for wheel in engine["wheels"].values():
+        assert wheel["url"] == release + wheel["filename"]
+        assert wheel["filename"].startswith(f"pine_compat_runtime-{engine['version']}-")
+    assert engine["archive"]["url"].endswith("/" + engine["commit"])
+    assert not (repo / "packages" / engine["bridge"] / "engine-patches").exists()
