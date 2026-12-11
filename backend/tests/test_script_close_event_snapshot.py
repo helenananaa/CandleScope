@@ -85,7 +85,7 @@ async def _check_close_event(amended):
     runtime_id = host.runtime.describe().id
     service = IndicatorRuntimeService(IndicatorRuntimeRoutes((
         IndicatorRuntimeRoute(language='python', mode='sidecar', runtime_id=runtime_id),
-    )), host=host, legacy_languages=frozenset())
+    )), host=host)
     tasks, metas, handles, sent = {}, {}, {}, []
     queue = asyncio.Queue()
 

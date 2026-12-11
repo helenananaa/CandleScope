@@ -18,7 +18,6 @@ from app.indicator.runtime_routes import IndicatorRuntimeRoutes
 from app.indicator.runtime_service import (
     IndicatorRuntimeRequest,
     IndicatorRuntimeService,
-    removed_in_process_runtime,
 )
 from app.plugin_lifecycle.pine import (
     PINE_ID,
@@ -255,7 +254,6 @@ async def test_bundled_pine_chart_strategy_and_restart(tmp_path):
             indicators = IndicatorRuntimeService(
                 IndicatorRuntimeRoutes.first_party_sidecar_default(),
                 host=replacement_host,
-                legacy_languages=frozenset(),
             )
             app.state.indicator_runtime_service = indicators
 
@@ -280,7 +278,6 @@ async def test_bundled_pine_chart_strategy_and_restart(tmp_path):
                     options={"pineSessionId": "render"},
                     transport="websocket.range",
                 ),
-                legacy=removed_in_process_runtime,
                 adapt_sidecar=lambda result: result.to_wire(),
             )
             assert rendered["ok"], rendered

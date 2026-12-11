@@ -414,8 +414,18 @@ async def _init_replay_runtime() -> None:
 
 
 def _plugin_plane_issue_from_exception(exc: BaseException) -> tuple[str, str]:
-    from app.indicator.runtime_routes import IndicatorRuntimeRoutesError
+    from app.indicator.runtime_routes import (
+        IndicatorRuntimeRoutesError,
+        IndicatorRuntimeRoutesRetiredModeError,
+    )
 
+    if isinstance(exc, IndicatorRuntimeRoutesRetiredModeError):
+        # Health is public to the local client: name the file, not its path.
+        return (
+            "INDICATOR_RUNTIME_ROUTES_RETIRED_MODE",
+            "indicator-runtime-routes.json uses a retired legacy or shadow route; "
+            "set those routes to sidecar or delete the file to use the built-in routes",
+        )
     if isinstance(exc, IndicatorRuntimeRoutesError):
         return (
             "INDICATOR_RUNTIME_ROUTES_INVALID",
@@ -488,7 +498,6 @@ async def _start_plugin_plane() -> None:
         indicator_runtime_service = IndicatorRuntimeService(
             IndicatorRuntimeRoutes.first_party_sidecar_default(),
             host=chart_runtime_host,
-            legacy_languages=frozenset(),
         )
         await indicator_runtime_service.start()
 

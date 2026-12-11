@@ -377,6 +377,47 @@ async def test_indicator_routing_startup_failure_does_not_abort_core_runtime(
 
 
 @pytest.mark.anyio
+async def test_retired_route_mode_keeps_built_in_routes_and_names_the_fix(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A routes file from the in-process runtime era is refused at startup, never rewritten."""
+    import json
+
+    import app.indicator.runtime_service as runtime_service_module
+    from app.core import config
+    from app.indicator.runtime_routes import BUNDLED_INDICATOR_RUNTIME_ROUTES_ENV
+
+    real_routing = runtime_service_module.build_indicator_runtime_service_from_environment
+    _patch_startup_dependencies(monkeypatch, tmp_path / "platform")
+    monkeypatch.setattr(runtime_service_module, "build_indicator_runtime_service_from_environment", real_routing)
+    profile = tmp_path / "profile"
+    routes = profile / "plugins" / "indicator-runtime-routes.json"
+    routes.parent.mkdir(parents=True)
+    routes.write_text(json.dumps({"schemaVersion": 1, "routes": [
+        {"language": "pine", "mode": "shadow", "runtimeId": "candlescope.pine-compat"}]}), encoding="utf-8")
+    before = routes.read_bytes()
+    monkeypatch.setenv("CANDLE_DATA_DIR", str(profile))
+    monkeypatch.setattr(config, "_DOTENV_ADDED_VALUES", {})
+    for name in ("CANDLESCOPE_INDICATOR_RUNTIME_ROUTES", BUNDLED_INDICATOR_RUNTIME_ROUTES_ENV):
+        monkeypatch.delenv(name, raising=False)
+
+    await main_module.startup_event()
+    try:
+        health = await main_module.health_check()
+        plane = health["plugin_plane"]
+        assert plane["status"] == "degraded"
+        assert plane["reasonCode"] == "INDICATOR_RUNTIME_ROUTES_RETIRED_MODE"
+        assert "sidecar" in plane["reason"] and "indicator-runtime-routes.json" in plane["reason"]
+        assert str(tmp_path) not in json.dumps(plane)
+        assert [route["language"] for route in health["indicator_runtime_routing"]["routes"]] == ["pine", "python"]
+        assert {route["mode"] for route in health["indicator_runtime_routing"]["routes"]} == {"sidecar"}
+    finally:
+        await main_module.shutdown_event()
+    assert routes.read_bytes() == before
+
+
+@pytest.mark.anyio
 async def test_invalid_bundled_script_does_not_abort_core_runtime(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

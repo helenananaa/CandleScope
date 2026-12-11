@@ -274,25 +274,9 @@ def _service(
     language: str = "pine",
 ) -> tuple[IndicatorRuntimeService, _CloseRuntimeHost]:
     host = _CloseRuntimeHost(languages=(language,))
-    routes = [
-        IndicatorRuntimeRoute(
-            language="pine",
-            mode=(mode if language == "pine" else "legacy"),
-            runtime_id=("test.pine" if language == "pine" else None),
-        )
-    ]
-    if language != "pine":
-        routes.append(
-            IndicatorRuntimeRoute(
-                language=language,
-                mode=mode,
-                runtime_id="test.pine",
-            )
-        )
     service = IndicatorRuntimeService(
-        IndicatorRuntimeRoutes(tuple(routes)),
+        IndicatorRuntimeRoutes((IndicatorRuntimeRoute(language, mode, "test.pine"),)),
         host=host,
-        legacy_languages=frozenset({"pine"}),
     )
     return service, host
 

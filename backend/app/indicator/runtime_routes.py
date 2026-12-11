@@ -20,16 +20,20 @@ BUNDLED_INDICATOR_RUNTIME_ROUTES_ENV = "CANDLESCOPE_BUNDLED_INDICATOR_RUNTIME_RO
 MAX_INDICATOR_RUNTIME_ROUTES_BYTES = 1024 * 1024
 MAX_INDICATOR_RUNTIME_ROUTES = 128
 
-ROUTE_MODE_LEGACY = "legacy"
-ROUTE_MODE_SHADOW = "shadow"
 ROUTE_MODE_SIDECAR = "sidecar"
-ROUTE_MODES = frozenset({ROUTE_MODE_LEGACY, ROUTE_MODE_SHADOW, ROUTE_MODE_SIDECAR})
+# Modes of the deleted in-process script runtime. Route files from that time are
+# refused, never read as sidecar routes.
+RETIRED_ROUTE_MODES = frozenset({"legacy", "shadow"})
 
 _IDENTIFIER = re.compile(r"^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$")
 
 
 class IndicatorRuntimeRoutesError(RuntimeError):
     """An explicitly configured Indicator runtime route file is invalid."""
+
+
+class IndicatorRuntimeRoutesRetiredModeError(IndicatorRuntimeRoutesError):
+    """A route still uses a mode of the deleted in-process script runtime."""
 
 
 def _reject_json_constant(value: str) -> None:
@@ -73,24 +77,22 @@ class IndicatorRuntimeRoute:
 
     language: str
     mode: str
-    runtime_id: str | None = None
+    runtime_id: str
 
     def __post_init__(self) -> None:
         language = _identifier(self.language, "route.language")
         if language == "pyne":
             raise IndicatorRuntimeRoutesError("unsupported script language: pyne")
-        if not isinstance(self.mode, str) or self.mode not in ROUTE_MODES:
-            raise IndicatorRuntimeRoutesError(
-                "route.mode must be legacy, shadow, or sidecar"
+        if isinstance(self.mode, str) and self.mode in RETIRED_ROUTE_MODES:
+            raise IndicatorRuntimeRoutesRetiredModeError(
+                f"route mode {self.mode!r} for language {language!r} was retired "
+                "with the in-process script runtime: set it to \"sidecar\" with a "
+                "runtimeId, or delete indicator-runtime-routes.json to use the "
+                "built-in routes"
             )
-        runtime_id = self.runtime_id
-        if self.mode == ROUTE_MODE_LEGACY:
-            if runtime_id is not None:
-                raise IndicatorRuntimeRoutesError(
-                    "legacy routes must not declare runtimeId"
-                )
-        else:
-            runtime_id = _identifier(runtime_id, "route.runtimeId")
+        if self.mode != ROUTE_MODE_SIDECAR:
+            raise IndicatorRuntimeRoutesError("route.mode must be sidecar")
+        runtime_id = _identifier(self.runtime_id, "route.runtimeId")
         object.__setattr__(self, "language", language)
         object.__setattr__(self, "runtime_id", runtime_id)
 
@@ -98,7 +100,7 @@ class IndicatorRuntimeRoute:
         return {
             "language": self.language,
             "mode": self.mode,
-            **({"runtimeId": self.runtime_id} if self.runtime_id is not None else {}),
+            "runtimeId": self.runtime_id,
         }
 
 
@@ -131,10 +133,6 @@ class IndicatorRuntimeRoutes:
                 "source",
                 Path(self.source).expanduser().resolve(strict=False),
             )
-
-    @classmethod
-    def legacy_default(cls) -> "IndicatorRuntimeRoutes":
-        return cls((IndicatorRuntimeRoute("pine", ROUTE_MODE_LEGACY),))
 
     @classmethod
     def first_party_sidecar_default(cls) -> "IndicatorRuntimeRoutes":
@@ -279,8 +277,8 @@ __all__ = [
     "IndicatorRuntimeRoute",
     "IndicatorRuntimeRoutes",
     "IndicatorRuntimeRoutesError",
-    "ROUTE_MODE_LEGACY",
-    "ROUTE_MODE_SHADOW",
+    "IndicatorRuntimeRoutesRetiredModeError",
+    "RETIRED_ROUTE_MODES",
     "ROUTE_MODE_SIDECAR",
     "default_indicator_runtime_routes_path",
     "load_indicator_runtime_routes",

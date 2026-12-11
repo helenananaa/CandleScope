@@ -18,7 +18,6 @@ from app.indicator.runtime_routes import IndicatorRuntimeRoutes
 from app.indicator.runtime_service import (
     IndicatorRuntimeRequest,
     IndicatorRuntimeService,
-    removed_in_process_runtime,
 )
 from app.plugin_core_v2.api import create_core_plugin_router
 from app.plugin_core_v2.errors import CorePluginError
@@ -127,7 +126,6 @@ async def test_python_indicator_runs_from_bundled_activation(tmp_path, monkeypat
         )
         result = await indicators.execute(
             request,
-            legacy=removed_in_process_runtime,
             adapt_sidecar=lambda response: response.to_wire(),
         )
         assert result["ok"], result
@@ -181,7 +179,6 @@ async def test_python_indicator_runs_from_bundled_activation(tmp_path, monkeypat
         ]
         failed = await indicators.execute(
             replace(request, source=SOURCE),
-            legacy=removed_in_process_runtime,
             adapt_sidecar=lambda response: response.to_wire(),
         )
         assert failed["ok"] is False

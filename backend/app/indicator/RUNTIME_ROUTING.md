@@ -1,14 +1,18 @@
 # Indicator runtime routing
 
-`runtime-registry.json` records verified plugin installations. `indicator-runtime-routes.json` maps language IDs to runtime IDs. The default route is:
+`indicator-runtime-routes.json` maps script language IDs to the runtime that executes them. The built-in routes are:
 
 ```json
-{"schemaVersion":1,"routes":[{"language":"pine","mode":"sidecar","runtimeId":"candlescope.pine-compat"}]}
+{"schemaVersion":1,"routes":[
+  {"language":"pine","mode":"sidecar","runtimeId":"candlescope.pine-compat"},
+  {"language":"python","mode":"sidecar","runtimeId":"candlescope.python-indicator"}]}
 ```
 
-The route file lives beside the activation registry, under `%LOCALAPPDATA%/CandleScope/plugins` on Windows or `$XDG_DATA_HOME/candlescope/plugins` (otherwise `~/.local/share/candlescope/plugins`) on Linux. Override it with `CANDLESCOPE_INDICATOR_RUNTIME_ROUTES`. Routes are read at startup, not hot-reloaded. An explicitly selected missing or invalid file fails startup.
+The route file lives in the profile's `plugins/` folder: `$CANDLE_DATA_DIR/plugins` (the desktop app sets it), else `%LOCALAPPDATA%/CandleScope/plugins` on Windows or `$XDG_DATA_HOME/candlescope/plugins` (otherwise `~/.local/share/candlescope/plugins`). Override it with `CANDLESCOPE_INDICATOR_RUNTIME_ROUTES`. With neither, the desktop build's packaged routes (`CANDLESCOPE_BUNDLED_INDICATOR_RUNTIME_ROUTES`) apply, and then the built-in ones. Routes are read at startup, not hot-reloaded. A missing override file or an invalid file does not stop the app: `/health` reports `plugin_plane.reasonCode` `INDICATOR_RUNTIME_ROUTES_INVALID` and the built-in routes are used.
 
-New hosted scripts default to Pine. Community sidecar languages must explicitly advertise their language, `batch-execution/1`, and `render.line-series/1` capabilities. Production has no in-process language adapter; `legacy` and `shadow` routes therefore cannot be used as production fallbacks. Missing required runtimes fail startup. Runtime failures after startup return an unavailable error rather than silently changing the executor.
+Every route uses `"mode": "sidecar"` and names its `runtimeId`. The `legacy` and `shadow` modes belonged to the deleted in-process script runtime. A file that still uses them is refused when it loads: `/health` reports `INDICATOR_RUNTIME_ROUTES_RETIRED_MODE` and the built-in routes are used. CandleScope never rewrites the file; change those routes to `sidecar` or delete the file.
+
+New hosted scripts default to Pine. A routed runtime must declare the language, `batch-execution/1` and `render.line-series/1`; otherwise its language is reported unavailable. Runtime failures after startup return an unavailable error rather than silently changing the executor.
 
 `GET /api/v1/indicators/runtimes` exposes validated routes and public SDK descriptors, including optional `meta.ui.languages.<language-id>.monacoLanguage` and `starterSource` hints. These are data only; plugins cannot inject editor code. The catalog excludes launch commands, paths, PIDs, and stderr.
 
@@ -18,7 +22,7 @@ Pyne has been removed. Its scripts, route entries, strategy providers and securi
 
 Shared transport budgets use `SCRIPT_MAX_BARS`, `SCRIPT_TICK_RECOMPUTE_MAX_BARS` and `SCRIPT_HTTP_THREAD_*`. Plugin-specific execution policy belongs to each runtime.
 
-To activate a community language, install and activate its verified `.cspkg`, add an explicit `sidecar` route, restart CandleScope, and check `/health`, `/api/v1/indicators/runtimes`, and `/api/v1/indicators/diagnostics`. Setting `CANDLESCOPE_PLUGIN_HOST_ENABLED=0` disables the host but does not make configured sidecar routes valid without it.
+Only the first-party unified runtimes, `candlescope.pine-compat` and `candlescope.python-indicator`, execute routed scripts. A route to any other runtime is reported unavailable in `/health`, `/api/v1/indicators/runtimes` and `/api/v1/indicators/diagnostics`. Setting `CANDLESCOPE_PLUGIN_HOST_ENABLED=0` disables the script sidecars; routed languages are then unavailable.
 
 ## Pine live chart rollout
 

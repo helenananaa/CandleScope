@@ -27,10 +27,8 @@ def test_extended_environment_is_prepared_once_and_clipped_to_replay(monkeypatch
             IndicatorRuntimeRoute("pine", "sidecar", "fixture.runtime"),)), host=host)
         service.prepare_inputs = PineHostInputs(lambda: manager).prepare
         service.pine_data_manager = lambda: manager
-        async def legacy():
-            raise AssertionError("Pine sidecar cannot use legacy execution")
         raw = request(params={"__pineHost": {"libraries": {}}}, options={"pineRevealedBoundaryMs": boundary})
-        result = await service.execute(raw, legacy=legacy, adapt_sidecar=lambda result: {"ok": result.ok})
+        result = await service.execute(raw, adapt_sidecar=lambda result: {"ok": result.ok})
         assert result == {"ok": True}
         assert len(calls) == 1
         assert calls[0]["end_ms"] <= boundary and calls[0]["auto_backfill"] is False

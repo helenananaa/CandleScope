@@ -32,7 +32,6 @@ from app.indicator.runtime_service import (
     IndicatorRuntimeService,
     IndicatorRuntimeUnavailableError,
     build_unbound_indicator_runtime_service,
-    removed_in_process_runtime,
 )
 from app.indicator.serialization import (
     build_error_payload,
@@ -292,7 +291,6 @@ async def compute_indicator_range_payload_async(
         )
         return await service.execute(
             request,
-            legacy=removed_in_process_runtime,
             adapt_sidecar=lambda result: _compute_plugin_range_patch_from_bars(
                 client_id,
                 meta,
@@ -729,7 +727,7 @@ def _plugin_runtime_failure_payload(
     return build_error_payload(
         failure.public_code,
         f"Script runtime {failure.runtime_id!r} is unavailable.",
-        hint="请检查插件激活和健康状态；sidecar 模式不会静默回退到 legacy。",
+        hint="请检查插件激活和健康状态。",
     )
 
 
@@ -946,7 +944,6 @@ async def _compute_script_snapshot_message_async(
             bars,
             transport="websocket.snapshot",
         ),
-        legacy=removed_in_process_runtime,
         adapt_sidecar=lambda result: _plugin_snapshot_or_patch_from_result(
             client_id,
             meta,
