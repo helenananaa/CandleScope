@@ -59,7 +59,9 @@ def main():
            "CANDLESCOPE_TEST_QUALIFIED_PINE_DESCRIPTOR": str(output / "unified-pine.json"),
            "CANDLESCOPE_TEST_QUALIFIED_PYTHON_DESCRIPTOR": str(output / "unified-python.json"),
            "DATA_DIR": str(output / "data"), "CANDLE_DATA_DIR": str(output / "data"),
-           "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
+           "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+           # The startup and Pyne regressions boot the live app; an inherited offline mode must not.
+           "CANDLESCOPE_RUNTIME_MODE": "LIVE"}
     cases = [output / "engine-source/python/tests" / name for name in (
         "test_renko_event_requests.py", "test_realtime_session.py",
         "test_bar_calendars.py", "test_external_ordered_chart_contract.py",

@@ -27,6 +27,10 @@ from app.plugin_lifecycle.script_runtime import ScriptRuntimeHost, pin_script
 from app.plugin_lifecycle.store import LifecycleError, PackageStore
 
 DESCRIPTOR_ENV = "CANDLESCOPE_TEST_QUALIFIED_PINE_DESCRIPTOR"
+# The sidecar puts the extracted archive first on sys.path, so these packages load
+# from the archive whenever they are there. Requiring them keeps an interpreter with
+# installed Pine wheels from standing in for an incomplete archive.
+ARCHIVE_PACKAGES = ("pine_compat", "candlescope_plugin_pine_compat", "candlescope_plugin_sdk")
 # Exit statuses the unified executor's own stop produces (app/plugin_host/process.py):
 # a clean exit once stdin closes, its terminate signal, or its forced kill. Anything
 # else, such as SIGSEGV, means the sidecar crashed.
@@ -116,7 +120,17 @@ class UnifiedPine:
         """The running package's durable Pine session journal."""
         return Path(self.run.executor.context.storage) / "observations-v1.sqlite3"
 
+    def _require_self_contained(self):
+        root = Path(self.run.executor.context.root)
+        missing = [name for name in ARCHIVE_PACKAGES if not (root / name / "__init__.py").is_file()]
+        if not any((root / "pine_compat").glob("pine_compat*.so")) and not any(
+                (root / "pine_compat").glob("pine_compat*.pyd")):
+            missing.append("pine_compat engine extension")
+        if missing:
+            raise RuntimeError(f"the unified Pine archive lacks {', '.join(missing)}: {root}")
+
     def _record(self):
+        self._require_self_contained()
         process = self.run.executor.transport.process
         if not _among(process, self.processes):
             self.processes.append(process)
