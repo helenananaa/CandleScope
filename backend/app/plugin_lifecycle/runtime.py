@@ -168,14 +168,8 @@ class UnifiedRuntime:
                     raise LifecycleError(f"runtime unavailable: {entry.runtime}")
 
     def validate_activation(self, manifest):
+        # The store refuses a commit whose plan would exceed the entry budget.
         self.validate(manifest)
-        _, plan, _ = self.store.execution_plan()
-        if (
-            len(manifest.entries)
-            + sum(len(item.entries) for item, _ in plan if item.id != manifest.id)
-            > 256
-        ):
-            raise LifecycleError("active execution plan exceeds 256 entries")
 
     def publish(self, run, value):
         result = {
@@ -336,12 +330,6 @@ class UnifiedRuntime:
             self._record_unavailable(unavailable)
             if not self.ready and start_only is None:
                 return
-            total_entries = sum(
-                len(manifest.entries) for manifest, _ in desired.values()
-            )
-            if total_entries > 256:
-                self.revision = revision
-                raise LifecycleError("active execution plan exceeds 256 entries")
             for plugin_id, (manifest, identity) in desired.items():
                 if start_only is not None and plugin_id not in start_only:
                     continue
@@ -549,8 +537,6 @@ class UnifiedRuntime:
             snapshot = await asyncio.to_thread(self.store.snapshot)
             _, plan, unavailable = await asyncio.to_thread(self.store.execution_plan)
             self._record_unavailable(unavailable)
-            if sum(len(manifest.entries) for manifest, _ in plan) > 256:
-                raise LifecycleError("active execution plan exceeds 256 entries")
             deferred = set()
             for manifest, identity in plan:
                 if "marketplace" in snapshot["plugins"].get(manifest.id, {}) or any(

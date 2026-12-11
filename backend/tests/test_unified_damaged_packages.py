@@ -17,6 +17,7 @@ from candlescope_plugin_sdk.unified import PlanError
 from fastapi import FastAPI
 
 from app.plugin_lifecycle import LifecycleError, PackageError, PackageStore
+from app.plugin_lifecycle import store as store_module
 from app.plugin_lifecycle.api import create_unified_router
 from app.plugin_lifecycle.bootstrap import (
     activate_unified,
@@ -140,19 +141,82 @@ def test_reinstall_restores_the_package_and_damaged_bytes_never_count(tmp_path, 
 def test_new_versions_and_appearance_cannot_lean_on_a_broken_package(tmp_path):
     store = PackageStore(tmp_path / "store")
     _, bad, _, _ = three(store, tmp_path)
+    theme = {
+        "schema": "candlescope.theme/1",
+        "base": "light",
+        "tokens": {"bg-primary": "#faf8f2"},
+    }
+    install(
+        store,
+        bundle(
+            tmp_path,
+            plugin_id="example.theme",
+            dependencies={BAD: "1.0.0"},
+            entries=[{"id": "theme", "kind": "data", "path": "theme.json"}],
+            assets={"theme.json": json.dumps(theme)},
+        ),
+    )
+    store.select_appearance("theme", "example.theme", expected_revision=4)
     damage(store, bad.sha256, "truncated")
+    # The selection survives the damage, but cannot be made again while it cannot run.
+    store.disable(GOOD, expected_revision=5)
+    assert store.snapshot()["appearance"]["theme"] == "example.theme"
+    store.select_appearance("theme", None, expected_revision=6)
+    with pytest.raises(LifecycleError, match="enabled contribution"):
+        store.select_appearance("theme", "example.theme", expected_revision=7)
     second_child = store.stage(
         bundle(tmp_path, plugin_id="example.second", dependencies={BAD: "1.0.0"})
     )
     with pytest.raises(PlanError, match="which cannot run"):
         store.activate(
             second_child.sha256,
-            expected_revision=3,
+            expected_revision=7,
             acknowledgement=f"full-trust:{second_child.sha256}",
         )
-    with pytest.raises(LifecycleError, match="enabled contribution"):
-        store.select_appearance("theme", BAD, expected_revision=3)
-    assert store.snapshot()["revision"] == 3
+    assert store.snapshot()["revision"] == 7
+
+
+def test_restoring_a_copy_never_displaces_what_replaced_it(tmp_path):
+    store = PackageStore(tmp_path / "store")
+    entries = [
+        {"id": "service", "kind": "backend", "path": "backend.py", "startup": ["replay"]}
+    ]
+    source = bundle(tmp_path, plugin_id="example.first", entries=entries)
+    first = install(store, source)
+    damage(store, first.sha256, "missing")
+    # While the first claimant cannot run, another one takes the startup target.
+    install(store, bundle(tmp_path, plugin_id="example.second", entries=entries))
+    with pytest.raises(LifecycleError, match="would stop example.second"):
+        store.stage(source)
+    assert not store._archive(first.sha256).exists()
+    store.disable("example.first", expected_revision=2)
+    assert store.stage(source).sha256 == first.sha256
+    with pytest.raises(PlanError, match="startup target replay claimed"):
+        store.activate(
+            first.sha256, expected_revision=3, acknowledgement=f"full-trust:{first.sha256}"
+        )
+
+
+def test_entry_budget_fails_packages_on_their_own(tmp_path, monkeypatch):
+    store = PackageStore(tmp_path / "store")
+    _, bad, _, source = three(store, tmp_path)
+    monkeypatch.setattr(store_module, "MAX_PLAN_ENTRIES", 3)
+    damage(store, bad.sha256, "missing")
+    install(store, bundle(tmp_path, plugin_id="example.extra"))
+    # Bringing the provider and its dependant back would push a running package out.
+    with pytest.raises(LifecycleError, match="would stop example.good"):
+        store.stage(source)
+    install(store, bundle(tmp_path, plugin_id="example.more"))
+    with pytest.raises(LifecycleError, match="exceeds 3 entries"):
+        install(store, bundle(tmp_path, plugin_id="example.most"))
+    # A copy restored outside the app cannot take the whole plan down either.
+    shutil.copyfile(source, store._archive(bad.sha256))
+    _, plan, failed = store.execution_plan()
+    assert [manifest.id for manifest, _ in plan] == [BAD, CHILD, "example.extra"]
+    assert failed == {
+        GOOD: "active execution plan exceeds 3 entries",
+        "example.more": "active execution plan exceeds 3 entries",
+    }
 
 
 def descriptor(tmp_path):

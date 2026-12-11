@@ -49,6 +49,7 @@ MAX_STATE_BYTES = 1024 * 1024
 MAX_SAFE_INTEGER = 9_007_199_254_740_991
 MAX_RETAINED_PACKAGE_BYTES = 2 * 1024 * 1024 * 1024
 MAX_RETAINED_PACKAGES = 1024
+MAX_PLAN_ENTRIES = 256
 logger = logging.getLogger(__name__)
 _SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
 # An execution tree is named after its package digest.
@@ -376,6 +377,7 @@ class PackageStore:
         for kind, plugin_id in state.get("appearance", {}).items():
             if plugin_id is not None and (
                 plugin_id not in verified
+                or plugin_id in failed
                 or not any(
                     appearance_kind(entry) == kind
                     for entry in verified[plugin_id].entries
@@ -490,7 +492,7 @@ class PackageStore:
                         exc,
                     )
             if staged is None:
-                staged = self._stage_archive(source, verified, destination)
+                staged = self._stage_archive(source, verified, destination, before)
             if marketplace_digest is not None and marketplace_digest not in before.get(
                 "marketplacePackages", []
             ):
@@ -501,7 +503,25 @@ class PackageStore:
                 self._commit(before, after)
             return staged
 
-    def _stage_archive(self, source, verified, destination):
+    def _admit_restore(self, state: dict, package: VerifiedPackage) -> None:
+        """A reinstalled copy may bring its own package back, never stop a running one."""
+        if not any(
+            record["enabled"] and record["packageSha256"] == package.sha256
+            for record in state["plugins"].values()
+        ):
+            return
+        cache: dict = {}
+        _, _, current = self._resolve(state, cache)
+        cache[package.sha256] = package
+        _, _, restored = self._resolve(state, cache)
+        stopped = sorted(restored.keys() - current.keys())
+        if stopped:
+            raise LifecycleError(
+                f"restoring this package would stop {', '.join(stopped)} "
+                f"({restored[stopped[0]]}); disable {package.manifest.id} first"
+            )
+
+    def _stage_archive(self, source, verified, destination, state):
         retained_bytes = retained_count = 0
         for existing in self.packages.iterdir():
             self._check_path(existing)
@@ -542,6 +562,9 @@ class PackageStore:
             staged = verify_package(temporary)
             if staged.sha256 != verified.sha256:
                 raise LifecycleError("package changed while staging; inspect it again")
+            # Restoring an enabled package's missing or damaged copy needs no new
+            # approval, so it must not change what else can run.
+            self._admit_restore(state, staged)
             os.replace(temporary, destination)
             _fsync_directory(self.packages)
         finally:
@@ -1039,9 +1062,10 @@ def _rolled_back(state: dict) -> dict:
 
 def _plan_failures(
     live: dict[str, Manifest], failed: dict[str, Exception]
-) -> dict[str, PlanError]:
-    """One round of what in the live set cannot run, as activation_order judges it."""
-    more: dict[str, PlanError] = {}
+) -> dict[str, ValueError]:
+    """One round of what in the live set cannot run: activation_order's rules,
+    then the entry budget every executor shares."""
+    more: dict[str, ValueError] = {}
     for plugin_id, manifest in live.items():
         for dep_id, required in manifest.dependencies:
             provider = live.get(dep_id)
@@ -1092,4 +1116,14 @@ def _plan_failures(
                 owned[target] = f"{plugin_id}/{entry.id}"
         if plugin_id not in more:
             claims.update(owned)
+    if more:
+        return more
+    total = 0
+    for manifest in activation_order(live.values()):
+        if total + len(manifest.entries) > MAX_PLAN_ENTRIES:
+            more[manifest.id] = LifecycleError(
+                f"active execution plan exceeds {MAX_PLAN_ENTRIES} entries"
+            )
+        else:
+            total += len(manifest.entries)
     return more
