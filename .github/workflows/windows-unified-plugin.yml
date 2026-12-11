@@ -10,6 +10,8 @@ on:
       - 'backend/app/plugin_host/**'
       - 'backend/app/plugin_core_v2/**'
       - 'backend/app/plugin_marketplace_v2/**'
+      - 'docs/qa/unified-installed-processes.cjs'
+      - 'docs/qa/unified-installed-processes.test.cjs'
       - 'docs/qa/unified-marketplace-migration-351-20261118/*.cjs'
       - 'docs/qa/unified-marketplace-migration-351-20261118/*.py'
       - 'docs/qa/unified-pine-351-20261118/accept_installed.cjs'
@@ -50,6 +52,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Check the installed process tracker
+        run: node --test docs/qa/unified-installed-processes.test.cjs
       - uses: astral-sh/setup-uv@v6
         with:
           version: '0.12.23'
