@@ -81,22 +81,20 @@ async def test_current_app_never_starts_a_registered_retired_pyne_runtime(monkey
         "enabled": True, "required": True, "autoStart": True, "launch": launch}]}
     routes = {"schemaVersion": 1, "routes": [
         {"language": "pyne", "mode": "sidecar", "runtimeId": "candlescope.pyne"}]}
-    data = tmp_path / "data"
-    # The old registry and routes lived in the per-user plugins folder (both spellings).
-    for plugins in (data / "candlescope" / "plugins", data / "CandleScope" / "plugins"):
-        plugins.mkdir(parents=True, exist_ok=True)
-        (plugins / "runtime-registry.json").write_text(json_module.dumps(registry), encoding="utf-8")
-        if routed:
-            (plugins / "indicator-runtime-routes.json").write_text(json_module.dumps(routes), encoding="utf-8")
-    for name in ("XDG_DATA_HOME", "LOCALAPPDATA"):
-        monkeypatch.setenv(name, str(data))
-    for name in ("CANDLESCOPE_RUNTIME_REGISTRY", "CANDLESCOPE_NATIVE_RUNTIME_REGISTRY"):
-        monkeypatch.setenv(name, str(data / "candlescope" / "plugins" / "runtime-registry.json"))
+    # The desktop profile (CANDLE_DATA_DIR) holds the old registry and routes in plugins/,
+    # where the v1 runtime and the route loader looked first.
+    profile = tmp_path / "profile"
+    plugins = profile / "plugins"
+    plugins.mkdir(parents=True)
+    (plugins / "runtime-registry.json").write_text(json_module.dumps(registry), encoding="utf-8")
     if routed:
-        monkeypatch.setenv("CANDLESCOPE_INDICATOR_RUNTIME_ROUTES",
-                           str(data / "candlescope" / "plugins" / "indicator-runtime-routes.json"))
-    else:
-        monkeypatch.delenv("CANDLESCOPE_INDICATOR_RUNTIME_ROUTES", raising=False)
+        (plugins / "indicator-runtime-routes.json").write_text(json_module.dumps(routes), encoding="utf-8")
+    monkeypatch.setenv("CANDLE_DATA_DIR", str(profile))
+    for name in ("XDG_DATA_HOME", "LOCALAPPDATA"):
+        monkeypatch.setenv(name, str(tmp_path / "no-other-profile"))
+    for name in ("CANDLESCOPE_RUNTIME_REGISTRY", "CANDLESCOPE_NATIVE_RUNTIME_REGISTRY",
+                 "CANDLESCOPE_INDICATOR_RUNTIME_ROUTES"):
+        monkeypatch.delenv(name, raising=False)
 
     await main_module.startup_event()
     try:

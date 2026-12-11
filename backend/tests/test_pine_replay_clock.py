@@ -176,5 +176,7 @@ plot(request.currency_rate("USD", "EUR"), title="fx")
             assert live["lines"][0]["data"][-1]["value"] > boundary
             assert live["lines"][1]["data"][-1]["value"] == 5
     finally:
-        await runtime.stop()
-        await pine.stop()
+        try:
+            await runtime.stop()
+        finally:
+            await pine.stop()

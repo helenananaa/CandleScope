@@ -52,10 +52,12 @@ async def test_application_host_preparation_preserves_full_origin_epoch_reset(tm
         assert recovered.sequence == first.sequence + 1
         assert counter((await calculation.read(expected=recovered)).output) == 500
     finally:
-        if calculation is not None:
-            await calculation.close()
-        await service.stop()
-        await pine.stop()
+        try:
+            if calculation is not None:
+                await calculation.close()
+            await service.stop()
+        finally:
+            await pine.stop()
 
 
 @pytest.mark.anyio
@@ -84,8 +86,10 @@ async def test_failed_source_commit_restores_cursor_after_actual_runtime_advance
         assert repaired.generation == 2 and len(observations) == 2
         assert counter((await calculation.read(expected=repaired)).output) == 501
     finally:
-        if calculation is not None:await calculation.close()
-        await service.stop();await pine.stop()
+        try:
+            if calculation is not None:await calculation.close()
+            await service.stop()
+        finally:await pine.stop()
 
 
 @pytest.mark.anyio
@@ -136,8 +140,10 @@ async def test_real_service_read_does_not_execute_observe_or_replace_source_doma
         assert after_fault.generation == rebuilt.generation
         assert counter((await calculation.read(expected=after_fault)).output) == 502
     finally:
-        if calculation is not None: await calculation.close(release=release)
-        await service.stop(); await pine.stop()
+        try:
+            if calculation is not None: await calculation.close(release=release)
+            await service.stop()
+        finally: await pine.stop()
     assert releases == ['service-chart-a', 'closed']
 
 
@@ -151,7 +157,9 @@ async def test_unqualified_language_is_rejected_before_start_or_relabelling(tmp_
             await PineCalculationRuntime.open(service, retired, owner_id='unsupported-chart', series_reference=SERIES, start=bars(1)[0].time)
         assert retired.language == 'pyne'
         assert host.requests == 0
-    finally: await service.stop(); await pine.stop()
+    finally:
+        try: await service.stop()
+        finally: await pine.stop()
 
 
 @pytest.mark.anyio
@@ -228,5 +236,7 @@ async def test_application_registry_shares_real_projection_and_drains_before_glo
         allowed.set()
         if pending is not None: await asyncio.gather(pending, return_exceptions=True)
         if stopping is not None: await asyncio.gather(stopping, return_exceptions=True)
-        await service.stop()
-        await pine.stop()
+        try:
+            await service.stop()
+        finally:
+            await pine.stop()

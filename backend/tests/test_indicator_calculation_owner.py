@@ -47,8 +47,10 @@ class Harness:
     async def release(self): self.released += 1
 
     async def close(self):
-        await self.domain.close(release=self.release)
-        await self.pine.stop()
+        try:
+            await self.domain.close(release=self.release)
+        finally:
+            await self.pine.stop()
 
 
 @pytest.mark.anyio
