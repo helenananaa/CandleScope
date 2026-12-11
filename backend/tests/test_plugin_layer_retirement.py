@@ -43,6 +43,22 @@ BUILD_ROOTS = (
     ("frontend/scripts", "**/*.py"),
     ("packages", "*/scripts/**/*.py"),
 )
+# Pine runs through ScriptRuntimeHost in these shared test fixtures and the tests built on
+# them (ADR-PLUGIN-001 P1): none may start Pine through the v1 runtime again.
+UNIFIED_PINE_TESTS = (
+    "backend/tests/unified_pine_owner.py",
+    "backend/tests/chart_calculation_browser_server.py",
+    "backend/tests/test_chart_calculation_transports.py",
+    "backend/tests/test_chart_calculation_ack_loss.py",
+    "backend/tests/test_chart_calculation_real_bus.py",
+    "backend/tests/test_chart_calculation_source_fencing.py",
+    "backend/tests/test_runtime_owned_output.py",
+    "backend/tests/test_indicator_calculation_owner.py",
+    "backend/tests/test_pine_calculation_runtime.py",
+    "backend/tests/test_runtime_stream_release.py",
+    "backend/tests/test_pine_replay_clock.py",
+    "backend/tests/test_pyne_removal.py",
+)
 # Where a retired file could be launched from: desktop code, build and smoke
 # scripts, npm scripts and CI workflows.
 LAUNCHERS = (
@@ -164,6 +180,16 @@ def test_desktop_build_does_not_import_the_v1_runtime() -> None:
         if any(name == module or name.startswith(module + ".") for module in BUILD_ONLY_RETIRED_MODULES)
     )
     assert offenders == []
+
+
+@pytest.mark.parametrize("relative", UNIFIED_PINE_TESTS)
+def test_unified_pine_tests_do_not_import_the_v1_runtime(relative: str) -> None:
+    path = REPO / relative
+    assert path.is_file(), relative
+    assert not [
+        name for name in _imported_names(path)
+        if any(name == module or name.startswith(module + ".") for module in BUILD_ONLY_RETIRED_MODULES)
+    ]
 
 
 def test_cache_only_directory_is_not_code(tmp_path: Path) -> None:

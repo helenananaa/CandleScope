@@ -86,7 +86,7 @@ def test_physical_repair_during_execution_cannot_publish_and_releases_source_wat
 def test_physical_repair_during_read_serialization_rejects_stale_projection(wire,monkeypatch):
     initial = wire.client.post('/indicators/calculations',json=open_request(script=SUM_SOURCE)).json()
     old_sum = source_sum(initial)
-    before = wire.host.diagnostics()['runtimes'][0]['requests']
+    before = wire.host.requests
     entered,allowed = threading.Event(),threading.Event()
     serialize = chart_calculation._snapshot_payload
     def blocked(*args):
@@ -103,7 +103,7 @@ def test_physical_repair_during_read_serialization_rejects_stale_projection(wire
         finally:allowed.set()
         failed = pending.result(timeout=10)
     assert failed['code'] == 'INDICATOR_CALCULATION_SOURCE_CHANGED'
-    assert wire.host.diagnostics()['runtimes'][0]['requests'] == before
+    assert wire.host.requests == before
     repaired = view(wire,ref(initial))
     assert source_sum(repaired) == old_sum+1
     assert repaired['calculation']['generation'] == 2
@@ -111,7 +111,7 @@ def test_physical_repair_during_read_serialization_rejects_stale_projection(wire
 
 def test_other_series_rollback_noop_and_unprotected_tail_do_not_reexecute(wire):
     initial = wire.client.post('/indicators/calculations',json=open_request()).json()
-    before = wire.host.diagnostics()['runtimes'][0]['requests']
+    before = wire.host.requests
     with klines_repo._connect() as conn:
         conn.execute('UPDATE klines SET close=close+1');conn.rollback()
         conn.execute('UPDATE klines SET close=close');conn.commit()
@@ -119,7 +119,7 @@ def test_other_series_rollback_noop_and_unprotected_tail_do_not_reexecute(wire):
     wire.source.rows = list(bars(501))
     restored = view(wire,ref(initial))
     assert value(restored) == 500 and ref(restored) == ref(initial)
-    assert wire.host.diagnostics()['runtimes'][0]['requests'] == before
+    assert wire.host.requests == before
 
 
 def test_unmaterialized_custom_interval_is_fenced_by_its_base_family(wire):

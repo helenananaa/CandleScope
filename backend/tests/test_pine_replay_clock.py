@@ -1,7 +1,5 @@
-"""Replay HTTP -> durable cursor -> isolated installed Pine -> local providers."""
+"""Replay HTTP -> durable cursor -> bundled unified Pine -> local providers."""
 
-import os
-import subprocess
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -13,11 +11,11 @@ from app.api.v1 import indicators
 from app.indicator.replay_context import IndicatorReplayContext, replay_execution_options
 from app.indicator.runtime_routes import IndicatorRuntimeRoute, IndicatorRuntimeRoutes
 from app.indicator.runtime_service import IndicatorRuntimeService
-from app.plugin_runtime.registry import runtime_registry_from_wire
-from app.plugin_runtime.service import RuntimeHostService
+from app.plugin_lifecycle.pine import PINE_ID
 from app.replay.training.errors import TrainingRunError
 from candlescope_plugin_sdk import Bar
 from tests.test_replay_v2_training_phase5 import _request, _service
+from tests.unified_pine_owner import UnifiedPine
 
 pytestmark = pytest.mark.anyio
 
@@ -86,7 +84,6 @@ async def test_http_batch_checks_shared_replay_context_once_before_scheduling(re
         assert len(calls) == 2
 
 
-@pytest.mark.skipif(not os.environ.get("NATIVE_TEST_PINE_PYTHON"), reason="requires installed Pine candidate")
 @pytest.mark.parametrize("window", [1, 128, 628])
 async def test_forming_chart_replay_uses_captured_clock_across_retry_and_process_restart(replay, tmp_path, window):
     service, context, path = replay
@@ -94,20 +91,12 @@ async def test_forming_chart_replay_uses_captured_clock_across_retry_and_process
     start = ((context.revealedBoundaryMs - 120_000) // 300_000) * 300_000
     boundary = start + 119_999
     context = context.model_copy(update={"revealedBoundaryMs": boundary})
-    python = os.environ["NATIVE_TEST_PINE_PYTHON"]
-    version = subprocess.check_output([python, "-I", "-c",
-        "from importlib.metadata import version; print(version('candlescope-plugin-pine-compat'))"],
-        executable=python, text=True).strip()
-    registry = runtime_registry_from_wire({"schemaVersion": 1, "plugins": [{
-        "id": "candlescope.pine-compat", "package": "candlescope-plugin-pine-compat", "version": version,
-        "enabled": True, "autoStart": False, "required": False,
-        "launch": {"executable": os.environ["NATIVE_TEST_PINE_PYTHON"],
-            "args": ["-I", "-u", "-m", "candlescope_plugin_pine_compat"], "workingDirectory": str(tmp_path)},
-    }]})
-    host = RuntimeHostService(registry, host_name="CandleScope", host_version="0.3.0")
+    app = FastAPI()
+    pine = UnifiedPine(tmp_path / "pine-profile", app=app)
+    await pine.start()
     runtime = IndicatorRuntimeService(IndicatorRuntimeRoutes((
-        IndicatorRuntimeRoute(language="pine", mode="sidecar", runtime_id="candlescope.pine-compat"),
-    )), host=host)
+        IndicatorRuntimeRoute(language="pine", mode="sidecar", runtime_id=PINE_ID),
+    )), host=pine.host)
     calls = []
     remote = [Bar(time=(start // 1000) + i * 60, open=i + 10, high=i + 11, low=i + 9,
         close=i + 10, volume=1) for i in range(-2, 8)]
@@ -124,7 +113,6 @@ async def test_forming_chart_replay_uses_captured_clock_across_retry_and_process
     runtime.pine_data_manager = lambda: SimpleNamespace(
         query=query, query_row_limit=10_000, series_calendar=lambda *_a, **_kw: None,
     )
-    app = FastAPI()
     app.include_router(indicators.router)
     app.state.replay_service = service
     app.state.indicator_runtime_service = runtime
@@ -158,10 +146,12 @@ plot(request.currency_rate("USD", "EUR"), title="fx")
             values = [line["data"][-1]["value"] for line in first["lines"]]
             assert values == [boundary, 2, 11, .8]
             chart_start = start - (window - 1) * 300_000
-            requested_start = chart_start - 60_000 if window == 1 else chart_start
+            # The prior lookup reads the expression lookback (none here) plus two bars
+            # (pine_host_inputs.py); only the one-bar chart has remote bars before its start.
+            requested_start = chart_start - 120_000 if window == 1 else chart_start
             market = {"exchange": "okx", "market_type": "usdm", "auto_backfill": False}
             assert calls == [
-                ("ETH-USDT", "1m", {"end_ms": chart_start - 1, "limit": 1, **market}),
+                ("ETH-USDT", "1m", {"end_ms": chart_start - 1, "limit": 2, **market}),
                 ("ETH-USDT", "1m", {"start_ms": requested_start, "end_ms": boundary,
                     "limit": (boundary - requested_start) // 60_000 + 1, **market}),
             ]
@@ -169,7 +159,8 @@ plot(request.currency_rate("USD", "EUR"), title="fx")
             rates["pairs"][0]["rates"].append({"effectiveTime": start + 300_000, "rate": 1.5})
             assert await compute() == first
             await runtime.stop()
-            await host.stop()
+            # Re-enabling the package replaces the sidecar, like a restart of the plugin.
+            await pine.reactivate()
             # A freshly loaded SQLite replay and newly launched plugin must
             # use the same captured observation after interrupted work.
             await service.shutdown(step_timeout=1.0)
@@ -185,5 +176,7 @@ plot(request.currency_rate("USD", "EUR"), title="fx")
             assert live["lines"][0]["data"][-1]["value"] > boundary
             assert live["lines"][1]["data"][-1]["value"] == 5
     finally:
-        await runtime.stop()
-        await host.stop()
+        try:
+            await runtime.stop()
+        finally:
+            await pine.stop()

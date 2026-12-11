@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -92,12 +93,21 @@ def _patch_startup_dependencies(
     platform_root: Path,
     routing: _RoutingService | None = None,
 ) -> _RoutingService:
+    import importlib
+    import importlib.util
+
     import app.indicator.runtime_service as runtime_service_module
-    import app.plugin_runtime as plugin_runtime_module
     from app.core import config
+    from app.plugin_lifecycle import pine
     from starlette.datastructures import State
 
+    if not hasattr(main_module, "initialize_market_storage"):
+        pytest.fail("app.main was imported in LOCAL_OFFLINE mode; run startup tests with CANDLESCOPE_RUNTIME_MODE=LIVE")
     routing = routing or _RoutingService()
+    # Startup binds Pine strategies to its unified runtime for the whole process and
+    # shutdown leaves the binding: restore it, or later tests resolve a stopped owner.
+    monkeypatch.setattr(pine, "_strategy_runtime", pine._strategy_runtime)
+    monkeypatch.setattr(pine, "_strategy_required", pine._strategy_required)
 
     # Each startup owns a preparation journal and its lock. Never attach these
     # test owners to the application's persistent data or a preceding test.
@@ -120,6 +130,13 @@ def _patch_startup_dependencies(
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT", str(platform_root))
+    # No inherited bundled script package or previous Pine journal: a test that
+    # wants a bundled runtime sets its own descriptor after this.
+    from app.plugin_lifecycle.script_bundle import SCRIPT_BUNDLES
+
+    for spec in SCRIPT_BUNDLES.values():
+        monkeypatch.delenv(spec.environment, raising=False)
+    monkeypatch.setenv("CANDLESCOPE_PINE_JOURNAL", str(platform_root.parent / "no-previous-pine-journal.sqlite3"))
 
     monkeypatch.setattr(main_module, "EventLoopLagMonitor", _LagMonitor)
     monkeypatch.setattr(
@@ -142,15 +159,31 @@ def _patch_startup_dependencies(
         main_module.app.state.data_manager_core = DataManagerCore()
 
     monkeypatch.setattr(main_module, "_init_replay_runtime", _init_replay_runtime)
+
+    # The managed proxy core belongs to the developer's profile: never restore or
+    # launch it from a startup test.
+    from app.proxy_subscriptions.refresh import refresher
+    from app.proxy_subscriptions.runtime import managed
+
+    async def _idle(*_args, **_kwargs) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(managed, "restore", lambda: None)
+    monkeypatch.setattr(managed, "supervise", _idle)
+    monkeypatch.setattr(managed, "close", lambda: None)
+    monkeypatch.setattr(refresher, "run", _idle)
     monkeypatch.setattr(main_module, "_init_alert_delivery", _init_alert_delivery)
     monkeypatch.setattr(main_module, "_init_data_manager", _init_data_manager)
 
     def forbid_legacy(**_kwargs):
         pytest.fail("normal startup entered the retired script runtime")
 
-    monkeypatch.setattr(
-        plugin_runtime_module, "build_runtime_host_from_environment", forbid_legacy
-    )
+    # Until ADR-PLUGIN-001 P1b-3 deletes it, the v1 bootstrap must stay unused. A
+    # checkout can keep a cache-only app/plugin_runtime/ after that: patch only what exists.
+    if importlib.util.find_spec("app.plugin_runtime") is not None:
+        legacy = importlib.import_module("app.plugin_runtime")
+        if hasattr(legacy, "build_runtime_host_from_environment"):
+            monkeypatch.setattr(legacy, "build_runtime_host_from_environment", forbid_legacy)
 
     def bind_routing(*, host):
         routing.host = host

@@ -84,8 +84,8 @@ STAGES = {
         "test_replay_v2_training_source_event_dense.py", "test_replay_worker_isolation.py",
     ),
     # Indicator calculation, results and warmup, starting with the range batch (#448).
-    # Left out: test_indicator_calculation_owner.py drives the compiled Pine engine
-    # (candlescope-plugin-pine-compat), which only pine-host-contracts builds.
+    # Left out: test_indicator_calculation_owner.py runs the bundled unified Pine package,
+    # which only pine-host-contracts builds; qualify_host_contracts.py runs it.
     "indicators": (
         "test_indicator_range_batch.py", "test_atr_preview_warmup.py",
         "test_boll_preview_warmup.py", "test_ema_preview_warmup.py",

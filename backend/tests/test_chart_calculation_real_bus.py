@@ -87,7 +87,7 @@ def test_real_bus_recovery_disposes_before_sending_one_notice(real_bus_wire, mon
     monkeypatch.setattr(stream_indicators, '_queue_indicator_critical_message', record_critical)
     if calculation:
         initial = wire.client.post('/indicators/calculations', json=transport.open_request()).json()
-        assert initial['ok'], wire.host.diagnostics(include_stderr=True)['runtimes'][0]['stderrTail']
+        assert initial['ok'], (initial, wire.pine.runtime.errors)
     else:
         message = transport.open_request(historyLimit=501)
         for key in ('schemaVersion', 'start', 'end'):
@@ -172,10 +172,10 @@ def test_actual_aggregator_preview_provenance_keeps_six_live_observations(real_b
             assert error['code'] == 'INDICATOR_CALCULATION_RECOVERY_REQUIRED'
             assert error['error'] == 'Chart calculation input is not contiguous'
             assert wire.service.calculations.snapshot()['holders'] == 1
-            requests = wire.host.diagnostics()['runtimes'][0]['requests']
+            requests = wire.host.requests
             blocked = transport.view(wire, transport.ref(live), end=preview.time + 60)
             assert blocked['ok'] is False
-            assert wire.host.diagnostics()['runtimes'][0]['requests'] == requests
+            assert wire.host.requests == requests
             if boundary_gap == 'close':
                 assert wire.client.delete('/indicators/calculations/' + transport.ref(initial)['domainId']).json()['state'] == 'closed'
                 assert transport.receive(ws, 'error')['code'] == 'INDICATOR_CALCULATION_CLOSED'
@@ -409,7 +409,7 @@ def test_queued_close_cannot_certify_superseded_canonical_prices(real_bus_wire, 
             return query(*args, **kwargs)
 
         monkeypatch.setattr(wire.source, 'query', delayed_query)
-        before = wire.host.diagnostics()['runtimes'][0]['requests']
+        before = wire.host.requests
         try:
             async def publish_close():
                 wire.source.rows = list(transport.bars(501))
@@ -429,7 +429,7 @@ def test_queued_close_cannot_certify_superseded_canonical_prices(real_bus_wire, 
                 if line.get('name', line.get('title')) == 'source close'], 'calculation': output.get('calculation')}
         assert output['code'] == 'INDICATOR_CALCULATION_RECOVERY_REQUIRED'
         assert output['error'] == 'INDICATOR_CALCULATION_SOURCE_CHANGED'
-        assert wire.host.diagnostics()['runtimes'][0]['requests'] == before
+        assert wire.host.requests == before
         wire.client.portal.call(wire.source.emit, transport.DataEvent(transport.DataEventType.BAR_CLOSED,
             transport.SeriesKey('BTCUSDT', '1m'), bar=wire.source.rows[-1]))
         recovered = transport.receive(ws, 'indicator.snapshot')
@@ -527,9 +527,8 @@ def test_lost_cached_projection_recovers_on_the_next_confirmed_close(real_bus_wi
         transport.subscribe(ws, transport.ref(initial))
         assert transport.receive(ws, 'indicator.subscribed')['ok']
         transport.receive(ws, 'indicator.snapshot')
-        wire.extra_processes.extend(supervisor._process for supervisor in wire.host._supervisors.values()
-                                   if supervisor._process is not None)
-        wire.client.portal.call(wire.host.stop)
+        # Disabling and enabling the package replaces the sidecar and drops its outputs.
+        wire.client.portal.call(wire.pine.reactivate)
         assert transport.view(wire, transport.ref(initial))['code'] == 'INDICATOR_CALCULATION_OUTPUT_LOST'
 
         async def close_input():
@@ -547,7 +546,7 @@ def test_lost_cached_projection_recovers_on_the_next_confirmed_close(real_bus_wi
         assert output['calculation']['closedThrough'] == wire.source.rows[-1].time
         assert wire.source.query_windows[-1][0] == initial['calculation']['origin'] * 1000
         assert wire.client.post('/fixture/tick/502').json()['ok']
-        next_update = transport.receive(ws, 'indicator.replace_range', 'error')
+        next_update = transport.receive(ws, transport.UPDATE_FRAME, 'error')
         assert transport.value(next_update) == 502
         assert next_update['calculation']['generation'] == output['calculation']['generation']
     assert wire.client.delete('/indicators/calculations/' + transport.ref(initial)['domainId']).json()['state'] == 'closed'
@@ -573,10 +572,10 @@ def test_snapshot_writer_rejects_overlapping_reconnect_then_resumes_same_session
         assert counter(first) == 501
         assert wire.client.post("/fixture/tick/501?close=104").json()["ok"]
         assert counter(first) == 502
-        requests = wire.host.diagnostics()["runtimes"][0]["requests"]
+        requests = wire.host.requests
         rejected = subscribe(reconnect)
         assert not rejected["ok"] and rejected["code"] == "INDICATOR_SNAPSHOT_WRITER_BUSY"
-        assert wire.host.diagnostics()["runtimes"][0]["requests"] == requests
+        assert wire.host.requests == requests
         assert len(wire.source.leases) == 1
 
         with wire.client.websocket_connect("/ws") as other:
@@ -665,7 +664,7 @@ def test_explicit_snapshot_transport_fences_chart_calculation_and_preserves_clea
     # Exercise the admissions in both startup modes with the same source.
     # Full process exit/relaunch and profile reuse are separate native checks.
     monkeypatch.setattr(config, "PINE_CHART_TRANSPORT", "snapshot")
-    requests = wire.host.diagnostics()["runtimes"][0]["requests"]
+    requests = wire.host.requests
     blocked_open = wire.client.post("/indicators/calculations", json=transport.open_request()).json()
     assert blocked_open["code"] == code
     assert transport.view(wire, position)["code"] == code
@@ -674,7 +673,7 @@ def test_explicit_snapshot_transport_fences_chart_calculation_and_preserves_clea
         failure = transport.receive(calculation, "indicator.subscribed")
         assert not failure["ok"] and failure["code"] == code
         assert not wire.source.leases
-    assert wire.host.diagnostics()["runtimes"][0]["requests"] == requests
+    assert wire.host.requests == requests
     domain = "/indicators/calculations/" + position["domainId"]
     assert wire.client.delete(domain).json()["state"] == "closed"
 
@@ -704,27 +703,27 @@ def test_range_read_cannot_overtake_the_active_writer_at_close(real_bus_wire):
         assert transport.receive(ws, 'indicator.subscribed')['ok']
         transport.receive(ws, 'indicator.snapshot')
         assert wire.client.post('/fixture/tick/501?close=101').json()['ok']
-        preview = transport.receive(ws, 'indicator.replace_range')
+        preview = transport.receive(ws, transport.UPDATE_FRAME)
         assert transport.value(preview) == 501
 
         # The final and next preview are already visible to the query layer,
         # but their ordered delivery to this calculation has not arrived.
         wire.source.rows = history + [final, next_preview]
-        requests = wire.host.diagnostics()['runtimes'][0]['requests']
+        requests = wire.host.requests
         snapshot = transport.view(wire, transport.ref(preview), end=next_preview.time, complete=True)
         assert snapshot['type'] == 'indicator.snapshot'
         assert transport.ref(snapshot) == transport.ref(preview)
         assert transport.value(snapshot) == 501
-        assert wire.host.diagnostics()['runtimes'][0]['requests'] == requests
+        assert wire.host.requests == requests
         ahead = transport.view(wire, transport.ref(preview), start=next_preview.time, end=next_preview.time)
         assert ahead['code'] == 'INDICATOR_RANGE_NOT_READY'
 
         wire.client.portal.call(publish, transport.DataEventType.BAR_CLOSED, final)
-        confirmed = transport.receive(ws, 'indicator.replace_range')
+        confirmed = transport.receive(ws, transport.UPDATE_FRAME)
         assert transport.value(confirmed) == 502
         assert confirmed['calculation']['closedThrough'] == final.time
         wire.client.portal.call(publish, transport.DataEventType.BAR_UPDATED, next_preview)
-        next_frame = transport.receive(ws, 'indicator.replace_range')
+        next_frame = transport.receive(ws, transport.UPDATE_FRAME)
         assert transport.value(next_frame) == 503
         assert next_frame['calculation']['generation'] == initial['calculation']['generation']
     assert wire.client.delete('/indicators/calculations/' + transport.ref(initial)['domainId']).json()['state'] == 'closed'

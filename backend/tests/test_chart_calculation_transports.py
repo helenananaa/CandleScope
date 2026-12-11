@@ -1,7 +1,8 @@
 """Actual HTTP/WS/runtime, with a deterministic authoritative BAR source.
 
 Only the source and source-event delivery are controlled. No script execution,
-SDK reply, output, protocol transport or projection reducer is mocked.
+SDK reply, output, protocol transport or projection reducer is mocked. Pine runs
+from the bundled unified package through ScriptRuntimeHost, as app.main wires it.
 """
 import asyncio
 from contextlib import asynccontextmanager
@@ -35,15 +36,18 @@ from app.indicator.range_result_service import IndicatorRangeResultService
 from app.indicator.runtime_routes import IndicatorRuntimeRoute, IndicatorRuntimeRoutes
 from app.indicator.runtime_service import IndicatorRuntimeService
 from app.indicator.pine_host import PineHostInputs
-from app.plugin_runtime.registry import RuntimeRegistry
-from app.plugin_runtime.service import RuntimeHostService
-from tests.test_runtime_owned_output import owner, bars as runtime_bars, SOURCE
+from app.plugin_lifecycle.pine import PINE_ID
+from tests.test_runtime_owned_output import bars as runtime_bars, SOURCE
+from tests.unified_pine_owner import OWNER_STOP_STATUSES, UnifiedPine
 
 
 def bars(count, *, forming=False):
     return tuple(replace(bar,time=(bar.time//60)*60) for bar in runtime_bars(count,forming=forming))
 
 TRACE = ContextVar('chart_calculation_wire_trace', default=None)
+# ScriptRuntimeHost sends every update as a full window until P2 (#152): a forming or
+# confirmed update reaches the chart as a complete snapshot, not as a changed range.
+UPDATE_FRAME = 'indicator.snapshot'
 
 
 def process_exited(pid):
@@ -143,9 +147,10 @@ def wire(tmp_path,request,storage,monkeypatch):
     source = Source(storage)
     monkeypatch.setattr(query_module,'time',SimpleNamespace(time=lambda:source.now_ms/1000,monotonic=time.monotonic))
     ranges = IndicatorRangeResultService(server_epoch='chart-wire')
-    spec = owner(tmp_path/'wire.sqlite').spec
-    host = RuntimeHostService(RuntimeRegistry(plugins=(spec,)),host_name='CandleScope',host_version='0.3.0')
-    service = IndicatorRuntimeService(IndicatorRuntimeRoutes((IndicatorRuntimeRoute('pine','sidecar',spec.runtime_id),)),host=host)
+    app = FastAPI()
+    pine = UnifiedPine(tmp_path/'profile', app=app)
+    host = pine.host
+    service = IndicatorRuntimeService(IndicatorRuntimeRoutes((IndicatorRuntimeRoute('pine','sidecar',PINE_ID),)),host=host)
     pine_inputs = PineHostInputs(lambda: source)
     service.prepare_inputs = pine_inputs.prepare
     service.release_inputs = pine_inputs.release
@@ -153,22 +158,29 @@ def wire(tmp_path,request,storage,monkeypatch):
     service.pine_data_manager = lambda: source
     engine = SimpleNamespace(indicator_range_service=ranges,add_listener=lambda callback:None,
                              remove_listener=lambda callback:None)
-    trace, extra_processes = [], []
+    trace = []
     trace_token = TRACE.set(trace)
     process_receipts = []
     @asynccontextmanager
     async def lifespan(_app):
-        yield
-        processes = extra_processes + [supervisor._process for supervisor in host._supervisors.values()
-            if supervisor._process is not None]
-        await service.stop()
-        await host.stop()
-        await source.shutdown()
-        for process in {process.pid:process for process in processes}.values():
+        # Start the sidecar on the app's loop, as app.main does.
+        await pine.start()
+        try:
+            yield
+        finally:
+            try:
+                await service.stop()
+            finally:
+                try:
+                    await pine.stop()
+                finally:
+                    await source.shutdown()
+        assert not pine.crashed, [process.returncode for process in pine.crashed]
+        for process in pine.processes:
             process_receipts.append({'pid':process.pid,'returncode':process.returncode,
                                      'exited':process_exited(process.pid)})
-        assert all(item['returncode'] == 0 and item['exited'] for item in process_receipts), process_receipts
-    app = FastAPI(lifespan=lifespan)
+        assert all(item['returncode'] in OWNER_STOP_STATUSES and item['exited'] for item in process_receipts), process_receipts
+    app.router.lifespan_context = lifespan
     app.state.data_manager = source
     app.state.indicator_runtime_service = service
     app.state.indicator_range_service = ranges
@@ -192,8 +204,8 @@ def wire(tmp_path,request,storage,monkeypatch):
             bar=source.rows[10],previous_bar=old))
         return {'ok':True}
     with TestClient(app) as client:
-        yield SimpleNamespace(client=client,source=source,host=host,service=service,ranges=ranges,
-                              tmp_path=tmp_path,extra_processes=extra_processes,engine=engine)
+        yield SimpleNamespace(client=client,source=source,host=host,pine=pine,service=service,ranges=ranges,
+                              tmp_path=tmp_path,engine=engine)
     assert not source.callbacks and not source.leases
     with klines_repo._connect() as conn:
         remaining_watches = conn.execute("SELECT count(*) FROM kline_prefix_watches WHERE owner LIKE 'indicator:%'").fetchone()[0]
@@ -267,27 +279,27 @@ def test_http_reads_and_ws_share_one_real_calculation_and_correction_generation(
     assert initial.get('ok') is True,initial
     assert initial['type'] == 'indicator.snapshot' and value(initial) == 500
     assert initial['dataRevision']['closedThrough'] == bars(500)[-1].time
-    before = wire.host.diagnostics()['runtimes'][0]['requests']
+    before = wire.host.requests
     queries = wire.source.queries
     assert value(view(wire,ref(initial),start=bars(500)[-1].time)) == 500
-    assert wire.source.queries == queries and wire.host.diagnostics()['runtimes'][0]['requests'] == before
+    assert wire.source.queries == queries and wire.host.requests == before
     with wire.client.websocket_connect('/ws') as ws:
         subscribe(ws,ref(initial))
         ack = receive(ws,'indicator.subscribed')
         assert ack['ok'],ack
         seeded = receive(ws,'indicator.snapshot')
         assert value(seeded) == 500 and ref(seeded) == ref(initial)
-        assert wire.host.diagnostics()['runtimes'][0]['requests'] == before
+        assert wire.host.requests == before
         wire.client.post('/fixture/tick/501')
         live = receive(ws,'indicator.replace_range','indicator.patch','indicator.snapshot')
         assert live['calculation']['domainId'] == ref(initial)['domainId'] and value(live) == 501
         stale = view(wire,ref(initial))
         assert stale['ok'] is False and stale['code'] == 'INDICATOR_CALCULATION_CHANGED'
         assert ref(stale) == ref(live)
-        before = wire.host.diagnostics()['runtimes'][0]['requests']
+        before = wire.host.requests
         current = view(wire,ref(live),start=bars(500)[-1].time)
         assert current['calculation']['sequence'] == live['calculation']['sequence']
-        assert wire.host.diagnostics()['runtimes'][0]['requests'] == before
+        assert wire.host.requests == before
         wire.client.post('/fixture/tick/501?close=103')
         second = receive(ws,'indicator.replace_range','indicator.patch','indicator.snapshot')
         assert value(second) == 502
@@ -297,7 +309,7 @@ def test_http_reads_and_ws_share_one_real_calculation_and_correction_generation(
         assert shifted in output_times(second.get('bgcolors',[]))
         wire.client.post('/fixture/tick/501?close=104')
         deleted = receive(ws,'indicator.replace_range','indicator.patch','indicator.snapshot')
-        assert value(deleted) == 503 and deleted['type'] == 'indicator.replace_range'
+        assert value(deleted) == 503 and deleted['type'] == UPDATE_FRAME
         assert deleted['range']['start'] <= shifted <= deleted['range']['end']
         old_points = [line for line in deleted['lines'] if line.get('name',line.get('title')) == 'old point']
         assert shifted not in output_times(old_points)
@@ -316,7 +328,7 @@ def test_http_reads_and_ws_share_one_real_calculation_and_correction_generation(
         ws.send_json({'action':'unsubscribe','clientId':'chart-a'})
         receive(ws,'indicator.unsubscribed')
 
-    runtime_calls = wire.host.diagnostics()['runtimes'][0]['requests']
+    runtime_calls = wire.host.requests
     cached = view(wire, ref(repaired))
     assert cached['meta']['sessionReset'] is True
     assert cached['meta']['sessionResetReason'] == 'sourceRebuild'
@@ -329,7 +341,7 @@ def test_http_reads_and_ws_share_one_real_calculation_and_correction_generation(
         assert reattached['meta']['sessionReset'] is True
         assert reattached['meta']['sessionResetReason'] == 'sourceRebuild'
         assert reattached['meta']['sessionRecovered'] is False
-        assert wire.host.diagnostics()['runtimes'][0]['requests'] == runtime_calls
+        assert wire.host.requests == runtime_calls
         async def next_observation():
             # Advance the forming BAR without undoing the confirmed correction.
             latest = replace(wire.source.rows[-1], close=105, high=105)
@@ -366,7 +378,7 @@ def test_http_closed_catchup_keeps_origin_and_domains_do_not_share_math(wire):
 
 def test_complete_projection_read_is_atomic_and_does_not_clip_or_execute(wire):
     initial=wire.client.post('/indicators/calculations',json=open_request()).json()
-    before=wire.host.diagnostics()['runtimes'][0]['requests'];queries=wire.source.queries
+    before=wire.host.requests;queries=wire.source.queries
     sliced=view(wire,ref(initial),start=bars(500)[-1].time)
     assert sliced['type']=='indicator.replace_range'
     complete=view(wire,ref(initial),start=bars(500)[-1].time,complete=True)
@@ -374,7 +386,7 @@ def test_complete_projection_read_is_atomic_and_does_not_clip_or_execute(wire):
     line=lambda payload:next(line['data'] for line in payload['lines'] if line.get('title',line.get('name'))=='counter')
     assert len(line(sliced))==1 and len(line(complete))==500
     assert complete['range']==initial['range']
-    assert wire.source.queries==queries and wire.host.diagnostics()['runtimes'][0]['requests']==before
+    assert wire.source.queries==queries and wire.host.requests==before
     bad=wire.client.post('/indicators/calculations/'+ref(initial)['domainId']+'/range',json={
         'clientId':'chart-a','calculation':ref(initial),'start':bars(1)[0].time,'end':bars(500)[-1].time,'complete':'true'})
     assert bad.status_code==422
@@ -397,28 +409,34 @@ def test_active_writer_is_unique_and_http_delete_disposes_its_idle_ws_hold(wire)
 
 def test_changed_definition_cannot_attach_and_bad_wire_values_never_execute(wire):
     initial = wire.client.post('/indicators/calculations',json=open_request()).json()
-    before = wire.host.diagnostics()['runtimes'][0]['requests']
+    before = wire.host.requests
     with wire.client.websocket_connect('/ws') as ws:
         subscribe(ws,ref(initial),script=SOURCE+'\n// other definition')
         rejected = receive(ws,'indicator.subscribed')
         assert rejected['ok'] is False and rejected['code'] == 'INDICATOR_CALCULATION_INPUT_INVALID'
-    assert wire.host.diagnostics()['runtimes'][0]['requests'] == before
+    assert wire.host.requests == before
     for position in [{**ref(initial),'sequence':True},{**ref(initial),'schemaVersion':2},
                      {**ref(initial),'sequence':0},{**ref(initial),'extra':1}]:
         assert wire.client.post('/indicators/calculations/'+ref(initial)['domainId']+'/range',
             json={'calculation':position,'clientId':'chart-a','start':1,'end':2}).status_code == 422
-    assert wire.host.diagnostics()['runtimes'][0]['requests'] == before
+    assert wire.host.requests == before
 
 
 def test_lost_worker_read_never_launches_and_only_explicit_full_origin_rebuild_recovers(wire):
     initial = wire.client.post('/indicators/calculations',json=open_request()).json()
-    wire.extra_processes.extend(supervisor._process for supervisor in wire.host._supervisors.values()
-                               if supervisor._process is not None)
-    wire.client.portal.call(wire.host.stop)
-    starts = wire.host.diagnostics()['runtimes'][0]['starts']
+    # While the package is disabled no sidecar runs, and a read starts none.
+    wire.client.portal.call(wire.pine.disable)
+    starts = wire.pine.starts
     lost = view(wire,ref(initial),start=bars(500)[-1].time)
     assert lost['code'] == 'INDICATOR_CALCULATION_OUTPUT_LOST'
-    assert wire.host.diagnostics()['runtimes'][0]['starts'] == starts
+    assert wire.pine.starts == starts
+    # Enabling it again starts a new sidecar without the old outputs. The calculation
+    # stays lost until a rebuild, and a read still starts nothing.
+    wire.client.portal.call(wire.pine.enable)
+    starts = wire.pine.starts
+    still_lost = view(wire,ref(initial),start=bars(500)[-1].time)
+    assert still_lost['code'] == 'INDICATOR_CALCULATION_REBUILD_REQUIRED'
+    assert wire.pine.starts == starts
     recovered = view(wire,ref(initial),start=bars(500)[-1].time,rebuild=True)
     assert recovered['ok'] is True and value(recovered) == 500
     assert recovered['type'] == 'indicator.snapshot' and recovered['calculation']['generation'] == 2
@@ -433,13 +451,13 @@ def test_ws_reconnect_reuses_retained_observations_instead_of_reseeding_or_advan
         wire.client.post('/fixture/tick/501')
         live = receive(ws,'indicator.replace_range','indicator.patch','indicator.snapshot')
         assert value(live) == 501
-    before = wire.host.diagnostics()['runtimes'][0]['requests']
+    before = wire.host.requests
     with wire.client.websocket_connect('/ws') as ws:
         subscribe(ws,ref(initial))
         ack = receive(ws,'indicator.subscribed');assert ack['ok']
         restored = receive(ws,'indicator.snapshot')
         assert value(restored) == 501 and ref(restored) == ref(live)
-        assert wire.host.diagnostics()['runtimes'][0]['requests'] == before
+        assert wire.host.requests == before
         wire.client.post('/fixture/tick/501?close=103')
         next_tick = receive(ws,'indicator.replace_range','indicator.patch','indicator.snapshot')
         assert value(next_tick) == 502 and next_tick['calculation']['generation'] == 1
@@ -511,10 +529,10 @@ def test_live_requested_market_preserves_the_sidecar_session_past_the_query_cap(
 
 def test_missing_new_source_bar_cannot_advance_cursor_or_execute_an_old_prefix_as_success(wire):
     initial = wire.client.post('/indicators/calculations',json=open_request()).json()
-    before = wire.host.diagnostics()['runtimes'][0]['requests']
+    before = wire.host.requests
     pending = view(wire,ref(initial),start=bars(501)[-1].time,end=bars(501)[-1].time)
     assert pending['code'] == 'INDICATOR_RANGE_NOT_READY' and ref(pending) == ref(initial)
-    assert wire.host.diagnostics()['runtimes'][0]['requests'] == before
+    assert wire.host.requests == before
     assert value(view(wire,ref(initial))) == 500
 
 
@@ -608,10 +626,10 @@ def test_http_cannot_bypass_ws_parent_repair_barrier_and_close_cancels_only_sour
             await wire.source.emit(event)
             await asyncio.wait_for(coordinator.entered.wait(),8)
         wire.client.portal.call(start_repair)
-        before = wire.host.diagnostics()['runtimes'][0]['requests']
+        before = wire.host.requests
         blocked = view(wire,ref(initial))
         assert blocked['code'] == 'INDICATOR_RANGE_NOT_READY'
-        assert wire.host.diagnostics()['runtimes'][0]['requests'] == before
+        assert wire.host.requests == before
         if close_during_wait:
             assert wire.client.delete('/indicators/calculations/'+ref(initial)['domainId']).json()['state'] == 'closed'
             assert not coordinator.allowed.is_set()
@@ -622,11 +640,11 @@ def test_http_cannot_bypass_ws_parent_repair_barrier_and_close_cancels_only_sour
             repaired = receive(ws,'indicator.snapshot')
             assert value(repaired) == 500 and repaired['calculation']['generation'] == 2
             assert wire.source.query_windows[-1][0] == initial['calculation']['origin']*1000
-            before = wire.host.diagnostics()['runtimes'][0]['requests']
+            before = wire.host.requests
             wire.client.portal.call(wire.source.emit,event)
             repeated = receive(ws,'indicator.snapshot')
             assert ref(repeated) == ref(repaired)
-            assert wire.host.diagnostics()['runtimes'][0]['requests'] == before
+            assert wire.host.requests == before
 
 
 def test_http_tail_rebuilds_from_origin_after_runtime_state_is_released(wire):
@@ -673,7 +691,8 @@ def test_long_chart_origin_uses_bounded_coherent_source_pages(wire, monkeypatch,
     if amend_between_pages:
         assert response['code'] == 'INDICATOR_CALCULATION_SOURCE_CHANGED', response
         assert wire.service.calculations.snapshot()['entries'] == 0
-        assert all(runtime['requests'] == 0 for runtime in wire.host.diagnostics()['runtimes'])
+        # The service reads the runtime descriptor; nothing was analysed or calculated.
+        assert wire.host.exchanges.keys() <= {'describe'}, wire.host.exchanges
         response = wire.client.post('/indicators/calculations', json=request).json()
     assert response['ok'] is True
     assert value(response) == history
@@ -701,4 +720,5 @@ def test_long_chart_origin_does_not_seed_across_an_interior_gap(wire):
     response = wire.client.post('/indicators/calculations', json=request).json()
     assert response['code'] == 'INDICATOR_RANGE_NOT_READY', response
     assert wire.service.calculations.snapshot()['entries'] == 0
-    assert all(runtime['requests'] == 0 for runtime in wire.host.diagnostics()['runtimes'])
+    # The service reads the runtime descriptor; nothing was analysed or calculated.
+    assert wire.host.exchanges.keys() <= {'describe'}, wire.host.exchanges

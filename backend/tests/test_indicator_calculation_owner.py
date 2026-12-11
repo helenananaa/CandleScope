@@ -1,29 +1,40 @@
-"""Calculation ownership against actual Pine IPC; no replacement math engine."""
+"""Calculation ownership against actual Pine IPC; no replacement math engine.
+
+Pine runs from the bundled unified package through ScriptRuntimeHost, as in the app.
+"""
 import asyncio
 from dataclasses import replace
 
 import pytest
 
 from app.indicator.calculation_owner import CalculationExecution, CalculationOwnerError, CalculationPlan, ScriptCalculationOwner
-from tests.test_runtime_owned_output import owner, bars, request, counter
+from app.plugin_lifecycle.pine import PINE_ID
+from tests.test_runtime_owned_output import bars, request, counter
+from tests.unified_pine_owner import UnifiedPine
 
 
 class Harness:
-    def __init__(self, tmp_path, *, max_pending=8):
-        self.runtime = owner(tmp_path/'runtime.sqlite')
+    def __init__(self, pine, *, max_pending=8):
+        self.pine = pine
         self.plan = CalculationPlan('domain-chart-a', 'sha256:'+'a'*64, bars(1)[0].time)
         self.domain = ScriptCalculationOwner(self.plan, read=self.read, max_pending=max_pending)
         self.current = True
         self.released = 0
 
+    @classmethod
+    async def open(cls, tmp_path, **options):
+        pine = UnifiedPine(tmp_path/'profile')
+        await pine.start()
+        return cls(pine, **options)
+
     async def read(self, reference):
-        return await self.runtime.read_output(reference.stream, expected=reference)
+        return await self.pine.host.read_output(PINE_ID, reference.stream, expected=reference)
 
     async def execute(self, rows, epoch):
         raw = request(rows, self.plan.owner_id)
-        result = await self.runtime.execute_batch(replace(raw, options={**raw.options, 'pineSessionEpoch': epoch}))
+        result = await self.pine.host.execute_batch(PINE_ID, replace(raw, options={**raw.options, 'pineSessionEpoch': epoch}))
         assert result.ok, result.diagnostics
-        held = await self.runtime.read_output(self.plan.owner_id)
+        held = await self.pine.host.read_output(PINE_ID, self.plan.owner_id)
         return CalculationExecution(held.reference, result.meta['sessionRetained'], result.meta['sessionReset'])
 
     async def submit(self, rows, *, rebuild=False, revision='source:1', execute=None):
@@ -36,23 +47,25 @@ class Harness:
     async def release(self): self.released += 1
 
     async def close(self):
-        await self.domain.close(release=self.release)
-        await self.runtime.stop()
+        try:
+            await self.domain.close(release=self.release)
+        finally:
+            await self.pine.stop()
 
 
 @pytest.mark.anyio
 async def test_chart_range_reads_never_shorten_or_advance_the_retained_calculation(tmp_path):
-    h = Harness(tmp_path)
+    h = await Harness.open(tmp_path)
     try:
         seeded = await h.submit(bars(500))
         assert seeded.generation == seeded.sequence == 1
         first = await h.submit(bars(501, forming=True))
         assert first.generation == 1 and first.sequence == 2
-        before = h.runtime.snapshot()['requests']
+        before = h.pine.host.requests
         for _ in range(10): assert counter((await h.domain.read(expected=first)).output) == 501
-        assert h.runtime.snapshot()['requests'] == before
+        assert h.pine.host.requests == before
         with pytest.raises(CalculationOwnerError, match='CLOCK_REGRESSED'): await h.submit(bars(200))
-        assert h.runtime.snapshot()['requests'] == before
+        assert h.pine.host.requests == before
         with pytest.raises(CalculationOwnerError, match='CHANGED'): await h.domain.read(expected=seeded)
         # This is a real subsequent forming update with a slid transport
         # window; the retained mathematical prefix still starts at the origin.
@@ -70,15 +83,15 @@ async def test_chart_range_reads_never_shorten_or_advance_the_retained_calculati
 
 @pytest.mark.anyio
 async def test_changed_source_revision_requires_full_origin_and_new_generation(tmp_path):
-    h = Harness(tmp_path)
+    h = await Harness.open(tmp_path)
     try:
         old = await h.submit(bars(500))
-        before = h.runtime.snapshot()['requests']
+        before = h.pine.host.requests
         with pytest.raises(CalculationOwnerError, match='REBUILD_REQUIRED'):
             await h.submit(bars(500), revision='source:2')
         with pytest.raises(CalculationOwnerError, match='ORIGIN_REQUIRED'):
             await h.submit(bars(500)[-201:], revision='source:2', rebuild=True)
-        assert h.runtime.snapshot()['requests'] == before
+        assert h.pine.host.requests == before
         changed = bars(500)
         changed = (*changed[:10], replace(changed[10], close=101), *changed[11:])
         current = await h.submit(changed, revision='source:2', rebuild=True)
@@ -90,7 +103,7 @@ async def test_changed_source_revision_requires_full_origin_and_new_generation(t
 
 @pytest.mark.anyio
 async def test_source_fence_after_actual_execution_refuses_publication_and_requires_rebuild(tmp_path):
-    h = Harness(tmp_path)
+    h = await Harness.open(tmp_path)
     try:
         old = await h.submit(bars(500))
         async def changed_during_execution(epoch):
@@ -111,7 +124,7 @@ async def test_source_fence_after_actual_execution_refuses_publication_and_requi
 @pytest.mark.anyio
 @pytest.mark.parametrize('cancel_close', [False, True])
 async def test_cancelled_waiter_keeps_physical_ownership_and_close_drains_before_release(tmp_path, cancel_close):
-    h = Harness(tmp_path, max_pending=1)
+    h = await Harness.open(tmp_path, max_pending=1)
     entered, release = asyncio.Event(), asyncio.Event()
     async def held(epoch):
         result = await h.execute(bars(500), epoch)
@@ -143,13 +156,20 @@ async def test_cancelled_waiter_keeps_physical_ownership_and_close_drains_before
 
 @pytest.mark.anyio
 async def test_lost_replica_never_turns_a_read_into_runtime_restart_or_short_reseed(tmp_path):
-    h = Harness(tmp_path)
+    h = await Harness.open(tmp_path)
     try:
         old = await h.submit(bars(500))
-        before = h.runtime.snapshot()['starts']
-        await h.runtime.stop()
+        # While the package is disabled no sidecar runs, and a read starts none.
+        await h.pine.disable()
+        before = h.pine.starts
         with pytest.raises(CalculationOwnerError, match='OUTPUT_LOST'): await h.domain.read(expected=old)
-        assert h.runtime.snapshot()['starts'] == before
+        assert h.pine.starts == before
+        # Enabling it again starts a new sidecar without the retained output; the
+        # calculation stays lost until a rebuild.
+        await h.pine.enable()
+        before = h.pine.starts
+        with pytest.raises(CalculationOwnerError, match='REBUILD_REQUIRED'): await h.domain.read(expected=old)
+        assert h.pine.starts == before
         with pytest.raises(CalculationOwnerError, match='ORIGIN_REQUIRED'):
             await h.submit(bars(500)[-201:], rebuild=True)
         current = await h.submit(bars(500), rebuild=True)
@@ -159,7 +179,7 @@ async def test_lost_replica_never_turns_a_read_into_runtime_restart_or_short_res
 
 @pytest.mark.anyio
 async def test_nonoverlapping_tail_reset_is_not_published_as_the_previous_calculation(tmp_path):
-    h = Harness(tmp_path)
+    h = await Harness.open(tmp_path)
     try:
         old = await h.submit(bars(500))
         with pytest.raises(CalculationOwnerError, match='ORIGIN_REQUIRED'):
@@ -174,7 +194,7 @@ async def test_nonoverlapping_tail_reset_is_not_published_as_the_previous_calcul
 
 @pytest.mark.anyio
 async def test_wrong_output_owner_and_unapplied_rebuild_never_become_current(tmp_path):
-    h = Harness(tmp_path)
+    h = await Harness.open(tmp_path)
     epoch = None
     rows = bars(20, forming=True)
     async def remember_epoch(value):
@@ -190,8 +210,8 @@ async def test_wrong_output_owner_and_unapplied_rebuild_never_become_current(tmp
         current = await h.submit(rows, rebuild=True)
         assert current.generation == 2 and counter((await h.domain.read(expected=current)).output) == 20
         async def wrong_stream(value):
-            result = await h.runtime.execute_batch(replace(request(rows, 'other-owner'), options={'pineSessionId':'other-owner','pineSessionEpoch':value}))
-            held = await h.runtime.read_output('other-owner')
+            result = await h.pine.host.execute_batch(PINE_ID, replace(request(rows, 'other-owner'), options={'pineSessionId':'other-owner','pineSessionEpoch':value}))
+            held = await h.pine.host.read_output(PINE_ID, 'other-owner')
             return CalculationExecution(held.reference, result.meta['sessionRetained'], result.meta['sessionReset'])
         with pytest.raises(CalculationOwnerError, match='OUTPUT_IDENTITY_CHANGED'):
             await h.submit(rows, execute=wrong_stream)

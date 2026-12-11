@@ -1,4 +1,7 @@
-"""Actual public runtime service/sidecar, not a second producer for chart math."""
+"""Actual public runtime service/sidecar, not a second producer for chart math.
+
+Pine runs from the bundled unified package through ScriptRuntimeHost, as in the app.
+"""
 from dataclasses import replace
 import asyncio
 import sqlite3
@@ -10,11 +13,18 @@ from app.indicator.pine_calculation import PineCalculationRuntime
 from app.indicator.pine_host import PineHostInputs
 from app.indicator.runtime_routes import IndicatorRuntimeRoutes, IndicatorRuntimeRoute
 from app.indicator.runtime_service import IndicatorRuntimeService, IndicatorRuntimeRequest
-from app.plugin_runtime.registry import RuntimeRegistry
-from app.plugin_runtime.service import RuntimeHostService
-from tests.test_runtime_owned_output import owner, bars, counter, SOURCE
+from app.plugin_lifecycle.pine import PINE_ID
+from tests.test_runtime_owned_output import bars, counter, SOURCE
+from tests.unified_pine_owner import UnifiedPine
 
 SERIES = 'binance:spot:BTCUSDT:1m'
+ROUTES = IndicatorRuntimeRoutes((IndicatorRuntimeRoute('pine', 'sidecar', PINE_ID),))
+
+
+async def started(profile):
+    pine = UnifiedPine(profile)
+    await pine.start()
+    return pine, IndicatorRuntimeService(ROUTES, host=pine.host)
 
 
 def raw(rows, **changes):
@@ -24,9 +34,7 @@ def raw(rows, **changes):
 
 @pytest.mark.anyio
 async def test_application_host_preparation_preserves_full_origin_epoch_reset(tmp_path):
-    spec = owner(tmp_path/'host-epoch.sqlite').spec
-    host = RuntimeHostService(RuntimeRegistry(plugins=(spec,)), host_name='CandleScope', host_version='0.3.0')
-    service = IndicatorRuntimeService(IndicatorRuntimeRoutes((IndicatorRuntimeRoute('pine', 'sidecar', spec.runtime_id),)), host=host)
+    pine, service = await started(tmp_path/'host-epoch')
     # Match main._init_plugin_runtime: preparation is part of actual execution,
     # even for a counter with no request.security/external host inputs.
     inputs = PineHostInputs(lambda: None)
@@ -44,17 +52,17 @@ async def test_application_host_preparation_preserves_full_origin_epoch_reset(tm
         assert recovered.sequence == first.sequence + 1
         assert counter((await calculation.read(expected=recovered)).output) == 500
     finally:
-        if calculation is not None:
-            await calculation.close()
-        await service.stop()
-        await host.stop()
+        try:
+            if calculation is not None:
+                await calculation.close()
+            await service.stop()
+        finally:
+            await pine.stop()
 
 
 @pytest.mark.anyio
 async def test_failed_source_commit_restores_cursor_after_actual_runtime_advanced(tmp_path):
-    spec = owner(tmp_path/'failed-commit.sqlite').spec
-    host = RuntimeHostService(RuntimeRegistry(plugins=(spec,)),host_name='CandleScope',host_version='0.3.0')
-    service = IndicatorRuntimeService(IndicatorRuntimeRoutes((IndicatorRuntimeRoute('pine','sidecar',spec.runtime_id),)),host=host)
+    pine, service = await started(tmp_path/'failed-commit')
     calculation = None
     observations = []
     async def observe(*args):observations.append(args)
@@ -78,15 +86,16 @@ async def test_failed_source_commit_restores_cursor_after_actual_runtime_advance
         assert repaired.generation == 2 and len(observations) == 2
         assert counter((await calculation.read(expected=repaired)).output) == 501
     finally:
-        if calculation is not None:await calculation.close()
-        await service.stop();await host.stop()
+        try:
+            if calculation is not None:await calculation.close()
+            await service.stop()
+        finally:await pine.stop()
 
 
 @pytest.mark.anyio
 async def test_real_service_read_does_not_execute_observe_or_replace_source_domain(tmp_path):
-    spec = owner(tmp_path/'service.sqlite').spec
-    host = RuntimeHostService(RuntimeRegistry(plugins=(spec,)), host_name='CandleScope', host_version='0.3.0')
-    service = IndicatorRuntimeService(IndicatorRuntimeRoutes((IndicatorRuntimeRoute('pine', 'sidecar', spec.runtime_id),)), host=host)
+    pine, service = await started(tmp_path/'service')
+    host = pine.host
     observations, releases = [], []
     async def observe(request, result): observations.append((request, result))
     async def release(): releases.append('closed')
@@ -102,9 +111,9 @@ async def test_real_service_read_does_not_execute_observe_or_replace_source_doma
         second = await calculation.advance(raw(bars(501, forming=True)), series_reference=SERIES,
             input_revision='revision:1', expected=first, rebuild=False, is_current=lambda: True)
         assert counter((await calculation.read(expected=second)).output) == 501
-        before = host.diagnostics()['runtimes'][0]['requests']
+        before = host.requests
         for _ in range(5): assert counter((await calculation.read(expected=second)).output) == 501
-        assert host.diagnostics()['runtimes'][0]['requests'] == before and len(observations) == 2
+        assert host.requests == before and len(observations) == 2
         assert all(request.options['pineLeaseId'] == 'service-chart-a' for request, _ in observations)
         # Changed code/parameters/market semantics never inherit this state.
         for candidate, series in [(raw(bars(501, forming=True), source=SOURCE+'\n// changed'), SERIES),
@@ -113,7 +122,7 @@ async def test_real_service_read_does_not_execute_observe_or_replace_source_doma
             with pytest.raises(CalculationOwnerError, match='INPUT_INVALID'):
                 await calculation.advance(candidate, series_reference=series, input_revision='revision:1',
                     expected=second, rebuild=False, is_current=lambda: True)
-        assert host.diagnostics()['runtimes'][0]['requests'] == before
+        assert host.requests == before
         checks = iter([True, False])
         with pytest.raises(CalculationOwnerError, match='SOURCE_CHANGED'):
             await calculation.advance(raw(bars(501, forming=True)), series_reference=SERIES,
@@ -131,30 +140,32 @@ async def test_real_service_read_does_not_execute_observe_or_replace_source_doma
         assert after_fault.generation == rebuilt.generation
         assert counter((await calculation.read(expected=after_fault)).output) == 502
     finally:
-        if calculation is not None: await calculation.close(release=release)
-        await service.stop(); await host.stop()
+        try:
+            if calculation is not None: await calculation.close(release=release)
+            await service.stop()
+        finally: await pine.stop()
     assert releases == ['service-chart-a', 'closed']
 
 
 @pytest.mark.anyio
 async def test_unqualified_language_is_rejected_before_start_or_relabelling(tmp_path):
-    spec = owner(tmp_path/'retired.sqlite').spec
-    host = RuntimeHostService(RuntimeRegistry(plugins=(spec,)), host_name='CandleScope', host_version='0.3.0')
-    service = IndicatorRuntimeService(IndicatorRuntimeRoutes((IndicatorRuntimeRoute('pine', 'sidecar', spec.runtime_id),)), host=host)
+    pine, service = await started(tmp_path/'retired')
+    host = pine.host
     try:
         retired = raw(bars(3), language='pyne')
         with pytest.raises(CalculationOwnerError, match='BINDING_UNSUPPORTED'):
             await PineCalculationRuntime.open(service, retired, owner_id='unsupported-chart', series_reference=SERIES, start=bars(1)[0].time)
         assert retired.language == 'pyne'
-        assert host.diagnostics()['runtimes'][0]['starts'] == 0
-    finally: await service.stop(); await host.stop()
+        assert host.requests == 0
+    finally:
+        try: await service.stop()
+        finally: await pine.stop()
 
 
 @pytest.mark.anyio
 async def test_application_registry_shares_real_projection_and_drains_before_global_inputs(tmp_path):
-    spec = owner(tmp_path/'shared-registry.sqlite').spec
-    host = RuntimeHostService(RuntimeRegistry(plugins=(spec,)), host_name='CandleScope', host_version='0.3.0')
-    service = IndicatorRuntimeService(IndicatorRuntimeRoutes((IndicatorRuntimeRoute('pine', 'sidecar', spec.runtime_id),)), host=host)
+    pine, service = await started(tmp_path/'shared-registry')
+    host = pine.host
     releases = []
     entered, allowed = asyncio.Event(), asyncio.Event()
     allowed.set()
@@ -180,12 +191,12 @@ async def test_application_registry_shares_real_projection_and_drains_before_glo
             second = await websocket.advance(raw(bars(501, forming=True)), series_reference=SERIES,
                 input_revision='revision:1', expected=first, rebuild=False, is_current=lambda: True)
         async with service.calculations.borrow(owner_id) as range_http:
-            before = host.diagnostics()['runtimes'][0]['requests']
+            before = host.requests
             for _ in range(10):
                 assert counter((await range_http.read(expected=second)).output) == 501
             with pytest.raises(CalculationOwnerError, match='CHANGED'):
                 await range_http.read(expected=first)
-            assert host.diagnostics()['runtimes'][0]['requests'] == before
+            assert host.requests == before
         other_id = await service.calculations.open(create)
         async with service.calculations.borrow(other_id) as other_chart:
             other = await other_chart.advance(raw(bars(50)), series_reference=SERIES,
@@ -218,12 +229,14 @@ async def test_application_registry_shares_real_projection_and_drains_before_glo
         assert releases.index(owner_id) < releases.index('all-inputs')
         assert releases.index(other_id) < releases.index('all-inputs')
         assert service.calculations.snapshot()['entries'] == 0
-        with sqlite3.connect(tmp_path/'shared-registry.sqlite') as db:
+        with sqlite3.connect(pine.journal.as_uri() + '?mode=ro', uri=True) as db:
             assert db.execute('SELECT sessions, bytes FROM journal_budget').fetchone() == (0, 0)
             assert db.execute('SELECT COUNT(*) FROM journal_operations').fetchone() == (0,)
     finally:
         allowed.set()
         if pending is not None: await asyncio.gather(pending, return_exceptions=True)
         if stopping is not None: await asyncio.gather(stopping, return_exceptions=True)
-        await service.stop()
-        await host.stop()
+        try:
+            await service.stop()
+        finally:
+            await pine.stop()

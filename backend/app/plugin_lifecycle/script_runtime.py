@@ -22,6 +22,8 @@ from .script_bundle import SCRIPT_BUNDLES
 from .store import LifecycleError
 
 MAX_BYTES = 64 * 1024 * 1024
+# Retained chart outputs; the oldest stream is dropped first.
+MAX_OUTPUT_STREAMS = 64
 
 
 def bundled_scripts(environ):
@@ -228,7 +230,7 @@ class ScriptRuntimeHost:
             self.outputs[(runtime_id, request.output_stream)] = RuntimeOutputSnapshot(
                 ref, result.output
             )
-            while len(self.outputs) > 64:
+            while len(self.outputs) > MAX_OUTPUT_STREAMS:
                 self.outputs.popitem(last=False)
         return replace(result, output_revision=None, bars_revision=None)
 
