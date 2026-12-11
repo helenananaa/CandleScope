@@ -4,7 +4,7 @@
 
 应用启动时验证路由的运行时是否已启用并就绪；未就绪的语言显示为不可用，应用照常启动。路由文件无效时，`/health` 的 `plugin_plane.reasonCode` 为 `INDICATOR_RUNTIME_ROUTES_INVALID`，并改用内置路由。HTTP、批量计算和 WebSocket 共用同一路由服务。`GET /api/v1/indicators/runtimes` 返回可用语言与公开描述符。
 
-每条路由都用 `"mode": "sidecar"` 并写明 `runtimeId`。`legacy` 和 `shadow` 模式属于已删除的进程内脚本运行时；仍使用它们的路由文件在加载时被拒绝，`/health` 报告 `INDICATOR_RUNTIME_ROUTES_RETIRED_MODE`，并改用内置路由。CandleScope 不会改写这个文件：请把这些路由改成 `sidecar`，或删除该文件。
+每条路由都用 `"mode": "sidecar"` 并写明 `runtimeId`。`legacy` 和 `shadow` 模式属于已删除的进程内脚本运行时；仍使用它们的路由文件在加载时被拒绝，`/health` 报告 `INDICATOR_RUNTIME_ROUTES_RETIRED_MODE`，并改用内置路由。CandleScope 不会改写这个文件：请给这些路由写上 `"mode": "sidecar"` 和 `runtimeId`（`pine` 用 `candlescope.pine-compat`，`python` 用 `candlescope.python-indicator`），或删除该文件改用内置路由。如果 `CANDLESCOPE_INDICATOR_RUNTIME_ROUTES` 指向这个文件，请取消该设置，不要删文件。
 
 Pyne 已移除，不再支持它的脚本、路由配置、策略提供器和安全策略端点，也不会把旧脚本转换成 Pine。请从显式路由文件中移除旧条目。`docs/evidence` 中的历史记录仅描述当时版本，不代表当前能力。
 

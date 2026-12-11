@@ -423,8 +423,11 @@ def _plugin_plane_issue_from_exception(exc: BaseException) -> tuple[str, str]:
         # Health is public to the local client: name the file, not its path.
         return (
             "INDICATOR_RUNTIME_ROUTES_RETIRED_MODE",
-            "indicator-runtime-routes.json uses a retired legacy or shadow route; "
-            "set those routes to sidecar or delete the file to use the built-in routes",
+            "indicator-runtime-routes.json uses a retired legacy or shadow route: give "
+            "each one \"mode\": \"sidecar\" and a \"runtimeId\" (candlescope.pine-compat "
+            "for pine, candlescope.python-indicator for python), or delete the file to "
+            "use the built-in routes; if CANDLESCOPE_INDICATOR_RUNTIME_ROUTES names the "
+            "file, unset it instead",
         )
     if isinstance(exc, IndicatorRuntimeRoutesError):
         return (

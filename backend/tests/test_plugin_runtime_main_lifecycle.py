@@ -408,7 +408,9 @@ async def test_retired_route_mode_keeps_built_in_routes_and_names_the_fix(
         plane = health["plugin_plane"]
         assert plane["status"] == "degraded"
         assert plane["reasonCode"] == "INDICATOR_RUNTIME_ROUTES_RETIRED_MODE"
-        assert "sidecar" in plane["reason"] and "indicator-runtime-routes.json" in plane["reason"]
+        reason = plane["reason"]
+        assert "indicator-runtime-routes.json" in reason and '"runtimeId"' in reason
+        assert "candlescope.pine-compat" in reason and "CANDLESCOPE_INDICATOR_RUNTIME_ROUTES" in reason
         assert str(tmp_path) not in json.dumps(plane)
         assert [route["language"] for route in health["indicator_runtime_routing"]["routes"]] == ["pine", "python"]
         assert {route["mode"] for route in health["indicator_runtime_routing"]["routes"]} == {"sidecar"}

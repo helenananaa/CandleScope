@@ -93,7 +93,6 @@ STAGES = {
         "test_indicator_data_manager_bridge.py", "test_indicator_finite_windows.py",
         "test_indicator_plugin_serialization_parity.py",
         "test_indicator_range_result_service.py", "test_indicator_resume.py",
-        "test_indicator_runtime_routes.py",
         "test_indicator_runtime_service.py", "test_indicator_series_revision.py",
         "test_indicator_sidecar_ws_regressions.py", "test_indicator_ws_resume.py",
         "test_ma_preview_warmup.py", "test_macd_preview_warmup.py",

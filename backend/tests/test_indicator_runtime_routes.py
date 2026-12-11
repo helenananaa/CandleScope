@@ -173,7 +173,7 @@ def test_retired_route_modes_are_refused_with_the_fix(tmp_path: Path, route: dic
 
     message = str(raised.value)
     assert repr(route["mode"]) in message and repr(route["language"]) in message
-    assert "sidecar" in message and "indicator-runtime-routes.json" in message
+    assert '"sidecar"' in message and '"runtimeId"' in message
     assert str(tmp_path) not in message
     assert path.read_bytes() == before
     with pytest.raises(IndicatorRuntimeRoutesRetiredModeError):

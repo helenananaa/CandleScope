@@ -86,9 +86,9 @@ class IndicatorRuntimeRoute:
         if isinstance(self.mode, str) and self.mode in RETIRED_ROUTE_MODES:
             raise IndicatorRuntimeRoutesRetiredModeError(
                 f"route mode {self.mode!r} for language {language!r} was retired "
-                "with the in-process script runtime: set it to \"sidecar\" with a "
-                "runtimeId, or delete indicator-runtime-routes.json to use the "
-                "built-in routes"
+                "with the in-process script runtime: give the route \"mode\": "
+                "\"sidecar\" and the \"runtimeId\" of an enabled script runtime, "
+                "or remove the routes file to use the built-in routes"
             )
         if self.mode != ROUTE_MODE_SIDECAR:
             raise IndicatorRuntimeRoutesError("route.mode must be sidecar")
