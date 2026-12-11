@@ -212,10 +212,11 @@ def stage_bundled_script(runtime, plugin_id, descriptor):
         selected = bundled
     else:
         selected = None
-    if switching or receipt is None or receipt["sha256"] != bundled:
-        package = store.stage(archive)
-        if package.sha256 != bundled:
-            raise LifecycleError("bundled script runtime bytes changed during staging")
+    # Every start: this also restores a store copy that went missing or was
+    # damaged. An intact copy is only verified, not copied again.
+    package = store.stage(archive)
+    if package.sha256 != bundled:
+        raise LifecycleError("bundled script runtime bytes changed during staging")
     if switching:
         keep_disabled = existing is not None and not existing["enabled"]
         # Record the target first: if the process dies during the switch, the

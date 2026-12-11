@@ -428,8 +428,12 @@ def test_receipt_from_1_1_0_is_read(app):
     assert disabled.state() == ("1.1.0", "disabled")
 
 
+def stored_copy(app, version):
+    return app.root / "packages" / (app.digests[version].removeprefix("sha256:") + ".cspkg")
+
+
 @pytest.mark.parametrize("state", ["following", "disabled", "pinned"])
-def test_restart_without_update_stages_and_writes_nothing(app, monkeypatch, state):
+def test_restart_without_update_writes_nothing(app, monkeypatch, state):
     app.start("1.0.0")
     if state == "disabled":
         app.disable()
@@ -437,17 +441,29 @@ def test_restart_without_update_stages_and_writes_nothing(app, monkeypatch, stat
         app.start("1.1.0")
         app.pick("1.0.0")
         app.start("1.1.0")
+    version = "1.1.0" if state == "pinned" else "1.0.0"
     revision = app.store().snapshot()["revision"]
     before = app.marker.stat().st_mtime_ns
+    copy = stored_copy(app, version).stat()
 
     def refused(*args, **kwargs):
-        raise AssertionError("unchanged start wrote or staged")
+        raise AssertionError("unchanged start wrote its receipt")
 
     monkeypatch.setattr(script_runtime, "atomic_write_json", refused)
-    monkeypatch.setattr(PackageStore, "stage", refused)
-    app.start("1.1.0" if state == "pinned" else "1.0.0")
+    app.start(version)
     assert app.marker.stat().st_mtime_ns == before
     assert app.store().snapshot()["revision"] == revision
+    # The intact store copy is verified, not copied again.
+    after = stored_copy(app, version).stat()
+    assert (after.st_ino, after.st_mtime_ns) == (copy.st_ino, copy.st_mtime_ns)
+
+
+def test_missing_store_copy_is_restored_at_the_next_start(app):
+    app.start("1.0.0")
+    stored_copy(app, "1.0.0").unlink()
+    app.start("1.0.0")
+    assert stored_copy(app, "1.0.0").is_file()
+    assert app.store().identity(app.plugin_id).package_sha256 == app.digests["1.0.0"]
 
 
 def receipt_with(**fields):
