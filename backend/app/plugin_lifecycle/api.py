@@ -129,9 +129,6 @@ def create_unified_router():
                     output.write(chunk)
             try:
                 package = await asyncio.to_thread(runtime.store.stage, path)
-                if package.manifest.id in runtime.unavailable:
-                    # A restored copy keeps its approval, so no revision changes.
-                    runtime.changed = True
                 return await asyncio.to_thread(runtime.store.review, package.sha256)
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc

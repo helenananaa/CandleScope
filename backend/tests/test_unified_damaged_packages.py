@@ -191,6 +191,11 @@ def test_every_broken_pin_of_a_dependant_counts(tmp_path):
     # Already failing because of BAD, it must not lose GOOD unnoticed as well.
     with pytest.raises(PlanError, match=f"missing dependency {GOOD}@1.0.0"):
         store.disable(GOOD, expected_revision=4)
+    # Mending one of two broken pins is no new failure.
+    damage(store, store.identity(GOOD).package_sha256, "missing")
+    install(store, bundle(tmp_path, plugin_id=GOOD, assets={"backend.py": TAMPERED}))
+    _, _, failed = store.execution_plan()
+    assert failed["example.both"] == f"example.both requires {BAD}@1.0.0, which cannot run"
 
 
 def test_restoring_a_copy_never_displaces_what_replaced_it(tmp_path):
@@ -399,16 +404,31 @@ async def test_plugin_list_opens_and_disables_a_broken_package_over_http(
             listed = {item["id"]: item for item in response.json()["plugins"]}
             assert "missing" in listed[BAD]["error"] and "manifest" not in listed[BAD]
             assert listed[GOOD]["entries"][0]["observed"][0]["state"] == "running"
-            # Reinstalling the approved bytes restores it without a new approval.
+            # Reinstalling restores the copy; it starts once the user approves it,
+            # and only then, so a backend entry starts once.
             response = await client.post(
                 base + "/stage", content=source.read_bytes(), headers=headers
             )
             assert response.status_code == 200, response.text
-            response = await client.get(base, headers=headers)
-            assert response.json()["errors"] == {}
-            listed = {item["id"]: item for item in response.json()["plugins"]}
+            assert response.json()["packageSha256"] == bad.sha256
+            assert BAD in (await client.get(base, headers=headers)).json()["errors"]
+            response = await client.post(
+                base + "/change",
+                json={
+                    "action": "activate",
+                    "digest": bad.sha256,
+                    "revision": 3,
+                    "acknowledgement": f"full-trust:{bad.sha256}",
+                },
+                headers=headers,
+            )
+            assert response.status_code == 200, response.text
+            catalog = response.json()["catalog"]
+            assert catalog["errors"] == {}
+            listed = {item["id"]: item for item in catalog["plugins"]}
             assert listed[BAD]["entries"][0]["observed"][0]["state"] == "running"
-            for plugin_id, revision in ((CHILD, 3), (BAD, 4)):
+            assert ("start", BAD) in app.state.log
+            for plugin_id, revision in ((CHILD, 4), (BAD, 5)):
                 response = await client.post(
                     base + "/change",
                     json={"action": "disable", "id": plugin_id, "revision": revision},
@@ -419,7 +439,7 @@ async def test_plugin_list_opens_and_disables_a_broken_package_over_http(
             assert catalog["errors"] == {} and not catalog["safeMode"]
             response = await client.post(
                 base + "/change",
-                json={"action": "uninstall", "id": BAD, "revision": 5},
+                json={"action": "uninstall", "id": BAD, "revision": 6},
                 headers=headers,
             )
             assert response.status_code == 200, response.text
@@ -495,3 +515,25 @@ def test_restore_is_checked_against_a_pending_marketplace_rollback(
     with pytest.raises(LifecycleError, match="would stop example.zz"):
         store.stage(first)
     assert not store._archive(first_digest).exists()
+
+
+def test_a_provider_claims_its_startup_target_before_its_dependants(tmp_path):
+    store = PackageStore(tmp_path / "store")
+    claim = [
+        {"id": "service", "kind": "backend", "path": "backend.py", "startup": ["replay"]}
+    ]
+    install(store, bundle(tmp_path, plugin_id="example.provider"))
+    source = bundle(
+        tmp_path,
+        plugin_id="example.client",
+        entries=claim,
+        dependencies={"example.provider": "1.0.0"},
+    )
+    client = install(store, source)
+    damage(store, client.sha256, "missing")
+    # While the client cannot run, a rebuilt provider takes the target over.
+    install(store, bundle(tmp_path, plugin_id="example.provider", entries=claim))
+    shutil.copyfile(source, store._archive(client.sha256))
+    _, plan, failed = store.execution_plan()
+    assert [manifest.id for manifest, _ in plan] == ["example.provider"]
+    assert "startup target replay claimed" in failed["example.client"]

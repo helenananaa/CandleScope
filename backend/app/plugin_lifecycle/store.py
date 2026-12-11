@@ -64,6 +64,14 @@ class RevisionConflict(LifecycleError):
     """The review's registry revision is no longer current."""
 
 
+class DependencyFailure(PlanError):
+    """A package cannot run because of these broken dependency pins."""
+
+    def __init__(self, reasons: list[str]):
+        super().__init__("; ".join(reasons))
+        self.reasons = tuple(reasons)
+
+
 def _empty() -> dict:
     return {"schema": REGISTRY_SCHEMA, "revision": 0, "generation": 0, "plugins": {}}
 
@@ -363,16 +371,18 @@ class PackageStore:
     def _problems(self, state: dict, cache: dict) -> dict[tuple, Exception]:
         verified, _, failed = self._resolve(state, cache)
         # A failure is known only for the same package bytes, so a new version
-        # that fails the same way is still refused.
+        # that fails the same way is still refused. Broken pins count one by one:
+        # mending one is no new failure, breaking another one is.
         problems = {
             (
                 "plugin",
                 plugin_id,
                 state["plugins"][plugin_id]["packageSha256"],
                 type(error).__name__,
-                str(error),
+                reason,
             ): error
             for plugin_id, error in failed.items()
+            for reason in getattr(error, "reasons", (str(error),))
         }
         for kind, plugin_id in state.get("appearance", {}).items():
             if plugin_id is not None and (
@@ -1074,8 +1084,6 @@ def _plan_failures(
     then the entry budget every executor shares."""
     more: dict[str, ValueError] = {}
     for plugin_id, manifest in live.items():
-        # Every broken pin is named, so a commit that breaks another one while
-        # the first is still broken is a new failure.
         reasons = []
         for dep_id, required in manifest.dependencies:
             provider = live.get(dep_id)
@@ -1092,7 +1100,7 @@ def _plan_failures(
                     f"{plugin_id} requires {dep_id}@{required}, not {provider.version}"
                 )
         if reasons:
-            more[plugin_id] = PlanError("; ".join(reasons))
+            more[plugin_id] = DependencyFailure(reasons)
     if more:
         return more
     # Only a package repaired outside the store can bring these into a stored set.
@@ -1117,10 +1125,14 @@ def _plan_failures(
             visit(plugin_id)
     if more:
         return more
+    # Providers claim before their dependants, so a dependant never takes the
+    # target its own provider needs to run.
+    order = _dependency_order(live)
     claims: dict[str, str] = {}
-    for plugin_id in sorted(live):
+    for manifest in order:
+        plugin_id = manifest.id
         owned: dict[str, str] = {}
-        for entry in live[plugin_id].entries:
+        for entry in manifest.entries:
             for target in entry.startup:
                 owner = claims.get(target) or owned.get(target)
                 if owner is not None and plugin_id not in more:
@@ -1134,7 +1146,7 @@ def _plan_failures(
         return more
     total = 0
     rejected: set[str] = set()
-    for manifest in activation_order(live.values()):
+    for manifest in order:
         if any(dep_id in rejected for dep_id, _ in manifest.dependencies):
             # Fails next round as a dependant; it takes no entries meanwhile.
             rejected.add(manifest.id)
@@ -1146,3 +1158,20 @@ def _plan_failures(
         else:
             total += len(manifest.entries)
     return more
+
+
+def _dependency_order(live: dict[str, Manifest]) -> list[Manifest]:
+    """activation_order's order for a set already free of missing pins and cycles."""
+    order: list[Manifest] = []
+    seen: set[str] = set()
+
+    def visit(plugin_id: str) -> None:
+        if plugin_id not in seen:
+            seen.add(plugin_id)
+            for dep_id, _ in live[plugin_id].dependencies:
+                visit(dep_id)
+            order.append(live[plugin_id])
+
+    for plugin_id in sorted(live):
+        visit(plugin_id)
+    return order
