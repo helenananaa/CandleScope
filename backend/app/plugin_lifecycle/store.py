@@ -365,8 +365,16 @@ class PackageStore:
             live = {key: value for key, value in verified.items() if key not in failed}
             more = _plan_failures(live, failed)
             if not more:
-                return verified, activation_order(live.values()), failed
+                break
             failed.update(more)
+        # Name the pins as they end up, so a dependant's reasons do not depend on
+        # which round removed it.
+        for plugin_id, error in failed.items():
+            if isinstance(error, DependencyFailure):
+                failed[plugin_id] = DependencyFailure(
+                    _pin_reasons(plugin_id, verified[plugin_id], live, failed)
+                )
+        return verified, activation_order(live.values()), failed
 
     def _problems(self, state: dict, cache: dict) -> dict[tuple, Exception]:
         verified, _, failed = self._resolve(state, cache)
@@ -398,13 +406,18 @@ class PackageStore:
                 )
         return problems
 
-    def _preflight(self, after: dict, before: dict) -> None:
+    def _preflight(self, after: dict, before: dict, target: str | None = None) -> None:
         """Refuse a desired state that adds a failure the current one does not have.
 
         Damage already on disk stays with its own package, so management can still
-        disable, remove or replace it, and change other packages meanwhile.
+        disable, remove or replace it, and change other packages meanwhile. The
+        package being approved must be able to run itself.
         """
         cache: dict = {}
+        if target is not None:
+            _, _, failed = self._resolve(after, cache)
+            if target in failed:
+                raise failed[target]
         known = self._problems(before, cache)
         if before.get("marketplaceTrial") is not None:
             known |= self._problems(_rolled_back(before), cache)
@@ -446,9 +459,9 @@ class PackageStore:
         self.journal.unlink()
         _fsync_directory(self.root)
 
-    def _commit(self, before: dict, after: dict) -> None:
+    def _commit(self, before: dict, after: dict, *, target: str | None = None) -> None:
         self._validate(after)
-        self._preflight(after, before)
+        self._preflight(after, before, target)
         if (
             len(canonical_dumps({"before": before, "after": after}).encode())
             > MAX_STATE_BYTES - 1024
@@ -808,7 +821,7 @@ class PackageStore:
                     "marketplace-owned plugins require marketplace approval"
                 )
             self._set_active(after, manifest, digest)
-            self._commit(before, after)
+            self._commit(before, after, target=manifest.id)
             return copy.deepcopy(after)
 
     @staticmethod
@@ -900,7 +913,7 @@ class PackageStore:
                 }
             self._set_active(after, manifest, digest, marketplace=grant)
             after["marketplaceTrial"] = {"pluginId": manifest.id, "previous": previous}
-            self._commit(before, after)
+            self._commit(before, after, target=manifest.id)
             return after["generation"]
 
     @staticmethod
@@ -1084,22 +1097,7 @@ def _plan_failures(
     then the entry budget every executor shares."""
     more: dict[str, ValueError] = {}
     for plugin_id, manifest in live.items():
-        reasons = []
-        for dep_id, required in manifest.dependencies:
-            provider = live.get(dep_id)
-            if dep_id in failed:
-                reasons.append(
-                    f"{plugin_id} requires {dep_id}@{required}, which cannot run"
-                )
-            elif provider is None:
-                reasons.append(
-                    f"{plugin_id} requires missing dependency {dep_id}@{required}"
-                )
-            elif provider.version != required:
-                reasons.append(
-                    f"{plugin_id} requires {dep_id}@{required}, not {provider.version}"
-                )
-        if reasons:
+        if reasons := _pin_reasons(plugin_id, manifest, live, failed):
             more[plugin_id] = DependencyFailure(reasons)
     if more:
         return more
@@ -1129,23 +1127,30 @@ def _plan_failures(
     # target its own provider needs to run.
     order = _dependency_order(live)
     claims: dict[str, str] = {}
+    rejected: set[str] = set()
     for manifest in order:
         plugin_id = manifest.id
+        if any(dep_id in rejected for dep_id, _ in manifest.dependencies):
+            # Fails next round as a dependant; it claims nothing meanwhile.
+            rejected.add(plugin_id)
+            continue
         owned: dict[str, str] = {}
         for entry in manifest.entries:
             for target in entry.startup:
                 owner = claims.get(target) or owned.get(target)
                 if owner is not None and plugin_id not in more:
                     more[plugin_id] = PlanError(
-                        f"startup target {target} claimed by {owner} and {plugin_id}/{entry.id}"
+                        f"startup target {target} claimed by {owner} "
+                        f"and {plugin_id}/{entry.id}"
                     )
                 owned[target] = f"{plugin_id}/{entry.id}"
-        if plugin_id not in more:
+        if plugin_id in more:
+            rejected.add(plugin_id)
+        else:
             claims.update(owned)
     if more:
         return more
     total = 0
-    rejected: set[str] = set()
     for manifest in order:
         if any(dep_id in rejected for dep_id, _ in manifest.dependencies):
             # Fails next round as a dependant; it takes no entries meanwhile.
@@ -1175,3 +1180,27 @@ def _dependency_order(live: dict[str, Manifest]) -> list[Manifest]:
     for plugin_id in sorted(live):
         visit(plugin_id)
     return order
+
+
+def _pin_reasons(
+    plugin_id: str,
+    manifest: Manifest,
+    live: dict[str, Manifest],
+    failed: dict[str, Exception],
+) -> list[str]:
+    reasons = []
+    for dep_id, required in manifest.dependencies:
+        provider = live.get(dep_id)
+        if dep_id in failed:
+            reasons.append(
+                f"{plugin_id} requires {dep_id}@{required}, which cannot run"
+            )
+        elif provider is None:
+            reasons.append(
+                f"{plugin_id} requires missing dependency {dep_id}@{required}"
+            )
+        elif provider.version != required:
+            reasons.append(
+                f"{plugin_id} requires {dep_id}@{required}, not {provider.version}"
+            )
+    return reasons

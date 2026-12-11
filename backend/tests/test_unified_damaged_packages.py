@@ -51,7 +51,9 @@ def damage(store, digest, mode):
 
 def three(store, tmp_path):
     """A healthy package, the one that gets damaged and a package that needs it."""
-    good = install(store, bundle(tmp_path, plugin_id=GOOD, assets={"backend.py": LOGGING}))
+    good = install(
+        store, bundle(tmp_path, plugin_id=GOOD, assets={"backend.py": LOGGING})
+    )
     source = bundle(tmp_path, plugin_id=BAD, assets={"backend.py": LOGGING})
     bad = install(store, source)
     child = install(
@@ -173,6 +175,14 @@ def test_new_versions_and_appearance_cannot_lean_on_a_broken_package(tmp_path):
             expected_revision=7,
             acknowledgement=f"full-trust:{second_child.sha256}",
         )
+    # Approving a dependant again does not pretend it can start.
+    child = store.snapshot()["plugins"][CHILD]
+    with pytest.raises(PlanError, match="which cannot run"):
+        store.activate(
+            child["packageSha256"],
+            expected_revision=7,
+            acknowledgement=f"full-trust:{child['packageSha256']}",
+        )
     assert store.snapshot()["revision"] == 7
 
 
@@ -195,13 +205,20 @@ def test_every_broken_pin_of_a_dependant_counts(tmp_path):
     damage(store, store.identity(GOOD).package_sha256, "missing")
     install(store, bundle(tmp_path, plugin_id=GOOD, assets={"backend.py": TAMPERED}))
     _, _, failed = store.execution_plan()
-    assert failed["example.both"] == f"example.both requires {BAD}@1.0.0, which cannot run"
+    assert failed["example.both"] == (
+        f"example.both requires {BAD}@1.0.0, which cannot run"
+    )
 
 
 def test_restoring_a_copy_never_displaces_what_replaced_it(tmp_path):
     store = PackageStore(tmp_path / "store")
     entries = [
-        {"id": "service", "kind": "backend", "path": "backend.py", "startup": ["replay"]}
+        {
+            "id": "service",
+            "kind": "backend",
+            "path": "backend.py",
+            "startup": ["replay"],
+        }
     ]
     source = bundle(tmp_path, plugin_id="example.first", entries=entries)
     first = install(store, source)
@@ -215,7 +232,9 @@ def test_restoring_a_copy_never_displaces_what_replaced_it(tmp_path):
     assert store.stage(source).sha256 == first.sha256
     with pytest.raises(PlanError, match="startup target replay claimed"):
         store.activate(
-            first.sha256, expected_revision=3, acknowledgement=f"full-trust:{first.sha256}"
+            first.sha256,
+            expected_revision=3,
+            acknowledgement=f"full-trust:{first.sha256}",
         )
 
 
@@ -310,7 +329,9 @@ async def test_startup_runs_everything_else_and_recovers_in_the_same_session(
 
         install(store, source)
         store.activate(
-            child.sha256, expected_revision=7, acknowledgement=f"full-trust:{child.sha256}"
+            child.sha256,
+            expected_revision=7,
+            acknowledgement=f"full-trust:{child.sha256}",
         )
         await runtime.reconcile()
         assert {BAD, CHILD} <= {plugin_id for plugin_id, _ in runtime.running}
@@ -344,7 +365,12 @@ async def test_startup_hooks_and_recovery_target_ignore_an_unrelated_broken_pack
 ):
     store = PackageStore(tmp_path / "store")
     entries = [
-        {"id": "service", "kind": "backend", "path": "backend.py", "startup": ["replay"]}
+        {
+            "id": "service",
+            "kind": "backend",
+            "path": "backend.py",
+            "startup": ["replay"],
+        }
     ]
     hook = """def prepare(ctx):
     ctx.wrap_factory('replay', lambda default: default())
@@ -520,7 +546,12 @@ def test_restore_is_checked_against_a_pending_marketplace_rollback(
 def test_a_provider_claims_its_startup_target_before_its_dependants(tmp_path):
     store = PackageStore(tmp_path / "store")
     claim = [
-        {"id": "service", "kind": "backend", "path": "backend.py", "startup": ["replay"]}
+        {
+            "id": "service",
+            "kind": "backend",
+            "path": "backend.py",
+            "startup": ["replay"],
+        }
     ]
     install(store, bundle(tmp_path, plugin_id="example.provider"))
     source = bundle(
@@ -537,3 +568,64 @@ def test_a_provider_claims_its_startup_target_before_its_dependants(tmp_path):
     _, plan, failed = store.execution_plan()
     assert [manifest.id for manifest, _ in plan] == ["example.provider"]
     assert "startup target replay claimed" in failed["example.client"]
+
+
+def test_pins_are_compared_after_failures_spread(tmp_path):
+    store = PackageStore(tmp_path / "store")
+    a = install(store, bundle(tmp_path, plugin_id="example.a"))
+    c = install(store, bundle(tmp_path, plugin_id="example.c"))
+    install(
+        store,
+        bundle(tmp_path, plugin_id="example.b", dependencies={"example.c": "1.0.0"}),
+    )
+    install(
+        store,
+        bundle(
+            tmp_path,
+            plugin_id="example.x",
+            dependencies={"example.a": "1.0.0", "example.b": "1.0.0"},
+        ),
+    )
+    damage(store, a.sha256, "missing")
+    damage(store, c.sha256, "missing")
+    _, _, failed = store.execution_plan()
+    assert failed["example.x"] == (
+        "example.x requires example.a@1.0.0, which cannot run; "
+        "example.x requires example.b@1.0.0, which cannot run"
+    )
+    # Either archive can be replaced first.
+    install(
+        store, bundle(tmp_path, plugin_id="example.a", assets={"backend.py": TAMPERED})
+    )
+    _, _, failed = store.execution_plan()
+    assert set(failed) == {"example.b", "example.c", "example.x"}
+
+
+def test_dependants_of_a_rejected_claimant_claim_nothing(tmp_path):
+    store = PackageStore(tmp_path / "store")
+
+    def claiming(plugin_id, target, dependencies=None):
+        entries = [
+            {
+                "id": "service",
+                "kind": "backend",
+                "path": "backend.py",
+                "startup": [target],
+            }
+        ]
+        return bundle(
+            tmp_path, plugin_id=plugin_id, entries=entries, dependencies=dependencies
+        )
+
+    source = claiming("example.prov", "replay")
+    provider = install(store, source)
+    install(store, claiming("example.dep", "alert-delivery", {"example.prov": "1.0.0"}))
+    damage(store, provider.sha256, "missing")
+    # Both targets find new owners while the provider cannot run.
+    install(store, claiming("example.aaa", "replay"))
+    install(store, claiming("example.zzz", "alert-delivery"))
+    shutil.copyfile(source, store._archive(provider.sha256))
+    _, plan, failed = store.execution_plan()
+    assert [manifest.id for manifest, _ in plan] == ["example.aaa", "example.zzz"]
+    assert "startup target replay claimed" in failed["example.prov"]
+    assert "which cannot run" in failed["example.dep"]
