@@ -146,7 +146,14 @@ def stage_bundled_script(runtime, plugin_id, descriptor):
     ):
         # The process died between switching a disabled runtime and disabling
         # it again. Restore the user's disable before any other check can fail.
-        snapshot = store.disable(plugin_id, expected_revision=snapshot["revision"])
+        try:
+            snapshot = store.disable(
+                plugin_id, expected_revision=snapshot["revision"]
+            )
+        except BaseException:
+            # Startup goes on after this error; keep the runtime stopped.
+            runtime.quarantined.add(plugin_id)
+            raise
         existing = snapshot["plugins"][plugin_id]
     path = Path(descriptor)
     data = read_json(path, "bundled script runtime descriptor")

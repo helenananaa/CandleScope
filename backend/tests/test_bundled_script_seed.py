@@ -260,6 +260,21 @@ def test_failed_switch_of_a_disabled_runtime_keeps_it_stopped(
     assert app.state() == ("1.1.0", "disabled")
 
 
+def test_failed_disable_recovery_keeps_the_runtime_stopped(app):
+    app.start("1.0.0")
+    app.disable()
+    app.ship("1.1.0")
+    with pytest.raises(Killed):
+        app.start("1.1.0", store=killing_store(app, after_commit=True))
+    store = killing_store(app, "disable", after_commit=False, error=OSError("locked"))
+    with pytest.raises(OSError):
+        app.start("1.1.0", store=store)
+    assert app.state() == ("1.1.0", "enabled")
+    assert app.runtime.quarantined == {app.plugin_id}
+    app.start("1.1.0")
+    assert app.state() == ("1.1.0", "disabled")
+
+
 def test_disable_is_restored_even_when_the_next_bundle_is_broken(app):
     app.start("1.0.0")
     app.disable()
