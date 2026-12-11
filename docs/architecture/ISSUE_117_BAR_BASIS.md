@@ -107,8 +107,8 @@ will intentionally isolate its unversioned rows again if reopened.
 
 Fixed minute anchors work with the qualified existing Pine engine. Calendar
 execution hands the frozen windows to Pine as upstream host bar calendars
-(`$barCalendars` schema 1, `host-bar-calendars/1` in the adapter identity;
-see `packages/candlescope-plugin-pine-compat/engine-patches/README.md`). The
+(`$barCalendars` schema 1, `host-bar-calendars/1` in the adapter identity), as
+the official `pine-compat-runtime` 0.4.0 release provides them. The
 host freezes actual windows per chart/request context; Pine uses them for
 `time`, `time_close`, `timeframe.change`, security alignment, batch and replay.
 `D`/`1D`, `W`/`1W` and `M`/`1M` share a schedule, and the adapter supplies a
@@ -116,12 +116,11 @@ windowed stream under both spellings. Missing cross-timeframe windows fail
 explicitly (`missing bar calendar timeframe/coverage`) instead of substituting UTC.
 
 Historically, the downstream **host-bar-boundaries/1** extension carried the
-windows. That candidate was built from official v0.3.2 source plus
-`packages/candlescope-plugin-pine-compat/engine-patches/host-bar-boundaries-v1.patch`.
-It is unpublished, distinct from the official binary. Official release locks
-remain unchanged; older installed engines reject calendar execution clearly.
-See the patch README for reproduction. Publishing/versioning this dependency
-and multi-platform runtime qualification remain release work.
+windows, built from official source plus a CandleScope engine patch. Those
+patches (`engine-patches/`, last at `host-contracts-v7.patch`) were retired when
+the bridge moved to the official 0.4.0 wheels; git history keeps them. Published
+release locks remain unchanged; older installed engines reject calendar execution
+clearly. Publishing the bridge release remains release work.
 
 See `docs/qa/ISSUE_117_BAR_BASIS_20261029.md` for results. Actual OKX closes and
 forced same-instance reconnect passed for spot/swap 1m. The seven-interval

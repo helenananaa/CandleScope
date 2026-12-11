@@ -1,8 +1,9 @@
-"""Build packaged first-party runtimes from pinned sources and current bridges.
+"""Package first-party runtimes from pinned release engines and current bridges.
 
 Run with the packaged target CPython. No user plugin directory or QA artifact is
-an input. Sources, patches, exact wheel hashes and build provenance ship beside
-the bundles; published upstream release locks remain untouched.
+an input. Engines are the published upstream release wheels, verified against
+their release manifest; the exact source archive, manifest and wheel hashes ship
+beside the bundles. Published CandleScope release locks remain untouched.
 """
 from __future__ import annotations
 
@@ -10,7 +11,6 @@ import argparse
 import hashlib
 import importlib.util
 import json
-import os
 import platform
 import shutil
 import subprocess
@@ -91,6 +91,20 @@ def release_engine_wheel(engine, target, downloads, sources_out):
     return wheel
 
 
+def export_engine_tests(name, engine, archive, output, cache):
+    """Unpack the release's own Python tests and fixtures for the native release gates."""
+    root = f"{name}-{engine['commit']}/"
+    # Preserve the upstream python/tests -> ../../tests/fixtures layout.
+    prefixes = (root + "python/tests/", root + "tests/fixtures/")
+    with tempfile.TemporaryDirectory(prefix="engine-tests-", dir=cache) as temporary:
+        with tarfile.open(archive) as tar:
+            members = [m for m in tar.getmembers() if m.name.startswith(prefixes)]
+            if not any(m.name.startswith(prefixes[0]) for m in members):
+                raise ValueError(f"engine source archive has no python/tests: {archive.name}")
+            tar.extractall(temporary, members=members, filter="data")
+        shutil.copytree(Path(temporary) / root, output / "engine-source", dirs_exist_ok=True)
+
+
 def source_digest(directory):
     digest = hashlib.sha256()
     files = [directory / "pyproject.toml", directory / "README.md"]
@@ -107,7 +121,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--uv", default="uv")
-    parser.add_argument("--qualification", action="store_true", help="Export built wheels and engine tests for native release gates")
+    parser.add_argument("--qualification", action="store_true", help="Export wheels and engine tests for native release gates")
     args = parser.parse_args()
     args.output = args.output.resolve()
     args.cache = args.cache.resolve()
@@ -125,66 +139,11 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     sources_out = args.output / "sources"
     sources_out.mkdir(exist_ok=True)
-    wheelhouse = args.cache / "wheels"
-    wheelhouse.mkdir(exist_ok=True)
     engine_wheels = {}
     for name, engine in recipe["engines"].items():
-        if "wheels" in engine:
-            engine_wheels[name] = release_engine_wheel(engine, target, downloads, sources_out)
-            continue
-        patch = REPO / engine["patch"]
-        if sha(patch) != engine["patchSha256"]:
-            raise ValueError(f"tracked patch changed without updating source lock: {patch}")
-        archive = download(engine["archive"], downloads)
-        shutil.copy2(archive, sources_out / archive.name)
-        shutil.copy2(patch, sources_out / patch.name)
-        # Source+patch+ABI key, with recorded output hash, avoids compiling Rust
-        # on every UI package build. Never reuse an unverified cached wheel.
-        key = hashlib.sha256(json.dumps([engine, target, python_version], sort_keys=True).encode()).hexdigest()
-        engine_cache = wheelhouse / key
-        engine_cache.mkdir(exist_ok=True)
-        stamp = engine_cache / "wheel.json"
-        if stamp.exists() and (not args.qualification or (engine_cache / "tests").is_dir()):
-            saved = json.loads(stamp.read_text())
-            wheel = engine_cache / saved["filename"]
-            if sha(wheel) != saved["sha256"]:
-                raise ValueError(f"cached engine wheel digest mismatch: {wheel}")
-        else:
-            with tempfile.TemporaryDirectory(prefix=f"{name}-", dir=args.cache) as temporary:
-                root = Path(temporary)
-                with tarfile.open(archive) as tar:
-                    tar.extractall(root, filter="data")
-                source = root / f"{name}-{engine['commit']}"
-                # Isolate git apply from the containing application checkout.
-                run(["git", "init", "--quiet"], cwd=source)
-                run(["git", "apply", "--check", patch], cwd=source)
-                run(["git", "apply", patch], cwd=source)
-                shutil.copytree(source / "python" / "tests", engine_cache / "tests", dirs_exist_ok=True)
-                out = root / "built"
-                out.mkdir()
-                if name == "pine-compat-runtime":
-                    run([args.uv, "tool", "run", "--from", "maturin==1.13.0", "maturin", "build",
-                         "--release", "--locked", "--interpreter", sys.executable, "--out", out], cwd=source,
-                        env={**os.environ, "CARGO_TARGET_DIR": str(args.cache / "cargo-target")})
-                else:
-                    run([args.uv, "build", "--wheel", "--python", sys.executable, "--out-dir", out, source])
-                built = list(out.glob("*.whl"))
-                if len(built) != 1:
-                    raise ValueError(f"expected one built engine wheel for {name}")
-                wheel = engine_cache / built[0].name
-                shutil.copy2(built[0], wheel)
-                stamp.write_text(json.dumps({"filename": wheel.name, "sha256": sha(wheel)}))
-        engine_wheels[name] = wheel
+        engine_wheels[name] = release_engine_wheel(engine, target, downloads, sources_out)
         if args.qualification:
-            # Preserve the upstream python/tests -> ../../tests/fixtures layout.
-            suite = args.output / "engine-source"
-            shutil.copytree(engine_cache / "tests", suite / "python/tests", dirs_exist_ok=True)
-            with tempfile.TemporaryDirectory(prefix="fixtures-", dir=args.cache) as temporary:
-                with tarfile.open(archive) as tar:
-                    prefix = f"{name}-{engine['commit']}/tests/fixtures/"
-                    tar.extractall(temporary, members=[m for m in tar.getmembers() if m.name.startswith(prefix)], filter="data")
-                shutil.copytree(Path(temporary) / f"{name}-{engine['commit']}" / "tests/fixtures",
-                                suite / "tests/fixtures", dirs_exist_ok=True)
+            export_engine_tests(name, engine, download(engine["archive"], downloads), args.output, args.cache)
 
     sys.path[:0] = [str(REPO / "backend"), str(REPO / "packages" / "candlescope-plugin-sdk" / "src")]
     from app.plugin_lifecycle.script_bundle import PYTHON_ID, build_pine_package, build_script_package

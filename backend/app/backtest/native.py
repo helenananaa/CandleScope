@@ -331,7 +331,7 @@ class NativeBacktests:
         plugin = self.resolver("pine")
         identity = self.runner(plugin, {"operation": "describe"}, timeout=15)["identity"]
         if identity.get("adapter") != "pine-native/3":
-            raise BacktestError("PINE_RUNTIME_UPGRADE_REQUIRED", "Pine input discovery requires bridge 0.4.0 / engine 0.3.3")
+            raise BacktestError("PINE_RUNTIME_UPGRADE_REQUIRED", "Pine input discovery requires bridge 0.4.0 / engine 0.4.0")
         return self.runner(plugin, {"protocol": PROTOCOL, "identity": identity,
             "operation": "analyze", "source": source, "libraries": libraries or {}}, timeout=15)
 

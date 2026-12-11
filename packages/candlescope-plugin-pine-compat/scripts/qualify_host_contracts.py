@@ -1,4 +1,4 @@
-"""Qualify the exact combined calendar/Renko wheel and the unified Pine and Python archives."""
+"""Qualify the pinned release engine wheel with the bridge and the unified Pine and Python archives."""
 from __future__ import annotations
 import argparse
 import json
@@ -16,12 +16,17 @@ ARCHIVE_SMOKE_TESTS = (
 
 
 def archive_smoke_failures(junit: Path) -> list[str]:
+    # The report names a case's module only when pytest can place it under the rootdir; with the
+    # engine's own tests in the same run the classname is empty. Both test names are unique.
     passed = {
         (case.get("classname", "").rpartition(".")[2], case.get("name", "").partition("[")[0])
         for case in ET.parse(junit).getroot().iter("testcase")
         if not any(child.tag in {"failure", "error", "skipped"} for child in case)
     }
-    return [f"{module}::{name}" for module, name in ARCHIVE_SMOKE_TESTS if (module, name) not in passed]
+    return [
+        f"{module}::{name}" for module, name in ARCHIVE_SMOKE_TESTS
+        if (module, name) not in passed and ("", name) not in passed
+    ]
 
 
 def main():
@@ -32,6 +37,8 @@ def main():
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[3]
     output = args.output.resolve()
+    recipe = json.loads((repo / "frontend/scripts/desktop-plugin-sources.json").read_text(encoding="utf-8"))
+    engine_version = recipe["engines"]["pine-compat-runtime"]["version"]
     subprocess.run([sys.executable, str(repo / "frontend/scripts/prepare-desktop-plugins.py"),
                     "--output", str(output), "--cache", str(args.cache.resolve()),
                     "--uv", args.uv, "--qualification"], check=True)
@@ -46,7 +53,7 @@ def main():
     subprocess.run([sys.executable, "-I", "-c", "import importlib.util as u; "
                     "assert u.find_spec('candlescope_plugin_python_indicator') is None, "
                     "'uninstall candlescope-plugin-python-indicator before qualifying its archive'"], check=True)
-    subprocess.run([sys.executable, "-c", "import pine_compat as p; from candlescope_plugin_pine_compat.bar_grids import supported; assert supported(p), 'host bar calendars'; assert p.EVENT_REQUEST_SERIES_CONTRACT == 'renko-event-rows/1'; assert p.ORDERED_CHART_INPUT_CONTRACT == 'ordered-chart-input/1'"], check=True)
+    subprocess.run([sys.executable, "-c", "import sys, importlib.metadata as m, pine_compat as p; from candlescope_plugin_pine_compat.bar_grids import supported; assert m.version('pine-compat-runtime') == sys.argv[1], m.version('pine-compat-runtime'); assert supported(p), 'host bar calendars'; assert p.EVENT_REQUEST_SERIES_CONTRACT == 'renko-event-rows/1'; assert p.ORDERED_CHART_INPUT_CONTRACT == 'ordered-chart-input/1'", engine_version], check=True)
     env = {**os.environ, "NATIVE_CALENDAR_TEST": "1", "NATIVE_TEST_PYTHON": sys.executable,
            "NATIVE_TEST_PINE_PYTHON": sys.executable, "PINE_EVENT_TEST_PYTHON": sys.executable,
            "CANDLESCOPE_TEST_QUALIFIED_PINE_DESCRIPTOR": str(output / "unified-pine.json"),
@@ -56,15 +63,21 @@ def main():
     cases = [output / "engine-source/python/tests" / name for name in (
         "test_renko_event_requests.py", "test_realtime_session.py",
         "test_bar_calendars.py", "test_external_ordered_chart_contract.py",
-        "test_external_ordered_chart_events.py",
+        "test_external_ordered_chart_events.py", "test_ordered_chart_input.py",
+        # Frozen candle grids as host bar calendars, pinned upstream.
+        "test_bar_calendar_grids.py",
         # ADR-BACKTEST-015 O1 (B-157a): an extended fixed history equals the complete dataset.
         "test_historical_extension.py")]
     cases += [repo / "packages/candlescope-plugin-pine-compat/tests" / name for name in (
         "test_runtime.py", "test_native_sessions.py", "test_event_strategy.py", "test_chart_indicator_input.py",
         "test_host_completion.py", "test_host_boundary_inputs.py", "test_prefix_reply.py",
         # Frozen candle windows as host bar calendars (the former host-bar-boundaries/1 scenarios).
-        "test_bar_calendar_grids.py",
-        "test_ordered_chart_strategy.py", "test_chart_event_stream.py", "test_native_follow.py")]
+        # Its basename differs from the engine's own test_bar_calendar_grids.py, which this run
+        # also collects: pytest imports both test directories as top-level modules.
+        "test_plugin_bar_calendar_grids.py",
+        "test_ordered_chart_strategy.py", "test_chart_event_stream.py", "test_native_follow.py",
+        # The receipt below needs both unified archive smoke tests to pass.
+        "test_qualify_host_contracts.py")]
     cases += [repo / "backend/tests" / name for name in (
         "test_native_calendar_basis.py", "test_native_fixed_anchor.py",
         "test_pine_prefix_reply.py", "test_pyne_removal.py", "test_native_chart_indicator_input.py",
@@ -105,6 +118,10 @@ def main():
     for case in cases:
         if not case.is_file():
             raise FileNotFoundError(case)
+    # The test directories have no packages, so pytest imports every case under its basename.
+    names = [case.name for case in cases]
+    if clashes := sorted({name for name in names if names.count(name) > 1}):
+        raise ValueError(f"test modules in one run need unique basenames: {clashes}")
     command = [sys.executable, "-m", "pytest", "-q", "-o", "pythonpath=", "-p", "pytest_asyncio.plugin",
                "-p", "anyio.pytest_plugin", "-p", "pytest_timeout", "--timeout=120",
                f"--junitxml={output / 'host-contracts.xml'}", f"--basetemp={output / 'pytest-tmp'}", *map(str, cases)]
@@ -118,7 +135,7 @@ def main():
     (output / "qualification-receipt.json").write_text(json.dumps({
         "schema": "candlescope.host-contracts-qualification/1", "qualified": True,
         "head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),
-        "python": sys.version, "contracts": ["host-bar-calendars/1", "renko-event-rows/1", "ordered-chart-input/1"],
+        "python": sys.version, "engine": engine_version, "contracts": ["host-bar-calendars/1", "renko-event-rows/1", "ordered-chart-input/1"],
         "checks": [str(p.relative_to(repo)) if p.is_relative_to(repo) else p.name for p in cases],
         "unified_pine": json.loads((output / "unified-pine.json").read_text(encoding="utf-8")),
         "unified_python": json.loads((output / "unified-python.json").read_text(encoding="utf-8")),
