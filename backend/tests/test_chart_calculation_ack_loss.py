@@ -59,8 +59,7 @@ def test_applied_worker_response_lost_rebuilds_before_serving_projection(real_bu
             fault['journal'] = journal_sequences(wire)
             fault['reply'] = reply
             if loss == 'sidecar':
-                sidecar.process.kill()
-                await sidecar.process.wait()
+                await wire.pine.kill_sidecar()
             raise PlatformHostTransportError(code='PLUGIN_PLATFORM_TRANSPORT_FAILED',
                                              message='test fault after the sidecar applied the calculation',
                                              fatal=loss == 'sidecar')

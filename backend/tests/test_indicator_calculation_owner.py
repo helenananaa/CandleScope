@@ -159,10 +159,16 @@ async def test_lost_replica_never_turns_a_read_into_runtime_restart_or_short_res
     h = await Harness.open(tmp_path)
     try:
         old = await h.submit(bars(500))
-        # Re-enabling the package replaces the sidecar and drops its retained output.
-        await h.pine.reactivate()
+        # While the package is disabled no sidecar runs, and a read starts none.
+        await h.pine.disable()
         before = h.pine.starts
         with pytest.raises(CalculationOwnerError, match='OUTPUT_LOST'): await h.domain.read(expected=old)
+        assert h.pine.starts == before
+        # Enabling it again starts a new sidecar without the retained output; the
+        # calculation stays lost until a rebuild.
+        await h.pine.enable()
+        before = h.pine.starts
+        with pytest.raises(CalculationOwnerError, match='REBUILD_REQUIRED'): await h.domain.read(expected=old)
         assert h.pine.starts == before
         with pytest.raises(CalculationOwnerError, match='ORIGIN_REQUIRED'):
             await h.submit(bars(500)[-201:], rebuild=True)

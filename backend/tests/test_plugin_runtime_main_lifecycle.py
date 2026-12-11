@@ -126,6 +126,13 @@ def _patch_startup_dependencies(
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT", str(platform_root))
+    # No inherited bundled script package or previous Pine journal: a test that
+    # wants a bundled runtime sets its own descriptor after this.
+    from app.plugin_lifecycle.script_bundle import SCRIPT_BUNDLES
+
+    for spec in SCRIPT_BUNDLES.values():
+        monkeypatch.delenv(spec.environment, raising=False)
+    monkeypatch.setenv("CANDLESCOPE_PINE_JOURNAL", str(platform_root.parent / "no-previous-pine-journal.sqlite3"))
 
     monkeypatch.setattr(main_module, "EventLoopLagMonitor", _LagMonitor)
     monkeypatch.setattr(

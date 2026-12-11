@@ -173,6 +173,7 @@ def wire(tmp_path,request,storage,monkeypatch):
                 await pine.stop()
             finally:
                 await source.shutdown()
+        assert not pine.crashed, [process.returncode for process in pine.crashed]
         for process in pine.processes:
             process_receipts.append({'pid':process.pid,'returncode':process.returncode,
                                      'exited':process_exited(process.pid)})
@@ -421,11 +422,18 @@ def test_changed_definition_cannot_attach_and_bad_wire_values_never_execute(wire
 
 def test_lost_worker_read_never_launches_and_only_explicit_full_origin_rebuild_recovers(wire):
     initial = wire.client.post('/indicators/calculations',json=open_request()).json()
-    # Disabling and enabling the package replaces the sidecar and drops its outputs.
-    wire.client.portal.call(wire.pine.reactivate)
+    # While the package is disabled no sidecar runs, and a read starts none.
+    wire.client.portal.call(wire.pine.disable)
     starts = wire.pine.starts
     lost = view(wire,ref(initial),start=bars(500)[-1].time)
     assert lost['code'] == 'INDICATOR_CALCULATION_OUTPUT_LOST'
+    assert wire.pine.starts == starts
+    # Enabling it again starts a new sidecar without the old outputs. The calculation
+    # stays lost until a rebuild, and a read still starts nothing.
+    wire.client.portal.call(wire.pine.enable)
+    starts = wire.pine.starts
+    still_lost = view(wire,ref(initial),start=bars(500)[-1].time)
+    assert still_lost['code'] == 'INDICATOR_CALCULATION_REBUILD_REQUIRED'
     assert wire.pine.starts == starts
     recovered = view(wire,ref(initial),start=bars(500)[-1].time,rebuild=True)
     assert recovered['ok'] is True and value(recovered) == 500

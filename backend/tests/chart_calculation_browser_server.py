@@ -70,16 +70,17 @@ async def lifespan(_app):
         try:await pine.stop()
         finally:await source.shutdown()
     receipts=[]
+    crashed=[process.returncode for process in pine.crashed]
     for process in pine.processes:
         try:os.kill(process.pid,0);absent=False
         except ProcessLookupError:absent=True
         receipts.append({'pid':process.pid,'returncode':process.returncode,'absent':absent})
     with klines_repo._connect() as conn:
         watches=conn.execute("SELECT count(*) FROM kline_prefix_watches WHERE owner LIKE 'indicator:%'").fetchone()[0]
-    receipt={'workers':receipts,'sourceWatches':watches,'callbacks':len(source.callbacks),'leases':len(source.leases),
+    receipt={'workers':receipts,'crashed':crashed,'sourceWatches':watches,'callbacks':len(source.callbacks),'leases':len(source.leases),
         'registry':service.calculations.snapshot(),'queries':source.query_windows}
     (scratch/'shutdown.json').write_text(json.dumps(receipt,indent=2)+'\n')
-    assert all(p['returncode'] in OWNER_STOP_STATUSES and p['absent'] for p in receipts),receipt
+    assert not crashed and all(p['returncode'] in OWNER_STOP_STATUSES and p['absent'] for p in receipts),receipt
     assert not watches and not source.callbacks and not source.leases and not receipt['registry']['entries'],receipt
 
 

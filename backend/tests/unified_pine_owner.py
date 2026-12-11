@@ -24,7 +24,7 @@ import pytest
 from app.plugin_lifecycle.pine import PINE_ID
 from app.plugin_lifecycle.runtime import UnifiedRuntime
 from app.plugin_lifecycle.script_runtime import ScriptRuntimeHost, pin_script
-from app.plugin_lifecycle.store import PackageStore
+from app.plugin_lifecycle.store import LifecycleError, PackageStore
 
 DESCRIPTOR_ENV = "CANDLESCOPE_TEST_QUALIFIED_PINE_DESCRIPTOR"
 # Exit statuses the unified executor's own stop produces (app/plugin_host/process.py):
@@ -90,8 +90,13 @@ class UnifiedPine:
         self.isolated = False
         self.runtime = UnifiedRuntime(self.app, self.store)
         self.host = CountingScriptHost(self.runtime)
-        # Every Pine sidecar process this profile started, oldest first.
+        # Every Pine sidecar process this profile started, oldest first; those the
+        # runtime stopped because the fixture disabled or stopped it; those a test
+        # killed on purpose; and those that exited on their own before that.
         self.processes = []
+        self.retired = []
+        self.killed = []
+        self.crashed = []
 
     @property
     def run(self):
@@ -99,6 +104,11 @@ class UnifiedPine:
 
     @property
     def starts(self) -> int:
+        """Pine sidecars started so far, including any a request itself started."""
+        try:
+            self._record()
+        except LifecycleError:
+            pass
         return len(self.processes)
 
     @property
@@ -108,8 +118,17 @@ class UnifiedPine:
 
     def _record(self):
         process = self.run.executor.transport.process
-        if all(process is not known for known in self.processes):
+        if not _among(process, self.processes):
             self.processes.append(process)
+
+    def _note_exits(self):
+        for process in self.processes:
+            if (process.returncode is not None
+                    and not any(_among(process, group) for group in (self.retired, self.killed, self.crashed))):
+                self.crashed.append(process)
+
+    def _running(self):
+        return [process for process in self.processes if process.returncode is None]
 
     async def start(self):
         _isolate_previous_journal(self.profile)
@@ -124,31 +143,52 @@ class UnifiedPine:
             await self.stop()
             raise
 
-    async def reactivate(self, *, while_disabled=None):
-        """Disable and enable the package again, as Settings does: a new sidecar and instance.
+    async def kill_sidecar(self):
+        """Kill the current Pine sidecar, as a crash would; teardown expects its exit."""
+        process = self.run.executor.transport.process
+        self.killed.append(process)
+        process.kill()
+        await process.wait()
 
-        while_disabled runs once the old sidecar has stopped, before the new one starts.
-        """
+    async def disable(self):
+        """Disable the package, as Settings does: the runtime stops its sidecar."""
+        self._note_exits()
+        running = self._running()
         snapshot = self.store.snapshot()
-        digest = snapshot["plugins"][PINE_ID]["packageSha256"]
+        self.digest = snapshot["plugins"][PINE_ID]["packageSha256"]
         self.store.disable(PINE_ID, expected_revision=snapshot["revision"])
         await self.runtime.reconcile()
-        if while_disabled is not None:
-            while_disabled()
+        self.retired.extend(running)
+
+    async def enable(self):
+        """Enable the disabled package again: a new sidecar and instance."""
         self.store.activate(
-            digest,
+            self.digest,
             expected_revision=self.store.snapshot()["revision"],
-            acknowledgement=f"full-trust:{digest}",
+            acknowledgement=f"full-trust:{self.digest}",
         )
         await self.runtime.reconcile()
         if self.runtime.errors:
             raise RuntimeError(f"unified Pine did not restart: {self.runtime.errors}")
         self._record()
 
+    async def reactivate(self, *, while_disabled=None):
+        """Disable and enable the package again, as Settings does: a new sidecar and instance.
+
+        while_disabled runs once the old sidecar has stopped, before the new one starts.
+        """
+        await self.disable()
+        if while_disabled is not None:
+            while_disabled()
+        await self.enable()
+
     async def stop(self):
+        self._note_exits()
+        running = self._running()
         try:
             await self.runtime.stop()
         finally:
+            self.retired.extend(running)
             if self.isolated:
                 self.isolated = False
                 _restore_previous_journal()
@@ -159,3 +199,7 @@ class UnifiedPine:
 
     async def __aexit__(self, *_exc):
         await self.stop()
+
+
+def _among(process, processes):
+    return any(process is known for known in processes)
