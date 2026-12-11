@@ -165,14 +165,16 @@ def wire(tmp_path,request,storage,monkeypatch):
     async def lifespan(_app):
         # Start the sidecar on the app's loop, as app.main does.
         await pine.start()
-        yield
         try:
-            await service.stop()
+            yield
         finally:
             try:
-                await pine.stop()
+                await service.stop()
             finally:
-                await source.shutdown()
+                try:
+                    await pine.stop()
+                finally:
+                    await source.shutdown()
         assert not pine.crashed, [process.returncode for process in pine.crashed]
         for process in pine.processes:
             process_receipts.append({'pid':process.pid,'returncode':process.returncode,

@@ -63,12 +63,14 @@ engine = SimpleNamespace(indicator_range_service=ranges,add_listener=lambda call
 async def lifespan(_app):
     # Start the sidecar on the server's loop, as app.main does.
     await pine.start()
-    yield
     try:
-        await service.stop()
+        yield
     finally:
-        try:await pine.stop()
-        finally:await source.shutdown()
+        try:
+            await service.stop()
+        finally:
+            try:await pine.stop()
+            finally:await source.shutdown()
     receipts=[]
     crashed=[process.returncode for process in pine.crashed]
     for process in pine.processes:

@@ -93,12 +93,16 @@ def _patch_startup_dependencies(
     platform_root: Path,
     routing: _RoutingService | None = None,
 ) -> _RoutingService:
+    import importlib
+    import importlib.util
+
     import app.indicator.runtime_service as runtime_service_module
-    import app.plugin_runtime as plugin_runtime_module
     from app.core import config
     from app.plugin_lifecycle import pine
     from starlette.datastructures import State
 
+    if not hasattr(main_module, "initialize_market_storage"):
+        pytest.skip("app.main was imported in LOCAL_OFFLINE mode; startup tests need the live app")
     routing = routing or _RoutingService()
     # Startup binds Pine strategies to its unified runtime for the whole process and
     # shutdown leaves the binding: restore it, or later tests resolve a stopped owner.
@@ -174,9 +178,13 @@ def _patch_startup_dependencies(
     def forbid_legacy(**_kwargs):
         pytest.fail("normal startup entered the retired script runtime")
 
-    monkeypatch.setattr(
-        plugin_runtime_module, "build_runtime_host_from_environment", forbid_legacy
-    )
+    # Until ADR-PLUGIN-001 P1b-3 deletes it, the v1 bootstrap must stay unused.
+    if importlib.util.find_spec("app.plugin_runtime") is not None:
+        monkeypatch.setattr(
+            importlib.import_module("app.plugin_runtime"),
+            "build_runtime_host_from_environment",
+            forbid_legacy,
+        )
 
     def bind_routing(*, host):
         routing.host = host
