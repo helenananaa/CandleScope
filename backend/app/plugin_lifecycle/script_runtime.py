@@ -18,7 +18,7 @@ from app.plugin_security_v2.storage import atomic_write_json, read_json
 
 from .bundle import verify_package
 from .paths import is_link
-from .script_bundle import SCRIPT_BUNDLES
+from .script_bundle import PINE_ID, PYTHON_ID, SCRIPT_BUNDLES
 from .store import LifecycleError
 
 MAX_BYTES = 64 * 1024 * 1024
@@ -38,12 +38,44 @@ SEED_RECEIPT_SCHEMA = "candlescope.bundled-script-seed/2"
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
+# Archives the 1.0.0, 1.0.1 and 1.1.0 desktop packages bundled, read from their
+# release zips. The 1.0.0 Windows release has only an installer and is not listed.
+SHIPPED_BEFORE_SEED_RECEIPT_V2 = {
+    PINE_ID: frozenset(
+        {
+            # 1.0.0 macOS arm64, x64
+            "sha256:5299690c01a59d16a00a9f8a54a573b206c3bc9eddeeb3120238602a2ee281cc",
+            "sha256:f7414dbdf7918e8a36bf12624e0a7488b20795bc88b51e6e949f24ed01d81fbd",
+            # 1.0.1 macOS arm64, x64, Windows x64
+            "sha256:6f860fe286332cf3fc7447c782158e42bdf7aff6546a24ed7281663979c8d3f2",
+            "sha256:b97e88066376f978b9e8f43304f3fd0a0274299746e107b3ab0b769c77413149",
+            "sha256:932fcc6a92727c79e901ec82f5c1c0294305f49844ffe742540516bdf4877ea0",
+            # 1.1.0 macOS arm64, x64, Windows x64
+            "sha256:e4496bfaa34980efaa801d8c3e80e827f1fd1fa6a8fb30853d309698adabb6fd",
+            "sha256:7799c59f5a243743b718a4d6373dee2270c4b769152ae91c86aa97775adf0d92",
+            "sha256:ba99453a567ddca9e3f7ad1ab433ca3a3217f27decb331b3b912f1b9a3472d2d",
+        }
+    ),
+    PYTHON_ID: frozenset(
+        {
+            # 1.0.0 and 1.0.1 macOS arm64 and x64
+            "sha256:81dc8a579a8c426b782c7441a55ea2921e496772a35c2bdbac026dfeb2b35883",
+            # 1.0.1 Windows x64
+            "sha256:7a19f0e20430392038871e54edc5bf51ba68404e30c201d2d979c8c4b326b87c",
+            # 1.1.0 macOS arm64 and x64, Windows x64
+            "sha256:be5622d5c91578b77bd878e76a339f7328efd33c23b1410bf378402c0de8bfb8",
+            "sha256:e56d9c9263439a61a0ee611534ccbf8904aa884e2bad8c1f12bb60ebe8d9b9b2",
+        }
+    ),
+}
+
+
 def _digest(value):
     return isinstance(value, str) and _DIGEST.fullmatch(value) is not None
 
 
 def _seed_receipt(marker):
-    """Read `bundled-<exchange>.json`; None before the first seed.
+    """Read `bundled-<exchange>.json` and whether 1.1.0 or earlier wrote it.
 
     `sha256` is the bundled archive last staged. `selected` is the activation the
     app chose and still follows, or None once the user chose another one;
@@ -53,9 +85,10 @@ def _seed_receipt(marker):
     only `sha256`, the default the app followed.
     """
     if not marker.exists():
-        return None
+        return None, False
     value = read_json(marker, "bundled script runtime seed receipt")
-    if isinstance(value, dict) and set(value) == {"sha256"}:
+    legacy = isinstance(value, dict) and set(value) == {"sha256"}
+    if legacy:
         value = _seed_record(value["sha256"], value["sha256"])
     switch = value.get("switch") if isinstance(value, dict) else None
     if (
@@ -77,7 +110,7 @@ def _seed_receipt(marker):
         )
     ):
         raise LifecycleError("invalid bundled script runtime seed receipt")
-    return value
+    return value, legacy
 
 
 def _seed_record(bundled, selected, pinned=None, switch=None):
@@ -102,7 +135,7 @@ def stage_bundled_script(runtime, plugin_id, descriptor):
     store = runtime.store
     marker = store.root / f"bundled-{spec.exchange}.json"
     store._check_path(marker)
-    receipt = _seed_receipt(marker)
+    receipt, legacy = _seed_receipt(marker)
     pending = receipt and receipt["switch"]
     snapshot = store.snapshot()
     existing = snapshot["plugins"].get(plugin_id)
@@ -173,7 +206,14 @@ def stage_bundled_script(runtime, plugin_id, descriptor):
         # Also finishes a switch that died after its activation committed. A
         # user's pin that a new bundle only now matches stays the user's.
         selected = bundled
-    elif current in owned:
+    elif current in owned or (
+        legacy
+        and not existing["history"]
+        and current in SHIPPED_BEFORE_SEED_RECEIPT_V2[plugin_id]
+    ):
+        # 1.1.0 and earlier lost their own default after a disabled update or a
+        # kill. A record that has only ever held one archive CandleScope shipped
+        # was never switched by the user, so the app takes it back.
         switching = True
         selected = bundled
     else:

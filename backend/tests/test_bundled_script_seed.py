@@ -442,3 +442,73 @@ def test_invalid_receipt_is_refused(app, receipt):
     with pytest.raises(LifecycleError, match="seed receipt"):
         app.start("1.1.0")
     assert app.state() == ("1.0.0", "enabled")
+
+
+def stuck_under_1_1_0(app, *, enabled):
+    """The state 1.1.0 left: disabled during the update to 1.1.0, receipt moved on."""
+    app.start("1.0.0")
+    app.disable()
+    app.ship("1.1.0")
+    store = app.store()
+    store.stage(app.descriptors["1.1.0"].parent / f"{app.spec.exchange}.cspkg")
+    app.marker.write_text(json.dumps({"sha256": app.digests["1.1.0"]}))
+    if enabled:
+        app.enable()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_shipped_default_left_by_1_1_0_follows_again(app, monkeypatch, enabled):
+    stuck_under_1_1_0(app, enabled=enabled)
+    monkeypatch.setitem(
+        script_runtime.SHIPPED_BEFORE_SEED_RECEIPT_V2,
+        app.plugin_id,
+        frozenset({app.digests["1.0.0"]}),
+    )
+    app.start("1.2.0")
+    assert app.state() == ("1.2.0", "enabled" if enabled else "disabled")
+    app.start("1.3.0")
+    assert app.state()[0] == "1.3.0"
+
+
+def test_unshipped_archive_left_by_1_1_0_stays(app, monkeypatch):
+    # The same state with an archive CandleScope never shipped (a user's own build).
+    stuck_under_1_1_0(app, enabled=True)
+    monkeypatch.setitem(
+        script_runtime.SHIPPED_BEFORE_SEED_RECEIPT_V2, app.plugin_id, frozenset()
+    )
+    app.start("1.2.0")
+    assert app.state() == ("1.0.0", "enabled")
+
+
+def test_shipped_history_pick_left_by_1_1_0_stays(app, monkeypatch):
+    app.start("1.0.0")
+    app.start("1.1.0")
+    app.pick("1.0.0")
+    app.marker.write_text(json.dumps({"sha256": app.digests["1.1.0"]}))
+    monkeypatch.setitem(
+        script_runtime.SHIPPED_BEFORE_SEED_RECEIPT_V2,
+        app.plugin_id,
+        frozenset(app.digests.values()),
+    )
+    app.start("1.2.0")
+    assert app.state() == ("1.0.0", "enabled")
+
+
+def test_shipped_pin_under_a_current_receipt_stays(app, monkeypatch):
+    stuck_under_1_1_0(app, enabled=True)
+    app.start("1.2.0")
+    assert app.state() == ("1.0.0", "enabled")
+    # Once a fixed start recorded the pin, the repair no longer applies.
+    monkeypatch.setitem(
+        script_runtime.SHIPPED_BEFORE_SEED_RECEIPT_V2,
+        app.plugin_id,
+        frozenset({app.digests["1.0.0"]}),
+    )
+    app.start("1.3.0")
+    assert app.state() == ("1.0.0", "enabled")
+
+
+def test_shipped_digest_table_is_well_formed():
+    assert set(script_runtime.SHIPPED_BEFORE_SEED_RECEIPT_V2) == set(SCRIPT_BUNDLES)
+    for digests in script_runtime.SHIPPED_BEFORE_SEED_RECEIPT_V2.values():
+        assert digests and all(script_runtime._digest(item) for item in digests)
