@@ -86,7 +86,7 @@
     {"id": "duplicate-json-field", "evidence": "packages/candlescope-plugin-sdk/tests/test_server.py::test_server_rejects_duplicate_keys_and_non_standard_numbers"},
     {"id": "nan", "evidence": "packages/candlescope-plugin-sdk/tests/test_platform_v2_json.py::test_strict_json_rejects_ambiguous_numbers_and_duplicate_keys"},
     {"id": "over-depth", "evidence": "packages/candlescope-plugin-sdk/tests/test_platform_v2_json.py::test_strict_json_enforces_message_depth_container_and_string_limits"},
-    {"id": "oversized-message", "evidence": "backend/tests/test_plugin_host_v2.py::test_startup_process_and_wire_faults_fail_closed"},
+    {"id": "oversized-message", "evidence": "backend/tests/test_plugin_host_v2.py::test_oversized_outbound_request_is_never_written_and_fails_closed"},
     {"id": "invalid-utf8", "evidence": "backend/tests/test_plugin_host_v2.py::test_startup_process_and_wire_faults_fail_closed"},
     {"id": "stdout-pollution", "evidence": "backend/tests/test_plugin_host_v2.py::test_startup_process_and_wire_faults_fail_closed"},
     {"id": "stderr-redaction", "evidence": "backend/tests/test_plugin_host_v2.py::test_stderr_is_bounded_and_ambient_secrets_do_not_cross_process_boundary"},
