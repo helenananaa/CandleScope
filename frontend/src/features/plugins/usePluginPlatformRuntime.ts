@@ -372,7 +372,14 @@ export function usePluginPlatformRuntime(identity: PluginMarketIdentity, liveCha
   const refreshUnifiedCommands = useCallback(async (signal?: AbortSignal) => {
     if (!managementAvailable) return;
     const sequence = ++commandRefreshSequenceRef.current;
-    const commands = await fetchUnifiedCommands(signal).catch(() => []);
+    let commands: PluginCommandContribution[];
+    try {
+      commands = await fetchUnifiedCommands(signal);
+    } catch {
+      // A failed or cancelled read says nothing about which commands exist. Keep the
+      // last list, so an open command form keeps its input and its last result.
+      return;
+    }
     if (signal?.aborted || sequence !== commandRefreshSequenceRef.current) return;
     setUnifiedCommands((previous) => previous.length === commands.length && previous.every((command, index) => (
       command.id === commands[index]?.id && command.unifiedTarget?.instanceId === commands[index]?.unifiedTarget?.instanceId
