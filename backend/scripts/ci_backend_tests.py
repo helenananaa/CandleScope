@@ -186,8 +186,10 @@ STAGES = {
     ),
     # Plugin platform v2 installer: install, activation, rollback, uninstall and the
     # managed-root guards every state change runs first.
+    # test_bundled_script_seed.py: bundled Pine and Python indicator runtimes follow
+    # app updates without replacing a user's selection (#809).
     "plugins": (
-        "test_plugin_installer_v2.py",
+        "test_plugin_installer_v2.py", "test_bundled_script_seed.py",
     ),
 }
 

@@ -1,0 +1,357 @@
+"""Bundled Pine and Python indicator runtimes follow app updates (#809)."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from app.plugin_lifecycle import LifecycleError, PackageStore, build_package
+from app.plugin_lifecycle import script_runtime
+from app.plugin_lifecycle.script_bundle import SCRIPT_BUNDLES
+from app.plugin_lifecycle.script_runtime import SEED_RECEIPT_SCHEMA, stage_bundled_script
+
+
+class Killed(BaseException):
+    """The desktop process stops at this point."""
+
+
+class App:
+    """One profile on disk; every start opens the store again, like a new process."""
+
+    def __init__(self, tmp_path, plugin_id):
+        self.tmp_path = tmp_path
+        self.plugin_id = plugin_id
+        self.spec = SCRIPT_BUNDLES[plugin_id]
+        self.root = tmp_path / "profile" / "unified"
+        self.marker = self.root / f"bundled-{self.spec.exchange}.json"
+        self.descriptors = {}
+        self.digests = {}
+
+    def ship(self, version):
+        exchange = self.spec.exchange
+        source = self.tmp_path / f"source-{version}"
+        source.mkdir()
+        manifest = {
+            "schema": "candlescope.unified-plugin/1",
+            "id": self.plugin_id,
+            "name": self.spec.label,
+            "version": version,
+            "hostApiVersion": 1,
+            "trust": "full-trust",
+            "entries": [
+                {
+                    "id": self.spec.entry,
+                    "kind": "sidecar",
+                    "path": "entry.py",
+                    "runtime": "python-module",
+                }
+            ],
+        }
+        (source / "manifest.json").write_text(json.dumps(manifest))
+        (source / "entry.py").write_text(f"# {version}\n")
+        resources = self.tmp_path / f"app-{version}"
+        package = build_package(source, resources / f"{exchange}.cspkg")
+        descriptor = resources / f"unified-{exchange}.json"
+        descriptor.write_text(
+            json.dumps(
+                {
+                    "schema": f"candlescope.bundled-unified-{exchange}/1",
+                    "filename": f"{exchange}.cspkg",
+                    "sha256": package.sha256,
+                    "size": package.size,
+                }
+            )
+        )
+        self.descriptors[version] = descriptor
+        self.digests[version] = package.sha256
+
+    def store(self):
+        return PackageStore(self.root)
+
+    def start(self, version, store=None):
+        if version not in self.descriptors:
+            self.ship(version)
+        runtime = SimpleNamespace(store=store or self.store())
+        stage_bundled_script(runtime, self.plugin_id, self.descriptors[version])
+
+    def record(self):
+        return self.store().snapshot()["plugins"].get(self.plugin_id)
+
+    def state(self):
+        record = self.record()
+        return record and (
+            record["version"],
+            "enabled" if record["enabled"] else "disabled",
+        )
+
+    def receipt(self):
+        return json.loads(self.marker.read_text())
+
+    def _activate(self, digest):
+        store = self.store()
+        revision = store.review(digest)["registryRevision"]
+        store.activate(
+            digest, expected_revision=revision, acknowledgement=f"full-trust:{digest}"
+        )
+
+    def disable(self):
+        store = self.store()
+        store.disable(self.plugin_id, expected_revision=store.snapshot()["revision"])
+
+    def uninstall(self):
+        store = self.store()
+        store.uninstall(self.plugin_id, expected_revision=store.snapshot()["revision"])
+
+    def enable(self):
+        # Plugin center "Enable" approves the selection it shows again.
+        record = self.record()
+        assert not record["enabled"]
+        self._activate(record["packageSha256"])
+
+    def pick(self, version):
+        # Plugin center "Review previous" activates one history entry.
+        digest = self.digests[version]
+        assert digest in self.record()["history"]
+        self._activate(digest)
+
+
+def killing_store(app, *, after_commit):
+    store = app.store()
+    activate = store.activate
+
+    def killed(*args, **kwargs):
+        if after_commit:
+            activate(*args, **kwargs)
+        raise Killed
+
+    store.activate = killed
+    return store
+
+
+@pytest.fixture(params=sorted(SCRIPT_BUNDLES))
+def app(request, tmp_path):
+    return App(tmp_path, request.param)
+
+
+def test_never_disabled_follows_every_update(app):
+    app.start("1.0.0")
+    assert app.state() == ("1.0.0", "enabled")
+    assert app.receipt() == {
+        "schema": SEED_RECEIPT_SCHEMA,
+        "sha256": app.digests["1.0.0"],
+        "selected": app.digests["1.0.0"],
+        "activating": None,
+    }
+    for version in ("1.1.0", "1.2.0"):
+        app.start(version)
+        assert app.state() == (version, "enabled")
+        app.start(version)
+        assert app.state() == (version, "enabled")
+
+
+def test_disabled_during_update_returns_to_bundled_once_enabled(app):
+    app.start("1.0.0")
+    app.disable()
+    app.start("1.1.0")
+    # The user's disable is never undone by an update.
+    assert app.state() == ("1.0.0", "disabled")
+    app.start("1.2.0")
+    assert app.state() == ("1.0.0", "disabled")
+    assert app.receipt()["selected"] == app.digests["1.0.0"]
+    app.enable()
+    assert app.state() == ("1.0.0", "enabled")
+    app.start("1.2.0")
+    assert app.state() == ("1.2.0", "enabled")
+    app.start("1.3.0")
+    assert app.state() == ("1.3.0", "enabled")
+
+
+def test_disabling_the_bundled_version_waits_for_the_next_enable(app):
+    app.start("1.0.0")
+    app.start("1.1.0")
+    app.disable()
+    app.start("1.1.0")
+    app.start("1.2.0")
+    assert app.state() == ("1.1.0", "disabled")
+    app.enable()
+    app.start("1.2.0")
+    assert app.state() == ("1.2.0", "enabled")
+
+
+@pytest.mark.parametrize("restart", ["1.1.0", "1.2.0"])
+def test_kill_after_activation_commit_finishes_at_next_start(app, restart):
+    app.start("1.0.0")
+    app.ship("1.1.0")
+    with pytest.raises(Killed):
+        app.start("1.1.0", store=killing_store(app, after_commit=True))
+    assert app.state() == ("1.1.0", "enabled")
+    assert app.receipt()["activating"] == app.digests["1.1.0"]
+    # The next start may already be a newer app version.
+    app.start(restart)
+    assert app.state() == (restart, "enabled")
+    assert app.receipt()["selected"] == app.digests[restart]
+    assert app.receipt()["activating"] is None
+    app.start("1.3.0")
+    assert app.state() == ("1.3.0", "enabled")
+
+
+@pytest.mark.parametrize("restart", ["1.1.0", "1.2.0"])
+def test_kill_before_activation_commit_retries_at_next_start(app, restart):
+    app.start("1.0.0")
+    app.ship("1.1.0")
+    with pytest.raises(Killed):
+        app.start("1.1.0", store=killing_store(app, after_commit=False))
+    assert app.state() == ("1.0.0", "enabled")
+    app.start(restart)
+    assert app.state() == (restart, "enabled")
+
+
+def test_kill_while_recording_the_target_retries_at_next_start(app, monkeypatch):
+    app.start("1.0.0")
+
+    def killed(*args, **kwargs):
+        raise Killed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(script_runtime, "atomic_write_json", killed)
+        with pytest.raises(Killed):
+            app.start("1.1.0")
+    assert app.state() == ("1.0.0", "enabled")
+    app.start("1.1.0")
+    assert app.state() == ("1.1.0", "enabled")
+
+
+@pytest.mark.parametrize("after_commit", [False, True])
+def test_killed_first_seed_completes_at_next_start(app, after_commit):
+    app.ship("1.0.0")
+    with pytest.raises(Killed):
+        app.start("1.0.0", store=killing_store(app, after_commit=after_commit))
+    assert (app.state() is not None) is after_commit
+    app.start("1.1.0")
+    assert app.state() == ("1.1.0", "enabled")
+
+
+def test_history_pick_is_never_replaced(app):
+    app.start("1.0.0")
+    app.start("1.1.0")
+    app.pick("1.0.0")
+    app.start("1.1.0")
+    assert app.state() == ("1.0.0", "enabled")
+    assert app.receipt()["selected"] is None
+    app.start("1.2.0")
+    assert app.state() == ("1.0.0", "enabled")
+    # A later pick of the old default is still the user's.
+    app.pick("1.1.0")
+    app.start("1.2.0")
+    app.start("1.3.0")
+    assert app.state() == ("1.1.0", "enabled")
+    # A disabled pick stays disabled and selected.
+    app.disable()
+    app.start("1.4.0")
+    app.enable()
+    app.start("1.4.0")
+    assert app.state() == ("1.1.0", "enabled")
+
+
+def test_history_pick_after_a_disabled_update_is_kept(app):
+    app.start("1.0.0")
+    app.start("1.1.0")
+    app.disable()
+    app.start("1.2.0")
+    app.pick("1.0.0")
+    app.start("1.2.0")
+    app.start("1.3.0")
+    assert app.state() == ("1.0.0", "enabled")
+
+
+def test_selecting_the_bundled_version_again_follows_updates(app):
+    app.start("1.0.0")
+    app.start("1.1.0")
+    app.pick("1.0.0")
+    app.pick("1.1.0")
+    app.start("1.1.0")
+    app.start("1.2.0")
+    assert app.state() == ("1.2.0", "enabled")
+
+
+def test_removal_is_never_seeded_again(app):
+    app.start("1.0.0")
+    app.uninstall()
+    app.start("1.0.0")
+    app.start("1.1.0")
+    assert app.state() is None
+    assert app.receipt()["selected"] is None
+
+
+def test_record_without_receipt_stays_as_found(app):
+    app.start("1.0.0")
+    app.marker.unlink()
+    app.start("1.1.0")
+    app.start("1.2.0")
+    assert app.state() == ("1.0.0", "enabled")
+
+
+def test_receipt_from_1_1_0_is_read(app):
+    app.start("1.0.0")
+    app.marker.write_text(json.dumps({"sha256": app.digests["1.0.0"]}))
+    app.start("1.0.0")
+    # Nothing changed, so the old receipt is left as it was.
+    assert app.receipt() == {"sha256": app.digests["1.0.0"]}
+    app.start("1.1.0")
+    assert app.state() == ("1.1.0", "enabled")
+    assert app.receipt()["schema"] == SEED_RECEIPT_SCHEMA
+
+    (app.tmp_path / "disabled").mkdir()
+    disabled = App(app.tmp_path / "disabled", app.plugin_id)
+    disabled.start("1.0.0")
+    disabled.disable()
+    disabled.marker.write_text(json.dumps({"sha256": disabled.digests["1.0.0"]}))
+    disabled.start("1.1.0")
+    assert disabled.state() == ("1.0.0", "disabled")
+    disabled.enable()
+    disabled.start("1.1.0")
+    assert disabled.state() == ("1.1.0", "enabled")
+
+
+def test_restart_without_update_stages_and_writes_nothing(app, monkeypatch):
+    app.start("1.0.0")
+    before = app.marker.stat().st_mtime_ns
+
+    def refused(*args, **kwargs):
+        raise AssertionError("unchanged start wrote or staged")
+
+    monkeypatch.setattr(script_runtime, "atomic_write_json", refused)
+    monkeypatch.setattr(PackageStore, "stage", refused)
+    app.start("1.0.0")
+    assert app.marker.stat().st_mtime_ns == before
+
+
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        [],
+        {},
+        {"sha256": "1.0.0"},
+        {"schema": SEED_RECEIPT_SCHEMA, "sha256": "sha256:" + "0" * 64},
+        {
+            "schema": "candlescope.bundled-script-seed/3",
+            "sha256": "sha256:" + "0" * 64,
+            "selected": None,
+            "activating": None,
+        },
+        {
+            "schema": SEED_RECEIPT_SCHEMA,
+            "sha256": "sha256:" + "0" * 64,
+            "selected": "1.0.0",
+            "activating": None,
+        },
+    ],
+)
+def test_invalid_receipt_is_refused(app, receipt):
+    app.start("1.0.0")
+    app.marker.write_text(json.dumps(receipt))
+    with pytest.raises(LifecycleError, match="seed receipt"):
+        app.start("1.1.0")
+    assert app.state() == ("1.0.0", "enabled")
