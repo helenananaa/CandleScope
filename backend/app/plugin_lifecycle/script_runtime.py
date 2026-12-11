@@ -121,6 +121,17 @@ def _seed_record(bundled, selected, pinned=None, switch=None):
     }
 
 
+def _hold_if_enabled(runtime, plugin_id):
+    """After a failed write meant to keep a runtime disabled, keep it stopped
+    for this session if the registry shows it enabled or cannot be read."""
+    try:
+        enabled = runtime.store.snapshot()["plugins"][plugin_id]["enabled"]
+    except Exception:  # noqa: BLE001 -- the registry may be what failed
+        enabled = True
+    if enabled:
+        runtime.quarantined.add(plugin_id)
+
+
 def stage_bundled_script(runtime, plugin_id, descriptor):
     """Seed a first-party default and keep the app's own selection on it.
 
@@ -151,8 +162,8 @@ def stage_bundled_script(runtime, plugin_id, descriptor):
                 plugin_id, expected_revision=snapshot["revision"]
             )
         except BaseException:
-            # Startup goes on after this error; keep the runtime stopped.
-            runtime.quarantined.add(plugin_id)
+            # Startup goes on after this error.
+            _hold_if_enabled(runtime, plugin_id)
             raise
         existing = snapshot["plugins"][plugin_id]
     path = Path(descriptor)
@@ -246,15 +257,9 @@ def stage_bundled_script(runtime, plugin_id, descriptor):
                 store.disable(plugin_id, expected_revision=state["revision"])
         except BaseException:
             if keep_disabled:
-                # Startup goes on after this error. If the switch left the
-                # user's disabled runtime enabled, keep it stopped until a
-                # later start disables it again.
-                try:
-                    enabled = store.snapshot()["plugins"][plugin_id]["enabled"]
-                except Exception:  # noqa: BLE001 -- the registry may be what failed
-                    enabled = True
-                if enabled:
-                    runtime.quarantined.add(plugin_id)
+                # Startup goes on after this error; a later start disables the
+                # runtime again.
+                _hold_if_enabled(runtime, plugin_id)
             raise
     final = _seed_record(bundled, selected, None if selected else current)
     if final != receipt:

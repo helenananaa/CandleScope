@@ -239,6 +239,7 @@ def test_killed_switch_of_a_disabled_runtime_ends_disabled(
     "method,after_commit,left_enabled",
     [
         ("disable", False, True),
+        ("disable", True, False),
         # The registry write landed, then the journal cleanup failed.
         ("activate", True, True),
         ("activate", False, False),
@@ -260,17 +261,21 @@ def test_failed_switch_of_a_disabled_runtime_keeps_it_stopped(
     assert app.state() == ("1.1.0", "disabled")
 
 
-def test_failed_disable_recovery_keeps_the_runtime_stopped(app):
+@pytest.mark.parametrize("after_commit", [False, True])
+def test_failed_disable_recovery_keeps_the_runtime_stopped(app, after_commit):
     app.start("1.0.0")
     app.disable()
     app.ship("1.1.0")
     with pytest.raises(Killed):
         app.start("1.1.0", store=killing_store(app, after_commit=True))
-    store = killing_store(app, "disable", after_commit=False, error=OSError("locked"))
+    store = killing_store(
+        app, "disable", after_commit=after_commit, error=OSError("locked")
+    )
     with pytest.raises(OSError):
         app.start("1.1.0", store=store)
-    assert app.state() == ("1.1.0", "enabled")
-    assert app.runtime.quarantined == {app.plugin_id}
+    # A disable that committed before the error needs no quarantine.
+    assert app.state() == ("1.1.0", "disabled" if after_commit else "enabled")
+    assert app.runtime.quarantined == (set() if after_commit else {app.plugin_id})
     app.start("1.1.0")
     assert app.state() == ("1.1.0", "disabled")
 
