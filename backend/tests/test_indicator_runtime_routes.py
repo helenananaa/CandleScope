@@ -182,6 +182,16 @@ def test_retired_route_modes_are_refused_with_the_fix(tmp_path: Path, route: dic
     assert built.value.source is None
 
 
+def test_a_pyne_route_is_refused_before_retired_modes_in_the_same_file(tmp_path: Path) -> None:
+    path = _write(tmp_path / "routes.json", {"schemaVersion": 1, "routes": [
+        {"language": "pine", "mode": "legacy"},
+        {"language": "pyne", "mode": "sidecar", "runtimeId": "candlescope.pyne"},
+    ]})
+    with pytest.raises(IndicatorRuntimeRoutesError, match="unsupported script language: pyne") as raised:
+        load_indicator_runtime_routes(path)
+    assert not isinstance(raised.value, IndicatorRuntimeRoutesRetiredModeError)
+
+
 def test_retired_route_error_names_the_file_that_selected_it(tmp_path: Path) -> None:
     retired = {"schemaVersion": 1, "routes": [{"language": "pine", "mode": "legacy"}]}
     custom = _write(tmp_path / "custom-routes.json", retired)

@@ -433,7 +433,8 @@ def test_retired_route_hint_fixes_the_file_that_selected_it() -> None:
     override = reason("override")
     # Deleting the profile file would not help while the override selects another one.
     assert "named by CANDLESCOPE_INDICATOR_RUNTIME_ROUTES" in override
-    assert "unset CANDLESCOPE_INDICATOR_RUNTIME_ROUTES" in override
+    # The value may come from .env, where unsetting the shell variable does nothing.
+    assert "remove CANDLESCOPE_INDICATOR_RUNTIME_ROUTES from the environment and from .env" in override
     assert "indicator-runtime-routes.json" not in override and "delete" not in override
     assert '"runtimeId"' in override
     assert "reinstall CandleScope" in reason("packaged")

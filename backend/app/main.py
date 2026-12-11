@@ -445,8 +445,8 @@ def _retired_route_hint(source: str | None) -> str:
     if source == ROUTE_SOURCE_OVERRIDE:
         return (
             f"the routes file named by {INDICATOR_RUNTIME_ROUTES_ENV} uses a retired "
-            f"legacy or shadow route: {fix}, or unset {INDICATOR_RUNTIME_ROUTES_ENV} "
-            "to use the profile's routes"
+            f"legacy or shadow route: {fix}, or remove {INDICATOR_RUNTIME_ROUTES_ENV} "
+            "from the environment and from .env to use the profile's routes"
         )
     if source == ROUTE_SOURCE_PACKAGED:
         return (

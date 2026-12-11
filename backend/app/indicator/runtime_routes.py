@@ -236,6 +236,10 @@ def load_indicator_runtime_routes(
     raw_routes = root.get("routes")
     if isinstance(raw_routes, (str, bytes)) or not isinstance(raw_routes, Sequence):
         raise IndicatorRuntimeRoutesError("routes must be a JSON array")
+    # Pyne was refused before these modes were: a file that still routes it gets
+    # that refusal, not advice to convert its other routes to sidecar.
+    if any(isinstance(item, Mapping) and item.get("language") == "pyne" for item in raw_routes):
+        raise IndicatorRuntimeRoutesError("unsupported script language: pyne")
 
     routes: list[IndicatorRuntimeRoute] = []
     for index, raw_route in enumerate(raw_routes):
