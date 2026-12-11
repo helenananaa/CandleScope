@@ -420,21 +420,43 @@ def _plugin_plane_issue_from_exception(exc: BaseException) -> tuple[str, str]:
     )
 
     if isinstance(exc, IndicatorRuntimeRoutesRetiredModeError):
-        # Health is public to the local client: name the file, not its path.
-        return (
-            "INDICATOR_RUNTIME_ROUTES_RETIRED_MODE",
-            "indicator-runtime-routes.json uses a retired legacy or shadow route: give "
-            "each one \"mode\": \"sidecar\" and a \"runtimeId\" (candlescope.pine-compat "
-            "for pine, candlescope.python-indicator for python), or delete the file to "
-            "use the built-in routes; if CANDLESCOPE_INDICATOR_RUNTIME_ROUTES names the "
-            "file, unset it instead",
-        )
+        return "INDICATOR_RUNTIME_ROUTES_RETIRED_MODE", _retired_route_hint(exc.source)
     if isinstance(exc, IndicatorRuntimeRoutesError):
         return (
             "INDICATOR_RUNTIME_ROUTES_INVALID",
             "indicator runtime routes are invalid",
         )
     return type(exc).__name__, "plugin plane failed during startup"
+
+
+def _retired_route_hint(source: str | None) -> str:
+    """Say which routes file to fix. Health is public to the local client: no paths."""
+    from app.indicator.runtime_routes import (
+        BUNDLED_INDICATOR_RUNTIME_ROUTES_ENV,
+        INDICATOR_RUNTIME_ROUTES_ENV,
+        ROUTE_SOURCE_OVERRIDE,
+        ROUTE_SOURCE_PACKAGED,
+    )
+
+    fix = (
+        'give each one "mode": "sidecar" and a "runtimeId" (candlescope.pine-compat '
+        "for pine, candlescope.python-indicator for python)"
+    )
+    if source == ROUTE_SOURCE_OVERRIDE:
+        return (
+            f"the routes file named by {INDICATOR_RUNTIME_ROUTES_ENV} uses a retired "
+            f"legacy or shadow route: {fix}, or unset {INDICATOR_RUNTIME_ROUTES_ENV} "
+            "to use the profile's routes"
+        )
+    if source == ROUTE_SOURCE_PACKAGED:
+        return (
+            f"the packaged routes file named by {BUNDLED_INDICATOR_RUNTIME_ROUTES_ENV} "
+            "uses a retired legacy or shadow route: reinstall CandleScope"
+        )
+    return (
+        "the profile's indicator-runtime-routes.json uses a retired legacy or shadow "
+        f"route: {fix}, or delete the file to use the built-in routes"
+    )
 
 
 def _mark_plugin_plane_degraded(*, code: str, message: str) -> None:

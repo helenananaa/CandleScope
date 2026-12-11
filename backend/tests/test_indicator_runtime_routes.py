@@ -175,9 +175,27 @@ def test_retired_route_modes_are_refused_with_the_fix(tmp_path: Path, route: dic
     assert repr(route["mode"]) in message and repr(route["language"]) in message
     assert '"sidecar"' in message and '"runtimeId"' in message
     assert str(tmp_path) not in message
+    assert raised.value.source == "profile"
     assert path.read_bytes() == before
-    with pytest.raises(IndicatorRuntimeRoutesRetiredModeError):
+    with pytest.raises(IndicatorRuntimeRoutesRetiredModeError) as built:
         IndicatorRuntimeRoute(route["language"], route["mode"], route.get("runtimeId"))
+    assert built.value.source is None
+
+
+def test_retired_route_error_names_the_file_that_selected_it(tmp_path: Path) -> None:
+    retired = {"schemaVersion": 1, "routes": [{"language": "pine", "mode": "legacy"}]}
+    custom = _write(tmp_path / "custom-routes.json", retired)
+    with pytest.raises(IndicatorRuntimeRoutesRetiredModeError) as override:
+        load_indicator_runtime_routes_from_environment(
+            {"CANDLE_DATA_DIR": str(tmp_path / "profile"), INDICATOR_RUNTIME_ROUTES_ENV: str(custom)}
+        )
+    assert override.value.source == "override"
+    with pytest.raises(IndicatorRuntimeRoutesRetiredModeError) as packaged:
+        load_indicator_runtime_routes_from_environment(
+            {"CANDLE_DATA_DIR": str(tmp_path / "profile"),
+             "CANDLESCOPE_BUNDLED_INDICATOR_RUNTIME_ROUTES": str(custom)}
+        )
+    assert packaged.value.source == "packaged"
 
 
 def test_explicit_missing_or_empty_override_fails_closed(tmp_path: Path) -> None:

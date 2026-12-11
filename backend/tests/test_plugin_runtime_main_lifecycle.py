@@ -409,14 +409,36 @@ async def test_retired_route_mode_keeps_built_in_routes_and_names_the_fix(
         assert plane["status"] == "degraded"
         assert plane["reasonCode"] == "INDICATOR_RUNTIME_ROUTES_RETIRED_MODE"
         reason = plane["reason"]
-        assert "indicator-runtime-routes.json" in reason and '"runtimeId"' in reason
-        assert "candlescope.pine-compat" in reason and "CANDLESCOPE_INDICATOR_RUNTIME_ROUTES" in reason
+        assert reason.startswith("the profile's indicator-runtime-routes.json")
+        assert '"runtimeId"' in reason and "candlescope.pine-compat" in reason
+        assert "delete the file" in reason
         assert str(tmp_path) not in json.dumps(plane)
         assert [route["language"] for route in health["indicator_runtime_routing"]["routes"]] == ["pine", "python"]
         assert {route["mode"] for route in health["indicator_runtime_routing"]["routes"]} == {"sidecar"}
     finally:
         await main_module.shutdown_event()
     assert routes.read_bytes() == before
+
+
+def test_retired_route_hint_fixes_the_file_that_selected_it() -> None:
+    from app.indicator.runtime_routes import IndicatorRuntimeRoutesRetiredModeError
+
+    def reason(source: str | None) -> str:
+        exc = IndicatorRuntimeRoutesRetiredModeError("retired")
+        exc.source = source
+        code, message = main_module._plugin_plane_issue_from_exception(exc)
+        assert code == "INDICATOR_RUNTIME_ROUTES_RETIRED_MODE"
+        return message
+
+    override = reason("override")
+    # Deleting the profile file would not help while the override selects another one.
+    assert "named by CANDLESCOPE_INDICATOR_RUNTIME_ROUTES" in override
+    assert "unset CANDLESCOPE_INDICATOR_RUNTIME_ROUTES" in override
+    assert "indicator-runtime-routes.json" not in override and "delete" not in override
+    assert '"runtimeId"' in override
+    assert "reinstall CandleScope" in reason("packaged")
+    assert reason(None) == reason("profile")
+    assert "delete the file" in reason("profile")
 
 
 @pytest.mark.anyio

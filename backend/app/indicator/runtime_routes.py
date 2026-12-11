@@ -25,6 +25,11 @@ ROUTE_MODE_SIDECAR = "sidecar"
 # refused, never read as sidecar routes.
 RETIRED_ROUTE_MODES = frozenset({"legacy", "shadow"})
 
+# Where load_indicator_runtime_routes_from_environment found the routes file.
+ROUTE_SOURCE_PROFILE = "profile"
+ROUTE_SOURCE_OVERRIDE = "override"
+ROUTE_SOURCE_PACKAGED = "packaged"
+
 _IDENTIFIER = re.compile(r"^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$")
 
 
@@ -34,6 +39,10 @@ class IndicatorRuntimeRoutesError(RuntimeError):
 
 class IndicatorRuntimeRoutesRetiredModeError(IndicatorRuntimeRoutesError):
     """A route still uses a mode of the deleted in-process script runtime."""
+
+    # The routes file that held it, set when routes load from the environment:
+    # ROUTE_SOURCE_PROFILE, ROUTE_SOURCE_OVERRIDE or ROUTE_SOURCE_PACKAGED.
+    source: str | None = None
 
 
 def _reject_json_constant(value: str) -> None:
@@ -267,8 +276,18 @@ def load_indicator_runtime_routes_from_environment(
         if bundled is not None:
             if not bundled.strip():
                 raise IndicatorRuntimeRoutesError(f"{BUNDLED_INDICATOR_RUNTIME_ROUTES_ENV} must not be empty")
-            return load_indicator_runtime_routes(Path(bundled), allow_missing=False)
-    return load_indicator_runtime_routes(path, allow_missing=override is None)
+            return _load_from(Path(bundled), ROUTE_SOURCE_PACKAGED, allow_missing=False)
+    source = ROUTE_SOURCE_PROFILE if override is None else ROUTE_SOURCE_OVERRIDE
+    return _load_from(path, source, allow_missing=override is None)
+
+
+def _load_from(path: Path, source: str, *, allow_missing: bool) -> IndicatorRuntimeRoutes:
+    try:
+        return load_indicator_runtime_routes(path, allow_missing=allow_missing)
+    except IndicatorRuntimeRoutesRetiredModeError as exc:
+        # The fix depends on which file it is; the path itself is not shown.
+        exc.source = source
+        raise
 
 
 __all__ = [
@@ -280,6 +299,9 @@ __all__ = [
     "IndicatorRuntimeRoutesRetiredModeError",
     "RETIRED_ROUTE_MODES",
     "ROUTE_MODE_SIDECAR",
+    "ROUTE_SOURCE_OVERRIDE",
+    "ROUTE_SOURCE_PACKAGED",
+    "ROUTE_SOURCE_PROFILE",
     "default_indicator_runtime_routes_path",
     "load_indicator_runtime_routes",
     "load_indicator_runtime_routes_from_environment",
