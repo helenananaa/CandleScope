@@ -504,22 +504,29 @@ class PackageStore:
             return staged
 
     def _admit_restore(self, state: dict, package: VerifiedPackage) -> None:
-        """A reinstalled copy may bring its own package back, never stop a running one."""
-        if not any(
-            record["enabled"] and record["packageSha256"] == package.sha256
-            for record in state["plugins"].values()
-        ):
-            return
-        cache: dict = {}
-        _, _, current = self._resolve(state, cache)
-        cache[package.sha256] = package
-        _, _, restored = self._resolve(state, cache)
-        stopped = sorted(restored.keys() - current.keys())
-        if stopped:
-            raise LifecycleError(
-                f"restoring this package would stop {', '.join(stopped)} "
-                f"({restored[stopped[0]]}); disable {package.manifest.id} first"
-            )
+        """A reinstalled copy may bring its own package back, never stop a running one.
+
+        A pending marketplace rollback is checked too: it commits without approval.
+        """
+        candidates = [state]
+        if state.get("marketplaceTrial") is not None:
+            candidates.append(_rolled_back(state))
+        for candidate in candidates:
+            if not any(
+                record["enabled"] and record["packageSha256"] == package.sha256
+                for record in candidate["plugins"].values()
+            ):
+                continue
+            cache: dict = {}
+            _, _, current = self._resolve(candidate, cache)
+            cache[package.sha256] = package
+            _, _, restored = self._resolve(candidate, cache)
+            stopped = sorted(restored.keys() - current.keys())
+            if stopped:
+                raise LifecycleError(
+                    f"restoring this package would stop {', '.join(stopped)} "
+                    f"({restored[stopped[0]]}); disable {package.manifest.id} first"
+                )
 
     def _stage_archive(self, source, verified, destination, state):
         retained_bytes = retained_count = 0
@@ -1067,18 +1074,25 @@ def _plan_failures(
     then the entry budget every executor shares."""
     more: dict[str, ValueError] = {}
     for plugin_id, manifest in live.items():
+        # Every broken pin is named, so a commit that breaks another one while
+        # the first is still broken is a new failure.
+        reasons = []
         for dep_id, required in manifest.dependencies:
             provider = live.get(dep_id)
             if dep_id in failed:
-                reason = f"{plugin_id} requires {dep_id}@{required}, which cannot run"
+                reasons.append(
+                    f"{plugin_id} requires {dep_id}@{required}, which cannot run"
+                )
             elif provider is None:
-                reason = f"{plugin_id} requires missing dependency {dep_id}@{required}"
+                reasons.append(
+                    f"{plugin_id} requires missing dependency {dep_id}@{required}"
+                )
             elif provider.version != required:
-                reason = f"{plugin_id} requires {dep_id}@{required}, not {provider.version}"
-            else:
-                continue
-            more[plugin_id] = PlanError(reason)
-            break
+                reasons.append(
+                    f"{plugin_id} requires {dep_id}@{required}, not {provider.version}"
+                )
+        if reasons:
+            more[plugin_id] = PlanError("; ".join(reasons))
     if more:
         return more
     # Only a package repaired outside the store can bring these into a stored set.
@@ -1119,8 +1133,13 @@ def _plan_failures(
     if more:
         return more
     total = 0
+    rejected: set[str] = set()
     for manifest in activation_order(live.values()):
-        if total + len(manifest.entries) > MAX_PLAN_ENTRIES:
+        if any(dep_id in rejected for dep_id, _ in manifest.dependencies):
+            # Fails next round as a dependant; it takes no entries meanwhile.
+            rejected.add(manifest.id)
+        elif total + len(manifest.entries) > MAX_PLAN_ENTRIES:
+            rejected.add(manifest.id)
             more[manifest.id] = LifecycleError(
                 f"active execution plan exceeds {MAX_PLAN_ENTRIES} entries"
             )

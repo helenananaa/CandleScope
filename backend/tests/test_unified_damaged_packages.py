@@ -176,6 +176,23 @@ def test_new_versions_and_appearance_cannot_lean_on_a_broken_package(tmp_path):
     assert store.snapshot()["revision"] == 7
 
 
+def test_every_broken_pin_of_a_dependant_counts(tmp_path):
+    store = PackageStore(tmp_path / "store")
+    _, bad, _, _ = three(store, tmp_path)
+    install(
+        store,
+        bundle(
+            tmp_path,
+            plugin_id="example.both",
+            dependencies={BAD: "1.0.0", GOOD: "1.0.0"},
+        ),
+    )
+    damage(store, bad.sha256, "missing")
+    # Already failing because of BAD, it must not lose GOOD unnoticed as well.
+    with pytest.raises(PlanError, match=f"missing dependency {GOOD}@1.0.0"):
+        store.disable(GOOD, expected_revision=4)
+
+
 def test_restoring_a_copy_never_displaces_what_replaced_it(tmp_path):
     store = PackageStore(tmp_path / "store")
     entries = [
@@ -362,7 +379,7 @@ async def test_plugin_list_opens_and_disables_a_broken_package_over_http(
     app.state.log = []
     app.include_router(create_unified_router())
     store = PackageStore(tmp_path / "store")
-    good, bad, child, _ = three(store, tmp_path)
+    good, bad, child, source = three(store, tmp_path)
     damage(store, bad.sha256, "missing")
     prepare_unified(app, store=store)
     guard = LocalManagementGuard(["http://127.0.0.1:15173"])
@@ -382,6 +399,15 @@ async def test_plugin_list_opens_and_disables_a_broken_package_over_http(
             listed = {item["id"]: item for item in response.json()["plugins"]}
             assert "missing" in listed[BAD]["error"] and "manifest" not in listed[BAD]
             assert listed[GOOD]["entries"][0]["observed"][0]["state"] == "running"
+            # Reinstalling the approved bytes restores it without a new approval.
+            response = await client.post(
+                base + "/stage", content=source.read_bytes(), headers=headers
+            )
+            assert response.status_code == 200, response.text
+            response = await client.get(base, headers=headers)
+            assert response.json()["errors"] == {}
+            listed = {item["id"]: item for item in response.json()["plugins"]}
+            assert listed[BAD]["entries"][0]["observed"][0]["state"] == "running"
             for plugin_id, revision in ((CHILD, 3), (BAD, 4)):
                 response = await client.post(
                     base + "/change",
@@ -408,3 +434,64 @@ async def test_plugin_list_opens_and_disables_a_broken_package_over_http(
             assert {item["id"] for item in response.json()["plugins"]} == {GOOD, CHILD}
     finally:
         await stop_unified(app)
+
+
+def test_dependants_of_an_over_budget_package_take_no_entries(tmp_path, monkeypatch):
+    store = PackageStore(tmp_path / "store")
+    install(store, bundle(tmp_path, plugin_id="example.aaa"))
+    two = [
+        {"id": "first", "kind": "backend", "path": "backend.py"},
+        {"id": "second", "kind": "backend", "path": "backend.py"},
+    ]
+    install(store, bundle(tmp_path, plugin_id=BAD, entries=two))
+    install(store, bundle(tmp_path, plugin_id=CHILD, dependencies={BAD: "1.0.0"}))
+    install(store, bundle(tmp_path, plugin_id=GOOD))
+    monkeypatch.setattr(store_module, "MAX_PLAN_ENTRIES", 2)
+    _, plan, failed = store.execution_plan()
+    assert [manifest.id for manifest, _ in plan] == ["example.aaa", GOOD]
+    assert set(failed) == {BAD, CHILD}
+
+
+def test_restore_is_checked_against_a_pending_marketplace_rollback(
+    tmp_path, monkeypatch
+):
+    from app.plugin_lifecycle import verify_package
+
+    store = PackageStore(tmp_path / "store")
+    grant = {
+        "marketplaceId": "market",
+        "publisherId": "publisher",
+        "publisherKeyId": "key",
+        "permissions": [],
+    }
+
+    def release(version, count):
+        entries = [
+            {"id": f"d{index}", "kind": "data", "path": f"d{index}.json"}
+            for index in range(count)
+        ]
+        assets = {f"d{index}.json": "{}" for index in range(count)}
+        source = bundle(
+            tmp_path,
+            plugin_id="example.market",
+            version=version,
+            trust="restricted",
+            entries=entries,
+            assets=assets,
+        )
+        digest = verify_package(source).sha256
+        store.stage(source, marketplace_digest=digest)
+        return source, digest
+
+    install(store, bundle(tmp_path, plugin_id="example.zz"))
+    first, first_digest = release("1.0.0", 2)
+    generation = store.begin_marketplace(first_digest, grant, previous_generation=None)
+    store.finish_marketplace("example.market", generation, healthy=True)
+    _, second_digest = release("2.0.0", 1)
+    store.begin_marketplace(second_digest, grant, previous_generation=generation)
+    monkeypatch.setattr(store_module, "MAX_PLAN_ENTRIES", 2)
+    damage(store, first_digest, "missing")
+    # Rolling back to the restored release would push example.zz out of the plan.
+    with pytest.raises(LifecycleError, match="would stop example.zz"):
+        store.stage(first)
+    assert not store._archive(first_digest).exists()
