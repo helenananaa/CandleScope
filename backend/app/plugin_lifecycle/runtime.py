@@ -70,6 +70,8 @@ class UnifiedRuntime:
         self.packages = {}
         self.running = {}
         self.errors = {}
+        # Enabled packages the store cannot run, with the reason it gave.
+        self.unavailable = {}
         self.dirty_backend = set()
         self.quarantined = set()
         self.attempted = {}
@@ -167,7 +169,7 @@ class UnifiedRuntime:
 
     def validate_activation(self, manifest):
         self.validate(manifest)
-        _, plan = self.store.execution_plan()
+        _, plan, _ = self.store.execution_plan()
         if (
             len(manifest.entries)
             + sum(len(item.entries) for item, _ in plan if item.id != manifest.id)
@@ -189,6 +191,15 @@ class UnifiedRuntime:
             self.outputs.append(result)
         else:
             package["pendingOutputs"].append(result)
+
+    def _record_unavailable(self, unavailable):
+        """Show why stored packages cannot run, keeping restart-required errors."""
+        for plugin_id, reason in self.unavailable.items():
+            if self.errors.get(plugin_id) == reason:
+                del self.errors[plugin_id]
+        for plugin_id, reason in unavailable.items():
+            self.errors.setdefault(plugin_id, reason)
+        self.unavailable = dict(unavailable)
 
     def entry_failed(self, plugin_id, error):
         self.errors[plugin_id] = str(error)
@@ -275,7 +286,9 @@ class UnifiedRuntime:
             ):
                 return
             self.changed = False
-            revision, plan = await asyncio.to_thread(self.store.execution_plan)
+            revision, plan, unavailable = await asyncio.to_thread(
+                self.store.execution_plan
+            )
             # Use the same desired revision for policy and for the execution plan.
             if revision != snapshot["revision"]:
                 self.changed = True
@@ -320,6 +333,7 @@ class UnifiedRuntime:
                         != desired.get(plugin_id, (None, None))[1]
                     ):
                         self.errors.pop(plugin_id, None)
+            self._record_unavailable(unavailable)
             if not self.ready and start_only is None:
                 return
             total_entries = sum(
@@ -533,7 +547,8 @@ class UnifiedRuntime:
                     self.errors[runtime_id] = str(exc)
         if not self.safe_mode:
             snapshot = await asyncio.to_thread(self.store.snapshot)
-            _, plan = await asyncio.to_thread(self.store.execution_plan)
+            _, plan, unavailable = await asyncio.to_thread(self.store.execution_plan)
+            self._record_unavailable(unavailable)
             if sum(len(manifest.entries) for manifest, _ in plan) > 256:
                 raise LifecycleError("active execution plan exceeds 256 entries")
             deferred = set()

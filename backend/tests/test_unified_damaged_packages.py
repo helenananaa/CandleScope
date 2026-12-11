@@ -1,0 +1,346 @@
+"""One missing or damaged unified package fails on its own (#808).
+
+Startup, the plugin list and management keep working for every other package,
+the bundled script runtimes included, and the session recovers once the user
+disables, removes or reinstalls the broken one. Damaged bytes never run.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from candlescope_plugin_sdk.unified import PlanError
+from fastapi import FastAPI
+
+from app.plugin_lifecycle import LifecycleError, PackageError, PackageStore
+from app.plugin_lifecycle.api import create_unified_router
+from app.plugin_lifecycle.bootstrap import (
+    activate_unified,
+    prepare_unified,
+    prepare_unified_startup,
+    stop_unified,
+)
+from app.plugin_lifecycle.runtime import UnifiedRuntime
+from app.plugin_lifecycle.script_bundle import PYTHON_ID, SCRIPT_BUNDLES
+from app.plugin_security_v2.management import LocalManagementGuard
+from tests.test_unified_plugin_runtime import WORKER, bundle, install
+
+GOOD, BAD, CHILD = "example.good", "example.bad", "example.child"
+LOGGING = """def activate(ctx):
+    ctx.app.state.log.append(('start', ctx.id))
+"""
+TAMPERED = """def activate(ctx):
+    ctx.app.state.log.append(('tampered', ctx.id))
+"""
+
+
+def damage(store, digest, mode):
+    archive = store._archive(digest)
+    if mode == "missing":
+        archive.unlink()
+    elif mode == "truncated":
+        archive.write_bytes(archive.read_bytes()[:-5])
+    else:
+        raise AssertionError(mode)
+
+
+def three(store, tmp_path):
+    """A healthy package, the one that gets damaged and a package that needs it."""
+    good = install(store, bundle(tmp_path, plugin_id=GOOD, assets={"backend.py": LOGGING}))
+    source = bundle(tmp_path, plugin_id=BAD, assets={"backend.py": LOGGING})
+    bad = install(store, source)
+    child = install(
+        store,
+        bundle(
+            tmp_path,
+            plugin_id=CHILD,
+            dependencies={BAD: "1.0.0"},
+            assets={"backend.py": LOGGING},
+        ),
+    )
+    return good, bad, child, source
+
+
+REASONS = {"missing": "package file is missing", "truncated": "ZIP directory"}
+
+
+@pytest.mark.parametrize("mode", ["missing", "truncated"])
+def test_plan_leaves_out_only_the_broken_package_and_its_dependants(tmp_path, mode):
+    store = PackageStore(tmp_path / "store")
+    good, bad, child, _ = three(store, tmp_path)
+    damage(store, bad.sha256, mode)
+
+    revision, plan, failed = store.execution_plan()
+    assert revision == 3
+    assert [manifest.id for manifest, _ in plan] == [GOOD]
+    assert REASONS[mode] in failed[BAD]
+    assert failed[CHILD] == f"{CHILD} requires {BAD}@1.0.0, which cannot run"
+    assert store.identity(GOOD).package_sha256 == good.sha256
+    with pytest.raises(PackageError, match=REASONS[mode]):
+        store.identity(BAD)
+
+    # Other packages can still change while the broken one is installed.
+    store.disable(GOOD, expected_revision=3)
+    store.activate(
+        good.sha256, expected_revision=4, acknowledgement=f"full-trust:{good.sha256}"
+    )
+    # Removing a provider still refuses to strand an enabled dependant...
+    before = store.snapshot()
+    for mutation in (store.disable, store.uninstall):
+        with pytest.raises(PlanError, match="missing dependency"):
+            mutation(BAD, expected_revision=5)
+    assert store.snapshot() == before
+    # ...so the dependant goes first, then the broken package itself.
+    store.disable(CHILD, expected_revision=5)
+    store.uninstall(BAD, expected_revision=6)
+    _, plan, failed = store.execution_plan()
+    assert [manifest.id for manifest, _ in plan] == [GOOD]
+    assert failed == {}
+    assert store.review(child.sha256)["packageSha256"] == child.sha256
+
+
+@pytest.mark.parametrize("mode", ["missing", "truncated", "tampered"])
+def test_reinstall_restores_the_package_and_damaged_bytes_never_count(tmp_path, mode):
+    store = PackageStore(tmp_path / "store")
+    _, bad, _, source = three(store, tmp_path)
+    archive = store._archive(bad.sha256)
+    if mode == "tampered":
+        # A valid package that is not the approved one, under the approved name.
+        other = bundle(tmp_path, plugin_id=BAD, assets={"backend.py": TAMPERED})
+        shutil.copyfile(other, archive)
+    else:
+        damage(store, bad.sha256, mode)
+    _, _, failed = store.execution_plan()
+    assert set(failed) == {BAD, CHILD}
+    if mode == "tampered":
+        assert "approved digest" in failed[BAD]
+        with pytest.raises(LifecycleError, match="approved digest"):
+            store.materialize(bad.sha256)
+        # Activating the tampered copy is refused like any unverifiable one.
+        with pytest.raises(LifecycleError, match="approved digest"):
+            store.activate(
+                bad.sha256,
+                expected_revision=3,
+                acknowledgement=f"full-trust:{bad.sha256}",
+            )
+
+    restaged = store.stage(source)
+    assert restaged.sha256 == bad.sha256
+    assert archive.read_bytes() == source.read_bytes()
+    install(store, source)
+    _, plan, failed = store.execution_plan()
+    assert [manifest.id for manifest, _ in plan] == [BAD, CHILD, GOOD]
+    assert failed == {}
+
+
+def test_new_versions_and_appearance_cannot_lean_on_a_broken_package(tmp_path):
+    store = PackageStore(tmp_path / "store")
+    _, bad, _, _ = three(store, tmp_path)
+    damage(store, bad.sha256, "truncated")
+    second_child = store.stage(
+        bundle(tmp_path, plugin_id="example.second", dependencies={BAD: "1.0.0"})
+    )
+    with pytest.raises(PlanError, match="which cannot run"):
+        store.activate(
+            second_child.sha256,
+            expected_revision=3,
+            acknowledgement=f"full-trust:{second_child.sha256}",
+        )
+    with pytest.raises(LifecycleError, match="enabled contribution"):
+        store.select_appearance("theme", BAD, expected_revision=3)
+    assert store.snapshot()["revision"] == 3
+
+
+def descriptor(tmp_path):
+    """A bundled Python indicator runtime as the desktop build would ship it."""
+    entry = {
+        "id": SCRIPT_BUNDLES[PYTHON_ID].entry,
+        "kind": "sidecar",
+        "path": "worker.py",
+        "runtime": "python-module",
+    }
+    archive = bundle(
+        tmp_path, plugin_id=PYTHON_ID, entries=[entry], assets={"worker.py": WORKER}
+    )
+    data = archive.read_bytes()
+    from app.plugin_lifecycle import verify_package
+
+    path = tmp_path / "bundled-python.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema": "candlescope.bundled-unified-python/1",
+                "filename": archive.name,
+                "sha256": verify_package(archive).sha256,
+                "size": len(data),
+            }
+        )
+    )
+    return path
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["missing", "truncated"])
+async def test_startup_runs_everything_else_and_recovers_in_the_same_session(
+    tmp_path, monkeypatch, mode
+):
+    monkeypatch.delenv("CANDLESCOPE_DISABLE_UNIFIED_PLUGIN", raising=False)
+    monkeypatch.setenv(
+        SCRIPT_BUNDLES[PYTHON_ID].environment, str(descriptor(tmp_path))
+    )
+    store = PackageStore(tmp_path / "store")
+    good, bad, child, source = three(store, tmp_path)
+    damage(store, bad.sha256, mode)
+
+    app = SimpleNamespace(state=SimpleNamespace(log=[]))
+    runtime = UnifiedRuntime(app, PackageStore(store.root))
+    app.state.unified_plugin_runtime = runtime
+    try:
+        await prepare_unified_startup(app)
+        # The bundled runtime is staged, approved and started next to the damage.
+        assert (PYTHON_ID, "python") in runtime.running
+        await activate_unified(app)
+        assert runtime.ready and not runtime.safe_mode
+        assert set(runtime.running) == {(GOOD, "service"), (PYTHON_ID, "python")}
+        assert app.state.log == [("start", GOOD)]
+        assert REASONS[mode] in runtime.errors[BAD]
+        assert "cannot run" in runtime.errors[CHILD]
+        assert "runtime" not in runtime.errors
+        listed = {item["id"]: item for item in runtime.catalog()["plugins"]}
+        assert REASONS[mode] in listed[BAD]["error"]
+        assert "cannot run" in listed[CHILD]["error"]
+        assert listed[GOOD]["error"] is None
+        healthy = runtime.running[(GOOD, "service")].instance
+
+        store.disable(CHILD, expected_revision=4)
+        store.disable(BAD, expected_revision=5)
+        await runtime.reconcile()
+        assert BAD not in runtime.errors and CHILD not in runtime.errors
+        assert runtime.running[(GOOD, "service")].instance == healthy
+
+        install(store, source)
+        store.activate(
+            child.sha256, expected_revision=7, acknowledgement=f"full-trust:{child.sha256}"
+        )
+        await runtime.reconcile()
+        assert {BAD, CHILD} <= {plugin_id for plugin_id, _ in runtime.running}
+        assert runtime.errors == {}
+        assert runtime.running[(GOOD, "service")].instance == healthy
+    finally:
+        await stop_unified(app)
+
+
+@pytest.mark.anyio
+async def test_tampered_archive_never_runs_while_the_rest_starts(tmp_path):
+    store = PackageStore(tmp_path / "store")
+    good, bad, _, _ = three(store, tmp_path)
+    other = bundle(tmp_path, plugin_id=BAD, assets={"backend.py": TAMPERED})
+    shutil.copyfile(other, store._archive(bad.sha256))
+    app = SimpleNamespace(state=SimpleNamespace(log=[]))
+    runtime = UnifiedRuntime(app, store)
+    try:
+        await runtime.prepare_startup()
+        await runtime.start()
+        assert app.state.log == [("start", GOOD)]
+        assert "approved digest" in runtime.errors[BAD]
+        assert not list((store.root / "runs").glob(bad.sha256[7:23] + "-*"))
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_startup_hooks_and_recovery_target_ignore_an_unrelated_broken_package(
+    tmp_path,
+):
+    store = PackageStore(tmp_path / "store")
+    entries = [
+        {"id": "service", "kind": "backend", "path": "backend.py", "startup": ["replay"]}
+    ]
+    hook = """def prepare(ctx):
+    ctx.wrap_factory('replay', lambda default: default())
+def activate(ctx):
+    pass
+"""
+    install(
+        store,
+        bundle(tmp_path, plugin_id=GOOD, entries=entries, assets={"backend.py": hook}),
+    )
+    bad = install(store, bundle(tmp_path, plugin_id=BAD))
+    damage(store, bad.sha256, "truncated")
+    app = SimpleNamespace(state=SimpleNamespace(log=[]))
+    runtime = UnifiedRuntime(app, store)
+    app.state.unified_plugin_runtime = runtime
+    try:
+        await runtime.prepare_startup()
+        assert GOOD in runtime.prepared and BAD in runtime.errors
+    finally:
+        await runtime.stop()
+
+    recovery = UnifiedRuntime(app, store)
+    try:
+        await recovery.prepare_startup(recovery_target=GOOD)
+        assert recovery.safe_mode
+        plugins = store.snapshot()["plugins"]
+        assert not plugins[GOOD]["enabled"] and plugins[BAD]["enabled"]
+    finally:
+        await recovery.stop()
+
+
+@pytest.mark.anyio
+async def test_plugin_list_opens_and_disables_a_broken_package_over_http(
+    tmp_path, monkeypatch
+):
+    app = FastAPI()
+    app.state.log = []
+    app.include_router(create_unified_router())
+    store = PackageStore(tmp_path / "store")
+    good, bad, child, _ = three(store, tmp_path)
+    damage(store, bad.sha256, "missing")
+    prepare_unified(app, store=store)
+    guard = LocalManagementGuard(["http://127.0.0.1:15173"])
+    app.state.unified_management_guard = guard
+    runtime = app.state.unified_plugin_runtime
+    await prepare_unified_startup(app)
+    await activate_unified(app)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 12345)),
+            base_url="http://127.0.0.1:18080",
+        ) as client:
+            base = "/api/v2/plugins/manage/unified"
+            headers = guard.trusted_headers(user_action="unified-test")
+            response = await client.get(base, headers=headers)
+            assert response.status_code == 200
+            listed = {item["id"]: item for item in response.json()["plugins"]}
+            assert "missing" in listed[BAD]["error"] and "manifest" not in listed[BAD]
+            assert listed[GOOD]["entries"][0]["observed"][0]["state"] == "running"
+            for plugin_id, revision in ((CHILD, 3), (BAD, 4)):
+                response = await client.post(
+                    base + "/change",
+                    json={"action": "disable", "id": plugin_id, "revision": revision},
+                    headers=headers,
+                )
+                assert response.status_code == 200, response.text
+            catalog = response.json()["catalog"]
+            assert catalog["errors"] == {} and not catalog["safeMode"]
+            response = await client.post(
+                base + "/change",
+                json={"action": "uninstall", "id": BAD, "revision": 5},
+                headers=headers,
+            )
+            assert response.status_code == 200, response.text
+
+            async def broken_owner(**_):
+                raise LifecycleError("simulated owner failure")
+
+            monkeypatch.setattr(runtime, "reconcile", broken_owner)
+            response = await client.get(base, headers=headers)
+            assert response.status_code == 200
+            assert response.json()["errors"]["runtime"] == "simulated owner failure"
+            assert {item["id"] for item in response.json()["plugins"]} == {GOOD, CHILD}
+    finally:
+        await stop_unified(app)

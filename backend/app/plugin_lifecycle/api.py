@@ -59,9 +59,21 @@ def create_unified_router():
     @router.get("/manage/unified")
     async def catalog(request: Request):
         runtime = await _runtime(request)
-        await runtime.reconcile()
+        # The list must still open when the owner cannot reconcile, so the user
+        # can see the error and disable or remove what causes it.
+        failure = None
+        try:
+            await runtime.reconcile()
+        except (ValueError, OSError) as exc:
+            failure = str(exc)
         async with runtime.lock:
-            return await asyncio.to_thread(runtime.catalog)
+            try:
+                result = await asyncio.to_thread(runtime.catalog)
+            except (ValueError, OSError) as exc:
+                raise HTTPException(409, str(exc)) from exc
+        if failure is not None:
+            result["errors"] = {**result["errors"], "runtime": failure}
+        return result
 
     @router.get("/manage/unified/legacy-extensions")
     async def legacy(request: Request):

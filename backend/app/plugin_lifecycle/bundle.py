@@ -120,6 +120,8 @@ def verify_package(path: Path | str) -> VerifiedPackage:
     No extraction, dependency installation, source import or probe execution.
     """
     path = Path(path)
+    if not is_link(path) and not path.exists():
+        raise PackageError("package file is missing; reinstall or remove it")
     if is_link(path) or not path.is_file():
         raise PackageError("package must be a regular file, not a symlink or device")
     try:

@@ -186,8 +186,9 @@ STAGES = {
     ),
     # Plugin platform v2 installer: install, activation, rollback, uninstall and the
     # managed-root guards every state change runs first.
+    # test_unified_damaged_packages.py: one broken unified package fails alone (#808).
     "plugins": (
-        "test_plugin_installer_v2.py",
+        "test_plugin_installer_v2.py", "test_unified_damaged_packages.py",
     ),
 }
 
