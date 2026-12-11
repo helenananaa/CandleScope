@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -147,6 +148,19 @@ def _patch_startup_dependencies(
         main_module.app.state.data_manager_core = DataManagerCore()
 
     monkeypatch.setattr(main_module, "_init_replay_runtime", _init_replay_runtime)
+
+    # The managed proxy core belongs to the developer's profile: never restore or
+    # launch it from a startup test.
+    from app.proxy_subscriptions.refresh import refresher
+    from app.proxy_subscriptions.runtime import managed
+
+    async def _idle(*_args, **_kwargs) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(managed, "restore", lambda: None)
+    monkeypatch.setattr(managed, "supervise", _idle)
+    monkeypatch.setattr(managed, "close", lambda: None)
+    monkeypatch.setattr(refresher, "run", _idle)
     monkeypatch.setattr(main_module, "_init_alert_delivery", _init_alert_delivery)
     monkeypatch.setattr(main_module, "_init_data_manager", _init_data_manager)
 

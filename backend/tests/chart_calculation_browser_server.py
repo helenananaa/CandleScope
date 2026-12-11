@@ -38,7 +38,7 @@ from app.indicator.pine_host import PineHostInputs
 from app.plugin_lifecycle.pine import PINE_ID
 from tests.test_chart_calculation_transports import Source, bars
 from tests.test_runtime_owned_output import SOURCE
-from tests.unified_pine_owner import UnifiedPine, qualified_descriptor
+from tests.unified_pine_owner import OWNER_STOP_STATUSES, UnifiedPine, qualified_descriptor
 
 scratch = Path(sys.argv[1]).absolute()
 scratch.mkdir(parents=True,exist_ok=True)
@@ -79,8 +79,7 @@ async def lifespan(_app):
     receipt={'workers':receipts,'sourceWatches':watches,'callbacks':len(source.callbacks),'leases':len(source.leases),
         'registry':service.calculations.snapshot(),'queries':source.query_windows}
     (scratch/'shutdown.json').write_text(json.dumps(receipt,indent=2)+'\n')
-    # The unified executor ends its sidecars with a signal: check they are gone, not their code.
-    assert all(p['returncode'] is not None and p['absent'] for p in receipts),receipt
+    assert all(p['returncode'] in OWNER_STOP_STATUSES and p['absent'] for p in receipts),receipt
     assert not watches and not source.callbacks and not source.leases and not receipt['registry']['entries'],receipt
 
 

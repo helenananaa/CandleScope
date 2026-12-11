@@ -38,7 +38,7 @@ from app.indicator.runtime_service import IndicatorRuntimeService
 from app.indicator.pine_host import PineHostInputs
 from app.plugin_lifecycle.pine import PINE_ID
 from tests.test_runtime_owned_output import bars as runtime_bars, SOURCE
-from tests.unified_pine_owner import UnifiedPine
+from tests.unified_pine_owner import OWNER_STOP_STATUSES, UnifiedPine
 
 
 def bars(count, *, forming=False):
@@ -176,8 +176,7 @@ def wire(tmp_path,request,storage,monkeypatch):
         for process in pine.processes:
             process_receipts.append({'pid':process.pid,'returncode':process.returncode,
                                      'exited':process_exited(process.pid)})
-        # The unified executor ends its sidecars with a signal: check they are gone, not their code.
-        assert all(item['returncode'] is not None and item['exited'] for item in process_receipts), process_receipts
+        assert all(item['returncode'] in OWNER_STOP_STATUSES and item['exited'] for item in process_receipts), process_receipts
     app.router.lifespan_context = lifespan
     app.state.data_manager = source
     app.state.indicator_runtime_service = service

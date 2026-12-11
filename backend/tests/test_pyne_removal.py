@@ -68,6 +68,8 @@ async def test_current_app_never_starts_a_registered_retired_pyne_runtime(monkey
 
     import app.indicator.runtime_service as runtime_service_module
     from app import main as main_module
+    from app.core import config
+    from app.indicator.runtime_routes import BUNDLED_INDICATOR_RUNTIME_ROUTES_ENV
     from tests.test_plugin_runtime_main_lifecycle import _patch_startup_dependencies
 
     real_routing = runtime_service_module.build_indicator_runtime_service_from_environment
@@ -92,8 +94,10 @@ async def test_current_app_never_starts_a_registered_retired_pyne_runtime(monkey
     monkeypatch.setenv("CANDLE_DATA_DIR", str(profile))
     for name in ("XDG_DATA_HOME", "LOCALAPPDATA"):
         monkeypatch.setenv(name, str(tmp_path / "no-other-profile"))
+    # Only this profile configures routes: no .env value or packaged default stands in.
+    monkeypatch.setattr(config, "_DOTENV_ADDED_VALUES", {})
     for name in ("CANDLESCOPE_RUNTIME_REGISTRY", "CANDLESCOPE_NATIVE_RUNTIME_REGISTRY",
-                 "CANDLESCOPE_INDICATOR_RUNTIME_ROUTES"):
+                 "CANDLESCOPE_INDICATOR_RUNTIME_ROUTES", BUNDLED_INDICATOR_RUNTIME_ROUTES_ENV):
         monkeypatch.delenv(name, raising=False)
 
     await main_module.startup_event()

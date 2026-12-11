@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections import Counter
 import os
 from pathlib import Path
+import signal
 from types import SimpleNamespace
 
 import pytest
@@ -26,6 +27,12 @@ from app.plugin_lifecycle.script_runtime import ScriptRuntimeHost, pin_script
 from app.plugin_lifecycle.store import PackageStore
 
 DESCRIPTOR_ENV = "CANDLESCOPE_TEST_QUALIFIED_PINE_DESCRIPTOR"
+# Exit statuses the unified executor's own stop produces (app/plugin_host/process.py):
+# a clean exit once stdin closes, its terminate signal, or its forced kill. Anything
+# else, such as SIGSEGV, means the sidecar crashed.
+OWNER_STOP_STATUSES = frozenset(
+    {0, 1, 246} if os.name == "nt" else {0, -signal.SIGTERM, -signal.SIGKILL}
+)
 PREVIOUS_JOURNAL_ENV = "CANDLESCOPE_PINE_JOURNAL"
 _isolation = {"live": 0, "saved": None}
 
