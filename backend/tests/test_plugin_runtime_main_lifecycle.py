@@ -95,9 +95,14 @@ def _patch_startup_dependencies(
     import app.indicator.runtime_service as runtime_service_module
     import app.plugin_runtime as plugin_runtime_module
     from app.core import config
+    from app.plugin_lifecycle import pine
     from starlette.datastructures import State
 
     routing = routing or _RoutingService()
+    # Startup binds Pine strategies to its unified runtime for the whole process and
+    # shutdown leaves the binding: restore it, or later tests resolve a stopped owner.
+    monkeypatch.setattr(pine, "_strategy_runtime", pine._strategy_runtime)
+    monkeypatch.setattr(pine, "_strategy_required", pine._strategy_required)
 
     # Each startup owns a preparation journal and its lock. Never attach these
     # test owners to the application's persistent data or a preceding test.

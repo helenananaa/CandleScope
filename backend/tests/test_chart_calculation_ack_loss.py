@@ -34,7 +34,14 @@ def journal_sequences(wire, path=None):
         return dict(connection.execute('SELECT id, seq FROM journal_sessions'))
 
 
-def test_applied_worker_response_lost_rebuilds_before_serving_projection(real_bus_wire, monkeypatch):
+@pytest.mark.parametrize('loss', ['reply', 'sidecar'])
+def test_applied_worker_response_lost_rebuilds_before_serving_projection(real_bus_wire, monkeypatch, loss):
+    """The sidecar commits a forming observation whose reply never reaches the host.
+
+    'reply': only the acknowledgement is lost and the sidecar keeps serving.
+    'sidecar': the sidecar exits before replying, as on EOF; the activation is gone
+    until the package is re-enabled.
+    """
     wire = real_bus_wire
     initial = open_chart(wire)
     first_journal = journal_sequences(wire)
@@ -51,8 +58,12 @@ def test_applied_worker_response_lost_rebuilds_before_serving_projection(real_bu
             monkeypatch.setattr(sidecar, 'request', original)
             fault['journal'] = journal_sequences(wire)
             fault['reply'] = reply
+            if loss == 'sidecar':
+                sidecar.process.kill()
+                await sidecar.process.wait()
             raise PlatformHostTransportError(code='PLUGIN_PLATFORM_TRANSPORT_FAILED',
-                                             message='test fault after the sidecar applied the calculation')
+                                             message='test fault after the sidecar applied the calculation',
+                                             fatal=loss == 'sidecar')
 
         monkeypatch.setattr(sidecar, 'request', lose_applied_reply)
 
@@ -66,6 +77,13 @@ def test_applied_worker_response_lost_rebuilds_before_serving_projection(real_bu
         assert all(fault['journal'][key] == seq + 1 for key, seq in first_journal.items())
         assert fault['reply']['exchangeId']
 
+    if loss == 'sidecar':
+        # Nothing serves the unseen observation while Pine is unavailable.
+        unavailable = transport.view(wire, transport.ref(initial))
+        assert unavailable['ok'] is False and unavailable['code'] == 'INDICATOR_CALCULATION_EXECUTION_FAILED'
+        assert unavailable['lines'] == [] and unavailable['result'] is None
+        assert unavailable['calculation'] == initial['calculation']
+        wire.client.portal.call(wire.pine.reactivate)
     # The first HTTP read triggers canonical recovery. It must not expose the
     # worker's unseen forming observation or present it as the old generation.
     rebuilt = transport.view(wire, transport.ref(initial))
@@ -74,8 +92,8 @@ def test_applied_worker_response_lost_rebuilds_before_serving_projection(real_bu
     assert rebuilt['calculation']['generation'] == initial['calculation']['generation'] + 1
     assert rebuilt['calculation']['sequence'] == initial['calculation']['sequence'] + 1
     assert wire.source.query_windows[-1][0] == initial['calculation']['origin'] * 1000
-    # The same sidecar keeps serving: only the unacknowledged observation was discarded.
-    assert wire.pine.starts == 1
+    # Only the unacknowledged observation was discarded; a lost reply alone needs no new sidecar.
+    assert wire.pine.starts == (1 if loss == 'reply' else 2)
     before_read = wire.host.requests
     assert transport.value(transport.view(wire, transport.ref(rebuilt))) == 500
     assert wire.host.requests == before_read

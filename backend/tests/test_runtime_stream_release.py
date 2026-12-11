@@ -13,7 +13,7 @@ from tests.unified_pine_owner import UnifiedPine
 
 
 def journal(path):
-    with sqlite3.connect(f'file:{path}?mode=ro', uri=True) as db:
+    with sqlite3.connect(path.as_uri() + '?mode=ro', uri=True) as db:
         return (db.execute('SELECT id FROM journal_sessions ORDER BY id').fetchall(),
                 db.execute('SELECT sessions, bytes FROM journal_budget').fetchone(),
                 db.execute('SELECT COUNT(*) FROM journal_operations').fetchone()[0])

@@ -166,9 +166,13 @@ def wire(tmp_path,request,storage,monkeypatch):
         # Start the sidecar on the app's loop, as app.main does.
         await pine.start()
         yield
-        await service.stop()
-        await pine.stop()
-        await source.shutdown()
+        try:
+            await service.stop()
+        finally:
+            try:
+                await pine.stop()
+            finally:
+                await source.shutdown()
         for process in pine.processes:
             process_receipts.append({'pid':process.pid,'returncode':process.returncode,
                                      'exited':process_exited(process.pid)})

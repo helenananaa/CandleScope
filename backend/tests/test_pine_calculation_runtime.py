@@ -221,7 +221,7 @@ async def test_application_registry_shares_real_projection_and_drains_before_glo
         assert releases.index(owner_id) < releases.index('all-inputs')
         assert releases.index(other_id) < releases.index('all-inputs')
         assert service.calculations.snapshot()['entries'] == 0
-        with sqlite3.connect(f'file:{pine.journal}?mode=ro', uri=True) as db:
+        with sqlite3.connect(pine.journal.as_uri() + '?mode=ro', uri=True) as db:
             assert db.execute('SELECT sessions, bytes FROM journal_budget').fetchone() == (0, 0)
             assert db.execute('SELECT COUNT(*) FROM journal_operations').fetchone() == (0,)
     finally:

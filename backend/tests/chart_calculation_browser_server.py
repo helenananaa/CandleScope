@@ -64,7 +64,11 @@ async def lifespan(_app):
     # Start the sidecar on the server's loop, as app.main does.
     await pine.start()
     yield
-    await service.stop();await pine.stop();await source.shutdown()
+    try:
+        await service.stop()
+    finally:
+        try:await pine.stop()
+        finally:await source.shutdown()
     receipts=[]
     for process in pine.processes:
         try:os.kill(process.pid,0);absent=False
