@@ -80,9 +80,9 @@ def _seed_receipt(marker):
     `sha256` is the bundled archive last staged. `selected` is the activation the
     app chose and still follows, or None once the user chose another one;
     `pinned` is then that selection as the last start found it. `switch`
-    describes a switch in progress: its target, whether it ends disabled, and
-    the registry revision it started from. Receipts from 1.1.0 and earlier hold
-    only `sha256`, the default the app followed.
+    describes a switch in progress: its target and whether it ends disabled.
+    Receipts from 1.1.0 and earlier hold only `sha256`, the default the app
+    followed.
     """
     if not marker.exists():
         return None, False
@@ -102,11 +102,9 @@ def _seed_receipt(marker):
         or not (
             switch is None
             or isinstance(switch, dict)
-            and set(switch) == {"sha256", "keepDisabled", "revision"}
+            and set(switch) == {"sha256", "keepDisabled"}
             and _digest(switch["sha256"])
             and type(switch["keepDisabled"]) is bool
-            and type(switch["revision"]) is int
-            and switch["revision"] >= 0
         )
     ):
         raise LifecycleError("invalid bundled script runtime seed receipt")
@@ -192,17 +190,13 @@ def stage_bundled_script(runtime, plugin_id, descriptor):
     )
     switching = False
     if existing is None:
-        # Seed once; a removal is the user's. A first seed that died before it
-        # committed left the registry at the revision it started from.
+        # Seed once; a removal is the user's. A receipt that names only a first
+        # seed in progress means that seed has not finished: it is retried.
         switching = receipt is None or (
-            receipt["selected"] is None
-            and pending is not None
-            and pending["revision"] == snapshot["revision"]
+            receipt["selected"] is None and pending is not None
         )
         selected = bundled if switching else None
-    elif current == bundled and (
-        receipt is None or receipt["selected"] is not None or current in owned
-    ):
+    elif current == bundled and (receipt is None or current in owned):
         # Also finishes a switch that died after its activation committed. A
         # user's pin that a new bundle only now matches stays the user's.
         selected = bundled
@@ -231,26 +225,29 @@ def stage_bundled_script(runtime, plugin_id, descriptor):
             _seed_record(
                 bundled,
                 current,
-                switch={
-                    "sha256": bundled,
-                    "keepDisabled": keep_disabled,
-                    "revision": snapshot["revision"],
-                },
+                switch={"sha256": bundled, "keepDisabled": keep_disabled},
             ),
         )
-        state = store.activate(
-            bundled,
-            expected_revision=snapshot["revision"],
-            acknowledgement=f"full-trust:{bundled}",
-        )
-        if keep_disabled:
-            try:
+        try:
+            state = store.activate(
+                bundled,
+                expected_revision=snapshot["revision"],
+                acknowledgement=f"full-trust:{bundled}",
+            )
+            if keep_disabled:
                 store.disable(plugin_id, expected_revision=state["revision"])
-            except BaseException:
-                # The new archive is active although the user disabled it. Keep
-                # it from starting until a later start restores the disable.
-                runtime.quarantined.add(plugin_id)
-                raise
+        except BaseException:
+            if keep_disabled:
+                # Startup goes on after this error. If the switch left the
+                # user's disabled runtime enabled, keep it stopped until a
+                # later start disables it again.
+                try:
+                    enabled = store.snapshot()["plugins"][plugin_id]["enabled"]
+                except Exception:  # noqa: BLE001 -- the registry may be what failed
+                    enabled = True
+                if enabled:
+                    runtime.quarantined.add(plugin_id)
+            raise
     final = _seed_record(bundled, selected, None if selected else current)
     if final != receipt:
         atomic_write_json(marker, final)

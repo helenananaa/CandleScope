@@ -235,16 +235,27 @@ def test_killed_switch_of_a_disabled_runtime_ends_disabled(
     assert app.state() == (restart, "enabled")
 
 
-def test_failed_redisable_keeps_the_runtime_from_starting(app):
+@pytest.mark.parametrize(
+    "method,after_commit,left_enabled",
+    [
+        ("disable", False, True),
+        # The registry write landed, then the journal cleanup failed.
+        ("activate", True, True),
+        ("activate", False, False),
+    ],
+)
+def test_failed_switch_of_a_disabled_runtime_keeps_it_stopped(
+    app, method, after_commit, left_enabled
+):
     app.start("1.0.0")
     app.disable()
     app.ship("1.1.0")
-    store = killing_store(app, "disable", after_commit=False, error=OSError("disk full"))
+    store = killing_store(app, method, after_commit=after_commit, error=OSError("disk"))
     with pytest.raises(OSError):
         app.start("1.1.0", store=store)
     # Startup goes on after a staging error; the quarantine keeps this one stopped.
-    assert app.state() == ("1.1.0", "enabled")
-    assert app.runtime.quarantined == {app.plugin_id}
+    assert app.state()[1] == ("enabled" if left_enabled else "disabled")
+    assert app.runtime.quarantined == ({app.plugin_id} if left_enabled else set())
     app.start("1.1.0")
     assert app.state() == ("1.1.0", "disabled")
 
@@ -273,11 +284,27 @@ def test_killed_first_seed_completes_at_next_start(app, after_commit):
     assert app.state() == ("1.1.0", "enabled")
 
 
-def test_uninstall_after_a_killed_first_seed_is_kept(app):
+def test_killed_first_seed_survives_the_other_runtimes_writes(app):
+    (other_id,) = set(SCRIPT_BUNDLES) - {app.plugin_id}
+    other = App(app.tmp_path, other_id)
+    app.ship("1.0.0")
+    with pytest.raises(Killed):
+        app.start("1.0.0", store=killing_store(app, after_commit=False))
+    # The other runtime is seeded first at the next start and moves the registry.
+    other.start("9.0.0")
+    app.start("1.0.0")
+    assert app.state() == ("1.0.0", "enabled")
+
+
+def test_removal_after_a_finished_seed_is_final(app):
     app.ship("1.0.0")
     with pytest.raises(Killed):
         app.start("1.0.0", store=killing_store(app, after_commit=True))
-    # A safe-mode start seeds nothing, and the user removes the runtime there.
+    # Removed before any start finished the seed (safe mode): seeded again,
+    # because the store keeps nothing that tells this apart from a lost seed.
+    app.uninstall()
+    app.start("1.0.0")
+    assert app.state() == ("1.0.0", "enabled")
     app.uninstall()
     app.start("1.0.0")
     app.start("1.1.0")
@@ -335,15 +362,33 @@ def test_selecting_the_bundled_version_again_follows_updates(app, restart_first)
     assert app.state() == ("1.2.0", "enabled")
 
 
-def test_pin_that_a_later_bundle_matches_stays_the_users(app):
+@pytest.mark.parametrize("restart_first", [True, False])
+def test_pin_that_a_later_bundle_matches_stays_the_users(app, restart_first):
     app.start("1.0.0")
     app.start("1.1.0")
     app.pick("1.0.0")
-    app.start("1.1.0")
+    if restart_first:
+        app.start("1.1.0")
     # An app that bundles the pinned archive again (a downgrade) does not take it over.
     app.start("1.0.0")
     assert app.receipt()["selected"] is None
     app.start("1.2.0")
+    assert app.state() == ("1.0.0", "enabled")
+
+
+@pytest.mark.parametrize("restart_between", [True, False])
+def test_disabled_history_pick_is_never_moved(app, restart_between):
+    app.start("1.0.0")
+    app.start("1.1.0")
+    app.pick("1.0.0")
+    if restart_between:
+        app.start("1.1.0")
+    app.disable()
+    app.start("1.2.0")
+    assert app.state() == ("1.0.0", "disabled")
+    app.start("1.3.0")
+    app.enable()
+    app.start("1.3.0")
     assert app.state() == ("1.0.0", "enabled")
 
 
@@ -417,7 +462,7 @@ def receipt_with(**fields):
 
 
 def switch_with(**fields):
-    return {"sha256": "sha256:" + "0" * 64, "keepDisabled": False, "revision": 1, **fields}
+    return {"sha256": "sha256:" + "0" * 64, "keepDisabled": False, **fields}
 
 
 @pytest.mark.parametrize(
@@ -432,8 +477,7 @@ def switch_with(**fields):
         receipt_with(switch="sha256:" + "0" * 64),
         receipt_with(switch={"sha256": "sha256:" + "0" * 64}),
         receipt_with(switch=switch_with(keepDisabled=1)),
-        receipt_with(switch=switch_with(revision=-1)),
-        receipt_with(switch=switch_with(revision=True)),
+        receipt_with(switch=switch_with(revision=1)),
     ],
 )
 def test_invalid_receipt_is_refused(app, receipt):
