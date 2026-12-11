@@ -1,6 +1,6 @@
 """Retired scripts must not execute or be silently translated to Pine."""
+import asyncio
 import sys
-from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
@@ -13,7 +13,6 @@ from app.backtest.strategy.protocol import StrategyProviderError
 from app.backtest.strategy.workspace import compile_revision
 from app.indicator.custom_store import CustomIndicatorStore
 from app.indicator.runtime_routes import IndicatorRuntimeRoute, IndicatorRuntimeRoutes, IndicatorRuntimeRoutesError
-from app.plugin_runtime.bootstrap import build_runtime_host_from_environment
 
 
 def test_first_party_script_routes_reject_pyne():
@@ -56,16 +55,65 @@ def test_saved_scripts_use_explicit_language_and_reject_retired_code(tmp_path):
         store.upsert({"name": "Old", "kind": "script", "language": "pyne", "script": "plot(close)"})
 
 
-def test_retired_installed_runtime_cannot_autostart(monkeypatch):
-    from app.plugin_runtime.registry import RuntimeRegistry, RuntimeProcessSpec
-    registry = RuntimeRegistry(plugins=tuple(
-        RuntimeProcessSpec(runtime_id=name, expected_package="test-plugin", expected_version="1.0.0",
-                           executable=Path(sys.executable), auto_start=True)
-        for name in ("candlescope.pyne", "candlescope.pine-compat", "community.runtime")
-    ))
-    monkeypatch.setattr("app.plugin_runtime.bootstrap.load_runtime_registry", lambda *args, **kwargs: registry)
-    host = build_runtime_host_from_environment(host_name="test", host_version="1", environ={})
-    assert [spec.runtime_id for spec in host.registry.plugins] == ["candlescope.pine-compat", "community.runtime"]
+@pytest.mark.anyio
+@pytest.mark.parametrize("routed", [False, True])
+async def test_current_app_never_starts_a_registered_retired_pyne_runtime(monkeypatch, tmp_path, routed):
+    """A profile from before PR #105 still registers Pyne; the current app must not start it.
+
+    The old runtime-registry.json asks to auto-start a Pyne runtime whose launch would
+    leave a marker file. With routed=True the indicator routes file also routes Pyne
+    scripts to it: startup refuses that file and keeps the first-party routes.
+    """
+    import json as json_module
+
+    import app.indicator.runtime_service as runtime_service_module
+    from app import main as main_module
+    from tests.test_plugin_runtime_main_lifecycle import _patch_startup_dependencies
+
+    real_routing = runtime_service_module.build_indicator_runtime_service_from_environment
+    _patch_startup_dependencies(monkeypatch, tmp_path / "platform")
+    monkeypatch.setattr(runtime_service_module, "build_indicator_runtime_service_from_environment", real_routing)
+    marker = tmp_path / "pyne-started"
+    launch = {"executable": sys.executable, "args": ["-c", f"open({str(marker)!r}, 'w').close()"],
+              "workingDirectory": str(tmp_path)}
+    registry = {"schemaVersion": 1, "plugins": [{
+        "id": "candlescope.pyne", "package": "candlescope-plugin-pyne", "version": "0.3.0",
+        "enabled": True, "required": True, "autoStart": True, "launch": launch}]}
+    routes = {"schemaVersion": 1, "routes": [
+        {"language": "pyne", "mode": "sidecar", "runtimeId": "candlescope.pyne"}]}
+    data = tmp_path / "data"
+    # The old registry and routes lived in the per-user plugins folder (both spellings).
+    for plugins in (data / "candlescope" / "plugins", data / "CandleScope" / "plugins"):
+        plugins.mkdir(parents=True, exist_ok=True)
+        (plugins / "runtime-registry.json").write_text(json_module.dumps(registry), encoding="utf-8")
+        if routed:
+            (plugins / "indicator-runtime-routes.json").write_text(json_module.dumps(routes), encoding="utf-8")
+    for name in ("XDG_DATA_HOME", "LOCALAPPDATA"):
+        monkeypatch.setenv(name, str(data))
+    for name in ("CANDLESCOPE_RUNTIME_REGISTRY", "CANDLESCOPE_NATIVE_RUNTIME_REGISTRY"):
+        monkeypatch.setenv(name, str(data / "candlescope" / "plugins" / "runtime-registry.json"))
+    if routed:
+        monkeypatch.setenv("CANDLESCOPE_INDICATOR_RUNTIME_ROUTES",
+                           str(data / "candlescope" / "plugins" / "indicator-runtime-routes.json"))
+    else:
+        monkeypatch.delenv("CANDLESCOPE_INDICATOR_RUNTIME_ROUTES", raising=False)
+
+    await main_module.startup_event()
+    try:
+        await asyncio.sleep(0.5)
+        health = await main_module.health_check()
+        assert [route["language"] for route in health["indicator_runtime_routing"]["routes"]] == ["pine", "python"]
+        catalog = await main_module.app.state.indicator_runtime_service.public_catalog()
+        assert "pyne" not in {item["id"] for item in catalog["languages"]}
+        owner = main_module.app.state.unified_plugin_runtime
+        assert not any(plugin_id == "candlescope.pyne" for plugin_id, _ in owner.running)
+        if routed:
+            assert health["plugin_plane"]["status"] == "degraded"
+            assert health["plugin_plane"]["reasonCode"] == "INDICATOR_RUNTIME_ROUTES_INVALID"
+        assert not marker.exists()
+    finally:
+        await main_module.shutdown_event()
+    assert not marker.exists()
 
 
 # ── Upgrade from builds before PR #105 (2026-10-26) ─────────────────────────

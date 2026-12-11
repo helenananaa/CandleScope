@@ -4,8 +4,9 @@ Backend for the chart calculation browser fixtures (frontend/scripts/chart-calcu
 chart-market-calculation-browser.html and chart-market-prepend-browser.html).
 frontend/scripts/run-browser-suites.mjs starts it from backend/ as
 `python -m tests.chart_calculation_browser_server <scratch dir> <port>`. The interpreter
-needs the backend requirements and the pinned Pine engine (`pine_compat`) installed: the
-Pine runtime is the repository plugin, started with `-I` by tests/test_runtime_owned_output.py.
+needs the backend requirements, and CANDLESCOPE_TEST_QUALIFIED_PINE_DESCRIPTOR must name
+the unified-pine.json that prepare-desktop-plugins.py writes: Pine runs from that bundled
+unified package through ScriptRuntimeHost, as in the app (tests/unified_pine_owner.py).
 Owns only the explicit scratch directory; never opens a user profile or exchange.
 Copied from the QA evidence docs/qa/indicator-calculation-owner-20261105/chart_browser_app.py,
 which stays unchanged.
@@ -34,10 +35,10 @@ from app.indicator.range_result_service import IndicatorRangeResultService
 from app.indicator.runtime_routes import IndicatorRuntimeRoute, IndicatorRuntimeRoutes
 from app.indicator.runtime_service import IndicatorRuntimeService
 from app.indicator.pine_host import PineHostInputs
-from app.plugin_runtime.registry import RuntimeRegistry
-from app.plugin_runtime.service import RuntimeHostService
+from app.plugin_lifecycle.pine import PINE_ID
 from tests.test_chart_calculation_transports import Source, bars
-from tests.test_runtime_owned_output import owner, SOURCE
+from tests.test_runtime_owned_output import SOURCE
+from tests.unified_pine_owner import UnifiedPine, qualified_descriptor
 
 scratch = Path(sys.argv[1]).absolute()
 scratch.mkdir(parents=True,exist_ok=True)
@@ -46,9 +47,10 @@ klines_repo.init_klines_storage()
 source = Source(klines_repo.KlinesRepoAdapter())
 query_module.time = SimpleNamespace(time=lambda:source.now_ms/1000,monotonic=time.monotonic)
 ranges = IndicatorRangeResultService(server_epoch='chart-browser')
-spec = owner(scratch/'pine.sqlite').spec
-host = RuntimeHostService(RuntimeRegistry(plugins=(spec,)),host_name='CandleScope',host_version='0.3.0')
-service = IndicatorRuntimeService(IndicatorRuntimeRoutes((IndicatorRuntimeRoute('pine','sidecar',spec.runtime_id),)),host=host)
+app=FastAPI()
+pine = UnifiedPine(scratch/'profile', app=app, descriptor=qualified_descriptor(required=True))
+host = pine.host
+service = IndicatorRuntimeService(IndicatorRuntimeRoutes((IndicatorRuntimeRoute('pine','sidecar',PINE_ID),)),host=host)
 pine_inputs = PineHostInputs(lambda: source)
 service.prepare_inputs = pine_inputs.prepare
 service.release_inputs = pine_inputs.release
@@ -59,11 +61,12 @@ engine = SimpleNamespace(indicator_range_service=ranges,add_listener=lambda call
 
 @asynccontextmanager
 async def lifespan(_app):
+    # Start the sidecar on the server's loop, as app.main does.
+    await pine.start()
     yield
-    processes = [item._process for item in host._supervisors.values() if item._process is not None]
-    await service.stop();await host.stop();await source.shutdown()
+    await service.stop();await pine.stop();await source.shutdown()
     receipts=[]
-    for process in processes:
+    for process in pine.processes:
         try:os.kill(process.pid,0);absent=False
         except ProcessLookupError:absent=True
         receipts.append({'pid':process.pid,'returncode':process.returncode,'absent':absent})
@@ -72,11 +75,12 @@ async def lifespan(_app):
     receipt={'workers':receipts,'sourceWatches':watches,'callbacks':len(source.callbacks),'leases':len(source.leases),
         'registry':service.calculations.snapshot(),'queries':source.query_windows}
     (scratch/'shutdown.json').write_text(json.dumps(receipt,indent=2)+'\n')
-    assert all(p['returncode']==0 and p['absent'] for p in receipts),receipt
+    # The unified executor ends its sidecars with a signal: check they are gone, not their code.
+    assert all(p['returncode'] is not None and p['absent'] for p in receipts),receipt
     assert not watches and not source.callbacks and not source.leases and not receipt['registry']['entries'],receipt
 
 
-app=FastAPI(lifespan=lifespan)
+app.router.lifespan_context=lifespan
 app.add_middleware(CORSMiddleware,allow_origins=['*'],allow_methods=['*'],allow_headers=['*'])
 app.state.data_manager,app.state.indicator_runtime_service,app.state.indicator_range_service=source,service,ranges
 app.include_router(indicators.router,prefix='/api/v1')
@@ -127,7 +131,7 @@ async def append():
 @app.get('/api/v1/fixture/state')
 async def state():
     return {'registry':service.calculations.snapshot(),'callbacks':len(source.callbacks),'leases':len(source.leases),
-        'runtimes':host.diagnostics()['runtimes'],'queries':source.query_windows}
+        'exchanges':dict(host.exchanges),'starts':pine.starts,'queries':source.query_windows}
 
 
 @app.post('/api/v1/fixture/stop')

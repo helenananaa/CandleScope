@@ -97,6 +97,11 @@ def main():
         "test_history_fetch_stream.py", "test_history_fetch_stream_engine.py",
         "test_chart_calculation_real_bus.py", "test_chart_calculation_ack_loss.py",
         "test_chart_calculation_source_fencing.py", "test_chart_calculation_transports.py",
+        # Retained Pine outputs, calculation ownership and stream release through ScriptRuntimeHost.
+        "test_runtime_owned_output.py", "test_indicator_calculation_owner.py",
+        "test_pine_calculation_runtime.py", "test_runtime_stream_release.py",
+        # Replay indicators keep the captured clock across a retry and a sidecar replacement.
+        "test_pine_replay_clock.py",
         # ADR-BACKTEST-015 P0: financial oracles (host BAR, Python, aggTrade, FORWARD; Pine paths).
         "test_strategy_run_oracles.py", "test_strategy_run_oracles_pine.py", "test_run_result_pine.py",
         # ADR-BACKTEST-015 P2: Pine runs through the run facade.

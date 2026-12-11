@@ -57,17 +57,16 @@ jobs:
         with:
           path: output/pine-build-cache
           key: pine-engine-${{ runner.os }}-py3.12-${{ hashFiles('frontend/scripts/desktop-plugin-sources.json') }}
-      - name: Install the pinned Pine engine
-        # The chart calculation fixtures run the repository Pine plugin, which
-        # imports the pinned pine-compat-runtime engine from this interpreter.
-        # prepare-desktop-plugins.py verifies the release wheel against the
-        # release manifest and reuses a cached download only when its digest matches.
+      - name: Build the bundled unified Pine package
+        # The chart calculation fixtures run Pine from the bundled unified package,
+        # as the desktop app does: prepare-desktop-plugins.py builds it from the
+        # current bridge and SDK and the pinned release engine, verified against its
+        # release manifest. Its sidecar runs on this interpreter with -I, so no
+        # installed copy of the engine or bridge may stand in for the archive.
         run: |
           python frontend/scripts/prepare-desktop-plugins.py --output output/pine-build --cache output/pine-build-cache --uv uv
-          wheels=(output/pine-build-cache/downloads/pine_compat_runtime-*.whl)
-          test "${#wheels[@]}" -eq 1
-          python -m pip install --no-index --no-deps "${wheels[0]}"
-          python -I -c "import pine_compat"
+          test -f output/pine-build/unified-pine.json
+          python -I -c "import importlib.util as u; assert all(u.find_spec(name) is None for name in ('pine_compat', 'candlescope_plugin_pine_compat')), 'an installed Pine copy would mask the archive'"
       - name: Install locked frontend dependencies
         working-directory: frontend
         run: npm ci --ignore-scripts
@@ -81,6 +80,7 @@ jobs:
           CHROME_PATH: /usr/bin/google-chrome
           CANDLESCOPE_TEST_BROWSER_START_TIMEOUT_MS: "60000"
           CANDLESCOPE_TEST_CHECK_TIMEOUT_MS: "240000"
+          CANDLESCOPE_TEST_QUALIFIED_PINE_DESCRIPTOR: ${{ github.workspace }}/output/pine-build/unified-pine.json
         run: node scripts/run-browser-suites.mjs --group python --python python --out ../output/browser-suites-python/runs
       - name: Upload browser suite evidence
         if: failure()
