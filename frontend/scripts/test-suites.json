@@ -82,7 +82,6 @@
     }
   },
   "integrationBackend": {
-    "test_plugin_installer.py": "Real isolated venv install, upgrade and rollback",
     "test_plugin_installer_v2.py": "Real isolated venv install and transaction recovery",
     "test_plugin_installer_v3_phase1.py": "Real plugin installation",
     "test_plugin_core_v2.py": "Starts plugins from real installations",

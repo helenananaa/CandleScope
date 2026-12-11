@@ -102,13 +102,12 @@ The qualification process uses its own temporary plugin store.
 ```powershell
 python backend/scripts/qualify_pine_host.py `
   --runtime-python <isolated-worker-python> `
-  --runtime-registry <isolated-registry.json> `
   --unified-pine-descriptor <unified-pine.json> `
   --output <new-receipt-directory>
 ```
 
-The script checks required runtime schemas and launcher identity, records source,
-bridge/binary, registry and unified package fingerprints, and runs the named
+The script checks required runtime schemas, records source,
+bridge/binary and unified package fingerprints, and runs the named
 installed-worker profile. Host strategy routes use the unified package. The
 isolated reference worker supplies the low-level fixtures. The JUnit receipt
 requires the complete selection and consistent source and runtime fingerprints.

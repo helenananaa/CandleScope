@@ -30,7 +30,8 @@ from app.indicator.runtime_service import (
     IndicatorRuntimeService,
     build_indicator_runtime_service_from_environment,
 )
-from app.plugin_runtime.errors import PluginRequestError, PluginTransportError
+from app.plugin_host.errors import PlatformHostTransportError
+from app.plugin_lifecycle.store import LifecycleError
 
 
 def _descriptor(
@@ -353,10 +354,10 @@ async def test_shadow_mismatch_and_host_error_never_change_legacy_payload() -> N
     assert mismatch_snapshot["recent"][-1]["differingFields"] == ["value"]
 
     failing_host = _Host(
-        error=PluginTransportError(
+        error=PlatformHostTransportError(
             code="PLUGIN_PROCESS_EXITED",
             message="private stderr and path",
-            runtime_id="fixture.runtime",
+            plugin_id="fixture.runtime",
         )
     )
     failing = _test_service(_routes("shadow"), host=failing_host)
@@ -378,10 +379,10 @@ async def test_shadow_mismatch_and_host_error_never_change_legacy_payload() -> N
 @pytest.mark.anyio
 async def test_sidecar_failure_is_public_and_does_not_fallback() -> None:
     host = _Host(
-        error=PluginTransportError(
+        error=PlatformHostTransportError(
             code="PLUGIN_REQUEST_TIMEOUT",
             message="secret process detail",
-            runtime_id="fixture.runtime",
+            plugin_id="fixture.runtime",
         )
     )
     service = _test_service(_routes("sidecar"), host=host)
@@ -532,11 +533,8 @@ async def test_public_catalog_is_descriptor_and_route_driven() -> None:
 
 @pytest.mark.anyio
 async def test_unregistered_sidecar_does_not_block_startup() -> None:
-    missing = PluginRequestError(
-        code="PLUGIN_NOT_FOUND",
-        message="runtime 'fixture.runtime' is not registered",
-        runtime_id="fixture.runtime",
-    )
+    # What ScriptRuntimeHost raises when the package is not installed or enabled.
+    missing = LifecycleError("Enable or restore the unified fixture package")
     service = _test_service(
         _routes("sidecar"),
         host=_Host(descriptor_error=missing, error=missing),
@@ -576,10 +574,10 @@ async def test_public_catalog_sanitizes_plugin_host_start_failure() -> None:
     service = _test_service(
         _routes("sidecar"),
         host=_Host(
-            descriptor_error=PluginTransportError(
+            descriptor_error=PlatformHostTransportError(
                 code="PLUGIN_PROCESS_EXITED",
                 message="private stderr and executable path",
-                runtime_id="fixture.runtime",
+                plugin_id="fixture.runtime",
             )
         ),
     )

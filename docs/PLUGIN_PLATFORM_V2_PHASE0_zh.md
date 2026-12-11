@@ -28,6 +28,7 @@ Phase 0 的技术退出门全部满足，并已形成独立提交。不得把本
 
 - 总体执行方案：`GENERAL_PLUGIN_PLATFORM_V2_EXECUTION_zh.md`；
 - 可重复采集器：`backend/scripts/plugin_platform_phase0_baseline.py`；
+  （2026-12：采集器测量的是 v1 运行时，已随它在 ADR-PLUGIN-001 P1b-3 删除；这里记录的基线数据保留。）
 - 采集器门禁：`backend/tests/test_plugin_platform_phase0_baseline.py`；
 - 六个参考插件合同：
   `backend/tests/fixtures/plugin_platform_v2/reference_plugins_v1.json`；

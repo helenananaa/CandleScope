@@ -19,10 +19,8 @@ from app.plugin_installer_v2.bundle import (
     sha256_file,
     verify_platform_bundle,
 )
-from app.plugin_runtime.bundle import inspect_plugin_bundle
 from scripts.candlescope_plugin import main as plugin_cli_main
 from tests.plugin_platform_bundle_testkit import build_hello_platform_bundle
-from tests.plugin_runtime_bundle_testkit import build_hello_bundle
 
 
 def _zip_info(
@@ -82,14 +80,15 @@ def test_v2_builder_is_deterministic_and_binds_every_payload(tmp_path: Path) -> 
         assert descriptor == (canonical_dumps(loads_strict(descriptor)) + "\n").encode()
 
 
-def test_v1_and_v2_parsers_never_guess_an_upgrade(tmp_path: Path) -> None:
-    legacy = build_hello_bundle(tmp_path / "legacy")
-    platform_bundle = build_hello_platform_bundle(tmp_path / "platform")
+def test_v2_parser_never_guesses_an_upgrade_from_a_retired_v1_archive(tmp_path: Path) -> None:
+    # A retired schema-1 .cspkg carries manifest.json and no bundle.json.
+    legacy = tmp_path / "legacy.cspkg"
+    with zipfile.ZipFile(legacy, "w") as archive:
+        archive.writestr(_zip_info("manifest.json"), b'{"schemaVersion": 1}')
+        archive.writestr(_zip_info("payload/runtime.py"), b"")
 
     with pytest.raises(PlatformBundleError, match="bundle.json is absent"):
-        inspect_platform_bundle(legacy.bundle.path)
-    with pytest.raises(Exception, match="schemaVersion|unsupported fields"):
-        inspect_plugin_bundle(platform_bundle.bundle.path)
+        inspect_platform_bundle(legacy)
 
 
 @pytest.mark.parametrize(

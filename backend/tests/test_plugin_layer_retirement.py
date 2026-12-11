@@ -20,6 +20,9 @@ RETIRED_MODULES = (
     "app.first_party_plugin_bootstrap",
     "app.trusted_extensions.api",
     "app.trusted_extensions.runtime",
+    # The v1 script runtime: schema-1 bundles, runtime-registry.json, its installer
+    # and supervisor. Plugins run through app.plugin_lifecycle (ADR-PLUGIN-001 P1b-3).
+    "app.plugin_runtime",
 )
 RETIRED_FILES = (
     "frontend/desktop/trusted-extension-host.mjs",
@@ -35,29 +38,8 @@ RETIRED_FILES = (
     "packages/candlescope-plugin-pine-compat/scripts/qualify_source_candidate.py",
     "packages/candlescope-plugin-pine-compat/scripts/prepare_qualified_release.py",
     "packages/candlescope-plugin-python-indicator/scripts/build_bundle.py",
-)
-# The v1 script runtime still backs some tests until it is deleted, but nothing
-# that builds the desktop app may depend on it again.
-BUILD_ONLY_RETIRED_MODULES = ("app.plugin_runtime",)
-BUILD_ROOTS = (
-    ("frontend/scripts", "**/*.py"),
-    ("packages", "*/scripts/**/*.py"),
-)
-# Pine runs through ScriptRuntimeHost in these shared test fixtures and the tests built on
-# them (ADR-PLUGIN-001 P1): none may start Pine through the v1 runtime again.
-UNIFIED_PINE_TESTS = (
-    "backend/tests/unified_pine_owner.py",
-    "backend/tests/chart_calculation_browser_server.py",
-    "backend/tests/test_chart_calculation_transports.py",
-    "backend/tests/test_chart_calculation_ack_loss.py",
-    "backend/tests/test_chart_calculation_real_bus.py",
-    "backend/tests/test_chart_calculation_source_fencing.py",
-    "backend/tests/test_runtime_owned_output.py",
-    "backend/tests/test_indicator_calculation_owner.py",
-    "backend/tests/test_pine_calculation_runtime.py",
-    "backend/tests/test_runtime_stream_release.py",
-    "backend/tests/test_pine_replay_clock.py",
-    "backend/tests/test_pyne_removal.py",
+    # Benchmarked the v1 runtime; its recorded baselines stay under docs/perf-baselines.
+    "backend/scripts/plugin_platform_phase0_baseline.py",
 )
 # Where a retired file could be launched from: desktop code, build and smoke
 # scripts, npm scripts and CI workflows.
@@ -170,28 +152,6 @@ def test_retired_file_is_absent_and_unlaunched(relative: str) -> None:
     assert users == []
 
 
-def test_desktop_build_does_not_import_the_v1_runtime() -> None:
-    offenders = sorted(
-        f"{path.relative_to(REPO)} imports {name}"
-        for root, pattern in BUILD_ROOTS
-        for path in (REPO / root).glob(pattern)
-        if "__pycache__" not in path.parts
-        for name in _imported_names(path)
-        if any(name == module or name.startswith(module + ".") for module in BUILD_ONLY_RETIRED_MODULES)
-    )
-    assert offenders == []
-
-
-@pytest.mark.parametrize("relative", UNIFIED_PINE_TESTS)
-def test_unified_pine_tests_do_not_import_the_v1_runtime(relative: str) -> None:
-    path = REPO / relative
-    assert path.is_file(), relative
-    assert not [
-        name for name in _imported_names(path)
-        if any(name == module or name.startswith(module + ".") for module in BUILD_ONLY_RETIRED_MODULES)
-    ]
-
-
 def test_cache_only_directory_is_not_code(tmp_path: Path) -> None:
     (tmp_path / "__pycache__").mkdir()
     (tmp_path / "__pycache__" / "bridge.cpython-312.pyc").write_bytes(b"\x00\xff")
@@ -207,6 +167,11 @@ def test_guard_sees_lazy_imports(tmp_path: Path) -> None:
     )
     assert _retired("app.plugin_compat_v1.bridge") == "app.plugin_compat_v1"
     assert "app.plugin_compat_v1.bridge" in _imported_names(sample)
+
+
+def test_guard_matches_retired_packages_not_their_namesakes() -> None:
+    assert _retired("app.plugin_runtime.errors") == "app.plugin_runtime"
+    assert _retired("app.plugin_runtime_registry_v3.service") is None
 
 
 def test_guard_sees_dynamic_imports(tmp_path: Path) -> None:

@@ -10,13 +10,11 @@ TradingView output comparison.
 ## Start an isolated backend and UI
 
 Use a backend test Python with the normal application dependencies. The state
-directory must be new. The plugin registry must point to the explicitly chosen
-installed candidate. Neither command changes a global registry or release pin.
+directory must be new. Neither command changes a global registry or release pin.
 
 ```powershell
 python backend/scripts/pine_host_acceptance.py `
-  --state output/playwright/pine-host-entry/state `
-  --runtime-registry <isolated-registry.json>
+  --state output/playwright/pine-host-entry/state
 ```
 
 In another terminal:

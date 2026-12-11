@@ -25,7 +25,6 @@ from app.plugin_paper_v2.errors import PaperTradingError
 from app.plugin_security_v2.errors import PlatformSecurityError
 from app.plugin_security_v2.management import LocalManagementGuard
 
-from app.plugin_runtime.errors import PluginHostError
 from .local_bundle import verify_local_platform_bundle
 from .marketplace_migration import export_marketplace_data
 from .errors import CorePluginError
@@ -303,7 +302,6 @@ def _raise_api_error(exc: Exception) -> None:
         exc,
         (
             CorePluginError,
-            PluginHostError,
             PlatformInstallerBaseError,
             PlatformSecurityError,
             PaperTradingError,

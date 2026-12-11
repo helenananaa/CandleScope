@@ -166,9 +166,9 @@ then use CandleScope's `scripts/candlescope_plugin.py build` command to create a
 offline, and validates the descriptor plus deterministic analyze/execute
 results from the manifest probe.
 
-See
-[`backend/app/plugin_runtime/INSTALLER.md`](../../backend/app/plugin_runtime/INSTALLER.md)
-for the format, SHA-256 release workflow, install, and rollback model. Plugins
+The v1 `.cspkg` installer described above was retired by
+[ADR-PLUGIN-001](../../docs/adr/ADR-PLUGIN-001-one-plugin-lifecycle.md); CandleScope
+now installs plugins through its unified lifecycle. Plugins
 must not import `app.*` or depend on a CandleScope source snapshot; integration
 stays on the public SDK protocol and Render IR.
 

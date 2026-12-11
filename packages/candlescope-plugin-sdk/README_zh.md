@@ -112,9 +112,9 @@ CandleScope 的 `scripts/candlescope_plugin.py build` 生成 `.cspkg`。安装�
 bundle 建独立 venv，离线安装 wheel，并用 manifest 中的固定 analyze/execute 结果
 探针完成 descriptor 和行为校验。
 
-完整格式、SHA-256 发布和安装/回滚流程见
-[`backend/app/plugin_runtime/INSTALLER_zh.md`](../../backend/app/plugin_runtime/INSTALLER_zh.md)。
-插件不能导入 `app.*` 或依赖 CandleScope 源码快照；Host 适配只发生在公开 SDK
+上面描述的 v1 `.cspkg` 安装器已按
+[ADR-PLUGIN-001](../../docs/adr/ADR-PLUGIN-001-one-plugin-lifecycle.md) 退役，CandleScope
+现在通过统一生命周期安装插件。插件不能导入 `app.*` 或依赖 CandleScope 源码快照；Host 适配只发生在公开 SDK
 协议和 Render IR 上。
 
 通用 `candlescope.plugin/2` 插件使用显式 v2 包入口。准备含 `manifest.json`、`wheels/`、
