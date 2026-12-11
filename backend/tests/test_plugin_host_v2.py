@@ -146,6 +146,29 @@ async def test_startup_process_and_wire_faults_fail_closed(
 
 
 @pytest.mark.anyio
+async def test_plugin_business_rejection_reaches_the_caller_and_keeps_the_session() -> None:
+    # The SDK hello plugin rejects an empty name as a contract error: the Host must
+    # pass that code through as a remote error, not an internal or transport failure,
+    # and the same session must serve the next valid invoke.
+    supervisor = _supervisor("good", request_timeout_seconds=1.0)
+    manager = PluginManager((supervisor,))
+    try:
+        await manager.activate("candlescope.hello-command", "main")
+        with pytest.raises(PlatformHostRemoteError) as rejected:
+            await manager.invoke(
+                FULL_HELLO_ID, {"name": ""}, user_action=True, trace_id="phase2-business-error",
+            )
+        assert rejected.value.details["remoteCode"] == "INVALID_CONTRACT"
+        assert not isinstance(rejected.value, PlatformHostTransportError)
+        assert supervisor.snapshot()["state"] == "active"
+        assert (await manager.invoke(
+            FULL_HELLO_ID, {"name": "again"}, user_action=True, trace_id="phase2-business-after",
+        ))["message"] == "Hello, again!"
+    finally:
+        await manager.stop()
+
+
+@pytest.mark.anyio
 async def test_oversized_outbound_request_is_never_written_and_fails_closed() -> None:
     # The Host encodes each frame against its message limit before writing. A request
     # over the limit never reaches the plugin and publishes no result. Unlike the
