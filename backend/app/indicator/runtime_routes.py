@@ -5,13 +5,13 @@ from __future__ import annotations
 from app.core.config import runtime_environment
 
 import json
+import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from app.plugin_runtime.registry import default_runtime_registry_path
 
 
 INDICATOR_RUNTIME_ROUTES_SCHEMA_VERSION = 1
@@ -174,10 +174,17 @@ class IndicatorRuntimeRoutes:
 def default_indicator_runtime_routes_path(
     environ: Mapping[str, str] | None = None,
 ) -> Path:
-    """Place routing next to the activation registry without mixing schemas."""
-    return default_runtime_registry_path(environ).with_name(
-        "indicator-runtime-routes.json"
-    )
+    """The profile's plugins/ folder: the data directory, else the platform default."""
+    env = runtime_environment() if environ is None else environ
+    if env.get("CANDLE_DATA_DIR"):
+        plugins = Path(env["CANDLE_DATA_DIR"]).expanduser() / "plugins"
+    elif os.name == "nt" and env.get("LOCALAPPDATA"):
+        plugins = Path(env["LOCALAPPDATA"]) / "CandleScope" / "plugins"
+    else:
+        xdg_data = env.get("XDG_DATA_HOME")
+        base = Path(xdg_data).expanduser() if xdg_data else Path.home() / ".local" / "share"
+        plugins = base / "candlescope" / "plugins"
+    return plugins / "indicator-runtime-routes.json"
 
 
 def load_indicator_runtime_routes(

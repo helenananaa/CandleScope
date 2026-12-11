@@ -146,6 +146,59 @@ async def test_startup_process_and_wire_faults_fail_closed(
 
 
 @pytest.mark.anyio
+async def test_plugin_business_rejection_reaches_the_caller_and_keeps_the_session() -> None:
+    # The SDK hello plugin rejects an empty name as a contract error: the Host must
+    # pass that code through as a remote error, not an internal or transport failure,
+    # and the same session must serve the next valid invoke.
+    supervisor = _supervisor("good", request_timeout_seconds=1.0)
+    manager = PluginManager((supervisor,))
+    try:
+        await manager.activate("candlescope.hello-command", "main")
+        with pytest.raises(PlatformHostRemoteError) as rejected:
+            await manager.invoke(
+                FULL_HELLO_ID, {"name": ""}, user_action=True, trace_id="phase2-business-error",
+            )
+        assert rejected.value.details["remoteCode"] == "INVALID_CONTRACT"
+        assert not isinstance(rejected.value, PlatformHostTransportError)
+        assert supervisor.snapshot()["state"] == "active"
+        assert (await manager.invoke(
+            FULL_HELLO_ID, {"name": "again"}, user_action=True, trace_id="phase2-business-after",
+        ))["message"] == "Hello, again!"
+    finally:
+        await manager.stop()
+
+
+@pytest.mark.anyio
+async def test_oversized_outbound_request_is_never_written_and_fails_closed() -> None:
+    # The Host encodes each frame against its message limit before writing. A request
+    # over the limit never reaches the plugin and publishes no result. Unlike the
+    # retired v1 supervisor, which rejected only that request, the v2 transport then
+    # ends the session; a later invoke cannot run on it.
+    supervisor = _supervisor("good", request_timeout_seconds=1.0, max_message_bytes=16 * 1024)
+    manager = PluginManager((supervisor,))
+    try:
+        await manager.activate("candlescope.hello-command", "main")
+        assert (await manager.invoke(
+            FULL_HELLO_ID, {"name": "small"}, user_action=True, trace_id="phase2-oversize-before",
+        ))["message"] == "Hello, small!"
+        with pytest.raises(PlatformHostTransportError) as captured:
+            await manager.invoke(
+                FULL_HELLO_ID, {"name": "x" * (32 * 1024)}, user_action=True,
+                trace_id="phase2-oversize-request",
+            )
+        assert captured.value.code == "PLUGIN_PLATFORM_WRITE_FAILED"
+        assert captured.value.details == {"cause": "MESSAGE_TOO_LARGE"}
+        assert supervisor.snapshot()["state"] == "failed"
+        with pytest.raises(PlatformHostRequestError) as stale:
+            await manager.invoke(
+                FULL_HELLO_ID, {"name": "after"}, user_action=True, trace_id="phase2-oversize-after",
+            )
+        assert stale.value.code == "PLUGIN_PLATFORM_CONTRIBUTION_NOT_FOUND"
+    finally:
+        await manager.stop()
+
+
+@pytest.mark.anyio
 async def test_host_rejects_a_runtime_that_accepts_missing_required_host_apis() -> None:
     supervisor = _supervisor(
         "accept-missing-host-api",

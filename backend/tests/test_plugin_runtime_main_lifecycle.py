@@ -93,9 +93,6 @@ def _patch_startup_dependencies(
     platform_root: Path,
     routing: _RoutingService | None = None,
 ) -> _RoutingService:
-    import importlib
-    import importlib.util
-
     import app.indicator.runtime_service as runtime_service_module
     from app.core import config
     from app.plugin_lifecycle import pine
@@ -174,16 +171,6 @@ def _patch_startup_dependencies(
     monkeypatch.setattr(refresher, "run", _idle)
     monkeypatch.setattr(main_module, "_init_alert_delivery", _init_alert_delivery)
     monkeypatch.setattr(main_module, "_init_data_manager", _init_data_manager)
-
-    def forbid_legacy(**_kwargs):
-        pytest.fail("normal startup entered the retired script runtime")
-
-    # Until ADR-PLUGIN-001 P1b-3 deletes it, the v1 bootstrap must stay unused. A
-    # checkout can keep a cache-only app/plugin_runtime/ after that: patch only what exists.
-    if importlib.util.find_spec("app.plugin_runtime") is not None:
-        legacy = importlib.import_module("app.plugin_runtime")
-        if hasattr(legacy, "build_runtime_host_from_environment"):
-            monkeypatch.setattr(legacy, "build_runtime_host_from_environment", forbid_legacy)
 
     def bind_routing(*, host):
         routing.host = host

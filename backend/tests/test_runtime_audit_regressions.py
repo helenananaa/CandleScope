@@ -287,32 +287,6 @@ async def test_large_sidecar_conversion_and_adaptation_are_off_event_loop(monkey
 
 
 @pytest.mark.anyio
-async def test_supervisor_codec_runs_in_worker_threads(monkeypatch):
-    import app.plugin_runtime.supervisor as module
-    from candlescope_plugin_sdk import ExecuteBatchRequest, ExecuteBatchResult
-    from tests.test_plugin_runtime_supervisor import _supervisor, _fake_spec, _execute_request
-    loop_thread = threading.get_ident()
-    observed = []
-    def wrap(name, function):
-        def call(*args, **kwargs):
-            observed.append((name, threading.get_ident()))
-            return function(*args, **kwargs)
-        return call
-    monkeypatch.setattr(module, "compact_json_bytes", wrap("encode", module.compact_json_bytes))
-    monkeypatch.setattr(module, "strict_json_loads", wrap("decode", module.strict_json_loads))
-    monkeypatch.setattr(ExecuteBatchRequest, "to_wire", wrap("wire", ExecuteBatchRequest.to_wire))
-    monkeypatch.setattr(ExecuteBatchResult, "from_wire", staticmethod(wrap("parse", ExecuteBatchResult.from_wire)))
-    supervisor = _supervisor(_fake_spec())
-    try:
-        result = await supervisor.execute_batch(_execute_request())
-        assert result.ok
-        assert {name for name, _ in observed} == {"encode", "decode", "wire", "parse"}
-        assert all(thread != loop_thread for _, thread in observed)
-    finally:
-        await supervisor.stop()
-
-
-@pytest.mark.anyio
 async def test_cancellation_during_large_conversion_does_not_send_ipc(monkeypatch):
     import asyncio
     from dataclasses import replace
@@ -341,44 +315,3 @@ async def test_cancellation_during_large_conversion_does_not_send_ipc(monkeypatc
     finally:
         release.set()
         await service.stop()
-
-
-def test_chunked_runtime_encoder_preserves_bytes_and_strict_limits():
-    from app.plugin_host.framing import compact_json_bytes, JsonLineError
-    from app.plugin_runtime.supervisor import _encode_request, METHOD_EXECUTE_BATCH
-    request = {"jsonrpc": "2.0", "id": "request-1", "method": METHOD_EXECUTE_BATCH,
-               "params": {"source": "绘制(close)", "bars": [{"time": index, "close": 100000.01} for index in range(1200)],
-                          "params": {"enabled": True, "name": "订单"}}}
-    reference = compact_json_bytes(request, max_message_bytes=1_000_000)
-    assert _encode_request(request, max_message_bytes=len(reference)) == reference
-    with pytest.raises(JsonLineError, match="byte limit"):
-        _encode_request(request, max_message_bytes=len(reference) - 1)
-    request["params"]["bars"][-1]["close"] = float("nan")
-    with pytest.raises(JsonLineError, match="strict JSON"):
-        _encode_request(request, max_message_bytes=1_000_000)
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("stage", ["_encode_request", "strict_json_loads"])
-async def test_startup_codec_capacity_failure_reaps_child_and_can_retry(monkeypatch, stage):
-    import app.plugin_runtime.supervisor as module
-    from app.core.bounded_executor import ExecutorBusyError
-    from app.plugin_runtime.errors import PluginRequestError
-    from tests.test_plugin_runtime_supervisor import _supervisor, _fake_spec
-    run = module.run_indicator
-    async def saturated(function, *args, **kwargs):
-        if function.__name__ == stage:
-            raise ExecutorBusyError("indicator")
-        return await run(function, *args, **kwargs)
-    supervisor = _supervisor(_fake_spec())
-    try:
-        monkeypatch.setattr(module, "run_indicator", saturated)
-        with pytest.raises(PluginRequestError, match="retry later"):
-            await supervisor.start()
-        assert supervisor._process is None
-        assert supervisor.snapshot()["state"] == "failed"
-        monkeypatch.setattr(module, "run_indicator", run)
-        await supervisor.start()
-        assert supervisor.snapshot()["state"] == "ready"
-    finally:
-        await supervisor.stop()

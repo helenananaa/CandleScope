@@ -29,7 +29,7 @@ from candlescope_plugin_sdk import (
 )
 
 from app.core.executors import run_indicator
-from app.plugin_runtime.errors import PluginHostError, PluginRequestError
+from app.plugin_host.errors import PlatformHostError
 
 from .calculation_owner import CalculationOwnerError
 from .runtime_routes import (
@@ -47,9 +47,6 @@ MAX_RECENT_ROUTE_RESULTS = 64
 MAX_STREAM_BARS = 8
 DEFAULT_MAX_PENDING_SHADOW_TASKS = 64
 INDICATOR_RUNTIME_CATALOG_SCHEMA_VERSION = 1
-UNREGISTERED_SIDECAR_CODES = frozenset({"PLUGIN_NOT_FOUND"})
-
-
 logger = logging.getLogger(__name__)
 
 
@@ -160,9 +157,8 @@ class IndicatorRuntimeFailure:
         runtime_id: str,
         exc: BaseException,
     ) -> "IndicatorRuntimeFailure":
-        cause_code = (
-            exc.code if isinstance(exc, PluginHostError) else type(exc).__name__
-        )
+        # Only the host's stable code is kept: messages can carry stderr or paths.
+        cause_code = exc.code if isinstance(exc, PlatformHostError) else type(exc).__name__
         return cls(runtime_id=runtime_id, cause_code=str(cause_code))
 
 
@@ -393,18 +389,7 @@ class IndicatorRuntimeService:
                 try:
                     descriptor = descriptors.get(route.runtime_id)
                     if descriptor is None:
-                        try:
-                            descriptor = await self.host.descriptor(route.runtime_id)
-                        except PluginRequestError as exc:
-                            if exc.code not in UNREGISTERED_SIDECAR_CODES:
-                                raise
-                            logger.warning(
-                                "Indicator sidecar %s is not registered; "
-                                "script language %s stays unavailable",
-                                route.runtime_id,
-                                route.language,
-                            )
-                            continue
+                        descriptor = await self.host.descriptor(route.runtime_id)
                     language_ids = {item.id for item in descriptor.languages}
                     if route.language not in language_ids:
                         failures[route.language] = IndicatorRuntimeFailure(
@@ -426,11 +411,6 @@ class IndicatorRuntimeService:
                         )
                         continue
                     descriptors[route.runtime_id] = descriptor
-                except PluginHostError as exc:
-                    failures[route.language] = IndicatorRuntimeFailure.from_exception(
-                        route.runtime_id,
-                        exc,
-                    )
                 except Exception as exc:
                     failures[route.language] = IndicatorRuntimeFailure.from_exception(
                         route.runtime_id,

@@ -41,7 +41,7 @@ from app.indicator.runtime_routes import (
     IndicatorRuntimeRoutes,
 )
 from app.indicator.runtime_service import IndicatorRuntimeService
-from app.plugin_runtime.errors import PluginTransportError
+from app.plugin_host.errors import PlatformHostTransportError
 
 
 FIXTURE_PATH = (
@@ -135,10 +135,11 @@ class _CloseRuntimeHost:
         assert runtime_id == "test.pine"
         self.requests.append(request)
         if self.fail:
-            raise PluginTransportError(
+            raise PlatformHostTransportError(
                 code="PLUGIN_PROCESS_EXITED",
                 message="private sidecar failure",
-                runtime_id=runtime_id,
+                plugin_id=runtime_id,
+                fatal=True,
             )
         return ExecuteBatchResult(
             ok=True,

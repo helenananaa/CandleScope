@@ -21,8 +21,6 @@ from app.plugin_core_v2.runtime_providers.base import (
 from app.plugin_core_v2.runtime_providers.python import PythonModuleProvider
 from app.plugin_installer_v2.errors import PlatformInstallerError
 from app.plugin_installer_v2.installer import PlatformPluginInstaller
-from app.plugin_runtime.errors import PluginInstallerError
-from app.plugin_runtime.installer import PluginInstaller
 
 
 def _distribution(
@@ -68,23 +66,17 @@ def _verify_route(route: str, installation: Path, expected: dict[str, str]) -> N
             SimpleNamespace(package=name, version=version)
             for name, version in expected.items()
         )
-        if route == "v1":
-            installer = PluginInstaller(root=installation / "registry-v1")
-            installer._verify_distributions(
-                installation, SimpleNamespace(wheels=wheels, runtime_id="demo")
-            )
-        else:
-            installer = PlatformPluginInstaller(root=installation / "registry-v2")
-            installer._verify_distributions(
-                installation,
-                SimpleNamespace(
-                    wheels=wheels,
-                    manifest=SimpleNamespace(plugin=SimpleNamespace(id="test.demo")),
-                ),
-            )
+        installer = PlatformPluginInstaller(root=installation / "registry-v2")
+        installer._verify_distributions(
+            installation,
+            SimpleNamespace(
+                wheels=wheels,
+                manifest=SimpleNamespace(plugin=SimpleNamespace(id="test.demo")),
+            ),
+        )
 
 
-@pytest.mark.parametrize("route", ["v1", "v2", "provider"])
+@pytest.mark.parametrize("route", ["v2", "provider"])
 def test_install_verifiers_accept_package_aliases_without_running_pth(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str
 ) -> None:
@@ -106,7 +98,6 @@ def test_install_verifiers_accept_package_aliases_without_running_pth(
 @pytest.mark.parametrize(
     "route,error_type",
     [
-        ("v1", PluginInstallerError),
         ("v2", PlatformInstallerError),
         ("provider", RuntimeProviderError),
     ],

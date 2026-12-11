@@ -7,7 +7,6 @@ interpreter, preparation service, account and replay implementation.
 import argparse
 from contextlib import asynccontextmanager
 import json
-import os
 from pathlib import Path
 import socket
 import sys
@@ -28,11 +27,8 @@ from app.local_data.service import LocalImportOptions
 parser = argparse.ArgumentParser()
 parser.add_argument("--state", type=Path, required=True)
 parser.add_argument("--port", type=int, default=0)
-parser.add_argument("--runtime-registry", type=Path, required=True)
 parser.add_argument("--resume", action="store_true", help="explicitly reuse this fixture's durable state")
 args = parser.parse_args()
-registry = args.runtime_registry.resolve(strict=True)
-os.environ["CANDLESCOPE_NATIVE_RUNTIME_REGISTRY"] = str(registry)
 state = args.state.resolve()
 state.mkdir(parents=True, exist_ok=args.resume)
 if args.resume and args.port == 0 and (state / "backend.json").exists():

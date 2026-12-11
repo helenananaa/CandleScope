@@ -85,10 +85,10 @@ curl http://127.0.0.1:18080/debug/snapshot
 7. 将 IndicatorEngine 桥接到 DataManager events。
 
 关闭时先停止 lag monitor 和 IndicatorEngine，再回收插件 sidecar，最后关闭 Data
-Engine runtime。Host 配置、`.cspkg` 安装、回滚和安全边界见
-[`app/plugin_runtime/README_zh.md`](app/plugin_runtime/README_zh.md) 与
-[`app/plugin_runtime/INSTALLER_zh.md`](app/plugin_runtime/INSTALLER_zh.md)。Phase 3
-尚未把现有 Indicator/script 执行路由切换到 sidecar。
+Engine runtime。插件的安装、启用和执行走统一生命周期，见
+[`app/plugin_lifecycle/README_zh.md`](app/plugin_lifecycle/README_zh.md)；v1
+`.cspkg` 运行时宿主已按
+[ADR-PLUGIN-001](../docs/adr/ADR-PLUGIN-001-one-plugin-lifecycle.md) 退役。
 
 ## API 总览
 

@@ -89,11 +89,11 @@ curl http://127.0.0.1:18080/debug/snapshot
 7. Bridge IndicatorEngine to DataManager events.
 
 Shutdown stops the lag monitor and IndicatorEngine, reclaims plugin sidecars,
-and then shuts down the Data Engine runtime. See
-[`app/plugin_runtime/README.md`](app/plugin_runtime/README.md) and the
-[`installer guide`](app/plugin_runtime/INSTALLER.md) for host configuration,
-`.cspkg` installation, rollback, and security boundaries. Phase 3 does not
-route the existing Indicator/script path to sidecars.
+and then shuts down the Data Engine runtime. Plugins install, activate and run
+through the unified lifecycle in
+[`app/plugin_lifecycle/README_zh.md`](app/plugin_lifecycle/README_zh.md); the
+v1 `.cspkg` runtime host was retired by
+[ADR-PLUGIN-001](../docs/adr/ADR-PLUGIN-001-one-plugin-lifecycle.md).
 
 ## API Overview
 

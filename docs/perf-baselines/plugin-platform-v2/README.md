@@ -11,6 +11,7 @@
 - artifact SHA-256：
   `b37d2a2bc74eda8a111cd5a3d6c9365065377b28d7adcc7dd83b05605998bced`；
 - 采集器：`backend/scripts/plugin_platform_phase0_baseline.py`；
+  （2026-12：采集器测量的是 v1 运行时，已随它在 ADR-PLUGIN-001 P1b-3 删除；这里记录的基线数据保留。）
 - 方法、限制、威胁模型和门禁结果见 `docs/PLUGIN_PLATFORM_V2_PHASE0_zh.md`。
 
 多运行时 Phase 2 Python Provider 等价基线：

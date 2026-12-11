@@ -415,10 +415,7 @@ async def _init_replay_runtime() -> None:
 
 def _plugin_plane_issue_from_exception(exc: BaseException) -> tuple[str, str]:
     from app.indicator.runtime_routes import IndicatorRuntimeRoutesError
-    from app.plugin_runtime.errors import PluginHostError
 
-    if isinstance(exc, PluginHostError):
-        return str(exc.code), str(exc.message)
     if isinstance(exc, IndicatorRuntimeRoutesError):
         return (
             "INDICATOR_RUNTIME_ROUTES_INVALID",
