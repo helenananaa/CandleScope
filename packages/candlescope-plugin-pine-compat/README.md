@@ -124,9 +124,10 @@ removes repeated interpreter evaluation, not all history-sized transport costs.
 
 Build the companion engine from upstream branch `codex/external-incremental-host`
 (base `28ecae3c645e9269e2099d27cc9abbb1f52ee9ea`) with `maturin build --release`.
-`qualify_source_candidate.py --engine-wheel <candidate.whl>` builds and verifies
-a separately labelled offline CSPKG against that exact wheel digest. Omit that
-option to qualify against the unchanged official engine.
+The desktop build packs the engine pinned in
+`frontend/scripts/desktop-plugin-sources.json` into the unified Pine archive, and
+`scripts/qualify_host_contracts.py` qualifies that archive. The schema-1 candidate
+CSPKG builder and its release scripts were retired with ADR-PLUGIN-001.
 
 These are source-candidate capabilities, not a replacement for the published
 0.3.2 CSPKG. Published release locks and active user installations are unchanged.
@@ -138,10 +139,8 @@ python -m pip install --no-index --find-links <candidate-wheel-directory> candle
 python -m candlescope_plugin_pine_compat
 ```
 
-The builder accepts this bridge, SDK `0.2.1`, and the pinned Pine engine wheel.
-Pass `--lock release/release-lock.candidate.json`, three `--wheel` arguments and
-`--output` for the candidate. Qualify installation and real sidecar execution
-before activating it.
+Before the desktop build packs them, `scripts/release_lock.py` checks that this
+bridge, SDK `0.2.1` and the pinned Pine engine wheel match the release lock.
 
 ## Strategy installation boundary
 

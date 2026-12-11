@@ -23,6 +23,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 RECIPE = Path(__file__).with_name("desktop-plugin-sources.json")
+# The Python indicator archive ships exactly these wheel versions; its version is the indicator's.
+PYTHON_INDICATOR_WHEELS = {"candlescope-plugin-python-indicator": "0.1.0", "candlescope-plugin-sdk": "0.2.1"}
 
 
 def sha(path: Path) -> str:
@@ -131,6 +133,9 @@ def main():
     args.cache.mkdir(parents=True, exist_ok=True)
     downloads = args.cache / "downloads"
     downloads.mkdir(exist_ok=True)
+    if (args.output / "manifest.json").exists():
+        # Written only by the retired schema-1 qualification; never mix it with unified output.
+        raise ValueError(f"{args.output} holds a retired qualification manifest.json; use a fresh --output")
     args.output.mkdir(parents=True, exist_ok=True)
     sources_out = args.output / "sources"
     sources_out.mkdir(exist_ok=True)
@@ -157,13 +162,14 @@ def main():
         if args.qualification:
             for wheel in [*built.glob("*.whl"), *engine_wheels.values()]:
                 shutil.copy2(wheel, args.output / wheel.name)
-        entries = []
         for name, engine in recipe["engines"].items():
             bridge = REPO / "packages" / engine["bridge"]
-            builder = module(bridge / "scripts" / "build_bundle.py", f"desktop_builder_{name.replace('-', '_')}")
+            builder = module(bridge / "scripts" / "release_lock.py", f"desktop_release_lock_{name.replace('-', '_')}")
             lock = json.loads((bridge / "release" / "release-lock.json").read_text())
             records = {r.package: r for r in (builder.inspect_wheel(p) for p in built.glob("*.whl"))}
             engine_record = builder.inspect_wheel(engine_wheels[name])
+            if engine_record.version != engine["version"]:
+                raise ValueError(f"{name} wheel is {engine_record.version}, but the source recipe pins {engine['version']}")
             records[name] = engine_record
             lock["releaseStatus"] = "desktop-source-build-unpublished"
             # Published locks remain immutable; source builds get a new lock.
@@ -189,7 +195,8 @@ def main():
                 }
             lock_path = args.output / f"{engine['bridge']}.lock.json"
             lock_path.write_text(json.dumps(lock, indent=2) + "\n")
-            bundle = args.output / f"{engine['bridge']}-{lock['plugin']['version']}-{target}.cspkg"
+            # The written lock must still pair this bridge with its engine version.
+            builder.load_release_lock(lock_path)
             locked_paths = [records[p].path for p in lock["wheels"]]
             locked = builder.collect_locked_wheels(locked_paths, lock)
             unified_bundle = args.output / f"candlescope-pine-unified-{lock['plugin']['version']}-{target}.cspkg"
@@ -198,36 +205,21 @@ def main():
                 "schema": "candlescope.bundled-unified-pine/1", "filename": unified_bundle.name,
                 "sha256": unified.sha256, "size": unified.size,
             }, indent=2) + "\n", encoding="utf-8")
-            if not args.qualification:
-                continue
-            result = builder.build_locked_bundle(locked_paths, bundle, lock_path=lock_path)
-            entries.append({
-                "runtimeId": lock["plugin"]["id"], "package": lock["plugin"]["package"],
-                "version": lock["plugin"]["version"], "filename": bundle.name,
-                "sha256": result.sha256, "size": result.size,
-                "platform": {"system": platform.system(), "machine": platform.machine(),
-                             "implementation": platform.python_implementation(), "pythonVersion": python_version},
-            })
         python_package = REPO / "packages/candlescope-plugin-python-indicator"
-        python_builder = module(python_package / "scripts/build_bundle.py", "desktop_python_indicator_builder")
         python_wheels = [next(built.glob("candlescope_plugin_python_indicator-*.whl")),
                          next(built.glob("candlescope_plugin_sdk-*.whl"))]
-        python_bundle = args.output / f"candlescope-plugin-python-indicator-0.1.0-{target}.cspkg"
-        if args.qualification:
-            python_result = python_builder.build(python_wheels, python_bundle)
-            entries.append({
-                "runtimeId": PYTHON_ID, "package": "candlescope-plugin-python-indicator",
-                "version": "0.1.0", "filename": python_bundle.name,
-                "sha256": python_result.sha256, "size": python_result.size,
-                "platform": {"system": platform.system(), "machine": platform.machine(),
-                             "implementation": platform.python_implementation(), "pythonVersion": python_version},
-            })
-        else:
-            python_result = build_script_package(PYTHON_ID, python_wheels, "0.1.0", python_bundle)
-            (args.output / "unified-python.json").write_text(json.dumps({
-                "schema": "candlescope.bundled-unified-python/1", "filename": python_bundle.name,
-                "sha256": python_result.sha256, "size": python_result.size,
-            }, indent=2) + "\n")
+        inspector = module(REPO / "packages/candlescope-plugin-pine-compat/scripts/release_lock.py",
+                           "desktop_wheel_inspector")
+        found = {record.package: record.version for record in map(inspector.inspect_wheel, python_wheels)}
+        if found != PYTHON_INDICATOR_WHEELS:
+            raise ValueError(f"the Python indicator archive needs {PYTHON_INDICATOR_WHEELS}, built {found}")
+        indicator_version = PYTHON_INDICATOR_WHEELS["candlescope-plugin-python-indicator"]
+        python_bundle = args.output / f"candlescope-plugin-python-indicator-{indicator_version}-{target}.cspkg"
+        python_result = build_script_package(PYTHON_ID, python_wheels, indicator_version, python_bundle)
+        (args.output / "unified-python.json").write_text(json.dumps({
+            "schema": "candlescope.bundled-unified-python/1", "filename": python_bundle.name,
+            "sha256": python_result.sha256, "size": python_result.size,
+        }, indent=2) + "\n")
         (args.output / "python-indicator.lock.json").write_text(json.dumps({
             "releaseStatus": "desktop-source-build-unpublished",
             "sourceSha256": source_digest(python_package),
@@ -241,19 +233,7 @@ def main():
                 {"language": "python", "mode": "sidecar", "runtimeId": "candlescope.python-indicator"},
             ],
         }, indent=2) + "\n")
-        if args.qualification:
-            manifest = {"schemaVersion": 2, "releaseStatus": "desktop-source-build-unpublished", "plugins": entries}
-            (args.output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         shutil.copy2(RECIPE, sources_out / RECIPE.name)
-    if args.qualification:
-        # The release qualification command retains isolated historical probes.
-        from app.plugin_runtime.installer import PluginInstaller
-
-        with tempfile.TemporaryDirectory(prefix="probe-", dir=args.cache) as temporary:
-            installer = PluginInstaller(root=Path(temporary), python_executable=Path(sys.executable),
-                                        host_name="CandleScope", host_version="0.3.0")
-            installer.install_many(tuple((args.output / e["filename"], e["sha256"]) for e in entries),
-                                   enabled=True, auto_start=True, required=True)
     print(f"Built and verified bundled runtimes for {target}: {args.output}")
 
 

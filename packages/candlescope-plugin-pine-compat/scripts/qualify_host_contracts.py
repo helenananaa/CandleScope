@@ -1,12 +1,32 @@
-"""Qualify the pinned release engine wheel with the bridge and packaged offline runtime."""
+"""Qualify the pinned release engine wheel with the bridge and the unified Pine and Python archives."""
 from __future__ import annotations
 import argparse
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
+
+# Tests that start the exported unified archives; the receipt needs each of them to pass.
+ARCHIVE_SMOKE_TESTS = (
+    ("test_unified_script_runtime", "test_python_indicator_runs_from_bundled_activation"),
+    ("test_strategy_run_oracles_pine", "test_host_pine_engine_oracle"),
+)
+
+
+def archive_smoke_failures(junit: Path) -> list[str]:
+    # The report names a case's module only when pytest can place it under the rootdir; with the
+    # engine's own tests in the same run the classname is empty. Both test names are unique.
+    passed = {
+        (case.get("classname", "").rpartition(".")[2], case.get("name", "").partition("[")[0])
+        for case in ET.parse(junit).getroot().iter("testcase")
+        if not any(child.tag in {"failure", "error", "skipped"} for child in case)
+    }
+    return [
+        f"{module}::{name}" for module, name in ARCHIVE_SMOKE_TESTS
+        if (module, name) not in passed and ("", name) not in passed
+    ]
 
 
 def main():
@@ -22,30 +42,22 @@ def main():
     subprocess.run([sys.executable, str(repo / "frontend/scripts/prepare-desktop-plugins.py"),
                     "--output", str(output), "--cache", str(args.cache.resolve()),
                     "--uv", args.uv, "--qualification"], check=True)
+    # The engine and package tests import the Pine wheels from this interpreter. The Python
+    # indicator runs only from its unified archive, whose sidecar uses this interpreter too:
+    # keep its wheel out, so an archive that lacks the module cannot pass on an installed copy.
+    wheels = [wheel for wheel in output.glob("*.whl")
+              if not wheel.name.startswith("candlescope_plugin_python_indicator-")]
     subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "--force-reinstall",
-                    *map(str, output.glob("*.whl"))], check=True)
+                    *map(str, wheels)], check=True)
+    # Look as the sidecar does (-I): only an installed copy it could import counts.
+    subprocess.run([sys.executable, "-I", "-c", "import importlib.util as u; "
+                    "assert u.find_spec('candlescope_plugin_python_indicator') is None, "
+                    "'uninstall candlescope-plugin-python-indicator before qualifying its archive'"], check=True)
     subprocess.run([sys.executable, "-c", "import sys, importlib.metadata as m, pine_compat as p; from candlescope_plugin_pine_compat.bar_grids import supported; assert m.version('pine-compat-runtime') == sys.argv[1], m.version('pine-compat-runtime'); assert supported(p), 'host bar calendars'; assert p.EVENT_REQUEST_SERIES_CONTRACT == 'renko-event-rows/1'; assert p.ORDERED_CHART_INPUT_CONTRACT == 'ordered-chart-input/1'", engine_version], check=True)
-    python_wheels = output / "python-indicator-wheels"
-    python_wheels.mkdir(exist_ok=True)
-    for name in ("candlescope_plugin_python_indicator", "candlescope_plugin_sdk"):
-        (wheel,) = output.glob(f"{name}-*.whl")
-        shutil.copy2(wheel, python_wheels / wheel.name)
-    from importlib.metadata import version
-    registry = output / "native-runtime-registry.json"
-    registry.write_text(json.dumps({"schemaVersion": 1, "plugins": [{
-        "id": "candlescope.pine-compat", "package": "candlescope-plugin-pine-compat",
-        "version": version("candlescope-plugin-pine-compat"), "enabled": True,
-        "required": False, "autoStart": False, "launch": {
-            "executable": sys.executable, "args": ["-I", "-m", "candlescope_plugin_pine_compat"],
-            "workingDirectory": str(output),
-        },
-    }]}), encoding="utf-8")
     env = {**os.environ, "NATIVE_CALENDAR_TEST": "1", "NATIVE_TEST_PYTHON": sys.executable,
            "NATIVE_TEST_PINE_PYTHON": sys.executable, "PINE_EVENT_TEST_PYTHON": sys.executable,
            "CANDLESCOPE_TEST_QUALIFIED_PINE_DESCRIPTOR": str(output / "unified-pine.json"),
-           "CANDLESCOPE_TEST_UNIFIED_PYTHON_WHEELS": str(python_wheels),
-           "CANDLESCOPE_NATIVE_RUNTIME_REGISTRY": str(registry),
-           "CANDLESCOPE_RUNTIME_REGISTRY": str(registry),
+           "CANDLESCOPE_TEST_QUALIFIED_PYTHON_DESCRIPTOR": str(output / "unified-python.json"),
            "DATA_DIR": str(output / "data"), "CANDLE_DATA_DIR": str(output / "data"),
            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
     cases = [output / "engine-source/python/tests" / name for name in (
@@ -63,7 +75,9 @@ def main():
         # Its basename differs from the engine's own test_bar_calendar_grids.py, which this run
         # also collects: pytest imports both test directories as top-level modules.
         "test_plugin_bar_calendar_grids.py",
-        "test_ordered_chart_strategy.py", "test_chart_event_stream.py", "test_native_follow.py")]
+        "test_ordered_chart_strategy.py", "test_chart_event_stream.py", "test_native_follow.py",
+        # The receipt below needs both unified archive smoke tests to pass.
+        "test_qualify_host_contracts.py")]
     cases += [repo / "backend/tests" / name for name in (
         "test_native_calendar_basis.py", "test_native_fixed_anchor.py",
         "test_pine_prefix_reply.py", "test_pyne_removal.py", "test_native_chart_indicator_input.py",
@@ -112,14 +126,19 @@ def main():
                "-p", "anyio.pytest_plugin", "-p", "pytest_timeout", "--timeout=120",
                f"--junitxml={output / 'host-contracts.xml'}", f"--basetemp={output / 'pytest-tmp'}", *map(str, cases)]
     env["PYTHONPATH"] = str(repo / "backend")
+    # An inherited -k or -m must not narrow the gate.
+    env.pop("PYTEST_ADDOPTS", None)
     subprocess.run(command, cwd=repo / "backend", env=env, check=True)
+    missing = archive_smoke_failures(output / "host-contracts.xml")
+    if missing:
+        raise SystemExit(f"unified archive smoke tests did not pass: {', '.join(missing)}")
     (output / "qualification-receipt.json").write_text(json.dumps({
         "schema": "candlescope.host-contracts-qualification/1", "qualified": True,
         "head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),
         "python": sys.version, "engine": engine_version, "contracts": ["host-bar-calendars/1", "renko-event-rows/1", "ordered-chart-input/1"],
         "checks": [str(p.relative_to(repo)) if p.is_relative_to(repo) else p.name for p in cases],
-        "bundle_manifest": json.loads((output / "manifest.json").read_text()),
         "unified_pine": json.loads((output / "unified-pine.json").read_text(encoding="utf-8")),
+        "unified_python": json.loads((output / "unified-python.json").read_text(encoding="utf-8")),
     }, indent=2) + "\n", encoding="utf-8")
 
 

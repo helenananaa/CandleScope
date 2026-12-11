@@ -49,26 +49,34 @@ def compute(bars, params):
 
 @pytest.mark.anyio
 async def test_python_indicator_runs_from_bundled_activation(tmp_path, monkeypatch):
+    qualified = os.environ.get("CANDLESCOPE_TEST_QUALIFIED_PYTHON_DESCRIPTOR")
     wheel_dir = os.environ.get("CANDLESCOPE_TEST_UNIFIED_PYTHON_WHEELS")
-    if not wheel_dir:
+    if qualified:
+        # Qualification starts the exact archive the desktop build exported.
+        descriptor = Path(qualified)
+        package_sha256 = json.loads(descriptor.read_text(encoding="utf-8"))["sha256"]
+    elif wheel_dir:
+        wheels = sorted(Path(wheel_dir).glob("*.whl"))
+        assert len(wheels) == 2
+        archive = tmp_path / "python.cspkg"
+        package = build_script_package(PYTHON_ID, wheels, "0.1.0", archive)
+        package_sha256 = package.sha256
+        descriptor = tmp_path / "unified-python.json"
+        descriptor.write_text(
+            json.dumps(
+                {
+                    "schema": "candlescope.bundled-unified-python/1",
+                    "filename": archive.name,
+                    "sha256": package.sha256,
+                    "size": package.size,
+                }
+            )
+        )
+    else:
         pytest.skip(
-            "set CANDLESCOPE_TEST_UNIFIED_PYTHON_WHEELS to the Python indicator and SDK wheel directory"
+            "set CANDLESCOPE_TEST_QUALIFIED_PYTHON_DESCRIPTOR to a built unified-python.json, "
+            "or CANDLESCOPE_TEST_UNIFIED_PYTHON_WHEELS to the Python indicator and SDK wheels"
         )
-    wheels = sorted(Path(wheel_dir).glob("*.whl"))
-    assert len(wheels) == 2
-    archive = tmp_path / "python.cspkg"
-    package = build_script_package(PYTHON_ID, wheels, "0.1.0", archive)
-    descriptor = tmp_path / "unified-python.json"
-    descriptor.write_text(
-        json.dumps(
-            {
-                "schema": "candlescope.bundled-unified-python/1",
-                "filename": archive.name,
-                "sha256": package.sha256,
-                "size": package.size,
-            }
-        )
-    )
     # A pre-existing registry remains untouched and has no influence on startup.
     untouched = tmp_path / "runtime-registry.json"
     untouched.write_text("previous installation data")
@@ -101,7 +109,7 @@ async def test_python_indicator_runs_from_bundled_activation(tmp_path, monkeypat
         await runtime.prepare_startup(bundled={PYTHON_ID: descriptor})
         await runtime.start()
         run = runtime.running[(PYTHON_ID, "python")]
-        assert run.identity.package_sha256 == package.sha256
+        assert run.identity.package_sha256 == package_sha256
         assert (
             await host.analyze(PYTHON_ID, AnalyzeRequest(SOURCE, context))
         ).executable

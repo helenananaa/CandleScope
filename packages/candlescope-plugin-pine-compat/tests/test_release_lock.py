@@ -11,14 +11,12 @@ from pathlib import Path
 
 import pytest
 
-from scripts.build_bundle import (
+from scripts.release_lock import (
     DEFAULT_LOCK_PATH as CURRENT_LOCK_PATH,
     ReleaseLockError,
-    build_locked_bundle,
     collect_locked_wheels,
     inspect_wheel,
     load_release_lock,
-    main,
 )
 
 
@@ -100,40 +98,16 @@ def test_builder_checks_bridge_hash_when_pinned(tmp_path: Path) -> None:
         collect_locked_wheels(wheels, lock)
 
 
-def test_builder_generates_three_wheel_phase8_bundle(tmp_path: Path) -> None:
+def test_locked_wheels_come_back_in_bridge_sdk_engine_order(tmp_path: Path) -> None:
     wheels = _wheelhouse(tmp_path / "wheels")
-    lock = json.loads(DEFAULT_LOCK_PATH.read_text(encoding="utf-8"))
+    lock = load_release_lock(DEFAULT_LOCK_PATH)
     lock["wheels"]["pine-compat-runtime"]["sha256"] = inspect_wheel(wheels[2]).sha256
-    lock_path = tmp_path / "release-lock.json"
-    lock_path.write_text(json.dumps(lock), encoding="utf-8")
 
-    bundle = build_locked_bundle(
-        wheels,
-        tmp_path / "pine.cspkg",
-        lock_path=lock_path,
-    )
+    records = collect_locked_wheels(tuple(reversed(wheels)), lock)
 
-    assert bundle.manifest.runtime_id == "candlescope.pine-compat"
-    assert bundle.manifest.module == "candlescope_plugin_pine_compat"
-    assert [item.package for item in bundle.manifest.wheels] == [
+    assert [record.package for record in records] == [
         "candlescope-plugin-pine-compat",
         "candlescope-plugin-sdk",
         "pine-compat-runtime",
     ]
-    assert bundle.manifest.probe.analysis_sha256 == lock["probe"]["analysisSha256"]
-
-
-def test_cli_reports_lock_failure_without_traceback(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    wheels = _wheelhouse(tmp_path / "wheels")
-    argv: list[str] = []
-    for wheel in wheels:
-        argv.extend(("--wheel", str(wheel)))
-    argv.extend(("--lock", str(DEFAULT_LOCK_PATH), "--output", str(tmp_path / "bad.cspkg"), "--json"))
-
-    assert main(argv) == 1
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["error"]["code"] == "PINE_COMPAT_BUNDLE_BUILD_FAILED"
-    assert "pinned GitHub Release asset" in payload["error"]["message"]
+    assert [record.path for record in records] == [wheel.resolve() for wheel in wheels]
