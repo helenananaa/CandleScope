@@ -6,6 +6,7 @@ import type { MarketWarmLease } from "../market-data/manager/marketWarmQueue.js"
 import type { FullCachePreloadJob, FullCacheSocketTarget } from "./watchlistFullCacheTypes.js";
 import { eventRangeFromDetail } from "../market-data/rangeRuntime.js";
 import { BackfillRecoveryQueue } from "../market-data/feed/backfillRecoveryQueue.js";
+import { isLegacyKlineSeriesIdentity, klineSeriesIdentityKey } from "../market-data/klineSeriesIdentity.js";
 
 type Timer = ReturnType<typeof setTimeout>;
 type IntervalStatus = "connecting" | "waiting" | "live" | "stale" | "error";
@@ -37,8 +38,11 @@ export interface WatchlistMarketDataConsumerOptions {
   cancel?: (handle: Timer) => void;
 }
 
-const instrumentKey = (target: FullCacheSocketTarget) => [target.exchange.toLowerCase(), target.marketType.toLowerCase(), target.symbol.toUpperCase()].join(":");
-const jobKey = (job: FullCachePreloadJob) => `${job.symbolKey}:${canonicalizeIntervalValue(job.interval) || job.interval}`;
+// Another series of the same symbol is another stream and another warm job (ADR-DATA-002).
+const seriesSuffix = (target: FullCacheSocketTarget) => isLegacyKlineSeriesIdentity(target.exchange, target)
+  ? "" : `|${klineSeriesIdentityKey(target.exchange, target)}`;
+const instrumentKey = (target: FullCacheSocketTarget) => [target.exchange.toLowerCase(), target.marketType.toLowerCase(), target.symbol.toUpperCase()].join(":") + seriesSuffix(target);
+const jobKey = (job: FullCachePreloadJob) => `${job.symbolKey}:${canonicalizeIntervalValue(job.interval) || job.interval}${seriesSuffix(job)}`;
 
 /** Watchlist owns demand intent, not candle storage or wire decoding. The
  * injected service shares the chart transport and admits every response. */

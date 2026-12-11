@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { symbolKey } from "../../utils/symbolKey.js";
+import { watchlistSeriesKey } from "../watchlist/watchlistSubscriptionPolicy.js";
 import {
   buildFullCachePreloadJobs,
   buildWatchlistFullSocketTargets,
@@ -13,6 +14,8 @@ import type {
 } from "./watchlistFullCacheTypes.js";
 
 const MAX_PRELOAD_JOBS = 16;
+const NO_SERIES_IDENTITIES: NonNullable<FullCacheTargetOptions["seriesIdentities"]> = Object.freeze({});
+const NO_SUBSCRIPTION_SERIES: NonNullable<FullCacheTargetOptions["subscriptionSeries"]> = Object.freeze({});
 
 export interface UseWatchlistFullCacheRuntimeOptions extends FullCacheTargetOptions {
   data: MarketDataService | null;
@@ -30,6 +33,8 @@ export function useWatchlistFullCacheRuntime({
   exchangeCatalogStatus = "loading",
   customIntervalRecords = [],
   currentSession = {},
+  seriesIdentities = NO_SERIES_IDENTITIES,
+  subscriptionSeries = NO_SUBSCRIPTION_SERIES,
   enabled = true,
   data,
 }: UseWatchlistFullCacheRuntimeOptions): WatchlistFullCacheRuntime {
@@ -44,6 +49,8 @@ export function useWatchlistFullCacheRuntime({
     () => symbolKey(currentSymbol, currentMarketType, currentExchange),
     [currentExchange, currentMarketType, currentSymbol],
   );
+  // The chart loads only its own series; another series of the symbol still needs warming.
+  const currentSeriesKey = watchlistSeriesKey(currentSymbolKey, currentSession);
 
   const targets = useMemo(
     () => buildWatchlistFullCacheTargets({
@@ -52,6 +59,8 @@ export function useWatchlistFullCacheRuntime({
       exchangeCatalog,
       exchangeCatalogStatus,
       customIntervalRecords,
+      seriesIdentities,
+      subscriptionSeries,
       currentSession: {
         ...(currentExchange === undefined ? {} : { exchange: currentExchange }),
         ...(currentInterval === undefined ? {} : { interval: currentInterval }),
@@ -69,6 +78,8 @@ export function useWatchlistFullCacheRuntime({
       customIntervalRecords,
       exchangeCatalog,
       exchangeCatalogStatus,
+      seriesIdentities,
+      subscriptionSeries,
       subscriptionTiers,
       watchlists,
     ],
@@ -81,6 +92,8 @@ export function useWatchlistFullCacheRuntime({
       exchangeCatalog,
       exchangeCatalogStatus,
       customIntervalRecords,
+      seriesIdentities,
+      subscriptionSeries,
       currentSession: {
         ...(currentExchange === undefined ? {} : { exchange: currentExchange }),
         interval: null,
@@ -95,6 +108,8 @@ export function useWatchlistFullCacheRuntime({
       customIntervalRecords,
       exchangeCatalog,
       exchangeCatalogStatus,
+      seriesIdentities,
+      subscriptionSeries,
       subscriptionTiers,
       watchlists,
     ],
@@ -122,10 +137,11 @@ export function useWatchlistFullCacheRuntime({
       excludeSeries: {
         symbolKey: currentSymbolKey,
         ...(currentInterval === undefined ? {} : { interval: currentInterval }),
+        seriesKey: currentSeriesKey,
       },
       maxJobs: MAX_PRELOAD_JOBS,
     }),
-    [currentInterval, currentSymbolKey, targets],
+    [currentInterval, currentSeriesKey, currentSymbolKey, targets],
   );
 
   useEffect(() => {

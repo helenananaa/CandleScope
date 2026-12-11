@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
@@ -33,6 +34,9 @@ class SetTierRequest(BaseModel):
     tier: str  # "full" | "price" | "none"
     intervals: list[str] | None = None
     consumer_id: str | None = None
+    # The snake_case series a Full subscription follows (ADR-DATA-002);
+    # absent for the exchange's own.
+    identity: dict[str, Any] | None = None
 
 
 class SyncWatchlistRequest(BaseModel):
@@ -94,13 +98,15 @@ async def sync_watchlist(request: Request, body: SyncWatchlistRequest):
     if callable(sync_intents):
         sync_intents(watchlist_set)
 
-    # Auto-register new symbols as PRICE_ONLY
+    # Auto-register new symbols as PRICE_ONLY. The tier is checked again when
+    # the symbol's turn comes, so a Full choice made meanwhile is kept.
     results = []
     for sym in watchlist_set:
         current = mgr.get_tier(sym)
         if current == SubscriptionTier.NONE:
-            r = await mgr.set_tier(sym, SubscriptionTier.PRICE_ONLY)
-            results.append(r)
+            r = await mgr.set_tier(sym, SubscriptionTier.PRICE_ONLY, only_if_tier=SubscriptionTier.NONE)
+            if r.get("changed"):
+                results.append(r)
 
     # Downgrade removed symbols (symbols in backend but not in watchlist)
     for sub in mgr.get_all():
@@ -136,6 +142,7 @@ async def set_subscription_tier(request: Request, symbol: str, body: SetTierRequ
             tier,
             intervals=body.intervals,
             consumer_id=body.consumer_id,
+            series_identity=body.identity,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc

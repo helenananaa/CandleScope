@@ -17,6 +17,7 @@ export interface WatchlistRuntime {
     layout: ReturnType<typeof useWatchlistStore>["layout"];
     priceStore: WatchlistSubscriptionRuntime["priceStore"];
     subscriptionTiers: WatchlistSubscriptionRuntime["subscriptionTiers"];
+    subscriptionSeries: WatchlistSubscriptionRuntime["subscriptionSeries"];
     subscriptionResourceSummaries: WatchlistSubscriptionRuntime["subscriptionResourceSummaries"];
   };
   actions: ReturnType<typeof useWatchlistStore>["actions"] & Pick<
@@ -34,6 +35,7 @@ export function useWatchlistRuntime({
   const store = useWatchlistStore();
   const subscriptions = useWatchlistSubscriptionRuntime({
     watchlists: store.watchlists,
+    seriesIdentities: store.seriesIdentities,
     ...(subscriptionContext === undefined ? {} : { subscriptionContext }),
   });
 
@@ -43,12 +45,14 @@ export function useWatchlistRuntime({
     layout: store.layout,
     priceStore: subscriptions.priceStore,
     subscriptionTiers: subscriptions.subscriptionTiers,
+    subscriptionSeries: subscriptions.subscriptionSeries,
     subscriptionResourceSummaries: subscriptions.subscriptionResourceSummaries,
   }), [
     store.layout,
     store.seriesIdentities,
     store.watchlists,
     subscriptions.subscriptionResourceSummaries,
+    subscriptions.subscriptionSeries,
     subscriptions.subscriptionTiers,
     subscriptions.priceStore,
   ]);

@@ -190,6 +190,12 @@ export interface SubscriptionPayload extends JsonRecord {
   added_at?: number;
   changed?: boolean;
   warning?: string;
+  /** Snake-case series a Full subscription follows; absent for the exchange's own. */
+  identity?: JsonRecord;
+  /** The intervals that series is followed at. */
+  series_intervals?: string[];
+  /** The backend keeps a series it cannot read and follows nothing for it. */
+  identity_unreadable?: boolean;
 }
 
 export interface SubscriptionListPayload extends JsonRecord {
@@ -772,6 +778,13 @@ export function parseSubscription(
   if ("added_at" in record) result.added_at = expectNonNegativeInteger(record.added_at, `${path}.added_at`);
   if ("changed" in record) result.changed = expectBoolean(record.changed, `${path}.changed`);
   if ("warning" in record) result.warning = expectString(record.warning, `${path}.warning`);
+  if ("identity" in record) result.identity = expectRecord(record.identity, `${path}.identity`);
+  if ("series_intervals" in record) {
+    result.series_intervals = expectStringArray(record.series_intervals, `${path}.series_intervals`);
+  }
+  if ("identity_unreadable" in record) {
+    result.identity_unreadable = expectBoolean(record.identity_unreadable, `${path}.identity_unreadable`);
+  }
   return result;
 }
 

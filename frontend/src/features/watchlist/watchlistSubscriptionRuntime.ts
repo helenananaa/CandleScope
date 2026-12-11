@@ -18,16 +18,21 @@ import { parseSymbolKey } from "../../utils/symbolKey.js";
 import { resolveWatchlistNativeIntervals } from "./watchlistIntervalCapabilityPolicy.js";
 import {
   buildFullSubscriptionIntervalSignature,
+  getFollowedSeriesResourceSummary,
   getFullSubscriptionResourceSummary,
   getSubscriptionTierRequestOptions,
   shouldResyncFullSubscriptionIntervals,
+  subscriptionFullSeries,
+  subscriptionSeriesKey,
+  watchlistSeriesKey,
 } from "./watchlistSubscriptionPolicy.js";
 import { createWatchlistPriceStore } from "./watchlistPriceStore.js";
 import type {
   WatchlistPriceStore,
   WatchlistPriceTick,
 } from "./watchlistPriceStore.js";
-import type { SubscriptionTier, WatchlistGroup } from "./watchlistTypes.js";
+import type { SubscriptionTier, WatchlistFullSeries, WatchlistGroup } from "./watchlistTypes.js";
+import type { KlineSeriesIdentityInput } from "../market-data/klineSeriesIdentity.js";
 import { createWatchlistPriceSocketSession } from "./watchlistPriceSocketSession.js";
 import {
   WatchlistTierMutationCoordinator,
@@ -47,11 +52,15 @@ export interface WatchlistSubscriptionContext {
 
 export interface UseWatchlistSubscriptionRuntimeOptions {
   watchlists: WatchlistGroup[];
+  /** The series each row was saved with, by symbol key; a row without one is the exchange's own. */
+  seriesIdentities?: Readonly<Record<string, KlineSeriesIdentityInput>>;
   subscriptionContext?: WatchlistSubscriptionContext;
 }
 
 export interface WatchlistSubscriptionRuntime {
   subscriptionTiers: Record<string, SubscriptionTier>;
+  /** Full subscriptions of another series than the exchange's own, as the backend follows them. */
+  subscriptionSeries: Record<string, WatchlistFullSeries>;
   subscriptionResourceSummaries: Record<string, ReturnType<typeof getFullSubscriptionResourceSummary>>;
   setSubscriptionTiers: Dispatch<SetStateAction<Record<string, SubscriptionTier>>>;
   priceStore: WatchlistPriceStore;
@@ -132,12 +141,16 @@ export function canIssueWatchlistFullSubscriptionRequest({
   return nativeIntervals.length > 0;
 }
 
+const NO_SERIES_IDENTITIES: Readonly<Record<string, KlineSeriesIdentityInput>> = Object.freeze({});
+
 export function useWatchlistSubscriptionRuntime({
   watchlists,
+  seriesIdentities = NO_SERIES_IDENTITIES,
   subscriptionContext = {},
 }: UseWatchlistSubscriptionRuntimeOptions): WatchlistSubscriptionRuntime {
   const [subscriptionTiers, setSubscriptionTiers] = useState<Record<string, SubscriptionTier>>({});
   const [subscriptionIntervalSignatures, setSubscriptionIntervalSignatures] = useState<Record<string, string>>({});
+  const [subscriptionSeries, setSubscriptionSeries] = useState<Record<string, WatchlistFullSeries>>({});
   const [priceStoreController] = useState(createWatchlistPriceStore);
   const [tierCoordinator] = useState(() => new WatchlistTierMutationCoordinator());
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -145,6 +158,14 @@ export function useWatchlistSubscriptionRuntime({
   const lifecycleGenerationRef = useRef(0);
   const tierMutationInFlightRef = useRef(new Set<string>());
   const fullIntervalSyncInFlightRef = useRef(new Map<string, string>());
+  // When each symbol's subscription was last confirmed by a tier response, so
+  // a list read that started earlier cannot replace it with an older snapshot.
+  const confirmationClockRef = useRef(0);
+  const confirmedAtRef = useRef(new Map<string, number>());
+  // The latest resync each symbol wants, so a request that settles after the
+  // row changed (another saved series, say) has the effect look again.
+  const desiredResyncRef = useRef(new Map<string, string>());
+  const [resyncPass, setResyncPass] = useState(0);
   const {
     exchangeCatalog = null,
     exchangeCatalogStatus = "loading",
@@ -188,31 +209,60 @@ export function useWatchlistSubscriptionRuntime({
     });
   }, []);
 
+  const publishSubscriptionSeries = useCallback((
+    symbol: string,
+    series: WatchlistFullSeries | null,
+  ) => {
+    setSubscriptionSeries((current) => {
+      if (series === null) {
+        if (!Object.prototype.hasOwnProperty.call(current, symbol)) return current;
+        const next = { ...current };
+        delete next[symbol];
+        return next;
+      }
+      const known = current[symbol];
+      if (known?.seriesKey === series.seriesKey
+        && known.intervals.join("|") === series.intervals.join("|")) return current;
+      return { ...current, [symbol]: series };
+    });
+  }, []);
+
   const refreshSubscriptions = useCallback(async () => {
     const lifecycleGeneration = lifecycleGenerationRef.current;
     const refresh = tierCoordinator.beginRefresh();
+    const confirmedBefore = confirmationClockRef.current;
     const response = await fetchSubscriptions();
-    if (lifecycleGenerationRef.current === lifecycleGeneration) {
-      publishSubscriptionTiers(tierCoordinator.mergeRefresh(
-        refresh,
-        subscriptionTiersRef.current,
-        buildTierMap(response.subscriptions),
-      ));
+    // A refresh that started later answers for every symbol; this one's snapshot is older.
+    if (lifecycleGenerationRef.current === lifecycleGeneration && tierCoordinator.isLatestRefresh(refresh)) {
+      // A symbol the backend confirmed after this read started (an automatic
+      // Full resync included) keeps what it confirmed, its tier too.
+      const confirmedSince = (symbol: string) => (confirmedAtRef.current.get(symbol) ?? 0) > confirmedBefore;
+      const current = subscriptionTiersRef.current;
+      const server: Record<string, SubscriptionTier> = {};
+      for (const [symbol, tier] of Object.entries(buildTierMap(response.subscriptions))) {
+        if (!confirmedSince(symbol)) server[symbol] = tier;
+      }
+      for (const symbol of Object.keys(current)) {
+        if (confirmedSince(symbol)) server[symbol] = current[symbol] as SubscriptionTier;
+      }
+      publishSubscriptionTiers(tierCoordinator.mergeRefresh(refresh, current, server));
       for (const subscription of response.subscriptions) {
         if (
           tierMutationInFlightRef.current.has(subscription.symbol)
           || fullIntervalSyncInFlightRef.current.has(subscription.symbol)
+          || confirmedSince(subscription.symbol)
         ) continue;
         publishSubscriptionIntervalSignature(
           subscription.symbol,
           subscription.tier === "full"
-            ? buildFullSubscriptionIntervalSignature(subscription.intervals || [])
+            ? buildFullSubscriptionIntervalSignature(subscription.intervals || [], subscriptionSeriesKey(subscription))
             : null,
         );
+        publishSubscriptionSeries(subscription.symbol, subscriptionFullSeries(subscription));
       }
     }
     return response;
-  }, [publishSubscriptionIntervalSignature, publishSubscriptionTiers, tierCoordinator]);
+  }, [publishSubscriptionIntervalSignature, publishSubscriptionSeries, publishSubscriptionTiers, tierCoordinator]);
 
   const resolveFullSubscriptionInputs = useCallback((symbol: string) => {
     return resolveWatchlistFullSubscriptionInputs(
@@ -227,10 +277,17 @@ export function useWatchlistSubscriptionRuntime({
     const summaries: Record<string, ReturnType<typeof getFullSubscriptionResourceSummary>> = {};
     const symbols = new Set(watchlists.flatMap((watchlist) => watchlist.symbols || []));
     for (const symbol of symbols) {
-      summaries[symbol] = getFullSubscriptionResourceSummary(resolveFullSubscriptionInputs(symbol));
+      const inputs = resolveFullSubscriptionInputs(symbol);
+      const followed = subscriptionSeries[symbol];
+      // Once the backend follows the row's series, count what it follows, not what
+      // was asked for; a series it keeps unread follows nothing.
+      summaries[symbol] = followed && (followed.unreadable
+        || followed.seriesKey === watchlistSeriesKey(symbol, seriesIdentities[symbol]))
+        ? getFollowedSeriesResourceSummary(inputs.nativeIntervals, followed.intervals)
+        : getFullSubscriptionResourceSummary(inputs);
     }
     return summaries;
-  }, [resolveFullSubscriptionInputs, watchlists]);
+  }, [resolveFullSubscriptionInputs, seriesIdentities, subscriptionSeries, watchlists]);
 
   const handleTierChange = useCallback((symbol: string, tier: SubscriptionTier) => {
     const prevTier = subscriptionTiersRef.current[symbol] || "none";
@@ -245,6 +302,7 @@ export function useWatchlistSubscriptionRuntime({
       symbol,
       tier,
       ...fullSubscriptionInputs,
+      seriesIdentity: seriesIdentities[symbol],
     });
     tierMutationInFlightRef.current.add(symbol);
     publishSubscriptionTiers({ ...subscriptionTiersRef.current, [symbol]: tier });
@@ -260,9 +318,14 @@ export function useWatchlistSubscriptionRuntime({
         publishSubscriptionIntervalSignature(
           resolution.symbol,
           response.tier === "full"
-            ? buildFullSubscriptionIntervalSignature(response.intervals || options.intervals || [])
+            ? buildFullSubscriptionIntervalSignature(
+              response.intervals || options.intervals || [],
+              subscriptionSeriesKey(response),
+            )
             : null,
         );
+        publishSubscriptionSeries(resolution.symbol, subscriptionFullSeries(response));
+        confirmedAtRef.current.set(resolution.symbol, ++confirmationClockRef.current);
       })
       .catch((err) => {
         if (lifecycleGenerationRef.current !== lifecycleGeneration) return;
@@ -279,8 +342,10 @@ export function useWatchlistSubscriptionRuntime({
       });
   }, [
     publishSubscriptionIntervalSignature,
+    publishSubscriptionSeries,
     publishSubscriptionTiers,
     resolveFullSubscriptionInputs,
+    seriesIdentities,
     tierCoordinator,
   ]);
 
@@ -314,18 +379,27 @@ export function useWatchlistSubscriptionRuntime({
     for (const symbol of symbols) {
       const tier = subscriptionTiers[symbol] || "none";
       if (tier !== "full" || tierMutationInFlightRef.current.has(symbol)) continue;
+      // A series the backend keeps but this client cannot read is replaced
+      // only by the user's own tier choice, never by an automatic resync.
+      if (subscriptionSeries[symbol]?.unreadable) continue;
       const fullSubscriptionInputs = resolveFullSubscriptionInputs(symbol);
       if (!canIssueWatchlistFullSubscriptionRequest(fullSubscriptionInputs)) continue;
+      const seriesIdentity = seriesIdentities[symbol];
       const options = getSubscriptionTierRequestOptions({
         symbol,
         tier,
         ...fullSubscriptionInputs,
+        seriesIdentity,
       });
       const desiredIntervals = options.intervals || [];
-      const desiredSignature = buildFullSubscriptionIntervalSignature(desiredIntervals);
+      // A row saved with another series moves its subscription to that series.
+      const desiredSeriesKey = watchlistSeriesKey(symbol, seriesIdentity);
+      const desiredSignature = buildFullSubscriptionIntervalSignature(desiredIntervals, desiredSeriesKey);
+      desiredResyncRef.current.set(symbol, desiredSignature);
       if (!shouldResyncFullSubscriptionIntervals({
         tier,
         desiredIntervals,
+        desiredSeriesKey,
         observedSignature: subscriptionIntervalSignatures[symbol],
         inFlightSignature: fullIntervalSyncInFlightRef.current.get(symbol),
       })) continue;
@@ -334,15 +408,18 @@ export function useWatchlistSubscriptionRuntime({
       updateSubscriptionTier(symbol, "full", options)
         .then((response) => {
           if (lifecycleGenerationRef.current !== lifecycleGeneration) return;
+          confirmedAtRef.current.set(symbol, ++confirmationClockRef.current);
           if (response.tier !== "full") {
             publishSubscriptionTiers({
               ...subscriptionTiersRef.current,
               [symbol]: response.tier,
             });
             publishSubscriptionIntervalSignature(symbol, null);
+            publishSubscriptionSeries(symbol, null);
             return;
           }
           publishSubscriptionIntervalSignature(symbol, desiredSignature);
+          publishSubscriptionSeries(symbol, subscriptionFullSeries(response));
         })
         .catch((error) => {
           if (lifecycleGenerationRef.current === lifecycleGeneration) {
@@ -353,13 +430,22 @@ export function useWatchlistSubscriptionRuntime({
           if (fullIntervalSyncInFlightRef.current.get(symbol) === desiredSignature) {
             fullIntervalSyncInFlightRef.current.delete(symbol);
           }
+          // An unchanged request that failed is not retried here.
+          if (lifecycleGenerationRef.current === lifecycleGeneration
+            && desiredResyncRef.current.get(symbol) !== desiredSignature) {
+            setResyncPass((pass) => pass + 1);
+          }
         });
     }
   }, [
     publishSubscriptionIntervalSignature,
+    publishSubscriptionSeries,
     publishSubscriptionTiers,
     resolveFullSubscriptionInputs,
+    resyncPass,
+    seriesIdentities,
     subscriptionIntervalSignatures,
+    subscriptionSeries,
     subscriptionTiers,
     watchlists,
   ]);
@@ -428,6 +514,7 @@ export function useWatchlistSubscriptionRuntime({
 
   return {
     subscriptionTiers,
+    subscriptionSeries,
     subscriptionResourceSummaries,
     setSubscriptionTiers,
     priceStore: priceStoreController.store,

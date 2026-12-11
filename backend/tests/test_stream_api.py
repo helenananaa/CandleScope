@@ -142,6 +142,8 @@ class _SubscriptionService:
         intervals=None,
         consumer_id=None,
         storage_intent=True,
+        series_identity=None,
+        only_if_tier=None,
     ) -> dict:
         self.set_tier_calls.append({
             "symbol": symbol,
@@ -149,6 +151,8 @@ class _SubscriptionService:
             "intervals": intervals,
             "consumer_id": consumer_id,
             "storage_intent": storage_intent,
+            **({} if series_identity is None else {"series_identity": series_identity}),
+            **({} if only_if_tier is None else {"only_if_tier": only_if_tier}),
         })
         self.subscriptions[symbol] = {
             "symbol": symbol,
@@ -362,6 +366,26 @@ def test_set_subscription_tier_accepts_intervals_and_consumer_id() -> None:
     }]
 
 
+def test_set_subscription_tier_forwards_the_series_a_full_subscription_follows() -> None:
+    service = _SubscriptionService()
+    client = _subscription_client(_SubscriptionDataManager(service))
+    identity = {"provider_id": "gate", "venue": "gate", "volume_semantics": "contract_count"}
+
+    response = client.put(
+        "/api/v1/subscriptions/gate:swap.inverse:BTC_USD",
+        json={"tier": "full", "intervals": ["5m"], "identity": identity},
+    )
+
+    assert response.status_code == 200
+    assert service.set_tier_calls[-1]["series_identity"] == identity
+
+    refused = client.put(
+        "/api/v1/subscriptions/gate:swap.inverse:BTC_USD",
+        json={"tier": "full", "intervals": ["5m"], "identity": "contract_count"},
+    )
+    assert refused.status_code == 422
+
+
 def test_sync_watchlist_does_not_forward_interval_details() -> None:
     service = _SubscriptionService()
     client = _subscription_client(_SubscriptionDataManager(service))
@@ -379,6 +403,7 @@ def test_sync_watchlist_does_not_forward_interval_details() -> None:
         "intervals": None,
         "consumer_id": None,
         "storage_intent": True,
+        "only_if_tier": SubscriptionTier.NONE,
     }]
 
 

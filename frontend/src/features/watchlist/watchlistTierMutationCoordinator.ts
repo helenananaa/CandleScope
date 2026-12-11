@@ -83,6 +83,11 @@ export class WatchlistTierMutationCoordinator {
     };
   }
 
+  /** Whether no refresh has started since this one; an older one's answer is stale. */
+  isLatestRefresh(refresh: WatchlistTierRefresh): boolean {
+    return refresh.generation === this.latestRefreshGeneration;
+  }
+
   mergeRefresh(
     refresh: WatchlistTierRefresh,
     current: WatchlistTierMap,
