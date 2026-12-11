@@ -117,16 +117,16 @@ class App:
         self._activate(digest)
 
 
-def killing_store(app, *, after_commit):
+def killing_store(app, method="activate", *, after_commit):
     store = app.store()
-    activate = store.activate
+    real = getattr(store, method)
 
     def killed(*args, **kwargs):
         if after_commit:
-            activate(*args, **kwargs)
+            real(*args, **kwargs)
         raise Killed
 
-    store.activate = killed
+    setattr(store, method, killed)
     return store
 
 
@@ -143,6 +143,7 @@ def test_never_disabled_follows_every_update(app):
         "sha256": app.digests["1.0.0"],
         "selected": app.digests["1.0.0"],
         "activating": None,
+        "keepDisabled": False,
     }
     for version in ("1.1.0", "1.2.0"):
         app.start(version)
@@ -151,33 +152,23 @@ def test_never_disabled_follows_every_update(app):
         assert app.state() == (version, "enabled")
 
 
-def test_disabled_during_update_returns_to_bundled_once_enabled(app):
+def test_disabled_runtime_moves_to_each_update_and_stays_disabled(app):
     app.start("1.0.0")
     app.disable()
     app.start("1.1.0")
     # The user's disable is never undone by an update.
-    assert app.state() == ("1.0.0", "disabled")
+    assert app.state() == ("1.1.0", "disabled")
+    assert app.store().identity(app.plugin_id) is None
     app.start("1.2.0")
-    assert app.state() == ("1.0.0", "disabled")
-    assert app.receipt()["selected"] == app.digests["1.0.0"]
+    assert app.state() == ("1.2.0", "disabled")
+    # Enable approves what the plugin center shows: the current bundled version.
     app.enable()
-    assert app.state() == ("1.0.0", "enabled")
-    app.start("1.2.0")
     assert app.state() == ("1.2.0", "enabled")
     app.start("1.3.0")
     assert app.state() == ("1.3.0", "enabled")
-
-
-def test_disabling_the_bundled_version_waits_for_the_next_enable(app):
-    app.start("1.0.0")
-    app.start("1.1.0")
-    app.disable()
-    app.start("1.1.0")
-    app.start("1.2.0")
-    assert app.state() == ("1.1.0", "disabled")
-    app.enable()
-    app.start("1.2.0")
-    assert app.state() == ("1.2.0", "enabled")
+    assert app.record()["history"][:3] == [
+        app.digests[version] for version in ("1.2.0", "1.1.0", "1.0.0")
+    ]
 
 
 @pytest.mark.parametrize("restart", ["1.1.0", "1.2.0"])
@@ -223,6 +214,41 @@ def test_kill_while_recording_the_target_retries_at_next_start(app, monkeypatch)
     assert app.state() == ("1.1.0", "enabled")
 
 
+@pytest.mark.parametrize(
+    "method,after_commit",
+    [("activate", False), ("activate", True), ("disable", True)],
+)
+@pytest.mark.parametrize("restart", ["1.1.0", "1.2.0"])
+def test_killed_switch_of_a_disabled_runtime_ends_disabled(
+    app, method, after_commit, restart
+):
+    app.start("1.0.0")
+    app.disable()
+    app.ship("1.1.0")
+    with pytest.raises(Killed):
+        app.start("1.1.0", store=killing_store(app, method, after_commit=after_commit))
+    app.start(restart)
+    assert app.state() == (restart, "disabled")
+    assert app.store().identity(app.plugin_id) is None
+    assert app.receipt()["keepDisabled"] is False
+    app.enable()
+    assert app.state() == (restart, "enabled")
+
+
+def test_disable_is_restored_even_when_the_next_bundle_is_broken(app):
+    app.start("1.0.0")
+    app.disable()
+    app.ship("1.1.0")
+    with pytest.raises(Killed):
+        app.start("1.1.0", store=killing_store(app, after_commit=True))
+    assert app.state() == ("1.1.0", "enabled")
+    app.ship("1.2.0")
+    app.descriptors["1.2.0"].write_text("{}")
+    with pytest.raises(LifecycleError, match="descriptor"):
+        app.start("1.2.0")
+    assert app.state() == ("1.1.0", "disabled")
+
+
 @pytest.mark.parametrize("after_commit", [False, True])
 def test_killed_first_seed_completes_at_next_start(app, after_commit):
     app.ship("1.0.0")
@@ -242,7 +268,7 @@ def test_history_pick_is_never_replaced(app):
     assert app.receipt()["selected"] is None
     app.start("1.2.0")
     assert app.state() == ("1.0.0", "enabled")
-    # A later pick of the old default is still the user's.
+    # A later pick of an old default is still the user's.
     app.pick("1.1.0")
     app.start("1.2.0")
     app.start("1.3.0")
@@ -250,6 +276,7 @@ def test_history_pick_is_never_replaced(app):
     # A disabled pick stays disabled and selected.
     app.disable()
     app.start("1.4.0")
+    assert app.state() == ("1.1.0", "disabled")
     app.enable()
     app.start("1.4.0")
     assert app.state() == ("1.1.0", "enabled")
@@ -260,18 +287,25 @@ def test_history_pick_after_a_disabled_update_is_kept(app):
     app.start("1.1.0")
     app.disable()
     app.start("1.2.0")
+    # The previous default is now a history entry; picking it is the user's choice.
     app.pick("1.0.0")
+    app.pick("1.1.0")
     app.start("1.2.0")
     app.start("1.3.0")
-    assert app.state() == ("1.0.0", "enabled")
+    assert app.state() == ("1.1.0", "enabled")
 
 
-def test_selecting_the_bundled_version_again_follows_updates(app):
+@pytest.mark.parametrize("restart_first", [True, False])
+def test_selecting_the_bundled_version_again_follows_updates(app, restart_first):
     app.start("1.0.0")
     app.start("1.1.0")
     app.pick("1.0.0")
-    app.pick("1.1.0")
     app.start("1.1.0")
+    assert app.receipt()["selected"] is None
+    app.pick("1.1.0")
+    if restart_first:
+        app.start("1.1.0")
+    # Also when the next start is already a newer app version.
     app.start("1.2.0")
     assert app.state() == ("1.2.0", "enabled")
 
@@ -309,14 +343,15 @@ def test_receipt_from_1_1_0_is_read(app):
     disabled.disable()
     disabled.marker.write_text(json.dumps({"sha256": disabled.digests["1.0.0"]}))
     disabled.start("1.1.0")
-    assert disabled.state() == ("1.0.0", "disabled")
-    disabled.enable()
-    disabled.start("1.1.0")
-    assert disabled.state() == ("1.1.0", "enabled")
+    assert disabled.state() == ("1.1.0", "disabled")
 
 
-def test_restart_without_update_stages_and_writes_nothing(app, monkeypatch):
+@pytest.mark.parametrize("disabled", [False, True])
+def test_restart_without_update_stages_and_writes_nothing(app, monkeypatch, disabled):
     app.start("1.0.0")
+    if disabled:
+        app.disable()
+    revision = app.store().snapshot()["revision"]
     before = app.marker.stat().st_mtime_ns
 
     def refused(*args, **kwargs):
@@ -326,6 +361,18 @@ def test_restart_without_update_stages_and_writes_nothing(app, monkeypatch):
     monkeypatch.setattr(PackageStore, "stage", refused)
     app.start("1.0.0")
     assert app.marker.stat().st_mtime_ns == before
+    assert app.store().snapshot()["revision"] == revision
+
+
+def receipt_with(**fields):
+    return {
+        "schema": SEED_RECEIPT_SCHEMA,
+        "sha256": "sha256:" + "0" * 64,
+        "selected": None,
+        "activating": None,
+        "keepDisabled": False,
+        **fields,
+    }
 
 
 @pytest.mark.parametrize(
@@ -335,18 +382,10 @@ def test_restart_without_update_stages_and_writes_nothing(app, monkeypatch):
         {},
         {"sha256": "1.0.0"},
         {"schema": SEED_RECEIPT_SCHEMA, "sha256": "sha256:" + "0" * 64},
-        {
-            "schema": "candlescope.bundled-script-seed/3",
-            "sha256": "sha256:" + "0" * 64,
-            "selected": None,
-            "activating": None,
-        },
-        {
-            "schema": SEED_RECEIPT_SCHEMA,
-            "sha256": "sha256:" + "0" * 64,
-            "selected": "1.0.0",
-            "activating": None,
-        },
+        receipt_with(schema="candlescope.bundled-script-seed/3"),
+        receipt_with(selected="1.0.0"),
+        receipt_with(keepDisabled=1),
+        receipt_with(keepDisabled=True),
     ],
 )
 def test_invalid_receipt_is_refused(app, receipt):

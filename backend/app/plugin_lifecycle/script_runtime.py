@@ -47,8 +47,9 @@ def _seed_receipt(marker):
 
     `sha256` is the bundled archive last staged. `selected` is the activation the
     app chose and still follows, or None once the user chose another one.
-    `activating` is set only while the app replaces it. Receipts from 1.1.0 and
-    earlier hold only `sha256`, the default the app followed.
+    `activating` names the archive the app is switching to, and `keepDisabled`
+    whether that switch ends disabled; both are cleared once it is done.
+    Receipts from 1.1.0 and earlier hold only `sha256`, the default the app followed.
     """
     if not marker.exists():
         return None
@@ -59,30 +60,60 @@ def _seed_receipt(marker):
             "sha256": value["sha256"],
             "selected": value["sha256"],
             "activating": None,
+            "keepDisabled": False,
         }
     if (
         not isinstance(value, dict)
-        or set(value) != {"schema", "sha256", "selected", "activating"}
+        or set(value)
+        != {"schema", "sha256", "selected", "activating", "keepDisabled"}
         or value["schema"] != SEED_RECEIPT_SCHEMA
         or not _digest(value["sha256"])
         or not all(
             value[key] is None or _digest(value[key])
             for key in ("selected", "activating")
         )
+        or type(value["keepDisabled"]) is not bool
+        or (value["keepDisabled"] and value["activating"] is None)
     ):
         raise LifecycleError("invalid bundled script runtime seed receipt")
     return value
 
 
+def _seed_record(**fields):
+    return {
+        "schema": SEED_RECEIPT_SCHEMA,
+        "activating": None,
+        "keepDisabled": False,
+        **fields,
+    }
+
+
 def stage_bundled_script(runtime, plugin_id, descriptor):
     """Seed a first-party default and keep the app's own selection on it.
 
-    An app update replaces the activation the app selected. While the user has
-    it disabled, the replacement waits until they enable it again. Removal and
-    any other selection, such as a rollback, are the user's: the app stops
-    following until the bundled version itself is selected again.
+    An app update moves the activation the app selected to the bundled archive,
+    still disabled if the user disabled it. Removal and any other selection, such
+    as a rollback or an upload, are the user's: the app stops following until a
+    bundled archive is selected again.
     """
     spec = SCRIPT_BUNDLES[plugin_id]
+    store = runtime.store
+    marker = store.root / f"bundled-{spec.exchange}.json"
+    store._check_path(marker)
+    receipt = _seed_receipt(marker)
+    snapshot = store.snapshot()
+    existing = snapshot["plugins"].get(plugin_id)
+    if (
+        receipt is not None
+        and receipt["keepDisabled"]
+        and existing is not None
+        and existing["enabled"]
+        and existing["packageSha256"] == receipt["activating"]
+    ):
+        # The process died between switching a disabled runtime and disabling
+        # it again. Restore the user's disable before any other check can fail.
+        snapshot = store.disable(plugin_id, expected_revision=snapshot["revision"])
+        existing = snapshot["plugins"][plugin_id]
     path = Path(descriptor)
     data = read_json(path, "bundled script runtime descriptor")
     if (
@@ -110,56 +141,56 @@ def stage_bundled_script(runtime, plugin_id, descriptor):
         raise LifecycleError(
             "bundled script runtime archive does not match its selected contract"
         )
-    store = runtime.store
-    marker = store.root / f"bundled-{spec.exchange}.json"
-    store._check_path(marker)
-    receipt = _seed_receipt(marker)
-    snapshot = store.snapshot()
-    existing = snapshot["plugins"].get(plugin_id)
     bundled = verified.sha256
     current = existing["packageSha256"] if existing else None
-    owned = () if receipt is None else (receipt["selected"], receipt["activating"])
-    activate = False
+    # The app's own: its selection, a switch in progress, and the archive the
+    # last start bundled (the user may have selected it again since).
+    owned = (
+        ()
+        if receipt is None
+        else (receipt["selected"], receipt["activating"], receipt["sha256"])
+    )
+    switch = False
     if existing is None:
         # Seed once; a removal is the user's. A receipt that only names a
-        # first seed in progress means that seed was killed before it committed.
-        activate = receipt is None or owned[0] is None and owned[1] is not None
-        selected = bundled if activate else None
+        # first seed in progress means that seed died before it committed.
+        switch = receipt is None or (
+            receipt["selected"] is None and receipt["activating"] is not None
+        )
+        selected = bundled if switch else None
     elif current == bundled:
-        # Also finishes a replacement killed after its activation committed.
+        # Also finishes a switch that died after its activation committed.
         selected = bundled
     elif current in owned:
-        activate = existing["enabled"]
-        selected = bundled if activate else current
+        switch = True
+        selected = bundled
     else:
         selected = None
-    if activate or receipt is None or receipt["sha256"] != bundled:
+    if switch or receipt is None or receipt["sha256"] != bundled:
         package = store.stage(archive)
         if package.sha256 != bundled:
             raise LifecycleError("bundled script runtime bytes changed during staging")
-    if activate:
-        # Record the target first: if the process dies around the activation,
-        # the next start still treats both the old and the new one as the app's.
+    if switch:
+        keep_disabled = existing is not None and not existing["enabled"]
+        # Record the target first: if the process dies during the switch, the
+        # next start still treats both the old and the new one as the app's.
         atomic_write_json(
             marker,
-            {
-                "schema": SEED_RECEIPT_SCHEMA,
-                "sha256": bundled,
-                "selected": current,
-                "activating": bundled,
-            },
+            _seed_record(
+                sha256=bundled,
+                selected=current,
+                activating=bundled,
+                keepDisabled=keep_disabled,
+            ),
         )
-        store.activate(
+        state = store.activate(
             bundled,
             expected_revision=snapshot["revision"],
             acknowledgement=f"full-trust:{bundled}",
         )
-    final = {
-        "schema": SEED_RECEIPT_SCHEMA,
-        "sha256": bundled,
-        "selected": selected,
-        "activating": None,
-    }
+        if keep_disabled:
+            store.disable(plugin_id, expected_revision=state["revision"])
+    final = _seed_record(sha256=bundled, selected=selected)
     if final != receipt:
         atomic_write_json(marker, final)
 
