@@ -191,7 +191,7 @@ STAGES = {
     # app updates without replacing a user's selection (#809).
     "plugins": (
         "test_plugin_installer_v2.py", "test_unified_damaged_packages.py",
-        "test_bundled_script_seed.py",
+        "test_bundled_script_seed.py", "test_script_runtime_bases.py",
     ),
 }
 

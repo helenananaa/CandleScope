@@ -90,10 +90,21 @@ profile，目前仅其支持的平台可准入；不支持时拒绝，绝不回�
 归档后，应用不再替换，直到用户重新选回随包版本。回执 `bundled-pine.json` /
 `bundled-python.json` 先记下切换目标再激活，进程中途退出时下次启动补完。
 
-图表指标服务通过 `candlescope.unified-entry/1` 的 Pine 入口发送完整输入窗口，继续使用
-现有 Pine 主机数据输入和完整 Render IR。每次响应都检查激活身份，结果快照只属于当前
-执行实例。受限 `chart.compute` 使用已揭示 K 线和 `{source, parameters}`，返回与
-K 线对齐的单条曲线点序列。完整图形和跨市场输入走图表指标服务。
+图表指标服务通过 `candlescope.unified-entry/1` 的 Pine 入口计算，继续使用现有 Pine
+主机数据输入和 Render IR。实时流（`pineSessionId`）在两次调用之间保留两份基线，都只属于
+当前激活实例：上一次输出和它的 `outputRevision`，Pine 可以只回 `outputPatch`，宿主先把
+补丁套到这份输出上再交给序列化；sidecar 用 `barsRevision` 确认过的输入窗口，之后只发
+它还没有的 bar，sidecar 里的 SDK 分发器重建完整窗口再交给 Pine。没确认过 `barsRevision`
+的 sidecar 每次都收到完整窗口：回滚到 1.1.0 及更早的统一 Pine 归档时，它的 describe
+仍声明补丁，但入口丢掉 bar 基线。换激活、请求失败或释放流后两份基线都丢弃，下一次发完整
+窗口、要完整输出；sidecar 已不持有那个窗口时回 `BARS_PATCH_BASE_UNKNOWN`，宿主重发一次
+完整窗口。调用方没有这条流的输出时（快照传输的订阅重连后沿用 Pine 会话的第一次更新；
+数据修正只把结果放进历史缓存、让浏览器重读，之后的第一次更新；上一次计算失败或没送到
+socket）用 `complete_output` 要完整输出，只丢输出基线，Pine 会话和 bar 基线不变。图表计算
+传输里，连接着的图表被 HTTP 读取重建后，下一帧发完整快照，sidecar 仍只收变化的 bar。每次响应都检查
+激活身份，结果快照只属于当前执行实例。受限 `chart.compute`
+使用已揭示 K 线和 `{source, parameters}`，返回与 K 线对齐的单条曲线点序列。完整图形和
+跨市场输入走图表指标服务。
 
 Python 图表指标走同一个宿主，沿用声明窗口、只计算已收盘窗口、每批新进程及 line/histogram
 渲染契约。Python 策略的执行路径独立。

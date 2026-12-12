@@ -54,6 +54,8 @@ class RuntimeHost(Protocol):
         self,
         runtime_id: str,
         request: ExecuteBatchRequest,
+        *,
+        complete_output: bool = False,
     ) -> ExecuteBatchResult: ...
 
     async def release_stream(self, runtime_id: str, stream: str) -> None: ...
@@ -77,6 +79,10 @@ class IndicatorRuntimeRequest:
     # for the exchange's own. Host-side only: Pine alerts name it in their
     # target. It is not sent to the script runtime.
     series_identity: Any = None
+    # The consumer holds no earlier output of this live stream, such as a
+    # subscription's first update after a reconnect: the runtime answers with a
+    # whole output instead of a patch. The script session is kept.
+    complete_output: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.source, str):
@@ -522,7 +528,9 @@ class IndicatorRuntimeService:
                     from .pine_host_inputs import requested_data
                     data = await run_storage(requested_data, sdk_request, requirements, self.pine_data_manager())
                     sdk_request = replace(sdk_request, options={**sdk_request.options, **data})
-            result = await self.host.execute_batch(route.runtime_id, sdk_request)
+            result = await self.host.execute_batch(
+                route.runtime_id, sdk_request, complete_output=request.complete_output
+            )
             if notify_result and self.observe_result is not None:
                 try:
                     await self.observe_result(request, result)
