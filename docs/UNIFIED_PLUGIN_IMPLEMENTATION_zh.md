@@ -85,7 +85,8 @@
   当前调用才读到 `cancel`，确认最多等 120 秒。调用期限由 provider 运行时决定（品种页
   30 秒）。入口的传输按它的 provider 闸门同时放行的调用数定大小，审核拒绝超过 512 的
   入口。代理池模式下，数据引擎按 provider 自己的限额放行调用（`provider_rate_limit_endpoint`），
-  调用本身仍经插件网关。审核还拒绝未注册的交易日历。停止时先发 `deactivate`、`shutdown`（各 2 秒），插件自己的收尾照常执行。
+  调用本身仍经插件网关（固定 DNS 直连，任何代理模式下都不走用户代理，与 Platform v2 相同）。
+  审核还拒绝未注册的交易日历、已被占用的交易所 id 和请求上下文无法携带的贡献 id。停止时先发 `deactivate`、`shutdown`（各 2 秒），插件自己的收尾照常执行。
   调用只发给注册它的那个入口实例，升级或依赖变化重启后，迟到的 `stream.close` 不会到
   新进程。provider 调用读包库时不占事件循环（安装时包库锁可能被占住）。
   示例见 `examples/unified-plugins/{mock,keyed}-fx-provider`。

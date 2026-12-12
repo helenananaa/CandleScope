@@ -18,6 +18,7 @@ Contribution ids in the unified manifest must match the plugin's descriptor.
 from __future__ import annotations
 
 import sys
+from collections import deque
 from typing import TextIO
 
 from ..platform_v2.constants import (
@@ -38,8 +39,22 @@ from ..platform_v2.server import PlatformJsonLineServer
 PROTOCOL = "candlescope.unified-entry/1"
 
 
+# The host admits up to 512 contribution calls at once per sidecar entry (its
+# providers' gates; review refuses more), and a synchronous sidecar queues the
+# ones that arrive while a call waits on the host. Keep every one it admits.
+UNIFIED_MAX_IN_FLIGHT = 512
+
+
 class UnifiedPlatformDispatcher(PlatformDispatcher):
     """PlatformDispatcher that starts with the unified activate request."""
+
+    def __init__(
+        self, plugin: BasePlatformPlugin, *, max_in_flight: int = UNIFIED_MAX_IN_FLIGHT
+    ) -> None:
+        super().__init__(plugin, max_in_flight=max_in_flight)
+        # Each pending call waits on at most one host call, so at most that
+        # many dropped host calls can still be answered late: remember them all.
+        self._dropped_host_calls = deque(maxlen=2 * max_in_flight)
 
     def _handle_request(self, request: RpcRequest):
         if request.method == METHOD_ACTIVATE:
@@ -121,12 +136,6 @@ class UnifiedPlatformDispatcher(PlatformDispatcher):
         return RpcSuccess(
             request.id, {"protocol": PROTOCOL, "identity": identity}, request.generation
         )
-
-
-# The host admits up to 512 contribution calls at once per sidecar entry (its
-# providers' gates; review refuses more), and a synchronous sidecar queues the
-# ones that arrive while a call waits on the host. Keep every one it admits.
-UNIFIED_MAX_IN_FLIGHT = 512
 
 
 def serve_unified_platform_plugin(

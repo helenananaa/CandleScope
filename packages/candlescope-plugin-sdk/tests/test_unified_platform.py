@@ -106,3 +106,33 @@ def test_a_host_reply_to_a_call_dropped_by_cancel_is_discarded():
     # Only once: an unknown reply is still a protocol error.
     [again] = keyed.handle_message(late)
     assert again["error"]["data"]["code"] == "HOST_CALL_NOT_PENDING"
+
+
+def test_late_replies_are_discarded_across_every_call_in_flight():
+    from candlescope_plugin_sdk.unified.platform import UNIFIED_MAX_IN_FLIGHT
+
+    keyed = server(KeyedFxProviderPlugin())
+    grants = [
+        {"handle": "caph_network", "permissionId": "network.connect", "scope": {}},
+        {"handle": "caph_secrets", "permissionId": "secrets.use", "scope": {}},
+    ]
+    keyed.handle_message(frame("activate", activate(grants)))
+    descriptor = ProviderStreamDescriptor("keyed-fx", "forex", "kline", "EURUSD", "1m")
+    host_calls = []
+    for index in range(UNIFIED_MAX_IN_FLIGHT):
+        [host_call] = keyed.handle_message(frame("invoke", {
+            "contributionId": "market-data",
+            "input": {"operation": "history.read", "descriptor": descriptor.to_wire(),
+                      "startMs": 1_700_000_000_000, "endMs": 1_700_000_120_000, "limit": 3},
+            "requestContext": {"contributionId": "market-data", "userAction": False,
+                               "generation": 3, "traceId": f"trace-{index}"},
+        }, ident=1000 + index))
+        host_calls.append(host_call["id"])
+    # Every chart closes before the host answers any of their calls.
+    for index in range(UNIFIED_MAX_IN_FLIGHT):
+        keyed.handle_message(frame("cancel", {"requestId": 1000 + index}, ident=5000 + index))
+    for host_call_id in host_calls:
+        late = {"jsonrpc": "2.0", "id": host_call_id, "generation": 3,
+                "error": {"code": -32010, "message": "refused",
+                          "data": {"code": "CAPABILITY_HANDLE_INVALID"}}}
+        assert keyed.handle_message(late) == ()
