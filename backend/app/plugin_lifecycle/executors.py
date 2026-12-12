@@ -280,6 +280,10 @@ class SidecarEntry:
             plugin_id=context.id,
             entrypoint_id=entry.id,
             host_call_handler=None if capabilities is None else capabilities.handle,
+            # Each contribution call has at most one host call at a time, so as
+            # many as calls can be in flight; a provider's approved concurrency
+            # never turns into a protocol failure.
+            **({} if capabilities is None else {"max_host_calls": 32, "max_in_flight": 32}),
         )
 
     async def start(self):
@@ -309,7 +313,13 @@ class SidecarEntry:
                 "sidecar did not acknowledge the exact unified entry identity"
             )
 
+    def _legacy_frames(self):
+        if self.capabilities is not None:
+            # A version 2 entry with contributions speaks only their protocol.
+            raise LifecycleError("this entry serves contributions only")
+
     async def invoke(self, payload):
+        self._legacy_frames()
         return await self.transport.request(
             "invoke",
             {"input": payload},
@@ -339,6 +349,7 @@ class SidecarEntry:
             )
 
     async def compute_chart(self, payload):
+        self._legacy_frames()
         return await self.transport.request(
             "chart.compute",
             payload,

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from app.plugin_core_v2.contracts import validate_network_scope
@@ -35,6 +35,10 @@ from .store import LifecycleError
 
 logger = logging.getLogger(__name__)
 PROVIDER_REMOVAL_GRACE_SECONDS = 15.0
+# The provider runtime puts its own deadline on every call (up to 30 s for a
+# symbol page) and cancels it there, which sends cancel; the transport only
+# stops a sidecar that outlasts every one of them.
+PROVIDER_CALL_TIMEOUT_SECONDS = 120.0
 
 
 @dataclass(frozen=True)
@@ -47,6 +51,9 @@ class ProviderContribution:
     kind: str
     configuration: dict[str, Any]
     entrypoint_id: str
+    # (package sha256, generation) of the activation that registered it: a
+    # call is sent only to that activation, never to one that replaced it.
+    activation: tuple[str, int] = ("", 0)
 
 
 def provider_contributions(manifest) -> tuple[ProviderContribution, ...]:
@@ -114,9 +121,14 @@ class UnifiedProviders:
         self.providers.bind_symbol_refresher(refresher, evictor=evictor)
 
     def _run(self, contribution):
-        return self.runtime.running.get(
+        run = self.runtime.running.get(
             (contribution.plugin_id, contribution.entrypoint_id)
         )
+        if run is None or (
+            run.identity.package_sha256, run.identity.generation
+        ) != contribution.activation:
+            return None
+        return run
 
     def _instance(self, contribution):
         run = self._run(contribution)
@@ -133,14 +145,21 @@ class UnifiedProviders:
         ):
             raise LifecycleError("provider activation is not running")
         result = await run.executor.invoke_contribution(
-            contribution.id, payload, closing=closing
+            contribution.id,
+            payload,
+            closing=closing,
+            timeout=PROVIDER_CALL_TIMEOUT_SECONDS,
         )
         if not (self.runtime._current(run) or closing and self.runtime._alive(run)):
             raise LifecycleError("provider activation changed; result revoked")
         return result
 
-    async def register(self, manifest) -> None:
-        contributions = provider_contributions(manifest)
+    async def register(self, manifest, identity) -> None:
+        activation = (identity.package_sha256, identity.generation)
+        contributions = tuple(
+            replace(item, activation=activation)
+            for item in provider_contributions(manifest)
+        )
         if not contributions:
             return
         self.providers.register_plugin(contributions)
@@ -161,6 +180,8 @@ class UnifiedProviders:
             return
         self.registered.discard(plugin_id)
         self.draining.add(plugin_id)
+        # Overdue until the teardown finishes, also if this wait is cancelled.
+        self.overdue.add(plugin_id)
         try:
             await asyncio.wait_for(
                 asyncio.shield(self.providers.clear_plugin(plugin_id, reason=reason)),
@@ -168,7 +189,8 @@ class UnifiedProviders:
             )
         except TimeoutError:
             logger.warning("Provider removal for %s exceeded its grace", plugin_id)
-            self.overdue.add(plugin_id)
+        else:
+            self.overdue.discard(plugin_id)
         finally:
             self.draining.discard(plugin_id)
 

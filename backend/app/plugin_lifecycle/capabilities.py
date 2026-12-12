@@ -205,12 +205,15 @@ class EntryCapabilities:
         if not self.grants:
             return
         try:
-            self.owner.authority.renew_instance(
+            if self.owner.authority.renew_instance(
                 self.plugin_id,
                 self.entry_id,
                 self.instance_id,
                 self.identity.generation,
-            )
+            ):
+                # The activation quota counts per renewal period, as it counts
+                # per handle lifetime in Platform v2.
+                self.owner.broker.renew_instance(self.plugin_id, self.instance_id)
         except Exception as exc:  # noqa: BLE001 -- e.g. the audit log is unwritable; try again
             logger.warning("Renewing handles of %s failed: %s", self.plugin_id, exc)
             self._schedule_renewal(RENEW_RETRY_SECONDS)
@@ -303,6 +306,9 @@ class EntryCapabilities:
                 task.cancel()
         self.in_flight.clear()
         self.grants = {}
+        self.owner.broker.revoke_instance(
+            SimpleNamespace(plugin_id=self.plugin_id, instance_id=self.instance_id)
+        )
         self.owner.authority.revoke_instance(
             self.plugin_id, self.entry_id, self.instance_id, self.identity.generation
         )

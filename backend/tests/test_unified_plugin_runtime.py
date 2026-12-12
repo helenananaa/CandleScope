@@ -240,6 +240,11 @@ async def test_restricted_sidecar_never_silently_runs_as_full_trust(tmp_path):
      "spent by contributions"),
     ({"permissions": ["secrets.use/1"]}, "spent by contributions"),
     ({"permissions": ["files.read/1"]}, "unsupported unified capability"),
+    # Such an entry speaks the contribution protocol only.
+    ({"commands": [{"id": "search", "title": "Search", "entryId": "worker"}],
+      "contributions": [{"id": "symbols", "kind": "symbol-provider/2", "entryId": "worker",
+                         "configuration": {"exchange": "keyed-fx"}}]},
+     "cannot also serve commands"),
 ])
 async def test_version_2_packages_are_checked_before_they_run(tmp_path, changes, error):
     # ADR-PLUGIN-001 P3: a registry that names an invalid one (written by hand or

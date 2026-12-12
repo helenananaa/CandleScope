@@ -65,17 +65,21 @@
   请求的 `capabilities` 里；sidecar 只能在宿主调用它的某个贡献时发 `host.call`，
   请求上下文必须是那次调用的；调用结束时，它还没返回的 `host.call` 被取消。句柄只在
   铸造它的激活（包摘要 + 代次）仍在运行时有效，运行期间每 12 小时续期（上限一天），
-  入口停止时撤销。HTTPS 请求、key 注入、回显擦除和审计用 Platform v2 的网关。
+  每次激活的调用额度按续期周期计，入口停止时撤销。HTTPS 请求、key 注入、回显擦除和
+  审计用 Platform v2 的网关。
 - **协议。** 版本 1 入口的 `activate` 参数不变。版本 2 且有贡献的入口，`activate` 多
   `capabilities`，贡献调用为 `invoke {contributionId, input, requestContext}`，与
-  Platform v2 的帧相同。SDK `candlescope_plugin_sdk.unified.platform` 的
+  Platform v2 的帧相同。有贡献的入口只说这套协议：审核拒绝指向它的命令，它也不接
+  `chart.compute`。SDK `candlescope_plugin_sdk.unified.platform` 的
   `serve_unified_platform_plugin` 可以直接运行 Platform v2 的 `BasePlatformPlugin`。
 - **provider。** `symbol-provider/2` 与 `market-data-provider/2` 的配置按
   `backend/app/plugin_provider_v2/contract.py` 校验（序列身份、key、额度，ADR-DATA-002
   D6a/D6b），由与 Platform v2 相同的 provider 运行时注册到交易所表。停用、卸载或升级
   时先排空：新请求被拒，只有 `stream.close` 调用仍可用旧激活的句柄和 key（最多 15 秒），
   然后才停入口、撤销句柄；超时未完的排空随入口停止而取消，交易所 id 先释放再给新版本。
-  取消某次调用时宿主发 `cancel`，不终止 sidecar，其他图表不受影响。
+  取消某次调用时宿主发 `cancel`，不终止 sidecar，其他图表不受影响；调用期限由
+  provider 运行时决定（品种页 30 秒）。调用只发给注册它的那次激活，升级后迟到的
+  `stream.close` 不会到新版本。
   示例见 `examples/unified-plugins/{mock,keyed}-fx-provider`。
 - **降级。** 版本 2 的激活写进 registry 后，旧版本（1.1.x 及更早）把这个包标为失败，
   其他包照常运行。若进程恰好在写 registry 与删恢复日志之间退出，又直接换回旧版本，

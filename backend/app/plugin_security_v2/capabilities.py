@@ -817,6 +817,14 @@ class CapabilityBroker:
         recent.append(now)
         self._activation_calls[quota_key] += 1
 
+    def renew_instance(self, plugin_id: str, instance_id: str) -> None:
+        """Start a new activation quota period for an instance whose handles
+        its owner renewed; the per-minute rate is unchanged."""
+        prefix = (plugin_id, instance_id)
+        for key in tuple(self._activation_calls):
+            if key[:2] == prefix:
+                self._activation_calls.pop(key, None)
+
     def revoke_instance(self, lease: CapabilityLease) -> None:
         prefix = (lease.plugin_id, lease.instance_id)
         for key in tuple(self._recent_calls):

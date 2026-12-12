@@ -228,6 +228,12 @@ class UnifiedRuntime:
                 raise LifecycleError(
                     "host capabilities are spent by contributions; none are declared"
                 )
+            served = {item.entry_id for item in manifest.contributions}
+            if any(command.entry_id in served for command in manifest.commands):
+                # Such an entry speaks the contribution protocol only.
+                raise LifecycleError(
+                    "an entry with contributions cannot also serve commands"
+                )
             provider_contributions(manifest)
         # Host-mediated capabilities need no isolation exemption; others do.
         if (
@@ -558,7 +564,7 @@ class UnifiedRuntime:
                         if not self._current(run):
                             raise LifecycleError("activation changed while starting")
                     if manifest.host_api_version >= 2:
-                        await self.providers.register(manifest)
+                        await self.providers.register(manifest, identity)
                     self.packages[plugin_id]["coreReady"] = True
                     self.outputs.extend(self.packages[plugin_id]["pendingOutputs"])
                     self.packages[plugin_id]["pendingOutputs"].clear()

@@ -142,12 +142,25 @@ async def test_a_unified_fx_provider_serves_its_series_and_leaves_with_its_packa
         staged = approve(runtime.store, provider_package(tmp_path, "mock-fx-provider"))
         await runtime.reconcile()
         assert not runtime.errors, runtime.errors
+        run = runtime.running[(staged.manifest.id, "provider")]
+        timeouts = []
+        invoke = run.executor.invoke_contribution
+
+        async def recording(contribution_id, payload, **options):
+            timeouts.append(options["timeout"])
+            return await invoke(contribution_id, payload, **options)
+
+        run.executor.invoke_contribution = recording
+        # As many host calls as calls in flight: approved concurrency is no protocol error.
+        assert run.executor.transport.max_host_calls == run.executor.transport.max_in_flight
         # D6a: symbol rows carry their venue and asset class.
         [euro, _] = await registry.get("mock-fx").list_symbols("forex")
         assert (euro.symbol, euro.venue, euro.asset_class) == ("EURUSD", "mock-ecn", "forex")
         assert await registry.get("mock-fx").fetch_history(
             history_request("mock-fx", EURUSD_SERIES)
         )
+        # The provider runtime's own deadlines (30 s for a symbol page) govern.
+        assert timeouts and set(timeouts) == {providers_module.PROVIDER_CALL_TIMEOUT_SECONDS}
         runtime.store.disable(staged.manifest.id, expected_revision=1)
         await runtime.reconcile()
         assert not registry.has("mock-fx")
@@ -261,6 +274,9 @@ async def test_removal_drains_providers_while_the_old_handles_still_work(tmp_pat
             upgraded = runtime.running[(KEYED, "provider")]
             assert upgraded is not run and upgraded.identity.plugin_version == "0.1.1"
             assert registry.get_plugin("keyed-fx")._market_contribution is not market
+        # A late stream.close of the old activation never reaches its replacement.
+        with pytest.raises(LifecycleError, match="not running"):
+            await runtime.providers._invoke(market, {"operation": "stream.close", "streamId": "s"})
 
 
 @pytest.mark.anyio
@@ -335,6 +351,15 @@ async def test_handles_are_renewed_while_their_activation_runs(tmp_path):
         capabilities = run.executor.capabilities
         assert capabilities.renewal is not None
         now[0] += 20 * 3_600
+        # The activation quota is per renewal period: a spent one comes back.
+        broker = runtime.capabilities.broker
+        broker._activation_calls[(
+            KEYED, capabilities.instance_id, capabilities.identity.generation,
+            "network.http.request",
+        )] = 100_000
+        with pytest.raises(PlatformHostRemoteError) as spent:
+            await provider.fetch_history(history_request("keyed-fx"))
+        assert spent.value.details["remoteCode"] == "CAPABILITY_CALL_QUOTA_EXCEEDED"
         capabilities.renew()
         # 40 hours after activation, past the first expiry: still working.
         now[0] += 20 * 3_600
@@ -360,3 +385,25 @@ async def test_a_failed_revocation_still_stops_the_sidecar(tmp_path):
         await runtime.reconcile()
         assert process.returncode is not None
         assert "cleanup failed" in runtime.errors[KEYED]
+
+
+@pytest.mark.anyio
+async def test_a_cancelled_removal_is_still_bounded_at_shutdown(tmp_path, monkeypatch):
+    monkeypatch.setattr(providers_module, "PROVIDER_REMOVAL_GRACE_SECONDS", 30.0)
+    registry = get_exchange_registry()
+    async with owner(tmp_path, _Transport()) as runtime:
+        await keyed(tmp_path, runtime)
+
+        async def stuck(reason):
+            await asyncio.Event().wait()
+
+        registry.get_plugin("keyed-fx").shutdown = stuck
+        removal = asyncio.create_task(runtime.providers.remove(KEYED, reason="unified-change"))
+        await asyncio.sleep(0.05)
+        removal.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await removal
+        assert KEYED in runtime.providers.overdue
+        # Shutdown ends the teardown instead of waiting for it.
+        await asyncio.wait_for(runtime.providers.stop(), 5)
+        assert not registry.has("keyed-fx")
