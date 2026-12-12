@@ -135,7 +135,7 @@ def capability_package(tmp_path, **changes):
         "contributions": [SYMBOLS], **changes})
 
 
-def test_capabilities_are_approved_by_name_and_bound_to_the_activation(tmp_path):
+def test_capabilities_are_approved_by_name_and_bound_to_the_activation(tmp_path, monkeypatch):
     # ADR-PLUGIN-001 P3: a client that never showed the capabilities cannot
     # grant them, and each activation (generation) needs its own approval.
     store = PackageStore(tmp_path / "store")
@@ -150,6 +150,11 @@ def test_capabilities_are_approved_by_name_and_bound_to_the_activation(tmp_path)
         store.activate(staged.sha256, expected_revision=0,
                        acknowledgement=plain + ":capabilities:sha256:" + "0" * 64)
     approval = f"{plain}:capabilities:{approved['sha256']}"
+    # Review-only until version 2 packages can run, on every activation path.
+    with pytest.raises(LifecycleError, match="cannot run hostApiVersion 2"):
+        store.activate(staged.sha256, expected_revision=0, acknowledgement=approval)
+    assert store.snapshot()["plugins"] == {}
+    monkeypatch.setattr(store_module, "ACTIVATED_API_VERSIONS", frozenset({1, 2}))
     store.activate(staged.sha256, expected_revision=0, acknowledgement=approval)
     assert store.identity(staged.manifest.id).generation == 1
     store.disable(staged.manifest.id, expected_revision=1)

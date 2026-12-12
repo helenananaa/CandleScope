@@ -16,6 +16,7 @@ import httpx
 import pytest
 from app.local_data.runtime import LocalOfflineProfileMiddleware
 from app.plugin_lifecycle import LifecycleError, PackageStore, build_package
+from app.plugin_lifecycle import store as store_module
 from app.plugin_lifecycle.api import create_unified_router
 from app.plugin_lifecycle.bootstrap import (
     activate_unified,
@@ -237,10 +238,10 @@ async def test_restricted_sidecar_never_silently_runs_as_full_trust(tmp_path):
     {"permissions": ["secrets.use/1"]},
     {},
 ])
-async def test_version_2_packages_do_not_run_yet(tmp_path, changes):
+async def test_version_2_packages_do_not_run_yet(tmp_path, changes, monkeypatch):
     # ADR-PLUGIN-001 P3: such packages can be staged and reviewed; running them
     # needs the capability channel, which comes next. A registry that names one
-    # (here written by the store directly) still fails only that package.
+    # (as a later build writes it) still fails only that package.
     async with owner(tmp_path) as (runtime, _):
         source = bundle(tmp_path, entries=[{"id": "worker", "kind": "sidecar", "path": "worker.py",
                                             "runtime": "python-module"}],
@@ -249,6 +250,7 @@ async def test_version_2_packages_do_not_run_yet(tmp_path, changes):
         with pytest.raises(LifecycleError, match="cannot run hostApiVersion 2"):
             runtime.validate_activation(staged.manifest)
         approved = runtime.store.review(staged.sha256).get("capabilities")
+        monkeypatch.setattr(store_module, "ACTIVATED_API_VERSIONS", frozenset({1, 2}))
         runtime.store.activate(staged.sha256, expected_revision=0, acknowledgement=f"full-trust:{staged.sha256}"
                                + (f":capabilities:{approved['sha256']}" if approved else ""))
         await runtime.reconcile()

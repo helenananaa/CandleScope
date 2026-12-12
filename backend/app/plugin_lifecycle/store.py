@@ -42,6 +42,10 @@ from .bundle import CHUNK, MAX_PACKAGE_BYTES, VerifiedPackage, verify_package
 from .paths import is_link
 
 CHART_PERMISSION = "chart.compute/1"
+# ADR-PLUGIN-001 P3: hostApiVersion 2 packages are staged and reviewed, and are
+# activated once their contributions and capabilities can run. Until then no
+# registry or recovery journal names one that an older build would have to parse.
+ACTIVATED_API_VERSIONS = frozenset({1})
 MARKETPLACE_OWNER_FIELDS = ("marketplaceId", "publisherId", "publisherKeyId")
 
 REGISTRY_SCHEMA = "candlescope.unified-registry/1"
@@ -849,6 +853,11 @@ class PackageStore:
     def _set_active(
         after: dict, manifest: Manifest, digest: str, *, marketplace=None
     ) -> None:
+        if manifest.host_api_version not in ACTIVATED_API_VERSIONS:
+            raise LifecycleError(
+                f"this version cannot run hostApiVersion {manifest.host_api_version} "
+                "plugin packages yet"
+            )
         previous = after["plugins"].get(manifest.id)
         history = (
             []

@@ -16,19 +16,13 @@ export interface UnifiedReview {
   activationBlocked?: string;
 }
 
-function scopeValue(value: unknown): string {
-  if (Array.isArray(value) && value.every((item) => ["string", "number", "boolean"].includes(typeof item))) {
-    return value.map(String).join(", ");
-  }
-  return value !== null && typeof value === "object" ? JSON.stringify(value) : String(value);
-}
-
 /** A permission as the review lists it: its id and its whole scope. The scope
- * is plugin input of any JSON shape, so every field is shown as it is. */
+ * is plugin input of any JSON shape, and the approval digest tells 443 from
+ * "443" or [443], so every field is shown as JSON. */
 export function describePermission(permission: UnifiedPermission): string {
   if (typeof permission === "string") return permission;
   const scope = permission.scope;
-  const detail = Object.keys(scope).sort().map((key) => `${key}: ${scopeValue(scope[key])}`).join("; ");
+  const detail = Object.keys(scope).sort().map((key) => `${key}: ${JSON.stringify(scope[key])}`).join("; ");
   return detail ? `${permission.id} · ${detail}` : permission.id;
 }
 
