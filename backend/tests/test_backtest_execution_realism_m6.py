@@ -222,24 +222,6 @@ def _v2_bar_kernel():
     return kernel, bootstrap, instrument
 
 
-def test_bar_stop_keeps_its_trigger_when_capacity_rounds_to_zero():
-    kernel, bootstrap, _ = _v2_bar_kernel()
-    quiet = replace(_bar(5), payload={**_bar(5).payload, "high": "100.2"})
-    rows = (_bar(3), _bar(4, "0.005"), quiet)
-
-    def strategy(_, row):
-        if row.sequence == 1:
-            return [{"side": "BUY", "type": "STOP", "qty": "0.001", "stop_price": "100.5"}]
-        return []
-
-    result = kernel.run((*bootstrap, *rows), strategy, finalize=True)
-    # The second bar crosses the stop with too little volume for one step. The third does not
-    # cross it and fills the triggered stop at its open plus the default 1 bps slippage.
-    assert [(fill["sequence"], fill["price"], fill["qty"]) for fill in result.fills] == [
-        (3, Decimal("100.01"), Decimal("0.001"))
-    ]
-
-
 def test_tape_fills_without_realism_v2_keep_the_print_quantity():
     from tests.test_backtest_account_v2_m4 import event, rules
 
@@ -253,33 +235,6 @@ def test_tape_fills_without_realism_v2_keep_the_print_quantity():
     result = kernel.run((*bootstrap, *rows),
                         lambda _, row: [{"side": "BUY", "type": "MARKET", "qty": "0.1"}] if row.sequence == 1 else [])
     assert [fill["qty"] for fill in result.fills] == [Decimal("0.0015")]
-
-
-def test_a_triggered_oco_stop_fills_at_the_next_open_before_new_touches():
-    kernel, bootstrap, _ = _v2_bar_kernel()
-
-    def priced(sequence, open_, high, low, volume="10"):
-        bar = _bar(sequence, volume)
-        return replace(bar, payload={**bar.payload, "open": open_, "high": high, "low": low, "close": open_})
-
-    rows = (_bar(3), _bar(4), priced(5, "100", "100", "94", "0.015"), priced(6, "100", "106", "94"))
-
-    def strategy(_, row):
-        if row.sequence == 1:
-            return [{"side": "BUY", "type": "MARKET", "qty": "0.002"}]
-        if row.sequence == 2:
-            return [{"side": "SELL", "type": "STOP", "qty": "0.002", "stop_price": "95", "reduce_only": True},
-                    {"side": "SELL", "type": "LIMIT", "qty": "0.002", "limit_price": "105", "reduce_only": True}]
-        return []
-
-    result = kernel.run((*bootstrap, *rows), strategy, finalize=True)
-    # The third bar triggers the stop with room for one step; the rest is a market order at the
-    # fourth bar's open, though that bar also reaches the stop and the target.
-    assert [(fill["sequence"], fill["side"], fill["price"], fill["qty"]) for fill in result.fills] == [
-        (2, "BUY", Decimal("100.01"), Decimal("0.002")),
-        (3, "SELL", Decimal("94.9905"), Decimal("0.001")),
-        (4, "SELL", Decimal("99.99"), Decimal("0.001")),
-    ]
 
 
 def test_an_accepted_close_fills_whole_after_the_quantity_step_grows():

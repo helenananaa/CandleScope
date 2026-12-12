@@ -927,10 +927,7 @@ class TradingAccountService(JournalService):
                 bar = None
             if bar is not None and self._current_bar(instrument, series, int(bar["time"]) * 1000, now):
                 return _bar_decimal(bar, "close"), "market_feed"
-        # A feed that is catching up says this market's candles are late; the chart shows the
-        # same late price.
-        caught_up = feed is None or feed.series != series or feed.status != "catching_up"
-        if caught_up and client_price is not None and client_price > 0:
+        if client_price is not None and client_price > 0:
             return client_price, "chart"
         raise TradingAccountError(
             "TRADING_NO_PRICE",

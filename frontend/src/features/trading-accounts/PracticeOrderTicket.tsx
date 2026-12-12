@@ -17,6 +17,8 @@ const practiceOrderId = () => `ord_${crypto.randomUUID().replaceAll("-", "").sli
 // so the backend returns that order instead of placing a second one. Kept per account and order,
 // and outside the ticket so it survives the ticket being closed and opened again.
 const unanswered = new Map<string, string>();
+// A late reply to an earlier attempt must not drop the id of a newer, still unanswered one.
+const forget = (key: string, id: string) => { if (unanswered.get(key) === id) unanswered.delete(key); };
 
 export interface PlanDraft {
   entryPrice: string;
@@ -129,7 +131,7 @@ export default function PracticeOrderTicket({
         clientOrderId,
         ...(reference ? { referencePrice: String(reference) } : {}),
       });
-      unanswered.delete(key);
+      forget(key, clientOrderId);
       // A retry returns the order as it is now, which may already be cancelled or rejected.
       const { status } = response.order;
       setMessage(status === "cancelled" || status === "rejected"
@@ -143,7 +145,7 @@ export default function PracticeOrderTicket({
       onPlaced();
     } catch (cause) {
       // A refusal the backend answered placed nothing; the next submission is a new order.
-      if (cause instanceof ApiError && cause.status < 500) unanswered.delete(key);
+      if (cause instanceof ApiError && cause.status < 500) forget(key, clientOrderId);
       setMessage({ tone: "error", text: tradingErrorMessage(cause) });
     } finally {
       setBusy(false);

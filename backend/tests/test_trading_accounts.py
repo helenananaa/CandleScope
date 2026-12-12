@@ -1249,9 +1249,6 @@ def test_practice_market_order_cannot_use_a_recent_cursor_while_catching_up(serv
 
     with pytest.raises(TradingAccountError, match="No current price"):
         service.place_order(account["id"], payload)
-    # The ticket sends the chart's last price, which is just as late.
-    with pytest.raises(TradingAccountError, match="No current price"):
-        service.place_order(account["id"], {**payload, "referencePrice": "100"})
 
 
 def test_sweep_steps_only_instruments_without_live_updates(tmp_path):
