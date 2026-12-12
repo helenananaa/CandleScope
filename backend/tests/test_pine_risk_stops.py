@@ -77,6 +77,21 @@ def test_bar_spot_exits_at_a_new_sessions_open_value_the_rest_at_the_fill():
     assert stop.state.trips == [] and kernel.account.position_qty == 0
 
 
+def test_bar_spot_closing_fill_keeps_the_close_as_its_mark():
+    from app.simulation.closing_tick import match_closing_tick
+    kernel = SimulationKernel(initial_balance=Decimal(1000), slippage_bps=Decimal(100), account_model="SPOT_CASH_V1",
+                              process_orders_on_close=True)
+    orders = ExternalOrders(kernel, fidelity="BAR_APPROX")
+    orders.configure(8)
+    stop = PineRiskStops(orders, {**CONTEXT, "market_type": "spot"})
+    stop.configure(configuration(rule("max_drawdown", ".5", "cash")))
+    kernel.run([event(1, 100)], lambda _, e: orders.translate([intent("A", qty=1), intent("B", qty=1)], e.sequence),
+               close_callback=lambda bar, sequence: match_closing_tick(kernel, bar, sequence))
+    # The first buy pays 1 of slippage at the close, which trips the stop before the second fills.
+    assert [fill.price for fill in kernel.fills] == [Decimal(101)]
+    assert len(stop.state.trips) == 1
+
+
 def test_bar_loss_day_halt_cancels_an_order_due_at_the_new_sessions_open():
     kernel, orders, stop = make(rule("max_cons_loss_days", 1))
     rows = [event(i, price, time=DAY + (i-5)*60000 + 59999)
