@@ -212,6 +212,9 @@ class UnifiedRuntime:
         record = snapshot["plugins"].get(plugin_id)
         if (
             plugin_id not in self.packages
+            # Approval cannot lift a restart requirement; keep showing that.
+            and plugin_id not in self.dirty_backend
+            and plugin_id not in self.quarantined
             and record is not None
             and record["enabled"]
             and record["packageSha256"] == digest

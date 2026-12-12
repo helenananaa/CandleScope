@@ -707,10 +707,12 @@ def test_only_a_stopped_local_package_is_held_and_every_restore_wakes_the_owner(
     digest = "sha256:" + "a" * 64
     record = {"enabled": True, "packageSha256": digest, "generation": 3}
     runtime.packages = {"example.running": {}}
+    runtime.dirty_backend = {"example.restart"}
     snapshot = {
         "plugins": {
             "example.local": record,
             "example.running": record,
+            "example.restart": record,
             "example.market": {**record, "marketplace": {}},
         }
     }
