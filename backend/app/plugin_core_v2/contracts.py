@@ -2101,6 +2101,12 @@ def _validate_endpoint_scope(
         )
 
 
+
+def validate_network_scope(scope: dict[str, Any], *, plugin_id: str, contribution_id: str) -> None:
+    """A network.connect scope, as unified packages declare it too (ADR-PLUGIN-001 P3)."""
+    _validate_network_scope(scope, plugin_id=plugin_id, contribution_id=contribution_id)
+
+
 def _validate_phase9_permissions(
     manifest: PluginManifest, contributions: tuple[CoreContribution, ...]
 ) -> None:

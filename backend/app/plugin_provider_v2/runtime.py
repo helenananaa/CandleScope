@@ -1013,10 +1013,16 @@ class PluginProviderRuntime:
     """Own dynamic registry entries and tear them down before sidecars disappear."""
 
     def __init__(
-        self, *, invoke: InvokeContribution, instance: InstanceLookup | None = None
+        self,
+        *,
+        invoke: InvokeContribution,
+        instance: InstanceLookup | None = None,
+        registry_source: str = "platform-v2",
     ) -> None:
         self._instance = instance
         self._invoke = invoke
+        # Names the owning lifecycle in exchange registry entries.
+        self._registry_source = registry_source
         self._plugins: dict[str, tuple[ProviderExchangePlugin, ...]] = {}
         # Teardowns still running, by plugin. A cancelled caller leaves its
         # teardown running, and a retry joins it.
@@ -1096,7 +1102,7 @@ class PluginProviderRuntime:
         registered: list[ProviderExchangePlugin] = []
         try:
             for provider in providers:
-                registry.register(provider, source=f"platform-v2:{plugin_id}")
+                registry.register(provider, source=f"{self._registry_source}:{plugin_id}")
                 registered.append(provider)
         except Exception:
             for provider in reversed(registered):

@@ -210,8 +210,10 @@ class BackendEntry:
 
 
 class SidecarEntry:
-    def __init__(self, context, instance_id, executables):
+    def __init__(self, context, instance_id, executables, capabilities=None):
         self.context, self.instance_id = context, instance_id
+        # EntryCapabilities of a version 2 entry with contributions, else None.
+        self.capabilities = capabilities
         entry, root = context.entry, context.root
         path = root / entry.path
         if entry.runtime == "native-executable":
@@ -274,6 +276,7 @@ class SidecarEntry:
             ),
             plugin_id=context.id,
             entrypoint_id=entry.id,
+            host_call_handler=None if capabilities is None else capabilities.handle,
         )
 
     async def start(self):
@@ -284,13 +287,17 @@ class SidecarEntry:
         }
         self.transport.set_active_generation(self.context.identity.generation)
         await self.transport.start()
+        params = {
+            "protocol": PROTOCOL,
+            "identity": identity,
+            "storage": str(self.context.storage),
+        }
+        if self.capabilities is not None:
+            # hostApiVersion 2: the handles this activation was approved for.
+            params["capabilities"] = self.capabilities.mint()
         result = await self.transport.request(
             "activate",
-            {
-                "protocol": PROTOCOL,
-                "identity": identity,
-                "storage": str(self.context.storage),
-            },
+            params,
             generation=self.context.identity.generation,
             timeout=10,
         )
@@ -307,6 +314,22 @@ class SidecarEntry:
             timeout=10,
         )
 
+    async def invoke_contribution(self, contribution_id, payload, *, timeout=10):
+        """Invoke one contribution; its host calls may spend this entry's handles."""
+        if self.capabilities is None:
+            raise LifecycleError("entry has no contributions")
+        with self.capabilities.invocation(contribution_id) as context:
+            return await self.transport.request(
+                "invoke",
+                {
+                    "contributionId": contribution_id,
+                    "input": payload,
+                    "requestContext": context.to_wire(),
+                },
+                generation=self.context.identity.generation,
+                timeout=timeout,
+            )
+
     async def compute_chart(self, payload):
         return await self.transport.request(
             "chart.compute",
@@ -317,6 +340,9 @@ class SidecarEntry:
 
     async def stop(self):
         self.context.disposed = True
+        if self.capabilities is not None:
+            # Handles die before the process: a late host call finds none.
+            self.capabilities.revoke()
         await self.transport.close()
         errors = await self.context.dispose()
         if errors:
