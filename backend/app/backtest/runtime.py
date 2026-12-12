@@ -64,6 +64,14 @@ def _contract_data_moved() -> BacktestError:
     )
 
 
+def _canonical_interval(value: object) -> str | None:
+    """The interval name admission stores for a signal clock; an invalid one is left for it to refuse."""
+    if value is None:
+        return None
+    spec = parse_interval_spec(str(value))
+    return str(value) if spec is None else spec.canonical
+
+
 def _required_contract_roles(account_model: str, funding_mode: str) -> tuple[str, ...]:
     if account_model != "LINEAR_PERP_ONE_WAY_V2":
         return AUX_ROLES
@@ -382,7 +390,7 @@ class BacktestRuntime:
             else:
                 cadence = None
             if cadence is not None and fidelity in DUAL_MODES:
-                values["signal_interval"] = cadence
+                values["signal_interval"] = _canonical_interval(cadence)
             elif cadence is not None and fidelity == "BAR_APPROX":
                 values["interval"] = cadence
             if fidelity not in DUAL_MODES:
@@ -401,7 +409,8 @@ class BacktestRuntime:
                 # A trade run's epoch names its trade archive; a BAR run's names the dataset revision.
                 data_epoch = str(manifest["data_epoch"])
         # A book run freezes its bars at the signal interval (chart_book.freeze), so its preview does too.
-        book_interval = values.get("signal_interval") or values.get("interval") if fidelity in BOOK_MODES else None
+        book_interval = (_canonical_interval(values.get("signal_interval") or values.get("interval"))
+                         if fidelity in BOOK_MODES else None)
         preview = self._preview_run(values, data_epoch=data_epoch, interval=book_interval)
         require_contract_snapshot(preview, values.get("contract_data_mode") or "LEGACY_FIXED_V1")
         if parent_bundle is not None and preview["quality"]["contract_data"].get("bundle_hash") != parent_bundle:
@@ -410,12 +419,13 @@ class BacktestRuntime:
             raise BacktestError("DATA_QUALITY_FAILED", "selected snapshot contains no complete bars")
         bar_readers = {"BAR_APPROX", *BOOK_MODES}
         if fidelity in bar_readers and before not in bar_readers and (
-                preview["coverage_start_ms"] < int(values["start_time_ms"])
-                or preview["coverage_end_ms"] > int(values["end_time_ms"])):
-            # BAR and book runs read every bar their window touches.
+                preview["coverage_start_ms"] != int(values["start_time_ms"])
+                or preview["coverage_end_ms"] != int(values["end_time_ms"])):
+            # BAR and book runs read every bar their window touches, and only the bars there are.
             raise BacktestError(
                 "DATA_QUALITY_FAILED",
-                "this run's window starts or ends inside a bar, so a bar rerun would read prices outside it",
+                "this run's window does not line up with whole bars of the data (it starts or ends inside "
+                "a bar, or the bars start later or end earlier), so a bar rerun would read other prices",
             )
         values = {**values, "data_epoch": preview["data_epoch"], "snapshot_hash": preview["snapshot_hash"]}
         require_declared_snapshot(preview, values)

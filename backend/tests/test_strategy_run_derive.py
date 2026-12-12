@@ -498,3 +498,54 @@ def test_a_rerun_refuses_contract_data_imported_while_it_was_bound(tmp_path: Pat
         assert env.service.repository.get_run_by_idempotency("raced-contract") is None
     finally:
         env.runtime.shutdown()
+
+
+def test_a_bar_rerun_is_refused_when_the_bars_start_after_the_trade_window(tmp_path: Path) -> None:
+    env = _derive_env(tmp_path)
+    try:
+        env.csv.write_text(
+            "time,open,high,low,close,volume\n"
+            + "".join(f"{START + index * 60_000},100,100,100,100,1\n" for index in (2, 3)),
+            encoding="utf-8",
+        )
+        later = env.local.import_csv(
+            env.csv, LocalImportOptions(name="bars from 00:02", symbol="BTCUSDT", interval="1m", timestamp_unit="ms"),
+        )
+        window = {**env.window, "dataset_id": later["dataset_id"], "interval": "1m"}
+        trade = env.runtime.preview_snapshot(**{**window, "data_epoch": later["data_epoch"]},
+                                             fidelity_mode="AGG_TRADE_EXECUTION")
+        parent = _create(env, "trade-full-window", {
+            **window, **ORDER_COMMANDS, "snapshot_hash": trade["snapshot_hash"], "data_epoch": trade["data_epoch"],
+            "fidelity_mode": "AGG_TRADE_EXECUTION", "source_event_kind": "AGG_TRADE",
+        })
+        response = _derive(env, parent["run_id"], "bars-from-two", TO_BARS)
+        assert response.status_code == 400, response.text
+        assert "whole bars" in response.json()["error"]["message"]
+        assert env.service.repository.get_run_by_idempotency("bars-from-two") is None
+    finally:
+        env.runtime.shutdown()
+
+
+def test_a_book_rerun_previews_the_canonical_signal_interval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _derive_env(tmp_path)
+    try:
+        previews = []
+
+        class Previewed(Exception):
+            pass
+
+        def preview(**values):
+            previews.append(values)
+            raise Previewed
+
+        monkeypatch.setattr(env.runtime, "preview_snapshot", preview)
+        parent = {**env.window, "interval": "60s", "fidelity_mode": "BAR_APPROX"}
+        with pytest.raises(Previewed):
+            env.runtime.bind_derived_run(
+                {**parent, "fidelity_mode": "BOOK_DEPTH", "execution_data": {"frozen": True}}, parent=parent,
+            )
+        assert previews[0]["interval"] == "1m", "admission stores the canonical signal interval"
+    finally:
+        env.runtime.shutdown()
