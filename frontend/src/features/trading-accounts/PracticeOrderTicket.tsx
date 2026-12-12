@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Button, Checkbox, Field, InlineAlert, Input, SegmentedControl } from "../../components/ui/index.js";
 import { t } from "../../i18n/index.js";
+import { ApiError } from "../../services/api.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { chartInstrumentFields } from "./chartInstrument.js";
 import { usePracticeMarketRules } from "./practiceMarketRules.js";
@@ -10,6 +11,8 @@ import type { AccountSummary, TradingAccount, TradingChartContext } from "./trad
 import { tradingErrorMessage } from "./useTradingAccountsRuntime.js";
 
 type OrderType = "market" | "limit" | "stop";
+
+const practiceOrderId = () => `ord_${crypto.randomUUID().replaceAll("-", "").slice(0, 20)}`;
 
 export interface PlanDraft {
   entryPrice: string;
@@ -41,6 +44,9 @@ export default function PracticeOrderTicket({
   const [oneWayReduceOnly, setReduceOnly] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ tone: "error" | "ok"; text: string } | null>(null);
+  // An order whose reply never arrived may be placed already: sending it again reuses its id,
+  // so the backend returns that order instead of placing a second one.
+  const unanswered = useRef<{ key: string; id: string } | null>(null);
 
   // The market's account model decides shorting and hedge intent (ADR-DATA-002 D5b).
   const [rules, replaceRules] = usePracticeMarketRules(context, account.id);
@@ -101,20 +107,28 @@ export default function PracticeOrderTicket({
   const submit = async () => {
     setBusy(true);
     setMessage(null);
+    const order = {
+      ...chartInstrumentFields(context),
+      side,
+      ...(hedge ? { positionSide, positionEffect: reduceOnly ? "close" : "open" } : {}),
+      type,
+      qty,
+      ...(type === "limit" ? { limitPrice: price } : {}),
+      ...(type === "stop" ? { stopPrice: price } : {}),
+      ...(!reduceOnly && stopLoss ? { bracketStop: stopLoss } : {}),
+      ...(!reduceOnly && takeProfit ? { bracketTarget: takeProfit } : {}),
+      reduceOnly,
+    };
+    const key = JSON.stringify(order);
+    const clientOrderId = unanswered.current?.key === key ? unanswered.current.id : practiceOrderId();
+    unanswered.current = { key, id: clientOrderId };
     try {
       const response = await tradingApi.placeOrder(account.id, {
-        ...chartInstrumentFields(context),
-        side,
-        ...(hedge ? { positionSide, positionEffect: reduceOnly ? "close" : "open" } : {}),
-        type,
-        qty,
-        ...(type === "limit" ? { limitPrice: price } : {}),
-        ...(type === "stop" ? { stopPrice: price } : {}),
-        ...(!reduceOnly && stopLoss ? { bracketStop: stopLoss } : {}),
-        ...(!reduceOnly && takeProfit ? { bracketTarget: takeProfit } : {}),
-        reduceOnly,
+        ...order,
+        clientOrderId,
         ...(reference ? { referencePrice: String(reference) } : {}),
       });
+      unanswered.current = null;
       setMessage({
         tone: "ok",
         text: response.order.status === "filled"
@@ -123,6 +137,8 @@ export default function PracticeOrderTicket({
       });
       onPlaced();
     } catch (cause) {
+      // A refusal the backend answered placed nothing; the next submission is a new order.
+      if (cause instanceof ApiError && cause.status < 500) unanswered.current = null;
       setMessage({ tone: "error", text: tradingErrorMessage(cause) });
     } finally {
       setBusy(false);

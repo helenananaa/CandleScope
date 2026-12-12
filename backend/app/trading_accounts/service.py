@@ -917,7 +917,8 @@ class TradingAccountService(JournalService):
     ) -> tuple[Decimal, str]:
         now = self.clock()
         feed = self._feed(instrument)
-        if feed is not None and feed.series == series and now - feed.cursor.observed_ms <= FRESH_PRICE_MS:
+        if (feed is not None and feed.status == "live" and feed.series == series
+                and now - feed.cursor.observed_ms <= FRESH_PRICE_MS):
             return feed.cursor.last_close, "practice_feed"
         if self.market is not None:
             try:
@@ -983,7 +984,17 @@ class TradingAccountService(JournalService):
         account = self._account(account_id)
         if account["kind"] != "practice":
             raise conflict("This account cannot place orders", code="TRADING_ORDERS_UNSUPPORTED")
-        if account["archived"]:
+        client_id = payload.get("clientOrderId")
+        previous = None
+        placement_key = None
+        if client_id is not None:
+            if not valid_id(client_id) or not client_id.startswith("ord_") or client_id.endswith("~r"):
+                raise invalid("Invalid clientOrderId")
+            previous = self.store.order(client_id)
+            if previous is not None and previous["account_id"] != account_id:
+                raise conflict("Order creation identifier is already in use")
+            placement_key = f"practice_order_placement:{client_id}"
+        if account["archived"] and previous is None:
             raise conflict("Archived accounts cannot place orders")
         instrument = normalize_instrument(payload.get("exchange"), payload.get("marketType"), payload.get("symbol"))
         series = requested_series(instrument[0], payload.get("identity"))
@@ -992,8 +1003,7 @@ class TradingAccountService(JournalService):
         leg = payload.get("positionSide")
         effect = payload.get("positionEffect")
         reduce_only = bool(payload.get("reduceOnly"))
-        rules = self._rules(instrument, account)
-        if account["settings"].get("positionMode") == "HEDGE" and rules.contract:
+        if leg is not None or effect is not None:
             if leg not in ("LONG", "SHORT") or effect not in ("open", "close"):
                 raise invalid("Hedge orders require positionSide and positionEffect")
             expected_side = "buy" if (leg == "LONG") == (effect == "open") else "sell"
@@ -1002,8 +1012,6 @@ class TradingAccountService(JournalService):
                     or ("reduceOnly" in payload and payload["reduceOnly"] is not closes_position)):
                 raise invalid("Order side and reduceOnly must match the hedge intent")
             side, reduce_only = expected_side, closes_position
-        elif leg is not None or effect is not None:
-            raise invalid("This market does not accept hedge order intent")
         if side not in SIDES:
             raise invalid("side must be buy or sell")
         if order_type not in ORDER_TYPES:
@@ -1014,12 +1022,38 @@ class TradingAccountService(JournalService):
         bracket_stop = optional_decimal(payload.get("bracketStop"), "bracketStop", positive=True)
         bracket_target = optional_decimal(payload.get("bracketTarget"), "bracketTarget", positive=True)
         client_price = optional_decimal(payload.get("referencePrice"), "referencePrice", positive=True)
+        fields = {
+            "exchange": instrument[0], "market_type": instrument[1], "symbol": instrument[2],
+            "side": side, "type": order_type, "qty": qty, "limit_price": limit_price,
+            "stop_price": stop_price, "reduce_only": int(reduce_only), "position_side": leg,
+            "bracket_stop": bracket_stop, "bracket_target": bracket_target,
+        }
+        if placement_key is not None:
+            # The chart's reference price moves between attempts, so a retry may send another one.
+            request = {"series": series_text(series), "tradeId": payload.get("tradeId")}
+            if previous is not None:
+                metadata = self.store.one("SELECT value FROM meta WHERE key = ?", (placement_key,))
+                if metadata is None or any(previous[key] != value for key, value in fields.items()):
+                    raise conflict("Order creation identifier is already in use")
+                placement = json.loads(metadata["value"])
+                if placement["request"] != request:
+                    raise conflict("Order creation identifier is already in use")
+                response = placement["response"]
+                response["waitsForOpen"] = response["waitsForOpen"] and previous["status"] == "working"
+                return {"order": _order_view(previous), **response}
+
         if order_type == "limit" and limit_price is None:
             raise invalid("limitPrice is required for limit orders")
         if order_type == "stop" and stop_price is None:
             raise invalid("stopPrice is required for stop orders")
         if reduce_only and (bracket_stop is not None or bracket_target is not None):
             raise invalid("reduce-only orders cannot carry a bracket")
+        rules = self._rules(instrument, account)
+        if account["settings"].get("positionMode") == "HEDGE" and rules.contract:
+            if leg is None:
+                raise invalid("Hedge orders require positionSide and positionEffect")
+        elif leg is not None:
+            raise invalid("This market does not accept hedge order intent")
 
         now = self.clock()
         working_rows = self.store.working_orders_for(*instrument)
@@ -1086,27 +1120,16 @@ class TradingAccountService(JournalService):
                 )
 
         protection_trade_id = target.id if reduce_only and target else None
-        order_id = self.new_id("ord")
+        order_id = client_id if client_id is not None else self.new_id("ord")
         row = {
+            **fields,
             "id": order_id,
             "account_id": account_id,
-            "exchange": instrument[0],
-            "market_type": instrument[1],
-            "symbol": instrument[2],
             "series_identity": series_text(series),
-            "side": side,
-            "type": order_type,
-            "qty": qty,
-            "limit_price": limit_price,
-            "stop_price": stop_price,
-            "reduce_only": int(reduce_only),
             "oco_group": None,
             "tag": "exit" if reduce_only else "entry",
             "parent_id": None,
             "protection_trade_id": protection_trade_id,
-            "position_side": leg,
-            "bracket_stop": bracket_stop,
-            "bracket_target": bracket_target,
             "status": "working",
             "created_at_ms": now,
             "updated_at_ms": now,
@@ -1146,8 +1169,14 @@ class TradingAccountService(JournalService):
             self._feeds.pop(instrument, None)
         stored = self.store.order(order_id)
         assert stored is not None
-        return {"order": _order_view(stored), "priceSource": price_source, "referencePrice": dec_str(reference),
-                "waitsForOpen": waits_for_open}
+        response = {"priceSource": price_source, "referencePrice": dec_str(reference), "waitsForOpen": waits_for_open}
+        if placement_key is not None:
+            # The placement quote is transient and cannot be reconstructed from the eventual fill price.
+            self.store.insert(conn, "meta", {
+                "key": placement_key,
+                "value": json.dumps({"request": request, "response": response}),
+            })
+        return {"order": _order_view(stored), **response}
 
     def cancel_order(self, account_id: str, order_id: str) -> dict[str, Any]:
         with self.store.locked():
@@ -1349,7 +1378,13 @@ class TradingAccountService(JournalService):
                 if chunk is not None and (len(chunk.points) > 1 or chunk.after_closure):
                     chunks.append(chunk)
             if bars:
-                cursor = replace(cursor, observed_ms=max(cursor.observed_ms, observed_ms))
+                open_ms = cursor.bar_time * 1000
+                price_observed_ms = (
+                    max(cursor.observed_ms, observed_ms)
+                    if self._current_bar(instrument, feed.series, open_ms, observed_ms)
+                    else min(cursor.observed_ms, open_ms + BAR_MS - 1)
+                )
+                cursor = replace(cursor, observed_ms=price_observed_ms)
 
             now = self.clock()
             due = cursor != feed.flushed_cursor and now - feed.flushed_at_ms >= CURSOR_FLUSH_MS

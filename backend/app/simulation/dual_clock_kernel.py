@@ -263,7 +263,8 @@ class DualClockSimulationKernel:
                         # The signal precedes this boundary source event. Admission
                         # happens before its account updates; fills require a trade.
                         self.execution._enqueue_many(
-                            plan, current_sequence=source.sequence - (2 if self.process_orders_on_close else 1)
+                            plan, current_sequence=source.sequence - (2 if self.process_orders_on_close else 1),
+                            accepted_time_ms=bar.event_time_ms,
                         )
                     if self.process_orders_on_close:
                         close_callback(bar, source.sequence - 1)

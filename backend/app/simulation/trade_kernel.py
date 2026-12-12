@@ -646,6 +646,7 @@ class TradeSimulationKernel:
         intents: list[dict],
         *,
         current_sequence: int,
+        accepted_time_ms: int | None = None,
     ) -> None:
         normalized = [execution_intent(intent) for intent in intents]
         limits = [
@@ -668,9 +669,14 @@ class TradeSimulationKernel:
                 limit["oco_group"] = group
                 stop["oco_group"] = group
         for intent in normalized:
-            self._enqueue(intent, current_sequence=current_sequence)
+            self._enqueue(
+                intent, current_sequence=current_sequence, accepted_time_ms=accepted_time_ms
+            )
 
-    def _enqueue(self, intent: Mapping[str, object], *, current_sequence: int) -> None:
+    def _enqueue(
+        self, intent: Mapping[str, object], *, current_sequence: int,
+        accepted_time_ms: int | None = None,
+    ) -> None:
         reason = reject_intent(
             intent,
             contract_multiplier=getattr(self.account, "multiplier", Decimal("1")),
@@ -742,9 +748,9 @@ class TradeSimulationKernel:
         self._active_orders[order.order_id] = order
         self._indexed_order_count = len(self.orders)
         self._order_tif[order.order_id] = str(intent.get("tif") or "GTC").upper()
-        self._order_eligible_time_ms[order.order_id] = (
-            0 if self._last_event is None else self._last_event.event_time_ms
-        ) + (
+        if accepted_time_ms is None:
+            accepted_time_ms = 0 if self._last_event is None else self._last_event.event_time_ms
+        self._order_eligible_time_ms[order.order_id] = accepted_time_ms + (
             self.latency_ms
             if self.execution_model_revision == EXECUTION_REALISM_V2
             else 0
@@ -907,7 +913,6 @@ class TradeSimulationKernel:
         fill_qty = min(qty, order.qty)
         if fill_qty <= 0:
             return Decimal("0")
-        reduce_only_complete = False
         if order.reduce_only:
             reducible = (
                 max(self.account.position_qty, Decimal("0"))
@@ -925,7 +930,13 @@ class TradeSimulationKernel:
                 if isinstance(self.account, LinearPerpetualAccountV2):
                     self.account.release_order_margin(order.order_id)
                 return Decimal("0")
-            reduce_only_complete = fill_qty >= reducible
+        if isinstance(self.account, LinearPerpetualAccountV2):
+            step = self.account.step
+            if step is not None and (remainder := fill_qty % step):
+                fill_qty -= remainder
+                if fill_qty == 0:
+                    return fill_qty
+        reduce_only_complete = order.reduce_only and fill_qty == reducible
         from .v2_margin import reprice
         reprice(self, execution_price=price)
         if order.status not in {"OPEN", "PARTIAL"}:

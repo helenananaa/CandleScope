@@ -46,6 +46,7 @@ export async function checkPracticeOrderTicket() {
   const requests: { path: string; body: Record<string, unknown> }[] = [];
   const margins: { path: string; body: Record<string, unknown> }[] = [];
   let accountMargin: string | null = null;
+  let orderReply: "placed" | "lost" | "refused" = "placed";
   const rulesFor = (market: Market) => {
     const model = RULES[market];
     const contract = model !== "cash";
@@ -75,6 +76,8 @@ export async function checkPracticeOrderTicket() {
     assert(init?.method === "POST" && /\/trading\/accounts\/[^/]+\/orders$/.test(path), `unexpected request: ${init?.method ?? "GET"} ${path}`);
     const body = JSON.parse(String(init.body)) as Record<string, unknown>;
     requests.push({ path, body });
+    if (orderReply === "lost") throw new TypeError("Failed to fetch");
+    if (orderReply === "refused") return Response.json({ detail: "Insufficient balance" }, { status: 400 });
     const order: Partial<PracticeOrder> = { id: `ord_${requests.length}`, status: "filled", fillPrice: "100" };
     return Response.json({ order, priceSource: "client" });
   };
@@ -153,6 +156,33 @@ export async function checkPracticeOrderTicket() {
         `${mode} ${market} sent hedge intent: ${JSON.stringify(body)}`);
       checks[`${mode}-${market}`] = { side: body.side, reduceOnly: body.reduceOnly };
     }
+
+    // An order whose reply was lost goes out again under the same id, so the backend places it
+    // once. A placed order, an answered refusal or a changed order starts a new id.
+    render("ONE_WAY", "futures");
+    type(field(0), "1");
+    const sendAs = async (reply: typeof orderReply) => {
+      await until(() => !submitButton().disabled, "the ticket stayed busy");
+      orderReply = reply;
+      const body = await submit();
+      await until(() => !submitButton().disabled, "the ticket stayed busy");
+      orderReply = "placed";
+      assert(typeof body.clientOrderId === "string" && /^ord_[0-9a-f]{20}$/.test(body.clientOrderId),
+        `clientOrderId ${JSON.stringify(body.clientOrderId)}`);
+      return body.clientOrderId;
+    };
+    const lostId = await sendAs("lost");
+    const retriedId = await sendAs("placed");
+    const nextId = await sendAs("placed");
+    const refusedId = await sendAs("refused");
+    const afterRefusalId = await sendAs("placed");
+    const lostAgainId = await sendAs("lost");
+    type(field(0), "2");
+    const changedId = await sendAs("placed");
+    assert(retriedId === lostId, "a retry after a lost reply sent a new clientOrderId");
+    assert(new Set([lostId, nextId, refusedId, afterRefusalId, lostAgainId, changedId]).size === 6,
+      `order ids were reused: ${[lostId, nextId, refusedId, afterRefusalId, lostAgainId, changedId].join()}`);
+    checks.retry = { lostId, retriedId };
 
     // A linear swap on another venue declares the same contract rules as futures, so a HEDGE
     // account trades it by leg once the rules arrive; an inverse swap warns that it opens nothing.

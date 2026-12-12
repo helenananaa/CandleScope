@@ -7,6 +7,7 @@ import pytest
 
 from app.market_dataset.snapshot import MarketDatasetError, MarketEvent
 from app.simulation.dual_clock_kernel import DualClockSimulationKernel
+from app.simulation.execution_realism import EXECUTION_REALISM_V2
 
 MODES = ('BOOK_ASSISTED','BOOK_DEPTH','BOOK_SAMPLED')
 
@@ -62,6 +63,23 @@ def test_quote_updates_only_change_the_next_print_execution_and_restore_capacity
         ('REALTIME_TICK',1),('REALTIME_TICK',3),('BAR_CLOSE',59999),('REALTIME_TICK',60001)]
     with pytest.raises(MarketDatasetError,match='CHECKPOINT_CORRUPT'):
         DualClockSimulationKernel('1m').restore(snapshot)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_book_boundary_orders_wait_for_latency_from_bar_close(mode):
+    events = (
+        quote(mode, 1, 0, 1), print_event(2, 1_000, 101),
+        quote(mode, 3, 59_500, 2, ask="12"), print_event(4, 60_000, 102),
+        quote(mode, 5, 60_500, 3, ask="13"), print_event(6, 61_000, 103),
+    )
+    kernel = DualClockSimulationKernel(
+        "1m", execution_fidelity=mode, execution_model_revision=EXECUTION_REALISM_V2,
+        participation_rate=Decimal("1"), latency_ms=1000,
+    )
+    result = kernel.run(events, lambda *_: [{"side": "BUY", "type": "MARKET", "qty": "1"}])
+    assert [(fill["event_time_ms"], Decimal(fill["price"])) for fill in result.fills] == [
+        (61_000, Decimal("13"))
+    ]
 
 
 def test_sampled_quote_at_the_same_millisecond_cannot_supply_a_fill_or_pine_tick():

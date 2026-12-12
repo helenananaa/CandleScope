@@ -218,6 +218,20 @@ def test_the_minute_grid_is_unchanged_without_a_session_calendar():
     assert contiguous_bars(bars, start // 1000, complete=True) == (bars, False)
 
 
+def test_a_closed_market_sweep_keeps_the_last_close_current(practice):
+    service, runtime, market, clock, account_id = practice
+    market.session(TUE_OPEN, TUE_CLOSE, "350")
+    clock.now = TUE_CLOSE - 30_000
+    service.place_order(account_id, {**APPLE, "side": "buy", "type": "market", "qty": "1"})
+
+    assert step(runtime, clock, TUE_CLOSE + 6 * 60 * MINUTE) == "live"
+    summary = service.account_summary(account_id)
+    [position] = summary["positions"]
+    assert (summary["valuationStatus"], position["markSource"], position["markPrice"]) == (
+        "current", "practice", "350",
+    )
+
+
 def test_window_counts_trading_minutes(xnys):
     end = window_end_ms(xnys, TUE_CLOSE - MINUTE, MON_OPEN + 2 * DAY)
     # 999 trading minutes after Tuesday's last candle: Wednesday's 390, Friday's 210, Monday's 390

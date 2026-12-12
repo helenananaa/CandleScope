@@ -193,6 +193,11 @@ STAGES = {
         "test_plugin_installer_v2.py", "test_unified_damaged_packages.py",
         "test_bundled_script_seed.py",
     ),
+    # Backtest fill kernels: millisecond latency, quantity steps and participation on bars,
+    # prints and books.
+    "backtest": (
+        "test_backtest_execution_realism_m6.py", "test_dual_clock_book.py",
+    ),
 }
 
 
