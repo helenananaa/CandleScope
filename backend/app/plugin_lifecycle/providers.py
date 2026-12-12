@@ -20,6 +20,8 @@ import logging
 from dataclasses import dataclass, replace
 from typing import Any
 
+from candlescope_plugin_sdk.platform_v2 import PlatformContractError, RequestContext
+
 from app.plugin_core_v2.contracts import validate_network_scope
 from app.plugin_core_v2.errors import CorePluginError
 from app.plugin_provider_v2.contract import (
@@ -84,6 +86,16 @@ def provider_contributions(manifest) -> tuple[ProviderContribution, ...]:
     values = []
     try:
         for item in manifest.contributions:
+            try:
+                # Every call names its contribution in a v2 request context,
+                # whose identifier grammar is stricter than the manifest's.
+                RequestContext(
+                    contribution_id=item.id, user_action=False, generation=1, trace_id="review"
+                )
+            except PlatformContractError as exc:
+                raise LifecycleError(
+                    f"contribution {item.id} cannot be invoked: {exc.message}"
+                ) from exc
             configuration = validate_provider_configuration(
                 item.kind,
                 item.configuration,

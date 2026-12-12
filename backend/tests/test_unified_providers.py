@@ -698,6 +698,8 @@ def test_review_refuses_an_entry_whose_providers_admit_too_many_calls(tmp_path, 
     # version and then fail to register: review refuses it first.
     (lambda m: m["contributions"][0]["configuration"]["marketTypes"][0].update(
         calendarId="keyed.no-such-calendar"), "unregistered trading calendars"),
+    # Calls name their contribution in a v2 request context, a stricter grammar.
+    (lambda m: m["contributions"][0].update(id="symbol_list"), "cannot be invoked"),
 ])
 def test_review_reports_a_provider_manifest_it_cannot_run(tmp_path, change, error):
     source = tmp_path / "keyed-changed"
@@ -839,3 +841,37 @@ async def test_proxy_pool_mode_reads_provider_history(tmp_path):
         finally:
             await transport.stop()
         assert len(messages) == 3
+
+
+def test_the_sdk_keeps_every_call_the_host_admits():
+    from candlescope_plugin_sdk.unified.platform import UNIFIED_MAX_IN_FLIGHT
+
+    assert UNIFIED_MAX_IN_FLIGHT >= providers_module.MAX_ENTRY_CALLS
+
+
+@pytest.mark.anyio
+async def test_review_refuses_an_upgrade_that_takes_another_providers_exchange(tmp_path):
+    registry = get_exchange_registry()
+    async with owner(tmp_path) as runtime:
+        approve(runtime.store, provider_package(tmp_path, "mock-fx-provider"))
+        await runtime.reconcile()
+        assert registry.has("mock-fx")
+        # Its own exchange ids stay its own across an upgrade review.
+        again = tmp_path / "again"
+        again.mkdir()
+        staged = runtime.store.stage(provider_package(again, "mock-fx-provider"))
+        runtime.validate(staged.manifest)
+        # Another package naming them, or a builtin's, is refused before it commits.
+        for exchange in ("mock-fx", "twelvedata"):
+            source = tmp_path / f"taken-{exchange}"
+            shutil.copytree(EXAMPLES / "keyed-fx-provider", source,
+                            ignore=shutil.ignore_patterns("README*"))
+            manifest = json.loads((source / "manifest.json").read_text())
+            for item in manifest["contributions"]:
+                item["configuration"]["exchange"] = exchange
+            (source / "manifest.json").write_text(json.dumps(manifest))
+            output = tmp_path / f"taken-{exchange}.cspkg"
+            build_package(source, output)
+            taken = runtime.store.stage(output)
+            with pytest.raises(LifecycleError, match="already registered: " + exchange):
+                runtime.validate(taken.manifest)

@@ -21,7 +21,6 @@ import sys
 from typing import TextIO
 
 from ..platform_v2.constants import (
-    DEFAULT_MAX_IN_FLIGHT,
     HOST_API_V1,
     METHOD_ACTIVATE,
     RPC_CAPABILITY_INVALID,
@@ -124,13 +123,19 @@ class UnifiedPlatformDispatcher(PlatformDispatcher):
         )
 
 
+# The host admits up to 512 contribution calls at once per sidecar entry (its
+# providers' gates; review refuses more), and a synchronous sidecar queues the
+# ones that arrive while a call waits on the host. Keep every one it admits.
+UNIFIED_MAX_IN_FLIGHT = 512
+
+
 def serve_unified_platform_plugin(
     plugin: BasePlatformPlugin,
     *,
     input_stream: TextIO | None = None,
     output_stream: TextIO | None = None,
     limits: JsonLimits = DEFAULT_JSON_LIMITS,
-    max_in_flight: int = DEFAULT_MAX_IN_FLIGHT,
+    max_in_flight: int = UNIFIED_MAX_IN_FLIGHT,
 ) -> int:
     server = PlatformJsonLineServer(plugin, limits=limits, max_in_flight=max_in_flight)
     server.dispatcher = UnifiedPlatformDispatcher(plugin, max_in_flight=max_in_flight)

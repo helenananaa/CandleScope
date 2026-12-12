@@ -130,6 +130,32 @@ class UnifiedRuntime:
             )
         return self._capabilities
 
+    def _check_exchange_owners(self, plugin_id, contributions):
+        """The exchange ids a package declares must be free or its own already:
+        registration refuses others only after an upgrade stopped the working
+        version."""
+        if not contributions:
+            return
+        from app.exchanges.registry import bootstrap_default_adapters
+
+        registry = bootstrap_default_adapters()
+        owned = set()
+        if self._providers is not None:
+            runtime = self._providers.providers
+            for provider in (
+                *runtime._plugins.get(plugin_id, ()), *runtime._tearing.get(plugin_id, ())
+            ):
+                owned.add(provider.id)
+        taken = sorted(
+            exchange
+            for exchange in {item.configuration["exchange"] for item in contributions}
+            if exchange not in owned and registry.has(exchange)
+        )
+        if taken:
+            raise LifecycleError(
+                "provider exchange IDs are already registered: " + ", ".join(taken)
+            )
+
     def _contribution_entry(self, manifest, identity, entry_id, instance):
         """(capabilities, call capacity) of a version 2 entry with contributions."""
         if manifest.host_api_version < 2:
@@ -259,7 +285,7 @@ class UnifiedRuntime:
                 )
             from .providers import provider_contributions
 
-            provider_contributions(manifest)
+            self._check_exchange_owners(manifest.id, provider_contributions(manifest))
         # Host-mediated capabilities need no isolation exemption; others do.
         if (
             manifest.trust == "restricted"
