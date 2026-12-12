@@ -1437,7 +1437,6 @@ function compactBackendSnapshot(snapshot) {
         started: runtimeRouting.started === true,
         source: runtimeRouting.source || null,
         counts: runtimeRouting.counts || {},
-        pendingShadow: Number(runtimeRouting.pendingShadow || 0),
       },
     },
     exchange: compactExchangeSnapshot(snapshot?.exchange || {}),

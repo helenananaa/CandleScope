@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -23,7 +21,6 @@ from candlescope_plugin_sdk import (
 from app.indicator.runtime_routes import (
     IndicatorRuntimeRoute,
     IndicatorRuntimeRoutes,
-    IndicatorRuntimeRoutesError,
 )
 from app.indicator.runtime_service import (
     IndicatorRuntimeRequest,
@@ -74,11 +71,9 @@ def _result(value: float = 2.0) -> ExecuteBatchResult:
 class _Host:
     runtime_descriptor: RuntimeDescriptor = field(default_factory=_descriptor)
     result: ExecuteBatchResult = field(default_factory=_result)
-    gate: asyncio.Event | None = None
     error: Exception | None = None
     descriptor_error: Exception | None = None
     requests: list[tuple[str, ExecuteBatchRequest]] = field(default_factory=list)
-    cancelled: int = 0
 
     async def descriptor(self, runtime_id: str) -> RuntimeDescriptor:
         assert runtime_id == "fixture.runtime"
@@ -92,24 +87,18 @@ class _Host:
         request: ExecuteBatchRequest,
     ) -> ExecuteBatchResult:
         self.requests.append((runtime_id, request))
-        if self.gate is not None:
-            try:
-                await self.gate.wait()
-            except asyncio.CancelledError:
-                self.cancelled += 1
-                raise
         if self.error is not None:
             raise self.error
         return self.result
 
 
-def _routes(mode: str) -> IndicatorRuntimeRoutes:
+def _routes() -> IndicatorRuntimeRoutes:
     return IndicatorRuntimeRoutes(
         (
             IndicatorRuntimeRoute(
                 language="fixture",
-                mode=mode,
-                runtime_id=("fixture.runtime" if mode != "legacy" else None),
+                mode="sidecar",
+                runtime_id="fixture.runtime",
             ),
         )
     )
@@ -142,50 +131,23 @@ def _request(*, transport: str = "http.compute") -> IndicatorRuntimeRequest:
 
 def test_diagnostics_do_not_expose_the_route_file_path(tmp_path: Path) -> None:
     routes = IndicatorRuntimeRoutes(
-        (IndicatorRuntimeRoute(language="fixture", mode="legacy"),),
+        (IndicatorRuntimeRoute(language="fixture", mode="sidecar", runtime_id="fixture.runtime"),),
         source=tmp_path / "private" / "routes.json",
     )
 
-    snapshot = _test_service(routes).snapshot()
+    snapshot = IndicatorRuntimeService(routes).snapshot()
 
     assert snapshot["source"] == "configured-file"
     assert str(tmp_path) not in str(snapshot)
 
 
 @pytest.mark.anyio
-async def test_legacy_route_never_touches_plugin_host() -> None:
+async def test_sidecar_route_sends_the_typed_request() -> None:
     host = _Host()
-    service = _test_service(_routes("legacy"), host=host)
-    payload = {"ok": True, "lines": [{"id": "legacy"}]}
-
-    async def legacy() -> dict[str, Any]:
-        return payload
+    service = IndicatorRuntimeService(_routes(), host=host)
 
     actual = await service.execute(
         _request(),
-        legacy=legacy,
-        adapt_sidecar=lambda result: {"ok": result.ok},
-    )
-
-    assert actual is payload
-    assert host.requests == []
-    assert service.snapshot()["counts"]["legacy"] == 1
-
-
-@pytest.mark.anyio
-async def test_sidecar_route_uses_typed_request_and_never_calls_legacy() -> None:
-    host = _Host()
-    service = _test_service(_routes("sidecar"), host=host)
-    legacy_called = False
-
-    async def legacy() -> dict[str, Any]:
-        nonlocal legacy_called
-        legacy_called = True
-        return {"ok": True, "backend": "legacy"}
-
-    actual = await service.execute(
-        _request(),
-        legacy=legacy,
         adapt_sidecar=lambda result: {
             "ok": result.ok,
             "backend": "sidecar",
@@ -193,7 +155,6 @@ async def test_sidecar_route_uses_typed_request_and_never_calls_legacy() -> None
     )
 
     assert actual == {"ok": True, "backend": "sidecar"}
-    assert legacy_called is False
     runtime_id, request = host.requests[0]
     assert runtime_id == "fixture.runtime"
     assert request.context.to_wire() == {
@@ -205,175 +166,7 @@ async def test_sidecar_route_uses_typed_request_and_never_calls_legacy() -> None
     assert request.bars == (Bar(1, 1, 2, 0.5, 1.5, 10, is_closed=False),)
     assert request.params == {"length": 2}
     assert request.options == {"securityMode": "safe"}
-
-
-@pytest.mark.anyio
-async def test_shadow_returns_legacy_without_waiting_and_records_match() -> None:
-    gate = asyncio.Event()
-    host = _Host(gate=gate)
-    service = _test_service(_routes("shadow"), host=host)
-    legacy_payload = {"ok": True, "lines": [{"value": 2.0}]}
-
-    async def legacy() -> dict[str, Any]:
-        return legacy_payload
-
-    actual = await asyncio.wait_for(
-        service.execute(
-            _request(transport="websocket.snapshot"),
-            legacy=legacy,
-            adapt_sidecar=lambda result: {
-                "ok": result.ok,
-                "lines": [{"value": result.output.series[0].points[0].value}],
-            },
-        ),
-        timeout=0.2,
-    )
-
-    assert actual is legacy_payload
-    assert service.snapshot()["recent"] == []
-    legacy_payload["dataRevision"] = {"serverEpoch": "after-service-return"}
-    gate.set()
-    await service.drain_shadow()
-    snapshot = service.snapshot()
-    assert snapshot["counts"]["shadow"] == 1
-    assert snapshot["counts"]["shadowMatched"] == 1
-    assert snapshot["recent"][-1]["status"] == "matched"
-    assert "source" not in snapshot["recent"][-1]
-    assert "bars" not in snapshot["recent"][-1]
-
-
-@pytest.mark.anyio
-async def test_shadow_capacity_is_bounded_and_skips_extra_sidecar_work() -> None:
-    gate = asyncio.Event()
-    host = _Host(gate=gate)
-    service = _test_service(
-        _routes("shadow"),
-        host=host,
-        max_pending_shadow_tasks=1,
-    )
-    legacy_payload = {"ok": True, "backend": "legacy"}
-
-    async def legacy() -> dict[str, Any]:
-        return legacy_payload
-
-    first = await service.execute(
-        _request(transport="websocket.snapshot"),
-        legacy=legacy,
-        adapt_sidecar=lambda result: {"ok": result.ok, "backend": "sidecar"},
-    )
-    second = await service.execute(
-        _request(transport="websocket.snapshot"),
-        legacy=legacy,
-        adapt_sidecar=lambda result: {"ok": result.ok, "backend": "sidecar"},
-    )
-
-    assert first is legacy_payload
-    assert second is legacy_payload
-    assert len(host.requests) == 1
-    snapshot = service.snapshot()
-    assert snapshot["pendingShadow"] == 1
-    assert snapshot["maxPendingShadow"] == 1
-    assert snapshot["counts"]["shadow"] == 2
-    assert snapshot["counts"]["shadowSkipped"] == 1
-    assert snapshot["recent"][-1]["status"] == "skipped_capacity"
-
-    gate.set()
-    await service.drain_shadow()
-    assert service.snapshot()["pendingShadow"] == 0
-
-
-@pytest.mark.anyio
-async def test_stop_cancels_pending_shadow_and_releases_capacity() -> None:
-    gate = asyncio.Event()
-    host = _Host(gate=gate)
-    service = _test_service(
-        _routes("shadow"),
-        host=host,
-        max_pending_shadow_tasks=1,
-    )
-
-    async def legacy() -> dict[str, Any]:
-        return {"ok": True, "backend": "legacy"}
-
-    await service.execute(
-        _request(),
-        legacy=legacy,
-        adapt_sidecar=lambda result: {"ok": result.ok},
-    )
-    assert service.snapshot()["pendingShadow"] == 1
-
-    await service.stop()
-
-    assert service.snapshot()["pendingShadow"] == 0
-    assert host.cancelled == 1
-
-
-@pytest.mark.anyio
-async def test_shadow_legacy_failure_cancels_sidecar_and_releases_capacity() -> None:
-    gate = asyncio.Event()
-    host = _Host(gate=gate)
-    service = _test_service(
-        _routes("shadow"),
-        host=host,
-        max_pending_shadow_tasks=1,
-    )
-
-    async def legacy() -> dict[str, Any]:
-        raise RuntimeError("legacy failed")
-
-    with pytest.raises(RuntimeError, match="legacy failed"):
-        await service.execute(
-            _request(),
-            legacy=legacy,
-            adapt_sidecar=lambda result: {"ok": result.ok},
-        )
-
-    assert service.snapshot()["pendingShadow"] == 0
-    assert host.cancelled == 1
-
-
-@pytest.mark.anyio
-async def test_shadow_mismatch_and_host_error_never_change_legacy_payload() -> None:
-    mismatch = _test_service(_routes("shadow"), host=_Host())
-    legacy_payload = {"ok": True, "value": "legacy"}
-
-    async def legacy() -> dict[str, Any]:
-        return legacy_payload
-
-    assert (
-        await mismatch.execute(
-            _request(),
-            legacy=legacy,
-            adapt_sidecar=lambda result: {"ok": True, "value": "sidecar"},
-        )
-        is legacy_payload
-    )
-    await mismatch.drain_shadow()
-    mismatch_snapshot = mismatch.snapshot()
-    assert mismatch_snapshot["counts"]["shadowMismatched"] == 1
-    assert mismatch_snapshot["recent"][-1]["differingFields"] == ["value"]
-
-    failing_host = _Host(
-        error=PlatformHostTransportError(
-            code="PLUGIN_PROCESS_EXITED",
-            message="private stderr and path",
-            plugin_id="fixture.runtime",
-        )
-    )
-    failing = _test_service(_routes("shadow"), host=failing_host)
-    assert (
-        await failing.execute(
-            _request(),
-            legacy=legacy,
-            adapt_sidecar=lambda result: {"ok": result.ok},
-        )
-        is legacy_payload
-    )
-    await failing.drain_shadow()
-    failure_snapshot = failing.snapshot()
-    assert failure_snapshot["counts"]["sidecarErrors"] == 1
-    assert failure_snapshot["recent"][-1]["causeCode"] == "PLUGIN_PROCESS_EXITED"
-    assert "private stderr" not in str(failure_snapshot)
+    assert service.snapshot()["counts"] == {"sidecar": 1, "sidecarErrors": 0}
 
 
 @pytest.mark.anyio
@@ -385,22 +178,23 @@ async def test_sidecar_failure_is_public_and_does_not_fallback() -> None:
             plugin_id="fixture.runtime",
         )
     )
-    service = _test_service(_routes("sidecar"), host=host)
-
-    async def legacy() -> dict[str, Any]:
-        raise AssertionError("sidecar must not invoke legacy")
+    service = IndicatorRuntimeService(_routes(), host=host)
 
     payload = await service.execute(
         _request(),
-        legacy=legacy,
         adapt_sidecar=lambda result: {"ok": result.ok},
     )
 
     assert payload["ok"] is False
     assert payload["code"] == "INDICATOR_RUNTIME_UNAVAILABLE"
     assert "secret process detail" not in str(payload)
-    assert "_runtimeCause" not in payload
-    assert service.snapshot()["counts"]["sidecarErrors"] == 1
+    snapshot = service.snapshot()
+    assert snapshot["counts"]["sidecarErrors"] == 1
+    # Diagnostics keep the host's stable code, never its message, the source or bars.
+    assert snapshot["recent"][-1]["causeCode"] == "PLUGIN_REQUEST_TIMEOUT"
+    assert "secret process detail" not in str(snapshot)
+    assert "source" not in snapshot["recent"][-1]
+    assert "bars" not in snapshot["recent"][-1]
 
 
 @pytest.mark.anyio
@@ -419,7 +213,7 @@ async def test_route_descriptor_mismatch_is_unavailable_before_execution(
     cause_code: str,
 ) -> None:
     host = _Host(runtime_descriptor=descriptor)
-    service = _test_service(_routes("sidecar"), host=host)
+    service = IndicatorRuntimeService(_routes(), host=host)
     await service.start()
     snapshot = service.snapshot()
     assert snapshot["started"] is True
@@ -434,12 +228,8 @@ async def test_route_descriptor_mismatch_is_unavailable_before_execution(
     assert catalog["languages"][0]["available"] is False
     assert catalog["runtimes"] == []
 
-    async def legacy() -> dict[str, Any]:
-        raise AssertionError("sidecar must not invoke legacy")
-
     payload = await service.execute(
         _request(),
-        legacy=legacy,
         adapt_sidecar=lambda result: {"ok": result.ok, "backend": "sidecar"},
     )
     assert payload["ok"] is False
@@ -489,7 +279,7 @@ async def test_public_catalog_is_descriptor_and_route_driven() -> None:
             ),
         )
     )
-    service = _test_service(routes, host=_Host(runtime_descriptor=descriptor))
+    service = IndicatorRuntimeService(routes, host=_Host(runtime_descriptor=descriptor))
 
     catalog = await service.public_catalog()
 
@@ -535,8 +325,8 @@ async def test_public_catalog_is_descriptor_and_route_driven() -> None:
 async def test_unregistered_sidecar_does_not_block_startup() -> None:
     # What ScriptRuntimeHost raises when the package is not installed or enabled.
     missing = LifecycleError("Enable or restore the unified fixture package")
-    service = _test_service(
-        _routes("sidecar"),
+    service = IndicatorRuntimeService(
+        _routes(),
         host=_Host(descriptor_error=missing, error=missing),
     )
 
@@ -557,12 +347,8 @@ async def test_unregistered_sidecar_does_not_block_startup() -> None:
     ]
     assert catalog["runtimes"] == []
 
-    async def legacy() -> dict[str, Any]:
-        raise AssertionError("unregistered sidecar must not invoke legacy")
-
     payload = await service.execute(
         _request(),
-        legacy=legacy,
         adapt_sidecar=lambda result: {"ok": result.ok},
     )
     assert payload["ok"] is False
@@ -571,8 +357,8 @@ async def test_unregistered_sidecar_does_not_block_startup() -> None:
 
 @pytest.mark.anyio
 async def test_public_catalog_sanitizes_plugin_host_start_failure() -> None:
-    service = _test_service(
-        _routes("sidecar"),
+    service = IndicatorRuntimeService(
+        _routes(),
         host=_Host(
             descriptor_error=PlatformHostTransportError(
                 code="PLUGIN_PROCESS_EXITED",
@@ -601,59 +387,30 @@ async def test_public_catalog_sanitizes_plugin_host_start_failure() -> None:
     assert "executable path" not in str(catalog)
 
 
-@pytest.mark.anyio
-async def test_language_without_legacy_adapter_must_use_sidecar() -> None:
-    routes = IndicatorRuntimeRoutes(
-        (
-            IndicatorRuntimeRoute(language="fixture", mode="legacy"),
-            IndicatorRuntimeRoute(
-                language="pine",
-                mode="shadow",
-                runtime_id="fixture.runtime",
-            ),
-        )
-    )
-    service = _test_service(
-        routes,
-        host=_Host(runtime_descriptor=_descriptor(languages=("pine",))),
-    )
-
-    with pytest.raises(IndicatorRuntimeRoutesError, match="no legacy adapter"):
-        await service.start()
-
-
-def test_product_runtime_service_exposes_no_in_process_language_adapter(
+def test_product_runtime_service_routes_every_language_to_a_sidecar(
     tmp_path: Path,
 ) -> None:
     service = build_indicator_runtime_service_from_environment(
         host=_Host(),
-        environ={"LOCALAPPDATA": str(tmp_path)},
+        environ={"CANDLE_DATA_DIR": str(tmp_path)},
     )
 
-    assert service.legacy_languages == frozenset()
-    assert service.route_for("pine").mode == "sidecar"
+    assert {route.mode for route in service.routes.routes} == {"sidecar"}
+    assert service.route_for("pine").runtime_id == "candlescope.pine-compat"
+    assert set(service.snapshot()["counts"]) == {"sidecar", "sidecarErrors"}
 
 
 @pytest.mark.anyio
 async def test_missing_plugin_host_starts_degraded_and_keeps_sidecar_fail_closed() -> None:
-    service = _test_service(_routes("sidecar"), host=None)
+    service = IndicatorRuntimeService(_routes(), host=None)
     await service.start()
     catalog = await service.public_catalog()
     assert catalog["languages"][0]["available"] is False
     assert service.snapshot()["unavailable"][0]["causeCode"] == "PLUGIN_HOST_UNAVAILABLE"
 
-    async def legacy() -> dict[str, Any]:
-        raise AssertionError("sidecar must not invoke legacy")
-
     payload = await service.execute(
         _request(),
-        legacy=legacy,
         adapt_sidecar=lambda result: {"ok": True},
     )
     assert payload["ok"] is False
     assert payload["code"] == "INDICATOR_RUNTIME_UNAVAILABLE"
-
-
-def _test_service(*args, **kwargs):
-    kwargs.setdefault("legacy_languages", frozenset({"fixture"}))
-    return IndicatorRuntimeService(*args, **kwargs)

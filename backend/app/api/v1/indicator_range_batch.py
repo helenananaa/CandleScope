@@ -26,10 +26,7 @@ from app.core import config
 from app.core.executors import run_indicator
 from app.data_engine.interval_policy import parse_interval_ms
 from app.indicator.range_result_service import IndicatorRangeResultService
-from app.indicator.runtime_service import (
-    IndicatorRuntimeService,
-    removed_in_process_runtime,
-)
+from app.indicator.runtime_service import IndicatorRuntimeService
 from app.indicator.serialization import rebind_indicator_payload_identity
 
 
@@ -193,7 +190,6 @@ async def compute_indicator_range_batch_async(
                         bars,
                         transport="http.range_batch",
                     ),
-                    legacy=removed_in_process_runtime,
                     adapt_sidecar=lambda result: _compute_plugin_range_patch_from_bars(
                         job.client_id,
                         job.meta,

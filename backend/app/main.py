@@ -414,14 +414,49 @@ async def _init_replay_runtime() -> None:
 
 
 def _plugin_plane_issue_from_exception(exc: BaseException) -> tuple[str, str]:
-    from app.indicator.runtime_routes import IndicatorRuntimeRoutesError
+    from app.indicator.runtime_routes import (
+        IndicatorRuntimeRoutesError,
+        IndicatorRuntimeRoutesRetiredModeError,
+    )
 
+    if isinstance(exc, IndicatorRuntimeRoutesRetiredModeError):
+        return "INDICATOR_RUNTIME_ROUTES_RETIRED_MODE", _retired_route_hint(exc.source)
     if isinstance(exc, IndicatorRuntimeRoutesError):
         return (
             "INDICATOR_RUNTIME_ROUTES_INVALID",
             "indicator runtime routes are invalid",
         )
     return type(exc).__name__, "plugin plane failed during startup"
+
+
+def _retired_route_hint(source: str | None) -> str:
+    """Say which routes file to fix. Health is public to the local client: no paths."""
+    from app.indicator.runtime_routes import (
+        BUNDLED_INDICATOR_RUNTIME_ROUTES_ENV,
+        INDICATOR_RUNTIME_ROUTES_ENV,
+        ROUTE_SOURCE_OVERRIDE,
+        ROUTE_SOURCE_PACKAGED,
+    )
+
+    fix = (
+        'give each one "mode": "sidecar" and a "runtimeId" (candlescope.pine-compat '
+        "for pine, candlescope.python-indicator for python)"
+    )
+    if source == ROUTE_SOURCE_OVERRIDE:
+        return (
+            f"the routes file named by {INDICATOR_RUNTIME_ROUTES_ENV} uses a retired "
+            f"legacy or shadow route: {fix}, or remove {INDICATOR_RUNTIME_ROUTES_ENV} "
+            "from the environment and from .env to use the profile's routes"
+        )
+    if source == ROUTE_SOURCE_PACKAGED:
+        return (
+            f"the packaged routes file named by {BUNDLED_INDICATOR_RUNTIME_ROUTES_ENV} "
+            "uses a retired legacy or shadow route: reinstall CandleScope"
+        )
+    return (
+        "the profile's indicator-runtime-routes.json uses a retired legacy or shadow "
+        f"route: {fix}, or delete the file to use the built-in routes"
+    )
 
 
 def _mark_plugin_plane_degraded(*, code: str, message: str) -> None:
@@ -488,7 +523,6 @@ async def _start_plugin_plane() -> None:
         indicator_runtime_service = IndicatorRuntimeService(
             IndicatorRuntimeRoutes.first_party_sidecar_default(),
             host=chart_runtime_host,
-            legacy_languages=frozenset(),
         )
         await indicator_runtime_service.start()
 
