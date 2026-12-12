@@ -24,6 +24,9 @@ test("the review shows each permission with its whole scope as JSON", () => {
   // Plugin input of an unexpected shape is shown, never read as a known one.
   assert.equal(describePermission({ id: "secrets.use/1", scope: { credentials: [null] } }),
     'secrets.use/1 · {"credentials":[null]}');
+  // Invisible characters are spelled out, so a look-alike domain looks different.
+  assert.equal(describePermission({ id: "network.connect/1", scope: { domains: ["fx.example\u200B.com", "a\u00A0b", "\u202Eevil"] } }),
+    'network.connect/1 · {"domains":["fx.example\\u{200B}.com","a\\u{A0}b","\\u{202E}evil"]}');
 });
 
 test("the review shows which entry runs a contribution and how it is configured", () => {

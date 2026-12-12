@@ -642,6 +642,14 @@ def test_cli_build_stage_review_and_desired_activation_are_explicit_and_inert(tm
     run("uninstall", "--root", root, "example.workbench", "--expected-revision", "2")
     assert run("list", "--root", root)["result"]["plugins"] == {}
     assert not (root / "backend.py").exists()
+    # A version 2 package is reviewed by inspect and never kept by stage.
+    newer = capability_package(tmp_path)
+    inspected = run("inspect", newer)["result"]
+    assert inspected["capabilities"]["permissions"] == [NETWORK]
+    kept = sorted((root / "packages").iterdir())
+    refused = run("stage", "--root", root, newer, expected=2)
+    assert "cannot run hostApiVersion 2" in refused["error"]
+    assert sorted((root / "packages").iterdir()) == kept
 
 
 @pytest.mark.parametrize("target_name", ["", "packages"])

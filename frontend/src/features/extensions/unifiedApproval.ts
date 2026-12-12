@@ -16,11 +16,18 @@ export interface UnifiedReview {
   activationBlocked?: string;
 }
 
+/** JSON with every invisible format character and non-ASCII space escaped,
+ * so two values that differ only by one still look different. */
+function visibleJson(value: unknown): string {
+  return JSON.stringify(value).replace(/[\p{Cf}\p{Zl}\p{Zp}\p{Mn}\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/gu,
+    (character) => `\\u{${character.codePointAt(0)!.toString(16).toUpperCase()}}`);
+}
+
 /** A permission as the review lists it: its id and its whole scope as JSON.
  * The scope is plugin input of any shape, and the approval digest tells every
  * two scopes apart, so the review must too. */
 export function describePermission(permission: UnifiedPermission): string {
-  return typeof permission === "string" ? permission : `${permission.id} · ${JSON.stringify(permission.scope)}`;
+  return typeof permission === "string" ? permission : `${permission.id} · ${visibleJson(permission.scope)}`;
 }
 
 /** A contribution as the review lists it: what it adds, the entry that runs
@@ -30,7 +37,7 @@ export function describeContribution(
   manifest: { contributions?: { id: string; configuration: Record<string, unknown> }[] },
 ): string {
   const configuration = manifest.contributions?.find((item) => item.id === contribution.id)?.configuration;
-  return `${contribution.kind} · ${contribution.id} → ${contribution.entryId} · ${JSON.stringify(configuration ?? {})}`;
+  return `${contribution.kind} · ${contribution.id} → ${contribution.entryId} · ${visibleJson(configuration ?? {})}`;
 }
 
 /** The exact approval the store accepts for this review. */
