@@ -107,16 +107,17 @@ class _Blocking(_Transport):
 
 
 @asynccontextmanager
-async def owner(tmp_path: Path, transport=None, clock=None):
+async def owner(tmp_path: Path, transport=None, clock=None, resolver=None):
     runtime = UnifiedRuntime(
         SimpleNamespace(state=SimpleNamespace()), PackageStore(tmp_path / "unified")
     )
     if transport is not None:
         runtime._capabilities = UnifiedCapabilities(
             AuditLog(tmp_path / "audit-v2" / "events"),
-            runtime._capability_current,
-            draining=runtime._capability_draining,
-            network_resolver=lambda host, port: (PUBLIC_IP,),
+            current=runtime._capability_current,
+            alive=runtime._capability_alive,
+            snapshot=runtime.store.snapshot,
+            network_resolver=resolver or (lambda host, port: (PUBLIC_IP,)),
             network_transport=transport,
             **({} if clock is None else {"clock": clock}),
         )
@@ -192,10 +193,18 @@ def gateway_call(capabilities, context) -> HostCallRequest:
 
 
 @pytest.mark.anyio
-async def test_a_unified_keyed_provider_reads_history_with_the_users_key(tmp_path):
+async def test_a_unified_keyed_provider_reads_history_with_the_users_key(tmp_path, monkeypatch):
     bars = BARS
     transport = _Transport(bars_response(), bars_response())
     registry = get_exchange_registry()
+    readers = []
+    snapshot = PackageStore.snapshot
+
+    def recording(store):
+        readers.append(threading.current_thread() is threading.main_thread())
+        return snapshot(store)
+
+    monkeypatch.setattr(PackageStore, "snapshot", recording)
     async with owner(tmp_path, transport) as runtime:
         staged = approve(runtime.store, provider_package(tmp_path, "keyed-fx-provider"))
         await runtime.reconcile()
@@ -208,7 +217,11 @@ async def test_a_unified_keyed_provider_reads_history_with_the_users_key(tmp_pat
         assert missing.value.details["remoteCode"] == "PLUGIN_CREDENTIAL_MISSING"
         assert transport.requests == []
         keys.save(f"{KEYED}:keyed-fx", "apiKey", KEY)
+        readers.clear()
         messages = await provider.fetch_history(history_request("keyed-fx"))
+        # The store lock may be held by an installer: provider calls read the
+        # store off the event loop.
+        assert readers and not any(readers)
         assert [item.payload["payload"]["openTimeMs"] for item in messages] == [
             bar["t"] for bar in bars
         ]
@@ -219,7 +232,7 @@ async def test_a_unified_keyed_provider_reads_history_with_the_users_key(tmp_pat
         assert lease_holder.grants
         runtime.store.disable(KEYED, expected_revision=1)
         assert not runtime._capability_current(
-            KEYED, staged.sha256, lease_holder.identity.generation
+            KEYED, staged.sha256, lease_holder.identity.generation, runtime.store.snapshot()
         )
         await runtime.reconcile()
         assert not registry.has("keyed-fx")
@@ -235,7 +248,7 @@ async def test_a_unified_keyed_provider_reads_history_with_the_users_key(tmp_pat
 async def test_removal_drains_providers_while_the_old_handles_still_work(tmp_path, change):
     registry = get_exchange_registry()
     async with owner(tmp_path, _Transport(*(
-        PinnedHttpResponse(200, (), b"{}") for _ in range(2)
+        PinnedHttpResponse(200, (), b"{}") for _ in range(3)
     ))) as runtime:
         staged, run = await keyed(tmp_path, runtime)
         generation = run.identity.generation
@@ -249,8 +262,10 @@ async def test_removal_drains_providers_while_the_old_handles_still_work(tmp_pat
             # its handles still work, so a pending stream.close can use the key.
             seen.append((
                 runtime._alive(run),
-                runtime._capability_current(KEYED, staged.sha256, generation),
-                runtime._capability_draining(KEYED, staged.sha256, generation),
+                runtime._capability_current(
+                    KEYED, staged.sha256, generation, runtime.store.snapshot()
+                ),
+                runtime._capability_alive(KEYED, staged.sha256, generation),
                 bool(capabilities.grants),
             ))
             runtime.providers.providers.clear_plugin = clear  # only this removal
@@ -276,10 +291,16 @@ async def test_removal_drains_providers_while_the_old_handles_still_work(tmp_pat
             runtime.store.disable(KEYED, expected_revision=1)
         else:
             approve(runtime.store, provider_package(tmp_path, "keyed-fx-provider", "0.1.1"))
+        # Committed, not yet reconciled: a closing stream still has its key.
+        with capabilities.invocation("market-data", closing=True) as closing:
+            assert "bodyBase64" in await capabilities.handle(gateway_call(capabilities, closing))
+        with capabilities.invocation("market-data") as reading:
+            with pytest.raises(PlatformHostRequestError, match="only closing streams"):
+                await capabilities.handle(gateway_call(capabilities, reading))
         await runtime.reconcile()
         opened.__exit__(None, None, None)
         assert seen == [(True, False, True, True)]
-        assert not runtime._capability_current(KEYED, staged.sha256, generation)
+        assert not runtime._capability_alive(KEYED, staged.sha256, generation)
         assert not run.executor.capabilities.grants
         if change == "disable":
             assert not registry.has("keyed-fx")
@@ -492,3 +513,87 @@ async def test_a_busy_provider_survives_a_cancel_and_runs_its_hooks_at_stop(tmp_
         # Stopping ran the plugin's own lifecycle hooks before the process went.
         assert log.read_text().splitlines() == ["deactivate unified-stop", "shutdown"]
         assert process.returncode is not None
+
+
+@pytest.mark.anyio
+async def test_the_drain_stops_other_host_calls_before_they_reach_the_vendor(tmp_path):
+    entered, release = threading.Event(), threading.Event()
+
+    def resolver(host, port):
+        # The read waits on DNS when the package is disabled.
+        entered.set()
+        release.wait(30)
+        return (PUBLIC_IP,)
+
+    transport = _Transport(bars_response())
+    registry = get_exchange_registry()
+    async with owner(tmp_path, transport, resolver=resolver) as runtime:
+        _, run = await keyed(tmp_path, runtime)
+        _key_store(tmp_path)[0].save(f"{KEYED}:keyed-fx", "apiKey", KEY)
+        provider = registry.get_plugin("keyed-fx")
+        read = asyncio.create_task(provider.fetch_history(history_request("keyed-fx")))
+        try:
+            for _ in range(500):
+                if entered.is_set():
+                    break
+                await asyncio.sleep(0.01)
+            assert entered.is_set()
+            clear = runtime.providers.providers.clear_plugin
+
+            async def draining(plugin_id, *, reason):
+                runtime.providers.providers.clear_plugin = clear
+                # DNS answers while the providers drain: the read must not go on.
+                release.set()
+                await asyncio.sleep(0.3)
+                assert transport.requests == []
+                await clear(plugin_id, reason=reason)
+
+            runtime.providers.providers.clear_plugin = draining
+            runtime.store.disable(KEYED, expected_revision=1)
+            await runtime.reconcile()
+            assert not runtime.errors.get(KEYED), runtime.errors
+            with pytest.raises(Exception):
+                await read
+        finally:
+            release.set()
+        assert transport.requests == []
+
+
+@pytest.mark.anyio
+async def test_an_abandoned_session_drops_its_queued_close_and_reports_disconnected():
+    from app.data_engine.ingestion.config import IngestionConfig
+    from app.data_engine.ingestion.models import SessionHealth
+    from app.plugin_provider_v2.session import ProviderStreamSession
+
+    sent = []
+
+    async def invoke(payload):
+        # The close waits behind the channel's rate limit.
+        sent.append(payload["operation"])
+        await asyncio.Event().wait()
+
+    session = ProviderStreamSession(
+        config=IngestionConfig(proxy_mode="none"),
+        descriptor=history_request("keyed-fx").descriptor,
+        provider_descriptor=SimpleNamespace(market_type="forex", symbol="EURUSD"),
+        channel_configuration={"history": True},
+        invoke=invoke,
+    )
+    changes = []
+
+    async def health(state, reason):
+        changes.append((state, reason))
+
+    session.on_health_change(health)
+    session._provider_stream_id = "stream-1"
+    session._health = SessionHealth.CONNECTED
+    # The teardown that waited for the close is cancelled after its grace.
+    stopping = asyncio.create_task(session.stop())
+    await asyncio.sleep(0.05)
+    stopping.cancel()
+    await asyncio.gather(stopping, return_exceptions=True)
+    assert session.realtime_symbol == ("forex", "EURUSD")
+    await asyncio.wait_for(session.abandon("provider-removal-overdue"), 5)
+    assert sent == ["stream.close"]
+    assert session.realtime_symbol is None
+    assert changes == [(SessionHealth.DISCONNECTED, "abandoned")]

@@ -714,6 +714,15 @@ class ProviderExchangePlugin:
         for session in self._sessions:
             session.refuse_start(f"Exchange is being removed: {self.id}")
 
+    async def abandon(self, reason: str) -> None:
+        """Its removal was cut short: pending stream closes are dropped and the
+        sessions report disconnected."""
+        await asyncio.gather(
+            *(session.abandon(reason) for session in tuple(self._sessions)),
+            return_exceptions=True,
+        )
+        self._sessions.clear()
+
     async def shutdown(self, reason: str) -> None:
         await asyncio.gather(
             *(session.invalidate(reason) for session in tuple(self._sessions)),
@@ -1027,6 +1036,8 @@ class PluginProviderRuntime:
         # Teardowns still running, by plugin. A cancelled caller leaves its
         # teardown running, and a retry joins it.
         self._teardowns: dict[str, asyncio.Future[None]] = {}
+        # The providers each teardown is removing.
+        self._tearing: dict[str, tuple[ProviderExchangePlugin, ...]] = {}
         self._symbol_refresher: SymbolRefresher | None = None
         self._symbol_evictor: SymbolEvictor | None = None
 
@@ -1130,10 +1141,12 @@ class PluginProviderRuntime:
                 self._tear_down(plugin_id, providers, reason)
             )
             self._teardowns[plugin_id] = teardown
+            self._tearing[plugin_id] = providers
 
             def finished(done: asyncio.Future[None]) -> None:
                 if self._teardowns.get(plugin_id) is done:
                     del self._teardowns[plugin_id]
+                    self._tearing.pop(plugin_id, None)
 
             teardown.add_done_callback(finished)
         # Cancelling the caller does not stop the teardown: the sidecar's
@@ -1141,13 +1154,19 @@ class PluginProviderRuntime:
         await asyncio.shield(teardown)
 
     async def abandon_teardown(self, plugin_id: str) -> None:
-        """Cancel a teardown its owner stopped waiting for; its exchange ids and
-        keys are still released."""
+        """Cancel a teardown its owner stopped waiting for: its exchange ids and
+        keys are still released, its pending stream closes are dropped, and its
+        sessions report disconnected."""
         teardown = self._teardowns.get(plugin_id)
         if teardown is None:
             return
+        providers = self._tearing.get(plugin_id, ())
         teardown.cancel()
         await asyncio.wait({teardown})
+        await asyncio.gather(
+            *(provider.abandon("provider-removal-overdue") for provider in providers),
+            return_exceptions=True,
+        )
 
     async def _tear_down(
         self,

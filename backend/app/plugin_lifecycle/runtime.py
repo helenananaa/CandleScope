@@ -113,8 +113,9 @@ class UnifiedRuntime:
 
             self._capabilities = UnifiedCapabilities(
                 AuditLog(self.store.root.parent / "audit-v2" / "events"),
-                self._capability_current,
-                draining=self._capability_draining,
+                current=self._capability_current,
+                alive=self._capability_alive,
+                snapshot=self.store.snapshot,
             )
         return self._capabilities
 
@@ -141,16 +142,16 @@ class UnifiedRuntime:
             and run.identity.generation == generation
         ]
 
-    def _capability_current(self, plugin_id, package_sha256, generation):
-        """Handles minted for this activation work: it runs and is current."""
+    def _capability_current(self, plugin_id, package_sha256, generation, snapshot):
+        """The activation runs and is the package's current one in ``snapshot``."""
         return any(
-            self._current(run)
+            self._current(run, snapshot=snapshot)
             for run in self._capability_runs(plugin_id, package_sha256, generation)
         )
 
-    def _capability_draining(self, plugin_id, package_sha256, generation):
-        """It still runs while its providers drain (pending stream.close calls)."""
-        return plugin_id in self.providers.draining and any(
+    def _capability_alive(self, plugin_id, package_sha256, generation):
+        """The activation's sidecar still runs, current or not."""
+        return any(
             self._alive(run)
             for run in self._capability_runs(plugin_id, package_sha256, generation)
         )

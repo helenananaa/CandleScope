@@ -6,12 +6,13 @@ spends them in ``host.call`` requests, which the host accepts only while one of
 the entry's contributions is being invoked, and dispatches through the same
 broker policy, HTTPS gateway and credential injector that Platform v2 uses.
 
-A handle is effective only while the activation that minted it still runs:
-the same package digest and generation, the entry still current. Disabling,
-uninstalling or upgrading writes a new generation, so every handle it minted
-stops working, except in the stream.close invocations that drain its providers;
-stopping the entry revokes them. While the activation runs its handles are
-renewed, since the sidecar receives them only when it activates.
+A handle is spent only while the activation that minted it is the package's
+current one (same digest and generation, entry still running). Once a disable,
+uninstall or upgrade commits, only stream.close invocations may still spend it,
+while the old sidecar runs; the drain first cancels the host calls of every
+other invocation, and stopping the entry revokes the handles. While the
+activation runs its handles are renewed, since the sidecar receives them only
+when it activates.
 """
 
 from __future__ import annotations
@@ -67,18 +68,21 @@ class UnifiedCapabilities:
     def __init__(
         self,
         audit_log: AuditLog,
-        current: Callable[[str, str, int], bool],
         *,
-        draining: Callable[[str, str, int], bool] | None = None,
+        current: Callable[[str, str, int, dict], bool],
+        alive: Callable[[str, str, int], bool],
+        snapshot: Callable[[], dict],
         network_resolver=None,
         network_transport=None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        # current(plugin_id, package_sha256, generation): that activation runs
-        # and is the package's current one. draining(...): it still runs while
-        # its providers drain, so stream.close invocations may spend its handles.
+        # current(plugin_id, package_sha256, generation, snapshot): that
+        # activation runs and is the package's current one in this store
+        # snapshot. alive(...): its sidecar still runs. snapshot(): reads the
+        # package store (it may wait on the store lock, so never on the loop).
         self.current = current
-        self.draining = draining or (lambda plugin_id, digest, generation: False)
+        self.alive = alive
+        self.snapshot = snapshot
         self.authority = CapabilityHandleAuthority(
             audit_log,
             default_ttl_seconds=HANDLE_TTL_SECONDS,
@@ -118,10 +122,10 @@ class UnifiedCapabilities:
         publisher_identity: str,
         confirmation_version: int,
     ) -> bool:
-        """CapabilityHandleAuthority's grant check: the minting activation runs."""
-        return publisher_identity == PUBLISHER and (
-            self.current(plugin_id, bundle_sha256, confirmation_version)
-            or self.draining(plugin_id, bundle_sha256, confirmation_version)
+        """CapabilityHandleAuthority's grant check: the minting activation still
+        runs. Whether it may spend them now is EntryCapabilities.handle's check."""
+        return publisher_identity == PUBLISHER and self.alive(
+            plugin_id, bundle_sha256, confirmation_version
         )
 
     def entry(self, manifest, identity, entry_id: str, instance_id: str):
@@ -166,6 +170,8 @@ class EntryCapabilities:
         # The host call each invocation is waiting on; it ends with the invocation.
         self.in_flight: dict[RequestContext, asyncio.Task] = {}
         self.renewal: asyncio.TimerHandle | None = None
+        # Set when the package's providers start to drain.
+        self.ending = False
 
     def mint(self) -> list[dict[str, Any]]:
         """Handles for the activate request; they name only this entry's contributions."""
@@ -230,15 +236,28 @@ class EntryCapabilities:
             return
         self._schedule_renewal(RENEW_SECONDS)
 
-    def _active(self) -> bool:
+    def _active(self, snapshot) -> bool:
         return self.owner.current(
-            self.plugin_id, self.identity.package_sha256, self.identity.generation
+            self.plugin_id,
+            self.identity.package_sha256,
+            self.identity.generation,
+            snapshot,
         )
 
-    def _draining(self) -> bool:
-        return self.owner.draining(
-            self.plugin_id, self.identity.package_sha256, self.identity.generation
-        )
+    async def end(self) -> None:
+        """The package's providers drain: host calls of invocations that are not
+        stream closes stop now, before they reach the network."""
+        self.ending = True
+        current = asyncio.current_task()
+        tasks = [
+            task
+            for context, task in self.in_flight.items()
+            if not self.contexts.get(context, False) and task is not current
+        ]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.wait(tasks)
 
     @contextmanager
     def invocation(self, contribution_id: str, *, closing: bool = False):
@@ -246,7 +265,7 @@ class EntryCapabilities:
 
         ``closing`` marks a stream.close: once the activation is no longer the
         package's current one, only such an invocation may still spend the
-        handles, and only while the package's providers drain.
+        handles, while the old sidecar runs.
         """
         context = RequestContext(
             contribution_id=contribution_id,
@@ -271,7 +290,14 @@ class EntryCapabilities:
                 "CAPABILITY_HANDLE_INVALID",
                 "host calls are accepted only during a contribution invocation",
             )
-        if not self._active() and not (self.contexts[context] and self._draining()):
+        # The store lock may be held by an installer: read it off the loop.
+        snapshot = await asyncio.to_thread(self.owner.snapshot)
+        if context not in self.contexts:
+            raise PlatformHostRequestError(
+                "CAPABILITY_HANDLE_INVALID",
+                "host calls are accepted only during a contribution invocation",
+            )
+        if not self.contexts[context] and (self.ending or not self._active(snapshot)):
             raise PlatformHostRequestError(
                 "CAPABILITY_HANDLE_INVALID",
                 "the activation changed; only closing streams may use its handles",

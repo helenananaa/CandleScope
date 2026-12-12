@@ -60,8 +60,8 @@ profile，目前仅其支持的平台可准入；不支持时拒绝，绝不回�
 `capabilities.py`：版本 2 sidecar 入口的能力句柄（`network.connect`、`secrets.use`），
 只在它的贡献调用期间、只在铸造它的激活仍运行时有效，运行期间续期；HTTPS 和 key
 注入用 `plugin_gateway_v2`。`providers.py`：按 `plugin_provider_v2/contract.py` 校验 provider
-贡献，交给 `PluginProviderRuntime`；`_stop_package` 先排空 provider（`stream.close` 仍可
-用旧句柄），再停入口。详见 `docs/UNIFIED_PLUGIN_IMPLEMENTATION_zh.md` §1。
+贡献，交给 `PluginProviderRuntime`；`_stop_package` 先排空 provider（其他调用的
+`host.call` 被取消，`stream.close` 仍可用旧句柄），再停入口。详见 `docs/UNIFIED_PLUGIN_IMPLEMENTATION_zh.md` §1。
 
 ## 统一命令
 

@@ -7,9 +7,10 @@ ADR-DATA-002 D6a/D6b) and are served by the same ``PluginProviderRuntime`` that
 Platform v2 uses; only the way a call reaches the sidecar differs.
 
 Removing a package (disable, uninstall, upgrade) first drains its providers:
-new calls are refused, pending ``stream.close`` calls still run with the old
-activation's handles, within ``PROVIDER_REMOVAL_GRACE_SECONDS``. Only then are
-the entries stopped and their handles revoked.
+other calls are refused and their host calls cancelled, while ``stream.close``
+calls still run with the old activation's handles, within
+``PROVIDER_REMOVAL_GRACE_SECONDS``. Only then are the entries stopped and their
+handles revoked.
 """
 
 from __future__ import annotations
@@ -111,9 +112,6 @@ class UnifiedProviders:
             invoke=self._invoke, instance=self._instance, registry_source="unified"
         )
         self.registered: set[str] = set()
-        # Packages whose providers are being removed: their pending
-        # stream.close calls still reach the old activation.
-        self.draining: set[str] = set()
         # Removals that outlived the grace; they end once the entries stop.
         self.overdue: set[str] = set()
         self.refreshes: set[asyncio.Task] = set()
@@ -130,22 +128,26 @@ class UnifiedProviders:
         return run
 
     def _instance(self, contribution):
+        # The sidecar that holds the provider's streams, current or not.
         run = self._run(contribution)
-        return run.instance if run is not None and self.runtime._current(run) else None
+        return run.instance if run is not None and self.runtime._alive(run) else None
 
     async def _invoke(self, contribution, payload: dict[str, Any]) -> dict[str, Any]:
         run = self._run(contribution)
         closing = payload.get("operation") == "stream.close"
 
-        def allowed() -> bool:
-            # A draining package still takes stream.close, whenever it started.
-            return self.runtime._current(run) or (
-                closing
-                and contribution.plugin_id in self.draining
-                and self.runtime._alive(run)
-            )
+        async def allowed() -> bool:
+            if run is None:
+                return False
+            # A package being removed still takes stream.close while its
+            # sidecar runs, from the commit until its entries stop.
+            if closing and self.runtime._alive(run):
+                return True
+            # The store lock may be held by an installer: read it off the loop.
+            snapshot = await asyncio.to_thread(self.runtime.store.snapshot)
+            return self.runtime._current(run, snapshot=snapshot)
 
-        if run is None or not allowed():
+        if not await allowed():
             raise LifecycleError("provider activation is not running")
         result = await run.executor.invoke_contribution(
             contribution.id,
@@ -153,7 +155,7 @@ class UnifiedProviders:
             closing=closing,
             timeout=PROVIDER_CALL_TIMEOUT_SECONDS,
         )
-        if not allowed():
+        if not await allowed():
             raise LifecycleError("provider activation changed; result revoked")
         return result
 
@@ -184,9 +186,13 @@ class UnifiedProviders:
         if plugin_id not in self.registered:
             return
         self.registered.discard(plugin_id)
-        self.draining.add(plugin_id)
         # Overdue until the teardown finishes, also if this wait is cancelled.
         self.overdue.add(plugin_id)
+        # Only stream closes still need the network: stop every other host call.
+        for (owner, _), run in list(self.runtime.running.items()):
+            capabilities = getattr(run.executor, "capabilities", None)
+            if owner == plugin_id and capabilities is not None:
+                await capabilities.end()
         try:
             await asyncio.wait_for(
                 asyncio.shield(self.providers.clear_plugin(plugin_id, reason=reason)),
@@ -196,8 +202,6 @@ class UnifiedProviders:
             logger.warning("Provider removal for %s exceeded its grace", plugin_id)
         else:
             self.overdue.discard(plugin_id)
-        finally:
-            self.draining.discard(plugin_id)
 
     async def finish_removal(self, plugin_id: str) -> None:
         """After the entries stopped: end a removal that outlived the grace.

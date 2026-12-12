@@ -76,13 +76,15 @@
 - **provider。** `symbol-provider/2` 与 `market-data-provider/2` 的配置按
   `backend/app/plugin_provider_v2/contract.py` 校验（序列身份、key、额度，ADR-DATA-002
   D6a/D6b），由与 Platform v2 相同的 provider 运行时注册到交易所表。停用、卸载或升级
-  时先排空：新请求被拒，只有 `stream.close` 调用仍可用旧激活的句柄和 key（最多 15 秒），
-  然后才停入口、撤销句柄；超时未完的排空随入口停止而取消，交易所 id 先释放再给新版本。
+  时先排空：从变更写入起，其他调用被拒、已发出的 `host.call` 被取消，只有
+  `stream.close` 调用仍可用旧激活的句柄和 key，直到入口停止（排空最多 15 秒）；超时未完
+  的排空随入口停止而取消，排队的 `stream.close` 一并丢弃、会话标为断开，交易所 id 先
+  释放再给新版本。
   取消某次调用时宿主发 `cancel`，不终止 sidecar，其他图表不受影响；同步 sidecar 算完
   当前调用才读到 `cancel`，确认最多等 120 秒。调用期限由 provider 运行时决定（品种页
   30 秒）。停止时先发 `deactivate`、`shutdown`（各 2 秒），插件自己的收尾照常执行。
   调用只发给注册它的那个入口实例，升级或依赖变化重启后，迟到的 `stream.close` 不会到
-  新进程；排空开始前已发出的 `stream.close` 仍可用 key。
+  新进程。provider 调用读包库时不占事件循环（安装时包库锁可能被占住）。
   示例见 `examples/unified-plugins/{mock,keyed}-fx-provider`。
 - **降级。** 版本 2 的激活写进 registry 后，旧版本（1.1.x 及更早）把这个包标为失败，
   其他包照常运行。若进程恰好在写 registry 与删恢复日志之间退出，又直接换回旧版本，
