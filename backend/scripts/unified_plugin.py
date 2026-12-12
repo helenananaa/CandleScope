@@ -80,12 +80,13 @@ def main(argv=None) -> int:
                 result = store.snapshot()
             elif args.command == "activate":
                 manifest = Manifest.from_wire(store.review(args.digest)["manifest"])
-                if manifest.host_api_version >= 2 and manifest.contributions:
-                    # The desktop API checks providers before it commits, so an
-                    # upgrade cannot replace a working one it would not run.
-                    from app.plugin_lifecycle.providers import provider_contributions
-
-                    provider_contributions(manifest)
+                if manifest.contributions:
+                    # Only the app can check providers against the ones it runs
+                    # (exchange ids, calendars) before it commits; a CLI commit
+                    # could replace a working provider with one it refuses.
+                    raise LifecycleError(
+                        "packages with provider contributions are activated from the app"
+                    )
                 result = store.activate(
                     args.digest,
                     expected_revision=args.expected_revision,

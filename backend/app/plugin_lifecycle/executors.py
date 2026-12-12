@@ -30,6 +30,10 @@ PROTOCOL = "candlescope.unified-entry/1"
 # acknowledgement, and each lifecycle request (deactivate, shutdown) at stop.
 CONTRIBUTION_CANCEL_TIMEOUT_SECONDS = 120.0
 LIFECYCLE_TIMEOUT_SECONDS = 2.0
+# At app shutdown the contribution entries' deactivate and shutdown hooks, and
+# the provider drains before them, fit in this budget from the start of the
+# stop: the desktop app kills the backend 15 s after quit.
+QUIT_BUDGET_SECONDS = 10.0
 # Cancels a busy sidecar may owe on top of the calls its providers admit, so
 # that charts switching during a slow call do not crowd out live calls.
 PENDING_CANCELS = 512
@@ -225,6 +229,8 @@ class SidecarEntry:
         self.context, self.instance_id = context, instance_id
         # EntryCapabilities of a version 2 entry with contributions, else None.
         self.capabilities = capabilities
+        # Loop time by which its lifecycle hooks must end (app shutdown).
+        self.hook_deadline: float | None = None
         entry, root = context.entry, context.root
         path = root / entry.path
         if entry.runtime == "native-executable":
@@ -404,19 +410,28 @@ class SidecarEntry:
             or transport.fatal_error is not None
         ):
             return
+        loop = asyncio.get_running_loop()
+
+        def budget():
+            if self.hook_deadline is None:
+                return LIFECYCLE_TIMEOUT_SECONDS
+            return min(LIFECYCLE_TIMEOUT_SECONDS, self.hook_deadline - loop.time())
+
         # As the Platform v2 supervisor does: a failed deactivate still shuts
         # down, with the activation's generation, if the process can take it.
         shutdown_generation = self.context.identity.generation
+        if budget() <= 0:
+            return
         with contextlib.suppress(PlatformHostError):
             await transport.request(
                 "deactivate",
                 {"reason": "unified-stop"},
                 generation=shutdown_generation,
-                timeout=LIFECYCLE_TIMEOUT_SECONDS,
+                timeout=budget(),
             )
             shutdown_generation = 0
             transport.set_active_generation(0)
-        if transport.fatal_error is not None:
+        if transport.fatal_error is not None or budget() <= 0:
             return
         transport.expect_process_exit()
         with contextlib.suppress(PlatformHostError):
@@ -424,7 +439,7 @@ class SidecarEntry:
                 "shutdown",
                 {},
                 generation=shutdown_generation,
-                timeout=LIFECYCLE_TIMEOUT_SECONDS,
+                timeout=budget(),
             )
 
     async def stop(self):

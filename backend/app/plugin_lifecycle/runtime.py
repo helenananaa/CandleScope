@@ -851,6 +851,13 @@ class UnifiedRuntime:
             self.watcher = None
         async with self.lock:
             self.ready = False
+            # The contribution entries' hooks share one quit budget.
+            from .executors import QUIT_BUDGET_SECONDS
+
+            quit_deadline = asyncio.get_running_loop().time() + QUIT_BUDGET_SECONDS
+            for run in self.running.values():
+                if getattr(run.executor, "capabilities", None) is not None:
+                    run.executor.hook_deadline = quit_deadline
             if self._providers is not None:
                 # The provider drains share one short deadline at shutdown.
                 self._providers.begin_shutdown()

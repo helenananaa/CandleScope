@@ -398,6 +398,14 @@ class TransportLayer:
 
         if getattr(self._cfg, "proxy_mode", "system") != "pool" and req.proxy_route is None:
             return await self._http_fetch(req)
+        try:
+            plugin = self._registry.get_plugin(req.descriptor.exchange)
+        except KeyError:
+            plugin = None  # _http_fetch reports it and settles a reserved quota
+        if getattr(plugin, "bypasses_proxy_pool", False):
+            # Plugin providers reach their vendors through the plugin gateway: no
+            # route to enter, and a backfill's reservation already admitted it.
+            return await self._http_fetch(req)
         pool = get_proxy_pool()
         reservation = req.quota_reservation
         if reservation is not None and reservation.proxy_route is not None:

@@ -852,12 +852,18 @@ async def test_proxy_pool_mode_reads_provider_history_without_a_route(tmp_path):
             admission = await transport.http_admission(history_request("mock-fx", EURUSD_SERIES))
             assert admission.allowed
             fetcher = HistoricalFetcher(BackfillConfig(), transport, config)
-            backfill = history_request("mock-fx", EURUSD_SERIES)
-            await fetcher._rate_limit_admission(BackfillTask(
+            task = BackfillTask(
                 symbol="EURUSD", interval="1m", start_ms=MONDAY_MS,
                 end_ms=MONDAY_MS + 2 * MINUTE_MS, exchange="mock-fx", market_type="forex",
-            ), backfill)
+                metadata={"series_identity": EURUSD_SERIES.to_dict()},
+            )
+            backfill = history_request("mock-fx", EURUSD_SERIES)
+            await fetcher._rate_limit_admission(task, backfill)
             assert backfill.proxy_route is None
+            # A whole backfill: its reserved quota admits the page, which then
+            # reaches the provider instead of being deferred by a second admission.
+            [result] = await asyncio.wait_for(fetcher.fetch([task]), 30)
+            assert not result.errors and len(result.bars) == 3, (result.status, result.errors)
         finally:
             await transport.stop()
 
@@ -941,7 +947,7 @@ async def test_app_shutdown_ends_every_drain_within_its_grace(tmp_path, monkeypa
         assert not registry.has("keyed-fx") and not runtime.providers.overdue
 
 
-def test_the_cli_refuses_a_provider_upgrade_it_could_not_register(tmp_path):
+def test_the_cli_leaves_provider_activation_to_the_app(tmp_path):
     source = tmp_path / "keyed-calendar"
     shutil.copytree(EXAMPLES / "keyed-fx-provider", source, ignore=shutil.ignore_patterns("README*"))
     manifest = json.loads((source / "manifest.json").read_text())
@@ -957,6 +963,51 @@ def test_the_cli_refuses_a_provider_upgrade_it_could_not_register(tmp_path):
          "--expected-revision", "0", "--approve", f"{staged.manifest.trust}:{staged.sha256}"],
         capture_output=True, text=True, cwd=tmp_path, check=False,
     )
+    # Only the app can check a provider against the ones it runs.
     assert result.returncode == 2, result.stderr
-    assert "unregistered trading calendars" in result.stderr
+    assert "activated from the app" in result.stderr
     assert PackageStore(root).snapshot()["plugins"] == {}
+
+
+SLEEPY_HOOK_ENTRY = """
+import time
+from pathlib import Path
+
+from candlescope_plugin_sdk.platform_v2.examples.mock_fx_provider import MockFxProviderPlugin
+from candlescope_plugin_sdk.unified.platform import serve_unified_platform_plugin
+
+LOG = Path({log!r})
+
+
+class Plugin(MockFxProviderPlugin):
+    def deactivate(self, reason):
+        with LOG.open("a") as log:
+            log.write("deactivate\\n")
+        time.sleep(1.5)
+        super().deactivate(reason)
+
+
+raise SystemExit(serve_unified_platform_plugin(Plugin()))
+"""
+
+
+@pytest.mark.anyio
+async def test_app_shutdown_bounds_the_entries_hooks_together(tmp_path, monkeypatch):
+    from app.plugin_lifecycle import executors as executors_module
+
+    monkeypatch.setattr(executors_module, "QUIT_BUDGET_SECONDS", 0.4)
+    log = tmp_path / "hooks.log"
+    async with owner(tmp_path) as runtime:
+        staged = approve(runtime.store, provider_package(
+            tmp_path, "mock-fx-provider", entry=SLEEPY_HOOK_ENTRY.format(log=str(log)),
+        ))
+        await runtime.reconcile()
+        assert not runtime.errors, runtime.errors
+        process = runtime.running[(staged.manifest.id, "provider")].executor.transport.process
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        await asyncio.wait_for(runtime.stop(), 10)
+        # The hook started, and the quit budget ended it instead of waiting.
+        assert loop.time() - started < 1.3
+        assert log.read_text().splitlines() == ["deactivate"]
+        assert process.returncode is not None
