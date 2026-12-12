@@ -165,8 +165,12 @@ async def test_a_unified_fx_provider_serves_its_series_and_leaves_with_its_packa
         expected = providers_module.entry_calls(
             providers_module.provider_contributions(staged.manifest), "provider"
         )
+        from app.plugin_lifecycle.executors import PENDING_CANCELS
+
         transport = run.executor.transport
-        assert (transport.max_host_calls, transport.max_in_flight) == (expected, 2 * expected)
+        assert (transport.max_host_calls, transport.max_in_flight) == (
+            expected, expected + PENDING_CANCELS,
+        )
         pages = await asyncio.gather(*(
             invoke("symbols", {"operation": "symbols.list", "marketType": "forex", "limit": 10},
                    timeout=30)
@@ -445,7 +449,7 @@ async def test_a_failed_revocation_still_stops_the_sidecar(tmp_path):
 
 @pytest.mark.anyio
 async def test_a_cancelled_removal_is_still_bounded_at_shutdown(tmp_path, monkeypatch):
-    monkeypatch.setattr(providers_module, "PROVIDER_REMOVAL_GRACE_SECONDS", 30.0)
+    monkeypatch.setattr(providers_module, "PROVIDER_REMOVAL_GRACE_SECONDS", 1.0)
     registry = get_exchange_registry()
     async with owner(tmp_path, _Transport()) as runtime:
         await keyed(tmp_path, runtime)
@@ -460,8 +464,8 @@ async def test_a_cancelled_removal_is_still_bounded_at_shutdown(tmp_path, monkey
         with pytest.raises(asyncio.CancelledError):
             await removal
         assert KEYED in runtime.providers.overdue
-        # Shutdown ends the teardown instead of waiting for it.
-        await asyncio.wait_for(runtime.providers.stop(), 5)
+        # Shutdown waits no longer than the drain's grace, then ends the teardown.
+        await asyncio.wait_for(runtime.providers.stop(), 3)
         assert not registry.has("keyed-fx")
 
 
@@ -489,6 +493,8 @@ class Plugin(MockFxProviderPlugin):
         with LOG.open("a") as log:
             log.write("deactivate " + reason + "\\n")
         super().deactivate(reason)
+        if {failing!r}:
+            raise RuntimeError("flush failed")
 
     def shutdown(self):
         with LOG.open("a") as log:
@@ -500,12 +506,14 @@ raise SystemExit(serve_unified_platform_plugin(Plugin()))
 
 
 @pytest.mark.anyio
-async def test_a_busy_provider_survives_a_cancel_and_runs_its_hooks_at_stop(tmp_path):
+@pytest.mark.parametrize("failing", [False, True])
+async def test_a_busy_provider_survives_a_cancel_and_runs_its_hooks_at_stop(tmp_path, failing):
     log = tmp_path / "hooks.log"
     registry = get_exchange_registry()
     async with owner(tmp_path) as runtime:
         staged = approve(runtime.store, provider_package(
-            tmp_path, "mock-fx-provider", entry=SLOW_HOOKED_ENTRY.format(log=str(log)),
+            tmp_path, "mock-fx-provider",
+            entry=SLOW_HOOKED_ENTRY.format(log=str(log), failing=failing),
         ))
         await runtime.reconcile()
         assert not runtime.errors, runtime.errors
@@ -523,7 +531,8 @@ async def test_a_busy_provider_survives_a_cancel_and_runs_its_hooks_at_stop(tmp_
         process = run.executor.transport.process
         runtime.store.disable(staged.manifest.id, expected_revision=1)
         await runtime.reconcile()
-        # Stopping ran the plugin's own lifecycle hooks before the process went.
+        # Stopping ran the plugin's own lifecycle hooks before the process went,
+        # shutdown also after a deactivate hook failed.
         assert log.read_text().splitlines() == ["deactivate unified-stop", "shutdown"]
         assert process.returncode is not None
 
@@ -617,6 +626,15 @@ async def test_an_abandoned_session_drops_its_queued_close_and_reports_disconnec
     assert session.realtime_symbol is None
     assert changes == [(SessionHealth.DISCONNECTED, "abandoned")]
 
+    # A chart that was stopping the same stream finishes its own teardown.
+    session._provider_stream_id = "stream-2"
+    session._health = SessionHealth.CONNECTED
+    chart = asyncio.create_task(session.stop())
+    await asyncio.sleep(0.05)
+    await asyncio.wait_for(session.abandon("provider-removal-overdue"), 5)
+    await asyncio.wait_for(chart, 5)
+    assert session.health == SessionHealth.DISCONNECTED
+
 
 @pytest.mark.anyio
 async def test_a_removal_cancelled_before_its_teardown_is_retried_at_shutdown(tmp_path):
@@ -668,3 +686,42 @@ def test_review_refuses_an_entry_whose_providers_admit_too_many_calls(tmp_path, 
     monkeypatch.setattr(providers_module, "MAX_ENTRY_CALLS", calls - 1)
     with pytest.raises(LifecycleError, match="admit more than"):
         providers_module.provider_contributions(staged.manifest)
+
+
+def test_review_reports_a_malformed_network_scope(tmp_path):
+    source = tmp_path / "keyed-ports"
+    shutil.copytree(EXAMPLES / "keyed-fx-provider", source, ignore=shutil.ignore_patterns("README*"))
+    manifest = json.loads((source / "manifest.json").read_text())
+    manifest["permissions"][0]["scope"]["ports"] = [[443]]
+    (source / "manifest.json").write_text(json.dumps(manifest))
+    output = tmp_path / "keyed-ports.cspkg"
+    build_package(source, output)
+    staged = PackageStore(tmp_path / "unified").stage(output)
+    with pytest.raises(LifecycleError, match="network ports are invalid"):
+        providers_module.provider_contributions(staged.manifest)
+
+
+@pytest.mark.anyio
+async def test_a_retried_removal_joins_the_drain_with_the_time_it_has_left(tmp_path, monkeypatch):
+    monkeypatch.setattr(providers_module, "PROVIDER_REMOVAL_GRACE_SECONDS", 1.0)
+    registry = get_exchange_registry()
+    async with owner(tmp_path, _Transport()) as runtime:
+        await keyed(tmp_path, runtime)
+
+        async def stuck(reason):
+            await asyncio.Event().wait()
+
+        registry.get_plugin("keyed-fx").shutdown = stuck
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        first = asyncio.create_task(runtime.providers.remove(KEYED, reason="unified-change"))
+        await asyncio.sleep(0.3)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert KEYED in runtime.providers.deadlines
+        # The retry waits out what is left of the same grace, not more or none.
+        await runtime.providers.remove(KEYED, reason="unified-change")
+        elapsed = loop.time() - started
+        assert 0.9 <= elapsed < 1.6, elapsed
+        assert KEYED not in runtime.providers.deadlines and KEYED in runtime.providers.overdue

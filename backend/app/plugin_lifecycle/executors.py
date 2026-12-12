@@ -30,6 +30,9 @@ PROTOCOL = "candlescope.unified-entry/1"
 # acknowledgement, and each lifecycle request (deactivate, shutdown) at stop.
 CONTRIBUTION_CANCEL_TIMEOUT_SECONDS = 120.0
 LIFECYCLE_TIMEOUT_SECONDS = 2.0
+# Cancels a busy sidecar may owe on top of the calls its providers admit, so
+# that charts switching during a slow call do not crowd out live calls.
+PENDING_CANCELS = 512
 SCOPED_CHART_CALL = ContextVar("scoped_chart_call", default=False)
 
 
@@ -299,7 +302,7 @@ class SidecarEntry:
                     # admit at once, each with at most one host call; the rest
                     # of the room is for the cancels and lifecycle requests.
                     "max_host_calls": contribution_calls,
-                    "max_in_flight": 2 * contribution_calls,
+                    "max_in_flight": contribution_calls + PENDING_CANCELS,
                     # A synchronous SDK sidecar reads cancel only after the
                     # call it is computing returns.
                     "cancel_timeout_seconds": CONTRIBUTION_CANCEL_TIMEOUT_SECONDS,
@@ -398,18 +401,27 @@ class SidecarEntry:
             or transport.fatal_error is not None
         ):
             return
-        generation = self.context.identity.generation
+        # As the Platform v2 supervisor does: a failed deactivate still shuts
+        # down, with the activation's generation, if the process can take it.
+        shutdown_generation = self.context.identity.generation
         with contextlib.suppress(PlatformHostError):
             await transport.request(
                 "deactivate",
                 {"reason": "unified-stop"},
-                generation=generation,
+                generation=shutdown_generation,
                 timeout=LIFECYCLE_TIMEOUT_SECONDS,
             )
+            shutdown_generation = 0
             transport.set_active_generation(0)
-            transport.expect_process_exit()
+        if transport.fatal_error is not None:
+            return
+        transport.expect_process_exit()
+        with contextlib.suppress(PlatformHostError):
             await transport.request(
-                "shutdown", {}, generation=0, timeout=LIFECYCLE_TIMEOUT_SECONDS
+                "shutdown",
+                {},
+                generation=shutdown_generation,
+                timeout=LIFECYCLE_TIMEOUT_SECONDS,
             )
 
     async def stop(self):

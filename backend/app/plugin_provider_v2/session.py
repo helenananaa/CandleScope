@@ -327,7 +327,14 @@ class ProviderStreamSession:
             return
         # stop() cancels the polling task but not a close it started: it waits
         # here for that close, so the provider is not left holding the stream.
-        await asyncio.shield(closing)
+        try:
+            await asyncio.shield(closing)
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if not closing.cancelled() or (current is not None and current.cancelling()):
+                raise
+            # The close was dropped with its removed provider (abandon): for
+            # this waiter the stream is closed.
         if self._closing is closing:
             self._closing = None
 

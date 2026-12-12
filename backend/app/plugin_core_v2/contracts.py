@@ -1953,11 +1953,12 @@ def _validate_network_scope(
     if (
         not isinstance(ports, list)
         or not 1 <= len(ports) <= 16
-        or len(set(ports)) != len(ports)
         or not all(
             not isinstance(port, bool) and isinstance(port, int) and 1 <= port <= 65535
             for port in ports
         )
+        # Only integers reach set(): a nested list would raise TypeError.
+        or len(set(ports)) != len(ports)
     ):
         _fail(
             "network ports are invalid",

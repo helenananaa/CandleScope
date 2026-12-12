@@ -23,7 +23,6 @@ from typing import Any
 from app.plugin_core_v2.contracts import validate_network_scope
 from app.plugin_core_v2.errors import CorePluginError
 from app.plugin_provider_v2.contract import (
-    MARKET_PROVIDER_KINDS,
     SYMBOL_PROVIDER_KINDS,
     validate_provider_configuration,
     validate_provider_credential_permissions,
@@ -43,7 +42,7 @@ PROVIDER_CALL_TIMEOUT_SECONDS = 120.0
 # PluginProviderRuntime admits at most this many symbol pages at once.
 SYMBOL_PAGE_CALLS = 2
 # The most calls one sidecar entry's providers may admit at once: its transport
-# is sized to them (twice as many in flight, for cancels and lifecycle).
+# is sized to them, with room above for cancels and lifecycle requests.
 MAX_ENTRY_CALLS = 512
 
 
@@ -85,8 +84,6 @@ def provider_contributions(manifest) -> tuple[ProviderContribution, ...]:
     values = []
     try:
         for item in manifest.contributions:
-            if item.kind not in SYMBOL_PROVIDER_KINDS and item.kind not in MARKET_PROVIDER_KINDS:
-                raise LifecycleError(f"unsupported contribution kind: {item.kind}")
             configuration = validate_provider_configuration(
                 item.kind,
                 item.configuration,
@@ -142,6 +139,9 @@ class UnifiedProviders:
         self.registered: set[str] = set()
         # Removals that outlived the grace; they end once the entries stop.
         self.overdue: set[str] = set()
+        # Drains under way: when each one's grace ends (loop time), so a retry
+        # after a cancelled reconcile joins it with the time it has left.
+        self.deadlines: dict[str, float] = {}
         self.refreshes: set[asyncio.Task] = set()
 
     def bind_symbol_refresher(self, refresher, *, evictor=None) -> None:
@@ -211,25 +211,32 @@ class UnifiedProviders:
 
     async def remove(self, plugin_id: str, *, reason: str) -> None:
         """Drain then unregister a package's providers; never longer than the grace."""
-        if plugin_id not in self.registered:
+        loop = asyncio.get_running_loop()
+        if plugin_id in self.registered:
+            # Overdue until the teardown finishes, also if this wait is cancelled.
+            self.overdue.add(plugin_id)
+            # Only stream closes still need the network: end every other call.
+            for (owner, _), run in list(self.runtime.running.items()):
+                capabilities = getattr(run.executor, "capabilities", None)
+                if owner == plugin_id and capabilities is not None:
+                    await capabilities.end()
+            # Still registered until here, so a cancelled removal is retried whole.
+            self.registered.discard(plugin_id)
+            self.deadlines[plugin_id] = loop.time() + PROVIDER_REMOVAL_GRACE_SECONDS
+        elif plugin_id not in self.deadlines:
             return
-        # Overdue until the teardown finishes, also if this wait is cancelled.
-        self.overdue.add(plugin_id)
-        # Only stream closes still need the network: end every other call.
-        for (owner, _), run in list(self.runtime.running.items()):
-            capabilities = getattr(run.executor, "capabilities", None)
-            if owner == plugin_id and capabilities is not None:
-                await capabilities.end()
-        # Still registered until here, so a cancelled removal is retried whole.
-        self.registered.discard(plugin_id)
+        remaining = max(0.0, self.deadlines[plugin_id] - loop.time())
         try:
+            # clear_plugin joins a teardown already under way.
             await asyncio.wait_for(
                 asyncio.shield(self.providers.clear_plugin(plugin_id, reason=reason)),
-                PROVIDER_REMOVAL_GRACE_SECONDS,
+                remaining,
             )
         except TimeoutError:
             logger.warning("Provider removal for %s exceeded its grace", plugin_id)
+            self.deadlines.pop(plugin_id, None)
         else:
+            self.deadlines.pop(plugin_id, None)
             self.overdue.discard(plugin_id)
 
     async def finish_removal(self, plugin_id: str) -> None:
@@ -246,7 +253,7 @@ class UnifiedProviders:
         for task in tuple(self.refreshes):
             task.cancel()
         await asyncio.gather(*self.refreshes, return_exceptions=True)
-        for plugin_id in tuple(self.registered):
+        for plugin_id in tuple(self.registered | set(self.deadlines)):
             await self.remove(plugin_id, reason="unified-stop")
         for plugin_id in tuple(self.overdue):
             await self.finish_removal(plugin_id)
