@@ -332,10 +332,6 @@ D6 拆成五步（2026-11-30）。1.2 的插件层合并等 #351，不在 D6 里
 
 顺序：D6a → D6b → D7 Alpaca → D6c → D6d → D6e。
 
-provider 契约（上面 D6a、D6b 列表里 `plugin_core_v2/contracts.py` 中的市场身份、品种与市场配置、
-通道、凭据、额度、配对检查）已由 ADR-PLUGIN-001 P3 搬到 `backend/app/plugin_provider_v2/contract.py`，
-Platform v2 和统一插件包共用；`contracts.py` 从那里导入，行为不变。D6e 改契约时改 `contract.py`。
-
 **D6a 的决定。** §7.1 的示例以这里为准。
 
 - 新增 `symbol-provider/2` 和 `market-data-provider/2`，必须成对。一个交易所 ID 的两个 contribution
@@ -381,6 +377,8 @@ Platform v2 和统一插件包共用；`contracts.py` 从那里导入，行为�
   - 选外汇是因为 mock 的 K 线能和这个日历完全对上。
   - 美股的 NYSE 日历有节假日和提前收盘，mock 要对上就得自己实现一遍交易所规则。
   - 这两个日历 ID 都挂在 Twelve Data 名下。D7 给宿主加了美股日历（`UsEquityCalendar`），Alpaca 用它注册自己的 ID（见 §7.6）。
+
+P3b1 起 provider 契约在 `plugin_provider_v2/contract.py`，`contracts.py` 重新导入（ADR-PLUGIN-001 P3）。
 
 D6a 改动的插件层文件（为 #351 的合并列出）：
 
