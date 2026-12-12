@@ -820,7 +820,7 @@ class HistoricalFetcher:
         if interval_spec is None:
             return await self._fetch_rest_task(task)
 
-        coverage_refs, uncovered = _routed_coverage(task, refs, interval_spec)
+        coverage_refs, covered_ranges, uncovered = _routed_coverage(task, refs, interval_spec)
         rest_tail_tasks = [
             asyncio.create_task(
                 self._fetch_rest_task(
@@ -1009,8 +1009,11 @@ class HistoricalFetcher:
             "archive_import_rows": len(archive_bars),
             "rest_tail_ranges": len(uncovered),
             "rest_fallback_ranges": len(fallback_ranges),
-            # Lets the reconciler commit each REST edge as its own batch.
-            "rest_ranges": [[int(start), int(end)] for start, end in uncovered],
+            # Keep batches inside their pre-fetch REST permissions.
+            "rest_ranges": [
+                [int(start), int(end)]
+                for start, end in uncovered + (covered_ranges if fallback_ranges else [])
+            ],
             "rest_pages": pages_fetched,
         }
         self._metrics.inc("archive_objects_selected", len(owned_archive_values))
@@ -1486,7 +1489,8 @@ def _routed_coverage(task: BackfillTask, refs, interval_spec):
         (max(task.start_ms, ref.start_ms), min(task.end_ms, ref.end_ms))
         for ref in coverage_refs
     ]
-    return coverage_refs, _subtract_ranges(task.start_ms, task.end_ms, archive_ranges, interval_spec)
+    uncovered = _subtract_ranges(task.start_ms, task.end_ms, archive_ranges, interval_spec)
+    return coverage_refs, archive_ranges, uncovered
 
 
 def planned_write_windows(
@@ -1496,8 +1500,8 @@ def planned_write_windows(
     """The windows the tasks will write, known before their data arrives.
 
     A plain REST task writes its own window. Archive routing replaces a routed
-    task's window with the archive objects it owns and the REST edges around
-    them. The storage fence decides which of these windows qualify.
+    task's window with owned archive objects, REST edges and potential REST
+    fallback slices. The storage fence decides which windows qualify.
     """
     windows: list[PlannedWriteWindow] = []
     for task in tasks:
@@ -1508,8 +1512,13 @@ def planned_write_windows(
         if not refs:
             spans = [(task.start_ms, task.end_ms, False)]
         else:
-            _, uncovered = _routed_coverage(task, refs, interval_spec)
+            _, covered, uncovered = _routed_coverage(task, refs, interval_spec)
             spans = [(start, end, False) for start, end in uncovered]
+            # A failed object or a hole can send any covered part of this
+            # task back to REST, even when a sibling owns the import.
+            # Keep adjacent objects separate: a successful import changes
+            # its own fingerprint while another object can still fail.
+            spans += [(start, end, False) for start, end in covered]
             spans += [(ref.start_ms, ref.end_ms, True) for ref in refs if route_plan.owns_object(task, ref)]
         windows.extend(
             PlannedWriteWindow(task.exchange, task.market_type, task.symbol, task.interval,

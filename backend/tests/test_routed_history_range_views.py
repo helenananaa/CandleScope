@@ -210,6 +210,8 @@ def test_fetcher_reports_owned_archive_days_and_rest_edges():
     assert reported == [
         (EDGE[0], EDGE[1], False),
         (DAY0 + 2 * DAY, DAY0 + 2 * DAY + 30 * MINUTE, False),
+        (DAY0, DAY0 + DAY - 1, False),  # potential REST fallback
+        (DAY0 + DAY, DAY0 + 2 * DAY - 1, False),
         (DAY0, DAY0 + DAY - 1, True),
         (plain.start_ms, plain.end_ms, False),
     ]
@@ -242,7 +244,9 @@ def test_fetcher_reports_windows_before_it_fetches_any_task():
         events.append(("windows", [(item.start_ms, item.end_ms, item.archive) for item in windows]))
 
     asyncio.run(fetcher.fetch([routed], on_write_windows=capture_windows))
-    assert events[:3] == ["routed", ("windows", [(EDGE[0], EDGE[1], False), (DAY0, DAY0 + DAY - 1, True)]), "fetched"]
+    assert events[:3] == ["routed", ("windows", [
+        (*EDGE, False), (DAY0, routed.end_ms, False), (DAY0, DAY0 + DAY - 1, True),
+    ]), "fetched"]
 
 
 def bar(open_time, source="backfill", object_key=None):
@@ -319,3 +323,65 @@ def test_only_the_changed_edge_is_lost(store):
     assert outcome.write_errors == 1
     assert stored(store, EDGE[0], DAY0 + DAY - 1) == 69 + 1_440
     assert stored(store, *tail) == 1
+
+
+@pytest.mark.anyio
+async def test_archive_hole_does_not_cover_the_intervening_chunk(store):
+    from app.data_engine.data_manager.backfill_contracts import RepairOutcome, RepairRequest
+    from tests.test_backfill_planned_coverage import scheduler_for
+    from tests.test_futures_history_live_writes import month_receipt
+
+    item = task(DAY0, DAY0 + 2 * MINUTE)
+    archive = month_receipt(2)
+    result = FetchResult(task=item, bars=[bar(t, ARCHIVE, archive["object_key"])
+                                          for t in (item.start_ms, item.end_ms)],
+                         metadata={"archive_objects": [archive]})
+    reconciler = Reconciler(BackfillConfig(), klines_repo.AsyncKlinesRepoAdapter())
+    outcome = await reconciler.reconcile([result], BackfillPlan(gaps=[], tasks=[item]))
+    assert outcome.bars_written == 2
+    assert [(r.start_ms, r.end_ms, r.bars_written) for r in outcome.written_ranges] == [
+        (item.start_ms, item.start_ms, 1), (item.end_ms, item.end_ms, 1),
+    ]
+    calls = []
+
+    async def execute(req):
+        calls.append(req.start_ms)
+        return RepairOutcome(req, "completed", report=outcome if len(calls) == 1 else None,
+                             verified_contiguous=bool(stored(store, req.start_ms, req.end_ms)))
+
+    scheduler = scheduler_for(execute, chunk_bars=1)
+    try:
+        _, done = scheduler.submit(RepairRequest(
+            "BTCUSDT", "1m", item.start_ms, item.end_ms, market_type="futures", reason="initial_history",
+        ))
+        assert (await asyncio.wait_for(done, 3)).verified_contiguous is False
+        assert calls == [item.end_ms, DAY0 + MINUTE]
+    finally:
+        await scheduler.shutdown()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("overlap", [False, True])
+async def test_failed_archive_rest_fallback_is_fenced_to_the_task(store, overlap):
+    item = task(DAY0, DAY0 + 2 * MINUTE)
+    failed = asyncio.get_running_loop().create_future()
+    failed.set_exception(OSError("archive unavailable"))
+    plan = ArchiveRoutePlan({item.task_key: (ref(0),)}, {"day-0": failed}, {"day-0": item.task_key})
+    fetcher = HistoricalFetcher(BackfillConfig(), SimpleNamespace(), IngestionConfig())
+
+    async def rest(piece):
+        assert piece.metadata["history_lane"] == "rest_fallback"
+        Context().run(writes_elsewhere_in_the_family)
+        if overlap:
+            Context().run(write, [DAY0], close=19.0)
+        return FetchResult(task=piece, bars=[bar(t) for t in minutes(piece.start_ms, piece.end_ms)])
+
+    fetcher._fetch_rest_task = rest
+    with acquisition_scope(store.revision_store.acquisition()):
+        await prepare_planned_write_views(store, planned_write_windows([item], plan))
+        result = await fetcher._fetch_task(item, plan)
+        assert result.metadata["rest_fallback_ranges"] == 1
+        reconciler = Reconciler(BackfillConfig(), klines_repo.AsyncKlinesRepoAdapter())
+        outcome = await reconciler.reconcile([result], BackfillPlan(gaps=[], tasks=[item]))
+    assert outcome.write_errors == int(overlap)
+    assert stored(store, item.start_ms, item.end_ms) == (1 if overlap else 3)

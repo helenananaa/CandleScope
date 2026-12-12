@@ -144,6 +144,17 @@ class NativeBarSpec:
             if expected != open_ms or end is None or end - 1 != close_ms:
                 raise ValueError("native_bar_boundary_mismatch")
             return
+        if (self.purpose == "history" and self.provider == "binance"
+                and self.market_type == "futures" and self.interval == "3d"):
+            from app.data_engine.history.exchange_policy import native_kline_calendar
+
+            calendar = native_kline_calendar(self.provider, self.market_type, self.interval)
+            # The phase transition changes the next open, not the declared
+            # three-day duration of the preceding REST bar.
+            if (calendar.first_expected_open(open_ms, open_ms, self.interval) != open_ms
+                    or schedule.next_ms(open_ms) - 1 != close_ms):
+                raise ValueError("native_bar_boundary_mismatch")
+            return
         if schedule.floor_ms(open_ms) != open_ms or schedule.next_ms(open_ms) - 1 != close_ms:
             raise ValueError("native_bar_boundary_mismatch")
 

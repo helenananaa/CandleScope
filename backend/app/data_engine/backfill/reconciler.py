@@ -1126,14 +1126,18 @@ class Reconciler:
 
     @staticmethod
     def _standard_written_ranges(written: WrittenRange, batch: list[FetchedBar]) -> list[WrittenRange]:
-        if (written.exchange != "bybit" or written.phase != "standard"
-                or written.bars_written != len(batch)):
+        if written.phase == "archive_standard":
+            # A whole archive may skip queued pages. A partial count does
+            # not identify which opens were committed.
+            if written.bars_written != len(batch):
+                return []
+        elif written.exchange != "bybit" or written.bars_written != len(batch):
             return [written]
         spec = parse_interval_spec(written.interval)
         if spec is None:
             return [written]
-        # A resumed batch may straddle already committed receipt ranges.
-        # Publish only actual writes, leaving intervening opens untouched.
+        # Archive holes and already committed Bybit receipts both split
+        # a batch into distinct runs of actual writes.
         opens = sorted(bar.open_time for bar in batch)
         first = previous = opens[0]
         count = 1

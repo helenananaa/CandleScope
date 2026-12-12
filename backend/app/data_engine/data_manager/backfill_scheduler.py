@@ -243,7 +243,7 @@ def _take_opens(
     A planned range is a run of consecutive opens (``open_segments``), so
     they are one interval apart. Returns how many were taken and the last one.
     """
-    if not monthly:
+    if not monthly and not spec.timezone:
         take = min(limit, (end_ms - start_ms) // width_ms + 1)
         return take, start_ms + (take - 1) * width_ms
     last, take = start_ms, 1
@@ -1032,14 +1032,23 @@ class BackfillScheduler:
         target_chunk_bars: int,
     ) -> list[tuple[int, int, int]]:
         """One run of chunks per planned range, each ``target_chunk_bars`` buckets wide."""
-        chunk_span = interval_ms * target_chunk_bars
+        spec = parse_interval_spec(request.interval)
         windows: list[tuple[int, int, int]] = []
         for planned_start, planned_end in self._planned_ranges(request):
             start = planned_start
             while start <= planned_end:
-                chunk_end = min(planned_end, start + chunk_span - interval_ms)
-                windows.append((start, chunk_end, max(1, (chunk_end - start) // interval_ms + 1)))
-                start = chunk_end + interval_ms
+                if spec is not None and spec.timezone:
+                    # Local midnights may be 23 or 25 hours apart.
+                    count, last = _take_opens(
+                        start, planned_end, target_chunk_bars,
+                        spec=spec, width_ms=interval_ms, monthly=False,
+                    )
+                    windows.append((start, last, count))
+                    start = spec.next_ms(last)
+                else:
+                    chunk_end = min(planned_end, start + (target_chunk_bars - 1) * interval_ms)
+                    windows.append((start, chunk_end, (chunk_end - start) // interval_ms + 1))
+                    start = chunk_end + interval_ms
         return windows
 
     def _session_windows(
@@ -1875,10 +1884,9 @@ class BackfillScheduler:
             self._newest_first(state.request)
             and self._is_left_terminal_outcome(outcome)
         ):
-            # Newest-first requests must not continue scheduling successively
-            # older chunks after the provider has confirmed the left edge.
-            self._discard_remaining_chunks(state)
-            state.completed = state.total
+            # Older pages are exhausted, but a newer page may still be
+            # waiting for its retry. Count skipped pages without verifying them.
+            state.completed += self._discard_remaining_chunks(state, older_than=chunk.sequence)
 
         if state.cancel_requested:
             self._discard_remaining_chunks(state)
@@ -2097,18 +2105,26 @@ class BackfillScheduler:
             oldest_request_id = next(iter(self._outcomes))
             self._outcomes.pop(oldest_request_id, None)
 
-    def _discard_remaining_chunks(self, state: _RequestState) -> None:
+    def _discard_remaining_chunks(
+        self, state: _RequestState, *, older_than: int | None = None,
+    ) -> int:
         discarded: set[str] = set()
         for chunk_id in state.chunk_ids:
-            if chunk_id not in self._tasks:
-                self._chunks.pop(chunk_id, None)
-                discarded.add(chunk_id)
+            pending = self._chunks.get(chunk_id)
+            if pending is None or chunk_id in self._tasks:
+                continue
+            if older_than is not None and pending.sequence >= older_than:
+                continue
+            self._chunks.pop(chunk_id)
+            discarded.add(chunk_id)
         if discarded:
             self._ready = [
                 item for item in self._ready if item[3] not in discarded
             ]
             heapq.heapify(self._ready)
-        state.stale = True
+        if older_than is None:
+            state.stale = True
+        return len(discarded)
 
     def _aggregate_outcome(self, state: _RequestState) -> RepairOutcome:
         if state.failed is not None:

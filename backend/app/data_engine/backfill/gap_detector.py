@@ -35,6 +35,8 @@ import logging
 import time
 from typing import Awaitable, Callable
 
+from app.core.executors import run_storage
+from app.data_engine.history.native_seconds import NativeSparseSecondsCalendar
 from app.data_engine.history.calendar import (
     AlwaysOpenCalendar,
     CalendarRegistry,
@@ -298,6 +300,11 @@ class GapDetector:
         if calendar is None:
             self._metrics.inc("calendar_resolution_failures")
             return []
+
+        if isinstance(calendar, NativeSparseSecondsCalendar):
+            # Materialize the requested window once. Calendar stepping below
+            # is synchronous and must not open SQLite on the event loop.
+            calendar = await run_storage(calendar.snapshot, range_start_ms, range_end_ms)
 
         # Determine reference (live edge)
         reference_ms = await self._get_reference_time(
