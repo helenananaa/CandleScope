@@ -39,13 +39,14 @@ _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 # Archives the 1.0.0, 1.0.1 and 1.1.0 desktop packages bundled, read from their
-# release zips. The 1.0.0 Windows release has only an installer and is not listed.
+# release zips (1.0.0 Windows: from its installer, which is the only asset).
 SHIPPED_BEFORE_SEED_RECEIPT_V2 = {
     PINE_ID: frozenset(
         {
-            # 1.0.0 macOS arm64, x64
+            # 1.0.0 macOS arm64, x64, Windows x64
             "sha256:5299690c01a59d16a00a9f8a54a573b206c3bc9eddeeb3120238602a2ee281cc",
             "sha256:f7414dbdf7918e8a36bf12624e0a7488b20795bc88b51e6e949f24ed01d81fbd",
+            "sha256:96b3242e46a23416df34245bb2f790de288faba90e2b5956b2f13fd08e9bd489",
             # 1.0.1 macOS arm64, x64, Windows x64
             "sha256:6f860fe286332cf3fc7447c782158e42bdf7aff6546a24ed7281663979c8d3f2",
             "sha256:b97e88066376f978b9e8f43304f3fd0a0274299746e107b3ab0b769c77413149",
@@ -60,7 +61,7 @@ SHIPPED_BEFORE_SEED_RECEIPT_V2 = {
         {
             # 1.0.0 and 1.0.1 macOS arm64 and x64
             "sha256:81dc8a579a8c426b782c7441a55ea2921e496772a35c2bdbac026dfeb2b35883",
-            # 1.0.1 Windows x64
+            # 1.0.0 and 1.0.1 Windows x64
             "sha256:7a19f0e20430392038871e54edc5bf51ba68404e30c201d2d979c8c4b326b87c",
             # 1.1.0 macOS arm64 and x64, Windows x64
             "sha256:be5622d5c91578b77bd878e76a339f7328efd33c23b1410bf378402c0de8bfb8",

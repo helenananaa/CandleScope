@@ -9,7 +9,7 @@ import pytest
 
 from app.plugin_lifecycle import LifecycleError, PackageStore, build_package
 from app.plugin_lifecycle import script_runtime
-from app.plugin_lifecycle.script_bundle import SCRIPT_BUNDLES
+from app.plugin_lifecycle.script_bundle import PINE_ID, PYTHON_ID, SCRIPT_BUNDLES
 from app.plugin_lifecycle.script_runtime import SEED_RECEIPT_SCHEMA, stage_bundled_script
 
 
@@ -589,6 +589,10 @@ def test_shipped_pin_under_a_current_receipt_stays(app, monkeypatch):
 
 
 def test_shipped_digest_table_is_well_formed():
-    assert set(script_runtime.SHIPPED_BEFORE_SEED_RECEIPT_V2) == set(SCRIPT_BUNDLES)
-    for digests in script_runtime.SHIPPED_BEFORE_SEED_RECEIPT_V2.values():
-        assert digests and all(script_runtime._digest(item) for item in digests)
+    shipped = script_runtime.SHIPPED_BEFORE_SEED_RECEIPT_V2
+    assert set(shipped) == set(SCRIPT_BUNDLES)
+    for digests in shipped.values():
+        assert all(script_runtime._digest(item) for item in digests)
+    # Pine: 3 releases x 3 platforms. Python archives repeat across some releases.
+    assert len(shipped[PINE_ID]) == 9
+    assert len(shipped[PYTHON_ID]) == 4
