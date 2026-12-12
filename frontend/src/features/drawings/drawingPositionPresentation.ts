@@ -64,6 +64,7 @@ export function signedDrawingPositionValue(value: number): string {
 }
 
 export function drawingPositionCurrentPrice(frame: DrawingFrameSnapshot): number | null {
+  if (frame.paneCurrentPrice !== undefined) return frame.paneCurrentPrice;
   const last = frame.seriesData.at(-1);
   if (!last) return null;
   if (typeof last.close === "number" && Number.isFinite(last.close)) return last.close;

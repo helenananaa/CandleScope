@@ -339,3 +339,16 @@ test("the edited drawing is readable while its textarea is open, including a new
   assert.equal(controller.getEditingDrawing(), null);
   assert.deepEqual(harness.activeSceneIds, ["callout-1", null]);
 });
+
+test("confirming the literal saved annotation Text cannot delete it", () => {
+  const { harness, options } = createHarness();
+  const drawing = savedText({ text: "Text" });
+  harness.saved = drawing;
+  const editor = createDrawingEntityTextEditController(options);
+  assert.equal(editor.startTextEditing(drawing), true);
+  assert.equal(editor.getSnapshot().editingTextValue, "Text");
+  assert.equal(editor.commitTextEditing(), true);
+  assert.equal(harness.persisted[0]?.[0]?.type, "update-style");
+  assert.equal(editor.startTextEditing(drawing, { isNew: true }), true);
+  assert.equal(editor.getSnapshot().editingTextValue, "");
+});

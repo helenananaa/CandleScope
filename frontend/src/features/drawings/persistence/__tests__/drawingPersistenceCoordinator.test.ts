@@ -116,6 +116,7 @@ function memoryStorage(values: Map<string, string>) {
   return {
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => { values.set(key, value); },
+    removeItem: (key: string) => { values.delete(key); },
   };
 }
 
@@ -155,10 +156,11 @@ function fixture(options: Readonly<{
   const scheduler = new ManualScheduler();
   const legacyValues = new Map<string, string>();
   const importer = createLegacyDrawingImporter({ storage: memoryStorage(legacyValues) });
+  const manifestStorage = memoryStorage(new Map());
   const repository = createDrawingDocumentRepository({
     backend,
     legacyImporter: importer,
-    manifestStorage: memoryStorage(new Map()),
+    manifestStorage,
     ...(encodeMaxEntitiesPerChunk === undefined ? {} : { encodeMaxEntitiesPerChunk }),
   });
   const coordinator = createDrawingPersistenceCoordinator({
@@ -171,7 +173,7 @@ function fixture(options: Readonly<{
     now: () => 1000,
     ...coordinatorOptions,
   });
-  return { backend, coordinator, importer, legacyValues, repository, scheduler };
+  return { backend, coordinator, importer, legacyValues, manifestStorage, repository, scheduler };
 }
 
 test("every background transaction records one success or failure duration", async () => {
@@ -363,4 +365,127 @@ test("clear writes an empty v2 tombstone and an idle legacy empty snapshot", asy
   scheduler.idles.at(-1)?.callback();
   await settle();
   assert.equal(legacyValues.get(legacyDrawingStorageKey("clear")), "[]");
+});
+
+test("pagehide recovers the debounced ninth drawing even if encoding never resumes", async () => {
+  const { backend, coordinator, manifestStorage, repository } = fixture();
+  const store = createDrawingDocumentStore("closing");
+  for (let i = 0; i < 8; i++) add(store, String(i));
+  coordinator.schedule(store);
+  const first = coordinator.flush("closing");
+  await backend.waitForWrites(1);
+  backend.writes[0]!.resolve();
+  await first;
+  add(store, "ninth");
+  coordinator.schedule(store);
+  const closing = coordinator.flushAll();
+  // Take the next window's view before any promise or timer can run.
+  const reopened = createDrawingDocumentRepository({ backend, manifestStorage });
+  const restored = await reopened.load("closing");
+  assert.equal(restored.status, "found");
+  assert.equal(restored.document.entities.has("ninth"), true);
+  assert.equal(restored.document.documentRevision, 9);
+  await backend.waitForWrites(2);
+  backend.writes[1]!.resolve();
+  await closing;
+  assert.equal(store.dirty, false);
+  assert.equal((await repository.loadV2("closing")).status, "found");
+});
+
+test("flush follows the newer in-flight revision when the previous write fails", async () => {
+  const { backend, coordinator, scheduler } = fixture();
+  const store = createDrawingDocumentStore("export");
+  add(store, "one");
+  coordinator.schedule(store);
+  scheduler.runLatestDelay();
+  await backend.waitForWrites(1);
+  add(store, "two");
+  coordinator.schedule(store);
+  const exporting = coordinator.flush("export");
+  backend.writes[0]!.reject(new Error("old failure"));
+  await backend.waitForWrites(2);
+  backend.writes[1]!.resolve();
+  assert.deepEqual(await exporting, {
+    ok: true, scopeKey: "export", targetRevision: 2, persistedRevision: 2,
+  });
+  assert.equal(backend.writes.length, 2);
+});
+
+test("a late older write cannot retire a pending empty recovery record", async () => {
+  const { backend, coordinator, manifestStorage, scheduler } = fixture();
+  const store = createDrawingDocumentStore("cold");
+  add(store, "erase");
+  coordinator.schedule(store);
+  scheduler.runLatestDelay();
+  await backend.waitForWrites(1);
+  assert.equal(coordinator.clear(store), true);
+  const closing = coordinator.flushAll();
+  const secondEvent = coordinator.flushAll();
+  backend.writes[0]!.resolve();
+  await backend.waitForWrites(2);
+  const reopened = createDrawingDocumentRepository({ backend, manifestStorage });
+  const restored = await reopened.loadV2("cold");
+  assert.equal(restored.status, "found");
+  assert.equal(restored.recovered, true);
+  assert.equal(restored.document.entities.size, 0);
+  backend.writes[1]!.resolve();
+  await Promise.all([closing, secondEvent]);
+  assert.equal(backend.writes.length, 2);
+  const persisted = await reopened.loadV2("cold");
+  assert.equal(persisted.status, "found");
+  assert.equal(persisted.recovered, undefined);
+  assert.equal(persisted.document.entities.size, 0);
+});
+
+test("a stale recovery record cannot revive drawings after a newer cold clear", async () => {
+  const { backend, repository } = fixture();
+  const store = createDrawingDocumentStore("rev-zero");
+  add(store, "old");
+  repository.checkpoint(store.getSnapshot(), 100);
+  const empty = createDrawingDocumentStore("rev-zero");
+  const writing = repository.putDocument(empty.getSnapshot(), 101);
+  await backend.waitForWrites(1);
+  backend.writes[0]!.resolve();
+  await writing;
+  repository.checkpoint(store.getSnapshot(), 100);
+  const restored = await repository.loadV2("rev-zero");
+  assert.equal(restored.status, "found");
+  assert.equal(restored.document.entities.size, 0);
+});
+
+test("a failed target after an older failure is reported once and remains retryable", async () => {
+  const { backend, coordinator, scheduler } = fixture();
+  const store = createDrawingDocumentStore("fail-both");
+  add(store, "one");
+  coordinator.schedule(store);
+  scheduler.runLatestDelay();
+  await backend.waitForWrites(1);
+  add(store, "two");
+  coordinator.schedule(store);
+  const exporting = coordinator.flush("fail-both");
+  backend.writes[0]!.reject(new Error("old failure"));
+  await backend.waitForWrites(2);
+  backend.writes[1]!.reject(new Error("target failure"));
+  const result = await exporting;
+  assert.equal(result.ok, false);
+  assert.equal(result.error.message, "target failure");
+  assert.equal(backend.writes.length, 2);
+  assert.equal(coordinator.snapshot("fail-both")?.pendingRevision, 2);
+});
+
+test("checkpoint quota failure still attempts IndexedDB and never acknowledges a failed write", async (t) => {
+  const { backend, coordinator, manifestStorage } = fixture();
+  const store = createDrawingDocumentStore("quota");
+  add(store, "keep");
+  coordinator.schedule(store);
+  const warning = t.mock.method(console, "warn", () => {});
+  manifestStorage.setItem = () => { throw new DOMException("full", "QuotaExceededError"); };
+  const closing = coordinator.flushAll();
+  assert.equal(warning.mock.callCount(), 1);
+  await backend.waitForWrites(1);
+  backend.writes[0]!.reject(new Error("disk full"));
+  const [result] = await closing;
+  assert.equal(result?.ok, false);
+  assert.equal(store.dirty, true);
+  assert.equal(coordinator.snapshot("quota")?.pendingRevision, 1);
 });

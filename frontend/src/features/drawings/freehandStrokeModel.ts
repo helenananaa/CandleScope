@@ -741,6 +741,9 @@ function retainedDraftIndexes(samples: DraftSampleStorage, epsilon: number, pres
       } else if (pathLength <= FREEHAND_STROKE_DRAFT_CHUNK_CAPACITY) {
         retainPathIndexes(samples, pathStart, pathEnd, epsilon, retained);
       } else {
+        // Split the error budget: distance to the window approximation plus
+        // distance from that approximation to the final segments must fit epsilon.
+        const passTolerance = epsilon / 2;
         // First simplify overlapping fixed windows so terminal work is bounded
         // by the storage chunk size. A final RDP over those candidates removes
         // artificial window boundaries (for example, one long straight line).
@@ -751,7 +754,7 @@ function retainedDraftIndexes(samples: DraftSampleStorage, epsilon: number, pres
             pathEnd,
             windowStart + FREEHAND_STROKE_DRAFT_CHUNK_CAPACITY - 1,
           );
-          retainPathIndexes(samples, windowStart, windowEnd, epsilon, windowRetained);
+          retainPathIndexes(samples, windowStart, windowEnd, passTolerance, windowRetained);
           windowStart = windowEnd;
         }
         let candidateCount = 0;
@@ -768,7 +771,7 @@ function retainedDraftIndexes(samples: DraftSampleStorage, epsilon: number, pres
         retainCandidatePathIndexes(
           samples,
           { indexes: candidateIndexes, length: candidateCount },
-          epsilon * epsilon,
+          passTolerance * passTolerance,
           retained,
         );
       }

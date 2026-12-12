@@ -3006,3 +3006,40 @@ test("hidden objects remain in the document but leave both scene and hit index u
   assert.equal(runtime.snapshot().hitIndex?.stats.segmentCount, 1);
   runtime.dispose();
 });
+
+test("deleting the last stroke clears worker geometry without delaying the empty frame", () => {
+  const transport = new RuntimeWorkerTransport();
+  const store = createDrawingDocumentStore(freehandDocument());
+  const renderer = fakeRenderer(store.getSnapshot());
+  const runtime = createDrawingSceneRuntime({
+    mode: "scene-canary", rasterBackend: "worker",
+    workerTransportFactory: () => transport,
+    requestFrame: () => 1, cancelFrame: () => {},
+  });
+  runtime.activate({
+    adapter: fakeAdapter().adapter, renderer: renderer.renderer, store,
+    projectScene: projectFreehand, publishScene: () => true,
+  });
+  assert.equal(runtime.flushNow(), true);
+  const initial = transport.renderRequests()[0]!;
+  transport.emit(bitmapWorkerResponse(initial, () => {}));
+  assert.equal(store.dispatch({ type: "delete", id: "ink" }).ok, true);
+  renderer.setDocument(store.getSnapshot());
+  runtime.flushNow();
+  assert.equal(runtime.snapshot().plan?.entities.length, 0);
+  const deletion = transport.renderRequests()[1]!;
+  assert.deepEqual(deletion.patches, [{
+    op: "delete", entityId: "ink", scopeKey: "scope-a", documentRevision: 2,
+  }]);
+  const emptyPlan = runtime.snapshot().plan;
+  transport.emit({
+    type: "drawing-worker/result", header: deletion.header,
+    result: {
+      kind: "typed-draw-result", ...deletion.viewport,
+      byteLength: drawingWorkerViewportByteLength(deletion.viewport),
+      rawPointCount: 0, renderedPointCount: 0, canonicalEntityCount: 0,
+    },
+  });
+  assert.strictEqual(runtime.snapshot().plan, emptyPlan, "mirror cleanup cannot replace the current frame");
+  runtime.dispose();
+});

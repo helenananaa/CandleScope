@@ -679,16 +679,23 @@ export function prepareDrawingMutationScope(
 export function prepareDrawingMutationScopeWithSynchronousRecovery({
   canRecoverCurrentScope,
   flushCurrentSurface,
+  hiddenClear = false,
   readState,
   requestRetry,
 }: Readonly<{
   canRecoverCurrentScope(): boolean;
   flushCurrentSurface(): boolean;
+  hiddenClear?: boolean;
   readState(): DrawingMutationScopeState;
   requestRetry(): void;
 }>): boolean {
   let state = readState();
   if (isDrawingMutationScopeReady(state)) return true;
+
+  // A deliberately suspended scene has no frame to publish. Only clear may
+  // bypass publication, and only after the document and all scope IDs match.
+  if (hiddenClear && canRecoverCurrentScope()
+    && isDrawingMutationScopeReady({ ...state, ready: true })) return true;
 
   requestRetry();
   state = readState();
@@ -916,7 +923,7 @@ export function useDrawingPersistenceLifecycle({
     options?: Readonly<{ replayLastPublication?: boolean }>,
   ): () => void;
   subscribeVisibleSceneExactPaint(listener: (ack: DrawingScenePaintAck) => void): () => void;
-  prepareUserMutationScope(): boolean;
+  prepareUserMutationScope(intent?: "clear"): boolean;
   readUserMutationScopeState(): DrawingMutationScopeState;
   prepareSurfaceDispose(): boolean;
   hitTestScene(x: number, y: number): DrawingDisplayHitResult | null;
@@ -1659,8 +1666,9 @@ export function useDrawingPersistenceLifecycle({
     };
   }, [authorityMode, engineMode.effective, prevSymbolRef, sceneBridge, sceneRuntime, symbolRef]);
 
-  const prepareUserMutationScope = useCallback((): boolean => {
+  const prepareUserMutationScope = useCallback((intent?: "clear"): boolean => {
     const prepared = prepareDrawingMutationScopeWithSynchronousRecovery({
+      hiddenClear: intent === "clear" && hiddenRef.current,
       canRecoverCurrentScope: () => scopeReadyRef.current,
       flushCurrentSurface: () => (
         sceneRuntime.flushMutationAdmission?.() ?? sceneRuntime.flushNow()
@@ -1675,7 +1683,7 @@ export function useDrawingPersistenceLifecycle({
     if (prepared && engineMode.effective === "scene-canary"
       && sceneCanaryEnabledRef.current) mutationStartedRef.current = true;
     return prepared;
-  }, [engineMode.effective, readUserMutationScopeState, requestScopeRetry, sceneRuntime]);
+  }, [engineMode.effective, hiddenRef, readUserMutationScopeState, requestScopeRetry, sceneRuntime]);
 
   // Scope transitions must be able to finish the old gesture against the old
   // store even after React has requested a new symbol. This path is private to
@@ -1974,7 +1982,7 @@ export function useDrawingPersistenceLifecycle({
     // This check happens before any canonical primitive is detached. In a
     // failed A -> B transition it prevents a B-side clear action from clearing
     // the still-active A document and schedules the transition effect to retry.
-    if (!prepareUserMutationScope()) return false;
+    if (!prepareUserMutationScope("clear")) return false;
     if (authorityMode === "legacy") {
       persistAndMeasure(symbolRef.current, []);
       const adapter = getChartAdapter();
@@ -2735,6 +2743,9 @@ export function useDrawingPersistenceLifecycle({
               source: loaded.source,
             };
             if (loaded.source === "v2") {
+              if (loaded.recovered && requestedStore.requirePersistence(requestedSymbol)) {
+                drawingPersistenceCoordinator.schedule(requestedStore);
+              }
               drawingPerfCounters.recordDuration(
                 "restoreChunkMs",
                 loaded.decodeMetrics.maxChunkDurationMs,

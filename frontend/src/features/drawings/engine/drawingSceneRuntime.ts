@@ -937,6 +937,12 @@ export function createDrawingSceneRuntime({
           const acceptedIdentity = snapshotWorkerIdentity(response.header);
           drawingPerfCounters.incrementCounter("workerResultCount");
           if (response.result.kind !== "bitmap-draw-result") {
+            // A mirror-only job has no pixels to replace. Preserve the exact
+            // main-thread plan identity used by paint and export receipts.
+            if (response.result.paintSpecs.length === 0 && latestPublishedPlan === preparedPlan) {
+              releaseDrawingWorkerDrawResult(response.result);
+              return;
+            }
             const preparedList = workerPreparedDisplayList(preparedPlan.list, response.result);
             const needsFreehandRaster = response.result.paintSpecs.length > 0;
             if (!preparedList || needsFreehandRaster) {
@@ -1062,10 +1068,10 @@ export function createDrawingSceneRuntime({
   };
 
   const submitWorkerPlan = (plan: SceneRenderPlan): boolean => {
-    if (!plan.list.entities.some((entity) => entity.renderSpec?.op === "freehand"
-      && isDrawingWorkerRasterCompositeOperation(entity.renderSpec.compositeOperation))) {
-      return false;
-    }
+    const needsRaster = plan.list.entities.some((entity) => entity.renderSpec?.op === "freehand"
+      && isDrawingWorkerRasterCompositeOperation(entity.renderSpec.compositeOperation));
+    // A delete-only batch must reach the mirror even with nothing left to paint.
+    if (!needsRaster && workerMirroredEntities.size === 0) return false;
     const client = ensureWorkerClient();
     if (!client?.available) return false;
     const patchBatch = workerEntityPatches(
@@ -1073,6 +1079,7 @@ export function createDrawingSceneRuntime({
       plan.sceneNodes,
       workerMirroredEntities,
     );
+    if (!needsRaster && patchBatch.patches.length === 0) return false;
     const viewport = workerViewportPayload(plan.list);
     try {
       const header = client.submit({
@@ -1093,7 +1100,8 @@ export function createDrawingSceneRuntime({
       workerRequestedAt.set(header.jobId, now());
       workerPlans.set(header.jobId, plan);
       drawingPerfCounters.incrementCounter("workerJobCount");
-      return true;
+      // Publish an empty/non-raster scene immediately on the main thread.
+      return needsRaster;
     } catch {
       releaseDrawingWorkerViewportPayload(viewport);
       releaseDrawingWorkerEntityPatches(patchBatch.patches);

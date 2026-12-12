@@ -78,6 +78,37 @@ function normalizedFreehandPayloadCounts(item: SavedDrawing): { points: number; 
   return { points: item.dataPoints.length, spans: 0 };
 }
 
+// Canonical entities are deeply immutable. Reuse their exact wire costs so
+// editing one object never serializes every unchanged stroke on the chart.
+const storageCosts = new WeakMap<DrawingEntity, {
+  chars: number; points: number; spans: number;
+}>();
+
+export function fitsDrawingStorageBudget(document: DrawingDocument): boolean {
+  if (document.entities.size > MAX_SAVED_DRAWINGS) return false;
+  let chars = 2 + Math.max(0, document.entities.size - 1); // brackets and commas
+  let points = 0;
+  let spans = 0;
+  for (const entity of document.entities.values()) {
+    let cost = storageCosts.get(entity);
+    if (!cost) {
+      const saved = savedDrawingFromEntity(entity);
+      if (!saved) return false;
+      const length = serializedLength(saved);
+      if (length === null) return false;
+      cost = { chars: length, ...normalizedFreehandPayloadCounts(saved) };
+      storageCosts.set(entity, cost);
+    }
+    chars += cost.chars;
+    points += cost.points;
+    spans += cost.spans;
+    if (chars > MAX_DRAWING_STORAGE_CHARS
+      || points > MAX_SAVED_FREEHAND_POINTS
+      || spans > MAX_SAVED_FREEHAND_SPANS) return false;
+  }
+  return true;
+}
+
 function withinAggregateBudgets(
   items: readonly unknown[],
   count: (item: unknown) => { points: number; spans: number },
