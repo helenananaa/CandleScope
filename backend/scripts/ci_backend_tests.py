@@ -184,9 +184,11 @@ STAGES = {
         "test_upstream_availability.py",
         "test_identity_history_planning.py",
     ),
-    # Research backtests: historical contract snapshots and Study V2 candidates and constraints.
+    # Research backtests: historical contract snapshots, Study V2 candidates and constraints,
+    # reruns that switch between bars and trades, and continuous repair source refreshes.
     "research": (
         "test_backtest_contract_history_m3.py", "test_backtest_study_v2_m8.py",
+        "test_strategy_run_derive.py", "test_continuous_repairs.py",
     ),
     # Plugin platform v2 installer: install, activation, rollback, uninstall and the
     # managed-root guards every state change runs first.
