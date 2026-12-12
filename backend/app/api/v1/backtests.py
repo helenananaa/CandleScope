@@ -624,7 +624,7 @@ async def derive_run(
             overrides=overrides,
             idempotency_key=x_idempotency_key,
             trusted=is_trusted_operator_origin(origin_from(request.headers)),
-            bind_snapshot=runtime.bind_run_snapshot if runtime is not None else None,
+            bind_snapshot=runtime.bind_derived_run if runtime is not None else None,
         )
     except BacktestError as exc:
         return _error(exc)

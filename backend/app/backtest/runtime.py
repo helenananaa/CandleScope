@@ -334,39 +334,94 @@ class BacktestRuntime:
         finally:
             snapshot.close()
 
-    def bind_run_snapshot(
-        self, values: dict[str, Any], *, derive_from: str | None = None,
-    ) -> dict[str, Any]:
-        fidelity = str(values["fidelity_mode"] or "")
-        dataset_id = values["dataset_id"]
-        data_epoch = values["data_epoch"]
-        trade_modes = {"AGG_TRADE_TAPE", "AGG_TRADE_EXECUTION"}
-        if derive_from is not None and (derive_from in trade_modes) != (fidelity in trade_modes):
-            manifest = self._manifest(dataset_id)
-            if manifest.get("source") != USER_TRADE_SOURCE:
-                data_epoch = manifest["data_epoch"]
-        contract_mode = values.get("contract_data_mode") or "LEGACY_FIXED_V1"
-        preview = self.preview_snapshot(
-            dataset_id=dataset_id,
-            data_epoch=data_epoch,
+    def _preview_run(self, values: Mapping[str, Any], *, data_epoch: str | None = None) -> dict[str, Any]:
+        return self.preview_snapshot(
+            dataset_id=values["dataset_id"],
+            data_epoch=str(values["data_epoch"] if data_epoch is None else data_epoch),
             start_time_ms=values["start_time_ms"],
             end_time_ms=values["end_time_ms"],
             interval=values.get("interval"),
-            fidelity_mode=fidelity,
+            fidelity_mode=str(values["fidelity_mode"] or ""),
             exchange=values.get("exchange") or "binance",
             market_type=values.get("market_type") or "usdm",
-            contract_data_mode=contract_mode,
+            contract_data_mode=values.get("contract_data_mode") or "LEGACY_FIXED_V1",
             account_model=values.get("account_model") or "LINEAR_PERP_ONE_WAY_V1",
             funding_mode=values.get("funding_mode") or "OFF",
             **({"execution_data": values["execution_data"]} if values.get("execution_data") is not None else {}),
         )
-        require_contract_snapshot(preview, contract_mode)
-        if derive_from is not None:
-            if fidelity == "BAR_APPROX" and preview["market_row_count"] == 0:
-                raise BacktestError("DATA_QUALITY_FAILED", "selected snapshot contains no complete bars")
-            values = {**values, "data_epoch": preview["data_epoch"], "snapshot_hash": preview["snapshot_hash"]}
+
+    def bind_run_snapshot(self, values: dict[str, Any]) -> dict[str, Any]:
+        preview = self._preview_run(values)
+        require_contract_snapshot(preview, values.get("contract_data_mode") or "LEGACY_FIXED_V1")
         require_declared_snapshot(preview, values)
         return bind_external_snapshot_symbol(values, preview)
+
+    def bind_derived_run(self, values: dict[str, Any], *, parent: Mapping[str, Any]) -> dict[str, Any]:
+        """A rerun whose fill clock or data roles changed: the parent's window, decision cadence and
+        contract data, on a snapshot for the child's own clock."""
+        fidelity, before = str(values["fidelity_mode"] or ""), str(parent["fidelity_mode"] or "")
+        manifest = self._manifest(str(values["dataset_id"]))
+        values = dict(values)
+        # The decision cadence: a trade or book clock decides on signal bars, a BAR run on its bars.
+        if (fidelity in DUAL_MODES) != (before in DUAL_MODES):
+            if before in DUAL_MODES:
+                cadence = parent.get("signal_interval") or parent.get("interval")
+            elif before == "BAR_APPROX":
+                cadence = parent.get("interval") or manifest["interval"]
+            else:
+                cadence = None
+            if cadence is not None and fidelity in DUAL_MODES:
+                values["signal_interval"] = cadence
+            elif cadence is not None and fidelity == "BAR_APPROX":
+                values["interval"] = cadence
+            if fidelity not in DUAL_MODES:
+                # A BAR run has no signal clock; the trade run's would mislabel its reports.
+                for name in ("signal_clock", "signal_interval", "execution_clock", "bar_builder", "timezone"):
+                    values.pop(name, None)
+        trade_modes = {"AGG_TRADE_TAPE", "AGG_TRADE_EXECUTION"}
+        contract = values.get("contract_data_mode") == HISTORICAL_CONTRACT_MODE
+        data_epoch = str(values["data_epoch"])
+        if manifest.get("source") != USER_TRADE_SOURCE:
+            if contract and (fidelity in trade_modes or before in trade_modes):
+                # One side reads contract data from the dataset's current revision only.
+                self._require_parent_contract_data(parent, manifest)
+            if (fidelity in trade_modes) != (before in trade_modes):
+                # A trade run's epoch names its trade archive; a BAR run's names the dataset revision.
+                data_epoch = str(manifest["data_epoch"])
+        preview = self._preview_run(values, data_epoch=data_epoch)
+        require_contract_snapshot(preview, values.get("contract_data_mode") or "LEGACY_FIXED_V1")
+        if fidelity == "BAR_APPROX" and preview["market_row_count"] == 0:
+            raise BacktestError("DATA_QUALITY_FAILED", "selected snapshot contains no complete bars")
+        values = {**values, "data_epoch": preview["data_epoch"], "snapshot_hash": preview["snapshot_hash"]}
+        require_declared_snapshot(preview, values)
+        return bind_external_snapshot_symbol(values, preview)
+
+    def _require_parent_contract_data(self, parent: Mapping[str, Any], manifest: Mapping[str, Any]) -> None:
+        """A trade run reads contract history from the dataset's current revision only. A rerun that
+        switches to or from trades keeps the parent's contract data only while that revision serves the
+        same bundle; otherwise it is refused, never silently moved to newer contract data."""
+        refused = BacktestError(
+            "DATA_SNAPSHOT_MISMATCH",
+            "this run's historical contract data is not the dataset's current contract data, and a rerun "
+            "that switches between bars and trades can only read the current one; make the run's dataset "
+            "revision current again, or start a new run on the current data",
+        )
+        if str(parent["fidelity_mode"] or "") in {"AGG_TRADE_TAPE", "AGG_TRADE_EXECUTION"}:
+            # A trade run's bundle shows only in its snapshot hash, which binds the bundle it read.
+            try:
+                current = self._preview_run(parent)
+            except BacktestError as exc:
+                raise refused from exc
+            if current["snapshot_hash"] != parent["snapshot_hash"]:
+                raise refused
+            return
+        try:
+            pinned = self.local_data.revision_details(str(parent["dataset_id"]), str(parent["data_epoch"]))
+        except LocalDatasetError as exc:
+            raise refused from exc
+        bundle = (pinned["manifest"].get("contract_history") or {}).get("bundle_hash")
+        if bundle is None or bundle != (manifest.get("contract_history") or {}).get("bundle_hash"):
+            raise refused
 
     def freeze_imported_research_context(
         self,

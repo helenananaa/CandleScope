@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -19,6 +21,7 @@ from app.data_engine.storage.raw_trade_archive import (
     VerifiedRawAggTradeDay,
 )
 from app.local_data.service import LocalDatasetService, LocalImportOptions
+from tests.test_backtest_contract_history_m3 import _bundle, _write_json
 from tests.test_backtest_strategy_workspace_m9 import _events, _payload, _revision, _service
 
 
@@ -66,26 +69,31 @@ def test_a_derived_run_never_changes_its_input_or_strategy(tmp_path: Path, overr
     service.shutdown()
 
 
-@pytest.mark.parametrize("verified_trades", [True, False])
-def test_derive_binds_trade_snapshot_before_admission(
-    tmp_path: Path, verified_trades: bool, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    start = 1_704_067_200_000
-    end = start + 4 * 60_000 - 1
+START = 1_704_067_200_000
+END = START + 4 * 60_000 - 1
+
+
+def _derive_env(tmp_path: Path, *, verified_trades: bool = True, contract: bool = False) -> SimpleNamespace:
+    """A dataset of four 1m bars, its verified trades, and the backtest API over a runtime."""
     local = LocalDatasetService(tmp_path / "local")
     csv = tmp_path / "bars.csv"
     csv.write_text(
         "time,open,high,low,close,volume\n"
-        + "".join(f"{start + index * 60_000},100,100,100,100,1\n" for index in range(4)),
+        + "".join(f"{START + index * 60_000},100,100,100,100,1\n" for index in range(4)),
         encoding="utf-8",
     )
     manifest = local.import_csv(
         csv, LocalImportOptions(name="derive", symbol="BTCUSDT", interval="1m", timestamp_unit="ms"),
     )
+    if contract:
+        manifest = local.import_contract_history(
+            _write_json(tmp_path / "contract.json", _bundle(minutes=4)),
+            dataset_id=str(manifest["dataset_id"]), data_epoch=str(manifest["data_epoch"]),
+        )
     archive_dir = tmp_path / "agg-trades"
     archive = ParquetRawAggTradeArchive(archive_dir)
     if verified_trades:
-        times = [*(start + index * 30_000 for index in range(8)), end]
+        times = [*(START + index * 30_000 for index in range(8)), END]
         market = {"exchange": "binance", "market_type": "usdm", "symbol": "BTCUSDT"}
         archive.import_verified_day(
             [
@@ -99,10 +107,10 @@ def test_derive_binds_trade_snapshot_before_admission(
                 for index, stamp in enumerate(times, start=1)
             ],
             VerifiedRawAggTradeDay(
-                **market, date=datetime.fromtimestamp(start / 1000, tz=timezone.utc).date().isoformat(),
+                **market, date=datetime.fromtimestamp(START / 1000, tz=timezone.utc).date().isoformat(),
                 source_url="https://data.binance.vision/fixture.zip", source_file="fixture.zip",
                 source_checksum_sha256="a" * 64, row_count=len(times), first_agg_trade_id=1,
-                last_agg_trade_id=len(times), first_trade_time_ms=start, last_trade_time_ms=end,
+                last_agg_trade_id=len(times), first_trade_time_ms=START, last_trade_time_ms=END,
             ),
         )
     settings = load_backtest_settings(
@@ -115,14 +123,43 @@ def test_derive_binds_trade_snapshot_before_admission(
     app = FastAPI()
     app.include_router(router)
     app.state.backtest_runtime = runtime
-    app.state.backtest_service = service = runtime.service
+    app.state.backtest_service = runtime.service
+    window = {
+        "dataset_id": manifest["dataset_id"], "data_epoch": manifest["data_epoch"],
+        "start_time_ms": START, "end_time_ms": END,
+    }
+    return SimpleNamespace(local=local, csv=csv, manifest=manifest, runtime=runtime, service=runtime.service,
+                           client=TestClient(app), window=window)
+
+
+ORDER_COMMANDS = {
+    "strategy_revision_id": "builtin-order-command-v1", "output_mode": "ORDER_INTENT",
+    "strategy_source": json.dumps({"commands": [{"sequence": 1, "action": "OPEN_LONG", "qty": "1"}]}),
+}
+TO_TRADES = {"overrides": {"fidelity_mode": "AGG_TRADE_EXECUTION", "source_event_kind": "AGG_TRADE"}}
+TO_BARS = {"overrides": {"fidelity_mode": "BAR_APPROX", "source_event_kind": "BAR"}}
+
+
+def _create(env: SimpleNamespace, key: str, values: dict) -> dict:
+    response = env.client.post("/backtests/runs", headers={"Idempotency-Key": key}, json=values)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _derive(env: SimpleNamespace, run_id: str, key: str, body: dict):
+    return env.client.post(f"/backtests/runs/{run_id}/derive", headers={"Idempotency-Key": key}, json=body)
+
+
+@pytest.mark.parametrize("verified_trades", [True, False])
+def test_derive_binds_trade_snapshot_before_admission(
+    tmp_path: Path, verified_trades: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _derive_env(tmp_path, verified_trades=verified_trades)
+    runtime, service, client, csv, local = env.runtime, env.service, env.client, env.csv, env.local
+    start, end = START, END
     try:
-        window = {
-            "dataset_id": manifest["dataset_id"], "data_epoch": manifest["data_epoch"],
-            "start_time_ms": start, "end_time_ms": end, "interval": "1m",
-        }
+        window = {**env.window, "interval": "1m"}
         bar = runtime.preview_snapshot(**window)
-        client = TestClient(app)
         response = client.post(
             "/backtests/runs", headers={"Idempotency-Key": "bar"},
             json={
@@ -192,3 +229,175 @@ def test_derive_binds_trade_snapshot_before_admission(
         assert service.repository.get_run_by_idempotency("missing-bars") is None
     finally:
         runtime.shutdown()
+
+
+def _bar_parent(env: SimpleNamespace, key: str, **values) -> dict:
+    window = {**env.window, **values.pop("window", {})}
+    preview = env.runtime.preview_snapshot(**window, interval=values.get("interval"), **{
+        name: values[name] for name in ("contract_data_mode", "account_model", "funding_mode") if name in values
+    })
+    return _create(env, key, {**window, **ORDER_COMMANDS, **values, "snapshot_hash": preview["snapshot_hash"],
+                              "fidelity_mode": "BAR_APPROX"})
+
+
+def test_a_rerun_on_trades_smokes_a_saved_strategy_on_its_new_snapshot(tmp_path: Path) -> None:
+    env = _derive_env(tmp_path)
+    try:
+        revision = _revision(env.service)
+        revision_id = str(revision["revision_id"])
+        window = {**env.window, "interval": "1m"}
+        preview = env.runtime.preview_snapshot(**window)
+        parameters = {"length": 2, "oversold": 30, "overbought": 70}
+        env.service.smoke_strategy_revision(revision_id, {
+            **window, "snapshot_hash": preview["snapshot_hash"], "parameters": parameters,
+        })
+        parent = _create(env, "smoked-bar", {
+            **window, "snapshot_hash": preview["snapshot_hash"], "fidelity_mode": "BAR_APPROX",
+            "strategy_revision_id": revision_id, "parameters": parameters, "output_mode": "SIGNAL",
+            "fixed_qty": "1",
+        })
+        response = _derive(env, parent["run_id"], "smoked-trade", TO_TRADES)
+        assert response.status_code == 200, response.text
+        child = response.json()
+        assert child["snapshot_hash"] != parent["snapshot_hash"]
+        smoke = env.service.repository.strategy_smoke_for_snapshot(
+            revision_id, str(child["dataset_id"]), str(child["snapshot_hash"]))
+        assert smoke is not None, "the rerun smoked its strategy on the trade snapshot"
+        assert (smoke["start_time_ms"], smoke["end_time_ms"]) == (START, END)
+        again = _derive(env, child["run_id"], "smoked-bar-again", TO_BARS)
+        assert again.status_code == 200, again.text
+        assert again.json()["snapshot_hash"] == parent["snapshot_hash"], "back on bars reuses the first smoke"
+    finally:
+        env.runtime.shutdown()
+
+
+def test_a_rerun_on_bars_keeps_the_trade_run_s_decision_cadence(tmp_path: Path) -> None:
+    env = _derive_env(tmp_path)
+    try:
+        window = {**env.window, "interval": "1m"}
+        trade = env.runtime.preview_snapshot(**window, fidelity_mode="AGG_TRADE_EXECUTION")
+        parent = _create(env, "trade-2m", {
+            **window, **ORDER_COMMANDS, "snapshot_hash": trade["snapshot_hash"], "data_epoch": trade["data_epoch"],
+            "fidelity_mode": "AGG_TRADE_EXECUTION", "source_event_kind": "AGG_TRADE", "signal_interval": "2m",
+        })
+        response = _derive(env, parent["run_id"], "bars-2m", TO_BARS)
+        assert response.status_code == 200, response.text
+        child = response.json()
+        config = json.loads(child["config_json"])
+        assert config["interval"] == "2m", "a BAR rerun decides on the parent's 2m signal bars"
+        assert not {"signal_clock", "signal_interval", "execution_clock", "bar_builder"} & set(config)
+        bars = env.runtime.preview_snapshot(**{**window, "interval": "2m"})
+        assert child["snapshot_hash"] == bars["snapshot_hash"]
+        for now_ms in (1, 2):  # the parent, then its rerun
+            queued = env.service.repository.claim_next_queued(owner="test", now_ms=now_ms, lease_ms=10_000)
+            env.runtime.worker._execute(env.service, queued, owner="test")
+        assert env.service.get_run(parent["run_id"])["state"] == "COMPLETED"
+        assert env.service.get_run(child["run_id"])["state"] == "COMPLETED"
+
+        back = _derive(env, child["run_id"], "trades-2m", TO_TRADES)
+        assert back.status_code == 200, back.text
+        assert json.loads(back.json()["config_json"])["signal_interval"] == "2m"
+    finally:
+        env.runtime.shutdown()
+
+
+def test_a_rerun_on_trades_keeps_the_bar_run_s_decision_cadence(tmp_path: Path) -> None:
+    env = _derive_env(tmp_path)
+    try:
+        parent = _bar_parent(env, "bars-default")  # no interval: the dataset's own 1m bars
+        response = _derive(env, parent["run_id"], "trades-default", TO_TRADES)
+        assert response.status_code == 200, response.text
+        child = response.json()
+        assert json.loads(child["config_json"])["signal_interval"] == "1m"
+        queued = env.service.repository.claim_next_queued(owner="test", now_ms=1, lease_ms=10_000)
+        assert queued["run_id"] == parent["run_id"]
+        env.runtime.worker._execute(env.service, queued, owner="test")
+        queued = env.service.repository.claim_next_queued(owner="test", now_ms=2, lease_ms=10_000)
+        env.runtime.worker._execute(env.service, queued, owner="test")
+        assert env.service.get_run(child["run_id"])["state"] == "COMPLETED"
+    finally:
+        env.runtime.shutdown()
+
+
+CONTRACT = {"contract_data_mode": "HISTORICAL_CONTRACT_V1", "account_model": "LINEAR_PERP_ONE_WAY_V2",
+            "funding_mode": "OFF"}
+
+
+def _new_contract_revision(env: SimpleNamespace, tmp_path: Path) -> dict:
+    bundle = _bundle(minutes=4)
+    for record in bundle["roles"]["MARK_INDEX"]["records"]:
+        record["mark_price"] = str(Decimal(record["mark_price"]) + 1)
+    return env.local.import_contract_history(
+        _write_json(tmp_path / "contract-2.json", bundle),
+        dataset_id=str(env.manifest["dataset_id"]), data_epoch=str(env.manifest["data_epoch"]),
+    )
+
+
+def test_a_rerun_on_trades_keeps_the_bar_run_s_contract_data_or_refuses(tmp_path: Path) -> None:
+    env = _derive_env(tmp_path, contract=True)
+    try:
+        parent = _bar_parent(env, "contract-bars", interval="1m", **CONTRACT)
+        same = _derive(env, parent["run_id"], "same-contract", TO_TRADES)
+        assert same.status_code == 200, same.text
+
+        _new_contract_revision(env, tmp_path)
+        drifted = _derive(env, parent["run_id"], "newer-contract", TO_TRADES)
+        assert drifted.status_code == 400, drifted.text
+        error = drifted.json()["error"]
+        assert error["code"] == "DATA_SNAPSHOT_MISMATCH"
+        assert "contract data" in error["message"]
+        assert env.service.repository.get_run_by_idempotency("newer-contract") is None
+
+        env.local.activate_revision(
+            str(env.manifest["dataset_id"]), data_epoch=str(parent["data_epoch"]),
+            expected_current_epoch=str(env.local.get_manifest(str(env.manifest["dataset_id"]))["data_epoch"]),
+        )
+        restored = _derive(env, parent["run_id"], "restored-contract", TO_TRADES)
+        assert restored.status_code == 200, restored.text
+        assert restored.json()["snapshot_hash"] == same.json()["snapshot_hash"]
+    finally:
+        env.runtime.shutdown()
+
+
+def test_a_rerun_on_bars_keeps_the_trade_run_s_contract_data_or_refuses(tmp_path: Path) -> None:
+    env = _derive_env(tmp_path, contract=True)
+    try:
+        window = {**env.window, "interval": "1m"}
+        trade = env.runtime.preview_snapshot(**window, **CONTRACT, fidelity_mode="AGG_TRADE_EXECUTION")
+        parent = _create(env, "contract-trades", {
+            **window, **ORDER_COMMANDS, **CONTRACT, "snapshot_hash": trade["snapshot_hash"], "data_epoch": trade["data_epoch"],
+            "fidelity_mode": "AGG_TRADE_EXECUTION", "source_event_kind": "AGG_TRADE",
+        })
+        same = _derive(env, parent["run_id"], "same-contract", TO_BARS)
+        assert same.status_code == 200, same.text
+        assert same.json()["data_epoch"] == env.manifest["data_epoch"]
+
+        _new_contract_revision(env, tmp_path)
+        drifted = _derive(env, parent["run_id"], "newer-contract", TO_BARS)
+        assert drifted.status_code == 400, drifted.text
+        assert drifted.json()["error"]["code"] == "DATA_SNAPSHOT_MISMATCH"
+        assert env.service.repository.get_run_by_idempotency("newer-contract") is None
+    finally:
+        env.runtime.shutdown()
+
+
+def test_a_rerun_of_an_external_model_on_another_snapshot_is_refused_not_left_to_smoke(tmp_path: Path) -> None:
+    from tests.test_external_provider_control import revision as external_revision
+    from tests.test_external_provider_control import service as external_service
+
+    owner = external_service(tmp_path)
+    try:
+        selected = external_revision(owner)
+        parent = {"strategy_revision_id": selected["revision_id"], "dataset_id": "local_one",
+                  "data_epoch": "sha256:bars", "snapshot_hash": "sha256:bars-snapshot", "fidelity_mode": "BAR_APPROX",
+                  "start_time_ms": 0, "end_time_ms": 1000, "parameters": {}}
+        owner._smoke_rerun({**parent, "fidelity_mode": "AGG_TRADE_EXECUTION"}, parent=parent)  # same snapshot
+        with pytest.raises(BacktestError) as refused:
+            owner._smoke_rerun({**parent, "fidelity_mode": "AGG_TRADE_EXECUTION", "data_epoch": "sha256:trades",
+                                "snapshot_hash": "sha256:trades-snapshot"}, parent=parent)
+        assert refused.value.code == "IDENTITY_MUTATION"
+        assert "create a connection for this data" in str(refused.value)
+        assert owner.repository.strategy_smoke_for_snapshot(
+            selected["revision_id"], "local_one", "sha256:trades-snapshot") is None
+    finally:
+        owner.shutdown()

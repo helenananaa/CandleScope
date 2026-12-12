@@ -1058,7 +1058,8 @@ class BacktestService:
                 raise BacktestError("FLAG_DISABLED", "changed data inputs require the backtest worker runtime")
             if config["fidelity_mode"] != before["fidelity_mode"] and "source_event_kind" not in overrides:
                 config.pop("source_event_kind", None)
-            config = bind_snapshot(config, derive_from=before["fidelity_mode"])
+            config = bind_snapshot(config, parent=before)
+            self._smoke_rerun(config, parent=before)
         return self.create_run(config, idempotency_key=idempotency_key)
 
     def create_review_bridge(
@@ -2581,26 +2582,44 @@ class BacktestService:
         if config.get("python_runtime_mode"):
             payload["python_runtime_mode"] = str(config["python_runtime_mode"])
             payload["python_trusted_confirmed"] = bool(config.get("python_trusted_confirmed"))
-            self._smoke_study_window(payload)
+            self._smoke_run_window(payload)
         return self.create_run(
             payload,
             idempotency_key=idempotency_key,
             enforce_active_budget=False,
         )
 
-    def _smoke_study_window(self, run: Mapping[str, Any]) -> None:
-        """A Python run needs a smoke of its revision on its snapshot, in its runtime mode; each
-        study window is its own snapshot, so the study smokes it once before its first run there."""
-        mode = str(run["python_runtime_mode"])
+    def _smoke_rerun(self, run: Mapping[str, Any], *, parent: Mapping[str, Any]) -> None:
+        """A rerun on another snapshot smokes its saved strategy there, as a study smokes each window."""
+        revision = self.repository.get_strategy_revision(str(run["strategy_revision_id"]))
+        if revision is None or revision["archived_at_ms"] is not None:
+            return  # A built-in strategy needs no smoke; admission refuses an archived revision.
+        if revision["base_revision_id"] != EXTERNAL_REVISION:
+            self._smoke_run_window(run)
+        elif (run["data_epoch"], run["snapshot_hash"]) != (parent["data_epoch"], parent["snapshot_hash"]):
+            # Its connection, credential and smoke belong to the parent's snapshot, and only the user's
+            # client can connect to a new one.
+            raise BacktestError(
+                "IDENTITY_MUTATION",
+                "an external model's connection belongs to one data snapshot; create a connection for "
+                "this data, connect the model and start a run there",
+            )
+
+    def _smoke_run_window(self, run: Mapping[str, Any]) -> None:
+        """A saved revision needs a smoke on the run's snapshot (a Python one in its runtime mode);
+        each study window, and a rerun on a new snapshot, smokes it once before its first run there."""
+        python = (self.repository.get_strategy_revision(str(run["strategy_revision_id"])) or {}).get(
+            "base_revision_id") == "python-source-v1"
+        mode = str(run.get("python_runtime_mode") or "SANDBOXED_LOCAL")
         smoke = self.repository.strategy_smoke_for_snapshot(
             str(run["strategy_revision_id"]), str(run["dataset_id"]), str(run["snapshot_hash"]))
-        if smoke is not None and json.loads(str(smoke["details_json"])).get("runtimeMode") == mode:
+        if smoke is not None and (not python or json.loads(str(smoke["details_json"])).get("runtimeMode") == mode):
             return
         start = int(run["start_time_ms"])
         self.smoke_strategy_revision(str(run["strategy_revision_id"]), {
             "dataset_id": run["dataset_id"], "snapshot_hash": run["snapshot_hash"], "start_time_ms": start,
             "end_time_ms": min(int(run["end_time_ms"]), start + 7 * 86_400_000), "parameters": dict(run["parameters"]),
-            "python_runtime_mode": mode, "python_trusted_confirmed": bool(run["python_trusted_confirmed"]),
+            "python_runtime_mode": mode, "python_trusted_confirmed": bool(run.get("python_trusted_confirmed")),
         })
 
     def _seal_study_v2_oos(
