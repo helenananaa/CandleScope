@@ -12,6 +12,7 @@ bar and the same results.
 import json
 import shutil
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -176,6 +177,54 @@ def test_a_resubscribed_snapshot_client_first_gets_a_whole_output(wire):
     assert len(points) == HISTORY and points[-1] == (START + HISTORY * 60, 99.0)
     assert exchange['bars'] == 1 and exchange['barsBase'] and exchange['outputBase'] is None
     assert exchange['outputPatch'] is False
+    assert after['type'] == 'indicator.replace_range'
+
+
+def test_a_snapshot_client_gets_a_whole_output_after_a_correction(wire):
+    # A correction recalculates the session for the history cache and tells the
+    # browser to read the changed history again; that output never goes out on
+    # the socket, so the next live update is whole.
+    def amended(rows):
+        rows = list(rows)
+        rows[10] = replace(rows[10], close=150.0, high=151.0)
+        return rows
+
+    # The correction reads one closed bar more than the window.
+    count = HISTORY + 1
+    wire.source.rows = history(count)
+    message = transport.open_request(script=SCRIPT, historyLimit=HISTORY)
+    for key in ('schemaVersion', 'start', 'end'):
+        del message[key]
+
+    async def amend():
+        old = wire.source.rows[10]
+        wire.source.rows = amended(history(count))
+        await wire.source.emit(DataEvent(DataEventType.BAR_AMENDED, SeriesKey('BTCUSDT', '1m'),
+                                         bar=wire.source.rows[10], previous_bar=old))
+
+    with wire.client.websocket_connect('/ws') as ws:
+        ws.send_json({**message, 'action': 'subscribe'})
+        assert transport.receive(ws, 'indicator.subscribed')['ok']
+        for close in (101.5, 97.25):
+            tick(wire, history(count, forming=close))
+            transport.receive(ws, 'indicator.replace_range', 'indicator.snapshot')
+        wire.client.portal.call(amend)
+        transport.receive(ws, 'indicator.recomputed')
+        tick(wire, amended(history(count, forming=98.0)))
+        whole = transport.receive(ws, 'indicator.replace_range', 'indicator.snapshot')
+        exchange = wire.host.calculations[-1]
+        held = retained(wire)
+        tick(wire, amended(history(count, forming=98.5)))
+        after = transport.receive(ws, 'indicator.replace_range', 'indicator.snapshot')
+        ws.send_json({'action': 'unsubscribe', 'clientId': 'chart-a'})
+        transport.receive(ws, 'indicator.unsubscribed')
+
+    assert whole['type'] == 'indicator.snapshot', whole['type']
+    assert exchange['outputBase'] is None and exchange['outputPatch'] is False
+    # The browser gets the session's whole output, with the amended bar.
+    points = frame_points(whole, 'close')
+    assert points == held['close'] and len(points) >= HISTORY
+    assert dict(points)[START + 10 * 60] == 150.0 and points[-1] == (START + count * 60, 98.0)
     assert after['type'] == 'indicator.replace_range'
 
 

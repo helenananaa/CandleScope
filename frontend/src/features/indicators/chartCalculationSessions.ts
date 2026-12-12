@@ -88,11 +88,15 @@ export class ChartCalculationSessions {
 
   admit(clientId: string, key: string, payload: IndicatorPayloadEnvelope): "reject" | "same" | "reset" {
     const entry = this.entries.get(clientId), position = payload.calculation;
+    // Order against what the chart shows, not the request cursor: a CAS retry
+    // can move that cursor past live frames still on the socket without ever
+    // applying its projection, and a later range must not land over the gap.
     if (!entry || entry.key !== key || entry.retired || !entry.position || !position || payload.ok === false
-        || !notOlder(position,entry.position) || (entry.displayed && !notOlder(position,entry.displayed))) return "reject";
+        || !notOlder(position,entry.displayed ?? entry.position)) return "reject";
     const reset = !entry.displayed || position.generation !== entry.displayed.generation;
     if (reset && payload.type !== "indicator.snapshot") return "reject";
-    entry.position = entry.displayed = position;
+    entry.displayed = position;
+    if (notOlder(position,entry.position)) entry.position = position;
     return reset ? "reset" : "same";
   }
 

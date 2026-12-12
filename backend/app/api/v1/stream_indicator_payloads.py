@@ -949,8 +949,10 @@ async def _compute_script_snapshot_message_async(
             bar_time=bar_time,
             reason="bar_update",
         )
-        if result.ok:
-            meta["_runtimeOutputSent"] = True
+        # Only a live update goes out on this subscription's socket. A
+        # correction's output reaches the browser through the history cache
+        # and a range read, so the update after it is whole again.
+        meta["_runtimeOutputSent"] = bool(bar_time) and result.ok
         return payload
 
     return await service.execute(
