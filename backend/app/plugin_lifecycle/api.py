@@ -131,11 +131,12 @@ def create_unified_router():
                 # Under the owner lock, no reconcile can start a restored copy
                 # between the archive being written and its hold.
                 async with runtime.lock:
-                    package = await asyncio.to_thread(runtime.store.stage, path)
-                    snapshot = await asyncio.to_thread(runtime.store.snapshot)
-                    runtime.hold_restored(
-                        package.manifest.id, package.sha256, snapshot
+                    package, restored = await asyncio.to_thread(
+                        runtime.store.stage_restoring, path
                     )
+                    if restored:
+                        snapshot = await asyncio.to_thread(runtime.store.snapshot)
+                        runtime.restored(package.manifest.id, package.sha256, snapshot)
                 return await asyncio.to_thread(runtime.store.review, package.sha256)
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc

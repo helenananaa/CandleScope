@@ -200,24 +200,25 @@ class UnifiedRuntime:
             self.errors.setdefault(plugin_id, reason)
         self.unavailable = dict(unavailable)
 
-    def hold_restored(self, plugin_id, digest, snapshot):
-        """Keep a reinstalled copy of an unavailable package off until approval.
+    def restored(self, plugin_id, digest, snapshot):
+        """An upload wrote back the copy of an installed package.
 
-        Its earlier approval still holds, so the next launch starts it. Starting
-        it now would restart it, and lose a backend entry, when the user then
-        confirms the review the upload opened.
+        A local package that is not running stays off until the user approves
+        the review the upload opened: starting it now would restart it, and lose
+        a backend entry, on that approval. Its earlier approval still holds, so
+        the next launch starts it. Marketplace releases are approved there and
+        have no backend entry, so they start as soon as they can.
         """
         record = snapshot["plugins"].get(plugin_id)
         if (
-            plugin_id in self.unavailable
+            plugin_id not in self.packages
             and record is not None
             and record["enabled"]
             and record["packageSha256"] == digest
-            # Marketplace releases are approved there and have no backend entry.
             and "marketplace" not in record
         ):
             self.held[plugin_id] = (digest, record["generation"])
-            self.changed = True
+        self.changed = True
 
     def entry_failed(self, plugin_id, error):
         self.errors[plugin_id] = str(error)

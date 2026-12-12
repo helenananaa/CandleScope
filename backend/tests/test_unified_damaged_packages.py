@@ -702,20 +702,33 @@ def test_a_member_read_cut_short_is_a_package_error(tmp_path, monkeypatch):
         bundle_module.verify_package(source)
 
 
-def test_marketplace_releases_are_not_held_for_a_local_approval(tmp_path):
+def test_only_a_stopped_local_package_is_held_and_every_restore_wakes_the_owner():
     runtime = UnifiedRuntime(SimpleNamespace(state=SimpleNamespace()), None)
     digest = "sha256:" + "a" * 64
     record = {"enabled": True, "packageSha256": digest, "generation": 3}
-    runtime.unavailable = {"example.local": "x", "example.market": "x"}
+    runtime.packages = {"example.running": {}}
     snapshot = {
         "plugins": {
             "example.local": record,
+            "example.running": record,
             "example.market": {**record, "marketplace": {}},
         }
     }
-    runtime.hold_restored("example.local", digest, snapshot)
-    runtime.hold_restored("example.market", digest, snapshot)
+    for plugin_id in snapshot["plugins"]:
+        runtime.changed = False
+        runtime.restored(plugin_id, digest, snapshot)
+        assert runtime.changed
     assert runtime.held == {"example.local": (digest, 3)}
+
+
+def test_staging_reports_only_a_written_back_copy(tmp_path):
+    store = PackageStore(tmp_path / "store")
+    _, bad, _, source = three(store, tmp_path)
+    assert store.stage_restoring(source) == (bad, False)
+    fresh = bundle(tmp_path, plugin_id="example.fresh")
+    assert store.stage_restoring(fresh)[1] is False
+    damage(store, bad.sha256, "truncated")
+    assert store.stage_restoring(source) == (bad, True)
 
 
 @pytest.mark.anyio

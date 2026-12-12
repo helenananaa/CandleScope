@@ -500,6 +500,12 @@ class PackageStore:
     def stage(
         self, source: Path | str, *, marketplace_digest: str | None = None
     ) -> VerifiedPackage:
+        return self.stage_restoring(source, marketplace_digest=marketplace_digest)[0]
+
+    def stage_restoring(
+        self, source: Path | str, *, marketplace_digest: str | None = None
+    ) -> tuple[VerifiedPackage, bool]:
+        """stage(), and whether it wrote back the copy of an installed package."""
         verified = verify_package(source)
         if marketplace_digest is not None and marketplace_digest != verified.sha256:
             raise LifecycleError("archive does not match its signed marketplace digest")
@@ -520,8 +526,13 @@ class PackageStore:
                         destination.name,
                         exc,
                     )
+            restored = False
             if staged is None:
                 staged = self._stage_archive(source, verified, destination, before)
+                restored = any(
+                    record["packageSha256"] == staged.sha256
+                    for record in before["plugins"].values()
+                )
             if marketplace_digest is not None and marketplace_digest not in before.get(
                 "marketplacePackages", []
             ):
@@ -530,7 +541,7 @@ class PackageStore:
                 reserved.append(marketplace_digest)
                 reserved.sort()
                 self._commit(before, after)
-            return staged
+            return staged, restored
 
     def _admit_restore(self, state: dict, package: VerifiedPackage) -> None:
         """A reinstalled copy may bring its own package back, never stop a running one.
