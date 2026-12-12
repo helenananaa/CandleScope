@@ -49,6 +49,19 @@ def test_bar_open_exit_precedes_the_drawdown_observation_at_close():
     assert stop.state.trips == stop.actions == []
 
 
+def test_bar_spot_stop_entry_is_valued_at_its_fill_not_the_bars_open():
+    kernel = SimulationKernel(initial_balance=Decimal(1000), slippage_bps=Decimal(0), account_model="SPOT_CASH_V1")
+    orders = ExternalOrders(kernel, fidelity="BAR_APPROX")
+    orders.configure(8)
+    stop = PineRiskStops(orders, {**CONTEXT, "market_type": "spot"})
+    stop.configure(configuration(rule("max_drawdown", 5, "cash")))
+    rows = [event(1, 100), event(2, 110), event(3, 110)]
+    rows[1] = replace(rows[1], payload={**rows[1].payload, "open": "100", "low": "100"})
+    kernel.run(rows, lambda _, e: orders.translate([intent("L", qty=1, stop=110)] if e.sequence == 1 else [], e.sequence))
+    assert [(fill.sequence, fill.price) for fill in kernel.fills] == [(2, 110)]
+    assert stop.state.trips == [] and not stop.blocked
+
+
 def test_bar_loss_day_halt_cancels_an_order_due_at_the_new_sessions_open():
     kernel, orders, stop = make(rule("max_cons_loss_days", 1))
     rows = [event(i, price, time=DAY + (i-5)*60000 + 59999)

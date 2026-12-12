@@ -695,15 +695,13 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                 self.account.validate_ready()
             else:
                 close = _bar_decimal(event, "close")
-                open_price = _bar_decimal(event, "open") if observer is not None else close
-                self.account.mark = open_price if bar_open is not None else close
+                # A new risk window opens at the bar's open price.
+                self.account.mark = _bar_decimal(event, "open") if bar_open is not None else close
             if bar_open is not None:
                 bar_open(market_event)
                 if not account_v2:
                     self.account.mark = close
             self._apply_funding(market_event)
-            if observer is not None and not account_v2:
-                self.account.mark = open_price
             self._match(market_event)
             if not account_v2:
                 self.account.mark = close
