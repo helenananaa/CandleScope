@@ -59,6 +59,56 @@ def test_command_declarations_are_pinned_and_older_manifests_keep_their_wire_sha
         Manifest.from_wire({**raw, "commands": [{**command, "exampleInput": []}]})
 
 
+PROVIDER = {
+    "id": "symbols",
+    "kind": "symbol-provider/2",
+    "entryId": "worker",
+    "configuration": {"exchange": "keyed-fx"},
+}
+NETWORK = {"id": "network.connect/1", "scope": {"domains": ["fx.example.com"]}}
+
+
+def test_version_2_adds_contributions_and_scoped_permissions_and_version_1_keeps_its_shape():
+    older = Manifest.from_wire(manifest())
+    assert "contributions" not in older.to_wire() and older.to_wire()["permissions"] == []
+    raw = manifest(hostApiVersion=2, permissions=[copy.deepcopy(NETWORK), "chart.compute/1"],
+                   contributions=[copy.deepcopy(PROVIDER)])
+    parsed = Manifest.from_wire(raw)
+    raw["contributions"][0]["configuration"]["exchange"] = "changed"
+    raw["permissions"][0]["scope"]["domains"][0] = "changed"
+    assert parsed.contributions[0].configuration == {"exchange": "keyed-fx"}
+    assert parsed.permissions == ("chart.compute/1", "network.connect/1")
+    assert parsed.permission_scope("network.connect/1") == {"domains": ["fx.example.com"]}
+    assert parsed.permission_scope("chart.compute/1") is None
+    wire = parsed.to_wire()
+    assert wire["permissions"] == ["chart.compute/1", {"id": "network.connect/1", "scope": {"domains": ["fx.example.com"]}}]
+    assert wire["contributions"] == [PROVIDER]
+    assert Manifest.from_json(json.dumps(wire)) == parsed
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"contributions": [PROVIDER]},
+        {"permissions": [NETWORK]},
+        {"hostApiVersion": 2, "contributions": [{**PROVIDER, "kind": "chart-layer/1"}]},
+        {"hostApiVersion": 2, "contributions": [{**PROVIDER, "entryId": "ui"}]},
+        {"hostApiVersion": 2, "contributions": [{**PROVIDER, "entryId": "missing"}]},
+        {"hostApiVersion": 2, "contributions": [PROVIDER, PROVIDER]},
+        {"hostApiVersion": 2, "contributions": [{**PROVIDER, "configuration": []}]},
+        {"hostApiVersion": 2, "contributions": [{**PROVIDER, "title": "Symbols"}]},
+        {"hostApiVersion": 2, "contributions": {}},
+        {"hostApiVersion": 2, "permissions": [NETWORK, "network.connect/1"]},
+        {"hostApiVersion": 2, "permissions": [{"id": "network.connect/1"}]},
+        {"hostApiVersion": 2, "permissions": [{**NETWORK, "scope": "fx.example.com"}]},
+        {"hostApiVersion": 2, "permissions": [{**NETWORK, "id": "network.connect"}]},
+    ],
+)
+def test_version_2_declarations_fail_closed(changes):
+    with pytest.raises(ManifestError):
+        Manifest.from_wire(manifest(**changes))
+
+
 @pytest.mark.parametrize(
     "entry",
     [
@@ -130,7 +180,8 @@ def test_cross_platform_entry_paths_are_checked_before_materialization(path):
         {"schema": "candlescope.extension/1"},
         {"schema": 2},
         {"hostApiVersion": True},
-        {"hostApiVersion": 2},
+        {"hostApiVersion": 0},
+        {"hostApiVersion": 3},
         {"trust": "trusted-local"},
         {"trust": []},
         {"version": "^1.0.0"},

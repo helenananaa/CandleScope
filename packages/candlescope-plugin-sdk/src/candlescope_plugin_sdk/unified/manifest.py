@@ -14,10 +14,24 @@ MAX_ENTRIES = 32
 MAX_DEPENDENCIES = 32
 MAX_PERMISSIONS = 64
 MAX_COMMANDS = 16
-MAX_API_VERSION = 1
+MAX_CONTRIBUTIONS = 16
+MAX_API_VERSION = 2
+# Version 1 manifests keep their exact meaning and wire shape. Version 2 adds
+# contributions and scoped capability permissions.
+SUPPORTED_API_VERSIONS = frozenset({1, 2})
+# Capabilities a contribution can offer the host. The host validates each
+# configuration against its own contract.
+CONTRIBUTION_KINDS = frozenset({"symbol-provider/2", "market-data-provider/2"})
 _COMMAND_EXAMPLE_LIMITS = JsonLimits(
     max_message_bytes=8192, max_depth=8, max_container_items=256
 )
+_CONFIGURATION_LIMITS = JsonLimits(
+    max_message_bytes=65536, max_depth=8, max_container_items=512
+)
+_SCOPE_LIMITS = JsonLimits(
+    max_message_bytes=16384, max_depth=6, max_container_items=256
+)
+_PERMISSION = re.compile(r"[a-z][a-z0-9.-]*/[1-9][0-9]*")
 
 ID_PATTERN = r"[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?"
 # Exact SemVer pins only. Ranges and dependency fetching belong to a future,
@@ -197,6 +211,58 @@ class Command:
         return command
 
 
+def _bounded_object(value: Any, limits: JsonLimits, label: str) -> str:
+    """The canonical JSON of a bounded object; the manifest stays immutable."""
+    if not isinstance(value, dict):
+        raise ManifestError(f"{label} must be a bounded object")
+    try:
+        return canonical_dumps(value, limits=limits)
+    except ValueError as exc:
+        raise ManifestError(f"{label} must be a bounded object") from exc
+
+
+@dataclass(frozen=True, slots=True)
+class Contribution:
+    """One capability a sidecar entry offers the host (hostApiVersion 2)."""
+
+    id: str
+    kind: str
+    entry_id: str
+    configuration_json: str
+
+    def __post_init__(self) -> None:
+        identifier(self.id, "contribution.id")
+        if not isinstance(self.kind, str) or self.kind not in CONTRIBUTION_KINDS:
+            raise ManifestError("contribution.kind is unsupported")
+        identifier(self.entry_id, "contribution.entryId")
+        if not isinstance(self.configuration_json, str) or not isinstance(
+            loads_strict(self.configuration_json, limits=_CONFIGURATION_LIMITS), dict
+        ):
+            raise ManifestError("contribution.configuration must be a bounded object")
+
+    @property
+    def configuration(self) -> dict[str, Any]:
+        return loads_strict(self.configuration_json, limits=_CONFIGURATION_LIMITS)
+
+    @classmethod
+    def from_wire(cls, raw: Any) -> Contribution:
+        data = _object(raw, {"id", "kind", "entryId", "configuration"}, set(), "contribution")
+        return cls(
+            data["id"],
+            data["kind"],
+            data["entryId"],
+            _bounded_object(data["configuration"], _CONFIGURATION_LIMITS, "contribution.configuration"),
+        )
+
+    def to_wire(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "kind": self.kind,
+            "entryId": self.entry_id,
+            "configuration": self.configuration,
+        }
+
+
 @dataclass(frozen=True, slots=True)
 class Manifest:
     id: str
@@ -208,6 +274,9 @@ class Manifest:
     permissions: tuple[str, ...] = ()
     host_api_version: int = 1
     commands: tuple[Command, ...] = ()
+    # (permission id, canonical scope JSON) for scoped permissions (version 2).
+    permission_scopes: tuple[tuple[str, str], ...] = ()
+    contributions: tuple[Contribution, ...] = ()
 
     def __post_init__(self) -> None:
         identifier(self.id, "plugin.id")
@@ -215,7 +284,10 @@ class Manifest:
         version(self.version, "plugin.version")
         if not isinstance(self.trust, str) or self.trust not in {"restricted", "full-trust"}:
             raise ManifestError("trust must be restricted or full-trust")
-        if type(self.host_api_version) is not int or self.host_api_version != MAX_API_VERSION:
+        if (
+            type(self.host_api_version) is not int
+            or self.host_api_version not in SUPPORTED_API_VERSIONS
+        ):
             raise ManifestError("unsupported hostApiVersion")
         entries = tuple(self.entries)
         if not 1 <= len(entries) <= MAX_ENTRIES or any(not isinstance(e, Entry) for e in entries):
@@ -239,9 +311,23 @@ class Manifest:
             raise ManifestError("at most 64 permission declarations are allowed")
         for permission in permissions:
             _text(permission, "permission", 128)
-            if re.fullmatch(r"[a-z][a-z0-9.-]*/[1-9][0-9]*", permission) is None:
+            if _PERMISSION.fullmatch(permission) is None:
                 raise ManifestError("permissions require explicit versioned capability ids")
         if len(set(permissions)) != len(permissions):
+            raise ManifestError("duplicate permission declaration")
+        scopes = tuple(tuple(pair) for pair in self.permission_scopes)
+        if any(len(pair) != 2 for pair in scopes):
+            raise ManifestError("permission scopes must pair an id with a scope")
+        if scopes and self.host_api_version < 2:
+            raise ManifestError("scoped permissions require hostApiVersion 2")
+        for permission, scope in scopes:
+            if permission not in permissions:
+                raise ManifestError("a permission scope must belong to a declared permission")
+            if not isinstance(scope, str) or not isinstance(
+                loads_strict(scope, limits=_SCOPE_LIMITS), dict
+            ):
+                raise ManifestError("permission.scope must be a bounded object")
+        if len({permission for permission, _ in scopes}) != len(scopes):
             raise ManifestError("duplicate permission declaration")
         commands = tuple(self.commands)
         if len(commands) > MAX_COMMANDS or any(not isinstance(c, Command) for c in commands):
@@ -251,10 +337,31 @@ class Manifest:
         callable_entries = {entry.id for entry in entries if entry.kind in {"backend", "sidecar"}}
         if any(command.entry_id not in callable_entries for command in commands):
             raise ManifestError("command must target a backend or sidecar entry in the same package")
+        contributions = tuple(self.contributions)
+        if contributions and self.host_api_version < 2:
+            raise ManifestError("contributions require hostApiVersion 2")
+        if len(contributions) > MAX_CONTRIBUTIONS or any(
+            not isinstance(item, Contribution) for item in contributions
+        ):
+            raise ManifestError("contributions must contain at most 16 validated contributions")
+        if len({item.id for item in contributions}) != len(contributions):
+            raise ManifestError("duplicate contribution id")
+        sidecars = {entry.id for entry in entries if entry.kind == "sidecar"}
+        if any(item.entry_id not in sidecars for item in contributions):
+            raise ManifestError("contribution must target a sidecar entry in the same package")
         object.__setattr__(self, "entries", entries)
         object.__setattr__(self, "dependencies", tuple(sorted(dependencies)))
         object.__setattr__(self, "permissions", tuple(sorted(permissions)))
+        object.__setattr__(self, "permission_scopes", tuple(sorted(scopes)))
         object.__setattr__(self, "commands", commands)
+        object.__setattr__(self, "contributions", contributions)
+
+    def permission_scope(self, permission: str) -> dict[str, Any] | None:
+        """The declared scope of ``permission``, or None when it has none."""
+        for item, scope in self.permission_scopes:
+            if item == permission:
+                return loads_strict(scope, limits=_SCOPE_LIMITS)
+        return None
 
     @classmethod
     def from_wire(cls, raw: Any) -> Manifest:
@@ -275,7 +382,7 @@ class Manifest:
         data = _object(
             raw,
             {"schema", "id", "name", "version", "hostApiVersion", "trust", "entries"},
-            {"dependencies", "permissions", "commands"},
+            {"dependencies", "permissions", "commands", "contributions"},
             "manifest",
         )
         entries, dependencies, permissions = (
@@ -292,6 +399,19 @@ class Manifest:
         commands = data.get("commands", [])
         if not isinstance(commands, list) or len(commands) > MAX_COMMANDS:
             raise ManifestError("commands must be a bounded array")
+        contributions = data.get("contributions", [])
+        if not isinstance(contributions, list) or len(contributions) > MAX_CONTRIBUTIONS:
+            raise ManifestError("contributions must be a bounded array")
+        ids, scopes = [], []
+        for permission in permissions:
+            if isinstance(permission, dict):
+                item = _object(permission, {"id", "scope"}, set(), "permission")
+                ids.append(item["id"])
+                scopes.append(
+                    (item["id"], _bounded_object(item["scope"], _SCOPE_LIMITS, "permission.scope"))
+                )
+            else:
+                ids.append(permission)
         return cls(
             id=data["id"],
             name=data["name"],
@@ -299,9 +419,11 @@ class Manifest:
             trust=data["trust"],
             entries=tuple(Entry.from_wire(entry) for entry in entries),
             dependencies=tuple(dependencies.items()),
-            permissions=tuple(permissions),
+            permissions=tuple(ids),
             host_api_version=data["hostApiVersion"],
             commands=tuple(Command.from_wire(command) for command in commands),
+            permission_scopes=tuple(scopes),
+            contributions=tuple(Contribution.from_wire(item) for item in contributions),
         )
 
     @classmethod
@@ -328,8 +450,20 @@ class Manifest:
             "trust": self.trust,
             "entries": [entry.to_wire() for entry in self.entries],
             "dependencies": dict(self.dependencies),
-            "permissions": list(self.permissions),
+            "permissions": self.permissions_to_wire(),
         }
         if self.commands:
             manifest["commands"] = [command.to_wire() for command in self.commands]
+        if self.contributions:
+            manifest["contributions"] = [item.to_wire() for item in self.contributions]
         return manifest
+
+    def permissions_to_wire(self) -> list[Any]:
+        """Declared permissions in id order: a scoped one as ``{id, scope}``."""
+        scopes = dict(self.permission_scopes)
+        return [
+            {"id": permission, "scope": loads_strict(scopes[permission], limits=_SCOPE_LIMITS)}
+            if permission in scopes
+            else permission
+            for permission in self.permissions
+        ]

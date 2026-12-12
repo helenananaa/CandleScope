@@ -55,6 +55,7 @@ def bundle(
     version="1.0.0",
     dependencies=None,
     commands=None,
+    manifest_changes=None,
 ):
     folder = tmp_path / uuid.uuid4().hex
     folder.mkdir()
@@ -71,6 +72,7 @@ def bundle(
     }
     if commands is not None:
         manifest["commands"] = commands
+    manifest.update(manifest_changes or {})
     (folder / "manifest.json").write_text(json.dumps(manifest))
     for name, content in (assets or {"backend.py": BACKEND}).items():
         target = folder / name
@@ -225,6 +227,31 @@ async def test_restricted_sidecar_never_silently_runs_as_full_trust(tmp_path):
             assert error
             if not restricted_runtime_profile("python-module").supported():
                 assert "qualified isolated runtime" in error
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("changes", [
+    {"contributions": [{"id": "symbols", "kind": "symbol-provider/2", "entryId": "worker",
+                        "configuration": {"exchange": "keyed-fx"}}]},
+    {"permissions": [{"id": "network.connect/1", "scope": {"domains": ["fx.example.com"]}}]},
+    {"permissions": ["secrets.use/1"]},
+])
+async def test_version_2_contributions_and_capabilities_do_not_run_yet(tmp_path, changes):
+    # ADR-PLUGIN-001 P3: such packages can be staged, reviewed and approved;
+    # running them needs the capability channel, which comes next.
+    async with owner(tmp_path) as (runtime, _):
+        source = bundle(tmp_path, entries=[{"id": "worker", "kind": "sidecar", "path": "worker.py",
+                                            "runtime": "python-module"}],
+                        assets={"worker.py": WORKER}, manifest_changes={"hostApiVersion": 2, **changes})
+        staged = runtime.store.stage(source)
+        with pytest.raises(LifecycleError, match="cannot run plugin contributions"):
+            runtime.validate_activation(staged.manifest)
+        approved = runtime.store.review(staged.sha256)["capabilities"]["sha256"]
+        runtime.store.activate(staged.sha256, expected_revision=0,
+                               acknowledgement=f"full-trust:{staged.sha256}:capabilities:{approved}")
+        await runtime.reconcile()
+        assert not runtime.running
+        assert "cannot run plugin contributions" in runtime.errors["example.multi"]
 
 
 @pytest.mark.anyio

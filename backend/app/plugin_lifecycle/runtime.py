@@ -144,16 +144,25 @@ class UnifiedRuntime:
             raise LifecycleError(
                 "marketplace observation requires restricted data or sidecar entries"
             )
-        if manifest.permissions and (
+        if (manifest.permissions and (
             manifest.permissions != (CHART_PERMISSION,)
             or not any(entry.kind == "sidecar" for entry in manifest.entries)
-        ):
+        )) or manifest.permission_scopes or manifest.contributions:
             raise LifecycleError(
                 "marketplace package requests an unsupported capability"
             )
         self.validate(manifest, marketplace=True)
 
     def validate(self, manifest, *, marketplace=False):
+        # ADR-PLUGIN-001 P3: hostApiVersion 2 packages can be staged, reviewed
+        # and approved; running their contributions and capabilities comes next.
+        if manifest.contributions or manifest.permission_scopes or (
+            manifest.host_api_version >= 2
+            and set(manifest.permissions) - {CHART_PERMISSION}
+        ):
+            raise LifecycleError(
+                "this version cannot run plugin contributions or capability grants yet"
+            )
         if manifest.trust == "restricted" and manifest.permissions and not marketplace:
             raise LifecycleError(
                 "restricted capability grants are not wired for unified entries"

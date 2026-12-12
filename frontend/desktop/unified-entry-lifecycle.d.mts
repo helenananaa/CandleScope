@@ -1,10 +1,13 @@
 export interface UnifiedIdentity { pluginId: string; version: string; packageSha256: string; generation: number }
 export interface UnifiedManifest {
   schema: "candlescope.unified-plugin/1"; id: string; name: string; version: string;
-  trust: "restricted" | "full-trust"; hostApiVersion: 1;
+  trust: "restricted" | "full-trust"; hostApiVersion: 1 | 2;
   entries: {id: string; kind: string; path: string; runtime?: string; startup?: string[]}[];
-  dependencies?: Record<string, string>; permissions?: string[];
+  dependencies?: Record<string, string>; permissions?: UnifiedPermission[];
+  contributions?: {id: string; kind: string; entryId: string; configuration: Record<string, unknown>}[];
 }
+/** A version 2 permission may carry a scope. */
+export type UnifiedPermission = string | {id: string; scope: Record<string, unknown>};
 export interface UnifiedItem {
   pluginId: string; entry: UnifiedManifest["entries"][number]; identity: UnifiedIdentity;
   instanceId: string; manifest: UnifiedManifest; assetBase: string;

@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { UnifiedIdentity, UnifiedManifest, UnifiedItem } from "../../../desktop/unified-entry-lifecycle.mjs";
+import { approval, describePermission, type UnifiedReview } from "./unifiedApproval.js";
 import { Badge, Button, Checkbox, Field, FileDrop, InlineAlert, Select } from "../../components/ui/index.js";
 import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
@@ -7,7 +8,7 @@ import { OpaquePluginFrame } from "../plugins/SandboxPluginFrame.js";
 import { pluginManagementAvailable, stageUnifiedPackage, unifiedAssetBase, unifiedManagementRequest } from "../plugins/pluginPlatformApi.js";
 import { getUnifiedState, subscribeUnified, refreshUnified, reportUnifiedView } from "./unifiedRuntime.js";
 
-interface Review { packageSha256: string; manifest: UnifiedManifest; registryRevision: number; publisherVerified: false }
+interface Review extends UnifiedReview { manifest: UnifiedManifest; registryRevision: number; publisherVerified: false }
 const appearanceKinds = ["theme", "layout"] as const;
 type AppearanceKind = typeof appearanceKinds[number];
 interface LegacyExtension { id: string; name: string; version: string | null; digest: string; error: string | null; appearanceOnly: boolean }
@@ -122,10 +123,15 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
       <p>{t("extensions.localImport")}</p>
       <details><summary>{t("plugin.techDetails")}</summary><code className="extension-detail">{review.packageSha256}</code>
         <ul>{review.manifest.entries.map((entry) => <li key={entry.id}>{entry.id} · {entry.kind}</li>)}</ul></details>
+      {!!review.capabilities?.permissions.length && <div><strong>{t("unified.requests")}</strong>
+        <ul>{review.capabilities.permissions.map((item) => <li key={typeof item === "string" ? item : item.id}>
+          <code className="extension-detail">{describePermission(item)}</code></li>)}</ul></div>}
+      {!!review.capabilities?.contributions.length && <div><strong>{t("unified.provides")}</strong>
+        <ul>{review.capabilities.contributions.map((item) => <li key={item.id}>{item.kind} · {item.id}</li>)}</ul></div>}
       <Checkbox checked={accepted} onChange={(event) => setAccepted(event.target.checked)} label={t("extensions.accept")} />
       <Button size="sm" variant="primary" disabled={!accepted || busy} onClick={() => void run(async () => {
         await unifiedManagementRequest("/change", { action: "activate", digest: review.packageSha256,
-          revision: review.registryRevision, acknowledgement: `${review.manifest.trust}:${review.packageSha256}` });
+          revision: review.registryRevision, acknowledgement: approval(review) });
         setReview(null); setAccepted(false);
         onInstalled?.();
       })}>{t("extensions.confirm")}</Button>

@@ -36,6 +36,7 @@ from app.plugin_security_v2.storage import (
     security_lock,
 )
 
+from . import grants
 from .appearance import APPEARANCE_KINDS, appearance_kind
 from .bundle import CHUNK, MAX_PACKAGE_BYTES, VerifiedPackage, verify_package
 from .paths import is_link
@@ -266,7 +267,9 @@ class PackageStore:
         if (
             not isinstance(record, dict)
             or not fields <= record.keys()
-            or record.keys() - fields - {"marketplace"}
+            or record.keys() - fields - {"marketplace", "capabilities"}
+            or ("capabilities" in record and (
+                "marketplace" in record or not _sha256(record["capabilities"])))
             or not _sha256(record["packageSha256"])
             or type(record["enabled"]) is not bool
             or record["trust"] not in ("restricted", "full-trust")
@@ -354,6 +357,11 @@ class PackageStore:
                     "marketplace" in record
                     and list(manifest.permissions)
                     != record["marketplace"]["permissions"]
+                )
+                # A local approval names the capabilities it granted.
+                or (
+                    "marketplace" not in record
+                    and record.get("capabilities") != grants.capabilities_sha256(manifest)
                 )
             ):
                 failed[plugin_id] = LifecycleError(
@@ -620,8 +628,11 @@ class PackageStore:
 
     def review(self, digest: str) -> dict:
         with self._locked() as state:
+            package = self._package(digest)
+            capabilities = grants.review(package.manifest)
             return {
-                **self._package(digest).review(),
+                **package.review(),
+                **({"capabilities": capabilities} if capabilities is not None else {}),
                 "registryRevision": state["revision"],
             }
 
@@ -825,9 +836,9 @@ class PackageStore:
         with self._locked() as before:
             after = self._next(before, expected_revision)
             manifest = self._package(digest).manifest
-            if acknowledgement != f"{manifest.trust}:{digest}":
+            if acknowledgement != grants.acknowledgement(manifest, digest):
                 raise LifecycleError(
-                    "explicit approval must match reviewed package bytes and trust"
+                    "explicit approval must match reviewed package bytes, trust and capabilities"
                 )
             if (
                 digest in before.get("marketplacePackages", [])
@@ -861,6 +872,8 @@ class PackageStore:
         }
         if marketplace is not None:
             record["marketplace"] = copy.deepcopy(marketplace)
+        elif (approved := grants.capabilities_sha256(manifest)) is not None:
+            record["capabilities"] = approved
         after["plugins"][manifest.id] = record
         for kind, selected in after.get("appearance", {}).items():
             if selected == manifest.id and not any(

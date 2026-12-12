@@ -39,6 +39,7 @@ def raw_package(
     mutate=None,
     extra=None,
     duplicate=None,
+    manifest_changes=None,
 ):
     manifest = {
         "schema": "candlescope.unified-plugin/1",
@@ -49,6 +50,7 @@ def raw_package(
         "trust": "full-trust",
         "dependencies": dependencies or {},
         "entries": [{"id": "service", "kind": "backend", "path": "backend.py"}],
+        **(manifest_changes or {}),
     }
     files = {
         "manifest.json": json.dumps(manifest).encode(),
@@ -119,6 +121,64 @@ def test_stage_review_and_desired_activation_never_import_code(tmp_path):
     assert store.snapshot()["executorsAttached"] is False
     assert not marker.exists()
     assert not (root / "backend.py").exists()
+
+
+SIDECAR = {"id": "worker", "kind": "sidecar", "path": "worker.py", "runtime": "python-module"}
+NETWORK = {"id": "network.connect/1", "scope": {"domains": ["fx.example.com"]}}
+SYMBOLS = {"id": "symbols", "kind": "symbol-provider/2", "entryId": "worker",
+           "configuration": {"exchange": "keyed-fx"}}
+
+
+def capability_package(tmp_path, **changes):
+    return package(tmp_path, extra={"worker.py": b"raise SystemExit(1)\n"}, manifest_changes={
+        "hostApiVersion": 2, "entries": [SIDECAR], "permissions": [NETWORK],
+        "contributions": [SYMBOLS], **changes})
+
+
+def test_capabilities_are_approved_by_name_and_bound_to_the_activation(tmp_path):
+    # ADR-PLUGIN-001 P3: a client that never showed the capabilities cannot
+    # grant them, and each activation (generation) needs its own approval.
+    store = PackageStore(tmp_path / "store")
+    staged = store.stage(capability_package(tmp_path))
+    approved = store.review(staged.sha256)["capabilities"]
+    assert approved["permissions"] == [NETWORK]
+    assert approved["contributions"] == [{"id": "symbols", "kind": "symbol-provider/2", "entryId": "worker"}]
+    plain = f"full-trust:{staged.sha256}"
+    with pytest.raises(LifecycleError, match="capabilities"):
+        store.activate(staged.sha256, expected_revision=0, acknowledgement=plain)
+    with pytest.raises(LifecycleError, match="capabilities"):
+        store.activate(staged.sha256, expected_revision=0,
+                       acknowledgement=plain + ":capabilities:sha256:" + "0" * 64)
+    approval = f"{plain}:capabilities:{approved['sha256']}"
+    store.activate(staged.sha256, expected_revision=0, acknowledgement=approval)
+    assert store.snapshot()["plugins"][staged.manifest.id]["capabilities"] == approved["sha256"]
+    assert store.identity(staged.manifest.id).generation == 1
+    store.disable(staged.manifest.id, expected_revision=1)
+    assert store.identity(staged.manifest.id) is None
+    with pytest.raises(LifecycleError, match="capabilities"):
+        store.activate(staged.sha256, expected_revision=2, acknowledgement=plain)
+    store.activate(staged.sha256, expected_revision=2, acknowledgement=approval)
+    assert store.identity(staged.manifest.id).generation == 3
+    # A record that does not name the approved capabilities never runs.
+    state = json.loads(store.registry.read_text())
+    del state["plugins"][staged.manifest.id]["capabilities"]
+    store.registry.write_text(json.dumps(state))
+    _, plan, failed = store.execution_plan()
+    assert not plan and "approved package metadata" in str(failed[staged.manifest.id])
+
+
+@pytest.mark.parametrize("changes,needed", [
+    ({"permissions": [], "contributions": []}, False),
+    ({"permissions": ["chart.compute/1"], "contributions": []}, True),
+    ({"permissions": [], "contributions": [SYMBOLS]}, True),
+])
+def test_version_2_needs_a_capability_approval_only_when_it_asks_or_offers(tmp_path, changes, needed):
+    store = PackageStore(tmp_path / "store")
+    staged = store.stage(capability_package(tmp_path, **changes))
+    assert ("capabilities" in store.review(staged.sha256)) is needed
+    older = install(store, package(tmp_path, plugin_id="example.older"))
+    assert "capabilities" not in store.review(older.sha256)
+    assert "capabilities" not in store.snapshot()["plugins"][older.manifest.id]
 
 
 def test_rejected_archives_leave_no_registry_or_store(tmp_path):
