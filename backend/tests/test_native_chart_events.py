@@ -1,5 +1,7 @@
 """Actual isolated Pine + real matching + resumable special-chart event clocks."""
 
+from decimal import Decimal
+
 import pytest
 from app.backtest.native import resolve_plugin
 from tests.test_external_replay import payload
@@ -131,6 +133,75 @@ def test_closing_fills_keep_real_closing_owner_and_callback_order(runtime, mode,
     result = terminal(host.native, host.native.create(value, "chart-close")["run_id"])
     assert result["state"] == "COMPLETED", result.get("error")
     assert result["result"]["trades"]
+
+
+@pytest.mark.parametrize("v2", [False, True])
+def test_heikin_ashi_closing_fill_records_settled_equity_and_replays(runtime, v2):
+    if not v2:
+        _check_heikin_ashi_closing_equity(runtime, entry=False, v2=v2)
+    _check_heikin_ashi_closing_equity(runtime, entry=True, v2=v2)
+
+
+def _check_heikin_ashi_closing_equity(runtime, *, entry, v2):
+    from tests.test_native_additional_inputs import additional
+
+    host, main = runtime
+    value = payload(main, "TRADE_TAPE", False)
+    if v2:
+        from tests.test_pine_workbench_v2_print import config
+
+        value = config(main, "TRADE_TAPE", False)
+        value["funding_mode"] = "OFF"
+        bootstrap = value["account_data"]["events"][:2]
+        bootstrap[0]["payload"]["contract_multiplier"] = "1"
+        bootstrap[1]["payload"] = {"mark_price": "100", "index_price": "100"}
+        value["account_data"]["events"] = bootstrap
+    value.update(additional(host, "closing-equity", "BTCUSDT", "1m", 60000, [100, 100]))
+    value.update(
+        source='''//@version=6
+strategy("Closing equity",calc_on_every_tick=true,process_orders_on_close=true)
+if barstate.isconfirmed and bar_index==1
+    strategy.entry("L",strategy.long,qty=1)
+''' if entry else '//@version=6\nstrategy("Closing equity",calc_on_every_tick=true,process_orders_on_close=true)\nplot(close)',
+        signal_chart={"transform": "heikin-ashi"},
+        host_settings={"initial_balance": 1000, "slippage_bps": 0, "taker_fee_bps": 100},
+    )
+    tape = value["execution_data"]["events"][:8]
+    for row, price in zip(tape, (100, 101, 99, 100) * 2, strict=True):
+        row["payload"]["price"] = str(price)
+    tape[-1]["time_ms"] = 117000
+    value["execution_data"]["events"] = tape
+    origin = terminal(host.native, host.native.create(value, f"closing-equity-{entry}")["run_id"])
+    assert origin["state"] == "COMPLETED", origin.get("error")
+    result = origin["result"]
+    pre_close = {"time": 117, "value": 1000}
+    assert len(result["trades"]) == int(entry)
+    assert len(result["equity"]) == len(tape) + int(entry)
+    if entry:
+        assert result["trades"][0]["event_time_ms"] == 119999
+        assert Decimal(result["position"]["equity"]) == 999
+        assert result["equity"][-2:] == [pre_close, {"time": 119.999, "value": 999}]
+    else:
+        assert result["equity"][-1] == pre_close
+    if v2:
+        point = result["raw_output"]["kernel"]["equity_curve"][-1]
+        for field in ("wallet_balance", "available_balance"):
+            assert point[field] == result["position"][field]
+
+    replay = host.native.replay
+    record = replay.create(origin["run_id"])
+    key = record["replay_id"]
+    replay.command(key, record["revision"], "step")
+    before = settle(replay, key)
+    assert before["state"] == "PAUSED", before.get("message")
+    checkpoint = replay.snapshot(key, before["revision"])
+    replay.command(key, checkpoint["revision"], "step")
+    after = settle(replay, key)
+    assert after["result"] == result
+    restored = replay.restore(key, after["revision"], checkpoint["snapshots"][0]["snapshot_id"])
+    assert restored["result"] == before["result"]
+    replay.command(key, restored["revision"], "step")
+    assert settle(replay, key)["result"] == result
 
 
 def test_historical_account_bar_capacity_and_event_replay_remain_shared(runtime):

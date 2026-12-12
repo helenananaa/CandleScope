@@ -36,11 +36,16 @@ from app.plugin_security_v2.storage import (
     security_lock,
 )
 
+from . import grants
 from .appearance import APPEARANCE_KINDS, appearance_kind
 from .bundle import CHUNK, MAX_PACKAGE_BYTES, VerifiedPackage, verify_package
 from .paths import is_link
 
 CHART_PERMISSION = "chart.compute/1"
+# ADR-PLUGIN-001 P3: hostApiVersion 2 packages are staged and reviewed, and are
+# activated once their contributions and capabilities can run. Until then no
+# registry or recovery journal names one that an older build would have to parse.
+ACTIVATED_API_VERSIONS = frozenset({1})
 MARKETPLACE_OWNER_FIELDS = ("marketplaceId", "publisherId", "publisherKeyId")
 
 REGISTRY_SCHEMA = "candlescope.unified-registry/1"
@@ -361,6 +366,13 @@ class PackageStore:
                 )
                 continue
             verified[plugin_id] = manifest
+            if manifest.host_api_version not in ACTIVATED_API_VERSIONS:
+                # Enabled by a later build: readable, but it takes no startup
+                # target or entry budget from a package this build can run.
+                failed[plugin_id] = LifecycleError(
+                    f"this version cannot run hostApiVersion "
+                    f"{manifest.host_api_version} plugin packages yet"
+                )
         while True:
             live = {key: value for key, value in verified.items() if key not in failed}
             more = _plan_failures(live, failed)
@@ -505,10 +517,16 @@ class PackageStore:
     def stage_restoring(
         self, source: Path | str, *, marketplace_digest: str | None = None
     ) -> tuple[VerifiedPackage, bool]:
-        """stage(), and whether it wrote back the copy of an installed package."""
+        """stage(), and whether it wrote back the copy of an installed package.
+
+        A package this build cannot activate is verified, for review_package(),
+        but not kept: no record could ever free its retained space.
+        """
         verified = verify_package(source)
         if marketplace_digest is not None and marketplace_digest != verified.sha256:
             raise LifecycleError("archive does not match its signed marketplace digest")
+        if verified.manifest.host_api_version not in ACTIVATED_API_VERSIONS:
+            return verified, False
         with self._locked() as before:
             self.packages.mkdir(exist_ok=True)
             destination = self._archive(verified.sha256)
@@ -620,10 +638,21 @@ class PackageStore:
 
     def review(self, digest: str) -> dict:
         with self._locked() as state:
-            return {
-                **self._package(digest).review(),
-                "registryRevision": state["revision"],
-            }
+            return self._review(self._package(digest), state)
+
+    def review_package(self, package: VerifiedPackage) -> dict:
+        """The review of verified package bytes, kept in the store or not."""
+        with self._locked() as state:
+            return self._review(package, state)
+
+    @staticmethod
+    def _review(package: VerifiedPackage, state: dict) -> dict:
+        capabilities = grants.review(package.manifest)
+        return {
+            **package.review(),
+            **({"capabilities": capabilities} if capabilities is not None else {}),
+            "registryRevision": state["revision"],
+        }
 
     def snapshot(self) -> dict:
         with self._locked() as state:
@@ -825,9 +854,9 @@ class PackageStore:
         with self._locked() as before:
             after = self._next(before, expected_revision)
             manifest = self._package(digest).manifest
-            if acknowledgement != f"{manifest.trust}:{digest}":
+            if acknowledgement != grants.acknowledgement(manifest, digest):
                 raise LifecycleError(
-                    "explicit approval must match reviewed package bytes and trust"
+                    "explicit approval must match reviewed package bytes, trust and capabilities"
                 )
             if (
                 digest in before.get("marketplacePackages", [])
@@ -845,6 +874,11 @@ class PackageStore:
     def _set_active(
         after: dict, manifest: Manifest, digest: str, *, marketplace=None
     ) -> None:
+        if manifest.host_api_version not in ACTIVATED_API_VERSIONS:
+            raise LifecycleError(
+                f"this version cannot run hostApiVersion {manifest.host_api_version} "
+                "plugin packages yet"
+            )
         previous = after["plugins"].get(manifest.id)
         history = (
             []

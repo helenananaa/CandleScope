@@ -16,6 +16,7 @@ from app.backtest.strategy.protocol import (
     canonical_hash,
 )
 from app.backtest.strategy.python_runner import IsolatedPythonRunner, PythonRunnerError
+from app.backtest.strategy.python_author_v1 import canonical_sha256
 
 
 def _author_observation(frame: ObservationFrame) -> dict[str, Any]:
@@ -200,9 +201,14 @@ class PythonHostProvider:
             payload = self.runner.call("snapshot") or {}
         except PythonRunnerError as exc:
             raise StrategyProviderError(exc.code, str(exc)) from exc
-        return dict(payload.get("payload") or payload)
+        state = payload.get("payload")
+        return dict(state if isinstance(state, dict) else payload)
 
     def restore(self, payload: dict[str, Any]) -> None:
+        # Checkpoints saved before the unwrap fix stored the SDK envelope only for an empty
+        # state. A strategy's own non-empty state never matches it and passes through as it is.
+        if payload == {"payload": {}, "hash": canonical_sha256({})}:
+            payload = {}
         try:
             self.runner.call("restore", {"payload": payload})
         except PythonRunnerError as exc:

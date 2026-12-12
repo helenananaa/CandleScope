@@ -53,6 +53,64 @@ def test_chart_symbol_uses_the_explicit_market_type_and_survives_restore(market_
         provider.close()
 
 
+def test_chart_tickerid_uses_the_market_venue():
+    for venue, market, symbol, ticker in (
+        ("binance", "spot", "BTCUSDT", "BINANCE:BTCUSDT"),
+        ("binance", "spot", "BINANCE:BTCUSDT", "BINANCE:BTCUSDT"),
+        ("twelvedata", "stock", "AAPL:NASDAQ", "TWELVEDATA:AAPL:NASDAQ"),
+    ):
+        condition = f' and syminfo.tickerid == "{ticker}"'
+        source = PARTIAL_SOURCE.replace("bar_index == 0", "bar_index == 0" + condition).replace(
+            "bar_index == 2", "bar_index == 2" + condition)
+        revision = compile_revision({"language": "PINE_ENGINE", "name": "Ticker", "source_text": source}, now_ms=1)
+        provider = PineEngineProvider()
+        try:
+            provider.prepare({"source": json.loads(revision["compiled_json"])["executionSource"],
+                              "parameters": {}, "pineChartMarketType": market})
+            opening = replace(frame(0, 100), market={"venue": venue, "symbol": symbol})
+            decision = provider.step(opening)
+            assert decision is not None and Decimal(decision.payload["targetExposure"]) == 4
+            provider.restore(provider.snapshot())
+            assert provider.step(replace(frame(1, 100, position=4), market=opening.market)) is None
+            decision = provider.step(replace(frame(2, 100, position=4), market=opening.market))
+            assert decision is not None and Decimal(decision.payload["targetExposure"]) == 3
+        finally:
+            provider.close()
+
+
+def test_chart_worker_keeps_the_venue_of_a_frozen_stock_symbol(tmp_path):
+    from app.backtest.runtime import BacktestRuntime
+    from tests.test_backtest_control_plane import _settings
+
+    runtime = BacktestRuntime.start(_settings(tmp_path), local_data_dir=tmp_path / "local", start_worker=False)
+    service = runtime.service
+    try:
+        market = {"exchange": "twelvedata", "market_type": "stock", "symbol": "AAPL:NASDAQ", "interval": "1m"}
+        manifest = runtime.local_data.freeze_host_bars(
+            [frame(i, 100).bar for i in range(3)], dataset_id="local-" + "1" * 32,
+            name="Chart stock", chart_context_hash="sha256:fixture", **market,
+        )
+        selection = {"dataset_id": manifest["dataset_id"], "data_epoch": manifest["data_epoch"],
+                     "start_time_ms": 0, "end_time_ms": 179999, **market}
+        snapshot = runtime.preview_snapshot(**{key: value for key, value in selection.items() if key != "symbol"})
+        revision = service.create_strategy_revision({"language": "PINE_ENGINE", "name": "Chart stock", "source_text": '''//@version=6
+strategy("Chart stock")
+if bar_index == 0 and syminfo.tickerid == "TWELVEDATA:AAPL:NASDAQ"
+    strategy.entry("L", strategy.long, qty=1)
+'''})
+        value = {**selection, "snapshot_hash": snapshot["snapshot_hash"], "strategy_revision_id": revision["revision_id"],
+                 "fidelity_mode": "BAR_APPROX", "source_event_kind": "BAR", "output_mode": "ORDER_INTENT", "parameters": {}}
+        service.smoke_strategy_revision(revision["revision_id"], value, now_ms=2)
+        run = service.create_run(value, idempotency_key="chart-stock", now_ms=3)["run_id"]
+        record = service.repository.claim_next_queued(owner="chart-worker", now_ms=4, lease_ms=30000)
+        runtime.worker._execute(service, record, owner="chart-worker")
+        result = service.get_run(run)
+        assert result["state"] == "COMPLETED", result
+        assert [(fill["sequence"], fill["side"]) for fill in service.get_report(run)["fills"]] == [(2, "BUY")]
+    finally:
+        runtime.shutdown()
+
+
 @pytest.mark.parametrize("imported", [False, True])
 def test_chart_clock_uses_each_host_observation_and_restores(imported):
     source, libraries = CLOCK_SOURCE, {}

@@ -194,6 +194,7 @@ def stage_bundled_script(runtime, plugin_id, descriptor):
         verified.sha256 != data["sha256"]
         or verified.size != data["size"]
         or manifest.id != plugin_id
+        or manifest.host_api_version != 1
         or manifest.trust != "full-trust"
         or len(manifest.entries) != 1
         or manifest.entries[0].id != spec.entry

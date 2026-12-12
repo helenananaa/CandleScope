@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { UnifiedIdentity, UnifiedManifest, UnifiedItem } from "../../../desktop/unified-entry-lifecycle.mjs";
+import { approval, describeContribution, describePermission, type UnifiedReview } from "./unifiedApproval.js";
 import { Badge, Button, Checkbox, Field, FileDrop, InlineAlert, Select } from "../../components/ui/index.js";
 import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
@@ -7,7 +8,17 @@ import { OpaquePluginFrame } from "../plugins/SandboxPluginFrame.js";
 import { pluginManagementAvailable, stageUnifiedPackage, unifiedAssetBase, unifiedManagementRequest } from "../plugins/pluginPlatformApi.js";
 import { getUnifiedState, subscribeUnified, refreshUnified, reportUnifiedView } from "./unifiedRuntime.js";
 
-interface Review { packageSha256: string; manifest: UnifiedManifest; registryRevision: number; publisherVerified: false }
+interface Review extends UnifiedReview { manifest: UnifiedManifest; registryRevision: number; publisherVerified: false }
+
+/** A reviewed value as people read it and, when that differs, every character
+ * outside ASCII spelled out, so values that only look alike can be told apart. */
+function ReviewedValue({ readable, exact }: { readable: string; exact: string }) {
+  return <>
+    <code className="extension-detail" dir="ltr">{readable}</code>
+    {exact !== readable && <><br /><code className="extension-detail" dir="ltr">{exact}</code></>}
+  </>;
+}
+
 const appearanceKinds = ["theme", "layout"] as const;
 type AppearanceKind = typeof appearanceKinds[number];
 interface LegacyExtension { id: string; name: string; version: string | null; digest: string; error: string | null; appearanceOnly: boolean }
@@ -122,13 +133,22 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
       <p>{t("extensions.localImport")}</p>
       <details><summary>{t("plugin.techDetails")}</summary><code className="extension-detail">{review.packageSha256}</code>
         <ul>{review.manifest.entries.map((entry) => <li key={entry.id}>{entry.id} · {entry.kind}</li>)}</ul></details>
-      <Checkbox checked={accepted} onChange={(event) => setAccepted(event.target.checked)} label={t("extensions.accept")} />
-      <Button size="sm" variant="primary" disabled={!accepted || busy} onClick={() => void run(async () => {
-        await unifiedManagementRequest("/change", { action: "activate", digest: review.packageSha256,
-          revision: review.registryRevision, acknowledgement: `${review.manifest.trust}:${review.packageSha256}` });
-        setReview(null); setAccepted(false);
-        onInstalled?.();
-      })}>{t("extensions.confirm")}</Button>
+      {!!review.capabilities?.permissions.length && <div><strong>{t("unified.requests")}</strong>
+        <ul>{review.capabilities.permissions.map((item) => <li key={typeof item === "string" ? item : item.id}>
+          <ReviewedValue readable={describePermission(item)} exact={describePermission(item, true)} /></li>)}</ul></div>}
+      {!!review.capabilities?.contributions.length && <div><strong>{t("unified.provides")}</strong>
+        <ul>{review.capabilities.contributions.map((item) => <li key={item.id}>
+          <ReviewedValue readable={describeContribution(item, review.manifest)}
+            exact={describeContribution(item, review.manifest, true)} /></li>)}</ul></div>}
+      {review.activationBlocked ? <InlineAlert tone="danger">{review.activationBlocked}</InlineAlert> : <>
+        <Checkbox checked={accepted} onChange={(event) => setAccepted(event.target.checked)} label={t("extensions.accept")} />
+        <Button size="sm" variant="primary" disabled={!accepted || busy} onClick={() => void run(async () => {
+          await unifiedManagementRequest("/change", { action: "activate", digest: review.packageSha256,
+            revision: review.registryRevision, acknowledgement: approval(review) });
+          setReview(null); setAccepted(false);
+          onInstalled?.();
+        })}>{t("extensions.confirm")}</Button>
+      </>}
       <Button size="sm" variant="ghost" onClick={() => setReview(null)}>{t("common.cancel")}</Button>
     </div>}
     {!!catalog?.plugins.length && !visible.length && <p role="status">{t("pc.noResults")}</p>}

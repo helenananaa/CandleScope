@@ -14,6 +14,7 @@ from candlescope_plugin_sdk.platform_v2 import (
     loads_strict,
 )
 from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 
 from app.plugin_security_v2.management import LocalManagementGuard
 
@@ -51,6 +52,25 @@ async def _body(request, *, max_bytes=64 * 1024):
         return value
     except (ValueError, TypeError, PlatformContractError) as exc:
         raise HTTPException(400, "Invalid plugin operation") from exc
+
+
+async def _review(runtime, review: dict) -> JSONResponse:
+    """A package review that says when this build cannot activate it.
+
+    The plugin center then explains instead of offering a confirmation that
+    activation would refuse. Activation still validates on its own. The review
+    is sent as it is: FastAPI's default encoder drops keys that start with
+    ``_sa``, and plugin-defined scopes and configuration may use any key.
+    """
+    from candlescope_plugin_sdk.unified import Manifest
+
+    try:
+        await asyncio.to_thread(
+            runtime.validate_activation, Manifest.from_wire(review["manifest"])
+        )
+    except LifecycleError as exc:
+        review["activationBlocked"] = str(exc)
+    return JSONResponse(review)
 
 
 def create_unified_router():
@@ -131,13 +151,18 @@ def create_unified_router():
                 # Under the owner lock, no reconcile can start a restored copy
                 # between the archive being written and its hold.
                 async with runtime.lock:
+                    # A package this build cannot activate is reviewed from the
+                    # upload: kept, it would hold space no record could free.
                     package, restored = await asyncio.to_thread(
                         runtime.store.stage_restoring, path
                     )
                     if restored:
                         snapshot = await asyncio.to_thread(runtime.store.snapshot)
                         runtime.restored(package.manifest.id, package.sha256, snapshot)
-                return await asyncio.to_thread(runtime.store.review, package.sha256)
+                return await _review(
+                    runtime,
+                    await asyncio.to_thread(runtime.store.review_package, package),
+                )
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
 
@@ -214,7 +239,9 @@ def create_unified_router():
         if set(body) != {"digest"}:
             raise HTTPException(400, "digest required")
         try:
-            return await asyncio.to_thread(runtime.store.review, body["digest"])
+            return await _review(
+                runtime, await asyncio.to_thread(runtime.store.review, body["digest"])
+            )
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 

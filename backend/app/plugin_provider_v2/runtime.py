@@ -52,7 +52,7 @@ from app.data_sources.registry import (
     register_plugin_sources,
     unregister_plugin_sources,
 )
-from app.plugin_core_v2.contracts import MARKET_PROVIDER_KINDS, SYMBOL_PROVIDER_KINDS
+from app.plugin_provider_v2.contract import MARKET_PROVIDER_KINDS, SYMBOL_PROVIDER_KINDS
 from app.plugin_core_v2.errors import CorePluginError
 from app.plugin_host.errors import (
     PlatformHostRemoteError,
