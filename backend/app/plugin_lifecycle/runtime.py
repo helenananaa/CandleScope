@@ -851,6 +851,9 @@ class UnifiedRuntime:
             self.watcher = None
         async with self.lock:
             self.ready = False
+            if self._providers is not None:
+                # The provider drains share one short deadline at shutdown.
+                self._providers.begin_shutdown()
             for plugin_id in reversed(list(self.packages)):
                 await self._stop_package(plugin_id, shutdown=True)
             for (plugin_id, entry_id), value in reversed(list(self.retained.items())):

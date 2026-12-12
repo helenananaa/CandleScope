@@ -41,6 +41,10 @@ PROVIDER_REMOVAL_GRACE_SECONDS = 15.0
 # symbol page) and cancels it there, which sends cancel; the transport only
 # stops a sidecar that outlasts every one of them.
 PROVIDER_CALL_TIMEOUT_SECONDS = 120.0
+# At app shutdown every drain ends within this, together: the desktop app kills
+# the backend 15 s after quit, and the entries' own deactivate and shutdown
+# hooks still need to run after the drains.
+PROVIDER_SHUTDOWN_GRACE_SECONDS = 3.0
 # PluginProviderRuntime admits at most this many symbol pages at once.
 SYMBOL_PAGE_CALLS = 2
 # The most calls one sidecar entry's providers may admit at once: its transport
@@ -165,6 +169,8 @@ class UnifiedProviders:
         # Drains under way: when each one's grace ends (loop time), so a retry
         # after a cancelled reconcile joins it with the time it has left.
         self.deadlines: dict[str, float] = {}
+        # Set at app shutdown: no drain runs past it.
+        self.shutdown_deadline: float | None = None
         self.refreshes: set[asyncio.Task] = set()
 
     def bind_symbol_refresher(self, refresher, *, evictor=None) -> None:
@@ -232,6 +238,14 @@ class UnifiedProviders:
         except Exception as exc:  # noqa: BLE001 -- symbols stay empty until the next refresh
             logger.warning("Symbol refresh failed for %s: %s", plugin_id, exc)
 
+    def begin_shutdown(self) -> None:
+        """Every drain from now on, and every one under way, ends together
+        within the shutdown grace."""
+        if self.shutdown_deadline is None:
+            self.shutdown_deadline = (
+                asyncio.get_running_loop().time() + PROVIDER_SHUTDOWN_GRACE_SECONDS
+            )
+
     async def remove(self, plugin_id: str, *, reason: str) -> None:
         """Drain then unregister a package's providers; never longer than the grace."""
         loop = asyncio.get_running_loop()
@@ -248,7 +262,10 @@ class UnifiedProviders:
             self.deadlines[plugin_id] = loop.time() + PROVIDER_REMOVAL_GRACE_SECONDS
         elif plugin_id not in self.deadlines:
             return
-        remaining = max(0.0, self.deadlines[plugin_id] - loop.time())
+        deadline = self.deadlines[plugin_id]
+        if self.shutdown_deadline is not None:
+            deadline = min(deadline, self.shutdown_deadline)
+        remaining = max(0.0, deadline - loop.time())
         try:
             # clear_plugin joins a teardown already under way.
             await asyncio.wait_for(
@@ -274,11 +291,16 @@ class UnifiedProviders:
             self.overdue.discard(plugin_id)
 
     async def stop(self) -> None:
-        for task in tuple(self.refreshes):
-            task.cancel()
-        await asyncio.gather(*self.refreshes, return_exceptions=True)
-        for plugin_id in tuple(self.registered | set(self.deadlines)):
-            await self.remove(plugin_id, reason="unified-stop")
-        for plugin_id in tuple(self.overdue):
-            await self.finish_removal(plugin_id)
-        await self.providers.stop()
+        self.begin_shutdown()
+        try:
+            for task in tuple(self.refreshes):
+                task.cancel()
+            await asyncio.gather(*self.refreshes, return_exceptions=True)
+            for plugin_id in tuple(self.registered | set(self.deadlines)):
+                await self.remove(plugin_id, reason="unified-stop")
+            for plugin_id in tuple(self.overdue):
+                await self.finish_removal(plugin_id)
+            await self.providers.stop()
+        finally:
+            # A runtime started again drains with the full grace.
+            self.shutdown_deadline = None

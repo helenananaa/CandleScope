@@ -918,3 +918,45 @@ async def test_a_request_the_sidecar_stops_reading_still_times_out(tmp_path):
             ), 5)
         assert stalled.value.code == "PLUGIN_PLATFORM_TIMEOUT"
         assert transport.fatal_error is not None and not transport._pending
+
+
+@pytest.mark.anyio
+async def test_app_shutdown_ends_every_drain_within_its_grace(tmp_path, monkeypatch):
+    # A close waits on its channel's pace when the user quits; the desktop app
+    # kills the backend 15 s later, and the plugin's own hooks still have to run.
+    monkeypatch.setattr(providers_module, "PROVIDER_REMOVAL_GRACE_SECONDS", 30.0)
+    monkeypatch.setattr(providers_module, "PROVIDER_SHUTDOWN_GRACE_SECONDS", 0.3)
+    registry = get_exchange_registry()
+    async with owner(tmp_path, _Transport()) as runtime:
+        await keyed(tmp_path, runtime)
+
+        async def stuck(reason):
+            await asyncio.Event().wait()
+
+        registry.get_plugin("keyed-fx").shutdown = stuck
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        await asyncio.wait_for(runtime.stop(), 10)
+        assert loop.time() - started < 5
+        assert not registry.has("keyed-fx") and not runtime.providers.overdue
+
+
+def test_the_cli_refuses_a_provider_upgrade_it_could_not_register(tmp_path):
+    source = tmp_path / "keyed-calendar"
+    shutil.copytree(EXAMPLES / "keyed-fx-provider", source, ignore=shutil.ignore_patterns("README*"))
+    manifest = json.loads((source / "manifest.json").read_text())
+    manifest["contributions"][0]["configuration"]["marketTypes"][0]["calendarId"] = "keyed.none"
+    (source / "manifest.json").write_text(json.dumps(manifest))
+    output = tmp_path / "keyed-calendar.cspkg"
+    build_package(source, output)
+    root = tmp_path / "store"
+    staged = PackageStore(root).stage(output)
+    script = Path(__file__).resolve().parents[1] / "scripts" / "unified_plugin.py"
+    result = subprocess.run(
+        [sys.executable, str(script), "activate", "--root", str(root), staged.sha256,
+         "--expected-revision", "0", "--approve", f"{staged.manifest.trust}:{staged.sha256}"],
+        capture_output=True, text=True, cwd=tmp_path, check=False,
+    )
+    assert result.returncode == 2, result.stderr
+    assert "unregistered trading calendars" in result.stderr
+    assert PackageStore(root).snapshot()["plugins"] == {}
