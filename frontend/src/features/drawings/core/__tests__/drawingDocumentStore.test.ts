@@ -275,3 +275,41 @@ test("history is bounded and publishes updated undo availability atomically", ()
   assert.equal(store.getSnapshot().entities.size, 5);
   assert.equal(lastCanRedo, true);
 });
+
+test("aggregate storage rejection preserves the last saveable snapshot and history", () => {
+  const store = createDrawingDocumentStore("large");
+  const text = (id: string): DrawingEntityInput => ({
+    id, kind: "text",
+    geometry: { kind: "text", dataPoint: { time: 100, price: 1 } },
+    style: { kind: "text", text: "x".repeat(1_000_000) },
+  });
+  assert.equal(store.dispatch({ type: "create", entity: text("one") }).ok, true);
+  const before = store.getSnapshot();
+  store.acknowledgePersisted("large", before.documentRevision);
+  let notifications = 0;
+  store.subscribe(() => { notifications++; });
+  assert.equal(store.dispatch({ type: "create", entity: text("two") }).ok, false);
+  assert.equal(store.getSnapshot() === before, true);
+  assert.equal(store.dirty, false);
+  assert.equal(notifications, 0);
+  assert.equal(store.dispatchMany([
+    { type: "create", entity: text("two") }, { type: "delete", id: "one" },
+  ]).ok, true, "only the final batch must fit");
+  assert.equal(store.replayHistory("undo", commands => store.dispatchMany(commands).ok), true);
+  assert.deepEqual(store.getSnapshot().zOrder, ["one"]);
+});
+
+test("aggregate freehand budget admits exactly 32768 points and rejects the next stroke", () => {
+  const store = createDrawingDocumentStore("ink");
+  const stroke = (id: string, count: number): DrawingEntityInput => ({
+    id, kind: "freehand",
+    geometry: { kind: "freehand", dataPoints: Array(count).fill({ time: 1, price: 10 }) },
+    style: { kind: "freehand", lineWidth: 2 },
+  });
+  const batch = Array.from({ length: 8 }, (_, i) => ({
+    type: "create" as const, entity: stroke(String(i), 4096),
+  }));
+  assert.equal(store.dispatchMany(batch).ok, true);
+  assert.equal(store.dispatch({ type: "create", entity: stroke("extra", 2) }).ok, false);
+  assert.equal(store.getSnapshot().entities.size, 8);
+});

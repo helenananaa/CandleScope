@@ -92,6 +92,7 @@ export type DrawingDocumentV2LoadResult =
       document: DrawingDocument;
       record: DrawingDocumentRecordV1;
       decodeMetrics: DrawingDocumentDecodeMetrics;
+      recovered?: true;
     }>
   | Readonly<{ status: "missing"; source: "v2" }>
   | Readonly<{ status: "invalid"; source: "v2"; error: Error }>
@@ -132,6 +133,7 @@ export interface DrawingDocumentRepositoryBackend {
 export interface DrawingDocumentManifestStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+  removeItem?(key: string): void;
 }
 
 export interface DrawingDocumentPutResult {
@@ -144,6 +146,7 @@ export interface EncodedDrawingDocumentPutResult extends DrawingDocumentPutResul
 }
 
 export interface DrawingDocumentRepository {
+  checkpoint(document: DrawingDocument, updatedAt: number): void;
   load(scopeKey: string): Promise<DrawingDocumentLoadResult>;
   loadV2(scopeKey: string): Promise<DrawingDocumentV2LoadResult>;
   putDocument(document: DrawingDocument, updatedAt?: number): Promise<EncodedDrawingDocumentPutResult>;
@@ -777,7 +780,42 @@ export function createDrawingDocumentRepository({
     }
   };
 
-  const loadV2 = async (scopeKey: string): Promise<DrawingDocumentV2LoadResult> => {
+  // pagehide cannot wait for chunked encoding or an IndexedDB transaction.
+  // Keep a separate V2 record, including empty tombstones, until a successful
+  // database write covers it. A cold clear can start again at revision zero.
+  const checkpointKey = (scope: string) => `candlescope-drawings-v2-recovery-${encodeURIComponent(scope)}`;
+  const readCheckpoint = (scope: string): unknown => {
+    try {
+      const raw = resolveManifestStorage()?.getItem(checkpointKey(scope));
+      return raw ? JSON.parse(raw) as unknown : null;
+    } catch {
+      return null;
+    }
+  };
+  const newerThan = (candidate: unknown, record: DrawingDocumentRecordV1): boolean =>
+    isPlainRecord(candidate) && isTimestamp(candidate.updatedAt) && isRevision(candidate.documentRevision)
+      && (candidate.updatedAt > record.updatedAt
+        || (candidate.updatedAt === record.updatedAt && candidate.documentRevision > record.documentRevision));
+
+  const retireCheckpoint = (record: DrawingDocumentRecordV1): void => {
+    const pending = readCheckpoint(record.scopeKey);
+    if (!pending || newerThan(pending, record)) return;
+    try {
+      resolveManifestStorage()?.removeItem?.(checkpointKey(record.scopeKey));
+    } catch {
+      // The committed record also takes precedence on the next load.
+    }
+  };
+
+  const decodeStored = (value: unknown, scopeKey: string) => decodeDrawingDocumentRecordAsync(value, {
+    expectedScopeKey: scopeKey,
+    monotonicNow,
+    yieldToHost: decodeYield,
+    chunkBudgetMs: decodeChunkBudgetMs,
+    maxEntitiesPerChunk: decodeMaxEntitiesPerChunk,
+  });
+
+  const loadPrimary = async (scopeKey: string): Promise<DrawingDocumentV2LoadResult> => {
     if (!scopeKey) {
       return Object.freeze({
         status: "invalid" as const,
@@ -798,13 +836,7 @@ export function createDrawingDocumentRepository({
     if (value === undefined) {
       return Object.freeze({ status: "missing" as const, source: "v2" as const });
     }
-    const decoded = await decodeDrawingDocumentRecordAsync(value, {
-      expectedScopeKey: scopeKey,
-      monotonicNow,
-      yieldToHost: decodeYield,
-      chunkBudgetMs: decodeChunkBudgetMs,
-      maxEntitiesPerChunk: decodeMaxEntitiesPerChunk,
-    });
+    const decoded = await decodeStored(value, scopeKey);
     const updatedAt = isPlainRecord(value) && isTimestamp(value.updatedAt)
       ? value.updatedAt
       : null;
@@ -827,6 +859,24 @@ export function createDrawingDocumentRepository({
     });
   };
 
+  const loadV2 = async (scopeKey: string): Promise<DrawingDocumentV2LoadResult> => {
+    // Snapshot recovery first: another window can commit and retire it while
+    // the older database read is still decoding.
+    const pending = readCheckpoint(scopeKey);
+    const primary = await loadPrimary(scopeKey);
+    if (primary.status !== "found" && primary.status !== "missing") return primary;
+    if (!isPlainRecord(pending) || !isTimestamp(pending.updatedAt)
+      || (primary.status === "found" && !newerThan(pending, primary.record))) return primary;
+    const decoded = await decodeStored(pending, scopeKey);
+    if (!decoded) return primary;
+    const record = assembleDrawingDocumentRecord(decoded.document, pending.updatedAt);
+    if (!record) return primary;
+    return Object.freeze({
+      status: "found", source: "v2", recovered: true,
+      document: decoded.document, record, decodeMetrics: decoded.metrics,
+    });
+  };
+
   const load = async (scopeKey: string): Promise<DrawingDocumentLoadResult> => {
     const primary = await loadV2(scopeKey);
     if (primary.status !== "missing") return primary;
@@ -844,6 +894,7 @@ export function createDrawingDocumentRepository({
     const canonical = canonicalRecord(record, expectedScopeKey);
     if (!canonical) throw new TypeError("drawing document record failed final validation");
     await backend.put(canonical);
+    retireCheckpoint(canonical);
     const manifestUpdated = writeManifest(Object.freeze({
       manifestSchemaVersion: DRAWING_DOCUMENT_MANIFEST_SCHEMA_VERSION,
       scopeKey: canonical.scopeKey,
@@ -854,6 +905,12 @@ export function createDrawingDocumentRepository({
   };
 
   const repository: DrawingDocumentRepository = {
+    checkpoint(document, updatedAt) {
+      const storage = resolveManifestStorage();
+      const record = assembleDrawingDocumentRecord(document, updatedAt);
+      if (!storage || !record) throw new Error("Drawing recovery storage unavailable");
+      storage.setItem(checkpointKey(document.scopeKey), JSON.stringify(record));
+    },
     load,
     loadV2,
     async putDocument(document, updatedAt = now()) {
@@ -865,6 +922,7 @@ export function createDrawingDocumentRepository({
       });
       if (!encoded) throw new TypeError("drawing document failed record encoding");
       await backend.put(encoded.record);
+      retireCheckpoint(encoded.record);
       const manifestUpdated = writeManifest(Object.freeze({
         manifestSchemaVersion: DRAWING_DOCUMENT_MANIFEST_SCHEMA_VERSION,
         scopeKey: encoded.record.scopeKey,

@@ -344,7 +344,7 @@ export function useDrawingTextEdit({
       editingTextIdRef.current = prim.id;
       editingTextWasNewRef.current = prim.isUnconfirmedText;
       setEditingTextId(prim.id);
-      setEditingTextValue(prim.text === "Text" ? "" : prim.text);
+      setEditingTextValue(prim.isUnconfirmedText && prim.text === "Text" ? "" : prim.text);
       setEditingTextPos({ x: screenPos.x, y: screenPos.y });
       // Hide the canvas-rendered text so the editable textarea doesn't
       // appear duplicated on top of it.

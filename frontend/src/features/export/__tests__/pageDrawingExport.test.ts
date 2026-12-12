@@ -1,3 +1,5 @@
+import { awaitDrawingExportLease } from "../exportPreviewRuntime.js";
+import { composeDrawingPaneExportLeases } from "../../../components/drawingPaneSurface.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ChartSurfaceActions } from "../../../chart-adapter/useChartSurfaceRuntime.js";
@@ -121,4 +123,21 @@ test("saving a page preview checks other charts' revisions, visibility and membe
   const third = await registry.prepare("active", drawing("DOGE").lease, {});
   assert.notEqual(third.pageTargetsKey, second.pageTargetsKey);
   await third.restore();
+});
+
+test("preview timeout aborts pane preparation and restores a late composite lease", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const main = drawing("main");
+  const indicator = drawing("RSI");
+  const controller = new AbortController();
+  let complete!: (lease: DrawingRuntimeExportLease | null) => void;
+  const preparation = new Promise<DrawingRuntimeExportLease | null>(resolve => { complete = resolve; });
+  const generation = awaitDrawingExportLease(preparation, controller);
+  t.mock.timers.tick(5251);
+  await assert.rejects(generation);
+  complete(composeDrawingPaneExportLeases([main.lease, indicator.lease]));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(main.restored(), 1);
+  assert.equal(indicator.restored(), 1);
+  assert.equal(controller.signal.aborted, true);
 });
