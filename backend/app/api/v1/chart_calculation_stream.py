@@ -20,6 +20,12 @@ from app.api.v1.stream_indicator_payloads import IndicatorRangeNotReadyError
 MAX_PENDING_CHART_INPUTS = 64
 
 
+def _shown(payload):
+    """The projection a frame queued for this socket shows, if it carries one."""
+    position = payload.get('calculation')
+    return (position['generation'], position['sequence']) if isinstance(position, dict) else None
+
+
 async def handle_chart_calculation_subscribe(*, dm, service, meta, reference, client_id,
         stream_consumer_id, client_meta, custom_handles, custom_tasks, correction_state,
         send_json, queue, queue_critical, unsubscribe_client, coordinator=None):
@@ -87,7 +93,7 @@ async def handle_chart_calculation_subscribe(*, dm, service, meta, reference, cl
                     await chart.wait_corrections()
                     async with registry.borrow(reference.domainId) as current:
                         payload = await current.live(writer_id=stream_consumer_id, client_id=client_id,
-                            through=batch['through'], input_bar=batch['bar'])
+                            through=batch['through'], input_bar=batch['bar'], shown=entry.get('_chartShown'))
                         if batch['watermark'] is not None:
                             current.acknowledge_delivery(stream_consumer_id, batch['watermark'])
                 except (IndicatorRangeNotReadyError, CalculationOwnerError) as exc:
@@ -111,7 +117,9 @@ async def handle_chart_calculation_subscribe(*, dm, service, meta, reference, cl
                         pending.append({'through': wakeup, 'bar': None, 'watermark': None})
                     continue
                 source_waiting = False
-                if not entry.get('_disposed'): await queue_critical(queue,payload)
+                if not entry.get('_disposed'):
+                    await queue_critical(queue,payload)
+                    entry['_chartShown'] = _shown(payload)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -182,4 +190,5 @@ async def handle_chart_calculation_subscribe(*, dm, service, meta, reference, cl
         'subscriptionStatus':'accepted','realtimeStatus':'live',
         **{key:meta[key] for key in ('exchange','market_type','symbol','interval')}})
     await send_json(payload)
+    entry['_chartShown'] = _shown(payload)
     ready.set()

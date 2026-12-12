@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 from candlescope_plugin_sdk import Bar, ExecuteBatchRequest, MarketContext
 
+from app.api.v1 import stream_indicator_payloads as payloads
 from app.data_engine.data_manager.models import BarData, DataEvent, DataEventType, SeriesKey
 from app.indicator.runtime_service import IndicatorRuntimeRequest
 from app.plugin_lifecycle.bundle import build_package
@@ -178,6 +179,79 @@ def test_a_resubscribed_snapshot_client_first_gets_a_whole_output(wire):
     assert exchange['bars'] == 1 and exchange['barsBase'] and exchange['outputBase'] is None
     assert exchange['outputPatch'] is False
     assert after['type'] == 'indicator.replace_range'
+
+
+def test_after_an_http_rebuild_of_an_attached_chart_the_socket_gets_a_whole_output(wire):
+    # A range read can rebuild the calculation of an attached chart, for example
+    # after its runtime output was lost. That output goes to the HTTP reader,
+    # not the socket, so the next live update is a whole snapshot of the new
+    # generation; the sidecar still gets only the changed bar.
+    wire.source.rows = history(HISTORY)
+    initial = wire.client.post('/indicators/calculations',
+                               json=transport.open_request(script=SCRIPT, end=START + (HISTORY - 1) * 60)).json()
+    assert initial['ok'], initial
+    forming = START + HISTORY * 60
+    with wire.client.websocket_connect('/ws') as ws:
+        transport.subscribe(ws, transport.ref(initial), script=SCRIPT)
+        assert transport.receive(ws, 'indicator.subscribed')['ok']
+        transport.receive(ws, 'indicator.snapshot')
+        tick(wire, history(HISTORY, forming=101.5))
+        shown = transport.receive(ws, 'indicator.replace_range', 'indicator.snapshot')
+        rebuilt = transport.view(wire, transport.ref(shown), start=forming, end=forming, rebuild=True)
+        assert rebuilt['ok'] and rebuilt['calculation']['generation'] == shown['calculation']['generation'] + 1
+        sent = len(wire.host.calculations)
+        tick(wire, history(HISTORY, forming=97.25))
+        after = transport.receive(ws, 'indicator.replace_range', 'indicator.snapshot')
+        exchanges = wire.host.calculations[sent:]
+        held = retained(wire)
+        tick(wire, history(HISTORY, forming=98.0))
+        then = transport.receive(ws, 'indicator.replace_range', 'indicator.snapshot')
+        ws.send_json({'action': 'unsubscribe', 'clientId': 'chart-a'})
+        transport.receive(ws, 'indicator.unsubscribed')
+
+    assert after['type'] == 'indicator.snapshot', after['type']
+    assert after['calculation']['generation'] == rebuilt['calculation']['generation']
+    assert after['range'] == {'start': START, 'end': forming}
+    assert frame_points(after, 'close') == held['close'] and held['close'][-1] == (forming, 97.25)
+    assert len(exchanges) == 1 and exchanges[0]['bars'] == 1 and exchanges[0]['outputPatch'] is True
+    assert then['type'] == 'indicator.replace_range' and frame_points(then, 'close') == [(forming, 98.0)]
+    assert wire.client.delete('/indicators/calculations/' + transport.ref(initial)['domainId']).json()['state'] == 'closed'
+
+
+def test_a_snapshot_client_gets_a_whole_output_after_an_update_it_did_not_get(wire, monkeypatch):
+    # The runtime kept the output of a live calculation whose frame could not be
+    # built, and the socket got a failure instead: the next update is whole.
+    wire.source.rows = history(HISTORY)
+    message = transport.open_request(script=SCRIPT, historyLimit=HISTORY)
+    for key in ('schemaVersion', 'start', 'end'):
+        del message[key]
+    original = payloads._plugin_snapshot_or_patch_from_result
+
+    def broken(*args, **kwargs):
+        monkeypatch.setattr(payloads, '_plugin_snapshot_or_patch_from_result', original)
+        raise RuntimeError('frame conversion failed')
+
+    frames = ('indicator.replace_range', 'indicator.snapshot', 'indicator.patch')
+    with wire.client.websocket_connect('/ws') as ws:
+        ws.send_json({**message, 'action': 'subscribe'})
+        assert transport.receive(ws, 'indicator.subscribed')['ok']
+        for close in (101.5, 97.25):
+            tick(wire, history(HISTORY, forming=close))
+            assert transport.receive(ws, *frames)['ok'] is not False
+        monkeypatch.setattr(payloads, '_plugin_snapshot_or_patch_from_result', broken)
+        tick(wire, history(HISTORY, forming=98.0))
+        failed = transport.receive(ws, *frames)
+        tick(wire, history(HISTORY, forming=98.5))
+        whole = transport.receive(ws, *frames)
+        exchange = wire.host.calculations[-1]
+        held = retained(wire)
+        ws.send_json({'action': 'unsubscribe', 'clientId': 'chart-a'})
+        transport.receive(ws, 'indicator.unsubscribed')
+
+    assert failed['ok'] is False
+    assert whole['type'] == 'indicator.snapshot', whole['type']
+    assert exchange['outputBase'] is None and exchange['outputPatch'] is False
+    assert frame_points(whole, 'close') == held['close'] and held['close'][-1] == (START + HISTORY * 60, 98.5)
 
 
 def test_a_snapshot_client_gets_a_whole_output_after_a_correction(wire):

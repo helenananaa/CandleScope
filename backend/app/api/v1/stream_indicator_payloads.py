@@ -931,6 +931,12 @@ async def _compute_script_snapshot_message_async(
     service = runtime_service or _unbound_indicator_runtime_service
     meta["pineLiveUpdate"] = bool(bar_time)
     meta["pineLiveBarTime"] = int(bar_time)
+    # Whether this subscription's socket has the session's last output. Only a
+    # live update adapted for the socket sets it again: after a reconnect, a
+    # correction (its output goes to the history cache and a range read), or a
+    # calculation that failed or was cancelled after the runtime kept its
+    # output, the next update is a whole output.
+    output_sent = bool(meta.pop("_runtimeOutputSent", False))
     bars = await run_script_wait(
         _query_script_snapshot_bars,
         dm,
@@ -940,7 +946,10 @@ async def _compute_script_snapshot_message_async(
         closed_bar=closed_bar,
     )
 
+    adapted = False
+
     def adapt(result):
+        nonlocal adapted
         payload = _plugin_snapshot_or_patch_from_result(
             client_id,
             meta,
@@ -949,21 +958,15 @@ async def _compute_script_snapshot_message_async(
             bar_time=bar_time,
             reason="bar_update",
         )
-        # Only a live update goes out on this subscription's socket. A
-        # correction's output reaches the browser through the history cache
-        # and a range read, so the update after it is whole again.
-        meta["_runtimeOutputSent"] = bool(bar_time) and result.ok
+        adapted = result.ok
         return payload
 
-    return await service.execute(
+    payload = await service.execute(
         _script_runtime_request(
             meta,
             bars,
             transport="websocket.snapshot",
-            # A reconnect reuses the Pine session, whose last output this
-            # subscription's client may never have received: its first update
-            # is a whole output.
-            complete_output=not meta.get("_runtimeOutputSent"),
+            complete_output=not output_sent,
         ),
         adapt_sidecar=adapt,
         adapt_failure=lambda failure: _plugin_snapshot_or_patch_from_failure(
@@ -975,6 +978,8 @@ async def _compute_script_snapshot_message_async(
             reason="bar_update",
         ),
     )
+    meta["_runtimeOutputSent"] = bool(bar_time) and adapted
+    return payload
 
 
 def _indicator_event_to_ws_message(
