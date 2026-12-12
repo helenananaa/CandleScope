@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#04070d">
-  <meta name="color-scheme" content="dark">
-  <title>CandleScope — 看盘、练习、验证、复盘：没有上限的开源本地工作台</title>
-  <meta name="description" content="CandleScope 是开源、本地运行的交易工作台：100+ 交易所、任意自定义周期、15 种图表与 22 种画图工具、不限数量的指标与警报；没有后见之明的挑战模式回放与合约级模拟账户；在图表上用 Python / Pine 回测，每笔交易都能解释；三阶段交易日志。">
+  <meta name="theme-color" content="#faf9f5">
+  <meta name="color-scheme" content="light">
+  <title>CandleScope — 自由接入行情数据的开源交易工作台</title>
+  <meta name="description" content="接入交易所与行情服务商，导入本地历史数据，或用插件连接自有数据源。在同一个开源工作台里看盘、回放、回测和复盘。">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="CandleScope">
-  <meta property="og:title" content="CandleScope — 看懂市场，复盘每一次判断。">
-  <meta property="og:description" content="看盘、练习、验证、复盘——开源、本地运行：100+ 交易所、任意周期、挑战模式回放、图上策略回测与交易日志。">
+  <meta property="og:title" content="CandleScope — 看懂市场，复盘每一笔。">
+  <meta property="og:description" content="接入交易所与行情服务商，导入本地历史数据，或用插件连接自有数据源。在同一个开源工作台里看盘、回放、回测和复盘。">
   <meta property="og:url" content="https://candlescope.app/">
   <meta property="og:image" content="https://candlescope.app/assets/og.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -18,6 +18,9 @@
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
   <link rel="stylesheet" href="./style.css">
+  <style>
+    .screenshot img, #zoom img { filter: url(#workspace-light); }
+  </style>
   <script>
     (function () {
       var d = document.documentElement, l;
@@ -32,744 +35,773 @@
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <!-- Map the dark workspace surfaces to paper while retaining the red, green and blue chart hues. -->
+    <filter id="workspace-light" color-interpolation-filters="sRGB">
+      <feColorMatrix values=" .17 -1.16 -.41 0 1.078
+                             -.67  -.25 -.48 0 1.077
+                             -.71  -.81  .12 0 1.071
+                                0    0    0 1 0" />
+    </filter>
     <symbol id="i-gh" viewBox="0 0 16 16"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></symbol>
-    <symbol id="i-web" viewBox="0 0 16 16"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M1.75 6h12.5"/><path d="M6.75 8.25v3.5l3-1.75z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="ne" viewBox="0 0 24 24"><path d="M5 19 19 5M5 5h14v14"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M3 15v5h18v-5"/></symbol>
+    <symbol id="world" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4.6" ry="10"/><path d="M2 12h20"/></symbol>
+    <symbol id="win" viewBox="0 0 20 20"><path d="M1 3 9 2v7H1zm9-1 9-1v8h-9zM1 10h8v7l-8-1zm9 0h9v9l-9-1z"/></symbol>
+    <symbol id="mac" viewBox="0 0 20 20"><path d="M10.1 5C10 2.4 12.2.4 14.6.1c.2 2.4-1.9 4.8-4.5 4.9M17.5 6.8C14 9 14.7 13 18 14.2c-3.3 8-5 4-7.9 4-3.1 0-3.9 3.7-7.4-3.1C0 9.6 3 4.8 6.4 4.8c1.7 0 2.7 1 3.7 1 1.6 0 4.6-2.7 7.4 1z"/></symbol>
+    <symbol id="play-icon" viewBox="0 0 20 20"><path d="M5 2.5 17 10 5 17.5z"/></symbol>
+    <symbol id="pause-icon" viewBox="0 0 20 20"><path d="M4 3h4v14H4zm8 0h4v14h-4z"/></symbol>
+    <symbol id="next" viewBox="0 0 20 20"><path d="M3 3 13 10 3 17zM14 3h2.5v14H14z"/></symbol>
+    <symbol id="reset-icon" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 1 7M3 4v6h6"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></symbol>
+    <symbol id="globe" viewBox="0 0 76 72">
+      <g transform="rotate(-24 38 36)"><circle cx="38" cy="36" r="26"/><ellipse cx="38" cy="36" rx="13" ry="26"/><path d="M12 36h52M16 22q22 10 44 0M16 50q22-10 44 0M38 10v52"/></g>
+      <path d="M14 36C-14 65 24 54 48 40S81 11 57 17" stroke="var(--accent)" stroke-width="2"/>
+      <circle cx="56" cy="35" r="3.8" class="pop"/>
+    </symbol>
+    <symbol id="bars" viewBox="0 0 76 72">
+      <path d="M6 61h65M12 51 65 14" stroke-dasharray="2 4" opacity=".55"/>
+      <path d="M15 27v29m15-43v35m16-24v29M61 5v35"/>
+      <path d="M10 34h10v16H10zM41 31h10v15H41z" fill="var(--paper)"/>
+      <path d="M25 20h10v19H25zM56 12h10v20H56z" class="pop"/>
+    </symbol>
+    <symbol id="pen" viewBox="0 0 76 72">
+      <path d="M8 62 59 11M8 11v51h51" stroke-dasharray="2 4" opacity=".6"/>
+      <path d="M8 62 17 44 52 9q2-2 4 0l6 6q2 2 0 4L27 54Z" fill="var(--paper)"/>
+      <path d="m45 16 7-7q2-2 4 0l6 6q2 2 0 4l-7 7Z" class="pop"/>
+      <path d="m17 44 10 10M22 49l28-28M42 19l10 10M8 62l4-8 4 4z" fill="currentColor"/>
+      <path d="M33 62h30V32ZM50 55h6v-6ZM43 59v3m6-3v3m6-3v3"/>
+    </symbol>
+    <symbol id="panes" viewBox="0 0 76 72">
+      <path d="m6 44 32 17 32-17M6 35l32 17 32-17" stroke-width="1.8"/>
+      <path d="m6 25 14-7 15 8-14 7zM24 16l14-7 15 8-14 7zM24 35l14-7 15 8-14 7z" fill="var(--paper)"/>
+      <path d="m42 26 14-7 14 7-14 8Z" class="pop"/>
+    </symbol>
   </svg>
   <a class="skip-link" href="#main" data-en="Skip to content">跳到主要内容</a>
 
-  <header class="nav" data-nav>
-    <div class="wrap nav-inner">
-      <a class="brand" href="./" aria-label="CandleScope 首页" data-en-aria="CandleScope home">
-        <img src="./assets/mark-dark.svg" width="30" height="30" alt="">
-        <span class="wordmark">Candle<span>Scope</span></span>
-      </a>
-      <nav class="nav-links" aria-label="主导航" data-en-aria="Main">
-        <a href="#analyze" data-en="Analyze">看盘</a>
-        <a href="#practice" data-en="Practice">练习</a>
-        <a href="#test" data-en="Test">验证</a>
-        <a href="#review" data-en="Review">复盘</a>
-        <a href="#extend" data-en="Extend">扩展</a>
-        <a href="https://github.com/helenananaa/CandleScope/blob/main/README_zh.md" data-en-href="https://github.com/helenananaa/CandleScope/blob/main/README.md" data-en="Docs">文档</a>
+  <header class="mast">
+    <div class="page mast-row">
+      <a class="logo" href="./"><img src="./assets/mark.svg" width="42" height="42" alt="">CandleScope</a>
+      <nav id="navigation" aria-label="导航" data-en-aria="Navigation">
+        <a href="#sources" data-en="Data sources">数据源</a>
+        <a href="#tour" data-en="Workspace">工作台</a>
+        <a href="#features" data-en="Features">功能演示</a>
+        <a href="#start" data-en="Get started">快速开始</a>
+        <a href="https://github.com/helenananaa/CandleScope/blob/main/README_zh.md" data-en-href="https://github.com/helenananaa/CandleScope/blob/main/README.md"><span data-en="Docs">文档</span> <svg><use href="#ne"/></svg></a>
       </nav>
-      <div class="nav-end">
-        <div class="lang" role="group" aria-label="语言" data-en-aria="Language">
-          <button type="button" data-set-lang="zh" aria-pressed="true">中</button>
-          <button type="button" data-set-lang="en" aria-pressed="false">EN</button>
-        </div>
-        <a class="btn btn-primary btn-sm" href="https://app.candlescope.app/" aria-label="打开网页版" data-en-aria="Open the web app">
-          <svg class="ico" aria-hidden="true"><use href="#i-web"/></svg>
-          <span data-en="Open web app">打开网页版</span>
-        </a>
-        <a class="btn btn-ghost btn-sm" href="https://github.com/helenananaa/CandleScope">
-          <svg class="gh" aria-hidden="true"><use href="#i-gh"/></svg>
-          <span>GitHub</span>
-        </a>
+      <div class="utilities">
+        <button class="language" data-set-lang="en" aria-label="EN — Switch to English"><svg><use href="#world"/></svg>EN</button>
+        <button class="language" data-set-lang="zh" aria-label="切换到中文"><svg><use href="#world"/></svg>中文</button>
+        <a class="github" href="https://github.com/helenananaa/CandleScope" aria-label="GitHub"><svg class="gh"><use href="#i-gh"/></svg><span>GitHub</span></a>
+        <button class="menu" aria-label="菜单" data-en-aria="Menu" aria-expanded="false" aria-controls="navigation"><svg viewBox="0 0 24 24"><path d="M2 8h20M2 16h20"/></svg></button>
       </div>
     </div>
   </header>
-
   <main id="main">
-    <!-- ===== Hero ===== -->
-    <section class="hero" aria-labelledby="hero-title">
-      <div class="hero-bg" aria-hidden="true">
-        <div class="hero-grid"></div>
-        <svg class="hero-orbit" viewBox="0 0 1024 1024" fill="none">
-          <g stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
-            <path d="M525.12 136.23 A376 376 0 0 0 154.41 628.20"/><path d="M498.88 887.77 A376 376 0 0 0 869.59 395.80"/>
-            <path d="M496.09 208.42 A304 304 0 0 0 215.79 580.39"/><path d="M527.91 815.58 A304 304 0 0 0 808.21 443.61"/>
-          </g>
-          <g fill="#1473e6"><circle cx="628.20" cy="154.41" r="4"/><circle cx="733.01" cy="207.84" r="4"/><circle cx="816.16" cy="290.99" r="4"/><circle cx="395.80" cy="869.59" r="4"/><circle cx="290.99" cy="816.16" r="4"/><circle cx="207.84" cy="733.01" r="4"/></g>
+    <section class="page intro" aria-labelledby="hero-title">
+      <div class="pitch">
+        <p class="kicker" data-en="Open-source trading workstation">开源交易工作台</p>
+        <h1 id="hero-title"><span data-en="Read the market.">看懂市场，</span><br><span data-en="Replay every ">复盘</span><em><span data-en="trade.">每一笔。</span><svg aria-hidden="true" viewBox="0 0 240 20" preserveAspectRatio="none"><path d="M2 15Q92 -3 235 6Q240 7 234 8C170 7 68 12 9 19L3 18Z"/><path d="M13 12Q116 -3 215 5Q104 3 13 12Z"/></svg></em></h1>
+        <p class="standfirst"><span data-en="Bring your own market data. Analyze charts, replay history and test strategies in one place. ">接入你的行情数据，看盘、回放、验证策略。</span><span data-en="Open source. Runs locally. Your data stays with you.">开源、本地运行，数据由你掌握。</span></p>
+        <div class="actions">
+          <a class="action primary" href="https://app.candlescope.app/"><span data-en="Open web app">打开网页版</span><svg><use href="#ne"/></svg></a>
+          <a class="action" href="https://github.com/helenananaa/CandleScope/releases/latest"><svg><use href="#down"/></svg><span data-en="Download desktop">下载桌面版</span></a>
+        </div>
+        <p class="platforms"><svg><use href="#win"/></svg> Windows <svg><use href="#mac"/></svg> macOS <i></i><span data-en="Linux via source">Linux 可从源码运行</span></p>
+      </div>
+      <div class="player" role="group" aria-label="K 线回放演示" data-en-aria="Candle replay demo">
+        <div class="instrument">
+          <span class="coin" aria-hidden="true">₿</span><b>BTC<span>/</span>USDT</b>
+          <div class="periods" role="group" aria-label="周期" data-en-aria="Chart interval">
+            <button data-min="15" aria-pressed="false">15m</button>
+            <button data-min="60" aria-pressed="true">1H</button>
+            <button data-min="240" aria-pressed="false">4H</button>
+            <button data-min="1440" aria-pressed="false">1D</button>
+          </div>
+          <small data-en="Demo data">模拟数据</small>
+        </div>
+        <div class="plot">
+          <canvas id="candles" role="img" aria-label="BTC/USDT 模拟行情" data-en-aria="Simulated BTC/USDT candles"></canvas>
+          <output class="quote" hidden></output>
+        </div>
+        <div class="transport">
+          <button id="play" aria-label="播放" data-en-aria="Play"><svg><use href="#play-icon"/></svg></button>
+          <button id="step" aria-label="下一根" data-en-aria="Next candle"><svg><use href="#next"/></svg></button>
+          <button id="rate" aria-label="回放速度 1×">1×</button>
+          <input id="seek" type="range" aria-label="回放进度" data-en-aria="Replay position" min="0" max="60" value="30">
+          <time id="stamp"></time>
+          <button id="reset" aria-label="重新回放" data-en-aria="Restart replay"><svg><use href="#reset-icon"/></svg></button>
+        </div>
+      </div>
+    </section>
+    <ul class="page facts">
+      <li><svg><use href="#globe"/></svg><div><strong data-en="Your own">开放</strong><span data-en="Data sources">数据源</span></div></li>
+      <li><svg><use href="#bars"/></svg><div><strong data-en="Any">任意</strong><span data-en="Chart interval">图表周期</span></div></li>
+      <li><svg><use href="#pen"/></svg><div><strong>28</strong><span data-en="Drawing tools">画图工具</span></div></li>
+      <li><svg><use href="#panes"/></svg><div><strong>64</strong><span data-en="Linked charts, up to">图表联动上限</span></div></li>
+    </ul>
+    <section class="page block" id="sources" aria-labelledby="sources-title">
+      <p class="kicker" data-en="Data sources">开放数据源</p>
+      <h2 id="sources-title" data-en="Your market data, one workspace">把你的行情接入工作台</h2>
+      <p class="source-intro" data-en="Choose a source to see how it connects. Available tools depend on the feed, the market and the data you have.">点选数据源，查看接入方式。可用功能取决于行情数据和市场规则。</p>
+      <div class="source-map">
+        <div class="source-inputs" role="group" aria-label="选择接入方式" data-en-aria="Choose a data source">
+          <button aria-pressed="true" aria-controls="feed-own">
+            <svg viewBox="0 0 32 32" aria-hidden="true"><path d="m9 9-7 7 7 7m14-14 7 7-7 7"/><path d="m19 4-6 24" stroke="var(--accent)"/></svg>
+            <span><b data-en="Your own feed">自有行情</b><small data-en="Custom data plugin">自定义数据插件</small></span>
+          </button>
+          <button aria-pressed="false" aria-controls="feed-file">
+            <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 3H18L26 11V29H5ZM18 3V11H26"/><path d="M10 16H21M10 20H21M10 24H16" stroke="var(--accent)"/></svg>
+            <span><b data-en="Local files">本地文件</b><small>CSV · Parquet</small></span>
+          </button>
+          <button aria-pressed="false" aria-controls="feed-provider">
+            <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M7 7a13 13 0 0 0 0 18M25 7a13 13 0 0 1 0 18M11 11a7 7 0 0 0 0 10M21 11a7 7 0 0 1 0 10"/><circle cx="16" cy="16" r="2.5" class="pop"/></svg>
+            <span><b data-en="Data providers">行情服务商</b><small>Twelve Data</small></span>
+          </button>
+          <button aria-pressed="false" aria-controls="feed-exchange">
+            <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 11H29L16 3ZM3 28H29M6 24H26M8 15V21M24 15V21"/><path d="M13 15V21M19 15V21" stroke="var(--accent)"/></svg>
+            <span><b data-en="Exchanges">交易所</b><small data-en="CCXT · Native feeds">CCXT · 原生适配</small></span>
+          </button>
+        </div>
+        <svg class="routes" viewBox="0 0 200 320" preserveAspectRatio="none" aria-hidden="true">
+          <path class="active" d="M0 40 C100 40 92 130 200 130"/>
+          <path d="M0 120 C100 120 92 150 200 150"/>
+          <path d="M0 200 C100 200 92 170 200 170"/>
+          <path d="M0 280 C100 280 92 190 200 190"/>
         </svg>
-      </div>
-
-      <div class="wrap hero-copy">
-        <a class="pill reveal" href="https://github.com/helenananaa/CandleScope">
-          <span class="pulse" aria-hidden="true"></span>
-          <span data-en="Open source · Runs locally · GPL-3.0">开源 · 本地运行 · GPL-3.0</span>
-          <span class="pill-arrow" aria-hidden="true">→</span>
-        </a>
-        <h1 id="hero-title" class="reveal">
-          <span class="h1-line" data-en="Read the market.">看懂市场，</span>
-          <span class="h1-line grad" data-en="Replay every decision.">复盘每一次判断。</span>
-        </h1>
-        <p class="lede reveal" data-en="Analyze, practice, test and review — a trader's whole loop, running on your own machine. 100+ exchanges, any custom interval, and no caps on history, indicators or alerts.">看盘、练习、验证、复盘——交易者的完整闭环，全部跑在你自己的电脑上。100+ 家交易所、任意自定义周期，历史数据、指标与警报都不设上限。</p>
-        <div class="cta reveal">
-          <a class="btn btn-primary" href="https://app.candlescope.app/">
-            <svg class="ico" aria-hidden="true"><use href="#i-web"/></svg>
-            <span data-en="Open in your browser">在浏览器中打开</span>
-          </a>
-          <a class="btn btn-ghost" href="https://github.com/helenananaa/CandleScope">
-            <svg class="gh" aria-hidden="true"><use href="#i-gh"/></svg>
-            <span data-en="Get it on GitHub">在 GitHub 获取</span>
-          </a>
-          <a class="btn btn-ghost" href="#start"><span data-en="Quick start">快速开始</span><span aria-hidden="true">→</span></a>
+        <div class="source-hub">
+          <img src="./assets/mark.svg" alt="" width="68" height="68">
+          <b>CandleScope</b>
+          <small data-en="Local workspace">本地工作台</small>
         </div>
-        <ul class="hero-meta reveal">
-          <li>Windows · macOS · Linux</li>
-          <li data-en="100+ exchanges">100+ 交易所</li>
-          <li data-en="22 drawing tools">22 种画图工具</li>
-          <li data-en="30 languages">30 种界面语言</li>
-        </ul>
-      </div>
-
-      <!-- Product mock: an illustration driven by simulated data, not a screenshot -->
-      <div class="wrap mock-stage reveal" data-tilt>
-        <div class="mock" data-hero-mock role="img" aria-label="CandleScope 工作区示意：K 线图、盘口与逐笔成交，使用模拟数据" data-en-aria="Illustration of the CandleScope workspace with a candlestick chart, order book and trades, driven by simulated data">
-          <div class="mock-bar">
-            <img src="./assets/mark-dark.svg" width="18" height="18" alt="">
-            <div class="mock-symbol"><b>BTCUSDT</b><span>Binance · <i data-en="Perp">永续</i></span></div>
-            <div class="mock-intervals" aria-hidden="true"><span>1m</span><span>7m</span><span class="on">15m</span><span>1H</span><span>3H</span><span>4H</span><span>1D</span></div>
-            <div class="mock-price"><b data-hero-price>—</b><span data-hero-change>—</span></div>
-            <span class="demo-badge" data-en="DEMO DATA">演示数据</span>
-          </div>
-          <div class="mock-body">
-            <div class="mock-tools" aria-hidden="true">
-              <svg viewBox="0 0 20 20"><path d="M5 3l10 6-4.5 1.2L13 16l-2 1-2.5-5.6L5 14z"/></svg>
-              <svg viewBox="0 0 20 20"><path d="M3 16L17 4"/><circle cx="3.5" cy="15.5" r="1.6"/><circle cx="16.5" cy="4.5" r="1.6"/></svg>
-              <svg viewBox="0 0 20 20"><path d="M2 10h16M2 6h16M2 14h16" opacity=".5"/><path d="M2 10h16"/></svg>
-              <svg viewBox="0 0 20 20"><rect x="3.5" y="5" width="13" height="10" rx="1"/></svg>
-              <svg viewBox="0 0 20 20"><path d="M5 4h10M10 4v12"/></svg>
-              <svg viewBox="0 0 20 20"><path d="M3 15L15 3l2 2L5 17z"/><path d="M6 12l1.5 1.5M8.5 9.5L10 11M11 7l1.5 1.5"/></svg>
-              <svg viewBox="0 0 20 20"><path d="M6 3v7a4 4 0 008 0V3"/><path d="M6 6h2M12 6h2"/></svg>
-            </div>
-            <div class="mock-chart">
-              <div class="mock-legend" data-hero-legend aria-hidden="true"></div>
-              <canvas data-hero-canvas aria-hidden="true"></canvas>
-            </div>
-            <aside class="mock-side" aria-hidden="true">
-              <div class="side-head"><b data-en="Order book">盘口</b><span>0.5</span></div>
-              <div class="ob-cols"><span data-en="Price">价格</span><span data-en="Size">数量</span><span data-en="Total">累计</span></div>
-              <div class="ob" data-ob></div>
-              <div class="side-head"><b data-en="Trades">成交</b><span data-en="Live">实时</span></div>
-              <div class="tape" data-tape></div>
-            </aside>
-          </div>
-          <div class="mock-status">
-            <span><i class="live-dot"></i><span data-en="Simulated feed · not live market data">模拟行情 · 非实时数据</span></span>
-            <span class="hide-sm">EMA 21 · EMA 55 · Vol</span>
-            <span>CandleScope</span>
-          </div>
+        <svg class="routes" viewBox="0 0 200 320" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M0 130 C108 130 100 40 200 40 M0 150 C108 150 100 120 200 120 M0 170 C108 170 100 200 200 200 M0 190 C108 190 100 280 200 280"/>
+        </svg>
+        <div class="source-outputs">
+          <a href="#analyze"><span><b data-en="Analyze charts">图表分析</b><small data-en="15 chart types">15 种图表</small></span></a>
+          <a href="#practice"><span><b data-en="Practice">回放训练</b><small data-en="Replay bar by bar">逐根推进历史行情</small></span></a>
+          <a href="#test"><span><b data-en="Test strategies">策略研究</b><small>Python · Pine</small></span></a>
+          <a href="#review"><span><b data-en="Review trades">交易复盘</b><small data-en="Plans and journals">交易计划与日志</small></span></a>
         </div>
+      </div>
+      <div class="source-note" aria-live="polite">
+        <p id="feed-own"><b data-en="Build a plugin">编写插件</b><span data-en="Use the plugin SDK to map symbols, historical bars and live updates from your feed to CandleScope.">用插件 SDK 把自有行情中的品种、历史 K 线和实时更新接入本地工作台。</span><a href="https://github.com/helenananaa/CandleScope/blob/main/packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/platform_v2/examples/mock_exchange_provider.py" data-en="Example plugin ↗">查看插件示例 ↗</a></p>
+        <p id="feed-file" hidden><b data-en="Import history">导入历史数据</b><span data-en="Map the time and price columns in a CSV file, or use the desktop app to import a folder of Parquet files for multiple stocks.">为 CSV 文件指定时间和价格列，或在桌面版选择 Parquet 文件夹，批量导入多只股票的历史数据。</span><a href="#test" data-en="Explore backtests ↓">查看回测 ↓</a></p>
+        <p id="feed-provider" hidden><b data-en="Connect a provider">连接行情服务商</b><span data-en="Add a Twelve Data key in Data Sources to replay US stocks and ETFs across trading sessions.">在数据源设置中添加 Twelve Data 密钥，即可用美股和 ETF 行情练习回放，自动跳过休市时段。</span><a href="#practice" data-en="Explore replay ↓">查看回放 ↓</a></p>
+        <p id="feed-exchange" hidden><b data-en="Use built-in feeds">使用内置连接</b><span data-en="Access 100+ exchanges via CCXT. Native Binance and OKX feeds add funding rates and open interest.">通过 CCXT 接入 100 多家交易所。Binance 和 OKX 的原生适配还提供资金费率与持仓量。</span><a href="#plugins" data-en="Explore feeds ↓">查看数据源 ↓</a></p>
       </div>
     </section>
-
-    <!-- ===== The loop ===== -->
-    <section class="loop-intro wrap" aria-labelledby="loop-title">
-      <div class="section-head center reveal">
-        <p class="eyebrow" data-en="One workstation">一个工作台</p>
-        <h2 id="loop-title" data-en="A trader's whole loop, in one place.">交易者的完整闭环，都在这里。</h2>
-        <p class="section-sub" data-en="Most tools cover one step. CandleScope covers all four, on the same charts and the same local data.">大多数工具只管其中一段。CandleScope 把四段都放进同一个工作台，用同一套图表、同一份本地数据。</p>
-      </div>
-      <ol class="loop">
-        <li class="loop-step reveal">
-          <a href="#analyze" data-spot>
-            <span class="loop-n">01</span>
-            <b class="loop-verb" data-en="Analyze">看盘</b>
-            <span class="loop-goal" data-en="Read the market">读懂市场</span>
-            <span class="loop-with" data-en="Any interval · 22 drawing tools · order flow · unlimited indicators and alerts · historical study">任意周期 · 22 种画图 · 订单流 · 不限指标与警报 · 历史研究</span>
-          </a>
-        </li>
-        <li class="loop-step reveal">
-          <a href="#practice" data-spot>
-            <span class="loop-n">02</span>
-            <b class="loop-verb" data-en="Practice">练习</b>
-            <span class="loop-goal" data-en="Trade it without risk">无风险地交易</span>
-            <span class="loop-with" data-en="Sandbox or Challenge replay · futures-grade paper account · live paper trading">沙盒或挑战回放 · 合约级模拟账户 · 实时模拟盘</span>
-          </a>
-        </li>
-        <li class="loop-step reveal">
-          <a href="#test" data-spot>
-            <span class="loop-n">03</span>
-            <b class="loop-verb" data-en="Test">验证</b>
-            <span class="loop-goal" data-en="Prove the idea">证明想法成立</span>
-            <span class="loop-with" data-en="Strategy tester on the chart · trade explanations · walk-forward checks · forward tracking">图上策略测试 · 交易解释 · 滚动前推检验 · 前向跟踪</span>
-          </a>
-        </li>
-        <li class="loop-step reveal">
-          <a href="#review" data-spot>
-            <span class="loop-n">04</span>
-            <b class="loop-verb" data-en="Review">复盘</b>
-            <span class="loop-goal" data-en="Learn from every trade">从每一笔交易里学习</span>
-            <span class="loop-with" data-en="Three-stage journal · stats by tag · replay reports · read-only account sync">三阶段日志 · 按标签统计 · 回放报告 · 只读账户对账</span>
-          </a>
-        </li>
-      </ol>
-    </section>
-
-    <!-- ===== No caps ===== -->
-    <section class="limits wrap" aria-labelledby="limits-title">
-      <h2 id="limits-title" class="limits-title reveal"><span data-en="No caps.">没有上限。</span> <span class="limits-sub" data-en="If the exchange has it, you can chart it.">交易所有多少，你就能看多少。</span></h2>
-      <div class="stats">
-        <div class="stat reveal"><b>100+</b><span class="stat-k" data-en="exchanges">家交易所</span><span class="stat-d" data-en="Every exchange CCXT supports — spot and perpetuals">内置 CCXT，它支持的交易所都能直接看：现货与永续</span></div>
-        <div class="stat reveal"><b>∞</b><span class="stat-k" data-en="history">历史数据</span><span class="stat-d" data-en="As far back as the exchange serves — no depth limit">交易所能给多少历史，就画多少，不限回溯深度</span></div>
-        <div class="stat reveal"><b>∞</b><span class="stat-k" data-en="indicators & alerts">指标与警报</span><span class="stat-d" data-en="No cap per chart, no cap per account">每张图的指标、你的警报，都不限数量</span></div>
-        <div class="stat reveal"><b>64</b><span class="stat-k" data-en="linked charts">图联动</span><span class="stat-d" data-en="4 windows × 16 charts, linked by group">4 个窗口 × 16 张图，按联动组同步</span></div>
-      </div>
-    </section>
-    <div class="exchanges reveal" aria-label="支持的交易所（部分）" data-en-aria="Supported exchanges (selection)">
-      <div class="marquee">
-        <ul class="marquee-track">
-          <li>Binance</li><li>OKX</li><li>Bybit</li><li>Coinbase</li><li>Kraken</li><li>Bitget</li><li>Gate</li><li>KuCoin</li><li>HTX</li><li>MEXC</li><li>BitMEX</li><li>Deribit</li><li>Hyperliquid</li><li>BingX</li><li>Crypto.com</li><li>Bitfinex</li><li>Bitstamp</li><li>Gemini</li><li>Upbit</li><li>Bithumb</li><li>Phemex</li><li>WOO X</li><li>BitMart</li><li>WhiteBIT</li><li>LBank</li><li>CoinEx</li><li>Poloniex</li><li>Kraken Futures</li><li>Bitvavo</li><li>BloFin</li><li>Delta Exchange</li><li>Paradex</li><li>Backpack</li><li>XT</li><li>HashKey</li><li>Coinone</li><li>bitFlyer</li><li>BTCTurk</li><li>AscendEX</li>
-        </ul>
-      </div>
-      <p class="exchanges-note" data-en="…and every other exchange in CCXT. Stocks, ETFs, forex and commodities through the Twelve Data plugin.">……以及 CCXT 中的其他交易所。美股、ETF、外汇与大宗商品可通过 Twelve Data 插件接入。</p>
-    </div>
-
-    <!-- ===== 01 Analyze ===== -->
-    <div class="chapter wrap reveal" id="analyze">
-      <span class="chapter-n">01</span>
-      <div>
-        <p class="chapter-k" data-en="Analyze">看盘</p>
-        <p class="chapter-d" data-en="Read the market — any interval, any exchange, no caps.">读懂市场——任意周期、任意交易所，没有上限。</p>
-      </div>
-    </div>
-
-    <!-- ===== Charts ===== -->
-    <section class="section" id="charts" aria-labelledby="charts-title">
-      <div class="wrap">
-        <div class="section-head center reveal">
-          <p class="eyebrow" data-en="Charts">图表</p>
-          <h2 id="charts-title" data-en="Any interval. Fifteen chart types. More patterns in plain sight.">任意周期，十五种图表，发现更多市场形态。</h2>
-          <p class="section-sub" data-en="Not just 1m, 15m and 1h — type 7m, 45m or 3h and the chart rebuilds. Candles, bars, Renko, Kagi, Point &amp; Figure… the same market, seen another way.">不只 1m、15m、1h——输入 7m、45m、3h，图表立刻重建。蜡烛图、美国线、砖型图、卡吉图、点数图……同一个市场，换一种方式看。</p>
+    <section class="page block" id="tour">
+      <p class="kicker" data-en="Workspace">工作台</p>
+      <h2 data-en="From the first chart to the last trade">从看盘到复盘</h2>
+      <div class="showcase">
+        <div class="views">
+          <div class="view">
+            <button data-view="hero-live-workspace" aria-expanded="true" aria-controls="caption1"><small>01</small><span data-en="Analyze">看盘</span></button>
+            <p id="caption1" data-en="Compare time frames side by side. Move one crosshair to inspect the same moment across linked charts.">把同一个品种的不同周期放在一起。移动十字光标，所有图表同步定位到同一时刻。</p>
+          </div>
+          <div class="view">
+            <button data-view="replay-training" aria-expanded="false" aria-controls="caption2"><small>02</small><span data-en="Practice">练习</span></button>
+            <p id="caption2" data-en="Start at a random point with future bars hidden. Place a paper order before revealing the next candle." hidden>隐藏未来的 K 线，从随机时刻开始。用模拟账户下单，再揭开下一根 K 线。</p>
+          </div>
+          <div class="view">
+            <button data-view="strategy-tester" aria-expanded="false" aria-controls="caption3"><small>03</small><span data-en="Backtest">回测</span></button>
+            <p id="caption3" data-en="Run Python or Pine strategies locally. Select a trade to inspect the signals behind it." hidden>在本地运行 Python 或 Pine 策略。点开一笔交易，查看当时的信号和成交依据。</p>
+          </div>
+          <div class="view">
+            <button data-view="trade-journal" aria-expanded="false" aria-controls="caption4"><small>04</small><span data-en="Review">复盘</span></button>
+            <p id="caption4" data-en="Compare your original plan with what you did. Replay the trade and note what to change next time." hidden>把进场前的计划和实际执行放在一起，回放这笔交易，记下下次要改的地方。</p>
+          </div>
         </div>
+        <button class="screenshot" aria-label="放大工作台截图" data-en-aria="Enlarge workspace screenshot">
+          <img src="./assets/hero-live-workspace.png" loading="lazy" alt="">
+          <svg><use href="#expand"/></svg>
+        </button>
+        <dialog id="zoom" aria-label="工作台预览" data-en-aria="Workspace preview">
+          <form method="dialog"><button aria-label="关闭" data-en-aria="Close">×</button></form>
+          <img alt="">
+        </dialog>
+      </div>
+    </section>
+    <section class="page block" id="features">
+      <p class="kicker" data-en="Interactive demos">功能演示</p>
+      <h2 data-en="Try the tools">动手试一试</h2>
+      <details class="chapter" id="analyze">
+        <summary><span data-en="Charts & linked layouts">图表与多屏联动</span></summary>
+        <div class="demos">
+          <!-- ===== Charts ===== -->
+          <section class="section" id="charts" aria-labelledby="charts-title">
+            <div class="wrap">
+              <div class="section-head center">
+                <p class="eyebrow" data-en="Charts">图表</p>
+                <h2 id="charts-title" data-en="Any interval. Fifteen chart types. More patterns in plain sight.">任意周期，十五种图表，发现更多市场形态。</h2>
+                <p class="section-sub" data-en="Not just 1m, 15m and 1h — type 7m, 45m or 3h and the chart rebuilds. Candles, bars, Renko, Kagi, Point &amp; Figure… the same market, seen another way.">不只 1m、15m、1h——输入 7m、45m、3h，图表立刻重建。蜡烛图、美国线、砖型图、卡吉图、点数图……同一个市场，换一种方式看。</p>
+              </div>
 
-        <div class="lab reveal" data-lab>
-          <div class="lab-bar">
-            <div class="lab-sym"><b>BTCUSDT</b><span>Bybit · <span data-en="Perp">永续</span></span></div>
-            <div class="lab-intervals" role="group" aria-label="周期" data-en-aria="Interval">
-              <button type="button" data-iv="1m">1m</button><button type="button" data-iv="3m">3m</button><button type="button" data-iv="7m">7m</button><button type="button" data-iv="15m">15m</button><button type="button" data-iv="45m">45m</button><button type="button" data-iv="1h">1H</button><button type="button" data-iv="3h">3H</button><button type="button" data-iv="4h">4H</button><button type="button" data-iv="1d">1D</button>
+              <div class="lab" data-lab>
+                <div class="lab-bar">
+                  <div class="lab-sym"><b>BTCUSDT</b><span>Bybit · <span data-en="Perp">永续</span></span></div>
+                  <div class="lab-intervals" role="group" aria-label="周期" data-en-aria="Interval">
+                    <button type="button" data-iv="1m">1m</button><button type="button" data-iv="3m">3m</button><button type="button" data-iv="7m">7m</button><button type="button" data-iv="15m">15m</button><button type="button" data-iv="45m">45m</button><button type="button" data-iv="1h">1H</button><button type="button" data-iv="3h">3H</button><button type="button" data-iv="4h">4H</button><button type="button" data-iv="1d">1D</button>
+                  </div>
+                  <label class="lab-custom">
+                    <span data-en="Custom">自定义</span>
+                    <input type="text" data-lab-input value="13m" maxlength="5" spellcheck="false" autocomplete="off" aria-label="自定义周期，例如 7m、45m、3h" data-en-aria="Custom interval, for example 7m, 45m or 3h">
+                  </label>
+                  <button type="button" class="lab-draw" data-lab-draw aria-pressed="true"><span data-en="Drawings">画图</span></button>
+                </div>
+                <div class="lab-main">
+                  <ul class="lab-tools" aria-hidden="true">
+                    <li title="趋势线" data-en-title="Trend line"><svg viewBox="0 0 20 20"><path d="M3 16L17 4"/><circle cx="3.5" cy="15.5" r="1.5"/><circle cx="16.5" cy="4.5" r="1.5"/></svg></li>
+                    <li title="射线" data-en-title="Ray"><svg viewBox="0 0 20 20"><path d="M3 16L19 2"/><circle cx="3.5" cy="15.5" r="1.5"/></svg></li>
+                    <li title="延长线" data-en-title="Extended line"><svg viewBox="0 0 20 20"><path d="M1 18L19 2"/></svg></li>
+                    <li title="箭头" data-en-title="Arrow"><svg viewBox="0 0 20 20"><path d="M3 16L16 4"/><path d="M10 4h6v6"/></svg></li>
+                    <li title="路径" data-en-title="Path"><svg viewBox="0 0 20 20"><path d="M2 15l5-6 4 4 7-9"/></svg></li>
+                    <li title="箭头路径" data-en-title="Arrow path"><svg viewBox="0 0 20 20"><path d="M2 15l5-6 4 4 6-8"/><path d="M13 5h4v4"/></svg></li>
+                    <li title="平行通道" data-en-title="Parallel channel"><svg viewBox="0 0 20 20"><path d="M2 12L16 4M4 17L18 9"/></svg></li>
+                    <li title="水平线" data-en-title="Horizontal line"><svg viewBox="0 0 20 20"><path d="M2 10h16"/></svg></li>
+                    <li title="垂直线" data-en-title="Vertical line"><svg viewBox="0 0 20 20"><path d="M10 2v16"/></svg></li>
+                    <li title="十字线" data-en-title="Cross line"><svg viewBox="0 0 20 20"><path d="M2 10h16M10 2v16"/></svg></li>
+                    <li title="角度测量" data-en-title="Angle"><svg viewBox="0 0 20 20"><path d="M3 16h14M3 16L14 5"/><path d="M9 16a6 6 0 00-1.8-4.3"/></svg></li>
+                    <li title="价格测量" data-en-title="Price range"><svg viewBox="0 0 20 20"><path d="M10 3v14M6 3h8M6 17h8"/></svg></li>
+                    <li title="时间测量" data-en-title="Date range"><svg viewBox="0 0 20 20"><path d="M3 10h14M3 6v8M17 6v8"/></svg></li>
+                    <li title="价格与时间测量" data-en-title="Date and price range"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="1" opacity=".5"/><path d="M3 16L17 4"/></svg></li>
+                    <li title="斐波那契回撤" data-en-title="Fib retracement"><svg viewBox="0 0 20 20"><path d="M2 4h16M2 8h16M2 12h16M2 16h16" opacity=".6"/><path d="M3 16L17 4"/></svg></li>
+                    <li title="多头仓位" data-en-title="Long position"><svg viewBox="0 0 20 20"><rect x="3" y="3" width="14" height="8" rx="1" class="ic-up"/><rect x="3" y="11" width="14" height="5" rx="1" class="ic-dn"/></svg></li>
+                    <li title="空头仓位" data-en-title="Short position"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="5" rx="1" class="ic-dn"/><rect x="3" y="9" width="14" height="8" rx="1" class="ic-up"/></svg></li>
+                    <li title="矩形" data-en-title="Rectangle"><svg viewBox="0 0 20 20"><rect x="3" y="5" width="14" height="10" rx="1"/></svg></li>
+                    <li title="椭圆" data-en-title="Ellipse"><svg viewBox="0 0 20 20"><ellipse cx="10" cy="10" rx="7.5" ry="5"/></svg></li>
+                    <li title="文字" data-en-title="Text"><svg viewBox="0 0 20 20"><path d="M5 4h10M10 4v12"/></svg></li>
+                    <li title="画笔" data-en-title="Pen"><svg viewBox="0 0 20 20"><path d="M3 15c3-1 4-6 7-6s2 5 7 3"/></svg></li>
+                    <li title="荧光笔" data-en-title="Highlighter"><svg viewBox="0 0 20 20"><path d="M3 15L15 3l2 2L5 17z"/><path d="M3 18h6" class="ic-hl"/></svg></li>
+                    <li title="标注框" data-en-title="Callout"><svg viewBox="0 0 20 20"><path d="M2 3H18V13H9L4 17V13H2ZM5 7H15M5 10H11"/></svg></li>
+                    <li title="价格标签" data-en-title="Price label"><svg viewBox="0 0 20 20"><path d="M2 10L7 5H18V15H7Z"/><circle cx="7" cy="10" r="1"/></svg></li>
+                    <li title="斐波那契扩展" data-en-title="Fibonacci extension"><svg viewBox="0 0 20 20"><path d="M2 17L7 8L11 13L17 3M10 3H19M10 7H19M10 10H19"/></svg></li>
+                    <li title="锚定 VWAP" data-en-title="Anchored VWAP"><svg viewBox="0 0 20 20"><circle cx="4" cy="14" r="2"/><path d="M5 12C9 2 12 14 18 5M4 2V10"/></svg></li>
+                    <li title="固定区间成交量分布" data-en-title="Fixed range volume profile"><svg viewBox="0 0 20 20"><path d="M3 2V18M3 4H9M3 7H14M3 10H18M3 13H12M3 16H8"/></svg></li>
+                    <li title="回归通道" data-en-title="Regression channel"><svg viewBox="0 0 20 20"><path d="M2 11L18 2M2 18L18 9M2 14.5L18 5.5" stroke-dasharray="3 2"/></svg></li>
+                  </ul>
+                  <div class="lab-chart">
+                    <div class="lab-legend" data-lab-legend aria-hidden="true"></div>
+                    <canvas data-lab-canvas role="img" aria-label="可切换周期与图表类型的示意图表，使用模拟数据" data-en-aria="Illustrative chart with switchable interval and chart type, driven by simulated data"></canvas>
+                    <span class="lab-error" data-lab-error role="status" aria-live="polite"></span>
+                  </div>
+                </div>
+                <div class="lab-types" role="group" aria-label="图表类型" data-en-aria="Chart type">
+                  <button type="button" data-ct="candlestick" data-en="Candles">蜡烛图</button>
+                  <button type="button" data-ct="hollow-candlestick" data-en="Hollow candles">空心蜡烛</button>
+                  <button type="button" data-ct="heikin-ashi" data-en="Heikin Ashi">平均 K 线</button>
+                  <button type="button" data-ct="bar" data-en="Bars">美国线</button>
+                  <button type="button" data-ct="high-low" data-en="High-Low">高低图</button>
+                  <button type="button" data-ct="line" data-en="Line">折线</button>
+                  <button type="button" data-ct="line-with-markers" data-en="Line with markers">带点折线</button>
+                  <button type="button" data-ct="step-line" data-en="Step line">阶梯线</button>
+                  <button type="button" data-ct="area" data-en="Area">面积图</button>
+                  <button type="button" data-ct="baseline" data-en="Baseline">基准线</button>
+                  <button type="button" data-ct="histogram" data-en="Columns">柱状图</button>
+                  <button type="button" data-ct="renko" data-en="Renko">砖型图</button>
+                  <button type="button" data-ct="line-break" data-en="Line break">新价线</button>
+                  <button type="button" data-ct="kagi" data-en="Kagi">卡吉图</button>
+                  <button type="button" data-ct="point-and-figure" data-en="Point &amp; Figure">点数图</button>
+                </div>
+              </div>
+
+              <div class="tools-strip">
+                <b data-en="28 drawing tools">28 种画图工具</b>
+                <p data-en="Trend line · Ray · Extended line · Arrow · Path · Arrow path · Horizontal · Vertical · Cross line · Parallel channel · Angle · Price range · Date range · Date &amp; price range · Fibonacci retracement · Long position · Short position · Rectangle · Ellipse · Text · Pen · Highlighter · Callout · Price label · Fibonacci extension · Anchored VWAP · Fixed range volume profile · Regression channel">趋势线 · 射线 · 延长线 · 箭头 · 路径 · 箭头路径 · 水平线 · 垂直线 · 十字线 · 平行通道 · 角度测量 · 价格测量 · 时间测量 · 价格与时间测量 · 斐波那契回撤 · 多头仓位 · 空头仓位 · 矩形 · 椭圆 · 文字 · 画笔 · 荧光笔 · 标注框 · 价格标签 · 斐波那契扩展 · 锚定 VWAP · 固定区间成交量分布 · 回归通道</p>
+              </div>
             </div>
-            <label class="lab-custom">
-              <span data-en="Custom">自定义</span>
-              <input type="text" data-lab-input value="13m" maxlength="4" spellcheck="false" autocomplete="off" aria-label="自定义周期，例如 7m、45m、3h" data-en-aria="Custom interval, for example 7m, 45m or 3h">
-            </label>
-            <button type="button" class="lab-draw" data-lab-draw aria-pressed="true"><span data-en="Drawings">画图</span></button>
-          </div>
-          <div class="lab-main">
-            <ul class="lab-tools" aria-hidden="true">
-              <li title="趋势线" data-en-title="Trend line"><svg viewBox="0 0 20 20"><path d="M3 16L17 4"/><circle cx="3.5" cy="15.5" r="1.5"/><circle cx="16.5" cy="4.5" r="1.5"/></svg></li>
-              <li title="射线" data-en-title="Ray"><svg viewBox="0 0 20 20"><path d="M3 16L19 2"/><circle cx="3.5" cy="15.5" r="1.5"/></svg></li>
-              <li title="延长线" data-en-title="Extended line"><svg viewBox="0 0 20 20"><path d="M1 18L19 2"/></svg></li>
-              <li title="箭头" data-en-title="Arrow"><svg viewBox="0 0 20 20"><path d="M3 16L16 4"/><path d="M10 4h6v6"/></svg></li>
-              <li title="路径" data-en-title="Path"><svg viewBox="0 0 20 20"><path d="M2 15l5-6 4 4 7-9"/></svg></li>
-              <li title="箭头路径" data-en-title="Arrow path"><svg viewBox="0 0 20 20"><path d="M2 15l5-6 4 4 6-8"/><path d="M13 5h4v4"/></svg></li>
-              <li title="平行通道" data-en-title="Parallel channel"><svg viewBox="0 0 20 20"><path d="M2 12L16 4M4 17L18 9"/></svg></li>
-              <li title="水平线" data-en-title="Horizontal line"><svg viewBox="0 0 20 20"><path d="M2 10h16"/></svg></li>
-              <li title="垂直线" data-en-title="Vertical line"><svg viewBox="0 0 20 20"><path d="M10 2v16"/></svg></li>
-              <li title="十字线" data-en-title="Cross line"><svg viewBox="0 0 20 20"><path d="M2 10h16M10 2v16"/></svg></li>
-              <li title="角度测量" data-en-title="Angle"><svg viewBox="0 0 20 20"><path d="M3 16h14M3 16L14 5"/><path d="M9 16a6 6 0 00-1.8-4.3"/></svg></li>
-              <li title="价格测量" data-en-title="Price range"><svg viewBox="0 0 20 20"><path d="M10 3v14M6 3h8M6 17h8"/></svg></li>
-              <li title="时间测量" data-en-title="Date range"><svg viewBox="0 0 20 20"><path d="M3 10h14M3 6v8M17 6v8"/></svg></li>
-              <li title="价格与时间测量" data-en-title="Date and price range"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="1" opacity=".5"/><path d="M3 16L17 4"/></svg></li>
-              <li title="斐波那契回撤" data-en-title="Fib retracement"><svg viewBox="0 0 20 20"><path d="M2 4h16M2 8h16M2 12h16M2 16h16" opacity=".6"/><path d="M3 16L17 4"/></svg></li>
-              <li title="多头仓位" data-en-title="Long position"><svg viewBox="0 0 20 20"><rect x="3" y="3" width="14" height="8" rx="1" class="ic-up"/><rect x="3" y="11" width="14" height="5" rx="1" class="ic-dn"/></svg></li>
-              <li title="空头仓位" data-en-title="Short position"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="5" rx="1" class="ic-dn"/><rect x="3" y="9" width="14" height="8" rx="1" class="ic-up"/></svg></li>
-              <li title="矩形" data-en-title="Rectangle"><svg viewBox="0 0 20 20"><rect x="3" y="5" width="14" height="10" rx="1"/></svg></li>
-              <li title="椭圆" data-en-title="Ellipse"><svg viewBox="0 0 20 20"><ellipse cx="10" cy="10" rx="7.5" ry="5"/></svg></li>
-              <li title="文字" data-en-title="Text"><svg viewBox="0 0 20 20"><path d="M5 4h10M10 4v12"/></svg></li>
-              <li title="画笔" data-en-title="Pen"><svg viewBox="0 0 20 20"><path d="M3 15c3-1 4-6 7-6s2 5 7 3"/></svg></li>
-              <li title="荧光笔" data-en-title="Highlighter"><svg viewBox="0 0 20 20"><path d="M3 15L15 3l2 2L5 17z"/><path d="M3 18h6" class="ic-hl"/></svg></li>
-            </ul>
-            <div class="lab-chart">
-              <div class="lab-legend" data-lab-legend aria-hidden="true"></div>
-              <canvas data-lab-canvas role="img" aria-label="可切换周期与图表类型的示意图表，使用模拟数据" data-en-aria="Illustrative chart with switchable interval and chart type, driven by simulated data"></canvas>
-              <span class="lab-error" data-lab-error role="status" aria-live="polite"></span>
+          </section>
+
+          <!-- ===== Workspace ===== -->
+          <section class="section" id="workspace" aria-labelledby="workspace-title">
+            <div class="wrap">
+              <div class="section-head">
+                <p class="eyebrow" data-en="Workspace">多图联动</p>
+                <h2 id="workspace-title" data-en="Up to 64 charts, moving as one.">最多 64 张图，一起联动。</h2>
+                <p class="section-sub" data-en="Four windows of up to sixteen charts each. Sync symbol, interval, crosshair, visible range, drawings and indicators by link group — only where you want it.">4 个窗口，每个最多 16 张图。商品、周期、十字线、可视范围、绘图与指标，按联动组同步——只在你需要的地方。</p>
+              </div>
+              <div class="grid16" data-grid16>
+                <div class="g16-bar">
+                  <div class="g16-tabs" role="group" aria-label="窗口" data-en-aria="Window">
+                    <button type="button" data-win="0" aria-pressed="true"><span data-en="Window">窗口</span> 1 · 15m</button>
+                    <button type="button" data-win="1" aria-pressed="false"><span data-en="Window">窗口</span> 2 · 1H</button>
+                    <button type="button" data-win="2" aria-pressed="false"><span data-en="Window">窗口</span> 3 · 4H</button>
+                    <button type="button" data-win="3" aria-pressed="false"><span data-en="Window">窗口</span> 4 · 1D</button>
+                  </div>
+                  <span class="g16-chip"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 9.5l3-3M5 8l-1.5 1.5a2.1 2.1 0 003 3L8 11M11 8l1.5-1.5a2.1 2.1 0 00-3-3L8 5"/></svg><span data-en="Crosshair linked">十字线联动</span></span>
+                </div>
+                <div class="g16-cells" data-g16-cells></div>
+                <p class="card-hint" data-en="Move your pointer across any chart, or switch windows.">在任意一张图上移动指针，或切换窗口试试。</p>
+              </div>
             </div>
-          </div>
-          <div class="lab-types" role="group" aria-label="图表类型" data-en-aria="Chart type">
-            <button type="button" data-ct="candlestick" data-en="Candles">蜡烛图</button>
-            <button type="button" data-ct="hollow-candlestick" data-en="Hollow candles">空心蜡烛</button>
-            <button type="button" data-ct="heikin-ashi" data-en="Heikin Ashi">平均 K 线</button>
-            <button type="button" data-ct="bar" data-en="Bars">美国线</button>
-            <button type="button" data-ct="high-low" data-en="High-Low">高低图</button>
-            <button type="button" data-ct="line" data-en="Line">折线</button>
-            <button type="button" data-ct="line-with-markers" data-en="Line with markers">带点折线</button>
-            <button type="button" data-ct="step-line" data-en="Step line">阶梯线</button>
-            <button type="button" data-ct="area" data-en="Area">面积图</button>
-            <button type="button" data-ct="baseline" data-en="Baseline">基准线</button>
-            <button type="button" data-ct="histogram" data-en="Columns">柱状图</button>
-            <button type="button" data-ct="renko" data-en="Renko">砖型图</button>
-            <button type="button" data-ct="line-break" data-en="Line break">新价线</button>
-            <button type="button" data-ct="kagi" data-en="Kagi">卡吉图</button>
-            <button type="button" data-ct="point-and-figure" data-en="Point &amp; Figure">点数图</button>
-          </div>
+          </section>
         </div>
-
-        <div class="tools-strip reveal">
-          <b data-en="22 drawing tools">22 种画图工具</b>
-          <p data-en="Trend line · Ray · Extended line · Arrow · Path · Arrow path · Horizontal · Vertical · Cross line · Parallel channel · Angle · Price range · Date range · Date &amp; price range · Fibonacci retracement · Long position · Short position · Rectangle · Ellipse · Text · Pen · Highlighter — with style templates and an object list">趋势线 · 射线 · 延长线 · 箭头 · 路径 · 箭头路径 · 水平线 · 垂直线 · 十字线 · 平行通道 · 角度测量 · 价格测量 · 时间测量 · 价格与时间测量 · 斐波那契回撤 · 多头仓位 · 空头仓位 · 矩形 · 椭圆 · 文字 · 画笔 · 荧光笔——支持样式模板与对象列表</p>
-        </div>
-      </div>
-    </section>
-
-    <!-- ===== Workspace ===== -->
-    <section class="section" id="workspace" aria-labelledby="workspace-title">
-      <div class="wrap">
-        <div class="section-head reveal">
-          <p class="eyebrow" data-en="Workspace">多图联动</p>
-          <h2 id="workspace-title" data-en="Up to 64 charts, moving as one.">最多 64 张图，一起联动。</h2>
-          <p class="section-sub" data-en="Four windows of up to sixteen charts each. Sync symbol, interval, crosshair, visible range, drawings and indicators by link group — only where you want it.">4 个窗口，每个最多 16 张图。商品、周期、十字线、可视范围、绘图与指标，按联动组同步——只在你需要的地方。</p>
-        </div>
-        <div class="grid16 reveal" data-grid16>
-          <div class="g16-bar">
-            <div class="g16-tabs" role="group" aria-label="窗口" data-en-aria="Window">
-              <button type="button" data-win="0" aria-pressed="true"><span data-en="Window">窗口</span> 1 · 15m</button>
-              <button type="button" data-win="1" aria-pressed="false"><span data-en="Window">窗口</span> 2 · 1H</button>
-              <button type="button" data-win="2" aria-pressed="false"><span data-en="Window">窗口</span> 3 · 4H</button>
-              <button type="button" data-win="3" aria-pressed="false"><span data-en="Window">窗口</span> 4 · 1D</button>
-            </div>
-            <span class="g16-chip"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 9.5l3-3M5 8l-1.5 1.5a2.1 2.1 0 003 3L8 11M11 8l1.5-1.5a2.1 2.1 0 00-3-3L8 5"/></svg><span data-en="Crosshair linked">十字线联动</span></span>
-          </div>
-          <div class="g16-cells" data-g16-cells></div>
-          <p class="card-hint" data-en="Move your pointer across any chart, or switch windows.">在任意一张图上移动指针，或切换窗口试试。</p>
-        </div>
-      </div>
-    </section>
-
-    <!-- ===== Indicators ===== -->
-    <section class="section" id="indicators" aria-labelledby="indicators-title">
-      <div class="wrap split">
-        <div class="split-copy reveal">
-          <p class="eyebrow" data-en="Indicators">指标</p>
-          <h2 id="indicators-title" data-en="Unlimited indicators. Bring your Pine scripts.">指标不设上限，Pine 指标直接迁移。</h2>
-          <p class="section-sub" data-en="Stack as many studies on one chart as you like. The Pine interpreter plugin runs the Pine indicators you already have — or write new ones in JavaScript.">一张图上想叠多少指标都行。Pine 解释器插件直接运行你现有的 Pine 指标，也可以用 JavaScript 写新的。</p>
-          <ul class="ticks">
-            <li><b data-en="Pine interpreter plugin">Pine 解释器插件</b><span data-en="Migrate your indicators without rewriting them, on the open-source pine-compat-runtime.">迁移指标，无需重写；引擎是开源的 pine-compat-runtime。</span></li>
-            <li><b data-en="JavaScript indicators">JavaScript 指标</b><span data-en="Build your own studies in the frontend.">在前端编写属于你的指标。</span></li>
-            <li><b data-en="Built-in studies">内置指标</b><span data-en="Moving averages, oscillators, volume and more.">均线、震荡指标、成交量等开箱即用。</span></li>
-          </ul>
-        </div>
-        <div class="split-visual reveal">
-          <div class="pine panel">
-            <div class="code" aria-label="Pine 指标示例代码" data-en-aria="Example Pine indicator">
-              <div class="code-head"><span class="code-file">ema_cross.pine</span><span class="code-lang">Pine</span></div>
-<pre><code><span class="c-cm">//@version=5</span>
+      </details>
+      <details class="chapter" id="signals">
+        <summary><span data-en="Indicators & alerts">指标与警报</span></summary>
+        <div class="demos">
+          <!-- ===== Indicators ===== -->
+          <section class="section" id="indicators" aria-labelledby="indicators-title">
+            <div class="wrap split">
+              <div class="split-copy">
+                <p class="eyebrow" data-en="Indicators">指标</p>
+                <h2 id="indicators-title" data-en="Combine built-in and custom indicators.">内置指标和自定义指标，随你组合。</h2>
+                <p class="section-sub" data-en="Layer indicators on one chart without a fixed count limit. Run compatible Pine indicators locally or write your own in JavaScript.">同一张图可以叠加多个指标，数量不设上限。在本地运行兼容的 Pine 指标，也可以用 JavaScript 自己编写。</p>
+                <ul class="ticks">
+                  <li><b data-en="Pine interpreter plugin">Pine 解释器插件</b><span data-en="The open-source pine-compat-runtime supports a tested subset of Pine.">开源引擎 pine-compat-runtime 支持经过测试的 Pine 语法和功能子集。</span></li>
+                  <li><b data-en="JavaScript indicators">JavaScript 指标</b><span data-en="Build your own studies in the frontend.">在前端编写属于你的指标。</span></li>
+                  <li><b data-en="Built-in studies">内置指标</b><span data-en="Moving averages, oscillators, volume and more.">均线、震荡指标、成交量等开箱即用。</span></li>
+                </ul>
+              </div>
+              <div class="split-visual">
+                <div class="pine panel">
+                  <div class="code" aria-label="Pine 指标示例代码" data-en-aria="Example Pine indicator">
+                    <div class="code-head"><span class="code-file">ema_cross.pine</span><span class="code-lang">Pine</span></div>
+<pre tabindex="0"><code><span class="c-cm">//@version=5</span>
 <span class="c-fn">indicator</span>(<span class="c-st">"EMA Cross"</span>, overlay = <span class="c-kw">true</span>)
 fast = ta.<span class="c-fn">ema</span>(close, <span class="c-nu">21</span>)
 slow = ta.<span class="c-fn">ema</span>(close, <span class="c-nu">55</span>)
 <span class="c-fn">plot</span>(fast, color = color.<span class="c-a">blue</span>)
 <span class="c-fn">plot</span>(slow, color = color.<span class="c-b">orange</span>)
 <span class="c-fn">plotshape</span>(ta.<span class="c-fn">crossover</span>(fast, slow),
-     style = shape.triangleup)</code></pre>
-            </div>
-            <canvas class="pine-canvas" data-pine-canvas aria-hidden="true"></canvas>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ===== Alerts ===== -->
-    <section class="section" id="alerts" aria-labelledby="alerts-title">
-      <div class="wrap split flip">
-        <div class="split-copy reveal">
-          <p class="eyebrow" data-en="Alerts">警报</p>
-          <h2 id="alerts-title" data-en="Unlimited alerts, with logic as deep as you need.">警报不限数量，逻辑想多复杂都行。</h2>
-          <p class="section-sub" data-en="Nest AND, OR and NOT groups over price and indicator conditions — crosses, ranges, percent change — and see exactly which branch matched.">用 AND、OR、NOT 嵌套组合价格与指标条件——上穿、下穿、区间、涨跌幅——触发时还能看到是哪一条成立的。</p>
-          <ul class="ticks">
-            <li><b data-en="Any depth">任意嵌套</b><span data-en="Groups inside groups, on price or any indicator.">条件组层层嵌套，价格与任意指标都能用。</span></li>
-            <li><b data-en="Rich comparisons">丰富的比较方式</b><span data-en="Above, below, crosses, between, outside, percent change.">大于、小于、上穿、下穿、区间内外、涨跌幅。</span></li>
-            <li><b data-en="Delivered your way">多种送达方式</b><span data-en="In-app, browser notification, sound, or a secured webhook.">应用内、浏览器通知、声音，或带签名的 Webhook。</span></li>
-          </ul>
-        </div>
-        <div class="split-visual reveal">
-          <div class="alerts panel" data-alerts>
-            <div class="al-head"><b>BTCUSDT · 15m</b><span class="al-status" data-al-status data-en="Watching">监控中</span></div>
-            <ul class="al-tree">
-              <li class="al-node al-group" data-node="root">
-                <div class="al-row"><span class="op">AND</span><span data-en="all of">全部满足</span></div>
-                <ul>
-                  <li class="al-node al-leaf" data-node="a"><div class="al-row"><span data-en="Close">收盘价</span> <b data-en="crosses above">上穿</b> EMA 55<em data-val="a"></em></div></li>
-                  <li class="al-node al-group" data-node="or">
-                    <div class="al-row"><span class="op">OR</span><span data-en="any of">任一满足</span></div>
-                    <ul>
-                      <li class="al-node al-leaf" data-node="b"><div class="al-row">RSI 14 <b>&lt;</b> 35<em data-val="b"></em></div></li>
-                      <li class="al-node al-leaf" data-node="c"><div class="al-row"><span data-en="Change (5 bars)">5 根涨幅</span> <b>&gt;</b> 1.5%<em data-val="c"></em></div></li>
-                    </ul>
-                  </li>
-                  <li class="al-node al-group" data-node="not">
-                    <div class="al-row"><span class="op">NOT</span><span data-en="none of">均不满足</span></div>
-                    <ul>
-                      <li class="al-node al-leaf" data-node="d"><div class="al-row"><span data-en="Price">价格</span> <b data-en="between">介于</b> 63,000 – 63,400<em data-val="d"></em></div></li>
-                    </ul>
-                  </li>
-                </ul>
-              </li>
-            </ul>
-            <div class="al-deliver"><span data-en="Deliver to">送达</span><i data-en="In-app">应用内</i><i data-en="Browser">浏览器通知</i><i data-en="Sound">声音</i><i>Webhook</i></div>
-            <ol class="al-log" data-al-log aria-live="polite"></ol>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ===== Order flow, liquidations, historical study ===== -->
-    <section class="section section-tight" aria-labelledby="flow-title">
-      <div class="wrap">
-        <h2 id="flow-title" class="more-title reveal" data-en="Look closer.">看得更细。</h2>
-        <div class="ext-grid">
-          <article class="ext reveal" data-spot><span class="ext-tag" data-en="Order flow">订单流</span><h3 data-en="Order book, tape and delta">盘口、逐笔与成交量差</h3><p data-en="Order book, trade tape, CVD, volume delta and volume profile wherever the exchange publishes them — deepest on Binance, with full-depth books and trade history.">只要交易所提供数据，就能看盘口、逐笔成交、CVD、成交量差与成交量分布；Binance 最完整，有全深度盘口与成交历史。</p></article>
-          <article class="ext reveal" data-spot><span class="ext-tag" data-en="Futures">合约</span><h3 data-en="Live liquidations">实时强平</h3><p data-en="See forced liquidations on the chart as they happen, on futures markets whose exchange streams them.">在交易所推送强平数据的合约市场上，强平一发生就画在图上。</p></article>
-          <article class="ext reveal" data-spot><span class="ext-tag" data-en="Historical study">历史研究</span><h3 data-en="Study a past moment">回到过去某一刻</h3><p data-en="Pick a moment on the live chart, hide what came after, and step forward bar by bar with notes — linked across charts if you like.">在实时图上选一个过去的时刻，隐藏之后的行情，带着笔记逐根往前推；也可以在多张图之间联动。</p></article>
-        </div>
-      </div>
-    </section>
-
-    <!-- ===== 02 Practice ===== -->
-    <div class="chapter wrap reveal" id="practice">
-      <span class="chapter-n">02</span>
-      <div>
-        <p class="chapter-k" data-en="Practice">练习</p>
-        <p class="chapter-d" data-en="Trade it without risk — in history or on live markets.">无风险地交易——在历史和实时行情里练手。</p>
-      </div>
-    </div>
-
-    <!-- ===== Replay ===== -->
-    <section class="section replay-section" id="replay" aria-labelledby="replay-title">
-      <div class="wrap replay-grid">
-        <div class="replay-copy reveal">
-          <p class="eyebrow eyebrow-amber" data-en="Market replay">K 线回放</p>
-          <h2 id="replay-title" data-en="Train in the past, without hindsight.">在历史里练手，没有后见之明。</h2>
-          <p class="section-sub" data-en="Every symbol shares one clock and one futures-grade paper account. Scale in, scale out, reverse and hold several markets at once. In Challenge mode you start at a random moment and don't know the date.">所有商品共享同一个时钟和一个合约级模拟账户。任意加仓、减仓、反手，同时持有多个商品。挑战模式从一个随机时刻开始，你不知道是哪一天。</p>
-          <ul class="ticks ticks-amber">
-            <li><b data-en="Sandbox or Challenge">沙盒或挑战</b><span data-en="Adjust as you go, or lock the rules and draw a blind start.">随时调整，或锁定规则、盲抽起点。</span></li>
-            <li><b data-en="A futures-grade account">合约级账户</b><span data-en="Leverage caps, fees, historical funding, and hedge mode with margin, liquidation and protective orders per leg.">杠杆上限、手续费、历史资金费率；双向持仓时多空两腿各有保证金、强平和保护单。</span></li>
-            <li><b data-en="Many markets, one clock">多商品，同一个时钟</b><span data-en="Hold several symbols; every one advances together.">同时持有多个商品，一起向前推进。</span></li>
-            <li><b data-en="Save, review &amp; fork">存档、复盘与分叉</b><span data-en="Average R, MAE/MFE and hold time — or restart from any bar.">平均 R、MAE/MFE、持仓时长，或从任意一根 K 线重来。</span></li>
-          </ul>
-        </div>
-
-        <div class="replay reveal" data-replay>
-          <div class="rp-top">
-            <div class="rp-syms" role="group" aria-label="商品" data-en-aria="Symbol">
-              <span class="rp-badge" data-en="REPLAY">回放</span>
-              <button type="button" data-rp-sym="0" aria-pressed="true">ETHUSDT</button>
-              <button type="button" data-rp-sym="1" aria-pressed="false">BTCUSDT</button>
-            </div>
-            <div class="rp-clock"><span data-en="Clock">时钟</span><time data-rp-clock>—</time></div>
-          </div>
-          <div class="rp-chart">
-            <canvas data-rp-canvas aria-hidden="true"></canvas>
-            <div class="rp-toast" data-rp-toast role="status" aria-live="polite"></div>
-          </div>
-          <div class="rp-controls">
-            <button type="button" class="rp-btn" data-rp-play aria-label="播放" data-en-aria="Play">
-              <svg class="i-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 2.8v10.4L13 8z"/></svg>
-              <svg class="i-pause" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 3h3v10H4zM9 3h3v10H9z"/></svg>
-            </button>
-            <button type="button" class="rp-btn" data-rp-step aria-label="前进一根 K 线" data-en-aria="Step one bar">
-              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.8v10.4L10 8zM11 3h2v10h-2z"/></svg>
-            </button>
-            <input type="range" class="rp-scrub" data-rp-scrub min="0" max="1" value="0" aria-label="回放进度（向回拖动即分叉）" data-en-aria="Replay position (drag back to fork)">
-            <div class="rp-speed" role="group" aria-label="回放速度" data-en-aria="Replay speed">
-              <button type="button" data-speed="1" aria-pressed="true">1×</button><button type="button" data-speed="4" aria-pressed="false">4×</button><button type="button" data-speed="16" aria-pressed="false">16×</button>
-            </div>
-          </div>
-          <div class="rp-account">
-            <div class="rp-stats">
-              <div><span data-en="Equity">权益</span><b data-rp-equity>10,000.00</b></div>
-              <div><span data-en="Realized">已实现</span><b data-rp-real>0.00</b></div>
-              <div><span data-en="Unrealized">未实现</span><b data-rp-upnl>0.00</b></div>
-            </div>
-            <div class="rp-positions" data-rp-positions></div>
-            <div class="rp-actions">
-              <button type="button" class="rp-buy" data-rp-buy><span data-en="Buy / add">买入 / 加仓</span></button>
-              <button type="button" class="rp-sell" data-rp-sell><span data-en="Sell / reduce">卖出 / 减仓</span></button>
-              <button type="button" class="rp-close" data-rp-close><span data-en="Close">平仓</span></button>
-            </div>
-          </div>
-          <p class="rp-note" data-en="Try it: press Buy twice to scale in, switch symbol to hold both, drag the timeline back to fork. Demo data · paper orders only.">试试：连按两次买入即加仓，切换商品同时持有两个仓位，把进度条往回拖即分叉。演示数据 · 仅模拟委托。</p>
-        </div>
-      </div>
-    </section>
-
-    <!-- ===== Practice modes ===== -->
-    <section class="section section-tight" aria-labelledby="modes-title">
-      <div class="wrap">
-        <h2 id="modes-title" class="more-title reveal" data-en="Three ways to practice.">三种练习方式。</h2>
-        <div class="ext-grid">
-          <article class="ext reveal" data-spot><span class="ext-tag ext-tag-amber" data-en="Replay · Sandbox">回放 · 沙盒</span><h3 data-en="Drill a setup">反复练一个形态</h3><p data-en="Choose the start yourself and adjust funds, fees and leverage as you go. Every change is still recorded.">自己选起点，随时调整资金、手续费和杠杆；每一次改动依然有记录。</p></article>
-          <article class="ext reveal" data-spot><span class="ext-tag ext-tag-amber" data-en="Replay · Challenge">回放 · 挑战</span><h3 data-en="No hindsight">没有后见之明</h3><p data-en="A blind random start — you don't know the date. The rules are locked, revealed time can't be taken back, and an integrity report closes every session.">盲抽随机起点，你不知道是哪一天。规则锁定，已经揭示的时间不能收回，结束后附一份完整性报告。</p></article>
-          <article class="ext reveal" data-spot><span class="ext-tag" data-en="Live">实时</span><h3 data-en="Live paper trading">实时模拟盘</h3><p data-en="Limit, stop and bracket orders fill against live one-minute bars, and catch up after a restart.">限价、止损与括号单按实时 1 分钟 K 线撮合，重启后自动补算。</p></article>
-        </div>
-      </div>
-    </section>
-
-    <!-- ===== 03 Test ===== -->
-    <div class="chapter wrap reveal" id="test">
-      <span class="chapter-n">03</span>
-      <div>
-        <p class="chapter-k" data-en="Test">验证</p>
-        <p class="chapter-d" data-en="Prove the idea — and see why every trade was taken.">证明想法成立——每一笔交易都能解释。</p>
-      </div>
-    </div>
-
-    <!-- ===== Strategy ===== -->
-    <section class="section" id="strategy" aria-labelledby="strategy-title">
-      <div class="wrap split flip">
-        <div class="split-copy reveal">
-          <p class="eyebrow" data-en="Strategy research">策略回测</p>
-          <h2 id="strategy-title" data-en="Backtest on the chart. Every trade explains itself.">在图表上回测，每一笔交易都能解释。</h2>
-          <p class="section-sub" data-en="Write a strategy in Python or Pine next to the chart you're reading, then open any trade to see the evidence it had when it decided. Every result carries its assumptions — fees, slippage and fill model.">在正在看的图表旁用 Python 或 Pine 写策略，点开任意一笔交易，就能看到策略做决定那一刻掌握的依据。每份结果都附带测试假设：手续费、滑点与成交模型。</p>
-          <ul class="ticks">
-            <li><b data-en="Strategy tester">图上策略测试器</b><span data-en="Python bundles in isolated environments, or Pine through the interpreter plugin.">Python 包在隔离环境中运行，Pine 通过解释器插件运行。</span></li>
-            <li><b data-en="Walk-forward checks">滚动前推检验</b><span data-en="Pick parameters on rolling windows, then validate on data the strategy hasn't seen.">在滚动窗口上挑参数，再到没见过的数据上验证。</span></li>
-            <li><b data-en="Compare and iterate">对比与迭代</b><span data-en="Two to four strategies side by side, with versions and reruns.">2–4 个策略并排对比，保留版本，随时重跑。</span></li>
-            <li><b data-en="Forward tracking">前向跟踪</b><span data-en="Keep a strategy running on live bars, from now or from a past date.">让策略从现在或过去某天起，继续跟着实时 K 线运行。</span></li>
-            <li><b data-en="Your own model">你自己的模型</b><span data-en="Connect it with the SDK; CandleScope supplies data, matching and the account.">用 SDK 接入，行情、撮合与账户由 CandleScope 负责。</span></li>
-          </ul>
-        </div>
-        <div class="split-visual reveal">
-          <div class="research panel" data-research>
-            <div class="panel-head">
-              <div class="seg" role="group" aria-label="运行时" data-en-aria="Runtime">
-                <button type="button" data-rt="0" aria-pressed="true">Python</button><button type="button" data-rt="1" aria-pressed="false">Pine</button><button type="button" data-rt="2" aria-pressed="false" data-en="External model">外部模型</button>
+           style = shape.triangleup)</code></pre>
+                  </div>
+                  <canvas class="pine-canvas" data-pine-canvas aria-hidden="true"></canvas>
+                </div>
               </div>
-              <span class="panel-badge" data-en="Example result">示例结果</span>
             </div>
-            <div class="metrics" aria-hidden="true">
-              <div><span data-en="Net return">净收益</span><b class="up" data-m-ret>+21.4%</b></div>
-              <div><span data-en="Max drawdown">最大回撤</span><b class="down" data-m-dd>−7.9%</b></div>
-              <div><span data-en="Trades">交易</span><b data-m-trades>138</b></div>
-              <div><span data-en="Win rate">胜率</span><b data-m-win>54%</b></div>
+          </section>
+
+          <!-- ===== Alerts ===== -->
+          <section class="section" id="alerts" aria-labelledby="alerts-title">
+            <div class="wrap split flip">
+              <div class="split-copy">
+                <p class="eyebrow" data-en="Alerts">警报</p>
+                <h2 id="alerts-title" data-en="Unlimited alerts, with logic as deep as you need.">警报不限数量，逻辑想多复杂都行。</h2>
+                <p class="section-sub" data-en="Nest AND, OR and NOT groups over price and indicator conditions — crosses, ranges, percent change — and see exactly which branch matched.">用 AND、OR、NOT 嵌套组合价格与指标条件——上穿、下穿、区间、涨跌幅——触发时还能看到是哪一条成立的。</p>
+                <ul class="ticks">
+                  <li><b data-en="Any depth">任意嵌套</b><span data-en="Groups inside groups, on price or any indicator.">条件组层层嵌套，价格与任意指标都能用。</span></li>
+                  <li><b data-en="Rich comparisons">丰富的比较方式</b><span data-en="Above, below, crosses, between, outside, percent change.">大于、小于、上穿、下穿、区间内外、涨跌幅。</span></li>
+                  <li><b data-en="Delivered your way">多种送达方式</b><span data-en="In-app, browser notification, sound, or a secured webhook.">应用内、浏览器通知、声音，或带签名的 Webhook。</span></li>
+                </ul>
+              </div>
+              <div class="split-visual">
+                <div class="alerts panel" data-alerts>
+                  <div class="al-head"><b>BTCUSDT · 15m</b><span class="al-status" data-al-status data-en="Watching">监控中</span></div>
+                  <ul class="al-tree">
+                    <li class="al-node al-group" data-node="root">
+                      <div class="al-row"><span class="op">AND</span><span data-en="all of">全部满足</span></div>
+                      <ul>
+                        <li class="al-node al-leaf" data-node="a"><div class="al-row"><span data-en="Close">收盘价</span> <b data-en="crosses above">上穿</b> EMA 55<em data-val="a"></em></div></li>
+                        <li class="al-node al-group" data-node="or">
+                          <div class="al-row"><span class="op">OR</span><span data-en="any of">任一满足</span></div>
+                          <ul>
+                            <li class="al-node al-leaf" data-node="b"><div class="al-row">RSI 14 <b>&lt;</b> 35<em data-val="b"></em></div></li>
+                            <li class="al-node al-leaf" data-node="c"><div class="al-row"><span data-en="Change (5 bars)">5 根涨幅</span> <b>&gt;</b> 1.5%<em data-val="c"></em></div></li>
+                          </ul>
+                        </li>
+                        <li class="al-node al-group" data-node="not">
+                          <div class="al-row"><span class="op">NOT</span><span data-en="none of">均不满足</span></div>
+                          <ul>
+                            <li class="al-node al-leaf" data-node="d"><div class="al-row"><span data-en="Price">价格</span> <b data-en="between">介于</b> 63,000 – 63,400<em data-val="d"></em></div></li>
+                          </ul>
+                        </li>
+                      </ul>
+                    </li>
+                  </ul>
+                  <div class="al-deliver"><span data-en="Deliver to">送达</span><i data-en="In-app">应用内</i><i data-en="Browser">浏览器通知</i><i data-en="Sound">声音</i><i>Webhook</i></div>
+                  <ol class="al-log" data-al-log aria-live="polite"></ol>
+                </div>
+              </div>
             </div>
-            <canvas class="research-canvas" data-research-canvas aria-hidden="true"></canvas>
-            <div class="explain" aria-label="交易解释示例" data-en-aria="Example trade explanation">
-              <div class="explain-head"><b data-en="Trade explanation">交易解释</b><span data-en="Trade #37 · Long · BTCUSDT 15m">第 37 笔 · 多 · BTCUSDT 15m</span></div>
-              <p class="explain-k" data-en="Evidence at decision time">决策时的依据</p>
-              <ul class="explain-list">
-                <li><span data-en="Close crossed above EMA 55">收盘价上穿 EMA 55</span><b>63,412 &gt; 63,380</b></li>
-                <li><span data-en="RSI 14 out of oversold">RSI 14 离开超卖区</span><b>41.2</b></li>
-                <li><span data-en="Size · stop">仓位 · 止损</span><b>0.25 BTC · 62,900</b></li>
-              </ul>
+          </section>
+
+          <!-- ===== Order flow, liquidations, historical study ===== -->
+          <section class="section section-tight" aria-labelledby="flow-title">
+            <div class="wrap">
+              <h2 id="flow-title" class="more-title" data-en="Look closer.">看得更细。</h2>
+              <div class="ext-grid">
+                <article class="ext" data-spot><span class="ext-tag" data-en="Order flow">订单流</span><h3 data-en="Order book, tape and delta">盘口、逐笔与成交量差</h3><p data-en="Order book, trade tape, CVD, volume delta and volume profile wherever the exchange publishes them — deepest on Binance, with full-depth books and trade history.">只要交易所提供数据，就能看盘口、逐笔成交、CVD、成交量差与成交量分布；Binance 最完整，有全深度盘口与成交历史。</p></article>
+                <article class="ext" data-spot><span class="ext-tag" data-en="Futures">合约</span><h3 data-en="Live liquidations">实时强平</h3><p data-en="See forced liquidations on the chart as they happen, on futures markets whose exchange streams them.">在交易所推送强平数据的合约市场上，强平一发生就画在图上。</p></article>
+                <article class="ext" data-spot><span class="ext-tag" data-en="Historical study">历史研究</span><h3 data-en="Study a past moment">回到过去某一刻</h3><p data-en="Pick a moment on the live chart, hide what came after, and step forward bar by bar with notes — linked across charts if you like.">在实时图上选一个过去的时刻，隐藏之后的行情，带着笔记逐根往前推；也可以在多张图之间联动。</p></article>
+              </div>
             </div>
-            <p class="viz-note" data-en="Example data. Assumptions shown with every result: fees 0.04% · slippage 1 tick · fills at bar close">示例数据。每份结果都附带测试假设：手续费 0.04% · 滑点 1 tick · K 线收盘成交</p>
-          </div>
+          </section>
         </div>
-      </div>
-    </section>
+      </details>
+      <details class="chapter" id="practice">
+        <summary><span data-en="Replay & paper trading">回放训练与模拟交易</span></summary>
+        <div class="demos">
+          <!-- ===== Replay ===== -->
+          <section class="section replay-section" id="replay" aria-labelledby="replay-title">
+            <div class="wrap replay-grid">
+              <div class="replay-copy">
+                <p class="eyebrow eyebrow-amber" data-en="Market replay">K 线回放</p>
+                <h2 id="replay-title" data-en="Train in the past, without hindsight.">在历史里练手，没有后见之明。</h2>
+                <p class="section-sub" data-en="Replay several symbols on one clock. Stock replays skip market closures. Challenge mode starts at a random point and hides the date.">多个品种按同一时钟推进。回放股票时自动跳过休市时段，挑战模式还会随机选择起点并隐藏日期。</p>
+                <ul class="ticks ticks-amber">
+                  <li><b data-en="Sandbox or Challenge">沙盒或挑战</b><span data-en="Adjust as you go, or lock the rules and draw a blind start.">随时调整，或锁定规则、盲抽起点。</span></li>
+                  <li><b data-en="A futures-grade account">合约级账户</b><span data-en="Leverage caps, fees, historical funding, and hedge mode with margin, liquidation and protective orders per leg.">杠杆上限、手续费、历史资金费率；双向持仓时多空两腿各有保证金、强平和保护单。</span></li>
+                  <li><b data-en="Stocks, ETFs and spot">股票、ETF 与现货</b><span data-en="Paper accounts use available cash for long positions. Stock orders placed after hours wait for the next open.">模拟盘全额买入，只做多。股票休市期间提交的订单等到下次开盘再处理。</span></li>
+                  <li><b data-en="Save, review &amp; fork">存档、复盘与分叉</b><span data-en="Average R, MAE/MFE and hold time — or restart from any bar.">平均 R、MAE/MFE、持仓时长，或从任意一根 K 线重来。</span></li>
+                </ul>
+              </div>
 
-    <!-- ===== 04 Review ===== -->
-    <div class="chapter wrap reveal" id="review">
-      <span class="chapter-n">04</span>
-      <div>
-        <p class="chapter-k" data-en="Review">复盘</p>
-        <p class="chapter-d" data-en="Learn from every trade — from the plan to the review.">从每一笔交易里学习——从计划到复盘。</p>
-      </div>
-    </div>
-
-    <!-- ===== Paper trading & journal ===== -->
-    <section class="section" id="journal" aria-labelledby="paper-title">
-      <div class="wrap split">
-        <div class="split-copy reveal">
-          <p class="eyebrow" data-en="Trade journal">交易日志</p>
-          <h2 id="paper-title" data-en="Every trade, from the plan to the review.">每一笔交易，从计划到复盘。</h2>
-          <p class="section-sub" data-en="Fills group into trades on their own. Write the plan before you enter, notes while the position is open, and the review after it closes — then watch the numbers improve.">成交会自动归并成一笔笔交易。开仓前写计划，持仓中记笔记，平仓后写复盘——看着数据一点点变好。</p>
-          <ul class="ticks">
-            <li><b data-en="Three stages">三个阶段</b><span data-en="Plan, in position, review — for paper and real trades.">开仓前、持仓中、平仓后，模拟与真实交易都适用。</span></li>
-            <li><b data-en="Stats by tag">按标签统计</b><span data-en="Win rate, profit factor, expectancy in R and max drawdown.">胜率、盈亏比、R 期望值与最大回撤。</span></li>
-            <li><b data-en="Replay reports">回放报告</b><span data-en="Average R, MAE/MFE and hold time, plus an integrity report for every session.">平均 R、MAE/MFE 与持仓时长，每次训练另附完整性报告。</span></li>
-            <li><b data-en="Exchange sync">交易所同步</b><span data-en="Read-only positions, fills and reconciliation (OKX today).">只读同步持仓、成交并对账（目前支持 OKX）。</span></li>
-          </ul>
-        </div>
-        <div class="split-visual reveal">
-          <div class="journal panel" data-journal>
-            <div class="jn-accounts">
-              <span class="jn-acc on"><i class="dot dot-live"></i><span data-en="Paper · live matching">模拟盘 · 实时撮合</span></span>
-              <span class="jn-acc"><i class="dot dot-sync"></i><span data-en="OKX · read-only">OKX · 只读同步</span></span>
+              <div class="replay" data-replay>
+                <div class="rp-top">
+                  <div class="rp-syms" role="group" aria-label="商品" data-en-aria="Symbol">
+                    <span class="rp-badge" data-en="REPLAY">回放</span>
+                    <button type="button" data-rp-sym="0" aria-pressed="true">ETHUSDT</button>
+                    <button type="button" data-rp-sym="1" aria-pressed="false">BTCUSDT</button>
+                  </div>
+                  <div class="rp-clock"><span data-en="Clock">时钟</span><time data-rp-clock>—</time></div>
+                </div>
+                <div class="rp-chart">
+                  <canvas data-rp-canvas aria-hidden="true"></canvas>
+                  <div class="rp-toast" data-rp-toast role="status" aria-live="polite"></div>
+                </div>
+                <div class="rp-controls">
+                  <button type="button" class="rp-btn" data-rp-play aria-label="播放" data-en-aria="Play">
+                    <svg class="i-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 2.8v10.4L13 8z"/></svg>
+                    <svg class="i-pause" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 3h3v10H4zM9 3h3v10H9z"/></svg>
+                  </button>
+                  <button type="button" class="rp-btn" data-rp-step aria-label="前进一根 K 线" data-en-aria="Step one bar">
+                    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.8v10.4L10 8zM11 3h2v10h-2z"/></svg>
+                  </button>
+                  <input type="range" class="rp-scrub" data-rp-scrub min="0" max="1" value="0" aria-label="回放进度（向回拖动即分叉）" data-en-aria="Replay position (drag back to fork)">
+                  <div class="rp-speed" role="group" aria-label="回放速度" data-en-aria="Replay speed">
+                    <button type="button" data-speed="1" aria-pressed="true">1×</button><button type="button" data-speed="4" aria-pressed="false">4×</button><button type="button" data-speed="16" aria-pressed="false">16×</button>
+                  </div>
+                </div>
+                <div class="rp-account">
+                  <div class="rp-stats">
+                    <div><span data-en="Equity">权益</span><b data-rp-equity>10,000.00</b></div>
+                    <div><span data-en="Realized">已实现</span><b data-rp-real>0.00</b></div>
+                    <div><span data-en="Unrealized">未实现</span><b data-rp-upnl>0.00</b></div>
+                  </div>
+                  <div class="rp-positions" data-rp-positions></div>
+                  <div class="rp-actions">
+                    <button type="button" class="rp-buy" data-rp-buy><span data-en="Buy / add">买入 / 加仓</span></button>
+                    <button type="button" class="rp-sell" data-rp-sell><span data-en="Sell / reduce">卖出 / 减仓</span></button>
+                    <button type="button" class="rp-close" data-rp-close><span data-en="Close">平仓</span></button>
+                  </div>
+                </div>
+                <p class="rp-note" data-en="Try it: press Buy twice to scale in, switch symbol to hold both, drag the timeline back to fork. Demo data · paper orders only.">试试：连按两次买入即加仓，切换商品同时持有两个仓位，把进度条往回拖即分叉。演示数据 · 仅模拟委托。</p>
+              </div>
             </div>
-            <div class="metrics" aria-hidden="true">
-              <div><span data-en="Win rate">胜率</span><b>57%</b></div>
-              <div><span data-en="Profit factor">盈亏比</span><b>1.86</b></div>
-              <div><span data-en="Expectancy">R 期望</span><b class="up">+0.42R</b></div>
-              <div><span data-en="Trades">交易</span><b>46</b></div>
+          </section>
+
+          <!-- ===== Practice modes ===== -->
+          <section class="section section-tight" aria-labelledby="modes-title">
+            <div class="wrap">
+              <h2 id="modes-title" class="more-title" data-en="Three ways to practice.">三种练习方式。</h2>
+              <div class="ext-grid">
+                <article class="ext" data-spot><span class="ext-tag ext-tag-amber" data-en="Replay · Sandbox">回放 · 沙盒</span><h3 data-en="Drill a setup">反复练一个形态</h3><p data-en="Choose the start yourself and adjust funds, fees and leverage as you go. Every change is still recorded.">自己选起点，随时调整资金、手续费和杠杆；每一次改动依然有记录。</p></article>
+                <article class="ext" data-spot><span class="ext-tag ext-tag-amber" data-en="Replay · Challenge">回放 · 挑战</span><h3 data-en="No hindsight">没有后见之明</h3><p data-en="A blind random start — you don't know the date. The rules are locked, revealed time can't be taken back, and an integrity report closes every session.">盲抽随机起点，你不知道是哪一天。规则锁定，已经揭示的时间不能收回，结束后附一份完整性报告。</p></article>
+                <article class="ext" data-spot><span class="ext-tag" data-en="Live">实时</span><h3 data-en="Live paper trading">实时模拟盘</h3><p data-en="Limit, stop and bracket orders fill against live one-minute bars, and catch up after a restart.">限价、止损与括号单按实时 1 分钟 K 线撮合，重启后自动补算。</p></article>
+              </div>
             </div>
-            <div class="jn-curve"><span class="jn-curve-label" data-en="Cumulative R">累计 R · 成长曲线</span><canvas data-journal-canvas aria-hidden="true"></canvas></div>
-            <table class="jn-table">
-              <thead><tr><th data-en="Date">日期</th><th data-en="Symbol">商品</th><th data-en="Side">方向</th><th data-en="Result">结果</th><th data-en="Tags">标签</th></tr></thead>
-              <tbody>
-                <tr><td>10-27</td><td>BTCUSDT</td><td class="up" data-en="Long">多</td><td class="up">+2.1R</td><td><span class="tag" data-en="#breakout">#突破</span><span class="tag" data-en="#planned">#按计划</span></td></tr>
-                <tr><td>10-26</td><td>ETHUSDT</td><td class="down" data-en="Short">空</td><td class="down">−1.0R</td><td><span class="tag" data-en="#counter-trend">#逆势</span></td></tr>
-                <tr><td>10-25</td><td>SOLUSDT</td><td class="up" data-en="Long">多</td><td class="up">+0.7R</td><td><span class="tag" data-en="#pullback">#回调</span></td></tr>
-              </tbody>
-            </table>
-            <ol class="jn-stages" aria-label="交易日志的三个阶段" data-en-aria="The three journal stages">
-              <li><span data-en="Before entry · plan">开仓前 · 计划</span></li>
-              <li><span data-en="In position · notes">持仓中 · 笔记</span></li>
-              <li class="on"><span data-en="After close · review">平仓后 · 复盘</span></li>
-            </ol>
-            <div class="jn-note"><b data-en="Review">复盘</b><span data-en="Entered one bar early. Wait for the close next time; the stop was right.">入场早了一根，下次等收盘确认；止损位置是对的。</span></div>
-            <p class="viz-note" data-en="Example data">示例数据</p>
-          </div>
+          </section>
         </div>
-      </div>
-    </section>
-
-    <!-- ===== AI over MCP ===== -->
-    <section class="section" id="ai" aria-labelledby="ai-title">
-      <div class="wrap split">
-        <div class="split-copy reveal">
-          <p class="eyebrow" data-en="AI · MCP">AI · MCP</p>
-          <h2 id="ai-title" data-en="Let your AI assistant work your charts.">让 AI 助手，直接操作你的图表。</h2>
-          <p class="section-sub" data-en="Turn on the local MCP endpoint in the desktop app and your assistant can read open charts and replay state, switch interval and chart type, and step the replay — then talk you through what it sees.">在桌面版开启本地 MCP，AI 助手就能读取已打开的图表和回放状态，切换周期与图表类型、逐根推进回放，再把它看到的讲给你听。</p>
-          <ul class="ticks">
-            <li><b data-en="Off until you say so">默认关闭</b><span data-en="Bound to 127.0.0.1, with read-only or control permission.">仅监听 127.0.0.1，可选只读或控制权限。</span></li>
-            <li><b data-en="No orders, no files">不下单，不碰文件</b><span data-en="No order entry, script execution or file access.">不提供下单、脚本执行与文件访问。</span></li>
-            <li><b data-en="Revocable">随时撤销</b><span data-en="Revoke access and every session closes; recent calls are logged.">撤销后所有会话立即关闭，最近的调用都有记录。</span></li>
-          </ul>
-        </div>
-        <div class="split-visual reveal">
-          <div class="ai panel" data-ai>
-            <div class="ai-head"><span class="ai-dot" aria-hidden="true"></span><b data-en="AI assistant">AI 助手</b><span data-en="CandleScope MCP · control">CandleScope MCP · 控制</span></div>
-            <div class="ai-chart"><canvas data-ai-canvas aria-hidden="true"></canvas><span class="ai-chart-label" data-ai-label></span></div>
-            <ol class="ai-log" data-ai-log aria-live="polite"></ol>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ===== Data & plugins ===== -->
-    <section class="section" id="extend" aria-labelledby="extend-title">
-      <div class="wrap">
-        <div class="section-head reveal">
-          <p class="eyebrow" data-en="Data &amp; plugins">数据与插件</p>
-          <h2 id="extend-title" data-en="Any market. Any feature you're missing.">查看任何市场，补上任何功能。</h2>
-          <p class="section-sub" data-en="Bring in your own data provider to chart any market. Missing a feature? Write a plugin — CandleScope's own Pine runtime ships the same way.">接入自定义数据提供商，查看任何市场。遇到不支持的功能？写一个插件——CandleScope 自己的 Pine 运行时也是这样提供的。</p>
-        </div>
-        <div class="ext-grid">
-          <article class="ext reveal" data-spot><span class="ext-tag" data-en="Built in">内置</span><h3 data-en="CCXT exchanges">CCXT 交易所</h3><p data-en="100+ crypto exchanges, spot and perpetuals, through one adapter.">100+ 家加密交易所的现货与永续，一个适配器全部接入。</p></article>
-          <article class="ext reveal" data-spot><span class="ext-tag" data-en="Built in">内置</span><h3 data-en="Native Binance &amp; OKX">Binance 与 OKX 原生适配</h3><p data-en="Deeper trade and contract data: full-depth books and liquidations on Binance, funding and open interest on both.">更完整的成交与合约数据：Binance 有全深度盘口与强平，两家都有资金费率与持仓量。</p></article>
-          <article class="ext reveal" data-spot><span class="ext-tag" data-en="Data plugin">数据插件</span><h3>Twelve Data</h3><p data-en="US stocks, ETFs, forex and commodities.">美股、ETF、外汇与大宗商品。</p></article>
-          <article class="ext reveal" data-spot><span class="ext-tag" data-en="Plugin template">插件模板</span><h3 data-en="Your data provider">自定义数据提供商</h3><p data-en="Start from the template to chart a private feed or any market.">从模板开始，接入私有行情或任何市场。</p></article>
-          <a class="ext ext-link reveal" data-spot href="https://github.com/helenananaa/pine-compat-runtime"><span class="ext-tag" data-en="Open-source engine · MIT">开源引擎 · MIT</span><h3 data-en="Pine interpreter">Pine 解释器</h3><p data-en="Runs and migrates your Pine indicators and strategies. The engine, pine-compat-runtime, is its own MIT project that any app can embed.">运行并迁移你的 Pine 指标与策略。引擎 pine-compat-runtime 是独立的 MIT 开源项目，任何应用都能嵌入。</p><span class="ext-more" data-en="pine-compat-runtime on GitHub →">在 GitHub 查看 pine-compat-runtime →</span></a>
-          <article class="ext reveal" data-spot><span class="ext-tag" data-en="Strategy SDK">策略 SDK</span><h3 data-en="External models">外部量化模型</h3><p data-en="Plug your model into backtests; CandleScope handles matching and accounts.">把你的模型接进回测，撮合与账户由 CandleScope 负责。</p></article>
-          <a class="ext ext-cta reveal" href="https://github.com/helenananaa/CandleScope/blob/main/docs/PLUGIN_PLATFORM_AUTHOR_RUNTIME_GUIDE_zh.md">
-            <span class="ext-plus" aria-hidden="true">+</span>
-            <div><h3 data-en="Missing something? Write a plugin.">缺少某个功能？写一个插件。</h3><p data-en="Read the plugin author guide →">阅读插件开发指南 →</p></div>
-          </a>
-        </div>
-      </div>
-    </section>
-
-    <!-- ===== And more ===== -->
-    <section class="section more" aria-labelledby="more-title">
-      <div class="wrap">
-        <h2 id="more-title" class="more-title reveal" data-en="And there's more.">还有更多。</h2>
-        <div class="more-grid">
-          <div class="more-item reveal"><b data-en="Search &amp; watchlists">搜索与自选</b><span data-en="Ctrl/⌘ + K search with favorites; watchlist folders with live prices">Ctrl/⌘ + K 搜索与收藏，自选分组显示实时价格</span></div>
-          <div class="more-item reveal"><b data-en="Go to date &amp; export">跳转与导出</b><span data-en="Jump to any date with Alt + G; export chart screenshots">Alt + G 跳到任意日期，导出图表截图</span></div>
-          <div class="more-item reveal"><b data-en="Saved workspaces">保存的工作区</b><span data-en="Layouts, drawings and indicators come back as you left them">布局、绘图和指标原样恢复</span></div>
-          <div class="more-item reveal"><b data-en="Data workbench">数据工作台</b><span data-en="See stored history and gaps; download history by hand">查看本地历史与缺口，手动下载历史</span></div>
-          <div class="more-item reveal"><b data-en="Local library">本地资料库</b><span data-en="Import CSV data and study it offline">导入 CSV，离线研究</span></div>
-          <div class="more-item reveal"><b data-en="Proxy &amp; subscriptions">代理与订阅</b><span data-en="Reach exchange APIs through your proxy (desktop app)">通过代理连上交易所 API（桌面版）</span></div>
-          <div class="more-item reveal"><b data-en="30 languages">30 种界面语言</b><span data-en="Light or dark, from English and 简体中文 to العربية">明暗主题，从简体中文、English 到 العربية</span></div>
-          <div class="more-item reveal"><b data-en="Desktop app">桌面版</b><span data-en="Windows and native macOS builds">Windows 与原生 macOS</span></div>
-          <div class="more-item reveal"><b data-en="Open source">开源</b><span data-en="GPL-3.0 — read every line">GPL-3.0，每一行都可审计</span></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ===== Local-first ===== -->
-    <section class="section" id="local" aria-labelledby="local-title">
-      <div class="wrap">
-        <div class="section-head reveal">
-          <p class="eyebrow" data-en="Local-first">本地优先</p>
-          <h2 id="local-title" data-en="Your workstation runs on your machine.">你的工作台，跑在你自己的机器上。</h2>
-          <p class="section-sub" data-en="A local backend plus a browser workspace, connected straight to your exchanges and data providers. No sign-up, no cloud account in between.">本地后端加浏览器工作台，直接连接交易所与数据提供商。无需注册，中间没有云端账户。</p>
-        </div>
-
-        <div class="arch reveal">
-          <div class="arch-sources">
-            <div class="node node-ex"><span class="ex-dot ex-bn" aria-hidden="true"></span><b data-en="Exchanges">交易所</b><span data-en="CCXT · 100+">CCXT · 100+</span></div>
-            <div class="node node-ex"><span class="ex-dot ex-okx" aria-hidden="true"></span><b data-en="Data providers">数据提供商</b><span data-en="Twelve Data · your plugin">Twelve Data · 你的插件</span></div>
-          </div>
-          <div class="arch-wire" aria-hidden="true">
-            <svg viewBox="0 0 120 200" preserveAspectRatio="none"><path class="wire" d="M0 50 C60 50 60 100 120 100"/><path class="wire" d="M0 150 C60 150 60 100 120 100"/></svg>
-            <span class="wire-label">WebSocket · REST</span>
-          </div>
-          <div class="arch-machine">
-            <div class="machine-head"><span class="machine-dots" aria-hidden="true"><i></i><i></i><i></i></span><b data-en="Your machine">你的电脑</b><span>127.0.0.1</span></div>
-            <div class="machine-row"><span class="mr-ic" aria-hidden="true">API</span><div><b data-en="Market engine &amp; API">行情引擎与 API</b><code>:18080</code></div></div>
-            <div class="machine-row"><span class="mr-ic" aria-hidden="true">UI</span><div><b data-en="Chart workspace">图表工作台</b><code>:15173</code></div></div>
-            <div class="machine-row"><span class="mr-ic" aria-hidden="true">DB</span><div><b data-en="Local library">本地资料库</b><code data-en="history · journal · sessions">历史 K 线 · 交易日志 · 存档</code></div></div>
-          </div>
-          <ul class="arch-promises">
-            <li data-en="No sign-up or login">无需注册或登录</li>
-            <li data-en="Replay and paper trading never route live orders">回放与模拟盘永远不会发送真实委托</li>
-            <li data-en="Exchange accounts sync read-only">交易所账户只读同步</li>
-            <li data-en="GPL-3.0 — read every line">GPL-3.0 开源，每一行都可审计</li>
-          </ul>
-        </div>
-      </div>
-    </section>
-
-    <!-- ===== Quick start ===== -->
-    <section class="section" id="start" aria-labelledby="start-title">
-      <div class="wrap start-grid">
-        <div class="start-copy reveal">
-          <p class="eyebrow" data-en="Quick start">快速开始</p>
-          <h2 id="start-title" data-en="Up and running in minutes.">几分钟内跑起来。</h2>
-          <p class="section-sub"><span data-en="The fastest way in is the ">最快的方式是直接打开</span><a class="inline-link" href="https://app.candlescope.app/" data-en="web app">网页版</a><span data-en=" — nothing to install. For script strategies, account sync and plugins, run it locally: the backend and the frontend in two terminals, then open the workspace in your browser.">，无需安装。需要脚本策略、账户同步与插件时在本地运行：后端与前端各开一个终端，然后在浏览器里打开工作台。</span></p>
-          <ul class="reqs" aria-label="环境要求" data-en-aria="Requirements">
-            <li>Python 3.11+ <span data-en="(3.12 recommended)">（推荐 3.12）</span></li>
-            <li>Node.js 20+</li>
-            <li>npm 10+</li>
-          </ul>
-          <ol class="steps">
-            <li><b data-en="Clone the repository">克隆仓库</b></li>
-            <li><b data-en="Start the backend">启动后端</b><span data-en="API on 127.0.0.1:18080">API 运行在 127.0.0.1:18080</span></li>
-            <li><b data-en="Start the frontend">启动前端</b><span data-en="in a second terminal">在第二个终端里</span></li>
-            <li><b data-en="Open the workspace">打开工作台</b><a href="http://127.0.0.1:15173/">127.0.0.1:15173</a></li>
-          </ol>
-        </div>
-
-        <div class="term reveal" data-term>
-          <div class="term-head">
-            <div class="term-tabs" role="tablist" aria-label="操作系统" data-en-aria="Operating system">
-              <button type="button" role="tab" aria-selected="true" aria-controls="term-unix" id="tab-unix">macOS / Linux</button>
-              <button type="button" role="tab" aria-selected="false" aria-controls="term-win" id="tab-win" tabindex="-1">Windows</button>
+      </details>
+      <details class="chapter" id="test">
+        <summary><span data-en="Strategy testing">策略回测</span></summary>
+        <div class="demos">
+          <!-- ===== Strategy ===== -->
+          <section class="section" id="strategy" aria-labelledby="strategy-title">
+            <div class="wrap split flip">
+              <div class="split-copy">
+                <p class="eyebrow" data-en="Strategy research">策略回测</p>
+                <h2 id="strategy-title" data-en="Backtest on the chart. Every trade explains itself.">在图表上回测，每一笔交易都能解释。</h2>
+                <p class="section-sub" data-en="Test Python or Pine strategies on up to 200,000 bars per bar-based backtest. Inspect the signals behind each trade and the fees, slippage and fill model used.">在图表旁用 Python 或 Pine 验证策略。普通 K 线回测单次最多 20 万根，可逐笔查看信号、手续费、滑点与成交模型。</p>
+                <ul class="ticks">
+                  <li><b data-en="Read results with an assistant">用助手查看结果</b><span data-en="With desktop app control enabled, an assistant can read completed research summaries and page through trades and fills.">授权桌面端应用控制后，助手可读取已完成的研究摘要，逐页查看交易和成交记录。</span></li>
+                  <li><b data-en="Walk-forward checks">滚动前推检验</b><span data-en="Pick parameters on rolling windows, then validate on data the strategy hasn't seen.">在滚动窗口上挑参数，再到没见过的数据上验证。</span></li>
+                  <li><b data-en="Compare and iterate">对比与迭代</b><span data-en="Two to four strategies side by side, with versions and reruns.">2–4 个策略并排对比，保留版本，随时重跑。</span></li>
+                  <li><b data-en="Forward tracking">前向跟踪</b><span data-en="Follow live bars on supported 24/7 feeds with eligible Pine strategies or external models. Stock markets are excluded.">在支持的全天候市场上，让符合条件的 Pine 策略或外部模型跟踪实时 K 线。暂不支持股票。</span></li>
+                  <li><b data-en="A-share research">A 股研究</b><span data-en="On imported daily bars, Python strategies and external models can apply T+1, lot sizes and trading fees. Pine uses the calendar and suspensions only.">导入日线后，Python 策略和外部模型可模拟 T+1、交易单位与税费。Pine 仅应用交易日历和停牌信息。</span></li>
+                </ul>
+              </div>
+              <div class="split-visual">
+                <div class="research panel" data-research>
+                  <div class="panel-head">
+                    <div class="seg" role="group" aria-label="运行时" data-en-aria="Runtime">
+                      <button type="button" data-rt="0" aria-pressed="true">Python</button><button type="button" data-rt="1" aria-pressed="false">Pine</button><button type="button" data-rt="2" aria-pressed="false" data-en="External model">外部模型</button>
+                    </div>
+                    <span class="panel-badge" data-en="Example result">示例结果</span>
+                  </div>
+                  <div class="metrics" aria-hidden="true">
+                    <div><span data-en="Net return">净收益</span><b class="up" data-m-ret>+21.4%</b></div>
+                    <div><span data-en="Max drawdown">最大回撤</span><b class="down" data-m-dd>−7.9%</b></div>
+                    <div><span data-en="Trades">交易</span><b data-m-trades>138</b></div>
+                    <div><span data-en="Win rate">胜率</span><b data-m-win>54%</b></div>
+                  </div>
+                  <canvas class="research-canvas" data-research-canvas aria-hidden="true"></canvas>
+                  <div class="explain" aria-label="交易解释示例" data-en-aria="Example trade explanation">
+                    <div class="explain-head"><b data-en="Trade explanation">交易解释</b><span data-en="Trade #37 · Long · BTCUSDT 15m">第 37 笔 · 多 · BTCUSDT 15m</span></div>
+                    <p class="explain-k" data-en="Evidence at decision time">决策时的依据</p>
+                    <ul class="explain-list">
+                      <li><span data-en="Close crossed above EMA 55">收盘价上穿 EMA 55</span><b>63,412 &gt; 63,380</b></li>
+                      <li><span data-en="RSI 14 out of oversold">RSI 14 离开超卖区</span><b>41.2</b></li>
+                      <li><span data-en="Size · stop">仓位 · 止损</span><b>0.25 BTC · 62,900</b></li>
+                    </ul>
+                  </div>
+                  <p class="viz-note" data-en="Example data. Assumptions shown with every result: fees 0.04% · slippage 1 tick · fills at bar close">示例数据。每份结果都附带测试假设：手续费 0.04% · 滑点 1 tick · K 线收盘成交</p>
+                </div>
+              </div>
             </div>
-            <span class="term-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-          </div>
-          <div class="term-body" id="term-unix" role="tabpanel" aria-labelledby="tab-unix">
-            <div class="term-block">
-              <div class="term-label"><span class="t-cm"># <span data-en="Terminal 1 — backend">终端 1 —— 后端</span></span><button type="button" class="copy" data-copy><span data-copy-label data-en="Copy">复制</span></button></div>
-<pre><code><span class="t-ps">$</span> git clone https://github.com/helenananaa/CandleScope.git
+          </section>
+        </div>
+      </details>
+      <details class="chapter" id="review">
+        <summary><span data-en="Trade journal">交易日志</span></summary>
+        <div class="demos">
+          <!-- ===== Paper trading & journal ===== -->
+          <section class="section" id="journal" aria-labelledby="paper-title">
+            <div class="wrap split">
+              <div class="split-copy">
+                <p class="eyebrow" data-en="Trade journal">交易日志</p>
+                <h2 id="paper-title" data-en="Every trade, from the plan to the review.">每一笔交易，从计划到复盘。</h2>
+                <p class="section-sub" data-en="Fills group into trades on their own. Write the plan before you enter, notes while the position is open, and a review after you close the trade.">成交会自动归并成一笔笔交易。开仓前写计划，持仓中记笔记，平仓后写复盘。</p>
+                <ul class="ticks">
+                  <li><b data-en="Three stages">三个阶段</b><span data-en="Plan, in position, review — for paper and real trades.">开仓前、持仓中、平仓后，模拟与真实交易都适用。</span></li>
+                  <li><b data-en="Stats by tag">按标签统计</b><span data-en="Win rate, profit factor, expectancy in R and max drawdown.">胜率、盈利因子、R 期望值与最大回撤。</span></li>
+                  <li><b data-en="Replay reports">回放报告</b><span data-en="Average R, MAE/MFE and hold time, plus an integrity report for every session.">平均 R、MAE/MFE 与持仓时长，每次训练另附完整性报告。</span></li>
+                  <li><b data-en="Exchange sync">交易所同步</b><span data-en="Read-only positions, fills and reconciliation (OKX today).">只读同步持仓、成交并对账（目前支持 OKX）。</span></li>
+                </ul>
+              </div>
+              <div class="split-visual">
+                <div class="journal panel" data-journal>
+                  <div class="jn-accounts">
+                    <span class="jn-acc on"><i class="dot dot-live"></i><span data-en="Paper · live matching">模拟盘 · 实时撮合</span></span>
+                    <span class="jn-acc"><i class="dot dot-sync"></i><span data-en="OKX · read-only">OKX · 只读同步</span></span>
+                  </div>
+                  <div class="metrics" aria-hidden="true">
+                    <div><span data-en="Win rate">胜率</span><b data-jn-win></b></div>
+                    <div><span data-en="Profit factor">盈利因子</span><b data-jn-factor></b></div>
+                    <div><span data-en="Expectancy">R 期望</span><b data-jn-mean></b></div>
+                    <div><span data-en="Trades">交易</span><b data-jn-count></b></div>
+                  </div>
+                  <div class="jn-curve"><span class="jn-curve-label" data-en="Cumulative R">累计 R · 成长曲线</span><canvas data-journal-canvas aria-hidden="true"></canvas></div>
+                  <table class="jn-table">
+                    <thead><tr><th data-en="Date">日期</th><th data-en="Symbol">商品</th><th data-en="Side">方向</th><th data-en="Result">结果</th><th data-en="Tags">标签</th></tr></thead>
+                    <tbody>
+                      <tr><td>10-27</td><td>BTCUSDT</td><td class="up" data-en="Long">多</td><td class="up">+2.1R</td><td><span class="tag" data-en="#breakout">#突破</span><span class="tag" data-en="#planned">#按计划</span></td></tr>
+                      <tr><td>10-26</td><td>ETHUSDT</td><td class="down" data-en="Short">空</td><td class="down">−1.0R</td><td><span class="tag" data-en="#counter-trend">#逆势</span></td></tr>
+                      <tr><td>10-25</td><td>SOLUSDT</td><td class="up" data-en="Long">多</td><td class="up">+0.7R</td><td><span class="tag" data-en="#pullback">#回调</span></td></tr>
+                    </tbody>
+                  </table>
+                  <ol class="jn-stages" aria-label="交易日志的三个阶段" data-en-aria="The three journal stages">
+                    <li><span data-en="Before entry · plan">开仓前 · 计划</span></li>
+                    <li><span data-en="In position · notes">持仓中 · 笔记</span></li>
+                    <li class="on"><span data-en="After close · review">平仓后 · 复盘</span></li>
+                  </ol>
+                  <div class="jn-note"><b data-en="Review">复盘</b><span data-en="Entered one bar early. Wait for the close next time; the stop was right.">入场早了一根，下次等收盘确认；止损位置是对的。</span></div>
+                  <p class="viz-note" data-en="Example data">示例数据</p>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </details>
+      <details class="chapter" id="assistant">
+        <summary><span data-en="AI assistant">AI 助手</span></summary>
+        <div class="demos">
+          <!-- ===== AI over MCP ===== -->
+          <section class="section" id="ai" aria-labelledby="ai-title">
+            <div class="wrap split">
+              <div class="split-copy">
+                <p class="eyebrow" data-en="AI · MCP">AI · MCP</p>
+                <h2 id="ai-title" data-en="Let your AI assistant work your charts.">让 AI 助手，直接操作你的图表。</h2>
+                <p class="section-sub" data-en="Turn on the local MCP endpoint in the desktop app and your assistant can read open charts and replay state, switch interval and chart type, and step the replay — then talk you through what it sees.">在桌面版开启本地 MCP，AI 助手就能读取已打开的图表和回放状态，切换周期与图表类型、逐根推进回放，再把它看到的讲给你听。</p>
+                <ul class="ticks">
+                  <li><b data-en="Off until you say so">默认关闭</b><span data-en="Bound to 127.0.0.1, with read-only or control permission.">仅监听 127.0.0.1，可选只读或控制权限。</span></li>
+                  <li><b data-en="No orders, no files">不下单，不碰文件</b><span data-en="No order entry, script execution or file access.">不提供下单、脚本执行与文件访问。</span></li>
+                  <li><b data-en="Revocable">随时撤销</b><span data-en="Revoke access and every session closes; recent calls are logged.">撤销后所有会话立即关闭，最近的调用都有记录。</span></li>
+                </ul>
+              </div>
+              <div class="split-visual">
+                <div class="ai panel" data-ai>
+                  <div class="ai-head"><span class="ai-dot" aria-hidden="true"></span><b data-en="AI assistant">AI 助手</b><span data-en="CandleScope MCP · control">CandleScope MCP · 控制</span></div>
+                  <div class="ai-chart"><canvas data-ai-canvas aria-hidden="true"></canvas><span class="ai-chart-label" data-ai-label></span></div>
+                  <ol class="ai-log" data-ai-log aria-live="polite"></ol>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </details>
+      <details class="chapter" id="plugins">
+        <summary><span data-en="Data sources & plugins">数据源与插件</span></summary>
+        <div class="demos">
+          <!-- ===== Data & plugins ===== -->
+          <section class="section" id="extend" aria-labelledby="extend-title">
+            <div class="wrap">
+              <div class="section-head">
+                <p class="eyebrow" data-en="Data &amp; plugins">数据与插件</p>
+                <h2 id="extend-title" data-en="Any market. Any feature you're missing.">查看任何市场，补上任何功能。</h2>
+                <p class="section-sub" data-en="Bring in your own data provider to chart any market. Missing a feature? Write a plugin — CandleScope's own Pine runtime ships the same way.">接入自定义数据提供商，查看任何市场。遇到不支持的功能？写一个插件——CandleScope 自己的 Pine 运行时也是这样提供的。</p>
+              </div>
+              <div class="ext-grid">
+                <article class="ext" data-spot><span class="ext-tag" data-en="Built in">内置</span><h3 data-en="CCXT exchanges">CCXT 交易所</h3><p data-en="100+ crypto exchanges, spot and perpetuals, through one adapter.">100+ 家加密交易所的现货与永续，一个适配器全部接入。</p></article>
+                <article class="ext" data-spot><span class="ext-tag" data-en="Built in">内置</span><h3 data-en="Native Binance &amp; OKX">Binance 与 OKX 原生适配</h3><p data-en="Deeper trade and contract data: full-depth books and liquidations on Binance, funding and open interest on both.">更完整的成交与合约数据：Binance 有全深度盘口与强平，两家都有资金费率与持仓量。</p></article>
+                <article class="ext" data-spot><span class="ext-tag" data-en="Data plugin">数据插件</span><h3>Twelve Data</h3><p data-en="US stocks, ETFs, forex and commodities. Replay, paper trade and backtest US stocks and ETFs.">提供美股、ETF、外汇与大宗商品行情。美股和 ETF 还可用于回放、模拟交易与回测。</p></article>
+                <article class="ext" data-spot><span class="ext-tag" data-en="Plugin SDK">插件 SDK</span><h3 data-en="Your data provider">自定义数据提供商</h3><p data-en="Use the plugin SDK to add symbols, historical bars and live updates from a private feed.">用插件 SDK 接入私有行情，提供品种列表、历史 K 线和实时更新。</p></article>
+                <a class="ext ext-link" data-spot href="https://github.com/helenananaa/pine-compat-runtime"><span class="ext-tag" data-en="Open-source engine · MIT">开源引擎 · MIT</span><h3 data-en="Pine interpreter">Pine 解释器</h3><p data-en="Runs compatible Pine indicators and strategies. The engine, pine-compat-runtime, is its own MIT project that any app can embed.">运行兼容的 Pine 指标与策略。引擎 pine-compat-runtime 是独立的 MIT 开源项目，任何应用都能嵌入。</p><span class="ext-more" data-en="pine-compat-runtime on GitHub →">在 GitHub 查看 pine-compat-runtime →</span></a>
+                <article class="ext" data-spot><span class="ext-tag" data-en="Strategy SDK">策略 SDK</span><h3 data-en="External models">外部量化模型</h3><p data-en="Connect your model to backtests or forward runs. CandleScope handles market data, fills and accounts.">把你的模型接入回测或前向跟踪，行情、撮合与账户由 CandleScope 负责。</p></article>
+                <a class="ext ext-cta" href="https://github.com/helenananaa/CandleScope/blob/main/docs/PLUGIN_PLATFORM_AUTHOR_RUNTIME_GUIDE_zh.md">
+                  <span class="ext-plus" aria-hidden="true">+</span>
+                  <div><h3 data-en="Missing something? Write a plugin.">缺少某个功能？写一个插件。</h3><p data-en="Read the plugin author guide →">阅读插件开发指南 →</p></div>
+                </a>
+              </div>
+            </div>
+          </section>
+
+          <!-- ===== And more ===== -->
+          <section class="section more" aria-labelledby="more-title">
+            <div class="wrap">
+              <h2 id="more-title" class="more-title" data-en="And there's more.">还有更多。</h2>
+              <div class="more-grid">
+                <div class="more-item"><b data-en="Search &amp; watchlists">搜索与自选</b><span data-en="Ctrl/⌘ + K search with favorites; watchlist folders with live prices">Ctrl/⌘ + K 搜索与收藏，自选分组显示实时价格</span></div>
+                <div class="more-item"><b data-en="Go to date &amp; export">跳转与导出</b><span data-en="Jump by local date or a relative offset with Alt + G. Export chart screenshots.">Alt + G 按本地时间或相对时长跳转，支持导出图表截图</span></div>
+                <div class="more-item"><b data-en="Saved workspaces">保存的工作区</b><span data-en="Layouts, drawings and indicators come back as you left them">布局、绘图和指标原样恢复</span></div>
+                <div class="more-item"><b data-en="Data workbench">数据工作台</b><span data-en="See stored history and gaps; download history by hand">查看本地历史与缺口，手动下载历史</span></div>
+                <div class="more-item"><b data-en="Local library">本地资料库</b><span data-en="Import CSV data and study it offline">导入 CSV，离线研究</span></div>
+                <div class="more-item"><b data-en="Proxy &amp; subscriptions">代理与订阅</b><span data-en="Reach exchange APIs through your proxy (desktop app)">通过代理连上交易所 API（桌面版）</span></div>
+                <div class="more-item"><b data-en="30 languages">30 种界面语言</b><span data-en="Light or dark, from English and 简体中文 to العربية">明暗主题，从简体中文、English 到 العربية</span></div>
+                <div class="more-item"><b data-en="Desktop app">桌面版</b><span data-en="Windows and native macOS builds">Windows 与原生 macOS</span></div>
+                <div class="more-item"><b data-en="Open source">开源</b><span data-en="GPL-3.0 — read every line">GPL-3.0，每一行都可审计</span></div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </details>
+      <details class="chapter" id="privacy">
+        <summary><span data-en="Local data & privacy">本地运行与数据存储</span></summary>
+        <div class="demos">
+          <!-- ===== Local-first ===== -->
+          <section class="section" id="local" aria-labelledby="local-title">
+            <div class="wrap">
+              <div class="section-head">
+                <p class="eyebrow" data-en="Local-first">本地优先</p>
+                <h2 id="local-title" data-en="Your workstation runs on your machine.">你的工作台，跑在你自己的机器上。</h2>
+                <p class="section-sub" data-en="A local backend plus a browser workspace, connected straight to your exchanges and data providers. No sign-up, no cloud account in between.">本地后端加浏览器工作台，直接连接交易所与数据提供商。无需注册，中间没有云端账户。</p>
+              </div>
+
+              <div class="arch">
+                <div class="arch-sources">
+                  <div class="node node-ex"><span class="ex-dot ex-bn" aria-hidden="true"></span><b data-en="Exchanges">交易所</b><span data-en="CCXT · 100+">CCXT · 100+</span></div>
+                  <div class="node node-ex"><span class="ex-dot ex-okx" aria-hidden="true"></span><b data-en="Data providers">数据提供商</b><span data-en="Twelve Data · your plugin">Twelve Data · 你的插件</span></div>
+                </div>
+                <div class="arch-wire" aria-hidden="true">
+                  <svg viewBox="0 0 120 200" preserveAspectRatio="none"><path class="wire" d="M0 50 C60 50 60 100 120 100"/><path class="wire" d="M0 150 C60 150 60 100 120 100"/></svg>
+                  <span class="wire-label">WebSocket · REST</span>
+                </div>
+                <div class="arch-machine">
+                  <div class="machine-head"><span class="machine-dots" aria-hidden="true"><i></i><i></i><i></i></span><b data-en="Your machine">你的电脑</b><span>127.0.0.1</span></div>
+                  <div class="machine-row"><span class="mr-ic" aria-hidden="true">API</span><div><b data-en="Market engine &amp; API">行情引擎与 API</b><code>:18080</code></div></div>
+                  <div class="machine-row"><span class="mr-ic" aria-hidden="true">UI</span><div><b data-en="Chart workspace">图表工作台</b><code>:15173</code></div></div>
+                  <div class="machine-row"><span class="mr-ic" aria-hidden="true">DB</span><div><b data-en="Local library">本地资料库</b><code data-en="history · journal · sessions">历史 K 线 · 交易日志 · 存档</code></div></div>
+                </div>
+                <ul class="arch-promises">
+                  <li data-en="No sign-up or login">无需注册或登录</li>
+                  <li data-en="Replay and paper trading never route live orders">回放与模拟盘永远不会发送真实委托</li>
+                  <li data-en="Exchange accounts sync read-only">交易所账户只读同步</li>
+                  <li data-en="GPL-3.0 — read every line">GPL-3.0 开源，每一行都可审计</li>
+                </ul>
+              </div>
+            </div>
+          </section>
+        </div>
+      </details>
+    </section>
+    <section class="page block" id="start">
+      <p class="kicker" data-en="Get started">快速开始</p>
+      <h2 data-en="Choose your workspace">选择你的使用方式</h2>
+      <div class="options">
+        <article><h3 data-en="Web app">网页版</h3>
+          <p data-en="Open a chart, replay a session or try paper trading without installing anything. Your data stays in this browser.">直接看盘、回放和模拟交易，数据保存在当前浏览器中。</p>
+          <a class="action primary" href="https://app.candlescope.app/"><span data-en="Open web app">打开网页版</span><svg><use href="#ne"/></svg></a>
+        </article>
+        <article><h3 data-en="Desktop app">桌面版</h3>
+          <p data-en="Run strategies, install data plugins and sync read-only accounts. Choose the Windows x64 installer or ZIP, or the macOS build for Apple silicon or Intel. Linux users can run from source.">运行脚本策略、安装数据插件、只读同步账户。Windows x64 可选安装包或免安装 ZIP，macOS 支持 Apple 芯片和 Intel，Linux 可从源码运行。</p>
+          <a class="action" href="https://github.com/helenananaa/CandleScope/releases/latest"><span data-en="Download desktop">下载桌面版</span><svg><use href="#down"/></svg></a>
+        </article>
+      </div>
+      <details class="chapter" id="setup">
+        <summary><span data-en="Run from source">从源码运行</span></summary>
+        <div class="demos">
+          <!-- ===== Quick start ===== -->
+          <section class="section" id="source" aria-labelledby="start-title">
+            <div class="wrap start-grid">
+              <div class="start-copy">
+                <p class="eyebrow" data-en="Quick start">快速开始</p>
+                <h2 id="start-title" data-en="Up and running in minutes.">几分钟内跑起来。</h2>
+                <p class="section-sub"><span data-en="The fastest way in is the ">最快的方式是直接打开</span><a class="inline-link" href="https://app.candlescope.app/" data-en="web app">网页版</a><span data-en=" — nothing to install. For script strategies, account sync and plugins, run it locally: the backend and the frontend in two terminals, then open the workspace in your browser.">，无需安装。需要脚本策略、账户同步与插件时在本地运行：后端与前端各开一个终端，然后在浏览器里打开工作台。</span></p>
+                <ul class="reqs" aria-label="环境要求" data-en-aria="Requirements">
+                  <li>Python 3.11+ <span data-en="(3.12 recommended)">（推荐 3.12）</span></li>
+                  <li>Node.js 22.12+</li>
+                  <li>npm 10+</li>
+                </ul>
+                <ol class="steps">
+                  <li><b data-en="Clone the repository">克隆仓库</b></li>
+                  <li><b data-en="Start the backend">启动后端</b><span data-en="API on 127.0.0.1:18080">API 运行在 127.0.0.1:18080</span></li>
+                  <li><b data-en="Start the frontend">启动前端</b><span data-en="in a second terminal">在第二个终端里</span></li>
+                  <li><b data-en="Open the workspace">打开工作台</b><a href="http://127.0.0.1:15173/">127.0.0.1:15173</a></li>
+                </ol>
+              </div>
+
+              <div class="term" data-term>
+                <div class="term-head">
+                  <div class="term-tabs" role="tablist" aria-label="操作系统" data-en-aria="Operating system">
+                    <button type="button" role="tab" aria-selected="true" aria-controls="term-unix" id="tab-unix">macOS / Linux</button>
+                    <button type="button" role="tab" aria-selected="false" aria-controls="term-win" id="tab-win" tabindex="-1">Windows</button>
+                  </div>
+                  <span class="term-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                </div>
+                <div class="term-body" id="term-unix" role="tabpanel" aria-labelledby="tab-unix">
+                  <div class="term-block">
+                    <div class="term-label"><span class="t-cm"># <span data-en="Terminal 1 — backend">终端 1 —— 后端</span></span><button type="button" class="copy" data-copy><span data-copy-label data-en="Copy">复制</span></button></div>
+<pre tabindex="0"><code><span class="t-ps">$</span> git clone https://github.com/helenananaa/CandleScope.git
 <span class="t-ps">$</span> cd CandleScope/backend
 <span class="t-ps">$</span> python3 -m venv .venv
 <span class="t-ps">$</span> source .venv/bin/activate
 <span class="t-ps">$</span> python -m pip install -r requirements.txt
 <span class="t-ps">$</span> ./dev-server.sh</code></pre>
-            </div>
-            <div class="term-block">
-              <div class="term-label"><span class="t-cm"># <span data-en="Terminal 2 — frontend">终端 2 —— 前端</span></span><button type="button" class="copy" data-copy><span data-copy-label data-en="Copy">复制</span></button></div>
-<pre><code><span class="t-ps">$</span> cd CandleScope/frontend
+                  </div>
+                  <div class="term-block">
+                    <div class="term-label"><span class="t-cm"># <span data-en="Terminal 2 — frontend">终端 2 —— 前端</span></span><button type="button" class="copy" data-copy><span data-copy-label data-en="Copy">复制</span></button></div>
+<pre tabindex="0"><code><span class="t-ps">$</span> cd CandleScope/frontend
 <span class="t-ps">$</span> npm install
 <span class="t-ps">$</span> npm run dev
 <span class="t-ok">➜</span> <span class="t-dim">Local:</span> http://127.0.0.1:15173/</code></pre>
-            </div>
-          </div>
-          <div class="term-body" id="term-win" role="tabpanel" aria-labelledby="tab-win" hidden>
-            <div class="term-block">
-              <div class="term-label"><span class="t-cm"># <span data-en="Terminal 1 — backend (PowerShell)">终端 1 —— 后端（PowerShell）</span></span><button type="button" class="copy" data-copy><span data-copy-label data-en="Copy">复制</span></button></div>
-<pre><code><span class="t-ps">&gt;</span> git clone https://github.com/helenananaa/CandleScope.git
+                  </div>
+                </div>
+                <div class="term-body" id="term-win" role="tabpanel" aria-labelledby="tab-win" hidden>
+                  <div class="term-block">
+                    <div class="term-label"><span class="t-cm"># <span data-en="Terminal 1 — backend (PowerShell)">终端 1 —— 后端（PowerShell）</span></span><button type="button" class="copy" data-copy><span data-copy-label data-en="Copy">复制</span></button></div>
+<pre tabindex="0"><code><span class="t-ps">&gt;</span> git clone https://github.com/helenananaa/CandleScope.git
 <span class="t-ps">&gt;</span> cd CandleScope\backend
 <span class="t-ps">&gt;</span> python -m venv .venv
 <span class="t-ps">&gt;</span> .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 <span class="t-ps">&gt;</span> .\dev-server.ps1</code></pre>
-            </div>
-            <div class="term-block">
-              <div class="term-label"><span class="t-cm"># <span data-en="Terminal 2 — frontend">终端 2 —— 前端</span></span><button type="button" class="copy" data-copy><span data-copy-label data-en="Copy">复制</span></button></div>
-<pre><code><span class="t-ps">&gt;</span> cd CandleScope\frontend
+                  </div>
+                  <div class="term-block">
+                    <div class="term-label"><span class="t-cm"># <span data-en="Terminal 2 — frontend">终端 2 —— 前端</span></span><button type="button" class="copy" data-copy><span data-copy-label data-en="Copy">复制</span></button></div>
+<pre tabindex="0"><code><span class="t-ps">&gt;</span> cd CandleScope\frontend
 <span class="t-ps">&gt;</span> npm install
 <span class="t-ps">&gt;</span> npm run dev
 <span class="t-ok">➜</span> <span class="t-dim">Local:</span> http://127.0.0.1:15173/</code></pre>
+                  </div>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
-      </div>
 
-      <div class="wrap">
-        <details class="scope reveal">
+          </section>
+        </div>
+      </details>
+        <details class="chapter scope">
           <summary><span data-en="Current scope">当前范围与限制</span></summary>
           <ul>
             <li data-en="The web app at app.candlescope.app needs no install: charts, replay training and paper trading run in your browser, and your data stays in that browser. Script strategies, exchange accounts and plugins need the local install. It needs a recent Chrome, Edge, Safari or Firefox; Android Chrome is not supported yet.">网页版 app.candlescope.app 无需安装：看盘、回放训练与模拟盘直接在浏览器里运行，数据只保存在你的浏览器中；运行脚本策略、连接交易所账户与插件需要本地安装版。需要较新版本的 Chrome、Edge、Safari 或 Firefox，暂不支持安卓 Chrome。</li>
@@ -778,37 +810,20 @@ slow = ta.<span class="c-fn">ema</span>(close, <span class="c-nu">55</span>)
             <li data-en="The standard workspace shows up to four charts; 16-chart and multi-window layouts (up to 64 charts) are opt-in.">标准工作区默认最多四张图；16 图与多窗口布局（最多 64 张图）需手动开启。</li>
             <li data-en="Pine compatibility covers a tested subset. The first-party Pine plugin runs in the desktop app and local installs on Windows, Linux and macOS (Apple Silicon and Intel), not in the web app.">Pine 兼容覆盖经过测试的子集；第一方 Pine 插件可在桌面版和本地安装中运行，支持 Windows、Linux 与 macOS（Apple 芯片与 Intel），网页版暂不支持。</li>
             <li data-en="The local MCP endpoint and proxy subscriptions are desktop-only. MCP is off by default and offers no order entry, script execution or file access.">本地 MCP 与代理订阅仅限桌面版；MCP 默认关闭，不提供下单、脚本执行与文件访问。</li>
-            <li data-en="The browser app runs on Windows, Linux and macOS. The optional desktop shell supports Windows and native macOS test packages.">浏览器版运行于 Windows、Linux 与 macOS；可选桌面版支持 Windows 与原生 macOS 测试包。</li>
+            <li data-en="The browser app runs on Windows, Linux and macOS. Desktop installers are available for Windows and macOS.">浏览器版运行于 Windows、Linux 与 macOS；桌面版提供 Windows 和 macOS 安装包。</li>
           </ul>
         </details>
-      </div>
-    </section>
-
-    <!-- ===== Final CTA ===== -->
-    <section class="wrap final reveal" aria-labelledby="final-title">
-      <svg class="final-orbit" viewBox="0 0 1024 1024" fill="none" aria-hidden="true">
-        <g stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M525.12 136.23 A376 376 0 0 0 154.41 628.20"/><path d="M498.88 887.77 A376 376 0 0 0 869.59 395.80"/><path d="M496.09 208.42 A304 304 0 0 0 215.79 580.39"/><path d="M527.91 815.58 A304 304 0 0 0 808.21 443.61"/></g>
-      </svg>
-      <img class="final-mark" src="./assets/mark-dark.svg" width="64" height="64" alt="">
-      <h2 id="final-title" data-en="Your next study starts here.">下一次研究，从这里开始。</h2>
-      <p data-en="Free and open source. Browse the code, the setup guide and what's in progress — stars, issues and contributions are welcome.">免费、开源。查看源码、安装说明与项目进展——欢迎 Star、提 Issue 或参与贡献。</p>
-      <div class="cta">
-        <a class="btn btn-primary" href="https://app.candlescope.app/"><svg class="ico" aria-hidden="true"><use href="#i-web"/></svg><span data-en="Open in your browser">在浏览器中打开</span></a>
-        <a class="btn btn-ghost" href="https://github.com/helenananaa/CandleScope"><svg class="gh" aria-hidden="true"><use href="#i-gh"/></svg><span data-en="Get it on GitHub">在 GitHub 获取</span></a>
-        <a class="btn btn-ghost" href="https://github.com/helenananaa/CandleScope/blob/main/README_zh.md" data-en-href="https://github.com/helenananaa/CandleScope/blob/main/README.md"><span data-en="Read the docs">阅读文档</span></a>
-      </div>
-      <a class="repo" href="https://github.com/helenananaa/CandleScope">github.com/helenananaa/CandleScope</a>
     </section>
   </main>
-
   <footer class="footer">
     <div class="wrap footer-grid">
       <div class="footer-brand">
-        <a class="brand" href="./"><img src="./assets/mark-dark.svg" width="26" height="26" alt=""><span class="wordmark">Candle<span>Scope</span></span></a>
+        <a class="logo" href="./"><img src="./assets/mark.svg" width="26" height="26" alt=""><span class="wordmark">Candle<span>Scope</span></span></a>
         <p data-en="Analyze, practice, test and review — on your own machine.">看盘、练习、验证、复盘——跑在你自己的电脑上。</p>
       </div>
       <div class="footer-col">
         <h4 data-en="Product">产品</h4>
+        <a href="#sources" data-en="Data sources">数据源</a>
         <a href="#analyze" data-en="Analyze">看盘</a>
         <a href="#practice" data-en="Practice">练习</a>
         <a href="#test" data-en="Test">验证</a>
@@ -832,7 +847,7 @@ slow = ta.<span class="c-fn">ema</span>(close, <span class="c-nu">55</span>)
     </div>
     <div class="wrap footer-base">
       <span>© 2026 CandleScope</span>
-      <span data-en="Charts, accounts and results on this page are illustrations driven by simulated data. Exchange names are trademarks of their owners.">本页图表、账户与结果均为模拟数据驱动的示意。交易所名称为其各自所有者的商标。</span>
+      <span data-en="Interactive demos use simulated data. Exchange names are trademarks of their owners.">交互演示使用模拟数据。交易所名称为其各自所有者的商标。</span>
     </div>
   </footer>
 </body>

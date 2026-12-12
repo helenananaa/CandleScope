@@ -10,18 +10,19 @@ source code remains on `main`. No build tool, dependencies, or backend is requir
 
 | File | Purpose |
 |---|---|
-| `index.html` | Page content, organised as the loop the product covers: 01 Analyze, 02 Practice, 03 Test, 04 Review, then platform sections. Chinese is authored in the markup; each translatable element carries its English text in `data-en` (plus `data-en-href` / `data-en-aria` for links and labels), so an element with `data-en` must hold text only — put links in sibling elements. |
-| `style.css` | Dark theme matching the product UI. Colors live as tokens on `:root`. |
-| `assets/site.js` | Language switch, scroll reveals, and the canvas demos: hero workspace, chart lab (custom intervals × 15 chart types + drawings), 16-chart linked grid, Pine, strategy research, multi-symbol replay, journal, alert tree and the MCP chat. |
+| `index.html` | Interactive replay, data source diagram, workspace tour, expandable demos and installation options. Chinese is authored in the markup; each translatable element carries its English text in `data-en` (plus `data-en-href` / `data-en-aria` for links and labels), so an element with `data-en` must hold text only — put links in sibling elements. |
+| `style.css` | Light landing page and product demos. The canvas charts share the CSS theme colors on `:root`. |
+| `assets/site.js` | Language switch, data source selection, screenshot tour and the canvas demos: replay player, chart lab (custom intervals × 15 chart types + drawings), 16-chart linked grid, Pine, strategy research, multi-symbol replay, journal, alert tree and the MCP chat. |
+| Workspace screenshots | Four dark captures from `docs/assets/readme` on `main`. The inline `workspace-light` SVG filter in `index.html` adapts both the thumbnails and the enlarged views. Remove the filter when replacing them with native light captures. |
 | `assets/og.png` | 1200 × 630 social preview image. |
 | `assets/*.svg`, `apple-touch-icon.png` | Brand mark and icons. |
 
 The language defaults to the visitor's browser (`zh*` → Chinese, otherwise English)
-and remembers the 中 / EN toggle in `localStorage`.
+and remembers the 中文 / EN toggle in `localStorage`.
 
-Every chart on the page is drawn from seeded, simulated data, and the page labels it
+Every interactive chart on the page is drawn from seeded, simulated data, and the page labels it
 as demo data. Nothing fetches live market data. Keep product claims in sync with the
-code on `main` (exchange count from the pinned CCXT version, chart types in
+latest published release (exchange count from the pinned CCXT version, chart types in
 `frontend/src/shared/mainChartTypes.ts`, drawing tools in
 `frontend/src/features/drawings/drawingTypes.ts`, workspace limits in
 `chartWorkspaceCapacity.ts`, MCP tools in `frontend/desktop/local-mcp-server.mjs`)
