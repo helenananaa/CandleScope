@@ -1100,10 +1100,21 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
         high = Decimal(str(bar["high"])) if _prices is None else _prices("high")
         low = Decimal(str(bar["low"])) if _prices is None else _prices("low")
         open_ = Decimal(str(bar["open"])) if _prices is None else _prices("open")
+        # A stop triggered on an earlier bar is a market order now: it fills at this bar's open,
+        # before anything the bar reaches later.
+        for order in open_orders:
+            if remaining_capacity is not None and remaining_capacity <= 0:
+                break
+            if order.type == "STOP" and order.activated and order.status in {"OPEN", "PARTIAL"}:
+                slip = open_ * self.slippage_bps / Decimal("10000")
+                used = self._fill(order, event.sequence, open_ + slip if order.side == "BUY" else open_ - slip,
+                                  "STOP_TRIGGER", remaining_capacity)
+                if remaining_capacity is not None:
+                    remaining_capacity -= used
         stop_hits = [
             order
             for order in open_orders
-            if order.type == "STOP" and _stop_hit(order, high, low)
+            if order.type == "STOP" and not order.activated and _stop_hit(order, high, low)
         ]
         target_hits = [
             order
@@ -1163,14 +1174,11 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                         "LIMIT_THROUGH" if _limit_gapped(order, open_) else "LIMIT_TOUCH",
                         remaining_capacity,
                     )
-            elif order.type == "STOP" and (order.activated or _stop_hit(order, high, low)):
-                # A stop triggered on an earlier bar is a market order at this bar's open.
-                slip = open_ * self.slippage_bps / Decimal("10000")
+            elif order.type == "STOP" and not order.activated and _stop_hit(order, high, low):
                 used = self._fill(
                     order,
                     event.sequence,
-                    (open_ + slip if order.side == "BUY" else open_ - slip) if order.activated
-                    else _adverse_stop_fill_price(order, open_, self.slippage_bps),
+                    _adverse_stop_fill_price(order, open_, self.slippage_bps),
                     "STOP_TRIGGER",
                     remaining_capacity,
                 )

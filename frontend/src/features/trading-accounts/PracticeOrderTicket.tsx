@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { Button, Checkbox, Field, InlineAlert, Input, SegmentedControl } from "../../components/ui/index.js";
 import { t } from "../../i18n/index.js";
 import { ApiError } from "../../services/api.js";
@@ -13,6 +13,10 @@ import { tradingErrorMessage } from "./useTradingAccountsRuntime.js";
 type OrderType = "market" | "limit" | "stop";
 
 const practiceOrderId = () => `ord_${crypto.randomUUID().replaceAll("-", "").slice(0, 20)}`;
+// An order whose reply never arrived may be placed already: sending it again reuses its id,
+// so the backend returns that order instead of placing a second one. Kept per account and order,
+// and outside the ticket so it survives the ticket being closed and opened again.
+const unanswered = new Map<string, string>();
 
 export interface PlanDraft {
   entryPrice: string;
@@ -44,9 +48,6 @@ export default function PracticeOrderTicket({
   const [oneWayReduceOnly, setReduceOnly] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ tone: "error" | "ok"; text: string } | null>(null);
-  // An order whose reply never arrived may be placed already: sending it again reuses its id,
-  // so the backend returns that order instead of placing a second one. Kept per account and order.
-  const unanswered = useRef(new Map<string, string>());
 
   // The market's account model decides shorting and hedge intent (ADR-DATA-002 D5b).
   const [rules, replaceRules] = usePracticeMarketRules(context, account.id);
@@ -120,15 +121,15 @@ export default function PracticeOrderTicket({
       reduceOnly,
     };
     const key = JSON.stringify([account.id, order]);
-    const clientOrderId = unanswered.current.get(key) ?? practiceOrderId();
-    unanswered.current.set(key, clientOrderId);
+    const clientOrderId = unanswered.get(key) ?? practiceOrderId();
+    unanswered.set(key, clientOrderId);
     try {
       const response = await tradingApi.placeOrder(account.id, {
         ...order,
         clientOrderId,
         ...(reference ? { referencePrice: String(reference) } : {}),
       });
-      unanswered.current.delete(key);
+      unanswered.delete(key);
       // A retry returns the order as it is now, which may already be cancelled or rejected.
       const { status } = response.order;
       setMessage(status === "cancelled" || status === "rejected"
@@ -142,7 +143,7 @@ export default function PracticeOrderTicket({
       onPlaced();
     } catch (cause) {
       // A refusal the backend answered placed nothing; the next submission is a new order.
-      if (cause instanceof ApiError && cause.status < 500) unanswered.current.delete(key);
+      if (cause instanceof ApiError && cause.status < 500) unanswered.delete(key);
       setMessage({ tone: "error", text: tradingErrorMessage(cause) });
     } finally {
       setBusy(false);

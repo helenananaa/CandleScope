@@ -930,7 +930,7 @@ class TradeSimulationKernel:
                 if isinstance(self.account, LinearPerpetualAccountV2):
                     self.account.release_order_margin(order.order_id)
                 return Decimal("0")
-        if isinstance(self.account, LinearPerpetualAccountV2):
+        if isinstance(self.account, LinearPerpetualAccountV2) and self.execution_model_revision == EXECUTION_REALISM_V2:
             step = self.account.step
             # Only a part that capacity cut short is rounded; the whole order, or a close of the
             # whole position, fills as admitted even after the step changed.

@@ -184,7 +184,10 @@ export async function checkPracticeOrderTicket() {
     // The same order on another account is another order and keeps the first account's retry.
     render("ONE_WAY", "futures", "qa-other");
     const otherAccountId = await sendAs("refused");
+    // Closing and opening the ticket, as switching tabs does, keeps the retry too.
+    render("ONE_WAY", "spot");
     render("ONE_WAY", "futures");
+    type(field(0), "1");
     const lostAgainRetryId = await sendAs("placed");
     type(field(0), "2");
     const changedId = await sendAs("placed");

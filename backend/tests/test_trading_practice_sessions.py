@@ -323,6 +323,22 @@ def test_a_market_order_placed_while_closed_fills_at_the_next_open(practice):
     assert exits == {"stop_loss", "take_profit"}
 
 
+def test_a_retry_after_the_open_no_longer_waits_for_it(practice):
+    service, runtime, market, clock, account_id = practice
+    market.session(WED_OPEN, WED_OPEN + 390 * MINUTE, "350")
+    clock.now = THU + 3 * 60 * MINUTE
+    payload = {**APPLE, "side": "buy", "type": "limit", "qty": "1", "limitPrice": "351",
+               "clientOrderId": "ord_01234567890123456789"}
+    assert service.place_order(account_id, payload)["waitsForOpen"] is True
+
+    market.history[FRI_OPEN // 1000] = bar(FRI_OPEN, "355", "357", "354", "356")
+    market.session(FRI_OPEN + MINUTE, FRI_OPEN + 10 * MINUTE, "356")
+    step(runtime, clock, FRI_OPEN + 5 * MINUTE)
+    # The open gapped above the limit, so the order still works, but not because the market is closed.
+    retry = service.place_order(account_id, payload)
+    assert (retry["order"]["status"], retry["waitsForOpen"]) == ("working", False)
+
+
 def test_an_open_market_still_fills_market_orders_now(practice):
     service, runtime, market, clock, account_id = practice
     market.session(TUE_OPEN, TUE_CLOSE, "350")
