@@ -73,8 +73,12 @@ def _directory_budget(stream, size: int) -> None:
     if size < 22:
         raise PackageError("truncated archive")
     stream.seek(-22, os.SEEK_END)
+    footer = stream.read(22)
+    if len(footer) != 22:
+        # The file shrank after it was hashed, e.g. a sync rewriting it.
+        raise PackageError("truncated archive")
     signature, disk, directory_disk, local_count, count, length, offset, comment = (
-        struct.unpack("<4s4H2LH", stream.read(22))
+        struct.unpack("<4s4H2LH", footer)
     )
     if (
         signature != b"PK\x05\x06"
@@ -91,6 +95,8 @@ def _directory_budget(stream, size: int) -> None:
         )
     stream.seek(offset)
     directory = stream.read(length)
+    if len(directory) != length:
+        raise PackageError("truncated archive")
     cursor = 0
     actual_count = 0
     while cursor < length:
@@ -120,6 +126,8 @@ def verify_package(path: Path | str) -> VerifiedPackage:
     No extraction, dependency installation, source import or probe execution.
     """
     path = Path(path)
+    if not is_link(path) and not path.exists():
+        raise PackageError("package file is missing; reinstall or remove it")
     if is_link(path) or not path.is_file():
         raise PackageError("package must be a regular file, not a symlink or device")
     try:
@@ -254,6 +262,9 @@ def verify_package(path: Path | str) -> VerifiedPackage:
         NotImplementedError,
         zipfile.BadZipFile,
         zlib.error,
+        # A member read cut short when another process rewrites the file.
+        EOFError,
+        struct.error,
         PlatformContractError,
         ManifestError,
     ) as exc:

@@ -49,6 +49,9 @@ class CommandInputError(LifecycleError):
     """The command rejected the user's input while its entry remained healthy."""
 
 
+RESTORED = "package restored; approve it again to start it now, or restart the app"
+
+
 class UnifiedRuntime:
     def __init__(
         self,
@@ -70,6 +73,10 @@ class UnifiedRuntime:
         self.packages = {}
         self.running = {}
         self.errors = {}
+        # Enabled packages the store cannot run, with the reason it gave.
+        self.unavailable = {}
+        # Copies restored by reinstalling wait for approval in this session.
+        self.held = {}
         self.dirty_backend = set()
         self.quarantined = set()
         self.attempted = {}
@@ -166,14 +173,8 @@ class UnifiedRuntime:
                     raise LifecycleError(f"runtime unavailable: {entry.runtime}")
 
     def validate_activation(self, manifest):
+        # The store refuses a commit whose plan would exceed the entry budget.
         self.validate(manifest)
-        _, plan = self.store.execution_plan()
-        if (
-            len(manifest.entries)
-            + sum(len(item.entries) for item, _ in plan if item.id != manifest.id)
-            > 256
-        ):
-            raise LifecycleError("active execution plan exceeds 256 entries")
 
     def publish(self, run, value):
         result = {
@@ -189,6 +190,38 @@ class UnifiedRuntime:
             self.outputs.append(result)
         else:
             package["pendingOutputs"].append(result)
+
+    def _record_unavailable(self, unavailable):
+        """Show why stored packages cannot run, keeping restart-required errors."""
+        for plugin_id, reason in self.unavailable.items():
+            if self.errors.get(plugin_id) == reason:
+                del self.errors[plugin_id]
+        for plugin_id, reason in unavailable.items():
+            self.errors.setdefault(plugin_id, reason)
+        self.unavailable = dict(unavailable)
+
+    def restored(self, plugin_id, digest, snapshot):
+        """An upload wrote back the copy of an installed package.
+
+        A local package that is not running stays off until the user approves
+        the review the upload opened: starting it now would restart it, and lose
+        a backend entry, on that approval. Its earlier approval still holds, so
+        the next launch starts it. Marketplace releases are approved there and
+        have no backend entry, so they start as soon as they can.
+        """
+        record = snapshot["plugins"].get(plugin_id)
+        if (
+            plugin_id not in self.packages
+            # Approval cannot lift a restart requirement; keep showing that.
+            and plugin_id not in self.dirty_backend
+            and plugin_id not in self.quarantined
+            and record is not None
+            and record["enabled"]
+            and record["packageSha256"] == digest
+            and "marketplace" not in record
+        ):
+            self.held[plugin_id] = (digest, record["generation"])
+        self.changed = True
 
     def entry_failed(self, plugin_id, error):
         self.errors[plugin_id] = str(error)
@@ -275,17 +308,36 @@ class UnifiedRuntime:
             ):
                 return
             self.changed = False
-            revision, plan = await asyncio.to_thread(self.store.execution_plan)
+            revision, plan, unavailable = await asyncio.to_thread(
+                self.store.execution_plan
+            )
             # Use the same desired revision for policy and for the execution plan.
             if revision != snapshot["revision"]:
                 self.changed = True
                 return
             self.marketplace_blocked = blocked
+            for key, held in list(self.held.items()):
+                record = snapshot["plugins"].get(key)
+                if (
+                    record is None
+                    or not record["enabled"]
+                    or held != (record["packageSha256"], record["generation"])
+                ):
+                    # Approved again, disabled or removed: the hold is over.
+                    del self.held[key]
+                    if self.errors.get(key) == RESTORED:
+                        del self.errors[key]
             desired = {}
             if not self.safe_mode:
                 for manifest, identity in plan:
-                    if manifest.id not in blocked and all(
-                        dependency in desired for dependency, _ in manifest.dependencies
+                    # A held package and what depends on it wait, like blocked ones.
+                    if (
+                        manifest.id not in blocked
+                        and manifest.id not in self.held
+                        and all(
+                            dependency in desired
+                            for dependency, _ in manifest.dependencies
+                        )
                     ):
                         desired[manifest.id] = (manifest, identity)
             if self.script_host_disabled:
@@ -320,14 +372,12 @@ class UnifiedRuntime:
                         != desired.get(plugin_id, (None, None))[1]
                     ):
                         self.errors.pop(plugin_id, None)
+            self._record_unavailable(unavailable)
+            for key in self.held:
+                # Still waiting on something else, e.g. a provider: say what.
+                self.errors[key] = unavailable.get(key, RESTORED)
             if not self.ready and start_only is None:
                 return
-            total_entries = sum(
-                len(manifest.entries) for manifest, _ in desired.values()
-            )
-            if total_entries > 256:
-                self.revision = revision
-                raise LifecycleError("active execution plan exceeds 256 entries")
             for plugin_id, (manifest, identity) in desired.items():
                 if start_only is not None and plugin_id not in start_only:
                     continue
@@ -533,9 +583,8 @@ class UnifiedRuntime:
                     self.errors[runtime_id] = str(exc)
         if not self.safe_mode:
             snapshot = await asyncio.to_thread(self.store.snapshot)
-            _, plan = await asyncio.to_thread(self.store.execution_plan)
-            if sum(len(manifest.entries) for manifest, _ in plan) > 256:
-                raise LifecycleError("active execution plan exceeds 256 entries")
+            _, plan, unavailable = await asyncio.to_thread(self.store.execution_plan)
+            self._record_unavailable(unavailable)
             deferred = set()
             for manifest, identity in plan:
                 if "marketplace" in snapshot["plugins"].get(manifest.id, {}) or any(

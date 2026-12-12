@@ -59,9 +59,21 @@ def create_unified_router():
     @router.get("/manage/unified")
     async def catalog(request: Request):
         runtime = await _runtime(request)
-        await runtime.reconcile()
+        # The list must still open when the owner cannot reconcile, so the user
+        # can see the error and disable or remove what causes it.
+        failure = None
+        try:
+            await runtime.reconcile()
+        except (ValueError, OSError) as exc:
+            failure = str(exc)
         async with runtime.lock:
-            return await asyncio.to_thread(runtime.catalog)
+            try:
+                result = await asyncio.to_thread(runtime.catalog)
+            except (ValueError, OSError) as exc:
+                raise HTTPException(409, str(exc)) from exc
+        if failure is not None:
+            result["errors"] = {**result["errors"], "runtime": failure}
+        return result
 
     @router.get("/manage/unified/legacy-extensions")
     async def legacy(request: Request):
@@ -116,7 +128,15 @@ def create_unified_router():
                         )
                     output.write(chunk)
             try:
-                package = await asyncio.to_thread(runtime.store.stage, path)
+                # Under the owner lock, no reconcile can start a restored copy
+                # between the archive being written and its hold.
+                async with runtime.lock:
+                    package, restored = await asyncio.to_thread(
+                        runtime.store.stage_restoring, path
+                    )
+                    if restored:
+                        snapshot = await asyncio.to_thread(runtime.store.snapshot)
+                        runtime.restored(package.manifest.id, package.sha256, snapshot)
                 return await asyncio.to_thread(runtime.store.review, package.sha256)
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc

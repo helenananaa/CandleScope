@@ -21,6 +21,7 @@ from candlescope_plugin_sdk.platform_v2 import JsonLimits, canonical_dumps, load
 from candlescope_plugin_sdk.unified import (
     ActivationIdentity,
     Manifest,
+    PlanError,
     activation_order,
 )
 from candlescope_plugin_sdk.unified.manifest import (
@@ -48,6 +49,7 @@ MAX_STATE_BYTES = 1024 * 1024
 MAX_SAFE_INTEGER = 9_007_199_254_740_991
 MAX_RETAINED_PACKAGE_BYTES = 2 * 1024 * 1024 * 1024
 MAX_RETAINED_PACKAGES = 1024
+MAX_PLAN_ENTRIES = 256
 logger = logging.getLogger(__name__)
 _SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
 # An execution tree is named after its package digest.
@@ -60,6 +62,14 @@ class LifecycleError(ValueError):
 
 class RevisionConflict(LifecycleError):
     """The review's registry revision is no longer current."""
+
+
+class DependencyFailure(PlanError):
+    """A package cannot run because of these broken dependency pins."""
+
+    def __init__(self, reasons: list[str]):
+        super().__init__("; ".join(reasons))
+        self.reasons = tuple(reasons)
 
 
 def _empty() -> dict:
@@ -307,19 +317,35 @@ class PackageStore:
             )
         return package
 
-    def _preflight(self, state: dict) -> None:
-        self._validate_plan(state)
-        if state.get("marketplaceTrial") is not None:
-            rollback = copy.deepcopy(state)
-            self._restore_marketplace(rollback)
-            self._validate_plan(rollback)
+    def _verified(self, digest: str, cache: dict) -> VerifiedPackage | Exception:
+        """Verify one stored archive; a failure belongs to that package alone."""
+        if digest not in cache:
+            try:
+                cache[digest] = self._package(digest)
+            except (OSError, ValueError) as exc:
+                cache[digest] = exc
+        return cache[digest]
 
-    def _validate_plan(self, state: dict) -> None:
-        manifests = []
+    def _resolve(
+        self, state: dict, cache: dict | None = None
+    ) -> tuple[dict[str, Manifest], tuple[Manifest, ...], dict[str, Exception]]:
+        """Verify every enabled package on its own and order the ones that can run.
+
+        A missing, damaged or changed archive is never trusted: its package fails
+        with the verification error, and every package that needs it fails with a
+        dependency error. The rest of the enabled set still forms a plan.
+        """
+        cache = {} if cache is None else cache
+        verified: dict[str, Manifest] = {}
+        failed: dict[str, Exception] = {}
         for plugin_id, record in state["plugins"].items():
             if not record["enabled"]:
                 continue
-            manifest = self._package(record["packageSha256"]).manifest
+            package = self._verified(record["packageSha256"], cache)
+            if isinstance(package, Exception):
+                failed[plugin_id] = package
+                continue
+            manifest = package.manifest
             if (
                 manifest.id != plugin_id
                 or manifest.version != record["version"]
@@ -330,23 +356,84 @@ class PackageStore:
                     != record["marketplace"]["permissions"]
                 )
             ):
-                raise LifecycleError(
+                failed[plugin_id] = LifecycleError(
                     "activation record does not match approved package metadata"
                 )
-            manifests.append(manifest)
-        activation_order(manifests)
-        enabled = {manifest.id: manifest for manifest in manifests}
+                continue
+            verified[plugin_id] = manifest
+        while True:
+            live = {key: value for key, value in verified.items() if key not in failed}
+            more = _plan_failures(live, failed)
+            if not more:
+                break
+            failed.update(more)
+        # Name the pins as they end up, so a dependant's reasons do not depend on
+        # which round removed it.
+        for plugin_id, error in failed.items():
+            if isinstance(error, DependencyFailure):
+                failed[plugin_id] = DependencyFailure(
+                    _pin_reasons(plugin_id, verified[plugin_id], live, failed)
+                )
+        return verified, activation_order(live.values()), failed
+
+    def _problems(self, state: dict, cache: dict) -> dict[tuple, Exception]:
+        verified, _, failed = self._resolve(state, cache)
+        # A failure is known only for the same package bytes, so a new version
+        # that fails the same way is still refused. Broken pins count one by one:
+        # mending one is no new failure, breaking another one is.
+        problems = {
+            (
+                "plugin",
+                plugin_id,
+                state["plugins"][plugin_id]["packageSha256"],
+                type(error).__name__,
+                reason,
+            ): error
+            for plugin_id, error in failed.items()
+            for reason in getattr(error, "reasons", (str(error),))
+        }
         for kind, plugin_id in state.get("appearance", {}).items():
             if plugin_id is not None and (
-                plugin_id not in enabled
+                plugin_id not in verified
+                or plugin_id in failed
                 or not any(
                     appearance_kind(entry) == kind
-                    for entry in enabled[plugin_id].entries
+                    for entry in verified[plugin_id].entries
                 )
             ):
-                raise LifecycleError(
+                problems[("appearance", kind, plugin_id)] = LifecycleError(
                     "appearance selection must reference an enabled contribution"
                 )
+        return problems
+
+    def _preflight(self, after: dict, before: dict, target: str | None = None) -> None:
+        """Refuse a desired state that adds a failure the current one does not have.
+
+        Damage already on disk stays with its own package, so management can still
+        disable, remove or replace it, and change other packages meanwhile. The
+        package being approved must be able to run itself.
+        """
+        cache: dict = {}
+        if target is not None:
+            _, _, failed = self._resolve(after, cache)
+            if target in failed:
+                raise failed[target]
+        # Each plan is compared with its own counterpart: the live plan with the
+        # live one, a pending rollback with the current rollback.
+        live = self._problems(before, cache)
+        rollback = live
+        if before.get("marketplaceTrial") is not None:
+            rollback = self._problems(_rolled_back(before), cache)
+            if after.get("marketplaceTrial") is None:
+                # Ending the trial commits either side of it.
+                live = live | rollback
+        checks = [(after, live)]
+        if after.get("marketplaceTrial") is not None:
+            checks.append((_rolled_back(after), rollback))
+        for state, known in checks:
+            for problem, error in self._problems(state, cache).items():
+                if problem not in known:
+                    raise error
 
     def _recover(self) -> None:
         if not self.journal.exists():
@@ -368,7 +455,7 @@ class PackageStore:
             raise LifecycleError("invalid lifecycle transaction revision")
         current = self._state()
         if current == after:
-            self._preflight(after)
+            self._preflight(after, before)
         elif current != before:
             raise LifecycleError(
                 "recovery journal does not match current registry; manual recovery required"
@@ -378,9 +465,9 @@ class PackageStore:
         self.journal.unlink()
         _fsync_directory(self.root)
 
-    def _commit(self, before: dict, after: dict) -> None:
+    def _commit(self, before: dict, after: dict, *, target: str | None = None) -> None:
         self._validate(after)
-        self._preflight(after)
+        self._preflight(after, before, target)
         if (
             len(canonical_dumps({"before": before, "after": after}).encode())
             > MAX_STATE_BYTES - 1024
@@ -413,16 +500,39 @@ class PackageStore:
     def stage(
         self, source: Path | str, *, marketplace_digest: str | None = None
     ) -> VerifiedPackage:
+        return self.stage_restoring(source, marketplace_digest=marketplace_digest)[0]
+
+    def stage_restoring(
+        self, source: Path | str, *, marketplace_digest: str | None = None
+    ) -> tuple[VerifiedPackage, bool]:
+        """stage(), and whether it wrote back the copy of an installed package."""
         verified = verify_package(source)
         if marketplace_digest is not None and marketplace_digest != verified.sha256:
             raise LifecycleError("archive does not match its signed marketplace digest")
         with self._locked() as before:
             self.packages.mkdir(exist_ok=True)
             destination = self._archive(verified.sha256)
+            staged = None
             if destination.exists():
-                staged = self._package(verified.sha256)
-            else:
-                staged = self._stage_archive(source, verified, destination)
+                try:
+                    staged = self._package(verified.sha256)
+                except (OSError, ValueError) as exc:
+                    # Reinstalling repairs a damaged copy (_archive refused links):
+                    # the bytes that replace it were verified against this digest.
+                    if not destination.is_file():
+                        raise
+                    logger.warning(
+                        "Replacing damaged plugin package %s: %s",
+                        destination.name,
+                        exc,
+                    )
+            restored = False
+            if staged is None:
+                staged = self._stage_archive(source, verified, destination, before)
+                restored = any(
+                    record["packageSha256"] == staged.sha256
+                    for record in before["plugins"].values()
+                )
             if marketplace_digest is not None and marketplace_digest not in before.get(
                 "marketplacePackages", []
             ):
@@ -431,14 +541,42 @@ class PackageStore:
                 reserved.append(marketplace_digest)
                 reserved.sort()
                 self._commit(before, after)
-            return staged
+            return staged, restored
 
-    def _stage_archive(self, source, verified, destination):
-        retained_bytes = 0
-        for retained_count, existing in enumerate(self.packages.iterdir(), 1):
+    def _admit_restore(self, state: dict, package: VerifiedPackage) -> None:
+        """A reinstalled copy may bring its own package back, never stop a running one.
+
+        A pending marketplace rollback is checked too: it commits without approval.
+        """
+        candidates = [state]
+        if state.get("marketplaceTrial") is not None:
+            candidates.append(_rolled_back(state))
+        for candidate in candidates:
+            if not any(
+                record["enabled"] and record["packageSha256"] == package.sha256
+                for record in candidate["plugins"].values()
+            ):
+                continue
+            cache: dict = {}
+            _, _, current = self._resolve(candidate, cache)
+            cache[package.sha256] = package
+            _, _, restored = self._resolve(candidate, cache)
+            stopped = sorted(restored.keys() - current.keys())
+            if stopped:
+                raise LifecycleError(
+                    f"restoring this package would stop {', '.join(stopped)} "
+                    f"({restored[stopped[0]]}); disable {package.manifest.id} first"
+                )
+
+    def _stage_archive(self, source, verified, destination, state):
+        retained_bytes = retained_count = 0
+        for existing in self.packages.iterdir():
             self._check_path(existing)
             if not existing.is_file():
                 raise LifecycleError("package store contains a non-file artifact")
+            if existing == destination:
+                continue  # a damaged copy that these bytes replace
+            retained_count += 1
             retained_bytes += existing.stat().st_size
             if (
                 retained_count >= MAX_RETAINED_PACKAGES
@@ -471,6 +609,9 @@ class PackageStore:
             staged = verify_package(temporary)
             if staged.sha256 != verified.sha256:
                 raise LifecycleError("package changed while staging; inspect it again")
+            # Restoring an enabled package's missing or damaged copy needs no new
+            # approval, so it must not change what else can run.
+            self._admit_restore(state, staged)
             os.replace(temporary, destination)
             _fsync_directory(self.packages)
         finally:
@@ -490,26 +631,30 @@ class PackageStore:
 
     def execution_plan(
         self,
-    ) -> tuple[int, tuple[tuple[Manifest, ActivationIdentity], ...]]:
-        """One verified snapshot for every executor, ordered by dependency."""
+    ) -> tuple[
+        int, tuple[tuple[Manifest, ActivationIdentity], ...], dict[str, str]
+    ]:
+        """One verified snapshot for every executor, ordered by dependency.
+
+        Enabled packages that cannot run are left out, each with its reason.
+        """
         with self._locked() as state:
-            self._preflight(state)
-            manifests = [
-                self._package(record["packageSha256"]).manifest
-                for record in state["plugins"].values()
-                if record["enabled"]
-            ]
-            return state["revision"], tuple(
-                (
-                    manifest,
-                    ActivationIdentity(
-                        manifest.id,
-                        manifest.version,
-                        state["plugins"][manifest.id]["packageSha256"],
-                        state["plugins"][manifest.id]["generation"],
-                    ),
-                )
-                for manifest in activation_order(manifests)
+            _, order, failed = self._resolve(state)
+            return (
+                state["revision"],
+                tuple(
+                    (
+                        manifest,
+                        ActivationIdentity(
+                            manifest.id,
+                            manifest.version,
+                            state["plugins"][manifest.id]["packageSha256"],
+                            state["plugins"][manifest.id]["generation"],
+                        ),
+                    )
+                    for manifest in order
+                ),
+                {plugin_id: str(error) for plugin_id, error in failed.items()},
             )
 
     def materialize(self, digest: str) -> tuple[Path, dict[str, str]]:
@@ -693,7 +838,7 @@ class PackageStore:
                     "marketplace-owned plugins require marketplace approval"
                 )
             self._set_active(after, manifest, digest)
-            self._commit(before, after)
+            self._commit(before, after, target=manifest.id)
             return copy.deepcopy(after)
 
     @staticmethod
@@ -785,7 +930,7 @@ class PackageStore:
                 }
             self._set_active(after, manifest, digest, marketplace=grant)
             after["marketplaceTrial"] = {"pluginId": manifest.id, "previous": previous}
-            self._commit(before, after)
+            self._commit(before, after, target=manifest.id)
             return after["generation"]
 
     @staticmethod
@@ -882,11 +1027,14 @@ class PackageStore:
                 raise LifecycleError("plugin is not installed")
             if not record["enabled"]:
                 return ()
-            dependencies = {
-                key: self._package(record["packageSha256"]).manifest.dependencies
-                for key, record in before["plugins"].items()
-                if record["enabled"] and key != plugin_id
-            }
+            cache: dict = {}
+            dependencies = {}
+            for key, other in before["plugins"].items():
+                if other["enabled"] and key != plugin_id:
+                    package = self._verified(other["packageSha256"], cache)
+                    # An unreadable package cannot run either way; it stays as is.
+                    if not isinstance(package, Exception):
+                        dependencies[key] = package.manifest.dependencies
             disabled = {plugin_id}
             while True:
                 more = {
@@ -939,13 +1087,129 @@ class PackageStore:
 
     def identity(self, plugin_id: str) -> ActivationIdentity | None:
         with self._locked() as state:
-            self._preflight(state)
             record = state["plugins"].get(plugin_id)
             if record is None or not record["enabled"]:
                 return None
+            _, _, failed = self._resolve(state)
+            if plugin_id in failed:
+                raise failed[plugin_id]
             return ActivationIdentity(
                 plugin_id,
                 record["version"],
                 record["packageSha256"],
                 record["generation"],
             )
+
+
+def _rolled_back(state: dict) -> dict:
+    rollback = copy.deepcopy(state)
+    PackageStore._restore_marketplace(rollback)
+    return rollback
+
+
+def _plan_failures(
+    live: dict[str, Manifest], failed: dict[str, Exception]
+) -> dict[str, ValueError]:
+    """One round of what in the live set cannot run: activation_order's rules,
+    then the entry budget every executor shares."""
+    more: dict[str, ValueError] = {}
+    for plugin_id, manifest in live.items():
+        if reasons := _pin_reasons(plugin_id, manifest, live, failed):
+            more[plugin_id] = DependencyFailure(reasons)
+    if more:
+        return more
+    # Only a package repaired outside the store can bring these into a stored set.
+    stack: list[str] = []
+    done: set[str] = set()
+
+    def visit(plugin_id: str) -> None:
+        stack.append(plugin_id)
+        for dep_id, _ in live[plugin_id].dependencies:
+            if dep_id in stack:
+                for member in stack[stack.index(dep_id) :]:
+                    more.setdefault(
+                        member, PlanError(f"dependency cycle includes {dep_id}")
+                    )
+            elif dep_id not in done:
+                visit(dep_id)
+        stack.pop()
+        done.add(plugin_id)
+
+    for plugin_id in sorted(live):
+        if plugin_id not in done:
+            visit(plugin_id)
+    if more:
+        return more
+    # One pass in dependency order: providers come before their dependants, and
+    # a package is admitted only if both its startup targets and its entries
+    # fit, so one that cannot run never takes what another one needs.
+    claims: dict[str, str] = {}
+    rejected: set[str] = set()
+    total = 0
+    for manifest in _dependency_order(live):
+        plugin_id = manifest.id
+        if any(dep_id in rejected for dep_id, _ in manifest.dependencies):
+            # Fails next round as a dependant; it takes nothing meanwhile.
+            rejected.add(plugin_id)
+            continue
+        owned: dict[str, str] = {}
+        for entry in manifest.entries:
+            for target in entry.startup:
+                owner = claims.get(target) or owned.get(target)
+                if owner is not None and plugin_id not in more:
+                    more[plugin_id] = PlanError(
+                        f"startup target {target} claimed by {owner} "
+                        f"and {plugin_id}/{entry.id}"
+                    )
+                owned[target] = f"{plugin_id}/{entry.id}"
+        if plugin_id not in more and total + len(manifest.entries) > MAX_PLAN_ENTRIES:
+            more[plugin_id] = LifecycleError(
+                f"active execution plan exceeds {MAX_PLAN_ENTRIES} entries"
+            )
+        if plugin_id in more:
+            rejected.add(plugin_id)
+        else:
+            claims.update(owned)
+            total += len(manifest.entries)
+    return more
+
+
+def _dependency_order(live: dict[str, Manifest]) -> list[Manifest]:
+    """activation_order's order for a set already free of missing pins and cycles."""
+    order: list[Manifest] = []
+    seen: set[str] = set()
+
+    def visit(plugin_id: str) -> None:
+        if plugin_id not in seen:
+            seen.add(plugin_id)
+            for dep_id, _ in live[plugin_id].dependencies:
+                visit(dep_id)
+            order.append(live[plugin_id])
+
+    for plugin_id in sorted(live):
+        visit(plugin_id)
+    return order
+
+
+def _pin_reasons(
+    plugin_id: str,
+    manifest: Manifest,
+    live: dict[str, Manifest],
+    failed: dict[str, Exception],
+) -> list[str]:
+    reasons = []
+    for dep_id, required in manifest.dependencies:
+        provider = live.get(dep_id)
+        if dep_id in failed:
+            reasons.append(
+                f"{plugin_id} requires {dep_id}@{required}, which cannot run"
+            )
+        elif provider is None:
+            reasons.append(
+                f"{plugin_id} requires missing dependency {dep_id}@{required}"
+            )
+        elif provider.version != required:
+            reasons.append(
+                f"{plugin_id} requires {dep_id}@{required}, not {provider.version}"
+            )
+    return reasons
