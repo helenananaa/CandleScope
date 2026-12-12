@@ -8,6 +8,7 @@ sealed, so they cannot influence parameter selection.
 from __future__ import annotations
 
 import itertools
+import math
 import random
 from dataclasses import asdict, dataclass
 from decimal import Decimal, InvalidOperation
@@ -25,6 +26,7 @@ OOS_REPORT_SCHEMA = "candlescope.backtest-oos-report/1"
 HOLDOUT_RECEIPT_SCHEMA = "candlescope.backtest-holdout-reveal/1"
 TIE_BREAK_V1 = "OBJECTIVE_DESC_DRAWDOWN_ASC_PARAMS_HASH_ASC_V1"
 OBJECTIVES = frozenset({"NET_RETURN", "SHARPE", "CALMAR", "EXPECTANCY"})
+MAX_RANDOM_SPACE = 1_000_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +113,7 @@ def sample_candidates_v2(
     sampler: str,
     seed: int,
     candidate_budget: int,
+    already_admitted: bool = False,
 ) -> tuple[dict[str, Any], ...]:
     if candidate_budget < 1:
         raise BacktestError("BUDGET_EXCEEDED", "candidate_budget must be positive")
@@ -121,23 +124,29 @@ def sample_candidates_v2(
         raise BacktestError(
             "SCHEMA_UNKNOWN_FIELD", "parameter_space values must be non-empty arrays"
         )
-    universe = [
-        {key: value for key, value in zip(keys, values, strict=True)}
-        for values in itertools.product(*(tuple(space[key]) for key in keys))
-    ]
+    pools = tuple(tuple(space[key]) for key in keys)
     if sampler == "grid":
-        selected = universe[:candidate_budget]
-    elif sampler == "random":
-        rng = random.Random(seed)
-        order = list(range(len(universe)))
-        rng.shuffle(order)
-        selected = [universe[index] for index in order[:candidate_budget]]
-    else:
-        raise BacktestError("SCHEMA_UNKNOWN_FIELD", "sampler must be grid or random")
-    if not selected:
-        raise BacktestError(
-            "SCHEMA_UNKNOWN_FIELD", "parameter_space produced no candidates"
+        return tuple(
+            dict(zip(keys, values, strict=True))
+            for values in itertools.islice(itertools.product(*pools), candidate_budget)
         )
+    if sampler != "random":
+        raise BacktestError("SCHEMA_UNKNOWN_FIELD", "sampler must be grid or random")
+    size = math.prod(map(len, pools))
+    if size > MAX_RANDOM_SPACE and not already_admitted:
+        raise BacktestError(
+            "BUDGET_EXCEEDED", f"random parameter space exceeds {MAX_RANDOM_SPACE:,} combinations"
+        )
+    order = list(range(size))
+    random.Random(seed).shuffle(order)
+    selected = []
+    # Decode Cartesian indexes in product order to preserve seeded selections.
+    for index in order[:candidate_budget]:
+        values = []
+        for pool in reversed(pools):
+            index, offset = divmod(index, len(pool))
+            values.append(pool[offset])
+        selected.append(dict(zip(keys, reversed(values), strict=True)))
     return tuple(selected)
 
 
@@ -533,7 +542,7 @@ def _cost_plus_25_positive(report: Mapping[str, Any]) -> bool:
         if str(scenario.get("name")) != "COSTS_PLUS_25_PERCENT":
             continue
         metrics = scenario.get("metrics") or {}
-        value = _metric_decimal(metrics.get("final_equity"))
+        value = _metric_decimal(metrics.get("ending_equity"))
         return value is not None and value > initial
     return False
 

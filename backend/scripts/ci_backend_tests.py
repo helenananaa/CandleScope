@@ -184,6 +184,10 @@ STAGES = {
         "test_upstream_availability.py",
         "test_identity_history_planning.py",
     ),
+    # Research backtests: historical contract snapshots and Study V2 candidates and constraints.
+    "research": (
+        "test_backtest_contract_history_m3.py", "test_backtest_study_v2_m8.py",
+    ),
     # Plugin platform v2 installer: install, activation, rollback, uninstall and the
     # managed-root guards every state change runs first.
     # test_unified_damaged_packages.py: one broken unified package fails alone (#808).

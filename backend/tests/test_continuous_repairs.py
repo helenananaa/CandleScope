@@ -11,17 +11,18 @@ from threading import Event
 import pytest
 
 from app.backtest.continuous_bar_host import ContinuousBarHost
-from app.backtest.continuous_bar_source import ContinuousMarketBarSource
+from app.backtest.continuous_bar_source import ContinuousMarketBarSource, MarketBarBatch
 from app.backtest.continuous_epochs import ContinuousEpochs
 from app.backtest.continuous_publication import ContinuousRepairPublication
 from app.backtest.continuous_source_identity import new_source_owner
 from app.backtest.continuous_store import ContinuousStrategyStore
 from app.backtest.errors import BacktestError
-from app.data_engine.data_manager.models import DataEvent, DataEventType
+from app.data_engine.data_manager.models import DataEvent, DataEventType, SeriesKey
 from app.data_engine.storage import klines_repo
 from app.data_engine.storage.prefix_watches import PrefixReceipt
 from app.local_data.service import LocalDatasetService
 from tests.test_continuous_controller import market, open_owner, submit
+from tests.test_continuous_provider import spec
 from tests.test_continuous_strategy_runtime import wait_row
 from tests.test_kline_revision_contract import storage as storage
 from tests.test_query_cache_fencing import START, STEP, SOURCE, KEY, _row
@@ -121,6 +122,155 @@ def test_confirmed_full_and_suffix_repairs_keep_account_and_match_fresh_correcte
                 assert (owner.inputs.datasets.root/before['definition']['initial_snapshot']['dataset_id']).exists()
         finally:await owner.close();await manager.event_bus.close()
         assert not active and not list(tmp_path.glob('candlescope-continuous-*'))
+    asyncio.run(scenario())
+
+
+def test_repair_retries_when_its_read_materializes_a_missing_derived_bar(storage, tmp_path, monkeypatch):
+    manager, active, _ = market(storage, monkeypatch, count=0)
+    step = 7 * STEP
+    start = START - START % step
+    key = SeriesKey.create(KEY.symbol, "7m")
+    now = [start + 2 * step]
+    klines_repo.upsert_klines(
+        KEY.symbol, KEY.interval, [_row(start + index * STEP, 100 + index) for index in range(28)],
+        source=SOURCE,
+    )
+    cold_open = start + 3 * step
+    warm = manager.query(KEY.symbol, key.interval, start_ms=start, end_ms=start + 2 * step,
+                         limit=3, auto_backfill=False, min_revision=storage.revision_store.head())
+    assert warm.metadata["target_materialized_written"] == 3
+
+    async def scenario():
+        owner = await open_owner(tmp_path, manager, now)
+        try:
+            accepted = await owner.create(
+                "request", provider=spec(), execution={"account_model": "SPOT_CASH_V1"},
+                series=key, mode="HISTORY_LIVE", from_ms=start,
+            )
+            await owner.wait_initial("request")
+            run_id = accepted["run_id"]
+            await wait_row(owner.store, run_id, lambda row: row["phase"] == "LIVE")
+            await until(lambda: not owner.jobs)
+            now[0] = cold_open
+            await manager.event_bus.emit(DataEvent(DataEventType.BAR_CLOSED, key))
+            await wait_row(owner.store, run_id, lambda row: row["sequence"] == 3)
+            amended = start + 2 * step
+            klines_repo.upsert_klines(KEY.symbol, KEY.interval, [_row(amended + 6 * STEP, 220)], source=SOURCE)
+            result = await asyncio.to_thread(
+                manager.query, KEY.symbol, key.interval, start_ms=amended, end_ms=amended,
+                limit=1, auto_backfill=False, min_revision=storage.revision_store.head(),
+            )
+            assert result.metadata["target_materialized_written"] == 1
+            await manager.event_bus.emit(DataEvent(DataEventType.BAR_AMENDED, key))
+            await wait_row(owner.store, run_id, lambda row: row["phase"] == "REPAIR_REQUIRED")
+            before = owner.store.load(run_id)
+            now[0] = cold_open + step
+            plan = await owner.repair_preview(
+                run_id, expected=owner.store.results.identity(before["run"]), resume_after=False,
+            )
+            assert not plan["full_reinitialization"]
+            assert plan["through_ms"] == cold_open + step - 1
+            assert len(storage.query_bars(KEY.symbol, key.interval)) == 3
+            await confirm(owner, before, plan)
+            record = await finished(owner)
+            assert len(storage.query_bars(KEY.symbol, key.interval)) == 4
+            assert record["phase"] == "COMMITTED", record["error"]
+            after = owner.store.load(run_id)
+            assert after["run"]["sequence"] == 4
+            assert after["run"]["event_time_ms"] == plan["through_ms"]
+            assert after["run"]["phase"] == "PAUSED"
+        finally:
+            await owner.close()
+            await manager.event_bus.close()
+        assert not active
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("protected", [True, False])
+def test_repair_suffix_retry_preserves_private_checkpoint_and_is_bounded(storage, tmp_path, monkeypatch, protected):
+    manager, active, _ = market(storage, monkeypatch)
+    now = [START + 10 * STEP]
+    acquire = ContinuousMarketBarSource.acquire
+    apply = MarketBarBatch.apply
+    attempts = []
+
+    def acquire_in_chunks(source, host, **kwargs):
+        return acquire(source, host, limit=10, **kwargs)
+
+    def amend_before_commit(batch, host, manager, **kwargs):
+        if batch.caught_up:
+            assert host.row["sequence"] == 20
+            attempts.append(host.store.load(host.row["id"])["checkpoint"])
+            amend_index = 22 if protected else 26
+            klines_repo.upsert_klines(
+                KEY.symbol, KEY.interval, [_row(START + amend_index * STEP, 200 + len(attempts))],
+                source=SOURCE,
+            )
+        return apply(batch, host, manager, **kwargs)
+
+    async def scenario():
+        owner = await open_owner(tmp_path, manager, now)
+        try:
+            _, before, _ = await revised(owner, manager, now)
+            klines_repo.upsert_klines(
+                KEY.symbol, KEY.interval, [_row(START + index * STEP) for index in range(25, 28)],
+                source=SOURCE,
+            )
+            now[0] = START + 28 * STEP
+            run_id = before["run"]["id"]
+            plan = await owner.repair_preview(
+                run_id, expected=owner.store.results.identity(before["run"]), resume_after=False,
+            )
+            monkeypatch.setattr(ContinuousMarketBarSource, "acquire", acquire_in_chunks)
+            monkeypatch.setattr(MarketBarBatch, "apply", amend_before_commit)
+            await confirm(owner, before, plan)
+            record = await finished(owner)
+            assert record["phase"] == "FAILED", record
+            assert owner.store.load(run_id) == before
+            if protected:
+                assert len(attempts) == 1
+                assert record["error"]["code"] == "CONTINUOUS_REPAIR_FAILED"
+            else:
+                assert len(attempts) == 4
+                assert all(state == attempts[0] for state in attempts)
+                assert record["error"]["code"] == "CONTINUOUS_REPAIR_SOURCE_UNSTABLE"
+        finally:
+            await owner.close()
+            await manager.event_bus.close()
+        assert not active
+
+    asyncio.run(scenario())
+
+
+def test_repair_fails_if_the_frozen_initialization_changes(storage, tmp_path, monkeypatch):
+    manager, active, _ = market(storage, monkeypatch)
+    now = [START + 10 * STEP]
+    acquire = ContinuousMarketBarSource.acquire
+    attempts = []
+
+    def amend_initialization(source, host, **kwargs):
+        attempts.append(host.row["sequence"])
+        klines_repo.upsert_klines(KEY.symbol, KEY.interval, [_row(START, 210)], source=SOURCE)
+        return acquire(source, host, **kwargs)
+
+    async def scenario():
+        owner = await open_owner(tmp_path, manager, now)
+        try:
+            _, before, plan = await revised(owner, manager, now, index=5)
+            assert plan["full_reinitialization"]
+            monkeypatch.setattr(ContinuousMarketBarSource, "acquire", amend_initialization)
+            await confirm(owner, before, plan)
+            record = await finished(owner)
+            assert record["phase"] == "FAILED", record
+            assert "processed source prefix changed" in record["error"]["message"]
+            assert attempts == [0]
+            assert owner.store.load(before["run"]["id"]) == before
+        finally:
+            await owner.close()
+            await manager.event_bus.close()
+        assert not active
+
     asyncio.run(scenario())
 
 

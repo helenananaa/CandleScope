@@ -984,7 +984,7 @@ class BacktestService:
         return self.create_run(config, idempotency_key=idempotency_key)
 
     # Settings a derived run may change (ADR-BACKTEST-015 P5c): parameters, fill accuracy, account,
-    # costs and risk limits. The input (dataset, snapshot, range, interval) and the strategy stay.
+    # costs and risk limits. The dataset, range, interval and strategy stay.
     DERIVABLE_RUN_SETTINGS = frozenset({
         "parameters", "fidelity_mode", "source_event_kind", "execution_data",
         "initial_balance", "equity_percent", "leverage", "sizing_policy", "fixed_qty", "fixed_notional",
@@ -1002,8 +1002,9 @@ class BacktestService:
         overrides: Mapping[str, object],
         idempotency_key: str,
         trusted: bool = False,
+        bind_snapshot: Callable[..., dict[str, Any]] | None = None,
     ) -> dict[str, object]:
-        """A new run of the same strategy and input with changed settings (``clone_run_parameter`` generalized)."""
+        """Run the same strategy and window with changed settings."""
         from app.core.operator_origin import effective_python_runtime_mode
 
         if not isinstance(overrides, Mapping) or not overrides:
@@ -1013,7 +1014,7 @@ class BacktestService:
             raise BacktestError("SCHEMA_UNKNOWN_FIELD", f"a derived run cannot change: {', '.join(unknown)}")
         origin = self.get_run(run_id)
         config = json.loads(str(origin["config_json"]))
-        before = json.dumps(config, sort_keys=True)
+        before = config.copy()
         for key, value in overrides.items():
             if key == "parameters":
                 if not isinstance(value, Mapping):
@@ -1025,7 +1026,7 @@ class BacktestService:
                 config["parameters"] = {**parameters, **value}
             else:
                 config[key] = value
-        if json.dumps(config, sort_keys=True) == before:
+        if json.dumps(config, sort_keys=True) == json.dumps(before, sort_keys=True):
             raise BacktestError("IDENTITY_MUTATION", "a derived run changes at least one setting")
         if {"taker_fee_bps", "maker_fee_bps", "slippage_bps"} & set(overrides) and "fee_source" not in overrides:
             config["fee_source"] = "user-defined"
@@ -1037,6 +1038,27 @@ class BacktestService:
         )
         config["python_runtime_mode"] = mode
         config["python_trusted_confirmed"] = confirmed
+        source_changed = any(
+            config.get(key) != before.get(key)
+            for key in ("fidelity_mode", "source_event_kind", "execution_data")
+        )
+        funding_role_changed = (
+            config.get("contract_data_mode") == "HISTORICAL_CONTRACT_V1"
+            and config.get("account_model") == "LINEAR_PERP_ONE_WAY_V2"
+            and ((config.get("funding_mode") == "HISTORICAL_REQUIRED")
+                 != (before.get("funding_mode") == "HISTORICAL_REQUIRED"))
+        )
+        if source_changed or funding_role_changed:
+            if not idempotency_key.strip():
+                raise BacktestError("SCHEMA_UNKNOWN_FIELD", "idempotency key is required")
+            existing = self.repository.get_run_by_idempotency(idempotency_key)
+            if existing is not None:
+                return existing
+            if bind_snapshot is None:
+                raise BacktestError("FLAG_DISABLED", "changed data inputs require the backtest worker runtime")
+            if config["fidelity_mode"] != before["fidelity_mode"] and "source_event_kind" not in overrides:
+                config.pop("source_event_kind", None)
+            config = bind_snapshot(config, derive_from=before["fidelity_mode"])
         return self.create_run(config, idempotency_key=idempotency_key)
 
     def create_review_bridge(
@@ -2018,6 +2040,7 @@ class BacktestService:
             sampler=str(config["sampler"]),
             seed=int(config["seed"]),
             candidate_budget=int(config["candidate_budget"]),
+            already_admitted=True,  # Older saved studies can exceed the new admission limit.
         )
         trial_ordinal = 1
         for fold in folds:
@@ -2937,6 +2960,12 @@ class BacktestService:
                         context=lambda event: None if planner.config is None else _planning_context(getattr(kernel, "execution", kernel), event),
                         account=(lambda: _pine_account_view(kernel)) if config.get("pine_runtime_identity") else None,
                         control=lambda: self._assert_execution_control(run_id, deadline=deadline, expected_generation=expected_generation))
+            sparse_contract_clock = (
+                materialized and bool(events)
+                and config.get("account_model") == "LINEAR_PERP_ONE_WAY_V2"
+                and config.get("contract_data_mode") == "HISTORICAL_CONTRACT_V1"
+                and events[-1].sequence > len(events)
+            )
             checkpoint = self.repository.latest_checkpoint(run_id)
             if checkpoint is not None:
                 payload = self._verified_checkpoint_payload(record, checkpoint)
@@ -2957,6 +2986,13 @@ class BacktestService:
                 planner.restore(payload.get("planner") or {})
                 observed = int(payload["observed"])
                 resume_sequence = int(payload["sequence"])
+                if sparse_contract_clock and resume_sequence and not payload.get("sparseContractClock"):
+                    # An older checkpoint indexes the dense combined timeline.
+                    events = tuple(
+                        MarketEvent(index, event.event_time_ms, event.role, event.payload)
+                        for index, event in enumerate(events, start=1)
+                    )
+                    sparse_contract_clock = False
                 if config.get("pine_bar_path_contract") and (observed != kernel.chart_bar_count
                         or resume_sequence != kernel.source_sequence):
                     raise BacktestError("CHECKPOINT_CORRUPT", "historical BAR observation cursor differs")
@@ -2970,6 +3006,7 @@ class BacktestService:
                     session=session,
                     planner=planner,
                     event_bytes=event_bytes,
+                    sparse_contract_clock=sparse_contract_clock,
                 )
 
             input_modes = feature_names = None
@@ -3109,6 +3146,7 @@ class BacktestService:
                         session=session,
                         planner=planner,
                         event_bytes=event_bytes,
+                        sparse_contract_clock=sparse_contract_clock,
                     )
                 last_order_count = order_count
                 last_fill_count = fill_count
@@ -3172,6 +3210,7 @@ class BacktestService:
                 session=session,
                 planner=planner,
                 event_bytes=event_bytes,
+                sparse_contract_clock=sparse_contract_clock,
             )
             self._maybe_inject_fault(
                 "before_report_seal", run_id=run_id, sequence=final_sequence
@@ -4967,6 +5006,7 @@ class BacktestService:
         planner: HostOrderPlanner,
         event_bytes: int,
         final: bool = False,
+        sparse_contract_clock: bool = False,
     ) -> None:
         policy = json.loads(str(record["config_json"])).get("checkpoint_policy", "INTERVAL")
         if policy == "NONE" or (policy == "FINAL_ONLY" and not final):
@@ -4997,6 +5037,8 @@ class BacktestService:
             ),
             "planner": planner.snapshot(),
         }
+        if sparse_contract_clock:
+            payload["sparseContractClock"] = True
         if history is not None:
             payload["historyEncoding"] = ENCODING
         payload_json = checkpoint_json(payload, provider_json, history=history)

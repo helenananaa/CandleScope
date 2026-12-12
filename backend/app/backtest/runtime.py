@@ -45,6 +45,7 @@ from .quick_presets import a_share_dataset
 from .chart_book import BOOK_MODES, DUAL_MODES
 from .chart_context import ChartBacktestContextResolver
 from .service import BacktestService
+from .snapshot_validation import bind_external_snapshot_symbol, require_contract_snapshot, require_declared_snapshot
 from .strategy.isolated import IsolatedStrategyProvider
 from .strategy.pine_engine import REVISION as PINE_ENGINE_REVISION, PineEngineProvider
 from .strategy.registry import build_default_strategy_registry
@@ -332,6 +333,40 @@ class BacktestRuntime:
             return _snapshot_wire(snapshot)
         finally:
             snapshot.close()
+
+    def bind_run_snapshot(
+        self, values: dict[str, Any], *, derive_from: str | None = None,
+    ) -> dict[str, Any]:
+        fidelity = str(values["fidelity_mode"] or "")
+        dataset_id = values["dataset_id"]
+        data_epoch = values["data_epoch"]
+        trade_modes = {"AGG_TRADE_TAPE", "AGG_TRADE_EXECUTION"}
+        if derive_from is not None and (derive_from in trade_modes) != (fidelity in trade_modes):
+            manifest = self._manifest(dataset_id)
+            if manifest.get("source") != USER_TRADE_SOURCE:
+                data_epoch = manifest["data_epoch"]
+        contract_mode = values.get("contract_data_mode") or "LEGACY_FIXED_V1"
+        preview = self.preview_snapshot(
+            dataset_id=dataset_id,
+            data_epoch=data_epoch,
+            start_time_ms=values["start_time_ms"],
+            end_time_ms=values["end_time_ms"],
+            interval=values.get("interval"),
+            fidelity_mode=fidelity,
+            exchange=values.get("exchange") or "binance",
+            market_type=values.get("market_type") or "usdm",
+            contract_data_mode=contract_mode,
+            account_model=values.get("account_model") or "LINEAR_PERP_ONE_WAY_V1",
+            funding_mode=values.get("funding_mode") or "OFF",
+            **({"execution_data": values["execution_data"]} if values.get("execution_data") is not None else {}),
+        )
+        require_contract_snapshot(preview, contract_mode)
+        if derive_from is not None:
+            if fidelity == "BAR_APPROX" and preview["market_row_count"] == 0:
+                raise BacktestError("DATA_QUALITY_FAILED", "selected snapshot contains no complete bars")
+            values = {**values, "data_epoch": preview["data_epoch"], "snapshot_hash": preview["snapshot_hash"]}
+        require_declared_snapshot(preview, values)
+        return bind_external_snapshot_symbol(values, preview)
 
     def freeze_imported_research_context(
         self,

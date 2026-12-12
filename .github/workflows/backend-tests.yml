@@ -91,6 +91,11 @@ jobs:
         run: >-
           python backend/scripts/ci_backend_tests.py data $PYTEST_STAGE_OPTIONS
           --junitxml=../output/backend-tests/data.xml
+      - name: Research backtests
+        if: success() || failure()
+        run: >-
+          python backend/scripts/ci_backend_tests.py research $PYTEST_STAGE_OPTIONS
+          --junitxml=../output/backend-tests/research.xml
       - name: Plugin installer
         if: success() || failure()
         run: >-

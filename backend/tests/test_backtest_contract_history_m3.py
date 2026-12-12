@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from app.backtest.snapshot_validation import require_contract_snapshot
 from app.backtest.errors import BacktestError
-from app.backtest.runtime import _bar_execution_events, _snapshot_wire
+from app.backtest.runtime import BacktestRuntime, _bar_execution_events, _snapshot_wire
+from app.core.config import load_backtest_settings
 from app.local_data.service import (
     LocalDatasetError,
     LocalDatasetService,
@@ -27,14 +29,14 @@ MINUTE = 60_000
 END = START + 3 * MINUTE - 1
 
 
-def _bundle() -> dict[str, object]:
+def _bundle(minutes: int = 3) -> dict[str, object]:
     marks = [
         {
             "event_time_ms": START + index * MINUTE,
             "mark_price": str(100 + index),
             "index_price": str(100 + index),
         }
-        for index in range(3)
+        for index in range(minutes)
     ]
     funding = [
         {
@@ -43,7 +45,7 @@ def _bundle() -> dict[str, object]:
             "funding_rate": "0.0001",
             "mark_price": str(100 + index),
         }
-        for index in range(1, 4)
+        for index in range(1, minutes + 1)
     ]
     tier = {
         "notional_floor": "0",
@@ -66,7 +68,7 @@ def _bundle() -> dict[str, object]:
         },
         {
             "effective_from_ms": START + MINUTE,
-            "effective_to_ms": END,
+            "effective_to_ms": START + minutes * MINUTE - 1,
             "rule_version": "btc-rule-v2",
             "contract_multiplier": "1",
             "price_tick": "0.1",
@@ -116,13 +118,17 @@ def _write_json(path: Path, payload: object) -> Path:
     return path
 
 
-def _dataset(tmp_path: Path) -> tuple[LocalDatasetService, dict[str, object]]:
+def _dataset(
+    tmp_path: Path, *, offsets: tuple[int, ...] = (0, 1, 2)
+) -> tuple[LocalDatasetService, dict[str, object]]:
     csv_path = tmp_path / "bars.csv"
     csv_path.write_text(
         "time,open,high,low,close,volume\n"
-        f"{START},100,101,99,100,1\n"
-        f"{START + MINUTE},100,102,100,101,1\n"
-        f"{START + 2 * MINUTE},101,103,101,102,1\n",
+        + "".join(
+            f"{START + offset * MINUTE},{100 + offset},{101 + offset},"
+            f"{99 + offset},{100 + offset},1\n"
+            for offset in offsets
+        ),
         encoding="utf-8",
     )
     service = LocalDatasetService(tmp_path / "local")
@@ -175,6 +181,7 @@ def test_import_creates_new_revision_and_replays_deterministically(
     first_events = tuple(first.cursor())
     second = provider.open(_ref(attached))
     assert tuple(second.cursor()) == first_events
+    assert [event.sequence for event in first_events] == list(range(1, len(first_events) + 1))
     assert second.snapshot_hash == first.snapshot_hash
     assert first.quality["contract_data"]["status"] == "complete"
     assert set(first.role_hashes) == {"BARS", *AUX_ROLES}
@@ -182,6 +189,107 @@ def test_import_creates_new_revision_and_replays_deterministically(
         event.role for event in first_events if event.event_time_ms == START + MINUTE
     ]
     assert at_boundary[:3] == ["INSTRUMENT_RULES", "MARK_INDEX", "FUNDING"]
+
+
+@pytest.mark.parametrize(
+    "gap_policy, resume_clock",
+    [("REJECT", None), ("SKIP_WITH_WARNING", None),
+     ("REJECT", "dense"), ("SKIP_WITH_WARNING", "sparse")],
+)
+def test_runtime_historical_contract_honors_bar_gap(
+    tmp_path: Path, gap_policy: str, resume_clock: str | None
+) -> None:
+    local, original = _dataset(tmp_path, offsets=(0, 2, 3))
+    attached = local.import_contract_history(
+        _write_json(tmp_path / "contract.json", _bundle(minutes=4)),
+        dataset_id=str(original["dataset_id"]),
+        data_epoch=str(original["data_epoch"]),
+    )
+    settings = load_backtest_settings(
+        {"BACKTEST_ENABLED": "1", "BACKTEST_BAR_ENABLED": "1"},
+        data_dir=tmp_path,
+        klines_db_path=tmp_path / "candlescope.db",
+        replay_db_path=tmp_path / "replay.db",
+    )
+    runtime = BacktestRuntime.start(settings, local_data_dir=local.root, start_worker=False)
+    try:
+        config = {
+            "dataset_id": attached["dataset_id"],
+            "data_epoch": attached["data_epoch"],
+            "start_time_ms": START,
+            "end_time_ms": START + 4 * MINUTE - 1,
+            "interval": "1m",
+            "contract_data_mode": "HISTORICAL_CONTRACT_V1",
+            "account_model": "LINEAR_PERP_ONE_WAY_V2",
+            "funding_mode": "OFF",
+        }
+        preview = runtime.preview_snapshot(**config)
+        require_contract_snapshot(preview, config["contract_data_mode"])
+        created = runtime.service.create_run(
+            {
+                **config,
+                "snapshot_hash": preview["snapshot_hash"],
+                "strategy_revision_id": "builtin-order-command-v1",
+                "fidelity_mode": "BAR_APPROX",
+                "gap_policy": gap_policy,
+                "slippage_bps": "0",
+                "strategy_source": json.dumps(
+                    {"commands": [{"sequence": 1, "action": "OPEN_LONG", "qty": "1"}]}
+                ),
+                "output_mode": "ORDER_INTENT",
+                "checkpoint_interval": 1,
+            },
+            idempotency_key="contract-bar-gap",
+        )
+        run_id = str(created["run_id"])
+        service = runtime.service
+        ref = replace(
+            _ref(attached), end_time_ms=config["end_time_ms"],
+            roles=("BARS", "MARK_INDEX", "INSTRUMENT_RULES"),
+        )
+        snapshot = LocalBarSnapshotProvider(local).open(ref)
+        if resume_clock is not None:
+            class Interrupted(BaseException):
+                pass
+
+            def interrupt(point, details):
+                if point == "before_decision" and details["sequence"] == 3:
+                    raise Interrupted
+
+            events = snapshot.events
+            if resume_clock == "dense":
+                events = tuple(replace(event, sequence=index)
+                               for index, event in enumerate(events, start=1))
+            service._fault_injector = interrupt
+            with pytest.raises(Interrupted):
+                service.execute_bar_run(
+                    run_id, events=events,
+                    provider=service.strategy_registry.require("builtin-order-command-v1").factory(),
+                )
+            service._fault_injector = None
+            assert service.requeue_interrupted_run(run_id, expected_generation=1)
+        record = service.repository.claim_next_queued(owner="test", now_ms=1, lease_ms=10_000)
+        runtime.worker._execute(service, record, owner="test")
+        record = service.get_run(run_id)
+        if gap_policy == "REJECT" and resume_clock is None:
+            assert record["state"] == "FAILED", record
+            assert record["failure_code"] == "DATA_GAP_REJECTED"
+            assert service.repository.get_report(run_id) is None
+            checkpoint = service.repository.latest_checkpoint(run_id)
+            assert service._verified_checkpoint_payload(record, checkpoint)["engine"]["fills"] == []
+        else:
+            assert record["state"] == "COMPLETED", record
+            [fill] = service.get_report(run_id)["fills"]
+            assert fill["sequence"] == 2
+            assert fill["price"] == "102"
+        assert preview["snapshot_hash"] == snapshot.snapshot_hash
+        assert [(event.sequence, event.role) for event in snapshot.events] == [
+            (1, "INSTRUMENT_RULES"), (2, "MARK_INDEX"), (3, "BARS"),
+            (4, "INSTRUMENT_RULES"), (5, "MARK_INDEX"), (6, "MARK_INDEX"),
+            (8, "BARS"), (9, "MARK_INDEX"), (10, "BARS"),
+        ]
+    finally:
+        runtime.shutdown()
 
 
 def test_missing_bundle_previews_missing_but_required_open_fails(

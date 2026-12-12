@@ -340,7 +340,7 @@ def validate_run(request: Request, payload: RunCreateRequest) -> dict[str, Any]:
                 **({'execution_data':values['execution_data']} if values.get('execution_data') is not None else {}),
             )
             require_contract_snapshot(preview, payload.contract_data_mode)
-            require_declared_snapshot(preview, payload)
+            require_declared_snapshot(preview, values)
             bound = bind_external_snapshot_symbol(values, preview)
             if bound != values:
                 validated = _service(request).validate_run(bound)
@@ -360,23 +360,7 @@ def create_run(
         values = _operator_python_payload(request, payload.model_dump())
         runtime = _optional_runtime(request)
         if runtime is not None:
-            preview = runtime.preview_snapshot(
-                dataset_id=payload.dataset_id,
-                data_epoch=payload.data_epoch,
-                start_time_ms=payload.start_time_ms,
-                end_time_ms=payload.end_time_ms,
-                interval=payload.interval,
-                fidelity_mode=payload.fidelity_mode,
-                exchange=payload.exchange,
-                market_type=payload.market_type,
-                contract_data_mode=payload.contract_data_mode,
-                account_model=payload.account_model,
-                funding_mode=payload.funding_mode,
-                **({'execution_data':values['execution_data']} if values.get('execution_data') is not None else {}),
-            )
-            require_contract_snapshot(preview, payload.contract_data_mode)
-            require_declared_snapshot(preview, payload)
-            values = bind_external_snapshot_symbol(values, preview)
+            values = runtime.bind_run_snapshot(values)
         return _service(request).create_run(
             values,
             idempotency_key=x_idempotency_key,
@@ -624,7 +608,7 @@ async def derive_run(
     run_id: str,
     x_idempotency_key: str = Header(alias="Idempotency-Key"),
 ) -> dict[str, Any]:
-    """A new run of the same strategy and input with changed settings (ADR-BACKTEST-015 P5c)."""
+    """Run the same strategy and window with changed settings."""
     try:
         body = await request.json()
     except ValueError:
@@ -633,12 +617,14 @@ async def derive_run(
     if not isinstance(overrides, dict) or set(body) - {"overrides"}:
         return _error(BacktestError("SCHEMA_UNKNOWN_FIELD", "send {\"overrides\": {...}}"))
     try:
+        runtime = _optional_runtime(request)
         return await asyncio.to_thread(
             _service(request).derive_run,
             run_id,
             overrides=overrides,
             idempotency_key=x_idempotency_key,
             trusted=is_trusted_operator_origin(origin_from(request.headers)),
+            bind_snapshot=runtime.bind_run_snapshot if runtime is not None else None,
         )
     except BacktestError as exc:
         return _error(exc)

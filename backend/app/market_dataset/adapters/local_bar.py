@@ -276,10 +276,15 @@ class LocalBarSnapshotProvider:
                     event.sequence,
                 )
             )
-            events = tuple(
-                MarketEvent(index, event.event_time_ms, event.role, event.payload)
-                for index, event in enumerate(combined, start=1)
-            )
+            merged = []
+            sequence = previous_bar_sequence = 0
+            for event in combined:
+                sequence += 1
+                if event.role == "BARS":
+                    sequence += event.sequence - previous_bar_sequence - 1
+                    previous_bar_sequence = event.sequence
+                merged.append(MarketEvent(sequence, event.event_time_ms, event.role, event.payload))
+            events = tuple(merged)
         else:
             events = market_events
         snapshot_hash = sha256_hex(
