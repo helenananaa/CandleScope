@@ -172,6 +172,22 @@ def test_capabilities_are_approved_by_name_and_bound_to_the_activation(tmp_path,
     assert set(record) == {"packageSha256", "version", "trust", "enabled", "generation", "history"}
 
 
+def test_a_version_2_package_a_later_build_enabled_takes_nothing_here(tmp_path, monkeypatch):
+    # Opened by this build, it fails on its own and leaves its startup target
+    # to a version 1 package that can run.
+    shell = {"id": "ui", "kind": "frontend", "path": "ui.mjs", "startup": ["shell"]}
+    store = PackageStore(tmp_path / "store")
+    with monkeypatch.context() as later:
+        later.setattr(store_module, "ACTIVATED_API_VERSIONS", frozenset({1, 2}))
+        install(store, package(tmp_path, plugin_id="example.aaa", extra={"ui.mjs": b"export {}\n"},
+                               manifest_changes={"hostApiVersion": 2, "entries": [shell]}))
+    install(store, package(tmp_path, plugin_id="example.zzz", extra={"ui.mjs": b"export {}\n"},
+                           manifest_changes={"entries": [shell]}))
+    _, plan, failed = store.execution_plan()
+    assert [manifest.id for manifest, _ in plan] == ["example.zzz"]
+    assert "cannot run hostApiVersion 2" in str(failed["example.aaa"])
+
+
 @pytest.mark.parametrize("changes,needed", [
     ({"permissions": [], "contributions": []}, False),
     ({"permissions": ["chart.compute/1"], "contributions": []}, True),

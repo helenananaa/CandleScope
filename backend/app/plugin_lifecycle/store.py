@@ -366,6 +366,13 @@ class PackageStore:
                 )
                 continue
             verified[plugin_id] = manifest
+            if manifest.host_api_version not in ACTIVATED_API_VERSIONS:
+                # Enabled by a later build: readable, but it takes no startup
+                # target or entry budget from a package this build can run.
+                failed[plugin_id] = LifecycleError(
+                    f"this version cannot run hostApiVersion "
+                    f"{manifest.host_api_version} plugin packages yet"
+                )
         while True:
             live = {key: value for key, value in verified.items() if key not in failed}
             more = _plan_failures(live, failed)
