@@ -39,6 +39,7 @@ def raw_package(
     mutate=None,
     extra=None,
     duplicate=None,
+    manifest_changes=None,
 ):
     manifest = {
         "schema": "candlescope.unified-plugin/1",
@@ -49,6 +50,7 @@ def raw_package(
         "trust": "full-trust",
         "dependencies": dependencies or {},
         "entries": [{"id": "service", "kind": "backend", "path": "backend.py"}],
+        **(manifest_changes or {}),
     }
     files = {
         "manifest.json": json.dumps(manifest).encode(),
@@ -119,6 +121,86 @@ def test_stage_review_and_desired_activation_never_import_code(tmp_path):
     assert store.snapshot()["executorsAttached"] is False
     assert not marker.exists()
     assert not (root / "backend.py").exists()
+
+
+SIDECAR = {"id": "worker", "kind": "sidecar", "path": "worker.py", "runtime": "python-module"}
+NETWORK = {"id": "network.connect/1", "scope": {"domains": ["fx.example.com"]}}
+SYMBOLS = {"id": "symbols", "kind": "symbol-provider/2", "entryId": "worker",
+           "configuration": {"exchange": "keyed-fx"}}
+
+
+def capability_package(tmp_path, **changes):
+    return package(tmp_path, extra={"worker.py": b"raise SystemExit(1)\n"}, manifest_changes={
+        "hostApiVersion": 2, "entries": [SIDECAR], "permissions": [NETWORK],
+        "contributions": [SYMBOLS], **changes})
+
+
+def test_capabilities_are_approved_by_name_and_bound_to_the_activation(tmp_path, monkeypatch):
+    # ADR-PLUGIN-001 P3: a client that never showed the capabilities cannot
+    # grant them, and each activation (generation) needs its own approval.
+    store = PackageStore(tmp_path / "store")
+    # Kept as a build that runs version 2 keeps it (this one does not).
+    monkeypatch.setattr(store_module, "ACTIVATED_API_VERSIONS", frozenset({1, 2}))
+    staged = store.stage(capability_package(tmp_path))
+    monkeypatch.setattr(store_module, "ACTIVATED_API_VERSIONS", frozenset({1}))
+    approved = store.review(staged.sha256)["capabilities"]
+    assert approved["permissions"] == [NETWORK]
+    assert approved["contributions"] == [{"id": "symbols", "kind": "symbol-provider/2", "entryId": "worker"}]
+    plain = f"full-trust:{staged.sha256}"
+    with pytest.raises(LifecycleError, match="capabilities"):
+        store.activate(staged.sha256, expected_revision=0, acknowledgement=plain)
+    with pytest.raises(LifecycleError, match="capabilities"):
+        store.activate(staged.sha256, expected_revision=0,
+                       acknowledgement=plain + ":capabilities:sha256:" + "0" * 64)
+    approval = f"{plain}:capabilities:{approved['sha256']}"
+    # Review-only until version 2 packages can run, on every activation path.
+    with pytest.raises(LifecycleError, match="cannot run hostApiVersion 2"):
+        store.activate(staged.sha256, expected_revision=0, acknowledgement=approval)
+    assert store.snapshot()["plugins"] == {}
+    monkeypatch.setattr(store_module, "ACTIVATED_API_VERSIONS", frozenset({1, 2}))
+    store.activate(staged.sha256, expected_revision=0, acknowledgement=approval)
+    assert store.identity(staged.manifest.id).generation == 1
+    store.disable(staged.manifest.id, expected_revision=1)
+    assert store.identity(staged.manifest.id) is None
+    with pytest.raises(LifecycleError, match="capabilities"):
+        store.activate(staged.sha256, expected_revision=2, acknowledgement=plain)
+    store.activate(staged.sha256, expected_revision=2, acknowledgement=approval)
+    assert store.identity(staged.manifest.id).generation == 3
+    # The record keeps the version 1 shape, so an older build still reads the
+    # registry and fails only the package it cannot parse.
+    record = store.snapshot()["plugins"][staged.manifest.id]
+    assert set(record) == {"packageSha256", "version", "trust", "enabled", "generation", "history"}
+
+
+def test_a_version_2_package_a_later_build_enabled_takes_nothing_here(tmp_path, monkeypatch):
+    # Opened by this build, it fails on its own and leaves its startup target
+    # to a version 1 package that can run.
+    shell = {"id": "ui", "kind": "frontend", "path": "ui.mjs", "startup": ["shell"]}
+    store = PackageStore(tmp_path / "store")
+    with monkeypatch.context() as later:
+        later.setattr(store_module, "ACTIVATED_API_VERSIONS", frozenset({1, 2}))
+        install(store, package(tmp_path, plugin_id="example.aaa", extra={"ui.mjs": b"export {}\n"},
+                               manifest_changes={"hostApiVersion": 2, "entries": [shell]}))
+    install(store, package(tmp_path, plugin_id="example.zzz", extra={"ui.mjs": b"export {}\n"},
+                           manifest_changes={"entries": [shell]}))
+    _, plan, failed = store.execution_plan()
+    assert [manifest.id for manifest, _ in plan] == ["example.zzz"]
+    assert "cannot run hostApiVersion 2" in str(failed["example.aaa"])
+
+
+@pytest.mark.parametrize("changes,needed", [
+    ({"permissions": [], "contributions": []}, False),
+    ({"permissions": ["chart.compute/1"], "contributions": []}, True),
+    ({"permissions": [], "contributions": [SYMBOLS]}, True),
+])
+def test_version_2_needs_a_capability_approval_only_when_it_asks_or_offers(tmp_path, changes, needed):
+    store = PackageStore(tmp_path / "store")
+    staged = store.stage(capability_package(tmp_path, **changes))
+    assert ("capabilities" in store.review_package(staged)) is needed
+    # Review-only here: verified but not kept, so it holds no retained space.
+    assert not store.packages.exists() or not any(store.packages.iterdir())
+    older = install(store, package(tmp_path, plugin_id="example.older"))
+    assert "capabilities" not in store.review(older.sha256)
 
 
 def test_rejected_archives_leave_no_registry_or_store(tmp_path):
@@ -581,6 +663,14 @@ def test_cli_build_stage_review_and_desired_activation_are_explicit_and_inert(tm
     run("uninstall", "--root", root, "example.workbench", "--expected-revision", "2")
     assert run("list", "--root", root)["result"]["plugins"] == {}
     assert not (root / "backend.py").exists()
+    # A version 2 package is reviewed by inspect and never kept by stage.
+    newer = capability_package(tmp_path)
+    inspected = run("inspect", newer)["result"]
+    assert inspected["capabilities"]["permissions"] == [NETWORK]
+    kept = sorted((root / "packages").iterdir())
+    refused = run("stage", "--root", root, newer, expected=2)
+    assert "cannot run hostApiVersion 2" in refused["error"]
+    assert sorted((root / "packages").iterdir()) == kept
 
 
 @pytest.mark.parametrize("target_name", ["", "packages"])
