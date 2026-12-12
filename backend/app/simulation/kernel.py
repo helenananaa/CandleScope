@@ -1223,6 +1223,16 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
             if fill_qty <= 0 or (order.side == "SELL"
                                  and self.account.sellable(day) < fill_qty <= self.account.position_qty):
                 return Decimal("0")
+        else:
+            step = self.account.step if isinstance(self.account, LinearPerpetualAccountV2) else self.qty_step
+            # Only a part that capacity cut short is rounded; the whole order, or a close of the
+            # whole position, fills as admitted even after the step changed.
+            if (step is not None and fill_qty < order.qty
+                    and not (order.reduce_only and fill_qty == reducible)
+                    and (remainder := fill_qty % step)):
+                fill_qty -= remainder
+                if fill_qty == 0:
+                    return fill_qty
         from .v2_margin import reprice
         reprice(self, execution_price=price)
         if order.status not in {"OPEN", "PARTIAL"}:

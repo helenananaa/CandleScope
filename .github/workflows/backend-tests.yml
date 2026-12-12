@@ -96,6 +96,11 @@ jobs:
         run: >-
           python backend/scripts/ci_backend_tests.py plugins $PYTEST_STAGE_OPTIONS
           --junitxml=../output/backend-tests/plugins.xml
+      - name: Backtest
+        if: success() || failure()
+        run: >-
+          python backend/scripts/ci_backend_tests.py backtest $PYTEST_STAGE_OPTIONS
+          --junitxml=../output/backend-tests/backtest.xml
       - name: Upload test evidence
         if: always()
         uses: actions/upload-artifact@v4

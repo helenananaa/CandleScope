@@ -158,6 +158,7 @@ class BookAssistedKernel(TradeSimulationKernel):
             for order in self.orders
             if order.status in {"OPEN", "PARTIAL"}
             and order.eligible_after_sequence <= event.sequence
+            and self._order_eligible_time_ms.get(order.order_id, 0) <= event.event_time_ms
         ]
         if self.order_policy is not None:
             for order in open_orders:
