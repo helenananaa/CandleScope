@@ -116,6 +116,33 @@ def test_bar_funding_debit_trips_before_an_entry_due_at_the_open():
     assert kernel.orders[1].status == "CANCELLED" and kernel.account.position_qty == 0
 
 
+def test_bar_spot_stop_limit_activated_in_the_bar_is_valued_where_it_filled():
+    kernel = SimulationKernel(initial_balance=Decimal(1000), slippage_bps=Decimal(0), account_model="SPOT_CASH_V1")
+    orders = ExternalOrders(kernel, fidelity="BAR_APPROX")
+    orders.configure(8)
+    stop = PineRiskStops(orders, {**CONTEXT, "market_type": "spot"})
+    stop.configure(configuration(rule("max_drawdown", 5, "cash")))
+    rows = [event(1, 100), event(2, 110), event(3, 110)]
+    rows[1] = replace(rows[1], payload={**rows[1].payload, "open": "100", "low": "100"})
+    entry = [intent("L", qty=1, stop=110, limit=110)]
+    kernel.run(rows, lambda _, e: orders.translate(entry if e.sequence == 1 else [], e.sequence))
+    # The order only became active at 110, so the bar's open of 100 is not its market.
+    assert [(fill.sequence, fill.price) for fill in kernel.fills] == [(2, 110)]
+    assert stop.state.trips == []
+
+
+def test_bar_session_rollover_and_funding_share_the_previous_close():
+    kernel, orders, stop = make(rule("max_intraday_loss", 1, "cash"))
+    kernel.funding_rate = Decimal(".001")
+    kernel.funding_interval_ms = 120000
+    rows = [event(i, 100 if i < 3 else 102, time=DAY + (i-3)*60000 + 59999) for i in range(1, 5)]
+    kernel.run(rows, lambda _, e: orders.translate([intent("L", qty=1)] if e.sequence == 1 else [], e.sequence))
+    # The new day's window opens at the previous close of 100, where its 0.102 funding debit is
+    # also checked: the jump to 102 is not a loss.
+    assert kernel.account.funding_paid == Decimal("-0.102")
+    assert [fill.sequence for fill in kernel.fills] == [2] and stop.state.trips == []
+
+
 def test_bar_spot_closing_fill_keeps_the_close_as_its_mark():
     from app.simulation.closing_tick import match_closing_tick
     kernel = SimulationKernel(initial_balance=Decimal(1000), slippage_bps=Decimal(100), account_model="SPOT_CASH_V1",

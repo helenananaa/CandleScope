@@ -168,6 +168,8 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
     order_policy: Callable[[SimulatedOrder, MarketEvent], bool] | None = field(default=None, repr=False)
     market_observer: Callable[[MarketEvent], None] | None = field(default=None, repr=False)
     bar_open_observer: Callable[[MarketEvent], None] | None = field(default=None, init=False, repr=False)
+    # While `_match` fills an order: the market price it priced that fill from, before slippage.
+    fill_market_price: Decimal | None = field(default=None, init=False, repr=False, compare=False)
     execution_reporter: Callable[[dict], None] | None = field(
         default=None,
         repr=False,
@@ -691,29 +693,29 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
             account_v2 = isinstance(self.account, LinearPerpetualAccountV2)
             observer = self.market_observer
             bar_open = self.bar_open_observer
-            prior_mark = None if account_v2 else self.account.mark
             if account_v2:
                 self.account.validate_ready()
             else:
                 close = _bar_decimal(event, "close")
-                # A new risk window opens at the bar's open price.
-                self.account.mark = _bar_decimal(event, "open") if bar_open is not None else close
+                # Risk windows open, and fixed funding is checked, at the last price known before
+                # this bar: the previous close, or this bar's open on the first bar.
+                before = self.account.mark if self.account.mark is not None else _bar_decimal(event, "open")
+                self.account.mark = before if bar_open is not None else close
             if bar_open is not None:
                 bar_open(market_event)
                 if not account_v2:
                     self.account.mark = close
             funding_due = self._next_funding_time_ms
             self._apply_funding(market_event)
-            if (observer is not None and funding_due is not None and self._next_funding_time_ms != funding_due
-                    and (account_v2 or prior_mark is not None)):
-                # Risk sees a fixed funding payment before this bar's orders match, valued at the
-                # last price known before the bar.
+            if observer is not None and funding_due is not None and self._next_funding_time_ms != funding_due:
+                # Risk sees a fixed funding payment before this bar's orders match.
                 if not account_v2:
-                    self.account.mark = prior_mark
+                    self.account.mark = before
                 observer(market_event)
                 if not account_v2:
                     self.account.mark = close
             self._match(market_event)
+            self.fill_market_price = None
             if not account_v2:
                 self.account.mark = close
             # Working orders have settled before risk sees the bar's close.
@@ -1137,6 +1139,7 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                 if order.oco_group == group and order.status in {"OPEN", "PARTIAL"}:
                     if self.order_policy is not None and not self.order_policy(order, event):
                         continue
+                    self.fill_market_price = _stop_market_price(order, open_)
                     used = self._fill(
                         order,
                         event.sequence,
@@ -1157,11 +1160,13 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
             if order.type == "MARKET":
                 slip = open_ * self.slippage_bps / Decimal("10000")
                 price = open_ + slip if order.side == "BUY" else open_ - slip
+                self.fill_market_price = open_
                 used = self._fill(
                     order, event.sequence, price, "NEXT_BAR_OPEN", remaining_capacity
                 )
             elif order.type == "LIMIT" and _limit_hit(order, high, low):
                 assert order.limit_price is not None
+                self.fill_market_price = open_ if _limit_gapped(order, open_) else order.limit_price
                 used = self._fill(
                     order,
                     event.sequence,
@@ -1170,10 +1175,19 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                     remaining_capacity,
                 )
             elif order.type == "STOP_LIMIT":
+                was_active = order.activated
                 if not order.activated and _stop_hit(order, high, low):
                     order.activated = True
                 if order.activated and _limit_hit(order, high, low):
                     assert order.limit_price is not None
+                    if was_active:
+                        gapped = _limit_gapped(order, open_)
+                        self.fill_market_price = open_ if gapped else order.limit_price
+                    else:
+                        # Activated in this bar: the market reached the stop first, then the limit.
+                        stop = _stop_price(order)
+                        self.fill_market_price = (min(order.limit_price, stop) if order.side == "BUY"
+                                                  else max(order.limit_price, stop))
                     used = self._fill(
                         order,
                         event.sequence,
@@ -1182,6 +1196,7 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                         remaining_capacity,
                     )
             elif order.type == "STOP" and _stop_hit(order, high, low):
+                self.fill_market_price = _stop_market_price(order, open_)
                 used = self._fill(
                     order,
                     event.sequence,
@@ -1688,20 +1703,10 @@ def _limit_gapped(order: SimulatedOrder, open_price: Decimal) -> bool:
     return open_price > order.limit_price
 
 
-# BAR fills that `_match` prices with slippage on top of a market price.
-SLIPPED_BAR_FILLS = frozenset({"NEXT_BAR_OPEN", "STOP_TRIGGER", "WORST_CASE_STOP"})
-
-
-def bar_fill_market_price(price: Decimal, side: str, reason: str, slippage_bps: Decimal,
-                          open_price: Decimal) -> Decimal:
-    """The market price a BAR fill was taken at, before `_match` added its slippage."""
-    if reason == "LIMIT_THROUGH":
-        # The bar opened through the limit: the order is booked at its limit, the market was at the open.
-        return open_price
-    if reason not in SLIPPED_BAR_FILLS:
-        return price
-    scale = Decimal("10000") + slippage_bps if side == "BUY" else Decimal("10000") - slippage_bps
-    return price * Decimal("10000") / scale if scale > 0 else price
+def _stop_market_price(order: SimulatedOrder, open_price: Decimal) -> Decimal:
+    """Where a triggered stop meets the market: its stop, or the open when the bar gapped past it."""
+    stop = _stop_price(order)
+    return max(open_price, stop) if order.side == "BUY" else min(open_price, stop)
 
 
 def _adverse_stop_fill_price(
@@ -1709,8 +1714,7 @@ def _adverse_stop_fill_price(
     open_price: Decimal,
     slippage_bps: Decimal,
 ) -> Decimal:
-    stop = _stop_price(order)
-    base = max(open_price, stop) if order.side == "BUY" else min(open_price, stop)
+    base = _stop_market_price(order, open_price)
     slip = base * slippage_bps / Decimal("10000")
     return base + slip if order.side == "BUY" else base - slip
 
