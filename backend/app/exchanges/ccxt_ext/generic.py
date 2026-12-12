@@ -116,6 +116,9 @@ def _owned_exchange_class(exchange_class: type, *, windows: bool) -> type:
     # Delayed catalog siblings must not reopen a closed owned client on any OS.
     mixin = _OwnedThreadedResolverMixin
     protocol_mixins = ()
+    if exchange_class in (ccxt_async.binance, ccxtpro.binance):
+        from .markets import BinanceSpotMarketsMixin
+        protocol_mixins = (BinanceSpotMarketsMixin,)
     if exchange_class is ccxtpro.okx:
         from .okx import OkxWebSocketProtocolMixin
         protocol_mixins = (OkxWebSocketProtocolMixin,)

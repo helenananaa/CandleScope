@@ -3,7 +3,8 @@
 ``Exchange.load_markets()`` downloads the venue catalog and parses it on the
 event loop (Binance spot ``exchangeInfo`` is ~18 MB: ``parse_market`` plus
 ``set_markets`` hold the loop for 1.8-3.9 s) and keeps the parsed tables on
-that client.  Every transport config owns its own REST pool, and the ccxt.pro
+that client.  The public spot mixin moves parsing and table construction to a
+preparation worker. Every transport config owns its own REST pool, and the ccxt.pro
 websocket runtimes own further clients, so one backend used to load and keep
 several copies of Binance spot (about 130 MB of heap each).
 
@@ -22,12 +23,14 @@ from __future__ import annotations
 import asyncio
 import time
 import weakref
+from copy import copy
 from dataclasses import dataclass, field
 from typing import Any
 
 import ccxt.async_support as ccxt_async
 
 from app.core.config import GC_UNTRACK_MARKET_TABLES
+from app.core.executors import run_preparation
 from app.core.gc_policy import untrack_acyclic_tree
 from app.exchanges.public_admission import (
     PublicDemand, TrafficClass, current_demand, get_public_admission, public_demand,
@@ -61,6 +64,39 @@ _MARKET_OPTION_KEYS = (
     "fetchMargins",
     "fetchCurrencies",
 )
+
+
+_BINANCE_FETCH_MARKETS = ccxt_async.binance.fetch_markets
+
+
+class BinanceSpotMarketsMixin:
+    """Keep CCXT's load/reload task and HTTP session on their owning loop."""
+
+    async def load_markets_helper(self, reload=False, params=None):
+        # The pinned public spot path fetches just exchangeInfo. Leave other
+        # catalogs, private margin metadata and custom loaders to CCXT.
+        if (self.options.get("fetchMarkets") != {"types": ["spot"]}
+                or self.apiKey or self.options.get("loadAllOptions")
+                or getattr(self.fetch_markets, "__func__", None) is not _BINANCE_FETCH_MARKETS
+                or (not reload and self.markets)):
+            return await super().load_markets_helper(reload, params or {})
+
+        response = await self.publicGetExchangeInfo(params or {})
+        if self.options.get("adjustForTimeDifference"):
+            await self.load_time_difference()
+
+        # set_markets builds several indexes incrementally. A reload must
+        # never expose half-built tables to another task or a closed client.
+        parser = copy(self)
+        parser.session = parser.socks_proxy_sessions = None
+        parser.options = dict(self.options, crossMarginPairsData=[], isolatedMarginPairsData=[])
+        await run_preparation(_build_spot_tables, parser, response["symbols"])
+        self.set_markets_from_exchange(parser)
+        return self.markets
+
+
+def _build_spot_tables(parser, symbols):
+    parser.set_markets(parser.parse_markets(symbols))
 
 
 async def untrack_ccxt_market_tables(holder: Any) -> int:

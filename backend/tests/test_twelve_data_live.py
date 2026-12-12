@@ -268,15 +268,15 @@ def test_a_symbol_without_room_on_the_route_waits_on_rest_for_a_place(monkeypatc
         await _subscribe(runtime, "MSFT:NASDAQ", second)
         assert _parked(second)
         assert runtime.snapshot()["subscribed_symbols"] == 2 and runtime.snapshot()["parked_symbols"] == 1
-        assert server.sockets[0].subscribed() == ["AAPL"]
+        assert server.sockets[0].subscribed() == ["AAPL:NASDAQ"]
         # AAPL still reconnects on the same route; MSFT keeps waiting.
         server.sockets[0].drop()
         await _until(lambda: len(server.sockets) == 2 and first.last() == "connected")
-        assert server.sockets[1].subscribed() == ["AAPL"] and _parked(second)
+        assert server.sockets[1].subscribed() == ["AAPL:NASDAQ"] and _parked(second)
         # Once AAPL closes, MSFT takes its place on the open socket.
         await runtime.unsubscribe(token)
         assert second.last() == "connected" and runtime.snapshot()["parked_symbols"] == 0
-        assert server.sockets[1].subscribed() == ["AAPL", "MSFT"]
+        assert server.sockets[1].subscribed() == ["AAPL:NASDAQ", "MSFT:NASDAQ"]
         [lease] = get_proxy_pool()._ws_leases.values()
         assert len(lease.keys) == 1 and "MSFT" in lease.keys[0][2]
         await runtime.close()
@@ -325,7 +325,7 @@ def test_a_chart_without_room_on_the_route_starts_on_rest(monkeypatch) -> None:
         # The watchlist replaces AAPL with MSFT: MSFT moves onto the socket.
         await aapl.stop()
         await _until(lambda: msft.health == SessionHealth.CONNECTED)
-        assert server.sockets[0].subscribed() == ["AAPL", "MSFT"] and len(server.sockets) == 1
+        assert server.sockets[0].subscribed() == ["AAPL:NASDAQ", "MSFT:NASDAQ"] and len(server.sockets) == 1
         await msft.stop()
         await pool.close_all()
 
@@ -356,7 +356,7 @@ def test_a_promoted_symbol_is_connected_only_once_its_subscription_is_sent(monke
         )
         # AAPL's place frees: MSFT leaves REST only once it is subscribed.
         await runtime.unsubscribe(token)
-        assert frames_when_connected == [["AAPL", "MSFT"]]
+        assert frames_when_connected == [["AAPL:NASDAQ", "MSFT:NASDAQ"]]
         await runtime.close()
 
     asyncio.run(_run())
@@ -382,7 +382,7 @@ def test_a_parked_symbol_takes_a_place_another_session_frees(monkeypatch) -> Non
         pool.release_ws(binance)
         # The next heartbeat finds the place.
         await _until(lambda: msft.last() == "connected", timeout=3.0)
-        assert server.sockets[0].subscribed() == ["AAPL", "MSFT"]
+        assert server.sockets[0].subscribed() == ["AAPL:NASDAQ", "MSFT:NASDAQ"]
         await runtime.close()
 
     asyncio.run(_run())
@@ -443,7 +443,7 @@ def test_runtime_redials_when_settings_disable_its_route(monkeypatch) -> None:
         config.update(proxy_routes=[_route("route-a", enabled=False), _route("route-b", OTHER_URL)])
         await _until(lambda: len(server.sockets) == 2 and listener.last() == "connected", timeout=3.0)
         assert [kwargs["proxy"] for _, kwargs in server.calls] == [ROUTE_URL, OTHER_URL]
-        assert server.sockets[0].closed and server.sockets[1].subscribed() == ["AAPL"]
+        assert server.sockets[0].closed and server.sockets[1].subscribed() == ["AAPL:NASDAQ"]
         # A planned redial is neither a failure of the route nor a disconnect.
         assert pool.health(first, "twelvedata", "ws").failures == 0
         assert pool.ws_traffic(ROUTE_URL)["disconnects_total"] == 0
@@ -494,7 +494,7 @@ def test_waiting_for_a_route_place_is_no_failure_and_uses_rest(monkeypatch) -> N
         assert runtime.snapshot()["consecutive_failures"] == 0
         pool.release_ws(binance)
         await _until(lambda: listener.last() == "connected")
-        assert server.sockets[0].subscribed() == ["AAPL"]
+        assert server.sockets[0].subscribed() == ["AAPL:NASDAQ"]
         await runtime.close()
 
     asyncio.run(_run())
@@ -515,7 +515,7 @@ def test_symbols_over_a_lowered_route_capacity_wait_on_rest(monkeypatch) -> None
         server.sockets[0].drop()
         # AAPL reconnects in the one place; MSFT's chart waits on REST.
         await _until(lambda: len(server.sockets) == 2 and aapl.last() == "connected")
-        assert server.sockets[1].subscribed() == ["AAPL"] and _parked(msft)
+        assert server.sockets[1].subscribed() == ["AAPL:NASDAQ"] and _parked(msft)
         await runtime.close()
 
     asyncio.run(_run())
@@ -606,7 +606,7 @@ def test_a_symbol_opened_during_a_proxy_cutover_joins_the_new_socket(monkeypatch
         closing.set()
         await opening
         await _until(lambda: len(server.sockets) == 2 and listener.last() == "connected")
-        assert server.sockets[1].subscribed() == ["AAPL", "MSFT"]
+        assert server.sockets[1].subscribed() == ["AAPL:NASDAQ", "MSFT:NASDAQ"]
         assert runtime.snapshot()["subscribed_symbols"] == 2
         await pool.release(runtime)
         await pool.release(runtime)
@@ -764,7 +764,7 @@ def test_closing_a_chart_after_its_route_was_disabled_never_fails(monkeypatch) -
         # Route A's lease cannot take them; closing AAPL must not try to.
         await runtime.unsubscribe(token)
         assert runtime.snapshot()["subscribed_symbols"] == 2
-        assert server.sockets[0].sent[-1] == {"action": "unsubscribe", "params": {"symbols": "AAPL"}}
+        assert server.sockets[0].sent[-1] == {"action": "unsubscribe", "params": {"symbols": "AAPL:NASDAQ"}}
         await runtime.close()
 
     asyncio.run(_run())
@@ -995,7 +995,7 @@ def test_a_route_cooling_down_is_no_room_for_a_batch(monkeypatch) -> None:
         # One symbol streams on route B; the other waits on REST.
         await _until(lambda: len(server.sockets) == 2 and aapl.last() == "connected")
         assert server.calls[-1][1]["proxy"] == OTHER_URL
-        assert server.sockets[1].subscribed() == ["AAPL"] and _parked(msft)
+        assert server.sockets[1].subscribed() == ["AAPL:NASDAQ"] and _parked(msft)
         pool.release_ws(binance)
         await runtime.close()
 
@@ -1024,7 +1024,7 @@ def test_symbols_that_do_not_fit_beside_others_on_the_backup_wait_on_rest(monkey
         await runtime.reconfigure(config)
         await _until(lambda: len(server.sockets) == 2 and aapl.last() == "connected")
         assert server.calls[-1][1]["proxy"] == OTHER_URL
-        assert server.sockets[1].subscribed() == ["AAPL"] and _parked(msft)
+        assert server.sockets[1].subscribed() == ["AAPL:NASDAQ"] and _parked(msft)
         pool.release_ws(binance)
         await runtime.close()
 
@@ -1131,7 +1131,7 @@ def test_runtime_keeps_its_symbols_within_the_smallest_route(monkeypatch) -> Non
         await _until(lambda: listener.last() == "connected")
         msft = _Listener()
         await _subscribe(runtime, "MSFT:NASDAQ", msft)
-        assert _parked(msft) and server.sockets[0].subscribed() == ["AAPL"]
+        assert _parked(msft) and server.sockets[0].subscribed() == ["AAPL:NASDAQ"]
         await runtime.close()
 
     asyncio.run(_run())
@@ -1210,7 +1210,9 @@ def test_a_working_stream_resets_the_routes_failures_and_counts_its_traffic(monk
             server.sockets[-1].push({"event": "price", "symbol": "AAPL", "timestamp": 1_777_000_000, "price": "1"})
             await _until(lambda: len(listener.prices) == drops and health.failures == 0)
             server.sockets[-1].drop()
-            await _until(lambda: health.failures == 1)
+            # The failure is observed before asynchronous socket close and
+            # the disconnect counter is updated only after close completes.
+            await _until(lambda: health.failures == 1 and pool.ws_traffic(ROUTE_URL)["disconnects_total"] == drops)
         # No failure streak, so no cooldown.
         assert health.retry_at == 0
         traffic = pool.ws_traffic(ROUTE_URL)
@@ -1259,7 +1261,7 @@ def test_a_raised_route_capacity_takes_effect_on_the_open_socket(monkeypatch) ->
         # Settings raise the route to two places.
         config.update(proxy_routes=[_route("route-a", max_ws=2)])
         await _subscribe(runtime, "MSFT:NASDAQ", _Listener())
-        assert server.sockets[0].subscribed() == ["AAPL", "MSFT"] and len(server.sockets) == 1
+        assert server.sockets[0].subscribed() == ["AAPL:NASDAQ", "MSFT:NASDAQ"] and len(server.sockets) == 1
         await runtime.close()
 
     asyncio.run(_run())
@@ -1677,3 +1679,35 @@ def test_quote_snapshot_tries_the_endpoints_before_a_malformed_one(monkeypatch) 
 
     asyncio.run(fetch_twelve_data_quote(config, symbol="AAPL:NASDAQ", market_type="stock"))
     assert calls == [(urls, ENV_PROXY)]
+
+
+@pytest.mark.anyio
+async def test_qualified_prices_do_not_cross_listings(monkeypatch):
+    server = _Server(monkeypatch)
+    runtime = TwelveDataRuntime(_config(proxy_mode="none"))
+    us, ca = _Listener(), _Listener()
+    try:
+        us_token = await _subscribe(runtime, "SHOP:NASDAQ", us)
+        await _subscribe(runtime, "SHOP:TSX", ca)
+        await runtime.start()
+        await _until(lambda: server.sockets and server.sockets[0].subscribed())
+        runtime._dispatch_price({"symbol": "SHOP", "exchange": "NASDAQ", "price": 10})
+        runtime._dispatch_price({"symbol": "SHOP", "exchange": "TSX", "price": 20})
+        runtime._dispatch_price({"symbol": "SHOP", "price": 30})
+        runtime._dispatch_price({"symbol": "SHOP:TSX", "price": 40})
+        assert [event.payload["price"] for event in us.prices] == [10]
+        assert [event.payload["price"] for event in ca.prices] == [20, 40]
+        assert set(server.sockets[0].subscribed()) == {"SHOP:NASDAQ", "SHOP:TSX"}
+        runtime._handle_subscribe_status({"status": "ok", "fails": [{"symbol": "SHOP", "exchange": "TSX"}]})
+        assert ca.last() == "unhealthy" and us.last() == "connected"
+        await runtime.unsubscribe(us_token)
+        ca.states.clear()
+        runtime._handle_subscribe_status({"status": "error", "fails": [{"symbol": "SHOP:NASDAQ"}]})
+        assert ca.states == []
+        runtime._dispatch_price({"symbol": "SHOP", "exchange": "NASDAQ", "price": 50})
+        runtime._dispatch_price({"symbol": "SHOP", "price": 60})
+        runtime._dispatch_price({"symbol": "SHOP", "exchange": "TSX", "price": 70})
+        assert [event.payload["price"] for event in ca.prices] == [20, 40, 70]
+        assert runtime.snapshot()["subscribed_symbols"] == 1
+    finally:
+        await runtime.close()
