@@ -80,12 +80,13 @@ def main(argv=None) -> int:
                 result = store.snapshot()
             elif args.command == "activate":
                 manifest = Manifest.from_wire(store.review(args.digest)["manifest"])
-                if manifest.contributions:
-                    # Only the app can check providers against the ones it runs
-                    # (exchange ids, calendars) before it commits; a CLI commit
-                    # could replace a working provider with one it refuses.
+                if manifest.host_api_version >= 2:
+                    # Only the app checks a version 2 package (its capabilities,
+                    # and its providers against the ones it runs) before it
+                    # commits; a CLI commit could replace a working version
+                    # with one the app refuses to run.
                     raise LifecycleError(
-                        "packages with provider contributions are activated from the app"
+                        "hostApiVersion 2 packages are activated from the app"
                     )
                 result = store.activate(
                     args.digest,

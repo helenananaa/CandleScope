@@ -214,17 +214,17 @@ class PlatformV2Transport:
         self._pending[request_id] = pending
         self._request_count += 1
         try:
-            await asyncio.wait_for(
-                self._write_frame(
+            # An inline timeout: wait_for on CPython 3.11 can swallow a
+            # cancellation that arrives as the write finishes.
+            async with asyncio.timeout(timeout):
+                await self._write_frame(
                     RpcRequest(
                         id=request_id,
                         method=method,
                         params=params,
                         generation=generation,
                     )
-                ),
-                timeout,
-            )
+                )
         except asyncio.CancelledError:
             self._cancel_pending_request(
                 request_id,

@@ -673,6 +673,14 @@ def test_cli_build_stage_review_and_desired_activation_are_explicit_and_inert(tm
     assert inspected["capabilities"]["permissions"] == [NETWORK]
     staged = run("stage", "--root", root, newer)["result"]
     assert staged["packageSha256"] == inspected["packageSha256"]
+    # Only the app checks a version 2 package before it commits.
+    refused = run(
+        "activate", "--root", root, staged["packageSha256"],
+        "--expected-revision", "3", "--approve", "restricted:" + staged["packageSha256"],
+        expected=2,
+    )
+    assert "activated from the app" in json.dumps(refused)
+    assert run("list", "--root", root)["result"]["plugins"] == {}
 
 
 @pytest.mark.parametrize("target_name", ["", "packages"])
