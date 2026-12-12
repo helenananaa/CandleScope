@@ -895,7 +895,11 @@ class TransportLayer:
             params=params,
         )
         quota_rule = plugin.rate_limit_policy(self._cfg).rule_for(quota_request)
-        if getattr(self._cfg, "proxy_mode", "system") == "pool":
+        # Plugin providers reach their vendors through the plugin gateway,
+        # never a proxy route: none is chosen (the pool skips a None route).
+        if getattr(self._cfg, "proxy_mode", "system") == "pool" and not getattr(
+            plugin, "bypasses_proxy_pool", False
+        ):
             from app.core.proxy_pool import get_proxy_pool
             from app.exchanges.rate_limits import scope_rate_limit_rule
             req.proxy_route = await get_proxy_pool().select_rest(

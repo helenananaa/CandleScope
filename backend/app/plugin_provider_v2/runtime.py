@@ -359,10 +359,13 @@ class ProviderExchangePlugin:
     def symbol_normalizer(self) -> DefaultSymbolNormalizer:
         return self._symbol_normalizer
 
+    # Its calls go through the plugin gateway's pinned connections, never a
+    # proxy route: in proxy-pool mode the data engine chooses, charges and
+    # scores no route for them.
+    bypasses_proxy_pool = True
+
     def provider_rate_limit_endpoint(self, req: Any) -> str:
-        """The quota endpoint the data engine charges a provider call to when
-        it admits REST work per proxy route (proxy-pool mode). The call itself
-        goes through the plugin gateway's pinned connections, never a route."""
+        """The quota endpoint the data engine charges a provider call to."""
         return f"plugin-provider:{req.descriptor.stream_type.value}"
 
     def rate_limit_policy(self, config: Any | None = None) -> RateLimitPolicy:

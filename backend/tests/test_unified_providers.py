@@ -25,7 +25,11 @@ from candlescope_plugin_sdk.platform_v2 import HostCallRequest, HostHttpRequest
 from app.data_engine.ingestion.models import StreamDescriptor, StreamType, TransportRequest
 from app.exchanges import get_exchange_registry
 from app.plugin_gateway_v2.network import PinnedHttpResponse
-from app.plugin_host.errors import PlatformHostRemoteError, PlatformHostRequestError
+from app.plugin_host.errors import (
+    PlatformHostRemoteError,
+    PlatformHostRequestError,
+    PlatformHostTransportError,
+)
 from app.plugin_lifecycle import LifecycleError, PackageStore, build_package, grants
 from app.plugin_lifecycle import capabilities as capabilities_module
 from app.plugin_lifecycle import providers as providers_module
@@ -819,7 +823,10 @@ async def test_an_interrupted_abandonment_still_finishes_at_shutdown(tmp_path, m
 
 
 @pytest.mark.anyio
-async def test_proxy_pool_mode_reads_provider_history(tmp_path):
+async def test_proxy_pool_mode_reads_provider_history_without_a_route(tmp_path):
+    from app.data_engine.backfill.config import BackfillConfig
+    from app.data_engine.backfill.fetcher import HistoricalFetcher
+    from app.data_engine.backfill.models import BackfillTask
     from app.data_engine.ingestion.config import IngestionConfig
     from app.data_engine.ingestion.transport import TransportLayer
 
@@ -829,18 +836,30 @@ async def test_proxy_pool_mode_reads_provider_history(tmp_path):
         await runtime.reconcile()
         assert not runtime.errors, runtime.errors
         assert registry.has("mock-fx")
-        # The pool picks a route and admits the read under the provider's own
-        # policy; the read itself goes through the plugin, not the route.
-        transport = TransportLayer(IngestionConfig(proxy_mode="pool", proxy_routes=[{
+        # The user's routes name other exchanges: plugin providers need none,
+        # since their calls go through the plugin gateway, not a route.
+        config = IngestionConfig(proxy_mode="pool", proxy_routes=[{
             "id": "p3b2-route", "name": "p3b2-route", "url": "http://127.0.0.1:9",
-            "enabled": True, "exchanges": ["mock-fx"], "egress_group": "p3b2-exit",
+            "enabled": True, "exchanges": ["binance"], "egress_group": "p3b2-exit",
             "max_concurrency": 2,
-        }]))
+        }])
+        transport = TransportLayer(config)
         try:
-            messages = await transport.http_fetch(history_request("mock-fx", EURUSD_SERIES))
+            # A chart read, the admission the scheduler inspects, a backfill's.
+            request = history_request("mock-fx", EURUSD_SERIES)
+            messages = await transport.http_fetch(request)
+            assert len(messages) == 3 and request.proxy_route is None
+            admission = await transport.http_admission(history_request("mock-fx", EURUSD_SERIES))
+            assert admission.allowed
+            fetcher = HistoricalFetcher(BackfillConfig(), transport, config)
+            backfill = history_request("mock-fx", EURUSD_SERIES)
+            await fetcher._rate_limit_admission(BackfillTask(
+                symbol="EURUSD", interval="1m", start_ms=MONDAY_MS,
+                end_ms=MONDAY_MS + 2 * MINUTE_MS, exchange="mock-fx", market_type="forex",
+            ), backfill)
+            assert backfill.proxy_route is None
         finally:
             await transport.stop()
-        assert len(messages) == 3
 
 
 def test_the_sdk_keeps_every_call_the_host_admits():
@@ -875,3 +894,27 @@ async def test_review_refuses_an_upgrade_that_takes_another_providers_exchange(t
             taken = runtime.store.stage(output)
             with pytest.raises(LifecycleError, match="already registered: " + exchange):
                 runtime.validate(taken.manifest)
+
+
+@pytest.mark.anyio
+async def test_a_request_the_sidecar_stops_reading_still_times_out(tmp_path):
+    async with owner(tmp_path) as runtime:
+        staged = approve(runtime.store, provider_package(tmp_path, "mock-fx-provider"))
+        await runtime.reconcile()
+        run = runtime.running[(staged.manifest.id, "provider")]
+        transport = run.executor.transport
+
+        async def full(payload):
+            # A busy synchronous sidecar stopped reading and its input pipe filled.
+            await asyncio.Event().wait()
+
+        transport._process.connection.write = full
+        # A cancel then ends at its deadline and stops the sidecar, instead of
+        # holding its slot (and the process) for as long as the write blocks.
+        with pytest.raises(PlatformHostTransportError) as stalled:
+            await asyncio.wait_for(transport.request(
+                "cancel", {"requestId": "host:1"},
+                generation=run.identity.generation, timeout=0.2,
+            ), 5)
+        assert stalled.value.code == "PLUGIN_PLATFORM_TIMEOUT"
+        assert transport.fatal_error is not None and not transport._pending
