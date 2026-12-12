@@ -1,9 +1,8 @@
 """Snapshot identity and fidelity checks for all backtest launch paths."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Mapping
 from .errors import BacktestError
-from .request_contracts import RunCreateRequest
 
 
 def bind_external_snapshot_symbol(values: dict[str, Any], preview: dict[str, Any]) -> dict[str, Any]:
@@ -31,20 +30,21 @@ def require_contract_snapshot(
         )
 
 
-def require_declared_snapshot(preview: dict[str, Any], payload: RunCreateRequest) -> None:
+def require_declared_snapshot(preview: dict[str, Any], payload: Mapping[str, Any]) -> None:
     if (
-        preview["snapshot_hash"] != payload.snapshot_hash
-        or preview.get("data_epoch") != payload.data_epoch
+        preview["snapshot_hash"] != payload["snapshot_hash"]
+        or preview.get("data_epoch") != payload["data_epoch"]
     ):
         raise BacktestError(
             "DATA_SNAPSHOT_MISMATCH",
             "declared snapshot identity does not match the selected window",
         )
-    if payload.fidelity_mode == "BAR_APPROX":
+    fidelity = payload["fidelity_mode"]
+    if fidelity == "BAR_APPROX":
         return
     capabilities = preview.get("fidelity_capabilities") or []
     from .chart_book import BOOK_MODES
-    if payload.fidelity_mode not in capabilities and (payload.fidelity_mode in BOOK_MODES or "AGG_TRADE_TAPE" not in capabilities):
+    if fidelity not in capabilities and (fidelity in BOOK_MODES or "AGG_TRADE_TAPE" not in capabilities):
         raise BacktestError(
             "FIDELITY_UNSUPPORTED",
             "this data only supports bar estimate",
