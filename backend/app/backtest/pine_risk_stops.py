@@ -118,8 +118,9 @@ class PineRiskStops:
                    and self.kernel._last_event.payload.get("execution_phase") != CLOSING_TICK)
         prior = account.mark if at_fill else None
         if at_fill:
-            account.mark = bar_fill_market_price(Decimal(str(fill["price"])), str(fill["side"]),
-                                                 str(fill["reason"]), self.kernel.slippage_bps)
+            account.mark = bar_fill_market_price(Decimal(str(fill["price"])), str(fill["side"]), str(fill["reason"]),
+                                                 self.kernel.slippage_bps,
+                                                 Decimal(str(self.kernel._last_event.payload["open"])))
         try:
             self._observe(observation_time, None if kind in {"risk_close", "liquidation"} else order_id)
         finally:

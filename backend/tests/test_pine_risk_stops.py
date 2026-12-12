@@ -91,6 +91,31 @@ def test_bar_spot_open_fill_sees_its_slippage_at_once():
     assert Decimal(stop.state.trips[0]["equity"]) == 999
 
 
+def test_bar_spot_gapped_limit_exit_values_the_rest_at_the_open():
+    kernel = SimulationKernel(initial_balance=Decimal(1000), slippage_bps=Decimal(0), account_model="SPOT_CASH_V1")
+    orders = ExternalOrders(kernel, fidelity="BAR_APPROX")
+    orders.configure(8)
+    stop = PineRiskStops(orders, {**CONTEXT, "market_type": "spot"})
+    stop.configure(configuration(rule("max_drawdown", 7, "cash")))
+    batches = {1: [intent("A", qty=1), intent("B", qty=1)], 2: [{"action": "exit", "id": "X", "from_entry": "A", "limit": 90}]}
+    kernel.run([event(i, 95) for i in (1, 2, 3, 4)], lambda _, e: orders.translate(batches.get(e.sequence, []), e.sequence))
+    # The sell limit is booked at 90, but the bar opened at 95: B is still worth 95.
+    assert [(fill.sequence, fill.price, fill.reason) for fill in kernel.fills][-1] == (3, 90, "LIMIT_THROUGH")
+    assert stop.state.trips == [] and kernel.account.position_qty == 1
+
+
+def test_bar_funding_debit_trips_before_an_entry_due_at_the_open():
+    kernel, orders, stop = make(rule("max_drawdown", "1.5", "cash"))
+    kernel.funding_rate = Decimal(".01")
+    kernel.funding_interval_ms = 120000
+    batches = {1: [intent("L", qty=2)], 2: [intent("M", qty=2)]}
+    kernel.run([event(i, 100) for i in range(1, 6)], lambda _, e: orders.translate(batches.get(e.sequence, []), e.sequence))
+    # Bar 3 charges 2 of funding on flat prices; the stop trips before M, due at that open, can fill.
+    assert kernel.account.funding_paid == -2
+    assert [fill.sequence for fill in kernel.fills] == [2, 4]
+    assert kernel.orders[1].status == "CANCELLED" and kernel.account.position_qty == 0
+
+
 def test_bar_spot_closing_fill_keeps_the_close_as_its_mark():
     from app.simulation.closing_tick import match_closing_tick
     kernel = SimulationKernel(initial_balance=Decimal(1000), slippage_bps=Decimal(100), account_model="SPOT_CASH_V1",

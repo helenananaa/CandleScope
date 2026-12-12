@@ -691,6 +691,7 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
             account_v2 = isinstance(self.account, LinearPerpetualAccountV2)
             observer = self.market_observer
             bar_open = self.bar_open_observer
+            prior_mark = None if account_v2 else self.account.mark
             if account_v2:
                 self.account.validate_ready()
             else:
@@ -701,7 +702,17 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                 bar_open(market_event)
                 if not account_v2:
                     self.account.mark = close
+            funding_due = self._next_funding_time_ms
             self._apply_funding(market_event)
+            if (observer is not None and funding_due is not None and self._next_funding_time_ms != funding_due
+                    and (account_v2 or prior_mark is not None)):
+                # Risk sees a fixed funding payment before this bar's orders match, valued at the
+                # last price known before the bar.
+                if not account_v2:
+                    self.account.mark = prior_mark
+                observer(market_event)
+                if not account_v2:
+                    self.account.mark = close
             self._match(market_event)
             if not account_v2:
                 self.account.mark = close
@@ -1681,8 +1692,12 @@ def _limit_gapped(order: SimulatedOrder, open_price: Decimal) -> bool:
 SLIPPED_BAR_FILLS = frozenset({"NEXT_BAR_OPEN", "STOP_TRIGGER", "WORST_CASE_STOP"})
 
 
-def bar_fill_market_price(price: Decimal, side: str, reason: str, slippage_bps: Decimal) -> Decimal:
+def bar_fill_market_price(price: Decimal, side: str, reason: str, slippage_bps: Decimal,
+                          open_price: Decimal) -> Decimal:
     """The market price a BAR fill was taken at, before `_match` added its slippage."""
+    if reason == "LIMIT_THROUGH":
+        # The bar opened through the limit: the order is booked at its limit, the market was at the open.
+        return open_price
     if reason not in SLIPPED_BAR_FILLS:
         return price
     scale = Decimal("10000") + slippage_bps if side == "BUY" else Decimal("10000") - slippage_bps
