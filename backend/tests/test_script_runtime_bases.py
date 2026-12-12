@@ -394,3 +394,43 @@ async def test_a_cancelled_waiter_leaves_the_bases_the_sidecar_holds(host):
     result = await host.execute_batch(PINE_ID, live(again))
     assert closes(result) == expected(again)
     assert host.sent[-1]["bars"] == 1 and host.sent[-1]["barsBase"]
+
+
+@pytest.mark.anyio
+async def test_a_complete_output_request_keeps_the_bars_base(host):
+    host, runtime = host
+    sidecar = runtime.activate()
+    seed = bars(40)
+    await host.execute_batch(PINE_ID, live(seed))
+    forming = (*seed, bars(41, forming=99.0)[-1])
+    result = await host.execute_batch(PINE_ID, live(forming), complete_output=True)
+    assert closes(result) == expected(forming)
+    # Only the output base is dropped: the bars stay shortened, the session is the same.
+    assert host.sent[-1]["bars"] == 1 and host.sent[-1]["barsBase"] and host.sent[-1]["outputBase"] is None
+    again = (*seed, replace(forming[-1], close=98.0))
+    result = await host.execute_batch(PINE_ID, live(again))
+    assert closes(result) == expected(again)
+    assert host.sent[-1]["outputBase"]
+    assert len(sidecar.engine.windows) == 3
+
+
+@pytest.mark.anyio
+async def test_a_result_of_an_activation_retired_during_its_decoding_is_not_kept(host):
+    host, runtime = host
+    runtime.activate()
+    seed = bars(40)
+    await host.execute_batch(PINE_ID, live(seed))
+
+    class Retiring(Counting):
+        async def _send(self, run, operation, payload):
+            result = await super()._send(run, operation, payload)
+            # Pine is disabled or rolled back after the reply was read.
+            runtime.activate()
+            return result
+
+    retiring = Retiring(runtime)
+    retiring.outputs, retiring.windows = host.outputs, host.windows
+    with pytest.raises(LifecycleError, match="changed during execution"):
+        await retiring.execute_batch(PINE_ID, live((*seed, bars(41, forming=99.0)[-1])))
+    assert await host.read_output(PINE_ID, "chart-a") is None
+    assert not host.windows[PINE_ID]

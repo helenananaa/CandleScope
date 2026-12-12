@@ -145,6 +145,40 @@ def test_second_forming_update_of_a_long_snapshot_subscription_sends_only_its_ba
     assert held == expected
 
 
+def test_a_resubscribed_snapshot_client_first_gets_a_whole_output(wire):
+    # Unsubscribing keeps the Pine session for a reconnect with the same client.
+    # That client may have missed the session's last output, so its first update
+    # is a whole output; the session and the shortened bars stay.
+    wire.source.rows = history(HISTORY)
+    message = transport.open_request(script=SCRIPT, historyLimit=HISTORY)
+    for key in ('schemaVersion', 'start', 'end'):
+        del message[key]
+
+    def subscription(*closes):
+        updates = []
+        with wire.client.websocket_connect('/ws') as ws:
+            ws.send_json({**message, 'action': 'subscribe'})
+            assert transport.receive(ws, 'indicator.subscribed')['ok']
+            for close in closes:
+                tick(wire, history(HISTORY, forming=close))
+                frame = transport.receive(ws, 'indicator.replace_range', 'indicator.snapshot')
+                updates.append((frame, wire.host.calculations[-1]))
+            ws.send_json({'action': 'unsubscribe', 'clientId': 'chart-a'})
+            transport.receive(ws, 'indicator.unsubscribed')
+        return updates
+
+    first = subscription(101.5, 97.25)
+    (whole, exchange), (after, _) = subscription(99.0, 98.0)
+    assert first[1][0]['type'] == 'indicator.replace_range'
+    assert whole['type'] == 'indicator.snapshot'
+    assert whole['meta']['sessionReset'] is False
+    points = frame_points(whole, 'close')
+    assert len(points) == HISTORY and points[-1] == (START + HISTORY * 60, 99.0)
+    assert exchange['bars'] == 1 and exchange['barsBase'] and exchange['outputBase'] is None
+    assert exchange['outputPatch'] is False
+    assert after['type'] == 'indicator.replace_range'
+
+
 def released_archive(tmp_path):
     """The qualified archive with the entry CandleScope 1.0.0 to 1.1.0 shipped."""
     descriptor = qualified_descriptor()

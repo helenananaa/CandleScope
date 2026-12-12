@@ -689,6 +689,7 @@ def _script_runtime_request(
     bars: list[Any],
     *,
     transport: str,
+    complete_output: bool = False,
 ) -> IndicatorRuntimeRequest:
     pine_options = {}
     if str(meta.get("language") or "pine") == "pine" and transport.startswith("websocket."):
@@ -718,6 +719,7 @@ def _script_runtime_request(
         },
         transport=transport,
         series_identity=identity_kwargs(meta).get("series_identity"),
+        complete_output=complete_output,
     )
 
 
@@ -938,20 +940,30 @@ async def _compute_script_snapshot_message_async(
         closed_bar=closed_bar,
     )
 
-    return await service.execute(
-        _script_runtime_request(
-            meta,
-            bars,
-            transport="websocket.snapshot",
-        ),
-        adapt_sidecar=lambda result: _plugin_snapshot_or_patch_from_result(
+    def adapt(result):
+        payload = _plugin_snapshot_or_patch_from_result(
             client_id,
             meta,
             bars,
             result,
             bar_time=bar_time,
             reason="bar_update",
+        )
+        if result.ok:
+            meta["_runtimeOutputSent"] = True
+        return payload
+
+    return await service.execute(
+        _script_runtime_request(
+            meta,
+            bars,
+            transport="websocket.snapshot",
+            # A reconnect reuses the Pine session, whose last output this
+            # subscription's client may never have received: its first update
+            # is a whole output.
+            complete_output=not meta.get("_runtimeOutputSent"),
         ),
+        adapt_sidecar=adapt,
         adapt_failure=lambda failure: _plugin_snapshot_or_patch_from_failure(
             client_id,
             meta,

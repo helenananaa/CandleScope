@@ -432,7 +432,8 @@ class ScriptRuntimeHost:
             )
         )
 
-    async def execute_batch(self, runtime_id, request):
+    async def execute_batch(self, runtime_id, request, *, complete_output=False):
+        """Run one batch; ``complete_output`` asks for a whole output, not a patch."""
         run = pin_script(self.runtime, runtime_id)
         stream, bars_stream = request.output_stream, request.bars_stream
         # Bases are the host's own. The bars are encoded under the lock, once
@@ -448,7 +449,8 @@ class ScriptRuntimeHost:
             windows = self.windows[runtime_id]
             window = windows.pop(bars_stream, None) if bars_stream else None
             if held is not None and (
-                held[1] is None
+                complete_output
+                or held[1] is None
                 or (held[0].reference.owner_epoch, held[0].reference.generation)
                 != (run.instance, run.identity.generation)
             ):
@@ -499,6 +501,8 @@ class ScriptRuntimeHost:
                         "script output patch does not apply to the output the host holds"
                     )
                 result = await run_indicator(result.patched, held[0].output)
+            if pin_script(self.runtime, runtime_id) is not run:
+                raise LifecycleError("Script activation changed during execution")
             if stream and result.ok:
                 ref = RuntimeOutputReference(
                     run.instance, run.identity.generation, stream, uuid.uuid4().hex

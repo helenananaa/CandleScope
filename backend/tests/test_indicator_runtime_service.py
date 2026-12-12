@@ -85,6 +85,8 @@ class _Host:
         self,
         runtime_id: str,
         request: ExecuteBatchRequest,
+        *,
+        complete_output: bool = False,
     ) -> ExecuteBatchResult:
         self.requests.append((runtime_id, request))
         if self.error is not None:
