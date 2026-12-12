@@ -24,16 +24,22 @@ export interface UnifiedReview {
  * different. Ordinary combining marks stay, so Thai or Hindi remain readable. */
 const SPELLED_OUT = /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Zl}\p{Zp}\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/gu;
 
-function visibleJson(value: unknown): string {
-  return JSON.stringify(value).replace(SPELLED_OUT,
+/** Every character outside printable ASCII, for the exact view: look-alike
+ * letters and differently composed accents ("Caf\u00E9" and "Cafe\u0301") differ
+ * there as they do in the approval digest. */
+const NOT_ASCII = /[^\x20-\x7E]/gu;
+
+function visibleJson(value: unknown, exact = false): string {
+  return JSON.stringify(value).replace(exact ? NOT_ASCII : SPELLED_OUT,
     (character) => `\\u{${character.codePointAt(0)!.toString(16).toUpperCase()}}`);
 }
 
 /** A permission as the review lists it: its id and its whole scope as JSON.
  * The scope is plugin input of any shape, and the approval digest tells every
- * two scopes apart, so the review must too. */
-export function describePermission(permission: UnifiedPermission): string {
-  return typeof permission === "string" ? permission : `${permission.id} · ${visibleJson(permission.scope)}`;
+ * two scopes apart, so the review must too: `exact` spells out every character
+ * outside ASCII, for the line shown under a readable one that differs. */
+export function describePermission(permission: UnifiedPermission, exact = false): string {
+  return typeof permission === "string" ? permission : `${permission.id} · ${visibleJson(permission.scope, exact)}`;
 }
 
 /** A contribution as the review lists it: what it adds, the entry that runs
@@ -41,9 +47,10 @@ export function describePermission(permission: UnifiedPermission): string {
 export function describeContribution(
   contribution: { id: string; kind: string; entryId: string },
   manifest: { contributions?: { id: string; configuration: Record<string, unknown> }[] },
+  exact = false,
 ): string {
   const configuration = manifest.contributions?.find((item) => item.id === contribution.id)?.configuration;
-  return `${contribution.kind} · ${contribution.id} → ${contribution.entryId} · ${visibleJson(configuration ?? {})}`;
+  return `${contribution.kind} · ${contribution.id} → ${contribution.entryId} · ${visibleJson(configuration ?? {}, exact)}`;
 }
 
 /** The exact approval the store accepts for this review. */

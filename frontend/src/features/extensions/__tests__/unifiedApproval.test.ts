@@ -45,6 +45,22 @@ test("right-to-left text is spelled out, so mixed-direction values cannot look a
   for (const text of shown) assert.match(text, /^[\x20-\x7E·]*$/);
 });
 
+test("the exact view tells apart values that only look alike", () => {
+  // Composed and decomposed accents, or a Cyrillic letter for a Latin one, read
+  // the same but get different approval digests.
+  const scopes = [{ alias: "Caf\u00E9" }, { alias: "Cafe\u0301" }, { alias: "p\u0430y" }, { alias: "pay" }];
+  const readable = scopes.map((scope) => describePermission({ id: "secrets.use/1", scope }));
+  const exact = scopes.map((scope) => describePermission({ id: "secrets.use/1", scope }, true));
+  assert.equal(new Set(exact).size, exact.length);
+  assert.deepEqual(exact.slice(0, 2), ['secrets.use/1 · {"alias":"Caf\\u{E9}"}', 'secrets.use/1 · {"alias":"Cafe\\u{301}"}']);
+  // ASCII values need no second line: both views are the same.
+  assert.equal(exact[3], readable[3]);
+  for (const text of exact) assert.match(text, /^[\x20-\x7E·]*$/);
+  const manifest = { contributions: [{ id: "symbols", kind: "symbol-provider/2", entryId: "worker", configuration: { exchange: "\u5916\u6C47" } }] };
+  assert.equal(describeContribution(manifest.contributions[0]!, manifest, true),
+    'symbol-provider/2 · symbols → worker · {"exchange":"\\u{5916}\\u{6C47}"}');
+});
+
 test("the review shows which entry runs a contribution and how it is configured", () => {
   const manifest = { contributions: [{ id: "symbols", kind: "symbol-provider/2", entryId: "worker", configuration: { exchange: "keyed-fx" } }] };
   assert.equal(describeContribution({ id: "symbols", kind: "symbol-provider/2", entryId: "worker" }, manifest),

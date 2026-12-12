@@ -9,6 +9,16 @@ import { pluginManagementAvailable, stageUnifiedPackage, unifiedAssetBase, unifi
 import { getUnifiedState, subscribeUnified, refreshUnified, reportUnifiedView } from "./unifiedRuntime.js";
 
 interface Review extends UnifiedReview { manifest: UnifiedManifest; registryRevision: number; publisherVerified: false }
+
+/** A reviewed value as people read it and, when that differs, every character
+ * outside ASCII spelled out, so values that only look alike can be told apart. */
+function ReviewedValue({ readable, exact }: { readable: string; exact: string }) {
+  return <>
+    <code className="extension-detail" dir="ltr">{readable}</code>
+    {exact !== readable && <><br /><code className="extension-detail" dir="ltr">{exact}</code></>}
+  </>;
+}
+
 const appearanceKinds = ["theme", "layout"] as const;
 type AppearanceKind = typeof appearanceKinds[number];
 interface LegacyExtension { id: string; name: string; version: string | null; digest: string; error: string | null; appearanceOnly: boolean }
@@ -125,10 +135,11 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
         <ul>{review.manifest.entries.map((entry) => <li key={entry.id}>{entry.id} · {entry.kind}</li>)}</ul></details>
       {!!review.capabilities?.permissions.length && <div><strong>{t("unified.requests")}</strong>
         <ul>{review.capabilities.permissions.map((item) => <li key={typeof item === "string" ? item : item.id}>
-          <code className="extension-detail" dir="ltr">{describePermission(item)}</code></li>)}</ul></div>}
+          <ReviewedValue readable={describePermission(item)} exact={describePermission(item, true)} /></li>)}</ul></div>}
       {!!review.capabilities?.contributions.length && <div><strong>{t("unified.provides")}</strong>
         <ul>{review.capabilities.contributions.map((item) => <li key={item.id}>
-          <code className="extension-detail" dir="ltr">{describeContribution(item, review.manifest)}</code></li>)}</ul></div>}
+          <ReviewedValue readable={describeContribution(item, review.manifest)}
+            exact={describeContribution(item, review.manifest, true)} /></li>)}</ul></div>}
       {review.activationBlocked ? <InlineAlert tone="danger">{review.activationBlocked}</InlineAlert> : <>
         <Checkbox checked={accepted} onChange={(event) => setAccepted(event.target.checked)} label={t("extensions.accept")} />
         <Button size="sm" variant="primary" disabled={!accepted || busy} onClick={() => void run(async () => {
