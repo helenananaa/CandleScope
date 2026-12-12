@@ -72,6 +72,17 @@ def _canonical_interval(value: object) -> str | None:
     return str(value) if spec is None else spec.canonical
 
 
+def _require_whole_bars(preview: Mapping[str, Any], values: Mapping[str, Any]) -> None:
+    if (preview["coverage_start_ms"] != int(values["start_time_ms"])
+            or preview["coverage_end_ms"] != int(values["end_time_ms"])):
+        raise BacktestError(
+            "DATA_QUALITY_FAILED",
+            "this run's window does not line up with whole bars of the data (it starts or ends inside "
+            "a bar, or the bars start later or end earlier), so a rerun between bars and trades would "
+            "read other prices",
+        )
+
+
 def _required_contract_roles(account_model: str, funding_mode: str) -> tuple[str, ...]:
     if account_model != "LINEAR_PERP_ONE_WAY_V2":
         return AUX_ROLES
@@ -353,17 +364,40 @@ class BacktestRuntime:
 
     def _preview_run(
         self, values: Mapping[str, Any], *, data_epoch: str | None = None, interval: str | None = None,
+        pinned: bool = False,
     ) -> dict[str, Any]:
+        epoch = str(values["data_epoch"] if data_epoch is None else data_epoch)
+        interval = values.get("interval") if interval is None else interval
+        contract_mode = values.get("contract_data_mode") or "LEGACY_FIXED_V1"
+        if pinned and values["fidelity_mode"] == "BAR_APPROX":
+            # A rerun may stay on its parent's dataset revision, which the worker reads pinned.
+            ref = self._dataset_ref(
+                dataset_id=values["dataset_id"], data_epoch=epoch, snapshot_hash="",
+                start_time_ms=values["start_time_ms"], end_time_ms=values["end_time_ms"], interval=interval,
+                exchange=values.get("exchange") or "binance", market_type=values.get("market_type") or "usdm",
+                contract_data_mode=contract_mode,
+                account_model=values.get("account_model") or "LINEAR_PERP_ONE_WAY_V1",
+                funding_mode=values.get("funding_mode") or "OFF",
+            )
+            try:
+                snapshot = self.pinned_bar_snapshots.open(
+                    ref, allow_incomplete_contract=contract_mode == HISTORICAL_CONTRACT_MODE)
+            except MarketDatasetError as exc:
+                raise BacktestError(exc.code, exc.message) from exc
+            try:
+                return _snapshot_wire(snapshot)
+            finally:
+                snapshot.close()
         return self.preview_snapshot(
             dataset_id=values["dataset_id"],
-            data_epoch=str(values["data_epoch"] if data_epoch is None else data_epoch),
+            data_epoch=epoch,
             start_time_ms=values["start_time_ms"],
             end_time_ms=values["end_time_ms"],
-            interval=values.get("interval") if interval is None else interval,
+            interval=interval,
             fidelity_mode=str(values["fidelity_mode"] or ""),
             exchange=values.get("exchange") or "binance",
             market_type=values.get("market_type") or "usdm",
-            contract_data_mode=values.get("contract_data_mode") or "LEGACY_FIXED_V1",
+            contract_data_mode=contract_mode,
             account_model=values.get("account_model") or "LINEAR_PERP_ONE_WAY_V1",
             funding_mode=values.get("funding_mode") or "OFF",
             **({"execution_data": values["execution_data"]} if values.get("execution_data") is not None else {}),
@@ -386,11 +420,13 @@ class BacktestRuntime:
             if before in DUAL_MODES:
                 cadence = parent.get("signal_interval") or parent.get("interval")
             elif before == "BAR_APPROX":
-                cadence = parent.get("interval") or manifest["interval"]
+                cadence = parent.get("interval") or manifest.get("interval")
             else:
                 cadence = None
             if cadence is not None and fidelity in DUAL_MODES:
                 values["signal_interval"] = _canonical_interval(cadence)
+                # Imported market trades are read by the input interval, not the dataset default.
+                values["interval"] = values.get("interval") or cadence
             elif cadence is not None and fidelity == "BAR_APPROX":
                 values["interval"] = cadence
             if fidelity not in DUAL_MODES:
@@ -411,22 +447,23 @@ class BacktestRuntime:
         # A book run freezes its bars at the signal interval (chart_book.freeze), so its preview does too.
         book_interval = (_canonical_interval(values.get("signal_interval") or values.get("interval"))
                          if fidelity in BOOK_MODES else None)
-        preview = self._preview_run(values, data_epoch=data_epoch, interval=book_interval)
+        preview = self._preview_run(values, data_epoch=data_epoch, interval=book_interval, pinned=True)
         require_contract_snapshot(preview, values.get("contract_data_mode") or "LEGACY_FIXED_V1")
         if parent_bundle is not None and preview["quality"]["contract_data"].get("bundle_hash") != parent_bundle:
             raise _contract_data_moved()
         if fidelity == "BAR_APPROX" and preview["market_row_count"] == 0:
             raise BacktestError("DATA_QUALITY_FAILED", "selected snapshot contains no complete bars")
+        # BAR and book runs read every bar their window touches, and only the bars there are, so a
+        # switch to or from them keeps the inputs only when those bars cover the window exactly.
         bar_readers = {"BAR_APPROX", *BOOK_MODES}
-        if fidelity in bar_readers and before not in bar_readers and (
-                preview["coverage_start_ms"] != int(values["start_time_ms"])
-                or preview["coverage_end_ms"] != int(values["end_time_ms"])):
-            # BAR and book runs read every bar their window touches, and only the bars there are.
-            raise BacktestError(
-                "DATA_QUALITY_FAILED",
-                "this run's window does not line up with whole bars of the data (it starts or ends inside "
-                "a bar, or the bars start later or end earlier), so a bar rerun would read other prices",
-            )
+        if fidelity in bar_readers and before not in bar_readers:
+            _require_whole_bars(preview, values)
+        elif before in bar_readers and fidelity not in bar_readers:
+            _require_whole_bars(self._preview_run(
+                {**parent, "fidelity_mode": "BAR_APPROX"}, pinned=True,
+                interval=_canonical_interval(parent.get("signal_interval") or parent.get("interval"))
+                if before in BOOK_MODES else None,
+            ), values)
         values = {**values, "data_epoch": preview["data_epoch"], "snapshot_hash": preview["snapshot_hash"]}
         require_declared_snapshot(preview, values)
         return bind_external_snapshot_symbol(values, preview)

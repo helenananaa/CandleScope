@@ -549,3 +549,59 @@ def test_a_book_rerun_previews_the_canonical_signal_interval(
         assert previews[0]["interval"] == "1m", "admission stores the canonical signal interval"
     finally:
         env.runtime.shutdown()
+
+
+def test_a_trade_rerun_is_refused_when_the_bar_window_starts_inside_a_bar(tmp_path: Path) -> None:
+    env = _derive_env(tmp_path)
+    try:
+        # The BAR run reads the whole 00:00 bar; trades from 00:00:30 would build it without its first half.
+        parent = _bar_parent(env, "bars-mid-bar", interval="1m", window={"start_time_ms": START + 30_000})
+        response = _derive(env, parent["run_id"], "trades-mid-bar", TO_TRADES)
+        assert response.status_code == 400, response.text
+        assert "whole bars" in response.json()["error"]["message"]
+        assert env.service.repository.get_run_by_idempotency("trades-mid-bar") is None
+    finally:
+        env.runtime.shutdown()
+
+
+def test_a_bar_rerun_changes_its_funding_role_on_its_own_dataset_revision(tmp_path: Path) -> None:
+    env = _derive_env(tmp_path, contract=True)
+    try:
+        parent = _bar_parent(env, "bars-no-funding", interval="1m", **CONTRACT)
+        _new_contract_revision(env, tmp_path)  # another revision becomes current
+        response = _derive(env, parent["run_id"], "bars-funding",
+                           {"overrides": {"funding_mode": "HISTORICAL_REQUIRED"}})
+        assert response.status_code == 200, response.text
+        child = response.json()
+        assert child["data_epoch"] == parent["data_epoch"], "the rerun keeps the parent's prices and contract data"
+        queued = env.service.repository.claim_next_queued(owner="test", now_ms=1, lease_ms=10_000)
+        env.runtime.worker._execute(env.service, queued, owner="test")
+        queued = env.service.repository.claim_next_queued(owner="test", now_ms=2, lease_ms=10_000)
+        assert queued["run_id"] == child["run_id"]
+        env.runtime.worker._execute(env.service, queued, owner="test")
+        assert env.service.get_run(child["run_id"])["state"] == "COMPLETED"
+    finally:
+        env.runtime.shutdown()
+
+
+def test_a_trade_rerun_reads_trades_at_the_bar_run_s_default_interval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _derive_env(tmp_path)
+    try:
+        previews = []
+
+        class Previewed(Exception):
+            pass
+
+        def preview(**values):
+            previews.append(values)
+            raise Previewed
+
+        monkeypatch.setattr(env.runtime, "preview_snapshot", preview)
+        parent = {**env.window, "fidelity_mode": "BAR_APPROX"}  # no interval: the dataset's 1m
+        with pytest.raises(Previewed):
+            env.runtime.bind_derived_run({**parent, "fidelity_mode": "AGG_TRADE_EXECUTION"}, parent=parent)
+        assert previews[0]["interval"] == "1m", "imported market trades are read by the input interval"
+    finally:
+        env.runtime.shutdown()
