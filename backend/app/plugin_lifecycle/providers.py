@@ -40,6 +40,28 @@ PROVIDER_REMOVAL_GRACE_SECONDS = 15.0
 # symbol page) and cancels it there, which sends cancel; the transport only
 # stops a sidecar that outlasts every one of them.
 PROVIDER_CALL_TIMEOUT_SECONDS = 120.0
+# PluginProviderRuntime admits at most this many symbol pages at once.
+SYMBOL_PAGE_CALLS = 2
+# The most calls one sidecar entry's providers may admit at once: its transport
+# is sized to them (twice as many in flight, for cancels and lifecycle).
+MAX_ENTRY_CALLS = 512
+
+
+def entry_calls(contributions, entry_id: str) -> int:
+    """How many calls the providers on ``entry_id`` admit at once: each symbol
+    provider's page gate, and each market channel's gate per market type."""
+    total = 0
+    for item in contributions:
+        if item.entrypoint_id != entry_id:
+            continue
+        if item.kind in SYMBOL_PROVIDER_KINDS:
+            total += SYMBOL_PAGE_CALLS
+        else:
+            total += sum(
+                channel["maxConcurrent"] * len(channel["marketTypes"])
+                for channel in item.configuration["channels"]
+            )
+    return max(total, 1)
 
 
 @dataclass(frozen=True)
@@ -83,6 +105,12 @@ def provider_contributions(manifest) -> tuple[ProviderContribution, ...]:
             )
         contributions = tuple(values)
         validate_provider_pairs(contributions, plugin_id=manifest.id)
+        for entry_id in {item.entrypoint_id for item in contributions}:
+            if entry_calls(contributions, entry_id) > MAX_ENTRY_CALLS:
+                raise LifecycleError(
+                    f"providers on entry {entry_id} admit more than "
+                    f"{MAX_ENTRY_CALLS} calls at once"
+                )
         requests = {
             HOST_PERMISSIONS[item]: manifest.permission_scope(item) or {}
             for item in manifest.permissions

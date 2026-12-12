@@ -130,6 +130,17 @@ class UnifiedRuntime:
             )
         return self._capabilities
 
+    def _contribution_entry(self, manifest, identity, entry_id, instance):
+        """(capabilities, call capacity) of a version 2 entry with contributions."""
+        if manifest.host_api_version < 2:
+            return None, 1
+        capabilities = self.capabilities.entry(manifest, identity, entry_id, instance)
+        if capabilities is None:
+            return None, 1
+        from .providers import entry_calls, provider_contributions
+
+        return capabilities, entry_calls(provider_contributions(manifest), entry_id)
+
     def _alive(self, run):
         """The entry still runs, whether or not its activation is still current."""
         if (
@@ -649,9 +660,7 @@ class UnifiedRuntime:
                 context,
                 run.instance,
                 self.executables,
-                self.capabilities.entry(package["manifest"], identity, entry.id, run.instance)
-                if package["manifest"].host_api_version >= 2
-                else None,
+                *self._contribution_entry(package["manifest"], identity, entry.id, run.instance),
             )
         )
         self.running[(plugin_id, entry.id)] = run

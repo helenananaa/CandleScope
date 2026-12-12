@@ -83,7 +83,8 @@
   释放再给新版本。
   取消某次调用时宿主发 `cancel`，不终止 sidecar，其他图表不受影响；同步 sidecar 算完
   当前调用才读到 `cancel`，确认最多等 120 秒。调用期限由 provider 运行时决定（品种页
-  30 秒）。停止时先发 `deactivate`、`shutdown`（各 2 秒），插件自己的收尾照常执行。
+  30 秒）。入口的传输按它的 provider 闸门同时放行的调用数定大小，审核拒绝超过 512 的
+  入口。停止时先发 `deactivate`、`shutdown`（各 2 秒），插件自己的收尾照常执行。
   调用只发给注册它的那个入口实例，升级或依赖变化重启后，迟到的 `stream.close` 不会到
   新进程。provider 调用读包库时不占事件循环（安装时包库锁可能被占住）。
   示例见 `examples/unified-plugins/{mock,keyed}-fx-provider`。

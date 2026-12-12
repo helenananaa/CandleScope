@@ -161,16 +161,16 @@ async def test_a_unified_fx_provider_serves_its_series_and_leaves_with_its_packa
             return await invoke(contribution_id, payload, **options)
 
         run.executor.invoke_contribution = recording
-        # Calls beyond the entry's share queue instead of failing the transport.
-        from app.plugin_lifecycle.executors import CONTRIBUTION_CALLS
-
+        # The transport carries every call the providers' gates admit at once.
+        expected = providers_module.entry_calls(
+            providers_module.provider_contributions(staged.manifest), "provider"
+        )
         transport = run.executor.transport
-        assert transport.max_host_calls == CONTRIBUTION_CALLS
-        assert transport.max_in_flight == 2 * CONTRIBUTION_CALLS
+        assert (transport.max_host_calls, transport.max_in_flight) == (expected, 2 * expected)
         pages = await asyncio.gather(*(
             invoke("symbols", {"operation": "symbols.list", "marketType": "forex", "limit": 10},
                    timeout=30)
-            for _ in range(3 * CONTRIBUTION_CALLS)
+            for _ in range(expected)
         ))
         assert all(page["symbols"] for page in pages)
         # D6a: symbol rows carry their venue and asset class.
@@ -657,3 +657,14 @@ def test_version_1_packages_never_import_the_provider_stack():
         [sys.executable, "-c", script], cwd=backend, check=True,
         env={**os.environ, "PYTHONPATH": os.pathsep.join([str(backend), str(SDK.parent)])},
     )
+
+
+def test_review_refuses_an_entry_whose_providers_admit_too_many_calls(tmp_path, monkeypatch):
+    store = PackageStore(tmp_path / "unified")
+    staged = store.stage(provider_package(tmp_path, "keyed-fx-provider"))
+    calls = providers_module.entry_calls(
+        providers_module.provider_contributions(staged.manifest), "provider"
+    )
+    monkeypatch.setattr(providers_module, "MAX_ENTRY_CALLS", calls - 1)
+    with pytest.raises(LifecycleError, match="admit more than"):
+        providers_module.provider_contributions(staged.manifest)

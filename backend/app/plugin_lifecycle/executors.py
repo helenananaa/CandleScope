@@ -30,9 +30,6 @@ PROTOCOL = "candlescope.unified-entry/1"
 # acknowledgement, and each lifecycle request (deactivate, shutdown) at stop.
 CONTRIBUTION_CANCEL_TIMEOUT_SECONDS = 120.0
 LIFECYCLE_TIMEOUT_SECONDS = 2.0
-# Contribution calls an entry runs at once; more wait their turn. The transport
-# keeps room beyond them for the cancels and lifecycle requests they may need.
-CONTRIBUTION_CALLS = 32
 SCOPED_CHART_CALL = ContextVar("scoped_chart_call", default=False)
 
 
@@ -219,13 +216,12 @@ class BackendEntry:
 
 
 class SidecarEntry:
-    def __init__(self, context, instance_id, executables, capabilities=None):
+    def __init__(
+        self, context, instance_id, executables, capabilities=None, contribution_calls=1
+    ):
         self.context, self.instance_id = context, instance_id
         # EntryCapabilities of a version 2 entry with contributions, else None.
         self.capabilities = capabilities
-        # Provider channels each bound their own calls; together they may ask
-        # for more than the entry takes, so the excess queues here.
-        self.admission = None
         entry, root = context.entry, context.root
         path = root / entry.path
         if entry.runtime == "native-executable":
@@ -299,8 +295,11 @@ class SidecarEntry:
                 {}
                 if capabilities is None
                 else {
-                    "max_host_calls": CONTRIBUTION_CALLS,
-                    "max_in_flight": 2 * CONTRIBUTION_CALLS,
+                    # contribution_calls: the most calls its providers' gates
+                    # admit at once, each with at most one host call; the rest
+                    # of the room is for the cancels and lifecycle requests.
+                    "max_host_calls": contribution_calls,
+                    "max_in_flight": 2 * contribution_calls,
                     # A synchronous SDK sidecar reads cancel only after the
                     # call it is computing returns.
                     "cancel_timeout_seconds": CONTRIBUTION_CANCEL_TIMEOUT_SECONDS,
@@ -358,14 +357,6 @@ class SidecarEntry:
         """
         if self.capabilities is None:
             raise LifecycleError("entry has no contributions")
-        if self.admission is None:
-            self.admission = asyncio.Semaphore(CONTRIBUTION_CALLS)
-        async with self.admission:
-            return await self._invoke_contribution(
-                contribution_id, payload, timeout=timeout, closing=closing
-            )
-
-    async def _invoke_contribution(self, contribution_id, payload, *, timeout, closing):
         with self.capabilities.invocation(contribution_id, closing=closing) as context:
             request = asyncio.ensure_future(
                 self.transport.request(
