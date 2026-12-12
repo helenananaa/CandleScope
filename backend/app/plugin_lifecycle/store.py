@@ -508,12 +508,25 @@ class PackageStore:
         return self.stage_restoring(source, marketplace_digest=marketplace_digest)[0]
 
     def stage_restoring(
-        self, source: Path | str, *, marketplace_digest: str | None = None
+        self,
+        source: Path | str,
+        *,
+        marketplace_digest: str | None = None,
+        keep_unrunnable: bool = True,
     ) -> tuple[VerifiedPackage, bool]:
-        """stage(), and whether it wrote back the copy of an installed package."""
+        """stage(), and whether it wrote back the copy of an installed package.
+
+        With ``keep_unrunnable`` false, a package this build cannot activate is
+        verified for review but not kept: no record could ever free its space.
+        """
         verified = verify_package(source)
         if marketplace_digest is not None and marketplace_digest != verified.sha256:
             raise LifecycleError("archive does not match its signed marketplace digest")
+        if (
+            not keep_unrunnable
+            and verified.manifest.host_api_version not in ACTIVATED_API_VERSIONS
+        ):
+            return verified, False
         with self._locked() as before:
             self.packages.mkdir(exist_ok=True)
             destination = self._archive(verified.sha256)
@@ -625,13 +638,21 @@ class PackageStore:
 
     def review(self, digest: str) -> dict:
         with self._locked() as state:
-            package = self._package(digest)
-            capabilities = grants.review(package.manifest)
-            return {
-                **package.review(),
-                **({"capabilities": capabilities} if capabilities is not None else {}),
-                "registryRevision": state["revision"],
-            }
+            return self._review(self._package(digest), state)
+
+    def review_package(self, package: VerifiedPackage) -> dict:
+        """The review of verified package bytes, kept in the store or not."""
+        with self._locked() as state:
+            return self._review(package, state)
+
+    @staticmethod
+    def _review(package: VerifiedPackage, state: dict) -> dict:
+        capabilities = grants.review(package.manifest)
+        return {
+            **package.review(),
+            **({"capabilities": capabilities} if capabilities is not None else {}),
+            "registryRevision": state["revision"],
+        }
 
     def snapshot(self) -> dict:
         with self._locked() as state:

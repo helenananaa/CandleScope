@@ -125,10 +125,10 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
         <ul>{review.manifest.entries.map((entry) => <li key={entry.id}>{entry.id} · {entry.kind}</li>)}</ul></details>
       {!!review.capabilities?.permissions.length && <div><strong>{t("unified.requests")}</strong>
         <ul>{review.capabilities.permissions.map((item) => <li key={typeof item === "string" ? item : item.id}>
-          <code className="extension-detail">{describePermission(item)}</code></li>)}</ul></div>}
+          <code className="extension-detail" dir="ltr">{describePermission(item)}</code></li>)}</ul></div>}
       {!!review.capabilities?.contributions.length && <div><strong>{t("unified.provides")}</strong>
         <ul>{review.capabilities.contributions.map((item) => <li key={item.id}>
-          <code className="extension-detail">{describeContribution(item, review.manifest)}</code></li>)}</ul></div>}
+          <code className="extension-detail" dir="ltr">{describeContribution(item, review.manifest)}</code></li>)}</ul></div>}
       {review.activationBlocked ? <InlineAlert tone="danger">{review.activationBlocked}</InlineAlert> : <>
         <Checkbox checked={accepted} onChange={(event) => setAccepted(event.target.checked)} label={t("extensions.accept")} />
         <Button size="sm" variant="primary" disabled={!accepted || busy} onClick={() => void run(async () => {

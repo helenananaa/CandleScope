@@ -473,20 +473,27 @@ async def test_review_says_when_this_build_cannot_activate_a_package(tmp_path):
                                 "permissions": [{"id": "network.connect/1", "scope": {"_sandbox": True}}]})
             staged = (await client.post(base + "/stage", content=source.read_bytes(), headers=headers)).json()
             digest = staged["packageSha256"]
-            again = (await client.post(base + "/review", json={"digest": digest}, headers=headers)).json()
-            for review in (staged, again):
-                assert "cannot run hostApiVersion 2" in review["activationBlocked"]
-                # Plugin-defined keys reach the review whole, whatever they start with.
-                assert review["capabilities"]["permissions"] == [
-                    {"id": "network.connect/1", "scope": {"_sandbox": True}}]
-                assert review["manifest"]["contributions"][0]["configuration"] == {
-                    "_sandbox": 1, "exchange": "keyed-fx"}
-            approval = f"full-trust:{digest}:capabilities:{again['capabilities']['sha256']}"
+            # Reviewed from the upload, not kept: no record could free its space.
+            store = app.state.unified_plugin_runtime.store
+            assert not store.packages.exists() or not any(store.packages.iterdir())
+            assert (await client.post(base + "/review", json={"digest": digest}, headers=headers)).status_code == 409
+            assert "cannot run hostApiVersion 2" in staged["activationBlocked"]
+            # Plugin-defined keys reach the review whole, whatever they start with.
+            assert staged["capabilities"]["permissions"] == [
+                {"id": "network.connect/1", "scope": {"_sandbox": True}}]
+            assert staged["manifest"]["contributions"][0]["configuration"] == {
+                "_sandbox": 1, "exchange": "keyed-fx"}
+            approval = f"full-trust:{digest}:capabilities:{staged['capabilities']['sha256']}"
             refused = await client.post(base + "/change", json={
                 "action": "activate", "digest": digest, "revision": 0, "acknowledgement": approval},
                 headers=headers)
-            assert refused.status_code == 409 and "cannot run hostApiVersion 2" in refused.text
-            assert app.state.unified_plugin_runtime.store.snapshot()["plugins"] == {}
+            assert refused.status_code == 409
+            assert store.snapshot()["plugins"] == {}
+            # A copy kept by other means (a later build's store) still reviews as blocked.
+            store.stage(source)
+            again = (await client.post(base + "/review", json={"digest": digest}, headers=headers)).json()
+            assert "cannot run hostApiVersion 2" in again["activationBlocked"]
+            assert again["capabilities"] == staged["capabilities"]
     finally:
         await stop_unified(app)
 
