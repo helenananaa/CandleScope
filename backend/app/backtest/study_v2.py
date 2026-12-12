@@ -125,14 +125,14 @@ def sample_candidates_v2(
             "SCHEMA_UNKNOWN_FIELD", "parameter_space values must be non-empty arrays"
         )
     pools = tuple(tuple(space[key]) for key in keys)
+    size = math.prod(map(len, pools))
     if sampler == "grid":
         return tuple(
             dict(zip(keys, values, strict=True))
-            for values in itertools.islice(itertools.product(*pools), candidate_budget)
+            for values in itertools.islice(itertools.product(*pools), min(candidate_budget, size))
         )
     if sampler != "random":
         raise BacktestError("SCHEMA_UNKNOWN_FIELD", "sampler must be grid or random")
-    size = math.prod(map(len, pools))
     if size > MAX_RANDOM_SPACE and not already_admitted:
         raise BacktestError(
             "BUDGET_EXCEEDED", f"random parameter space exceeds {MAX_RANDOM_SPACE:,} combinations"

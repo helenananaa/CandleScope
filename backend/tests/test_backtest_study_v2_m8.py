@@ -217,6 +217,10 @@ def test_grid_only_consumes_the_candidate_budget(monkeypatch: pytest.MonkeyPatch
         {**{f"p{index}": 0 for index in range(7)}, "p7": last}
         for last in range(4)
     )
+    # A budget beyond any index size still returns the whole small space.
+    assert sample_candidates_v2({"length": [2, 3]}, sampler="grid", seed=7, candidate_budget=2**80) == (
+        {"length": 2}, {"length": 3},
+    )
 
 
 def test_oversized_random_space_is_refused_before_expansion(monkeypatch: pytest.MonkeyPatch) -> None:
