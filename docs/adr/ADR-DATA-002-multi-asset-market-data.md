@@ -332,6 +332,10 @@ D6 拆成五步（2026-11-30）。1.2 的插件层合并等 #351，不在 D6 里
 
 顺序：D6a → D6b → D7 Alpaca → D6c → D6d → D6e。
 
+provider 契约（上面 D6a、D6b 列表里 `plugin_core_v2/contracts.py` 中的市场身份、品种与市场配置、
+通道、凭据、额度、配对检查）已由 ADR-PLUGIN-001 P3 搬到 `backend/app/plugin_provider_v2/contract.py`，
+Platform v2 和统一插件包共用；`contracts.py` 从那里导入，行为不变。D6e 改契约时改 `contract.py`。
+
 **D6a 的决定。** §7.1 的示例以这里为准。
 
 - 新增 `symbol-provider/2` 和 `market-data-provider/2`，必须成对。一个交易所 ID 的两个 contribution

@@ -9,6 +9,7 @@ on:
       - 'backend/app/plugin_security_v2/**'
       - 'backend/app/plugin_host/**'
       - 'backend/app/plugin_core_v2/**'
+      - 'backend/app/plugin_provider_v2/**'
       - 'backend/app/plugin_marketplace_v2/**'
       - 'docs/qa/unified-installed-processes.cjs'
       - 'docs/qa/unified-installed-processes.test.cjs'
