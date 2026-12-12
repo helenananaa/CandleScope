@@ -932,7 +932,11 @@ class TradeSimulationKernel:
                 return Decimal("0")
         if isinstance(self.account, LinearPerpetualAccountV2):
             step = self.account.step
-            if step is not None and (remainder := fill_qty % step):
+            # Only a part that capacity cut short is rounded; the whole order, or a close of the
+            # whole position, fills as admitted even after the step changed.
+            if (step is not None and fill_qty < order.qty
+                    and not (order.reduce_only and fill_qty == reducible)
+                    and (remainder := fill_qty % step)):
                 fill_qty -= remainder
                 if fill_qty == 0:
                     return fill_qty

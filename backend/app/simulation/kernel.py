@@ -1163,14 +1163,21 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                         "LIMIT_THROUGH" if _limit_gapped(order, open_) else "LIMIT_TOUCH",
                         remaining_capacity,
                     )
-            elif order.type == "STOP" and _stop_hit(order, high, low):
+            elif order.type == "STOP" and (order.activated or _stop_hit(order, high, low)):
+                # A stop triggered on an earlier bar is a market order at this bar's open.
+                slip = open_ * self.slippage_bps / Decimal("10000")
                 used = self._fill(
                     order,
                     event.sequence,
-                    _adverse_stop_fill_price(order, open_, self.slippage_bps),
+                    (open_ + slip if order.side == "BUY" else open_ - slip) if order.activated
+                    else _adverse_stop_fill_price(order, open_, self.slippage_bps),
                     "STOP_TRIGGER",
                     remaining_capacity,
                 )
+                # Capacity can leave a triggered stop unfilled; it keeps the trigger.
+                if (remaining_capacity is not None and order.status in {"OPEN", "PARTIAL"}
+                        and self._order_tif.get(order.order_id) == "GTC"):
+                    order.activated = True
             if remaining_capacity is not None:
                 remaining_capacity -= used
         if self.execution_model_revision == EXECUTION_REALISM_V2:
@@ -1225,7 +1232,11 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                 return Decimal("0")
         else:
             step = self.account.step if isinstance(self.account, LinearPerpetualAccountV2) else self.qty_step
-            if step is not None and (remainder := fill_qty % step):
+            # Only a part that capacity cut short is rounded; the whole order, or a close of the
+            # whole position, fills as admitted even after the step changed.
+            if (step is not None and fill_qty < order.qty
+                    and not (order.reduce_only and fill_qty == reducible)
+                    and (remainder := fill_qty % step)):
                 fill_qty -= remainder
                 if fill_qty == 0:
                     return fill_qty

@@ -1033,7 +1033,9 @@ class TradingAccountService(JournalService):
             request = {"series": series_text(series), "tradeId": payload.get("tradeId")}
             if previous is not None:
                 metadata = self.store.one("SELECT value FROM meta WHERE key = ?", (placement_key,))
-                if metadata is None or any(previous[key] != value for key, value in fields.items()):
+                # Stored amounts are canonical decimal text, so compare in that form.
+                stored = lambda value: dec_str(value) if isinstance(value, Decimal) else value
+                if metadata is None or any(stored(previous[key]) != stored(value) for key, value in fields.items()):
                     raise conflict("Order creation identifier is already in use")
                 placement = json.loads(metadata["value"])
                 if placement["request"] != request:

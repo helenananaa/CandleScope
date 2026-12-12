@@ -206,6 +206,59 @@ def test_boundary_order_latency_starts_at_bar_close(
     assert fused == build_cost_sensitivity_matrix(kernel, tape, primary)
 
 
+def _v2_bar_kernel():
+    from tests.test_backtest_account_v2_m4 import event, rules
+
+    instrument = rules()
+    bootstrap = (
+        replace(instrument, payload={**instrument.payload, "min_notional": "0.01"}),
+        event("MARK_INDEX", 2, mark_price="100", index_price="100"),
+    )
+    kernel = SimulationKernel(
+        execution_model_revision=EXECUTION_REALISM_V2, participation_rate=Decimal("0.1"),
+        bar_path_scenario=BAR_PATH_SCENARIO, account_model="LINEAR_PERP_ONE_WAY_V2",
+        funding_mode="HISTORICAL_REQUIRED",
+    )
+    return kernel, bootstrap, instrument
+
+
+def test_bar_stop_keeps_its_trigger_when_capacity_rounds_to_zero():
+    kernel, bootstrap, _ = _v2_bar_kernel()
+    quiet = replace(_bar(5), payload={**_bar(5).payload, "high": "100.2"})
+    rows = (_bar(3), _bar(4, "0.005"), quiet)
+
+    def strategy(_, row):
+        if row.sequence == 1:
+            return [{"side": "BUY", "type": "STOP", "qty": "0.001", "stop_price": "100.5"}]
+        return []
+
+    result = kernel.run((*bootstrap, *rows), strategy, finalize=True)
+    # The second bar crosses the stop with too little volume for one step. The third does not
+    # cross it and fills the triggered stop at its open plus the default 1 bps slippage.
+    assert [(fill["sequence"], fill["price"], fill["qty"]) for fill in result.fills] == [
+        (3, Decimal("100.01"), Decimal("0.001"))
+    ]
+
+
+def test_an_accepted_close_fills_whole_after_the_quantity_step_grows():
+    kernel, bootstrap, instrument = _v2_bar_kernel()
+    wider = replace(instrument, sequence=5, event_time_ms=5 * 60_000 - 1, payload={
+        **instrument.payload, "rule_version": "r2", "quantity_step": "0.002", "min_notional": "0.01",
+    })
+    rows = (_bar(3), _bar(4), wider, _bar(6))
+
+    def strategy(_, row):
+        if row.sequence == 1:
+            return [{"side": "BUY", "type": "MARKET", "qty": "0.003"}]
+        if row.sequence == 2:
+            return [{"side": "SELL", "type": "MARKET", "qty": "0.003", "reduce_only": True}]
+        return []
+
+    result = kernel.run((*bootstrap, *rows), strategy, finalize=True)
+    assert [fill["qty"] for fill in result.fills] == [Decimal("0.003")] * 2
+    assert kernel.account.position_qty == 0
+
+
 def test_trade_requires_both_latency_dimensions_before_partial_fill() -> None:
     events = tuple(_trade(index) for index in range(1, 6))
     result = _trade_v2(latency_ms=250, latency_events=2).run(

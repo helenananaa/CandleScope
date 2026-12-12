@@ -1,5 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
+import { t } from "../../i18n/index.js";
 import PracticeOrderTicket from "./PracticeOrderTicket.js";
 import type { PracticeOrder, TradingAccount, TradingChartContext } from "./tradingTypes.js";
 
@@ -46,7 +47,7 @@ export async function checkPracticeOrderTicket() {
   const requests: { path: string; body: Record<string, unknown> }[] = [];
   const margins: { path: string; body: Record<string, unknown> }[] = [];
   let accountMargin: string | null = null;
-  let orderReply: "placed" | "lost" | "refused" = "placed";
+  let orderReply: "placed" | "lost" | "refused" | "cancelled" = "placed";
   const rulesFor = (market: Market) => {
     const model = RULES[market];
     const contract = model !== "cash";
@@ -78,14 +79,17 @@ export async function checkPracticeOrderTicket() {
     requests.push({ path, body });
     if (orderReply === "lost") throw new TypeError("Failed to fetch");
     if (orderReply === "refused") return Response.json({ detail: "Insufficient balance" }, { status: 400 });
-    const order: Partial<PracticeOrder> = { id: `ord_${requests.length}`, status: "filled", fillPrice: "100" };
+    const order: Partial<PracticeOrder> = orderReply === "cancelled"
+      ? { id: `ord_${requests.length}`, status: "cancelled" }
+      : { id: `ord_${requests.length}`, status: "filled", fillPrice: "100" };
     return Response.json({ order, priceSource: "client" });
   };
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
   let placed = 0;
-  const render = (positionMode: "HEDGE" | "ONE_WAY", marketType: Market) => flushSync(() => root.render(
-    <PracticeOrderTicket key={positionMode + marketType} account={account(positionMode)} summary={null} context={context(marketType)}
+  const render = (positionMode: "HEDGE" | "ONE_WAY", marketType: Market, accountId?: string) => flushSync(() => root.render(
+    <PracticeOrderTicket key={positionMode + marketType}
+      account={accountId ? { ...account(positionMode), id: accountId } : account(positionMode)} summary={null} context={context(marketType)}
       onPlaced={() => { placed += 1; }} onPlanTrade={() => undefined} />));
   const actionGroup = () => host.querySelectorAll<HTMLElement>(".trading-ticket [role=radiogroup]")[0];
   const field = (index: number) => {
@@ -177,12 +181,21 @@ export async function checkPracticeOrderTicket() {
     const refusedId = await sendAs("refused");
     const afterRefusalId = await sendAs("placed");
     const lostAgainId = await sendAs("lost");
+    // The same order on another account is another order and keeps the first account's retry.
+    render("ONE_WAY", "futures", "qa-other");
+    const otherAccountId = await sendAs("refused");
+    render("ONE_WAY", "futures");
+    const lostAgainRetryId = await sendAs("placed");
     type(field(0), "2");
     const changedId = await sendAs("placed");
-    assert(retriedId === lostId, "a retry after a lost reply sent a new clientOrderId");
-    assert(new Set([lostId, nextId, refusedId, afterRefusalId, lostAgainId, changedId]).size === 6,
-      `order ids were reused: ${[lostId, nextId, refusedId, afterRefusalId, lostAgainId, changedId].join()}`);
-    checks.retry = { lostId, retriedId };
+    assert(retriedId === lostId && lostAgainRetryId === lostAgainId, "a retry after a lost reply sent a new clientOrderId");
+    const fresh = [lostId, nextId, refusedId, afterRefusalId, lostAgainId, otherAccountId, changedId];
+    assert(new Set(fresh).size === fresh.length, `order ids were reused: ${fresh.join()}`);
+    // A retry can find its order already cancelled; the ticket must not call it working.
+    await sendAs("cancelled");
+    const shown = host.querySelector(".trading-ticket [role=alert]")?.textContent ?? "";
+    assert(shown.includes(t("common.state.cancelled")), `a cancelled order showed ${JSON.stringify(shown)}`);
+    checks.retry = { lostId, retriedId, shown };
 
     // A linear swap on another venue declares the same contract rules as futures, so a HEDGE
     // account trades it by leg once the rules arrive; an inverse swap warns that it opens nothing.

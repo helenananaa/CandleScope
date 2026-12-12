@@ -890,6 +890,19 @@ def test_practice_order_retry_refuses_conflicts_and_returns_cancelled_state(serv
     assert service.store.orders(other_id) == []
 
 
+def test_practice_order_retry_compares_prices_as_stored(service):
+    service.test_market.bar = bar(T0 // 1000, "100", "100", "100", "100")
+    account_id = service.create_account({
+        "kind": "practice", "name": "Precise", "settings": {"positionMode": "ONE_WAY"},
+    })["id"]
+    payload = {**INSTRUMENT, "side": "buy", "type": "limit", "qty": "1",
+               "limitPrice": "90.12345678901234567890123456789",
+               "clientOrderId": "ord_01234567890123456789"}
+    first = service.place_order(account_id, payload)
+    assert service.place_order(account_id, payload) == first
+    assert len(service.store.orders(account_id)) == 1
+
+
 def test_practice_orders_without_client_ids_are_independent(service):
     service.test_market.bar = bar(T0 // 1000, "100", "100", "100", "100")
     account = service.create_account({

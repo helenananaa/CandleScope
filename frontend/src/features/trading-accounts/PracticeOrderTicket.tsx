@@ -45,8 +45,8 @@ export default function PracticeOrderTicket({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ tone: "error" | "ok"; text: string } | null>(null);
   // An order whose reply never arrived may be placed already: sending it again reuses its id,
-  // so the backend returns that order instead of placing a second one.
-  const unanswered = useRef<{ key: string; id: string } | null>(null);
+  // so the backend returns that order instead of placing a second one. Kept per account and order.
+  const unanswered = useRef(new Map<string, string>());
 
   // The market's account model decides shorting and hedge intent (ADR-DATA-002 D5b).
   const [rules, replaceRules] = usePracticeMarketRules(context, account.id);
@@ -119,26 +119,30 @@ export default function PracticeOrderTicket({
       ...(!reduceOnly && takeProfit ? { bracketTarget: takeProfit } : {}),
       reduceOnly,
     };
-    const key = JSON.stringify(order);
-    const clientOrderId = unanswered.current?.key === key ? unanswered.current.id : practiceOrderId();
-    unanswered.current = { key, id: clientOrderId };
+    const key = JSON.stringify([account.id, order]);
+    const clientOrderId = unanswered.current.get(key) ?? practiceOrderId();
+    unanswered.current.set(key, clientOrderId);
     try {
       const response = await tradingApi.placeOrder(account.id, {
         ...order,
         clientOrderId,
         ...(reference ? { referencePrice: String(reference) } : {}),
       });
-      unanswered.current = null;
-      setMessage({
-        tone: "ok",
-        text: response.order.status === "filled"
-          ? t("trading.ticket.filled", { price: formatPrice(response.order.fillPrice) })
-          : t(response.waitsForOpen ? "trading.ticket.waitsForOpen" : "trading.ticket.working"),
-      });
+      unanswered.current.delete(key);
+      // A retry returns the order as it is now, which may already be cancelled or rejected.
+      const { status } = response.order;
+      setMessage(status === "cancelled" || status === "rejected"
+        ? { tone: "error", text: t(status === "cancelled" ? "common.state.cancelled" : "common.state.rejected") }
+        : {
+          tone: "ok",
+          text: status === "filled"
+            ? t("trading.ticket.filled", { price: formatPrice(response.order.fillPrice) })
+            : t(response.waitsForOpen ? "trading.ticket.waitsForOpen" : "trading.ticket.working"),
+        });
       onPlaced();
     } catch (cause) {
       // A refusal the backend answered placed nothing; the next submission is a new order.
-      if (cause instanceof ApiError && cause.status < 500) unanswered.current = null;
+      if (cause instanceof ApiError && cause.status < 500) unanswered.current.delete(key);
       setMessage({ tone: "error", text: tradingErrorMessage(cause) });
     } finally {
       setBusy(false);
