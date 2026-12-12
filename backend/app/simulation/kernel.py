@@ -1184,10 +1184,13 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                         gapped = _limit_gapped(order, open_)
                         self.fill_market_price = open_ if gapped else order.limit_price
                     else:
-                        # Activated in this bar: the market reached the stop first, then the limit.
-                        stop = _stop_price(order)
-                        self.fill_market_price = (min(order.limit_price, stop) if order.side == "BUY"
-                                                  else max(order.limit_price, stop))
+                        # Activated in this bar: the market reached the stop (or opened past it),
+                        # then traded at or better than the limit.
+                        assert order.stop_price is not None
+                        if order.side == "BUY":
+                            self.fill_market_price = min(max(open_, order.stop_price), order.limit_price)
+                        else:
+                            self.fill_market_price = max(min(open_, order.stop_price), order.limit_price)
                     used = self._fill(
                         order,
                         event.sequence,

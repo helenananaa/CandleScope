@@ -131,6 +131,21 @@ def test_bar_spot_stop_limit_activated_in_the_bar_is_valued_where_it_filled():
     assert stop.state.trips == []
 
 
+def test_bar_spot_stop_limit_is_valued_from_its_stop_not_its_limit():
+    kernel = SimulationKernel(initial_balance=Decimal(1000), slippage_bps=Decimal(0), account_model="SPOT_CASH_V1")
+    orders = ExternalOrders(kernel, fidelity="BAR_APPROX")
+    orders.configure(8)
+    stop = PineRiskStops(orders, {**CONTEXT, "market_type": "spot"})
+    stop.configure(configuration(rule("max_drawdown", 7, "cash")))
+    rows = [event(1, 100), event(2, 100), event(3, 105), event(4, 105)]
+    rows[2] = replace(rows[2], payload={**rows[2].payload, "open": "100", "low": "100"})
+    batches = {1: [intent("A", qty=1)], 2: [intent("B", qty=1, stop=105, limit=110)]}
+    kernel.run(rows, lambda _, e: orders.translate(batches.get(e.sequence, []), e.sequence))
+    # B is booked at its limit of 110, but the market only reached 105: equity never rose to 1010.
+    assert [(fill.sequence, fill.price) for fill in kernel.fills] == [(2, 100), (3, 110)]
+    assert stop.state.trips == [] and stop.state.peak == 1000
+
+
 def test_bar_session_rollover_and_funding_share_the_previous_close():
     kernel, orders, stop = make(rule("max_intraday_loss", 1, "cash"))
     kernel.funding_rate = Decimal(".001")
