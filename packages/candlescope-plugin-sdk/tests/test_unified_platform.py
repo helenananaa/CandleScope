@@ -1,0 +1,70 @@
+"""A Platform v2 plugin served as a unified sidecar entry (ADR-PLUGIN-001 P3)."""
+
+from __future__ import annotations
+
+from candlescope_plugin_sdk.platform_v2.examples.keyed_fx_provider import KeyedFxProviderPlugin
+from candlescope_plugin_sdk.platform_v2.examples.mock_fx_provider import MockFxProviderPlugin
+from candlescope_plugin_sdk.platform_v2.server import PlatformJsonLineServer
+from candlescope_plugin_sdk.unified.platform import PROTOCOL, UnifiedPlatformDispatcher
+
+IDENTITY = {
+    "pluginId": "candlescope.mock-fx-provider",
+    "version": "0.1.0",
+    "packageSha256": "sha256:" + "a" * 64,
+    "generation": 3,
+    "entryId": "provider",
+    "instanceId": "b" * 32,
+}
+
+
+def server(plugin):
+    value = PlatformJsonLineServer(plugin)
+    value.dispatcher = UnifiedPlatformDispatcher(plugin)
+    return value
+
+
+def frame(method, params, *, ident=1, generation=3):
+    return {"jsonrpc": "2.0", "id": ident, "method": method, "generation": generation, "params": params}
+
+
+def activate(capabilities=None, **changes):
+    params = {"protocol": PROTOCOL, "identity": dict(IDENTITY), "storage": "/tmp/storage"}
+    if capabilities is not None:
+        params["capabilities"] = capabilities
+    params.update(changes)
+    return params
+
+
+def test_the_unified_activate_replaces_the_handshake_and_names_the_identity():
+    host = server(MockFxProviderPlugin())
+    [early] = host.handle_message(frame("invoke", {}))
+    assert early["error"]["data"]["code"] == "ACTIVATION_REQUIRED"
+    [reply] = host.handle_message(frame("activate", activate([])))
+    assert reply["result"] == {"protocol": PROTOCOL, "identity": IDENTITY}
+    [again] = host.handle_message(frame("activate", activate([]), ident=2))
+    assert again["error"]["data"]["code"] == "ACTIVATION_STATE_INVALID"
+    # Contributions are invoked with the Platform v2 invoke frame.
+    [listed] = host.handle_message(frame("invoke", {
+        "contributionId": "symbols",
+        "input": {"operation": "symbols.list", "marketType": "forex", "limit": 10},
+        "requestContext": {"contributionId": "symbols", "userAction": False, "generation": 3,
+                           "traceId": "trace"},
+    }, ident=3))
+    assert [row["symbol"] for row in listed["result"]["symbols"]][:1] == ["EURUSD"]
+
+
+def test_activation_needs_the_generation_and_the_grants_the_descriptor_names():
+    host = server(MockFxProviderPlugin())
+    [stale] = host.handle_message(frame("activate", activate([]), generation=4))
+    assert stale["error"]["data"]["code"] == "GENERATION_MISMATCH"
+    [wrong] = host.handle_message(frame("activate", activate([], protocol="other")))
+    assert wrong["error"]["data"]["code"] == "ACTIVATION_INVALID"
+    keyed = server(KeyedFxProviderPlugin())
+    [missing] = keyed.handle_message(frame("activate", activate([])))
+    assert missing["error"]["data"]["code"] == "CAPABILITY_GRANTS_INVALID"
+    grants = [
+        {"handle": "caph_network", "permissionId": "network.connect", "scope": {}},
+        {"handle": "caph_secrets", "permissionId": "secrets.use", "scope": {}},
+    ]
+    [reply] = keyed.handle_message(frame("activate", activate(grants)))
+    assert reply["result"]["protocol"] == PROTOCOL

@@ -55,9 +55,28 @@
 只有这份确认能建出激活记录，记录里的包摘要钉住了确认的内容，所以授权只属于这条
 记录的包摘要和代次（ADR-PLUGIN-001 P3），记录本身不加字段：旧版本读同一份 registry，
 只把它解析不了的包标为失败。停用、卸载或升级写出新代次，旧授权随之失效，再次启用要
-重新确认。当前版本可以暂存和审核版本 2 的包，但还不激活任何版本 2 的包，审核里写明
-原因，不提供确认；这样 registry 和恢复日志里不会出现旧版本解析不了的激活。贡献和带
-范围的权限接通后才放开激活。市场包仍只接受 `chart.compute/1`。
+重新确认。市场包仍只接受 `chart.compute/1`。
+
+版本 2 的包可以激活（ADR-PLUGIN-001 P3）：
+
+- **能力。** 本地包可请求 `network.connect/1`（范围与 Platform v2 相同）和
+  `secrets.use/1`（只用于 provider 声明的 key），都经宿主使用：sidecar 不直接联网，
+  受限包也一样。sidecar 入口启动时，宿主按批准的范围给出能力句柄，写在 `activate`
+  请求的 `capabilities` 里；sidecar 只能在宿主调用它的某个贡献时发 `host.call`，
+  请求上下文必须是那次调用的。句柄只在铸造它的激活（包摘要 + 代次）仍在运行时有效，
+  入口停止时撤销。HTTPS 请求、key 注入、回显擦除和审计用 Platform v2 的网关。
+- **协议。** 版本 1 入口的 `activate` 参数不变。版本 2 且有贡献的入口，`activate` 多
+  `capabilities`，贡献调用为 `invoke {contributionId, input, requestContext}`，与
+  Platform v2 的帧相同。SDK `candlescope_plugin_sdk.unified.platform` 的
+  `serve_unified_platform_plugin` 可以直接运行 Platform v2 的 `BasePlatformPlugin`。
+- **provider。** `symbol-provider/2` 与 `market-data-provider/2` 的配置按
+  `backend/app/plugin_provider_v2/contract.py` 校验（序列身份、key、额度，ADR-DATA-002
+  D6a/D6b），由与 Platform v2 相同的 provider 运行时注册到交易所表。停用、卸载或升级
+  时先排空：新请求被拒，已有的 `stream.close` 仍用旧激活的句柄和 key 发完（最多 15 秒），
+  然后才停入口、撤销句柄。示例见 `examples/unified-plugins/{mock,keyed}-fx-provider`。
+- **降级。** 版本 2 的激活写进 registry 后，旧版本（1.1.x 及更早）把这个包标为失败，
+  其他包照常运行。若进程恰好在写 registry 与删恢复日志之间退出，又直接换回旧版本，
+  旧版本的恢复会因解析不了版本 2 而拒绝整个插件库，需要先用新版本启动一次完成恢复。
 
 入口分别声明 `id`、`kind`、`path`。`kind` 为 `frontend`、`backend`、
 `desktop`、`sandbox-view`、`sidecar` 或 `data`。

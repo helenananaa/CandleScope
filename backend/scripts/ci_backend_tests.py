@@ -189,9 +189,14 @@ STAGES = {
     # test_unified_damaged_packages.py: one broken unified package fails alone (#808).
     # test_bundled_script_seed.py: bundled Pine and Python indicator runtimes follow
     # app updates without replacing a user's selection (#809).
+    # test_unified_providers.py: unified provider packages in real sidecars, keys
+    # through the Host gateway, drain before revoke (ADR-PLUGIN-001 P3); the
+    # Platform v2 provider suites share its contract and runtime until P4.
     "plugins": (
         "test_plugin_installer_v2.py", "test_unified_damaged_packages.py",
         "test_bundled_script_seed.py", "test_script_runtime_bases.py",
+        "test_unified_providers.py", "test_plugin_provider_v2.py",
+        "test_plugin_provider_credentials.py",
     ),
 }
 

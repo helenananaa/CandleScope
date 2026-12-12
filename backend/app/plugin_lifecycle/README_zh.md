@@ -55,6 +55,14 @@ Python 模块与 Node 模块、Java JAR、native executable、wasmtime 的启动
 profile，目前仅其支持的平台可准入；不支持时拒绝，绝不回退 full-trust。
 统一 restricted capability 授权尚未接通，非空声明拒绝。
 
+## 能力与 provider（hostApiVersion 2）
+
+`capabilities.py`：版本 2 sidecar 入口的能力句柄（`network.connect`、`secrets.use`），
+只在它的贡献调用期间、只在铸造它的激活仍运行时有效；HTTPS 和 key 注入用
+`plugin_gateway_v2`。`providers.py`：按 `plugin_provider_v2/contract.py` 校验 provider
+贡献，交给 `PluginProviderRuntime`；`_stop_package` 先排空 provider（`stream.close` 仍可
+用旧句柄），再停入口。详见 `docs/UNIFIED_PLUGIN_IMPLEMENTATION_zh.md` §1。
+
 ## 统一命令
 
 清单可选的 `commands` 最多声明 16 项。每项有包内唯一的 `id`、显示用的 `title` 和同包 backend 或 sidecar 的 `entryId`，可附一个有界的 `exampleInput` JSON 对象供命令面板编辑。
