@@ -295,31 +295,33 @@ class EntryCapabilities:
                 "CAPABILITY_HANDLE_INVALID",
                 "host calls are accepted only during a contribution invocation",
             )
-        # The store lock may be held by an installer: read it off the loop.
-        snapshot = await asyncio.to_thread(self.owner.snapshot)
-        if context not in self.contexts:
-            raise PlatformHostRequestError(
-                "CAPABILITY_HANDLE_INVALID",
-                "host calls are accepted only during a contribution invocation",
-            )
-        if not self.contexts[context] and (self.ending or not self._active(snapshot)):
-            raise PlatformHostRequestError(
-                "CAPABILITY_HANDLE_INVALID",
-                "the activation changed; only closing streams may use its handles",
-            )
         task = asyncio.current_task()
         if task is None or context in self.in_flight:
             raise PlatformHostRequestError(
                 "CAPABILITY_HANDLE_INVALID",
                 "one host call at a time per invocation",
             )
-        grant = self.grants.get(call.capability_handle)
-        if grant is None:
-            raise PlatformHostRequestError(
-                "CAPABILITY_HANDLE_INVALID", "unknown capability handle"
-            )
+        # Tracked before the first await: an invocation that ends meanwhile
+        # cancels this call, which gives back its transport slot.
         self.in_flight[context] = task
         try:
+            # The store lock may be held by an installer: read it off the loop.
+            snapshot = await asyncio.to_thread(self.owner.snapshot)
+            if context not in self.contexts:
+                raise PlatformHostRequestError(
+                    "CAPABILITY_HANDLE_INVALID",
+                    "host calls are accepted only during a contribution invocation",
+                )
+            if not self.contexts[context] and (self.ending or not self._active(snapshot)):
+                raise PlatformHostRequestError(
+                    "CAPABILITY_HANDLE_INVALID",
+                    "the activation changed; only closing streams may use its handles",
+                )
+            grant = self.grants.get(call.capability_handle)
+            if grant is None:
+                raise PlatformHostRequestError(
+                    "CAPABILITY_HANDLE_INVALID", "unknown capability handle"
+                )
             lease = self.owner.authority.validate(
                 call,
                 grant,

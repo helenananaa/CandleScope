@@ -725,3 +725,81 @@ async def test_a_retried_removal_joins_the_drain_with_the_time_it_has_left(tmp_p
         elapsed = loop.time() - started
         assert 0.9 <= elapsed < 1.6, elapsed
         assert KEYED not in runtime.providers.deadlines and KEYED in runtime.providers.overdue
+
+
+@pytest.mark.anyio
+async def test_a_host_call_waiting_on_the_store_ends_with_its_invocation(tmp_path):
+    transport = _Transport(bars_response())
+    registry = get_exchange_registry()
+    async with owner(tmp_path, transport) as runtime:
+        _, run = await keyed(tmp_path, runtime)
+        _key_store(tmp_path)[0].save(f"{KEYED}:keyed-fx", "apiKey", KEY)
+        entered, release = threading.Event(), threading.Event()
+        snapshot = runtime.capabilities.snapshot
+
+        def held():
+            # An installer holds the store lock while the host call checks it.
+            entered.set()
+            release.wait(30)
+            return snapshot()
+
+        runtime.capabilities.snapshot = held
+        sidecar = run.executor.transport
+        read = asyncio.create_task(
+            registry.get_plugin("keyed-fx").fetch_history(history_request("keyed-fx"))
+        )
+        try:
+            for _ in range(500):
+                if entered.is_set():
+                    break
+                await asyncio.sleep(0.01)
+            assert entered.is_set() and sidecar._incoming_ids
+            # The chart closes: the host call ends with its invocation and gives
+            # back its transport slot, though the store has not answered yet.
+            read.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await read
+            for _ in range(200):
+                if not sidecar._incoming_ids:
+                    break
+                await asyncio.sleep(0.01)
+            assert not sidecar._incoming_ids
+            assert not run.executor.capabilities.in_flight
+        finally:
+            release.set()
+        assert transport.requests == []
+
+
+@pytest.mark.anyio
+async def test_an_interrupted_abandonment_still_finishes_at_shutdown(tmp_path, monkeypatch):
+    monkeypatch.setattr(providers_module, "PROVIDER_REMOVAL_GRACE_SECONDS", 0.2)
+    registry = get_exchange_registry()
+    async with owner(tmp_path, _Transport()) as runtime:
+        await keyed(tmp_path, runtime)
+        provider = registry.get_plugin("keyed-fx")
+
+        async def stuck(reason):
+            await asyncio.Event().wait()
+
+        release, finished = asyncio.Event(), []
+
+        async def slow_abandon(reason):
+            await release.wait()
+            finished.append(reason)
+
+        provider.shutdown = stuck
+        provider.abandon = slow_abandon
+        await runtime.providers.remove(KEYED, reason="unified-change")
+        assert KEYED in runtime.providers.overdue
+        # Shutdown cancels the reconcile that was abandoning the teardown.
+        first = asyncio.create_task(runtime.providers.finish_removal(KEYED))
+        await asyncio.sleep(0.05)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert KEYED in runtime.providers.overdue
+        release.set()
+        await asyncio.wait_for(runtime.providers.stop(), 3)
+        # The sessions were still abandoned, once.
+        assert finished == ["provider-removal-overdue"]
+        assert not runtime.providers.overdue

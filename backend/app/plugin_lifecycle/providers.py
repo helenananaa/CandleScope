@@ -246,8 +246,9 @@ class UnifiedProviders:
         exchange ids must be free before an upgrade registers them again.
         """
         if plugin_id in self.overdue:
-            self.overdue.discard(plugin_id)
+            # Still overdue until abandoned, so a cancelled stop retries it.
             await self.providers.abandon_teardown(plugin_id)
+            self.overdue.discard(plugin_id)
 
     async def stop(self) -> None:
         for task in tuple(self.refreshes):

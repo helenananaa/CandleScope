@@ -1038,6 +1038,9 @@ class PluginProviderRuntime:
         self._teardowns: dict[str, asyncio.Future[None]] = {}
         # The providers each teardown is removing.
         self._tearing: dict[str, tuple[ProviderExchangePlugin, ...]] = {}
+        # Abandonments still running, by plugin: a cancelled caller leaves its
+        # abandonment running too, and a retry or stop joins it.
+        self._abandoning: dict[str, asyncio.Future[None]] = {}
         self._symbol_refresher: SymbolRefresher | None = None
         self._symbol_evictor: SymbolEvictor | None = None
 
@@ -1157,10 +1160,27 @@ class PluginProviderRuntime:
         """Cancel a teardown its owner stopped waiting for: its exchange ids and
         keys are still released, its pending stream closes are dropped, and its
         sessions report disconnected."""
-        teardown = self._teardowns.get(plugin_id)
-        if teardown is None:
-            return
-        providers = self._tearing.get(plugin_id, ())
+        abandoning = self._abandoning.get(plugin_id)
+        if abandoning is None:
+            teardown = self._teardowns.get(plugin_id)
+            if teardown is None:
+                return
+            abandoning = asyncio.ensure_future(
+                self._abandon(teardown, self._tearing.get(plugin_id, ()))
+            )
+            self._abandoning[plugin_id] = abandoning
+
+            def forget(done: asyncio.Future[None]) -> None:
+                if self._abandoning.get(plugin_id) is done:
+                    del self._abandoning[plugin_id]
+
+            abandoning.add_done_callback(forget)
+        await asyncio.shield(abandoning)
+
+    @staticmethod
+    async def _abandon(
+        teardown: asyncio.Future[None], providers: tuple[ProviderExchangePlugin, ...]
+    ) -> None:
         teardown.cancel()
         await asyncio.wait({teardown})
         await asyncio.gather(
@@ -1198,6 +1218,8 @@ class PluginProviderRuntime:
             await self.clear_plugin(plugin_id, reason="platform-stop")
         for teardown in tuple(self._teardowns.values()):
             await asyncio.shield(teardown)
+        for abandoning in tuple(self._abandoning.values()):
+            await asyncio.shield(abandoning)
 
     def registered_exchanges(self) -> tuple[str, ...]:
         return tuple(

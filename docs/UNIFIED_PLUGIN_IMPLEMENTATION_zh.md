@@ -90,7 +90,9 @@
   示例见 `examples/unified-plugins/{mock,keyed}-fx-provider`。
 - **已知限制（与 Platform v2 相同）。** 升级实时 provider 时，已打开的图表仍连着旧会话，
   要重新订阅才恢复实时；发出 `stream.open` 后若调用被取消，那个品种的实时名额要到
-  sidecar 重启才释放；每次网关调用写两条审计，`AuditLog.append` 会重读整条链。
+  sidecar 重启才释放；每次网关调用写两条审计，`AuditLog.append` 会重读整条链；
+  已通过检查、正在等 DNS 的请求，在 registry 提交到排空开始之间仍可能发出（只发往用户
+  批准的域名）。
 - **降级。** 版本 2 的激活写进 registry 后，旧版本（1.1.x 及更早）把这个包标为失败，
   其他包照常运行。若进程恰好在写 registry 与删恢复日志之间退出，又直接换回旧版本，
   旧版本的恢复会因解析不了版本 2 而拒绝整个插件库，需要先用新版本启动一次完成恢复。
