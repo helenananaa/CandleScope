@@ -10,7 +10,7 @@ import { isLegacyKlineSeriesIdentity, klineSeriesIdentityKey, resolveKlineSeries
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { MutableRefObject } from "react";
 import { t } from "../../i18n/index.js";
-import { pineRuntimeNotice } from "./indicatorPayloadRuntime.js";
+import { pineRangeRuntimeNotice, pineRuntimeNotice } from "./indicatorPayloadRuntime.js";
 import type { ChartSessionRuntime } from "../chart-session/chartSessionTypes.js";
 import type { MarketDataRuntime } from "../market-data/useMarketDataRuntime.js";
 import type { ChartDataCommitMeta } from "../market-data/useChartDataRuntime.js";
@@ -1314,6 +1314,7 @@ export function useIndicatorRuntime(
                 payload,
               ),
               error: payload?.ok === false && !resolvedEmpty ? formatIndicatorError(payload) : null,
+              runtimeNotice: pineRangeRuntimeNotice(payload.meta, indicator.runtimeNotice),
             }, updatePartialSeedRanges(
               indicator.partialSeed, "replace-range", range, payload.seed, normalized.lines,
             ))

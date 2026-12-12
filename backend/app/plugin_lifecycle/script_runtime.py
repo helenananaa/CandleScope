@@ -6,14 +6,24 @@ import asyncio
 import json
 import re
 import uuid
+from bisect import bisect_left
 from collections import OrderedDict
 from dataclasses import replace
+from itertools import compress, count
+from operator import attrgetter, is_not
 from pathlib import Path
 
-from candlescope_plugin_sdk import AnalyzeResult, ExecuteBatchResult, RuntimeDescriptor
+from candlescope_plugin_sdk import (
+    BARS_PATCH_BASE_UNKNOWN,
+    MAX_BARS_STREAMS,
+    AnalyzeResult,
+    ExecuteBatchResult,
+    RuntimeDescriptor,
+)
 
 from app.core.executors import run_indicator
 from app.core.runtime_output import RuntimeOutputReference, RuntimeOutputSnapshot
+from app.plugin_host.errors import PlatformHostRemoteError
 from app.plugin_security_v2.storage import atomic_write_json, read_json
 
 from .bundle import verify_package
@@ -308,59 +318,97 @@ def _read(path, expected_size):
     return json.loads(value)
 
 
+def _bars_delta(base, bars):
+    """Return (skip, keep) when ``bars`` starts with ``base[skip:skip + keep]``.
+
+    Only the very Bar objects sent at those positions of the sidecar's window are
+    kept. Bars are immutable, so a corrected or re-formed bar, and every bar after
+    it, is always sent again.
+    """
+    if not base or not bars:
+        return None
+    skip = bisect_left(base, bars[0].time, key=attrgetter("time"))
+    if skip >= len(base) or base[skip] is not bars[0]:
+        return None
+    limit = min(len(bars), len(base) - skip)
+    # The first bar that is not the window's bar, compared in C.
+    return skip, next(compress(count(), map(is_not, bars, base[skip : skip + limit])), limit)
+
+
+def _wire_bars(bars):
+    return [bar.to_wire() for bar in bars]
+
+
 class ScriptRuntimeHost:
-    """Indicator host interface backed by a unified sidecar and activation lease."""
+    """Indicator host interface backed by a unified sidecar and activation lease.
+
+    A live stream (``output_stream``/``bars_stream``) keeps two bases between
+    calls, both owned by one activation instance. The output base is the last
+    output and its ``outputRevision``: a runtime may answer with a patch against
+    it. The bars base is the window the sidecar acknowledged with
+    ``barsRevision``: later requests send only the bars after the ones it holds.
+    A sidecar that never acknowledges a window, such as an older Pine archive
+    that drops bar patches, always receives every bar.
+    """
 
     def __init__(self, runtime):
         self.runtime = runtime
         self.locks = {runtime_id: asyncio.Lock() for runtime_id in SCRIPT_BUNDLES}
+        # (runtime id, stream) -> (snapshot, the runtime's outputRevision or None)
         self.outputs = OrderedDict()
+        # runtime id -> bars stream -> (activation instance, barsRevision, window).
+        # The sidecar keeps as many, least recently used dropped first.
+        self.windows = {runtime_id: OrderedDict() for runtime_id in SCRIPT_BUNDLES}
 
-    async def _exchange(self, run, operation, payload):
-        # A cancelled browser waiter does not kill the shared Pine worker.
-        # Serialization and cleanup remain owned by the operation task.
+    async def _send(self, run, operation, payload):
+        """Exchange one request with the sidecar; the caller holds its lock."""
         runtime_id = run.identity.plugin_id
         spec = SCRIPT_BUNDLES[runtime_id]
-        async with self.locks[runtime_id]:
+        root = run.executor.context.root / f".{spec.exchange}-exchange"
+        root.mkdir(exist_ok=True)
+        if is_link(root):
+            raise LifecycleError("invalid script exchange directory")
+        exchange = uuid.uuid4().hex
+        request = root / f"{exchange}.input"
+        output = root / f"{exchange}.output"
+        try:
+            await run_indicator(
+                _write, request, {"operation": operation, "payload": payload}
+            )
+            receipt = await run.executor.transport.request(
+                f"{spec.exchange}.exchange",
+                {"exchangeId": exchange},
+                generation=run.identity.generation,
+                timeout=30,
+                send_cancel_on_cancel=False,
+            )
+            if (
+                receipt.get("exchangeId") != exchange
+                or type(receipt.get("size")) is not int
+            ):
+                raise LifecycleError("script exchange acknowledgement is invalid")
+            result = await run_indicator(_read, output, receipt["size"])
             if pin_script(self.runtime, runtime_id) is not run:
-                raise LifecycleError("Script activation changed before execution")
-            root = run.executor.context.root / f".{spec.exchange}-exchange"
-            root.mkdir(exist_ok=True)
-            if is_link(root):
-                raise LifecycleError("invalid script exchange directory")
-            exchange = uuid.uuid4().hex
-            request = root / f"{exchange}.input"
-            output = root / f"{exchange}.output"
+                raise LifecycleError("Script activation changed during execution")
+            return result
+        finally:
+            for file in (request, output):
+                file.unlink(missing_ok=True)
             try:
-                await run_indicator(
-                    _write, request, {"operation": operation, "payload": payload}
-                )
-                receipt = await run.executor.transport.request(
-                    f"{spec.exchange}.exchange",
-                    {"exchangeId": exchange},
-                    generation=run.identity.generation,
-                    timeout=30,
-                    send_cancel_on_cancel=False,
-                )
-                if (
-                    receipt.get("exchangeId") != exchange
-                    or type(receipt.get("size")) is not int
-                ):
-                    raise LifecycleError("script exchange acknowledgement is invalid")
-                result = await run_indicator(_read, output, receipt["size"])
-                if pin_script(self.runtime, runtime_id) is not run:
-                    raise LifecycleError("Script activation changed during execution")
-                return result
-            finally:
-                for file in (request, output):
-                    file.unlink(missing_ok=True)
-                try:
-                    root.rmdir()
-                except OSError:
-                    pass
+                root.rmdir()
+            except OSError:
+                pass
 
-    async def _call(self, run, operation, payload):
-        task = asyncio.create_task(self._exchange(run, operation, payload))
+    async def _locked(self, run, work):
+        async with self.locks[run.identity.plugin_id]:
+            if pin_script(self.runtime, run.identity.plugin_id) is not run:
+                raise LifecycleError("Script activation changed before execution")
+            return await work()
+
+    async def _run(self, run, work):
+        # A cancelled browser waiter does not kill the shared Pine worker.
+        # Serialization, bases and cleanup remain owned by the operation task.
+        task = asyncio.create_task(self._locked(run, work))
         try:
             return await asyncio.shield(task)
         except asyncio.CancelledError:
@@ -368,6 +416,9 @@ class ScriptRuntimeHost:
                 lambda done: None if done.cancelled() else done.exception()
             )
             raise
+
+    async def _call(self, run, operation, payload):
+        return await self._run(run, lambda: self._send(run, operation, payload))
 
     async def descriptor(self, runtime_id):
         return RuntimeDescriptor.from_wire(
@@ -381,38 +432,106 @@ class ScriptRuntimeHost:
             )
         )
 
-    async def execute_batch(self, runtime_id, request):
+    async def execute_batch(self, runtime_id, request, *, complete_output=False):
+        """Run one batch; ``complete_output`` asks for a whole output, not a patch."""
         run = pin_script(self.runtime, runtime_id)
-        if request.output_stream:
-            self.outputs.pop((runtime_id, request.output_stream), None)
-        # An explicit full-window request preserves the engine's typed Render IR
-        # and its durable Pine session while keeping wire-patch state private.
-        wire = await run_indicator(
-            replace(request, bars_stream=None, bars_base=None, output_base=None).to_wire
+        stream, bars_stream = request.output_stream, request.bars_stream
+        # Bases are the host's own. The bars are encoded under the lock, once
+        # it is known which of them the sidecar already holds.
+        header = await run_indicator(
+            replace(request, bars=(), output_base=None, bars_base=None).to_wire
         )
-        result = ExecuteBatchResult.from_wire(await self._call(run, "calculate", wire))
-        if request.output_stream and result.ok and result.output is not None:
-            ref = RuntimeOutputReference(
-                run.instance,
-                run.identity.generation,
-                request.output_stream,
-                uuid.uuid4().hex,
-            )
-            self.outputs[(runtime_id, request.output_stream)] = RuntimeOutputSnapshot(
-                ref, result.output
-            )
-            while len(self.outputs) > MAX_OUTPUT_STREAMS:
-                self.outputs.popitem(last=False)
-        return replace(result, output_revision=None, bars_revision=None)
+
+        async def calculate():
+            # Taken before the exchange: a request that does not succeed leaves
+            # its streams without bases, and readers see no stale output.
+            held = self.outputs.pop((runtime_id, stream), None) if stream else None
+            windows = self.windows[runtime_id]
+            window = windows.pop(bars_stream, None) if bars_stream else None
+            if held is not None and (
+                complete_output
+                or held[1] is None
+                or (held[0].reference.owner_epoch, held[0].reference.generation)
+                != (run.instance, run.identity.generation)
+            ):
+                held = None
+            if window is not None and window[0] != run.instance:
+                window = None
+            for attempt in (1, 2):
+                wire, bars = dict(header), request.bars
+                if stream:
+                    wire["outputPatch"] = {
+                        "stream": stream,
+                        "base": held[1] if held is not None else None,
+                    }
+                delta = _bars_delta(window[2], bars) if window is not None else None
+                if bars_stream:
+                    wire["barsPatch"] = {"stream": bars_stream, "base": None}
+                    if delta is not None:
+                        wire["barsPatch"] = {
+                            "stream": bars_stream,
+                            "base": window[1],
+                            "skip": delta[0],
+                            "keep": delta[1],
+                        }
+                        bars = bars[delta[1] :]
+                wire["bars"] = (
+                    _wire_bars(bars)
+                    if len(bars) <= 64
+                    else await run_indicator(_wire_bars, bars)
+                )
+                try:
+                    raw = await self._send(run, "calculate", wire)
+                except PlatformHostRemoteError as exc:
+                    if (
+                        attempt == 1
+                        and delta is not None
+                        and exc.details.get("remoteCode") == BARS_PATCH_BASE_UNKNOWN
+                    ):
+                        # The sidecar no longer holds that window and ran
+                        # nothing; send every bar.
+                        window = None
+                        continue
+                    raise
+                break
+            result = await run_indicator(ExecuteBatchResult.from_wire, raw)
+            if result.output_patch is not None:
+                if held is None or result.output_patch.base != held[1]:
+                    raise LifecycleError(
+                        "script output patch does not apply to the output the host holds"
+                    )
+                result = await run_indicator(result.patched, held[0].output)
+            if pin_script(self.runtime, runtime_id) is not run:
+                raise LifecycleError("Script activation changed during execution")
+            if stream and result.ok:
+                ref = RuntimeOutputReference(
+                    run.instance, run.identity.generation, stream, uuid.uuid4().hex
+                )
+                self.outputs[(runtime_id, stream)] = (
+                    RuntimeOutputSnapshot(ref, result.output),
+                    result.output_revision,
+                )
+                while len(self.outputs) > MAX_OUTPUT_STREAMS:
+                    self.outputs.popitem(last=False)
+            if bars_stream and result.ok and result.bars_revision is not None:
+                # Only a window this sidecar acknowledged is ever shortened.
+                windows[bars_stream] = (run.instance, result.bars_revision, request.bars)
+                while len(windows) > MAX_BARS_STREAMS:
+                    windows.popitem(last=False)
+            # Callers see the full result a non-patching runtime returns.
+            return replace(result, output_revision=None, bars_revision=None)
+
+        return await self._run(run, calculate)
 
     async def read_output(self, runtime_id, stream, *, expected=None):
-        result = self.outputs.get((runtime_id, stream))
-        if result is None:
+        held = self.outputs.get((runtime_id, stream))
+        if held is None:
             return None
         try:
             run = pin_script(self.runtime, runtime_id)
         except LifecycleError:
             return None
+        result = held[0]
         return (
             result
             if result.reference.owner_epoch == run.instance
@@ -422,6 +541,11 @@ class ScriptRuntimeHost:
 
     async def release_stream(self, runtime_id, stream):
         self.outputs.pop((runtime_id, stream), None)
-        await self._call(
-            pin_script(self.runtime, runtime_id), "release", {"stream": stream}
-        )
+        run = pin_script(self.runtime, runtime_id)
+
+        async def release():
+            self.outputs.pop((runtime_id, stream), None)
+            self.windows[runtime_id].pop(stream, None)
+            return await self._send(run, "release", {"stream": stream})
+
+        await self._run(run, release)

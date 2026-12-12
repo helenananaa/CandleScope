@@ -131,6 +131,8 @@ class _CloseRuntimeHost:
         self,
         runtime_id: str,
         request: ExecuteBatchRequest,
+        *,
+        complete_output: bool = False,
     ) -> ExecuteBatchResult:
         assert runtime_id == "test.pine"
         self.requests.append(request)
@@ -189,6 +191,8 @@ class _FrozenPineHost(_CloseRuntimeHost):
         self,
         runtime_id: str,
         request: ExecuteBatchRequest,
+        *,
+        complete_output: bool = False,
     ) -> ExecuteBatchResult:
         assert runtime_id == "test.pine"
         self.requests.append(request)

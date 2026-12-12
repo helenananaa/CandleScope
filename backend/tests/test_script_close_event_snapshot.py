@@ -30,7 +30,7 @@ class Host:
     async def descriptor(self, runtime_id):
         return self.runtime.describe()
 
-    async def execute_batch(self, runtime_id, request):
+    async def execute_batch(self, runtime_id, request, *, complete_output=False):
         self.requests.append(request)
         return self.runtime.execute_batch(request)
 
