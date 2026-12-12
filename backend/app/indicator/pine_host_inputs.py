@@ -9,7 +9,7 @@ from app.data_engine.history.calendar import AlwaysOpenCalendar, bounded_query_p
 from app.data_engine.interval_policy import parse_interval_spec
 from app.exchanges.symbol_catalog import get_cached_symbol_metadata
 from app.backtest.pine_contract_metadata import catalog_chart_metadata, catalog_contract_profile
-from app.backtest.pine_ticker import venue_pine_ticker, venue_storage_symbol
+from app.backtest.pine_ticker import qualify_pine_ticker, venue_pine_ticker, venue_storage_symbol
 
 
 def indicator_host_options(request, options):
@@ -213,8 +213,9 @@ def host_pine_timeframe(value):
 
 
 def chart_pine_symbol(context):
-    ticker = venue_pine_ticker(context.exchange.lower(), context.market_type.lower(), context.symbol)
-    return f"{context.exchange.upper()}:{ticker}"
+    venue, _, symbol = qualify_pine_ticker(context.exchange, context.symbol).partition(":")
+    ticker = venue_pine_ticker(venue.lower(), context.market_type.lower(), symbol)
+    return f"{venue}:{ticker}"
 
 
 def pine_interval(value):

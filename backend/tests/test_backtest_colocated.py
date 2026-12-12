@@ -1,4 +1,5 @@
 from dataclasses import replace
+import json
 from pathlib import Path
 import multiprocessing
 import shutil
@@ -99,6 +100,57 @@ def test_timeout_preserves_checkpoint_then_restores_exact_financial_results(tmp_
         normal = service.execute_bar_run(clean["run_id"], events=bars(), provider=provider(), now_ms=7)
         for key in ("decision_hash", "fill_hash", "ledger_hash", "equity_curve", "fills", "ledger"):
             assert resumed["result"][key] == normal["result"][key]
+    finally:
+        service.shutdown()
+
+
+@pytest.mark.parametrize("colocated", [True, False])
+def test_python_snapshot_resumes_after_timeout(tmp_path, monkeypatch, colocated):
+    cases = [({"seen": "状態"}, False), ({"payload": {}}, False)] if colocated else [
+        ({"payload": {}, "hash": "sha256:invalid"}, False), ({}, True),
+    ]
+    for i, (state, legacy) in enumerate([*cases, ({}, False)]):
+        directory = tmp_path / str(i)
+        directory.mkdir()
+        _check_python_snapshot_resume(directory, monkeypatch, state, legacy, colocated)
+
+
+def _check_python_snapshot_resume(tmp_path, monkeypatch, state, legacy, colocated):
+    from app.backtest.strategy.protocol import StrategyProviderError
+    from candlescope_backtest_sdk import encode_snapshot
+
+    bundle, marker = hanging_provider(tmp_path, monkeypatch)
+    monkeypatch.setenv("BACKTEST_COLOCATED_BAR_ENABLED", "1" if colocated else "0")
+    source = bundle / "strategy.py"
+    source.write_text(source.read_text(encoding="utf-8").replace(
+        ' def snapshot(self): return {"seen": self.seen}\n def restore(self, payload): self.seen = payload["seen"]',
+        f" def snapshot(self): return {state!r}\n def restore(self, payload): assert payload == {state!r}",
+    ), encoding="utf-8")
+
+    class OldSnapshotProvider(PythonHostProvider):
+        def snapshot(self):
+            return encode_snapshot(state)
+
+    def provider(cls=PythonHostProvider):
+        return cls(bundle, mode="TRUSTED_LOCAL", trusted_confirmed=True)
+
+    settings = _settings(tmp_path, BACKTEST_PROVIDER_STEP_TIMEOUT_MS="300", BACKTEST_CHECKPOINT_EVENT_INTERVAL="32")
+    service = BacktestService.start(settings, now_ms=1)
+    run = service.create_run(_payload(), idempotency_key="snapshot", now_ms=2)["run_id"]
+    rows = bars(70)
+    try:
+        with pytest.raises((BacktestError, StrategyProviderError), match="PROVIDER_TIMEOUT"):
+            service.execute_bar_run(run, events=rows, provider=provider(OldSnapshotProvider if legacy else PythonHostProvider), now_ms=3)
+        saved = service.repository.latest_checkpoint(run)
+        assert saved["sequence"] == 64
+        assert json.loads(saved["payload_json"])["provider"]["provider"] == (encode_snapshot(state) if legacy else state)
+        marker.unlink()
+        service.resume_failed_run(run, now_ms=4)
+        resumed = service.execute_bar_run(run, events=rows, provider=provider(), now_ms=5)
+        clean = service.create_run(_payload(), idempotency_key="clean", now_ms=6)["run_id"]
+        uninterrupted = service.execute_bar_run(clean, events=rows, provider=provider(), now_ms=7)
+        for key in ("decision_hash", "fill_hash", "ledger_hash", "equity_curve", "fills", "ledger"):
+            assert resumed["result"][key] == uninterrupted["result"][key]
     finally:
         service.shutdown()
 

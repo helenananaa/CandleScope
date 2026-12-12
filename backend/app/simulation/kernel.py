@@ -167,6 +167,7 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
     replay_signal_trace_complete: bool = field(default=True, init=False)
     order_policy: Callable[[SimulatedOrder, MarketEvent], bool] | None = field(default=None, repr=False)
     market_observer: Callable[[MarketEvent], None] | None = field(default=None, repr=False)
+    bar_open_observer: Callable[[MarketEvent], None] | None = field(default=None, init=False, repr=False)
     execution_reporter: Callable[[dict], None] | None = field(
         default=None,
         repr=False,
@@ -688,19 +689,27 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                 else event
             )
             account_v2 = isinstance(self.account, LinearPerpetualAccountV2)
+            observer = self.market_observer
+            bar_open = self.bar_open_observer
             if account_v2:
                 self.account.validate_ready()
             else:
                 close = _bar_decimal(event, "close")
-                self.account.mark = close
-            if self.funding_rate != 0 and self.market_observer is not None:
-                self.market_observer(market_event)
+                open_price = _bar_decimal(event, "open") if observer is not None else close
+                self.account.mark = open_price if bar_open is not None else close
+            if bar_open is not None:
+                bar_open(market_event)
+                if not account_v2:
+                    self.account.mark = close
             self._apply_funding(market_event)
-            if self.market_observer is not None:
-                self.market_observer(market_event)
+            if observer is not None and not account_v2:
+                self.account.mark = open_price
             self._match(market_event)
             if not account_v2:
                 self.account.mark = close
+            # Working orders have settled before risk sees the bar's close.
+            if observer is not None:
+                observer(market_event)
             intents = strategy((market_event,), market_event)
             if self._market_event_count <= warmup_events:
                 intents = []

@@ -16,6 +16,7 @@ from app.backtest.strategy.protocol import (
     canonical_hash,
 )
 from app.backtest.strategy.python_runner import IsolatedPythonRunner, PythonRunnerError
+from app.backtest.strategy.python_author_v1 import canonical_sha256
 
 
 def _author_observation(frame: ObservationFrame) -> dict[str, Any]:
@@ -200,9 +201,14 @@ class PythonHostProvider:
             payload = self.runner.call("snapshot") or {}
         except PythonRunnerError as exc:
             raise StrategyProviderError(exc.code, str(exc)) from exc
-        return dict(payload.get("payload") or payload)
+        state = payload.get("payload")
+        return dict(state if isinstance(state, dict) else payload)
 
     def restore(self, payload: dict[str, Any]) -> None:
+        if payload.keys() == {"payload", "hash"}:
+            state = payload["payload"]
+            if isinstance(state, dict) and payload["hash"] == canonical_sha256(state):
+                payload = state
         try:
             self.runner.call("restore", {"payload": payload})
         except PythonRunnerError as exc:

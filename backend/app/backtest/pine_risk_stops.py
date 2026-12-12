@@ -4,6 +4,7 @@ from copy import deepcopy
 from app.data_engine.interval_policy import parse_interval_spec
 from app.exchanges.models import CRYPTO_24X7_CALENDAR_ID
 from app.exchanges.roles import venue_market_calendar_id
+from app.simulation.ohlc_path import BAR_CLOCK
 from .errors import BacktestError
 from .pine_risk_state import PineRiskState, STOP_FUNCTIONS, ENTRY_FUNCTIONS
 
@@ -71,6 +72,8 @@ class PineRiskStops:
         self.configuration, self.windows, self.state = deepcopy(configuration), windows, state
         if state is not None:
             self.kernel.market_observer = self.observe_market
+            if windows["policy"] == UTC_24_7_WINDOW_POLICY and getattr(self.kernel, "bar_clock", None) == BAR_CLOCK:
+                self.kernel.bar_open_observer = self.observe_bar_open
         if observe and state is not None and self.kernel._last_event is not None:
             cursor = getattr(self.kernel, "_market_event_count", 0)
             self.execution_cursor = cursor or self.kernel._last_event.sequence
@@ -81,13 +84,20 @@ class PineRiskStops:
         return (getattr(self.kernel.account, "liquidation_event", None) is not None
             or self.state is not None and (self.state.blocked or self.flatten_requested))
 
-    def observe_market(self, event, *, update_cursor=True):
+    def observe_market(self, event, *, update_cursor=True, window_only=False):
         if self.state is None:
             return
         if update_cursor and event.role in {"BARS", "TRADES"}:
             self.execution_cursor = event.sequence
-        self._observe(event.event_time_ms)
+        self._observe(event.event_time_ms, window_only=window_only)
         self._enforce(event)
+
+    def observe_bar_open(self, event):
+        session, intraday = self._window_ids(event.event_time_ms)
+        # Open a new risk window before its first fill or funding payment.
+        if ((self.state.needs_session and session != self.state.session)
+                or (self.state.needs_intraday and intraday != self.state.intraday)):
+            self.observe_market(event, window_only=True)
 
     def after_fill(self, execution):
         if self.state is None or not execution.get("fill"):
@@ -101,17 +111,22 @@ class PineRiskStops:
             self.flatten_requested = False
         self._enforce(self.kernel._last_event)
 
-    def _observe(self, time_ms, order_id=None):
+    def _window_ids(self, time_ms):
+        if self.windows["policy"] != UTC_24_7_WINDOW_POLICY:
+            return None, None
+        session = time_ms // DAY_MS
+        if not self.windows["intraday_per_bar"]:
+            return session, session
+        spec = parse_interval_spec(self.windows["interval"])
+        return session, spec.floor_ms(time_ms) - spec.floor_ms(0)
+
+    def _observe(self, time_ms, order_id=None, *, window_only=False):
         from .external import account_feedback_profit
-        session = intraday = None
-        if self.windows["policy"] == UTC_24_7_WINDOW_POLICY:
-            session = time_ms // DAY_MS
-            spec = parse_interval_spec(self.windows["interval"])
-            intraday = (spec.floor_ms(time_ms) - spec.floor_ms(0) if self.windows["intraday_per_bar"] else session)
+        session, intraday = self._window_ids(time_ms)
         account = self.kernel.account
         self.state.observe(time_ms=time_ms, equity=account.equity(),
             netprofit=account_feedback_profit(account, self.kernel.initial_balance),
-            session=session, intraday=intraday, filled_order_id=order_id)
+            session=session, intraday=intraday, filled_order_id=order_id, window_only=window_only)
 
     def _enforce(self, event):
         if not self.blocked:

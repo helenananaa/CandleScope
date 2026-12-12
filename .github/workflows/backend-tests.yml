@@ -86,6 +86,11 @@ jobs:
         run: >-
           python backend/scripts/ci_backend_tests.py indicators $PYTEST_STAGE_OPTIONS
           --junitxml=../output/backend-tests/indicators.xml
+      - name: Strategy hosts
+        if: success() || failure()
+        run: >-
+          python backend/scripts/ci_backend_tests.py strategy $PYTEST_STAGE_OPTIONS
+          --junitxml=../output/backend-tests/strategy.xml
       - name: Data engine
         if: success() || failure()
         run: >-

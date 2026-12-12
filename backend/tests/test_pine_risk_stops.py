@@ -1,4 +1,5 @@
 from copy import deepcopy
+from dataclasses import replace
 from decimal import Decimal
 
 import pytest
@@ -36,6 +37,52 @@ def make(*rules, tape=False, config=None):
     controller = PineRiskStops(orders, CONTEXT if config is None else config)
     controller.configure(configuration(*rules))
     return kernel, orders, controller
+
+
+def test_bar_open_exit_precedes_the_drawdown_observation_at_close():
+    kernel, orders, stop = make(rule("max_drawdown", 2, "cash"))
+    rows = [event(i, price) for i, price in enumerate((100, 100, 97, 97), 1)]
+    rows[2] = replace(rows[2], payload={**rows[2].payload, "open": "100", "high": "100"})
+    batches = {1: [intent("L")], 2: [{"id": "L", "action": "close"}]}
+    kernel.run(rows, lambda _, e: orders.translate(batches.get(e.sequence, []), e.sequence))
+    assert [(fill.sequence, fill.price) for fill in kernel.fills] == [(2, 100), (3, 100)]
+    assert stop.state.trips == stop.actions == []
+
+
+def test_bar_loss_day_halt_cancels_an_order_due_at_the_new_sessions_open():
+    kernel, orders, stop = make(rule("max_cons_loss_days", 1))
+    rows = [event(i, price, time=DAY + (i-5)*60000 + 59999)
+            for i, price in enumerate((100, 100, 90, 90, 95, 95), 1)]
+    rows[4] = replace(rows[4], payload={**rows[4].payload, "open": "90", "low": "90"})
+    batches = {1: [intent("L", qty=2)], 3: [{"action": "close", "id": "L", "qty": 1}], 4: [intent("new")]}
+    kernel.run(rows, lambda _, e: orders.translate(batches.get(e.sequence, []), e.sequence))
+    assert [fill.sequence for fill in kernel.fills] == [2, 4, 6]
+    assert stop.state.loss_days == 1 and stop.blocked
+    assert kernel.orders[2].status == "CANCELLED"
+    assert Decimal(stop.state.trips[0]["equity"]) == 980
+
+
+def test_bar_session_rollover_does_not_trip_drawdown_before_an_open_exit():
+    kernel, orders, stop = make(rule("max_drawdown", 2, "cash"), rule("max_intraday_loss", 50, "cash"))
+    rows = [event(i, 100, time=DAY + (i-3)*60000 + 59999) for i in range(1, 5)]
+    rows[2] = replace(rows[2], payload={**rows[2].payload, "open": "97", "close": "97", "low": "97"})
+    batches = {1: [intent("L")], 2: [{"id": "L", "action": "close"}]}
+    kernel.run(rows, lambda _, e: orders.translate(batches.get(e.sequence, []), e.sequence))
+    assert [(fill.sequence, fill.price) for fill in kernel.fills] == [(2, 100), (3, 97)]
+    assert len(stop.state.trips) == 1 and stop.actions == []
+
+
+def test_bar_fixed_funding_opens_the_session_before_charging_its_first_debit():
+    kernel, orders, stop = make(rule("max_intraday_loss", 3, "cash"))
+    kernel.funding_rate = Decimal(".01")
+    kernel.funding_interval_ms = 120000
+    rows = [event(i, 100, time=DAY + (i-3)*60000 + 59999) for i in range(1, 5)]
+    rows[2] = replace(rows[2], payload={**rows[2].payload, "close": "99", "low": "99"})
+    kernel.run(rows, lambda _, e: orders.translate([intent("L", qty=2)] if e.sequence == 1 else [], e.sequence))
+    assert kernel.account.funding_paid == Decimal("-1.98")
+    assert [fill.sequence for fill in kernel.fills] == [2, 4]
+    assert stop.state.trips[0]["time_ms"] == DAY + 59999
+    assert Decimal(stop.state.trips[0]["intraday_peak"]) == 1000
 
 
 def test_drawdown_observes_a_peak_without_resting_orders_cancels_then_matches_a_real_close():

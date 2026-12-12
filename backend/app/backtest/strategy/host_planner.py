@@ -40,6 +40,7 @@ class HostOrderPlanner:
         execution_reporter: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.position = Decimal("0")
+        self._kernel = None
         self.config = HostPolicyConfig.from_mapping(config or {})
         self.sizing = (
             None if self.config is None else ConfiguredSizingPolicy(self.config)
@@ -50,6 +51,7 @@ class HostOrderPlanner:
 
     def bind_kernel(self, kernel) -> None:
         """Host-specific order ownership adapters may bind the actual ledger."""
+        self._kernel = kernel
 
     def plan(
         self,
@@ -146,12 +148,6 @@ class HostOrderPlanner:
             if isinstance(output, StrategyOutput)
             else str(output.get("kind") or "")
         )
-        authoritative = (
-            self.position
-            if current_position is None
-            else Decimal(str(current_position))
-        )
-        target = authoritative
         if kind == "TARGET_POSITION":
             target = Decimal(str(payload.get("targetExposure") or "0"))
         elif kind == "SIGNAL":
@@ -167,6 +163,9 @@ class HostOrderPlanner:
             return [dict(value) for value in values if isinstance(value, dict)]
         else:
             return []
+        if current_position is None and self._kernel is not None:
+            current_position = self._kernel.projected_position_qty
+        authoritative = self.position if current_position is None else Decimal(str(current_position))
         delta = target - authoritative
         if delta == 0:
             return []
@@ -212,6 +211,7 @@ class HostOrderPlanner:
         accepted: list[dict[str, Any]] = []
         projected = context.projected_position
         active_count = context.active_order_count
+        cumulative_fees = context.cumulative_fees
         for raw in intents:
             intent = dict(raw)
             try:
@@ -289,8 +289,8 @@ class HostOrderPlanner:
                 else context.taker_fee_bps
             )
             assert self.risk is not None
-            adjusted = replace(context, active_order_count=active_count)
-            risk_reason = self.risk.validate(
+            adjusted = replace(context, active_order_count=active_count, cumulative_fees=cumulative_fees)
+            risk_reason, estimated_fee = self.risk.validate_with_fee_estimate(
                 intent,
                 context=adjusted,
                 projected_after=projected_after,
@@ -308,6 +308,7 @@ class HostOrderPlanner:
             accepted.append(intent)
             projected = projected_after
             active_count += 1
+            cumulative_fees += estimated_fee
         return HostPlan(accepted, decision=decision)
 
     def _rejected_plan(

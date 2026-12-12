@@ -287,8 +287,14 @@ def test_pine_daily_risk_windows_follow_the_market_calendar():
 
 
 def test_pine_ticker_naming_comes_from_the_venue_normalizer():
-    from app.backtest.pine_ticker import venue_pine_ticker, venue_storage_symbol
+    from app.backtest.pine_ticker import qualify_pine_ticker, venue_pine_ticker, venue_storage_symbol
     from app.indicator.pine_host_inputs import chart_pine_symbol
+
+    # The Host Pine engine builds syminfo.tickerid this way: a colon is part of the
+    # storage symbol unless its prefix is the market's own venue.
+    assert qualify_pine_ticker("twelvedata", "AAPL:NASDAQ") == "TWELVEDATA:AAPL:NASDAQ"
+    assert qualify_pine_ticker("binance", "BTCUSDT") == "BINANCE:BTCUSDT"
+    assert qualify_pine_ticker("binance", "BINANCE:BTCUSDT") == "BINANCE:BTCUSDT"
 
     assert venue_pine_ticker("binance", "futures", "BTCUSDT") == "BTCUSDT.P"
     assert venue_pine_ticker("binance", "usdm", "BTCUSDT.P") == "BTCUSDT.P"
@@ -300,6 +306,8 @@ def test_pine_ticker_naming_comes_from_the_venue_normalizer():
         assert venue_storage_symbol(exchange, market, symbol + ".P") == symbol + ".P"
     context = SimpleNamespace(exchange="binance", market_type="futures", symbol="BTCUSDT")
     assert chart_pine_symbol(context) == "BINANCE:BTCUSDT.P"
+    assert chart_pine_symbol(SimpleNamespace(exchange="binance", market_type="spot", symbol="BINANCE:BTCUSDT")) == "BINANCE:BTCUSDT"
+    assert chart_pine_symbol(SimpleNamespace(exchange="twelvedata", market_type="stock", symbol="AAPL:NASDAQ")) == "TWELVEDATA:AAPL:NASDAQ"
     assert chart_pine_symbol(SimpleNamespace(exchange="okx", market_type="futures", symbol="BTC-USDT-SWAP")) == (
         "OKX:BTC-USDT-SWAP")
 
