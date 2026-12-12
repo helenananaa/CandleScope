@@ -55,6 +55,15 @@ logger = logging.getLogger("candlescope.backtest")
 HISTORICAL_CONTRACT_MODE = "HISTORICAL_CONTRACT_V1"
 
 
+def _contract_data_moved() -> BacktestError:
+    return BacktestError(
+        "DATA_SNAPSHOT_MISMATCH",
+        "this run's historical contract data is not the dataset's current contract data, and a rerun "
+        "that switches between bars and trades can only read the current one; make the run's dataset "
+        "revision current again, or start a new run on the current data",
+    )
+
+
 def _required_contract_roles(account_model: str, funding_mode: str) -> tuple[str, ...]:
     if account_model != "LINEAR_PERP_ONE_WAY_V2":
         return AUX_ROLES
@@ -383,10 +392,11 @@ class BacktestRuntime:
         trade_modes = {"AGG_TRADE_TAPE", "AGG_TRADE_EXECUTION"}
         contract = values.get("contract_data_mode") == HISTORICAL_CONTRACT_MODE
         data_epoch = str(values["data_epoch"])
+        parent_bundle = None
         if manifest.get("source") != USER_TRADE_SOURCE:
             if contract and (fidelity in trade_modes or before in trade_modes):
                 # One side reads contract data from the dataset's current revision only.
-                self._require_parent_contract_data(parent, manifest)
+                parent_bundle = self._parent_contract_bundle(parent)
             if (fidelity in trade_modes) != (before in trade_modes):
                 # A trade run's epoch names its trade archive; a BAR run's names the dataset revision.
                 data_epoch = str(manifest["data_epoch"])
@@ -394,12 +404,15 @@ class BacktestRuntime:
         book_interval = values.get("signal_interval") or values.get("interval") if fidelity in BOOK_MODES else None
         preview = self._preview_run(values, data_epoch=data_epoch, interval=book_interval)
         require_contract_snapshot(preview, values.get("contract_data_mode") or "LEGACY_FIXED_V1")
+        if parent_bundle is not None and preview["quality"]["contract_data"].get("bundle_hash") != parent_bundle:
+            raise _contract_data_moved()
         if fidelity == "BAR_APPROX" and preview["market_row_count"] == 0:
             raise BacktestError("DATA_QUALITY_FAILED", "selected snapshot contains no complete bars")
-        if fidelity == "BAR_APPROX" and before != "BAR_APPROX" and (
+        bar_readers = {"BAR_APPROX", *BOOK_MODES}
+        if fidelity in bar_readers and before not in bar_readers and (
                 preview["coverage_start_ms"] < int(values["start_time_ms"])
                 or preview["coverage_end_ms"] > int(values["end_time_ms"])):
-            # A BAR run reads every bar its window touches.
+            # BAR and book runs read every bar their window touches.
             raise BacktestError(
                 "DATA_QUALITY_FAILED",
                 "this run's window starts or ends inside a bar, so a bar rerun would read prices outside it",
@@ -408,32 +421,28 @@ class BacktestRuntime:
         require_declared_snapshot(preview, values)
         return bind_external_snapshot_symbol(values, preview)
 
-    def _require_parent_contract_data(self, parent: Mapping[str, Any], manifest: Mapping[str, Any]) -> None:
-        """A trade run reads contract history from the dataset's current revision only. A rerun that
-        switches to or from trades keeps the parent's contract data only while that revision serves the
-        same bundle; otherwise it is refused, never silently moved to newer contract data."""
-        refused = BacktestError(
-            "DATA_SNAPSHOT_MISMATCH",
-            "this run's historical contract data is not the dataset's current contract data, and a rerun "
-            "that switches between bars and trades can only read the current one; make the run's dataset "
-            "revision current again, or start a new run on the current data",
-        )
+    def _parent_contract_bundle(self, parent: Mapping[str, Any]) -> str:
+        """The contract bundle a parent run read. A trade run reads contract history from the dataset's
+        current revision only, so a rerun that switches to or from trades keeps the parent's contract
+        data only while that revision serves the same bundle, and is refused otherwise."""
         if str(parent["fidelity_mode"] or "") in {"AGG_TRADE_TAPE", "AGG_TRADE_EXECUTION"}:
-            # A trade run's bundle shows only in its snapshot hash, which binds the bundle it read.
+            # A trade run's snapshot hash binds the bundle it read.
             try:
                 current = self._preview_run(parent)
             except BacktestError as exc:
-                raise refused from exc
+                raise _contract_data_moved() from exc
             if current["snapshot_hash"] != parent["snapshot_hash"]:
-                raise refused
-            return
-        try:
-            pinned = self.local_data.revision_details(str(parent["dataset_id"]), str(parent["data_epoch"]))
-        except LocalDatasetError as exc:
-            raise refused from exc
-        bundle = (pinned["manifest"].get("contract_history") or {}).get("bundle_hash")
-        if bundle is None or bundle != (manifest.get("contract_history") or {}).get("bundle_hash"):
-            raise refused
+                raise _contract_data_moved()
+            bundle = current["quality"]["contract_data"].get("bundle_hash")
+        else:
+            try:
+                pinned = self.local_data.revision_details(str(parent["dataset_id"]), str(parent["data_epoch"]))
+            except LocalDatasetError as exc:
+                raise _contract_data_moved() from exc
+            bundle = (pinned["manifest"].get("contract_history") or {}).get("bundle_hash")
+        if bundle is None:
+            raise _contract_data_moved()
+        return str(bundle)
 
     def freeze_imported_research_context(
         self,

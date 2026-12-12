@@ -446,3 +446,55 @@ def test_a_book_rerun_previews_its_bars_at_the_signal_interval(
         assert previews[0]["interval"] == "5m", "the worker's chart_book.freeze() opens 5m bars"
     finally:
         env.runtime.shutdown()
+
+
+def test_a_book_rerun_of_a_trade_run_starting_inside_a_bar_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _derive_env(tmp_path)
+    try:
+        def preview(**values):  # the 00:00 bar the book freeze validates the prints against
+            return {"snapshot_hash": "sha256:book", "data_epoch": values["data_epoch"], "market_row_count": 4,
+                    "coverage_start_ms": START, "coverage_end_ms": END, "quality": {},
+                    "fidelity_capabilities": [values["fidelity_mode"]]}
+
+        monkeypatch.setattr(env.runtime, "preview_snapshot", preview)
+        parent = {**env.window, "start_time_ms": START + 30_000, "interval": "1m",
+                  "fidelity_mode": "AGG_TRADE_EXECUTION"}
+        with pytest.raises(BacktestError) as refused:
+            env.runtime.bind_derived_run(
+                {**parent, "fidelity_mode": "BOOK_DEPTH", "execution_data": {"frozen": True}}, parent=parent,
+            )
+        assert refused.value.code == "DATA_QUALITY_FAILED"
+        assert "inside a bar" in str(refused.value)
+    finally:
+        env.runtime.shutdown()
+
+
+def test_a_rerun_refuses_contract_data_imported_while_it_was_bound(tmp_path: Path) -> None:
+    env = _derive_env(tmp_path, contract=True)
+    try:
+        window = {**env.window, "interval": "1m"}
+        trade = env.runtime.preview_snapshot(**window, **CONTRACT, fidelity_mode="AGG_TRADE_EXECUTION")
+        parent = _create(env, "contract-trades", {
+            **window, **ORDER_COMMANDS, **CONTRACT, "snapshot_hash": trade["snapshot_hash"],
+            "data_epoch": trade["data_epoch"], "fidelity_mode": "AGG_TRADE_EXECUTION", "source_event_kind": "AGG_TRADE",
+        })
+        original = env.runtime._preview_run
+        imported = []
+
+        def preview_run(values, **options):
+            preview = original(values, **options)
+            if not imported:  # another import lands between the parent's check and the child's preview
+                imported.append(_new_contract_revision(env, tmp_path))
+            return preview
+
+        env.runtime._preview_run = preview_run
+        response = _derive(env, parent["run_id"], "raced-contract",
+                           {"overrides": {"funding_mode": "HISTORICAL_REQUIRED"}})
+        assert imported, "the parent's contract data was checked"
+        assert response.status_code == 400, response.text
+        assert response.json()["error"]["code"] == "DATA_SNAPSHOT_MISMATCH"
+        assert env.service.repository.get_run_by_idempotency("raced-contract") is None
+    finally:
+        env.runtime.shutdown()
