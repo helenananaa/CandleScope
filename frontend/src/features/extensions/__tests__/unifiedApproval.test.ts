@@ -35,14 +35,14 @@ test("the review shows each permission with its whole scope as JSON", () => {
     'other.thing/1 · {"name":"\u0E01\u0E34"}');
 });
 
-test("right-to-left strings keep their place among the JSON punctuation", () => {
-  // Each such string is isolated, so a base left-to-right line cannot swap
-  // the two elements; left-to-right strings and keys are left as they are.
-  assert.equal(describePermission({ id: "network.connect/1", scope: { names: ["\u05D0", "\u05D1", "fx"] } }),
-    'network.connect/1 · {"names":[\u2068"\u05D0"\u2069,\u2068"\u05D1"\u2069,"fx"]}');
-  // A quote escaped inside a string does not end the isolated token early.
-  assert.equal(describePermission({ id: "other.thing/1", scope: { note: '\u05D0"x' } }),
-    'other.thing/1 · {"note":\u2068"\u05D0\\"x"\u2069}');
+test("right-to-left text is spelled out, so mixed-direction values cannot look alike", () => {
+  // The browser reorders right-to-left text even inside an isolate: each pair
+  // would look the same, though the approval digest tells them apart.
+  const shown = ["\u05D0\u05D1-USD", "USD-\u05D0\u05D1", "\u05D01", "1\u05D0", "\u0661\u0662", "\u0662\u0661"]
+    .map((name) => describePermission({ id: "other.thing/1", scope: { name } }));
+  assert.equal(new Set(shown).size, shown.length);
+  assert.equal(shown[0], 'other.thing/1 · {"name":"\\u{5D0}\\u{5D1}-USD"}');
+  for (const text of shown) assert.match(text, /^[\x20-\x7E·]*$/);
 });
 
 test("the review shows which entry runs a contribution and how it is configured", () => {

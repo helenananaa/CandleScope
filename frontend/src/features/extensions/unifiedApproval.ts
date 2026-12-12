@@ -16,18 +16,17 @@ export interface UnifiedReview {
   activationBlocked?: string;
 }
 
-const RIGHT_TO_LEFT = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
+/** Characters this review spells out as \u{...}: default-ignorable code points
+ * (format characters, variation selectors, fillers), non-ASCII spaces, and
+ * right-to-left letters and digits. The browser reorders right-to-left text even
+ * inside an isolate, so "\u05D0\u05D1-USD" and "USD-\u05D0\u05D1", or "\u05D01" and "1\u05D0", would look the
+ * same; spelled out, every two values the approval digest tells apart look
+ * different. Ordinary combining marks stay, so Thai or Hindi remain readable. */
+const SPELLED_OUT = /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Zl}\p{Zp}\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/gu;
 
-/** JSON with every default-ignorable code point (format characters, variation
- * selectors, fillers) and non-ASCII space escaped, so two values that differ
- * only by one still look different; ordinary combining marks stay. A string with
- * right-to-left text is isolated (FSI ... PDI), so the browser cannot reorder it
- * across the quotes and commas around it. */
 function visibleJson(value: unknown): string {
-  return JSON.stringify(value)
-    .replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Zl}\p{Zp}\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/gu,
-      (character) => `\\u{${character.codePointAt(0)!.toString(16).toUpperCase()}}`)
-    .replace(/"(?:[^"\\]|\\.)*"/g, (token) => RIGHT_TO_LEFT.test(token) ? `\u2068${token}\u2069` : token);
+  return JSON.stringify(value).replace(SPELLED_OUT,
+    (character) => `\\u{${character.codePointAt(0)!.toString(16).toUpperCase()}}`);
 }
 
 /** A permission as the review lists it: its id and its whole scope as JSON.
