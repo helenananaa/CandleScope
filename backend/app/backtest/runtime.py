@@ -458,6 +458,10 @@ class BacktestRuntime:
         bar_readers = {"BAR_APPROX", *BOOK_MODES}
         if fidelity in bar_readers and before not in bar_readers:
             _require_whole_bars(preview, values)
+            if (fidelity == "BAR_APPROX" and str(values.get("gap_policy") or "REJECT") == "REJECT"
+                    and preview["last_sequence"] - preview["first_sequence"] + 1 != preview["row_count"]):
+                # The trade run's REJECT policy carries over, so the worker would fail at the gap.
+                raise BacktestError("DATA_GAP_REJECTED", "the bars have a gap inside this run's window")
         elif before in bar_readers and fidelity not in bar_readers:
             _require_whole_bars(self._preview_run(
                 {**parent, "fidelity_mode": "BAR_APPROX"}, pinned=True,

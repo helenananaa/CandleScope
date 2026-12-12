@@ -605,3 +605,29 @@ def test_a_trade_rerun_reads_trades_at_the_bar_run_s_default_interval(
         assert previews[0]["interval"] == "1m", "imported market trades are read by the input interval"
     finally:
         env.runtime.shutdown()
+
+
+def test_a_bar_rerun_is_refused_when_its_bars_have_a_gap(tmp_path: Path) -> None:
+    env = _derive_env(tmp_path)
+    try:
+        env.csv.write_text(
+            "time,open,high,low,close,volume\n"
+            + "".join(f"{START + index * 60_000},100,100,100,100,1\n" for index in (0, 1, 3)),
+            encoding="utf-8",
+        )
+        gapped = env.local.import_csv(
+            env.csv, LocalImportOptions(name="no 00:02 bar", symbol="BTCUSDT", interval="1m", timestamp_unit="ms"),
+        )
+        window = {**env.window, "dataset_id": gapped["dataset_id"], "interval": "1m"}
+        trade = env.runtime.preview_snapshot(**{**window, "data_epoch": gapped["data_epoch"]},
+                                             fidelity_mode="AGG_TRADE_EXECUTION")
+        parent = _create(env, "trade-over-gap", {
+            **window, **ORDER_COMMANDS, "snapshot_hash": trade["snapshot_hash"], "data_epoch": trade["data_epoch"],
+            "fidelity_mode": "AGG_TRADE_EXECUTION", "source_event_kind": "AGG_TRADE",
+        })
+        response = _derive(env, parent["run_id"], "bars-over-gap", TO_BARS)
+        assert response.status_code == 400, response.text
+        assert response.json()["error"]["code"] == "DATA_GAP_REJECTED"
+        assert env.service.repository.get_run_by_idempotency("bars-over-gap") is None
+    finally:
+        env.runtime.shutdown()
