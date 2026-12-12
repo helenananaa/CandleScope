@@ -1,0 +1,142 @@
+{
+  "schema": "candlescope.unified-plugin/1",
+  "id": "candlescope.keyed-fx-provider",
+  "name": "Keyed FX Provider",
+  "version": "0.1.0",
+  "hostApiVersion": 2,
+  "trust": "full-trust",
+  "entries": [
+    {
+      "id": "provider",
+      "kind": "sidecar",
+      "path": "provider.py",
+      "runtime": "python-module"
+    }
+  ],
+  "permissions": [
+    {
+      "id": "network.connect/1",
+      "scope": {
+        "schemes": [
+          "https"
+        ],
+        "domains": [
+          "fx.example.com"
+        ],
+        "ports": [
+          443
+        ],
+        "methods": [
+          "GET"
+        ],
+        "maxRequestBytes": 0,
+        "maxResponseBytes": 131072,
+        "maxRedirects": 0,
+        "maxConcurrent": 2,
+        "ratePerMinute": 120
+      }
+    },
+    {
+      "id": "secrets.use/1",
+      "scope": {
+        "credentials": [
+          {
+            "id": "apiKey",
+            "domain": "fx.example.com"
+          }
+        ]
+      }
+    }
+  ],
+  "contributions": [
+    {
+      "id": "symbols",
+      "kind": "symbol-provider/2",
+      "entryId": "provider",
+      "configuration": {
+        "exchange": "keyed-fx",
+        "displayName": "Keyed FX",
+        "marketTypes": [
+          {
+            "id": "forex",
+            "productType": "forex",
+            "label": "Keyed FX",
+            "calendarId": "twelvedata.weekday.24x5.utc",
+            "timezone": "UTC",
+            "assetClass": "forex",
+            "venues": [
+              "mock-ecn",
+              "mock-otc"
+            ],
+            "currency": "USD",
+            "accountModel": "cash",
+            "seriesVariant": "ohlcv",
+            "sessionVariant": "continuous_24x5",
+            "volumeSemantics": "base_asset"
+          }
+        ],
+        "maxPageSize": 100,
+        "cacheTtlSeconds": 30
+      }
+    },
+    {
+      "id": "market-data",
+      "kind": "market-data-provider/2",
+      "entryId": "provider",
+      "configuration": {
+        "exchange": "keyed-fx",
+        "dataPlane": "candlescope.stream/1",
+        "channels": [
+          {
+            "kind": "kline",
+            "marketTypes": [
+              "forex"
+            ],
+            "history": true,
+            "realtime": false,
+            "intervals": [
+              "1m",
+              "1d"
+            ],
+            "delivery": "append",
+            "finality": "explicit",
+            "corrections": false,
+            "maxPageSize": 500,
+            "maxBatch": 32,
+            "pollIntervalMs": 1000,
+            "ratePerMinute": 600,
+            "maxConcurrent": 2,
+            "barBasis": {
+              "schemaVersion": 1,
+              "intervals": {
+                "1m": "1m",
+                "1d": "1d"
+              }
+            }
+          }
+        ],
+        "sourceQuality": {
+          "quality": "synthetic",
+          "finality": "explicit",
+          "timestamp": "provider"
+        },
+        "credentials": [
+          {
+            "id": "apiKey",
+            "label": "API key",
+            "domains": [
+              "fx.example.com"
+            ],
+            "inject": {
+              "header": "x-api-key"
+            }
+          }
+        ],
+        "quotas": {
+          "ratePerMinute": 120,
+          "realtimeSymbols": 2
+        }
+      }
+    }
+  ]
+}

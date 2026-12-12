@@ -172,15 +172,14 @@ def test_capabilities_are_approved_by_name_and_bound_to_the_activation(tmp_path,
     assert set(record) == {"packageSha256", "version", "trust", "enabled", "generation", "history"}
 
 
-def test_a_version_2_package_a_later_build_enabled_takes_nothing_here(tmp_path, monkeypatch):
-    # Opened by this build, it fails on its own and leaves its startup target
-    # to a version 1 package that can run.
+def test_a_version_2_package_an_older_build_cannot_run_takes_nothing_there(tmp_path, monkeypatch):
+    # Opened by a build that cannot run it, it fails on its own and leaves its
+    # startup target to a version 1 package that can run.
     shell = {"id": "ui", "kind": "frontend", "path": "ui.mjs", "startup": ["shell"]}
     store = PackageStore(tmp_path / "store")
-    with monkeypatch.context() as later:
-        later.setattr(store_module, "ACTIVATED_API_VERSIONS", frozenset({1, 2}))
-        install(store, package(tmp_path, plugin_id="example.aaa", extra={"ui.mjs": b"export {}\n"},
-                               manifest_changes={"hostApiVersion": 2, "entries": [shell]}))
+    install(store, package(tmp_path, plugin_id="example.aaa", extra={"ui.mjs": b"export {}\n"},
+                           manifest_changes={"hostApiVersion": 2, "entries": [shell]}))
+    monkeypatch.setattr(store_module, "ACTIVATED_API_VERSIONS", frozenset({1}))
     install(store, package(tmp_path, plugin_id="example.zzz", extra={"ui.mjs": b"export {}\n"},
                            manifest_changes={"entries": [shell]}))
     _, plan, failed = store.execution_plan()
@@ -193,12 +192,17 @@ def test_a_version_2_package_a_later_build_enabled_takes_nothing_here(tmp_path, 
     ({"permissions": ["chart.compute/1"], "contributions": []}, True),
     ({"permissions": [], "contributions": [SYMBOLS]}, True),
 ])
-def test_version_2_needs_a_capability_approval_only_when_it_asks_or_offers(tmp_path, changes, needed):
+def test_version_2_needs_a_capability_approval_only_when_it_asks_or_offers(
+    tmp_path, changes, needed, monkeypatch
+):
     store = PackageStore(tmp_path / "store")
     staged = store.stage(capability_package(tmp_path, **changes))
-    assert ("capabilities" in store.review_package(staged)) is needed
-    # Review-only here: verified but not kept, so it holds no retained space.
-    assert not store.packages.exists() or not any(store.packages.iterdir())
+    assert ("capabilities" in store.review(staged.sha256)) is needed
+    # A build that cannot run version 2 reviews it but keeps nothing.
+    monkeypatch.setattr(store_module, "ACTIVATED_API_VERSIONS", frozenset({1}))
+    newer = store.stage(capability_package(tmp_path, **changes, version="2.0.0"))
+    assert ("capabilities" in store.review_package(newer)) is needed
+    assert not (store.packages / f"{newer.sha256.removeprefix('sha256:')}.cspkg").exists()
     older = install(store, package(tmp_path, plugin_id="example.older"))
     assert "capabilities" not in store.review(older.sha256)
 
@@ -663,14 +667,20 @@ def test_cli_build_stage_review_and_desired_activation_are_explicit_and_inert(tm
     run("uninstall", "--root", root, "example.workbench", "--expected-revision", "2")
     assert run("list", "--root", root)["result"]["plugins"] == {}
     assert not (root / "backend.py").exists()
-    # A version 2 package is reviewed by inspect and never kept by stage.
+    # inspect and review list what a version 2 package asks for.
     newer = capability_package(tmp_path)
     inspected = run("inspect", newer)["result"]
     assert inspected["capabilities"]["permissions"] == [NETWORK]
-    kept = sorted((root / "packages").iterdir())
-    refused = run("stage", "--root", root, newer, expected=2)
-    assert "cannot run hostApiVersion 2" in refused["error"]
-    assert sorted((root / "packages").iterdir()) == kept
+    staged = run("stage", "--root", root, newer)["result"]
+    assert staged["packageSha256"] == inspected["packageSha256"]
+    # Only the app checks a version 2 package before it commits.
+    refused = run(
+        "activate", "--root", root, staged["packageSha256"],
+        "--expected-revision", "3", "--approve", "restricted:" + staged["packageSha256"],
+        expected=2,
+    )
+    assert "activated from the app" in json.dumps(refused)
+    assert run("list", "--root", root)["result"]["plugins"] == {}
 
 
 @pytest.mark.parametrize("target_name", ["", "packages"])

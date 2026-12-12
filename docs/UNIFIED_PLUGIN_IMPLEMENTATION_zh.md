@@ -55,9 +55,51 @@
 只有这份确认能建出激活记录，记录里的包摘要钉住了确认的内容，所以授权只属于这条
 记录的包摘要和代次（ADR-PLUGIN-001 P3），记录本身不加字段：旧版本读同一份 registry，
 只把它解析不了的包标为失败。停用、卸载或升级写出新代次，旧授权随之失效，再次启用要
-重新确认。当前版本可以暂存和审核版本 2 的包，但还不激活任何版本 2 的包，审核里写明
-原因，不提供确认；这样 registry 和恢复日志里不会出现旧版本解析不了的激活。贡献和带
-范围的权限接通后才放开激活。市场包仍只接受 `chart.compute/1`。
+重新确认。市场包仍只接受 `chart.compute/1`。
+
+版本 2 的包可以激活（ADR-PLUGIN-001 P3）：
+
+- **能力。** 本地包可请求 `network.connect/1`（范围与 Platform v2 相同）和
+  `secrets.use/1`（只用于 provider 声明的 key），都经宿主使用：sidecar 不直接联网，
+  受限包也一样。sidecar 入口启动时，宿主按批准的范围给出能力句柄，写在 `activate`
+  请求的 `capabilities` 里；sidecar 只能在宿主调用它的某个贡献时发 `host.call`，
+  请求上下文必须是那次调用的；调用结束时，它还没返回的 `host.call` 被取消。句柄只在
+  铸造它的激活（包摘要 + 代次）仍在运行时有效，运行期间每小时续期（上限一天），
+  调用额度按续期周期计、足够按批准的速率一直调用，入口停止时撤销。包批准的能力发给它
+  每个有贡献的入口，入口只保留自己描述里写的那些。HTTPS 请求、key 注入、回显擦除和
+  审计用 Platform v2 的网关。
+- **协议。** 版本 1 入口的 `activate` 参数不变。版本 2 且有贡献的入口，`activate` 多
+  `capabilities`，贡献调用为 `invoke {contributionId, input, requestContext}`，与
+  Platform v2 的帧相同。有贡献的入口只说这套协议：审核拒绝指向它的命令，它也不接
+  `chart.compute`。SDK `candlescope_plugin_sdk.unified.platform` 的
+  `serve_unified_platform_plugin` 可以直接运行 Platform v2 的 `BasePlatformPlugin`；
+  调用被取消时它丢下待回的 `host.call`，宿主随后的回复被忽略，不算协议错误。
+- **provider。** `symbol-provider/2` 与 `market-data-provider/2` 的配置按
+  `backend/app/plugin_provider_v2/contract.py` 校验（序列身份、key、额度，ADR-DATA-002
+  D6a/D6b），由与 Platform v2 相同的 provider 运行时注册到交易所表。停用、卸载或升级
+  时先排空：从变更写入起，其他调用被拒、已发出的 `host.call` 被取消，只有
+  `stream.close` 调用仍可用旧激活的句柄和 key，直到入口停止（排空最多 15 秒）；超时未完
+  的排空随入口停止而取消，排队的 `stream.close` 一并丢弃、会话标为断开，交易所 id 先
+  释放再给新版本。
+  取消某次调用时宿主发 `cancel`，不终止 sidecar，其他图表不受影响；同步 sidecar 算完
+  当前调用才读到 `cancel`，确认最多等 120 秒。调用期限由 provider 运行时决定（品种页
+  30 秒）。入口的传输按它的 provider 闸门同时放行的调用数定大小，审核拒绝超过 512 的
+  入口。provider 的调用只经插件网关（固定 DNS 直连，任何代理模式下都不走用户代理，与
+  Platform v2 相同），所以代理池模式下数据引擎不为它选、不计、不评分线路
+  （`bypasses_proxy_pool`）。应用退出时所有排空共用一个 3 秒期限，入口的
+  `deactivate`/`shutdown` 钩子共用 10 秒退出预算（桌面端退出 15 秒后强杀后端）。带贡献的包只能在应用里启用。请求的期限也覆盖写入：sidecar 不再读输入时，取消到期即停掉它。
+  审核还拒绝未注册的交易日历、已被占用的交易所 id 和请求上下文无法携带的贡献 id。停止时先发 `deactivate`、`shutdown`（各 2 秒），插件自己的收尾照常执行。
+  调用只发给注册它的那个入口实例，升级或依赖变化重启后，迟到的 `stream.close` 不会到
+  新进程。provider 调用读包库时不占事件循环（安装时包库锁可能被占住）。
+  示例见 `examples/unified-plugins/{mock,keyed}-fx-provider`。
+- **已知限制（与 Platform v2 相同）。** 升级实时 provider 时，已打开的图表仍连着旧会话，
+  要重新订阅才恢复实时；发出 `stream.open` 后若调用被取消，那个品种的实时名额要到
+  sidecar 重启才释放；每次网关调用写两条审计，`AuditLog.append` 会重读整条链；
+  已通过检查、正在等 DNS 的请求，在 registry 提交到排空开始之间仍可能发出（只发往用户
+  批准的域名）；已打开的图表要重开才认出新装的 provider 交易所。
+- **降级。** 版本 2 的激活写进 registry 后，旧版本（1.1.x 及更早）把这个包标为失败，
+  其他包照常运行。若进程恰好在写 registry 与删恢复日志之间退出，又直接换回旧版本，
+  旧版本的恢复会因解析不了版本 2 而拒绝整个插件库，需要先用新版本启动一次完成恢复。
 
 入口分别声明 `id`、`kind`、`path`。`kind` 为 `frontend`、`backend`、
 `desktop`、`sandbox-view`、`sidecar` 或 `data`。

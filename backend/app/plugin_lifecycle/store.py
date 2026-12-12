@@ -42,10 +42,10 @@ from .bundle import CHUNK, MAX_PACKAGE_BYTES, VerifiedPackage, verify_package
 from .paths import is_link
 
 CHART_PERMISSION = "chart.compute/1"
-# ADR-PLUGIN-001 P3: hostApiVersion 2 packages are staged and reviewed, and are
-# activated once their contributions and capabilities can run. Until then no
-# registry or recovery journal names one that an older build would have to parse.
-ACTIVATED_API_VERSIONS = frozenset({1})
+# ADR-PLUGIN-001 P3: hostApiVersion 2 packages run their provider contributions
+# and host capabilities. A later API version is staged for review only, so no
+# registry or recovery journal names one that this build would have to parse.
+ACTIVATED_API_VERSIONS = frozenset({1, 2})
 MARKETPLACE_OWNER_FIELDS = ("marketplaceId", "publisherId", "publisherKeyId")
 
 REGISTRY_SCHEMA = "candlescope.unified-registry/1"

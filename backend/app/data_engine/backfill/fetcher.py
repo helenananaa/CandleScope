@@ -1191,7 +1191,11 @@ class HistoricalFetcher:
         historical_request = self._historical_request(task, request)
         rule = self._rate_limit_rule(task, historical_request)
         config = getattr(self._transport, "config", None)
-        if request is not None and getattr(config, "proxy_mode", None) == "pool":
+        if (
+            request is not None
+            and getattr(config, "proxy_mode", None) == "pool"
+            and not self._bypasses_proxy_pool(task)
+        ):
             from app.core.proxy_pool import get_proxy_pool
             from app.exchanges.rate_limits import scope_rate_limit_rule
             request.proxy_route = await get_proxy_pool().select_rest(
@@ -1274,6 +1278,16 @@ class HistoricalFetcher:
                 default_retry_429_backoff_seconds=self._cfg.fetch_429_backoff_seconds,
             )
         return plugin.rate_limit_policy(self._cfg)
+
+    def _bypasses_proxy_pool(self, task: BackfillTask) -> bool:
+        """Plugin providers reach their vendors through the plugin gateway,
+        never a proxy route."""
+        bootstrap_default_adapters()
+        try:
+            plugin = get_exchange_registry().get_plugin(task.exchange)
+        except KeyError:
+            return False
+        return bool(getattr(plugin, "bypasses_proxy_pool", False))
 
     def _pagination_policy(self, task: BackfillTask):
         bootstrap_default_adapters()

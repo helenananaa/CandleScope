@@ -1953,11 +1953,12 @@ def _validate_network_scope(
     if (
         not isinstance(ports, list)
         or not 1 <= len(ports) <= 16
-        or len(set(ports)) != len(ports)
         or not all(
             not isinstance(port, bool) and isinstance(port, int) and 1 <= port <= 65535
             for port in ports
         )
+        # Only integers reach set(): a nested list would raise TypeError.
+        or len(set(ports)) != len(ports)
     ):
         _fail(
             "network ports are invalid",
@@ -2099,6 +2100,12 @@ def _validate_endpoint_scope(
             plugin_id=plugin_id,
             contribution_id=contribution_id,
         )
+
+
+
+def validate_network_scope(scope: dict[str, Any], *, plugin_id: str, contribution_id: str) -> None:
+    """A network.connect scope, as unified packages declare it too (ADR-PLUGIN-001 P3)."""
+    _validate_network_scope(scope, plugin_id=plugin_id, contribution_id=contribution_id)
 
 
 def _validate_phase9_permissions(

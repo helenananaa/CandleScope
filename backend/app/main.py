@@ -809,6 +809,13 @@ async def _startup_event_impl() -> None:
                 refresh_exchange_metadata,
                 evictor=evict_exchange_metadata,
             )
+            # Unified provider packages (ADR-PLUGIN-001 P3) refresh the same catalog.
+            unified_runtime = getattr(app.state, "unified_plugin_runtime", None)
+            if unified_runtime is not None:
+                unified_runtime.providers.bind_symbol_refresher(
+                    refresh_exchange_metadata,
+                    evictor=evict_exchange_metadata,
+                )
             if isinstance(plugin_platform_v2, CorePluginPlatform):
                 plugin_platform_v2.marketplace.bind_unified(app.state.unified_plugin_runtime)
             await plugin_platform_v2.start()

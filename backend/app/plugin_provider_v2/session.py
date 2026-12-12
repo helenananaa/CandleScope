@@ -128,6 +128,29 @@ class ProviderStreamSession:
         self._metrics.set("invalidated_reason", reason)
         await self.stop()
 
+    async def abandon(self, reason: str) -> None:
+        """Stop without waiting for the provider: a pending stream close is
+        cancelled (its provider was removed) and the session reports
+        disconnected."""
+        self._running = False
+        self._metrics.set("invalidated_reason", reason)
+        current = asyncio.current_task()
+        pending = [
+            task
+            for task in (self._task, self._closing)
+            if task is not None and not task.done() and task is not current
+        ]
+        self._task = None
+        self._closing = None
+        self._provider_stream_id = None
+        self._generation = None
+        self._book_last_update_id = None
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        await self._set_health(SessionHealth.DISCONNECTED, "abandoned")
+
     def snapshot(self) -> dict[str, Any]:
         return {
             "layer": "L2_ProviderStream",
@@ -304,7 +327,14 @@ class ProviderStreamSession:
             return
         # stop() cancels the polling task but not a close it started: it waits
         # here for that close, so the provider is not left holding the stream.
-        await asyncio.shield(closing)
+        try:
+            await asyncio.shield(closing)
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if not closing.cancelled() or (current is not None and current.cancelling()):
+                raise
+            # The close was dropped with its removed provider (abandon): for
+            # this waiter the stream is closed.
         if self._closing is closing:
             self._closing = None
 
