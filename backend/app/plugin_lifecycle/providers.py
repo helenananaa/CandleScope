@@ -102,6 +102,17 @@ def provider_contributions(manifest) -> tuple[ProviderContribution, ...]:
             )
         contributions = tuple(values)
         validate_provider_pairs(contributions, plugin_id=manifest.id)
+        if contributions:
+            # Checked before an upgrade commits: registration would refuse it
+            # only after the working version stopped.
+            from app.plugin_provider_v2.runtime import unregistered_provider_calendars
+
+            unknown = unregistered_provider_calendars(contributions)
+            if unknown:
+                raise LifecycleError(
+                    "provider markets name unregistered trading calendars: "
+                    + ", ".join(unknown)
+                )
         for entry_id in {item.entrypoint_id for item in contributions}:
             if entry_calls(contributions, entry_id) > MAX_ENTRY_CALLS:
                 raise LifecycleError(

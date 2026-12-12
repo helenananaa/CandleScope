@@ -217,6 +217,29 @@ class _InvocationGate:
         self._admit()
 
 
+def unregistered_provider_calendars(contributions: Iterable[Any]) -> list[str]:
+    """The trading calendars v2 provider markets name, their own and any bar
+    basis override, that no plugin registered. They must exist before a series
+    can be planned; builtin plugins register theirs in the bootstrap."""
+    bootstrap_default_adapters()
+    calendars = get_history_calendar_registry()
+    declared = set()
+    for item in contributions:
+        if SYMBOL_PROVIDER_KINDS.get(item.kind) == 2:
+            declared |= {
+                market["calendarId"] for market in item.configuration["marketTypes"]
+            }
+        elif MARKET_PROVIDER_KINDS.get(item.kind) == 2:
+            declared |= {
+                channel["barBasis"]["calendarId"]
+                for channel in item.configuration["channels"]
+                if "calendarId" in channel.get("barBasis", {})
+            }
+    return sorted(
+        calendar_id for calendar_id in declared if calendars.get(calendar_id) is None
+    )
+
+
 class _ProviderProtocol:
     """Explicit no-network protocol; Host transport dispatches provider calls directly."""
 
@@ -335,6 +358,12 @@ class ProviderExchangePlugin:
 
     def symbol_normalizer(self) -> DefaultSymbolNormalizer:
         return self._symbol_normalizer
+
+    def provider_rate_limit_endpoint(self, req: Any) -> str:
+        """The quota endpoint the data engine charges a provider call to when
+        it admits REST work per proxy route (proxy-pool mode). The call itself
+        goes through the plugin gateway's pinned connections, never a route."""
+        return f"plugin-provider:{req.descriptor.stream_type.value}"
 
     def rate_limit_policy(self, config: Any | None = None) -> RateLimitPolicy:
         channels = self._market_config["channels"]
@@ -1080,24 +1109,8 @@ class PluginProviderRuntime:
                 "provider exchange IDs collide with registered exchanges: "
                 + ", ".join(collisions)
             )
-        # A v2 market's calendars, its own and any bar basis override, must
-        # exist before its series can be planned; builtin plugins register
-        # theirs during the bootstrap above.
-        calendars = get_history_calendar_registry()
-        declared = {
-            market["calendarId"]
-            for item in symbols.values()
-            if SYMBOL_PROVIDER_KINDS[item.kind] == 2
-            for market in item.configuration["marketTypes"]
-        } | {
-            channel["barBasis"]["calendarId"]
-            for item in markets.values()
-            if MARKET_PROVIDER_KINDS[item.kind] == 2
-            for channel in item.configuration["channels"]
-            if "calendarId" in channel.get("barBasis", {})
-        }
-        unknown = sorted(
-            calendar_id for calendar_id in declared if calendars.get(calendar_id) is None
+        unknown = unregistered_provider_calendars(
+            (*symbols.values(), *markets.values())
         )
         if unknown:
             raise ValueError(

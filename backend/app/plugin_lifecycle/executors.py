@@ -299,9 +299,12 @@ class SidecarEntry:
                 if capabilities is None
                 else {
                     # contribution_calls: the most calls its providers' gates
-                    # admit at once, each with at most one host call; the rest
-                    # of the room is for the cancels and lifecycle requests.
-                    "max_host_calls": contribution_calls,
+                    # admit at once. Each may make one host call at a time
+                    # (EntryCapabilities.handle), but a call cancelled here may
+                    # still send one before the sidecar reads the cancel; that
+                    # one is refused, and the slack keeps it from failing the
+                    # transport. The same slack is for owed cancels.
+                    "max_host_calls": contribution_calls + PENDING_CANCELS,
                     "max_in_flight": contribution_calls + PENDING_CANCELS,
                     # A synchronous SDK sidecar reads cancel only after the
                     # call it is computing returns.

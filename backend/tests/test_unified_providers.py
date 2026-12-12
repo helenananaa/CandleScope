@@ -168,8 +168,10 @@ async def test_a_unified_fx_provider_serves_its_series_and_leaves_with_its_packa
         from app.plugin_lifecycle.executors import PENDING_CANCELS
 
         transport = run.executor.transport
+        # Room above them for owed cancels, and for a host call that a call
+        # cancelled here still sends before the sidecar reads its cancel.
         assert (transport.max_host_calls, transport.max_in_flight) == (
-            expected, expected + PENDING_CANCELS,
+            expected + PENDING_CANCELS, expected + PENDING_CANCELS,
         )
         pages = await asyncio.gather(*(
             invoke("symbols", {"operation": "symbols.list", "marketType": "forex", "limit": 10},
@@ -688,16 +690,25 @@ def test_review_refuses_an_entry_whose_providers_admit_too_many_calls(tmp_path, 
         providers_module.provider_contributions(staged.manifest)
 
 
-def test_review_reports_a_malformed_network_scope(tmp_path):
-    source = tmp_path / "keyed-ports"
+@pytest.mark.parametrize(("change", "error"), [
+    (lambda m: m["permissions"][0]["scope"].update(ports=[[443]]), "network ports are invalid"),
+    (lambda m: m["contributions"][1]["configuration"]["channels"][0].update(finality=[]),
+     "declared finality"),
+    # An upgrade naming a calendar nobody registered would stop the working
+    # version and then fail to register: review refuses it first.
+    (lambda m: m["contributions"][0]["configuration"]["marketTypes"][0].update(
+        calendarId="keyed.no-such-calendar"), "unregistered trading calendars"),
+])
+def test_review_reports_a_provider_manifest_it_cannot_run(tmp_path, change, error):
+    source = tmp_path / "keyed-changed"
     shutil.copytree(EXAMPLES / "keyed-fx-provider", source, ignore=shutil.ignore_patterns("README*"))
     manifest = json.loads((source / "manifest.json").read_text())
-    manifest["permissions"][0]["scope"]["ports"] = [[443]]
+    change(manifest)
     (source / "manifest.json").write_text(json.dumps(manifest))
-    output = tmp_path / "keyed-ports.cspkg"
+    output = tmp_path / "keyed-changed.cspkg"
     build_package(source, output)
     staged = PackageStore(tmp_path / "unified").stage(output)
-    with pytest.raises(LifecycleError, match="network ports are invalid"):
+    with pytest.raises(LifecycleError, match=error):
         providers_module.provider_contributions(staged.manifest)
 
 
@@ -803,3 +814,28 @@ async def test_an_interrupted_abandonment_still_finishes_at_shutdown(tmp_path, m
         # The sessions were still abandoned, once.
         assert finished == ["provider-removal-overdue"]
         assert not runtime.providers.overdue
+
+
+@pytest.mark.anyio
+async def test_proxy_pool_mode_reads_provider_history(tmp_path):
+    from app.data_engine.ingestion.config import IngestionConfig
+    from app.data_engine.ingestion.transport import TransportLayer
+
+    registry = get_exchange_registry()
+    async with owner(tmp_path) as runtime:
+        approve(runtime.store, provider_package(tmp_path, "mock-fx-provider"))
+        await runtime.reconcile()
+        assert not runtime.errors, runtime.errors
+        assert registry.has("mock-fx")
+        # The pool picks a route and admits the read under the provider's own
+        # policy; the read itself goes through the plugin, not the route.
+        transport = TransportLayer(IngestionConfig(proxy_mode="pool", proxy_routes=[{
+            "id": "p3b2-route", "name": "p3b2-route", "url": "http://127.0.0.1:9",
+            "enabled": True, "exchanges": ["mock-fx"], "egress_group": "p3b2-exit",
+            "max_concurrency": 2,
+        }]))
+        try:
+            messages = await transport.http_fetch(history_request("mock-fx", EURUSD_SERIES))
+        finally:
+            await transport.stop()
+        assert len(messages) == 3
