@@ -51,10 +51,12 @@
 | `contributions` | 仅版本 2：最多 16 个 `{id, kind, entryId, configuration}`，`kind` 为 `symbol-provider/2` 或 `market-data-provider/2`，目标必须是同包的 sidecar |
 
 版本 2 的包在审核里列出请求的权限和提供的贡献。激活确认要写出它们的摘要
-（`<trust>:<包摘要>:capabilities:<摘要>`），所以没有展示过它们的客户端无法授予；
-激活记录保存这份摘要，授权只属于这条记录的包摘要和代次（ADR-PLUGIN-001 P3）。
-停用、卸载或升级写出新代次，旧授权随之失效，再次启用要重新确认。当前版本可以暂存、
-审核和确认这类包，但还不运行贡献和带范围的权限；市场包仍只接受 `chart.compute/1`。
+（`<trust>:<包摘要>:capabilities:<摘要>`），所以没有展示过它们的客户端无法授予。
+只有这份确认能建出激活记录，记录里的包摘要钉住了确认的内容，所以授权只属于这条
+记录的包摘要和代次（ADR-PLUGIN-001 P3），记录本身不加字段：旧版本读同一份 registry，
+只把它解析不了的包标为失败。停用、卸载或升级写出新代次，旧授权随之失效，再次启用要
+重新确认。当前版本可以暂存和审核这类包；还不运行贡献和带范围的权限，审核里写明原因，
+不提供确认。市场包仍只接受 `chart.compute/1`。
 
 入口分别声明 `id`、`kind`、`path`。`kind` 为 `frontend`、`backend`、
 `desktop`、`sandbox-view`、`sidecar` 或 `data`。

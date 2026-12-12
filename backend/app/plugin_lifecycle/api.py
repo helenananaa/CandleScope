@@ -53,6 +53,24 @@ async def _body(request, *, max_bytes=64 * 1024):
         raise HTTPException(400, "Invalid plugin operation") from exc
 
 
+async def _review(runtime, digest: str) -> dict:
+    """A package review that says when this build cannot activate it.
+
+    The plugin center then explains instead of offering a confirmation that
+    activation would refuse. Activation still validates on its own.
+    """
+    from candlescope_plugin_sdk.unified import Manifest
+
+    review = await asyncio.to_thread(runtime.store.review, digest)
+    try:
+        await asyncio.to_thread(
+            runtime.validate_activation, Manifest.from_wire(review["manifest"])
+        )
+    except LifecycleError as exc:
+        review["activationBlocked"] = str(exc)
+    return review
+
+
 def create_unified_router():
     router = APIRouter(prefix="/api/v2/plugins", tags=["unified-plugins"])
 
@@ -137,7 +155,7 @@ def create_unified_router():
                     if restored:
                         snapshot = await asyncio.to_thread(runtime.store.snapshot)
                         runtime.restored(package.manifest.id, package.sha256, snapshot)
-                return await asyncio.to_thread(runtime.store.review, package.sha256)
+                return await _review(runtime, package.sha256)
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
 
@@ -214,7 +232,7 @@ def create_unified_router():
         if set(body) != {"digest"}:
             raise HTTPException(400, "digest required")
         try:
-            return await asyncio.to_thread(runtime.store.review, body["digest"])
+            return await _review(runtime, body["digest"])
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 

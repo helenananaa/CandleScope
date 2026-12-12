@@ -2,11 +2,13 @@
 
 ADR-PLUGIN-001 P3. A ``hostApiVersion`` 2 manifest can request capability
 permissions and offer contributions. The approval that activates it names their
-digest, so a client that never showed them cannot grant them, and the activation
-record keeps that digest: the grant belongs to that record's package digest and
-generation (its ``ActivationIdentity``). Disabling, uninstalling or upgrading
-writes a new generation, which ends the grant; enabling again asks again.
-Version 1 manifests keep their approval unchanged.
+digest, so a client that never showed them cannot grant them. Only that approval
+creates the activation record, and the record's package digest pins exactly what
+was approved, so the grant belongs to the record's digest and generation (its
+``ActivationIdentity``) without a field of its own: an older build reads the
+same registry and fails only the package it cannot parse. Disabling,
+uninstalling or upgrading writes a new generation, which ends the grant;
+enabling again asks again. Version 1 manifests keep their approval unchanged.
 """
 
 from __future__ import annotations

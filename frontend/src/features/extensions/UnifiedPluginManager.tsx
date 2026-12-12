@@ -128,13 +128,15 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
           <code className="extension-detail">{describePermission(item)}</code></li>)}</ul></div>}
       {!!review.capabilities?.contributions.length && <div><strong>{t("unified.provides")}</strong>
         <ul>{review.capabilities.contributions.map((item) => <li key={item.id}>{item.kind} · {item.id}</li>)}</ul></div>}
-      <Checkbox checked={accepted} onChange={(event) => setAccepted(event.target.checked)} label={t("extensions.accept")} />
-      <Button size="sm" variant="primary" disabled={!accepted || busy} onClick={() => void run(async () => {
-        await unifiedManagementRequest("/change", { action: "activate", digest: review.packageSha256,
-          revision: review.registryRevision, acknowledgement: approval(review) });
-        setReview(null); setAccepted(false);
-        onInstalled?.();
-      })}>{t("extensions.confirm")}</Button>
+      {review.activationBlocked ? <InlineAlert tone="danger">{review.activationBlocked}</InlineAlert> : <>
+        <Checkbox checked={accepted} onChange={(event) => setAccepted(event.target.checked)} label={t("extensions.accept")} />
+        <Button size="sm" variant="primary" disabled={!accepted || busy} onClick={() => void run(async () => {
+          await unifiedManagementRequest("/change", { action: "activate", digest: review.packageSha256,
+            revision: review.registryRevision, acknowledgement: approval(review) });
+          setReview(null); setAccepted(false);
+          onInstalled?.();
+        })}>{t("extensions.confirm")}</Button>
+      </>}
       <Button size="sm" variant="ghost" onClick={() => setReview(null)}>{t("common.cancel")}</Button>
     </div>}
     {!!catalog?.plugins.length && !visible.length && <p role="status">{t("pc.noResults")}</p>}

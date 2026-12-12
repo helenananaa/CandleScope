@@ -12,16 +12,24 @@ export interface UnifiedReview {
   packageSha256: string;
   manifest: { trust: "restricted" | "full-trust" };
   capabilities?: UnifiedReviewCapabilities;
+  /** Why this build cannot activate the package; the review then offers no confirmation. */
+  activationBlocked?: string;
 }
 
-/** A permission as the review lists it: its id and where it reaches. */
+function scopeValue(value: unknown): string {
+  if (Array.isArray(value) && value.every((item) => ["string", "number", "boolean"].includes(typeof item))) {
+    return value.map(String).join(", ");
+  }
+  return value !== null && typeof value === "object" ? JSON.stringify(value) : String(value);
+}
+
+/** A permission as the review lists it: its id and its whole scope. The scope
+ * is plugin input of any JSON shape, so every field is shown as it is. */
 export function describePermission(permission: UnifiedPermission): string {
   if (typeof permission === "string") return permission;
-  const { domains, credentials } = permission.scope as { domains?: unknown; credentials?: unknown };
-  const detail = Array.isArray(credentials)
-    ? credentials.map((item) => `${String((item as { id?: unknown }).id)} → ${String((item as { domain?: unknown }).domain)}`).join(", ")
-    : Array.isArray(domains) ? domains.map(String).join(", ") : JSON.stringify(permission.scope);
-  return `${permission.id} · ${detail}`;
+  const scope = permission.scope;
+  const detail = Object.keys(scope).sort().map((key) => `${key}: ${scopeValue(scope[key])}`).join("; ");
+  return detail ? `${permission.id} · ${detail}` : permission.id;
 }
 
 /** The exact approval the store accepts for this review. */

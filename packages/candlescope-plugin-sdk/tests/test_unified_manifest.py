@@ -90,6 +90,7 @@ def test_version_2_adds_contributions_and_scoped_permissions_and_version_1_keeps
     "changes",
     [
         {"contributions": [PROVIDER]},
+        {"contributions": []},
         {"permissions": [NETWORK]},
         {"hostApiVersion": 2, "contributions": [{**PROVIDER, "kind": "chart-layer/1"}]},
         {"hostApiVersion": 2, "contributions": [{**PROVIDER, "entryId": "ui"}]},

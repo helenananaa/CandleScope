@@ -151,7 +151,6 @@ def test_capabilities_are_approved_by_name_and_bound_to_the_activation(tmp_path)
                        acknowledgement=plain + ":capabilities:sha256:" + "0" * 64)
     approval = f"{plain}:capabilities:{approved['sha256']}"
     store.activate(staged.sha256, expected_revision=0, acknowledgement=approval)
-    assert store.snapshot()["plugins"][staged.manifest.id]["capabilities"] == approved["sha256"]
     assert store.identity(staged.manifest.id).generation == 1
     store.disable(staged.manifest.id, expected_revision=1)
     assert store.identity(staged.manifest.id) is None
@@ -159,12 +158,10 @@ def test_capabilities_are_approved_by_name_and_bound_to_the_activation(tmp_path)
         store.activate(staged.sha256, expected_revision=2, acknowledgement=plain)
     store.activate(staged.sha256, expected_revision=2, acknowledgement=approval)
     assert store.identity(staged.manifest.id).generation == 3
-    # A record that does not name the approved capabilities never runs.
-    state = json.loads(store.registry.read_text())
-    del state["plugins"][staged.manifest.id]["capabilities"]
-    store.registry.write_text(json.dumps(state))
-    _, plan, failed = store.execution_plan()
-    assert not plan and "approved package metadata" in str(failed[staged.manifest.id])
+    # The record keeps the version 1 shape, so an older build still reads the
+    # registry and fails only the package it cannot parse.
+    record = store.snapshot()["plugins"][staged.manifest.id]
+    assert set(record) == {"packageSha256", "version", "trust", "enabled", "generation", "history"}
 
 
 @pytest.mark.parametrize("changes,needed", [
@@ -178,7 +175,6 @@ def test_version_2_needs_a_capability_approval_only_when_it_asks_or_offers(tmp_p
     assert ("capabilities" in store.review(staged.sha256)) is needed
     older = install(store, package(tmp_path, plugin_id="example.older"))
     assert "capabilities" not in store.review(older.sha256)
-    assert "capabilities" not in store.snapshot()["plugins"][older.manifest.id]
 
 
 def test_rejected_archives_leave_no_registry_or_store(tmp_path):

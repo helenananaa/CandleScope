@@ -399,6 +399,9 @@ class Manifest:
         commands = data.get("commands", [])
         if not isinstance(commands, list) or len(commands) > MAX_COMMANDS:
             raise ManifestError("commands must be a bounded array")
+        # Version 1 hosts refuse the field itself, even when it is empty.
+        if "contributions" in data and data["hostApiVersion"] != 2:
+            raise ManifestError("contributions require hostApiVersion 2")
         contributions = data.get("contributions", [])
         if not isinstance(contributions, list) or len(contributions) > MAX_CONTRIBUTIONS:
             raise ManifestError("contributions must be a bounded array")

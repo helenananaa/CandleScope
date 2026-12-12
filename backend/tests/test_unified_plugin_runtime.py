@@ -395,6 +395,7 @@ async def test_guarded_http_lifecycle_uses_actual_bootstrap_and_rejects_stale_in
                 )
             ).json()
             digest = review["packageSha256"]
+            assert "activationBlocked" not in review and "capabilities" not in review
             response = await client.post(
                 base + "/change",
                 json={
@@ -438,6 +439,44 @@ async def test_guarded_http_lifecycle_uses_actual_bootstrap_and_rejects_stale_in
             ).status_code == 409
             forwarded = {**headers, "X-Forwarded-For": "127.0.0.1"}
             assert (await client.get(base, headers=forwarded)).status_code == 403
+    finally:
+        await stop_unified(app)
+
+
+@pytest.mark.anyio
+async def test_review_says_when_this_build_cannot_activate_a_package(tmp_path):
+    # The plugin center explains instead of offering a confirmation that
+    # activation would refuse (ADR-PLUGIN-001 P3a).
+    app = FastAPI()
+    app.state.log = []
+    app.include_router(create_unified_router())
+    prepare_unified(app, store=PackageStore(tmp_path / "store"))
+    guard = LocalManagementGuard(["http://127.0.0.1:15173"])
+    app.state.unified_management_guard = guard
+    await activate_unified(app)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 12345)),
+            base_url="http://127.0.0.1:18080",
+        ) as client:
+            base = "/api/v2/plugins/manage/unified"
+            headers = guard.trusted_headers(user_action="unified-test")
+            source = bundle(tmp_path, entries=[{"id": "worker", "kind": "sidecar", "path": "worker.py",
+                                                "runtime": "python-module"}],
+                            assets={"worker.py": WORKER}, manifest_changes={"hostApiVersion": 2, "contributions": [
+                                {"id": "symbols", "kind": "symbol-provider/2", "entryId": "worker",
+                                 "configuration": {"exchange": "keyed-fx"}}]})
+            staged = (await client.post(base + "/stage", content=source.read_bytes(), headers=headers)).json()
+            digest = staged["packageSha256"]
+            again = (await client.post(base + "/review", json={"digest": digest}, headers=headers)).json()
+            for review in (staged, again):
+                assert "cannot run plugin contributions" in review["activationBlocked"]
+            approval = f"full-trust:{digest}:capabilities:{again['capabilities']['sha256']}"
+            refused = await client.post(base + "/change", json={
+                "action": "activate", "digest": digest, "revision": 0, "acknowledgement": approval},
+                headers=headers)
+            assert refused.status_code == 409 and "cannot run plugin contributions" in refused.text
+            assert app.state.unified_plugin_runtime.store.snapshot()["plugins"] == {}
     finally:
         await stop_unified(app)
 

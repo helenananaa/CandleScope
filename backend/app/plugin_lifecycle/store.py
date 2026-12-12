@@ -267,9 +267,7 @@ class PackageStore:
         if (
             not isinstance(record, dict)
             or not fields <= record.keys()
-            or record.keys() - fields - {"marketplace", "capabilities"}
-            or ("capabilities" in record and (
-                "marketplace" in record or not _sha256(record["capabilities"])))
+            or record.keys() - fields - {"marketplace"}
             or not _sha256(record["packageSha256"])
             or type(record["enabled"]) is not bool
             or record["trust"] not in ("restricted", "full-trust")
@@ -357,11 +355,6 @@ class PackageStore:
                     "marketplace" in record
                     and list(manifest.permissions)
                     != record["marketplace"]["permissions"]
-                )
-                # A local approval names the capabilities it granted.
-                or (
-                    "marketplace" not in record
-                    and record.get("capabilities") != grants.capabilities_sha256(manifest)
                 )
             ):
                 failed[plugin_id] = LifecycleError(
@@ -872,8 +865,6 @@ class PackageStore:
         }
         if marketplace is not None:
             record["marketplace"] = copy.deepcopy(marketplace)
-        elif (approved := grants.capabilities_sha256(manifest)) is not None:
-            record["capabilities"] = approved
         after["plugins"][manifest.id] = record
         for kind, selected in after.get("appearance", {}).items():
             if selected == manifest.id and not any(
