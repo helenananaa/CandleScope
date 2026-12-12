@@ -1041,8 +1041,10 @@ class TradingAccountService(JournalService):
                 if placement["request"] != request:
                     raise conflict("Order creation identifier is already in use")
                 response = placement["response"]
+                # It still waits only if the market has not opened since the order was placed.
                 response["waitsForOpen"] = (response["waitsForOpen"] and previous["status"] == "working"
-                                            and self._market_closed(instrument, series, self.clock()))
+                                            and closed_between(market_calendar(self.market, instrument, series),
+                                                               int(previous["created_at_ms"]), self.clock()))
                 return {"order": _order_view(previous), **response}
 
         if order_type == "limit" and limit_price is None:

@@ -337,6 +337,8 @@ def test_a_retry_after_the_open_no_longer_waits_for_it(practice):
     # The open gapped above the limit, so the order still works, but not because the market is closed.
     retry = service.place_order(account_id, payload)
     assert (retry["order"]["status"], retry["waitsForOpen"]) == ("working", False)
+    clock.now = FRI_OPEN + 20 * 60 * MINUTE  # Closed again, after the session it was waiting for.
+    assert service.place_order(account_id, payload)["waitsForOpen"] is False
 
 
 def test_an_open_market_still_fills_market_orders_now(practice):
