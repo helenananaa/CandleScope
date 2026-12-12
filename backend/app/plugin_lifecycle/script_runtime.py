@@ -18,7 +18,7 @@ from app.plugin_security_v2.storage import atomic_write_json, read_json
 
 from .bundle import verify_package
 from .paths import is_link
-from .script_bundle import SCRIPT_BUNDLES
+from .script_bundle import PINE_ID, PYTHON_ID, SCRIPT_BUNDLES
 from .store import LifecycleError
 
 MAX_BYTES = 64 * 1024 * 1024
@@ -34,9 +34,139 @@ def bundled_scripts(environ):
     }
 
 
+SEED_RECEIPT_SCHEMA = "candlescope.bundled-script-seed/2"
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+# Archives the 1.0.0, 1.0.1 and 1.1.0 desktop packages bundled, read from their
+# release zips (1.0.0 Windows: from its installer, which is the only asset).
+SHIPPED_BEFORE_SEED_RECEIPT_V2 = {
+    PINE_ID: frozenset(
+        {
+            # 1.0.0 macOS arm64, x64, Windows x64
+            "sha256:5299690c01a59d16a00a9f8a54a573b206c3bc9eddeeb3120238602a2ee281cc",
+            "sha256:f7414dbdf7918e8a36bf12624e0a7488b20795bc88b51e6e949f24ed01d81fbd",
+            "sha256:96b3242e46a23416df34245bb2f790de288faba90e2b5956b2f13fd08e9bd489",
+            # 1.0.1 macOS arm64, x64, Windows x64
+            "sha256:6f860fe286332cf3fc7447c782158e42bdf7aff6546a24ed7281663979c8d3f2",
+            "sha256:b97e88066376f978b9e8f43304f3fd0a0274299746e107b3ab0b769c77413149",
+            "sha256:932fcc6a92727c79e901ec82f5c1c0294305f49844ffe742540516bdf4877ea0",
+            # 1.1.0 macOS arm64, x64, Windows x64
+            "sha256:e4496bfaa34980efaa801d8c3e80e827f1fd1fa6a8fb30853d309698adabb6fd",
+            "sha256:7799c59f5a243743b718a4d6373dee2270c4b769152ae91c86aa97775adf0d92",
+            "sha256:ba99453a567ddca9e3f7ad1ab433ca3a3217f27decb331b3b912f1b9a3472d2d",
+        }
+    ),
+    PYTHON_ID: frozenset(
+        {
+            # 1.0.0 and 1.0.1 macOS arm64 and x64
+            "sha256:81dc8a579a8c426b782c7441a55ea2921e496772a35c2bdbac026dfeb2b35883",
+            # 1.0.0 and 1.0.1 Windows x64
+            "sha256:7a19f0e20430392038871e54edc5bf51ba68404e30c201d2d979c8c4b326b87c",
+            # 1.1.0 macOS arm64 and x64, Windows x64
+            "sha256:be5622d5c91578b77bd878e76a339f7328efd33c23b1410bf378402c0de8bfb8",
+            "sha256:e56d9c9263439a61a0ee611534ccbf8904aa884e2bad8c1f12bb60ebe8d9b9b2",
+        }
+    ),
+}
+
+
+def _digest(value):
+    return isinstance(value, str) and _DIGEST.fullmatch(value) is not None
+
+
+def _seed_receipt(marker):
+    """Read `bundled-<exchange>.json` and whether 1.1.0 or earlier wrote it.
+
+    `sha256` is the bundled archive last staged. `selected` is the activation the
+    app chose and still follows, or None once the user chose another one;
+    `pinned` is then that selection as the last start found it. `switch`
+    describes a switch in progress: its target and whether it ends disabled.
+    Receipts from 1.1.0 and earlier hold only `sha256`, the default the app
+    followed.
+    """
+    if not marker.exists():
+        return None, False
+    value = read_json(marker, "bundled script runtime seed receipt")
+    legacy = isinstance(value, dict) and set(value) == {"sha256"}
+    if legacy:
+        value = _seed_record(value["sha256"], value["sha256"])
+    switch = value.get("switch") if isinstance(value, dict) else None
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"schema", "sha256", "selected", "pinned", "switch"}
+        or value["schema"] != SEED_RECEIPT_SCHEMA
+        or not _digest(value["sha256"])
+        or not all(
+            value[key] is None or _digest(value[key]) for key in ("selected", "pinned")
+        )
+        or not (
+            switch is None
+            or isinstance(switch, dict)
+            and set(switch) == {"sha256", "keepDisabled"}
+            and _digest(switch["sha256"])
+            and type(switch["keepDisabled"]) is bool
+        )
+    ):
+        raise LifecycleError("invalid bundled script runtime seed receipt")
+    return value, legacy
+
+
+def _seed_record(bundled, selected, pinned=None, switch=None):
+    return {
+        "schema": SEED_RECEIPT_SCHEMA,
+        "sha256": bundled,
+        "selected": selected,
+        "pinned": pinned,
+        "switch": switch,
+    }
+
+
+def _hold_if_enabled(runtime, plugin_id):
+    """After a failed write meant to keep a runtime disabled, keep it stopped
+    for this session if the registry shows it enabled or cannot be read."""
+    try:
+        enabled = runtime.store.snapshot()["plugins"][plugin_id]["enabled"]
+    except Exception:  # noqa: BLE001 -- the registry may be what failed
+        enabled = True
+    if enabled:
+        runtime.quarantined.add(plugin_id)
+
+
 def stage_bundled_script(runtime, plugin_id, descriptor):
-    """Seed a first-party default once. User disable, rollback and removal win."""
+    """Seed a first-party default and keep the app's own selection on it.
+
+    An app update moves the activation the app selected to the bundled archive,
+    still disabled if the user disabled it. Removal and any other selection, such
+    as a rollback or an upload, are the user's: the app stops following until the
+    user selects the bundled archive of a running app again.
+    """
     spec = SCRIPT_BUNDLES[plugin_id]
+    store = runtime.store
+    marker = store.root / f"bundled-{spec.exchange}.json"
+    store._check_path(marker)
+    receipt, legacy = _seed_receipt(marker)
+    pending = receipt and receipt["switch"]
+    snapshot = store.snapshot()
+    existing = snapshot["plugins"].get(plugin_id)
+    if (
+        pending
+        and pending["keepDisabled"]
+        and existing is not None
+        and existing["enabled"]
+        and existing["packageSha256"] == pending["sha256"]
+    ):
+        # The process died between switching a disabled runtime and disabling
+        # it again. Restore the user's disable before any other check can fail.
+        try:
+            snapshot = store.disable(
+                plugin_id, expected_revision=snapshot["revision"]
+            )
+        except BaseException:
+            # Startup goes on after this error.
+            _hold_if_enabled(runtime, plugin_id)
+            raise
+        existing = snapshot["plugins"][plugin_id]
     path = Path(descriptor)
     data = read_json(path, "bundled script runtime descriptor")
     if (
@@ -64,36 +194,77 @@ def stage_bundled_script(runtime, plugin_id, descriptor):
         raise LifecycleError(
             "bundled script runtime archive does not match its selected contract"
         )
-    store = runtime.store
-    marker = store.root / f"bundled-{spec.exchange}.json"
-    store._check_path(marker)
-    previous = (
-        read_json(marker, "bundled script runtime seed receipt")
-        if marker.exists()
-        else {}
-    )
-    if not isinstance(previous, dict):
-        raise LifecycleError("invalid bundled script runtime seed receipt")
-    prior_digest = previous.get("sha256")
-    snapshot = store.snapshot()
-    existing = snapshot["plugins"].get(plugin_id)
-    if prior_digest == verified.sha256:
-        return
-    package = store.stage(archive)
-    if package.sha256 != verified.sha256:
-        raise LifecycleError("bundled script runtime bytes changed during staging")
-    # Existing user choices never activate implicitly. A desktop update may
-    # replace its own still-enabled previous default through the common store.
-    if (existing is None and not previous) or (
-        existing and existing["enabled"] and existing["packageSha256"] == prior_digest
-    ):
-        store.activate(
-            verified.sha256,
-            expected_revision=snapshot["revision"],
-            acknowledgement=f"full-trust:{verified.sha256}",
+    bundled = verified.sha256
+    current = existing["packageSha256"] if existing else None
+    # The app's own: its selection, the target of a switch in progress, and the
+    # archive the last start bundled if the user has selected it since.
+    owned = (
+        ()
+        if receipt is None
+        else (
+            receipt["selected"],
+            pending and pending["sha256"],
+            receipt["sha256"] if current != receipt["pinned"] else None,
         )
-    if not previous or existing is None or existing["packageSha256"] == prior_digest:
-        atomic_write_json(marker, {"sha256": verified.sha256})
+    )
+    switching = False
+    if existing is None:
+        # Seed once; a removal is the user's. A receipt that names only a first
+        # seed in progress means that seed has not finished: it is retried.
+        switching = receipt is None or (
+            receipt["selected"] is None and pending is not None
+        )
+        selected = bundled if switching else None
+    elif current == bundled and (receipt is None or current in owned):
+        # Also finishes a switch that died after its activation committed. A
+        # user's pin that a new bundle only now matches stays the user's.
+        selected = bundled
+    elif current in owned or (
+        legacy
+        and not existing["history"]
+        and current in SHIPPED_BEFORE_SEED_RECEIPT_V2[plugin_id]
+    ):
+        # 1.1.0 and earlier lost their own default after a disabled update or a
+        # kill. A record that has only ever held one archive CandleScope shipped
+        # was never switched by the user, so the app takes it back.
+        switching = True
+        selected = bundled
+    else:
+        selected = None
+    # Every start: this also restores a store copy that went missing or was
+    # damaged. An intact copy is only verified, not copied again.
+    package = store.stage(archive)
+    if package.sha256 != bundled:
+        raise LifecycleError("bundled script runtime bytes changed during staging")
+    if switching:
+        keep_disabled = existing is not None and not existing["enabled"]
+        # Record the target first: if the process dies during the switch, the
+        # next start still treats both the old and the new one as the app's.
+        atomic_write_json(
+            marker,
+            _seed_record(
+                bundled,
+                current,
+                switch={"sha256": bundled, "keepDisabled": keep_disabled},
+            ),
+        )
+        try:
+            state = store.activate(
+                bundled,
+                expected_revision=snapshot["revision"],
+                acknowledgement=f"full-trust:{bundled}",
+            )
+            if keep_disabled:
+                store.disable(plugin_id, expected_revision=state["revision"])
+        except BaseException:
+            if keep_disabled:
+                # Startup goes on after this error; a later start disables the
+                # runtime again.
+                _hold_if_enabled(runtime, plugin_id)
+            raise
+    final = _seed_record(bundled, selected, None if selected else current)
+    if final != receipt:
+        atomic_write_json(marker, final)
 
 
 def pin_script(runtime, runtime_id):
