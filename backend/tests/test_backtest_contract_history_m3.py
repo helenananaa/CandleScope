@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -285,9 +286,70 @@ def test_runtime_historical_contract_honors_bar_gap(
         assert preview["snapshot_hash"] == snapshot.snapshot_hash
         assert [(event.sequence, event.role) for event in snapshot.events] == [
             (1, "INSTRUMENT_RULES"), (2, "MARK_INDEX"), (3, "BARS"),
-            (4, "INSTRUMENT_RULES"), (5, "MARK_INDEX"), (6, "MARK_INDEX"),
+            # The hole for the missing 00:01 bar sits right after the last bar before it.
+            (5, "INSTRUMENT_RULES"), (6, "MARK_INDEX"), (7, "MARK_INDEX"),
             (8, "BARS"), (9, "MARK_INDEX"), (10, "BARS"),
         ]
+    finally:
+        runtime.shutdown()
+
+
+def test_a_paused_contract_run_applies_nothing_from_inside_a_bar_gap(tmp_path: Path) -> None:
+    # Bars at 00:00, 00:01, 00:03 and 00:04: the 00:02 bar is missing. The long opened at 00:01's
+    # open would pay the 00:02 and 00:03 funding if those settlements came before the gap pause.
+    local, original = _dataset(tmp_path, offsets=(0, 1, 3, 4))
+    attached = local.import_contract_history(
+        _write_json(tmp_path / "contract.json", _bundle(minutes=5)),
+        dataset_id=str(original["dataset_id"]),
+        data_epoch=str(original["data_epoch"]),
+    )
+    settings = load_backtest_settings(
+        {"BACKTEST_ENABLED": "1", "BACKTEST_BAR_ENABLED": "1"},
+        data_dir=tmp_path,
+        klines_db_path=tmp_path / "candlescope.db",
+        replay_db_path=tmp_path / "replay.db",
+    )
+    runtime = BacktestRuntime.start(settings, local_data_dir=local.root, start_worker=False)
+    try:
+        config = {
+            "dataset_id": attached["dataset_id"],
+            "data_epoch": attached["data_epoch"],
+            "start_time_ms": START,
+            "end_time_ms": START + 5 * MINUTE - 1,
+            "interval": "1m",
+            "contract_data_mode": "HISTORICAL_CONTRACT_V1",
+            "account_model": "LINEAR_PERP_ONE_WAY_V2",
+            "funding_mode": "HISTORICAL_REQUIRED",
+        }
+        preview = runtime.preview_snapshot(**config)
+        require_contract_snapshot(preview, config["contract_data_mode"])
+        created = runtime.service.create_run(
+            {
+                **config,
+                "snapshot_hash": preview["snapshot_hash"],
+                "strategy_revision_id": "builtin-order-command-v1",
+                "fidelity_mode": "BAR_APPROX",
+                "gap_policy": "PAUSE",
+                "slippage_bps": "0",
+                "strategy_source": json.dumps(
+                    {"commands": [{"sequence": 1, "action": "OPEN_LONG", "qty": "1"}]}
+                ),
+                "output_mode": "ORDER_INTENT",
+            },
+            idempotency_key="contract-bar-gap-pause",
+        )
+        service = runtime.service
+        record = service.repository.claim_next_queued(owner="test", now_ms=1, lease_ms=10_000)
+        runtime.worker._execute(service, record, owner="test")
+        record = service.get_run(str(created["run_id"]))
+        assert record["state"] == "COMPLETED", record
+        report = service.get_report(str(created["run_id"]))
+        [fill] = report["fills"]
+        assert fill["price"] == "101", "the long opened at the 00:01 open"
+        account = report["ledger"]["account"]
+        # Only the 00:01 settlement, paid flat, reaches the account; the mark stays at 00:01's.
+        assert (account["funding_event_count"], Decimal(account["cumulative_funding"])) == (1, 0)
+        assert account["index_price"] == "101"
     finally:
         runtime.shutdown()
 

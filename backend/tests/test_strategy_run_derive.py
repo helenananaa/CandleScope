@@ -401,3 +401,48 @@ def test_a_rerun_of_an_external_model_on_another_snapshot_is_refused_not_left_to
             selected["revision_id"], "local_one", "sha256:trades-snapshot") is None
     finally:
         owner.shutdown()
+
+
+def test_a_bar_rerun_is_refused_when_the_trade_window_ends_inside_a_bar(tmp_path: Path) -> None:
+    env = _derive_env(tmp_path)
+    try:
+        window = {**env.window, "end_time_ms": START + 210_000 - 1, "interval": "1m"}  # ends at 00:03:30
+        trade = env.runtime.preview_snapshot(**window, fidelity_mode="AGG_TRADE_EXECUTION")
+        parent = _create(env, "trade-mid-bar", {
+            **window, **ORDER_COMMANDS, "snapshot_hash": trade["snapshot_hash"], "data_epoch": trade["data_epoch"],
+            "fidelity_mode": "AGG_TRADE_EXECUTION", "source_event_kind": "AGG_TRADE",
+        })
+        response = _derive(env, parent["run_id"], "bars-mid-bar", TO_BARS)
+        assert response.status_code == 400, response.text
+        error = response.json()["error"]
+        assert error["code"] == "DATA_QUALITY_FAILED"
+        assert "inside a bar" in error["message"]
+        assert env.service.repository.get_run_by_idempotency("bars-mid-bar") is None
+    finally:
+        env.runtime.shutdown()
+
+
+def test_a_book_rerun_previews_its_bars_at_the_signal_interval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _derive_env(tmp_path)
+    try:
+        previews = []
+
+        class Previewed(Exception):
+            pass
+
+        def preview(**values):
+            previews.append(values)
+            raise Previewed
+
+        monkeypatch.setattr(env.runtime, "preview_snapshot", preview)
+        parent = {**env.window, "interval": "1m", "signal_interval": "5m", "fidelity_mode": "AGG_TRADE_EXECUTION"}
+        with pytest.raises(Previewed):
+            env.runtime.bind_derived_run(
+                {**parent, "fidelity_mode": "BOOK_DEPTH", "execution_data": {"frozen": True}},
+                parent=parent,
+            )
+        assert previews[0]["interval"] == "5m", "the worker's chart_book.freeze() opens 5m bars"
+    finally:
+        env.runtime.shutdown()

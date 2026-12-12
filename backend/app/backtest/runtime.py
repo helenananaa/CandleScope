@@ -334,13 +334,15 @@ class BacktestRuntime:
         finally:
             snapshot.close()
 
-    def _preview_run(self, values: Mapping[str, Any], *, data_epoch: str | None = None) -> dict[str, Any]:
+    def _preview_run(
+        self, values: Mapping[str, Any], *, data_epoch: str | None = None, interval: str | None = None,
+    ) -> dict[str, Any]:
         return self.preview_snapshot(
             dataset_id=values["dataset_id"],
             data_epoch=str(values["data_epoch"] if data_epoch is None else data_epoch),
             start_time_ms=values["start_time_ms"],
             end_time_ms=values["end_time_ms"],
-            interval=values.get("interval"),
+            interval=values.get("interval") if interval is None else interval,
             fidelity_mode=str(values["fidelity_mode"] or ""),
             exchange=values.get("exchange") or "binance",
             market_type=values.get("market_type") or "usdm",
@@ -388,10 +390,20 @@ class BacktestRuntime:
             if (fidelity in trade_modes) != (before in trade_modes):
                 # A trade run's epoch names its trade archive; a BAR run's names the dataset revision.
                 data_epoch = str(manifest["data_epoch"])
-        preview = self._preview_run(values, data_epoch=data_epoch)
+        # A book run freezes its bars at the signal interval (chart_book.freeze), so its preview does too.
+        book_interval = values.get("signal_interval") or values.get("interval") if fidelity in BOOK_MODES else None
+        preview = self._preview_run(values, data_epoch=data_epoch, interval=book_interval)
         require_contract_snapshot(preview, values.get("contract_data_mode") or "LEGACY_FIXED_V1")
         if fidelity == "BAR_APPROX" and preview["market_row_count"] == 0:
             raise BacktestError("DATA_QUALITY_FAILED", "selected snapshot contains no complete bars")
+        if fidelity == "BAR_APPROX" and before != "BAR_APPROX" and (
+                preview["coverage_start_ms"] < int(values["start_time_ms"])
+                or preview["coverage_end_ms"] > int(values["end_time_ms"])):
+            # A BAR run reads every bar its window touches.
+            raise BacktestError(
+                "DATA_QUALITY_FAILED",
+                "this run's window starts or ends inside a bar, so a bar rerun would read prices outside it",
+            )
         values = {**values, "data_epoch": preview["data_epoch"], "snapshot_hash": preview["snapshot_hash"]}
         require_declared_snapshot(preview, values)
         return bind_external_snapshot_symbol(values, preview)
