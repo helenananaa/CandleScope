@@ -213,6 +213,8 @@ class UnifiedRuntime:
             and record is not None
             and record["enabled"]
             and record["packageSha256"] == digest
+            # Marketplace releases are approved there and have no backend entry.
+            and "marketplace" not in record
         ):
             self.held[plugin_id] = (digest, record["generation"])
             self.changed = True
@@ -310,12 +312,12 @@ class UnifiedRuntime:
                 self.changed = True
                 return
             self.marketplace_blocked = blocked
-            planned = {manifest.id: identity for manifest, identity in plan}
             for key, held in list(self.held.items()):
-                identity = planned.get(key)
-                if identity is None or held != (
-                    identity.package_sha256,
-                    identity.generation,
+                record = snapshot["plugins"].get(key)
+                if (
+                    record is None
+                    or not record["enabled"]
+                    or held != (record["packageSha256"], record["generation"])
                 ):
                     # Approved again, disabled or removed: the hold is over.
                     del self.held[key]
@@ -368,7 +370,8 @@ class UnifiedRuntime:
                         self.errors.pop(plugin_id, None)
             self._record_unavailable(unavailable)
             for key in self.held:
-                self.errors[key] = RESTORED
+                # Still waiting on something else, e.g. a provider: say what.
+                self.errors[key] = unavailable.get(key, RESTORED)
             if not self.ready and start_only is None:
                 return
             for plugin_id, (manifest, identity) in desired.items():

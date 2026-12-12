@@ -262,6 +262,9 @@ def verify_package(path: Path | str) -> VerifiedPackage:
         NotImplementedError,
         zipfile.BadZipFile,
         zlib.error,
+        # A member read cut short when another process rewrites the file.
+        EOFError,
+        struct.error,
         PlatformContractError,
         ManifestError,
     ) as exc:

@@ -418,13 +418,19 @@ class PackageStore:
             _, _, failed = self._resolve(after, cache)
             if target in failed:
                 raise failed[target]
-        known = self._problems(before, cache)
+        # Each plan is compared with its own counterpart: the live plan with the
+        # live one, a pending rollback with the current rollback.
+        live = self._problems(before, cache)
+        rollback = live
         if before.get("marketplaceTrial") is not None:
-            known |= self._problems(_rolled_back(before), cache)
-        candidates = [after]
+            rollback = self._problems(_rolled_back(before), cache)
+            if after.get("marketplaceTrial") is None:
+                # Ending the trial commits either side of it.
+                live = live | rollback
+        checks = [(after, live)]
         if after.get("marketplaceTrial") is not None:
-            candidates.append(_rolled_back(after))
-        for state in candidates:
+            checks.append((_rolled_back(after), rollback))
+        for state, known in checks:
             for problem, error in self._problems(state, cache).items():
                 if problem not in known:
                     raise error

@@ -684,3 +684,98 @@ def test_an_archive_that_shrinks_while_it_is_read_fails_on_its_own():
 
     with pytest.raises(PackageError, match="truncated archive"):
         bundle_module._directory_budget(Shrinking(b"x" * 64), 64)
+
+
+def test_a_member_read_cut_short_is_a_package_error(tmp_path, monkeypatch):
+    source = bundle(tmp_path, plugin_id=GOOD)
+    calls = []
+    original = bundle_module._digest
+
+    def cut_short(stream, limit):
+        calls.append(limit)
+        if len(calls) > 1:
+            raise EOFError("simulated rewrite")
+        return original(stream, limit)
+
+    monkeypatch.setattr(bundle_module, "_digest", cut_short)
+    with pytest.raises(PackageError, match="simulated rewrite"):
+        bundle_module.verify_package(source)
+
+
+def test_marketplace_releases_are_not_held_for_a_local_approval(tmp_path):
+    runtime = UnifiedRuntime(SimpleNamespace(state=SimpleNamespace()), None)
+    digest = "sha256:" + "a" * 64
+    record = {"enabled": True, "packageSha256": digest, "generation": 3}
+    runtime.unavailable = {"example.local": "x", "example.market": "x"}
+    snapshot = {
+        "plugins": {
+            "example.local": record,
+            "example.market": {**record, "marketplace": {}},
+        }
+    }
+    runtime.hold_restored("example.local", digest, snapshot)
+    runtime.hold_restored("example.market", digest, snapshot)
+    assert runtime.held == {"example.local": (digest, 3)}
+
+
+@pytest.mark.anyio
+async def test_a_held_copy_waits_for_its_own_approval_behind_a_broken_provider(
+    tmp_path,
+):
+    app = FastAPI()
+    app.state.log = []
+    app.include_router(create_unified_router())
+    store = PackageStore(tmp_path / "store")
+    install(store, bundle(tmp_path, plugin_id=GOOD, assets={"backend.py": LOGGING}))
+    bad_source = bundle(tmp_path, plugin_id=BAD, assets={"backend.py": LOGGING})
+    bad = install(store, bad_source)
+    child_source = bundle(
+        tmp_path,
+        plugin_id=CHILD,
+        dependencies={BAD: "1.0.0"},
+        assets={"backend.py": LOGGING},
+    )
+    child = install(store, child_source)
+    damage(store, bad.sha256, "missing")
+    damage(store, child.sha256, "missing")
+    prepare_unified(app, store=store)
+    guard = LocalManagementGuard(["http://127.0.0.1:15173"])
+    app.state.unified_management_guard = guard
+    await prepare_unified_startup(app)
+    await activate_unified(app)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 12345)),
+            base_url="http://127.0.0.1:18080",
+        ) as client:
+            base = "/api/v2/plugins/manage/unified"
+            headers = guard.trusted_headers(user_action="unified-test")
+
+            async def restore(source):
+                response = await client.post(
+                    base + "/stage", content=source.read_bytes(), headers=headers
+                )
+                assert response.status_code == 200, response.text
+
+            # The dependant first: it still cannot run, and says why.
+            await restore(child_source)
+            errors = (await client.get(base, headers=headers)).json()["errors"]
+            assert "which cannot run" in errors[CHILD]
+            # Then the provider, approved; the dependant keeps waiting for its own.
+            await restore(bad_source)
+            response = await client.post(
+                base + "/change",
+                json={
+                    "action": "activate",
+                    "digest": bad.sha256,
+                    "revision": 3,
+                    "acknowledgement": f"full-trust:{bad.sha256}",
+                },
+                headers=headers,
+            )
+            assert response.status_code == 200, response.text
+            assert response.json()["catalog"]["errors"] == {CHILD: RESTORED}
+            assert ("start", BAD) in app.state.log
+            assert ("start", CHILD) not in app.state.log
+    finally:
+        await stop_unified(app)
