@@ -8,18 +8,22 @@ activation.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from candlescope_plugin_sdk.platform_v2 import HostCallRequest, HostHttpRequest
 from app.data_engine.ingestion.models import StreamDescriptor, StreamType, TransportRequest
 from app.exchanges import get_exchange_registry
 from app.plugin_gateway_v2.network import PinnedHttpResponse
-from app.plugin_host.errors import PlatformHostRemoteError
+from app.plugin_host.errors import PlatformHostRemoteError, PlatformHostRequestError
 from app.plugin_lifecycle import LifecycleError, PackageStore, build_package, grants
+from app.plugin_lifecycle import providers as providers_module
 from app.plugin_lifecycle.capabilities import UnifiedCapabilities
 from app.plugin_lifecycle.runtime import UnifiedRuntime
 from app.plugin_security_v2.audit import AuditLog
@@ -68,8 +72,36 @@ def approve(store: PackageStore, source: Path):
     return staged
 
 
+BARS = [
+    {"t": MONDAY_MS + index * MINUTE_MS, "o": 1.08, "h": 1.09, "l": 1.07, "c": 1.085, "v": 12}
+    for index in range(3)
+]
+
+
+def bars_response() -> PinnedHttpResponse:
+    return PinnedHttpResponse(
+        200, (("content-type", "application/json"),),
+        json.dumps({"bars": BARS, "account": KEY}).encode(),
+    )
+
+
+class _Blocking(_Transport):
+    """The vendor holds the first request until the test releases it."""
+
+    def __init__(self, *responses: PinnedHttpResponse) -> None:
+        super().__init__(*responses)
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def request(self, request, **kwargs):
+        if not self.entered.is_set():
+            self.entered.set()
+            self.release.wait(30)
+        return super().request(request, **kwargs)
+
+
 @asynccontextmanager
-async def owner(tmp_path: Path, transport=None):
+async def owner(tmp_path: Path, transport=None, clock=None):
     runtime = UnifiedRuntime(
         SimpleNamespace(state=SimpleNamespace()), PackageStore(tmp_path / "unified")
     )
@@ -77,8 +109,10 @@ async def owner(tmp_path: Path, transport=None):
         runtime._capabilities = UnifiedCapabilities(
             AuditLog(tmp_path / "audit-v2" / "events"),
             runtime._capability_current,
+            draining=runtime._capability_draining,
             network_resolver=lambda host, port: (PUBLIC_IP,),
             network_transport=transport,
+            **({} if clock is None else {"clock": clock}),
         )
     registry = get_exchange_registry()
     try:
@@ -120,17 +154,28 @@ async def test_a_unified_fx_provider_serves_its_series_and_leaves_with_its_packa
         assert not runtime.running
 
 
+async def keyed(tmp_path: Path, runtime, version: str | None = None):
+    staged = approve(runtime.store, provider_package(tmp_path, "keyed-fx-provider", version))
+    await runtime.reconcile()
+    assert not runtime.errors, runtime.errors
+    return staged, runtime.running[(KEYED, "provider")]
+
+
+def gateway_call(capabilities, context) -> HostCallRequest:
+    handle = next(
+        handle for handle, grant in capabilities.grants.items()
+        if grant.permission_id == "network.connect"
+    )
+    params = HostHttpRequest(
+        "GET", "https://fx.example.com/v1/bars?symbol=EURUSD", {"accept": "application/json"}
+    ).to_host_params()
+    return HostCallRequest(handle, "network.http.request", params, context)
+
+
 @pytest.mark.anyio
 async def test_a_unified_keyed_provider_reads_history_with_the_users_key(tmp_path):
-    bars = [
-        {"t": MONDAY_MS + index * MINUTE_MS, "o": 1.08, "h": 1.09, "l": 1.07, "c": 1.085, "v": 12}
-        for index in range(3)
-    ]
-    transport = _Transport(*(
-        PinnedHttpResponse(200, (("content-type", "application/json"),),
-                           json.dumps({"bars": bars, "account": KEY}).encode())
-        for _ in range(2)
-    ))
+    bars = BARS
+    transport = _Transport(bars_response(), bars_response())
     registry = get_exchange_registry()
     async with owner(tmp_path, transport) as runtime:
         staged = approve(runtime.store, provider_package(tmp_path, "keyed-fx-provider"))
@@ -170,14 +215,13 @@ async def test_a_unified_keyed_provider_reads_history_with_the_users_key(tmp_pat
 @pytest.mark.parametrize("change", ["disable", "upgrade"])
 async def test_removal_drains_providers_while_the_old_handles_still_work(tmp_path, change):
     registry = get_exchange_registry()
-    async with owner(tmp_path, _Transport()) as runtime:
-        staged = approve(runtime.store, provider_package(tmp_path, "keyed-fx-provider"))
-        await runtime.reconcile()
-        run = runtime.running[(KEYED, "provider")]
+    async with owner(tmp_path, _Transport(PinnedHttpResponse(200, (), b"{}"))) as runtime:
+        staged, run = await keyed(tmp_path, runtime)
         generation = run.identity.generation
         market = registry.get_plugin("keyed-fx")._market_contribution
         seen = []
         clear = runtime.providers.providers.clear_plugin
+        capabilities = run.executor.capabilities
 
         async def recording(plugin_id, *, reason):
             # The record already names the change; the old entry still runs and
@@ -185,12 +229,20 @@ async def test_removal_drains_providers_while_the_old_handles_still_work(tmp_pat
             seen.append((
                 runtime._alive(run),
                 runtime._capability_current(KEYED, staged.sha256, generation),
-                bool(run.executor.capabilities.grants),
+                runtime._capability_draining(KEYED, staged.sha256, generation),
+                bool(capabilities.grants),
             ))
             runtime.providers.providers.clear_plugin = clear  # only this removal
             # Only stream.close reaches a draining entry.
             with pytest.raises(LifecycleError, match="not running"):
                 await runtime.providers._invoke(market, {"operation": "symbols.list"})
+            # A read still in flight cannot spend the handles; a closing stream can.
+            with capabilities.invocation("market-data") as reading:
+                with pytest.raises(PlatformHostRequestError, match="only closing streams"):
+                    await capabilities.handle(gateway_call(capabilities, reading))
+            with capabilities.invocation("market-data", closing=True) as closing:
+                result = await capabilities.handle(gateway_call(capabilities, closing))
+                assert "bodyBase64" in result
             await clear(plugin_id, reason=reason)
 
         runtime.providers.providers.clear_plugin = recording
@@ -199,7 +251,7 @@ async def test_removal_drains_providers_while_the_old_handles_still_work(tmp_pat
         else:
             approve(runtime.store, provider_package(tmp_path, "keyed-fx-provider", "0.1.1"))
         await runtime.reconcile()
-        assert seen == [(True, True, True)]
+        assert seen == [(True, False, True, True)]
         assert not runtime._capability_current(KEYED, staged.sha256, generation)
         assert not run.executor.capabilities.grants
         if change == "disable":
@@ -209,3 +261,102 @@ async def test_removal_drains_providers_while_the_old_handles_still_work(tmp_pat
             upgraded = runtime.running[(KEYED, "provider")]
             assert upgraded is not run and upgraded.identity.plugin_version == "0.1.1"
             assert registry.get_plugin("keyed-fx")._market_contribution is not market
+
+
+@pytest.mark.anyio
+async def test_cancelling_one_read_keeps_the_provider_and_ends_its_gateway_call(tmp_path):
+    transport = _Blocking(bars_response(), bars_response())
+    registry = get_exchange_registry()
+    async with owner(tmp_path, transport) as runtime:
+        _, run = await keyed(tmp_path, runtime)
+        _key_store(tmp_path)[0].save(f"{KEYED}:keyed-fx", "apiKey", KEY)
+        provider = registry.get_plugin("keyed-fx")
+        capabilities = run.executor.capabilities
+        network = runtime.capabilities.network
+        try:
+            # A chart closes while its read waits on the vendor.
+            read = asyncio.create_task(provider.fetch_history(history_request("keyed-fx")))
+            for _ in range(500):
+                if transport.entered.is_set():
+                    break
+                await asyncio.sleep(0.01)
+            assert transport.entered.is_set()
+            read.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await read
+            for _ in range(500):
+                if not capabilities.in_flight and not sum(network._active.values()):
+                    break
+                await asyncio.sleep(0.01)
+            # Its gateway call ended with it and gave back its connection slot.
+            assert not capabilities.in_flight
+            assert not sum(network._active.values())
+            # The sidecar still runs and serves the next read.
+            assert runtime._current(run)
+            messages = await provider.fetch_history(history_request("keyed-fx"))
+            assert [item.payload["payload"]["openTimeMs"] for item in messages] == [
+                bar["t"] for bar in BARS
+            ]
+            assert runtime.running[(KEYED, "provider")] is run
+        finally:
+            transport.release.set()
+
+
+@pytest.mark.anyio
+async def test_an_upgrade_takes_the_exchange_when_the_old_teardown_outlives_its_grace(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(providers_module, "PROVIDER_REMOVAL_GRACE_SECONDS", 0.2)
+    registry = get_exchange_registry()
+    async with owner(tmp_path, _Transport()) as runtime:
+        await keyed(tmp_path, runtime)
+        old = registry.get_plugin("keyed-fx")
+
+        async def stuck(reason):
+            # e.g. a stream close still waiting for its channel's rate limit.
+            await asyncio.Event().wait()
+
+        old.shutdown = stuck
+        _, upgraded = await keyed(tmp_path, runtime, "0.1.1")
+        assert upgraded.identity.plugin_version == "0.1.1"
+        assert registry.get_plugin("keyed-fx") is not old
+        assert not runtime.providers.overdue
+
+
+@pytest.mark.anyio
+async def test_handles_are_renewed_while_their_activation_runs(tmp_path):
+    now = [1_000.0]
+    transport = _Transport(bars_response(), bars_response())
+    registry = get_exchange_registry()
+    async with owner(tmp_path, transport, clock=lambda: now[0]) as runtime:
+        _, run = await keyed(tmp_path, runtime)
+        _key_store(tmp_path)[0].save(f"{KEYED}:keyed-fx", "apiKey", KEY)
+        provider = registry.get_plugin("keyed-fx")
+        capabilities = run.executor.capabilities
+        assert capabilities.renewal is not None
+        now[0] += 20 * 3_600
+        capabilities.renew()
+        # 40 hours after activation, past the first expiry: still working.
+        now[0] += 20 * 3_600
+        assert await provider.fetch_history(history_request("keyed-fx"))
+        # Unrenewed, they lapse.
+        now[0] += 25 * 3_600
+        with pytest.raises(PlatformHostRemoteError) as lapsed:
+            await provider.fetch_history(history_request("keyed-fx"))
+        assert lapsed.value.details["remoteCode"] == "CAPABILITY_HANDLE_INVALID"
+
+
+@pytest.mark.anyio
+async def test_a_failed_revocation_still_stops_the_sidecar(tmp_path):
+    async with owner(tmp_path, _Transport()) as runtime:
+        _, run = await keyed(tmp_path, runtime)
+        process = run.executor.transport.process
+
+        def broken():
+            raise RuntimeError("audit log unwritable")
+
+        run.executor.capabilities.revoke = broken
+        runtime.store.disable(KEYED, expected_revision=1)
+        await runtime.reconcile()
+        assert process.returncode is not None
+        assert "cleanup failed" in runtime.errors[KEYED]

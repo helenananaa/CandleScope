@@ -13,7 +13,6 @@ on:
       - 'backend/tests/test_unified_plugin_store.py'
       - 'backend/tests/test_unified_plugin_runtime.py'
       - 'backend/tests/test_unified_chart_context.py'
-      - 'backend/tests/test_unified_providers.py'
       - 'backend/app/plugin_provider_v2/**'
       - 'backend/app/plugin_gateway_v2/**'
       - 'frontend/desktop/unified-entry*'
@@ -34,7 +33,6 @@ on:
       - 'backend/tests/test_unified_plugin_store.py'
       - 'backend/tests/test_unified_plugin_runtime.py'
       - 'backend/tests/test_unified_chart_context.py'
-      - 'backend/tests/test_unified_providers.py'
       - 'backend/app/plugin_provider_v2/**'
       - 'backend/app/plugin_gateway_v2/**'
       - 'frontend/desktop/unified-entry*'
@@ -72,7 +70,11 @@ jobs:
         with:
           node-version: '24'
       - name: Install contract and runtime test dependencies
-        run: python -m pip install pytest==7.4.4 jsonschema==4.25.1 fastapi==0.115.6 httpx==0.28.1 anyio==4.15.1 python-dotenv==1.0.1 uvicorn==0.34.0
+        # Version 2 packages reach the provider contract and the Host HTTPS
+        # gateway, which import the network stack (pins from backend/requirements.txt).
+        # Providers in real sidecars need the market data stack: backend-tests
+        # runs test_unified_providers.py in its plugins stage.
+        run: python -m pip install pytest==7.4.4 jsonschema==4.25.1 fastapi==0.115.6 httpx==0.28.1 anyio==4.15.1 python-dotenv==1.0.1 uvicorn==0.34.0 orjson==3.11.3 "websockets>=15.0.1" aiohttp==3.13.3 aiohttp-socks==0.12.0 python-socks==3.1.1 cryptography==46.0.1
       - name: Run SDK contracts and architecture tests
         working-directory: packages/candlescope-plugin-sdk
         run: python -m pytest -q
@@ -82,7 +84,7 @@ jobs:
         working-directory: backend
         env:
           PYTHONPATH: '.'
-        run: python -m pytest -q tests/test_unified_plugin_store.py tests/test_unified_plugin_runtime.py tests/test_unified_chart_context.py tests/test_unified_providers.py
+        run: python -m pytest -q tests/test_unified_plugin_store.py tests/test_unified_plugin_runtime.py tests/test_unified_chart_context.py
       - name: Verify shared window and desktop lifecycle
         working-directory: frontend
         run: node --test desktop/unified-entry-host.test.mjs

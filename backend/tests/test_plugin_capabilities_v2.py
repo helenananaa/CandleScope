@@ -205,6 +205,51 @@ def test_grant_store_revocation_invalidates_an_existing_handle(
         )
 
 
+def test_renewal_extends_only_effective_leases_of_one_activation(tmp_path: Path) -> None:
+    now = [100.0]
+    effective = {"value": True}
+
+    class Bindings:
+        def is_effective_binding(self, **binding) -> bool:
+            return effective["value"]
+
+    audit = AuditLog(tmp_path / "audit" / "events")
+    authority = CapabilityHandleAuthority(
+        audit, default_ttl_seconds=60.0, grant_store=Bindings(), clock=lambda: now[0]
+    )
+    manifest = _manifest()
+    descriptor = descriptor_from_manifest(manifest, entrypoint_id="main")
+
+    def mint(instance_id: str) -> CapabilityGrant:
+        return authority.mint_grants(
+            manifest=manifest, descriptor=descriptor, entrypoint_id="main",
+            instance_id=instance_id, generation=1, effective_grants=(_effective(manifest),),
+        )[0]
+
+    def validate(grant: CapabilityGrant, instance_id: str) -> None:
+        authority.validate(
+            _call(grant.handle), grant, plugin_id=manifest.plugin.id,
+            entrypoint_id="main", instance_id=instance_id, generation=1,
+        )
+
+    kept, other = mint("instance-kept"), mint("instance-other")
+    now[0] += 50.0
+    assert authority.renew_instance(manifest.plugin.id, "main", "instance-kept", 1) == 1
+    assert audit.read_all()[-1].action == "renew"
+    now[0] += 20.0
+    validate(kept, "instance-kept")
+    with pytest.raises(PlatformSecurityError, match="unknown, expired, or revoked"):
+        validate(other, "instance-other")
+    # A grant that is no longer effective is not renewed.
+    effective["value"] = False
+    now[0] += 50.0
+    assert authority.renew_instance(manifest.plugin.id, "main", "instance-kept", 1) == 0
+    now[0] += 20.0
+    effective["value"] = True
+    with pytest.raises(PlatformSecurityError, match="unknown, expired, or revoked"):
+        validate(kept, "instance-kept")
+
+
 @pytest.mark.anyio
 async def test_capability_broker_enforces_scope_user_action_rate_quota_and_trace(
     tmp_path: Path,

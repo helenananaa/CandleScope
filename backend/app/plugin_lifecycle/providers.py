@@ -106,6 +106,8 @@ class UnifiedProviders:
         # Packages whose providers are being removed: their pending
         # stream.close calls still reach the old activation.
         self.draining: set[str] = set()
+        # Removals that outlived the grace; they end once the entries stop.
+        self.overdue: set[str] = set()
         self.refreshes: set[asyncio.Task] = set()
 
     def bind_symbol_refresher(self, refresher, *, evictor=None) -> None:
@@ -130,7 +132,9 @@ class UnifiedProviders:
             self.runtime._current(run) or closing and self.runtime._alive(run)
         ):
             raise LifecycleError("provider activation is not running")
-        result = await run.executor.invoke_contribution(contribution.id, payload)
+        result = await run.executor.invoke_contribution(
+            contribution.id, payload, closing=closing
+        )
         if not (self.runtime._current(run) or closing and self.runtime._alive(run)):
             raise LifecycleError("provider activation changed; result revoked")
         return result
@@ -164,8 +168,19 @@ class UnifiedProviders:
             )
         except TimeoutError:
             logger.warning("Provider removal for %s exceeded its grace", plugin_id)
+            self.overdue.add(plugin_id)
         finally:
             self.draining.discard(plugin_id)
+
+    async def finish_removal(self, plugin_id: str) -> None:
+        """After the entries stopped: end a removal that outlived the grace.
+
+        Nothing it still waits for can reach the stopped entries, and its
+        exchange ids must be free before an upgrade registers them again.
+        """
+        if plugin_id in self.overdue:
+            self.overdue.discard(plugin_id)
+            await self.providers.abandon_teardown(plugin_id)
 
     async def stop(self) -> None:
         for task in tuple(self.refreshes):
@@ -173,4 +188,6 @@ class UnifiedProviders:
         await asyncio.gather(*self.refreshes, return_exceptions=True)
         for plugin_id in tuple(self.registered):
             await self.remove(plugin_id, reason="unified-stop")
+        for plugin_id in tuple(self.overdue):
+            await self.finish_removal(plugin_id)
         await self.providers.stop()

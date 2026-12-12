@@ -1140,6 +1140,15 @@ class PluginProviderRuntime:
         # streams are closed and the keys go only once nothing needs them.
         await asyncio.shield(teardown)
 
+    async def abandon_teardown(self, plugin_id: str) -> None:
+        """Cancel a teardown its owner stopped waiting for; its exchange ids and
+        keys are still released."""
+        teardown = self._teardowns.get(plugin_id)
+        if teardown is None:
+            return
+        teardown.cancel()
+        await asyncio.wait({teardown})
+
     async def _tear_down(
         self,
         plugin_id: str,

@@ -114,6 +114,7 @@ class UnifiedRuntime:
             self._capabilities = UnifiedCapabilities(
                 AuditLog(self.store.root.parent / "audit-v2" / "events"),
                 self._capability_current,
+                draining=self._capability_draining,
             )
         return self._capabilities
 
@@ -131,21 +132,28 @@ class UnifiedRuntime:
             and not transport.fatal_error
         )
 
+    def _capability_runs(self, plugin_id, package_sha256, generation):
+        return [
+            run
+            for (owner, _), run in list(self.running.items())
+            if owner == plugin_id
+            and run.identity.package_sha256 == package_sha256
+            and run.identity.generation == generation
+        ]
+
     def _capability_current(self, plugin_id, package_sha256, generation):
-        """Handles minted for this activation still work: it runs and is current,
-        or its providers are draining (pending stream.close calls)."""
-        for (owner, _), run in list(self.running.items()):
-            if (
-                owner == plugin_id
-                and run.identity.package_sha256 == package_sha256
-                and run.identity.generation == generation
-                and (
-                    self._current(run)
-                    or plugin_id in self.providers.draining and self._alive(run)
-                )
-            ):
-                return True
-        return False
+        """Handles minted for this activation work: it runs and is current."""
+        return any(
+            self._current(run)
+            for run in self._capability_runs(plugin_id, package_sha256, generation)
+        )
+
+    def _capability_draining(self, plugin_id, package_sha256, generation):
+        """It still runs while its providers drain (pending stream.close calls)."""
+        return plugin_id in self.providers.draining and any(
+            self._alive(run)
+            for run in self._capability_runs(plugin_id, package_sha256, generation)
+        )
 
     def _current(self, run, *, permission=None, snapshot=None):
         if (
@@ -345,6 +353,9 @@ class UnifiedRuntime:
             except Exception as exc:  # noqa: BLE001 -- arbitrary plugin cleanup is isolated
                 self.quarantined.add(plugin_id)
                 self.errors[plugin_id] = f"cleanup failed; restart required: {exc}"
+        # A provider removal that outlived its grace ends now that nothing it
+        # waits for can reach the entries; an upgrade can take its exchange ids.
+        await self.providers.finish_removal(plugin_id)
         package = self.packages.pop(plugin_id, None)
         if package and not shutdown and plugin_id in self.prepared:
             self.retained[(plugin_id, None)] = package

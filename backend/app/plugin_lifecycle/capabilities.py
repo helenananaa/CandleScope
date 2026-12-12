@@ -9,11 +9,16 @@ broker policy, HTTPS gateway and credential injector that Platform v2 uses.
 A handle is effective only while the activation that minted it still runs:
 the same package digest and generation, the entry still current. Disabling,
 uninstalling or upgrading writes a new generation, so every handle it minted
-stops working; stopping the entry also revokes them.
+stops working, except in the stream.close invocations that drain its providers;
+stopping the entry revokes them. While the activation runs its handles are
+renewed, since the sidecar receives them only when it activates.
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
+import time
 from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any, Callable
@@ -42,6 +47,12 @@ HOST_PERMISSIONS = {"network.connect/1": "network.connect", "secrets.use/1": "se
 # Leases record a publisher; local unified approvals have one of their own, so a
 # Platform v2 grant can never satisfy a unified lease or the other way round.
 PUBLISHER = "candlescope.unified-local"
+# Leases last a day (the authority's limit) and are renewed twice as often.
+HANDLE_TTL_SECONDS = 86_400.0
+RENEW_SECONDS = HANDLE_TTL_SECONDS / 2
+RENEW_RETRY_SECONDS = 600.0
+
+logger = logging.getLogger(__name__)
 
 
 class UnifiedCapabilities:
@@ -52,13 +63,21 @@ class UnifiedCapabilities:
         audit_log: AuditLog,
         current: Callable[[str, str, int], bool],
         *,
+        draining: Callable[[str, str, int], bool] | None = None,
         network_resolver=None,
         network_transport=None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        # current(plugin_id, package_sha256, generation): that activation runs.
+        # current(plugin_id, package_sha256, generation): that activation runs
+        # and is the package's current one. draining(...): it still runs while
+        # its providers drain, so stream.close invocations may spend its handles.
         self.current = current
+        self.draining = draining or (lambda plugin_id, digest, generation: False)
         self.authority = CapabilityHandleAuthority(
-            audit_log, default_ttl_seconds=86_400.0, grant_store=self
+            audit_log,
+            default_ttl_seconds=HANDLE_TTL_SECONDS,
+            grant_store=self,
+            clock=clock,
         )
         self.broker = CapabilityBroker(self.authority, audit_log)
         options = {}
@@ -90,8 +109,9 @@ class UnifiedCapabilities:
         confirmation_version: int,
     ) -> bool:
         """CapabilityHandleAuthority's grant check: the minting activation runs."""
-        return publisher_identity == PUBLISHER and self.current(
-            plugin_id, bundle_sha256, confirmation_version
+        return publisher_identity == PUBLISHER and (
+            self.current(plugin_id, bundle_sha256, confirmation_version)
+            or self.draining(plugin_id, bundle_sha256, confirmation_version)
         )
 
     def entry(self, manifest, identity, entry_id: str, instance_id: str):
@@ -131,8 +151,11 @@ class EntryCapabilities:
         self.requests = requests
         self.contributions = contributions
         self.grants: dict[str, CapabilityGrant] = {}
-        self.contexts: set[RequestContext] = set()
-        self.in_flight: set[RequestContext] = set()
+        # Open invocations, and whether each is a stream.close that drains.
+        self.contexts: dict[RequestContext, bool] = {}
+        # The host call each invocation is waiting on; it ends with the invocation.
+        self.in_flight: dict[RequestContext, asyncio.Task] = {}
+        self.renewal: asyncio.TimerHandle | None = None
 
     def mint(self) -> list[dict[str, Any]]:
         """Handles for the activate request; they name only this entry's contributions."""
@@ -169,22 +192,59 @@ class EntryCapabilities:
             ),
         )
         self.grants = {item.handle: item for item in grants}
+        if self.grants:
+            self._schedule_renewal(RENEW_SECONDS)
         return [item.to_wire() for item in grants]
 
+    def _schedule_renewal(self, delay: float) -> None:
+        self.renewal = asyncio.get_running_loop().call_later(delay, self.renew)
+
+    def renew(self) -> None:
+        """Keep this activation's handles from lapsing while it runs."""
+        self.renewal = None
+        if not self.grants:
+            return
+        try:
+            self.owner.authority.renew_instance(
+                self.plugin_id,
+                self.entry_id,
+                self.instance_id,
+                self.identity.generation,
+            )
+        except Exception as exc:  # noqa: BLE001 -- e.g. the audit log is unwritable; try again
+            logger.warning("Renewing handles of %s failed: %s", self.plugin_id, exc)
+            self._schedule_renewal(RENEW_RETRY_SECONDS)
+            return
+        self._schedule_renewal(RENEW_SECONDS)
+
+    def _active(self) -> bool:
+        return self.owner.current(
+            self.plugin_id, self.identity.package_sha256, self.identity.generation
+        )
+
     @contextmanager
-    def invocation(self, contribution_id: str):
-        """A request context that host calls must carry while it lasts."""
+    def invocation(self, contribution_id: str, *, closing: bool = False):
+        """A request context that host calls must carry while it lasts.
+
+        ``closing`` marks a stream.close sent while the package's providers
+        drain: only such an invocation may still spend the handles once the
+        activation is no longer the package's current one.
+        """
         context = RequestContext(
             contribution_id=contribution_id,
             user_action=False,
             generation=self.identity.generation,
             trace_id=f"unified:{uuid4().hex}",
         )
-        self.contexts.add(context)
+        self.contexts[context] = closing
         try:
             yield context
         finally:
-            self.contexts.discard(context)
+            self.contexts.pop(context, None)
+            task = self.in_flight.pop(context, None)
+            if task is not None and task is not asyncio.current_task():
+                # The invocation is over: its gateway work is not needed.
+                task.cancel()
 
     async def handle(self, call: HostCallRequest) -> dict[str, Any]:
         context = call.request_context
@@ -193,7 +253,13 @@ class EntryCapabilities:
                 "CAPABILITY_HANDLE_INVALID",
                 "host calls are accepted only during a contribution invocation",
             )
-        if context in self.in_flight:
+        if not self.contexts[context] and not self._active():
+            raise PlatformHostRequestError(
+                "CAPABILITY_HANDLE_INVALID",
+                "the activation changed; only closing streams may use its handles",
+            )
+        task = asyncio.current_task()
+        if task is None or context in self.in_flight:
             raise PlatformHostRequestError(
                 "CAPABILITY_HANDLE_INVALID",
                 "one host call at a time per invocation",
@@ -203,7 +269,7 @@ class EntryCapabilities:
             raise PlatformHostRequestError(
                 "CAPABILITY_HANDLE_INVALID", "unknown capability handle"
             )
-        self.in_flight.add(context)
+        self.in_flight[context] = task
         try:
             lease = self.owner.authority.validate(
                 call,
@@ -223,10 +289,19 @@ class EntryCapabilities:
                 details=dict(exc.details),
             ) from exc
         finally:
-            self.in_flight.discard(context)
+            if self.in_flight.get(context) is task:
+                del self.in_flight[context]
 
     def revoke(self) -> None:
+        if self.renewal is not None:
+            self.renewal.cancel()
+            self.renewal = None
         self.contexts.clear()
+        current = asyncio.current_task()
+        for task in self.in_flight.values():
+            if task is not current:
+                task.cancel()
+        self.in_flight.clear()
         self.grants = {}
         self.owner.authority.revoke_instance(
             self.plugin_id, self.entry_id, self.instance_id, self.identity.generation

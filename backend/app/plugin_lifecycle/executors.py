@@ -268,7 +268,10 @@ class SidecarEntry:
                 working_directory=root,
                 manage_process_tree=True,
                 max_processes=max_processes,
-                terminate_on_cancel=True,
+                # Version 2 contribution entries speak the Platform v2 invoke
+                # protocol: a cancelled call sends cancel, as Platform v2
+                # sidecars do, so closing one chart does not stop the others.
+                terminate_on_cancel=capabilities is None,
                 trust_level="untrusted"
                 if context.trust == "restricted"
                 else "local-trusted",
@@ -314,11 +317,16 @@ class SidecarEntry:
             timeout=10,
         )
 
-    async def invoke_contribution(self, contribution_id, payload, *, timeout=10):
-        """Invoke one contribution; its host calls may spend this entry's handles."""
+    async def invoke_contribution(
+        self, contribution_id, payload, *, timeout=10, closing=False
+    ):
+        """Invoke one contribution; its host calls may spend this entry's handles.
+
+        ``closing``: a stream.close sent while the package's providers drain.
+        """
         if self.capabilities is None:
             raise LifecycleError("entry has no contributions")
-        with self.capabilities.invocation(contribution_id) as context:
+        with self.capabilities.invocation(contribution_id, closing=closing) as context:
             return await self.transport.request(
                 "invoke",
                 {
@@ -340,11 +348,16 @@ class SidecarEntry:
 
     async def stop(self):
         self.context.disposed = True
-        if self.capabilities is not None:
-            # Handles die before the process: a late host call finds none.
-            self.capabilities.revoke()
-        await self.transport.close()
-        errors = await self.context.dispose()
+        try:
+            if self.capabilities is not None:
+                # Handles die before the process: a late host call finds none.
+                self.capabilities.revoke()
+        finally:
+            # Even if recording the revocation failed, the process goes.
+            try:
+                await self.transport.close()
+            finally:
+                errors = await self.context.dispose()
         if errors:
             raise LifecycleError("; ".join(errors))
 

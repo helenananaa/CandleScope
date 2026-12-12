@@ -10,7 +10,7 @@ import time
 import uuid
 from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from candlescope_plugin_sdk.platform_v2 import (
@@ -508,6 +508,61 @@ class CapabilityHandleAuthority:
             self._audit_revoke(leases, "instance", trace_id)
             self._notify_revocation(leases, "instance")
         return len(leases)
+
+    def renew_instance(
+        self,
+        plugin_id: str,
+        entrypoint_id: str,
+        instance_id: str,
+        generation: int,
+    ) -> int:
+        """Extend the live leases of one activation whose grants are still effective.
+
+        Handles reach a sidecar only when it activates; an owner that keeps the
+        activation running renews them instead of letting them lapse. A lease
+        whose grant is no longer effective is left to lapse or be revoked.
+        """
+        self._purge_expired()
+        expires = self._clock() + self.default_ttl_seconds
+        renewed = []
+        for fingerprint, lease in tuple(self._leases.items()):
+            if (
+                lease.plugin_id != plugin_id
+                or lease.entrypoint_id != entrypoint_id
+                or lease.instance_id != instance_id
+                or lease.generation != generation
+                or lease.expires_monotonic >= expires
+            ):
+                continue
+            if self.grant_store is not None and not self.grant_store.is_effective_binding(
+                plugin_id=lease.plugin_id,
+                permission_id=lease.permission_id,
+                scope=lease.scope,
+                bundle_sha256=lease.bundle_sha256,
+                publisher_identity=lease.publisher_identity,
+                confirmation_version=lease.confirmation_version,
+            ):
+                continue
+            updated = replace(lease, expires_monotonic=expires)
+            self._leases[fingerprint] = updated
+            renewed.append(updated)
+        if renewed:
+            self.audit_log.append(
+                category="capability",
+                action="renew",
+                outcome="allowed",
+                trace_id=f"capability-renew-{uuid.uuid4().hex}",
+                plugin_id=plugin_id,
+                data={
+                    "entrypointId": entrypoint_id,
+                    "instanceId": instance_id,
+                    "generation": generation,
+                    "handleFingerprints": sorted(
+                        item.handle_fingerprint for item in renewed
+                    ),
+                },
+            )
+        return len(renewed)
 
     def revoke_plugin(self, plugin_id: str, *, trace_id: str | None = None) -> int:
         leases = tuple(
