@@ -73,8 +73,12 @@ def _directory_budget(stream, size: int) -> None:
     if size < 22:
         raise PackageError("truncated archive")
     stream.seek(-22, os.SEEK_END)
+    footer = stream.read(22)
+    if len(footer) != 22:
+        # The file shrank after it was hashed, e.g. a sync rewriting it.
+        raise PackageError("truncated archive")
     signature, disk, directory_disk, local_count, count, length, offset, comment = (
-        struct.unpack("<4s4H2LH", stream.read(22))
+        struct.unpack("<4s4H2LH", footer)
     )
     if (
         signature != b"PK\x05\x06"
@@ -91,6 +95,8 @@ def _directory_budget(stream, size: int) -> None:
         )
     stream.seek(offset)
     directory = stream.read(length)
+    if len(directory) != length:
+        raise PackageError("truncated archive")
     cursor = 0
     actual_count = 0
     while cursor < length:

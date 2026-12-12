@@ -129,6 +129,8 @@ def create_unified_router():
                     output.write(chunk)
             try:
                 package = await asyncio.to_thread(runtime.store.stage, path)
+                snapshot = await asyncio.to_thread(runtime.store.snapshot)
+                runtime.hold_restored(package.manifest.id, package.sha256, snapshot)
                 return await asyncio.to_thread(runtime.store.review, package.sha256)
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc

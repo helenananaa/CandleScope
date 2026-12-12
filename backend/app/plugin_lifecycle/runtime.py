@@ -49,6 +49,9 @@ class CommandInputError(LifecycleError):
     """The command rejected the user's input while its entry remained healthy."""
 
 
+RESTORED = "package restored; approve it again to start it now, or restart the app"
+
+
 class UnifiedRuntime:
     def __init__(
         self,
@@ -72,6 +75,8 @@ class UnifiedRuntime:
         self.errors = {}
         # Enabled packages the store cannot run, with the reason it gave.
         self.unavailable = {}
+        # Copies restored by reinstalling wait for approval in this session.
+        self.held = {}
         self.dirty_backend = set()
         self.quarantined = set()
         self.attempted = {}
@@ -195,6 +200,23 @@ class UnifiedRuntime:
             self.errors.setdefault(plugin_id, reason)
         self.unavailable = dict(unavailable)
 
+    def hold_restored(self, plugin_id, digest, snapshot):
+        """Keep a reinstalled copy of an unavailable package off until approval.
+
+        Its earlier approval still holds, so the next launch starts it. Starting
+        it now would restart it, and lose a backend entry, when the user then
+        confirms the review the upload opened.
+        """
+        record = snapshot["plugins"].get(plugin_id)
+        if (
+            plugin_id in self.unavailable
+            and record is not None
+            and record["enabled"]
+            and record["packageSha256"] == digest
+        ):
+            self.held[plugin_id] = (digest, record["generation"])
+            self.changed = True
+
     def entry_failed(self, plugin_id, error):
         self.errors[plugin_id] = str(error)
         self.changed = True
@@ -288,11 +310,28 @@ class UnifiedRuntime:
                 self.changed = True
                 return
             self.marketplace_blocked = blocked
+            planned = {manifest.id: identity for manifest, identity in plan}
+            for key, held in list(self.held.items()):
+                identity = planned.get(key)
+                if identity is None or held != (
+                    identity.package_sha256,
+                    identity.generation,
+                ):
+                    # Approved again, disabled or removed: the hold is over.
+                    del self.held[key]
+                    if self.errors.get(key) == RESTORED:
+                        del self.errors[key]
             desired = {}
             if not self.safe_mode:
                 for manifest, identity in plan:
-                    if manifest.id not in blocked and all(
-                        dependency in desired for dependency, _ in manifest.dependencies
+                    # A held package and what depends on it wait, like blocked ones.
+                    if (
+                        manifest.id not in blocked
+                        and manifest.id not in self.held
+                        and all(
+                            dependency in desired
+                            for dependency, _ in manifest.dependencies
+                        )
                     ):
                         desired[manifest.id] = (manifest, identity)
             if self.script_host_disabled:
@@ -328,6 +367,8 @@ class UnifiedRuntime:
                     ):
                         self.errors.pop(plugin_id, None)
             self._record_unavailable(unavailable)
+            for key in self.held:
+                self.errors[key] = RESTORED
             if not self.ready and start_only is None:
                 return
             for plugin_id, (manifest, identity) in desired.items():

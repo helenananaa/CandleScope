@@ -1123,15 +1123,16 @@ def _plan_failures(
             visit(plugin_id)
     if more:
         return more
-    # Providers claim before their dependants, so a dependant never takes the
-    # target its own provider needs to run.
-    order = _dependency_order(live)
+    # One pass in dependency order: providers come before their dependants, and
+    # a package is admitted only if both its startup targets and its entries
+    # fit, so one that cannot run never takes what another one needs.
     claims: dict[str, str] = {}
     rejected: set[str] = set()
-    for manifest in order:
+    total = 0
+    for manifest in _dependency_order(live):
         plugin_id = manifest.id
         if any(dep_id in rejected for dep_id, _ in manifest.dependencies):
-            # Fails next round as a dependant; it claims nothing meanwhile.
+            # Fails next round as a dependant; it takes nothing meanwhile.
             rejected.add(plugin_id)
             continue
         owned: dict[str, str] = {}
@@ -1144,23 +1145,14 @@ def _plan_failures(
                         f"and {plugin_id}/{entry.id}"
                     )
                 owned[target] = f"{plugin_id}/{entry.id}"
+        if plugin_id not in more and total + len(manifest.entries) > MAX_PLAN_ENTRIES:
+            more[plugin_id] = LifecycleError(
+                f"active execution plan exceeds {MAX_PLAN_ENTRIES} entries"
+            )
         if plugin_id in more:
             rejected.add(plugin_id)
         else:
             claims.update(owned)
-    if more:
-        return more
-    total = 0
-    for manifest in order:
-        if any(dep_id in rejected for dep_id, _ in manifest.dependencies):
-            # Fails next round as a dependant; it takes no entries meanwhile.
-            rejected.add(manifest.id)
-        elif total + len(manifest.entries) > MAX_PLAN_ENTRIES:
-            rejected.add(manifest.id)
-            more[manifest.id] = LifecycleError(
-                f"active execution plan exceeds {MAX_PLAN_ENTRIES} entries"
-            )
-        else:
             total += len(manifest.entries)
     return more
 

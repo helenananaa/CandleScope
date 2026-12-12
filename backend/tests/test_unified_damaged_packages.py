@@ -25,7 +25,8 @@ from app.plugin_lifecycle.bootstrap import (
     prepare_unified_startup,
     stop_unified,
 )
-from app.plugin_lifecycle.runtime import UnifiedRuntime
+from app.plugin_lifecycle import bundle as bundle_module
+from app.plugin_lifecycle.runtime import RESTORED, UnifiedRuntime
 from app.plugin_lifecycle.script_bundle import PYTHON_ID, SCRIPT_BUNDLES
 from app.plugin_security_v2.management import LocalManagementGuard
 from tests.test_unified_plugin_runtime import WORKER, bundle, install
@@ -430,20 +431,33 @@ async def test_plugin_list_opens_and_disables_a_broken_package_over_http(
             listed = {item["id"]: item for item in response.json()["plugins"]}
             assert "missing" in listed[BAD]["error"] and "manifest" not in listed[BAD]
             assert listed[GOOD]["entries"][0]["observed"][0]["state"] == "running"
-            # Reinstalling restores the copy; it starts once the user approves it,
-            # and only then, so a backend entry starts once.
+            # Reinstalling restores the copy. In this session it waits for the
+            # approval the upload asks for, even across unrelated changes, so a
+            # backend entry starts once.
             response = await client.post(
                 base + "/stage", content=source.read_bytes(), headers=headers
             )
             assert response.status_code == 200, response.text
             assert response.json()["packageSha256"] == bad.sha256
-            assert BAD in (await client.get(base, headers=headers)).json()["errors"]
+            assert (await client.get(base, headers=headers)).json()["errors"] == {
+                BAD: RESTORED
+            }
+            # An unrelated change starts neither it nor its dependant.
+            response = await client.post(
+                base + "/change",
+                json={"action": "disable", "id": GOOD, "revision": 3},
+                headers=headers,
+            )
+            assert response.status_code == 200, response.text
+            assert response.json()["catalog"]["errors"] == {BAD: RESTORED}
+            assert ("start", BAD) not in app.state.log
+            assert ("start", CHILD) not in app.state.log
             response = await client.post(
                 base + "/change",
                 json={
                     "action": "activate",
                     "digest": bad.sha256,
-                    "revision": 3,
+                    "revision": 4,
                     "acknowledgement": f"full-trust:{bad.sha256}",
                 },
                 headers=headers,
@@ -452,9 +466,11 @@ async def test_plugin_list_opens_and_disables_a_broken_package_over_http(
             catalog = response.json()["catalog"]
             assert catalog["errors"] == {}
             listed = {item["id"]: item for item in catalog["plugins"]}
-            assert listed[BAD]["entries"][0]["observed"][0]["state"] == "running"
-            assert ("start", BAD) in app.state.log
-            for plugin_id, revision in ((CHILD, 4), (BAD, 5)):
+            for plugin_id in (BAD, CHILD):
+                observed = listed[plugin_id]["entries"][0]["observed"]
+                assert observed[0]["state"] == "running"
+                assert app.state.log.count(("start", plugin_id)) == 1
+            for plugin_id, revision in ((CHILD, 5), (BAD, 6)):
                 response = await client.post(
                     base + "/change",
                     json={"action": "disable", "id": plugin_id, "revision": revision},
@@ -465,7 +481,7 @@ async def test_plugin_list_opens_and_disables_a_broken_package_over_http(
             assert catalog["errors"] == {} and not catalog["safeMode"]
             response = await client.post(
                 base + "/change",
-                json={"action": "uninstall", "id": BAD, "revision": 6},
+                json={"action": "uninstall", "id": BAD, "revision": 7},
                 headers=headers,
             )
             assert response.status_code == 200, response.text
@@ -629,3 +645,42 @@ def test_dependants_of_a_rejected_claimant_claim_nothing(tmp_path):
     assert [manifest.id for manifest, _ in plan] == ["example.aaa", "example.zzz"]
     assert "startup target replay claimed" in failed["example.prov"]
     assert "which cannot run" in failed["example.dep"]
+
+
+def test_a_package_over_budget_never_takes_a_startup_target(tmp_path, monkeypatch):
+    store = PackageStore(tmp_path / "store")
+
+    def claiming(plugin_id, count):
+        entries = [
+            {
+                "id": f"service{index}",
+                "kind": "backend",
+                "path": "backend.py",
+                **({"startup": ["replay"]} if index == 0 else {}),
+            }
+            for index in range(count)
+        ]
+        return bundle(tmp_path, plugin_id=plugin_id, entries=entries)
+
+    # In plan order: aaa, then the restored bbb, then the owner ccc.
+    install(store, bundle(tmp_path, plugin_id="example.aaa"))
+    source = claiming("example.bbb", 2)
+    restored = install(store, source)
+    damage(store, restored.sha256, "missing")
+    install(store, claiming("example.ccc", 1))
+    monkeypatch.setattr(store_module, "MAX_PLAN_ENTRIES", 2)
+    shutil.copyfile(source, store._archive(restored.sha256))
+    _, plan, failed = store.execution_plan()
+    assert [manifest.id for manifest, _ in plan] == ["example.aaa", "example.ccc"]
+    assert failed == {"example.bbb": "active execution plan exceeds 2 entries"}
+
+
+def test_an_archive_that_shrinks_while_it_is_read_fails_on_its_own():
+    import io
+
+    class Shrinking(io.BytesIO):
+        def read(self, size=-1):
+            return super().read(size)[:4]
+
+    with pytest.raises(PackageError, match="truncated archive"):
+        bundle_module._directory_budget(Shrinking(b"x" * 64), 64)
