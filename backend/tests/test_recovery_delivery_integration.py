@@ -1,7 +1,7 @@
 """Issue #112 evidence: real reducers/writers, controlled source transport.
 
 Only the inline Recovery wiring is bypassed in the comparison lane. No global
-CCXT switch is changed. All durable files live under pytest's temporary root.
+CCXT switch is changed. All durable files live under isolated temporary roots.
 Shutdown coverage includes Recovery's stop-time flush, bounded queue pressure,
 and both successful and exhausted downstream repair before durable closure.
 """
@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 import pytest
 
@@ -156,6 +157,53 @@ def _trade_values(rows):
     fields = ("agg_trade_id", "price", "quantity", "first_trade_id", "last_trade_id",
               "trade_time_ms", "is_buyer_maker")
     return [{key: row[key] for key in fields} for row in rows]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("unavailable", [False, True])
+async def test_archive_reopen_at_windows_path_limit(unavailable):
+    # pytest's per-test directory can itself put the final manifest over
+    # MAX_PATH. Use a private, short root and keep the caller paths ordinary.
+    with tempfile.TemporaryDirectory(prefix="") as directory:
+        short = Path(directory)
+        padding = 80 - len(str(short / "archive")) - 1
+        if padding < 1:
+            pytest.skip("temporary root too long for the final Windows archive paths")
+        deep = short / ("d" * padding)
+        results = []
+        for root in (short, deep):
+            factory = _Factory(source=_Source(unavailable=unavailable))
+            service = _service(factory, root)
+            await service.ensure_stream(_key(), consumer_id="verification")
+            try:
+                await factory.emit(1)
+                await factory.emit(4)
+                if unavailable:
+                    await _until(lambda: service.diagnostics()["repairs_exhausted"] == 1)
+                else:
+                    await _until(lambda: len(service.engine.raw_snapshot(IDENTITY)) == 4)
+            finally:
+                await service.shutdown()
+            archive = root / "archive"
+            parts = list(archive.rglob("part-*.parquet"))
+            assert parts and not list(archive.rglob("*.tmp"))
+            assert not (archive / "_archive_health.json").exists()
+            for part in parts:
+                manifest = part.with_suffix(".parquet.manifest.json")
+                assert manifest.is_file()
+                if root == deep:
+                    assert len(str(manifest)) < 260
+                    assert len(str(part)) + len(".." + "0" * 32 + ".tmp") >= 260
+            reopened = _reopen(root, 4)
+            coverage = reopened["coverage"]
+            assert coverage["complete"] is (not unavailable)
+            assert bool(coverage["gaps"]) is unavailable
+            assert [r["agg_trade_id"] for r in reopened["rows"]] == (
+                [1, 4] if unavailable else [1, 2, 3, 4]
+            )
+            results.append((_trade_values(reopened["rows"]), coverage["gaps"],
+                            reopened["rollups"]))
+        assert results[0] == results[1]
 
 
 @pytest.mark.anyio

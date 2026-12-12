@@ -908,8 +908,8 @@ class ManualHistoryRepository:
     ) -> ManualHistoryCreateResult:
         """Upgrade one verified target to READY + durable protection.
 
-        Transient job protection for this series is released in the same
-        transaction after the durable collection protection is inserted.
+        Release transient job protection in the same transaction. A released
+        collection stays released even if the download was still running.
         """
 
         now_ms = self._clock()
@@ -976,36 +976,39 @@ class ManualHistoryRepository:
                         canonical_interval,
                     ),
                 )
-                conn.execute(
-                    """
-                    UPDATE manual_history_collection_targets
-                    SET status = ?, continuous_end_ms = ?, verified_rows = ?,
-                        verified_at_ms = ?, last_error = NULL, updated_at_ms = ?
-                    WHERE collection_id = ? AND symbol = ? AND canonical_interval = ?
-                    """,
-                    (
-                        TargetStatus.READY.value,
-                        int(sealed_end_open_ms),
-                        int(verified_rows),
-                        now_ms,
-                        now_ms,
-                        collection_id,
-                        symbol,
-                        canonical_interval,
-                    ),
-                )
-                self._insert_protection(
-                    conn,
-                    owner_kind=ProtectionOwnerKind.COLLECTION,
-                    owner_id=collection_id,
-                    protection_kind=ProtectionKind.DURABLE,
-                    exchange=str(collection_target["exchange"]),
-                    market_type=str(collection_target["market_type"]),
-                    symbol=symbol,
-                    interval=canonical_interval,
-                    protected_start_ms=int(collection_target["effective_start_ms"]),
-                    now_ms=now_ms,
-                )
+                # release_collection marks every target in the same transaction.
+                # A later seal completes the job without reviving that protection.
+                if collection_target["status"] != TargetStatus.RELEASED.value:
+                    conn.execute(
+                        """
+                        UPDATE manual_history_collection_targets
+                        SET status = ?, continuous_end_ms = ?, verified_rows = ?,
+                            verified_at_ms = ?, last_error = NULL, updated_at_ms = ?
+                        WHERE collection_id = ? AND symbol = ? AND canonical_interval = ?
+                        """,
+                        (
+                            TargetStatus.READY.value,
+                            int(sealed_end_open_ms),
+                            int(verified_rows),
+                            now_ms,
+                            now_ms,
+                            collection_id,
+                            symbol,
+                            canonical_interval,
+                        ),
+                    )
+                    self._insert_protection(
+                        conn,
+                        owner_kind=ProtectionOwnerKind.COLLECTION,
+                        owner_id=collection_id,
+                        protection_kind=ProtectionKind.DURABLE,
+                        exchange=str(collection_target["exchange"]),
+                        market_type=str(collection_target["market_type"]),
+                        symbol=symbol,
+                        interval=canonical_interval,
+                        protected_start_ms=int(collection_target["effective_start_ms"]),
+                        now_ms=now_ms,
+                    )
                 conn.execute(
                     """
                     UPDATE manual_history_protections

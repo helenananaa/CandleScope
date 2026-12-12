@@ -299,6 +299,14 @@ class BackfillPlanner:
         if spec is None:
             return tasks
         priority = self._gap_priority(gap)
+        if gap.calendar is None:
+            # A continuously traded native interval can still have a
+            # provider-specific phase (USD-M 3d), unlike the epoch grid.
+            from app.data_engine.history.exchange_policy import native_kline_calendar
+
+            calendar = native_kline_calendar(gap.exchange, gap.market_type, gap.interval)
+            if calendar is not None:
+                gap = replace(gap, calendar=calendar)
         if gap.calendar is not None:
             try:
                 return self._plan_session_gap(gap, batch_size, priority)

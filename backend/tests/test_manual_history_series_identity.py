@@ -134,7 +134,7 @@ class _TwelveDataBackfill:
             market_type=request.market_type,
             **({"series_identity": identity} if identity is not None else {}),
         )
-        return SimpleNamespace(status="completed", error=None)
+        return SimpleNamespace(status="completed", verified_contiguous=True, error=None)
 
 
 @pytest.mark.anyio

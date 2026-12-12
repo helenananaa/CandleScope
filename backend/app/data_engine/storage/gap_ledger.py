@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from bisect import bisect_right
 from pathlib import Path
 from typing import Any
 
@@ -493,6 +494,7 @@ class GapLedger:
         attempts: int = 0,
         coverage_start_ms: int | None = None,
         coverage_end_ms: int | None = None,
+        coverage_ranges: list[tuple[int, int]] | None = None,
         next_retry_at: int | None = None,
     ) -> bool:
         """Finalize only the ledger ticket still owned by this scheduler parent.
@@ -593,7 +595,7 @@ class GapLedger:
             ):
                 candidates = conn.execute(
                     f"""
-                    SELECT id, status, reason, repair_ticket, metadata_json
+                    SELECT id, start_ms, end_ms, status, reason, repair_ticket, metadata_json
                     FROM {table}
                     WHERE exchange = ?
                       AND market_type = ?
@@ -619,6 +621,12 @@ class GapLedger:
                 ).fetchall()
                 victim_ids: list[int] = []
                 for row in candidates:
+                    # The SQL bounds narrow the scan. Disjoint verified
+                    # windows must wholly contain each candidate on their own.
+                    if coverage_ranges is not None:
+                        index = bisect_right(coverage_ranges, row["start_ms"], key=lambda span: span[0]) - 1
+                        if index < 0 or row["end_ms"] > coverage_ranges[index][1]:
+                            continue
                     other_ticket = row["repair_ticket"]
                     if (
                         row["status"] in {"queued", "repairing", "verifying"}

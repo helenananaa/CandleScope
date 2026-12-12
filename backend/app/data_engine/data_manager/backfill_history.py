@@ -10,7 +10,8 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from app.data_engine.history.calendar import TradingCalendar
+from app.data_engine.history.calendar import AlwaysOpenCalendar, TradingCalendar
+from app.data_engine.history.native_seconds import NativeSparseSecondsCalendar
 from app.data_engine.history.models import (
     BoundaryReason, HistoryAvailability, HistoryDisposition,
     HistoryPlan, HistoryRequest, HistorySeriesKey, TimeBound,
@@ -50,8 +51,10 @@ class BackfillHistoryPlanner:
     def prepare(
         self,
         request: RepairRequest,
+        *,
+        admission: bool = False,
     ) -> PreparedHistoryRequest:
-        plan, context = self.plan(request)
+        plan, context = self.plan(request, admission=admission)
         if plan is None:
             # Alternate embeddings may omit the availability service.  Still
             # enforce the universal closed-bar edge before a request reaches
@@ -122,6 +125,8 @@ class BackfillHistoryPlanner:
     def plan(
         self,
         request: RepairRequest,
+        *,
+        admission: bool = False,
     ) -> tuple[HistoryPlan | None, Any | None]:
         if self._history_service is None and self._history_policy_resolver is None:
             return None, None
@@ -174,6 +179,10 @@ class BackfillHistoryPlanner:
 
         calendar = self.calendar(context, availability)
         if calendar is not None:
+            if admission and isinstance(calendar, NativeSparseSecondsCalendar):
+                # Synchronous admission only needs the retention, page and
+                # close bounds. Each chunk rechecks learned holes on storage.
+                calendar = AlwaysOpenCalendar(calendar.calendar_id)
             return HistoryRequestPlanner(calendar).plan(
                 history_request,
                 availability,

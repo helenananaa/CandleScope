@@ -14,12 +14,15 @@ from typing import Any
 from app.core.executors import run_storage
 from app.data_engine.backfill.fetch_stream import StreamBackfillDeferred
 from app.data_engine.backfill.native_progress import NativeBackfillDeferred
-from app.data_engine.interval_policy import parse_interval_ms
+from app.data_engine.history.native_seconds import NativeSparseSecondsCalendar
+from app.data_engine.interval_policy import parse_interval_ms, parse_interval_spec
 from app.data_engine.kline_quality import repair_requires_trusted_finality, source_is_trusted_final
 from app.data_engine.series_identity import identity_from_metadata
 from app.exchanges.rate_limits import RateLimitDeferred
 
-from .backfill_contracts import RepairOutcome, RepairRetryDeferred, _merge_derived_repair_targets
+from .backfill_contracts import (
+    SPARSE_HISTORY_VERIFICATION, RepairOutcome, RepairRetryDeferred, _merge_derived_repair_targets,
+)
 from .models import BarData, DataEvent, DataEventType, SeriesKey, audience_for_backfill_reason
 
 # The coordinator's logger: log filters and captures keep working on the moved code.
@@ -32,7 +35,10 @@ class BackfillExecution:
     async def _run_with_retries(self, request: RepairRequest) -> RepairOutcome:
         next_attempt = request._retry_attempt
         scheduled_request = request
-        prepared = self._history_planner.prepare(request)
+        if request.exchange == "upbit" and request.interval == "1s":
+            prepared = await run_storage(self._history_planner.prepare, request)
+        else:
+            prepared = self._history_planner.prepare(request)
         close_delay = self._history_planner.source_second_close_delay(request, prepared.plan)
         if close_delay is not None:
             # No physical attempt occurred. Preserve the retry budget while
@@ -76,7 +82,17 @@ class BackfillExecution:
                        if scheduled_request._native_progress is not None else {}),
                 )
                 await self._notify_source_storage(request, report)
-                if self._is_failed(report.status) and attempt < self._max_retries:
+                # Sparse verification trusts the provider's omissions only
+                # after every fetched page has been committed successfully.
+                sparse_incomplete = (
+                    request.metadata.get("history_verification") == SPARSE_HISTORY_VERIFICATION
+                    and (
+                        self._status_value(report.status) != "completed"
+                        or bool(getattr(report.reconcile_result, "write_errors", 0))
+                    )
+                )
+                failed = self._is_failed(report.status) or sparse_incomplete
+                if failed and attempt < self._max_retries:
                     delay = self._backoff(attempt)
                     await self._ledger_mark_retry_wait(
                         request,
@@ -99,7 +115,7 @@ class BackfillExecution:
                     request.metadata,
                     reason=request.reason,
                 )
-                if not self._is_failed(report.status):
+                if not failed:
                     await self._ledger_mark_verifying(request)
                     verification = await self._verify_request_range(
                         request,
@@ -148,11 +164,11 @@ class BackfillExecution:
                         verification,
                     )
 
-                if self._is_failed(report.status):
+                if failed:
                     await self._emit_failed(request, report)
 
                 if (
-                    not self._is_failed(report.status)
+                    not failed
                     and not boundary_checked
                     and not (
                         verification_incomplete
@@ -171,11 +187,11 @@ class BackfillExecution:
                     await self._ledger_record_verified_native_chunk(request, verification.get("_rows", []))
                 return RepairOutcome(
                     request=request,
-                    status=report.status,
+                    status="failed" if sparse_incomplete else report.status,
                     report=self._summarize_report(report),
                     attempts=attempt,
                     bars_loaded=bars_loaded,
-                    verified_contiguous=verification.get("verified_contiguous"),
+                    verified_contiguous=False if sparse_incomplete else verification.get("verified_contiguous"),
                     remaining_missing_bars=verification.get("remaining_missing_bars"),
                     error="; ".join(report.errors) if report.errors else None,
                     terminal_reason=terminal_reason,
@@ -185,6 +201,7 @@ class BackfillExecution:
                             verification_incomplete
                             and terminal_reason is None
                         )
+                        or sparse_incomplete
                         or self._report_retryable(report)
                     ),
                 )
@@ -510,14 +527,14 @@ class BackfillExecution:
             if requires_trusted_finality
             else physical_actual
         )
-        if request.metadata.get("history_verification") == "provider_authoritative_sparse":
+        if request.metadata.get("history_verification") == SPARSE_HISTORY_VERIFICATION:
             result = {
                 "verified_contiguous": True,
                 "remaining_missing_bars": 0,
                 "expected_bars": None,
                 "actual_bars": len(physical_actual),
                 "verified_bars": len(actual),
-                "verification_mode": "provider_authoritative_sparse",
+                "verification_mode": SPARSE_HISTORY_VERIFICATION,
             }
             if include_rows:
                 result["_rows"] = (
@@ -534,11 +551,14 @@ class BackfillExecution:
             )
         if calendar is not None:
             try:
-                expected_opens = set(calendar.expected_opens(
-                    request.start_ms,
-                    request.end_ms,
-                    request.interval,
-                ))
+                def expected():
+                    return set(calendar.expected_opens(request.start_ms, request.end_ms, request.interval))
+
+                expected_opens = (
+                    await run_storage(expected)
+                    if isinstance(calendar, NativeSparseSecondsCalendar)
+                    else expected()
+                )
             except Exception as exc:
                 logger.warning(
                     "Calendar verification failed for %s:%s:%s@%s: %s",
@@ -555,9 +575,10 @@ class BackfillExecution:
         else:
             expected_opens: set[int] = set()
             current = int(request.start_ms)
+            spec = parse_interval_spec(request.interval)
             while current <= request.end_ms:
                 expected_opens.add(current)
-                current += interval_ms
+                current = spec.next_ms(current) if spec and spec.timezone else current + interval_ms
 
         missing = len(expected_opens - actual)
 

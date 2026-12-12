@@ -40,6 +40,13 @@ class NativeSparseSecondsCalendar(AlwaysOpenCalendar):
         self._refresh_revision = refresh_revision
         self._durable_revision = None
 
+    def snapshot(self, start_ms: int, end_ms: int) -> NativeSparseSecondsCalendar:
+        """Freeze the confirmed empty spans for a single bounded gap scan."""
+        spans = tuple(self._lookup(self.symbol, start_ms, end_ms))
+        return NativeSparseSecondsCalendar(
+            self.symbol, lambda *_: spans, interval=self.interval, calendar_id=self.calendar_id,
+        )
+
     def _refresh(self):
         # One durable check per range operation, never one per second during
         # calendar iteration. Query publication retains its D126 read fence.

@@ -501,3 +501,121 @@ def test_range_verification_ignores_expected_session_closures() -> None:
         }
 
     asyncio.run(_run())
+
+
+def test_empty_tail_does_not_confirm_left_boundary(tmp_path):
+    async def run():
+        calendar = AlwaysOpenCalendar()
+        service = HistoryAvailabilityService(boundaries=HistoryBoundaryRepository(tmp_path / "bounds.sqlite"))
+        context = _context(availability=HistoryAvailability(calendar_id=calendar.calendar_id),
+                           calendar=calendar, semantics=HistoryEmptyPageSemantics.AUTHORITATIVE_RANGE_EMPTY)
+        report = _report(source_complete=True)
+        report.fetch_results[0].task = SimpleNamespace(start_ms=180_000, end_ms=240_000, interval="1m")
+        coordinator = BackfillCoordinator(
+            storage=_Storage(earliest_ms=120_000, rows=[{"open_time": 120_000}]),
+            engine=_Engine(report), bars_backfilled=_ignore, emit_event=_ignore,
+            history_service=service, history_policy_resolver=lambda req: context,
+            max_retries=2, base_delay_seconds=0,
+        )
+        try:
+            result = await coordinator.request_and_wait(_request(60_000, 240_000, request_id="tail"))
+            assert result.terminal_reason is None
+            assert service.get_boundary(HistorySeriesKey("binance", "spot", "BTCUSDT", "kline", "1m"),
+                                        "left", include_stale=True) is None
+        finally:
+            await coordinator.shutdown()
+    asyncio.run(run())
+
+
+def test_sparse_write_error_cannot_verify_or_finalize_a_gap(tmp_path):
+    async def run():
+        report = _report()
+        report.status = "partial"
+        report.errors = ["write failed"]
+        report.reconcile_result.write_errors = 1
+        engine = _Engine(report)
+        ledger = GapLedger(tmp_path / "sparse.sqlite")
+        coordinator = BackfillCoordinator(storage=_Storage(), engine=engine, bars_backfilled=_ignore,
+                                          emit_event=_ignore, gap_ledger=ledger,
+                                          max_retries=2, base_delay_seconds=0)
+        req = RepairRequest("BTCUSDT", "1m", 0, 60_000, exchange="gate",
+                            metadata={"history_verification": "provider_authoritative_sparse"})
+        try:
+            result = await coordinator.request_and_wait(req)
+            assert result.verified_contiguous is False
+            assert len(engine.calls) == 2
+            assert ledger.get_status(req)["status"] in {"partial", "failed"}
+        finally:
+            await coordinator.shutdown()
+    asyncio.run(run())
+
+
+def test_disjoint_verified_windows_do_not_close_intervening_ledger_gap(tmp_path):
+    from app.data_engine.data_manager.backfill_contracts import RepairOutcome
+
+    async def run():
+        ledger = GapLedger(tmp_path / "windows.sqlite")
+        coordinator = BackfillCoordinator(storage=_Storage(), bars_backfilled=_ignore,
+                                          emit_event=_ignore, gap_ledger=ledger)
+        left = _request(0, 0, request_id="left")
+        right = _request(120_000, 120_000, request_id="right")
+        parent = left.merged_with(right)
+        hole = _request(60_000, 60_000, request_id="hole")
+        for child in (left, hole, right):
+            ledger.upsert_detected(child)
+            ledger.mark_resolved(child, status="failed")
+        ledger.upsert_detected(parent)
+        try:
+            await coordinator._ledger_finalize_parent(
+                parent, RepairOutcome(parent, "completed", verified_contiguous=True),
+            )
+            assert ledger.get_status(hole)["status"] == "failed"
+            assert [ledger.get_status(r)["status"] for r in (left, right)] == ["filled", "filled"]
+        finally:
+            await coordinator.shutdown()
+    asyncio.run(run())
+
+
+def test_upbit_admission_and_execution_read_sparse_evidence_off_loop(tmp_path, monkeypatch):
+    from app.data_engine.storage import klines_repo, native_empty_seconds, empty_coverage
+
+    monkeypatch.setattr(klines_repo, "KLINES_DB_PATH", tmp_path / "klines.sqlite")
+    klines_repo.init_klines_storage()
+    native_empty_seconds.record("BTC/KRW", [(2000, 3000)])
+    threads = []
+    for module, name in [(native_empty_seconds, "read"), (empty_coverage, "version")]:
+        original = getattr(module, name)
+
+        def tracked(*args, _original=original):
+            threads.append(threading.get_ident())
+            return _original(*args)
+        monkeypatch.setattr(module, name, tracked)
+
+    async def run():
+        calendar = native_empty_seconds.make_calendar("BTC/KRW")
+        context = _context(availability=HistoryAvailability(calendar_id=calendar.calendar_id),
+                           calendar=calendar, semantics=HistoryEmptyPageSemantics.UNKNOWN)
+        engine = _Engine(_report())
+        coordinator = BackfillCoordinator(
+            storage=_Storage(rows=[{"open_time": 1000}]), engine=engine,
+            bars_backfilled=_ignore, emit_event=_ignore, history_policy_resolver=lambda req: context,
+            gap_ledger=GapLedger(tmp_path / "upbit.sqlite"), max_retries=1,
+        )
+        try:
+            req = RepairRequest("BTC/KRW", "1s", 1000, 1000, exchange="upbit")
+            request_id = coordinator.request(req)
+            result = await coordinator.wait_for_request(request_id)
+            assert result.verified_contiguous is True
+            empty = RepairRequest("BTC/KRW", "1s", 2000, 3000, exchange="upbit")
+            assert (await coordinator.request_and_wait(empty)).verified_contiguous is True
+            assert len(engine.calls) == 1
+
+            from app.data_engine.backfill import BackfillEngine
+            detector = BackfillEngine(storage=klines_repo.AsyncKlinesRepoAdapter()).detector
+            gaps = await detector.detect("BTC/KRW", intervals=["1s"], range_start_ms=1000,
+                                         range_end_ms=3000, exchange="upbit")
+            assert [(gap.start_ms, gap.end_ms) for gap in gaps] == [(1000, 1000)]
+            assert threads and threading.get_ident() not in threads
+        finally:
+            await coordinator.shutdown()
+    asyncio.run(run())
