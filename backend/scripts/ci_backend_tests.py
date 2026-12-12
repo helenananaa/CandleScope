@@ -99,6 +99,12 @@ STAGES = {
         "test_related_warmup_scheduler.py", "test_rsi_preview_warmup.py",
         "test_script_batch_input_scope.py",
     ),
+    # Strategy hosts without the Pine engine: Host planning and fee caps, Python snapshots,
+    # Pine risk-stop windows and restored runs (#827).
+    "strategy": (
+        "test_backtest_host_policy_m5.py", "test_backtest_colocated.py",
+        "test_pine_risk_stops.py", "test_backtest_recovery_m10.py",
+    ),
     # Data engine: history, backfill, catalogs, ingestion, preparation, order books and trades.
     # test_review_regressions.py sits here too: its alert indicator check reads stored bars.
     # test_api_dependency_boundaries.py sits here too: it runs the preparation, catalog and
@@ -197,6 +203,11 @@ STAGES = {
         "test_bundled_script_seed.py", "test_script_runtime_bases.py",
         "test_unified_providers.py", "test_plugin_provider_v2.py",
         "test_plugin_provider_credentials.py",
+    ),
+    # Backtest fill kernels: millisecond latency, quantity steps and participation on bars,
+    # prints and books.
+    "backtest": (
+        "test_backtest_execution_realism_m6.py", "test_dual_clock_book.py",
     ),
 }
 

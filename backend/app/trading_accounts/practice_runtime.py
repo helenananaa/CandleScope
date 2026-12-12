@@ -430,11 +430,11 @@ class PracticeRuntime:
             return None
         queried = time.perf_counter()
         usable, gap = contiguous_bars(bars, start_ms // 1000, complete=complete, calendar=calendar)
-        # A closed market owes no candle until it opens again.
-        due_ms = due_since_ms(calendar, start_ms)
+        next_ms = (usable[-1]["time"] + BAR_SECONDS) * 1000 if usable else start_ms
+        due_ms = due_since_ms(calendar, next_ms)
         behind = due_ms is not None and now - due_ms > 3 * BAR_SECONDS * 1000
         fills = 0
-        if gap or (not usable and behind):
+        if gap or behind:
             status, detail = "catching_up", "Waiting for 1m history before matching further"
         else:
             status, detail = "live", ""

@@ -78,7 +78,8 @@ class SampledBookKernel(DepthQueueKernel):
     def _observe_unmatched_print(self, event):
         # Stop and trailing state still sees prices while stale liquidity cannot fill.
         for order in self.orders:
-            if order.status not in {"OPEN", "PARTIAL"} or order.eligible_after_sequence > event.sequence:
+            if (order.status not in {"OPEN", "PARTIAL"} or order.eligible_after_sequence > event.sequence
+                    or self._order_eligible_time_ms.get(order.order_id, 0) > event.event_time_ms):
                 continue
             if self.order_policy and not self.order_policy(order, event):
                 continue

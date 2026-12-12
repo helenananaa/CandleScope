@@ -120,9 +120,11 @@ class DepthQueueKernel(TradeSimulationKernel):
             depth_error("depth must remain two-sided and uncrossed")
         self.depth, self.available, self.book_sequence = updated, liquidity, seq
 
-    def _enqueue(self, intent, *, current_sequence):
+    def _enqueue(self, intent, *, current_sequence, accepted_time_ms=None):
         before = len(self.orders)
-        TradeSimulationKernel._enqueue(self, intent, current_sequence=current_sequence)
+        TradeSimulationKernel._enqueue(
+            self, intent, current_sequence=current_sequence, accepted_time_ms=accepted_time_ms
+        )
         if len(self.orders) > before:
             # Book dictionaries are replaced, not mutated, by _apply_book.
             self.admission_depth[self.orders[-1].order_id] = self.depth
@@ -140,7 +142,9 @@ class DepthQueueKernel(TradeSimulationKernel):
         if aggressor not in {"BUY", "SELL"}:
             depth_error("depth queues require explicit trade aggressor_side BUY/SELL")
         price, volume = Decimal(str(event.payload["price"])), Decimal(str(event.payload["qty"]))
-        active = [o for o in self.orders if o.status in LIVE and o.eligible_after_sequence <= event.sequence]
+        active = [o for o in self.orders if o.status in LIVE
+                  and o.eligible_after_sequence <= event.sequence
+                  and self._order_eligible_time_ms.get(o.order_id, 0) <= event.event_time_ms]
         if self.order_policy is not None:
             for order in active:
                 self.order_policy(order, event)

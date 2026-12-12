@@ -389,6 +389,7 @@ def _run_dual_scenarios(replays, events, by_sequence):
             for execution in executions:
                 execution._last_event = trade
                 execution.account.apply(trade)
+                publish_account_liquidation(execution)
             continue
         if trade.role != "TRADES":
             raise MarketDatasetError("dual-clock kernel received unsupported role", code="FIDELITY_MISLABEL")
@@ -400,7 +401,10 @@ def _run_dual_scenarios(replays, events, by_sequence):
             intents = by_sequence.get(bar.sequence)
             if intents:
                 for execution in executions:
-                    execution._enqueue_many(intents, current_sequence=trade.sequence - 1)
+                    execution._enqueue_many(
+                        intents, current_sequence=trade.sequence - 1,
+                        accepted_time_ms=bar.event_time_ms,
+                    )
         price = None if account_v2 else Decimal(str(trade.payload["price"]))
         for execution in executions:
             execution._last_event = trade
@@ -452,6 +456,7 @@ def _run_trade_scenarios(replays, events, by_sequence):
             for replay in replays:
                 replay._last_event = event
                 replay.account.apply(event)
+                publish_account_liquidation(replay)
             continue
         if event.role != "TRADES":
             raise MarketDatasetError("trade kernel received unsupported role", code="FIDELITY_MISLABEL")

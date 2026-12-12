@@ -1,6 +1,7 @@
 """Risk stops through installed Pine workers and the real chart Host matcher."""
 import json
 from decimal import Decimal
+from dataclasses import replace
 
 import pytest
 
@@ -53,6 +54,19 @@ def execute(host, value, rows, *, key="risk"):
 
 def risk(result):
     return result["report"]["pine_risk_stops"]
+
+
+def test_bar_open_exit_fills_before_risk_observes_the_close(service):
+    text = source('max_drawdown(2,strategy.cash)', '''if bar_index==0
+    strategy.entry("L",strategy.long,qty=1)
+if bar_index==1
+    strategy.close("L")
+''')
+    rows = list(bars((100, 100, 97, 97)))
+    rows[2] = replace(rows[2], payload={**rows[2].payload, "open": "100", "high": "100"})
+    result = execute(service, config(service, text), rows)
+    assert [(fill["sequence"], Decimal(fill["price"])) for fill in result["report"]["fills"]] == [(2, 100), (3, 100)]
+    assert risk(result)["trips"] == risk(result)["actions"] == []
 
 
 def test_queued_chart_drawdown_cancels_script_orders_and_closes_actual_position(runtime):

@@ -1,5 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
+import { t } from "../../i18n/index.js";
 import PracticeOrderTicket from "./PracticeOrderTicket.js";
 import type { PracticeOrder, TradingAccount, TradingChartContext } from "./tradingTypes.js";
 
@@ -46,6 +47,7 @@ export async function checkPracticeOrderTicket() {
   const requests: { path: string; body: Record<string, unknown> }[] = [];
   const margins: { path: string; body: Record<string, unknown> }[] = [];
   let accountMargin: string | null = null;
+  let orderReply: "placed" | "lost" | "refused" | "cancelled" = "placed";
   const rulesFor = (market: Market) => {
     const model = RULES[market];
     const contract = model !== "cash";
@@ -75,14 +77,19 @@ export async function checkPracticeOrderTicket() {
     assert(init?.method === "POST" && /\/trading\/accounts\/[^/]+\/orders$/.test(path), `unexpected request: ${init?.method ?? "GET"} ${path}`);
     const body = JSON.parse(String(init.body)) as Record<string, unknown>;
     requests.push({ path, body });
-    const order: Partial<PracticeOrder> = { id: `ord_${requests.length}`, status: "filled", fillPrice: "100" };
+    if (orderReply === "lost") throw new TypeError("Failed to fetch");
+    if (orderReply === "refused") return Response.json({ detail: "Insufficient balance" }, { status: 400 });
+    const order: Partial<PracticeOrder> = orderReply === "cancelled"
+      ? { id: `ord_${requests.length}`, status: "cancelled" }
+      : { id: `ord_${requests.length}`, status: "filled", fillPrice: "100" };
     return Response.json({ order, priceSource: "client" });
   };
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
   let placed = 0;
-  const render = (positionMode: "HEDGE" | "ONE_WAY", marketType: Market) => flushSync(() => root.render(
-    <PracticeOrderTicket key={positionMode + marketType} account={account(positionMode)} summary={null} context={context(marketType)}
+  const render = (positionMode: "HEDGE" | "ONE_WAY", marketType: Market, accountId?: string) => flushSync(() => root.render(
+    <PracticeOrderTicket key={positionMode + marketType}
+      account={accountId ? { ...account(positionMode), id: accountId } : account(positionMode)} summary={null} context={context(marketType)}
       onPlaced={() => { placed += 1; }} onPlanTrade={() => undefined} />));
   const actionGroup = () => host.querySelectorAll<HTMLElement>(".trading-ticket [role=radiogroup]")[0];
   const field = (index: number) => {
@@ -153,6 +160,45 @@ export async function checkPracticeOrderTicket() {
         `${mode} ${market} sent hedge intent: ${JSON.stringify(body)}`);
       checks[`${mode}-${market}`] = { side: body.side, reduceOnly: body.reduceOnly };
     }
+
+    // An order whose reply was lost goes out again under the same id, so the backend places it
+    // once. A placed order, an answered refusal or a changed order starts a new id.
+    render("ONE_WAY", "futures");
+    type(field(0), "1");
+    const sendAs = async (reply: typeof orderReply) => {
+      await until(() => !submitButton().disabled, "the ticket stayed busy");
+      orderReply = reply;
+      const body = await submit();
+      await until(() => !submitButton().disabled, "the ticket stayed busy");
+      orderReply = "placed";
+      assert(typeof body.clientOrderId === "string" && /^ord_[0-9a-f]{20}$/.test(body.clientOrderId),
+        `clientOrderId ${JSON.stringify(body.clientOrderId)}`);
+      return body.clientOrderId;
+    };
+    const lostId = await sendAs("lost");
+    const retriedId = await sendAs("placed");
+    const nextId = await sendAs("placed");
+    const refusedId = await sendAs("refused");
+    const afterRefusalId = await sendAs("placed");
+    const lostAgainId = await sendAs("lost");
+    // The same order on another account is another order and keeps the first account's retry.
+    render("ONE_WAY", "futures", "qa-other");
+    const otherAccountId = await sendAs("refused");
+    // Closing and opening the ticket, as switching tabs does, keeps the retry too.
+    render("ONE_WAY", "spot");
+    render("ONE_WAY", "futures");
+    type(field(0), "1");
+    const lostAgainRetryId = await sendAs("placed");
+    type(field(0), "2");
+    const changedId = await sendAs("placed");
+    assert(retriedId === lostId && lostAgainRetryId === lostAgainId, "a retry after a lost reply sent a new clientOrderId");
+    const fresh = [lostId, nextId, refusedId, afterRefusalId, lostAgainId, otherAccountId, changedId];
+    assert(new Set(fresh).size === fresh.length, `order ids were reused: ${fresh.join()}`);
+    // A retry can find its order already cancelled; the ticket must not call it working.
+    await sendAs("cancelled");
+    const shown = host.querySelector(".trading-ticket [role=alert]")?.textContent ?? "";
+    assert(shown.includes(t("common.state.cancelled")), `a cancelled order showed ${JSON.stringify(shown)}`);
+    checks.retry = { lostId, retriedId, shown };
 
     // A linear swap on another venue declares the same contract rules as futures, so a HEDGE
     // account trades it by leg once the rules arrive; an inverse swap warns that it opens nothing.

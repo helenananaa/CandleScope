@@ -12,6 +12,12 @@ def pine_ticker_symbol(tickerid: str) -> str:
     return symbol if separator else tickerid
 
 
+def qualify_pine_ticker(exchange: str, symbol: str) -> str:
+    venue = exchange.upper()
+    prefix, separator, ticker = symbol.partition(":")
+    return f"{venue}:{ticker if separator and prefix.upper() == venue else symbol}"
+
+
 def venue_pine_ticker(exchange: str, market_type: str, symbol: str) -> str:
     """The venue's Pine name for a storage symbol (ADR-DATA-002 D3c)."""
     from app.exchanges.roles import venue_symbol_normalizer
