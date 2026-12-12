@@ -27,6 +27,19 @@ test("the review shows each permission with its whole scope as JSON", () => {
   // Invisible characters are spelled out, so a look-alike domain looks different.
   assert.equal(describePermission({ id: "network.connect/1", scope: { domains: ["fx.example\u200B.com", "a\u00A0b", "\u202Eevil"] } }),
     'network.connect/1 · {"domains":["fx.example\\u{200B}.com","a\\u{A0}b","\\u{202E}evil"]}');
+  // Combining marks stay as they are, so Thai or Hindi values remain readable.
+  assert.equal(describePermission({ id: "other.thing/1", scope: { name: "กิ" } }),
+    'other.thing/1 · {"name":"กิ"}');
+});
+
+test("right-to-left strings keep their place among the JSON punctuation", () => {
+  // Each such string is isolated, so a base left-to-right line cannot swap
+  // the two elements; left-to-right strings and keys are left as they are.
+  assert.equal(describePermission({ id: "network.connect/1", scope: { names: ["א", "ב", "fx"] } }),
+    'network.connect/1 · {"names":[⁨"א"⁩,⁨"ב"⁩,"fx"]}');
+  // A quote escaped inside a string does not end the isolated token early.
+  assert.equal(describePermission({ id: "other.thing/1", scope: { note: 'א"x' } }),
+    'other.thing/1 · {"note":⁨"א\\"x"⁩}');
 });
 
 test("the review shows which entry runs a contribution and how it is configured", () => {

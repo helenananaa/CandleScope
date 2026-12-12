@@ -16,11 +16,17 @@ export interface UnifiedReview {
   activationBlocked?: string;
 }
 
+const RIGHT_TO_LEFT = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
+
 /** JSON with every invisible format character and non-ASCII space escaped,
- * so two values that differ only by one still look different. */
+ * so two values that differ only by one still look different. A string with
+ * right-to-left text is isolated (FSI \u2026 PDI), so the browser cannot reorder it
+ * across the quotes and commas around it. */
 function visibleJson(value: unknown): string {
-  return JSON.stringify(value).replace(/[\p{Cf}\p{Zl}\p{Zp}\p{Mn}\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/gu,
-    (character) => `\\u{${character.codePointAt(0)!.toString(16).toUpperCase()}}`);
+  return JSON.stringify(value)
+    .replace(/[\p{Cf}\p{Zl}\p{Zp}\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/gu,
+      (character) => `\\u{${character.codePointAt(0)!.toString(16).toUpperCase()}}`)
+    .replace(/"(?:[^"\\]|\\.)*"/g, (token) => RIGHT_TO_LEFT.test(token) ? `\u2068${token}\u2069` : token);
 }
 
 /** A permission as the review lists it: its id and its whole scope as JSON.
