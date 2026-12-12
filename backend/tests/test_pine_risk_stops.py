@@ -77,6 +77,20 @@ def test_bar_spot_exits_at_a_new_sessions_open_value_the_rest_at_the_fill():
     assert stop.state.trips == [] and kernel.account.position_qty == 0
 
 
+def test_bar_spot_open_fill_sees_its_slippage_at_once():
+    kernel = SimulationKernel(initial_balance=Decimal(1000), slippage_bps=Decimal(100), account_model="SPOT_CASH_V1")
+    orders = ExternalOrders(kernel, fidelity="BAR_APPROX")
+    orders.configure(8)
+    stop = PineRiskStops(orders, {**CONTEXT, "market_type": "spot"})
+    stop.configure(configuration(rule("max_drawdown", ".5", "cash")))
+    kernel.run([event(i, 100) for i in (1, 2, 3)],
+               lambda _, e: orders.translate([intent("A", qty=1), intent("B", qty=1)] if e.sequence == 1 else [], e.sequence))
+    # The first buy fills at 101 against a market of 100; that loss trips the stop before the second fills.
+    assert [(fill.sequence, fill.price) for fill in kernel.fills][:1] == [(2, Decimal(101))]
+    assert [fill.order_id for fill in kernel.fills].count(kernel.orders[1].order_id) == 0
+    assert Decimal(stop.state.trips[0]["equity"]) == 999
+
+
 def test_bar_spot_closing_fill_keeps_the_close_as_its_mark():
     from app.simulation.closing_tick import match_closing_tick
     kernel = SimulationKernel(initial_balance=Decimal(1000), slippage_bps=Decimal(100), account_model="SPOT_CASH_V1",

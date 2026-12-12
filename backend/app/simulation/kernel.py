@@ -1677,6 +1677,18 @@ def _limit_gapped(order: SimulatedOrder, open_price: Decimal) -> bool:
     return open_price > order.limit_price
 
 
+# BAR fills that `_match` prices with slippage on top of a market price.
+SLIPPED_BAR_FILLS = frozenset({"NEXT_BAR_OPEN", "STOP_TRIGGER", "WORST_CASE_STOP"})
+
+
+def bar_fill_market_price(price: Decimal, side: str, reason: str, slippage_bps: Decimal) -> Decimal:
+    """The market price a BAR fill was taken at, before `_match` added its slippage."""
+    if reason not in SLIPPED_BAR_FILLS:
+        return price
+    scale = Decimal("10000") + slippage_bps if side == "BUY" else Decimal("10000") - slippage_bps
+    return price * Decimal("10000") / scale if scale > 0 else price
+
+
 def _adverse_stop_fill_price(
     order: SimulatedOrder,
     open_price: Decimal,

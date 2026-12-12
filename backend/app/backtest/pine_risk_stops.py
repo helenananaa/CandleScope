@@ -7,6 +7,7 @@ from app.exchanges.models import CRYPTO_24X7_CALENDAR_ID
 from app.exchanges.roles import venue_market_calendar_id
 from app.simulation.ohlc_path import BAR_CLOCK
 from app.simulation.closing_tick import REASON as CLOSING_TICK
+from app.simulation.kernel import bar_fill_market_price
 from app.simulation.spot_cash_account import SpotCashAccount
 from .errors import BacktestError
 from .pine_risk_state import PineRiskState, STOP_FUNCTIONS, ENTRY_FUNCTIONS
@@ -111,13 +112,14 @@ class PineRiskStops:
         observation_time = max(fill["event_time_ms"], self.kernel._last_event.event_time_ms)
         account = self.kernel.account
         # A spot fill during a BAR bar's matching leaves the mark at the bar's close; value what is
-        # still held at the fill's own price, as a contract fill does, until the close is observed.
-        # A simulated closing tick has already marked the account at the close, its market price.
+        # still held at the market price the fill was taken at, before slippage, until the close is
+        # observed. A simulated closing tick has already marked the account at the close.
         at_fill = (isinstance(account, SpotCashAccount) and getattr(self.kernel, "bar_clock", None) == BAR_CLOCK
                    and self.kernel._last_event.payload.get("execution_phase") != CLOSING_TICK)
         prior = account.mark if at_fill else None
         if at_fill:
-            account.mark = Decimal(str(fill["price"]))
+            account.mark = bar_fill_market_price(Decimal(str(fill["price"])), str(fill["side"]),
+                                                 str(fill["reason"]), self.kernel.slippage_bps)
         try:
             self._observe(observation_time, None if kind in {"risk_close", "liquidation"} else order_id)
         finally:
