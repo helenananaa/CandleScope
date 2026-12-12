@@ -154,14 +154,13 @@ class UnifiedRuntime:
         self.validate(manifest, marketplace=True)
 
     def validate(self, manifest, *, marketplace=False):
-        # ADR-PLUGIN-001 P3: hostApiVersion 2 packages can be staged, reviewed
-        # and approved; running their contributions and capabilities comes next.
-        if manifest.contributions or manifest.permission_scopes or (
-            manifest.host_api_version >= 2
-            and set(manifest.permissions) - {CHART_PERMISSION}
-        ):
+        # ADR-PLUGIN-001 P3: hostApiVersion 2 packages can be staged and
+        # reviewed. None is activated before their contributions and capabilities
+        # can run, so no registry or recovery journal names one that an older
+        # build would have to parse.
+        if manifest.host_api_version >= 2:
             raise LifecycleError(
-                "this version cannot run plugin contributions or capability grants yet"
+                "this version cannot run hostApiVersion 2 plugin packages yet"
             )
         if manifest.trust == "restricted" and manifest.permissions and not marketplace:
             raise LifecycleError(

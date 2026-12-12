@@ -235,23 +235,25 @@ async def test_restricted_sidecar_never_silently_runs_as_full_trust(tmp_path):
                         "configuration": {"exchange": "keyed-fx"}}]},
     {"permissions": [{"id": "network.connect/1", "scope": {"domains": ["fx.example.com"]}}]},
     {"permissions": ["secrets.use/1"]},
+    {},
 ])
-async def test_version_2_contributions_and_capabilities_do_not_run_yet(tmp_path, changes):
-    # ADR-PLUGIN-001 P3: such packages can be staged, reviewed and approved;
-    # running them needs the capability channel, which comes next.
+async def test_version_2_packages_do_not_run_yet(tmp_path, changes):
+    # ADR-PLUGIN-001 P3: such packages can be staged and reviewed; running them
+    # needs the capability channel, which comes next. A registry that names one
+    # (here written by the store directly) still fails only that package.
     async with owner(tmp_path) as (runtime, _):
         source = bundle(tmp_path, entries=[{"id": "worker", "kind": "sidecar", "path": "worker.py",
                                             "runtime": "python-module"}],
                         assets={"worker.py": WORKER}, manifest_changes={"hostApiVersion": 2, **changes})
         staged = runtime.store.stage(source)
-        with pytest.raises(LifecycleError, match="cannot run plugin contributions"):
+        with pytest.raises(LifecycleError, match="cannot run hostApiVersion 2"):
             runtime.validate_activation(staged.manifest)
-        approved = runtime.store.review(staged.sha256)["capabilities"]["sha256"]
-        runtime.store.activate(staged.sha256, expected_revision=0,
-                               acknowledgement=f"full-trust:{staged.sha256}:capabilities:{approved}")
+        approved = runtime.store.review(staged.sha256).get("capabilities")
+        runtime.store.activate(staged.sha256, expected_revision=0, acknowledgement=f"full-trust:{staged.sha256}"
+                               + (f":capabilities:{approved['sha256']}" if approved else ""))
         await runtime.reconcile()
         assert not runtime.running
-        assert "cannot run plugin contributions" in runtime.errors["example.multi"]
+        assert "cannot run hostApiVersion 2" in runtime.errors["example.multi"]
 
 
 @pytest.mark.anyio
@@ -470,12 +472,12 @@ async def test_review_says_when_this_build_cannot_activate_a_package(tmp_path):
             digest = staged["packageSha256"]
             again = (await client.post(base + "/review", json={"digest": digest}, headers=headers)).json()
             for review in (staged, again):
-                assert "cannot run plugin contributions" in review["activationBlocked"]
+                assert "cannot run hostApiVersion 2" in review["activationBlocked"]
             approval = f"full-trust:{digest}:capabilities:{again['capabilities']['sha256']}"
             refused = await client.post(base + "/change", json={
                 "action": "activate", "digest": digest, "revision": 0, "acknowledgement": approval},
                 headers=headers)
-            assert refused.status_code == 409 and "cannot run plugin contributions" in refused.text
+            assert refused.status_code == 409 and "cannot run hostApiVersion 2" in refused.text
             assert app.state.unified_plugin_runtime.store.snapshot()["plugins"] == {}
     finally:
         await stop_unified(app)

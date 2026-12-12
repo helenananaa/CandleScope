@@ -9,6 +9,10 @@ was approved, so the grant belongs to the record's digest and generation (its
 same registry and fails only the package it cannot parse. Disabling,
 uninstalling or upgrading writes a new generation, which ends the grant;
 enabling again asks again. Version 1 manifests keep their approval unchanged.
+
+Until their contributions and capabilities can run, the runtime refuses to
+activate any version 2 package, so the product reaches this approval only
+through review.
 """
 
 from __future__ import annotations
