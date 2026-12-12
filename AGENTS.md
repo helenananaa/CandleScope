@@ -17,6 +17,20 @@ maintain Pyne or provide backward compatibility for old Pyne scripts or runtimes
 - Keep regression checks that reject retired Pyne entry points and prevent old
   installed runtimes from starting. These checks enforce removal, not compatibility.
 
+## Claiming tasks across machines
+
+CandleScope is developed on a Mac and a Windows machine at the same time. Issue labels say who is
+working on what.
+
+- Every task gets a GitHub issue before work starts. The Mac claims its tasks with the `mac` label, on
+  the issue and on its PR, and removes the label if it drops the task.
+- Before picking up work, check the labels. Do not start or take over an issue or PR that another
+  machine has claimed.
+- The Mac has limited performance. It does not run desktop packaging or installed-app checks, full test
+  suites, benchmarks, cold-load or long native runs, engine builds, or full-repo audits. File such work
+  as an issue without `mac`, for the Windows machine or CI. If a Mac task needs one of these steps,
+  let CI run it or file that step as its own issue.
+
 ## Code Review Rules
 
 - Report a problem only with a concrete trigger (inputs, state, order of events) that the shipped app, CI
