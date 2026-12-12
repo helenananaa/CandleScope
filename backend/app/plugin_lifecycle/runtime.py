@@ -23,7 +23,7 @@ from app.plugin_security_v2.sandbox import restricted_runtime_profile
 from app.plugin_security_v2.storage import security_lock
 
 from .appearance import APPEARANCE_KINDS, appearance_kind, parse_appearance
-from .capabilities import HOST_PERMISSIONS, UnifiedCapabilities
+from .host_capabilities import HOST_PERMISSIONS
 from .composition import StartupComposition
 from .executors import (
     BackendEntry,
@@ -33,7 +33,6 @@ from .executors import (
     default_executables,
 )
 from .paths import is_link
-from .providers import UnifiedProviders, provider_contributions
 from .script_bundle import PINE_ENTRY, PINE_ID, SCRIPT_BUNDLES
 from . import store as store_module
 from .store import CHART_PERMISSION, LifecycleError, PackageStore
@@ -102,14 +101,26 @@ class UnifiedRuntime:
         self.bundled_pine = False
         self.marketplace_policy = None
         self.marketplace_blocked = frozenset()
-        # ADR-PLUGIN-001 P3: capability calls and providers of version 2 packages.
+        # ADR-PLUGIN-001 P3: capability calls and providers of version 2
+        # packages, built on first use: they import the HTTPS gateway and the
+        # market data stack, which version 1 packages never need.
         self._capabilities = None
-        self.providers = UnifiedProviders(self)
+        self._providers = None
+
+    @property
+    def providers(self):
+        if self._providers is None:
+            from .providers import UnifiedProviders
+
+            self._providers = UnifiedProviders(self)
+        return self._providers
 
     @property
     def capabilities(self):
         if self._capabilities is None:
             from app.plugin_security_v2.audit import AuditLog
+
+            from .capabilities import UnifiedCapabilities
 
             self._capabilities = UnifiedCapabilities(
                 AuditLog(self.store.root.parent / "audit-v2" / "events"),
@@ -235,6 +246,8 @@ class UnifiedRuntime:
                 raise LifecycleError(
                     "an entry with contributions cannot also serve commands"
                 )
+            from .providers import provider_contributions
+
             provider_contributions(manifest)
         # Host-mediated capabilities need no isolation exemption; others do.
         if (
@@ -317,9 +330,10 @@ class UnifiedRuntime:
     async def _stop_package(self, plugin_id, *, shutdown=False):
         # Providers drain first: pending stream.close calls still reach the old
         # activation and its handles (ADR-PLUGIN-001 P3).
-        await self.providers.remove(
-            plugin_id, reason="unified-shutdown" if shutdown else "unified-change"
-        )
+        if self._providers is not None:
+            await self._providers.remove(
+                plugin_id, reason="unified-shutdown" if shutdown else "unified-change"
+            )
         # Revoke all remote assets/results before waiting on arbitrary cleanup.
         self.tickets = {
             key: value for key, value in self.tickets.items() if value[0] != plugin_id
@@ -362,7 +376,8 @@ class UnifiedRuntime:
                 self.errors[plugin_id] = f"cleanup failed; restart required: {exc}"
         # A provider removal that outlived its grace ends now that nothing it
         # waits for can reach the entries; an upgrade can take its exchange ids.
-        await self.providers.finish_removal(plugin_id)
+        if self._providers is not None:
+            await self._providers.finish_removal(plugin_id)
         package = self.packages.pop(plugin_id, None)
         if package and not shutdown and plugin_id in self.prepared:
             self.retained[(plugin_id, None)] = package
@@ -825,7 +840,8 @@ class UnifiedRuntime:
             self.sessions.clear()
             self.expired.clear()
             self.tickets.clear()
-            await self.providers.stop()
+            if self._providers is not None:
+                await self._providers.stop()
             if self._capabilities is not None:
                 self._capabilities.close()
                 self._capabilities = None

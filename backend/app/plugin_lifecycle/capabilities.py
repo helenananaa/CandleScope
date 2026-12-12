@@ -46,8 +46,8 @@ from app.plugin_security_v2.capabilities import (
 from app.plugin_security_v2.errors import PlatformSecurityError
 from app.plugin_security_v2.grants import EffectiveGrant
 
-# Unified permission ids and the broker permissions they grant.
-HOST_PERMISSIONS = {"network.connect/1": "network.connect", "secrets.use/1": "secrets.use"}
+from .host_capabilities import HOST_PERMISSIONS
+
 # Leases record a publisher; local unified approvals have one of their own, so a
 # Platform v2 grant can never satisfy a unified lease or the other way round.
 PUBLISHER = "candlescope.unified-local"

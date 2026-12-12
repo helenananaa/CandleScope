@@ -31,7 +31,7 @@ from app.plugin_provider_v2.contract import (
 )
 from app.plugin_provider_v2.runtime import PluginProviderRuntime
 
-from .capabilities import HOST_PERMISSIONS
+from .host_capabilities import HOST_PERMISSIONS
 from .store import LifecycleError
 
 logger = logging.getLogger(__name__)

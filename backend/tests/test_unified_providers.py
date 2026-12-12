@@ -11,6 +11,9 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import os
+import subprocess
+import sys
 import shutil
 import threading
 from contextlib import asynccontextmanager
@@ -158,8 +161,18 @@ async def test_a_unified_fx_provider_serves_its_series_and_leaves_with_its_packa
             return await invoke(contribution_id, payload, **options)
 
         run.executor.invoke_contribution = recording
-        # As many host calls as calls in flight: approved concurrency is no protocol error.
-        assert run.executor.transport.max_host_calls == run.executor.transport.max_in_flight
+        # Calls beyond the entry's share queue instead of failing the transport.
+        from app.plugin_lifecycle.executors import CONTRIBUTION_CALLS
+
+        transport = run.executor.transport
+        assert transport.max_host_calls == CONTRIBUTION_CALLS
+        assert transport.max_in_flight == 2 * CONTRIBUTION_CALLS
+        pages = await asyncio.gather(*(
+            invoke("symbols", {"operation": "symbols.list", "marketType": "forex", "limit": 10},
+                   timeout=30)
+            for _ in range(3 * CONTRIBUTION_CALLS)
+        ))
+        assert all(page["symbols"] for page in pages)
         # D6a: symbol rows carry their venue and asset class.
         [euro, _] = await registry.get("mock-fx").list_symbols("forex")
         assert (euro.symbol, euro.venue, euro.asset_class) == ("EURUSD", "mock-ecn", "forex")
@@ -627,3 +640,20 @@ async def test_a_removal_cancelled_before_its_teardown_is_retried_at_shutdown(tm
         del run.executor.capabilities.end
         await asyncio.wait_for(runtime.providers.stop(), 10)
         assert not registry.has("keyed-fx")
+
+
+def test_version_1_packages_never_import_the_provider_stack():
+    # The Windows candidate verifier runs the unified runtime with only FastAPI
+    # and jsonschema installed.
+    script = (
+        "import sys\n"
+        "import app.plugin_lifecycle.runtime\n"
+        "loaded = [m for m in sys.modules if m.startswith(("
+        "'app.data_engine', 'app.plugin_provider_v2', 'app.plugin_gateway_v2', 'app.plugin_core_v2'))]\n"
+        "assert not loaded, loaded\n"
+    )
+    backend = Path(__file__).resolve().parents[1]
+    subprocess.run(
+        [sys.executable, "-c", script], cwd=backend, check=True,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join([str(backend), str(SDK.parent)])},
+    )
