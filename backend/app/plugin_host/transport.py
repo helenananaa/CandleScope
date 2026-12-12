@@ -94,6 +94,7 @@ class PlatformV2Transport:
         host_call_handler: HostCallHandler | None = None,
         max_in_flight: int = 32,
         max_host_calls: int = 8,
+        cancel_timeout_seconds: float = 1.0,
     ) -> None:
         if (
             isinstance(max_in_flight, bool)
@@ -114,6 +115,8 @@ class PlatformV2Transport:
         self.entrypoint_id = entrypoint_id
         self.max_in_flight = max_in_flight
         self.max_host_calls = max_host_calls
+        # A sidecar that does not acknowledge a cancel in time is stopped.
+        self.cancel_timeout_seconds = float(cancel_timeout_seconds)
         self._host_call_handler = host_call_handler or self._deny_host_call
         self._process = ManagedSidecarProcess(process_spec)
         self._limits = JsonLimits(max_message_bytes=process_spec.max_message_bytes)
@@ -317,7 +320,7 @@ class PlatformV2Transport:
                 METHOD_CANCEL,
                 {"requestId": request_id},
                 generation=generation,
-                timeout=1.0,
+                timeout=self.cancel_timeout_seconds,
                 send_cancel_on_cancel=False,
             )
         except (asyncio.CancelledError, PlatformHostError):

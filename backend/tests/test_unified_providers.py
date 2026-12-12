@@ -9,6 +9,7 @@ activation.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import shutil
 import threading
@@ -23,6 +24,7 @@ from app.exchanges import get_exchange_registry
 from app.plugin_gateway_v2.network import PinnedHttpResponse
 from app.plugin_host.errors import PlatformHostRemoteError, PlatformHostRequestError
 from app.plugin_lifecycle import LifecycleError, PackageStore, build_package, grants
+from app.plugin_lifecycle import capabilities as capabilities_module
 from app.plugin_lifecycle import providers as providers_module
 from app.plugin_lifecycle.capabilities import UnifiedCapabilities
 from app.plugin_lifecycle.runtime import UnifiedRuntime
@@ -44,10 +46,14 @@ EXAMPLES = REPO / "examples/unified-plugins"
 KEYED = "candlescope.keyed-fx-provider"
 
 
-def provider_package(tmp_path: Path, name: str, version: str | None = None) -> Path:
+def provider_package(
+    tmp_path: Path, name: str, version: str | None = None, *, entry: str | None = None
+) -> Path:
     """An example provider with the plugin SDK next to its entry, as it ships."""
     source = tmp_path / f"{name}-{version or 'example'}-source"
     shutil.copytree(EXAMPLES / name, source, ignore=shutil.ignore_patterns("README*"))
+    if entry is not None:
+        (source / "provider.py").write_text(entry)
     if version is not None:
         manifest = json.loads((source / "manifest.json").read_text())
         manifest["version"] = version
@@ -228,7 +234,9 @@ async def test_a_unified_keyed_provider_reads_history_with_the_users_key(tmp_pat
 @pytest.mark.parametrize("change", ["disable", "upgrade"])
 async def test_removal_drains_providers_while_the_old_handles_still_work(tmp_path, change):
     registry = get_exchange_registry()
-    async with owner(tmp_path, _Transport(PinnedHttpResponse(200, (), b"{}"))) as runtime:
+    async with owner(tmp_path, _Transport(*(
+        PinnedHttpResponse(200, (), b"{}") for _ in range(2)
+    ))) as runtime:
         staged, run = await keyed(tmp_path, runtime)
         generation = run.identity.generation
         market = registry.get_plugin("keyed-fx")._market_contribution
@@ -256,14 +264,20 @@ async def test_removal_drains_providers_while_the_old_handles_still_work(tmp_pat
             with capabilities.invocation("market-data", closing=True) as closing:
                 result = await capabilities.handle(gateway_call(capabilities, closing))
                 assert "bodyBase64" in result
+            # So can one that began before the change.
+            result = await capabilities.handle(gateway_call(capabilities, early))
+            assert "bodyBase64" in result
             await clear(plugin_id, reason=reason)
 
         runtime.providers.providers.clear_plugin = recording
+        opened = capabilities.invocation("market-data", closing=True)
+        early = opened.__enter__()
         if change == "disable":
             runtime.store.disable(KEYED, expected_revision=1)
         else:
             approve(runtime.store, provider_package(tmp_path, "keyed-fx-provider", "0.1.1"))
         await runtime.reconcile()
+        opened.__exit__(None, None, None)
         assert seen == [(True, False, True, True)]
         assert not runtime._capability_current(KEYED, staged.sha256, generation)
         assert not run.executor.capabilities.grants
@@ -274,9 +288,17 @@ async def test_removal_drains_providers_while_the_old_handles_still_work(tmp_pat
             upgraded = runtime.running[(KEYED, "provider")]
             assert upgraded is not run and upgraded.identity.plugin_version == "0.1.1"
             assert registry.get_plugin("keyed-fx")._market_contribution is not market
-        # A late stream.close of the old activation never reaches its replacement.
+        # A late stream.close of the old activation never reaches its replacement,
+        # nor reaches another instance of the same activation.
         with pytest.raises(LifecycleError, match="not running"):
             await runtime.providers._invoke(market, {"operation": "stream.close", "streamId": "s"})
+        if change == "upgrade":
+            current = registry.get_plugin("keyed-fx")._market_contribution
+            with pytest.raises(LifecycleError, match="not running"):
+                await runtime.providers._invoke(
+                    dataclasses.replace(current, instance="another-instance"),
+                    {"operation": "symbols.list"},
+                )
 
 
 @pytest.mark.anyio
@@ -356,7 +378,7 @@ async def test_handles_are_renewed_while_their_activation_runs(tmp_path):
         broker._activation_calls[(
             KEYED, capabilities.instance_id, capabilities.identity.generation,
             "network.http.request",
-        )] = 100_000
+        )] = capabilities_module.CALLS_PER_PERIOD
         with pytest.raises(PlatformHostRemoteError) as spent:
             await provider.fetch_history(history_request("keyed-fx"))
         assert spent.value.details["remoteCode"] == "CAPABILITY_CALL_QUOTA_EXCEEDED"
@@ -407,3 +429,66 @@ async def test_a_cancelled_removal_is_still_bounded_at_shutdown(tmp_path, monkey
         # Shutdown ends the teardown instead of waiting for it.
         await asyncio.wait_for(runtime.providers.stop(), 5)
         assert not registry.has("keyed-fx")
+
+
+SLOW_HOOKED_ENTRY = """
+import time
+from pathlib import Path
+
+from candlescope_plugin_sdk.platform_v2.examples.mock_fx_provider import MockFxProviderPlugin
+from candlescope_plugin_sdk.unified.platform import serve_unified_platform_plugin
+
+LOG = Path({log!r})
+
+
+class Plugin(MockFxProviderPlugin):
+    slow = True
+
+    def invoke(self, request):
+        if request.input.get("operation") == "history.read" and Plugin.slow:
+            # Busy computing: this process reads its next frame only afterwards.
+            Plugin.slow = False
+            time.sleep(2)
+        return super().invoke(request)
+
+    def deactivate(self, reason):
+        with LOG.open("a") as log:
+            log.write("deactivate " + reason + "\\n")
+        super().deactivate(reason)
+
+    def shutdown(self):
+        with LOG.open("a") as log:
+            log.write("shutdown\\n")
+
+
+raise SystemExit(serve_unified_platform_plugin(Plugin()))
+"""
+
+
+@pytest.mark.anyio
+async def test_a_busy_provider_survives_a_cancel_and_runs_its_hooks_at_stop(tmp_path):
+    log = tmp_path / "hooks.log"
+    registry = get_exchange_registry()
+    async with owner(tmp_path) as runtime:
+        staged = approve(runtime.store, provider_package(
+            tmp_path, "mock-fx-provider", entry=SLOW_HOOKED_ENTRY.format(log=str(log)),
+        ))
+        await runtime.reconcile()
+        assert not runtime.errors, runtime.errors
+        run = runtime.running[(staged.manifest.id, "provider")]
+        provider = registry.get("mock-fx")
+        read = asyncio.create_task(provider.fetch_history(history_request("mock-fx", EURUSD_SERIES)))
+        await asyncio.sleep(0.5)
+        read.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await read
+        # The cancel is read once the busy call returns; the sidecar stays.
+        await asyncio.sleep(2.5)
+        assert runtime._current(run), run.executor.transport.fatal_error
+        assert await provider.fetch_history(history_request("mock-fx", EURUSD_SERIES))
+        process = run.executor.transport.process
+        runtime.store.disable(staged.manifest.id, expected_revision=1)
+        await runtime.reconcile()
+        # Stopping ran the plugin's own lifecycle hooks before the process went.
+        assert log.read_text().splitlines() == ["deactivate unified-stop", "shutdown"]
+        assert process.returncode is not None

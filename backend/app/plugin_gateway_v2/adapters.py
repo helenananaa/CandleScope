@@ -17,18 +17,24 @@ from .files import UserSelectedFileBroker
 from .network import HostHttpGateway, network_required_scope
 
 
-def network_request_policy(network: HostHttpGateway) -> CapabilityMethodPolicy:
+NETWORK_CALLS_PER_MINUTE = 10_000
+
+
+def network_request_policy(
+    network: HostHttpGateway, *, max_calls_per_activation: int = 100_000
+) -> CapabilityMethodPolicy:
     """The broker policy for HTTPS requests through the Host gateway.
 
-    Platform v2 and unified sidecars (ADR-PLUGIN-001 P3) register the same one.
+    Platform v2 and unified sidecars (ADR-PLUGIN-001 P3) register the same one;
+    unified sidecars size the activation budget to their renewal period.
     """
     return CapabilityMethodPolicy(
         "network.http.request",
         "network.connect",
         handler_with_lease=network.request,
         scope_extractor=network_required_scope,
-        max_calls_per_minute=10_000,
-        max_calls_per_activation=100_000,
+        max_calls_per_minute=NETWORK_CALLS_PER_MINUTE,
+        max_calls_per_activation=max_calls_per_activation,
     )
 
 

@@ -564,7 +564,7 @@ class UnifiedRuntime:
                         if not self._current(run):
                             raise LifecycleError("activation changed while starting")
                     if manifest.host_api_version >= 2:
-                        await self.providers.register(manifest, identity)
+                        await self.providers.register(manifest)
                     self.packages[plugin_id]["coreReady"] = True
                     self.outputs.extend(self.packages[plugin_id]["pendingOutputs"])
                     self.packages[plugin_id]["pendingOutputs"].clear()

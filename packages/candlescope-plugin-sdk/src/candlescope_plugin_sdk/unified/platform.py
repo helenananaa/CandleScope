@@ -80,22 +80,24 @@ class UnifiedPlatformDispatcher(PlatformDispatcher):
                 "GENERATION_MISMATCH",
                 "activation identity and envelope generations differ",
             )
+        descriptor = self._runtime_descriptor()
+        required = set(descriptor.required_permissions)
+        named = required | set(descriptor.optional_permissions)
+        grants = tuple(CapabilityGrant.from_wire(item) for item in capabilities)
+        # The unified host grants a package's approved capabilities to each of
+        # its contribution entries; this one keeps those its descriptor names.
         activation = ActivationRequest(
             instance_id=identity["instanceId"],
             generation=request.generation,
-            capabilities=tuple(CapabilityGrant.from_wire(item) for item in capabilities),
+            capabilities=tuple(item for item in grants if item.permission_id in named),
         )
-        descriptor = self._runtime_descriptor()
-        required = set(descriptor.required_permissions)
-        granted = {item.permission_id for item in activation.capabilities}
-        missing = sorted(required - granted)
-        unexpected = sorted(granted - required - set(descriptor.optional_permissions))
-        if missing or unexpected:
+        missing = sorted(required - {item.permission_id for item in activation.capabilities})
+        if missing:
             raise PlatformProtocolError(
                 RPC_CAPABILITY_INVALID,
                 "CAPABILITY_GRANTS_INVALID",
                 "Activation grants do not match the static descriptor.",
-                {"missing": missing, "unexpected": unexpected},
+                {"missing": missing, "unexpected": []},
             )
         self._plugin.activate(activation)
         self._generation = self._highest_generation = activation.generation

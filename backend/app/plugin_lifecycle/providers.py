@@ -51,9 +51,10 @@ class ProviderContribution:
     kind: str
     configuration: dict[str, Any]
     entrypoint_id: str
-    # (package sha256, generation) of the activation that registered it: a
-    # call is sent only to that activation, never to one that replaced it.
-    activation: tuple[str, int] = ("", 0)
+    # The entry instance that registered it: a call is sent only to that
+    # sidecar, never to one that replaced it (an upgrade, or a restart after a
+    # dependency changed with the same digest and generation).
+    instance: str = ""
 
 
 def provider_contributions(manifest) -> tuple[ProviderContribution, ...]:
@@ -124,9 +125,7 @@ class UnifiedProviders:
         run = self.runtime.running.get(
             (contribution.plugin_id, contribution.entrypoint_id)
         )
-        if run is None or (
-            run.identity.package_sha256, run.identity.generation
-        ) != contribution.activation:
+        if run is None or run.instance != contribution.instance:
             return None
         return run
 
@@ -136,13 +135,17 @@ class UnifiedProviders:
 
     async def _invoke(self, contribution, payload: dict[str, Any]) -> dict[str, Any]:
         run = self._run(contribution)
-        closing = (
-            payload.get("operation") == "stream.close"
-            and contribution.plugin_id in self.draining
-        )
-        if run is None or not (
-            self.runtime._current(run) or closing and self.runtime._alive(run)
-        ):
+        closing = payload.get("operation") == "stream.close"
+
+        def allowed() -> bool:
+            # A draining package still takes stream.close, whenever it started.
+            return self.runtime._current(run) or (
+                closing
+                and contribution.plugin_id in self.draining
+                and self.runtime._alive(run)
+            )
+
+        if run is None or not allowed():
             raise LifecycleError("provider activation is not running")
         result = await run.executor.invoke_contribution(
             contribution.id,
@@ -150,14 +153,16 @@ class UnifiedProviders:
             closing=closing,
             timeout=PROVIDER_CALL_TIMEOUT_SECONDS,
         )
-        if not (self.runtime._current(run) or closing and self.runtime._alive(run)):
+        if not allowed():
             raise LifecycleError("provider activation changed; result revoked")
         return result
 
-    async def register(self, manifest, identity) -> None:
-        activation = (identity.package_sha256, identity.generation)
+    async def register(self, manifest) -> None:
         contributions = tuple(
-            replace(item, activation=activation)
+            replace(
+                item,
+                instance=self.runtime.running[(manifest.id, item.entrypoint_id)].instance,
+            )
             for item in provider_contributions(manifest)
         )
         if not contributions:

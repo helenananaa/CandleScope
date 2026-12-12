@@ -30,7 +30,10 @@ from candlescope_plugin_sdk.platform_v2 import (
     RequestContext,
 )
 
-from app.plugin_gateway_v2.adapters import network_request_policy
+from app.plugin_gateway_v2.adapters import (
+    NETWORK_CALLS_PER_MINUTE,
+    network_request_policy,
+)
 from app.plugin_gateway_v2.credentials import ProviderCredentialInjector
 from app.plugin_gateway_v2.network import HostHttpGateway
 from app.plugin_host.errors import PlatformHostRequestError
@@ -47,10 +50,13 @@ HOST_PERMISSIONS = {"network.connect/1": "network.connect", "secrets.use/1": "se
 # Leases record a publisher; local unified approvals have one of their own, so a
 # Platform v2 grant can never satisfy a unified lease or the other way round.
 PUBLISHER = "candlescope.unified-local"
-# Leases last a day (the authority's limit) and are renewed twice as often.
+# Leases last a day (the authority's limit) and are renewed every hour.
 HANDLE_TTL_SECONDS = 86_400.0
-RENEW_SECONDS = HANDLE_TTL_SECONDS / 2
+RENEW_SECONDS = 3_600.0
 RENEW_RETRY_SECONDS = 600.0
+# Each renewal starts a new activation quota period, sized so that the
+# per-minute rate, not the period's budget, bounds sustained traffic.
+CALLS_PER_PERIOD = NETWORK_CALLS_PER_MINUTE * int(RENEW_SECONDS // 60)
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +98,11 @@ class UnifiedCapabilities:
             ),
             **options,
         )
-        self.broker.register(network_request_policy(self.network))
+        self.broker.register(
+            network_request_policy(
+                self.network, max_calls_per_activation=CALLS_PER_PERIOD
+            )
+        )
         self.authority.add_revocation_listener(self._revoked)
 
     def _revoked(self, leases, reason) -> None:
@@ -225,13 +235,18 @@ class EntryCapabilities:
             self.plugin_id, self.identity.package_sha256, self.identity.generation
         )
 
+    def _draining(self) -> bool:
+        return self.owner.draining(
+            self.plugin_id, self.identity.package_sha256, self.identity.generation
+        )
+
     @contextmanager
     def invocation(self, contribution_id: str, *, closing: bool = False):
         """A request context that host calls must carry while it lasts.
 
-        ``closing`` marks a stream.close sent while the package's providers
-        drain: only such an invocation may still spend the handles once the
-        activation is no longer the package's current one.
+        ``closing`` marks a stream.close: once the activation is no longer the
+        package's current one, only such an invocation may still spend the
+        handles, and only while the package's providers drain.
         """
         context = RequestContext(
             contribution_id=contribution_id,
@@ -256,7 +271,7 @@ class EntryCapabilities:
                 "CAPABILITY_HANDLE_INVALID",
                 "host calls are accepted only during a contribution invocation",
             )
-        if not self.contexts[context] and not self._active():
+        if not self._active() and not (self.contexts[context] and self._draining()):
             raise PlatformHostRequestError(
                 "CAPABILITY_HANDLE_INVALID",
                 "the activation changed; only closing streams may use its handles",

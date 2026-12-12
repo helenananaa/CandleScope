@@ -68,3 +68,12 @@ def test_activation_needs_the_generation_and_the_grants_the_descriptor_names():
     ]
     [reply] = keyed.handle_message(frame("activate", activate(grants)))
     assert reply["result"]["protocol"] == PROTOCOL
+
+
+def test_an_entry_keeps_only_the_package_grants_its_descriptor_names():
+    # The host grants a package's capabilities to each of its contribution entries.
+    host = server(MockFxProviderPlugin())
+    grants = [{"handle": "caph_network", "permissionId": "network.connect", "scope": {}}]
+    [reply] = host.handle_message(frame("activate", activate(grants)))
+    assert reply["result"]["protocol"] == PROTOCOL
+    assert host.dispatcher._capabilities == {}

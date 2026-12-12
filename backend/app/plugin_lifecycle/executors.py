@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.util
 import inspect
 import shutil
@@ -12,6 +13,7 @@ import uuid
 from contextvars import ContextVar
 from pathlib import Path
 
+from app.plugin_host.errors import PlatformHostError
 from app.plugin_host.process import SidecarProcessSpec
 from app.plugin_host.transport import PlatformV2Transport
 from app.plugin_security_v2.sandbox import (
@@ -24,6 +26,10 @@ from .script_bundle import SCRIPT_BUNDLES
 from .store import LifecycleError
 
 PROTOCOL = "candlescope.unified-entry/1"
+# Contribution entries (hostApiVersion 2): how long a cancel may wait for its
+# acknowledgement, and each lifecycle request (deactivate, shutdown) at stop.
+CONTRIBUTION_CANCEL_TIMEOUT_SECONDS = 120.0
+LIFECYCLE_TIMEOUT_SECONDS = 2.0
 SCOPED_CHART_CALL = ContextVar("scoped_chart_call", default=False)
 
 
@@ -283,7 +289,17 @@ class SidecarEntry:
             # Each contribution call has at most one host call at a time, so as
             # many as calls can be in flight; a provider's approved concurrency
             # never turns into a protocol failure.
-            **({} if capabilities is None else {"max_host_calls": 32, "max_in_flight": 32}),
+            **(
+                {}
+                if capabilities is None
+                else {
+                    "max_host_calls": 32,
+                    "max_in_flight": 32,
+                    # A synchronous SDK sidecar reads cancel only after the
+                    # call it is computing returns.
+                    "cancel_timeout_seconds": CONTRIBUTION_CANCEL_TIMEOUT_SECONDS,
+                }
+            ),
         )
 
     async def start(self):
@@ -357,12 +373,37 @@ class SidecarEntry:
             timeout=10,
         )
 
+    async def _goodbye(self):
+        """Deactivate and shut down a contribution entry, as Platform v2 stops
+        its sidecars, so the plugin's own lifecycle hooks run."""
+        transport = self.transport
+        if (
+            transport.process is None
+            or transport.process.returncode is not None
+            or transport.fatal_error is not None
+        ):
+            return
+        generation = self.context.identity.generation
+        with contextlib.suppress(PlatformHostError):
+            await transport.request(
+                "deactivate",
+                {"reason": "unified-stop"},
+                generation=generation,
+                timeout=LIFECYCLE_TIMEOUT_SECONDS,
+            )
+            transport.set_active_generation(0)
+            transport.expect_process_exit()
+            await transport.request(
+                "shutdown", {}, generation=0, timeout=LIFECYCLE_TIMEOUT_SECONDS
+            )
+
     async def stop(self):
         self.context.disposed = True
         try:
             if self.capabilities is not None:
                 # Handles die before the process: a late host call finds none.
                 self.capabilities.revoke()
+                await self._goodbye()
         finally:
             # Even if recording the revocation failed, the process goes.
             try:
