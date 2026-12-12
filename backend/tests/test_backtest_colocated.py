@@ -106,7 +106,10 @@ def test_timeout_preserves_checkpoint_then_restores_exact_financial_results(tmp_
 
 @pytest.mark.parametrize("colocated", [True, False])
 def test_python_snapshot_resumes_after_timeout(tmp_path, monkeypatch, colocated):
-    cases = [({"seen": "状態"}, False), ({"payload": {}}, False)] if colocated else [
+    from candlescope_backtest_sdk import encode_snapshot
+
+    # A strategy may checksum its own state; only the old provider's empty envelope is unwrapped.
+    cases = [({"seen": "状態"}, False), ({"payload": {}}, False), (encode_snapshot({"seen": 1}), False)] if colocated else [
         ({"payload": {}, "hash": "sha256:invalid"}, False), ({}, True),
     ]
     for i, (state, legacy) in enumerate([*cases, ({}, False)]):

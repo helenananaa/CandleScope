@@ -62,6 +62,21 @@ def test_bar_spot_stop_entry_is_valued_at_its_fill_not_the_bars_open():
     assert stop.state.trips == [] and not stop.blocked
 
 
+def test_bar_spot_exits_at_a_new_sessions_open_value_the_rest_at_the_fill():
+    kernel = SimulationKernel(initial_balance=Decimal(1000), slippage_bps=Decimal(0), account_model="SPOT_CASH_V1")
+    orders = ExternalOrders(kernel, fidelity="BAR_APPROX")
+    orders.configure(8)
+    stop = PineRiskStops(orders, {**CONTEXT, "market_type": "spot"})
+    stop.configure(configuration(rule("max_intraday_loss", 2, "cash")))
+    rows = [event(i, price, time=DAY + (i-3)*60000 + 59999) for i, price in enumerate((100, 100, 97, 97), 1)]
+    rows[2] = replace(rows[2], payload={**rows[2].payload, "open": "100", "high": "100"})
+    batches = {1: [intent("A", qty=1), intent("B", qty=1)],
+               2: [{"action": "close", "id": "A"}, {"action": "close", "id": "B"}]}
+    kernel.run(rows, lambda _, e: orders.translate(batches.get(e.sequence, []), e.sequence))
+    assert [(fill.sequence, fill.price) for fill in kernel.fills] == [(2, 100), (2, 100), (3, 100), (3, 100)]
+    assert stop.state.trips == [] and kernel.account.position_qty == 0
+
+
 def test_bar_loss_day_halt_cancels_an_order_due_at_the_new_sessions_open():
     kernel, orders, stop = make(rule("max_cons_loss_days", 1))
     rows = [event(i, price, time=DAY + (i-5)*60000 + 59999)

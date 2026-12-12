@@ -205,10 +205,10 @@ class PythonHostProvider:
         return dict(state if isinstance(state, dict) else payload)
 
     def restore(self, payload: dict[str, Any]) -> None:
-        if payload.keys() == {"payload", "hash"}:
-            state = payload["payload"]
-            if isinstance(state, dict) and payload["hash"] == canonical_sha256(state):
-                payload = state
+        # Checkpoints saved before the unwrap fix stored the SDK envelope only for an empty
+        # state. A strategy's own non-empty state never matches it and passes through as it is.
+        if payload == {"payload": {}, "hash": canonical_sha256({})}:
+            payload = {}
         try:
             self.runner.call("restore", {"payload": payload})
         except PythonRunnerError as exc:

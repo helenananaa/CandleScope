@@ -1,10 +1,12 @@
 """Pine stop rules enforced through the actual Host order matcher."""
 from copy import deepcopy
+from decimal import Decimal
 
 from app.data_engine.interval_policy import parse_interval_spec
 from app.exchanges.models import CRYPTO_24X7_CALENDAR_ID
 from app.exchanges.roles import venue_market_calendar_id
 from app.simulation.ohlc_path import BAR_CLOCK
+from app.simulation.spot_cash_account import SpotCashAccount
 from .errors import BacktestError
 from .pine_risk_state import PineRiskState, STOP_FUNCTIONS, ENTRY_FUNCTIONS
 
@@ -106,7 +108,18 @@ class PineRiskStops:
         self.execution_cursor = fill["sequence"]
         kind = self.orders.details[order_id]["kind"]
         observation_time = max(fill["event_time_ms"], self.kernel._last_event.event_time_ms)
-        self._observe(observation_time, None if kind in {"risk_close", "liquidation"} else order_id)
+        account = self.kernel.account
+        # A BAR spot fill leaves the mark at the bar's close; value what is still held at the
+        # fill's own price, as a contract fill does, until the bar's close is observed.
+        at_fill = isinstance(account, SpotCashAccount) and getattr(self.kernel, "bar_clock", None) == BAR_CLOCK
+        prior = account.mark if at_fill else None
+        if at_fill:
+            account.mark = Decimal(str(fill["price"]))
+        try:
+            self._observe(observation_time, None if kind in {"risk_close", "liquidation"} else order_id)
+        finally:
+            if at_fill:
+                account.mark = prior
         if not self.kernel.account.position_qty:
             self.flatten_requested = False
         self._enforce(self.kernel._last_event)
