@@ -508,24 +508,17 @@ class PackageStore:
         return self.stage_restoring(source, marketplace_digest=marketplace_digest)[0]
 
     def stage_restoring(
-        self,
-        source: Path | str,
-        *,
-        marketplace_digest: str | None = None,
-        keep_unrunnable: bool = True,
+        self, source: Path | str, *, marketplace_digest: str | None = None
     ) -> tuple[VerifiedPackage, bool]:
         """stage(), and whether it wrote back the copy of an installed package.
 
-        With ``keep_unrunnable`` false, a package this build cannot activate is
-        verified for review but not kept: no record could ever free its space.
+        A package this build cannot activate is verified, for review_package(),
+        but not kept: no record could ever free its retained space.
         """
         verified = verify_package(source)
         if marketplace_digest is not None and marketplace_digest != verified.sha256:
             raise LifecycleError("archive does not match its signed marketplace digest")
-        if (
-            not keep_unrunnable
-            and verified.manifest.host_api_version not in ACTIVATED_API_VERSIONS
-        ):
+        if verified.manifest.host_api_version not in ACTIVATED_API_VERSIONS:
             return verified, False
         with self._locked() as before:
             self.packages.mkdir(exist_ok=True)

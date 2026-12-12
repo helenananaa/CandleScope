@@ -6,7 +6,6 @@ import asyncio
 import mimetypes
 import tempfile
 from contextlib import nullcontext
-from functools import partial
 from pathlib import Path
 
 from candlescope_plugin_sdk.platform_v2 import (
@@ -155,8 +154,7 @@ def create_unified_router():
                     # A package this build cannot activate is reviewed from the
                     # upload: kept, it would hold space no record could free.
                     package, restored = await asyncio.to_thread(
-                        partial(runtime.store.stage_restoring, keep_unrunnable=False),
-                        path,
+                        runtime.store.stage_restoring, path
                     )
                     if restored:
                         snapshot = await asyncio.to_thread(runtime.store.snapshot)

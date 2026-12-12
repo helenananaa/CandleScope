@@ -66,7 +66,7 @@ def main(argv=None) -> int:
             if args.command == "stage":
                 # A package this build cannot activate is not kept: no record
                 # could free its space. inspect reviews it without a store.
-                package, _ = store.stage_restoring(args.package, keep_unrunnable=False)
+                package = store.stage(args.package)
                 if package.manifest.host_api_version not in ACTIVATED_API_VERSIONS:
                     raise LifecycleError(
                         f"this version cannot run hostApiVersion "

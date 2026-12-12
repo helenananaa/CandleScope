@@ -139,7 +139,10 @@ def test_capabilities_are_approved_by_name_and_bound_to_the_activation(tmp_path,
     # ADR-PLUGIN-001 P3: a client that never showed the capabilities cannot
     # grant them, and each activation (generation) needs its own approval.
     store = PackageStore(tmp_path / "store")
+    # Kept as a build that runs version 2 keeps it (this one does not).
+    monkeypatch.setattr(store_module, "ACTIVATED_API_VERSIONS", frozenset({1, 2}))
     staged = store.stage(capability_package(tmp_path))
+    monkeypatch.setattr(store_module, "ACTIVATED_API_VERSIONS", frozenset({1}))
     approved = store.review(staged.sha256)["capabilities"]
     assert approved["permissions"] == [NETWORK]
     assert approved["contributions"] == [{"id": "symbols", "kind": "symbol-provider/2", "entryId": "worker"}]
@@ -177,7 +180,9 @@ def test_capabilities_are_approved_by_name_and_bound_to_the_activation(tmp_path,
 def test_version_2_needs_a_capability_approval_only_when_it_asks_or_offers(tmp_path, changes, needed):
     store = PackageStore(tmp_path / "store")
     staged = store.stage(capability_package(tmp_path, **changes))
-    assert ("capabilities" in store.review(staged.sha256)) is needed
+    assert ("capabilities" in store.review_package(staged)) is needed
+    # Review-only here: verified but not kept, so it holds no retained space.
+    assert not store.packages.exists() or not any(store.packages.iterdir())
     older = install(store, package(tmp_path, plugin_id="example.older"))
     assert "capabilities" not in store.review(older.sha256)
 

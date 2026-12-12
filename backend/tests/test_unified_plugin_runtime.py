@@ -246,11 +246,11 @@ async def test_version_2_packages_do_not_run_yet(tmp_path, changes, monkeypatch)
         source = bundle(tmp_path, entries=[{"id": "worker", "kind": "sidecar", "path": "worker.py",
                                             "runtime": "python-module"}],
                         assets={"worker.py": WORKER}, manifest_changes={"hostApiVersion": 2, **changes})
+        monkeypatch.setattr(store_module, "ACTIVATED_API_VERSIONS", frozenset({1, 2}))
         staged = runtime.store.stage(source)
         with pytest.raises(LifecycleError, match="cannot run hostApiVersion 2"):
             runtime.validate_activation(staged.manifest)
         approved = runtime.store.review(staged.sha256).get("capabilities")
-        monkeypatch.setattr(store_module, "ACTIVATED_API_VERSIONS", frozenset({1, 2}))
         runtime.store.activate(staged.sha256, expected_revision=0, acknowledgement=f"full-trust:{staged.sha256}"
                                + (f":capabilities:{approved['sha256']}" if approved else ""))
         await runtime.reconcile()
@@ -448,7 +448,7 @@ async def test_guarded_http_lifecycle_uses_actual_bootstrap_and_rejects_stale_in
 
 
 @pytest.mark.anyio
-async def test_review_says_when_this_build_cannot_activate_a_package(tmp_path):
+async def test_review_says_when_this_build_cannot_activate_a_package(tmp_path, monkeypatch):
     # The plugin center explains instead of offering a confirmation that
     # activation would refuse (ADR-PLUGIN-001 P3a).
     app = FastAPI()
@@ -489,8 +489,10 @@ async def test_review_says_when_this_build_cannot_activate_a_package(tmp_path):
                 headers=headers)
             assert refused.status_code == 409
             assert store.snapshot()["plugins"] == {}
-            # A copy kept by other means (a later build's store) still reviews as blocked.
-            store.stage(source)
+            # A copy a later build kept still reviews as blocked here.
+            with monkeypatch.context() as later:
+                later.setattr(store_module, "ACTIVATED_API_VERSIONS", frozenset({1, 2}))
+                store.stage(source)
             again = (await client.post(base + "/review", json={"digest": digest}, headers=headers)).json()
             assert "cannot run hostApiVersion 2" in again["activationBlocked"]
             assert again["capabilities"] == staged["capabilities"]
