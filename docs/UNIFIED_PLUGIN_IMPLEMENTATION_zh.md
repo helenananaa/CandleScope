@@ -72,7 +72,8 @@
   `capabilities`，贡献调用为 `invoke {contributionId, input, requestContext}`，与
   Platform v2 的帧相同。有贡献的入口只说这套协议：审核拒绝指向它的命令，它也不接
   `chart.compute`。SDK `candlescope_plugin_sdk.unified.platform` 的
-  `serve_unified_platform_plugin` 可以直接运行 Platform v2 的 `BasePlatformPlugin`。
+  `serve_unified_platform_plugin` 可以直接运行 Platform v2 的 `BasePlatformPlugin`；
+  调用被取消时它丢下待回的 `host.call`，宿主随后的回复被忽略，不算协议错误。
 - **provider。** `symbol-provider/2` 与 `market-data-provider/2` 的配置按
   `backend/app/plugin_provider_v2/contract.py` 校验（序列身份、key、额度，ADR-DATA-002
   D6a/D6b），由与 Platform v2 相同的 provider 运行时注册到交易所表。停用、卸载或升级

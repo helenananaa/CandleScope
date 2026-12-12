@@ -53,6 +53,17 @@ class UnifiedPlatformDispatcher(PlatformDispatcher):
             )
         return super()._handle_request(request)
 
+    def _handle_host_response(self, response):
+        # The unified host answers a host.call it was still handling when the
+        # invocation was cancelled; that late answer is dropped, not an error.
+        if (
+            response.id not in self._host_calls
+            and response.id in self._dropped_host_calls
+        ):
+            self._dropped_host_calls.remove(response.id)
+            return ()
+        return super()._handle_host_response(response)
+
     def _unified_activate(self, request: RpcRequest) -> RpcSuccess:
         if self._state != "created":
             raise PlatformProtocolError(

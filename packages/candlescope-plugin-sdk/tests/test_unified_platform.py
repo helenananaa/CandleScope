@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from candlescope_plugin_sdk.platform_v2 import ProviderStreamDescriptor
 from candlescope_plugin_sdk.platform_v2.examples.keyed_fx_provider import KeyedFxProviderPlugin
 from candlescope_plugin_sdk.platform_v2.examples.mock_fx_provider import MockFxProviderPlugin
 from candlescope_plugin_sdk.platform_v2.server import PlatformJsonLineServer
@@ -77,3 +78,31 @@ def test_an_entry_keeps_only_the_package_grants_its_descriptor_names():
     [reply] = host.handle_message(frame("activate", activate(grants)))
     assert reply["result"]["protocol"] == PROTOCOL
     assert host.dispatcher._capabilities == {}
+
+
+def test_a_host_reply_to_a_call_dropped_by_cancel_is_discarded():
+    keyed = server(KeyedFxProviderPlugin())
+    grants = [
+        {"handle": "caph_network", "permissionId": "network.connect", "scope": {}},
+        {"handle": "caph_secrets", "permissionId": "secrets.use", "scope": {}},
+    ]
+    keyed.handle_message(frame("activate", activate(grants)))
+    descriptor = ProviderStreamDescriptor("keyed-fx", "forex", "kline", "EURUSD", "1m")
+    context = {"contributionId": "market-data", "userAction": False, "generation": 3,
+               "traceId": "trace"}
+    [host_call] = keyed.handle_message(frame("invoke", {
+        "contributionId": "market-data",
+        "input": {"operation": "history.read", "descriptor": descriptor.to_wire(),
+                  "startMs": 1_700_000_000_000, "endMs": 1_700_000_120_000, "limit": 3},
+        "requestContext": context,
+    }, ident=7))
+    assert host_call["method"] == "host.call"
+    # The chart closed: the host cancels while it is still answering the call.
+    cancelled = keyed.handle_message(frame("cancel", {"requestId": 7}, ident=8))
+    assert [item.get("result") for item in cancelled][-1] == {"cancelled": True, "requestId": 7}
+    late = {"jsonrpc": "2.0", "id": host_call["id"], "generation": 3,
+            "error": {"code": -32010, "message": "refused", "data": {"code": "CAPABILITY_HANDLE_INVALID"}}}
+    assert keyed.handle_message(late) == ()
+    # Only once: an unknown reply is still a protocol error.
+    [again] = keyed.handle_message(late)
+    assert again["error"]["data"]["code"] == "HOST_CALL_NOT_PENDING"

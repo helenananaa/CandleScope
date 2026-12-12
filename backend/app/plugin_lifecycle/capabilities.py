@@ -169,6 +169,8 @@ class EntryCapabilities:
         self.contexts: dict[RequestContext, bool] = {}
         # The host call each invocation is waiting on; it ends with the invocation.
         self.in_flight: dict[RequestContext, asyncio.Task] = {}
+        # The request each invocation sent to the sidecar.
+        self.invoking: dict[RequestContext, asyncio.Future] = {}
         self.renewal: asyncio.TimerHandle | None = None
         # Set when the package's providers start to drain.
         self.ending = False
@@ -245,13 +247,15 @@ class EntryCapabilities:
         )
 
     async def end(self) -> None:
-        """The package's providers drain: host calls of invocations that are not
-        stream closes stop now, before they reach the network."""
+        """The package's providers drain: invocations that are not stream closes
+        end now, with their host calls, before they reach the network, and give
+        back the provider slots stream closes need."""
         self.ending = True
         current = asyncio.current_task()
         tasks = [
             task
-            for context, task in self.in_flight.items()
+            for waiting in (self.in_flight, self.invoking)
+            for context, task in waiting.items()
             if not self.contexts.get(context, False) and task is not current
         ]
         for task in tasks:
@@ -278,6 +282,7 @@ class EntryCapabilities:
             yield context
         finally:
             self.contexts.pop(context, None)
+            self.invoking.pop(context, None)
             task = self.in_flight.pop(context, None)
             if task is not None and task is not asyncio.current_task():
                 # The invocation is over: its gateway work is not needed.

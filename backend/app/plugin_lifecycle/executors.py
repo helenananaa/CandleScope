@@ -353,16 +353,26 @@ class SidecarEntry:
         if self.capabilities is None:
             raise LifecycleError("entry has no contributions")
         with self.capabilities.invocation(contribution_id, closing=closing) as context:
-            return await self.transport.request(
-                "invoke",
-                {
-                    "contributionId": contribution_id,
-                    "input": payload,
-                    "requestContext": context.to_wire(),
-                },
-                generation=self.context.identity.generation,
-                timeout=timeout,
+            request = asyncio.ensure_future(
+                self.transport.request(
+                    "invoke",
+                    {
+                        "contributionId": contribution_id,
+                        "input": payload,
+                        "requestContext": context.to_wire(),
+                    },
+                    generation=self.context.identity.generation,
+                    timeout=timeout,
+                )
             )
+            self.capabilities.invoking[context] = request
+            try:
+                return await request
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling() or not request.cancelled():
+                    raise
+                # The package's providers drain; this call was ended for them.
+                raise LifecycleError("provider is being removed") from None
 
     async def compute_chart(self, payload):
         self._legacy_frames()

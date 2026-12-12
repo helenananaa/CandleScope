@@ -185,14 +185,15 @@ class UnifiedProviders:
         """Drain then unregister a package's providers; never longer than the grace."""
         if plugin_id not in self.registered:
             return
-        self.registered.discard(plugin_id)
         # Overdue until the teardown finishes, also if this wait is cancelled.
         self.overdue.add(plugin_id)
-        # Only stream closes still need the network: stop every other host call.
+        # Only stream closes still need the network: end every other call.
         for (owner, _), run in list(self.runtime.running.items()):
             capabilities = getattr(run.executor, "capabilities", None)
             if owner == plugin_id and capabilities is not None:
                 await capabilities.end()
+        # Still registered until here, so a cancelled removal is retried whole.
+        self.registered.discard(plugin_id)
         try:
             await asyncio.wait_for(
                 asyncio.shield(self.providers.clear_plugin(plugin_id, reason=reason)),

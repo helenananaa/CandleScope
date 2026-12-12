@@ -542,6 +542,12 @@ async def test_the_drain_stops_other_host_calls_before_they_reach_the_vendor(tmp
 
             async def draining(plugin_id, *, reason):
                 runtime.providers.providers.clear_plugin = clear
+                # The read ended with the drain and gave back its provider slot.
+                for _ in range(100):
+                    if read.done():
+                        break
+                    await asyncio.sleep(0.01)
+                assert read.done()
                 # DNS answers while the providers drain: the read must not go on.
                 release.set()
                 await asyncio.sleep(0.3)
@@ -597,3 +603,27 @@ async def test_an_abandoned_session_drops_its_queued_close_and_reports_disconnec
     assert sent == ["stream.close"]
     assert session.realtime_symbol is None
     assert changes == [(SessionHealth.DISCONNECTED, "abandoned")]
+
+
+@pytest.mark.anyio
+async def test_a_removal_cancelled_before_its_teardown_is_retried_at_shutdown(tmp_path):
+    registry = get_exchange_registry()
+    async with owner(tmp_path, _Transport()) as runtime:
+        _, run = await keyed(tmp_path, runtime)
+        ending = asyncio.Event()
+
+        async def slow_end():
+            ending.set()
+            await asyncio.Event().wait()
+
+        run.executor.capabilities.end = slow_end
+        removal = asyncio.create_task(runtime.providers.remove(KEYED, reason="unified-change"))
+        await ending.wait()
+        removal.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await removal
+        # Not yet torn down: still registered, so shutdown drains it whole.
+        assert KEYED in runtime.providers.registered and registry.has("keyed-fx")
+        del run.executor.capabilities.end
+        await asyncio.wait_for(runtime.providers.stop(), 10)
+        assert not registry.has("keyed-fx")
