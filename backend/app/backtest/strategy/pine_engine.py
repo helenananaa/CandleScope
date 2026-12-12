@@ -14,6 +14,7 @@ from decimal import Decimal
 from app.backtest.pine_entry_risk import CONTRACT as RISK_CONTRACT, FUNCTIONS as RISK_FUNCTIONS
 from app.backtest.pine_risk_stops import CONTRACT as STOP_CONTRACT
 from app.backtest.pine_risk_state import STOP_FUNCTIONS
+from app.backtest.pine_ticker import qualify_pine_ticker
 from .pine_schedule import CONTRACT as SCHEDULE_CONTRACT, frame_context, encode as encode_schedule, decode as decode_schedule
 
 from .protocol import (
@@ -350,7 +351,7 @@ class PineEngineProvider:
         market = frame.market
         venue = str(market.get("venue") or "local").upper()
         symbol = str(market.get("symbol") or "LOCAL")
-        chart_symbol = self._pine_chart_symbol(symbol if ":" in symbol else f"{venue}:{symbol}")
+        chart_symbol = self._pine_chart_symbol(qualify_pine_ticker(venue, symbol))
         timeframe = str(
             max(
                 1,

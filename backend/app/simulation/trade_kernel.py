@@ -535,9 +535,12 @@ class TradeSimulationKernel:
             )
         ):
             return
+        self._record_marked_equity(self._last_event)
+
+    def _record_marked_equity(self, event: MarketEvent) -> None:
         point = {
-            "sequence": self._last_event.sequence,
-            "event_time_ms": self._last_event.event_time_ms,
+            "sequence": event.sequence,
+            "event_time_ms": event.event_time_ms,
             "equity": str(self.account.equity()),
             "position_qty": str(self.account.position_qty),
         }
