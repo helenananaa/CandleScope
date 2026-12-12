@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { approval, describePermission } from "../unifiedApproval.js";
+import { approval, describeContribution, describePermission } from "../unifiedApproval.js";
 
 const digest = `sha256:${"a".repeat(64)}`;
 
@@ -12,17 +12,24 @@ test("a package that asks for capabilities is approved with their digest", () =>
     `restricted:${digest}:capabilities:sha256:${"b".repeat(64)}`);
 });
 
-test("the review shows each permission with its whole scope, whatever its shape", () => {
+test("the review shows each permission with its whole scope as JSON", () => {
   assert.equal(describePermission("chart.compute/1"), "chart.compute/1");
-  assert.equal(describePermission({ id: "network.connect/1", scope: { ports: [443], domains: ["fx.example.com", "api.example.com"] } }),
-    'network.connect/1 · domains: ["fx.example.com","api.example.com"]; ports: [443]');
+  assert.equal(describePermission({ id: "network.connect/1", scope: { domains: ["fx.example.com"], ports: [443] } }),
+    'network.connect/1 · {"domains":["fx.example.com"],"ports":[443]}');
   // The approval digest tells these apart, so the review does too.
-  const shown = [[443], ["443"], "443"].map((ports) => describePermission({ id: "network.connect/1", scope: { ports } }));
-  assert.deepEqual(shown, ["network.connect/1 · ports: [443]", 'network.connect/1 · ports: ["443"]', 'network.connect/1 · ports: "443"']);
-  assert.equal(describePermission({ id: "secrets.use/1", scope: { credentials: [{ id: "apiKey", domain: "fx.example.com" }], domains: [] } }),
-    'secrets.use/1 · credentials: [{"id":"apiKey","domain":"fx.example.com"}]; domains: []');
+  const shown = [{ ports: [443] }, { ports: ["443"] }, { ports: "443" }, {}, { a: 1, b: 2 }, { "a: 1; b": 2 }]
+    .map((scope) => describePermission({ id: "network.connect/1", scope }));
+  assert.equal(new Set(shown).size, shown.length);
+  assert.notEqual(describePermission({ id: "network.connect/1", scope: {} }), "network.connect/1");
   // Plugin input of an unexpected shape is shown, never read as a known one.
-  assert.equal(describePermission({ id: "secrets.use/1", scope: { credentials: [null], level: { max: 2 } } }),
-    'secrets.use/1 · credentials: [null]; level: {"max":2}');
-  assert.equal(describePermission({ id: "other.thing/1", scope: {} }), "other.thing/1");
+  assert.equal(describePermission({ id: "secrets.use/1", scope: { credentials: [null] } }),
+    'secrets.use/1 · {"credentials":[null]}');
+});
+
+test("the review shows which entry runs a contribution and how it is configured", () => {
+  const manifest = { contributions: [{ id: "symbols", kind: "symbol-provider/2", entryId: "worker", configuration: { exchange: "keyed-fx" } }] };
+  assert.equal(describeContribution({ id: "symbols", kind: "symbol-provider/2", entryId: "worker" }, manifest),
+    'symbol-provider/2 · symbols → worker · {"exchange":"keyed-fx"}');
+  const other = { contributions: [{ ...manifest.contributions[0]!, configuration: { exchange: "mock-fx" } }] };
+  assert.notEqual(describeContribution(manifest.contributions[0]!, manifest), describeContribution(other.contributions[0]!, other));
 });

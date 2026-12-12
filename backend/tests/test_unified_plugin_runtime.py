@@ -469,12 +469,18 @@ async def test_review_says_when_this_build_cannot_activate_a_package(tmp_path):
                                                 "runtime": "python-module"}],
                             assets={"worker.py": WORKER}, manifest_changes={"hostApiVersion": 2, "contributions": [
                                 {"id": "symbols", "kind": "symbol-provider/2", "entryId": "worker",
-                                 "configuration": {"exchange": "keyed-fx"}}]})
+                                 "configuration": {"exchange": "keyed-fx", "_sandbox": 1}}],
+                                "permissions": [{"id": "network.connect/1", "scope": {"_sandbox": True}}]})
             staged = (await client.post(base + "/stage", content=source.read_bytes(), headers=headers)).json()
             digest = staged["packageSha256"]
             again = (await client.post(base + "/review", json={"digest": digest}, headers=headers)).json()
             for review in (staged, again):
                 assert "cannot run hostApiVersion 2" in review["activationBlocked"]
+                # Plugin-defined keys reach the review whole, whatever they start with.
+                assert review["capabilities"]["permissions"] == [
+                    {"id": "network.connect/1", "scope": {"_sandbox": True}}]
+                assert review["manifest"]["contributions"][0]["configuration"] == {
+                    "_sandbox": 1, "exchange": "keyed-fx"}
             approval = f"full-trust:{digest}:capabilities:{again['capabilities']['sha256']}"
             refused = await client.post(base + "/change", json={
                 "action": "activate", "digest": digest, "revision": 0, "acknowledgement": approval},

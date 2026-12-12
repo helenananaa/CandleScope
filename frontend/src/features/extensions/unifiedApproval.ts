@@ -16,14 +16,21 @@ export interface UnifiedReview {
   activationBlocked?: string;
 }
 
-/** A permission as the review lists it: its id and its whole scope. The scope
- * is plugin input of any JSON shape, and the approval digest tells 443 from
- * "443" or [443], so every field is shown as JSON. */
+/** A permission as the review lists it: its id and its whole scope as JSON.
+ * The scope is plugin input of any shape, and the approval digest tells every
+ * two scopes apart, so the review must too. */
 export function describePermission(permission: UnifiedPermission): string {
-  if (typeof permission === "string") return permission;
-  const scope = permission.scope;
-  const detail = Object.keys(scope).sort().map((key) => `${key}: ${JSON.stringify(scope[key])}`).join("; ");
-  return detail ? `${permission.id} · ${detail}` : permission.id;
+  return typeof permission === "string" ? permission : `${permission.id} · ${JSON.stringify(permission.scope)}`;
+}
+
+/** A contribution as the review lists it: what it adds, the entry that runs
+ * it and its whole configuration, as the reviewed manifest declares them. */
+export function describeContribution(
+  contribution: { id: string; kind: string; entryId: string },
+  manifest: { contributions?: { id: string; configuration: Record<string, unknown> }[] },
+): string {
+  const configuration = manifest.contributions?.find((item) => item.id === contribution.id)?.configuration;
+  return `${contribution.kind} · ${contribution.id} → ${contribution.entryId} · ${JSON.stringify(configuration ?? {})}`;
 }
 
 /** The exact approval the store accepts for this review. */

@@ -14,6 +14,7 @@ from candlescope_plugin_sdk.platform_v2 import (
     loads_strict,
 )
 from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 
 from app.plugin_security_v2.management import LocalManagementGuard
 
@@ -53,11 +54,13 @@ async def _body(request, *, max_bytes=64 * 1024):
         raise HTTPException(400, "Invalid plugin operation") from exc
 
 
-async def _review(runtime, digest: str) -> dict:
+async def _review(runtime, digest: str) -> JSONResponse:
     """A package review that says when this build cannot activate it.
 
     The plugin center then explains instead of offering a confirmation that
-    activation would refuse. Activation still validates on its own.
+    activation would refuse. Activation still validates on its own. The review
+    is sent as it is: FastAPI's default encoder drops keys that start with
+    ``_sa``, and plugin-defined scopes and configuration may use any key.
     """
     from candlescope_plugin_sdk.unified import Manifest
 
@@ -68,7 +71,7 @@ async def _review(runtime, digest: str) -> dict:
         )
     except LifecycleError as exc:
         review["activationBlocked"] = str(exc)
-    return review
+    return JSONResponse(review)
 
 
 def create_unified_router():

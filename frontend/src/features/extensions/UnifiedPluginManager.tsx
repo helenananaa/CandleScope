@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { UnifiedIdentity, UnifiedManifest, UnifiedItem } from "../../../desktop/unified-entry-lifecycle.mjs";
-import { approval, describePermission, type UnifiedReview } from "./unifiedApproval.js";
+import { approval, describeContribution, describePermission, type UnifiedReview } from "./unifiedApproval.js";
 import { Badge, Button, Checkbox, Field, FileDrop, InlineAlert, Select } from "../../components/ui/index.js";
 import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
@@ -127,7 +127,8 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
         <ul>{review.capabilities.permissions.map((item) => <li key={typeof item === "string" ? item : item.id}>
           <code className="extension-detail">{describePermission(item)}</code></li>)}</ul></div>}
       {!!review.capabilities?.contributions.length && <div><strong>{t("unified.provides")}</strong>
-        <ul>{review.capabilities.contributions.map((item) => <li key={item.id}>{item.kind} · {item.id}</li>)}</ul></div>}
+        <ul>{review.capabilities.contributions.map((item) => <li key={item.id}>
+          <code className="extension-detail">{describeContribution(item, review.manifest)}</code></li>)}</ul></div>}
       {review.activationBlocked ? <InlineAlert tone="danger">{review.activationBlocked}</InlineAlert> : <>
         <Checkbox checked={accepted} onChange={(event) => setAccepted(event.target.checked)} label={t("extensions.accept")} />
         <Button size="sm" variant="primary" disabled={!accepted || busy} onClick={() => void run(async () => {
