@@ -1,5 +1,14 @@
 /* Replay training surface, paper trading and trading workstation. */
 
+/* Chromium can defer animation frames until the tab is shown again. Avoid
+   creating transitions that would retain detached controls for that long. */
+:root[data-replay-background] *,
+:root[data-replay-background] *::before,
+:root[data-replay-background] *::after {
+  transition-property: none;
+  animation-name: none;
+}
+
 .replay-top-bar a:focus-visible {
   outline: 2px solid var(--color-warning);
   outline-offset: 2px;

@@ -10,6 +10,7 @@ import {
   formatReplayPublicTime,
   recentReplayActivity,
   REPLAY_ACTIVITY_VIEW_LIMIT,
+  replayOrderCursorReady,
   replayOwnsController,
 } from "../replayUiModel.js";
 import { ReplayV2ApiError } from "../replayV2Api.js";
@@ -602,7 +603,12 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
   ]);
   const previewOrder = viewer.actions.previewOrder;
   const orderCapacity = viewer.actions.orderCapacity;
-  const cursorReady = store.virtualTimeMs !== null;
+  // The adapter can be paused between two ticks of ordered multi-market
+  // playback. Only query a settled cursor. The submit path validates afresh.
+  const advisoryReady = commandReady
+    && viewerReady
+    && selectedTrack?.adapter_session_id === store.sessionId
+    && replayOrderCursorReady(viewer.marketTracks?.global_clock?.state, store, viewer.controlPending !== null);
   const cursorAdvisoryEpoch = JSON.stringify([
     store.revision,
     store.sourceSequence,
@@ -637,10 +643,7 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
   });
   useEffect(() => {
     if (
-      !viewerReady
-      || store.connectionState !== "connected"
-      || store.state !== "PAUSED"
-      || !cursorReady
+      !advisoryReady
       || tradeValidationSide !== null
       || reduceOnlyUnavailableMessage !== null
       || (orderType !== "MARKET" && !price.trim())
@@ -717,7 +720,7 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     capacityScheduler,
-    cursorReady,
+    advisoryReady,
     leverage,
     leverageText,
     maxQuantityContextKey,
@@ -731,10 +734,7 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
     price,
     reduceOnly,
     reduceOnlyUnavailableMessage,
-    store.connectionState,
-    store.state,
     tradeValidationSide,
-    viewerReady,
   ]);
   const currentCapacityState = capacityState?.key === maxQuantityContextKey
     ? capacityState
@@ -765,14 +765,9 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
   }, [cursorAdvisoryEpoch]);
   useEffect(() => {
     if (
-      !viewerReady
-      || store.connectionState !== "connected"
-      || store.state !== "PAUSED"
-      || !cursorReady
+      !advisoryReady
       || tradeValidationSide !== null
       || capacityReadyKey !== maxQuantityContextKey
-      || viewer.controlPending
-      || runtime.pendingCommand !== null
       || !quantity.trim()
       || quantityExceedsCapacity
       || (orderType !== "MARKET" && !price.trim())
@@ -850,9 +845,7 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
   }, [
     clientOrderId,
     capacityReadyKey,
-    viewer.controlPending,
-    runtime.pendingCommand,
-    cursorReady,
+    advisoryReady,
     leverage,
     leverageText,
     orderType,
@@ -867,8 +860,6 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
     riskValue,
     selectedTrackId,
     previewSide,
-    store.connectionState,
-    store.state,
     targetPrice,
     tradePlanDraft,
     tradeReason,
@@ -877,7 +868,6 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
     maxQuantityContextKey,
     maxQuantitySizingKey,
     quantityExceedsCapacity,
-    viewerReady,
   ]);
   const currentPreviewState = previewState?.key === previewKey ? previewState : null;
   const preview = currentPreviewState?.status === "ready"

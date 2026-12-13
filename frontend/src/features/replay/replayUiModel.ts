@@ -35,6 +35,19 @@ export function replayEffectiveTrainingState(
   return globalState ?? adapterState;
 }
 
+/** Individual adapters can stay paused while the training clock advances them. */
+export function replayOrderCursorReady(
+  globalState: ReplayV2RunState | null | undefined,
+  store: Pick<ReplayStoreSnapshot, "state" | "controllerClientId" | "virtualTimeMs">,
+  controlPending: boolean,
+): boolean {
+  return !controlPending
+    && store.controllerClientId !== null
+    && store.virtualTimeMs !== null
+    && store.state === "PAUSED"
+    && replayEffectiveTrainingState(globalState, store.state, store.controllerClientId) === "PAUSED";
+}
+
 export function replayProgress(store: ReplayStoreSnapshot): number | null {
   const config = store.sessionConfig;
   if (!config || store.virtualTimeMs === null || store.replayStartMs === null || config.horizon_ms <= 0) return null;

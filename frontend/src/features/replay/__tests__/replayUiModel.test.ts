@@ -11,6 +11,7 @@ import {
   recentReplayActivity,
   REPLAY_ACTIVITY_VIEW_LIMIT,
   replayEffectiveTrainingState,
+  replayOrderCursorReady,
 } from "../replayUiModel.js";
 import {
   BASE_TIME_MS,
@@ -31,6 +32,19 @@ test("activity views keep a newest-first bounded window without mutating authori
   assert.deepEqual(visible, Array.from({ length: REPLAY_ACTIVITY_VIEW_LIMIT }, (_, index) => 100 - index));
   assert.deepEqual(authority.slice(0, 3), [1, 2, 3]);
   assert.equal(authority.length, 100);
+});
+
+test("order estimates wait for the selected adapter and global clock to settle", () => {
+  const paused = { state: "PAUSED" as const, controllerClientId: "active", virtualTimeMs: 1 };
+  assert.equal(replayOrderCursorReady("PAUSED", paused, false), true);
+  assert.equal(replayOrderCursorReady(null, paused, false), true);
+  for (const state of ["PLAYING", "ADVANCING", "ENDED", "ERROR"] as const) {
+    assert.equal(replayOrderCursorReady(state, paused, false), false);
+  }
+  assert.equal(replayOrderCursorReady("PAUSED", { ...paused, state: "PLAYING" }, false), false);
+  assert.equal(replayOrderCursorReady("PAUSED", { ...paused, virtualTimeMs: null }, false), false);
+  assert.equal(replayOrderCursorReady("PAUSED", paused, true), false);
+  assert.equal(replayOrderCursorReady("PLAYING", { ...paused, controllerClientId: null }, false), false);
 });
 
 test("training state fails closed when the global clock outlives its controller lease", () => {

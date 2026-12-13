@@ -1005,6 +1005,11 @@ async function readServerAccountProof(backendOrigin, runId) {
 
 async function addAndSelectHedgeSecondaryMarket(cdp, symbol, timeoutMs) {
   const expanded = await evaluate(cdp, `(() => {
+    const rail = document.querySelector('button[data-rail-view="replay-watchlist"]');
+    if (rail instanceof HTMLButtonElement) {
+      if (rail.getAttribute("aria-expanded") !== "true") rail.click();
+      return "rail";
+    }
     const input = document.querySelector('input[aria-label="搜索本次训练可用商品"]');
     if (input instanceof HTMLInputElement) return "already-expanded";
     const button = document.querySelector('.replay-watchlist-pane.collapsed .wl-collapse-btn');
@@ -1015,7 +1020,10 @@ async function addAndSelectHedgeSecondaryMarket(cdp, symbol, timeoutMs) {
   assert(expanded !== "missing", "HEDGE browser watchlist cannot be expanded");
   await waitForValue(
     cdp,
-    `document.querySelector('input[aria-label="搜索本次训练可用商品"]') instanceof HTMLInputElement`,
+    `(() => {
+      const input = document.querySelector('input[aria-label="搜索本次训练可用商品"]');
+      return input instanceof HTMLInputElement && input.getClientRects().length > 0;
+    })()`,
     timeoutMs,
     "HEDGE secondary market search readiness",
   );
@@ -1032,14 +1040,17 @@ async function addAndSelectHedgeSecondaryMarket(cdp, symbol, timeoutMs) {
   assert(searched === true, "HEDGE secondary market search could not be set");
   await waitForValue(cdp, `(() => {
     const expected = ${JSON.stringify(symbol)};
-    const button = [...document.querySelectorAll('.replay-market-search-results button')]
-      .find((item) => item.querySelector('strong')?.textContent?.trim() === expected);
+    const item = [...document.querySelectorAll('.replay-market-search-result')]
+      .find((row) => row.querySelector('strong')?.textContent?.trim() === expected);
+    const button = item?.querySelector('.replay-market-open-actions button') ?? item?.querySelector('.replay-market-search-add');
     return button instanceof HTMLButtonElement && !button.disabled;
   })()`, timeoutMs, "HEDGE secondary market add readiness");
   const clicked = await evaluate(cdp, `(() => {
     const expected = ${JSON.stringify(symbol)};
-    const button = [...document.querySelectorAll('.replay-market-search-results button')]
-      .find((item) => item.querySelector('strong')?.textContent?.trim() === expected);
+    const item = [...document.querySelectorAll('.replay-market-search-result')]
+      .find((row) => row.querySelector('strong')?.textContent?.trim() === expected);
+    // A watchlist addition alone leaves the current chart unchanged.
+    const button = item?.querySelector('.replay-market-open-actions button') ?? item?.querySelector('.replay-market-search-add');
     if (!(button instanceof HTMLButtonElement) || button.disabled) return false;
     button.click();
     return true;
@@ -2918,6 +2929,14 @@ async function v2ArchiveLifecycleCycle({ backendOrigin, createPayload, index }) 
   };
 }
 
+export function replayReducedMotionEffective(probe) {
+  // reset.css keeps the loading spinner at a slower speed and shortens
+  // transitions. Use the same observed properties in the final gate.
+  return probe?.mediaMatches === true && probe.animationName === "replay-spin"
+    && probe.animationDuration === "1.6s"
+    && ["0.00001s", "1e-05s"].includes(probe.transitionDuration);
+}
+
 async function v2AccessibilityAudit(cdp, timeoutMs) {
   const paperTabKeyboard = await keyboardActivateButton(
     cdp,
@@ -2992,6 +3011,7 @@ async function v2AccessibilityAudit(cdp, timeoutMs) {
     host.append(probe);
     const result = {
       mediaMatches: matchMedia("(prefers-reduced-motion: reduce)").matches,
+      animationName: getComputedStyle(probe).animationName,
       animationDuration: getComputedStyle(probe).animationDuration,
       transitionDuration: getComputedStyle(probe).transitionDuration,
     };
@@ -2999,10 +3019,7 @@ async function v2AccessibilityAudit(cdp, timeoutMs) {
     return result;
   })()`);
   assert(
-    reducedMotion?.mediaMatches === true
-      // The spinner keeps turning, slower; nothing else animates (reset.css).
-      && reducedMotion?.animationDuration === "1.6s"
-      && ["0.00001s", "1e-05s"].includes(reducedMotion?.transitionDuration),
+    replayReducedMotionEffective(reducedMotion),
     "reduced-motion policy was not effective",
     reducedMotion,
   );
@@ -3467,6 +3484,38 @@ function auditBoundary(label, value) {
     sha256: sha256(text),
     forbiddenMatches: matches,
     passed: matches.length === 0,
+  };
+}
+
+// The hub persists its draft before the user submits it. Only the exact
+// MANUAL timestamp entered by this test is a creation input. Any rewrite
+// of the draft, random mode, pending submission or additional timestamp
+// is still covered by the unmodified boundary matcher.
+export function auditRuntimeStorage(storage, beforeCreate, plannedStart, request) {
+  const key = "candlescope.replay-create.v1:hub";
+  const original = auditBoundary("localStorage", storage);
+  if (typeof beforeCreate !== "string" || beforeCreate !== storage[key]
+      || !Number.isSafeInteger(plannedStart) || request?.start_mode !== "MANUAL"
+      || request.requested_start_ms !== plannedStart) return original;
+  let saved;
+  try {
+    saved = JSON.parse(beforeCreate);
+  } catch {
+    return original;
+  }
+  if (saved?.version !== 1 || saved.submission !== null || saved.draft?.startMode !== "MANUAL"
+      || saved.draft.requestedStartMs !== plannedStart || JSON.stringify(saved) !== beforeCreate) {
+    return original;
+  }
+  const view = { ...storage, [key]: JSON.stringify({
+    ...saved, draft: { ...saved.draft, requestedStartMs: null },
+  }) };
+  return {
+    ...auditBoundary("localStorage", view),
+    manualCreationInput: {
+      unchanged: true, field: "draft.requestedStartMs", draftSha256: sha256(beforeCreate),
+      storageBytes: original.bytes, storageSha256: original.sha256,
+    },
   };
 }
 
@@ -4142,6 +4191,9 @@ async function main() {
       };
       throw error;
     }
+    const draftBeforeCreate = await evaluate(
+      replay.cdp, 'localStorage.getItem("candlescope.replay-create.v1:hub")',
+    );
     const created = await keyboardActivateButton(replay.cdp, { text: "确认时间并创建训练" }, args.timeoutMs);
     let selectedMarket;
     try {
@@ -4750,7 +4802,10 @@ async function main() {
       replayCapture.boundaryAudits.http.finish(),
       replayCapture.boundaryAudits.websocket.finish(),
       auditBoundary("dom", await evaluate(replay.cdp, "({ text: document.body.innerText, html: document.body.innerHTML })")),
-      auditBoundary("localStorage", await evaluate(replay.cdp, "Object.fromEntries(Object.entries(localStorage))")),
+      auditRuntimeStorage(
+        await evaluate(replay.cdp, "Object.fromEntries(Object.entries(localStorage))"),
+        draftBeforeCreate, formalTrainingPlan.requestedStartMs, v2CreatePayload,
+      ),
       auditBoundary("indexedDB", await dumpIndexedDb(replay.cdp)),
       auditBoundary("export", exportedText),
     ];
@@ -4871,10 +4926,7 @@ async function main() {
         && accessibility?.dangerDialog?.wrapped === true
         && accessibility?.dangerDialog?.restored === true
       ),
-      v2_reduced_motion_effective: (
-        accessibility?.reducedMotion?.mediaMatches === true
-        && accessibility?.reducedMotion?.animationName === "none"
-      ),
+      v2_reduced_motion_effective: replayReducedMotionEffective(accessibility?.reducedMotion),
       training_orders_and_fills_complete: trainingCycles.every((cycle) => (
         cycle.ordered.orderCount > cycle.before.orderCount
         && cycle.filled.fillCount > cycle.before.fillCount
@@ -5130,6 +5182,12 @@ async function main() {
 }
 
 export {
+  connectBrowserControl,
+  createTarget,
+  evaluate,
+  findChrome,
+  stopProcessTree,
+  waitForHttp,
   auditBoundary,
   assertReplayNetwork,
   createV2ArchiveRun,

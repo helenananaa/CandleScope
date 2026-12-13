@@ -203,6 +203,7 @@ export interface ReplayV2MarketTrack {
 }
 
 export interface ReplayTrainingMarketTrack {
+  readonly contract_price?: boolean;
   readonly run_id: string;
   readonly track_id: string;
   readonly stable_ordinal: number;
@@ -1223,7 +1224,9 @@ export function parseReplayV2MarketTrack(
 }
 
 function parseReplayTrainingMarketTrack(value: unknown): ReplayTrainingMarketTrack {
+  const hasContractPrice = Object.hasOwn(objectValue(value, "market track"), "contract_price");
   const track = exactObject(value, "market track", [
+    ...(hasContractPrice ? ["contract_price"] : []),
     "run_id",
     "track_id",
     "stable_ordinal",
@@ -1282,6 +1285,7 @@ function parseReplayTrainingMarketTrack(value: unknown): ReplayTrainingMarketTra
     throw new TypeError("market track.degraded_reason is invalid");
   }
   return {
+    ...(hasContractPrice ? { contract_price: boolValue(track.contract_price, "market track.contract_price") } : {}),
     run_id: identifier(track.run_id, "market track.run_id"),
     track_id: identifier(track.track_id, "market track.track_id"),
     stable_ordinal: counter(track.stable_ordinal, "market track.stable_ordinal"),

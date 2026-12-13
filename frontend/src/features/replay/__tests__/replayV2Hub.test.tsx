@@ -1126,6 +1126,7 @@ test("create validates the source-aware catalog before posting market-independen
     qualityMode: "exact",
     blindMode: false,
     sourceKind: "BAR",
+    includeVenueRoles: true,
   });
   assert.deepEqual(catalogQueries[1], {
     warmupBars: 300,
@@ -2066,4 +2067,37 @@ test("hedge drafts report the backend's venue decision instead of checking the v
   const errors = evaluateTrainingRunDraft(draft, capabilities, catalog, refused).errors;
   assert.ok(errors.includes(venueMessage));
   assert.ok(!errors.some((message) => message.includes("BINANCE_USDM_REQUIRED")));
+});
+
+test("new training uses the replay catalog's venue preference without a live venue request", async (context) => {
+  const original = hedgeCatalog();
+  const entry = original.entries[0]!;
+  const catalog = parseReplayCatalog({
+    ...original,
+    entries: [
+      { ...entry, identity: { ...entry.identity, exchange: "first" }, hedge_public_history: false },
+      { ...entry, identity: { ...entry.identity, exchange: "preferred" }, hedge_public_history: true },
+    ],
+  });
+  const requests: Array<boolean | undefined> = [];
+  const lifecycle = new TrainingHubLifecycle({ draftStorage: null, api: {
+    async listRuns() { return parseTrainingRunListResponse(listResponse([])); },
+    async capabilities() { return parseReplayCapabilities(enabledCapabilities()); },
+    async catalog(query) {
+      requests.push(query?.includeVenueRoles);
+      return catalog;
+    },
+    async createRun() { throw new Error("not used"); },
+  } });
+  context.after(() => lifecycle.dispose());
+  await lifecycle.openCreate();
+  assert.deepEqual(requests, [true]);
+  assert.equal(lifecycle.getSnapshot().draft?.exchange, "preferred");
+  assert.throws(() => parseReplayCatalog({
+    ...original, entries: [{ ...entry, hedge_public_history: "yes" }],
+  }));
+  const blind = blindCatalog();
+  assert.throws(() => parseReplayCatalog({
+    ...blind, entries: [{ ...blind.entries[0], hedge_public_history: true }],
+  }), /unknown field/);
 });

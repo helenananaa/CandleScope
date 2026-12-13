@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
 import {
   armReplayConnectionFeedback,
   auditBoundary,
+  auditRuntimeStorage,
+  replayReducedMotionEffective,
   assertReplayNetwork,
   browserSoakFailureEvidence,
   captureTarget,
@@ -2255,4 +2257,48 @@ test("soak waits through aria-disabled without dispatching or retrying an order 
   await click(cdp, "button", 1000);
   assert.equal(clicks, 1);
   assert.equal(reads, 3);
+});
+
+test("blind storage audit recognizes only the unchanged submitted manual creation time", () => {
+  const start = 1_700_012_040_000;
+  const key = "candlescope.replay-create.v1:hub";
+  const request = { start_mode: "MANUAL", requested_start_ms: start };
+  const draft = { startMode: "MANUAL", requestedStartMs: start };
+  const raw = JSON.stringify({ version: 1, submission: null, draft });
+  const storage = { [key]: raw };
+  const original = auditBoundary("localStorage", storage);
+  assert.equal(original.passed, false);
+  const checked = auditRuntimeStorage(storage, raw, start, request);
+  assert.equal(checked.passed, true);
+  assert.equal(checked.manualCreationInput.unchanged, true);
+  assert.equal(checked.manualCreationInput.storageSha256, original.sha256);
+  assert.equal(storage[key], raw);
+  for (const changed of [
+    auditRuntimeStorage(storage, null, start, request),
+    auditRuntimeStorage(storage, raw, start + 1, request),
+    auditRuntimeStorage(storage, raw, start, { ...request, start_mode: "RANDOM" }),
+    auditRuntimeStorage(storage, raw, start, { ...request, requested_start_ms: start + 1 }),
+    auditRuntimeStorage({ [key]: raw + " " }, raw, start, request),
+    auditRuntimeStorage({ ...storage, other: String(start) }, raw, start, request),
+  ]) assert.equal(changed.passed, false);
+  for (const change of [
+    { submission: { key: "still-pending" } },
+    { draft: { ...draft, startMode: "RANDOM" } },
+    { draft: { ...draft, next: start + 1 } },
+    { draft: { ...draft, path: "C:\\private\\history.db" } },
+  ]) {
+    const earlier = JSON.stringify({ version: 1, draft, submission: null, ...change });
+    assert.equal(auditRuntimeStorage({ [key]: earlier }, earlier, start, request).passed, false);
+  }
+});
+
+test("the final reduced-motion gate checks the slower spinner and shortened transition", () => {
+  const probe = { mediaMatches: true, animationName: "replay-spin", animationDuration: "1.6s", transitionDuration: "1e-05s" };
+  assert.equal(replayReducedMotionEffective(probe), true);
+  assert.equal(replayReducedMotionEffective({ ...probe, transitionDuration: "0.00001s" }), true);
+  for (const change of [{ mediaMatches: false }, { animationName: "none" },
+    { animationDuration: "0.9s" }, { transitionDuration: "0.1s" }]) {
+    assert.equal(replayReducedMotionEffective({ ...probe, ...change }), false);
+  }
+  assert.equal(replayReducedMotionEffective(null), false);
 });

@@ -48,6 +48,7 @@ export interface ReplayCatalogQuery {
   qualityMode?: "exact" | "best_effort";
   blindMode?: boolean;
   sourceKind?: "BAR" | "AGG_TRADE";
+  includeVenueRoles?: boolean;
 }
 
 export interface ReplayApiClientOptions {
@@ -87,6 +88,7 @@ export class ReplayApiClient {
     if (query.qualityMode !== undefined) params.set("quality_mode", query.qualityMode);
     if (query.blindMode !== undefined) params.set("blind_mode", String(query.blindMode));
     if (query.sourceKind !== undefined) params.set("source_kind", query.sourceKind);
+    if (query.includeVenueRoles) params.set("include_venue_roles", "true");
     const suffix = params.size ? `?${params.toString()}` : "";
     return this.request(`/catalog${suffix}`, parseReplayCatalog, signal ? { signal } : {});
   }

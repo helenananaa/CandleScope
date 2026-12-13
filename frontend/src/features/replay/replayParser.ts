@@ -1136,7 +1136,8 @@ function parseCatalogEntry(value: unknown, path: string, blind: boolean): Replay
   const keys = (blind
     ? ["identity", "base_intervals", "selected_base_interval", "eligible_window_count", "quality", "limitations", "catalog_epoch", "bounds", "eligible_ranges"]
     : ["identity", "base_intervals", "selected_base_interval", "bounds", "gap_summary", "eligible_ranges", "eligible_window_count", "quality", "source_fingerprint", "limitations", "catalog_epoch"])
-    .concat(Object.hasOwn(source, "start_compatibility") ? ["start_compatibility"] : []);
+    .concat(Object.hasOwn(source, "start_compatibility") ? ["start_compatibility"] : [])
+    .concat(!blind && Object.hasOwn(source, "hedge_public_history") ? ["hedge_public_history"] : []);
   exact(source, keys, path);
   const identitySource = record(source.identity, `${path}.identity`);
   exact(identitySource, ["exchange", "market_type", "symbol"], `${path}.identity`);
@@ -1226,6 +1227,8 @@ function parseCatalogEntry(value: unknown, path: string, blind: boolean): Replay
     ...(!blind ? { source_fingerprint: digest(source.source_fingerprint, `${path}.source_fingerprint`) } : {}),
     catalog_epoch: digest(source.catalog_epoch, `${path}.catalog_epoch`),
     limitations: stringList(source.limitations, `${path}.limitations`),
+    ...(Object.hasOwn(source, "hedge_public_history")
+      ? { hedge_public_history: bool(source.hedge_public_history, `${path}.hedge_public_history`) } : {}),
     ...(startCompatibility === undefined ? {} : {
       start_compatibility: startCompatibility,
     }),
