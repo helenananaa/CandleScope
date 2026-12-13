@@ -40,6 +40,7 @@ from app.plugin_installer_v2.registry import (
     ActivationRegistry,
     load_activation_registry,
 )
+from app.plugin_lifecycle.predecessor import PredecessorReader
 from app.plugin_marketplace_v2 import (
     BundleTrust,
     MarketplaceFetcher,
@@ -241,6 +242,8 @@ class CorePluginPlatform:
         self.installer = PlatformPluginInstaller(
             root=self.root,
             host_version=self.host_version,
+            # Without legacy execution nothing may write v2 state, recovery included.
+            recover_pending_state=allow_legacy_execution,
             audit_log=self.audit_log,
             grant_store=self.grant_store,
             publisher_identity_resolver=self._bundle_publisher_identity,
@@ -273,7 +276,10 @@ class CorePluginPlatform:
         self.wasm_runtime_enabled = self.installer.wasm_runtime_enabled
         self.marketplace = PluginMarketplaceService(
             root=self.root,
-            installer=self.installer,
+            # Legacy install/activation only; the predecessor is read by the reader.
+            installer=self.installer if allow_legacy_execution else None,
+            predecessor=PredecessorReader(self.root, host_version=self.installer.host_version),
+            host_version=self.installer.host_version,
             roots=tuple(marketplace_roots),
             enabled=marketplace_enabled,
             allow_legacy_execution=allow_legacy_execution,
@@ -733,9 +739,10 @@ class CorePluginPlatform:
             raise
 
     async def _refresh_static_state(self) -> None:
-        registry = await asyncio.to_thread(
-            load_activation_registry, self.installer.registry_path
-        )
+        # The same read-only view the marketplace migrates and rolls back from,
+        # so an interrupted v2 transaction lists what its recovery would restore.
+        view = await asyncio.to_thread(self.marketplace.predecessor.view)
+        registry = view.registry
         fenced = await asyncio.to_thread(self.marketplace.legacy_fences)
         if fenced:
             registry = replace(
@@ -755,7 +762,7 @@ class CorePluginPlatform:
         permission_summaries: dict[str, dict[str, Any]] = {}
         failures: dict[str, dict[str, Any]] = {}
 
-        raw_summaries = await asyncio.to_thread(self.grant_store.summary)
+        raw_summaries = self.grant_store.summary_of(view.grants)
         summaries_by_id = {item["pluginId"]: item for item in raw_summaries}
         for plugin_id, record in records.items():
             summary = summaries_by_id.get(plugin_id)
@@ -801,6 +808,7 @@ class CorePluginPlatform:
                 failures[plugin_id] = self._failure_wire(exc)
 
         self._registry = registry
+        self._predecessor_grants = view.grants
         self._records = records
         self._bundles = bundles
         self._installations = installations
@@ -2148,6 +2156,11 @@ class CorePluginPlatform:
             ),
         }
 
+    def permission_summary(self, plugin_id: str | None = None) -> tuple[dict[str, Any], ...]:
+        """Grants as the predecessor view shows them, interrupted work included."""
+
+        return self.grant_store.summary_of(self.marketplace.predecessor.view().grants, plugin_id)
+
     def management_detail(self, plugin_id: str) -> dict[str, Any]:
         """Return guarded lifecycle, grant, health and retention metadata."""
 
@@ -2188,7 +2201,9 @@ class CorePluginPlatform:
                     for permission in item["permissions"]
                 ],
             }
-            for item in self.installer.permission_summary(plugin_id)
+            for item in self.grant_store.summary_of(
+                self._predecessor_grants, plugin_id
+            )
         ]
         return {
             "schemaVersion": MANAGEMENT_DETAIL_SCHEMA_VERSION,
@@ -2207,7 +2222,12 @@ class CorePluginPlatform:
             "update": {
                 **self.marketplace.update_status(plugin_id),
             },
-            "rollback": self.installer.rollback_status(plugin_id),
+            "rollback": (
+                self.installer.rollback_status(plugin_id)
+                if self.allow_legacy_execution
+                # Local v2 rollback is refused without legacy execution.
+                else {"available": False, "reason": "PLUGIN_PLATFORM_PACKAGE_UPDATE_REQUIRED"}
+            ),
             "dataRetention": {
                 "retainedOnDisable": True,
                 "retainedOnUninstall": True,

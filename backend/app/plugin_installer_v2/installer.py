@@ -812,6 +812,7 @@ class PlatformPluginInstaller:
         registry_path: Path | str | None = None,
         python_executable: Path | str | None = None,
         host_version: str = DEFAULT_HOST_VERSION,
+        recover_pending_state: bool = True,
         lock_timeout_seconds: float = DEFAULT_INSTALL_LOCK_TIMEOUT_SECONDS,
         audit_log: AuditLog | None = None,
         grant_store: GrantStore | None = None,
@@ -957,7 +958,9 @@ class PlatformPluginInstaller:
         self.execution_trust_resolver = execution_trust_resolver
         self.probe_sandbox_factory = probe_sandbox_factory
         self.probe_python_runtime_factory = probe_python_runtime_factory
-        if self.state_transaction_path.exists():
+        # A retired Platform v2 (ADR-PLUGIN-001 P4) leaves an interrupted journal on
+        # disk; the read-only predecessor reader shows its recovery target instead.
+        if recover_pending_state and self.state_transaction_path.exists():
             with _installation_lock(self.lock_path, self.lock_timeout_seconds):
                 self._assert_root_safe()
                 with security_lock(

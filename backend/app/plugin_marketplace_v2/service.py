@@ -38,6 +38,11 @@ from app.plugin_installer_v2.bundle import (
 )
 from app.plugin_installer_v2.errors import PlatformInstallerBaseError
 from app.plugin_installer_v2.registry import load_activation_registry
+from app.plugin_lifecycle.predecessor import (
+    PredecessorError,
+    PredecessorReader,
+    PredecessorState,
+)
 from app.plugin_lifecycle.bundle import PackageError, verify_package
 from app.plugin_lifecycle.runtime import UnifiedRuntime
 from app.plugin_lifecycle.store import (
@@ -662,7 +667,9 @@ class PluginMarketplaceService:
         self,
         *,
         root: Path | str,
-        installer: PlatformPluginInstaller,
+        installer: PlatformPluginInstaller | None = None,
+        predecessor: PredecessorReader | None = None,
+        host_version: str | None = None,
         roots: tuple[MarketplaceRoot, ...] = (),
         enabled: bool = False,
         allow_legacy_execution: bool = True,
@@ -675,15 +682,30 @@ class PluginMarketplaceService:
         now_provider: Callable[[], datetime] | None = None,
     ) -> None:
         self.root = Path(root).expanduser().resolve(strict=False)
+        # Only the legacy v2 install and activation branches use the installer; they
+        # run only when legacy execution is allowed (historical tests). Everything
+        # the product needs from a v2 predecessor comes from the read-only reader.
         self.installer = installer
+        if host_version is None and installer is not None:
+            host_version = installer.host_version
+        if not isinstance(host_version, str) or not host_version.strip():
+            raise ValueError("Marketplace needs the Host version")
+        self.host_version = host_version.strip()
+        if predecessor is None:
+            if installer is None:
+                raise ValueError("Marketplace needs the previous plugin platform's root")
+            predecessor = PredecessorReader(installer.root, host_version=self.host_version)
+        self.predecessor = predecessor
         self.roots = {item.marketplace_id: item for item in roots}
         self.enabled = enabled
+        if allow_legacy_execution and installer is None:
+            raise ValueError("legacy execution needs the v2 installer")
         self.allow_legacy_execution = allow_legacy_execution
         self.fetcher = fetcher or PinnedMarketplaceFetcher()
         self.managed_runtime_registry = (
             managed_runtime_registry
             if managed_runtime_registry is not None
-            else installer.managed_runtime_registry
+            else getattr(installer, "managed_runtime_registry", None)
         )
         detected_os, detected_arch = host_platform()
         self.operating_system = operating_system or detected_os
@@ -765,6 +787,21 @@ class PluginMarketplaceService:
             raise LifecycleError(
                 "Disable the existing Platform v2 plugin before activating a unified local package."
             )
+
+    def _legacy_installer(self) -> PlatformPluginInstaller:
+        """The v2 installer for a legacy install or activation, or the update refusal.
+
+        A non-unified candidate can still be in the state file from an older app
+        version; in the product nothing installs, enables or disables v2 packages.
+        """
+
+        if not self.allow_legacy_execution or self.installer is None:
+            raise MarketplaceError(
+                "PLUGIN_PLATFORM_PACKAGE_UPDATE_REQUIRED",
+                "The publisher must provide an updated unified marketplace package.",
+                status_code=410,
+            )
+        return self.installer
 
     def _require_current_install_format(self, artifact) -> None:
         if (
@@ -879,11 +916,23 @@ class PluginMarketplaceService:
                 "unified successor must be a newer release of the same major version",
             )
 
+    def _predecessor_state(self, plugin_id: str) -> PredecessorState:
+        try:
+            return self.predecessor.state(plugin_id)
+        except PredecessorError as exc:
+            raise MarketplaceError(exc.code, exc.message, status_code=409) from exc
+
+    def _predecessor_registry(self):
+        try:
+            return self.predecessor.registry()
+        except PredecessorError as exc:
+            raise MarketplaceError(exc.code, exc.message, status_code=409) from exc
+
     def _legacy_review(self, plugin_id, release, index, publisher, snapshot):
         migration = snapshot.get("marketplaceMigrations", {}).get(plugin_id)
         if migration is not None and migration["complete"]:
             return None, None
-        captured = self.installer.capture_activation_state(plugin_id)
+        captured = self._predecessor_state(plugin_id)
         record = captured.activation
         if record is None:
             return None, None
@@ -908,7 +957,7 @@ class PluginMarketplaceService:
                 "PLUGIN_MARKETPLACE_RETIRED",
                 "Pyne is retired and cannot be migrated or restored",
             )
-        captured = self.installer.capture_activation_state(plugin_id)
+        captured = self._predecessor_state(plugin_id)
         record = captured.activation
         if (
             record is None
@@ -942,7 +991,19 @@ class PluginMarketplaceService:
                 raise MarketplaceError(
                     "PLUGIN_MARKETPLACE_RELEASE_REVOKED", "previous release was revoked"
                 )
-            bundle, _installation = self.installer.verify_activation_static(record)
+            if self.allow_legacy_execution:
+                # The restored predecessor will run again: check its launch target
+                # before the successor is disabled.
+                bundle, _installation = self._legacy_installer().verify_activation_static(
+                    record
+                )
+            else:
+                try:
+                    bundle = self.predecessor.verify_static(record)
+                except PredecessorError as exc:
+                    raise MarketplaceError(
+                        "PLUGIN_MARKETPLACE_MIGRATION_SOURCE_UNVERIFIED", exc.message
+                    ) from exc
             self._assert_bundle_release(bundle, release, publisher)
         return record, f"publisher-key:{publisher.key_id}"
 
@@ -1127,7 +1188,7 @@ class PluginMarketplaceService:
         bundle = verify_platform_bundle(
             path,
             expected_sha256=artifact.sha256,
-            host_version=self.installer.host_version,
+            host_version=self.host_version,
         )
         return self._assert_bundle_release(bundle, release, publisher, artifact)
 
@@ -1311,13 +1372,13 @@ class PluginMarketplaceService:
     def _assert_minimum_host(self, release: ReleaseRecord) -> None:
         minimum = getattr(release, "minimum_host_version", None)
         if minimum is not None and _version_key(
-            self.installer.host_version
+            self.host_version
         ) < _version_key(minimum):
             raise MarketplaceError(
                 "PLUGIN_MARKETPLACE_HOST_VERSION_UNSUPPORTED",
                 "Marketplace release requires a newer CandleScope Host",
                 details={
-                    "hostVersion": self.installer.host_version,
+                    "hostVersion": self.host_version,
                     "minimumHostVersion": minimum,
                 },
             )
@@ -1914,11 +1975,7 @@ class PluginMarketplaceService:
         return result
 
     def _active_record(self, plugin_id: str) -> Any | None:
-        return (
-            load_activation_registry(self.installer.registry_path)
-            .by_id()
-            .get(plugin_id)
-        )
+        return self._predecessor_registry().by_id().get(plugin_id)
 
     def _candidate(
         self, state: Mapping[str, Any], plugin_id: str
@@ -2183,7 +2240,7 @@ class PluginMarketplaceService:
                 current = self._assert_ownership(
                     plugin_id, release, index.marketplace_id
                 )
-                permission_diff = self.installer.preview_permission_diff(
+                permission_diff = self._legacy_installer().preview_permission_diff(
                     destination, expected_sha256=artifact.sha256
                 ).to_wire()
                 from_version = current.version if current is not None else None
@@ -2199,7 +2256,7 @@ class PluginMarketplaceService:
                 "fromVersion": from_version,
                 "permissionDiff": permission_diff,
                 "compatibility": {
-                    "hostVersion": self.installer.host_version,
+                    "hostVersion": self.host_version,
                     "verified": True,
                     "marketplaceSchema": index.schema_version,
                     "platform": {
@@ -2344,8 +2401,9 @@ class PluginMarketplaceService:
                     "candidate": candidate,
                     "installation": {**package.review(), "publisherVerified": True},
                 }
-            activation_savepoint = self.installer.capture_activation_state(plugin_id)
-            result = self.installer.install(
+            installer = self._legacy_installer()
+            activation_savepoint = installer.capture_activation_state(plugin_id)
+            result = installer.install(
                 path,
                 expected_sha256=candidate["bundleSha256"],
                 enabled=False,
@@ -2358,7 +2416,7 @@ class PluginMarketplaceService:
             except BaseException as state_error:
                 if result.changed:
                     try:
-                        self.installer.restore_activation_state(
+                        installer.restore_activation_state(
                             activation_savepoint,
                             expected_activation_id=result.activation_id,
                             expected_grant_record_sha256=(result.grant_record_sha256),
@@ -2583,6 +2641,7 @@ class PluginMarketplaceService:
                     "unified marketplace releases require explicit approval",
                     status_code=409,
                 )
+            installer = self._legacy_installer()
             current = self._active_record(plugin_id)
             artifact = self._artifact_for_host(release)
             if (
@@ -2594,7 +2653,7 @@ class PluginMarketplaceService:
                     "PLUGIN_MARKETPLACE_ACTIVATION_STATE_INVALID",
                     "marketplace candidate is not the current staged activation",
                 )
-            result = self.installer.enable(plugin_id)
+            result = installer.enable(plugin_id)
             candidate["phase"] = "observing"
             candidate["observation"] = {
                 "status": "observing",
@@ -2604,7 +2663,7 @@ class PluginMarketplaceService:
             try:
                 self._replace_candidate_in_state(self._state(), candidate)
             except BaseException:
-                self.installer.disable(plugin_id)
+                installer.disable(plugin_id)
                 raise
         self.telemetry.record(
             self._runtime_kind_label(self._artifact_for_host(release)),
@@ -2940,7 +2999,7 @@ class PluginMarketplaceService:
                 if self._release_visible(release):
                     plugins.setdefault(release.plugin_id, []).append((index, release))
         entries = []
-        installed = load_activation_registry(self.installer.registry_path).by_id()
+        installed = self._predecessor_registry().by_id()
         unified_snapshot = (
             self.unified.store.snapshot() if self.unified is not None else {}
         )
@@ -3086,7 +3145,7 @@ class PluginMarketplaceService:
 
     def status(self) -> dict[str, Any]:
         state = self._state()
-        registry = load_activation_registry(self.installer.registry_path)
+        registry = self._predecessor_registry()
         current_indexes = self._current_indexes()
         cache_errors = self._current_cache_errors(current_indexes)
         schema_v2 = any(

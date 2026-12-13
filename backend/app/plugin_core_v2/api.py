@@ -17,6 +17,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
 from app.plugin_installer_v2.errors import PlatformInstallerBaseError
+from app.plugin_lifecycle.predecessor import PredecessorError
 from app.plugin_installer_v2.registry import load_activation_registry
 from app.plugin_marketplace_v2 import MarketplaceError
 from app.plugin_marketplace_v2.models import MAX_INDEX_BYTES
@@ -303,6 +304,7 @@ def _raise_api_error(exc: Exception) -> None:
             PlatformInstallerBaseError,
             PlatformSecurityError,
             MarketplaceError,
+            PredecessorError,
         ),
     ):
         status_code = exc.status_code if isinstance(exc, MarketplaceError) else 409
@@ -535,7 +537,7 @@ def create_core_plugin_router() -> APIRouter:
                 if migration is not None:
                     await platform.reconcile_plugin(plugin_id)
                     await asyncio.to_thread(
-                        export_marketplace_data, platform, plugin_id, migration
+                        export_marketplace_data, marketplace, plugin_id, migration
                     )
                     marketplace.migration_ready.add(
                         (plugin_id, migration["generation"])
@@ -583,6 +585,7 @@ def create_core_plugin_router() -> APIRouter:
                     except (
                         MarketplaceError,
                         PlatformInstallerBaseError,
+                        PredecessorError,
                         OSError,
                     ) as rollback_error:
                         rollback["recoveryBlocked"] = str(rollback_error)
@@ -1149,9 +1152,7 @@ def create_core_plugin_router() -> APIRouter:
     ) -> dict[str, Any]:
         platform = await _guarded_platform(request)
         try:
-            values = await asyncio.to_thread(
-                platform.installer.permission_summary, plugin_id
-            )
+            values = await asyncio.to_thread(platform.permission_summary, plugin_id)
             return {"grants": list(values)}
         except Exception as exc:
             _raise_api_error(exc)

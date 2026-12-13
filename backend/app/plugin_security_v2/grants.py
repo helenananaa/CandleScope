@@ -1385,7 +1385,13 @@ class GrantStore:
         )
 
     def summary(self, plugin_id: str | None = None) -> tuple[dict[str, Any], ...]:
-        document = self.load()
+        return self.summary_of(self.load(), plugin_id)
+
+    def summary_of(
+        self, document: GrantDocument, plugin_id: str | None = None
+    ) -> tuple[dict[str, Any], ...]:
+        """Summarize a grant document under this store's permission policy."""
+
         records = (
             tuple(item for item in document.plugins if item.plugin_id == plugin_id)
             if plugin_id is not None
