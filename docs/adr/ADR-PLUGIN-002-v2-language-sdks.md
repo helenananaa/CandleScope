@@ -1,10 +1,10 @@
 # ADR-PLUGIN-002：只说 `candlescope.plugin/2` 的语言 SDK、示例和一致性套件怎么处理
 
-- 状态：Proposed（等用户在 §6 里选择；选择前不删、不移植）
+- 状态：Accepted（2026-12-14 用户选 A，见 §6）
 - 日期：2026-12-14
-- 基线：PR #896 的头 `5973ba8e2`（main `c4a1b8aa9` 加 P4c2b）。下文行号在这两个提交上相同，另有说明的除外
+- 基线：PR #896 的头 `5973ba8e2`（main `c4a1b8aa9` 加 P4c2b；#896 已合入 main `46fd07262`）。下文行号在这些提交上相同，另有说明的除外
 - 关联：#897、[ADR-PLUGIN-001](ADR-PLUGIN-001-one-plugin-lifecycle.md)（P4，#817）、ADR-DATA-002 §7.4
-- 不在本记录内：删除或移植本身（用户选择后另开 PR）；Pyne（已退役，见 `AGENTS.md`）。
+- 不在本记录内：删除本身（另开 PR 实施 A）；宿主侧 Java/Node/WASM 运行时供应、隔离和市场支持；Pyne（已退役，见 `AGENTS.md`）。
 
 ## 1. 问题
 
@@ -137,11 +137,15 @@ SDK 模块写进 `RETIRED_MODULES` 前先确认 `plugin-layer-retirement.yml` �
 （现在只设了 `PYTHONPATH: '.'`，不能 import 的模块会让这条检查空过）。`.gitattributes` 里 native-rust 示例那几行一起删，
 Rust SDK 的保留。
 
-## 6. 请用户选择
+## 6. 用户的决定（2026-12-14：选 A）
 
-- **A（建议）**：按 §5 执行。Rust SDK 和 ta4j 适配器冻结，其余退役；脚手架、README 和作者指南改说明。一个 PR，Mac 上可做（只删文件和改文档，不需要构建工具链）。
-- **B**：移植。Java、TypeScript、Rust SDK 各加统一入口模式（先做 `hostApiVersion` 1），三个示例和一致性套件按统一协议重写。
-  三到四个 PR，需要 JDK、Node、Rust/wasmtime 的 CI job。做完后这类插件仍然只能完全信任本地安装，
-  直到宿主侧运行时供应、隔离和市场的问题另有决定（建议另写 ADR）。
-- **C**：全部冻结。各 README 标明"只说 v2，统一宿主上跑不起来"，只删 4 个无人 import 的 testkit。
+**A**：按 §5 执行。Rust SDK 和 ta4j 适配器冻结，其余退役；脚手架、README 和作者指南改说明。
+一个 PR，Mac 上可做（只删文件和改文档，不需要构建工具链）。
+
+没有选的方案：
+
+- **B 移植。** Java、TypeScript、Rust SDK 各加统一入口模式（先做 `hostApiVersion` 1），三个示例和一致性套件按统一协议重写。
+  要三到四个 PR 和 JDK、Node、Rust/wasmtime 的 CI job，做完后这类插件仍然只能完全信任本地安装，
+  直到宿主侧运行时供应、隔离和市场另有决定。以后要支持这些运行时，从宿主侧的 ADR 开始，SDK 按那时的协议重写。
+- **C 全部冻结。** 各 README 标明"只说 v2，统一宿主上跑不起来"，只删 4 个无人 import 的 testkit。
   成本最低，但脚手架继续指向用不了的 SDK，冻结的代码会慢慢和仓库脱节。
