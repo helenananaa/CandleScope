@@ -299,6 +299,13 @@ def _retained_installation_fixture(root: Path, command: str, *arguments: str) ->
 
 
 def run_gate() -> dict[str, Any]:
+    # ADR-PLUGIN-001 Q5: `v3 build` produces unified packages and refuses this
+    # Platform v2 Adapter source. The recorded gate evidence stays as written.
+    raise Phase9GateError(
+        "the Phase 9 gate built a Platform v2 bundle, which ADR-PLUGIN-001 Q5 retired; "
+        "its recorded evidence stays in docs/PLUGIN_PLATFORM_MULTI_RUNTIME_PHASE9_zh.md. "
+        "Unified Adapter builds are covered by tests/test_plugin_github_import_v3.py"
+    )
     contract = validate_contract()
     native_environment = _environment(native=True)
     disabled_environment = _environment(native=False)

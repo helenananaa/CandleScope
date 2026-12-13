@@ -99,12 +99,10 @@
     "test_plugin_platform_multi_runtime_phase3.py": "Native compilation and runtime lifecycle",
     "test_plugin_platform_multi_runtime_phase3_gate.py": "Native compilation and sandbox gate",
     "test_plugin_platform_multi_runtime_phase6_api.py": "Installs plugins through the trust API and restarts real sandbox processes",
-    "test_plugin_platform_multi_runtime_phase9_gate.py": "Real reproducible native build, install and rollback",
     "test_plugin_windows_sandbox_v2.py": "Real Windows sandbox resource limits",
     "test_python_million_bar_reference.py": "Executes a full one-million-bar Python strategy capacity run"
   },
   "serialBackend": {
-    "test_plugin_platform_multi_runtime_phase9_gate.py": "Reserves machine-wide Q: drive during reproducible builds",
     "test_plugin_windows_sandbox_v2.py": "Measures real CPU, memory and process sandbox limits"
   },
   "integrationSources": [

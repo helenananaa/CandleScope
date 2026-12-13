@@ -661,7 +661,18 @@ def _build_ta4j_candidate(
     )
 
 
+def _retired_v2_build() -> None:
+    # ADR-PLUGIN-001 Q5: `v3 build` produces unified packages and refuses the
+    # Platform v2 aho-corasick source this gate rebuilds. Stop before any build
+    # starts; the recorded Phase 10 evidence stays as written.
+    raise Phase10GateError(
+        "the Phase 10 gate rebuilds a Platform v2 aho-corasick bundle, which "
+        "ADR-PLUGIN-001 Q5 retired; validate the recorded evidence instead"
+    )
+
+
 def _build_reviewed_aho_bundle(directory: Path) -> VerifiedPlatformBundle:
+    _retired_v2_build()
     output = directory / "reviewed-aho.cspkg"
     command = (
         sys.executable,
@@ -742,6 +753,7 @@ def build_references(
     jdk_home: Path,
     dependency_cache: Path,
 ) -> dict[str, Any]:
+    _retired_v2_build()
     output_directory.mkdir(parents=True, exist_ok=False)
     ta4j_011_jar, ta4j_011_transcript = _build_ta4j_candidate(
         output_directory / "publisher-ta4j-0.1.1",
@@ -1459,6 +1471,7 @@ def run_real_gate(
     jdk_home: Path,
     dependency_cache: Path,
 ) -> dict[str, Any]:
+    _retired_v2_build()
     if os.name != "nt":
         raise Phase10GateError("Phase 10 real Marketplace gate requires Windows")
     with tempfile.TemporaryDirectory(prefix="candlescope-phase10-real-") as value:

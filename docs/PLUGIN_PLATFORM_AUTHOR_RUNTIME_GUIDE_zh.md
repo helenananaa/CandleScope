@@ -154,6 +154,11 @@ backend\.venv\Scripts\python.exe packages\plugin-conformance\check.py `
 
 ## 7. 从源码工程到 `.cspkg`
 
+> ADR-PLUGIN-001 Q5 之后，`v3 build` 产出统一插件包，不再产出本文描述的 Platform v2 包；
+> 一致性记录改为 `candlescope.unified-entry-transcript/1`，没有 manifest probe。本文引用的 Platform v2
+> 示例源目录（如 aho-corasick、ta4j）会以 `PLUGIN_ADAPTER_SOURCE_UPDATE_REQUIRED` 被拒绝；下面的命令只适用于
+> 用当前 `scaffold-adapter` 生成并完成审核的源目录。当前步骤以 `PLUGIN_PLATFORM_GITHUB_INTEGRATION_GUIDE_zh.md` 为准。
+
 推荐顺序：
 
 1. 固定上游 tag、commit、license、NOTICE、包/JAR/crate SHA-256；
@@ -176,7 +181,7 @@ backend\.venv\Scripts\python.exe backend\scripts\candlescope_plugin.py `
   v3 --json source-lock-check <adapter-root>
 
 backend\.venv\Scripts\python.exe backend\scripts\candlescope_plugin.py `
-  v3 --json build <adapter-root> <output.cspkg> --os windows --arch x86_64
+  v3 --json build <adapter-root> <output.cspkg>
 
 backend\.venv\Scripts\python.exe backend\scripts\candlescope_plugin.py `
   v3 --json inspect <output.cspkg>

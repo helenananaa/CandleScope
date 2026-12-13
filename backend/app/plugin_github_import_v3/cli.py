@@ -9,16 +9,12 @@ from pathlib import Path
 from typing import Any
 
 from candlescope_plugin_sdk.platform_v2 import PlatformContractError
+from candlescope_plugin_sdk.unified import ManifestError
 
-from app.plugin_installer_v2.bundle import (
-    DEFAULT_HOST_VERSION,
-    DEFAULT_PYTHON_REQUIRES,
-    inspect_platform_bundle,
-)
-from app.plugin_installer_v2.errors import PlatformInstallerBaseError
+from app.plugin_lifecycle.bundle import PackageError, verify_package
 
 from .assessment import assess_github_repository, write_assessment
-from .build import build_reviewed_adapter_bundle, validate_adapter_source
+from .build import build_reviewed_adapter_package, validate_adapter_source
 from .errors import GitHubImportError
 from .models import ADAPTER_TEMPLATE_KINDS, GitHubPin
 from .scaffold import scaffold_adapter
@@ -29,11 +25,10 @@ def _parser() -> argparse.ArgumentParser:
         prog="candlescope-plugin v3",
         description=(
             "Assess pinned public GitHub metadata, generate non-executable Adapter scaffolds, "
-            "and package only human-completed schema-v3 sources."
+            "and package only human-completed sources as unified plugin packages."
         ),
     )
     parser.add_argument("--json", action="store_true", dest="as_json")
-    parser.add_argument("--host-version", default=DEFAULT_HOST_VERSION)
     commands = parser.add_subparsers(dest="command", required=True)
 
     assess = commands.add_parser(
@@ -68,28 +63,15 @@ def _parser() -> argparse.ArgumentParser:
 
     build = commands.add_parser(
         "build",
-        help="validate a complete human source lock, then build a deterministic cspkg",
+        help="validate a complete human source lock, then build a deterministic unified cspkg",
     )
     build.add_argument("source", type=Path)
     build.add_argument("output", type=Path)
-    build.add_argument("--python-requires", default=DEFAULT_PYTHON_REQUIRES)
-    build.add_argument(
-        "--os",
-        action="append",
-        choices=("windows", "linux", "macos"),
-        dest="operating_systems",
-    )
-    build.add_argument(
-        "--arch",
-        action="append",
-        choices=("x86_64", "arm64"),
-        dest="architectures",
-    )
     build.add_argument("--force", action="store_true")
 
     inspect = commands.add_parser(
         "inspect",
-        help="strictly inspect a local schema-v2 or schema-v3 cspkg without installing it",
+        help="strictly verify a local unified cspkg without installing it",
     )
     inspect.add_argument("bundle", type=Path)
     return parser
@@ -133,28 +115,18 @@ def _execute(args: argparse.Namespace) -> dict[str, Any]:
     if args.command == "source-lock-check":
         return {"ok": True, "sourceLock": validate_adapter_source(args.source).to_wire()}
     if args.command == "build":
-        validated, bundle = build_reviewed_adapter_bundle(
+        validated, package = build_reviewed_adapter_package(
             args.source,
             args.output,
-            python_requires=args.python_requires,
-            operating_systems=tuple(sorted(args.operating_systems or ("windows",))),
-            architectures=tuple(sorted(args.architectures or ("x86_64",))),
-            host_version=args.host_version,
             force=args.force,
         )
         return {
             "ok": True,
             "sourceLock": validated.to_wire(),
-            "bundle": bundle.to_wire(),
+            "package": package.review(),
         }
     if args.command == "inspect":
-        return {
-            "ok": True,
-            "bundle": inspect_platform_bundle(
-                args.bundle,
-                host_version=args.host_version,
-            ).to_wire(),
-        }
+        return {"ok": True, "package": verify_package(args.bundle).review()}
     raise GitHubImportError(
         "PLUGIN_GITHUB_IMPORT_COMMAND_UNSUPPORTED",
         "v3 command is unsupported",
@@ -182,8 +154,16 @@ def main(argv: list[str] | None = None) -> int:
     except GitHubImportError as exc:
         _emit({"ok": False, "error": exc.to_dict()}, compact=args.as_json, stream=sys.stderr)
         return 1
-    except PlatformInstallerBaseError as exc:
-        _emit({"ok": False, "error": exc.to_dict()}, compact=args.as_json, stream=sys.stderr)
+    except (PackageError, ManifestError) as exc:
+        # Platform v2 bundles fail here too, with the verifier's update hint.
+        _emit(
+            {
+                "ok": False,
+                "error": {"code": "PLUGIN_PACKAGE_INVALID", "message": str(exc)},
+            },
+            compact=args.as_json,
+            stream=sys.stderr,
+        )
         return 1
     except PlatformContractError as exc:
         _emit(

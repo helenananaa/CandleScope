@@ -1,8 +1,8 @@
-"""Opt-in GitHub assessment and safe Adapter scaffolding for schema v3."""
+"""Opt-in GitHub assessment, Adapter scaffolding and unified package builds."""
 
 from .errors import GitHubImportError, github_import_error
 from .assessment import assess_github_repository, github_import_enabled
-from .build import build_reviewed_adapter_bundle, validate_adapter_source
+from .build import build_reviewed_adapter_package, validate_adapter_source
 from .models import (
     ADAPTER_TEMPLATE_KINDS,
     ASSESSMENT_SCHEMA,
@@ -26,7 +26,7 @@ __all__ = [
     "GitHubRepository",
     "ScaffoldResult",
     "assess_github_repository",
-    "build_reviewed_adapter_bundle",
+    "build_reviewed_adapter_package",
     "github_import_error",
     "github_import_enabled",
     "scaffold_adapter",

@@ -2,6 +2,9 @@
 
 状态：`REVIEWED_LOCAL_REFERENCE_RELEASE`
 
+> 这是 Platform v2 源目录，保留为历史证据。ADR-PLUGIN-001 Q5 之后 `v3 build` 只产出统一插件包，
+> 会以 `PLUGIN_ADAPTER_SOURCE_UPDATE_REQUIRED` 拒绝这个目录；统一包迁移见 `examples/unified-plugins/aho-corasick`。
+
 这是 Phase 9 的第二个真实 GitHub 项目接入样例。Adapter 不实现字符串搜索算法，只通过
 `aho-corasick 1.1.4` 的公开 Rust API 将 CandleScope command input 映射为规范化 match output。
 
