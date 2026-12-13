@@ -72,6 +72,7 @@ _TRANSACTION_KEYS = {
 _RECOVERY_KEYS = {"registryPresent", "registry", "grantStorePresent", "grants"}
 # Every plugin is blocked when a journal is too damaged to say which one it was for.
 ALL_PLUGINS = "*"
+_SNAPSHOT_ATTEMPTS = 4
 
 
 class PredecessorError(Exception):
@@ -205,9 +206,44 @@ class PredecessorReader:
                 f"the previous plugin platform's grants are unreadable: {exc}",
             ) from exc
 
-    def view(self) -> PredecessorView:
-        """The registry and grants v2 last committed, interrupted work included."""
+    def _signature(self) -> tuple[Any, ...]:
+        values: list[Any] = []
+        for path in (self.transaction_path, self.registry_path, self.grants_path):
+            try:
+                stat = path.lstat()
+            except FileNotFoundError:
+                values.append(None)
+            except OSError as exc:
+                values.append(("error", exc.errno))
+            else:
+                values.append((stat.st_ino, stat.st_size, stat.st_mtime_ns))
+        return tuple(values)
 
+    def view(self) -> PredecessorView:
+        """The registry and grants v2 last committed, interrupted work included.
+
+        The three files are read as one snapshot: if any of them changes while it
+        is read (an older CandleScope finishing a transaction on the same data
+        folder), the read starts again instead of mixing revisions or reporting a
+        journal that just completed as damaged.
+        """
+
+        for _attempt in range(_SNAPSHOT_ATTEMPTS):
+            before = self._signature()
+            try:
+                view = self._view_once()
+            except PredecessorError:
+                if self._signature() != before:
+                    continue
+                raise
+            if self._signature() == before:
+                return view
+        raise PredecessorError(
+            "PLUGIN_PREDECESSOR_BUSY",
+            "the previous plugin platform's files kept changing while they were read",
+        )
+
+    def _view_once(self) -> PredecessorView:
         # The journal is read first: if something finished it meanwhile, the
         # registry read next already holds its recovery target.
         journal_present = self.transaction_path.exists()

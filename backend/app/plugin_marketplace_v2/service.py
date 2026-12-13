@@ -991,12 +991,19 @@ class PluginMarketplaceService:
                 raise MarketplaceError(
                     "PLUGIN_MARKETPLACE_RELEASE_REVOKED", "previous release was revoked"
                 )
-            try:
-                bundle = self.predecessor.verify_static(record)
-            except PredecessorError as exc:
-                raise MarketplaceError(
-                    "PLUGIN_MARKETPLACE_MIGRATION_SOURCE_UNVERIFIED", exc.message
-                ) from exc
+            if self.allow_legacy_execution:
+                # The restored predecessor will run again: check its launch target
+                # before the successor is disabled.
+                bundle, _installation = self._legacy_installer().verify_activation_static(
+                    record
+                )
+            else:
+                try:
+                    bundle = self.predecessor.verify_static(record)
+                except PredecessorError as exc:
+                    raise MarketplaceError(
+                        "PLUGIN_MARKETPLACE_MIGRATION_SOURCE_UNVERIFIED", exc.message
+                    ) from exc
             self._assert_bundle_release(bundle, release, publisher)
         return record, f"publisher-key:{publisher.key_id}"
 

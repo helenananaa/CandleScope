@@ -242,6 +242,8 @@ class CorePluginPlatform:
         self.installer = PlatformPluginInstaller(
             root=self.root,
             host_version=self.host_version,
+            # Without legacy execution nothing may write v2 state, recovery included.
+            recover_pending_state=allow_legacy_execution,
             audit_log=self.audit_log,
             grant_store=self.grant_store,
             publisher_identity_resolver=self._bundle_publisher_identity,
@@ -806,6 +808,7 @@ class CorePluginPlatform:
                 failures[plugin_id] = self._failure_wire(exc)
 
         self._registry = registry
+        self._predecessor_grants = view.grants
         self._records = records
         self._bundles = bundles
         self._installations = installations
@@ -2193,7 +2196,9 @@ class CorePluginPlatform:
                     for permission in item["permissions"]
                 ],
             }
-            for item in self.installer.permission_summary(plugin_id)
+            for item in self.grant_store.summary_of(
+                self._predecessor_grants, plugin_id
+            )
         ]
         return {
             "schemaVersion": MANAGEMENT_DETAIL_SCHEMA_VERSION,
@@ -2212,7 +2217,12 @@ class CorePluginPlatform:
             "update": {
                 **self.marketplace.update_status(plugin_id),
             },
-            "rollback": self.installer.rollback_status(plugin_id),
+            "rollback": (
+                self.installer.rollback_status(plugin_id)
+                if self.allow_legacy_execution
+                # Local v2 rollback is refused without legacy execution.
+                else {"available": False, "reason": "PLUGIN_PLATFORM_PACKAGE_UPDATE_REQUIRED"}
+            ),
             "dataRetention": {
                 "retainedOnDisable": True,
                 "retainedOnUninstall": True,

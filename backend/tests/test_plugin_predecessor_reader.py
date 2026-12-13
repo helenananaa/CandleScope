@@ -7,6 +7,7 @@ and never change a file: nothing in the product may write v2 state any more.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from pathlib import Path
@@ -57,6 +58,42 @@ def _interrupt(installer: PlatformPluginInstaller, action) -> None:
         installer_module._replace_file = original_replace
         installer._compensate_state_transaction = original_compensation  # type: ignore[method-assign]
     assert installer.state_transaction_path.is_file()
+
+
+def _leave_interrupted_uninstall(installer: PlatformPluginInstaller, plugin_id: str) -> None:
+    """What a v2 uninstall cut off after both its state writes leaves on disk."""
+
+    registry = json.loads(installer.registry_path.read_bytes())
+    grants = json.loads(installer.grant_store.path.read_bytes())
+    without = lambda document: {  # noqa: E731
+        **document,
+        "plugins": [item for item in document["plugins"] if item["pluginId"] != plugin_id],
+    }
+    installer.state_transaction_path.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "transactionId": f"state-{'c' * 32}",
+                "operation": "uninstall",
+                "pluginId": plugin_id,
+                "createdAt": "2026-12-13T00:00:00Z",
+                "beforeRegistryPresent": True,
+                "beforeRegistry": registry,
+                "beforeGrantsPresent": True,
+                "beforeGrants": grants,
+                "afterRegistry": without(registry),
+                "recoveryTarget": {
+                    "registryPresent": True,
+                    "registry": registry,
+                    "grantStorePresent": True,
+                    "grants": grants,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    installer.registry_path.write_text(json.dumps(without(registry)), encoding="utf-8")
+    installer.grant_store.path.write_text(json.dumps(without(grants)), encoding="utf-8")
 
 
 def _assert_reader_matches_recovery(
@@ -220,3 +257,86 @@ def test_a_listing_without_a_pending_journal_reads_only_the_registry(tmp_path: P
     with pytest.raises(PredecessorError) as failure:
         reader.state(installed.plugin_id)
     assert failure.value.code == "PLUGIN_PREDECESSOR_UNREADABLE"
+
+
+@pytest.mark.parametrize("operation", ["restore", "uninstall"])
+def test_a_journal_pending_at_startup_is_shown_not_replayed(
+    tmp_path: Path, operation: str
+) -> None:
+    from app.plugin_core_v2 import CorePluginPlatform
+
+    initial = build_hello_platform_bundle(tmp_path / "initial", version="0.1.0")
+    update = build_hello_platform_bundle(tmp_path / "update", version="0.2.0")
+    root = tmp_path / "platform"
+    installer = PlatformPluginInstaller(root=root)
+    installed = installer.install(initial.bundle.path, expected_sha256=initial.bundle.sha256, enabled=True)
+    savepoint = installer.capture_activation_state(installed.plugin_id)
+    upgraded = installer.install(update.bundle.path, expected_sha256=update.bundle.sha256, enabled=True)
+    if operation == "restore":
+        _interrupt(
+            installer,
+            lambda: installer.restore_activation_state(
+                savepoint,
+                expected_activation_id=upgraded.activation_id,
+                expected_grant_record_sha256=upgraded.grant_record_sha256,
+            ),
+        )
+        shown_version = "0.1.0"
+    else:
+        _leave_interrupted_uninstall(installer, installed.plugin_id)
+        assert installed.plugin_id not in {
+            item["pluginId"] for item in installer.permission_summary()
+        }
+        shown_version = "0.2.0"
+    state_files = (installer.state_transaction_path, installer.registry_path, installer.grant_store.path)
+    before = {path.name: path.read_bytes() for path in state_files}
+
+    # An upgraded app starts on this data folder with legacy execution off.
+    platform = CorePluginPlatform(
+        root=root,
+        host_name="CandleScope",
+        host_version=installer.host_version,
+        allow_legacy_execution=False,
+    )
+    asyncio.run(platform._refresh_static_state())
+    assert {path.name: path.read_bytes() for path in state_files} == before
+
+    listed = {item["id"]: item for item in platform.catalog()["plugins"]}
+    assert listed[installed.plugin_id]["version"] == shown_version
+    detail = platform.management_detail(installed.plugin_id)
+    assert detail["permissions"] and detail["permissions"][0]["pluginId"] == installed.plugin_id
+    assert detail["rollback"] == {
+        "available": False,
+        "reason": "PLUGIN_PLATFORM_PACKAGE_UPDATE_REQUIRED",
+    }
+
+
+def test_a_transaction_finishing_mid_read_is_read_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.plugin_lifecycle.predecessor as predecessor_module
+
+    first = build_hello_platform_bundle(tmp_path / "first", version="0.1.0")
+    second = build_hello_platform_bundle(tmp_path / "second", version="0.2.0")
+    root = tmp_path / "platform"
+    installer = PlatformPluginInstaller(root=root)
+    installed = installer.install(first.bundle.path, expected_sha256=first.bundle.sha256, enabled=True)
+    _interrupt(
+        installer,
+        lambda: installer.install(second.bundle.path, expected_sha256=second.bundle.sha256, enabled=True),
+    )
+    reader = _reader(installer)
+    original = predecessor_module._read_json
+    finished: list[bool] = []
+
+    def finish_first(path: Path, label: str, *, maximum_bytes: int):
+        if path == reader.transaction_path and not finished:
+            finished.append(True)
+            PlatformPluginInstaller(root=root)  # an older app completes the journal now
+        return original(path, label, maximum_bytes=maximum_bytes)
+
+    monkeypatch.setattr(predecessor_module, "_read_json", finish_first)
+    view = reader.view()
+    assert finished and not reader.transaction_path.exists()
+    assert view.blocked is None
+    assert view.registry.by_id()[installed.plugin_id].version == "0.1.0"
