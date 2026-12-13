@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -10,11 +11,12 @@ from app.plugin_core_v2.center import PluginCenter
 from app.plugin_core_v2.private_storage import StorageNamespace
 from app.plugin_lifecycle.api import create_unified_router
 from app.plugin_lifecycle.bundle import BUNDLE_SCHEMA, build_package
+from app.plugin_lifecycle.predecessor import PredecessorReader
 from app.plugin_lifecycle.runtime import UnifiedRuntime
 from app.plugin_lifecycle.store import LifecycleError, PackageStore
 from app.plugin_marketplace_v2 import MarketplaceError
+from app.plugin_marketplace_v2.supply_chain import MultiRuntimeReleaseRecord
 from app.plugin_security_v2.management import LocalManagementGuard
-from app.plugin_security_v2.storage import atomic_write_json
 from candlescope_plugin_sdk.platform_v2 import canonical_sha256
 from fastapi import FastAPI
 
@@ -29,58 +31,17 @@ from tests.plugin_marketplace_testkit import (
 )
 from tests.plugin_predecessor_testkit import (
     V2_HOST_VERSION,
+    grants_path,
+    install_v2,
+    leave_interrupted_uninstall,
     leave_v2_candidate,
     private_storage,
+    registry_path,
     sandbox_directory,
     seed_signed_v2_install,
-    v2_installer,
+    transaction_path,
 )
 from tests.test_unified_marketplace import API, INDEX, MANAGE, signed_package
-
-
-def _leave_interrupted_uninstall(installer, plugin_id: str) -> None:
-    """Leave what a v2 uninstall cut off after its registry write leaves on disk.
-
-    The registry and grants no longer list the plugin; the journal's recovery
-    target still does, and the v2 installer would have written it back. Nothing
-    in the product runs that recovery any more, so the migration must read the
-    journal's view, not the raw files, or it would treat the signed successor as
-    a fresh install and leave the plugin's settings and files behind.
-    """
-
-    registry = json.loads(installer.registry_path.read_bytes())
-    grants = json.loads(installer.grant_store.path.read_bytes())
-    after_registry = {
-        **registry,
-        "plugins": [item for item in registry["plugins"] if item["pluginId"] != plugin_id],
-    }
-    after_grants = {
-        **grants,
-        "plugins": [item for item in grants["plugins"] if item["pluginId"] != plugin_id],
-    }
-    atomic_write_json(
-        installer.state_transaction_path,
-        {
-            "schemaVersion": 1,
-            "transactionId": f"state-{'a' * 32}",
-            "operation": "uninstall",
-            "pluginId": plugin_id,
-            "createdAt": "2026-12-13T00:00:00Z",
-            "beforeRegistryPresent": True,
-            "beforeRegistry": registry,
-            "beforeGrantsPresent": True,
-            "beforeGrants": grants,
-            "afterRegistry": after_registry,
-            "recoveryTarget": {
-                "registryPresent": True,
-                "registry": registry,
-                "grantStorePresent": True,
-                "grants": grants,
-            },
-        },
-    )
-    atomic_write_json(installer.registry_path, after_registry)
-    atomic_write_json(installer.grant_store.path, after_grants)
 
 
 @pytest.mark.asyncio
@@ -106,7 +67,7 @@ async def test_republished_platform_package_preserves_data_and_rolls_back(
     # What an older app left: an enabled v2 install with its reviewed signed
     # publisher grants, a setting, host storage and sandboxed files.
     publisher = f"publisher-key:{builder.publisher['keyId']}"
-    installer, namespace = seed_signed_v2_install(root, old, publisher)
+    namespace = seed_signed_v2_install(root, old, publisher)
     private_storage(root).kv_put(
         StorageNamespace(plugin_id, "other-publisher"), "forbidden", True
     )
@@ -245,13 +206,18 @@ async def test_republished_platform_package_preserves_data_and_rolls_back(
             ][0]
             assert before_catalog["installable"]
             if interrupted:
-                _leave_interrupted_uninstall(installer, plugin_id)
-                raw = json.loads(installer.registry_path.read_bytes())
+                # Cut off after its state writes: the registry and grants no
+                # longer list the plugin, the journal's recovery target still
+                # does. Nothing in the product replays it, so the migration must
+                # read the journal's view or it would treat the signed successor
+                # as a fresh install and leave the plugin's data behind.
+                leave_interrupted_uninstall(root, plugin_id)
+                raw = json.loads(registry_path(root).read_bytes())
                 assert plugin_id not in {item["pluginId"] for item in raw["plugins"]}
             review = await stage(successor, successor_bytes)
             if interrupted:
                 # Read, not recovered: the journal is still there.
-                assert installer.state_transaction_path.is_file()
+                assert transaction_path(root).is_file()
                 assert review["legacy"]["legacyGrantSha256"] == retained.grant_sha256
             activated = await post(f"{path}/activate", json=review)
             assert activated.status_code == 200, activated.text
@@ -306,7 +272,7 @@ async def test_republished_platform_package_preserves_data_and_rolls_back(
             # The Plugin Center lists the restored predecessor from the same view.
             assert plugin_id in {item["id"] for item in platform.catalog()["plugins"]}
             if interrupted:
-                assert installer.state_transaction_path.is_file()
+                assert transaction_path(root).is_file()
             assert plugin_id not in runtime.packages and plugin_id in platform._records
             assert store.identity(plugin_id) is None
             assert private_storage(root).kv_get(namespace, "account")["value"] == {
@@ -424,10 +390,11 @@ async def test_local_successor_takes_over_an_enabled_v2_install_and_keeps_its_da
     plugin_id = old.manifest.plugin.id
     root = tmp_path / "platform"
     # An older app left this v2 install enabled.
-    installer = v2_installer(root)
-    installer.install(old.path, expected_sha256=old.sha256, enabled=True)
-    before = installer.capture_activation_state(plugin_id)
+    install_v2(root, old)
+    before = PredecessorReader(root, host_version=V2_HOST_VERSION).state(plugin_id)
     assert before.activation.enabled
+    state_files = (registry_path(root), grants_path(root))
+    state_bytes = [path.read_bytes() for path in state_files]
     namespace = StorageNamespace(plugin_id, before.grant.publisher_identity)
     private_storage(root).kv_put(namespace, "kept", {"saved": 7})
     app = FastAPI()
@@ -483,7 +450,8 @@ async def test_local_successor_takes_over_an_enabled_v2_install_and_keeps_its_da
             await platform.reconcile_plugin(plugin_id)
             assert plugin_id not in platform._records
             # The v2 install and its data stay on disk, untouched.
-            assert installer.capture_activation_state(plugin_id) == before
+            assert platform.predecessor.state(plugin_id) == before
+            assert [path.read_bytes() for path in state_files] == state_bytes
             assert private_storage(root).kv_get(namespace, "kept") == {
                 "found": True,
                 "value": {"saved": 7},
@@ -558,3 +526,40 @@ def test_index_v2_appends_a_unified_successor_without_rewriting_the_old_release(
         ]
         == package.sha256
     )
+
+
+def test_a_multi_runtime_predecessor_matches_its_release_without_a_runtime(tmp_path):
+    """Rollback lists the predecessor again and never runs it (ADR-PLUGIN-001 P4):
+    its signed runtime bindings must still match, but no managed runtime or sandbox
+    has to exist for it on this Host."""
+
+    old = build_marketplace_bundle(tmp_path / "legacy").bundle
+    builder = SignedMarketplaceV2Builder.create()
+    builder.add_release(old)
+    platform = PluginCenter(
+        root=tmp_path / "platform",
+        host_version=V2_HOST_VERSION,
+        marketplace_enabled=True,
+        marketplace_roots=(builder.root,),
+        marketplace_now_provider=lambda: MARKETPLACE_TEST_NOW.replace(month=8, day=10),
+    )
+    service = platform.marketplace
+    service.import_index(builder.index_bytes(), marketplace_id=MARKETPLACE_ID)
+    index, release = service._release_for_digest(old.sha256, include_expired=False)
+    assert isinstance(release, MultiRuntimeReleaseRecord)
+    publisher = index.publisher_by_id()[release.publisher_id]
+
+    service._assert_bundle_release(old, release, publisher)
+
+    artifact = next(item for item in release.platform_artifacts if item.sha256 == old.sha256)
+    binding = replace(artifact.runtime_bindings[0], plugin_artifact_sha256="sha256:" + "0" * 64)
+    tampered = replace(
+        release,
+        platform_artifacts=tuple(
+            replace(item, runtime_bindings=(binding,)) if item is artifact else item
+            for item in release.platform_artifacts
+        ),
+    )
+    with pytest.raises(MarketplaceError) as refused:
+        service._assert_bundle_release(old, tampered, publisher)
+    assert refused.value.code == "PLUGIN_MARKETPLACE_RUNTIME_INVALID"

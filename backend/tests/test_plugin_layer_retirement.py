@@ -42,6 +42,14 @@ RETIRED_MODULES = (
     "app.plugin_gateway_v2.files",
     "app.plugin_gateway_v2.runtime",
     "app.plugin_security_v2.trust",
+    # The v2 installer's write path and the runtime supply only it used
+    # (ADR-PLUGIN-001 P4c). The predecessor reader keeps the bundle, registry and
+    # receipt models in app.plugin_installer_v2; nothing installs a v2 package.
+    "app.plugin_installer_v2.installer",
+    "app.plugin_installer_v2.cli",
+    "app.plugin_installer_v2.probe_runner",
+    "app.plugin_core_v2.runtime_providers",
+    "app.plugin_runtime_registry_v3",
 )
 RETIRED_FILES = (
     "frontend/desktop/trusted-extension-host.mjs",
@@ -70,6 +78,14 @@ RETIRED_FILES = (
     "backend/scripts/plugin_platform_multi_runtime_phase8.py",
     "backend/scripts/plugin_platform_multi_runtime_phase10.py",
     "backend/scripts/plugin_platform_multi_runtime_phase11_support.py",
+    # Gates and managed-runtime registry builders of the deleted v2 installer.
+    "backend/scripts/plugin_platform_multi_runtime_phase0.py",
+    "backend/scripts/plugin_platform_multi_runtime_phase1.py",
+    "backend/scripts/build_plugin_platform_phase5_registry.py",
+    "backend/scripts/build_plugin_platform_phase6_registry.py",
+    "backend/scripts/build_plugin_platform_phase7_registry.py",
+    "backend/scripts/build_plugin_platform_phase8_registry.py",
+    "backend/scripts/candlescope_runtime_registry.py",
 )
 # Where a retired file could be launched from: desktop code, build and smoke
 # scripts, npm scripts and CI workflows.
@@ -201,7 +217,7 @@ def test_guard_sees_lazy_imports(tmp_path: Path) -> None:
 
 def test_guard_matches_retired_packages_not_their_namesakes() -> None:
     assert _retired("app.plugin_runtime.errors") == "app.plugin_runtime"
-    assert _retired("app.plugin_runtime_registry_v3.service") is None
+    assert _retired("app.plugin_runtime_extras.service") is None
 
 
 def test_guard_sees_dynamic_imports(tmp_path: Path) -> None:

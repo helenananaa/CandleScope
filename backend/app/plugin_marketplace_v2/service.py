@@ -9,6 +9,7 @@ import hashlib
 import http.client
 import ipaddress
 import os
+import platform
 import re
 import socket
 import ssl
@@ -48,7 +49,6 @@ from app.plugin_lifecycle.store import (
 )
 from app.plugin_security_v2.sandbox import restricted_runtime_profile
 from app.plugin_security_v2.storage import atomic_write_json, security_lock
-from app.plugin_runtime_registry_v3.service import host_platform
 
 from .errors import MarketplaceError
 from .models import (
@@ -635,6 +635,21 @@ class PinnedMarketplaceFetcher:
             connection.close()
 
 
+def _host_platform() -> tuple[str | None, str | None]:
+    """This Host's marketplace target, or None where it has none."""
+
+    operating_system = {"Windows": "windows", "Linux": "linux", "Darwin": "macos"}.get(
+        platform.system()
+    )
+    architecture = {
+        "amd64": "x86_64",
+        "x86_64": "x86_64",
+        "aarch64": "arm64",
+        "arm64": "arm64",
+    }.get(platform.machine().casefold())
+    return operating_system, architecture
+
+
 class PluginMarketplaceService:
     """Own signed metadata and updates without owning grants or activation policy."""
 
@@ -647,7 +662,6 @@ class PluginMarketplaceService:
         roots: tuple[MarketplaceRoot, ...] = (),
         enabled: bool = False,
         fetcher: MarketplaceFetcher | None = None,
-        managed_runtime_registry: Any | None = None,
         operating_system: str | None = None,
         architecture: str | None = None,
         rollout_stage: str | None = None,
@@ -664,8 +678,7 @@ class PluginMarketplaceService:
         self.roots = {item.marketplace_id: item for item in roots}
         self.enabled = enabled
         self.fetcher = fetcher or PinnedMarketplaceFetcher()
-        self.managed_runtime_registry = managed_runtime_registry
-        detected_os, detected_arch = host_platform()
+        detected_os, detected_arch = _host_platform()
         self.operating_system = operating_system or detected_os
         self.architecture = architecture or detected_arch
         self._now = now_provider or (lambda: datetime.now(UTC))
@@ -1306,15 +1319,17 @@ class PluginMarketplaceService:
         bundle: VerifiedPlatformBundle,
         release: ReleaseRecord,
         artifact: Any,
-    ) -> dict[str, Any]:
+    ) -> None:
+        """A v2 predecessor's runtime bindings are the ones its release signed.
+
+        The predecessor is only listed again after a rollback and never runs, so
+        neither a managed runtime nor a sandbox for it has to exist here.
+        """
+
         if not isinstance(release, MultiRuntimeReleaseRecord) or not isinstance(
             artifact, SignedArtifactRecord
         ):
-            return {
-                "runtimeKinds": ["python-module"],
-                "runtimeRegistry": [],
-                "sandboxAvailable": self.operating_system == "windows",
-            }
+            return
         self._assert_minimum_host(release)
         if bundle.manifest.permissions.to_wire() != release.permissions:
             raise MarketplaceError(
@@ -1332,11 +1347,8 @@ class PluginMarketplaceService:
                 "signed runtime bindings do not cover every manifest entrypoint",
             )
         contents = {item.path: item for item in bundle.envelope.contents}
-        registry_evidence: list[dict[str, Any]] = []
-        sandbox_available = True
         for entrypoint_id in sorted(declared):
-            entrypoint = declared[entrypoint_id]
-            runtime = entrypoint.runtime
+            runtime = declared[entrypoint_id].runtime
             binding = bindings[entrypoint_id]
             expected_path = (
                 bundle.wheels[0].path
@@ -1356,53 +1368,6 @@ class PluginMarketplaceService:
                     "signed runtime binding does not match the immutable bundle manifest",
                     details={"entrypointId": entrypoint_id},
                 )
-            profile = restricted_runtime_profile(runtime.kind)
-            sandbox_available = sandbox_available and profile.supported(
-                self.operating_system
-            )
-            if binding.host_runtime is not None:
-                if self.managed_runtime_registry is None or not callable(
-                    getattr(
-                        self.managed_runtime_registry,
-                        "verify_marketplace_binding",
-                        None,
-                    )
-                ):
-                    raise MarketplaceError(
-                        "PLUGIN_MARKETPLACE_RUNTIME_REGISTRY_UNAVAILABLE",
-                        "signed Marketplace runtime requires the managed Runtime Registry",
-                    )
-                runtime_kind = {
-                    "java-jar": "java",
-                    "node-module": "node",
-                    "wasm-component": "wasm",
-                }[binding.runtime_kind]
-                evidence = binding.host_runtime
-                try:
-                    registry_evidence.append(
-                        self.managed_runtime_registry.verify_marketplace_binding(
-                            registry_id=evidence.registry_id,
-                            registry_revision=evidence.registry_revision,
-                            registry_sha256=evidence.registry_sha256,
-                            runtime_id=binding.runtime_id,
-                            runtime_kind=runtime_kind,
-                            runtime_artifact_sha256=(evidence.runtime_artifact_sha256),
-                            license_expression=evidence.license_expression,
-                            operating_system=self.operating_system,
-                            architecture=self.architecture,
-                        )
-                    )
-                except MarketplaceError:
-                    raise
-                except Exception as exc:
-                    raise MarketplaceError(
-                        "PLUGIN_MARKETPLACE_RUNTIME_BINDING_INVALID",
-                        "signed Marketplace runtime evidence does not match the active Registry chain",
-                        details={
-                            "entrypointId": entrypoint_id,
-                            "errorType": type(exc).__name__,
-                        },
-                    ) from exc
         expected_license_inventory = canonical_sha256(
             {
                 "plugin": release.license_expression,
@@ -1421,29 +1386,16 @@ class PluginMarketplaceService:
                 "PLUGIN_MARKETPLACE_LICENSE_INVENTORY_MISMATCH",
                 "signed Marketplace license inventory does not cover plugin, dependencies, and runtimes",
             )
-        if not sandbox_available:
-            raise MarketplaceError(
-                "PLUGIN_MARKETPLACE_SANDBOX_UNAVAILABLE",
-                "Marketplace release has no supported Host sandbox for this runtime target",
-                details={
-                    "os": self.operating_system,
-                    "runtimeKinds": list(artifact.runtime_kinds),
-                },
-            )
-        return {
-            "runtimeKinds": list(artifact.runtime_kinds),
-            "runtimeRegistry": registry_evidence,
-            "sandboxAvailable": sandbox_available,
-        }
 
     def _assert_bundle_release(
         self,
         bundle: VerifiedPlatformBundle,
         release: ReleaseRecord,
         publisher: PublisherRecord,
-        artifact: Any | None = None,
-    ) -> dict[str, Any]:
-        artifact = artifact or next(
+    ) -> None:
+        """A v2 predecessor is the artifact its signed release names."""
+
+        artifact = next(
             (item for item in release.artifacts if item.sha256 == bundle.sha256),
             None,
         )
@@ -1490,7 +1442,7 @@ class PluginMarketplaceService:
                 details=mismatches,
             )
         PluginMarketplaceService._assert_sbom_release(bundle, release)
-        return self._assert_multi_runtime_release(bundle, release, artifact)
+        self._assert_multi_runtime_release(bundle, release, artifact)
 
     @staticmethod
     def _license_expression(value: Any, label: str) -> str:

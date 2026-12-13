@@ -11,10 +11,8 @@ from candlescope_plugin_sdk.platform_v2 import canonical_dumps, canonical_sha256
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from app.plugin_installer_v2.bundle import (
-    VerifiedPlatformBundle,
-    build_platform_bundle,
-)
+from app.plugin_installer_v2.bundle import VerifiedPlatformBundle
+from tests.v2_bundle_builder import build_platform_bundle
 from app.plugin_marketplace_v2 import (
     MarketplaceRoot,
     encode_base64url,
