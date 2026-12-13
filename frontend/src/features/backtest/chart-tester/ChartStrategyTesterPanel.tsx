@@ -63,7 +63,7 @@ import type {
   ChartStrategyTesterState,
   ChartStrategyTesterStatus,
 } from "./chartStrategyTesterState.js";
-import type { ChartStrategyResultBundle } from "./chartStrategyResultCache.js";
+import { resultMatchesChart, type ChartStrategyResultBundle } from "./chartStrategyResultCache.js";
 import type { ChartStrategyAutoRunPauseReason } from "./chartStrategyAutoRunCoordinator.js";
 import {
   ChartStrategyResultContextBar,
@@ -192,11 +192,21 @@ function autoRunPauseKey(reason: ChartStrategyAutoRunPauseReason) {
     case "NEEDS_DATA_CONFIRMATION": return "chartTester.autoRun.pause.data" as const;
     case "UNSUPPORTED_CONTEXT": return "chartTester.autoRun.pause.unsupported" as const;
     case "BACKEND_BUSY": return "chartTester.autoRun.pause.busy" as const;
+    case "PYTHON_CONFIRMATION": return "backtest.trusted" as const;
     case "DRAFT_UNAVAILABLE": return "chartTester.autoRun.pause.draft" as const;
   }
 }
 
+export interface ChartStrategyEditorInput {
+  cellScope: string;
+  draftId: string;
+  language: StrategyDraftRecord["language"];
+  source: string;
+  pythonTrustedConfirmed: boolean;
+}
+
 export interface ChartStrategyTesterPanelProps {
+  onEditorInput?(input: ChartStrategyEditorInput | null): void;
   signalChart?: import("../../../shared/strategyRunSettings.js").ChartSignalDefinition | undefined;
   cellScope: string;
   session: ChartSession;
@@ -275,6 +285,8 @@ export default function ChartStrategyTesterPanel(props: ChartStrategyTesterPanel
   ] }));
   useLocale();
   const onOverlayRunChange = props.onOverlayRunChange;
+  const openingPython = useRef<symbol | null>(null);
+  useLayoutEffect(() => () => { openingPython.current = null; }, [props.cellScope, props.attachment, mode]);
   const [nativeOverlayRun, setNativeOverlayRun] = useState<StrategyOverlayRun | null>(null);
   const handleNativeRunChange = useCallback((run: Parameters<typeof overlayRunForNative>[0]) => {
     setNativeOverlayRun(overlayRunForNative(run));
@@ -332,7 +344,10 @@ export default function ChartStrategyTesterPanel(props: ChartStrategyTesterPanel
         <NativeStrategyPanel key={`${props.session.exchange}:${props.session.marketType}:${props.session.symbol}:${props.session.interval}`} {...props}
           strategyList={strategyList}
           {...(strategyList ? {} : { onSelectPython: () => {
+            const operation = Symbol();
+            openingPython.current = operation;
             void openPythonStrategyDraft(props.draftStore, props.attachment?.strategyDraftId ?? null).then((record) => {
+              if (openingPython.current !== operation) return;
               props.onAttachmentChange(attachmentForDraft(record, props.session));
               switchMode("CANDLESCOPE");
             });
@@ -363,7 +378,7 @@ export function CandleScopeStrategyTesterPanel({
   sourceDiagnostics,
   pendingDataDraftRevision,
   waitingForChartData = false,
-  result = null,
+  result: loadedResult = null,
   resultLoading = false,
   resultError = null,
   comparison = null,
@@ -383,6 +398,7 @@ export function CandleScopeStrategyTesterPanel({
   onStopObserving,
   onResumeObserving,
   onSourceDirty,
+  onEditorInput,
   onClose,
   onOpenAdvanced,
   onOpenBatchStudy,
@@ -392,6 +408,8 @@ export function CandleScopeStrategyTesterPanel({
   followStatus = null,
 }: ChartStrategyTesterPanelProps) {
   const locale = useLocale();
+  // A stale report from another market must not offer location or review actions.
+  const result = loadedResult && resultMatchesChart(loadedResult, session) ? loadedResult : null;
   // ADR-BACKTEST-015 P1c: the shared views show the host run only when the loaded result is this run's,
   // or the FOLLOW run that keeps it current (P4b).
   const sharedResult = CHART_RUN_RESULT_VIEWS_ENABLED
@@ -429,6 +447,13 @@ export function CandleScopeStrategyTesterPanel({
   const [pythonApproval, setPythonApproval] = useState<string | null>(null);
   const approvalKey = JSON.stringify([activeDraft?.id, activeDraft?.language, source]);
   const pythonTrustedConfirmed = pythonApproval === approvalKey;
+  const editorId = activeDraft?.id;
+  const editorLanguage = activeDraft?.language;
+  useLayoutEffect(() => {
+    if (!editorId || !editorLanguage || !onEditorInput) return;
+    onEditorInput({ cellScope, draftId: editorId, language: editorLanguage, source, pythonTrustedConfirmed });
+    return () => onEditorInput(null);
+  }, [cellScope, editorId, editorLanguage, onEditorInput, pythonTrustedConfirmed, source]);
   const [cursor, setCursor] = useState<StrategyDraftCursor | null>(null);
   const [saveState, setSaveState] = useState<StrategyDraftAutoSaveState>("IDLE");
   const [issues, setIssues] = useState<ChartStrategyDraftIssue[]>([]);
@@ -560,13 +585,17 @@ export function CandleScopeStrategyTesterPanel({
     }, () => undefined);
   };
 
+  const creating = useRef<string | null>(null);
   const createDraft = useCallback(async (
     displayName: string,
     sourceText: string,
     shouldFocus: boolean,
     language: StrategyDraftRecord["language"] = "python",
   ) => {
+    const context = attachmentContext.current;
     const id = createChartStrategyDraftId();
+    creating.current = id;
+    const ownsAttachment = () => context && attachmentContext.current === context && creating.current === id;
     try {
       const record = await draftStore.save({
         id,
@@ -575,8 +604,9 @@ export function CandleScopeStrategyTesterPanel({
         source: sourceText,
         cursor: { line: 1, column: 1 },
       });
-      attachRecord(record, shouldFocus);
+      if (ownsAttachment()) attachRecord(record, shouldFocus);
     } catch {
+      if (!ownsAttachment()) return;
       const failed = draftStore.snapshot(id);
       if (failed.record) {
         failedCreation.current = failed.record;
@@ -732,6 +762,7 @@ export function CandleScopeStrategyTesterPanel({
   const showEditor = activeTab === "script" && activeDraft !== null;
   const runBusy = ["RESOLVING", "QUEUED", "RUNNING"].includes(runState.status);
   const pendingDataMatchesSource = runState.status === "NEEDS_DATA"
+    && (activeDraft?.language !== "python" || pythonTrustedConfirmed)
     && pendingDataDraftRevision === strategyDraftContentRevision(source);
   useControlCommands(() => ({ id: `host-chart-strategy:${cellScope}`, title: "Chart host strategy draft and run", context: () => ({ session, attachment, draftId: activeDraft?.id, source, runState, active }),
     snapshot: () => ({ session, attachment, draftId: activeDraft?.id, source, saveState, issues, runState, resolution, activeTab, height, focusMode, active, pendingDataMatchesSource, waitingForChartData, recentDrafts: recentDrafts.map((item) => ({ id: item.id, displayName: item.displayName, language: item.language })), retiredDrafts }), commands: [

@@ -9,12 +9,13 @@ import type { ChartStrategyTesterPanelProps } from "../chart-tester/ChartStrateg
 import type { ChartContextResolution } from "../backtestApi.js";
 import { t } from "../../../i18n/index.js";
 import { useLocale } from "../../../i18n/useLocale.js";
-import { FOLLOW_OF_HEADER, loadShownNativeRun, nativeApi, nativeExportUrl, nativeTerminal, nativeTimeframe, type NativeCapabilities, type NativeRun } from "./nativeBacktestApi.js";
+import { followBindings, nativeChartFollow } from "./nativeChartFollow.js";
+import { loadShownNativeRun, nativeApi, nativeExportUrl, nativeTerminal, nativeTimeframe, type NativeCapabilities, type NativeRun } from "./nativeBacktestApi.js";
 import { NativeStrategyReport } from "./NativeStrategyReport.js";
 import { useStrategyDataManager } from "../../market-data/useStrategyDataManager.js";
 import { CHART_STRATEGY_FOLLOW_ENABLED } from "../chart-tester/chartStrategyTesterFeature.js";
 import {
-  fixedIntervalMs, followInputKey, latestClosedBarOpenMs, ScriptFollowController, type FollowRange, type ScriptFollowBase,
+  fixedIntervalMs, latestClosedBarOpenMs, ScriptFollowController, type FollowRange, type ScriptFollowBase,
 } from "../follow/scriptFollow.js";
 import { chartFollowStatusLabel, chartFollowStatusTone, type ChartFollowStatus } from "../chart-tester/chartStrategyFollowStatus.js";
 import type { StrategyDataManager } from "../../market-data/manager/strategyDataManager.js";
@@ -264,12 +265,14 @@ function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" 
   const { onInstanceBusy } = props;
   const instanceId = props.instance.id;
   useEffect(() => { onInstanceBusy(`${instanceId}:${mode}`, busy); return () => onInstanceBusy(`${instanceId}:${mode}`, false); }, [busy, onInstanceBusy, instanceId, mode]);
-  const receiveRun = useCallback((value: NativeRun) => {
+  const bindingsKey = `follow:${runContext}`;
+  const followSession = CHART_STRATEGY_FOLLOW_ENABLED && props.docked && !props.dataset ? props.session : null;
+  const receiveRun = useCallback((value: NativeRun, restoredFollow = false) => {
     const item = instanceRef.current;
-    if (item.runs[runContext] !== value.run_id || !item.runHistory?.[runContext]?.includes(value.run_id)) patchInstance.current(item.id, recordStrategyRun(item, runContext, value.run_id));
+    if (!restoredFollow && (item.runs[runContext] !== value.run_id || !item.runHistory?.[runContext]?.includes(value.run_id))) patchInstance.current(item.id, recordStrategyRun(item, runContext, value.run_id));
     setRun(value); setBusy(!nativeTerminal(value.state));
     if (nativeTerminal(value.state)) {
-      setHistory((items) => [value, ...items.filter((item) => item.run_id !== value.run_id)]);
+      if (!restoredFollow) setHistory((items) => [value, ...items.filter((item) => item.run_id !== value.run_id)]);
       if (value.state === "COMPLETED" && pendingOverview.current === navigationRevision.current) selectTab("overview");
       pendingOverview.current = null;
     }
@@ -281,12 +284,22 @@ function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" 
     const abort = new AbortController();
     if (!strategyManager) { setError(t("chartTester.error.backend")); setBusy(false); return; }
     // The newest of the user's own runs here, in case the shown FOLLOW result is no longer kept.
-    const own = instanceRef.current.runHistory?.[runContext]?.find((runId) => runId !== saved);
+    const historyIds = instanceRef.current.runHistory?.[runContext];
+    const own = historyIds?.[0] ?? saved;
     void loadShownNativeRun((runId) => strategyManager.loadNativeRun(mode, runId, abort.signal), saved, own)
-      .then((value) => { if (!abort.signal.aborted) receiveRun(value); })
+      .then((value) => {
+        if (abort.signal.aborted) return;
+        // Older builds sometimes put a previously restored rebuild in history.
+        const baseId = value.follow && value.run_id === own ? historyIds?.[1] : own;
+        if (baseId && followSession) {
+          const base = nativeChartFollow(value, baseId, followSession, mode, strategyManager, instanceRef.current.drafts[bindingsKey]);
+          if (base) pendingFollow.current = { runId: value.run_id, base };
+        }
+        receiveRun(value, value.run_id !== baseId);
+      })
       .catch((reason) => { if (!abort.signal.aborted) { setError(String(reason)); setBusy(false); } });
     return () => abort.abort();
-  }, [runContext, mode, receiveRun, strategyManager]);
+  }, [runContext, mode, receiveRun, strategyManager, followSession, bindingsKey]);
   useEffect(() => {
     alive.current = true;
     void nativeApi<NativeCapabilities>("/native/capabilities").then(setCapabilities).catch((reason) => setError(String(reason)));
@@ -443,22 +456,14 @@ function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" 
         };
         const range = { start_time_ms: startTime, end_time_ms: endTime - 1 };
         const prepared = await prepareRun("/native-strategy", await submissionFor(range));
-        const intervalMs = fixedIntervalMs(context.interval);
-        if (CHART_STRATEGY_FOLLOW_ENABLED && props.docked && intervalMs !== null) {
-          const manager = requireStrategyManager();
-          pendingFollow.current = { runId: prepared.run_id, base: { startMs: range.start_time_ms, coveredEndMs: range.end_time_ms, intervalMs,
-            async rebuild(next, signal) {
-              const submission = await submissionFor(next);
-              const job = await preparationRequest<PreparationJob>("/native-strategy", {
-                method: "POST", headers: { "Content-Type": "application/json", [FOLLOW_OF_HEADER]: prepared.run_id }, signal,
-                body: JSON.stringify({ ...submission, idempotency_key: await followInputKey({ route: "/native-strategy", ...submission }) }),
-              });
-              if (["FAILED", "BLOCKED_STORAGE", "CANCELLED"].includes(job.state)) return null;
-              const created = (await waitForPreparation(job, () => undefined, signal)).result?.native_run;
-              if (!created) return null;
-              return nativeTerminal(created.state) ? created : manager.followNativeRun(created, () => undefined, signal);
-            },
-            extendable: (run) => run.follow?.extendable === true } };
+        if (alive.current && CHART_STRATEGY_FOLLOW_ENABLED && props.docked) {
+          const bindings = followBindings(context, prepared.run_id, { route: "prepare", contexts: automaticContexts,
+            executionKeys: Object.keys(automaticExecution ?? {}) });
+          const base = nativeChartFollow(prepared, prepared.run_id, context, mode, requireStrategyManager(), bindings);
+          if (base) {
+            pendingFollow.current = { runId: prepared.run_id, base };
+            patchInstance.current(instanceId, { drafts: { [bindingsKey]: bindings } });
+          }
         }
         if (alive.current) receiveRun(prepared);
         return;
@@ -508,23 +513,14 @@ function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" 
         end_time_ms: frozen.coverage.requested_end_ms ?? frozen.coverage.available_end_ms! };
       const manager = requireStrategyManager();
       const result = await manager.createNativeRun(mode, await chartRunPayload(frozen, range), crypto.randomUUID());
-      const intervalMs = fixedIntervalMs(context.interval);
-      if (CHART_STRATEGY_FOLLOW_ENABLED && props.docked && intervalMs !== null) {
-        // Follow live bars once this run completes: each newer closed bar rebuilds the prefix as a FIXED run.
-        pendingFollow.current = { runId: result.run_id, base: { startMs: range.start_time_ms, coveredEndMs: range.end_time_ms, intervalMs,
-          async rebuild(next, signal) {
-            const resolved = await nativeApi<ChartContextResolution>("/chart-context/resolve", {
-              exchange: context.exchange, market_type: context.marketType, symbol: context.symbol, interval: context.interval,
-              range_mode: "CUSTOM", ...next, fidelity_preference: "FAST",
-              ...klineSeriesIdentityField(context.exchange, context),
-            }, undefined, signal);
-            if (resolved.status !== "READY") return null;
-            const payload = await chartRunPayload(resolved, next);
-            const created = await manager.createNativeRun(mode, payload, await followInputKey({ mode, ...payload }), signal,
-              { followOf: result.run_id });
-            return nativeTerminal(created.state) ? created : manager.followNativeRun(created, () => undefined, signal);
-          },
-          extendable: (run) => run.follow?.extendable === true } };
+      if (alive.current && CHART_STRATEGY_FOLLOW_ENABLED && props.docked) {
+        const bindings = followBindings(context, result.run_id, { route: "chart",
+          advanced: { contexts: advanced.contexts, magnifier: advanced.magnifier } });
+        const base = nativeChartFollow(result, result.run_id, context, mode, manager, bindings);
+        if (base) {
+          pendingFollow.current = { runId: result.run_id, base };
+          patchInstance.current(instanceId, { drafts: { [bindingsKey]: bindings } });
+        }
       }
       if (alive.current) receiveRun(result);
     } catch (reason) { if (alive.current) { setError(reason instanceof PreparationApiError ? `${reason.code}: ${reason.message}` : String(reason)); setBusy(false); } }

@@ -1,3 +1,4 @@
+import type { ChartSession } from "../../chart-session/chartSessionTypes.js";
 import type { BacktestApiClient } from "../backtestApi.js";
 import type {
   BacktestChartData,
@@ -29,6 +30,13 @@ export interface ChartStrategyResultBundle {
   config: ChartStrategyCompletedRunConfig;
   reportHash: string;
   chartHash: string;
+}
+
+export function resultMatchesChart(result: ChartStrategyResultBundle, session: ChartSession): boolean {
+  const { config, chart } = result;
+  return chart.symbol === session.symbol && chart.interval === session.interval
+    && config.exchange === session.exchange && config.market_type === session.marketType
+    && config.symbol === session.symbol && config.interval === session.interval;
 }
 
 export class ChartStrategyResultError extends Error {

@@ -26,6 +26,7 @@ export function NativeReplayControls({ runId, replay, onChange, hostAccount = fa
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [pollError, setPollError] = useState("");
   const [target, setTarget] = useState("0");
   const [history, setHistory] = useState<NativeReplayRecord[]>([]);
   useEffect(() => {
@@ -38,10 +39,21 @@ export function NativeReplayControls({ runId, replay, onChange, hostAccount = fa
   useEffect(() => {
     if (!replay || replay.state !== "RUNNING") return;
     const abort = new AbortController();
-    const timer = window.setTimeout(() => {
-      void pollNativeReplay(replay, abort.signal)
-        .then(onChange).catch((reason) => { if (!abort.signal.aborted) setError(String(reason)); });
-    }, 500);
+    let retryMs = 1000;
+    const poll = async () => {
+      try {
+        const value = await pollNativeReplay(replay, abort.signal);
+        if (abort.signal.aborted) return;
+        setPollError("");
+        onChange(value);
+      } catch (reason) {
+        if (abort.signal.aborted) return;
+        setPollError(String(reason));
+        timer = window.setTimeout(poll, retryMs);
+        retryMs = Math.min(10_000, retryMs * 2);
+      }
+    };
+    let timer = window.setTimeout(poll, 500);
     return () => { window.clearTimeout(timer); abort.abort(); };
   }, [replay, onChange]);
   const command = async (action: string, extra: Record<string, unknown> = {}) => {
@@ -90,6 +102,7 @@ export function NativeReplayControls({ runId, replay, onChange, hostAccount = fa
     {!replay && history.length > 0 && <div className="native-toolbar">{history.map((item) => <Button size="sm" variant="ghost" key={item.replay_id} disabled={busy} onClick={() => {
       void nativeApi<NativeReplayRecord>(`/native/replays/${item.replay_id}`).then(onChange).catch((reason) => setError(String(reason)));
     }}>{t("native.replay.resume")} · {item.cursor} / {item.total}</Button>)}</div>}
+    {running && pollError && <InlineAlert tone="warning">{pollError}</InlineAlert>}
     {error && <InlineAlert tone="danger">{error}</InlineAlert>}
   </section>;
 }

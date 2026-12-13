@@ -6,6 +6,7 @@ import type { SeriesWindowView } from "../../market-data/window/seriesWindowView
 import type { StrategyDataManager } from "../../market-data/manager/strategyDataManager.js";
 import type { RunResult, RunResultFamily } from "./runResult.js";
 import type { StrategyRunProgress, StrategyRunStatus } from "./strategyRun.js";
+import { waitForBacktestPoll } from "../backtestRunClient.js";
 import { StrategyRunStreamError } from "../backtestRunStream.js";
 import {
   buildStrategyOverlay, StrategyOverlaySource, type StrategyMarkerEvidence, type StrategyOverlayLabels,
@@ -79,19 +80,32 @@ export async function followLiveRun(manager: Pick<StrategyDataManager, "loadRunR
     })().finally(() => { loading = null; });
     return loading;
   };
+  let delay = 500;
   const onFrame = (status: StrategyRunStatus, progress: StrategyRunProgress | null) => {
-    if (!signal.aborted) onStatus?.(status, progress);
+    if (signal.aborted) return;
+    onStatus?.(status, progress);
     if (status.result_available && !status.terminal) refresh().catch(onError);
   };
   for (;;) {
+    let stopped: StrategyRunStatus;
     try {
-      const stopped = await manager.watchRun(runId, onFrame, signal);
-      if (stopped.result_available) await refresh();
-      return;
+      stopped = await manager.watchRun(runId, onFrame, signal);
     } catch (failure) {
-      if (!signal.aborted && failure instanceof StrategyRunStreamError && failure.code === "RUN_IDENTITY_CHANGED") continue;
-      throw failure;
+      if (signal.aborted) throw failure;
+      if (failure instanceof StrategyRunStreamError && failure.code === "RUN_IDENTITY_CHANGED") continue;
+      // An interrupted HTTP body can end cleanly before the terminal frame
+      // or reject the read. Never retry a malformed frame or a refused run.
+      const interrupted = failure instanceof StrategyRunStreamError && failure.code === "STRATEGY_STREAM_INCOMPLETE";
+      const status = failure instanceof Error && "status" in failure ? failure.status : null;
+      if (!interrupted && !(failure instanceof TypeError)
+        && !(typeof status === "number" && (status === 429 || status >= 500))) throw failure;
+      onError(failure);
+      await waitForBacktestPoll(delay, signal);
+      delay = Math.min(15_000, delay * 2);
+      continue;
     }
+    if (!signal.aborted && stopped.result_available) await refresh();
+    return;
   }
 }
 
@@ -149,6 +163,7 @@ export function useStrategyRunOverlay({ run, interval, series, onActivate, manag
     const draw = (result: RunResult) => {
       if (controller.signal.aborted) return;
       if (result.interval !== interval) return;  // a run for another interval never draws on this chart
+      setError(null);
       void locale;
       const labels = strategyOverlayLabels();
       source.setOverlay((pricePrecision) => buildStrategyOverlay(result, { labels, idPrefix: owner, pricePrecision }), result.interval, owner);

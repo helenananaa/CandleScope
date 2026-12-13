@@ -36,9 +36,9 @@ import {
 } from "./chartStrategyTesterState.js";
 import { loadChartStrategyPanelPreferences, resolveChartStrategyRunMode } from "./chartStrategyPanelPreferences.js";
 import type { ContinuousMode } from "../continuous/continuousTypes.js";
-import ChartStrategyTesterPanel from "./ChartStrategyTesterPanel.js";
+import ChartStrategyTesterPanel, { type ChartStrategyEditorInput } from "./ChartStrategyTesterPanel.js";
 import type { RetiredStrategyRecord } from "./retiredPyneStrategy.js";
-import type { ChartStrategyResultBundle } from "./chartStrategyResultCache.js";
+import { resultMatchesChart, type ChartStrategyResultBundle } from "./chartStrategyResultCache.js";
 import { t } from "../../../i18n/index.js";
 import { useLocale } from "../../../i18n/useLocale.js";
 import type { RecentRunCompareV1, TradeExplanationV1 } from "../backtestTypes.js";
@@ -178,9 +178,18 @@ export default function ChartStrategyTesterCellBridge({
     && loadedDraftSnapshot?.draftId === activeDraftId
     ? loadedDraftSnapshot.record
     : null;
-  const draftContentRevision = loadedDraft
-    ? strategyDraftContentRevision(loadedDraft.source)
-    : null;
+  // Manual Run submits the editor buffer immediately. Its matching autosave
+  // must not change the generation, even if the store still has the old text.
+  const [editorInput, setEditorInput] = useState<ChartStrategyEditorInput | null>(null);
+  const editor = editorInput?.cellScope === cellScope && editorInput.draftId === activeDraftId ? editorInput : null;
+  const currentSource = editor?.source ?? loadedDraft?.source;
+  const draftContentRevision = currentSource === undefined ? null : strategyDraftContentRevision(currentSource);
+  const approved = editor?.language === "python" && editor.pythonTrustedConfirmed ? editor : null;
+  const approvalRef = useRef<ChartStrategyEditorInput | null>(null);
+  useLayoutEffect(() => {
+    approvalRef.current = approved;
+    return () => { approvalRef.current = null; };
+  }, [approved]);
   const [autoRunPauseReason, setAutoRunPauseReason] = useState<ChartStrategyAutoRunPauseReason | null>(() => (
     !CHART_STRATEGY_AUTO_RUN_ENABLED
       ? "FLAG_DISABLED"
@@ -346,24 +355,13 @@ export default function ChartStrategyTesterCellBridge({
   // ADR-BACKTEST-015 P4b: a shown Python run keeps up with live bars. The backend continues the
   // fixed run (same revision, configuration and start) over each newly closed bar; this cell holds
   // that FOLLOW run while it shows the result and lets it go when the result is replaced or hidden.
-  const shownFixedRunId = result && runtimeState.projectionVisible && runtimeState.resultIdentity?.runId === result.run.run_id
+  const shownFixedRunId = result && resultMatchesChart(result, session) && runtimeState.projectionVisible && runtimeState.resultIdentity?.runId === result.run.run_id
     ? result.run.run_id : null;
-  // Only a run of this chart's market and interval is followed: a session switch shows the old result for a moment.
-  const shownRunConfig = result?.run.config_json;
-  const shownRunOnChart = useMemo(() => {
-    try {
-      const config = JSON.parse(shownRunConfig ?? "null") as Record<string, unknown> | null;
-      return config !== null && config.exchange === session.exchange && config.market_type === session.marketType
-        && config.symbol === session.symbol && config.interval === session.interval;
-    } catch {
-      return false;
-    }
-  }, [session.exchange, session.interval, session.marketType, session.symbol, shownRunConfig]);
   // Only while the chart shows this result: a cell showing one of its Pine strategies lets the Python run go.
   const shownOverlay = overlayRun?.sessionKey === overlaySessionKey ? overlayRun.run : null;
   const chartShowsHostResult = shownOverlay?.family === "host" || shownOverlay?.family === "follow";
   const followableRunId = CHART_STRATEGY_FOLLOW_ENABLED && runMode === "HISTORY" && attachment?.language === "python"
-    && shownRunOnChart && chartShowsHostResult && fixedIntervalMs(session.interval) !== null ? shownFixedRunId : null;
+    && chartShowsHostResult && fixedIntervalMs(session.interval) !== null ? shownFixedRunId : null;
   const followHolder = useMemo(() => `chart-cell:${crypto.randomUUID()}`, []);
   const [followed, setFollowed] = useState<{ fixedRunId: string; followId: string } | null>(null);
   // The fixed run whose hold the backend refused: its result stays fixed, and the panel says so.
@@ -443,6 +441,13 @@ export default function ChartStrategyTesterCellBridge({
     origin: "MANUAL" | "AUTO" = "MANUAL",
   ): Promise<void> | null => {
     if (inFlightRef.current) return null;
+    // Recheck after queue waits and data preparation. The revision hash is
+    // only for change detection, never for granting permission to run code.
+    if (request.language === "python") {
+      const approval = approvalRef.current;
+      if (!approval || !request.pythonTrustedConfirmed || approval.cellScope !== request.cellScope
+        || approval.draftId !== request.draftId || approval.source !== request.source) return null;
+    }
     const runtime = runtimeFactory.get(workspaceId, cellId);
     if (!runtime) return null;
     const token = runtime.beginRequest("RESOLVING");
@@ -471,6 +476,7 @@ export default function ChartStrategyTesterCellBridge({
         runtime.dispatch({ type: "REQUEST_STATUS", token, status });
       },
       onRevision(revision) {
+        if (controller.signal.aborted) return;
         runtime.dispatch({
           type: "BIND_STRATEGY_REVISION",
           token,
@@ -645,6 +651,11 @@ export default function ChartStrategyTesterCellBridge({
       queueMicrotask(() => setAutoRunPauseReason("DRAFT_UNAVAILABLE"));
       return undefined;
     }
+    if (loadedDraft.source !== currentSource) return undefined;
+    if (loadedDraft.language === "python" && (!approved || approved.source !== loadedDraft.source)) {
+      queueMicrotask(() => setAutoRunPauseReason("PYTHON_CONFIRMATION"));
+      return undefined;
+    }
     cancelAutoDebounceRef.current?.();
     pending.generation = runtime.snapshot().generation;
     const request: ChartStrategyRunRequest = {
@@ -654,6 +665,7 @@ export default function ChartStrategyTesterCellBridge({
       draftContentRevision: strategyDraftContentRevision(loadedDraft.source),
       displayName: loadedDraft.displayName,
       language: loadedDraft.language,
+      pythonTrustedConfirmed: loadedDraft.language === "python" && !!approved,
       source: loadedDraft.source,
       attachment: {
         ...attachment,
@@ -707,7 +719,7 @@ export default function ChartStrategyTesterCellBridge({
       cancelAutoDebounceRef.current = null;
     };
   }, [attachment, autoRunContext, autoRunContextKey, cancelPendingAutoRun, cellId, cellScope,
-    loadedDraft, loadedDraftSnapshot?.draftId, session, startRun, workspaceId]);
+    approved, currentSource, loadedDraft, loadedDraftSnapshot?.draftId, session, startRun, workspaceId]);
 
   const handleStopObserving = useCallback(() => {
     cancelPendingAutoRun();
@@ -806,6 +818,7 @@ export default function ChartStrategyTesterCellBridge({
       draftStore={draftStore}
       onAttachmentChange={onAttachmentChange}
       onEntryStateChange={onEntryStateChange}
+      onEditorInput={setEditorInput}
       onRunRequest={handleRunRequest}
       runState={runtimeState}
       resolution={resolution}
@@ -844,7 +857,7 @@ export default function ChartStrategyTesterCellBridge({
         try {
           const href = await saveResearchHandoff({ session, workspaceId, cellId,
             attachment: settings ? { ...attachment, ...settings } : attachment,
-            draft, runId: settings ? null : result?.run.run_id ?? null }, strategyManager);
+            draft, runId: !settings && result && resultMatchesChart(result, session) ? result.run.run_id : null }, strategyManager);
           window.location.assign(mode ? `${href}&mode=${mode}` : href);
         }
         catch (reason) { setResultError(reason instanceof Error ? describeError(reason, reason.message) : String(reason)); throw reason; }
