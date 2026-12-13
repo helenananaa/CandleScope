@@ -14,6 +14,7 @@ from app.data_engine.storage import klines_repo
 
 class _DataManager:
     def __init__(self) -> None:
+        self.storage_gc_binding = object()
         self.memory_gc_calls: list[tuple[str, dict]] = []
 
     def prewarm_targets(self):
@@ -710,6 +711,25 @@ def test_cache_limits_endpoint_can_clear_sqlite_budget() -> None:
             "storage_row_limits_enabled": False,
         },
     )]
+
+
+def test_storage_gc_rebind_invalidates_preview_even_after_switching_back(monkeypatch):
+    from app.data_engine.data_manager import DataManager
+    from tests.test_storage_retention_gc import _MutableStorage
+
+    monkeypatch.setattr(settings_api, "_storage_file_snapshot", lambda: {})
+    dm = DataManager()
+    first, second = _MutableStorage(), _MutableStorage()
+    dm.set_storage(first)
+    client = _client_with_dm(dm)
+    root = "/api/v1/settings/cache-gc/storage/"
+    policy = {"db_limits": {"minutes": 6}, "storage_row_limits_enabled": True}
+    preview = client.post(root + "dry-run", json=policy).json()
+    body = {**policy, "confirm": True, "plan_id": preview["plan_id"]}
+    dm.set_storage(second)
+    dm.set_storage(first)
+    assert client.post(root + "run", json=body).status_code == 409
+    assert first.batches == second.batches == []
 
 
 def test_storage_gc_execution_cannot_expand_the_preview(monkeypatch):

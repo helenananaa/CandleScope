@@ -1109,7 +1109,7 @@ class StorageGcRequest(StoragePolicyRequest):
 class _StorageGcPreview:
     plan_id: str
     manager: Any
-    storage: Any
+    binding: object
     retention: dict
     policy: dict
     plan: dict
@@ -1278,7 +1278,7 @@ async def storage_gc_dry_run(
     if not callable(plan):
         raise HTTPException(status_code=503, detail="DataManager 不支持 storage GC")
     policy = (body or StorageGcRequest()).model_dump()
-    storage = getattr(getattr(dm, "query_engine", None), "storage", None)
+    binding = dm.storage_gc_binding
     retention = dm.retention_snapshot()
     file_snapshot = await run_storage(_storage_file_snapshot)
     async_plan = getattr(dm, "plan_storage_gc_async", None)
@@ -1290,7 +1290,7 @@ async def storage_gc_dry_run(
     # victims, or replace a confirmed list with the newest eligible series.
     plan_id = secrets.token_urlsafe(24)
     request.app.state.storage_gc_preview = _StorageGcPreview(
-        plan_id, dm, storage, retention, policy, deepcopy(report),
+        plan_id, dm, binding, retention, policy, deepcopy(report),
     )
     return {**report, "plan_id": plan_id}
 
@@ -1315,7 +1315,7 @@ async def storage_gc_run(
         preview is None
         or body.plan_id != preview.plan_id
         or dm is not preview.manager
-        or getattr(getattr(dm, "query_engine", None), "storage", None) is not preview.storage
+        or dm.storage_gc_binding is not preview.binding
         or policy != preview.policy
         or dm.retention_snapshot() != preview.retention
     ):

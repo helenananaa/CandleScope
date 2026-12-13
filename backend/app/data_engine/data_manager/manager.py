@@ -314,6 +314,7 @@ class DataManager(DataManagerCore):
         self._numeric_indicator_service = None
         self._storage_gc_guard = threading.RLock()
         self._storage_gc_protection_epoch = 0
+        self._storage_gc_binding = object()
         self.interval_resolver = IntervalResolver()
 
         # ── Core components ──────────────────────────────────
@@ -552,6 +553,7 @@ class DataManager(DataManagerCore):
             from app.data_engine.storage.klines_repo import KlinesRepoAdapter
             dm.set_storage(KlinesRepoAdapter())
         """
+        self._storage_gc_binding = object()
         self.query_engine.set_storage(storage)
         source_reader = getattr(self.bar_aggregator, 'source_recovery_reader', None)
         if source_reader is not None:
@@ -3072,6 +3074,11 @@ class DataManager(DataManagerCore):
                 "status": "idle",
             },
         }
+
+    @property
+    def storage_gc_binding(self) -> object:
+        """Opaque token invalidating cleanup previews on every storage rebind."""
+        return self._storage_gc_binding
 
     def plan_storage_gc(
         self,
