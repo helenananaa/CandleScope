@@ -120,7 +120,8 @@ def parse_execution_realism(
 
 
 def source_event_trace(event: object, *, source_kind: str) -> dict[str, object]:
-    from app.market_dataset.snapshot import MarketEvent, sha256_hex
+    from app.market_dataset.snapshot import MarketEvent
+    from .result_hashes import financial_hash
 
     if not isinstance(event, MarketEvent):
         raise TypeError("source event must be MarketEvent")
@@ -134,5 +135,5 @@ def source_event_trace(event: object, *, source_kind: str) -> dict[str, object]:
         "source_event_kind": "SCRIPT_BAR_CLOSE" if event.payload.get("execution_phase") == "PINE_BAR_CLOSE" else source_kind,
         "source_sequence": event.sequence,
         "source_event_time_ms": event.event_time_ms,
-        "source_event_hash": "sha256:" + sha256_hex(canonical),
+        "source_event_hash": "sha256:" + financial_hash(canonical),
     }

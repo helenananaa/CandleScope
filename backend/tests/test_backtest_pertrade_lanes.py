@@ -264,6 +264,7 @@ def test_batched_timeout_resumes_to_the_uninterrupted_result(tmp_path, monkeypat
 
 
 def test_colocated_trade_timeout_terminates_worker_and_resumes(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.backtest.spawn_events._LARGE_BATCH", 1)
     lanes(monkeypatch, colocated=True, batch=64)
     bundle = logging_bundle(tmp_path)
     (bundle / "hang-150").touch()
@@ -293,6 +294,7 @@ def test_colocated_trade_timeout_terminates_worker_and_resumes(tmp_path, monkeyp
 
 def test_colocated_trade_cancel_terminates_hung_worker(tmp_path, monkeypatch):
     import threading
+    monkeypatch.setattr("app.backtest.spawn_events._LARGE_BATCH", 1)
 
     lanes(monkeypatch, colocated=True, batch=64)
     bundle = logging_bundle(tmp_path)

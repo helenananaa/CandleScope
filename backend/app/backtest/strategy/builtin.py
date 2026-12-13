@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import ast
-import hashlib
 import json
-from decimal import Decimal, getcontext
+from decimal import ROUND_HALF_EVEN, Decimal, getcontext
 from typing import Any
 
 from app.core.config import getenv
+from .history_hash import HistoryHash
 
 from .protocol import (
     ObservationFrame,
@@ -64,6 +64,19 @@ _EXPRESSION_NODES = (
 )
 
 
+def _bounded_close(value: Decimal) -> bool:
+    return (value.is_finite() and value > 0 and value.adjusted() < 12
+            and value.as_tuple().exponent >= -12)
+
+
+def _exact_window_context() -> bool:
+    # Every sum of up to 5,000 bounded prices or positive price changes
+    # fits 16 integer and 12 fractional digits. Subtract before adding.
+    ctx = getcontext()
+    return (ctx.prec >= 28 and ctx.Emin <= -12 and ctx.Emax >= 15
+            and not ctx.clamp and ctx.rounding == ROUND_HALF_EVEN)
+
+
 class BuiltinSmaCrossProvider:
     """Deterministic BAR-close SMA cross used by the standalone workbench MVP."""
 
@@ -76,10 +89,10 @@ class BuiltinSmaCrossProvider:
             type(self) is BuiltinSmaCrossProvider
             and getenv("BACKTEST_INCREMENTAL_SMA_HASH_ENABLED", "1").strip() == "1"
         )
-        self._hashed_closes = None
-        self._hashed_count = 0
-        self._hash_capitals = None
-        self._history_digest = None
+        self._history = HistoryHash(decimal_strings=True)
+        self._last_close_text = None
+        self._rolling_sums: tuple[Decimal, Decimal] | None = None
+        self._roll_eligible = False
 
     def describe(self) -> ProviderCapabilities:
         return ProviderCapabilities(
@@ -118,21 +131,19 @@ class BuiltinSmaCrossProvider:
         self._fast = fast
         self._slow = slow
         self._closes = []
-        self._hashed_closes = None
+        self._reset_sums()
         self._prepared = True
 
     def warmup(self, frame: ObservationFrame) -> StrategyOutput | None:
         self._append(frame)
+        self._rolling_sums = None
         return None
 
     def step(self, frame: ObservationFrame) -> StrategyOutput | None:
         self._append(frame)
         if len(self._closes) < self._slow + 1:
             return None
-        fast_now = _mean(self._closes[-self._fast :])
-        slow_now = _mean(self._closes[-self._slow :])
-        fast_previous = _mean(self._closes[-self._fast - 1 : -1])
-        slow_previous = _mean(self._closes[-self._slow - 1 : -1])
+        fast_now, slow_now, fast_previous, slow_previous = self._means()
         if fast_previous <= slow_previous and fast_now > slow_now:
             target = "1"
             reason = "sma_cross_up"
@@ -152,25 +163,39 @@ class BuiltinSmaCrossProvider:
             ),
         )
 
+    def _reset_sums(self) -> None:
+        # The cache is derived, never part of a provider snapshot. Subclasses
+        # may mutate their own history and retain the reference calculation.
+        self._history = HistoryHash(decimal_strings=True)
+        self._last_close_text = None
+        self._rolling_sums = None
+        self._roll_eligible = (
+            type(self) is BuiltinSmaCrossProvider
+            and 1 <= self._fast < self._slow <= 5000
+            and all(_bounded_close(v) for v in self._closes[-self._slow:])
+        )
+
+    def _means(self) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+        # Keep divisions in the active context just as the reference does.
+        closes, fast, slow = self._closes, self._fast, self._slow
+        if not self._roll_eligible or not _exact_window_context():
+            self._rolling_sums = None
+            return (_mean(closes[-fast:]), _mean(closes[-slow:]),
+                    _mean(closes[-fast - 1:-1]), _mean(closes[-slow - 1:-1]))
+        if self._rolling_sums is None:
+            old_fast = sum(closes[-fast - 1:-1], Decimal(0))
+            old_slow = sum(closes[-slow - 1:-1], Decimal(0))
+        else:
+            old_fast, old_slow = self._rolling_sums
+        new_fast = old_fast - closes[-fast - 1] + closes[-1]
+        new_slow = old_slow - closes[-slow - 1] + closes[-1]
+        self._rolling_sums = new_fast, new_slow
+        return new_fast / fast, new_slow / slow, old_fast / fast, old_slow / slow
+
     def _state_hash(self) -> str:
         if not self._incremental_hash:
             return canonical_hash([str(value) for value in self._closes])
-        capitals = getcontext().capitals
-        if (self._hashed_closes is not self._closes
-                or len(self._closes) < self._hashed_count
-                or capitals != self._hash_capitals):
-            self._hashed_closes = self._closes
-            self._hashed_count = 0
-            self._hash_capitals = capitals
-            self._history_digest = hashlib.sha256(b"[")
-        for value in self._closes[self._hashed_count:]:
-            if self._hashed_count:
-                self._history_digest.update(b",")
-            self._history_digest.update(json.dumps(str(value), allow_nan=False).encode("utf-8"))
-            self._hashed_count += 1
-        digest = self._history_digest.copy()
-        digest.update(b"]")
-        return "sha256:" + digest.hexdigest()
+        return self._history.digest(self._closes)
 
     def on_execution_report(self, report: dict[str, Any]) -> None:
         if "accepted" not in report:
@@ -190,7 +215,7 @@ class BuiltinSmaCrossProvider:
         self._fast = int(payload["fast"])
         self._slow = int(payload["slow"])
         self._closes = [Decimal(str(value)) for value in payload["closes"]]
-        self._hashed_closes = None
+        self._reset_sums()
         self._prepared = True
 
     def close(self) -> str:
@@ -203,7 +228,11 @@ class BuiltinSmaCrossProvider:
                 "prepared BAR input is required",
             )
         try:
-            close = Decimal(str(frame.bar["close"]))
+            raw = frame.bar["close"]
+            if type(raw) is str and raw == self._last_close_text:
+                self._closes.append(self._closes[-1])
+                return
+            close = Decimal(str(raw))
         except (KeyError, ValueError) as exc:
             raise StrategyProviderError(
                 "PROVIDER_PROTOCOL_VIOLATION",
@@ -214,7 +243,51 @@ class BuiltinSmaCrossProvider:
                 "PROVIDER_PROTOCOL_VIOLATION",
                 "bar close must be finite and positive",
             )
+        if self._roll_eligible and not _bounded_close(close):
+            self._roll_eligible = False
+            self._rolling_sums = None
+        self._last_close_text = raw if type(self) is BuiltinSmaCrossProvider and type(raw) is str else None
         self._closes.append(close)
+
+
+class _RsiWindow:
+    """Exact gain and loss sums, including the original Decimal scale."""
+
+    def __init__(self, length: int):
+        self.length = length
+        self.gains = self.losses = Decimal(0)
+        self.last_gain_scale = self.last_loss_scale = 0
+        self.end = 0
+
+    def totals(self, closes: list[Decimal]) -> tuple[Decimal, Decimal]:
+        end = len(closes) - 1
+        start = end - self.length
+        # A sum normally keeps its finest exponent after subtraction. Rebuild
+        # if the last contribution at that scale just left the window, since
+        # the string spelling of the RSI is part of the strategy output.
+        if (self.end != end - 1 or self.last_gain_scale <= start
+                or self.last_loss_scale <= start):
+            self.gains = self.losses = Decimal(0)
+            first = start + 1
+        else:
+            removed = closes[start] - closes[start - 1]
+            if removed > 0:
+                self.gains -= removed
+            elif removed < 0:
+                self.losses += removed
+            first = end
+        zero = Decimal(0)
+        for i in range(first, end + 1):
+            change = closes[i] - closes[i - 1]
+            gain, loss = max(change, zero), max(-change, zero)
+            if min(0, gain.as_tuple().exponent) <= self.gains.as_tuple().exponent:
+                self.last_gain_scale = i
+            if min(0, loss.as_tuple().exponent) <= self.losses.as_tuple().exponent:
+                self.last_loss_scale = i
+            self.gains += gain
+            self.losses += loss
+        self.end = end
+        return self.gains, self.losses
 
 
 class BuiltinRsiReversionProvider:
@@ -225,6 +298,8 @@ class BuiltinRsiReversionProvider:
         self._oversold = Decimal("30")
         self._overbought = Decimal("70")
         self._closes: list[Decimal] = []
+        self._history = HistoryHash(decimal_strings=True)
+        self._window: _RsiWindow | None = None
 
     def describe(self) -> ProviderCapabilities:
         return ProviderCapabilities(
@@ -260,6 +335,8 @@ class BuiltinRsiReversionProvider:
         self._oversold = oversold
         self._overbought = overbought
         self._closes = []
+        self._history = HistoryHash(decimal_strings=True)
+        self._window = _RsiWindow(length) if type(self) is BuiltinRsiReversionProvider else None
 
     def warmup(self, frame: ObservationFrame) -> StrategyOutput | None:
         self._append(frame)
@@ -269,16 +346,19 @@ class BuiltinRsiReversionProvider:
         self._append(frame)
         if len(self._closes) < self._length + 1:
             return None
-        changes = [
-            right - left
-            for left, right in zip(
-                self._closes[-self._length - 1 : -1],
-                self._closes[-self._length :],
-                strict=True,
-            )
-        ]
-        gains = sum((max(change, Decimal("0")) for change in changes), Decimal("0"))
-        losses = sum((max(-change, Decimal("0")) for change in changes), Decimal("0"))
+        if self._window is not None and _exact_window_context():
+            gains, losses = self._window.totals(self._closes)
+        else:
+            changes = [
+                right - left
+                for left, right in zip(
+                    self._closes[-self._length - 1 : -1],
+                    self._closes[-self._length :],
+                    strict=True,
+                )
+            ]
+            gains = sum((max(change, Decimal("0")) for change in changes), Decimal("0"))
+            losses = sum((max(-change, Decimal("0")) for change in changes), Decimal("0"))
         if losses == 0:
             rsi = Decimal("100")
         else:
@@ -295,7 +375,8 @@ class BuiltinRsiReversionProvider:
             sequence=frame.sequence,
             kind="TARGET_POSITION",
             payload=payload,
-            state_hash=canonical_hash([str(value) for value in self._closes]),
+            state_hash=(self._history.digest(self._closes) if type(self) is BuiltinRsiReversionProvider
+                        else canonical_hash([str(value) for value in self._closes])),
             output_hash=canonical_hash({"sequence": frame.sequence, "payload": payload}),
         )
 
@@ -318,6 +399,11 @@ class BuiltinRsiReversionProvider:
         self._oversold = Decimal(str(payload["oversold"]))
         self._overbought = Decimal(str(payload["overbought"]))
         self._closes = [Decimal(str(value)) for value in payload["closes"]]
+        self._history = HistoryHash(decimal_strings=True)
+        self._window = None
+        if (type(self) is BuiltinRsiReversionProvider and 2 <= self._length <= 5000
+                and all(_bounded_close(v) for v in self._closes[-self._length:])):
+            self._window = _RsiWindow(self._length)
 
     def close(self) -> str:
         return canonical_hash(self.snapshot())
@@ -332,6 +418,8 @@ class BuiltinRsiReversionProvider:
             raise StrategyProviderError(
                 "PROVIDER_PROTOCOL_VIOLATION", "bar close must be finite and positive"
             )
+        if self._window is not None and not _bounded_close(close):
+            self._window = None
         self._closes.append(close)
 
 
@@ -630,6 +718,7 @@ class BuiltinExpressionModelProvider:
         self._short_target = Decimal("-1")
         self._code: Any = None
         self._seen: list[int] = []
+        self._history = HistoryHash()
 
     def describe(self) -> ProviderCapabilities:
         return ProviderCapabilities(
@@ -672,6 +761,7 @@ class BuiltinExpressionModelProvider:
         self._short_target = short_target
         self._code = _compile_expression(source)
         self._seen = []
+        self._history = HistoryHash()
 
     def warmup(self, frame: ObservationFrame) -> StrategyOutput | None:
         self._score(frame)
@@ -694,7 +784,8 @@ class BuiltinExpressionModelProvider:
             sequence=frame.sequence,
             kind="TARGET_POSITION",
             payload=payload,
-            state_hash=canonical_hash(self._seen),
+            state_hash=(self._history.digest(self._seen) if type(self) is BuiltinExpressionModelProvider
+                        else canonical_hash(self._seen)),
             output_hash=canonical_hash({"sequence": frame.sequence, "payload": payload}),
         )
 
@@ -762,6 +853,7 @@ class BuiltinOrderCommandProvider:
         self._commands: dict[int, list[dict[str, object]]] = {}
         self._source_hash = canonical_hash({"commands": []})
         self._seen: list[int] = []
+        self._history = HistoryHash()
 
     def describe(self) -> ProviderCapabilities:
         return ProviderCapabilities(
@@ -827,6 +919,7 @@ class BuiltinOrderCommandProvider:
         self._commands = scheduled
         self._source_hash = canonical_hash(payload)
         self._seen = []
+        self._history = HistoryHash()
 
     def warmup(self, frame: ObservationFrame) -> StrategyOutput | None:
         self._seen.append(frame.sequence)
@@ -842,7 +935,8 @@ class BuiltinOrderCommandProvider:
             sequence=frame.sequence,
             kind="ORDER_INTENT",
             payload=payload,
-            state_hash=canonical_hash(self._seen),
+            state_hash=(self._history.digest(self._seen) if type(self) is BuiltinOrderCommandProvider
+                        else canonical_hash(self._seen)),
             output_hash=canonical_hash(
                 {"sequence": frame.sequence, "kind": "ORDER_INTENT", "payload": payload}
             ),
@@ -860,6 +954,7 @@ class BuiltinOrderCommandProvider:
     def restore(self, payload: dict[str, Any]) -> None:
         self._seen = [int(value) for value in payload.get("seen") or []]
         self._source_hash = str(payload.get("source_hash") or self._source_hash)
+        self._history = HistoryHash()
 
     def close(self) -> str:
         return canonical_hash(self.snapshot())

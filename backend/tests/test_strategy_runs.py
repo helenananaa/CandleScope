@@ -407,3 +407,28 @@ def test_the_events_route_streams_ndjson_and_refuses_before_streaming(runtime_ru
         **frames[0], "status": {**frames[0]["status"], "run_id": "bt_fixture"}}, kind="strategy-run-stream")
     # Without a bound forward-run owner the stream is unavailable, not unsupported.
     assert missing.status_code == 404 and forward.status_code == 503
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_result_response_bytes_match_standard_json_for_all_domains(native, monkeypatch):
+    from fastapi.responses import JSONResponse
+
+    from app.api.v1.strategy_runs import _result_response
+    from app.backtest.strategy import qualified_json
+
+    if not native:
+        monkeypatch.setattr(qualified_json, "_ENABLED", False)
+    for value in (
+        {"schema": "candlescope.run-result/1", "fills": [
+            {"tag": "交易📊\x7f", "size": "1.2300", "price": None, "open": False}
+        ]},
+        {"equity": [2**110 + 13, -(2**91 + 1)], "plots": []},
+        {"plots": [{"values": [0.00001, -0.0, 1.0e24]}]},
+        {"text": "\\\n\t\b\f\r", "empty": [{}], "unicode": "\u2028\u2029"},
+    ):
+        actual = _result_response(value)
+        expected = JSONResponse(value, headers={"Cache-Control": "no-store"})
+        assert actual.body == expected.body
+        assert actual.headers == expected.headers
+    with pytest.raises(ValueError):
+        _result_response({"not_finite": float("nan")})

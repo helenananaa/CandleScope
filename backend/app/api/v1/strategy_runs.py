@@ -5,14 +5,16 @@ these. Every route goes through the profile's StrategyDataManager.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from app.backtest.errors import BacktestError
 from app.backtest.strategy.protocol import StrategyProviderError
+from app.backtest.result_encoding import result_body
 from app.core.bounded_executor import ExecutorBusyError
 
 router = APIRouter(prefix="/strategy-runs", tags=["strategy-runs"])
@@ -86,11 +88,16 @@ async def events(request: Request, run_id: str):
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no", "Content-Encoding": "identity"})
 
 
+def _result_response(value: dict[str, Any]) -> Response:
+    return Response(result_body(value), headers={"Cache-Control": "no-store"}, media_type="application/json")
+
+
 @router.get("/{run_id}/result")
 async def result(request: Request, run_id: str):
     """The completed run as ``candlescope.run-result/1``."""
     try:
-        return _reply(await _runs(request).result(run_id))
+        value = await _runs(request).result(run_id)
+        return await asyncio.to_thread(_result_response, value)
     except WIRE_ERRORS as failure:
         return _error(failure)
 

@@ -4,7 +4,7 @@ from typing import Any
 from copy import deepcopy
 import hashlib
 from app.core.config import getenv
-from .qualified_json import try_bar_input_bytes
+from . import qualified_json
 
 from .serial_worker import SerialWorker
 
@@ -87,11 +87,17 @@ class StrategyHostAdapter:
     ) -> ObservationFrame:
         if event_time_ms > watermark_ms:
             raise StrategyProviderError("LOOKAHEAD_VIOLATION", "host refused future bar")
-        encoded = None if account_view else try_bar_input_bytes(sequence, watermark_ms, bar, trade, features)
-        input_hash = ("sha256:" + hashlib.sha256(encoded).hexdigest() if encoded is not None
-                      else canonical_hash({"sequence": sequence, "watermark": watermark_ms,
-                                           "bar": bar, "trade": trade, "features": features,
-                                           **({"account": account_view} if account_view else {})}))
+        input_hash = None
+        if not account_view and qualified_json._ENABLED and qualified_json.frame_digest is not None:
+            input_hash = qualified_json.frame_digest(sequence, watermark_ms, bar, trade, features)
+        if input_hash is None:
+            encoded = None if account_view else qualified_json.try_bar_input_bytes(
+                sequence, watermark_ms, bar, trade, features,
+            )
+            input_hash = ("sha256:" + hashlib.sha256(encoded).hexdigest() if encoded is not None
+                          else canonical_hash({"sequence": sequence, "watermark": watermark_ms,
+                                               "bar": bar, "trade": trade, "features": features,
+                                               **({"account": account_view} if account_view else {})}))
         return ObservationFrame(
             run_id=self.session.run_id,
             sequence=sequence,
@@ -138,19 +144,22 @@ class StrategyHostAdapter:
         if self._worker is None and not self._inline:
             self._worker = SerialWorker(f"strategy-step-{self.session.run_id}")
 
-        def invoke() -> Any:
-            if phase == "WARMUP":
-                self.session.warmup(frame)
-                return None
-            return self.session.step(frame)
-
         try:
             if self._inline:
-                # Only used inside a supervised whole-run worker. The parent
-                # enforces provider deadlines by terminating that process.
-                output = invoke()
+                # The parent supervises the deadline of every provider call.
+                if phase == "WARMUP":
+                    self.session.warmup(frame)
+                    return None
+                output = self.session.step(frame)
             else:
                 assert self._worker is not None
+
+                def invoke() -> Any:
+                    if phase == "WARMUP":
+                        self.session.warmup(frame)
+                        return None
+                    return self.session.step(frame)
+
                 output = self._worker.call(invoke, self.step_timeout_s)
         except TimeoutError:
             raise self._timed_out()

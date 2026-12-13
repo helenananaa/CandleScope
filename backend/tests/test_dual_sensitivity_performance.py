@@ -165,11 +165,16 @@ def test_lazy_curve_preserves_every_point_and_resume(
     assert outputs[0] == outputs[1]
 
 
-def test_fused_historical_funding_and_mark_events_match_reference(monkeypatch):
+@pytest.mark.parametrize("close_on_mark", [False, True])
+def test_fused_historical_funding_and_mark_events_match_reference(monkeypatch, close_on_mark):
     from tests.test_backtest_account_v2_m4 import rules, event
 
     tape = [rules(-2), event("MARK_INDEX", -1, mark_price="100", index_price="100")]
     for trade in events(30, 2):
+        if close_on_mark and trade.sequence == 15:
+            # The seventh close creates a limit order before the first print
+            # in the next bucket. The mark and the print share a timestamp.
+            tape.append(event("MARK_INDEX", trade.event_time_ms, mark_price="101", index_price="101"))
         tape.append(trade)
         if trade.sequence % 5 == 0:
             tape.extend(
@@ -203,3 +208,58 @@ def test_fused_historical_funding_and_mark_events_match_reference(monkeypatch):
         monkeypatch.setenv("BACKTEST_FUSED_DUAL_SENSITIVITY_ENABLED", str(enabled))
         matrices.append(build_cost_sensitivity_matrix(kernel, tape, primary))
     assert matrices[0] == matrices[1]
+
+
+@pytest.mark.parametrize("end", ["KEEP_OPEN", "CANCEL_AT_END"])
+@pytest.mark.parametrize("strategy_kind", ["idle", "mixed", "partial", "late"])
+def test_owned_signal_ranges_preserve_all_cost_evidence(monkeypatch, end, strategy_kind):
+    from app.simulation import cost_sensitivity as costs
+
+    tape = events(4001, 40)
+    kernel = DualClockSimulationKernel(
+        "1m", execution_model_revision="EXECUTION_REALISM_V2", participation_rate=Decimal("0.003"),
+        latency_ms=1600, latency_events=1, order_end_policy=end, taker_fee_bps=Decimal("4"),
+    )
+    offsets = []
+
+    def strategy(visible, bar):
+        offsets.append(kernel.execution_event_count)
+        if strategy_kind == "mixed":
+            return mixed_orders(visible, bar)
+        if strategy_kind == "partial" and bar.sequence in (1, 2, 17, 42):
+            return [{"side": "BUY", "type": "MARKET", "qty": "4"}]
+        if strategy_kind == "late" and bar.sequence == 100:
+            return [{"side": "SELL", "type": "LIMIT", "qty": "1", "limit_price": "500"}]
+        return []
+
+    primary = kernel.run(tape, strategy, finalize=True)
+    before = deepcopy(kernel.snapshot())
+    monkeypatch.setenv("BACKTEST_FUSED_DUAL_SENSITIVITY_ENABLED", "0")
+    reference = build_cost_sensitivity_matrix(kernel, tape, primary)
+    monkeypatch.setenv("BACKTEST_FUSED_DUAL_SENSITIVITY_ENABLED", "1")
+    monkeypatch.setenv("BACKTEST_PRUNED_DUAL_SENSITIVITY_ENABLED", "1")
+    monkeypatch.setattr(costs, "_run_dual_scenarios", lambda *args: pytest.fail("re-aggregated tape"))
+    assert build_cost_sensitivity_matrix(kernel, tape, primary, _dual_offsets=offsets) == reference
+    assert kernel.snapshot() == before
+
+
+@pytest.mark.parametrize("case", ["funding", "short_clock", "wrong_offset", "disabled"])
+def test_ineligible_signal_range_uses_full_replay(case, monkeypatch):
+    from app.simulation import cost_sensitivity as costs
+
+    tape = events(400, 10)
+    kernel = DualClockSimulationKernel(
+        "1m", execution_model_revision="EXECUTION_REALISM_V2", participation_rate=Decimal("0.1"),
+        funding_rate=Decimal("0.001" if case == "funding" else "0"), funding_interval_ms=60000,
+    )
+    primary = kernel.run(tape, mixed_orders, finalize=True)
+    reference = build_cost_sensitivity_matrix(kernel, tape, primary)
+    offsets = list(range(10, 400, 10))
+    if case == "short_clock":
+        offsets.pop()
+    if case == "wrong_offset":
+        offsets[-1] = len(tape)
+    if case == "disabled":
+        monkeypatch.setenv("BACKTEST_PRUNED_DUAL_SENSITIVITY_ENABLED", "0")
+    monkeypatch.setattr(costs, "_replay_signal_ranges", lambda *args: pytest.fail("unsafe range"))
+    assert build_cost_sensitivity_matrix(kernel, tape, primary, _dual_offsets=offsets) == reference

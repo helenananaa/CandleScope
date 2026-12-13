@@ -38,12 +38,12 @@ from app.market_dataset.snapshot import (
 from app.simulation.trade_bar_builder import derive_complete_trade_bars
 from app.simulation.contract_accounting import merge_contract_timeline
 
-from .identity import canonical_json
 
 from .errors import BacktestError
 from .quick_presets import a_share_dataset
 from .chart_book import BOOK_MODES, DUAL_MODES
 from .chart_context import ChartBacktestContextResolver
+from .result_encoding import chart_digest
 from .service import BacktestService
 from .strategy.isolated import IsolatedStrategyProvider
 from .strategy.pine_engine import REVISION as PINE_ENGINE_REVISION, PineEngineProvider
@@ -480,7 +480,7 @@ class BacktestRuntime:
             "equity_curve": list(report.get("equity_curve") or [])[-max_bars:],
             "truncated": truncated,
         }
-        payload["chart_hash"] = "sha256:" + sha256_hex(canonical_json(payload))
+        payload["chart_hash"] = chart_digest(payload)
         return payload
 
     def open_saved_bar_snapshot(

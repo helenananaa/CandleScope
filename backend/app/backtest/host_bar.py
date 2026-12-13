@@ -30,6 +30,8 @@ def _strategy_observation_features(
     trade: Mapping[str, object] | None,
     _names: tuple[str, ...] | None = None,
 ) -> dict[str, str]:
+    if _names in ((), ("close",)) and bar is not None and bar.get("close") is not None:
+        return {"close": str(bar["close"])}
     source: dict[str, object] = {}
     if bar is not None:
         for name in ("open", "high", "low", "close", "volume"):

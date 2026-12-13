@@ -152,7 +152,7 @@ def _worker(connection, settings, run_id, spec, events, options, call_deadline, 
 
 def execute(service, run_id, spec, events, options):
     from .worker_stdio import SpawnWriter
-    from .spawn_events import pack_events
+    from .spawn_events import SpawnMapping, pack_events
     from .strategy.python_runner import MAX_STDERR_BYTES
 
     context = multiprocessing.get_context("spawn")
@@ -161,6 +161,7 @@ def execute(service, run_id, spec, events, options):
         for item in fields(service.settings)
         if isinstance(getattr(service.settings, item.name), Path)
     })
+    mapping = SpawnMapping(context)
     parent, child = context.Pipe(duplex=False)
     deadline = context.RawValue("d", time.monotonic() + 15.0)
     # One shared counter coalesces committed child updates. The supervisor
@@ -172,7 +173,7 @@ def execute(service, run_id, spec, events, options):
     overflow = threading.Event()
     reader = None
     process = context.Process(target=_worker, args=(
-        child, settings, run_id, spec, pack_events(events), options, deadline, commit_revision, SpawnWriter(write_fd),
+        child, settings, run_id, spec, pack_events(events, mapping=mapping), options, deadline, commit_revision, SpawnWriter(write_fd),
     ), name=f"backtest-run-{run_id}", daemon=True)
     generation = int(service.get_run(run_id)["generation"])
     overall_deadline = time.monotonic() + service.settings.max_run_seconds
@@ -194,6 +195,8 @@ def execute(service, run_id, spec, events, options):
         reader = threading.Thread(target=drain, name="backtest-run-stderr", daemon=True)
         reader.start()
         while True:
+            if mapping.attached.value:
+                mapping.close()
             if overflow.is_set():
                 raise BacktestError("STDERR_TOO_LARGE", "worker stderr exceeded budget")
             if parent.poll(.05):
@@ -249,6 +252,7 @@ def execute(service, run_id, spec, events, options):
             raise
         raise error from exc
     finally:
+        mapping.close()
         parent.close()
         child.close()
         if process.pid is not None:

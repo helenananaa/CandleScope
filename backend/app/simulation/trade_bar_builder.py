@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Mapping
 
-from app.data_engine.interval_policy import IntervalSpec, parse_interval_spec
+from app.data_engine.interval_policy import IntervalAlignment, IntervalSpec, parse_interval_spec
 from app.market_dataset.snapshot import MarketDatasetError, MarketEvent
 
 BAR_BUILDER_REVISION = "TRADE_DERIVED_COMPLETE_BUCKETS_V1"
@@ -30,7 +30,11 @@ class TradeBarBuilder:
     _volume: Decimal = field(init=False, default=Decimal("0"))
     signal_count: int = field(init=False, default=0)
     gap_count: int = field(init=False, default=0)
+    _fixed_end_ms: int | None = field(init=False, default=None, repr=False, compare=False)
     _confirmed: bool = field(init=False, default=False, repr=False)
+    _price_text: str | None = field(init=False, default=None, repr=False, compare=False)
+    _qty_text: str | None = field(init=False, default=None, repr=False, compare=False)
+    _last_qty: Decimal | None = field(init=False, default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         spec = parse_interval_spec(self.interval)
@@ -56,19 +60,43 @@ class TradeBarBuilder:
             return (bar,)
         return ()
 
+    @property
+    def last_price(self) -> Decimal:
+        """Already validated Decimal for the most recent successful push."""
+        assert self._close is not None
+        return self._close
+
     def push(self, trade: MarketEvent) -> tuple[MarketEvent, ...]:
         if trade.role != "TRADES" or trade.payload.get("source_event_kind") != "AGG_TRADE":
             raise MarketDatasetError(
                 "trade bar builder requires AGG_TRADE events",
                 code="FIDELITY_MISLABEL",
             )
-        bucket = self._spec.floor_ms(trade.event_time_ms)
-        price = Decimal(str(trade.payload["price"]))
-        qty = Decimal(str(trade.payload["qty"]))
-        if not price.is_finite() or not qty.is_finite() or price <= 0 or qty <= 0:
+        # Use only bounds derived from an actual fixed-grid bucket. Restores
+        # and calendar clocks still go through the authoritative interval policy.
+        if (self._fixed_end_ms is not None and type(trade.event_time_ms) is int
+                and self._open_ms <= trade.event_time_ms < self._fixed_end_ms):
+            bucket = self._open_ms
+        else:
+            bucket = self._spec.floor_ms(trade.event_time_ms)
+        # Reuse only validated, immutable values with identical wire text.
+        # Equal numeric values can still have different OHLCV precision.
+        price_text = trade.payload["price"]
+        same_price = type(price_text) is str and price_text == self._price_text and self._close is not None
+        price = self._close if same_price else Decimal(str(price_text))
+        qty_text = trade.payload["qty"]
+        same_qty = type(qty_text) is str and qty_text == self._qty_text and self._last_qty is not None
+        qty = self._last_qty if same_qty else Decimal(str(qty_text))
+        # Identical validated prints inside one live candle only change
+        # volume. Keep every Decimal addition, including context rounding.
+        if same_price and same_qty and bucket == self._open_ms and not self._confirmed:
+            self._volume += qty
+            return ()
+        if ((not same_price and (not price.is_finite() or price <= 0))
+                or (not same_qty and (not qty.is_finite() or qty <= 0))):
             raise MarketDatasetError("invalid aggregate trade", code="DATA_QUALITY_FAILED")
 
-        completed: list[MarketEvent] = []
+        completed = ()
         if self._open_ms is not None and bucket != self._open_ms:
             if bucket < self._open_ms:
                 raise MarketDatasetError("trade bucket moved backwards", code="DATA_GAP_REJECTED")
@@ -81,7 +109,7 @@ class TradeBarBuilder:
                         code="DATA_GAP_REJECTED",
                     )
             if not self._confirmed:
-                completed.append(self._close_current())
+                completed = (self._close_current(),)
             self._reset_bucket(bucket, price, qty)
         elif self._open_ms is None:
             self._reset_bucket(bucket, price, qty)
@@ -89,11 +117,16 @@ class TradeBarBuilder:
             if self._confirmed:
                 raise MarketDatasetError("trade arrived after its bucket was confirmed", code="DATA_GAP_REJECTED")
             assert self._high is not None and self._low is not None
-            self._high = max(self._high, price)
-            self._low = min(self._low, price)
-            self._close = price
+            if price > self._high:
+                self._high = price
+            elif price < self._low:
+                self._low = price
             self._volume += qty
-        return tuple(completed)
+            self._close = price
+        self._price_text = price_text if type(price_text) is str else None
+        self._qty_text = qty_text if type(qty_text) is str else None
+        self._last_qty = qty
+        return completed
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -135,6 +168,8 @@ class TradeBarBuilder:
             or payload.get("gap_policy") != self.gap_policy
         ):
             raise MarketDatasetError("bar builder checkpoint identity changed", code="CHECKPOINT_CORRUPT")
+        self._fixed_end_ms = None
+        self._price_text = self._qty_text = self._last_qty = None
         self._open_ms = None if payload.get("open_ms") is None else int(payload["open_ms"])
         self._open = _optional_decimal(payload.get("open"))
         self._high = _optional_decimal(payload.get("high"))
@@ -174,6 +209,8 @@ class TradeBarBuilder:
     def _reset_bucket(self, bucket: int, price: Decimal, qty: Decimal) -> None:
         self._confirmed = False
         self._open_ms = bucket
+        if not self._spec.timezone and self._spec.alignment is not IntervalAlignment.CALENDAR_MONTH:
+            self._fixed_end_ms = bucket + self._spec.nominal_ms
         self._open = price
         self._high = price
         self._low = price
