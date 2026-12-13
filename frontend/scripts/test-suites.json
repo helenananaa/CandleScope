@@ -82,10 +82,6 @@
     }
   },
   "integrationBackend": {
-    "test_plugin_installer_v2.py": "Real isolated venv install and transaction recovery",
-    "test_plugin_installer_v3_phase1.py": "Real plugin installation",
-    "test_plugin_platform_multi_runtime_phase0.py": "Executes the real Python bundle lifecycle gate",
-    "test_plugin_platform_multi_runtime_phase1.py": "Executes a real v2 installation and migration gate",
     "test_plugin_windows_sandbox_v2.py": "Real Windows sandbox resource limits",
     "test_python_million_bar_reference.py": "Executes a full one-million-bar Python strategy capacity run"
   },

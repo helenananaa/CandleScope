@@ -14,13 +14,13 @@ from candlescope_plugin_sdk.platform_v2 import canonical_dumps, loads_strict
 from app.plugin_installer_v2.bundle import (
     BUNDLE_DESCRIPTOR_PATH,
     PlatformBundleError,
-    build_platform_bundle,
     inspect_platform_bundle,
     sha256_file,
     verify_platform_bundle,
 )
 from scripts.candlescope_plugin import main as plugin_cli_main
 from tests.plugin_platform_bundle_testkit import build_hello_platform_bundle
+from tests.v2_bundle_builder import build_platform_bundle
 
 
 def _zip_info(
@@ -229,14 +229,13 @@ def test_v2_bundle_binds_declared_static_web_entry(tmp_path: Path) -> None:
     )
 
 
-def test_v2_cli_inspect_emits_a_pinnable_digest(
+def test_the_repository_cli_refuses_v2_package_commands(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    # ADR-PLUGIN-001 P4: nothing builds, inspects or installs v2 packages any more.
     fixture = build_hello_platform_bundle(tmp_path)
-    assert plugin_cli_main(["v2", "--json", "inspect", str(fixture.bundle.path)]) == 0
-    captured = capsys.readouterr()
-    payload = json.loads(captured.out)
-    assert captured.err == ""
-    assert payload["ok"] is True
-    assert payload["bundle"]["sha256"] == fixture.bundle.sha256
-    assert payload["bundle"]["manifest"]["plugin"]["id"] == "candlescope.hello-command"
+    for command in (["inspect", str(fixture.bundle.path)], ["build", str(tmp_path), "out.cspkg"]):
+        assert plugin_cli_main(["v2", "--json", *command]) == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "Platform v2 packages are retired" in captured.err

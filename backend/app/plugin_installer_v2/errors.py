@@ -57,27 +57,6 @@ class PlatformInstallerError(PlatformInstallerBaseError):
         )
 
 
-class MultiRuntimeFeatureDisabledError(PlatformInstallerBaseError):
-    def __init__(self, *, plugin_id: str, runtime_kinds: list[str]) -> None:
-        super().__init__(
-            "PLUGIN_MULTI_RUNTIME_FEATURE_DISABLED",
-            "manifest schema v3 installation is disabled; set "
-            "CANDLESCOPE_PLUGIN_MULTI_RUNTIME_ENABLED=1 only after the required "
-            "Runtime Providers are installed",
-            plugin_id,
-            {"runtimeKinds": runtime_kinds, "feature": "multi-runtime"},
-        )
-
-
-class RuntimeProviderUnavailableError(PlatformInstallerBaseError):
-    def __init__(self, *, plugin_id: str, runtime_kinds: list[str]) -> None:
-        super().__init__(
-            "PLUGIN_RUNTIME_PROVIDER_UNAVAILABLE",
-            "no enabled, compatible Runtime Provider can prepare, probe, and launch "
-            "every runtime declared by this bundle",
-            plugin_id,
-            {"runtimeKinds": runtime_kinds},
-        )
 
 
 class RuntimeProviderReceiptMismatchError(PlatformInstallerBaseError):

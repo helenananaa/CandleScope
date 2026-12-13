@@ -26,15 +26,9 @@ LOCK_PATH = REFERENCE_ROOT / "supply-chain.lock.json"
 TARGET = "wasm32-wasip2"
 TOOLCHAIN = "1.97.1"
 COMPONENT_HEADER = b"\x00asm\x0d\x00\x01\x00"
-WASMTIME_POLICY = runpy.run_path(
-    str(
-        BACKEND_ROOT
-        / "app"
-        / "plugin_core_v2"
-        / "runtime_providers"
-        / "wasmtime_policy.py"
-    )
-)
+# The Host's v2 WASM provider is retired (ADR-PLUGIN-001 P4); its frozen policy
+# stays beside this reproducible build.
+WASMTIME_POLICY = runpy.run_path(str(Path(__file__).with_name("wasmtime_policy.py")))
 WASMTIME_FIXED_ARGUMENTS = tuple(WASMTIME_POLICY["WASMTIME_FIXED_ARGUMENTS"])
 
 

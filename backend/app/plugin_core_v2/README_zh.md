@@ -1,9 +1,10 @@
 # 插件中心（原 Platform v2 组合根）
 
 Platform v2 生命周期已退役（ADR-PLUGIN-001 P4）：产品不再安装、启用、激活或运行 v2 包，
-`CorePluginPlatform`、v2 贡献管理器（`app/plugin_platform`）、行情桥（`app/plugin_market_v2`）
-以及只服务 v2 包的网关（HTTP endpoint、用户文件）都已删除。插件只由统一生命周期
-（`app/plugin_lifecycle`）执行。
+`CorePluginPlatform`、行情桥（`app/plugin_market_v2`）、只服务 v2 包的网关（HTTP endpoint、
+用户文件）、v2 安装器的写入路径、运行时供应（`runtime_providers`）和托管 Runtime Registry
+都已删除；监督器和贡献管理器（`app/plugin_platform`）随后删除（P4c2b）。插件只由统一生命周期
+（`app/plugin_lifecycle`）执行。`app/plugin_installer_v2` 只剩读取旧安装用的 bundle、注册表和回执模型。
 
 本目录剩下的是插件中心的 owner 和 HTTP API：
 
@@ -16,7 +17,6 @@ Platform v2 生命周期已退役（ADR-PLUGIN-001 P4）：产品不再安装、
 | `marketplace_migration.py` | 迁移到统一包时导出 v2 前任的设置和私有文件 |
 | `services.py`、`private_storage.py` | 只读读取 v2 前任留下的设置和私有存储，供迁移导出 |
 | `contracts.py` | `network.connect` 范围校验（统一 provider 也用） |
-| `runtime_providers/` | v2 安装器和 Runtime Registry 用的运行时描述（P4c2 随安装器删除） |
 
 ## 环境
 

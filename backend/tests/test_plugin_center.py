@@ -66,8 +66,7 @@ def _seed_v2_install(root: Path, old, builder) -> tuple[str, StorageNamespace]:
     settings, host storage and sandbox files."""
 
     publisher = f"publisher-key:{builder.publisher['keyId']}"
-    _installer, namespace = seed_signed_v2_install(root, old, publisher)
-    return publisher, namespace
+    return publisher, seed_signed_v2_install(root, old, publisher)
 
 
 @pytest.mark.asyncio

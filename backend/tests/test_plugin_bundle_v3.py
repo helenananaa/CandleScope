@@ -15,11 +15,11 @@ from app.plugin_installer_v2.bundle import (
     BUNDLE_FORMAT_V3,
     BUNDLE_SCHEMA_VERSION_V3,
     PlatformBundleError,
-    build_platform_bundle,
     inspect_platform_bundle,
     sha256_file,
     verify_platform_bundle,
 )
+from tests.v2_bundle_builder import build_platform_bundle
 from tests.plugin_platform_multi_runtime_testkit import build_v3_runtime_bundle
 
 

@@ -1,8 +1,9 @@
-"""The read-only Platform v2 predecessor reader (ADR-PLUGIN-001 Q4, P4b).
+"""The read-only Platform v2 predecessor reader (ADR-PLUGIN-001 Q4, P4).
 
 The marketplace migration and its rollback read a retired v2 install through
-this reader. It must show exactly what the v2 installer would have recovered,
-and never change a file: nothing in the product may write v2 state any more.
+this reader. It must show what the v2 installer's recovery would have written
+back for a cut-off change, and never change a file: nothing in the product may
+write v2 state any more, and the v2 installer itself is gone.
 """
 
 from __future__ import annotations
@@ -10,20 +11,34 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-import app.plugin_installer_v2.installer as installer_module
-from app.plugin_installer_v2 import PlatformInstallerError, PlatformPluginInstaller
-from app.plugin_installer_v2.registry import load_activation_registry
+from app.plugin_installer_v2.registry import ActivationRegistry, load_activation_registry
 from app.plugin_lifecycle.predecessor import (
     ALL_PLUGINS,
     PredecessorError,
     PredecessorReader,
     grant_record_sha256,
 )
+from app.plugin_security_v2.grants import GrantDocument
+from app.plugin_security_v2.storage import atomic_write_json, read_json
 from tests.plugin_platform_bundle_testkit import build_hello_platform_bundle
+from tests.plugin_predecessor_testkit import (
+    V2_HOST_VERSION,
+    grants_path,
+    install_v2,
+    leave_interrupted,
+    leave_interrupted_restore,
+    leave_interrupted_uninstall,
+    leave_interrupted_upgrade,
+    registry_path,
+    state_documents,
+    transaction_path,
+)
 
 
 def _tree(root: Path) -> dict[str, str]:
@@ -34,155 +49,87 @@ def _tree(root: Path) -> dict[str, str]:
     }
 
 
-def _reader(installer: PlatformPluginInstaller) -> PredecessorReader:
-    return PredecessorReader(installer.root, host_version=installer.host_version)
+def _reader(root: Path) -> PredecessorReader:
+    return PredecessorReader(root, host_version=V2_HOST_VERSION)
 
 
-def _interrupt(installer: PlatformPluginInstaller, action) -> None:
-    """Run one v2 state change and cut it off before its registry replace."""
-
-    original_replace = installer_module._replace_file
-    original_compensation = installer._compensate_state_transaction
-
-    def fail_registry_replace(source: Path, destination: Path) -> None:
-        if destination == installer.registry_path:
-            raise OSError("simulated power loss before registry replace")
-        original_replace(source, destination)
-
-    installer_module._replace_file = fail_registry_replace
-    installer._compensate_state_transaction = lambda **_kwargs: None  # type: ignore[method-assign]
-    try:
-        with pytest.raises(PlatformInstallerError, match="atomically write"):
-            action()
-    finally:
-        installer_module._replace_file = original_replace
-        installer._compensate_state_transaction = original_compensation  # type: ignore[method-assign]
-    assert installer.state_transaction_path.is_file()
-
-
-def _leave_interrupted_uninstall(installer: PlatformPluginInstaller, plugin_id: str) -> None:
-    """What a v2 uninstall cut off after both its state writes leaves on disk."""
-
-    registry = json.loads(installer.registry_path.read_bytes())
-    grants = json.loads(installer.grant_store.path.read_bytes())
-    without = lambda document: {  # noqa: E731
-        **document,
-        "plugins": [item for item in document["plugins"] if item["pluginId"] != plugin_id],
-    }
-    installer.state_transaction_path.write_text(
-        json.dumps(
-            {
-                "schemaVersion": 1,
-                "transactionId": f"state-{'c' * 32}",
-                "operation": "uninstall",
-                "pluginId": plugin_id,
-                "createdAt": "2026-12-13T00:00:00Z",
-                "beforeRegistryPresent": True,
-                "beforeRegistry": registry,
-                "beforeGrantsPresent": True,
-                "beforeGrants": grants,
-                "afterRegistry": without(registry),
-                "recoveryTarget": {
-                    "registryPresent": True,
-                    "registry": registry,
-                    "grantStorePresent": True,
-                    "grants": grants,
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    installer.registry_path.write_text(json.dumps(without(registry)), encoding="utf-8")
-    installer.grant_store.path.write_text(json.dumps(without(grants)), encoding="utf-8")
-
-
-def _assert_reader_matches_recovery(
-    root: Path, reader: PredecessorReader, plugin_id: str
+def _assert_reader_shows(
+    root: Path, plugin_id: str, documents: tuple[dict[str, Any], dict[str, Any]]
 ) -> None:
+    """The reader shows ``documents`` (what recovery writes back) and changes nothing."""
+
+    reader = _reader(root)
     before = _tree(root)
     shown = reader.state(plugin_id)
     listed = reader.registry().by_id()[plugin_id]
     assert _tree(root) == before, "reading must not change a file"
     assert reader.transaction_path.is_file()
+    registry, grants = documents
+    expected_activation = ActivationRegistry.from_wire(registry).by_id()[plugin_id]
+    expected_grant = GrantDocument.from_wire(grants).by_id()[plugin_id]
+    assert shown.activation == expected_activation == listed
+    assert shown.grant == expected_grant
+    assert shown.grant_sha256 == grant_record_sha256(expected_grant)
 
-    # What the v2 installer writes when it recovers the same journal.
-    recovered = PlatformPluginInstaller(root=root).capture_activation_state(plugin_id)
-    assert shown.activation == recovered.activation == listed
-    assert shown.grant == recovered.grant
-    assert shown.grant_sha256 == recovered.grant_sha256 == grant_record_sha256(recovered.grant)
+
+def _finish_journal(root: Path) -> None:
+    """What an older app's v2 installer did with a pending journal at startup."""
+
+    journal = read_json(transaction_path(root), "journal")
+    target = journal["recoveryTarget"]
+    atomic_write_json(registry_path(root), target["registry"])
+    atomic_write_json(grants_path(root), target["grants"])
+    transaction_path(root).unlink()
 
 
 def test_an_interrupted_upgrade_shows_the_grants_recovery_restores(tmp_path: Path) -> None:
     first = build_hello_platform_bundle(tmp_path / "first", version="0.1.0")
     second = build_hello_platform_bundle(tmp_path / "second", version="0.2.0")
     root = tmp_path / "platform"
-    installer = PlatformPluginInstaller(root=root)
-    installed = installer.install(first.bundle.path, expected_sha256=first.bundle.sha256, enabled=True)
-    grants_before = installer.grant_store.path.read_bytes()
+    installed = install_v2(root, first.bundle)
+    before = state_documents(root)
 
-    _interrupt(
-        installer,
-        lambda: installer.install(second.bundle.path, expected_sha256=second.bundle.sha256, enabled=True),
-    )
+    leave_interrupted_upgrade(root, second.bundle)
     # The cut-off upgrade already rewrote the grants; recovery puts them back.
-    assert installer.grant_store.path.read_bytes() != grants_before
+    assert state_documents(root)[1] != before[1]
+    assert state_documents(root)[0] == before[0]
 
-    _assert_reader_matches_recovery(root, _reader(installer), installed.plugin_id)
+    _assert_reader_shows(root, installed.plugin_id, before)
 
 
 def test_an_interrupted_restore_shows_its_target_not_the_registry_on_disk(tmp_path: Path) -> None:
     initial = build_hello_platform_bundle(tmp_path / "initial", version="0.1.0")
     update = build_hello_platform_bundle(tmp_path / "update", version="0.2.0")
     root = tmp_path / "platform"
-    installer = PlatformPluginInstaller(root=root)
-    installed = installer.install(initial.bundle.path, expected_sha256=initial.bundle.sha256, enabled=True)
-    savepoint = installer.capture_activation_state(installed.plugin_id)
-    upgraded = installer.install(update.bundle.path, expected_sha256=update.bundle.sha256, enabled=True)
+    installed = install_v2(root, initial.bundle)
+    savepoint = state_documents(root)
+    install_v2(root, update.bundle)
 
-    _interrupt(
-        installer,
-        lambda: installer.restore_activation_state(
-            savepoint,
-            expected_activation_id=upgraded.activation_id,
-            expected_grant_record_sha256=upgraded.grant_record_sha256,
-        ),
-    )
-    on_disk = load_activation_registry(installer.registry_path).by_id()[installed.plugin_id]
+    leave_interrupted_restore(root, installed.plugin_id, savepoint)
+    on_disk = load_activation_registry(registry_path(root)).by_id()[installed.plugin_id]
     assert on_disk.version == "0.2.0"
 
-    reader = _reader(installer)
-    assert reader.state(installed.plugin_id).activation == savepoint.activation
-    _assert_reader_matches_recovery(root, reader, installed.plugin_id)
+    reader = _reader(root)
+    assert reader.state(installed.plugin_id).activation == installed
+    _assert_reader_shows(root, installed.plugin_id, savepoint)
 
 
 def test_a_journal_nobody_can_vouch_for_blocks_what_it_cannot_vouch_for(tmp_path: Path) -> None:
     bundle = build_hello_platform_bundle(tmp_path / "bundle", version="0.1.0")
     root = tmp_path / "platform"
-    installer = PlatformPluginInstaller(root=root)
-    installed = installer.install(bundle.bundle.path, expected_sha256=bundle.bundle.sha256, enabled=True)
-    registry = json.loads(installer.registry_path.read_bytes())
-    grants = json.loads(installer.grant_store.path.read_bytes())
-    journal = {
-        "schemaVersion": 1,
-        "transactionId": f"state-{'b' * 32}",
-        "operation": "uninstall",
-        "pluginId": "acme.other-plugin",
-        "createdAt": "2026-12-13T00:00:00Z",
-        "beforeRegistryPresent": True,
-        "beforeRegistry": registry,
-        "beforeGrantsPresent": True,
-        "beforeGrants": grants,
-        "afterRegistry": None,
+    installed = install_v2(root, bundle.bundle)
+    registry, grants = state_documents(root)
+    journal = leave_interrupted(
+        root,
+        operation="uninstall",
+        plugin_id="acme.other-plugin",
+        before=(registry, grants),
         # A non-restore journal must recover to its before state; this one does not.
-        "recoveryTarget": {
-            "registryPresent": False,
-            "registry": {**registry, "plugins": []},
-            "grantStorePresent": True,
-            "grants": grants,
-        },
-    }
-    installer.state_transaction_path.write_text(json.dumps(journal), encoding="utf-8")
-    reader = _reader(installer)
+        target=({**registry, "plugins": []}, grants),
+    )
+    journal["recoveryTarget"]["registryPresent"] = False
+    atomic_write_json(transaction_path(root), journal)
+    reader = _reader(root)
     before = _tree(root)
 
     view = reader.view()
@@ -198,44 +145,53 @@ def test_a_journal_nobody_can_vouch_for_blocks_what_it_cannot_vouch_for(tmp_path
     # A journal whose before state no longer matches the other plugins on disk
     # (an older registry copied back after a crash) vouches for none of them:
     # a successor of a plugin missing from that copy must not install fresh.
-    registry_bytes = installer.registry_path.read_bytes()
-    installer.registry_path.write_text(
-        json.dumps({**registry, "plugins": []}), encoding="utf-8"
-    )
+    registry_bytes = registry_path(root).read_bytes()
+    registry_path(root).write_text(json.dumps({**registry, "plugins": []}), encoding="utf-8")
     assert reader.view().blocked == ALL_PLUGINS
     with pytest.raises(PredecessorError):
         reader.state(installed.plugin_id)
     assert reader.registry().plugins == ()  # the listing still answers
-    installer.registry_path.write_bytes(registry_bytes)
+    registry_path(root).write_bytes(registry_bytes)
 
     # So does a journal too damaged to compare: a wrongly typed field …
-    installer.state_transaction_path.write_text(
+    transaction_path(root).write_text(
         json.dumps({**journal, "operation": ["uninstall"]}), encoding="utf-8"
     )
     assert reader.view().blocked == ALL_PLUGINS
     assert installed.plugin_id in reader.registry().by_id()
 
     # … or text that is not JSON.
-    installer.state_transaction_path.write_text("{not json", encoding="utf-8")
+    transaction_path(root).write_text("{not json", encoding="utf-8")
     assert reader.view().blocked == ALL_PLUGINS
     with pytest.raises(PredecessorError):
         reader.state(installed.plugin_id)
-    installer.state_transaction_path.write_text(json.dumps(journal), encoding="utf-8")
+    atomic_write_json(transaction_path(root), journal)
     assert _tree(root) == before
 
 
-def test_the_static_check_names_a_changed_installation(tmp_path: Path) -> None:
+def test_the_static_check_binds_the_installation_to_its_record(tmp_path: Path) -> None:
     bundle = build_hello_platform_bundle(tmp_path / "bundle", version="0.1.0")
     root = tmp_path / "platform"
-    installer = PlatformPluginInstaller(root=root)
-    installed = installer.install(bundle.bundle.path, expected_sha256=bundle.bundle.sha256, enabled=True)
-    reader = _reader(installer)
+    installed = install_v2(root, bundle.bundle)
+    reader = _reader(root)
     record = reader.state(installed.plugin_id).activation
     before = _tree(root)
 
     verified = reader.verify_static(record)
     assert verified.sha256 == bundle.bundle.sha256
     assert _tree(root) == before
+
+    # Every immutable identity field of the record must match the installation.
+    for spoofed in (
+        replace(record, name="Spoofed Name"),
+        replace(record, version="9.9.9"),
+        replace(record, publisher="someone-else"),
+        replace(record, required_permissions=("notifications.show",)),
+        replace(record, manifest_sha256="sha256:" + "0" * 64),
+    ):
+        with pytest.raises(PredecessorError) as mismatch:
+            reader.verify_static(spoofed)
+        assert mismatch.value.code == "PLUGIN_PREDECESSOR_UNVERIFIED"
 
     content = reader.installation_path(record) / "content"
     changed = next(path for path in sorted(content.rglob("*")) if path.is_file() and path.name != "bundle.json")
@@ -260,10 +216,9 @@ def test_reading_an_install_without_settings_or_private_files_creates_nothing(tm
 def test_a_listing_without_a_pending_journal_reads_only_the_registry(tmp_path: Path) -> None:
     bundle = build_hello_platform_bundle(tmp_path / "bundle", version="0.1.0")
     root = tmp_path / "platform"
-    installer = PlatformPluginInstaller(root=root)
-    installed = installer.install(bundle.bundle.path, expected_sha256=bundle.bundle.sha256, enabled=True)
-    installer.grant_store.path.write_text("{damaged", encoding="utf-8")
-    reader = _reader(installer)
+    installed = install_v2(root, bundle.bundle)
+    grants_path(root).write_text("{damaged", encoding="utf-8")
+    reader = _reader(root)
 
     # The marketplace catalog lists releases even when the grant file is damaged …
     assert installed.plugin_id in reader.registry().by_id()
@@ -282,31 +237,23 @@ def test_a_journal_pending_at_startup_is_shown_not_replayed(
     initial = build_hello_platform_bundle(tmp_path / "initial", version="0.1.0")
     update = build_hello_platform_bundle(tmp_path / "update", version="0.2.0")
     root = tmp_path / "platform"
-    installer = PlatformPluginInstaller(root=root)
-    installed = installer.install(initial.bundle.path, expected_sha256=initial.bundle.sha256, enabled=True)
-    savepoint = installer.capture_activation_state(installed.plugin_id)
-    upgraded = installer.install(update.bundle.path, expected_sha256=update.bundle.sha256, enabled=True)
+    installed = install_v2(root, initial.bundle)
+    savepoint = state_documents(root)
+    install_v2(root, update.bundle)
     if operation == "restore":
-        _interrupt(
-            installer,
-            lambda: installer.restore_activation_state(
-                savepoint,
-                expected_activation_id=upgraded.activation_id,
-                expected_grant_record_sha256=upgraded.grant_record_sha256,
-            ),
-        )
+        leave_interrupted_restore(root, installed.plugin_id, savepoint)
         shown_version = "0.1.0"
     else:
-        _leave_interrupted_uninstall(installer, installed.plugin_id)
+        leave_interrupted_uninstall(root, installed.plugin_id)
         assert installed.plugin_id not in {
-            item["pluginId"] for item in installer.permission_summary()
+            item["pluginId"] for item in state_documents(root)[1]["plugins"]
         }
         shown_version = "0.2.0"
-    state_files = (installer.state_transaction_path, installer.registry_path, installer.grant_store.path)
+    state_files = (transaction_path(root), registry_path(root), grants_path(root))
     before = {path.name: path.read_bytes() for path in state_files}
 
     # An upgraded app starts its plugin center on this data folder.
-    platform = PluginCenter(root=root, host_version=installer.host_version)
+    platform = PluginCenter(root=root, host_version=V2_HOST_VERSION)
     asyncio.run(platform.start())
     assert {path.name: path.read_bytes() for path in state_files} == before
 
@@ -332,20 +279,16 @@ def test_a_transaction_finishing_mid_read_is_read_again(
     first = build_hello_platform_bundle(tmp_path / "first", version="0.1.0")
     second = build_hello_platform_bundle(tmp_path / "second", version="0.2.0")
     root = tmp_path / "platform"
-    installer = PlatformPluginInstaller(root=root)
-    installed = installer.install(first.bundle.path, expected_sha256=first.bundle.sha256, enabled=True)
-    _interrupt(
-        installer,
-        lambda: installer.install(second.bundle.path, expected_sha256=second.bundle.sha256, enabled=True),
-    )
-    reader = _reader(installer)
+    installed = install_v2(root, first.bundle)
+    leave_interrupted_upgrade(root, second.bundle)
+    reader = _reader(root)
     original = predecessor_module._read_json
     finished: list[bool] = []
 
     def finish_first(path: Path, label: str, *, maximum_bytes: int):
         if path == reader.transaction_path and not finished:
             finished.append(True)
-            PlatformPluginInstaller(root=root)  # an older app completes the journal now
+            _finish_journal(root)  # an older app completes the journal now
         return original(path, label, maximum_bytes=maximum_bytes)
 
     monkeypatch.setattr(predecessor_module, "_read_json", finish_first)

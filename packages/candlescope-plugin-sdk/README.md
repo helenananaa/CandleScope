@@ -172,21 +172,13 @@ now installs plugins through its unified lifecycle. Plugins
 must not import `app.*` or depend on a CandleScope source snapshot; integration
 stays on the public SDK protocol and Render IR.
 
-General `candlescope.plugin/2` plugins use the explicit v2 package namespace.
-Prepare a directory containing `manifest.json`, `wheels/`, `probes/`, and
-`sbom/cyclonedx.json`, then run:
-
-```powershell
-python backend\scripts\candlescope_plugin.py v2 --json build `
-  C:\path\to\plugin-source C:\path\to\plugin.cspkg
-python backend\scripts\candlescope_plugin.py v2 --json inspect `
-  C:\path\to\plugin.cspkg
-```
-
-The v2 parser never guesses a migration from a v1 bundle. See the
-[`Plugin Platform v2 Phase 3 record`](../../docs/PLUGIN_PLATFORM_V2_PHASE3_zh.md)
-for the layout, pinned SHA-256, staged state, installation, and rollback
-contracts.
+`candlescope.plugin/2` packages are retired with the v2 installer
+(ADR-PLUGIN-001 P4): CandleScope lists an existing v2 install read-only and
+asks for an updated package, and the repository CLI no longer builds or
+inspects them. Build unified packages with
+`python backend\scripts\candlescope_plugin.py unified build`, or from a GitHub
+source with `v3 build` (see the
+[GitHub integration guide](../../docs/PLUGIN_PLATFORM_GITHUB_INTEGRATION_GUIDE_zh.md)).
 
 The installed wheel also exposes:
 

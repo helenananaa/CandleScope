@@ -36,7 +36,7 @@ from app.plugin_installer_v2.bundle import (
     inspect_platform_bundle,
 )
 from app.plugin_installer_v2.errors import PlatformInstallerBaseError
-from app.plugin_installer_v2.installer import (
+from app.plugin_installer_v2.state import (
     _PLUGIN_ID,
     _STATE_TRANSACTION_ID,
     MAX_STATE_JSON_BYTES,

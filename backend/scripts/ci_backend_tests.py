@@ -196,8 +196,8 @@ STAGES = {
         "test_backtest_contract_history_m3.py", "test_backtest_study_v2_m8.py",
         "test_strategy_run_derive.py", "test_continuous_repairs.py",
     ),
-    # Plugin platform v2 installer: install, activation, rollback, uninstall and the
-    # managed-root guards every state change runs first.
+    # test_plugin_bundle_v2.py: the v2 bundle reader the predecessor check uses, and
+    # the repository CLI refusing v2 package commands (ADR-PLUGIN-001 P4).
     # test_unified_damaged_packages.py: one broken unified package fails alone (#808).
     # test_bundled_script_seed.py: bundled Pine and Python indicator runtimes follow
     # app updates without replacing a user's selection (#809).
@@ -220,7 +220,7 @@ STAGES = {
     # test_plugin_github_import_v3.py: the GitHub import CLI scaffolds and builds
     # unified packages whose generated sidecar runs (ADR-PLUGIN-001 Q5, P4d).
     "plugins": (
-        "test_plugin_installer_v2.py", "test_unified_damaged_packages.py",
+        "test_plugin_bundle_v2.py", "test_unified_damaged_packages.py",
         "test_bundled_script_seed.py", "test_script_runtime_bases.py",
         "test_unified_providers.py", "test_plugin_provider_credentials.py",
         "test_retired_trading_notice.py", "test_plugin_predecessor_reader.py",

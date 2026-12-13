@@ -1,4 +1,4 @@
-"""Frozen Wasmtime 47 policy shared by the Host and reproducible build gate."""
+"""Frozen Wasmtime 47 policy of the retired v2 WASM provider, kept for this reproducible build."""
 
 import os
 
