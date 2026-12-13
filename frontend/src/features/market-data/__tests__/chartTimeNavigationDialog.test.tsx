@@ -56,7 +56,7 @@ test("the dialog labels its input with the zone and reports DST adjustments", ()
   const source = readFileSync(new URL("../ChartTimeNavigationDialog.tsx", import.meta.url), "utf8");
   assert.match(source, /<SegmentedControl label=\{t\("chartTime\.zone"\)\}/);
   assert.match(source, /t\("chartTime\.inputZoned", \{ zone: localZone \}\) : t\("chartTime\.input"\)/);
-  assert.match(source, /parseZonedDateTimeInput\(value, zone\)/);
+  assert.match(source, /parseZonedDateTimeInput\(value, zone, instant\)/);
   assert.match(source, /"chartTime\.gap"/);
   assert.match(source, /"chartTime\.overlap"/);
 });

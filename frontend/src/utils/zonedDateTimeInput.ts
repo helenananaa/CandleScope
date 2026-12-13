@@ -93,7 +93,7 @@ export function formatZonedDateTimeInput(timeMs: number | null, zone: string): s
 }
 
 /** The instant a wall time in `zone` names; null when the value is not a valid date and time. */
-export function parseZonedDateTimeInput(value: string, zone: string): ZonedDateTime | null {
+export function parseZonedDateTimeInput(value: string, zone: string, preferredInstantMs?: number | null): ZonedDateTime | null {
   const wall = parseUtcDateTimeInput(value);
   if (wall === null) return null;
   if (zone === "UTC") return { timeMs: wall, resolution: "exact" };
@@ -107,6 +107,11 @@ export function parseZonedDateTimeInput(value: string, zone: string): ZonedDateT
       .filter((instant) => instant >= 0 && wallClockAsUtc(instant, zone) === wall)
       .sort((left, right) => left - right);
     if (candidates.length > 0) {
+      // A zone switch has an authoritative instant. Only use it when it
+      // really is one of this wall time's possible readings.
+      if (preferredInstantMs != null && candidates.includes(preferredInstantMs)) {
+        return { timeMs: preferredInstantMs, resolution: "exact" };
+      }
       return { timeMs: candidates[0]!, resolution: candidates.length > 1 ? "overlap" : "exact" };
     }
     // A gap: read the wall time with the offset in force before the clocks
