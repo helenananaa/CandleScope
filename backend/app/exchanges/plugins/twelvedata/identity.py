@@ -83,6 +83,17 @@ def identity_is_supported(
     )
 
 
+def uses_equity_provider_date(descriptor) -> bool:
+    """Only known non-US listings use the full provider day for daily closes."""
+    if descriptor.market_type not in EQUITY_MARKET_TYPES or descriptor.interval != "1d":
+        return False
+    identity = descriptor.series_identity
+    venue = identity.venue if identity is not None else ""
+    if venue in {"", "unknown", PROVIDER_ID}:
+        venue = descriptor.symbol.partition(":")[2]
+    return bool(venue) and not is_us_equity_venue(venue)
+
+
 def is_us_equity_venue(venue: object) -> bool:
     return str(venue or "").strip().lower() in US_EQUITY_VENUES
 
@@ -97,5 +108,6 @@ __all__ = [
     "expected_volume_semantics",
     "identity_for_instrument",
     "identity_is_supported",
+    "uses_equity_provider_date",
     "is_us_equity_venue",
 ]

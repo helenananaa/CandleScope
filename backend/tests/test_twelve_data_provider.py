@@ -326,7 +326,8 @@ def test_normalizer_requires_share_volume_but_marks_non_equity_volume_unavailabl
         received_at_ms=_ms("2026-08-29T00:00:00"),
     )
 
-    assert TwelveDataNormalizer(config, _descriptor()).parse(message) is None
+    with pytest.raises(ValueError, match="Invalid Twelve Data history candle"):
+        TwelveDataNormalizer(config, _descriptor()).parse(message)
 
     forex_descriptor = _descriptor("EUR/USD", market_type="forex")
     event = TwelveDataNormalizer(config, forex_descriptor).parse(message)
@@ -929,3 +930,97 @@ def test_data_manager_opens_only_the_registered_twelve_data_history_route() -> N
     assert metadata["series_identity"] == identity.to_dict()
     assert metadata["history_verification"] == "provider_authoritative_sparse"
     assert metadata["requires_trusted_finality"] is True
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status,code", [(401, "DATA_SOURCE_KEY_REJECTED"),
+                                          (403, "DATA_SOURCE_KEY_REJECTED"),
+                                          (503, "DATA_SOURCE_UNREACHABLE")])
+async def test_twelve_key_check_retains_http_status(status, code, monkeypatch):
+    from aiohttp import web
+    from app.exchanges import catalog_http
+    from app.exchanges.rate_limits import RateLimitManager
+    from app.exchanges.plugins.twelvedata.credential_check import check_twelve_data_key, TwelveDataCheckError
+
+    manager = RateLimitManager()
+    monkeypatch.setattr(catalog_http, "get_shared_rate_limit_manager", lambda: manager)
+    seen = []
+
+    async def usage(request):
+        seen.append(request.headers.get("Authorization"))
+        return web.json_response({"status": "error", "message": "test"}, status=status)
+
+    app = web.Application()
+    app.router.add_get("/api_usage", usage)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    try:
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = runner.addresses[0][1]
+        cfg = IngestionConfig(twelve_data_http_base_urls=[f"http://127.0.0.1:{port}"],
+                              proxy_mode="none", http_proxy=None)
+        with pytest.raises(TwelveDataCheckError) as error:
+            await check_twelve_data_key("fixture-key", cfg)
+        assert error.value.code == code
+        assert seen == ["apikey fixture-key"]
+    finally:
+        await runner.cleanup()
+
+
+@pytest.mark.parametrize("symbol,venue", [("VOD:LSE", "XLON"), ("SHOP:TSX", "XTSE"), ("VOD:LSE", None)])
+def test_non_us_daily_uses_provider_dates_on_us_holiday(symbol, venue):
+    from app.data_engine.ingestion.normalize import NormalizeLayer
+
+    identity = identity_for_instrument(market_type="stock", venue=venue) if venue else None
+    descriptor = StreamDescriptor(symbol, StreamType.KLINE, interval="1d", exchange="twelvedata",
+                                  market_type="stock", series_identity=identity)
+    layer = NormalizeLayer(IngestionConfig(), descriptor)
+    for day in ("2024-07-04", "2024-07-05"):
+        opened = _ms(day)
+        message = RawMessage(
+            payload={"datetime": day, "open": "10", "high": "12", "low": "9", "close": "11", "volume": "13"},
+            source=DataSource.HTTP_BACKFILL, stream_type=StreamType.KLINE,
+            received_at_ms=opened + 86_400_000,
+        )
+        event = layer.parse_raw(message)
+        assert event.data["open_time"] == opened
+        assert event.data["close_time"] == opened + 86_400_000 - 1
+        assert event.data["is_closed"]
+
+
+@pytest.mark.parametrize("payload", [
+    {"status": "ok"}, {"values": None}, {"values": [None]},
+    {"values": [{"datetime": "2024-07-05"}, "invalid"]},
+])
+def test_malformed_success_is_not_empty_history(payload):
+    protocol = TwelveDataExchangeProtocol()
+    with pytest.raises(ValueError):
+        protocol.extract_http_rows(payload, _descriptor())
+    assert protocol.extract_http_rows({"status": "ok", "values": []}, _descriptor()) == []
+
+
+@pytest.mark.anyio
+async def test_invalid_row_in_a_successful_page_cannot_prove_sparse_history():
+    from app.data_engine.backfill.config import BackfillConfig
+    from app.data_engine.backfill.models import BackfillStatus
+
+    protocol = TwelveDataExchangeProtocol()
+    value = {"datetime": "2024-07-05", "open": "10", "high": "12", "low": "9", "close": "11", "volume": "13"}
+    payload = {"status": "ok", "values": [value, {**value, "datetime": "2024-07-08", "close": "nan"}]}
+
+    class Transport:
+        async def http_fetch(self, request):
+            return [
+                RawMessage(payload=row, source=DataSource.HTTP, stream_type=StreamType.KLINE,
+                           received_at_ms=_ms("2024-07-09"))
+                for row in protocol.extract_http_rows(payload, request.descriptor)
+            ]
+
+    fetcher = HistoricalFetcher(BackfillConfig(fetch_max_retries=0), Transport())
+    result, = await fetcher.fetch([BackfillTask(
+        symbol="AAPL:NASDAQ", interval="1d", exchange="twelvedata", market_type="stock",
+        start_ms=_ms("2024-07-05"), end_ms=_ms("2024-07-08"), estimated_bars=2,
+    )])
+    assert result.status == BackfillStatus.FAILED
+    assert result.retryable and not result.source_complete and not result.bars

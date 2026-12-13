@@ -124,15 +124,13 @@ class TwelveDataExchangeProtocol:
                 raise ValueError("Twelve Data quote response omitted the latest price")
             return [payload]
         values = payload.get("values")
-        if values is None:
-            return []
         if not isinstance(values, list):
             raise ValueError("Twelve Data values must be an array")
         meta = dict(payload.get("meta") or {}) if isinstance(payload.get("meta"), dict) else {}
         rows: list[dict[str, Any]] = []
         for value in values:
             if not isinstance(value, dict):
-                continue
+                raise ValueError("Twelve Data history row must be an object")
             rows.append({**value, "_twelve_data_meta": meta})
         return rows
 

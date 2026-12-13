@@ -188,7 +188,13 @@ class NormalizeLayer:
                                             else native_bar_spec(event.exchange, event.market_type, interval, purpose))
             contract = self._bar_contracts[key]
             try:
-                contract.validate(int(event.data["open_time"]), int(event.data["close_time"]))
+                opened, closed = int(event.data["open_time"]), int(event.data["close_time"])
+                if event.exchange == "twelvedata" and interval == "1d":
+                    from app.exchanges.plugins.twelvedata.identity import uses_equity_provider_date
+
+                    contract.validate(opened, closed, provider_date=uses_equity_provider_date(self._descriptor))
+                else:
+                    contract.validate(opened, closed)
             except ValueError:
                 self._metrics.inc("boundary_errors")
                 raise
