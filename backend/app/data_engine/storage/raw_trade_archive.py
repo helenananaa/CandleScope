@@ -3817,9 +3817,9 @@ class ParquetRawAggTradeArchive:
             key=lambda item: (item["trade_time_ms"], item["agg_trade_id"]),
         )
         table = self._pa.Table.from_pylist(ordered, schema=self._schema)
-        temporary = destination.with_name(
-            f".{destination.name}.{uuid4().hex}.tmp"
-        )
+        # Keep both staging names shorter than the final part even on Windows
+        # with legacy path limits. Same-directory replace stays atomic.
+        temporary = partition / f".{uuid4().hex}.tmp"
         try:
             self._pq.write_table(
                 table,
@@ -3831,9 +3831,7 @@ class ParquetRawAggTradeArchive:
             temporary.unlink(missing_ok=True)
         parquet_sha256 = _file_sha256(destination)
         sidecar = _manifest_path(destination)
-        sidecar_temporary = sidecar.with_name(
-            f".{sidecar.name}.{uuid4().hex}.tmp",
-        )
+        sidecar_temporary = partition / f".{uuid4().hex}.tmp"
         first = ordered[0]
         manifest = {
             "schema_version": ARCHIVE_SCHEMA_VERSION,

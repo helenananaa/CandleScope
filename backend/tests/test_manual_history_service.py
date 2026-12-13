@@ -240,6 +240,7 @@ async def test_native_fetch_marks_explicit_archive_demand(monkeypatch, tmp_path)
     class _Coordinator:
         async def request_and_wait(self, request):
             captured.append(request)
+            return SimpleNamespace(status="completed", verified_contiguous=True)
 
     _, repo, dm = _setup(monkeypatch, tmp_path)
     service = _service(
@@ -973,6 +974,7 @@ async def test_job_seals_from_listing_without_prelisting_bars(monkeypatch, tmp_p
     async def request_and_wait(request):
         admitted = coordinator_planner.prepare(request).request
         await _write_range(start_ms=admitted.start_ms, end_ms=admitted.end_ms)
+        return SimpleNamespace(status="completed", verified_contiguous=True)
 
     planner = ManualHistoryPlanner(
         resolver=FakeResolver(), history_policy=history_policy, clock_ms=clock,
@@ -1059,3 +1061,25 @@ async def test_monthly_native_tail_starts_at_next_calendar_open(monkeypatch, tmp
     created = service.create_from_plan(plan, idempotency_key="monthly-tail")
     assert (await service.run_job(created.job.job_id)).state is JobState.SUCCEEDED
     assert calls == [(_ms(1), _ms(1)), (_ms(2), _ms(3))]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status,verified", [("suppressed", False), ("completed", None), ("partial", False)])
+async def test_unverified_repair_cannot_seal_old_rows(monkeypatch, tmp_path, status, verified):
+    _, repo, dm = _setup(monkeypatch, tmp_path)
+    await _write_range(start_ms=START, end_ms=START + (BARS - 1) * STEP)
+
+    async def wait_for_request(request_id):
+        return SimpleNamespace(status=status, verified_contiguous=verified,
+                               terminal_reason="gap_ledger_failed" if status == "suppressed" else None)
+
+    service = _service(repo, dm, coordinator=SimpleNamespace(
+        request=lambda request: "cooldown", wait_for_request=wait_for_request,
+    ))
+    created = service.create_from_plan(_plan(), idempotency_key="cooldown")
+    result = await service.run_job(created.job.job_id)
+    assert result.state is JobState.FAILED
+    target = repo.list_job_targets(result.job_id)[0]
+    assert target.sealed_end_open_ms is None
+    assert status in target.last_error
+    assert not repo.active_protection_snapshot()

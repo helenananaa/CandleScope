@@ -305,7 +305,7 @@ class BackfillAdmission:
             )
             self._complete(request, outcome)
             return request.request_id, future
-        prepared = self._history_planner.prepare(request)
+        prepared = self._history_planner.prepare(request, admission=True)
         if self._history_planner.source_second_close_delay(request, prepared.plan) is not None:
             # Preserve the exact source gap, including a temporarily forming
             # tail. _run_with_retries defers it without occupying a worker.

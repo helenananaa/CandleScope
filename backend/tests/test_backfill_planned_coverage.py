@@ -160,3 +160,46 @@ def test_page_chunks_keep_exact_target_coverage_and_honest_source_budget(period,
         assert bool(r.metadata.get('required_history_composition')) == (contract_key=='required_history_composition')
 
 
+
+
+@pytest.mark.anyio
+async def test_left_boundary_keeps_newer_deferred_chunk():
+    from app.data_engine.data_manager.backfill_contracts import RepairRetryDeferred
+
+    calls = []
+
+    async def execute(req):
+        calls.append(req.start_ms)
+        if len(calls) == 1:
+            raise RepairRetryDeferred(0.05, 1)
+        if req.start_ms == MINUTE:
+            return RepairOutcome(req, "completed", terminal_reason="provider_exhausted",
+                                 exhausted_before_ms=2 * MINUTE, verified_contiguous=False)
+        return RepairOutcome(req, "completed", verified_contiguous=True, bars_loaded=1)
+
+    scheduler = scheduler_for(execute, chunk_bars=1)
+    try:
+        _, done = scheduler.submit(request(0, 2, name="left-edge"))
+        result = await asyncio.wait_for(done, 2)
+        assert calls == [2 * MINUTE, MINUTE, 2 * MINUTE]
+        assert result.bars_loaded == 1
+        assert result.terminal_reason == "provider_exhausted"
+        assert result.verified_contiguous is False
+    finally:
+        await scheduler.shutdown()
+
+
+@pytest.mark.parametrize("start", ["2024-03-09T05:00Z", "2024-11-02T04:00Z"])
+def test_zoned_day_chunks_follow_local_midnight(start):
+    from datetime import datetime
+    from app.data_engine.interval_policy import parse_interval_spec
+
+    interval = "1d~c1~America/New_York"
+    spec = parse_interval_spec(interval)
+    opens = [int(datetime.fromisoformat(start).timestamp() * 1000)]
+    for _ in range(3):
+        opens.append(spec.next_ms(opens[-1]))
+    req = RepairRequest("BTCUSDT", interval, opens[0], opens[-1], reason="initial_history")
+    scheduler = scheduler_for(None, chunk_bars=1)
+    chunks = scheduler._split_request(req)
+    assert [(c.request.start_ms, c.request.end_ms) for c in chunks] == [(t, t) for t in reversed(opens)]
