@@ -94,6 +94,12 @@ class PluginCenter(DisabledCorePluginPlatform):
         self._started = False
         self._lock = asyncio.Lock()
 
+    @property
+    def failure(self) -> dict[str, Any] | None:
+        """Why the previous plugin platform could not be read, if it could not."""
+
+        return self._failure
+
     async def start(self) -> None:
         async with self._lock:
             if self._started:

@@ -634,13 +634,9 @@ async def _startup_event_impl() -> None:
         from app.local_data.runtime import LocalOfflineRuntime
 
         try:
-            from app.plugin_core_v2 import DisabledCorePluginPlatform
-
-            # The plugin plane does not start offline; the retired-trading notice
-            # still shows. Read first, inside this cleanup, before anything starts.
-            app.state.plugin_platform_v2 = DisabledCorePluginPlatform(
-                notices=await _retired_trading_notices()
-            )
+            # Offline mode has no plugin center: the retired-trading notice goes to
+            # the startup log and shows in the center on the next normal start.
+            await _retired_trading_notices()
             local_runtime = LocalOfflineRuntime(LOCAL_DATA_DIR)
             local_runtime.start()
             app.state.local_offline_runtime = local_runtime
@@ -834,6 +830,10 @@ async def _startup_event_impl() -> None:
             if marketplace is not None:
                 marketplace.bind_unified(app.state.unified_plugin_runtime)
             await plugin_platform_v2.start()
+            failure = getattr(plugin_platform_v2, "failure", None)
+            if failure is not None:
+                # The center stays open (it says it is degraded); so does /health.
+                _mark_plugin_plane_degraded(code=failure["code"], message=failure["message"])
             plugin_platform_v2.publish_event(
                 "candlescope.app.ready/1",
                 {"hostVersion": PLUGIN_PLATFORM_V2_HOST_VERSION},

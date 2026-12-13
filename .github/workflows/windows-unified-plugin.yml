@@ -137,6 +137,9 @@ jobs:
           # The predecessor's own seed and backend write the v2 install; the packaged app
           # under test only reads it (accept_installed.cjs drops PYTHONPATH for the app).
           $seed = "$env:GITHUB_WORKSPACE/plugin-seed-predecessor"
+          # Its installer's probe runs with -I and finds Host dependencies beside its
+          # backend, as in the package: give the checkout the packaged python-runtime.
+          New-Item -ItemType Junction -Path "$seed/python-runtime" -Target "$package/resources/python-runtime" | Out-Null
           $env:PYTHONPATH = "$seed/backend;$package/resources/python-runtime/site-packages;$seed/packages/candlescope-plugin-sdk/src"
           & "$package/resources/python-runtime/python/python.exe" "$seed/$qa/seed_marketplace.py" "$env:RUNNER_TEMP/marketplace"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

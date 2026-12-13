@@ -540,3 +540,27 @@ async def test_the_retired_trading_look_never_stops_startup(
 
     monkeypatch.setattr(bootstrap, "retired_trading_notices_from_environment", broken)
     assert await main_module._retired_trading_notices() == ()
+
+
+@pytest.mark.anyio
+async def test_an_unreadable_predecessor_degrades_the_plugin_plane_not_the_center(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from app.plugin_core_v2 import PluginCenter
+
+    platform_root = tmp_path / "plugins"
+    _patch_startup_dependencies(monkeypatch, platform_root)
+    platform_root.mkdir(parents=True)
+    (platform_root / "platform-registry-v2.json").write_text("{damaged", encoding="utf-8")
+    await main_module.startup_event()
+    try:
+        state = main_module.app.state
+        assert isinstance(state.plugin_platform_v2, PluginCenter)
+        assert state.plugin_platform_v2.catalog()["platform"]["status"] == "degraded"
+        assert state.plugin_plane["status"] == "degraded"
+        assert [issue["code"] for issue in state.plugin_plane["issues"]] == [
+            "PLUGIN_PREDECESSOR_UNREADABLE"
+        ]
+    finally:
+        await main_module.shutdown_event()
