@@ -1,8 +1,12 @@
-# Plugin Host v2 内核
+# Plugin Host 内核
 
-`app.plugin_host` 是 CandleScope Plugin Platform v2 的业务无关进程 Host。它只负责
-sidecar 的进程、JSONL 传输、请求关联、生命周期、generation 和故障隔离；它不知道
-指标、行情、HTTP 路由、数据库、UI 或交易。
+`app.plugin_host` 是插件 sidecar 的业务无关进程 Host：进程、JSONL 传输、请求关联、取消、
+generation 和故障隔离。它不知道指标、行情、HTTP 路由、数据库、UI 或交易。
+
+统一生命周期的执行器（`plugin_lifecycle/executors.py`、`script_runtime.py`）、provider 运行时
+（`plugin_provider_v2/runtime.py`）和指标运行时都在 `PlatformV2Transport` 上与 sidecar 通信；
+握手、激活和能力句柄由这些调用方负责。Platform v2 的监督器（`supervisor.py`）和贡献管理器
+（`app/plugin_platform`）已在 ADR-PLUGIN-001 P4c2b 删除。
 
 ## 职责
 
@@ -10,36 +14,11 @@ sidecar 的进程、JSONL 传输、请求关联、生命周期、generation 和�
 | --- | --- |
 | `framing.py` | 严格 UTF-8 JSONL、重复 key/非有限数拒绝、消息大小上限、单 reader 与串行 writer |
 | `process.py` | 无 shell 启动、最小环境变量、stderr 熔断、可选 AppContainer/Job 启动 |
-| `transport.py` | `candlescope.plugin/2` 双向 RPC、pending 关联、取消、重入、并发上限 |
-| `supervisor.py` | handshake/describe/activate 生命周期、generation、health、重启窗口和熔断 |
+| `transport.py` | 双向 JSON-RPC、pending 关联、generation、取消、重入、并发上限 |
+| `windows_job.py` | Windows Job Object：进程树上限和随句柄关闭结束 |
 | `errors.py` | 可观测且稳定的 Host 错误结构 |
 
-依赖方向固定为：
-
-```text
-public SDK <- plugin_security_v2 <- plugin_host <- plugin_platform
-                                      ^
-                                      └─ plugin_runtime v1 compatibility wrapper
-```
-
-`plugin_host` 不得反向导入 `app.plugin_platform`、`app.plugin_runtime` 或业务模块。现有
-v1 supervisor 只复用低层 framing/process primitives，不改变 v1 wire contract。
-
-## 生命周期与 generation
-
-每个 `EntrypointSupervisor` 只拥有一个 manifest entrypoint：
-
-```text
-stopped -> starting -> ready -> activating -> active
-   ^                                  |          |
-   +------------ stopping <-----------+----------+
-```
-
-- 每次成功激活获得严格单调递增的 generation；失败或退出会撤销当前 generation 和 grants。
-- descriptor 必须与 manifest 的插件、entrypoint、贡献点和权限边界一致。
-- activation/deactivation/upgrade 的响应不完整、返回 RPC error 或状态不确定时，整个
-  session 被丢弃。
-- restart window 用有限预算控制自动重启；预算耗尽后打开 entrypoint circuit。
+`plugin_host` 不得导入业务模块（`app.api`、`app.data_engine`、`app.indicator` 等）。
 
 ## 双向 RPC 与背压
 
@@ -53,17 +32,10 @@ generation 的结果。wrong ID、旧 generation、stdout 污染、超大消息�
 session fail closed。插件复用 Host call ID 或超过并发 Host call 上限时直接关闭 session，
 不会为恶意洪泛创建拒绝任务队列。
 
-插件发起的 `host.call` 还必须同时满足：
-
-- 请求属于当前 active generation 和已声明 contribution；
-- capability handle 存在，属于当前 activation/bundle/grant confirmation 且尚未撤销；
-- permission、scope、用户动作、速率、次数和消息字节均在 Host policy 内；
-- Host 显式配置了对应 broker handler。
-
-Phase 4 的 authority 只在 descriptor 和 generation 已确定后 mint opaque handle，审计只保存
-fingerprint。Grant Store 的 confirmation 发生变化、deactivate、stop、fatal transport 或 activation
-失败都会使 lease 失效。broker 若在 generation 被撤销后才返回，结果会被丢弃，不会跨
-generation 回传 capability 数据。当前仍未注册任何真实 network/file/secrets/trading handler。
+Host call 是否合法（capability handle、permission、scope、用户动作、速率和字节上限）由调用方
+传入的 `host_call_handler` 判断；没有 handler 时一律以 `CAPABILITY_HANDLE_INVALID` 拒绝。传输层
+只保证：Host call 必须属于当前 active generation，generation 变化后 handler 的迟到结果被丢弃，
+`close()` 会取消尚未完成的 handler。
 
 ## 进程边界
 
@@ -75,14 +47,10 @@ sidecar 使用 `asyncio.create_subprocess_exec` 启动，不经过 shell。子�
 child 在 AppContainer 中挂起创建，先加入带 memory/CPU/process/kill-on-close 限制的 Job，再
 恢复运行；安装/runtime ACL 只读、private/temp 可写，且默认没有网络 capability。真实原生
 探针与限制见
-[`PLUGIN_PLATFORM_V2_PHASE4_zh.md`](../../../docs/PLUGIN_PLATFORM_V2_PHASE4_zh.md)。默认产品
-尚未消费 v2 registry，普通 venv bundle 仍按 `local-trusted` 处理，不能把“支持 SandboxPolicy”
-误报成 Marketplace 已开放。
+[`PLUGIN_PLATFORM_V2_PHASE4_zh.md`](../../../docs/PLUGIN_PLATFORM_V2_PHASE4_zh.md)。
 
 ## 验证入口
 
-- `python backend/scripts/plugin_platform_phase2_probe.py`：真实父 Host + 真实 SDK Hello
-  sidecar，但只在内存中注册贡献点。
-- `backend/tests/test_plugin_host_v2.py`：故障、并发、取消、重入、generation 和 shutdown。
-- `backend/tests/test_plugin_host_architecture.py`：依赖方向、无 shell、无无界 reader queue、
-  未接产品路由等架构门禁。
+- `backend/tests/test_plugin_host_v2.py`：直接驱动传输层，覆盖启动和线上故障、超大消息、超时、
+  迟到响应、Host call 重入与上限、in-flight 上限、generation 变化、`close()` 和 stderr。
+- `backend/tests/test_plugin_host_architecture.py`：依赖方向、无 shell、无无界 reader queue。

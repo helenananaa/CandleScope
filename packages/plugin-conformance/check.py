@@ -45,8 +45,6 @@ REQUIRED_CASES = frozenset(
         "cancel-race",
         "late-response",
         "process-exit",
-        "restart-budget",
-        "circuit-breaker",
         "capability-lease-revoke",
         "deterministic-canonical-output",
     }
