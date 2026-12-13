@@ -42,12 +42,13 @@ export async function loadReplayReviewPrefix(
   revealedBoundaryMs: number,
   signal: AbortSignal,
   maxBars = REVIEW_INITIAL_BARS,
+  historyBeforeMs = Math.min(Number.MAX_SAFE_INTEGER, revealedBoundaryMs + 1),
 ): Promise<{ source: SeriesWindowStore; bounded: boolean; nextBeforeMs: number; hasMore: boolean }> {
   if (!Number.isSafeInteger(maxBars) || maxBars < 1 || maxBars > REVIEW_PREFIX_MAX_BARS) {
     throw new RangeError("invalid review history budget");
   }
   const source = new SeriesWindowStore({ maxBars: REVIEW_PREFIX_MAX_BARS });
-  let beforeMs = Math.min(Number.MAX_SAFE_INTEGER, revealedBoundaryMs + 1);
+  let beforeMs = historyBeforeMs;
   let bounded = false;
   let hasMore = true;
   for (let pageIndex = 0; pageIndex < Math.ceil(maxBars / PAGE_SIZE); pageIndex += 1) {

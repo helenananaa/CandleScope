@@ -142,6 +142,7 @@ test("order events accept every command type emitted by the replay actor", () =>
     "execute_position_intent",
     "set_position_protection",
     "_training_adjust_capital",
+    "set_position_leverage",
   ] as const;
   const projection = structuredClone(replayDeltaEvent().data.projection);
   Object.assign(projection, { bar_update: null });
