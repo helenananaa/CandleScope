@@ -53,6 +53,7 @@ export function groupMoveDescriptor(
     case "line":
     case "fibonacci":
     case "range-measure":
+    case "calculated":
     case "channel":
     case "path": {
       const origPoints = points(saved);

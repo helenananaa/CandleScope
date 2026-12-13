@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { Dispatch, MouseEvent, SetStateAction } from "react";
 import { drawingVariantLabel } from "./drawingToolbarI18n.js";
 import type { ToolbarVariant } from "./drawingToolbarDefinitions.js";
@@ -39,7 +39,7 @@ export function useVariantToolGroup<TId extends DrawingToolId, TKey extends stri
     clearTimeout(clickTimerRef.current);
     clickTimerRef.current = null;
   }, []);
-  useEffect(() => clearClickTimer, [clearClickTimer]);
+  useLayoutEffect(() => clearClickTimer, [activeTool, clearClickTimer]);
 
   const onClick = useCallback((event: MouseEvent<HTMLButtonElement>) => {
     if (event?.detail > 1) return;

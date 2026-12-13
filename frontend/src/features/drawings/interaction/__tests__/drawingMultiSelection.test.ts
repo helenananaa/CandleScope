@@ -219,3 +219,23 @@ test("group snapping corrects the delta by the primary's first anchor only", () 
   assert.equal(first(movedOther)?.time, T0 + 7 * 60);
   assert.ok(Math.abs((first(movedOther)?.price ?? 0) - 49.8) < 1e-9);
 });
+
+test("a multi-selection translates calculated drawings with one, two or three anchors", () => {
+  const segment = line(point(0, 100), point(10, 110));
+  const anchors = [point(10, 100), point(15, 105), point(20, 110)];
+  for (const [calcType, count] of [["anchored-vwap", 1], ["volume-profile", 2], ["fib-extension", 3]] as const) {
+    const calculated: SavedDrawing = {
+      id: "calc_10", type: "calculated", calcType, dataPoints: anchors.slice(0, count),
+    };
+    const members = [segment, calculated].map(original => {
+      const descriptor = groupMoveDescriptor(original, { x: 5, y: 6 }, context);
+      assert.ok(descriptor, calcType);
+      return { original, descriptor };
+    });
+    const drafts = groupMoveDrafts(members, { dx: 5, dy: -2 }, context);
+    assert.ok(drafts?.[0]?.type === "line" && drafts[1]?.type === "calculated");
+    assert.deepEqual(drafts[0].dataPoints, [point(5, 102), point(15, 112)]);
+    assert.deepEqual(drafts[1].dataPoints, [point(15, 102), point(20, 107), point(25, 112)].slice(0, count));
+    assert.equal(drafts[1].calcType, calcType);
+  }
+});

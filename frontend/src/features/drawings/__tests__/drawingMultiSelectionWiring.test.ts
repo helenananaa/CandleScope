@@ -32,3 +32,9 @@ test("multi-selection shortcuts belong to the chart last pressed and skip text f
   const controller = readFileSync(new URL("../drawingInteractionController.ts", import.meta.url), "utf8");
   assert.match(controller, /multiSelection\.markActive\(\);/);
 });
+
+test("path segment hits move the group while vertex handles stay local", () => {
+  assert.equal(isDrawingBodyHit({ pointIndex: -1, zone: "segment-0" }), true);
+  assert.equal(isDrawingBodyHit({ pointIndex: -1, zone: "segment-12" }), true);
+  assert.equal(isDrawingBodyHit({ pointIndex: 2, zone: "segment-2" }), false);
+});

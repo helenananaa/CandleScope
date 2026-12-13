@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MutableRefObject } from "react";
+import { drawingVisibleAtInterval } from "../drawingVisibility.js";
 import type { DrawingCommand } from "../core/drawingCommands.js";
 import type { DrawingDocument } from "../core/drawingDocument.js";
 import { drawingCommandsForSavedDrawing } from "../core/drawingDocumentRuntime.js";
@@ -297,10 +298,17 @@ export function useDrawingMultiSelection(depsRef: MutableRefObject<DrawingMultiS
     const drafts = groupDragRef.current
       ? groupDragRef.current.drafts ?? groupDragRef.current.members.map((member) => member.original)
       : handoffRef.current;
-    if (drafts) for (const draft of drafts) result.push(...deps.draftDecorations(draft));
+    // Hidden members still move in the same transaction, but never paint,
+    // including the handoff frames after pointerup.
+    if (drafts) for (const draft of drafts) {
+      if (drawingVisibleAtInterval(draft, deps.interval)) result.push(...deps.draftDecorations(draft));
+    }
     const selection = selectionRef.current;
     if (selection.ids.length > 1 && !groupDragRef.current) {
+      const document = deps.getDocument();
       for (const id of selection.ids) {
+        const style = document.entities.get(id)?.style;
+        if (!style || !drawingVisibleAtInterval(style, deps.interval)) continue;
         const box = deps.getScreenBox(id);
         if (!box || !Number.isFinite(box.width) || !Number.isFinite(box.height)) continue;
         result.push(Object.freeze({
