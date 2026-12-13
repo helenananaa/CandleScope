@@ -550,8 +550,9 @@ test("resync close forces a cold seed even if the owner supplies its old resume 
   controller.close();
 });
 
-test("a busy Pine snapshot writer retries the same subscription within the ack budget", () => {
-  for (const releasesWriter of [true, false]) {
+test("busy Pine snapshot and calculation writers retry the same subscription within the ack budget", () => {
+  const codes = ["INDICATOR_SNAPSHOT_WRITER_BUSY", "INDICATOR_CALCULATION_WRITER_BUSY"];
+  for (const { code, releasesWriter } of codes.flatMap(code => [{ code, releasesWriter: true }, { code, releasesWriter: false }])) {
     const timers = createTimers();
     const socket = new FakeSocket();
     const received: IndicatorWsMessage[] = [];
@@ -569,7 +570,7 @@ test("a busy Pine snapshot writer retries the same subscription within the ack b
     socket.open();
     const busy = {
       type: "indicator.subscribed", clientId: "vol", interval: "1d",
-      ok: false, code: "INDICATOR_SNAPSHOT_WRITER_BUSY",
+      ok: false, code, subscriptionStatus: "failed", failure: { code, message: "writer busy" },
     };
     socket.message(busy);
     assert.equal(received.length, 0);

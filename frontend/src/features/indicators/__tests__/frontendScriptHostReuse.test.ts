@@ -346,3 +346,18 @@ test("the sandbox bootstrap refuses a second job while one is active and accepts
   assert.equal(stats.liveWorkers, 0);
   assert.equal(stats.liveBlobUrls, 0);
 });
+
+test("bursts across charts finish beyond the queue capacity with two workers", async () => {
+  const results = await Promise.all(Array.from({ length: 42 }, (_, i) =>
+    computeFrontendScript(job(`plot("job${i}", bars.map(bar => bar.close))`))));
+  assert.deepEqual(results.map(result => result.lines[0]?.name), results.map((_, i) => `job${i}`));
+  assert.equal(stats.maxLiveWorkers, 2);
+  assertNoLeakedExecution();
+});
+
+test("throwing an empty Error still finishes the preview with a visible error", async () => {
+  const result = await computeFrontendScript(job("throw new Error()"));
+  assert.equal(result.ok, false);
+  assert.ok(result.error?.trim());
+  assertNoLeakedExecution();
+});

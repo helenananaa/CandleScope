@@ -78,3 +78,14 @@ test("a built-in indicator opens read-only with 复制为自定义 as its one ac
   assert.match(html, /<input class="ui-input" readOnly=""/);
   assert.match(html, /aria-label="关闭编辑器"/);
 });
+
+test("an empty Pine input schema overrides saved inputs without exposing host settings", () => {
+  const html = renderToStaticMarkup(<IndicatorPanel isOpen initialTab="active" onClose={() => undefined}
+    activeIndicators={[{ id: "pine", language: "pine", script: "plot(close)", name: "Current",
+      paramSchema: [{ key: "period", type: "int", default: 10 }], params: { __pineAlerts: true } }]}
+    paramSchemas={{ pine: [] }} onAddIndicator={() => undefined} onRemoveIndicator={() => undefined}
+    onToggleVisibility={() => undefined} onUpdateParams={() => undefined} onUpdateScript={() => undefined}
+    computing={false} />);
+  assert.match(html, /Current/);
+  assert.doesNotMatch(html, /indicator-param-row|__pineAlerts/);
+});
