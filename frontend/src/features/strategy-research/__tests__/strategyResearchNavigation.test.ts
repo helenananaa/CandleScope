@@ -140,7 +140,7 @@ test("ordinary research persists edited source for remount and advanced draft lo
   assert.equal(restored.record?.source, "edited()");
   assert.deepEqual(restored.record?.cursor, { line: 2, column: 3 });
 
-  const panelSource = readFileSync(path.resolve(here, "../StrategyResearchScriptPanel.tsx"), "utf8");
+  const panelSource = readFileSync(path.resolve(here, "../useResearchDraft.ts"), "utf8");
   assert.match(panelSource, /draftStore\.load\(draftId\)/);
   assert.match(panelSource, /await flushPendingDraft\(\)[\s\S]*onOpenAdvanced\?\.\(\)/);
   assert.match(panelSource, /beforeunload/);

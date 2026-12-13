@@ -6,7 +6,7 @@ import type { StrategyDataManager } from "../market-data/manager/strategyDataMan
 import { importedResearchRange, importedResearchRunSource } from "./importedDatasetSource.js";
 import { RESEARCH_BATCH_MAX_INPUTS, marketInputKey, supportsBatchSource, validMarketInput, type ResearchMarketInput } from "./strategyResearchBatch.js";
 
-type ExperimentManager = Pick<StrategyDataManager, "createResearchExperiment" | "listExperiments" | "watchExperiment"
+type ExperimentManager = Pick<StrategyDataManager, "createResearchExperiment" | "listExperiments" | "watchExperiment" | "loadExperiment"
   | "cancelExperiment" | "retryExperimentMember" | "createRobustnessExperiment" | "revealExperimentHoldout" | "adoptStudyExperiment">;
 export interface ResearchExperimentsState { experiments: readonly StrategyExperiment[]; loaded: boolean; failed: boolean }
 
@@ -39,16 +39,41 @@ export class ResearchExperiments {
   private upsert(experiment: StrategyExperiment): void {
     const others = this.state.experiments.filter((item) => item.experimentId !== experiment.experimentId);
     this.publish({ ...this.state, experiments: [experiment, ...others].sort((a, b) => b.createdAtMs - a.createdAtMs) });
-    if (!experiment.terminal) this.watch(experiment.experimentId);
+    if (experiment.terminal) {
+      this.watches.get(experiment.experimentId)?.abort();
+      this.watches.delete(experiment.experimentId);
+    } else this.watch(experiment.experimentId);
   }
 
   private watch(experimentId: string): void {
     if (this.closed || this.watches.has(experimentId)) return;
     const controller = new AbortController();
     this.watches.set(experimentId, controller);
-    void this.manager.watchExperiment(experimentId, (value) => this.upsert(value), controller.signal)
-      .catch(() => undefined)  // the list keeps the last state; reopening the page follows it again
-      .finally(() => { if (this.watches.get(experimentId) === controller) this.watches.delete(experimentId); });
+    const { signal } = controller;
+    let delay = 1000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+    const receive = (value: StrategyExperiment) => {
+      if (!signal.aborted && value.experimentId === experimentId) this.upsert(value);
+    };
+    const follow = async (reconnect: boolean) => {
+      if (reconnect) {
+        // A proxy may keep dropping event streams while ordinary reads work.
+        // Keep the last snapshot if this read fails too.
+        try { receive(await this.manager.loadExperiment(experimentId, signal)); }
+        catch { /* The stream also starts with the current snapshot. */ }
+      }
+      if (signal.aborted) return;
+      try {
+        receive(await this.manager.watchExperiment(experimentId, receive, signal));
+      } catch {
+        if (signal.aborted) return;
+      }
+      if (signal.aborted) return;
+      timer = setTimeout(() => { void follow(true); }, delay);
+      delay = Math.min(delay * 2, 30_000);
+    };
+    void follow(false);
   }
 
   /** Load the newest experiments and follow the ones still running. */
