@@ -66,7 +66,6 @@ import {
   importedChartDatasetKey,
   importedDrawingKeyBase,
 } from "./importedDatasetSource.js";
-import { floorIntervalTime } from "../../utils/intervalTimeline.js";
 
 
 export function ImportedDatasetIntervalStrip({
@@ -163,11 +162,11 @@ function StrategyResearchChartPanes({
   const session = useMemo<ChartSession>(() => ({
     exchange: "local", marketType: "local_dataset", symbol: manifest.symbol, interval,
   }), [interval, manifest.symbol]);
-  const { seriesStore, loading, loadingMore, error, hasMoreLeft, loadMoreLeft, retry } = runtime;
+  const { seriesStore, loading, loadingMore, error, hasMoreLeft, loadMoreLeft, restoreLatestWindow, retry } = runtime;
   const marketData = useMemo(() => localChartMarketData(
-    { seriesStore, loading, loadingMore, error, hasMoreLeft, loadMoreLeft, retry },
+    { seriesStore, loading, loadingMore, error, hasMoreLeft, loadMoreLeft, restoreLatestWindow, retry },
     { session, bars, dataMeta },
-  ), [bars, dataMeta, error, hasMoreLeft, loadMoreLeft, loading, loadingMore, retry, seriesStore, session]);
+  ), [bars, dataMeta, error, hasMoreLeft, loadMoreLeft, loading, loadingMore, restoreLatestWindow, retry, seriesStore, session]);
   const source = useLiveReferenceMarketChartSource({
     sourceId: "research-imported",
     session,
@@ -188,17 +187,15 @@ function StrategyResearchChartPanes({
     if (focusRequest === null) return undefined;
     let active = true;
     let unsubscribe = () => {};
-    void focusTime(focusRequest.time).then((available) => {
+    void focusTime(focusRequest.time).then((barTime) => {
       const surface = chartSurfaceRef.current;
-      if (!active || !available || !surface) return;
-      // A fill can be stamped inside its bar, and bars just loaded are centred only once painted.
-      const barTime = floorIntervalTime(interval, focusRequest.time) ?? focusRequest.time;
+      if (!active || barTime === null || !surface) return;
       const position = () => { if (surface.centerVisibleTime(barTime)) unsubscribe(); };
       unsubscribe = surface.subscribeLinkedViewportReady(position);
       position();
     });
     return () => { active = false; unsubscribe(); };
-  }, [chartSurfaceRef, focusRequest, focusTime, interval]);
+  }, [chartSurfaceRef, focusRequest, focusTime]);
 
   return (
     <div

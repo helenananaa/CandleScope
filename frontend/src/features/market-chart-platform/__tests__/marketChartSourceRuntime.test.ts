@@ -221,7 +221,7 @@ test("an imported dataset is an offline reference that keeps its dataset origin 
   const imported: ChartSession = { exchange: "local", marketType: "local_dataset", symbol: "BTC-USDT", interval: "15m" };
   const loadMoreLeft = async () => {};
   const marketData = localChartMarketData(
-    { seriesStore: store, loading: false, loadingMore: true, error: null, hasMoreLeft: true, loadMoreLeft, retry() {} },
+    { seriesStore: store, loading: false, loadingMore: true, error: null, hasMoreLeft: true, loadMoreLeft, restoreLatestWindow: async () => false, retry() {} },
     { session: imported, bars: store.snapshot({ force: true }), dataMeta: buildLocalChartDataMeta(store, "ready") },
   );
   const origin = { kind: "LOCAL_DATASET", dataset_id: "local-1", data_epoch: "epoch-1" } as const;

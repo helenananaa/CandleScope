@@ -9,16 +9,17 @@ const SOURCE = "local_dataset";
 /**
  * An imported dataset's paged reader as source-neutral market data (ADR-BACKTEST-015 P5d3), so the
  * research workspace draws it through the shared chart surface. The reader is offline: there is no
- * feed to follow, and the chart only pages older bars.
+ * feed to follow. Paging left can evict the latest window, which can be read again.
  */
 export function localChartMarketData(runtime: Pick<LocalChartRuntime,
-  "seriesStore" | "loading" | "loadingMore" | "error" | "hasMoreLeft" | "loadMoreLeft" | "retry">, input: {
+  "seriesStore" | "loading" | "loadingMore" | "error" | "hasMoreLeft" | "loadMoreLeft" | "restoreLatestWindow" | "retry">, input: {
   session: ChartSession;
   bars: KlineBar[];
   dataMeta: ChartDataCommitMeta;
 }): MarketDataRuntimeContract {
   const { bars, session } = input;
   const last = bars.at(-1) ?? null;
+  const canRestore = runtime.seriesStore.rightTruncated && !runtime.loading && !runtime.loadingMore;
   return {
     view: {
       bars,
@@ -51,6 +52,7 @@ export function localChartMarketData(runtime: Pick<LocalChartRuntime,
     actions: {
       retry: runtime.retry,
       loadMoreLeft: runtime.loadMoreLeft,
+      ...(canRestore ? { restoreLatestWindow: runtime.restoreLatestWindow } : {}),
       onCrosshairMove() {},
       onVisibleRangeChange() {},
       consumeIndicatorRangeRequest() {},
@@ -61,8 +63,8 @@ export function localChartMarketData(runtime: Pick<LocalChartRuntime,
       initialHistoryPending: runtime.loading,
       activeChartReady: !runtime.loading,
       canLoadMoreLeft: runtime.hasMoreLeft,
-      canLoadMoreRight: false,
-      canRestoreLatestWindow: false,
+      canLoadMoreRight: canRestore,
+      canRestoreLatestWindow: canRestore,
       barCount: bars.length,
       cacheDiagnostics: () => ({ source: SOURCE, bars: bars.length }),
       trimCacheEntries: () => ({ source: SOURCE, removed: 0 }),
