@@ -737,9 +737,10 @@ class CorePluginPlatform:
             raise
 
     async def _refresh_static_state(self) -> None:
-        registry = await asyncio.to_thread(
-            load_activation_registry, self.installer.registry_path
-        )
+        # The same read-only view the marketplace migrates and rolls back from,
+        # so an interrupted v2 transaction lists what its recovery would restore.
+        view = await asyncio.to_thread(self.marketplace.predecessor.view)
+        registry = view.registry
         fenced = await asyncio.to_thread(self.marketplace.legacy_fences)
         if fenced:
             registry = replace(
@@ -759,7 +760,7 @@ class CorePluginPlatform:
         permission_summaries: dict[str, dict[str, Any]] = {}
         failures: dict[str, dict[str, Any]] = {}
 
-        raw_summaries = await asyncio.to_thread(self.grant_store.summary)
+        raw_summaries = self.grant_store.summary_of(view.grants)
         summaries_by_id = {item["pluginId"]: item for item in raw_summaries}
         for plugin_id, record in records.items():
             summary = summaries_by_id.get(plugin_id)

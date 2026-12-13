@@ -51,6 +51,7 @@ from app.plugin_installer_v2.registry import (
 )
 from app.plugin_lifecycle.paths import is_link
 from app.plugin_security_v2.grants import GrantDocument, PluginGrantRecord
+from app.plugin_security_v2.storage import read_json
 
 GRANTS_FILE_NAME = "platform-grants-v2.json"
 TRANSACTION_FILE_NAME = "activation-grant-transaction-v1.json"
@@ -81,6 +82,13 @@ class PredecessorError(Exception):
         self.code = code
         self.message = message
         self.plugin_id = plugin_id
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "code": self.code,
+            "message": self.message,
+            **({"pluginId": self.plugin_id} if self.plugin_id else {}),
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,10 +196,10 @@ class PredecessorReader:
     def _load_grants(self) -> GrantDocument:
         if not self.grants_path.exists():
             return GrantDocument()
-        value = _read_json(self.grants_path, "Grant Store", maximum_bytes=MAX_STATE_JSON_BYTES)
         try:
-            return GrantDocument.from_wire(value)
-        except Exception as exc:  # the grant models raise their own error types
+            # Read exactly as the v2 Grant Store read its own file.
+            return GrantDocument.from_wire(read_json(self.grants_path, "Grant Store"))
+        except Exception as exc:  # the security and grant models raise their own types
             raise PredecessorError(
                 "PLUGIN_PREDECESSOR_UNREADABLE",
                 f"the previous plugin platform's grants are unreadable: {exc}",
@@ -251,7 +259,8 @@ class PredecessorReader:
             not isinstance(transaction, Mapping)
             or set(transaction) != _TRANSACTION_KEYS
             or transaction.get("schemaVersion") != STATE_TRANSACTION_SCHEMA_VERSION
-            or transaction.get("operation") not in {"install", "restore", "rollback", "uninstall"}
+            or not isinstance(transaction.get("operation"), str)
+            or transaction["operation"] not in {"install", "restore", "rollback", "uninstall"}
             or not isinstance(transaction.get("transactionId"), str)
             or _STATE_TRANSACTION_ID.fullmatch(transaction["transactionId"]) is None
             or not isinstance(transaction.get("pluginId"), str)
@@ -311,8 +320,14 @@ class PredecessorReader:
         )
 
     def registry(self) -> ActivationRegistry:
-        """Every v2 record, for listing; a blocked transaction shows what is on disk."""
+        """Every v2 record, for listing; a blocked transaction shows what is on disk.
 
+        Without a pending journal a listing needs only the registry, so a grant
+        file problem cannot take the marketplace catalog down with it.
+        """
+
+        if not self.transaction_path.exists():
+            return self._load_registry()
         return self.view().registry
 
     def state(self, plugin_id: str) -> PredecessorState:

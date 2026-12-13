@@ -295,7 +295,13 @@ async def test_republished_platform_package_preserves_data_and_rolls_back(
             assert not any(
                 owner[0] == plugin_id for owner in platform.manager.owner_keys()
             )
-            existing = platform.installer.capture_activation_state(plugin_id)
+            # The installer's capture would replay (and remove) the journal; the
+            # interrupted case must get through the whole flow on reads alone.
+            existing = (
+                platform.marketplace.predecessor.state(plugin_id)
+                if interrupted
+                else platform.installer.capture_activation_state(plugin_id)
+            )
             assert (
                 existing.activation == retained.activation
                 and existing.grant == retained.grant
@@ -344,6 +350,18 @@ async def test_republished_platform_package_preserves_data_and_rolls_back(
             if not allow_legacy_execution:
                 assert restored.json()["runtimeReady"] is False
                 assert not platform.manager.owner_keys()
+            if interrupted:
+                shown = platform.marketplace.predecessor.state(plugin_id)
+                assert (shown.activation, shown.grant) == (
+                    retained.activation,
+                    retained.grant,
+                )
+                # The Plugin Center lists the restored predecessor from the same view.
+                assert plugin_id in {
+                    item["id"] for item in platform.catalog()["plugins"]
+                }
+                assert platform.installer.state_transaction_path.is_file()
+            elif not allow_legacy_execution:
                 assert (
                     platform.installer.capture_activation_state(plugin_id) == retained
                 )

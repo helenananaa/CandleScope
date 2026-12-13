@@ -158,6 +158,13 @@ def test_a_journal_nobody_can_vouch_for_blocks_only_its_plugin(tmp_path: Path) -
     assert reader.state(installed.plugin_id).activation is not None
     assert installed.plugin_id in reader.registry().by_id()
 
+    # A wrongly typed field blocks the plugin the journal names, not the listing.
+    installer.state_transaction_path.write_text(
+        json.dumps({**journal, "operation": ["uninstall"]}), encoding="utf-8"
+    )
+    assert reader.view().blocked == "acme.other-plugin"
+    assert reader.state(installed.plugin_id).activation is not None
+
     installer.state_transaction_path.write_text("{not json", encoding="utf-8")
     assert reader.view().blocked == ALL_PLUGINS
     with pytest.raises(PredecessorError):
@@ -197,3 +204,19 @@ def test_reading_an_install_without_settings_or_private_files_creates_nothing(tm
     assert reader.settings_records("acme.plugin", "publisher-key:k") == []
     assert reader.private_storage_export("acme.plugin", "publisher-key:k") is None
     assert list(root.iterdir()) == []
+
+
+def test_a_listing_without_a_pending_journal_reads_only_the_registry(tmp_path: Path) -> None:
+    bundle = build_hello_platform_bundle(tmp_path / "bundle", version="0.1.0")
+    root = tmp_path / "platform"
+    installer = PlatformPluginInstaller(root=root)
+    installed = installer.install(bundle.bundle.path, expected_sha256=bundle.bundle.sha256, enabled=True)
+    installer.grant_store.path.write_text("{damaged", encoding="utf-8")
+    reader = _reader(installer)
+
+    # The marketplace catalog lists releases even when the grant file is damaged …
+    assert installed.plugin_id in reader.registry().by_id()
+    # … while a migration, which carries the grant, refuses to guess.
+    with pytest.raises(PredecessorError) as failure:
+        reader.state(installed.plugin_id)
+    assert failure.value.code == "PLUGIN_PREDECESSOR_UNREADABLE"
