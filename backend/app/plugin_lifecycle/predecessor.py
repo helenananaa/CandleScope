@@ -271,15 +271,13 @@ class PredecessorReader:
                 return self._recovered(transaction, registry, grants)
             except PredecessorError as exc:
                 failure = exc
-        plugin_id = (
-            transaction.get("pluginId")
-            if isinstance(transaction, Mapping)
-            and isinstance(transaction.get("pluginId"), str)
-            and _PLUGIN_ID.fullmatch(transaction["pluginId"])
-            else ALL_PLUGINS
-        )
+        # _recovered() names the journal's plugin only when every other plugin's
+        # activation and grant still match what the journal recorded before it.
         return PredecessorView(
-            registry, grants, blocked=plugin_id, blocked_reason=failure.message
+            registry,
+            grants,
+            blocked=failure.plugin_id or ALL_PLUGINS,
+            blocked_reason=failure.message,
         )
 
     def _recovered(
@@ -288,8 +286,12 @@ class PredecessorReader:
         current_registry: ActivationRegistry,
         current_grants: GrantDocument,
     ) -> PredecessorView:
+        scope: str | None = None
+
         def invalid(message: str) -> PredecessorError:
-            return PredecessorError("PLUGIN_PREDECESSOR_TRANSACTION_UNRESOLVED", message)
+            return PredecessorError(
+                "PLUGIN_PREDECESSOR_TRANSACTION_UNRESOLVED", message, plugin_id=scope
+            )
 
         if (
             not isinstance(transaction, Mapping)
@@ -323,6 +325,13 @@ class PredecessorReader:
             recovery_grants = GrantDocument.from_wire(target["grants"])
         except Exception as exc:  # the v2 models raise their own error types
             raise invalid(f"the interrupted journal's state is invalid: {exc}") from exc
+        if _activations_without(current_registry, plugin_id) == _activations_without(
+            before_registry, plugin_id
+        ) and _grants_without(current_grants, plugin_id) == _grants_without(
+            before_grants, plugin_id
+        ):
+            # Only the journal's plugin can be in doubt; the others read as on disk.
+            scope = plugin_id
         if (
             (not target["registryPresent"] and bool(recovery_registry.plugins))
             or (not target["grantStorePresent"] and bool(recovery_grants.plugins))

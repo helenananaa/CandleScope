@@ -155,7 +155,7 @@ def test_an_interrupted_restore_shows_its_target_not_the_registry_on_disk(tmp_pa
     _assert_reader_matches_recovery(root, reader, installed.plugin_id)
 
 
-def test_a_journal_nobody_can_vouch_for_blocks_only_its_plugin(tmp_path: Path) -> None:
+def test_a_journal_nobody_can_vouch_for_blocks_what_it_cannot_vouch_for(tmp_path: Path) -> None:
     bundle = build_hello_platform_bundle(tmp_path / "bundle", version="0.1.0")
     root = tmp_path / "platform"
     installer = PlatformPluginInstaller(root=root)
@@ -195,13 +195,27 @@ def test_a_journal_nobody_can_vouch_for_blocks_only_its_plugin(tmp_path: Path) -
     assert reader.state(installed.plugin_id).activation is not None
     assert installed.plugin_id in reader.registry().by_id()
 
-    # A wrongly typed field blocks the plugin the journal names, not the listing.
+    # A journal whose before state no longer matches the other plugins on disk
+    # (an older registry copied back after a crash) vouches for none of them:
+    # a successor of a plugin missing from that copy must not install fresh.
+    registry_bytes = installer.registry_path.read_bytes()
+    installer.registry_path.write_text(
+        json.dumps({**registry, "plugins": []}), encoding="utf-8"
+    )
+    assert reader.view().blocked == ALL_PLUGINS
+    with pytest.raises(PredecessorError):
+        reader.state(installed.plugin_id)
+    assert reader.registry().plugins == ()  # the listing still answers
+    installer.registry_path.write_bytes(registry_bytes)
+
+    # So does a journal too damaged to compare: a wrongly typed field …
     installer.state_transaction_path.write_text(
         json.dumps({**journal, "operation": ["uninstall"]}), encoding="utf-8"
     )
-    assert reader.view().blocked == "acme.other-plugin"
-    assert reader.state(installed.plugin_id).activation is not None
+    assert reader.view().blocked == ALL_PLUGINS
+    assert installed.plugin_id in reader.registry().by_id()
 
+    # … or text that is not JSON.
     installer.state_transaction_path.write_text("{not json", encoding="utf-8")
     assert reader.view().blocked == ALL_PLUGINS
     with pytest.raises(PredecessorError):
