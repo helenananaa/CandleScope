@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass, replace
 from typing import Any
 
+from app.core.async_cleanup import finish_cleanup
 from app.core.executors import run_storage
 from app.alerts.facade import AlertFacade
 from app.alerts.indicator_context import indicator_readiness
@@ -263,6 +264,7 @@ class AlertRuntimeEngine:
                     exchange=target["exchange"],
                     market_type=target["marketType"],
                     event_types=event_types,
+                    preserve_updates=DataEventType.BAR_UPDATED in event_types,
                     **_identity_kwargs(series_identity),
                 )
         except (Exception, asyncio.CancelledError) as exc:
@@ -444,7 +446,10 @@ class AlertRuntimeEngine:
         if not evaluation.get("result"):
             return None
 
-        emitted = await self.facade.emit_triggered({
+        # Committing the trigger can disable its own rule. Reconciliation then
+        # cancels this subscriber, even while the storage thread is returning.
+        # Drain the whole accepted emission before propagating cancellation.
+        emitted = await finish_cleanup(self._emit_triggered({
             "ruleId": rule_id,
             "expectedDefinitionRevision": definition,
             "evaluationCursor": {
@@ -465,14 +470,18 @@ class AlertRuntimeEngine:
             },
             "actions": rule.get("actions") if isinstance(rule.get("actions"), list) else [],
             "createdAt": event.timestamp_ms,
-        }, enforce_limits=True)
-        if emitted is not None:
-            self._triggers_emitted += 1
+        }))
         refreshed = self.facade.get_rule(rule_id)
         if not self._is_rule_active(refreshed):
             if self._deactivation_reason(refreshed) in {"expired", "trigger_limit"}:
                 await run_storage(self.facade.set_enabled, rule_id, False)
             await self.remove_rule(rule_id)
+        return emitted
+
+    async def _emit_triggered(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        emitted = await self.facade.emit_triggered(payload, enforce_limits=True)
+        if emitted is not None:
+            self._triggers_emitted += 1
         return emitted
 
     def snapshot(self) -> dict[str, Any]:

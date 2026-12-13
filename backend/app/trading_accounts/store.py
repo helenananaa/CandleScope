@@ -276,11 +276,12 @@ class TradingStore:
                 yield self._conn
                 after = self._conn.execute("SELECT sequence FROM ledger_state_revision WHERE id=1").fetchone()
                 changed = before is not None and after is not None and before[0] != after[0]
-            except BaseException:
-                self._conn.execute("ROLLBACK")
-                raise
-            else:
                 self._conn.execute("COMMIT")
+            except BaseException:
+                # A failed COMMIT can leave SQLite inside the transaction.
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
         if changed:
             self.updates.notify("state")
 
