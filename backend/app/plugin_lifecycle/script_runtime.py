@@ -542,6 +542,16 @@ class ScriptRuntimeHost:
 
     async def release_stream(self, runtime_id, stream):
         self.outputs.pop((runtime_id, stream), None)
+        spec = SCRIPT_BUNDLES.get(runtime_id)
+        if (spec is not None and self.runtime is not None
+                and (runtime_id, spec.entry) not in self.runtime.running):
+            # Disable already detached this activation. Drain any in-flight
+            # exchange before discarding both local bases. Never start a new
+            # activation just to release an old calculation.
+            async with self.locks[runtime_id]:
+                self.outputs.pop((runtime_id, stream), None)
+                self.windows[runtime_id].pop(stream, None)
+            return
         run = pin_script(self.runtime, runtime_id)
 
         async def release():

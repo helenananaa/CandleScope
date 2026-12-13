@@ -910,7 +910,7 @@ def test_result_service_recomputes_when_revision_changes_mid_compute() -> None:
     asyncio.run(_run())
 
 
-def test_engine_seed_result_cache_uses_seed_bar_coverage_not_output_hull() -> None:
+def test_engine_seed_history_cache_requires_warmed_output_coverage() -> None:
     service = IndicatorRangeResultService(ttl_seconds=60, max_entries=8)
     engine = create_engine()
     service.bind_engine(engine)
@@ -931,9 +931,13 @@ def test_engine_seed_result_cache_uses_seed_bar_coverage_not_output_hull() -> No
         "indicatorId": key.uid,
     }
 
-    # MA(20) has no non-null output in this seed, but all five input bars were
-    # computed and therefore form authoritative coverage.
-    assert service.lookup_snapshot(meta, bars[0].time, bars[-1].time) is not None
+    # The five bars of this live MA(20) seed do not prove that no older
+    # history is available. Do not publish empty coverage for other charts.
+    assert service.lookup_snapshot(meta, bars[0].time, bars[-1].time) is None
+    longer = _bars(25)
+    engine.on_bars_backfilled("BTCUSDT", "1m", longer)
+    assert service.lookup_snapshot(meta, longer[18].time, longer[-1].time) is None
+    assert service.lookup_snapshot(meta, longer[19].time, longer[-1].time) is not None
 
 
 def test_engine_warm_resume_catches_up_and_backfill_evicts_idle_state() -> None:

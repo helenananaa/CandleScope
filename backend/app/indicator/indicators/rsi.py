@@ -67,24 +67,29 @@ class RSIIndicator(Indicator):
                 if self._count == self._period + 1:
                     self._avg_gain = sum(self._init_gains) / self._period
                     self._avg_loss = sum(self._init_losses) / self._period
-                    rsi = self._compute_rsi()
+                    rsi = self._compute_rsi(self._avg_gain, self._avg_loss, flat=change == 0)
                     self._append_output("rsi", bar.time, rsi)
                 else:
                     self._append_output("rsi", bar.time, None)
             else:
                 self._avg_gain = (self._avg_gain * (self._period - 1) + gain) / self._period
                 self._avg_loss = (self._avg_loss * (self._period - 1) + loss) / self._period
-                rsi = self._compute_rsi()
+                rsi = self._compute_rsi(self._avg_gain, self._avg_loss, flat=change == 0)
                 self._append_output("rsi", bar.time, rsi)
 
         self._bar_count = len(bars)
         self._initialized = True
 
-    def _compute_rsi(self) -> float:
-        if self._avg_loss == 0:
-            return 100.0
-        rs = self._avg_gain / self._avg_loss
-        return 100.0 - (100.0 / (1.0 + rs))
+    def _compute_rsi(self, gain: float, loss: float, *, flat: bool) -> float:
+        # On a flat close both Wilder averages decay by the same factor.
+        # Preserve their ratio even after rounding to subnormal values or zero.
+        if flat and self._outputs["rsi"]:
+            previous = self._outputs["rsi"][-1].value
+            if previous is not None:
+                return previous
+        if loss == 0:
+            return 100.0 if gain else 50.0
+        return 100.0 - (100.0 / (1.0 + gain / loss))
 
     def update_partial(self, bar: BarData) -> None:
         if self._prev_val is None or self._count < self._period:
@@ -105,11 +110,7 @@ class RSIIndicator(Indicator):
             avg_gain = (self._avg_gain * (self._period - 1) + gain) / self._period
             avg_loss = (self._avg_loss * (self._period - 1) + loss) / self._period
 
-        if avg_loss == 0:
-            self._preview["rsi"] = 100.0
-        else:
-            rs = avg_gain / avg_loss
-            self._preview["rsi"] = 100.0 - (100.0 / (1.0 + rs))
+        self._preview["rsi"] = self._compute_rsi(avg_gain, avg_loss, flat=change == 0)
 
     def update_closed(self, bar: BarData) -> None:
         val = self._get_field(bar, self._source)
@@ -133,14 +134,14 @@ class RSIIndicator(Indicator):
             if self._count == self._period + 1:
                 self._avg_gain = sum(self._init_gains) / self._period
                 self._avg_loss = sum(self._init_losses) / self._period
-                rsi = self._compute_rsi()
+                rsi = self._compute_rsi(self._avg_gain, self._avg_loss, flat=change == 0)
                 self._append_output("rsi", bar.time, rsi)
             else:
                 self._append_output("rsi", bar.time, None)
         else:
             self._avg_gain = (self._avg_gain * (self._period - 1) + gain) / self._period
             self._avg_loss = (self._avg_loss * (self._period - 1) + loss) / self._period
-            rsi = self._compute_rsi()
+            rsi = self._compute_rsi(self._avg_gain, self._avg_loss, flat=change == 0)
             self._append_output("rsi", bar.time, rsi)
 
     def get_meta(self) -> IndicatorMeta:

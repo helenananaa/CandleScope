@@ -40,6 +40,7 @@ from .events import IndicatorEvent, IndicatorEventType
 from .registry import registry
 from .script_identity import object_source_hash
 from .types import IndicatorKey, IndicatorResult
+from .warmup import indicator_warmup_bars
 
 logger = logging.getLogger("candlescope.indicator.engine")
 
@@ -631,21 +632,24 @@ class IndicatorEngine:
         for key in active_keys:
             instance = self._instances[key]
             minimum_computed_bars = max(minimum_computed_bars, int(instance.bar_count or 0))
+            seed_bars = max(
+                indicator_warmup_bars(key.indicator_name, dict(key.params)) + 1,
+                self._desired_seed_bars.get(key, 0),
+            )
             required_target_bars = max(
                 required_target_bars,
                 int(instance.bar_count or 0),
                 int(getattr(instance, "warmup_period", 0) or 0),
-                int(self._desired_seed_bars.get(key, 0) or 0),
+                seed_bars,
             )
             first = self._first_committed.get(key)
             last = self._last_committed.get(key)
             if first is None or last is None:
                 requires_recompute = True
                 continue
-            # Only a correction wholly before this instance's seed is safe to
-            # skip.  Writes inside the span or after its tail require refresh
-            # so newly completed bars are caught up.
-            if dirty_end >= int(first):
+            # A left extension can fill a short initial seed even when its
+            # last bar precedes every committed output.
+            if dirty_end >= int(first) or instance.bar_count < seed_bars:
                 requires_recompute = True
 
         return {

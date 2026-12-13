@@ -7,6 +7,7 @@ Optionally shows a volume moving average line.
 """
 from __future__ import annotations
 
+from collections import deque
 from typing import Any
 
 from app.data_engine.data_manager.models import BarData
@@ -34,10 +35,14 @@ class VOLIndicator(Indicator):
         self._down_color: str = self.params.get("down_color", "#ef4444")
 
         # Track per-bar colors for histogram coloring
-        self._color_data: list[dict] = []
+        self._color_data: deque[dict] = deque()
+
+    def retain_outputs(self, limit: int) -> None:
+        super().retain_outputs(limit)
+        self._color_data = deque(self._color_data, maxlen=self._output_limit)
 
     def _reset_state(self) -> None:
-        self._color_data = []
+        self._color_data = deque(maxlen=self._output_limit)
 
     def init(self, bars: list[BarData]) -> None:
         self._reset_state()
@@ -82,7 +87,7 @@ class VOLIndicator(Indicator):
                 "color": self._up_color,
                 "series_type": SeriesType.HISTOGRAM,
                 "pane": PaneType.VOLUME,
-                "color_data": self._color_data,
+                "color_data": list(self._color_data),
             }
         }
 
