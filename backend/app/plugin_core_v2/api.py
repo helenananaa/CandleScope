@@ -27,6 +27,7 @@ from app.plugin_security_v2.management import LocalManagementGuard
 from .local_bundle import verify_local_platform_bundle
 from .marketplace_migration import export_marketplace_data
 from .errors import CorePluginError
+from .center import PluginCenter
 from .runtime import CorePluginPlatform, DisabledCorePluginPlatform
 
 
@@ -93,6 +94,20 @@ def _platform(request: Request) -> CorePluginPlatform | DisabledCorePluginPlatfo
     return platform
 
 
+async def _guarded_center(request: Request) -> CorePluginPlatform | PluginCenter:
+    """The owner for routes the plugin center still serves (list, detail,
+    permissions and the signed marketplace), guarded like every management route."""
+
+    platform = _platform(request)
+    guard = getattr(request.app.state, "plugin_platform_v2_management_guard", None)
+    if not isinstance(platform, (CorePluginPlatform, PluginCenter)) or not isinstance(
+        guard, LocalManagementGuard
+    ):
+        raise HTTPException(status_code=503, detail="plugin platform v2 is disabled")
+    await guard(request)
+    return platform
+
+
 async def _guarded_platform(request: Request) -> CorePluginPlatform:
     platform = _platform(request)
     guard = getattr(request.app.state, "plugin_platform_v2_management_guard", None)
@@ -134,7 +149,9 @@ async def _activation_changed(
 
 
 async def _guarded_legacy_platform(request: Request) -> CorePluginPlatform:
-    platform = await _guarded_platform(request)
+    # The plugin center answers every running-v2 route with the explicit
+    # "update required" refusal, as the retired platform did without legacy execution.
+    platform = await _guarded_center(request)
     if not platform.allow_legacy_execution:
         raise _legacy_package_update()
     return platform
@@ -324,7 +341,7 @@ def create_core_plugin_router() -> APIRouter:
     @router.get("/marketplace/catalog")
     async def marketplace_catalog(request: Request) -> dict[str, Any]:
         platform = _platform(request)
-        if not isinstance(platform, CorePluginPlatform):
+        if not isinstance(platform, (CorePluginPlatform, PluginCenter)):
             raise HTTPException(status_code=404, detail="marketplace unavailable")
         try:
             return await asyncio.to_thread(platform.marketplace.public_catalog)
@@ -478,7 +495,7 @@ def create_core_plugin_router() -> APIRouter:
 
     @router.get("/manage/marketplace/status")
     async def marketplace_status(request: Request) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
+        platform = await _guarded_center(request)
         try:
             return await asyncio.to_thread(platform.marketplace.status)
         except Exception as exc:
@@ -605,7 +622,7 @@ def create_core_plugin_router() -> APIRouter:
     async def rollback_marketplace_migration(
         plugin_id: str, request: Request
     ) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
+        platform = await _guarded_center(request)
         review = await _body(
             request, required={"migrationGeneration", "registryRevision"}
         )
@@ -667,7 +684,7 @@ def create_core_plugin_router() -> APIRouter:
         marketplace_id: str,
         request: Request,
     ) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
+        platform = await _guarded_center(request)
         try:
             result = await asyncio.to_thread(
                 platform.marketplace.refresh,
@@ -685,7 +702,7 @@ def create_core_plugin_router() -> APIRouter:
         marketplace_id: str,
         request: Request,
     ) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
+        platform = await _guarded_center(request)
         if (
             request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
             != "application/json"
@@ -717,7 +734,7 @@ def create_core_plugin_router() -> APIRouter:
         plugin_id: str,
         request: Request,
     ) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
+        platform = await _guarded_center(request)
         value = await _body(request, required={"version"})
         if value["version"] is not None and not isinstance(value["version"], str):
             raise HTTPException(
@@ -740,7 +757,7 @@ def create_core_plugin_router() -> APIRouter:
         version: str,
         request: Request,
     ) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
+        platform = await _guarded_center(request)
         upload = None
         try:
             upload, _expected_sha256 = await _bundle_upload(request, platform)
@@ -765,7 +782,7 @@ def create_core_plugin_router() -> APIRouter:
         plugin_id: str,
         request: Request,
     ) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
+        platform = await _guarded_center(request)
         try:
             result = await asyncio.to_thread(
                 platform.marketplace.apply,
@@ -782,7 +799,7 @@ def create_core_plugin_router() -> APIRouter:
         plugin_id: str,
         request: Request,
     ) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
+        platform = await _guarded_center(request)
         try:
             marketplace = platform.marketplace
             if await asyncio.to_thread(marketplace.is_unified_candidate, plugin_id):
@@ -1140,7 +1157,7 @@ def create_core_plugin_router() -> APIRouter:
 
     @router.get("/manage/{plugin_id}/detail")
     async def plugin_detail(plugin_id: str, request: Request) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
+        platform = await _guarded_center(request)
         try:
             return await asyncio.to_thread(platform.management_detail, plugin_id)
         except Exception as exc:
@@ -1150,7 +1167,7 @@ def create_core_plugin_router() -> APIRouter:
     async def permissions(
         request: Request, plugin_id: str | None = None
     ) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
+        platform = await _guarded_center(request)
         try:
             values = await asyncio.to_thread(platform.permission_summary, plugin_id)
             return {"grants": list(values)}

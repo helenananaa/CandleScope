@@ -13,8 +13,8 @@ from pathlib import Path
 import pytest
 
 from app.plugin_core_v2 import bootstrap
-from app.plugin_core_v2.bootstrap import build_core_plugin_platform_from_environment
-from app.plugin_core_v2.runtime import DisabledCorePluginPlatform
+from app.plugin_core_v2.bootstrap import build_plugin_center_from_environment
+from app.plugin_core_v2.disabled import DisabledCorePluginPlatform
 from app.plugin_lifecycle.retired_trading import (
     LIVE_BROKER_FOUNDATION_ENV,
     PAPER_TRADING_ENV,
@@ -120,8 +120,7 @@ def test_the_notice_reaches_the_plugin_catalog_and_nothing_starts(tmp_path: Path
     broker.mkdir(parents=True)
     (broker / "broker-state-v1.json").write_text("{}", encoding="utf-8")
 
-    platform = build_core_plugin_platform_from_environment(
-        host_name="CandleScope",
+    platform = build_plugin_center_from_environment(
         host_version="0.4.0",
         environ={
             "CANDLESCOPE_PLUGIN_PLATFORM_V2_ENABLED": "1",
@@ -148,8 +147,7 @@ def test_an_install_that_turned_platform_v2_off_is_still_told(
     (broker / "broker-state-v1.json").write_text("{}", encoding="utf-8")
 
     with caplog.at_level(logging.WARNING, logger="app.plugin_core_v2.bootstrap"):
-        platform = build_core_plugin_platform_from_environment(
-            host_name="CandleScope",
+        platform = build_plugin_center_from_environment(
             host_version="0.4.0",
             environ={
                 "CANDLESCOPE_PLUGIN_PLATFORM_V2_ENABLED": "0",
@@ -172,8 +170,7 @@ def test_a_root_that_cannot_be_worked_out_still_reports_the_switches(
 
     monkeypatch.setattr(bootstrap, "default_platform_root", no_home)
     with caplog.at_level(logging.WARNING, logger="app.plugin_core_v2.bootstrap"):
-        platform = build_core_plugin_platform_from_environment(
-            host_name="CandleScope",
+        platform = build_plugin_center_from_environment(
             host_version="0.4.0",
             environ={"CANDLESCOPE_PLUGIN_PLATFORM_V2_ENABLED": "0", PAPER_TRADING_ENV: "1"},
         )
@@ -185,8 +182,7 @@ def test_a_root_that_cannot_be_worked_out_still_reports_the_switches(
 
 
 def test_a_clean_install_has_no_notices_in_its_catalog(tmp_path: Path) -> None:
-    platform = build_core_plugin_platform_from_environment(
-        host_name="CandleScope",
+    platform = build_plugin_center_from_environment(
         host_version="0.4.0",
         environ={
             "CANDLESCOPE_PLUGIN_PLATFORM_V2_ENABLED": "1",

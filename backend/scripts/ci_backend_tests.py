@@ -210,12 +210,14 @@ STAGES = {
     # test_plugin_predecessor_reader.py + test_platform_marketplace_migration.py: the
     # marketplace reads a retired v2 predecessor without writing, interrupted
     # transactions included, migrates its data and rolls back (ADR-PLUGIN-001 P4).
+    # test_plugin_center.py: the product's plugin center does that without building
+    # the v2 installer or supervisor, and answers as v2 did (ADR-PLUGIN-001 P4b2).
     "plugins": (
         "test_plugin_installer_v2.py", "test_unified_damaged_packages.py",
         "test_bundled_script_seed.py", "test_script_runtime_bases.py",
         "test_unified_providers.py", "test_plugin_provider_credentials.py",
         "test_retired_trading_notice.py", "test_plugin_predecessor_reader.py",
-        "test_platform_marketplace_migration.py",
+        "test_platform_marketplace_migration.py", "test_plugin_center.py",
     ),
     # Backtest fill kernels: millisecond latency, quantity steps and participation on bars,
     # prints and books.
