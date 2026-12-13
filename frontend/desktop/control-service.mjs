@@ -26,7 +26,7 @@ export class ControlError extends Error {
 }
 
 export class DesktopControlService {
-  constructor({ manager, channels, edit = false, trust = false, live = false, maxRequests = 1024, requestTimeoutMs = 30_000, trackWindowLifecycle = true,
+  constructor({ manager, channels, edit = false, trust = false, maxRequests = 1024, requestTimeoutMs = 30_000, trackWindowLifecycle = true,
     captureGuard = new ControlCaptureGuard() }) {
     this.manager = manager;
     this.captureGuard = captureGuard;
@@ -34,7 +34,6 @@ export class DesktopControlService {
     this.channels = channels;
     this.edit = edit;
     this.trust = edit && trust;
-    this.live = edit && live;
     this.maxRequests = maxRequests;
     this.requestTimeoutMs = requestTimeoutMs;
     this.readyWindows = new Set();
@@ -115,7 +114,7 @@ export class DesktopControlService {
 
   capabilities() {
     return { schema: "candlescope.control/1", instanceId: this.instanceId,
-      scopes: this.edit ? ["observe", "workspace.edit", "app.edit", ...(this.trust ? ["app.trust"] : []), ...(this.live ? ["app.live"] : [])] : ["observe"],
+      scopes: this.edit ? ["observe", "workspace.edit", "app.edit", ...(this.trust ? ["app.trust"] : [])] : ["observe"],
       windows: [...this.allWindows().keys()].map((windowId) => ({ windowId, ready: this.readyWindows.has(windowId) })),
       commands: ["app.capabilities", "workspace.inspect", "app.commands", "app.query", "chart.capture", "request.get", "file.read", ...(this.edit ? ["workspace.configure", "app.execute", "app.open", "file.begin", "file.write", "file.commit", "file.remove"] : [])],
       files: { maxFileBytes: 33554432, maxTotalBytes: 134217728, chunkBytes: 32768, lifetime: "30 minutes idle, window reload/close, or process exit", windowBound: true },

@@ -30,7 +30,7 @@ test("unified commands populate the palette and invoke the exact instance with f
     return Response.json({ identity, instanceId: instance, result: { matches } });
   };
   try {
-    const [command] = buildPluginRegistries(null, undefined, await fetchUnifiedCommands()).commandPalette;
+    const [command] = buildPluginRegistries(await fetchUnifiedCommands()).commandPalette;
     assert.ok(command?.unifiedTarget);
     assert.equal(command.id, `${pluginId}/search`);
     assert.deepEqual(command.exampleInput, exampleInput);

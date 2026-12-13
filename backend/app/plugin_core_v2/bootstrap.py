@@ -20,6 +20,16 @@ from app.plugin_marketplace_v2 import (
     load_marketplace_roots_bytes,
 )
 
+from app.plugin_lifecycle.retired_trading import (
+    LIVE_ACCOUNT_READONLY_ENV,
+    LIVE_BROKER_FOUNDATION_ENV,
+    LIVE_NATIVE_CONTROL_ENV,
+    LIVE_RECONCILIATION_SHADOW_ENV,
+    LIVE_TESTNET_EXECUTION_ENV,
+    PAPER_TRADING_ENV,
+    retired_trading_notice,
+)
+
 from .errors import core_error
 from .runtime import CorePluginPlatform, DisabledCorePluginPlatform
 
@@ -33,24 +43,14 @@ PLUGIN_PLATFORM_V2_MANAGEMENT_ORIGINS_ENV = (
 PLUGIN_PLATFORM_V2_STARTUP_ALLOWLIST_ENV = (
     "CANDLESCOPE_PLUGIN_PLATFORM_V2_STARTUP_ALLOWLIST"
 )
-PLUGIN_PLATFORM_V2_PAPER_TRADING_ENV = (
-    "CANDLESCOPE_PLUGIN_PLATFORM_V2_PAPER_TRADING_ENABLED"
-)
-PLUGIN_PLATFORM_V2_LIVE_BROKER_FOUNDATION_ENV = (
-    "CANDLESCOPE_PLUGIN_PLATFORM_V2_LIVE_BROKER_FOUNDATION_ENABLED"
-)
-PLUGIN_PLATFORM_V2_LIVE_ACCOUNT_READONLY_ENV = (
-    "CANDLESCOPE_PLUGIN_PLATFORM_V2_LIVE_ACCOUNT_READONLY_ENABLED"
-)
-PLUGIN_PLATFORM_V2_LIVE_RECONCILIATION_SHADOW_ENV = (
-    "CANDLESCOPE_PLUGIN_PLATFORM_V2_LIVE_RECONCILIATION_SHADOW_ENABLED"
-)
-PLUGIN_PLATFORM_V2_LIVE_NATIVE_CONTROL_ENV = (
-    "CANDLESCOPE_PLUGIN_PLATFORM_V2_LIVE_NATIVE_CONTROL_ENABLED"
-)
-PLUGIN_PLATFORM_V2_LIVE_TESTNET_EXECUTION_ENV = (
-    "CANDLESCOPE_PLUGIN_PLATFORM_V2_LIVE_TESTNET_EXECUTION_ENABLED"
-)
+# Q2 retired Paper and the Live Broker; the switch names stay readable for the
+# startup notice and for the historical phase contracts that list them.
+PLUGIN_PLATFORM_V2_PAPER_TRADING_ENV = PAPER_TRADING_ENV
+PLUGIN_PLATFORM_V2_LIVE_BROKER_FOUNDATION_ENV = LIVE_BROKER_FOUNDATION_ENV
+PLUGIN_PLATFORM_V2_LIVE_ACCOUNT_READONLY_ENV = LIVE_ACCOUNT_READONLY_ENV
+PLUGIN_PLATFORM_V2_LIVE_RECONCILIATION_SHADOW_ENV = LIVE_RECONCILIATION_SHADOW_ENV
+PLUGIN_PLATFORM_V2_LIVE_NATIVE_CONTROL_ENV = LIVE_NATIVE_CONTROL_ENV
+PLUGIN_PLATFORM_V2_LIVE_TESTNET_EXECUTION_ENV = LIVE_TESTNET_EXECUTION_ENV
 PLUGIN_PLATFORM_V2_MARKETPLACE_ENV = (
     "CANDLESCOPE_PLUGIN_PLATFORM_V2_MARKETPLACE_ENABLED"
 )
@@ -145,42 +145,18 @@ def build_core_plugin_platform_from_environment(
             }
         )
     )
-    return CorePluginPlatform(
-        root=Path(root_value).expanduser()
+    root = (
+        Path(root_value).expanduser()
         if root_value is not None
-        else default_platform_root(env),
+        else default_platform_root(env)
+    )
+    notice = retired_trading_notice(env, root.resolve())
+    return CorePluginPlatform(
+        root=root,
         host_name=host_name,
         host_version=host_version,
         trust_level=trust_level,
         approved_startup_plugins=allowlist,
-        paper_trading_enabled=_environment_bool(
-            env, PLUGIN_PLATFORM_V2_PAPER_TRADING_ENV, default=False
-        ),
-        live_broker_foundation_enabled=_environment_bool(
-            env,
-            PLUGIN_PLATFORM_V2_LIVE_BROKER_FOUNDATION_ENV,
-            default=False,
-        ),
-        live_account_readonly_enabled=_environment_bool(
-            env,
-            PLUGIN_PLATFORM_V2_LIVE_ACCOUNT_READONLY_ENV,
-            default=False,
-        ),
-        live_reconciliation_shadow_enabled=_environment_bool(
-            env,
-            PLUGIN_PLATFORM_V2_LIVE_RECONCILIATION_SHADOW_ENV,
-            default=False,
-        ),
-        live_native_control_enabled=_environment_bool(
-            env,
-            PLUGIN_PLATFORM_V2_LIVE_NATIVE_CONTROL_ENV,
-            default=False,
-        ),
-        live_testnet_execution_enabled=_environment_bool(
-            env,
-            PLUGIN_PLATFORM_V2_LIVE_TESTNET_EXECUTION_ENV,
-            default=False,
-        ),
         marketplace_enabled=_environment_bool(
             env,
             PLUGIN_PLATFORM_V2_MARKETPLACE_ENV,
@@ -195,6 +171,7 @@ def build_core_plugin_platform_from_environment(
         ),
         trust_ux_enabled=_environment_bool(env, TRUST_UX_ENABLED_ENV, default=False),
         allow_legacy_execution=False,
+        notices=(notice,) if notice is not None else (),
     )
 
 

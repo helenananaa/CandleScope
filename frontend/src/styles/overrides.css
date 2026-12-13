@@ -35,17 +35,6 @@ html:is(:lang(zh), :lang(ja), :lang(ko)) * {
 
 /* ── Feature states that hold in any container ──────────────────────────────────────────── */
 
-/* Live control button (features/plugins/PluginPlatformToolbar.tsx): its warning or danger tone
- * holds when hovered, in the market top bar and in chart headers. */
-.live-control-toolbar {
-  border-color: color-mix(in srgb, var(--color-warning) 72%, transparent);
-  color: #fbbf24;
-}
-.live-control-toolbar:is(.live-control-armed, .live-control-killed, .live-control-unavailable) {
-  border-color: color-mix(in srgb, var(--color-danger) 80%, transparent);
-  color: #f87171;
-}
-
 /* A drawing coordinate that does not parse (features/drawings/DrawingCoordinateInputs.tsx). */
 .drawing-coordinate-inputs input[aria-invalid='true'] {
   border-color: var(--text-danger);

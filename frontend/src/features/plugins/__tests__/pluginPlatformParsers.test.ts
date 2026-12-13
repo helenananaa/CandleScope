@@ -2,21 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   parsePluginCatalog,
-  parsePluginLiveConfirmationPreview,
-  parsePluginLiveConfirmationReceipt,
-  parsePluginLiveControlStatus,
-  parsePluginLiveExecutionRecord,
-  parsePluginLocalInstallCandidate,
   parsePluginManagementDetail,
   parsePluginMarketplaceCatalog,
   parsePluginMarketplaceStatus,
-  parsePluginUiSnapshot,
-  parsePluginTrustChangeReview,
-  parsePluginTrustReview,
   parsePluginV1CompatibilityPreview,
 } from "../pluginPlatformParsers.js";
-import { normalizeLocale } from "../../../i18n/index.js";
-import { buildPluginRegistries } from "../pluginRegistries.js";
 
 function plugin(id = "acme.scanner", available = true) {
   return {
@@ -119,161 +109,6 @@ function catalog<T = ReturnType<typeof plugin>>(plugins: T[] = [plugin()] as T[]
         },
         imported: true,
       }],
-    },
-  };
-}
-
-function phase6Profile() {
-  return {
-    profileId: "restricted-python-v1",
-    runtimeKind: "python-module",
-    sandboxMode: "windows-appcontainer",
-    sandboxSupported: true,
-    trustedLocalOnly: false,
-    networkDefault: "denied",
-    subprocessDeclared: false,
-    limits: {
-      memoryBytes: 268_435_456,
-      cpuRatePercent: 25,
-      probeCpuTimeSeconds: 60,
-      runtimeCpuTimeSeconds: 300,
-      diskBytes: 67_108_864,
-      maxProcesses: 1,
-      probeWallSeconds: 90,
-      runtimeWallSeconds: 86_400,
-    },
-  };
-}
-
-function phase6Entrypoint() {
-  return {
-    entrypointId: "main",
-    runtimeKind: "python-module",
-    runtimeId: "python-host",
-    descriptor: {
-      kind: "python-module",
-      runtimeId: "python-host",
-      pythonModule: "candlescope_plugin.entrypoint",
-    },
-    pluginArtifactSha256: null,
-    runtimeArtifactSha256: `sha256:${"1".repeat(64)}`,
-    runtimeArtifactSize: 102_400,
-    supplySource: "host-python",
-    hostManaged: true,
-    registrySha256: null,
-    systemRuntimePath: "C:\\Python\\python.exe",
-    signatureRoot: "host-python:3.12",
-    profile: phase6Profile(),
-  };
-}
-
-function phase6Authorization(mode: "marketplace-sandboxed" | "trusted-local") {
-  const profile = phase6Profile();
-  return {
-    runtimeIdentity: `sha256:${"2".repeat(64)}`,
-    authorizationIdentity: `sha256:${(mode === "trusted-local" ? "3" : "4").repeat(64)}`,
-    mode,
-    entrypoints: [phase6Entrypoint()],
-    signatureRoots: ["host-python:3.12"],
-    sandbox: {
-      requested: mode === "marketplace-sandboxed",
-      active: mode === "marketplace-sandboxed",
-      status: mode === "marketplace-sandboxed" ? "windows-appcontainer" : "trusted-local-user-approved",
-      supported: true,
-      trustedLocalOnly: false,
-      profiles: [profile],
-    },
-  };
-}
-
-function phase6Requests() {
-  return {
-    permissions: [{
-      permissionId: "network.connect",
-      kind: "optional",
-      scope: { origins: ["https://example.invalid"] },
-    }],
-    network: { requested: true, permissionIds: ["network.connect"] },
-    files: { requested: false, permissionIds: [] },
-    secrets: { requested: false, permissionIds: [] },
-    accounts: { requested: false, permissionIds: [] },
-    trading: { requested: false, permissionIds: [] },
-    subprocess: {
-      requested: false,
-      declared: false,
-      maxProcesses: 1,
-      reason: "No process model is declared.",
-    },
-    liveAuthority: { grantedByTrust: false, independentlyProtected: true },
-  };
-}
-
-function phase6Acknowledgements() {
-  return [
-    "execute-local-code",
-    "live-authority-separate",
-    "permission:network.connect",
-    "runtime:main:python-module:python-host",
-    "sandbox-status",
-  ];
-}
-
-function phase6LocalCandidate() {
-  const authorization = phase6Authorization("trusted-local");
-  return {
-    candidateId: `candidate-${"a".repeat(32)}`,
-    previewSha256: `sha256:${"5".repeat(64)}`,
-    expiresAt: "2026-08-03T12:15:00Z",
-    preview: {
-      schemaVersion: "candlescope.plugin-trust-preview/1",
-      plugin: {
-        id: "candlescope.phase6-example",
-        name: "Phase 6 Example",
-        version: "0.1.0",
-        publisher: "candlescope",
-        bundleSha256: `sha256:${"6".repeat(64)}`,
-        manifestSha256: `sha256:${"7".repeat(64)}`,
-      },
-      source: {
-        rawTrustLevel: "local-developer",
-        canonicalDefault: "developer-local",
-        publisherIdentity: "manifest:candlescope",
-        source: "local-file",
-        marketplaceId: null,
-        signatureRoot: null,
-      },
-      authorization,
-      permissionDiff: {
-        pluginId: "candlescope.phase6-example",
-        publisherIdentityChanged: false,
-        majorVersionChanged: false,
-        bundleChanged: true,
-        authorizationIdentityChanged: false,
-        requiresConfirmation: true,
-        permissions: [{
-          permissionId: "network.connect",
-          kind: "optional",
-          previousKind: null,
-          change: "added",
-          previousDecision: null,
-          requestedScope: { origins: ["https://example.invalid"] },
-          previousScope: null,
-          requiresConfirmation: true,
-        }],
-      },
-      runtimeDiff: {
-        changed: true,
-        requiresConfirmation: true,
-        kindOrIdChanged: true,
-        signatureRootChanged: true,
-        systemRuntimePathChanged: true,
-        supplyChanged: true,
-        previous: [],
-        current: authorization.entrypoints,
-      },
-      requests: phase6Requests(),
-      requiredAcknowledgements: phase6Acknowledgements(),
-      warning: "Local application code runs as the current user; Live authority remains separate.",
     },
   };
 }
@@ -511,442 +346,12 @@ function providerPlugin() {
   };
 }
 
-function paperPlugin() {
-  const id = "candlescope.paper-broker";
-  return {
-    ...plugin(id),
-    name: "CandleScope Paper Broker",
-    trustLevel: "first-party-pinned",
-    contributions: [
-      {
-        id: `${id}.accounts`,
-        localId: "accounts",
-        kind: "account-provider/1",
-        title: "Paper Accounts",
-        entrypointId: "main",
-        configuration: {
-          brokerId: "fixture-paper",
-          displayName: "Fixture Paper Broker",
-          environment: "paper",
-          accounts: [{
-            id: "paper-main",
-            label: "Paper Main",
-            baseCurrency: "USDT",
-            initialBalances: [{ asset: "USDT", available: "100000" }],
-          }],
-        },
-        available: true,
-      },
-      {
-        id: `${id}.executor`,
-        localId: "executor",
-        kind: "order-executor/1",
-        title: "Paper Executor",
-        entrypointId: "main",
-        configuration: {
-          brokerId: "fixture-paper",
-          environment: "paper",
-          protocol: "candlescope.paper/1",
-          orderTypes: ["market", "limit"],
-          symbols: [{
-            symbol: "BTCUSDT",
-            marketType: "spot",
-            baseAsset: "BTC",
-            quoteAsset: "USDT",
-            priceTick: "0.01",
-            quantityStep: "0.001",
-            minQuantity: "0.001",
-            maxQuantity: "2",
-            minNotional: "10",
-            maxNotional: "100000",
-          }],
-          limits: {
-            maxOrderQuantity: "2",
-            maxOrderNotional: "100000",
-            maxPositionNotional: "200000",
-            maxOpenOrders: 16,
-            maxOrdersPerMinute: 60,
-            allowShort: false,
-          },
-          maxQuoteAgeMs: 10000,
-        },
-        available: true,
-      },
-    ],
-  };
-}
-
-function liveControl(mode: "disabled" | "unavailable" | "disarmed" | "armed" | "killed" = "armed") {
-  const available = ["disarmed", "armed", "killed"].includes(mode);
-  return {
-    schemaVersion: "candlescope.live-control-status/1",
-    available,
-    mode,
-    generation: available ? 4 : 0,
-    policyEpoch: available ? 2 : 0,
-    updatedAt: available ? "2026-07-23T01:02:03Z" : null,
-    outstandingConfirmationCount: available ? 1 : 0,
-    confirmationCounts: {
-      consumed: 2,
-      expired: 1,
-      issued: available ? 1 : 0,
-      revoked: 3,
-    },
-    eventSequence: available ? 8 : 0,
-    eventSha256: available ? `sha256:${"a".repeat(64)}` : null,
-    liveSubmitAvailable: false,
-    liveCancelAvailable: false,
-    liveTransferAvailable: false,
-  };
-}
-
-function confirmationPreview() {
-  return {
-    schemaVersion: "candlescope.live-confirmation-preview/1",
-    intentSha256: `sha256:${"b".repeat(64)}`,
-    pluginId: "candlescope.okx-demo",
-    connectorId: "candlescope.okx-demo-readonly",
-    publisherIdentity: "publisher:test",
-    version: "1.0.0",
-    clientOrderId: "C".repeat(32),
-    instrumentId: "BTC-USDT",
-    side: "buy",
-    orderType: "limit",
-    quantity: "1",
-    limitPrice: "42000",
-    policyEpoch: 2,
-    controlGeneration: 4,
-    liveSubmitAvailable: false,
-    liveCancelAvailable: false,
-  };
-}
-
-test("Live control parsers keep unavailable, armed, and exact intent states fail closed", () => {
-  assert.equal(parsePluginLiveControlStatus(liveControl()).mode, "armed");
-  assert.equal(parsePluginLiveControlStatus(liveControl("unavailable")).available, false);
-  assert.throws(
-    () => parsePluginLiveControlStatus({ ...liveControl(), liveSubmitAvailable: true }),
-    /invalid/i,
-  );
-  assert.equal(
-    parsePluginLiveControlStatus({
-      ...liveControl(),
-      liveSubmitAvailable: true,
-      liveCancelAvailable: true,
-    }).liveSubmitAvailable,
-    true,
-  );
-  assert.throws(
-    () => parsePluginLiveControlStatus({ ...liveControl("disabled"), available: true }),
-    /invalid/i,
-  );
-  const preview = parsePluginLiveConfirmationPreview(confirmationPreview());
-  assert.equal(preview.intentSha256, `sha256:${"b".repeat(64)}`);
-  const receipt = parsePluginLiveConfirmationReceipt({
-    ...confirmationPreview(),
-    schemaVersion: "candlescope.live-confirmation/1",
-    receiptRef: `livecfm_${"R".repeat(43)}`,
-    receiptId: "d".repeat(32),
-    state: "issued",
-    issuedAt: "2026-07-23T01:02:03Z",
-    expiresAt: "2026-07-23T01:03:03Z",
-    resolvedAt: null,
-  });
-  assert.equal(receipt.state, "issued");
-  assert.throws(
-    () => parsePluginLiveConfirmationReceipt({
-      ...receipt,
-      state: "consumed",
-      resolvedAt: "2026-07-23T01:02:04Z",
-    }),
-    /invalid/i,
-  );
-});
-
-test("WP-F parsers accept only action-bound Demo receipts and redacted execution records", () => {
-  const preview = parsePluginLiveConfirmationPreview({
-    ...confirmationPreview(),
-    schemaVersion: "candlescope.live-confirmation-preview/2",
-    connectorId: "candlescope.okx-demo-spot-execution",
-    quantity: "0.001",
-    orderIntentSha256: `sha256:${"c".repeat(64)}`,
-    action: "submit",
-    executionState: "not-started",
-    notional: "42",
-    riskDecisionSha256: `sha256:${"d".repeat(64)}`,
-    hardLimits: {
-      instrumentId: "BTC-USDT",
-      maxOrderNotional: "100",
-      maxUnresolvedOrders: 2,
-      maxUnresolvedNotional: "200",
-    },
-    liveSubmitAvailable: true,
-    liveCancelAvailable: false,
-  });
-  assert.equal(preview.action, "submit");
-  const { hardLimits: _hardLimits, ...receiptPreview } = preview;
-  const receipt = parsePluginLiveConfirmationReceipt({
-    ...receiptPreview,
-    schemaVersion: "candlescope.live-confirmation/2",
-    receiptRef: `livecfm_${"R".repeat(43)}`,
-    receiptId: "e".repeat(32),
-    state: "issued",
-    issuedAt: "2026-07-23T01:02:03Z",
-    expiresAt: "2026-07-23T01:03:03Z",
-    resolvedAt: null,
-  });
-  assert.equal(receipt.action, "submit");
-  const execution = parsePluginLiveExecutionRecord({
-    schemaVersion: "candlescope.live-execution-record/1",
-    pluginId: "candlescope.okx-demo",
-    connectorId: "candlescope.okx-demo-spot-execution",
-    publisherIdentity: "publisher:test",
-    version: "1.0.0",
-    clientOrderId: "C".repeat(32),
-    orderIntentSha256: `sha256:${"c".repeat(64)}`,
-    instrumentId: "BTC-USDT",
-    side: "buy",
-    orderType: "limit",
-    quantity: "0.001",
-    limitPrice: "42000",
-    notional: "42",
-    state: "unknown",
-    priorState: null,
-    submitAttemptCount: 1,
-    cancelAttemptCount: 0,
-    venueOrderIdSha256: `sha256:${"f".repeat(64)}`,
-    lastReceiptId: "e".repeat(32),
-    lastConfirmationSha256: `sha256:${"b".repeat(64)}`,
-    lastRiskDecisionSha256: `sha256:${"d".repeat(64)}`,
-    lastErrorCode: null,
-    createdAt: "2026-07-23T01:02:03Z",
-    updatedAt: "2026-07-23T01:02:04Z",
-    policyEpoch: 2,
-    controlGeneration: 4,
-    terminal: false,
-    reconciliationRequired: true,
-    accepted: true,
-    action: "submit",
-  });
-  assert.equal(execution.state, "unknown");
-  assert.equal(execution.action, "submit");
-  assert.throws(
-    () => parsePluginLiveExecutionRecord({
-      ...execution,
-      venueOrderId: "123456789",
-    }),
-    /invalid/i,
-  );
-  assert.throws(
-    () => parsePluginLiveConfirmationPreview({
-      ...preview,
-      hardLimits: {
-        ...preview.hardLimits,
-        maxOrderNotional: "1000",
-      },
-    }),
-    /invalid/i,
-  );
-});
-
-test("catalog validator builds only active native registries", () => {
-  const parsed = parsePluginCatalog(catalog());
-  const registries = buildPluginRegistries(parsed);
-  assert.deepEqual(registries.commandPalette.map((item) => item.id), ["acme.scanner.scan"]);
-  assert.equal(registries.commandPalette[0]?.pluginId, "acme.scanner");
-  assert.deepEqual(registries.topToolbar.map((item) => item.id), ["acme.scanner.scan"]);
-  assert.deepEqual(registries.sidePanel.map((item) => item.id), ["acme.scanner.results"]);
-});
-
-test("plugin-owned localizations are validated and resolved by the Host locale", () => {
-  const value = catalog();
-  const commandInputSchema = value.plugins[0]!.contributions[0]!.configuration.inputSchema!;
-  commandInputSchema.properties = {
-    interval: { type: "string", enum: ["1m", "5m"] },
-  };
-  Object.assign(value.plugins[0]!.contributions[0]!, {
-    localizations: {
-      "zh-CN": {
-        title: "扫描",
-        schema: {
-          title: "扫描参数",
-          properties: {
-            interval: { title: "周期", enumLabels: ["1 分钟", "5 分钟"] },
-          },
-        },
-      },
-      fr: {
-        title: "Scanner",
-        schema: {
-          title: "Paramètres de scan",
-          properties: {
-            interval: { title: "Intervalle", enumLabels: ["1 minute", "5 minutes"] },
-          },
-        },
-      },
-      ja: {
-        title: "スキャン",
-        schema: {
-          title: "スキャンパラメータ",
-          properties: {
-            interval: { title: "時間足", enumLabels: ["1分", "5分"] },
-          },
-        },
-      },
-      "pt-BR": {
-        title: "Escanear",
-        schema: {
-          title: "Parâmetros da varredura",
-          properties: {
-            interval: { title: "Intervalo", enumLabels: ["1 minuto", "5 minutos"] },
-          },
-        },
-      },
-    },
-  });
-  Object.assign(value.plugins[0]!.contributions[1]!, {
-    localizations: {
-      zh: {
-        title: "结果",
-        fields: { symbol: "标的" },
-        emptyState: "暂无结果",
-      },
-      fr: {
-        title: "Résultats",
-        fields: { symbol: "Symbole" },
-        emptyState: "Aucun résultat",
-      },
-      ja: {
-        title: "結果",
-        fields: { symbol: "銘柄" },
-        emptyState: "結果はまだありません",
-      },
-      "pt-BR": {
-        title: "Resultados",
-        fields: { symbol: "Ativo" },
-        emptyState: "Execute o scanner para preencher os resultados",
-      },
-    },
-  });
-
-  const parsed = parsePluginCatalog(value);
-  const zh = buildPluginRegistries(parsed, "zh-CN");
-  const en = buildPluginRegistries(parsed, "en");
-  const french = buildPluginRegistries(parsed, "fr");
-  const ja = buildPluginRegistries(parsed, "ja");
-  const pt = buildPluginRegistries(parsed, "pt-BR");
-  assert.equal(zh.commandPalette[0]?.title, "扫描");
-  assert.equal(zh.commandPalette[0]?.configuration.inputSchema?.title, "扫描参数");
-  assert.deepEqual(
-    zh.commandPalette[0]?.configuration.inputSchema?.properties?.interval?.enumLabels,
-    ["1 分钟", "5 分钟"],
-  );
-  assert.equal(zh.sidePanel[0]?.title, "结果");
-  const zhView = zh.sidePanel[0];
-  if (!zhView || zhView.configuration.renderer === "sandbox") assert.fail("localized view missing");
-  assert.equal(zhView.configuration.fields[0]?.label, "标的");
-  assert.equal(zhView.configuration.emptyState, "暂无结果");
-  assert.equal(en.commandPalette[0]?.title, "Scan");
-  assert.equal(en.sidePanel[0]?.title, "Results");
-  assert.equal(french.commandPalette[0]?.title, "Scanner");
-  assert.equal(french.commandPalette[0]?.configuration.inputSchema?.title, "Paramètres de scan");
-  assert.deepEqual(
-    french.commandPalette[0]?.configuration.inputSchema?.properties?.interval?.enumLabels,
-    ["1 minute", "5 minutes"],
-  );
-  const frenchView = french.sidePanel[0];
-  if (!frenchView || frenchView.configuration.renderer === "sandbox") assert.fail("french view missing");
-  assert.equal(frenchView.title, "Résultats");
-  assert.equal(frenchView.configuration.fields[0]?.label, "Symbole");
-  assert.equal(frenchView.configuration.emptyState, "Aucun résultat");
-  assert.equal(buildPluginRegistries(parsed, "fr").commandPalette[0]?.title, "Scanner");
-  assert.equal(ja.commandPalette[0]?.title, "スキャン");
-  assert.deepEqual(
-    ja.commandPalette[0]?.configuration.inputSchema?.properties?.interval?.enumLabels,
-    ["1分", "5分"],
-  );
-  const jaView = ja.sidePanel[0];
-  if (!jaView || jaView.configuration.renderer === "sandbox") assert.fail("japanese localized view missing");
-  assert.equal(jaView.configuration.fields[0]?.label, "銘柄");
-  assert.equal(jaView.configuration.emptyState, "結果はまだありません");
-  assert.equal(pt.commandPalette[0]?.title, "Escanear");
-  assert.equal(pt.commandPalette[0]?.configuration.inputSchema?.title, "Parâmetros da varredura");
-  assert.deepEqual(
-    pt.commandPalette[0]?.configuration.inputSchema?.properties?.interval?.enumLabels,
-    ["1 minuto", "5 minutos"],
-  );
-  const ptView = pt.sidePanel[0];
-  if (!ptView || ptView.configuration.renderer === "sandbox") assert.fail("localized pt-BR view missing");
-  assert.equal(ptView.configuration.fields[0]?.label, "Ativo");
-  assert.equal(ptView.configuration.emptyState, "Execute o scanner para preencher os resultados");
-  assert.equal(buildPluginRegistries(parsed, normalizeLocale("pt-br")).commandPalette[0]?.title, "Escanear");
-  assert.equal(buildPluginRegistries(parsed, normalizeLocale("PT-BR")).sidePanel[0]?.title, "Resultados");
-  assert.equal(buildPluginRegistries(parsed, normalizeLocale("pt")).commandPalette[0]?.title, "扫描");
-  assert.equal(buildPluginRegistries(parsed, normalizeLocale("pt-PT")).sidePanel[0]?.title, "Results");
-
-  const unknownField = structuredClone(value);
-  const viewLocalization = (unknownField.plugins[0]!.contributions[1] as unknown as {
-    localizations: Record<string, { fields: Record<string, string> }>;
-  }).localizations.zh!;
-  viewLocalization.fields = { executable: "不得进入目录" };
-  assert.throws(() => parsePluginCatalog(unknownField), /invalid/i);
-
-  const commandOnlyPayload = structuredClone(value);
-  const commandLocalization = (commandOnlyPayload.plugins[0]!.contributions[0] as unknown as {
-    localizations: Record<string, Record<string, unknown>>;
-  }).localizations["zh-CN"]!;
-  commandLocalization.fields = { source: "源码" };
-  assert.throws(() => parsePluginCatalog(commandOnlyPayload), /invalid/i);
-
-  const mismatchedEnumLabels = structuredClone(value);
-  const intervalLocalization = (mismatchedEnumLabels.plugins[0]!.contributions[0] as unknown as {
-    localizations: Record<string, {
-      schema: { properties: { interval: { enumLabels: string[] } } };
-    }>;
-  }).localizations["zh-CN"]!.schema.properties.interval;
-  intervalLocalization.enumLabels = ["1 分钟"];
-  assert.throws(() => parsePluginCatalog(mismatchedEnumLabels), /enumLabels/i);
-});
-
-test("zh-TW plugin copy is selected exactly and missing zh-TW uses plugin default text", () => {
-  const value = catalog();
-  Object.assign(value.plugins[0]!.contributions[0]!, {
-    localizations: {
-      "zh-CN": { title: "扫描" },
-      "zh-TW": { title: "掃描" },
-    },
-  });
-  Object.assign(value.plugins[0]!.contributions[1]!, {
-    localizations: {
-      "zh-CN": { title: "结果", fields: { symbol: "标的" }, emptyState: "暂无结果" },
-      "zh-TW": { title: "結果", fields: { symbol: "標的" }, emptyState: "尚無結果" },
-    },
-  });
-  const parsed = parsePluginCatalog(value);
-  const tw = buildPluginRegistries(parsed, "zh-TW");
-  assert.equal(tw.commandPalette[0]?.title, "掃描");
-  assert.equal(tw.sidePanel[0]?.title, "結果");
-  const twView = tw.sidePanel[0];
-  if (!twView || twView.configuration.renderer === "sandbox") assert.fail("localized view missing");
-  assert.equal(twView.configuration.fields[0]?.label, "標的");
-  assert.equal(twView.configuration.emptyState, "尚無結果");
-
-  const withoutTaiwan = catalog();
-  Object.assign(withoutTaiwan.plugins[0]!.contributions[0]!, {
-    localizations: { "zh-CN": { title: "扫描" } },
-  });
-  const fallback = buildPluginRegistries(parsePluginCatalog(withoutTaiwan), "zh-TW");
-  assert.equal(fallback.commandPalette[0]?.title, "Scan");
-  assert.notEqual(fallback.commandPalette[0]?.title, "扫描");
-});
-
 test("Phase 13 compatibility catalog is strict and never enters executable registries", () => {
   const parsed = parsePluginCatalog(catalog());
   assert.equal(parsed.schemaVersion, "candlescope.plugin-catalog/2");
   assert.equal(parsed.compatibility.import.status, "current");
   assert.equal(parsed.compatibility.contributions[0]?.kind, "script-runtime/1");
   assert.equal(parsed.compatibility.contributions[0]?.release.managed, true);
-  assert.equal(buildPluginRegistries(parsed).commandPalette.length, 1);
 
   const fullV1IdentifierRange = structuredClone(catalog());
   fullV1IdentifierRange.compatibility.contributions[0]!.id = "compat.v1.1_py.runtime";
@@ -1062,7 +467,6 @@ test("catalog reads contract v2 providers and their declared bar bases", () => {
     schemaVersion: 1,
     intervals: { "1m": "1m", "5m": "5m" },
   });
-  assert.deepEqual(buildPluginRegistries(parsed).settings, []);
 
   const v1WithIdentity = providerPlugin();
   Object.assign(v1WithIdentity.contributions[0]!.configuration.marketTypes![0]!, { assetClass: "stock" });
@@ -1126,15 +530,6 @@ test("catalog validates public providers while keeping them out of UI extension 
   assert.equal(market?.kind, "market-data-provider/1");
   if (market?.kind !== "market-data-provider/1") assert.fail("provider missing");
   assert.equal(market.configuration.dataPlane, "candlescope.stream/1");
-  assert.deepEqual(buildPluginRegistries(parsed), {
-    commandPalette: [],
-    topToolbar: [],
-    chartContextMenu: [],
-    settings: [],
-    sidePanel: [],
-    bottomPanel: [],
-    statusArea: [],
-  });
 
   const invalid = providerPlugin();
   invalid.contributions[1]!.configuration.dataPlane = "direct-socket";
@@ -1149,29 +544,6 @@ test("catalog validates public providers while keeping them out of UI extension 
   const invalidTimestampSource = invalidTimestamp.contributions[1]!.configuration.sourceQuality!;
   invalidTimestampSource.timestamp = "sidecar";
   assert.throws(() => parsePluginCatalog(catalog([invalidTimestamp])), /sourceQuality\.timestamp/);
-});
-
-test("catalog validates Paper-only contributions and never registers them as UI code", () => {
-  const parsed = parsePluginCatalog(catalog([paperPlugin()]));
-  assert.deepEqual(parsed.plugins[0]?.contributions.map((item) => item.kind), [
-    "account-provider/1",
-    "order-executor/1",
-  ]);
-  assert.deepEqual(buildPluginRegistries(parsed).commandPalette, []);
-
-  const live = paperPlugin();
-  live.contributions[1]!.configuration.environment = "live";
-  assert.throws(() => parsePluginCatalog(catalog([live])), /configuration/);
-
-  const floatDecimal = paperPlugin();
-  const floatLimits = (floatDecimal.contributions[1]!.configuration as { limits: Record<string, unknown> }).limits;
-  floatLimits.maxOrderNotional = 100000;
-  assert.throws(() => parsePluginCatalog(catalog([floatDecimal])), /maxOrderNotional/);
-
-  const shorting = paperPlugin();
-  const shortLimits = (shorting.contributions[1]!.configuration as { limits: Record<string, unknown> }).limits;
-  shortLimits.allowShort = true;
-  assert.throws(() => parsePluginCatalog(catalog([shorting])), /allowShort/);
 });
 
 test("command file inputs require native user-action fields within declared bounds", () => {
@@ -1264,18 +636,10 @@ test("unknown slots and duplicate contribution IDs fail closed", () => {
   assert.throws(() => parsePluginCatalog(duplicate), /invalid/);
 });
 
-test("fifty disabled plugins produce no commands, views, or settings", () => {
-  const parsed = parsePluginCatalog(catalog(Array.from({ length: 50 }, (_, index) => plugin(`acme.disabled-${index}`, false))));
-  const registries = buildPluginRegistries(parsed);
-  assert.equal(Object.values(registries).flat().length, 0);
-});
-
 test("sandbox view catalog accepts only digest-addressed opaque-origin assets", () => {
   const parsed = parsePluginCatalog(catalog([sandboxPlugin()]));
-  const registries = buildPluginRegistries(parsed);
-  const view = registries.sidePanel[0];
-  assert.equal(view?.configuration.renderer, "sandbox");
-  if (!view || view.configuration.renderer !== "sandbox") assert.fail("sandbox view missing");
+  const view = parsed.plugins[0]?.contributions[0];
+  if (!view || view.kind !== "view/1" || view.configuration.renderer !== "sandbox") assert.fail("sandbox view missing");
   assert.equal(view.configuration.asset.protocol, "candlescope.ui-bridge/1");
   assert.equal(view.configuration.asset.bundleDigest, `sha256:${"a".repeat(64)}`);
 
@@ -1292,164 +656,6 @@ test("sandbox view catalog accepts only digest-addressed opaque-origin assets", 
     componentUrl: "https://untrusted.invalid/plugin.js",
   });
   assert.throws(() => parsePluginCatalog(executableExtra), /invalid/);
-});
-
-test("UI snapshot accepts scalar projections and rejects executable-shaped extras", () => {
-  const parsed = parsePluginUiSnapshot({
-    schemaVersion: "candlescope.plugin-ui/1",
-    registryRevision: 1,
-    views: [{
-      id: "acme.scanner.results",
-      pluginId: "acme.scanner",
-      title: "Results",
-      slot: "sidePanel",
-      renderer: "table",
-      state: "ready",
-      sourceRevision: 1,
-      data: { rows: [{ symbol: "BTCUSDT" }] },
-    }],
-    chartLayers: [],
-  });
-  assert.equal("rows" in parsed.views[0]!.data && parsed.views[0]!.data.rows[0]?.symbol, "BTCUSDT");
-
-  const invalid = {
-    schemaVersion: "candlescope.plugin-ui/1",
-    registryRevision: 1,
-    views: [{
-      id: "acme.scanner.results",
-      pluginId: "acme.scanner",
-      title: "Results",
-      slot: "sidePanel",
-      renderer: "table",
-      state: "ready",
-      data: { rows: [] },
-      componentUrl: "https://untrusted.invalid/plugin.js",
-    }],
-    chartLayers: [],
-  };
-  assert.throws(() => parsePluginUiSnapshot(invalid), /invalid/);
-});
-
-test("Phase 6 local trust preview cannot understate risk, runtime, or acknowledgements", () => {
-  const candidate = phase6LocalCandidate();
-  const parsed = parsePluginLocalInstallCandidate(candidate);
-  const scriptRuntime = structuredClone(candidate);
-  Object.assign(scriptRuntime.preview, { executionModel: "script-runtime" });
-  assert.equal(parsePluginLocalInstallCandidate(scriptRuntime).preview.executionModel, "script-runtime");
-  Object.assign(scriptRuntime.preview, { executionModel: "unrestricted-other" });
-  assert.throws(() => parsePluginLocalInstallCandidate(scriptRuntime), /executionModel/);
-  assert.equal(parsed.preview.authorization.mode, "trusted-local");
-  assert.equal(parsed.preview.authorization.entrypoints[0]?.systemRuntimePath, "C:\\Python\\python.exe");
-  assert.deepEqual(parsed.preview.requests.network.permissionIds, ["network.connect"]);
-  assert.deepEqual(parsed.preview.requiredAcknowledgements, phase6Acknowledgements());
-
-  const understatedRisk = structuredClone(candidate);
-  understatedRisk.preview.requests.network = { requested: false, permissionIds: [] };
-  assert.throws(() => parsePluginLocalInstallCandidate(understatedRisk), /network/);
-
-  const missingAcknowledgement = structuredClone(candidate);
-  missingAcknowledgement.preview.requiredAcknowledgements = phase6Acknowledgements().slice(1);
-  assert.throws(() => parsePluginLocalInstallCandidate(missingAcknowledgement), /preview/);
-
-  const falseSandbox = structuredClone(candidate);
-  falseSandbox.preview.authorization.sandbox.active = true;
-  assert.throws(() => parsePluginLocalInstallCandidate(falseSandbox), /authorization/);
-
-  const falseProfile = structuredClone(candidate);
-  falseProfile.preview.authorization.entrypoints[0]!.profile.sandboxMode = "unavailable";
-  falseProfile.preview.authorization.sandbox.profiles[0]!.sandboxMode = "unavailable";
-  assert.throws(() => parsePluginLocalInstallCandidate(falseProfile), /profile/);
-
-  const extraExecutionField = structuredClone(candidate) as typeof candidate & { executable?: string };
-  extraExecutionField.executable = "powershell.exe";
-  assert.throws(() => parsePluginLocalInstallCandidate(extraExecutionField), /invalid/i);
-});
-
-test("Phase 6 review tokens and signed trust changes are exact and fail closed", () => {
-  const candidate = phase6LocalCandidate();
-  const review = parsePluginTrustReview({
-    candidateId: candidate.candidateId,
-    previewSha256: candidate.previewSha256,
-    confirmationToken: `trust-review-${"A".repeat(43)}`,
-    expiresAt: "2026-08-03T12:10:00Z",
-    confirmationStep: 1,
-  });
-  assert.equal(review.confirmationStep, 1);
-  assert.throws(() => parsePluginTrustReview({ ...review, confirmationToken: "reusable" }), /confirmationToken/);
-
-  const from = phase6Authorization("marketplace-sandboxed");
-  from.signatureRoots = [`publisher-key:ed25519:${"a".repeat(64)}`, "host-python:3.12"].sort();
-  const to = phase6Authorization("trusted-local");
-  to.signatureRoots = [...from.signatureRoots];
-  const change = {
-    changeId: `trust-change-${"b".repeat(32)}`,
-    previewSha256: `sha256:${"c".repeat(64)}`,
-    confirmationToken: `trust-change-${"D".repeat(43)}`,
-    expiresAt: "2026-08-03T12:10:00Z",
-    preview: {
-      schemaVersion: "candlescope.plugin-trust-preview/1",
-      action: "trust-change",
-      pluginId: "candlescope.phase6-example",
-      bundleSha256: `sha256:${"6".repeat(64)}`,
-      source: {
-        rawTrustLevel: "verified-publisher",
-        canonicalDefault: "marketplace-sandboxed",
-        publisherIdentity: `publisher-key:ed25519:${"a".repeat(64)}`,
-        source: "signed-marketplace",
-        marketplaceId: "candlescope.community",
-        signatureRoot: `publisher-key:ed25519:${"a".repeat(64)}`,
-      },
-      from,
-      to,
-      permissionDiff: {
-        pluginId: "candlescope.phase6-example",
-        publisherIdentityChanged: false,
-        majorVersionChanged: false,
-        bundleChanged: false,
-        authorizationIdentityChanged: true,
-        requiresConfirmation: true,
-        permissions: [{
-          permissionId: "network.connect",
-          kind: "optional",
-          previousKind: "optional",
-          change: "identity-changed",
-          previousDecision: "granted",
-          requestedScope: { origins: ["https://example.invalid"] },
-          previousScope: { origins: ["https://example.invalid"] },
-          requiresConfirmation: true,
-        }],
-      },
-      runtimeDiff: {
-        changed: false,
-        requiresConfirmation: false,
-        kindOrIdChanged: false,
-        signatureRootChanged: false,
-        systemRuntimePathChanged: false,
-        supplyChanged: false,
-        previous: from.entrypoints,
-        current: to.entrypoints,
-      },
-      requests: phase6Requests(),
-      requiredAcknowledgements: phase6Acknowledgements(),
-    },
-  };
-  const parsed = parsePluginTrustChangeReview(change);
-  assert.equal(parsed.preview.from.mode, "marketplace-sandboxed");
-  assert.equal(parsed.preview.to.mode, "trusted-local");
-
-  const unsigned = structuredClone(change);
-  (unsigned.preview as { source: unknown }).source = candidate.preview.source;
-  assert.throws(() => parsePluginTrustChangeReview(unsigned), /preview/);
-
-  const noModeChange = structuredClone(change);
-  noModeChange.preview.to = structuredClone(noModeChange.preview.from);
-  assert.throws(() => parsePluginTrustChangeReview(noModeChange), /preview/);
-
-  const hiddenPermission = structuredClone(change);
-  hiddenPermission.preview.requiredAcknowledgements = hiddenPermission.preview.requiredAcknowledgements.filter(
-    (item) => item !== "permission:network.connect",
-  );
-  assert.throws(() => parsePluginTrustChangeReview(hiddenPermission), /preview/);
 });
 
 test("Phase 4 catalog strictly preserves managed Registry and runtime supply provenance", () => {
@@ -1543,79 +749,6 @@ test("Phase 4 catalog strictly preserves managed Registry and runtime supply pro
   const insecureSource = structuredClone(value);
   insecureSource.runtimeRegistry.runtimes[0]!.sourceUrl = "http://example.invalid/runtime.zip";
   assert.throws(() => parsePluginCatalog(insecureSource), /invalid/i);
-});
-
-test("UI snapshot accepts bounded Render IR v2 analysis layers and rejects unknown items", () => {
-  const wire = {
-    schemaVersion: "candlescope.plugin-ui/1",
-    registryRevision: 1,
-    views: [],
-    chartLayers: [{
-      id: "acme.wave.waves",
-      pluginId: "acme.wave",
-      generation: 1,
-      revision: 2,
-      chartId: "main-chart",
-      chartRevision: 3,
-      zOrder: "above-series",
-      context: { mode: "live", exchange: "binance", marketType: "spot" },
-      series: { symbol: "BTCUSDT", interval: "1m" },
-      itemCount: 4,
-      schemaVersion: "candlescope.render/2",
-      render: {
-        schemaVersion: "candlescope.render/2",
-        items: [
-          {
-            id: "path",
-            type: "polyline",
-            points: [{ time: 100, price: 10 }, { time: 200, price: 12 }],
-            color: "#3B82F6",
-            width: 2,
-            style: "solid",
-          },
-          {
-            id: "label",
-            type: "label",
-            time: 200,
-            price: 12,
-            text: "(3)",
-            color: "#FFFFFF",
-            backgroundColor: "#1D4ED8CC",
-            position: "above",
-          },
-          {
-            id: "invalid",
-            type: "price-line",
-            price: 9,
-            color: "#EF4444",
-            width: 1,
-            style: "dashed",
-            text: "invalid",
-          },
-          {
-            id: "target",
-            type: "band",
-            startTime: 200,
-            endTime: 400,
-            lowerPrice: 13,
-            upperPrice: 14,
-            fillColor: "#22C55E22",
-          },
-        ],
-      },
-    }],
-  };
-  const parsed = parsePluginUiSnapshot(wire);
-  const layer = parsed.chartLayers[0];
-  assert.equal(layer?.render.schemaVersion, "candlescope.render/2");
-  assert.equal(layer && "chartRevision" in layer ? layer.chartRevision : null, 3);
-
-  const invalid = structuredClone(wire);
-  invalid.chartLayers[0]!.render.items[0] = {
-    ...invalid.chartLayers[0]!.render.items[0]!,
-    type: "host-component",
-  };
-  assert.throws(() => parsePluginUiSnapshot(invalid), /type/);
 });
 
 test("marketplace catalog and status preserve only verified distribution metadata", () => {
@@ -1881,15 +1014,6 @@ test("management detail accepts only the Host-projected lifecycle shape", () => 
       latest: null,
     },
     rollback: { available: true, target: { state: "disabled", version: "1.0.0" } },
-    paperTrading: {
-      schemaVersion: "candlescope.paper-status/1",
-      killSwitchEnabled: false,
-      mode: "paper-only",
-      liveTradingAvailable: false,
-      secretsAvailable: false,
-      brokers: [],
-      available: false,
-    },
     dataRetention: {
       retainedOnDisable: true,
       retainedOnUninstall: true,
@@ -1902,4 +1026,27 @@ test("management detail accepts only the Host-projected lifecycle shape", () => 
   const executableExtra = structuredClone(value);
   Object.assign(executableExtra.health, { componentUrl: "https://untrusted.invalid/plugin.js" });
   assert.throws(() => parsePluginManagementDetail(executableExtra), /invalid/);
+});
+
+test("catalog platform notices are optional, exact and keep the folders they name", () => {
+  assert.equal(parsePluginCatalog(catalog()).platform.notices, undefined);
+  const notice = {
+    code: "PLUGIN_TRADING_FOUNDATION_RETIRED",
+    message: "retired",
+    switches: ["CANDLESCOPE_PLUGIN_PLATFORM_V2_PAPER_TRADING_ENABLED"],
+    paths: ["C:\\Users\\me\\AppData\\Local\\CandleScope\\plugin-platform-v2\\live-broker-v1"],
+  };
+  const withNotice = structuredClone(catalog()) as ReturnType<typeof catalog> & { platform: Record<string, unknown> };
+  withNotice.platform.notices = [notice];
+  assert.deepEqual(parsePluginCatalog(withNotice).platform.notices, [notice]);
+
+  const extra = structuredClone(withNotice);
+  extra.platform.notices = [{ ...notice, action: "start" }];
+  assert.throws(() => parsePluginCatalog(extra), /notices/);
+  const duplicate = structuredClone(withNotice);
+  duplicate.platform.notices = [notice, notice];
+  assert.throws(() => parsePluginCatalog(duplicate), /notices/);
+  const notList = structuredClone(withNotice);
+  notList.platform.notices = notice;
+  assert.throws(() => parsePluginCatalog(notList), /notices/);
 });

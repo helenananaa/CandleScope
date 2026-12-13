@@ -13,7 +13,6 @@ packages/candlescope-plugin-sdk/tests/fixtures/hello_transcript_v1.json text eol
 # Plugin Platform multi-runtime gates sign and hash these checked-in sources,
 # registry documents, fixtures, and reference-adapter receipts byte-for-byte.
 # Pin their reviewed line endings so core.autocrlf cannot invalidate evidence.
-backend/app/plugin_live_v2/*.json text eol=lf
 backend/app/plugin_runtime_registry_v3/*.json text eol=lf
 backend/tests/fixtures/plugin_platform_multi_runtime/** text eol=lf
 backend/tests/fixtures/plugin_platform_v2/*.json text eol=lf

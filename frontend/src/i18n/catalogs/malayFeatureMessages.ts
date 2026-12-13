@@ -1104,7 +1104,6 @@ export const nativeMalay: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.environmentOff": "Pemboleh ubah persekitaran {variable} mengekalkan sambungan mati, jadi suis ini dikunci.",
   "externalModels.loadFailed": "Tetapan ini tidak dapat dibaca. Tutup Tetapan dan cuba lagi.",
   "externalModels.saveFailed": "Tetapan ini tidak dapat disimpan. Cuba lagi.",
-  "plugin.trust.scriptRuntimeExecution": "Pemasang mencipta persekitaran Python berasingan dan menjalankan probe pengesahan pakej. Selepas dimulakan semula, kod skrip berjalan sebagai pengguna semasa anda tanpa kotak pasir OS. Fail, akses rangkaian dan subproses tidak dihadkan oleh ringkasan kebenaran pemalam platform.",
   "pine.host.alerts": "Hantar amaran Pine yang disahkan ke pusat pemberitahuan",
   "pine.host.alertHint": "Memerlukan langganan carta yang aktif. Sejarah dan pratonton tidak pernah memberi pemberitahuan. Urus saluran dan keadaan jeda peraturan Pine yang dicipta dalam Amaran.",
   "pine.host.alertsUnavailable": "Tidak tersedia pada carta ini: tiada langganan penunjuk masa nyata, jadi amaran Pine tidak boleh diaktifkan.",

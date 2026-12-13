@@ -90,7 +90,6 @@
     "test_plugin_marketplace_api_v2.py": "Installs signed marketplace bundles and executes Windows sandbox recovery",
     "test_plugin_marketplace_phase10_service.py": "Installs signed marketplace artifacts and verifies their runtime",
     "test_plugin_marketplace_v2.py": "Real marketplace installation",
-    "test_plugin_paper_core_v2.py": "Installs a real paper broker and runs its guarded order flow",
     "test_plugin_provider_v2.py": "Real provider installation",
     "test_plugin_sandbox_ui_v2.py": "Real plugin installation and sandbox",
     "test_plugin_platform_multi_runtime_phase0.py": "Executes the real Python bundle lifecycle gate",

@@ -23,6 +23,11 @@ RETIRED_MODULES = (
     # The v1 script runtime: schema-1 bundles, runtime-registry.json, its installer
     # and supervisor. Plugins run through app.plugin_lifecycle (ADR-PLUGIN-001 P1b-3).
     "app.plugin_runtime",
+    # Platform v2 Paper trading and the Live Broker (ADR-PLUGIN-001 P4, Q2). Their
+    # state and audit files stay on disk; app.plugin_lifecycle.retired_trading
+    # tells installs that used them at startup.
+    "app.plugin_paper_v2",
+    "app.plugin_live_v2",
 )
 RETIRED_FILES = (
     "frontend/desktop/trusted-extension-host.mjs",

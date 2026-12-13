@@ -1,0 +1,93 @@
+"""Installs that used the retired Platform v2 Paper or Live Broker are told so (ADR-PLUGIN-001 Q2).
+
+Nothing starts either feature any more. Their state and audit files stay on disk, and the
+notice names where; reading the switches and the folders never writes anything.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from app.plugin_core_v2.bootstrap import build_core_plugin_platform_from_environment
+from app.plugin_lifecycle.retired_trading import (
+    LIVE_BROKER_FOUNDATION_ENV,
+    PAPER_TRADING_ENV,
+    RETIRED_TRADING_CODE,
+    retired_trading_notice,
+)
+
+
+def _tree(root: Path) -> list[str]:
+    return sorted(str(path.relative_to(root)) for path in root.rglob("*")) if root.exists() else []
+
+
+def test_an_install_that_never_used_either_feature_gets_no_notice(tmp_path: Path) -> None:
+    assert retired_trading_notice({}, tmp_path) is None
+    assert retired_trading_notice({PAPER_TRADING_ENV: "0", LIVE_BROKER_FOUNDATION_ENV: "off"}, tmp_path) is None
+    # Paper state alone is not evidence: an agent-control command could write it while Paper was off.
+    (tmp_path / "paper-v1").mkdir()
+    assert retired_trading_notice({}, tmp_path) is None
+
+
+@pytest.mark.parametrize("value", ["1", "true", " YES ", "on"])
+def test_a_switch_that_would_have_started_a_feature_is_reported(tmp_path: Path, value: str) -> None:
+    notice = retired_trading_notice({PAPER_TRADING_ENV: value}, tmp_path)
+    assert notice is not None
+    assert notice["code"] == RETIRED_TRADING_CODE
+    assert notice["switches"] == [PAPER_TRADING_ENV]
+    assert notice["paths"] == []
+    assert _tree(tmp_path) == []
+
+
+def test_broker_state_left_by_an_earlier_run_is_reported_with_the_kept_folders(tmp_path: Path) -> None:
+    broker = tmp_path / "live-broker-v1"
+    broker.mkdir()
+    (broker / "broker-state-v1.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "paper-v1").mkdir()
+    before = _tree(tmp_path)
+
+    notice = retired_trading_notice({}, tmp_path)
+
+    assert notice is not None
+    assert notice["switches"] == []
+    assert notice["paths"] == [str(broker), str(tmp_path / "paper-v1")]
+    assert _tree(tmp_path) == before
+
+
+def test_the_notice_reaches_the_plugin_catalog_and_nothing_starts(tmp_path: Path) -> None:
+    root = tmp_path / "platform"
+    broker = root / "live-broker-v1"
+    broker.mkdir(parents=True)
+    (broker / "broker-state-v1.json").write_text("{}", encoding="utf-8")
+
+    platform = build_core_plugin_platform_from_environment(
+        host_name="CandleScope",
+        host_version="0.4.0",
+        environ={
+            "CANDLESCOPE_PLUGIN_PLATFORM_V2_ENABLED": "1",
+            "CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT": str(root),
+            LIVE_BROKER_FOUNDATION_ENV: "1",
+        },
+    )
+
+    notices = platform.catalog()["platform"]["notices"]
+    assert [item["code"] for item in notices] == [RETIRED_TRADING_CODE]
+    assert notices[0]["switches"] == [LIVE_BROKER_FOUNDATION_ENV]
+    assert notices[0]["paths"] == [str(broker.resolve())]
+    assert not hasattr(platform, "live_broker")
+    assert not hasattr(platform, "paper")
+    assert _tree(broker) == ["broker-state-v1.json"]
+
+
+def test_a_clean_install_has_no_notices_in_its_catalog(tmp_path: Path) -> None:
+    platform = build_core_plugin_platform_from_environment(
+        host_name="CandleScope",
+        host_version="0.4.0",
+        environ={
+            "CANDLESCOPE_PLUGIN_PLATFORM_V2_ENABLED": "1",
+            "CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT": str(tmp_path / "platform"),
+        },
+    )
+    assert "notices" not in platform.catalog()["platform"]

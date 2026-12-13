@@ -190,3 +190,45 @@ test("a successful command poll without the command closes its form", async (t) 
   assert.equal(view.form(), undefined);
   assert.equal(view.textarea(), undefined);
 });
+
+test("the retired trading notice names the kept folders and stays dismissed when another chart mounts", async (t) => {
+  const notices = [
+    { code: "PLUGIN_TRADING_FOUNDATION_RETIRED", message: "retired", switches: [], paths: ["/profile/live-broker-v1"] },
+    { code: "SOME_SWITCH_ONLY_NOTICE", message: "switch only", switches: ["X"], paths: [] },
+  ];
+  const runtime = {
+    view: {
+      catalog: { platform: { enabled: true, started: true, status: "running", registryRevision: 1, notices }, plugins: [] },
+      registries: { commandPalette: [] },
+      error: null,
+      notice: null,
+      paletteOpen: false,
+    },
+    actions: { openPalette() {}, closePalette() {}, clearNotice() {} },
+  } as unknown as PluginPlatformRuntime;
+  const switchOnly = {
+    ...runtime,
+    view: { ...runtime.view, catalog: { ...runtime.view.catalog!, platform: { ...runtime.view.catalog!.platform,
+      notices: [{ code: "PLUGIN_TRADING_FOUNDATION_RETIRED", message: "retired", switches: ["S"], paths: [] }] } } },
+  } as PluginPlatformRuntime;
+  const document = new FakeDocument();
+  const container = document.createElement("div");
+  document.appendChild(container);
+  const root = createRoot(container as unknown as Element);
+  t.after(() => act(async () => { root.unmount(); }));
+  const shown = (code: string) => elements(container).find((element) => element.getAttribute("data-plugin-platform-notice") === code);
+
+  await act(async () => { root.render(<PluginPlatformSurfaces key="switch-only" runtime={switchOnly} />); });
+  assert.doesNotMatch(shown("PLUGIN_TRADING_FOUNDATION_RETIRED")?.textContent ?? "", /\{paths\}|: -|：-/);
+
+  await act(async () => { root.render(<PluginPlatformSurfaces key="first-chart" runtime={runtime} />); });
+  const retired = shown("PLUGIN_TRADING_FOUNDATION_RETIRED");
+  assert.match(retired?.textContent ?? "", /\/profile\/live-broker-v1/);
+  assert.equal(shown("SOME_SWITCH_ONLY_NOTICE")?.textContent, "switch only");
+  await act(async () => { handlers(retired!).onClick?.(); });
+  assert.equal(shown("PLUGIN_TRADING_FOUNDATION_RETIRED"), undefined);
+
+  await act(async () => { root.render(<PluginPlatformSurfaces key="second-chart" runtime={runtime} />); });
+  assert.equal(shown("PLUGIN_TRADING_FOUNDATION_RETIRED"), undefined, "a dismissed notice stays dismissed for the page");
+  assert.ok(shown("SOME_SWITCH_ONLY_NOTICE"), "other notices are still shown");
+});
