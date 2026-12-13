@@ -74,11 +74,11 @@ qa_scripts=docs/qa/unified-marketplace-migration-351-20261118
 seed="$(mktemp -d)/predecessor"
 git worktree add --detach "$seed" de62845ef0e721b9975856fe0a051f41f4db6f13
 PYTHONPATH="$seed/backend" UV_OFFLINE=1 python "$seed/$qa_scripts/seed_marketplace.py" "$qa_root"
+git worktree remove "$seed"
 ditto "$CANDLESCOPE_APP" "$qa_root/CandleScope.app"
 CANDLESCOPE_QA_LEGACY_EXECUTION_RETIRED=1 CANDLESCOPE_QA_PLAYWRIGHT="$PLAYWRIGHT_CORE" \
   node "$qa_scripts/accept_installed.cjs" \
   "$qa_root/CandleScope.app" "$qa_root" "$qa_root/macos-arm64.json"
-git worktree remove "$seed"
 ```
 
 设置 `CANDLESCOPE_APP` 为签名后的应用路径，`PLAYWRIGHT_CORE` 为 Playwright Core 的
