@@ -634,6 +634,314 @@ async def test_exact_source_count_keeps_partial_final_cohort(
     assert outcomes[0] == outcomes[1]
 
 
+@pytest.mark.parametrize("policy", ["NONE", "HIDE_ALL"])
+async def test_adjacent_mark_windows_match_separate_commits_after_late_rollback(tmp_path, monkeypatch, policy):
+    from app.replay.training import hedge_tape_interval
+    from app.replay.training.control_rules import virtual_event_time_ms
+
+    source = fixtures._multi_trade_sources
+    monkeypatch.setattr(fixtures, "TRADE_REPLAY_MINUTES", 7)
+    monkeypatch.setattr(fixtures, "TRADE_NOW_MS", fixtures.TRADE_REPLAY_START_MS + 10 * 60000)
+    monkeypatch.setattr(fixtures, "_multi_trade_sources",
+                        lambda *a, **kw: source(*a, trades_per_minute=16, **kw))
+    outcomes, writes = [], []
+    for limit in (1, 3):
+        monkeypatch.setattr(hedge_tape_interval, "MAX_MARK_INTERVALS", limit)
+        service, run, sid, req, send = await make_run(
+            tmp_path / str(limit), enabled=True, track_count=2, time_policy=policy,
+            track_marks=["200", "200", "200", "206", "201", "209", "210", "211"],
+        )
+        try:
+            store = service.training.store
+            binding = await store.run_binding(run)
+            start = virtual_event_time_ms(binding, req.requested_start_ms + 125000)
+            target = start + 180000
+            await send("past-funding", C.ADVANCE_TO, dict(virtual_time_ms=start, stop_on_event=False))
+            commit = service.store.commit_command_phases
+            heads = {key: await service.get_session_state(key) for key in service._sessions}
+            for session in service._sessions.values():
+                session.actor._checkpoint_event_interval = 1
+            def checkpoints():
+                return [[(r.virtual_time_ms, r.source_sequence) for r in session.actor._checkpoints.records()]
+                        for session in service._sessions.values()]
+
+            def records(connection):
+                return tuple([tuple(row) for row in connection.execute(sql, (run,))] for sql in (
+                    "SELECT basis_json,summary_json FROM replay_multi_bar_interval WHERE run_id=? ORDER BY end_time_ms",
+                    "SELECT data_json FROM replay_prepared_curve WHERE run_id=? ORDER BY rowid",
+                    "SELECT category,event_type,virtual_time_ms,source_sequence,event_sequence,"
+                    "json_extract(projection_json,'$.domain.equity'),json_extract(projection_json,'$.domain.ledger_count') "
+                    "FROM replay_review_timeline_event WHERE run_id=? ORDER BY timeline_sequence",
+                    "SELECT track_id,virtual_time_ms,source_sequence,event_sequence FROM replay_review_actor_anchor "
+                    "WHERE run_id=? ORDER BY track_id,checkpoint_id",
+                    "SELECT ledger_sequence,track_id,kind,cash_delta,entry_hash FROM replay_training_contract_ledger "
+                    "WHERE run_id=? ORDER BY ledger_sequence",
+                ))
+
+            if limit == 3:
+                old_ring = checkpoints()
+                before = await service.store.run_extension_read(records)
+                cursors = await service.training.hedge_inputs._projection_cursors(run)
+                prior = await store.global_events(run)
+                async def fail_late(phases):
+                    assert len(phases) == 6
+                    rows, pre, post = phases[-1]
+                    def fail(connection):
+                        post(connection)
+                        assert not hedge_tape_interval.validate_input_cursors(connection, run, cursors)
+                        raise RuntimeError("late mark batch failure")
+                    return await commit([*phases[:-1], (rows, pre, fail)])
+
+                kwargs = await arguments(service, run, sid)
+                kwargs.update(target=target, runtime_snapshot=await service.training.hedge_inputs.runtime_snapshot(run))
+                with monkeypatch.context() as patch:
+                    patch.setattr(service.store, "commit_command_phases", fail_late)
+                    with pytest.raises(RuntimeError, match="late mark batch failure"):
+                        await tape_phases.try_advance(service.training, **kwargs)
+                assert await service.store.run_extension_read(records) == before
+                assert await service.training.hedge_inputs._projection_cursors(run) == cursors
+                assert await store.global_events(run) == prior
+                assert checkpoints() == old_ring
+                for key, head in heads.items():
+                    assert (await service.get_session_state(key))["state_hash"] == head["state_hash"]
+                    assert service._sessions[key].actor._events.after(head["sequence"]) == ()
+
+            count = service.store._metrics["transactions"]
+            response = await send("advance", C.ADVANCE_TO, dict(virtual_time_ms=target, stop_on_event=True))
+            writes.append(service.store._metrics["transactions"] - count)
+            assert (await service.training.audit_account(run))["status"] == "PASS"
+            await _assert_complete_global_prefix(service, run)
+            streams = [
+                [(e.sequence, e.revision, e.virtual_time_ms, e.type.value,
+                  e.data.get("snapshot", {}).get("checkpoint_count"))
+                 for e in service._sessions[key].actor._events.after(head["sequence"])]
+                for key, head in heads.items()
+            ]
+            outcomes.append((response["cursor"], response["data"]["consumed"], response["data"]["stable_order"],
+                             await service.store.run_extension_read(records), streams, checkpoints(),
+                             await service.training.hedge_inputs._projection_cursors(run)))
+        finally:
+            await service.shutdown(step_timeout=5)
+    assert writes[0] - writes[1] == 2
+    assert outcomes[0] == outcomes[1]
+
+
+async def test_adjacent_mark_restart_resumes_only_after_complete_windows(tmp_path, monkeypatch):
+    import threading
+    from app.replay import multi_actor_batch
+    from app.replay.checkpoints import CheckpointCodec
+
+    source = fixtures._multi_trade_sources
+    monkeypatch.setattr(fixtures, "TRADE_REPLAY_MINUTES", 7)
+    monkeypatch.setattr(fixtures, "TRADE_NOW_MS", fixtures.TRADE_REPLAY_START_MS + 10 * 60000)
+    monkeypatch.setattr(fixtures, "_multi_trade_sources",
+                        lambda *a, **kw: source(*a, trades_per_minute=16, **kw))
+    root = tmp_path / "restart"
+    service, run, sid, req, send = await make_run(
+        root, enabled=True, track_count=2,
+        track_marks=["200", "200", "200", "206", "201", "209", "210", "211"],
+    )
+    try:
+        await send("past-funding", C.ADVANCE_TO, dict(
+            virtual_time_ms=req.requested_start_ms + 125000, stop_on_event=False,
+        ))
+        kwargs = await arguments(service, run, sid)
+        kwargs["runtime_snapshot"] = await service.training.hedge_inputs.runtime_snapshot(run)
+        original = CheckpointCodec._encode
+        workers = []
+        main = threading.get_ident()
+
+        def observed(codec, payload, **options):
+            if options.get("component_bytes") is not None:
+                workers.append(threading.get_ident())
+            return original(codec, payload, **options)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(multi_actor_batch, "_PARALLEL_CHECKPOINT_BYTES", 0)
+            patch.setattr(CheckpointCodec, "_encode", observed)
+            before = service.store._metrics["transactions"]
+            events, committed = await tape_phases.try_advance(service.training, **kwargs)
+            assert service.store._metrics["transactions"] == before + 1
+            assert len(workers) == 8 and main not in workers
+            assert len({event.actual_event_time_ms for event in events if event.event_phase == 30}) == 2
+        assert committed < kwargs["target"]
+        prior = await service.training.store.global_events(run)
+        await service.shutdown(step_timeout=5)
+        service = await fixtures._trade_service(
+            root / "run.db", archive_root=root / "tape",
+            symbols=("BTCUSDT", "ETHUSDT"), symbol_time_offset_ms=5,
+        )
+        service.settings = replace(service.settings, replay_fast_forward_optimization_enabled=True)
+        recovered = await service.training.command(run, kwargs["command"])
+        assert recovered["data"]["recovered"] is True
+        assert recovered["cursor"]["virtual_time_ms"] == kwargs["target"]
+        assert await service.training.command(run, kwargs["command"]) == recovered
+        assert (await service.training.store.global_events(run))[:len(prior)] == prior
+        assert (await service.training.audit_account(run))["status"] == "PASS"
+        await _assert_complete_global_prefix(service, run)
+    finally:
+        await service.shutdown(step_timeout=5)
+
+
+@pytest.mark.parametrize("policy", ["NONE", "HIDE_ALL"])
+async def test_mark_prefix_commits_once_or_rolls_back_with_the_market(tmp_path, monkeypatch, policy):
+    from app.replay.training import hedge_tape_interval
+    from app.replay.training.control_rules import virtual_event_time_ms
+
+    source = fixtures._multi_trade_sources
+    monkeypatch.setattr(fixtures, "TRADE_REPLAY_MINUTES", 6)
+    monkeypatch.setattr(fixtures, "TRADE_NOW_MS", fixtures.TRADE_REPLAY_START_MS + 10 * 60000)
+    monkeypatch.setattr(fixtures, "_multi_trade_sources",
+                        lambda *a, **kw: source(*a, trades_per_minute=16, **kw))
+    results, writes = [], []
+    for mode in ("combined", "separate", "rollback"):
+        service, run, sid, req, send = await make_run(
+            tmp_path / mode, enabled=True, track_count=2, sides=("LONG",), time_policy=policy,
+            track_marks=["200", "200", "200", "206", "208", "209", "210"],
+        )
+        try:
+            store = service.training.store
+            binding = await store.run_binding(run)
+            start = virtual_event_time_ms(binding, req.requested_start_ms + 125000)
+            await send("past-funding", C.ADVANCE_TO, dict(virtual_time_ms=start, stop_on_event=False))
+            prior_cursors = await service.training.hedge_inputs._projection_cursors(run)
+            prior_events = await store.global_events(run)
+            prior_state = await service.get_session_state(sid)
+            commit = service.store.commit_command_phases
+            staged = []
+            review = store._review
+            project = review.projection
+            reused = []
+
+            def compare_projection(connection, **kwargs):
+                result = project(connection, **kwargs)
+                if kwargs.get("tape_tail") is not None:
+                    full = project(connection, **{**kwargs, "tape_tail": None})
+                    assert result == full
+                    tail = kwargs["tape_tail"]
+                    totals = connection.execute(
+                        """SELECT COUNT(*), SUM(length(CAST(projection_json AS BLOB)))
+                           FROM replay_review_timeline_event WHERE run_id=?""", (run,),
+                    ).fetchone()
+                    assert (tail.event_count, tail.projection_bytes) == tuple(totals)
+                    reused.append(tail.key)
+                return result
+
+            async def intercept(phases, **options):
+                rows, pre, post = phases[0]
+
+                def inspect(connection):
+                    pre(connection)
+                    if not hedge_tape_interval.validate_input_cursors(connection, run, prior_cursors):
+                        staged.append(True)
+
+                def finish(connection):
+                    post(connection)
+                    if mode == "rollback":
+                        # Leave a cached candidate frame with no durable row.
+                        # Retrying must not count its ledger or equity twice.
+                        assert review._tape_tail is not None
+                        raise tape_phases.TapeRiskBoundary()
+
+                return await commit([(rows, inspect, finish), *phases[1:]], **options)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(review, "projection", compare_projection)
+                if mode == "separate":
+                    patch.setattr(hedge_tape_interval, "plan_mark_prefix", lambda *args: None)
+                else:
+                    patch.setattr(service.store, "commit_command_phases", intercept)
+                if mode == "rollback":
+                    kwargs = await arguments(service, run, sid)
+                    kwargs["runtime_snapshot"] = await service.training.hedge_inputs.runtime_snapshot(run)
+                    assert await tape_phases.try_advance(service.training, **kwargs) is None
+                    assert staged == [True]
+                    assert await service.training.hedge_inputs._projection_cursors(run) == prior_cursors
+                    assert await store.global_events(run) == prior_events
+                    assert (await service.get_session_state(sid))["state_hash"] == prior_state["state_hash"]
+                    patch.setattr(service.store, "commit_command_phases", commit)
+                before = service.store._metrics["transactions"]
+                response = await send("next", C.ADVANCE_TO, dict(
+                    virtual_time_ms=start + 60000, stop_on_event=True,
+                ))
+                writes.append(service.store._metrics["transactions"] - before)
+                assert reused
+                if mode == "combined":
+                    assert staged == [True]
+            await _assert_complete_global_prefix(service, run)
+            assert (await service.training.audit_account(run))["status"] == "PASS"
+            events = await store.global_events(run)
+            assert response["data"]["consumed"] == len(events) - len(prior_events)
+            portfolio = (await service.training.get_market_tracks(run))["portfolio"]
+            intervals = await service.store.run_extension_read(lambda c: [
+                (json.loads(row[0]), json.loads(row[1])) for row in c.execute(
+                    "SELECT basis_json,summary_json FROM replay_multi_bar_interval "
+                    "WHERE run_id=? AND start_time_ms>=? ORDER BY end_time_ms", (run, start)
+                )
+            ])
+            assert len(intervals) == 2
+            assert Decimal(intervals[0][0]["initial_prices"]["track-2"]) == 206
+            timeline = await service.store.run_extension_read(lambda c: [
+                tuple(row) for row in c.execute(
+                    "SELECT category,event_type,virtual_time_ms,source_sequence,"
+                    "json_extract(projection_json,'$.domain.equity'),"
+                    "json_extract(projection_json,'$.domain.ledger_count') "
+                    "FROM replay_review_timeline_event WHERE run_id=? ORDER BY timeline_sequence", (run,)
+                )
+            ])
+            results.append((response["cursor"], response["data"]["stable_order"],
+                            portfolio["positions"], portfolio["equity"], intervals, timeline,
+                            await service.training.hedge_inputs._projection_cursors(run)))
+        finally:
+            await service.shutdown(step_timeout=5)
+    assert results[0] == results[1] == results[2]
+    assert writes[0] < writes[1]
+
+
+async def test_resting_limit_batches_complete_cohorts_before_exact_count(
+    tmp_path, monkeypatch
+):
+    source = fixtures._multi_trade_sources
+    monkeypatch.setattr(
+        fixtures, "_multi_trade_sources",
+        lambda *a, **kw: source(*a, trades_per_minute=80, trades_per_timestamp=2, **kw),
+    )
+    outcomes, writes = [], []
+    for enabled in (True, False):
+        service, run, sid, _, send = await make_run(
+            tmp_path / str(enabled), enabled=enabled, sides=("LONG",),
+        )
+        try:
+            await send("rest", C.PLACE_ORDER, {
+                "client_order_id": "rest", "side": "SELL", "position_side": "LONG",
+                "order_type": "LIMIT", "quantity": "1", "reduce_only": True,
+                "limit_price": "110", "stop_price": None,
+            })
+            start = (await service.get_session_state(sid))["cursor"]["source_sequence"]
+            before = service.store._metrics["transactions"]
+            result = await send("exact", C.ADVANCE, {"basis": "SOURCE_EVENT", "count": 41})
+            writes.append(service.store._metrics["transactions"] - before)
+            assert result["cursor"]["source_sequence"] == start + 41
+            actor = service._sessions[sid].actor
+            assert actor._reducer.open_orders
+            outcomes.append((result["cursor"], actor._event_chain_hash, actor._reducer.snapshot()))
+            if enabled:
+                await service.shutdown(step_timeout=5)
+                root = tmp_path / str(enabled)
+                service = await fixtures._trade_service(
+                    root / "run.db", archive_root=root / "tape", symbols=("BTCUSDT",),
+                )
+                await service.get_session(sid)
+                reopened = service._sessions[sid].actor
+                assert reopened._event_chain_hash == outcomes[-1][1]
+                assert reopened._reducer.snapshot() == outcomes[-1][2]
+            assert (await service.training.audit_account(run))["status"] == "PASS"
+        finally:
+            await service.shutdown(step_timeout=5)
+    assert outcomes[0] == outcomes[1]
+    assert writes[0] < writes[1] / 2
+
+
 @pytest.mark.parametrize("boundary", ["funding", "liquidation", "order"])
 async def test_hedge_tape_exact_event_stop_after_safe_prefix(
     tmp_path, monkeypatch, boundary
@@ -883,6 +1191,7 @@ async def test_hedge_tape_atomic_failure_or_restart_resumes_parent(
             result = await tape_phases.try_advance(service.training, **kwargs)
             assert (result is None) == bool(failure)
         monkeypatch.setattr(service.store, "commit_command_phases", commit)
+        assert not service.training.store._pinned_tape_phases
         if failure:
             after = await service.get_session_state(sid)
             assert (after["cursor"], after["state_hash"]) == (
@@ -920,3 +1229,144 @@ async def test_hedge_tape_atomic_failure_or_restart_resumes_parent(
             await _assert_complete_global_prefix(service, run)
     finally:
         await service.shutdown(step_timeout=5)
+
+
+@pytest.mark.anyio
+async def test_staggered_prints_use_pinned_marks_even_without_batching(tmp_path, monkeypatch):
+    # After the second minute starts, track 1 prints 101 against a pinned
+    # mark of 100. A clock-only update on it followed by track 2's later
+    # print must not temporarily post 101 and then reverse it.
+    source = fixtures._multi_trade_sources
+    monkeypatch.setattr(fixtures, "_multi_trade_sources",
+                        lambda *args, **kw: source(*args, trades_per_minute=5, **kw))
+    ledgers = []
+    for enabled in (False, True):
+        service, run, _, req, send = await make_run(
+            tmp_path / str(enabled), enabled=enabled, sides=("LONG",), track_count=2,
+        )
+        try:
+            start = req.requested_start_ms + 60_000
+            await send("jump", C.ADVANCE_TO, dict(virtual_time_ms=start + 59_999, stop_on_event=False))
+            ledger = await service.store.run_extension_read(lambda c: [
+                tuple(row) for row in c.execute(
+                    "SELECT virtual_time_ms,kind,cash_delta,entry_hash FROM replay_training_contract_ledger "
+                    "WHERE run_id=? ORDER BY ledger_sequence", (run,))
+            ])
+            assert not any(at > start and kind in {"POSITION_MUTATION", "MARGIN_MUTATION"}
+                           for at, kind, _, _ in ledger)
+            ledgers.append(ledger)
+            assert (await service.training.audit_account(run))["status"] == "PASS"
+        finally:
+            await service.shutdown(step_timeout=5)
+    assert ledgers[0] == ledgers[1]
+
+
+@pytest.mark.parametrize("time_policy", ["NONE", "HIDE_ALL"])
+async def test_settled_marks_join_next_tape_phase_once(tmp_path, monkeypatch, time_policy):
+    from app.replay.storage import checkpoint_delta
+    from app.replay.training.anchor_codec import PreparedAnchor, decode_anchor_payload, resolve_anchor
+    from app.replay.training.control_rules import virtual_event_time_ms
+    from app.replay.training.persistence import portfolio as portfolio_ops
+    from app.replay.training.review import ReviewRecorder
+    from app.replay.training.review_account import capture_account
+
+    source = fixtures._multi_trade_sources
+    monkeypatch.setattr(fixtures, "_multi_trade_sources",
+                        lambda *a, **kw: source(*a, trades_per_minute=12, **kw))
+    original = tape_phases.try_advance
+    joined = []
+    refresh = portfolio_ops.refresh_contract_current_equity
+    valuations = []
+    append = ReviewRecorder.append
+    anchors = []
+    resolved = []
+    resolve = checkpoint_delta.resolve
+
+    def track_resolve(connection, row):
+        resolved.append(row["session_id"])
+        return resolve(connection, row)
+
+    monkeypatch.setattr(checkpoint_delta, "resolve", track_resolve)
+
+    def check_anchor(self, connection, **kwargs):
+        pinned = kwargs.get("pinned_portfolio")
+        if pinned is not None:
+            assert pinned == capture_account(connection, kwargs["run_id"])
+            fresh = kwargs["phase_checkpoints"]
+            assert len(fresh) == 2
+            for candidate in fresh.values():
+                assert isinstance(candidate, PreparedAnchor)
+                encoded = candidate.encoded
+                if encoded is None:
+                    assert len(candidate.raw) >= checkpoint_delta.MIN_BYTES
+                    continue
+                assert decode_anchor_payload(
+                    encoded.payload, encoding=encoded.encoding, raw_bytes=encoded.raw_bytes,
+                    stored_bytes=encoded.stored_bytes, raw_sha256=encoded.raw_sha256,
+                ) == candidate.raw
+            fallback = []
+            if not anchors:
+                sid = next(iter(fresh))
+                kwargs["phase_checkpoints"] = {**fresh, sid: b"unrelated checkpoint"}
+                fallback.append(sid)
+            anchors.append(pinned)
+            start = len(resolved)
+            result = append(self, connection, **kwargs)
+            assert resolved[start:] == fallback
+            for sid, candidate in fresh.items():
+                anchor = connection.execute(
+                    "SELECT * FROM replay_review_actor_anchor WHERE run_id=? AND adapter_session_id=? "
+                    "ORDER BY checkpoint_id DESC LIMIT 1", (kwargs["run_id"], sid),
+                ).fetchone()
+                assert resolve_anchor(connection, anchor) == candidate.raw
+            return result
+        return append(self, connection, **kwargs)
+
+    def count_valuation(*args, **kwargs):
+        valuations.append(kwargs["run_id"])
+        return refresh(*args, **kwargs)
+
+    monkeypatch.setattr(portfolio_ops, "refresh_contract_current_equity", count_valuation)
+    monkeypatch.setattr(ReviewRecorder, "append", check_anchor)
+
+    async def observe(*args, **kwargs):
+        prior = len(valuations)
+        start = len(anchors)
+        result = await original(*args, **kwargs)
+        if result:
+            assert len(valuations) == prior
+            assert len(anchors) == start + 2
+            assert anchors[start] is anchors[start + 1]
+        if result and kwargs.get("settled_marks"):
+            joined.append((kwargs["settled_marks"], result[0]))
+        return result
+
+    monkeypatch.setattr(tape_phases, "try_advance", observe)
+    outcomes = []
+    for enabled in (True, False):
+        service, run, sid, req, send = await make_run(
+            tmp_path / str(enabled), enabled=enabled, sides=("LONG",), track_count=2,
+            time_policy=time_policy, track_marks=["200", "201", "202", "206", "208"],
+        )
+        try:
+            binding = await service.training.store.run_binding(run)
+            target = virtual_event_time_ms(binding, req.requested_start_ms + 3 * 60000 + 5000)
+            prior = len(await service.training.store.global_events(run))
+            result = await send("through-marks", C.ADVANCE_TO,
+                                dict(virtual_time_ms=target, stop_on_event=False))
+            await _assert_complete_global_prefix(service, run)
+            events = await service.training.store.global_events(run)
+            assert result["data"]["consumed"] == len(events) - prior
+            assert (await service.training.audit_account(run))["status"] == "PASS"
+            portfolio = (await service.training.get_market_tracks(run))["portfolio"]
+            outcomes.append((result["cursor"], result["data"]["stable_order"],
+                             portfolio["equity"], portfolio["positions"],
+                             service._sessions[sid].actor._event_chain_hash))
+        finally:
+            await service.shutdown(step_timeout=5)
+    assert joined
+    for marks, prints in joined:
+        assert all(mark.event_phase == 30 for mark in marks)
+        assert all(event.event_phase == 20 for event in prints)
+        assert marks[-1].actual_event_time_ms < prints[0].actual_event_time_ms
+    assert outcomes[0] == outcomes[1]

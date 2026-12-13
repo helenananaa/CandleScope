@@ -8,17 +8,34 @@ from functools import lru_cache
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
-from typing import AsyncIterator
+from typing import TYPE_CHECKING, AsyncIterator
 
 from app.replay.canonical import canonical_json_bytes, canonical_sha256
-from app.replay.models import validate_identifier, validate_timestamp_ms
+from app.replay.models import MAX_TIMESTAMP_MS, validate_identifier, validate_timestamp_ms
+from .. import tape_acceleration
 
-from .models import AdvanceBasis, coerce_enum, validate_v2_counter
+from .models import MAX_V2_COUNTER, AdvanceBasis, coerce_enum, validate_v2_counter
+
+
+if TYPE_CHECKING:
+    from .event_blocks import PreparedEventBlock
 
 
 GLOBAL_ORDERING_VERSION = "replay.global-order.v1"
 MARKET_EVENT_PHASE = 20
 _SINGLE_EVENT_SUFFIX = b'}],"schema_version":' + canonical_json_bytes(GLOBAL_ORDERING_VERSION) + b"}"
+_EVENT_BLOCK_ROWS = 64
+# Share run, starting sequence, version and creation time across the block.
+# 324 bind variables also fit SQLite builds with the older 999 limit.
+_INSERT_EVENT_BLOCK = """
+    INSERT INTO replay_training_global_event(
+        run_id, global_sequence, ordering_version, actual_event_time_ms,
+        event_phase, track_id, source_sequence, ordering_hash, created_at_ms
+    ) VALUES
+""" + ",".join(
+    f"(?1,?2+{offset},?3,?{5 * offset},?,?,?,?,?4)"
+    for offset in range(1, _EVENT_BLOCK_ROWS + 1)
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,34 +48,11 @@ class StableMarketEvent:
     source_sequence: int
 
     def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "actual_event_time_ms",
-            validate_timestamp_ms(
-                self.actual_event_time_ms,
-                field_name="actual_event_time_ms",
-            ),
-        )
-        object.__setattr__(
-            self,
-            "event_phase",
-            validate_v2_counter(self.event_phase, field_name="event_phase"),
-        )
-        object.__setattr__(
-            self,
-            "market_track_stable_id",
-            validate_identifier(
-                self.market_track_stable_id,
-                field_name="market_track_stable_id",
-            ),
-        )
-        sequence = validate_v2_counter(
-            self.source_sequence,
-            field_name="source_sequence",
-        )
-        if sequence < 1:
+        validate_timestamp_ms(self.actual_event_time_ms, field_name="actual_event_time_ms")
+        validate_v2_counter(self.event_phase, field_name="event_phase")
+        validate_identifier(self.market_track_stable_id, field_name="market_track_stable_id")
+        if validate_v2_counter(self.source_sequence, field_name="source_sequence") < 1:
             raise ValueError("source_sequence must be positive")
-        object.__setattr__(self, "source_sequence", sequence)
 
     @property
     def ordering_key(self) -> tuple[int, int, str, int]:
@@ -84,11 +78,72 @@ def stable_market_event_order(
     materialized = tuple(events)
     if any(not isinstance(event, StableMarketEvent) for event in materialized):
         raise TypeError("events must contain StableMarketEvent values")
+    # Tape intervals are already in total order. Avoid building a second
+    # full key list and set, including on the sorted fallback.
+    prior = None
+    for event in materialized:
+        key = event.ordering_key
+        if prior is not None and key < prior:
+            break
+        if key == prior:
+            raise ValueError("global market event ordering keys must be unique")
+        prior = key
+    else:
+        return materialized
     ordered = tuple(sorted(materialized, key=lambda event: event.ordering_key))
-    keys = [event.ordering_key for event in ordered]
-    if len(keys) != len(set(keys)):
-        raise ValueError("global market event ordering keys must be unique")
+    prior = None
+    for event in ordered:
+        key = event.ordering_key
+        if key == prior:
+            raise ValueError("global market event ordering keys must be unique")
+        prior = key
     return ordered
+
+
+@dataclass(frozen=True, slots=True)
+class TapeEventKeys(Sequence[StableMarketEvent]):
+    """Immutable SQL ordering keys. Materialize only requested public events."""
+
+    keys: tuple[tuple[int, int, str, int], ...]
+
+    @classmethod
+    def from_basis(cls, rows, offset):
+        keys = tuple((at + offset, phase, track, seq) for at, phase, track, seq, _ in rows)
+        seen = set()
+        prior = None
+        for key in keys:
+            at, phase, track, seq = key
+            if (type(at) is not int or not 0 <= at <= MAX_TIMESTAMP_MS
+                    or type(phase) is not int or phase != MARKET_EVENT_PHASE
+                    or type(seq) is not int or not 1 <= seq <= MAX_V2_COUNTER
+                    or type(track) is not str or (prior is not None and key <= prior)):
+                # Match the general validator's precise errors and tie order.
+                ordered = stable_market_event_order(StableMarketEvent(*entry) for entry in keys)
+                return cls(tuple(event.ordering_key for event in ordered))
+            if track not in seen:
+                validate_identifier(track, field_name="market_track_stable_id")
+                seen.add(track)
+            prior = key
+        return cls(keys)
+
+    def __len__(self):
+        return len(self.keys)
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return tuple(StableMarketEvent(*key) for key in self.keys[index])
+        return StableMarketEvent(*self.keys[index])
+
+
+def _key_digest(at, phase, track, seq):
+    material = (
+        b'{"events":[{"actual_event_time_ms":'
+        + str(at).encode("ascii")
+        + _single_event_middle(track, phase)
+        + str(seq).encode("ascii")
+        + _SINGLE_EVENT_SUFFIX
+    )
+    return "sha256:" + hashlib.sha256(material).hexdigest()
 
 
 def global_ordering_hash(events: Sequence[StableMarketEvent]) -> str:
@@ -100,14 +155,7 @@ def global_ordering_hash(events: Sequence[StableMarketEvent]) -> str:
                 and type(event.market_track_stable_id) is str):
             # Exact v1 JSON, with only validated native integer fields varying.
             # The general encoder remains the reference for other input types.
-            material = (
-                b'{"events":[{"actual_event_time_ms":'
-                + str(event.actual_event_time_ms).encode("ascii")
-                + _single_event_middle(event.market_track_stable_id, event.event_phase)
-                + str(event.source_sequence).encode("ascii")
-                + _SINGLE_EVENT_SUFFIX
-            )
-            return "sha256:" + hashlib.sha256(material).hexdigest()
+            return _key_digest(*event.ordering_key)
     ordered = stable_market_event_order(events)
     return canonical_sha256(
         {
@@ -124,20 +172,90 @@ def _single_event_middle(track_id: str, phase: int) -> bytes:
             + b',"source_sequence":')
 
 
+def event_sequence_ranges(events):
+    """Bounds for per-track identity probes, including out-of-order retries."""
+    ranges = {}
+    for event in events:
+        track, sequence = event.market_track_stable_id, event.source_sequence
+        prior = ranges.get(track)
+        if prior is None:
+            ranges[track] = [sequence, sequence]
+        elif sequence > prior[1]:
+            prior[1] = sequence
+        elif sequence < prior[0]:
+            prior[0] = sequence
+    return tuple((track, low, high) for track, (low, high) in ranges.items())
+
+
 @dataclass(frozen=True)
 class PreparedGlobalEventHashes:
     """Command-local hashes bound to the exact immutable event tuple."""
 
-    events: tuple[StableMarketEvent, ...]
+    events: tuple[StableMarketEvent, ...] | TapeEventKeys
     values: tuple[str, ...]
+    ranges: tuple[tuple[str, int, int], ...]
+    blocks: tuple[tuple, ...] = ()
+    packed: PreparedEventBlock | None = None
 
     @classmethod
-    def prepare(cls, events):
-        return cls(events, tuple(global_ordering_hash((event,)) for event in events))
+    def prepare(cls, events, *, market_count=0):
+        if market_count >= 128 and type(events) is TapeEventKeys:
+            from .event_blocks import prepare_event_block
+            packed = prepare_event_block(events, market_count)
+            if packed is not None:
+                return cls(events, (), packed.ranges, packed=packed)
+        values = None
+        native = tape_acceleration._native_tape
+        if type(events) is TapeEventKeys:
+            if (native is not None and _EVENT_BLOCK_ROWS <= len(events) <= 8192
+                    and GLOBAL_ORDERING_VERSION == "replay.global-order.v1"):
+                values = native.event_hashes(events.keys)
+            if values is None:
+                values = tuple(_key_digest(*key) for key in events.keys)
+        else:
+            values = tuple(global_ordering_hash((event,)) for event in events)
+        if type(events) in (tuple, TapeEventKeys) and len(events) >= _EVENT_BLOCK_ROWS:
+            ranges, blocks = _ordered_blocks(events, values)
+            return cls(events, values, ranges, blocks)
+        return cls(events, values, event_sequence_ranges(events))
 
     def validate(self, events):
-        if self.events is not events or len(self.values) != len(events):
+        if self.events is not events or (self.packed is None and len(self.values) != len(events)):
             raise ValueError("prepared global hashes lost their event basis")
+
+    def insert_blocks(self, connection, run_id, sequence, now_ms):
+        if not connection.in_transaction:
+            raise RuntimeError("global event blocks require a writer transaction")
+        if self.packed is not None:
+            return self.packed.insert(connection, run_id, sequence, now_ms)
+        connection.executemany(_INSERT_EVENT_BLOCK, (
+            (run_id, sequence + index * _EVENT_BLOCK_ROWS, GLOBAL_ORDERING_VERSION, now_ms, *block)
+            for index, block in enumerate(self.blocks)
+        ))
+        return len(self.blocks) * _EVENT_BLOCK_ROWS
+
+
+def _ordered_blocks(events, hashes):
+    """Prove a fresh append is internally ordered and identity-unique, including its tail."""
+    ranges = {}
+    prior = None
+    blocks, params = [], []
+    keys = events.keys if type(events) is TapeEventKeys else (event.ordering_key for event in events)
+    for key, digest in zip(keys, hashes, strict=True):
+        at, phase, track, seq = key
+        bounds = ranges.get(track)
+        if (prior is not None and key <= prior) or (bounds is not None and seq <= bounds[1]):
+            return event_sequence_ranges(events), ()
+        prior = key
+        if bounds is None:
+            ranges[track] = [seq, seq]
+        else:
+            bounds[1] = seq
+        params.extend((at, phase, track, seq, digest))
+        if len(params) == 5 * _EVENT_BLOCK_ROWS:
+            blocks.append(tuple(params))
+            params.clear()
+    return tuple((track, low, high) for track, (low, high) in ranges.items()), tuple(blocks)
 
 
 class TrainingRunActor:

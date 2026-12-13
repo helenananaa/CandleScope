@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from app.data_engine.storage.archive_paths import archive_tree_root
 from app.replay.training.errors import TrainingRunError
 from app.replay.training.models import ReplayV2CommandType
 from tests.test_replay_v2_training_hedge_phase5 import (
@@ -21,6 +22,8 @@ pytestmark = pytest.mark.anyio
 
 
 def _copy_risk_store(source: Path, target: Path) -> None:
+    source = archive_tree_root(source)
+    target = archive_tree_root(target)
     shutil.copy2(source, target)
     shutil.copytree(
         source.parent / f"{source.name}.datasets",

@@ -7,6 +7,7 @@ import inspect
 from collections.abc import Mapping
 from typing import Awaitable, Callable, Sequence
 
+from ..sources.trade_source import TradeReplaySource
 from ..constants import ReplayEventType, SessionState
 from ..errors import ReplayDomainError, ReplayErrorCode
 from ..models import validate_timestamp_ms
@@ -56,10 +57,13 @@ class PlaybackMixin:
         reason = "data_pending" if waiting else "data_ready"
         self._emit_status(reason, mandatory=True)
         components = self._component_state()
-        checkpoint = self._checkpoint_codec.encode(self._checkpoint_payload(component_state=components))
+        state_hash = self._compute_state_hash()
+        checkpoint = self._checkpoint_codec.encode(
+            self._checkpoint_payload(component_state=components, state_hash=state_hash)
+        )
         try:
             await self._commit_mutation(kind=reason, command=None, result=None, error=None,
-                checkpoint=checkpoint, component_state=components,
+                checkpoint=checkpoint, component_state=components, state_hash=state_hash,
                 previous_component_state=rollback.component_state,
                 previous_journal_entries=rollback.journal_entries)
         except asyncio.CancelledError:
@@ -146,7 +150,7 @@ class PlaybackMixin:
             self._record_checkpoint(checkpoint_blob, initial=False)
         return published
 
-    def _preview_final_state_batch(
+    async def _preview_final_state_batch(
         self,
         *,
         target_time_ms: int,
@@ -155,6 +159,8 @@ class PlaybackMixin:
         source = self._fork_current_source()
         events: list[object] = []
         while len(events) < max_events:
+            if type(source) is TradeReplaySource and not source.buffered_count:
+                await source.prepare_page()
             event = self._peek_source_through(source, target_time_ms)
             if event is None:
                 break
@@ -189,6 +195,8 @@ class PlaybackMixin:
     ) -> int:
         events: list[object] = []
         while len(events) < max_events:
+            if type(self._source) is TradeReplaySource and not self._source.buffered_count:
+                await self._source.prepare_page()
             event = self._peek_source_through(self._source, target_time_ms)
             if event is None:
                 break
@@ -236,6 +244,8 @@ class PlaybackMixin:
             self._pause_clock()
             self._state = SessionState.ERROR
             raise
+        if type(self._source) is TradeReplaySource and not self._source.buffered_count:
+            await self._source.prepare_page()
         if self._source.exhausted():
             event_time = self._event_time_ms(events[-1])
             terminal_time = getattr(self._source, "terminal_time_ms", event_time)
@@ -313,6 +323,8 @@ class PlaybackMixin:
         if self._pending_source_events is not None:
             self._pending_source_events.append(self._event_payload(event))
         end_projection: Mapping[str, object] = {}
+        if type(self._source) is TradeReplaySource and not self._source.buffered_count:
+            await self._source.prepare_page()
         if self._source.exhausted():
             terminal_time = self._source_terminal_time_ms(fallback=event_time)
             if terminal_time < event_time:
@@ -447,6 +459,8 @@ class PlaybackMixin:
         self._clock.set_speed(session_speed)
         self._command_log_offset = public_command_log_offset
         consumed = 0
+        if type(self._source) is TradeReplaySource and not self._source.buffered_count:
+            await self._source.prepare_page()
         while consumed < plan.replay_event_count:
             event = self._source.peek()
             if event is None or self._event_time_ms(event) > target:

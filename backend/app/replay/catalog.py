@@ -468,6 +468,7 @@ class ReplayCatalog:
         warmup_bars: int,
         horizon_ms: int,
         quality_mode: QualityMode | str = QualityMode.EXACT,
+        _list_all: Callable[..., Sequence[Mapping[str, object]]] | None = None,
     ) -> ReplayCatalogSnapshot:
         warmup = validate_counter(warmup_bars, field_name="warmup_bars")
         horizon = validate_counter(horizon_ms, field_name="horizon_ms")
@@ -497,7 +498,7 @@ class ReplayCatalog:
 
         with self._lock:
             now_ms = validate_timestamp_ms(self._now_ms(), field_name="now_ms")
-            summaries = self._load_series_summaries()
+            summaries = self._load_series_summaries(_list_all)
             native_by_identity = self._native_interval_snapshot(summaries)
             source_fingerprint = self._source_fingerprint(
                 summaries,
@@ -750,8 +751,11 @@ class ReplayCatalog:
                 "max_scan_rows": self._max_scan_rows,
             }
 
-    def _load_series_summaries(self) -> list[dict[str, object]]:
-        list_all = getattr(self._repository, "list_all_series", None)
+    def _load_series_summaries(
+        self, list_all: Callable[..., Sequence[Mapping[str, object]]] | None = None,
+    ) -> list[dict[str, object]]:
+        if list_all is None:
+            list_all = getattr(self._repository, "list_all_series", None)
         raw_summaries = (
             list_all(custom_only=False)
             if callable(list_all)

@@ -146,6 +146,7 @@ async def replay_stream(
         session_id=normalized_session_id,
         after_sequence=after_sequence,
         data_epoch=data_epoch,
+        compact_bars=websocket.query_params.get("snapshot_bars") == "prefix-v1",
     )
 
 

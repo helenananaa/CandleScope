@@ -8,7 +8,8 @@ import uuid
 import zlib
 from contextlib import closing
 from pathlib import Path
-from urllib.parse import quote
+
+from app.data_engine.storage.archive_paths import archive_io_path, readonly_archive_uri
 
 BLOCK = 1024
 SCHEMA = "replay.public-price-blocks.v1"
@@ -20,13 +21,11 @@ def _signature(path):
 
 
 def _index_path(path):
-    return path.with_name(path.name + ".prices.sqlite3")
+    return archive_io_path(path.with_name(path.name + ".prices.sqlite3"))
 
 
 def _open(path):
-    return sqlite3.connect(
-        "file:" + quote(path.as_posix(), safe="/:") + "?mode=ro", uri=True
-    )
+    return sqlite3.connect(readonly_archive_uri(path), uri=True)
 
 
 def _metadata(connection, path, checksum):
@@ -56,9 +55,7 @@ def prepare_price_blocks(path: Path, checksum: str, events, *, force=False):
     signature = _signature(path)
     if "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest() != checksum:
         raise ValueError("public input revision changed during block preparation")
-    temporary = destination.with_name(
-        destination.name + "." + uuid.uuid4().hex + ".tmp"
-    )
+    temporary = destination.with_name(f".{uuid.uuid4().hex}.tmp")
     connection = sqlite3.connect(temporary)
     try:
         connection.execute("CREATE TABLE metadata(value TEXT NOT NULL)")

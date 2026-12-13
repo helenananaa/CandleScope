@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from collections import deque
+from itertools import islice
+
+from .constants import ReplayEventType
 
 from .models import ReplayEvent, validate_counter
 
@@ -48,6 +51,11 @@ class ReplayEventBuffer:
         if required < self._events[0].sequence:
             return None
         return tuple(event for event in self._events if event.sequence > after)
+
+    def recent_snapshot(self) -> ReplayEvent | None:
+        """Inspect a bounded committed tail without materializing an event list."""
+        return next((event for event in islice(reversed(self._events), 8)
+                     if event.type is ReplayEventType.SNAPSHOT), None)
 
     def diagnostics(self) -> dict[str, int]:
         return {

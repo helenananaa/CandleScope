@@ -43,6 +43,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.routing import APIRoute
 
 from app.core.config import REPLAY_SETTINGS
+from app.core.executors import run_archive
 from app.core.operator_origin import is_trusted_operator_origin, origin_from
 from app.data_engine.data_manager.replay import optional_replay_service_from_state
 from app.replay.constants import (
@@ -309,7 +310,7 @@ async def _owned_adapter_session_id(request: Request, value: str) -> str:
 async def replay_capabilities(request: Request) -> dict[str, object]:
     service = optional_replay_service_from_state(request.app.state)
     if service is not None:
-        return service.capabilities()
+        return await run_archive(service.capabilities)
     return {
         "protocol": REPLAY_PROTOCOL,
         "enabled": False,
@@ -1358,14 +1359,19 @@ async def replay_catalog(
     quality_mode: QualityMode = Query(default=QualityMode.EXACT),
     blind_mode: bool = Query(default=False),
     source_kind: ReplaySource = Query(default=ReplaySource.BAR),
+    include_venue_roles: bool = False,
 ) -> dict[str, object]:
-    return await _service(request).catalog(
+    result = await _service(request).catalog(
         warmup_bars=warmup_bars,
         horizon_ms=horizon_ms,
         quality_mode=quality_mode.value,
         blind_mode=blind_mode,
         source_kind=source_kind.value,
     )
+    if include_venue_roles and not blind_mode:
+        from app.replay.market_metadata import with_venue_roles
+        return with_venue_roles(result)
+    return result
 
 
 __all__ = [

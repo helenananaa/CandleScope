@@ -114,3 +114,30 @@ def test_constant_held_tape_batch_revalues_once_and_matches_scalar(monkeypatch):
         slow.apply_trade(event)
     assert len(calls) == 1
     assert fast.snapshot() == slow.snapshot()
+
+
+def test_owned_valuation_is_broker_local_and_rechecks_reserved_margin():
+    from app.replay.broker.models import OrderType
+
+    broker = _history_broker()
+    before, wire = broker._owned_snapshot_with_encoding()
+    again, _ = broker._owned_snapshot_with_encoding()
+    other, _ = _history_broker()._owned_snapshot_with_encoding()
+    for key in ("position", "account"):
+        assert before[key] is again[key] and before[key] is not other[key]
+    broker.place_order(
+        request(client_order_id="rest", order_type=OrderType.LIMIT, limit_price="90"),
+        command_id="order",
+    )
+    after, new_wire = broker._owned_snapshot_with_encoding()
+    assert before["position"] == after["position"]
+    assert before["account"]["reserved_margin"] == "0"
+    assert after["account"]["reserved_margin"] != "0"
+    assert new_wire == canonical.canonical_json_bytes(broker.snapshot())
+    public = broker.snapshot()
+    public["account"]["equity"] = "123"
+    assert broker.snapshot() == after
+    broker.restore(before)
+    restored, restored_wire = broker._owned_snapshot_with_encoding()
+    assert restored == before and wire == restored_wire
+    assert restored["account"] is not before["account"]

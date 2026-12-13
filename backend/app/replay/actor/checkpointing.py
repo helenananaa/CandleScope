@@ -39,18 +39,20 @@ class CheckpointingMixin:
         *,
         initial: bool,
         started: float | None = None,
+        committed_result=None,
     ) -> None:
         if started is None:
             started = time.perf_counter()
+        cursor = self._cursor() if committed_result is None else committed_result.cursor
         self._checkpoints.add(
             encoded,
-            virtual_time_ms=self._clock.virtual_time_ms,
-            source_sequence=self._source.cursor().source_sequence,
-            state_hash=self._compute_state_hash(),
+            virtual_time_ms=cursor.virtual_time_ms,
+            source_sequence=cursor.source_sequence,
+            state_hash=self._compute_state_hash() if committed_result is None else committed_result.state_hash,
             initial=initial,
         )
-        self._last_checkpoint_source_sequence = self._source.cursor().source_sequence
-        self._last_checkpoint_virtual_ms = self._clock.virtual_time_ms
+        self._last_checkpoint_source_sequence = cursor.source_sequence
+        self._last_checkpoint_virtual_ms = cursor.virtual_time_ms
         elapsed_ms = (time.perf_counter() - started) * 1_000
         self._checkpoint_latency.add(elapsed_ms)
         self._metrics["checkpoints_created"] = (
@@ -142,12 +144,16 @@ class CheckpointingMixin:
                 initial=False,
             )
 
-    def _checkpoint_due(self) -> bool:
+    def _checkpoint_due(self, *, previous_cursor=None) -> bool:
         cursor = self._source.cursor()
+        previous_sequence = (self._last_checkpoint_source_sequence if previous_cursor is None
+                             else previous_cursor.source_sequence)
+        previous_time = (self._last_checkpoint_virtual_ms if previous_cursor is None
+                         else previous_cursor.virtual_time_ms)
         return (
-            cursor.source_sequence - self._last_checkpoint_source_sequence
+            cursor.source_sequence - previous_sequence
             >= self._checkpoint_event_interval
-            or self._clock.virtual_time_ms - self._last_checkpoint_virtual_ms
+            or self._clock.virtual_time_ms - previous_time
             >= self._checkpoint_virtual_ms
         )
 
@@ -213,7 +219,7 @@ class CheckpointingMixin:
             else dict(component_state)
         )
         resolved_state_hash = (
-            self._compute_state_hash(component_state=components)
+            self._compute_state_hash(component_state=component_state)
             if state_hash is None
             else state_hash
         )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import cast
 
@@ -135,10 +136,14 @@ def _track_equity_delta(track: sqlite3.Row, initial: Decimal) -> Decimal:
     return Decimal(str(account[balance])) - initial
 
 
-def _reserved_opening_margin(track: sqlite3.Row) -> Decimal:
+def _opening_orders(track: sqlite3.Row) -> list:
     orders = json.loads(str(track["open_orders_json"]))
     if not isinstance(orders, list):
         raise TypeError("liquidation open-order projection is invalid")
+    return orders
+
+
+def _reserved_opening_margin(orders: list) -> Decimal:
     return sum(
         (
             Decimal(str(order.get("reserved_margin", "0")))
@@ -188,7 +193,7 @@ def liquidation_risk_state(
     for track in track_rows:
         equity += _track_equity_delta(track, initial)
         if track["subscription_tier"] == "FULL":
-            reserved += _reserved_opening_margin(track)
+            reserved += _reserved_opening_margin(_opening_orders(track))
     leg_rows = tuple(
         connection.execute(
             """
@@ -1002,6 +1007,13 @@ def freeze_liquidation_book_snapshots(
         )
 
 
+@dataclass(slots=True)
+class MarkBatchAccounting:
+    """Lazy fee and funding totals for one mark-only writer transaction."""
+
+    totals: dict[tuple[str, str], tuple[Decimal, Decimal, Decimal]] | None = None
+
+
 def detect_contract_liquidations(
     connection: sqlite3.Connection,
     *,
@@ -1011,7 +1023,9 @@ def detect_contract_liquidations(
     refresh_current_equity: bool = False,
     record_valuation_history: bool = True,
     include_dormant: bool = False,
+    seed_position_track: str | None = None,
     detect_new_cases: bool = True,
+    mark_accounting: MarkBatchAccounting | None = None,
 ) -> None:
     account = connection.execute(
         """
@@ -1040,10 +1054,17 @@ def detect_contract_liquidations(
             (run_id,),
         ).fetchall()
     )
-    tracks = tuple(
-        row for row in track_rows
-        if row["subscription_tier"] == "FULL" or include_dormant
-    )
+    if seed_position_track is not None:
+        # Funding needs two durable leg identities before its first posting.
+        # Only initialize the proven empty lane. Valuing a different track
+        # here could replace its pre-settlement snapshot at the same instant.
+        tracks = tuple(row for row in track_rows if row["track_id"] == seed_position_track)
+        include_dormant = True
+    else:
+        tracks = tuple(
+            row for row in track_rows
+            if row["subscription_tier"] == "FULL" or include_dormant
+        )
     initial = Decimal(str(account["initial_equity"]))
     equity = initial + Decimal(str(account["overlay_cash"]))
     for track in track_rows:
@@ -1131,23 +1152,46 @@ def detect_contract_liquidations(
 
     total_initial_margin = Decimal(0)
     total_unrealized = Decimal(0)
+    orders_by_track = {track["track_id"]: _opening_orders(track) for track in tracks}
     total_reserved_margin = sum(
         (
-            _reserved_opening_margin(track) for track in tracks
+            _reserved_opening_margin(orders_by_track[track["track_id"]]) for track in tracks
             if track["subscription_tier"] == "FULL"
         ),
         Decimal(0),
     )
-    hedge_accounting_totals = (
-        account_marks_ops.hedge_accounting_totals_by_leg(connection, run_id=run_id)
-        if str(account["position_mode"]) == "HEDGE"
-        else {}
-    )
+    hedge_accounting_totals = {}
+    if account["position_mode"] == "HEDGE":
+        if mark_accounting is not None and mark_accounting.totals is not None:
+            hedge_accounting_totals = mark_accounting.totals
+        else:
+            hedge_accounting_totals = account_marks_ops.hedge_accounting_totals_by_leg(
+                connection, run_id=run_id,
+            )
+            if mark_accounting is not None:
+                mark_accounting.totals = hedge_accounting_totals
     ledger_append_state = (
         ledger_ops.contract_ledger_append_state(connection, run_id=run_id)
         if record_valuation_history and str(account["position_mode"]) == "HEDGE"
         else None
     )
+    # Every (track, side) and margin bucket occurs once in this risk pass.
+    # Keep the previous revisions transaction-local. Later marks and retries
+    # always reload them, and ledger entries retain their original order.
+    prior_legs = {
+        (row["track_id"], row["position_side"]): row
+        for row in connection.execute(
+            "SELECT track_id, position_side, component_revision, component_hash "
+            "FROM replay_training_position_leg WHERE run_id = ?", (run_id,)
+        )
+    } if position_components else {}
+    prior_buckets = {
+        row["bucket_id"]: row
+        for row in connection.execute(
+            "SELECT bucket_id, component_revision, component_hash "
+            "FROM replay_training_margin_bucket WHERE run_id = ?", (run_id,)
+        )
+    } if position_components else {}
     for (
         track,
         leg,
@@ -1170,9 +1214,7 @@ def detect_contract_liquidations(
         initial_margin = rule.initial_margin(notional, leverage)
         total_initial_margin += initial_margin
         total_unrealized += Decimal(str(leg.get("unrealized_pnl", "0")))
-        open_orders = json.loads(str(track["open_orders_json"]))
-        if not isinstance(open_orders, list):
-            raise TypeError("track open-order projection is invalid")
+        open_orders = orders_by_track[track["track_id"]]
         protection_orders = [
             {
                 "order_id": str(order["order_id"]),
@@ -1315,14 +1357,7 @@ def detect_contract_liquidations(
             "protection": {"orders": protection_orders},
         }
         component_hash = canonical_sha256(component)
-        prior_component = connection.execute(
-            """
-            SELECT component_revision, component_hash
-            FROM replay_training_position_leg
-            WHERE run_id = ? AND track_id = ? AND position_side = ?
-            """,
-            (run_id, track["track_id"], position_side),
-        ).fetchone()
+        prior_component = prior_legs.get((track["track_id"], position_side))
         connection.execute(
             """
             INSERT INTO replay_training_position_leg(
@@ -1453,14 +1488,7 @@ def detect_contract_liquidations(
             "available_balance": "0",
         }
         bucket_hash = canonical_sha256(bucket)
-        prior_bucket = connection.execute(
-            """
-            SELECT component_revision, component_hash
-            FROM replay_training_margin_bucket
-            WHERE run_id = ? AND bucket_id = ?
-            """,
-            (run_id, bucket["bucket_id"]),
-        ).fetchone()
+        prior_bucket = prior_buckets.get(bucket["bucket_id"])
         connection.execute(
             """
             INSERT INTO replay_training_margin_bucket(
@@ -1564,14 +1592,7 @@ def detect_contract_liquidations(
                 ),
             }
             isolated_bucket_hash = canonical_sha256(isolated_bucket)
-            prior_isolated_bucket = connection.execute(
-                """
-                SELECT component_revision, component_hash
-                FROM replay_training_margin_bucket
-                WHERE run_id = ? AND bucket_id = ?
-                """,
-                (run_id, isolated_bucket["bucket_id"]),
-            ).fetchone()
+            prior_isolated_bucket = prior_buckets.get(isolated_bucket["bucket_id"])
             connection.execute(
                 """
                 INSERT INTO replay_training_margin_bucket(
@@ -1657,7 +1678,7 @@ def detect_contract_liquidations(
                     now_ms=now_ms,
                     append_state=ledger_append_state,
                 )
-    if position_components and str(account["margin_mode"]) == "CROSS":
+    if seed_position_track is None and position_components and str(account["margin_mode"]) == "CROSS":
         wallet_balance = equity - total_unrealized
         available_balance = equity - total_initial_margin - total_reserved_margin
         cross_bucket = {
@@ -1687,14 +1708,7 @@ def detect_contract_liquidations(
             ),
         }
         cross_bucket_hash = canonical_sha256(cross_bucket)
-        prior_cross_bucket = connection.execute(
-            """
-            SELECT component_revision, component_hash
-            FROM replay_training_margin_bucket
-            WHERE run_id = ? AND bucket_id = ?
-            """,
-            (run_id, cross_bucket["bucket_id"]),
-        ).fetchone()
+        prior_cross_bucket = prior_buckets.get(cross_bucket["bucket_id"])
         connection.execute(
             """
             INSERT INTO replay_training_margin_bucket(

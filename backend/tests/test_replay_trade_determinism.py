@@ -190,7 +190,18 @@ async def _run(path: str) -> dict[str, object]:
     return result
 
 
-async def test_trade_step_play_advance_max_and_restore_are_identical() -> None:
+async def test_trade_step_play_advance_max_and_restore_are_identical(monkeypatch) -> None:
+    import threading
+
+    main_thread = threading.get_ident()
+    original = PagedReplayTradeReader.read_page
+    page_threads = []
+
+    def observe_page(*args, **kwargs):
+        page_threads.append(threading.get_ident())
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(PagedReplayTradeReader, "read_page", observe_page)
     results = {
         path: await _run(path)
         for path in ("step", "advance", "play", "MAX")
@@ -238,3 +249,4 @@ async def test_trade_step_play_advance_max_and_restore_are_identical() -> None:
     assert cursor.last_agg_trade_id == 105
     assert cursor.last_trade_time_ms == START_MS + 5_000
     assert cursor.at_end
+    assert page_threads and main_thread not in page_threads

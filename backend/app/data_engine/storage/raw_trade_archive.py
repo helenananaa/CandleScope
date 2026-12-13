@@ -20,7 +20,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from itertools import islice
+from itertools import islice, repeat
 from pathlib import Path
 from threading import Lock
 from typing import Any, Mapping, Protocol, runtime_checkable
@@ -29,6 +29,7 @@ from uuid import uuid4
 
 from app.core.executors import run_storage
 
+from .archive_paths import archive_io_path, archive_tree_root
 from .raw_trade_retention_lock import ReadOnlyLeaseDirectory, partition_lease
 
 
@@ -888,7 +889,8 @@ class ParquetRawAggTradeArchive:
         max_scan_rows: int = 1_000_000,
         max_physical_scan_rows: int = 5_000_000,
     ) -> None:
-        self.root = Path(root)
+        # Daily partitions append venue, symbol, date, a content ID and a sidecar.
+        self.root = archive_io_path(Path(root), reserve=190)
         self.read_only = bool(read_only)
         self.max_rows_per_file = max(1, int(max_rows_per_file))
         self.compression = str(compression).strip() or "zstd"
@@ -1441,7 +1443,8 @@ class ParquetRawAggTradeArchive:
         max_restore_bytes: int, build: Callable[[Path, VerifiedRawAggTradeDay, int], None],
     ) -> str:
         marker = retired / _RETENTION_RECLAIM_MARKER
-        stage = retired / _RETENTION_REDOWNLOAD_STAGE
+        # Redownload stages contain an entire second hierarchy of daily files.
+        stage = archive_tree_root(retired / _RETENTION_REDOWNLOAD_STAGE)
         started = os.path.lexists(marker)
         if started and (marker.is_symlink() or not marker.is_file() or marker.stat().st_size):
             return "PARTITION_UNSAFE"
@@ -1722,7 +1725,24 @@ class ParquetRawAggTradeArchive:
             yield "RECHECKED", item
 
     def list_verified_identities(self) -> list[dict[str, str]]:
-        identities: dict[tuple[str, str, str], dict[str, str]] = {}
+        return self._list_receipt_identities(verify_objects=True)
+
+    def has_verified_identity(self) -> bool:
+        """Stop at the first usable day when only availability was requested."""
+        return next(self._receipt_identities(verify_objects=True), None) is not None
+
+    def list_selection_candidates(self) -> list[dict[str, str]]:
+        """Internal candidates only. Selection must still check each day's objects."""
+        return self._list_receipt_identities(verify_objects=False)
+
+    def _list_receipt_identities(self, *, verify_objects: bool) -> list[dict[str, str]]:
+        return [
+            {"exchange": exchange, "market_type": market, "symbol": symbol}
+            for exchange, market, symbol in sorted(self._receipt_identities(verify_objects=verify_objects))
+        ]
+
+    def _receipt_identities(self, *, verify_objects: bool) -> Iterator[tuple[str, str, str]]:
+        seen: set[tuple[str, str, str]] = set()
         for receipt_path in self._verified_receipt_paths():
             if (receipt_path.parent / "_verified_import_conflict.json").exists():
                 continue
@@ -1735,22 +1755,19 @@ class ParquetRawAggTradeArchive:
                     str(metadata["market_type"]),
                     str(metadata["symbol"]),
                 )
-                if identity in identities:
+                if identity in seen:
                     continue
                 identity_day = (*identity, str(metadata["date"]))
                 if self._partition_path(identity_day) != receipt_path.parent:
                     continue
-                self._validate_verified_receipt_objects(
-                    receipt_path.parent, receipt, verify_parquet=False,
-                )
+                if verify_objects:
+                    self._validate_verified_receipt_objects(
+                        receipt_path.parent, receipt, verify_parquet=False,
+                    )
             except (AssertionError, KeyError, OSError, RuntimeError, TypeError, ValueError):
                 continue
-            identities[identity] = {
-                "exchange": identity[0],
-                "market_type": identity[1],
-                "symbol": identity[2],
-            }
-        return [identities[key] for key in sorted(identities)]
+            seen.add(identity)
+            yield identity
 
     def has_verified_day(self, *, exchange: str, market_type: str, symbol: str, day: str,
                          allow_repair: bool = False) -> bool:
@@ -2231,11 +2248,13 @@ class ParquetRawAggTradeArchive:
         interval: str,
         bar_source_revision: str,
     ) -> Path:
-        return self._bar_compatibility_path(
+        directory = self._bar_compatibility_path(
             identity=identity,
             interval=interval,
             bar_source_revision=bar_source_revision,
         ).with_suffix("")
+        # Two hex SHA-256 digests, a separator, the extension and a path separator.
+        return archive_io_path(directory, reserve=135)
 
     def _validate_compatibility_dataset_ref(
         self,
@@ -2616,29 +2635,46 @@ class ParquetRawAggTradeArchive:
                 after=cursor,
                 limit=page_rows,
                 dataset_ref=provisional,
+                **({"_replay_columns": True} if collected is None and type(self) is ParquetRawAggTradeArchive else {}),
             )
+            count = page.count if isinstance(page, _ReplayColumnPage) else len(page.rows)
             if max_rows is not None and (
-                row_count + len(page.rows) > max_rows
-                or (row_count + len(page.rows) == max_rows and not page.exhausted)
+                row_count + count > max_rows
+                or (row_count + count == max_rows and not page.exhausted)
             ):
                 self._record_scan_limit_rejection()
                 raise RawAggTradeScanLimitError("exact raw aggTrade generation exceeds max_rows")
-            for row in page.rows:
-                order = (row["trade_time_ms"], row["agg_trade_id"])
-                if previous_order is not None and order <= previous_order:
-                    raise RuntimeError(
-                        "exact raw aggTrade generation is not strictly ordered"
-                    )
-                if last_id is not None and row["agg_trade_id"] != last_id + 1:
-                    raise RuntimeError(
-                        "exact raw aggTrade generation contains an aggregate-ID gap"
-                    )
-                first_id = row["agg_trade_id"] if first_id is None else first_id
-                last_id = row["agg_trade_id"]
-                previous_order = order
-                row_count += 1
-            if collected is not None:
-                collected.extend(page.rows)
+            if isinstance(page, _ReplayColumnPage):
+                # The scanner has checked every adjacent timestamp and ID
+                # within and across all column parts. Only the junction to
+                # the previous page is new. Exclude the extra lookahead.
+                first = page.parts[0].key(0)
+                if previous_order is not None and first <= previous_order:
+                    raise RuntimeError("exact raw aggTrade generation is not strictly ordered")
+                if last_id is not None and first[1] != last_id + 1:
+                    raise RuntimeError("exact raw aggTrade generation contains an aggregate-ID gap")
+                if first_id is None:
+                    first_id = first[1]
+                previous_order = page.parts[-1].key(-1)
+                last_id = previous_order[1]
+                row_count += count
+            else:
+                for row in page.rows:
+                    order = (row["trade_time_ms"], row["agg_trade_id"])
+                    if previous_order is not None and order <= previous_order:
+                        raise RuntimeError(
+                            "exact raw aggTrade generation is not strictly ordered"
+                        )
+                    if last_id is not None and row["agg_trade_id"] != last_id + 1:
+                        raise RuntimeError(
+                            "exact raw aggTrade generation contains an aggregate-ID gap"
+                        )
+                    first_id = row["agg_trade_id"] if first_id is None else first_id
+                    last_id = row["agg_trade_id"]
+                    previous_order = order
+                    row_count += 1
+                if collected is not None:
+                    collected.extend(page.rows)
             if page.exhausted:
                 break
             if page.next_cursor is None or page.next_cursor == cursor:
@@ -2689,10 +2725,15 @@ class ParquetRawAggTradeArchive:
                 raise RuntimeError("raw aggTrade dataset partition is quarantined")
             if _file_sha256(path) != item.parquet_sha256:
                 raise RuntimeError("raw aggTrade Parquet checksum changed")
-            if _file_sha256(sidecar) != item.manifest_sha256:
-                raise RuntimeError("raw aggTrade object manifest checksum changed")
             current = self._read_file_manifest(path)
-            if self._object_manifest(current) != item:
+            if current.manifest_sha256 != item.manifest_sha256:
+                raise RuntimeError("raw aggTrade object manifest checksum changed")
+            # The body above already matched the pinned hash. Compare all
+            # fields from the exact sidecar bytes we just parsed, retaining
+            # the legacy body check when a sidecar has no Parquet digest.
+            if self._object_manifest(
+                current, verify_parquet=current.parquet_sha256 is None, parsed_sidecar=True,
+            ) != item:
                 raise RuntimeError("raw aggTrade object manifest changed")
 
     def pin_dataset(self, dataset_ref: RawAggTradeDatasetRef) -> str:
@@ -2765,7 +2806,8 @@ class ParquetRawAggTradeArchive:
         limit: int = 50_000,
         dataset_ref: RawAggTradeDatasetRef | None = None,
         reject_id_conflicts: bool = False,
-    ) -> RawAggTradePage:
+        _replay_columns: bool = False,
+    ) -> RawAggTradePage | _ReplayColumnPage:
         page_limit = max(1, min(int(limit), 1_000_000))
         if after is not None and not isinstance(after, RawAggTradeCursor):
             raise TypeError("after must be RawAggTradeCursor or None")
@@ -2827,7 +2869,7 @@ class ParquetRawAggTradeArchive:
             manifests, bounds, after, page_limit,
             filter_arrow=dataset_ref is not None,
             reject_id_conflicts=dataset_ref is not None or reject_id_conflicts,
-            data_epoch=data_epoch,
+            data_epoch=data_epoch, replay_columns=_replay_columns and dataset_ref is not None,
         )
 
     def read_verified_repair_page(
@@ -2858,7 +2900,7 @@ class ParquetRawAggTradeArchive:
             )
 
     def _scan_manifests(self, manifests, bounds, after, page_limit, *,
-                        filter_arrow, reject_id_conflicts, data_epoch):
+                        filter_arrow, reject_id_conflicts, data_epoch, replay_columns=False):
         bounded_limit = page_limit + 1
         if len(manifests) > self.max_scan_files:
             self._record_scan_limit_rejection()
@@ -2878,6 +2920,15 @@ class ParquetRawAggTradeArchive:
                 f"{self.max_physical_scan_rows}); add narrower time/ID bounds",
             )
         deduplicated: dict[int, dict[str, Any]] = {}
+        # Frozen replay pages normally arrive in exact cursor order. Keep
+        # their insertion order until a duplicate or interleaved file makes
+        # it necessary to sort. Never skip conflict or physical-row checks.
+        ordered_prefix = data_epoch is not None
+        # Keep every physical column, including the lookahead and receipt
+        # times, until all overlapping files have passed conflict checks.
+        parts = [] if replay_columns and ordered_prefix and filter_arrow else None
+        column_count = 0
+        tail_key = prefix_cutoff = None
         scanned_rows = 0
         files_scanned = 0
         for index, manifest in enumerate(manifests):
@@ -2907,7 +2958,7 @@ class ParquetRawAggTradeArchive:
                         f"({self.max_physical_scan_rows}); add narrower "
                         "time/ID bounds",
                     )
-                cutoff = _row_cutoff(deduplicated, bounded_limit)
+                cutoff = prefix_cutoff if ordered_prefix else _row_cutoff(deduplicated, bounded_limit)
                 if filter_arrow:
                     # A revealed tape page can contain only a handful of IDs
                     # in a multi-million-row day. Filter in Arrow before Python
@@ -2933,8 +2984,26 @@ class ParquetRawAggTradeArchive:
                         mask = predicate if mask is None else pc.and_(mask, predicate)
                     if mask is not None:
                         batch = batch.filter(mask)
-                for raw in batch.to_pylist():
-                    row = _raw_trade_payload(raw)
+                if not batch.num_rows:
+                    continue
+                columns = (_validated_replay_columns(batch, self._schema, small=parts is not None)
+                           if filter_arrow else None)
+                if parts is not None:
+                    if columns is not None and columns.continues(tail_key):
+                        if cutoff is not None:
+                            stop_file = True
+                            break
+                        parts.append(columns)
+                        tail_key = columns.key(-1)
+                        if column_count < bounded_limit <= column_count + batch.num_rows:
+                            prefix_cutoff = columns.key(bounded_limit - column_count - 1)
+                        column_count += batch.num_rows
+                        continue
+                    deduplicated = {row["agg_trade_id"]: row for part in parts for row in part.rows()}
+                    parts = None
+                rows = (columns.rows() if columns is not None else
+                        map(_raw_trade_payload, batch.to_pylist()))
+                for row in rows:
                     order_key = (row["trade_time_ms"], row["agg_trade_id"])
                     if after is not None and order_key <= (
                         after.trade_time_ms,
@@ -2947,6 +3016,13 @@ class ParquetRawAggTradeArchive:
                     if not _row_matches_bounds(row, bounds):
                         continue
                     current = deduplicated.get(row["agg_trade_id"])
+                    if ordered_prefix:
+                        if current is not None or (tail_key is not None and order_key <= tail_key):
+                            ordered_prefix = False
+                        else:
+                            tail_key = order_key
+                            if len(deduplicated) + 1 == bounded_limit:
+                                prefix_cutoff = order_key
                     if current is not None and reject_id_conflicts:
                         if _immutable_trade_payload(current) != _immutable_trade_payload(row):
                             raise RuntimeError(
@@ -2957,7 +3033,7 @@ class ParquetRawAggTradeArchive:
                         deduplicated[row["agg_trade_id"]] = row
                 if stop_file:
                     break
-            cutoff = _row_cutoff(deduplicated, bounded_limit)
+            cutoff = prefix_cutoff if ordered_prefix else _row_cutoff(deduplicated, bounded_limit)
             next_manifest = (
                 manifests[index + 1] if index + 1 < len(manifests) else None
             )
@@ -2967,12 +3043,13 @@ class ParquetRawAggTradeArchive:
                 and next_manifest.first_order_key > cutoff
             ):
                 break
-        ordered = sorted(
-            deduplicated.values(),
-            key=lambda item: (item["trade_time_ms"], item["agg_trade_id"]),
-        )[:bounded_limit]
-        exhausted = len(ordered) <= page_limit
-        page_rows = tuple(ordered[:page_limit])
+        if parts:
+            return _ReplayColumnPage.bounded(parts, column_count, page_limit, data_epoch)
+        exhausted = len(deduplicated) <= page_limit
+        ordered = deduplicated.values() if ordered_prefix else sorted(
+            deduplicated.values(), key=lambda item: (item["trade_time_ms"], item["agg_trade_id"]),
+        )
+        page_rows = tuple(islice(ordered, page_limit))
         next_cursor = (
             after
             if not page_rows
@@ -3225,6 +3302,7 @@ class ParquetRawAggTradeArchive:
         metadata = receipt.get("metadata")
         if not isinstance(objects, list) or not isinstance(metadata, Mapping):
             raise RuntimeError("verified raw aggTrade receipt objects are invalid")
+        partition_path = partition.resolve()
         for raw in objects:
             if not isinstance(raw, Mapping):
                 raise RuntimeError("verified raw aggTrade receipt object is invalid")
@@ -3235,12 +3313,14 @@ class ParquetRawAggTradeArchive:
             if repair_ids is not None and not _overlaps_ids(item, repair_ids):
                 continue
             path = self._resolve_object_path(item.object_id)
-            if path.parent.resolve() != partition.resolve():
+            if path.parent != partition_path:
                 raise RuntimeError("verified raw aggTrade receipt object escaped partition")
             if not path.is_file() or not _manifest_path(path).is_file():
                 raise RuntimeError("verified raw aggTrade receipt object is missing")
             manifest = self._read_file_manifest(path, allow_fallback=verify_parquet)
-            if self._object_manifest(manifest, verify_parquet=verify_parquet) != item:
+            if self._object_manifest(
+                manifest, verify_parquet=verify_parquet, parsed_sidecar=True,
+            ) != item:
                 raise RuntimeError("verified raw aggTrade receipt checksum changed")
 
     def _verified_partition_receipt(
@@ -3380,6 +3460,7 @@ class ParquetRawAggTradeArchive:
         manifest: _FileManifest,
         *,
         verify_parquet: bool = True,
+        parsed_sidecar: bool = False,
     ) -> RawAggTradeObjectManifest:
         path = manifest.path.resolve()
         root = self.root.resolve()
@@ -3394,7 +3475,11 @@ class ParquetRawAggTradeArchive:
             and manifest.parquet_sha256 != parquet_sha256
         ):
             raise RuntimeError("raw aggTrade Parquet checksum does not match sidecar")
-        manifest_sha256 = _file_sha256(sidecar)
+        # Only immediate read/compare callers can reuse this digest. Cached
+        # manifests and new publications must reopen their current sidecar.
+        manifest_sha256 = (manifest.manifest_sha256
+                           if parsed_sidecar and manifest.manifest_sha256 is not None
+                           else _file_sha256(sidecar))
         if (
             manifest.manifest_sha256 is not None
             and manifest.manifest_sha256 != manifest_sha256
@@ -3634,7 +3719,8 @@ class ParquetRawAggTradeArchive:
     def _read_file_manifest(self, path: Path, *, allow_fallback: bool = True) -> _FileManifest:
         sidecar = _manifest_path(path)
         try:
-            payload = json.loads(sidecar.read_text(encoding="utf-8"))
+            raw = sidecar.read_bytes()
+            payload = json.loads(raw.decode("utf-8"))
             if not isinstance(payload, dict) or payload.get("file") != path.name:
                 raise ValueError("manifest file identity mismatch")
             parquet_sha256 = payload.get("parquet_sha256")
@@ -3677,7 +3763,7 @@ class ParquetRawAggTradeArchive:
                     "first_agg_trade_id",
                 ),
                 parquet_sha256=parquet_sha256,
-                manifest_sha256=_file_sha256(sidecar),
+                manifest_sha256=hashlib.sha256(raw).hexdigest(),
                 source_quality=str(
                     payload.get("source_quality", "live_best_effort")
                 ),
@@ -3817,9 +3903,9 @@ class ParquetRawAggTradeArchive:
             key=lambda item: (item["trade_time_ms"], item["agg_trade_id"]),
         )
         table = self._pa.Table.from_pylist(ordered, schema=self._schema)
-        temporary = destination.with_name(
+        temporary = archive_io_path(destination.with_name(
             f".{destination.name}.{uuid4().hex}.tmp"
-        )
+        ))
         try:
             self._pq.write_table(
                 table,
@@ -3831,9 +3917,9 @@ class ParquetRawAggTradeArchive:
             temporary.unlink(missing_ok=True)
         parquet_sha256 = _file_sha256(destination)
         sidecar = _manifest_path(destination)
-        sidecar_temporary = sidecar.with_name(
+        sidecar_temporary = archive_io_path(sidecar.with_name(
             f".{sidecar.name}.{uuid4().hex}.tmp",
-        )
+        ))
         first = ordered[0]
         manifest = {
             "schema_version": ARCHIVE_SCHEMA_VERSION,
@@ -4236,6 +4322,101 @@ def _parquet_schema(pa: Any) -> Any:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _ReplayTradeColumns:
+    identity: tuple[str, str, str, str]
+    arrays: dict[str, Any]
+
+    def __len__(self):
+        return len(self.arrays["agg_trade_id"])
+
+    def key(self, index):
+        return int(self.arrays["trade_time_ms"][index]), int(self.arrays["agg_trade_id"][index])
+
+    def continues(self, prior):
+        at, seq = self.key(0)
+        if prior is not None and (at < prior[0] or seq != prior[1] + 1):
+            return False
+        times, ids = self.arrays["trade_time_ms"], self.arrays["agg_trade_id"]
+        return bool((times[1:] >= times[:-1]).all() and (ids[1:] - ids[:-1] == 1).all())
+
+    def rows(self):
+        fields = {name: values.tolist() for name, values in self.arrays.items()}
+        for name, value in zip(("exchange", "market_type", "symbol", "source"), self.identity):
+            fields[name] = repeat(value, len(self))
+        columns = [fields[key] for key in RAW_AGG_TRADE_COLUMNS]
+        return (dict(zip(RAW_AGG_TRADE_COLUMNS, row)) for row in zip(*columns, strict=True))
+
+
+@dataclass(frozen=True, slots=True)
+class _ReplayColumnPage:
+    """Private ordered page. Never hand the extra cursor row to replay."""
+    parts: tuple[_ReplayTradeColumns, ...]
+    count: int
+    next_cursor: RawAggTradeCursor
+    exhausted: bool
+    data_epoch: str
+
+    @classmethod
+    def bounded(cls, parts, count, limit, epoch):
+        visible = []
+        remaining = min(limit, count)
+        for part in parts:
+            if not remaining:
+                break
+            if len(part) > remaining:
+                part = _ReplayTradeColumns(part.identity, {k: v[:remaining] for k, v in part.arrays.items()})
+            visible.append(part)
+            remaining -= len(part)
+        cursor = RawAggTradeCursor(*visible[-1].key(-1))
+        return cls(tuple(visible), min(limit, count), cursor, count <= limit, epoch)
+
+    @property
+    def rows(self):
+        return tuple(row for part in self.parts for row in part.rows())
+
+
+def _validated_replay_rows(batch, schema):
+    columns = _validated_replay_columns(batch, schema)
+    return columns.rows() if columns is not None else None
+
+
+def _validated_replay_columns(batch, schema, *, small=False):
+    """Validate a uniform archive batch in columns before materializing rows.
+
+    Restrict this to the exact native schema. For nulls, mixed identities or
+    invalid values the caller retains scalar validation in scan order, including
+    its early cutoff and field-specific errors.
+    """
+    if (batch.num_rows < (1 if small else 256) or not batch.schema.equals(schema, check_metadata=False)
+            or any(column.null_count for column in batch.columns)):
+        return None
+    import numpy as np
+
+    columns, identity = {}, []
+    for name in ("exchange", "market_type", "symbol", "source"):
+        distinct = batch.column(name).dictionary_encode().dictionary
+        if len(distinct) != 1:
+            return None
+        value = _identity(distinct[0].as_py(), name, lower=name != "symbol", upper=name == "symbol")
+        identity.append(value)
+    for name in ("agg_trade_id", "first_trade_id", "last_trade_id", "trade_time_ms",
+                 "event_time_ms", "received_at_ms"):
+        values = batch.column(name).to_numpy()
+        if values.min() < 0:
+            return None
+        columns[name] = values
+    if (columns["first_trade_id"] > columns["last_trade_id"]).any():
+        return None
+    for name in ("price", "quantity", "quote_quantity"):
+        values = batch.column(name).to_numpy()
+        if not np.isfinite(values).all() or values.min() <= 0:
+            return None
+        columns[name] = values
+    columns["is_buyer_maker"] = batch.column("is_buyer_maker").to_numpy(zero_copy_only=False)
+    return _ReplayTradeColumns(tuple(identity), columns)
+
+
 def _raw_trade_payload(row: dict[str, Any]) -> dict[str, Any]:
     price = _positive_float(row.get("price"), "price")
     quantity = _positive_float(row.get("quantity"), "quantity")
@@ -4435,8 +4616,9 @@ def _sync_retention_directory(path: Path) -> None:
 
 
 def _atomic_write_json(path: Path, payload: Mapping[str, object]) -> None:
+    path = archive_io_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    temporary = archive_io_path(path.with_name(f".{path.name}.{uuid4().hex}.tmp"))
     try:
         temporary.write_text(
             json.dumps(

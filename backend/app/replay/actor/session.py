@@ -459,6 +459,7 @@ class ReplaySessionActor(
         preserve_valuation: bool = False,
         indexed: bool = False,
         prepare_tape: bool = False,
+        resident_plan=None,
     ) -> dict[str, object]:
         """Plan one bounded immutable-source chunk from inside the mailbox."""
 
@@ -475,6 +476,7 @@ class ReplaySessionActor(
             preserve_valuation=preserve_valuation,
             indexed=indexed,
             prepare_tape=prepare_tape,
+            resident_plan=resident_plan,
         )
         self._offer_request(request)
         return await request.future
@@ -860,15 +862,16 @@ class ReplaySessionActor(
                         request.future.set_result(result)
                     return
                 if not request.future.done():
-                    request.future.set_result(
-                        self._source_chunk_plan(
-                            target_time_ms=request.target_time_ms,
-                            max_events=request.max_events,
-                            screen_interactions=request.screen_interactions,
-                            preserve_valuation=request.preserve_valuation,
-                            prepare_tape=request.prepare_tape,
-                        )
+                    result = await self._source_chunk_plan(
+                        target_time_ms=request.target_time_ms,
+                        max_events=request.max_events,
+                        screen_interactions=request.screen_interactions,
+                        preserve_valuation=request.preserve_valuation,
+                        prepare_tape=request.prepare_tape,
+                        resident_plan=request.resident_plan,
                     )
+                    if not request.future.done():
+                        request.future.set_result(result)
             elif isinstance(request, _SourceGoalScanRequest):
                 result = await self._scan_source_goal(
                     max_events=request.max_events,
@@ -878,12 +881,12 @@ class ReplaySessionActor(
                     request.future.set_result(result)
             elif isinstance(request, _SourceEventsPageRequest):
                 if not request.future.done():
-                    request.future.set_result(
-                        self._source_events_page(
-                            after_sequence=request.after_sequence,
-                            limit=request.limit,
-                        )
+                    result = await self._source_events_page(
+                        after_sequence=request.after_sequence,
+                        limit=request.limit,
                     )
+                    if not request.future.done():
+                        request.future.set_result(result)
             elif isinstance(request, _SubscribeRequest):
                 self._handle_subscribe_request(request)
             elif isinstance(request, _UnsubscribeRequest):
@@ -891,14 +894,18 @@ class ReplaySessionActor(
             else:
                 await self._handle_shutdown_request(request)
         except ReplayDomainError as exc:
-            if not isinstance(request, _SourceEventsPageRequest) and (
-                exc.code is not ReplayErrorCode.DATASET_PENDING
-                or not isinstance(request, (_SourceChunkPlanRequest, _SourceGoalScanRequest))
-            ):
+            if not isinstance(request, (_SourceEventsPageRequest, _SourceChunkPlanRequest, _SourceGoalScanRequest)):
                 raise
-            # Return page errors and unpublished-history waits to the caller.
+            # The request has already left the queue. A failed preflight
+            # must wake its caller even when the actor fails closed below.
             if not request.future.done():
                 request.future.set_exception(exc)
+            if not isinstance(request, _SourceEventsPageRequest) and exc.code is not ReplayErrorCode.DATASET_PENDING:
+                raise
+        except asyncio.CancelledError:
+            if isinstance(request, (_SourceChunkPlanRequest, _SourceGoalScanRequest, _SourceEventsPageRequest)):
+                request.future.cancel()
+            raise
         finally:
             # Controller requests are serialized through the actor.  A valid
             # atomic command can itself take longer than the lease TTL, which
@@ -1077,12 +1084,14 @@ class ReplaySessionActor(
             self._state = SessionState.PAUSED
         self._emit_status("controller_expired", mandatory=True)
         component_state = self._component_state()
+        state_hash = self._compute_state_hash()
         checkpoint = self._checkpoint_codec.encode(
-            self._checkpoint_payload(component_state=component_state)
+            self._checkpoint_payload(component_state=component_state, state_hash=state_hash)
         )
         try:
             await self._commit_mutation(
                 kind="controller_expired",
+                state_hash=state_hash,
                 command=None,
                 result=None,
                 error=None,

@@ -83,7 +83,9 @@ class TrainingDisplayService:
         self._native_display_pin_proofs = native_display_pin_proofs
         self._indicator_preparation_jobs = IndicatorPreparationJobs()
         from .tape_projection import TapeDisplayProjection
-        self._tape_projection = TapeDisplayProjection()
+        self._tape_projection = TapeDisplayProjection(
+            resident_pages=getattr(replay_service, "resident_trade_pages", None)
+        )
         self._tape_projection_jobs = IndicatorPreparationJobs()
 
     async def tape_projection(self, session_id: str, *, track_id: str, **kwargs):
@@ -102,6 +104,9 @@ class TrainingDisplayService:
         # owners of the same mutable derived-market preparation window.
         kwargs = {"before_ms": None, "history_epoch": None, **kwargs}
         key = (normalized_session, normalized_track, *sorted((name, value) for name, value in kwargs.items() if name != "history_epoch"))
+        seed = self.replay_service.published_tape_builder(
+            normalized_session, kwargs["data_epoch"], kwargs["source_sequence"], kwargs["revealed_boundary_ms"]
+        )
         repository = self.replay_service.prepared_history_repository(normalized_session, kwargs["data_epoch"])
         context = getattr(self.replay_service, "history_context", None)
         lookback = binding.get("history_policy", {}).get("visible_history_lookback", {})
@@ -115,7 +120,7 @@ class TrainingDisplayService:
                 revealed_boundary_ms=kwargs["revealed_boundary_ms"],
                 progressive_history_factory=lambda: self.replay_service.progressive_history)
             origin = attach_context_history(history, context, loop=loop, cancelled=cancelled) if extend_context else None
-            result = self._tape_projection.compute(binding=binding, persisted=persisted,
+            result = self._tape_projection.compute(binding=binding, persisted=persisted, published=seed,
                 archive=self.replay_service.raw_trade_archive, context_history=history, cancelled=cancelled, **kwargs)
             if origin is not None:
                 await_context(context.assert_origin(origin), loop=loop, cancelled=cancelled)

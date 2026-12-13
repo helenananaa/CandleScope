@@ -142,3 +142,17 @@ def test_ccxt_market_tables_follow_the_untrack_setting(monkeypatch: Any) -> None
     assert asyncio.run(ccxt_markets.untrack_ccxt_market_tables(exchange)) > 0
     for table in (exchange.markets, exchange.markets_by_id, exchange.symbols, exchange.currencies):
         assert gc.is_tracked(table) is False
+
+
+def test_sealed_storage_never_untracks_proxies_or_container_subclasses(monkeypatch):
+    from types import MappingProxyType
+
+    class OwnedDict(dict):
+        pass
+
+    seen = []
+    monkeypatch.setattr(gc_policy, "_untrack", seen.append)
+    for view in (MappingProxyType({"name": "immutable"}), OwnedDict(value=())):
+        assert gc.is_tracked(view)
+        gc_policy.untrack_sealed_json_storage(view)
+    assert seen == []

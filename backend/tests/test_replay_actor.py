@@ -243,7 +243,12 @@ def test_public_snapshot_reuses_current_actor_state_hash(
     second = actor._public_snapshot_value()  # noqa: SLF001
 
     assert first["state_hash"] == second["state_hash"]
+    assert actor._checkpoint_payload()["state_hash"] == first["state_hash"]
     assert hash_calls == 1
+    # A caller-provided state may be an independent candidate.
+    changed = dict(actor._component_state(), extra="candidate")
+    assert actor._checkpoint_payload(component_state=changed)["state_hash"] != first["state_hash"]
+    assert hash_calls == 2
 
 
 def test_projection_buffer_is_bounded_by_domain_events_and_drops_oversize_batch() -> (

@@ -15,6 +15,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Iterable, Mapping
 
+from app.data_engine.storage.archive_paths import archive_io_path, archive_tree_root
 from app.data_engine.storage.raw_trade_archive import (
     BAR_COMPATIBILITY_SCHEMA_VERSION,
     ParquetRawAggTradeArchive,
@@ -402,7 +403,10 @@ class RemoteRawAggTradeArchive:
             origin_uri,
             timeout_seconds=download_timeout_seconds,
         )
-        if self.origin.root is not None and self.origin.root == self.root:
+        if (
+            self.origin.root is not None
+            and archive_tree_root(self.origin.root) == archive_tree_root(self.root)
+        ):
             raise ValueError("remote aggTrade origin and cache must be different")
         self.cache = ParquetRawAggTradeArchive(
             self.root,
@@ -438,7 +442,7 @@ class RemoteRawAggTradeArchive:
             "official_rows_imported": 0,
             "official_cache_hits": 0,
         }
-        if not self._refresh_selection_metadata() and not self.cache.list_verified_identities():
+        if not self._refresh_selection_metadata() and not self.cache.has_verified_identity():
             raise ReplayHistoryOriginUnavailable(
                 "remote aggTrade metadata is unavailable and no local verified days exist"
             )
@@ -571,7 +575,7 @@ class RemoteRawAggTradeArchive:
         receipts: Mapping[str, Mapping[str, object]],
         availability: Mapping[str, Mapping[str, object]],
     ) -> None:
-        metadata_root = self.root / "_remote_metadata"
+        metadata_root = archive_tree_root(self.root / "_remote_metadata")
         with _archive_mutation_lock(metadata_root / ".metadata.lock"):
             for relative, payload in {
                 **compatibility,
@@ -583,7 +587,7 @@ class RemoteRawAggTradeArchive:
 
     def prune_metadata_cache(self) -> None:
         """Background-only cleanup of obsolete metadata, never trade objects."""
-        metadata_root = self.root / "_remote_metadata"
+        metadata_root = archive_tree_root(self.root / "_remote_metadata")
         if not metadata_root.is_dir():
             return
         with self._metadata_io_lock, _archive_mutation_lock(metadata_root / ".metadata.lock"):
@@ -604,7 +608,7 @@ class RemoteRawAggTradeArchive:
         dict[str, Mapping[str, object]],
         dict[str, Mapping[str, object]],
     ]:
-        metadata_root = self.root / "_remote_metadata"
+        metadata_root = archive_tree_root(self.root / "_remote_metadata")
         index_path = metadata_root / "trade-index.json"
         if not index_path.is_file():
             raise ReplayHistoryOriginUnavailable(
@@ -631,7 +635,7 @@ class RemoteRawAggTradeArchive:
         metadata_root: Path,
         item: RemoteAggTradeMetadataObject,
     ) -> Mapping[str, object]:
-        path = metadata_root / item.path
+        path = archive_io_path(metadata_root / item.path)
         if (
             not path.is_file()
             or _file_sha256(path).removeprefix("sha256:") != item.sha256
@@ -880,10 +884,19 @@ class RemoteRawAggTradeArchive:
     def list_verified_identities(self) -> list[dict[str, str]]:
         """List identities available from local days or remote metadata."""
 
+        return self._identities(candidates_only=False)
+
+    def list_selection_candidates(self) -> list[dict[str, str]]:
+        """For readers which call selection_snapshot before publishing any identity."""
+        return self._identities(candidates_only=True)
+
+    def _identities(self, *, candidates_only: bool) -> list[dict[str, str]]:
         remote_available = self._refresh_selection_metadata()
+        local = (self.cache.list_selection_candidates() if candidates_only
+                 else self.cache.list_verified_identities())
         identities = {
             (item["exchange"], item["market_type"], item["symbol"])
-            for item in self.cache.list_verified_identities()
+            for item in local
         }
         if remote_available:
             with self._lock:
@@ -1277,7 +1290,7 @@ class RemoteRawAggTradeArchive:
             else:
                 return
         destination.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.root / f".remote-{uuid.uuid4().hex}.tmp"
+        temporary = self.cache.root / f".remote-{uuid.uuid4().hex}.tmp"
         try:
             self.origin.fetch_object(
                 relative_path,
@@ -1302,9 +1315,10 @@ class RemoteRawAggTradeArchive:
 
     def _cache_path(self, relative_path: str) -> Path:
         safe = _safe_relative_path(relative_path)
-        destination = (self.root / safe).resolve()
+        root = self.cache.root
+        destination = (root / safe).resolve()
         try:
-            destination.relative_to(self.root)
+            destination.relative_to(root)
         except ValueError as exc:
             raise ReplayHistoryArchiveError("remote aggTrade cache path escaped") from exc
         if destination.is_symlink():
@@ -1340,7 +1354,7 @@ class RemoteRawAggTradeArchive:
                 "bar_parity_required": False,
                 **self._metrics,
             }
-        if not remote_coverage and self.cache.list_verified_identities():
+        if not remote_coverage and self.cache.has_verified_identity():
             result.update(
                 state="ready", verified_partitions_available=True, selection_basis="committed_local_receipts",
             )
@@ -1451,7 +1465,9 @@ def publish_remote_agg_trade_index(
     *,
     now_ms: int | None = None,
 ) -> RemoteAggTradeIndex:
-    root = Path(origin_root).expanduser().resolve()
+    # Keep the same spelling on both sides of relative_to, even when
+    # compatibility indexes with three hash components exceed MAX_PATH.
+    root = archive_tree_root(Path(origin_root).expanduser().resolve())
     compatibility_paths = sorted(
         path
         for path in (root / "_bar_compatibility").rglob("*.json")
@@ -1639,8 +1655,9 @@ def _utc_days(start_time_ms: int, end_time_ms: int) -> tuple[date, ...]:
 
 
 def _atomic_write_bytes(path: Path, encoded: bytes) -> None:
+    path = archive_io_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    temporary = archive_io_path(path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp"))
     try:
         with temporary.open("wb") as handle:
             handle.write(encoded)

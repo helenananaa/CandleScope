@@ -813,6 +813,112 @@ print(json.dumps({'hash': global_ordering_hash(events)}))
     assert hashes == [hashes[0], hashes[0]]
 
 
+async def test_prepared_event_blocks_match_scalar_storage_and_retry(tmp_path: Path):
+    from app.replay.training.multitrack import PreparedGlobalEventHashes, global_ordering_hash
+
+    database = tmp_path / "global-blocks.db"
+    service = await _service(database)
+    try:
+        created = await service.training.create_run(await _request(service))
+        run_id = created["run"]["run_id"]
+        store = service.training.store
+        events = tuple(
+            StableMarketEvent(START_MS + seq, 20, f"track-{track}", seq)
+            for seq in range(1, 68) for track in (1, 2)
+        )
+        with sqlite3.connect(database) as connection:
+            connection.row_factory = sqlite3.Row
+            def write(batch):
+                return store._record_global_events_in_transaction(
+                    connection, run_id=run_id, ordered=batch, materialize_portfolio=False,
+                    checkpoint_boundary=False, prepared_hashes=PreparedGlobalEventHashes.prepare(batch),
+                )
+
+            write(events[:2])
+            statements = []
+            connection.set_trace_callback(statements.append)
+            assert write(events[2:])["inserted"] == 132
+            connection.set_trace_callback(None)
+            assert sum("INTO replay_training_global_event" in sql for sql in statements) == 6
+            assert write(events)["inserted"] == 0
+            changed = (*events[:-1], replace(events[-1], actual_event_time_ms=START_MS + 68))
+            with pytest.raises(TrainingRunError) as error:
+                write(changed)
+            assert error.value.code == "GLOBAL_EVENT_IDENTITY_MISMATCH"
+            rows = connection.execute(
+                "SELECT global_sequence, actual_event_time_ms, event_phase, track_id, source_sequence, "
+                "ordering_hash FROM replay_training_global_event WHERE run_id=? ORDER BY global_sequence",
+                (run_id,),
+            )
+            assert list(map(tuple, rows)) == [
+                (i, *event.ordering_key, global_ordering_hash((event,))) for i, event in enumerate(events, 1)
+            ]
+    finally:
+        await service.shutdown(step_timeout=5)
+
+
+async def test_global_block_constraint_failure_rolls_back_whole_transaction(tmp_path: Path):
+    from app.replay.training.multitrack import PreparedGlobalEventHashes
+
+    service = await _service(tmp_path / "block-rollback.db")
+    try:
+        created = await service.training.create_run(await _request(service))
+        run_id = created["run"]["run_id"]
+        store = service.training.store
+        events = tuple(StableMarketEvent(START_MS + i, 20, "track-1", i) for i in range(1, 129))
+        prepared = PreparedGlobalEventHashes.prepare(events)
+
+        def inject_failure(connection):
+            # Conflict in the middle of the second block, after a complete
+            # first block and the first rows of the next one were inserted.
+            connection.execute(
+                "CREATE UNIQUE INDEX fail_mid_block ON replay_training_global_event(run_id) "
+                "WHERE global_sequence >= 90"
+            )
+            store._record_global_events_in_transaction(
+                connection, run_id=run_id, ordered=events, materialize_portfolio=False,
+                checkpoint_boundary=False, prepared_hashes=prepared,
+            )
+
+        with pytest.raises(sqlite3.IntegrityError):
+            await store.base_store.run_extension_write(inject_failure)
+        assert await store.base_store.run_extension_read(
+            lambda c: c.execute("SELECT count(*) FROM replay_training_global_event WHERE run_id=?", (run_id,)).fetchone()[0]
+        ) == 0
+    finally:
+        await service.shutdown(step_timeout=5)
+
+
+async def test_global_event_retry_probes_only_requested_track_ranges(tmp_path: Path):
+    database = tmp_path / "multi-track-retry.db"
+    service = await _service(database)
+    try:
+        created = await service.training.create_run(await _request(service))
+        run_id = created["run"]["run_id"]
+        store = service.training.store
+        events = tuple(
+            StableMarketEvent(START_MS + sequence, 20, f"track-{track}", sequence)
+            for sequence in range(1, 1025) for track in range(1, 9)
+        )
+        await store.record_global_events(run_id, events, materialize_portfolio=False)
+        # Count SQLite VM work instead of wall time. Eight point lookups
+        # stay far below even one step per unrelated historical event.
+        with sqlite3.connect(database) as connection:
+            connection.row_factory = sqlite3.Row
+            connection.set_progress_handler(lambda: 1, len(events))
+            result = store._record_global_events_in_transaction(
+                connection, run_id=run_id, ordered=events[-8:],
+                materialize_portfolio=False, checkpoint_boundary=False,
+            )
+            assert result["inserted"] == 0 and result["global_sequence"] == len(events)
+        changed = replace(events[-1], actual_event_time_ms=START_MS + 1025)
+        with pytest.raises(TrainingRunError) as error:
+            await store.record_global_events(run_id, (*events[-8:-1], changed))
+        assert error.value.code == "GLOBAL_EVENT_IDENTITY_MISMATCH"
+    finally:
+        await service.shutdown(step_timeout=5)
+
+
 async def test_global_event_store_rejects_cross_batch_order_regression_atomically(
     tmp_path: Path,
 ) -> None:

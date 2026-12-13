@@ -142,6 +142,16 @@ async def test_interval_curves_and_review_survive_reopen(tmp_path, track_count):
 
 def test_tape_curve_is_lazy_and_rejects_corrupt_range(monkeypatch):
     from app.replay.broker import shared_prepared
+    from app.replay.training import tape_interval
+
+    hashes = []
+    original = tape_interval.canonical_sha256
+
+    def observed(value):
+        hashes.append(value)
+        return original(value)
+
+    monkeypatch.setattr(tape_interval, "canonical_sha256", observed)
 
     basis = dict(
         schema="tape-curve.v1",
@@ -157,6 +167,10 @@ def test_tape_curve_is_lazy_and_rejects_corrupt_range(monkeypatch):
     assert shared_prepared.account_sample_visits == calls
     assert restored["samples"][2] == ("1020", "1000", "20")
     assert shared_prepared.account_sample_visits == calls + 1
+    assert hashes == []
+    assert restored["chains"][3] == original(basis) + ":3"
+    assert restored["chains"][1] == original(basis) + ":1"
+    assert hashes == [basis]
     with pytest.raises(ValueError):
         restore_curve({**basis, "sequences": [1, 3, 2]})
     from app.replay.training.storage import TrainingRunStore
@@ -202,7 +216,7 @@ def test_tape_curve_is_lazy_and_rejects_corrupt_range(monkeypatch):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("stage", ["summary", "records", "hashes"])
+@pytest.mark.parametrize("stage", ["summary", "records", "hashes", "delta"])
 async def test_interval_preparation_leaves_sqlite_writer_available(
     tmp_path, monkeypatch, stage
 ):
@@ -215,6 +229,7 @@ async def test_interval_preparation_leaves_sqlite_writer_available(
         "summary": (tape_interval, "prepare_intervals"),
         "records": (tape_interval.PreparedIntervalRecord, "prepare"),
         "hashes": (PreparedGlobalEventHashes, "prepare"),
+        "delta": (tape_phases.checkpoint_delta, "prepare_delta"),
     }[stage]
     original = getattr(target, method)
 
@@ -223,7 +238,7 @@ async def test_interval_preparation_leaves_sqlite_writer_available(
         assert release.wait(10)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(target, method, staticmethod(wait) if stage != "summary" else wait)
+    monkeypatch.setattr(target, method, staticmethod(wait) if stage in ("records", "hashes") else wait)
     task = None
     try:
         kwargs = await arguments(service, run, sid)

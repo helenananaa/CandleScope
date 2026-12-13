@@ -7,6 +7,7 @@ import json
 from dataclasses import fields, is_dataclass
 from decimal import Decimal
 from enum import Enum
+from functools import lru_cache
 from typing import Mapping
 
 try:
@@ -16,6 +17,15 @@ except ImportError:  # Keep the deterministic reference available in minimal ins
 
 from .models import normalize_decimal_string
 from .immutable_json import FrozenDict, FrozenList
+
+try:
+    import _candlescope_tape as _tape
+except ImportError:
+    _tape = None
+if getattr(_tape, "TAPE_ABI", None) != 1:
+    _tape = None
+_native_tree = getattr(_tape, "canonical_tree", None)
+_shared_list_prefix = getattr(_tape, "shared_list_prefix", None)
 
 _CANONICAL_LEAF_TYPES = frozenset((str, int, bool, type(None), FrozenDict, FrozenList))
 
@@ -32,6 +42,10 @@ def _is_native_canonical_json(value: object) -> bool:
     dict/list/tuple trees go directly to the deterministic JSON encoder.
     """
 
+    if type(value) in _CANONICAL_LEAF_TYPES:
+        return True
+    if _native_tree is not None:
+        return _native_tree(value, FrozenDict, FrozenList)
     pending = [value]
     while pending:
         candidate = pending.pop()
@@ -116,6 +130,13 @@ def _canonical_json_encoding(value: object) -> tuple[bytes, bool]:
 
 
 def canonical_json_bytes(value: object) -> bytes:
+    # Frozen trees were qualified once at construction. Schema values and
+    # immutable components dominate snapshot assembly.
+    if orjson is not None and type(value) in _CANONICAL_LEAF_TYPES:
+        try:
+            return orjson.dumps(value, option=orjson.OPT_SORT_KEYS)
+        except orjson.JSONEncodeError:
+            return canonical_json(value).encode("utf-8")
     return _canonical_json_encoding(value)[0]
 
 
@@ -124,18 +145,33 @@ def canonical_sha256(value: object) -> str:
     return f"sha256:{digest}"
 
 
+def _object_fields(keys):
+    return tuple(
+        (key, (b"," if index else b"") + canonical_json_bytes(key) + b":")
+        for index, key in enumerate(sorted(keys))
+    )
+
+
+# Cache only small field layouts. No component values or market state.
+_cached_fields = lru_cache(maxsize=128)(_object_fields)
+
+
+def _field_layout(value):
+    keys = tuple(value)
+    if any(type(key) is not str for key in keys):
+        raise TypeError("canonical object requires native string keys")
+    if len(keys) > 64 or any(len(key) > 96 for key in keys):
+        return _object_fields(keys)
+    return _cached_fields(keys)
+
+
 def _canonical_object_parts(value: Mapping[str, object], *, encoded_fields):
     """Internal canonical fragments, retaining immutable encoded subtrees."""
-    if any(type(key) is not str for key in value):
-        raise TypeError("canonical object requires native string keys")
     if not encoded_fields.keys() <= value.keys():
         raise ValueError("encoded field is absent from canonical object")
     yield b"{"
-    for index, key in enumerate(sorted(value)):
-        if index:
-            yield b","
-        yield canonical_json_bytes(key)
-        yield b":"
+    for key, prefix in _field_layout(value):
+        yield prefix
         encoded = encoded_fields.get(key)
         if encoded is None:
             yield canonical_json_bytes(value[key])
@@ -155,3 +191,37 @@ def _canonical_object_sha256(value: Mapping[str, object], *, encoded_fields) -> 
     for part in _canonical_object_parts(value, encoded_fields=encoded_fields):
         digest.update(part)
     return "sha256:" + digest.hexdigest()
+
+
+@lru_cache(maxsize=16)
+def _snapshot_hash_prefix(schema: str) -> bytes:
+    return b'{"schema_version":' + canonical_json_bytes(schema) + b',"state":{'
+
+
+def _encode_snapshot(payload: dict, schema: str, *, encoded_fields) -> bytes:
+    """Hash the unsigned state, then insert its digest at the canonical offset."""
+    if "state_hash" in payload or not encoded_fields.keys() <= payload.keys():
+        raise ValueError("invalid snapshot field basis")
+    digest = hashlib.sha256(_snapshot_hash_prefix(schema))
+    parts = [b"{"]
+    split = 1
+    for key, prefix in _field_layout(payload):
+        encoded = encoded_fields.get(key)
+        if encoded is None:
+            encoded = canonical_json_bytes(payload[key])
+        digest.update(prefix)
+        digest.update(encoded)
+        parts.extend((prefix, encoded))
+        if key < "state_hash":
+            split = len(parts)
+    digest.update(b"}}")
+    state_hash = "sha256:" + digest.hexdigest()
+    payload["state_hash"] = state_hash
+    field = b'"state_hash":"' + state_hash.encode("ascii") + b'"'
+    if split > 1:
+        field = b"," + field
+    elif len(parts) > 1:
+        field += b","
+    parts.insert(split, field)
+    parts.append(b"}")
+    return b"".join(parts)

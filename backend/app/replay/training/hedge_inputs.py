@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
+from app.data_engine.storage.archive_paths import archive_io_path
 from app.exchanges.roles import (
     BINANCE_USDM_HEDGE_PUBLIC_HISTORY,
     HEDGE_PUBLIC_HISTORY,
@@ -1661,11 +1662,9 @@ class HedgeInputArchiveManager:
             raise ValueError("HEDGE indexed event budget is outside 1..800000")
         self._indexed_event_limit = indexed_event_limit
         self.store = store
-        self.root = (
-            root
-            if root is not None
-            else store.path.parent / f"{store.path.stem}-hedge-inputs"
-        ).resolve()
+        directory = root if root is not None else store.path.parent / f"{store.path.stem}-hedge-inputs"
+        # A simulation input name can include a 128-character identifier.
+        self.root = archive_io_path(directory.resolve(), reserve=145)
         self._lock = asyncio.Lock()
         self._hybrid_provision_lock = asyncio.Lock()
         self._verified_event_cache: dict[

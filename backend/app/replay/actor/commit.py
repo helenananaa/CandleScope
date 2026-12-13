@@ -196,7 +196,7 @@ class CommitMixin:
                 kind=kind,
                 session_id=self.session_id,
                 session_state=self._durable_state(
-                    component_state=components,
+                    component_state=component_state,
                     state_hash=state_hash,
                 ),
                 checkpoint=checkpoint,

@@ -32,6 +32,7 @@ from app.data_engine.interval_policy import (
     parse_interval_ms,
     parse_interval_spec,
 )
+from app.data_engine.storage.archive_paths import archive_io_path
 
 from .canonical import canonical_json_bytes, canonical_sha256
 from .catalog import ReplaySeriesIdentity
@@ -231,11 +232,16 @@ def _source_bucket_count(
     return count
 
 
+def _history_archive_root(root: str | Path) -> Path:
+    # Object subdirectory, SHA-256 stem and shared-market SQLite filename.
+    return archive_io_path(Path(root).expanduser().resolve(), reserve=112)
+
+
 class ReplayHistoryArchiveRuntimeLease:
     """Prevent destructive archive maintenance while replay is serving Runs."""
 
     def __init__(self, root: str | Path) -> None:
-        self.root = Path(root).expanduser().resolve()
+        self.root = _history_archive_root(root)
         self._handle: Any | None = None
 
     def acquire(self) -> None:
@@ -307,6 +313,7 @@ def _archive_mutation_lock(
 ) -> Iterator[None]:
     """Serialize archive publish and sweep operations across processes."""
 
+    path = archive_io_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         handle = path.open("a+b")
@@ -1029,8 +1036,9 @@ def _merge_segments(
 
 
 def _atomic_write_json(path: Path, payload: Mapping[str, object]) -> None:
+    path = archive_io_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    temporary = archive_io_path(path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp"))
     try:
         with temporary.open("wb") as handle:
             handle.write(canonical_json_bytes(payload))
@@ -1043,7 +1051,7 @@ def _atomic_write_json(path: Path, payload: Mapping[str, object]) -> None:
 
 def _read_json(path: Path) -> Mapping[str, object]:
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload = json.loads(archive_io_path(path).read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ReplayHistoryArchiveError(
             f"replay-history JSON could not be read: {path}"
@@ -1153,7 +1161,7 @@ class ReplayHistoryArchiveWriter:
         now_ms=lambda: int(time.time() * 1_000),
         precompute_market_ranges: bool = True,
     ) -> None:
-        self.root = Path(root).expanduser().resolve()
+        self.root = _history_archive_root(root)
         self.objects_dir = self.root / "objects" / "sha256"
         self.catalogs_dir = self.root / "catalogs"
         self.tmp_dir = self.root / "tmp"
@@ -2041,7 +2049,7 @@ class ReplayHistoryRepository:
     supports_unbounded_indexed_gap_scan = True
 
     def __init__(self, root: str | Path, *, discover_current: bool = True) -> None:
-        self.root = Path(root).expanduser().resolve()
+        self.root = _history_archive_root(root)
         self.objects_dir = self.root / "objects" / "sha256"
         self.catalogs_dir = self.root / "catalogs"
         self._lock = threading.RLock()
@@ -2702,6 +2710,7 @@ class ReplayHistoryRepository:
         path: Path,
         query: Mapping[str, object],
     ) -> dict[str, object] | None:
+        path = archive_io_path(path)
         if not path.is_file():
             return None
         try:
@@ -2738,7 +2747,8 @@ class ReplayHistoryRepository:
             "result": dict(result),
             "result_sha256": canonical_sha256(result),
         }
-        temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        path = archive_io_path(path)
+        temporary = archive_io_path(path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp"))
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             with temporary.open("xb") as handle:

@@ -9,7 +9,7 @@ from app.core.pre_migration_copy import keep_pre_migration_copy
 from .checkpoint_delta import SCHEMA as CHECKPOINT_DELTA_SCHEMA
 
 
-REPLAY_SCHEMA_VERSION = 5
+REPLAY_SCHEMA_VERSION = 6
 
 
 SCHEMA_CURRENT = """
@@ -214,7 +214,7 @@ def migrate_replay_schema(connection: sqlite3.Connection, *, now_ms: int) -> Non
         raise RuntimeError(
             f"replay schema {current} is newer than supported {REPLAY_SCHEMA_VERSION}"
         )
-    if current == 4:
+    if current in (4, 5):
         keep_pre_migration_copy(
             connection, schema="replay", from_version=current, to_version=REPLAY_SCHEMA_VERSION,
         )

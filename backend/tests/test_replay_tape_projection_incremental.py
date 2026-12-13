@@ -361,3 +361,127 @@ async def test_reader_reuse_requires_the_whole_manifest_and_ends_with_cache_life
         assert (await service.get_session(session))["snapshot"] == snapshot
     finally:
         await service.shutdown(step_timeout=3)
+
+
+@pytest.mark.parametrize("blind", [False, True])
+async def test_larger_tape_viewport_reuses_only_the_complete_retained_prefix(tmp_path, monkeypatch, blind):
+    service, session, snapshot, _, _, trades, common = await dense_source(
+        tmp_path, monkeypatch, blind=blind
+    )
+    try:
+        projection = TapeDisplayProjection()
+        first = dict(**common, display_interval="4h", limit=128,
+                     source_sequence=257, revealed_boundary_ms=trades[256].trade_time_ms)
+        next_view = dict(first, limit=500, source_sequence=512,
+                         revealed_boundary_ms=trades[511].trade_time_ms)
+        original = ready(projection, **first)
+        expected = ready(TapeDisplayProjection(), **next_view)
+        batches = []
+        apply = TapeChartBuilder.apply_trades_final_state
+
+        def observe(builder, trades):
+            batches.append(len(trades))
+            return apply(builder, trades)
+
+        monkeypatch.setattr(TapeChartBuilder, "apply_trades_final_state", observe)
+        assert ready(projection, **next_view) == expected
+        assert sum(batches) == 512 - 257
+        assert ready(projection, **first) == original
+        assert (await service.get_session(session))["snapshot"] == snapshot
+    finally:
+        await service.shutdown(step_timeout=3)
+
+
+@pytest.mark.parametrize("blind", [False, True])
+async def test_published_tape_seed_matches_cold_queries_and_same_time_extension(tmp_path, monkeypatch, blind):
+    from app.replay.bars.trade_builder import TradeReplayBarBuilder
+    from app.replay.training.errors import TrainingRunError
+
+    service, session, snapshot, frozen, terminal, trades, common = await dense_source(
+        tmp_path, monkeypatch, blind=blind
+    )
+    try:
+        original = TapeChartBuilder.apply_trades_final_state
+        seen = []
+
+        def observe(builder, selected):
+            seen.append(len(selected))
+            return original(builder, selected)
+
+        monkeypatch.setattr(TapeChartBuilder, "apply_trades_final_state", observe)
+        execution = TradeReplayBarBuilder(
+            base_interval="1m", display_interval="1m", replay_start_ms=frozen.replay_start_ms,
+            replay_end_time_ms=terminal, warmup_bars=frozen.warmup_rows, max_closed_bars=500,
+        )
+        # Split an equal-ms group inside a partly formed minute.
+        sequence = next(index for index in range(300, 510)
+                        if trades[index - 1].trade_time_ms == trades[index].trade_time_ms)
+        for trade in trades[:sequence]:
+            execution.apply_trade(trade)
+        published = execution.snapshot()
+        for interval, limit in (("1m", 1), ("1m", 500), ("4h", 128), ("1M", 500)):
+            initial = dict(**common, display_interval=interval, limit=limit, source_sequence=sequence,
+                           revealed_boundary_ms=trades[sequence - 1].trade_time_ms)
+            later = dict(initial, source_sequence=sequence + 1)
+            expected = ready(TapeDisplayProjection(), **initial)
+            after = ready(TapeDisplayProjection(), **later)
+            seeded = TapeDisplayProjection(page_rows=16, pages_per_call=2)
+            seen.clear()
+            assert ready(seeded, published=published, **initial) == expected
+            assert not seen
+            assert ready(seeded, published=published, **later) == after
+            assert sum(seen) == 1
+            assert ready(seeded, **initial) == expected
+        # Two base minutes cannot fit a single-row work budget.
+        bounded = TapeDisplayProjection(page_rows=1, pages_per_call=1)
+        partial = bounded.compute(published=published, **initial)
+        assert partial["status"] == "preparing" and partial["prepared_sequence"] == 1
+        assert partial["bars"] == []
+        for rejected in (
+            dict(published, last_agg_trade_id=published["last_agg_trade_id"] + 1),
+            dict(published, display_interval="5m"),
+            dict(published, bar_builder=dict(published["bar_builder"], closed_bars=[])),
+            dict(published, replay_events_applied=sequence + 1),
+        ):
+            seen.clear()
+            assert ready(TapeDisplayProjection(page_rows=32), published=rejected, **initial) == expected
+            assert sum(seen) == sequence
+        with pytest.raises(TrainingRunError, match="ahead"):
+            ready(TapeDisplayProjection(), published=published,
+                  **dict(initial, revealed_boundary_ms=trades[sequence - 1].trade_time_ms - 1))
+        assert (await service.get_session(session))["snapshot"] == snapshot
+    finally:
+        await service.shutdown(step_timeout=3)
+
+
+async def test_committed_tape_view_honors_sequence_time_and_data_epoch(tmp_path, monkeypatch):
+    service, session, snapshot, _, _, _, _ = await dense_source(tmp_path, monkeypatch)
+    try:
+        from app.replay.constants import ReplayEventType
+        from app.replay.events import ReplayEventBuffer
+        from app.replay.models import ReplayEvent
+
+        # A short scalar advance does not require a terminal reset. Install a
+        # separate ring so publishing this real snapshot cannot alter the actor.
+        actor = service._sessions[session].actor
+        ring = ReplayEventBuffer(max_events=16, initial_sequence=snapshot["sequence"] - 1)
+        monkeypatch.setattr(actor, "_events", ring)
+        sequence = snapshot["cursor"]["source_sequence"]
+        epoch, boundary = snapshot["data_epoch"], snapshot["cursor"]["virtual_time_ms"]
+        event = ReplayEvent(
+            type=ReplayEventType.SNAPSHOT, protocol=snapshot["protocol"], session_id=session,
+            revision=snapshot["revision"], sequence=snapshot["sequence"],
+            data_epoch=epoch, virtual_time_ms=boundary, state_hash=snapshot["state_hash"],
+            data={"reset": True, "snapshot": snapshot},
+        )
+        assert service.published_tape_builder(session, epoch, sequence, boundary) is None
+        ring.append(event)
+        builder = service.published_tape_builder(session, epoch, sequence, boundary)
+        assert builder is event.data["snapshot"]["components"]["bar_builder"]
+        assert service.published_tape_builder(session, epoch, sequence - 1, boundary) is None
+        assert service.published_tape_builder(session, epoch, sequence, boundary - 1) is None
+        assert service.published_tape_builder(session, "sha256:" + "0"*64, sequence, boundary) is None
+        assert service.published_tape_builder("absent", epoch, sequence, boundary) is None
+        assert (await service.get_session(session))["snapshot"] == snapshot
+    finally:
+        await service.shutdown(step_timeout=3)

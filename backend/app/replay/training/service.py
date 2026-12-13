@@ -2410,8 +2410,14 @@ class TrainingRunService:
             and (command.type in {ReplayV2CommandType.ADVANCE_TO, ReplayV2CommandType.ADVANCE_BY}
                  or (command.type is ReplayV2CommandType.ADVANCE
                      and command.payload.get("basis") in {"DISPLAY_BAR", "VIRTUAL_TIME"}))
-            and not any(o["status"] in {"OPEN", "PARTIALLY_FILLED"}
-                        for o in snapshot["components"]["orders"])
+            # The flat adapter already screens sparse resting orders. A held
+            # position needs the coordinator's price and maintenance bounds.
+            and not any(
+                o["status"] in {"OPEN", "PARTIALLY_FILLED"}
+                and (control_rules_ops.snapshot_is_flat(snapshot)
+                     or o["order_type"] == "MARKET" or o.get("status_reason") == "TAPE_TRIGGERED")
+                for o in snapshot["components"]["orders"]
+            )
         )
 
     async def command(
@@ -2707,10 +2713,6 @@ class TrainingRunService:
                     field_name="durable advance plan",
                 )
                 if stored_plan.get('schema') in {'multi-bar-advance-intent.v1', 'tape-cohort-advance.v1'}:
-                    if stored_plan.get('schema') == 'tape-cohort-advance.v1':
-                        if not hasattr(self.store, '_tape_intent_runs'):
-                            self.store._tape_intent_runs = set()
-                        self.store._tape_intent_runs.add(normalized_run)
                     from .multi_interval_advance import resume_advance
                     return await resume_advance(self,command=command,binding=binding,intent=durable_intent)
                 stored_mode = str(
@@ -3066,8 +3068,21 @@ class TrainingRunService:
         )
         hedge_input_clock = binding.get("position_mode") == "HEDGE"
         tape_interval_clock = self._uses_tape_interval_clock(binding, snapshot, command)
+        held_bar_step = (
+            contract_clock and binding.get("position_mode") == "ONE_WAY"
+            and binding.get("source_kind") == "BAR" and binding.get("funding_mode") == "OFF"
+            and binding.get("book_mode", "OFF") == "OFF" and not exact_account_clock
+            and self.replay_service.settings.replay_multi_bar_interval_enabled
+            and self.replay_service.settings.replay_fast_forward_optimization_enabled
+            and command.type is ReplayV2CommandType.ADVANCE
+            and command.payload.get("basis") == "DISPLAY_BAR"
+            and (command.payload.get("count") != 1
+                 or command.payload.get("display_interval") != binding["base_interval"])
+            and not control_rules_ops.snapshot_is_flat(snapshot)
+        )
         multi_track_command = (
             len(full_tracks) > 1
+            or held_bar_step
             or tape_interval_clock
             or (contract_clock and command.type in contract_ordered_types)
             or (exact_account_clock and command.type in exact_account_ordered_types)
@@ -3109,6 +3124,7 @@ class TrainingRunService:
                     await self.store.save_command_result(run_id=normalized_run,
                         command_id=command.command_id, command=command_payload, result=result)
             finally:
+                self.store._tape_intent_commands.pop(normalized_run, None)
                 getattr(self.store, '_multi_interval_commands', set()).discard(key)
                 getattr(self.store, "_multi_completed_results", {}).pop(key, None)
             return result
@@ -4564,9 +4580,16 @@ class TrainingRunService:
             "status": "SKIPPED",
             "prepared_events": 0,
         }
+        one_way = (
+            binding.get("position_mode") == "ONE_WAY"
+            and binding.get("account_model") == "TOUCH_OR_TAPE_V2"
+            and binding.get("funding_mode") == "OFF"
+            and self.replay_service.settings.replay_multi_bar_interval_enabled
+            and self.replay_service.settings.replay_fast_forward_optimization_enabled
+        )
         if (
             binding.get("source_kind") != "BAR"
-            or binding.get("position_mode") != "HEDGE"
+            or (not one_way and binding.get("position_mode") != "HEDGE")
             or (len(tracks) != 1 and not (
                 self.replay_service.settings.replay_multi_bar_interval_enabled
                 and 2 <= len(tracks) <= 8
@@ -4576,7 +4599,7 @@ class TrainingRunService:
             == AccountDataMode.HISTORICAL_EXACT.value
         ):
             return result
-        if len(tracks) > 1:
+        if one_way or len(tracks) > 1:
             count = 0
             for track in tracks:
                 sid = self._track_session_id(track)
@@ -4590,6 +4613,8 @@ class TrainingRunService:
                     return result
                 await asyncio.to_thread(prepared["index"].prepare_transport_tail, 16)
                 count += prepared["prepared_events"]
+            if one_way:
+                return {**result, "status": "READY", "prepared_events": count}
             inputs = await self.hedge_inputs.runtime_snapshot(run_id)
             if isinstance(inputs, IndexedHedgeSnapshot):
                 for lane in inputs.lanes:

@@ -67,7 +67,7 @@ def _unresolved_relative_imports(root: Path, package: str) -> list[str]:
             except ModuleNotFoundError:
                 found = False
             if not found:
-                unresolved.append(f"{path.relative_to(root)}:{node.lineno}:{target}")
+                unresolved.append(f"{path.relative_to(root).as_posix()}:{node.lineno}:{target}")
     return unresolved
 
 

@@ -4,41 +4,60 @@ Only revealed price/time ranges are stored. No per-trade account snapshots are
 prepared. Review anchors are complete global cohorts at the trough and endpoint.
 """
 
+import hashlib
 from bisect import bisect_right
 from dataclasses import dataclass
 from decimal import Decimal
+from operator import itemgetter
 
-from ..canonical import canonical_json, canonical_sha256
+from ..canonical import _canonical_object_sha256, canonical_json, canonical_json_bytes, canonical_sha256
 from ..broker.shared_prepared import LazySequence, account_sample
 from .multi_interval import ordered_equity_summary, IntervalLeg
 from .account import InstrumentRule
 
 
-def prepare_intervals(context, snapshots, plans, prices, times, *, current, binding):
+def prepare_intervals(context, snapshots, plans, prices, times, *, current, binding, revision_offset=0):
     pinned = context.get("valuation") == "PINNED_HEDGE_MARK"
     events = []
     for track, snapshot in snapshots:
         sid, tid = track["adapter_session_id"], track["track_id"]
         sequence = snapshot["cursor"]["source_sequence"]
-        events.extend(
-            (at, 20, tid, sequence + i + 1,
-             context["initial_prices"][tid] if pinned else Decimal(prices[sid][i]))
-            for i, at in enumerate(plans[sid])
-            if at <= times[-1]
-        )
+        first = bisect_right(plans[sid], current)
+        last = bisect_right(plans[sid], times[-1])
+        if pinned:
+            # These rows are the final JSON basis. Keep the exact pinned
+            # spelling once per lane, including trailing decimal zeros.
+            mark = str(context["initial_prices"][tid])
+            events.extend([plans[sid][i], 20, tid, sequence + i + 1, mark] for i in range(first, last))
+        else:
+            events.extend((plans[sid][i], 20, tid, sequence + i + 1, Decimal(prices[sid][i]))
+                          for i in range(first, last))
     arguments = {k: context[k] for k in ("cash", "legs", "initial_prices")}
-    full = ordered_equity_summary(
-        **arguments, events=events,
-        _partition_after=(current, times[len(times) // 2 - 1]),
-    )
-    pivot = full["partition_time_ms"]
-    events = full.pop("ordered_events")
+    midpoint = times[len(times) // 2 - 1]
+    if pinned:
+        # The account stays level until the next exact input boundary.
+        # Keep every print for ordering, excursions and deferred actor curves.
+        fixed = ordered_equity_summary(**arguments, events=())
+        # (time, phase, track, sequence) is unique, so the fifth field
+        # cannot break a tie. Avoid constructing a second array of keys.
+        events.sort()
+        pivot = midpoint
+    else:
+        full = ordered_equity_summary(
+            **arguments, events=events, _partition_after=(current, midpoint),
+        )
+        pivot = full["partition_time_ms"]
+        events = full["ordered_events"]
     endpoints = [pivot, times[-1]]
     marks = dict(context["initial_prices"])
     intervals, previous = [], current
+    # Both reducers return time-ordered rows. Split once after the entire
+    # pivot cohort. The caller already supplied the unique sorted timestamps.
+    cut = bisect_right(events, pivot, key=itemgetter(0))
+    time_cut = bisect_right(times, pivot)
     for ordinal, end in enumerate(endpoints):
-        selected_events = [e for e in events if previous < e[0] <= end]
-        summary = full["partitions"][ordinal]
+        selected_events = events[:cut] if ordinal == 0 else events[cut:]
+        summary = dict(fixed, events=len(selected_events)) if pinned else full["partitions"][ordinal]
         basis = dict(
             schema="multi-tape-interval.v2" if pinned else "multi-tape-interval.v1",
             start_time_ms=previous,
@@ -55,7 +74,7 @@ def prepare_intervals(context, snapshots, plans, prices, times, *, current, bind
                 )
                 for leg in context["legs"]
             ],
-            events=[[*e[:4], str(e[4])] for e in selected_events],
+            events=selected_events if pinned else [[*e[:4], str(e[4])] for e in selected_events],
         )
         if pinned:
             basis["valuation"] = "PINNED_HEDGE_MARK"
@@ -65,7 +84,7 @@ def prepare_intervals(context, snapshots, plans, prices, times, *, current, bind
             sid = track["adapter_session_id"]
             if sid != binding["adapter_session_id"]:
                 continue
-            sample_times = sorted({e[0] for e in selected_events})
+            sample_times = times[:time_cut] if ordinal == 0 else times[time_cut:]
             if not sample_times:
                 continue
             components = snapshot["components"]
@@ -93,14 +112,15 @@ def prepare_intervals(context, snapshots, plans, prices, times, *, current, bind
                 dict(
                     basis=curve,
                     session_id=sid,
-                    revision=snapshot["revision"] + ordinal + 1,
+                    revision=snapshot["revision"] + revision_offset + ordinal + 1,
                     revealed=snapshot.get("revealed", False),
                     policy=binding["time_disclosure_policy"],
                 )
             )
         intervals.append(dict(summary=summary, basis=basis, curves=curves))
-        for e in selected_events:
-            marks[e[2]] = e[4]
+        if not pinned:
+            for e in selected_events:
+                marks[e[2]] = e[4]
         previous = end
     return intervals, endpoints
 
@@ -113,15 +133,30 @@ class PreparedIntervalRecord:
     summary_json: str
     basis_json: str
     curves: tuple
+    minute_digests: tuple[bytes | None, ...]
 
     @classmethod
     def prepare(cls, interval, run_id, command_id):
+        curves = []
+        minute_digests = []
+        for curve in interval["curves"]:
+            data = curve["basis"]
+            encoded = canonical_json_bytes(data)
+            curve_id = _canonical_object_sha256(
+                dict(run_id=run_id, command_id=command_id, data=data),
+                encoded_fields={"data": encoded},
+            )
+            curves.append((curve_id, encoded.decode("utf-8")))
+            # Reuse the worker's encoded body before entering SQLite.
+            times = data["times"]
+            minute_digests.append(
+                hashlib.sha256(encoded).digest()
+                if times[0] // 60_000 == times[-1] // 60_000 else None
+            )
         return cls(
             interval, run_id, command_id,
-            canonical_json(interval["summary"]), canonical_json(interval["basis"]),
-            tuple((canonical_sha256(dict(run_id=run_id, command_id=command_id,
-                                         data=curve["basis"])),
-                   canonical_json(curve["basis"])) for curve in interval["curves"]),
+            canonical_json(interval["summary"]), canonical_json_bytes(interval["basis"]).decode("utf-8"),
+            tuple(curves), tuple(minute_digests),
         )
 
     def validate(self, interval, run_id, command_id):
@@ -152,7 +187,9 @@ def persist_interval(store, connection, *, run_id, command_id, interval, prepare
             prepared.basis_json,
         ),
     )
-    for curve, (curve_id, curve_json) in zip(interval["curves"], prepared.curves, strict=True):
+    for curve, (curve_id, curve_json), digest in zip(
+        interval["curves"], prepared.curves, prepared.minute_digests, strict=True
+    ):
         data = curve["basis"]
         connection.execute(
             "INSERT INTO replay_prepared_curve VALUES (?,?,?)",
@@ -170,18 +207,21 @@ def persist_interval(store, connection, *, run_id, command_id, interval, prepare
             revealed=curve["revealed"],
             created_at_ms=store.base_store._validated_now_ms(),
         )
+        payload_json = canonical_json(payload)
         connection.execute(
             "INSERT INTO replay_interval_curve(run_id,command_id,end_sequence,samples_json,start_sequence,start_time_ms,end_time_ms) VALUES (?,?,?,?,?,?,?)",
             (
                 run_id,
                 command_id,
                 data["sequences"][-1],
-                canonical_json(payload),
+                payload_json,
                 data["sequences"][0],
                 data["times"][0],
                 data["times"][-1],
             ),
         )
+        if digest is not None:
+            store._curves.remember_tape_minute(run_id, data, payload_json, digest)
 
 
 def restore_curve(basis):
@@ -192,13 +232,22 @@ def restore_curve(basis):
         or basis["sequences"] != sorted(basis["sequences"])
     ):
         raise ValueError("invalid tape curve range")
-    anchor = canonical_sha256(basis)
+    # Existing samples only need the validated coordinates. Derive a
+    # reference once, and only for an interval that supplies a new sample.
+    anchor = None
+
+    def chain(index):
+        nonlocal anchor
+        if anchor is None:
+            anchor = canonical_sha256(basis)
+        return anchor + ":" + str(index)
+
     return {
         **basis,
         "samples": LazySequence(
             len(times), lambda i: account_sample(basis["account"], prices[i])
         ),
-        "chains": LazySequence(len(times) + 1, lambda i: anchor + ":" + str(i)),
+        "chains": LazySequence(len(times) + 1, chain),
     }
 
 

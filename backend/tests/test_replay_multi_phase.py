@@ -10,6 +10,33 @@ from tests.fixtures.replay.shared_market_fakes import install_shared_market
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("tracks", [1, 2])
+async def test_held_playback_catches_up_one_prepared_prefix(tmp_path, monkeypatch, tracks):
+    install_shared_market(monkeypatch, tmp_path / "market")
+    service, run, sid, send = await make_multi(tmp_path / "run", horizon=40, tracks=tracks)
+    try:
+        await service.training.prepare_indexed_run(run)
+        before = (await service.get_session_state(sid))["cursor"]
+        due = iter([32])
+        monkeypatch.setattr(
+            "app.replay.training.ordered_playback.discrete_playback_units",
+            lambda elapsed, *, rate: next(due, 0),
+        )
+        await send("start", C.PLAY, {"basis": "BASE_BAR", "rate": 240})
+        async with asyncio.timeout(5):
+            while (await service.get_session_state(sid))["cursor"] == before:
+                await asyncio.sleep(0.01)
+        assert (await send("pause", C.PAUSE, {}))["state"] == "PAUSED"
+        heads = await service.training.store.get_market_track_heads(run)
+        for head in heads:
+            assert head["cursor"]["source_sequence"] == before["source_sequence"] + 8
+        assert not getattr(service.training.store, "_multi_interval_commands", set())
+        assert (await service.training.audit_account(run))["status"] == "PASS"
+    finally:
+        await service.shutdown(step_timeout=5)
+
+
+@pytest.mark.anyio
 async def test_pending_pause_holds_prepared_shared_bar_batch(tmp_path, monkeypatch):
     from app.replay.training import multi_interval_advance
 

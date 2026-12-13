@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
+from functools import lru_cache
 from heapq import heapify, heappop, heappush
+from threading import Lock
 
 from app.replay.canonical import canonical_json
 
@@ -178,11 +182,15 @@ def load_pending_interval_curves(connection, *, run_id, resolution=None, cutoff=
         + predicate
         + " ORDER BY end_sequence, command_id",
         parameters,
-    ).fetchall():
+    ):
+        # Parse each small indexed header once for planning, origin lookup
+        # and expansion. Do not retain decoded legacy sample arrays here.
+        raw = str(row["samples_json"])
         pending.append(
             {
                 "command_id": str(row["command_id"]),
-                "samples_json": str(row["samples_json"]),
+                "samples_json": raw,
+                "payload": json.loads(raw) if raw.startswith("{") else None,
                 "curve_json": None,
                 "end_sequence": int(row["end_sequence"]),
                 "start_sequence": (
@@ -226,52 +234,104 @@ def interval_bound_window(interval, payload, *, bucket_ms):
     )
 
 
-def attach_needed_curve_bodies(
-    connection, pending, *, run_id, cached, resolution, limit, bases=None
-):
-    global CURVE_BODY_LOADS
-    chosen = {
-        bucket: (version, None)
-        for (name, bucket), version in cached.items()
-        if name == resolution
-    }
-    chosen = dict(sorted(chosen.items(), reverse=True)[:limit])
-    bases = {} if bases is None else bases
-    bodies = {}
-    for interval in reversed(pending):
-        payload = json.loads(interval["samples_json"])
-        if isinstance(payload, dict) and payload.get("schema") == "indexed-curve.v1":
-            last, _, _ = interval_bound_window(
-                interval, payload, bucket_ms=_EQUITY_BUCKET_MS[resolution]
-            )
-            if last is not None and len(chosen) >= limit and last < min(chosen):
-                # Do not assume an older interval with unknown bounds is
-                # outside the window. Inspect its metadata independently.
-                continue
-            curve_id = str(payload["curve_id"])
-            if interval.get("curve_json") is None:
-                if curve_id not in bodies:
-                    row = connection.execute(
-                        "SELECT data_json FROM replay_prepared_curve WHERE run_id=? AND curve_id=?",
-                        (run_id, curve_id),
-                    ).fetchone()
-                    if row is None:
-                        raise ValueError("indexed curve basis is missing")
-                    bodies[curve_id] = str(row[0])
-                    CURVE_BODY_LOADS += 1
-                interval["curve_json"] = bodies[curve_id]
-        versions = {(resolution, bucket): value[0] for bucket, value in chosen.items()}
-        chosen = plan_interval_curve_samples(
-            [interval], versions, resolution=resolution, limit=limit, bases=bases
+class TapeSampleCoverage:
+    """Bounded, repository-local proof of the exact versions in a tape interval.
+
+    Cache only complete, small sets of bucket endpoints. SQLite remains the
+    authority for both the raw interval and the user's current samples.
+    """
+
+    _MAX_INTERVALS = 512
+    _MAX_BUCKETS = 64
+    # Pinned marks can produce two short intervals per minute. Store
+    # compact identities separately to avoid flushing the general cache.
+    _MAX_SINGLE_MINUTES = 8_192
+
+    def __init__(self):
+        self._entries = OrderedDict()
+        self._single_minutes = OrderedDict()
+        self._lock = Lock()
+
+    @staticmethod
+    def key(run_id, resolution, interval, stored):
+        # Reading the actual body also detects edits under an unchanged ID.
+        digest = hashlib.sha256(stored.encode("utf-8")).digest()
+        return TapeSampleCoverage.key_from_digest(run_id, resolution, interval, digest)
+
+    @staticmethod
+    def key_from_digest(run_id, resolution, interval, digest):
+        return (
+            run_id, resolution, interval["start_sequence"], interval["end_sequence"],
+            interval["start_time_ms"], interval["end_time_ms"],
+            hashlib.sha256(interval["samples_json"].encode("utf-8")).digest(),
+            digest,
         )
 
-    return len(chosen)
+    def covers_minute(self, key):
+        with self._lock:
+            if key not in self._single_minutes:
+                return False
+            self._single_minutes.move_to_end(key)
+            return True
+
+    def remember_minute(self, key):
+        with self._lock:
+            self._single_minutes[key] = None
+            self._single_minutes.move_to_end(key)
+            if len(self._single_minutes) > self._MAX_SINGLE_MINUTES:
+                self._single_minutes.popitem(last=False)
+
+    def covers(self, key, cached):
+        with self._lock:
+            versions = self._entries.get(key)
+            if versions is None:
+                return False
+            self._entries.move_to_end(key)
+        resolution = key[1]
+        return all(
+            (current := cached.get((resolution, bucket))) is not None and current >= version
+            for bucket, version in versions
+        )
+
+    def remember(self, key, versions, limit):
+        # An exhausted limit can hide earlier occupied buckets.
+        if len(versions) >= limit or len(versions) > self._MAX_BUCKETS:
+            return
+        with self._lock:
+            self._entries[key] = tuple(versions)
+            self._entries.move_to_end(key)
+            if len(self._entries) > self._MAX_INTERVALS:
+                self._entries.popitem(last=False)
+
+
+def interval_body_loader(connection, *, run_id):
+    # Neighboring slices may share a basis. Scope the cache to a single SQL
+    # read and stream older bodies out as soon as they are no longer needed.
+    @lru_cache(maxsize=8)
+    def load_body(curve_id):
+        global CURVE_BODY_LOADS
+        row = connection.execute(
+            "SELECT data_json FROM replay_prepared_curve WHERE run_id=? AND curve_id=?",
+            (run_id, curve_id),
+        ).fetchone()
+        if row is None:
+            raise ValueError("indexed curve basis is missing")
+        CURVE_BODY_LOADS += 1
+        return str(row[0])
+
+    return load_body
+
+
+def _curve_payload(interval):
+    if interval.get("payload") is not None:
+        return interval["payload"]
+    return json.loads(interval["samples_json"])
 
 
 def interval_curve_origins(connection, pending):
     sessions = set()
     for item in pending:
-        payload = json.loads(item["samples_json"])
+        payload = _curve_payload(item)
         if isinstance(payload, dict) and payload.get("schema") == "indexed-curve.v1":
             sessions.add(str(payload["session_id"]))
     origins = {}
@@ -318,7 +378,9 @@ def curve_sample_offsets(times, start, end, *, bucket_ms, limit):
     return selected
 
 
-def plan_interval_curve_samples(pending, cached, *, resolution, limit, bases):
+def plan_interval_curve_samples(
+    pending, cached, *, resolution, limit, bases, load_body=None, coverage=None, run_id=None
+):
     # Plan bucket endpoints before evaluating account values. Cached and
     # deferred samples compete in the same global window, including shared
     # buckets at interval boundaries. Keep the newest sequence/revision.
@@ -345,11 +407,9 @@ def plan_interval_curve_samples(pending, cached, *, resolution, limit, bases):
             del chosen[heappop(buckets)]
 
     for interval in reversed(pending):
-        payload = json.loads(interval["samples_json"])
+        payload = _curve_payload(interval)
         if isinstance(payload, dict) and payload.get("schema") == "indexed-curve.v1":
             start, end = int(payload["start"]), int(payload["end"])
-            if start >= end:
-                continue
             last_bucket, _first_bucket, _version = interval_bound_window(
                 interval, payload, bucket_ms=bucket_ms
             )
@@ -360,8 +420,35 @@ def plan_interval_curve_samples(pending, cached, *, resolution, limit, bases):
                 and last_bucket < buckets[0]
             ):
                 continue
+            if stored is None and load_body is not None:
+                stored = load_body(str(payload["curve_id"]))
+            if start >= end:
+                continue
             if stored is None:
                 raise ValueError("indexed curve basis is missing")
+            coverage_key = minute_key = None
+            if coverage is not None and bucket_ms and "fixed_revision" in payload:
+                first, last = interval["start_time_ms"], interval["end_time_ms"]
+                # A validated single-minute tape has one occupied bucket
+                # at every supported coarser resolution. Its last sequence
+                # and fixed revision must still be covered by the SQL sample.
+                if (
+                    first is not None and last is not None
+                    and bucket_ms % 60_000 == 0 and first // 60_000 == last // 60_000
+                    and interval["end_sequence"] is not None and start == 0
+                ):
+                    minute_key = coverage.key(run_id, None, interval, stored)
+                    version = (interval["end_sequence"], payload["fixed_revision"])
+                    current = cached.get((resolution, last // bucket_ms))
+                    if (
+                        current is not None and coverage.covers_minute(minute_key)
+                        and current >= version
+                    ):
+                        continue
+                else:
+                    coverage_key = coverage.key(run_id, resolution, interval, stored)
+                    if coverage.covers(coverage_key, cached):
+                        continue
             key = payload.get("curve_id", stored)
             basis = bases.get(key)
             if basis is None:
@@ -380,7 +467,11 @@ def plan_interval_curve_samples(pending, cached, *, resolution, limit, bases):
                     basis = restore_curve(basis)
                 elif basis.get("schema") != "prepared-curve.v1":
                     raise ValueError("indexed curve basis version is unsupported")
-                bases[key] = basis
+                # Shared BAR slices reuse a decoded basis. Each tape basis
+                # belongs to one interval and is retained only by winning
+                # offsets in the global window, never by the whole session.
+                if basis.get("schema") != "tape-curve.v1":
+                    bases[key] = basis
             if basis.get("schema") == "tape-curve.v1" and (
                 basis["times"][0] < interval["start_time_ms"]
                 or basis["times"][-1] > interval["end_time_ms"]
@@ -405,6 +496,10 @@ def plan_interval_curve_samples(pending, cached, *, resolution, limit, bases):
                 bucket_ms=1 if bucket_ms == 0 and "sequences" in basis else bucket_ms,
                 limit=limit,
             )
+            endpoints = (
+                [] if coverage_key is not None and basis.get("schema") == "tape-curve.v1"
+                else None
+            )
             for offset in offsets:
                 sequence = (
                     basis["sequences"][offset]
@@ -423,6 +518,15 @@ def plan_interval_curve_samples(pending, cached, *, resolution, limit, bases):
                     ),
                 )
                 offer(bucket, version, (payload, basis, offset))
+                if endpoints is not None:
+                    endpoints.append((bucket, version))
+            if endpoints is not None:
+                coverage.remember(coverage_key, endpoints, limit)
+            if (
+                minute_key is not None and basis.get("schema") == "tape-curve.v1"
+                and end == len(basis["times"])
+            ):
+                coverage.remember_minute(minute_key)
         else:
             if not isinstance(payload, list) or any(
                 not isinstance(row, list) or len(row) != 13 for row in payload
@@ -435,13 +539,13 @@ def plan_interval_curve_samples(pending, cached, *, resolution, limit, bases):
 
 
 def expand_pending_interval_curves(
-    pending, origins, *, run_id, resolution, limit, cached=None, bases=None
+    pending, origins, *, run_id, resolution, limit, cached=None, bases=None, plan=None
 ):
     cached = {} if cached is None else cached
-    bases = {} if bases is None else bases
-    plan = plan_interval_curve_samples(
-        pending, cached, resolution=resolution, limit=limit, bases=bases
-    )
+    if plan is None:
+        plan = plan_interval_curve_samples(
+            pending, cached, resolution=resolution, limit=limit, bases={} if bases is None else bases
+        )
     grouped = {}
     for _version, sample in plan.values():
         if sample is None or isinstance(sample, list):
@@ -503,7 +607,7 @@ def expand_pending_interval_curves(
     for row in expanded.values():
         available[(row[1], row[2])] = (row[3], row[4])
     for interval in pending:
-        payload = json.loads(interval["samples_json"])
+        payload = _curve_payload(interval)
         if isinstance(payload, list) and all(
             row[0] == run_id
             and available.get((row[1], row[2]), (-1, -1)) >= (row[3], row[4])

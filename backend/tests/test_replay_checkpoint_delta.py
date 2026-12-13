@@ -17,11 +17,174 @@ def test_delta_patch_round_trip(base, current):
     assert canonical_json_bytes(delta.apply(base, delta.difference(base, current))) == canonical_json_bytes(current)
 
 
+def test_phase_batch_matches_scalar_across_rotation_rollback_and_damage(monkeypatch):
+    import random
+    import sqlite3
+    from contextlib import closing
+
+    monkeypatch.setattr(delta, "BASE_INTERVAL", 4)
+    codec = CheckpointCodec()
+    history = random.Random(822).randbytes(14000).hex()
+    wires = [codec.encode(dict(history=history, index=i)) for i in range(11)]
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        db.executescript(delta.SCHEMA)
+        for sid in ("a", "b"):
+            delta.compact(db, sid, wires[0])
+        db.execute("UPDATE replay_checkpoint_base SET payload=? WHERE session_id='b'", (b"bad",))
+        db.commit()
+        batch = delta.CheckpointBatch()
+
+        def attempt(group):
+            db.execute("BEGIN IMMEDIATE")
+            statements = []
+            db.set_trace_callback(statements.append)
+            stored = [delta.compact(db, sid, wire, batch=group) for wire in wires[1:] for sid in ("a", "b")]
+            if group is not None:
+                group.flush(db)
+            db.set_trace_callback(None)
+            bases = list(map(tuple, db.execute("SELECT * FROM replay_checkpoint_base ORDER BY base_id")))
+            db.rollback()
+            return (stored, bases), sum("SELECT * FROM replay_checkpoint_base" in sql for sql in statements)
+
+        expected, reads = attempt(None)
+        assert reads == 20
+        for _ in range(2):
+            batch.reset()
+            actual, reads = attempt(batch)
+            assert actual == expected
+            assert reads == 3  # Reload b after rejecting its corrupt base.
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_small_tape_delta_recovers_exact_wire_and_rejects_wrong_digest(compressed):
+    import random
+    import sqlite3
+    from contextlib import closing
+    from app.replay.checkpoints import CheckpointError
+
+    codec = CheckpointCodec()
+    data = {"rows": random.Random(822).randbytes(10_000).hex()}
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        db.executescript(delta.SCHEMA)
+        delta.compact(db, "sid", codec.encode(data, compress_small=True))
+        current = codec.encode(dict(data, index=1), compress_small=compressed)
+        stored, ref = delta.compact(db, "sid", current)
+        assert ref is not None and stored.startswith(delta.MAGIC)
+        db.execute("INSERT INTO replay_checkpoint_delta_ref VALUES(1,?)", (ref,))
+        row = dict(session_id="sid", checkpoint_id=1, payload=stored, payload_sha256=delta.digest(current))
+        assert delta.resolve(db, row) == current
+        with pytest.raises(CheckpointError, match="checksum"):
+            delta.resolve(db, dict(row, payload_sha256=delta.digest(b"wrong")))
+
+
+def test_prepared_patch_rechecks_basis_after_rollback_and_rotation(monkeypatch):
+    import random
+    import sqlite3
+    from contextlib import closing
+    from app.replay.canonical import canonical_json_bytes
+    from app.replay.checkpoints import plan_checkpoint
+    from app.replay.training.anchor_codec import PreparedAnchor, decode_anchor_payload
+
+    history = random.Random(822).randbytes(18000).hex()
+    def candidate(index):
+        state = dict(history=history, index=index)
+        if index == 3:
+            state["only_in_replacement"] = True
+        return plan_checkpoint({"component_state": state}, canonical_json_bytes(state))
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        db.executescript(delta.SCHEMA)
+        delta.compact(db, "sid", candidate(1))
+        basis = delta.read_delta_basis(db, "sid")
+        source = candidate(2)
+        prepared = delta.prepare_delta(source, basis, 0)
+        assert prepared.packed is not None
+        with monkeypatch.context() as patch:
+            patch.setattr(delta, "_pack_delta", lambda *args: pytest.fail("writer repeated compression"))
+            packed, ref = delta.compact(db, "sid", source, prepared=prepared)
+        assert packed == prepared.packed and ref == 1
+
+        db.rollback()
+        # SQLite can reuse the exact integer ID for a different basis.
+        other = candidate(3)
+        delta.compact(db, "sid", other)
+        packed, ref = delta.compact(db, "sid", source, prepared=prepared)
+        assert ref == 1 and packed != prepared.packed
+        assert delta.expand(other.full(), delta.decode_patch(packed)["patch"],
+                            source.sha256, plain=True) == bytes(source)
+        db.execute("UPDATE replay_checkpoint_base SET uses=?", (delta.BASE_INTERVAL,))
+        rotation = delta.prepare_delta(source, delta.read_delta_basis(db, "sid"), 0)
+        anchor = PreparedAnchor.prepare(source, delta=rotation)
+        wire, ref = delta.compact(db, "sid", source, prepared=rotation)
+        assert ref is None and wire is rotation.full_wire
+        assert decode_anchor_payload(
+            anchor.encoded.payload, encoding=anchor.encoded.encoding,
+            raw_bytes=anchor.encoded.raw_bytes, stored_bytes=anchor.encoded.stored_bytes,
+            raw_sha256=anchor.encoded.raw_sha256,
+        ) == wire
+        fresh = delta.prepare_delta(other, delta.read_delta_basis(db, "sid"), 0)
+        db.execute("UPDATE replay_checkpoint_base SET payload=?", (b"damaged",))
+        assert delta.compact(db, "sid", other, prepared=fresh) == (other.full(), None)
+
+
 async def advance(service, run, session, count):
     for i in range(count):
         await _send(service, run_id=run, session_id=session, command_id=f"delta-advance-{i}",
                     command_type=ReplayV2CommandType.ADVANCE,
                     payload={"basis": "BASE_BAR", "count": 1})
+
+
+@pytest.mark.parametrize("fallback", [True, False])
+def test_planned_tape_delta_never_materializes_large_history_until_read(monkeypatch, fallback):
+    import random
+    import sqlite3
+    from contextlib import closing
+    from app.replay import canonical
+    from app.replay.checkpoints import CheckpointError, CheckpointPlan, plan_checkpoint
+
+    if fallback:
+        monkeypatch.setattr(canonical, "orjson", None)
+    codec = CheckpointCodec()
+    component = {"history": random.Random(822).randbytes(50000).hex(), "large": 2**95}
+    encoded = canonical.canonical_json_bytes(component)
+    parent = {"component_state": component, "cursor": {"sequence": 3}}
+    changed = {"component_state": component, "cursor": {"sequence": 4}}
+    candidate = plan_checkpoint(changed, encoded)
+    expected = codec._decode_wire(codec.encode(changed))
+    assert bytes(candidate) == expected
+    assert candidate.sha256 == delta.digest(expected)
+    assert candidate.full() == codec.encode(changed)
+    changed["cursor"]["sequence"] = 5
+    assert candidate.payload["cursor"]["sequence"] == 4
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        db.executescript(delta.SCHEMA)
+        wire, ref = delta.compact(db, "sid", plan_checkpoint(parent, encoded))
+        assert ref is None and wire == codec.encode(parent)
+
+        def forbidden(*args, **kwargs):
+            raise AssertionError("a small patch re-encoded the entire checkpoint")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(CheckpointPlan, "__bytes__", forbidden)
+            patch.setattr(CheckpointCodec, "_encode", forbidden)
+            packed, base_id = delta.compact(db, "sid", candidate)
+        assert base_id is not None and delta.decode_patch(packed)["wire"] == "plain-v1"
+        db.execute("INSERT INTO replay_checkpoint_delta_ref VALUES (1, ?)", (base_id,))
+        row = dict(checkpoint_id=1, session_id="sid", payload=packed, payload_sha256=candidate.sha256)
+        assert delta.resolve(db, row) == expected
+        with pytest.raises(CheckpointError, match="checksum"):
+            delta.resolve(db, dict(row, payload_sha256=delta.digest(packed)))
+        db.execute("UPDATE replay_checkpoint_base SET uses=?", (delta.BASE_INTERVAL,))
+        full, ref = delta.compact(db, "sid", candidate)
+        assert ref is None and full == candidate.full()
+        db.execute("UPDATE replay_checkpoint_base SET payload=?", (b"damaged",))
+        full, ref = delta.compact(db, "sid", candidate)
+        assert ref is None and full == candidate.full()
 
 
 @pytest.mark.anyio
@@ -122,16 +285,23 @@ async def test_delta_transaction_rollback_and_session_delete(tmp_path, monkeypat
 
 
 @pytest.mark.anyio
-async def test_v4_database_upgrades_without_rewriting_full_checkpoints(tmp_path):
+@pytest.mark.parametrize("version", [4, 5])
+async def test_old_database_upgrades_without_rewriting_checkpoints(tmp_path, version, monkeypatch):
     import sqlite3
     path = tmp_path / "old.db"
-    service, _, session = await seed(path)
+    service, run_id, session = await seed(path)
+    if version == 5:
+        monkeypatch.setattr(delta, "MIN_BYTES", 0)
+        await advance(service, run_id, session, 2)
     before = await service.get_session_state(session)
     await service.shutdown(step_timeout=1)
     with sqlite3.connect(path) as c:
-        c.execute("DROP TABLE replay_checkpoint_delta_ref")
-        c.execute("DROP TABLE replay_checkpoint_base")
-        c.execute("UPDATE replay_schema_version SET version=4")
+        if version == 4:
+            c.execute("DROP TABLE replay_checkpoint_delta_ref")
+            c.execute("DROP TABLE replay_checkpoint_base")
+        else:
+            assert c.execute("SELECT COUNT(*) FROM replay_checkpoint_delta_ref").fetchone()[0] > 0
+        c.execute("UPDATE replay_schema_version SET version=?", (version,))
     upgraded = await _risk_service(path)
     try:
         after = await upgraded.get_session_state(session)

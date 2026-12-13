@@ -20,6 +20,8 @@ from decimal import Decimal, localcontext
 from pathlib import Path
 from uuid import uuid4
 
+from app.data_engine.storage.archive_paths import archive_io_path, readonly_archive_uri
+
 from .shared_market_display import merge_display, summarize_display
 
 VERSION = "shared-market.v1"
@@ -298,7 +300,7 @@ def decode_summary(value):
 
 def index_path(source_path):
     source_path = Path(source_path)
-    return source_path.parent / (source_path.stem + "." + VERSION + ".sqlite")
+    return archive_io_path(source_path.parent / (source_path.stem + "." + VERSION + ".sqlite"))
 
 
 def repair_object(path, digest, *, stop=None):
@@ -332,7 +334,10 @@ def build(source_path, object_hash, interval, identity, raw_rows, *, stop=None):
         return None
     source_path = Path(source_path).resolve()
     target = index_path(source_path)
-    temporary = target.with_name(target.name + "." + uuid4().hex + ".tmp")
+    # A hash-based filename plus a UUID and SQLite's journal suffix can
+    # exceed MAX_PATH even when the published index fits. Keep the atomic
+    # replacement on the same volume, using only a UUID for the build.
+    temporary = target.with_name(f".{uuid4().hex}.tmp")
     rows = []
     for ordinal, raw in enumerate(raw_rows):
         if ordinal % BLOCK == 0 and stop is not None and stop.is_set():
@@ -449,7 +454,7 @@ class MarketObject:
                 wrapper.retire()
             # Idle handles must be closable from the rebuild thread before Windows replace.
             connection = sqlite3.connect(
-                self.path.as_uri() + "?mode=ro",
+                readonly_archive_uri(self.path),
                 uri=True,
                 check_same_thread=False,
             )
@@ -821,6 +826,12 @@ class MarketRange:
         return row
 
     def closes_at(self, offsets):
+        return self._read_closes(offsets, timed=False)
+
+    def timed_closes(self, start, end):
+        return self._read_closes(range(start, end), timed=True)
+
+    def _read_closes(self, offsets, *, timed):
         """Read selected closes by 256-row blocks instead of a full-history walk."""
 
         result = []
@@ -838,7 +849,7 @@ class MarketRange:
                 loaded[key] = obj.block(block_id)
                 MarketRange.block_loads += 1
             row = loaded[key][local % BLOCK]
-            result.append(row[5])
+            result.append((row[1] + self.offset_ms, row[5]) if timed else row[5])
         return result
 
     def indicator_closes_at(self, offsets, cancelled):

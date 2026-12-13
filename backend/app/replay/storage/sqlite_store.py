@@ -23,9 +23,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Mapping, Sequence, Protocol
 
-from ..canonical import canonical_json, canonical_sha256
+from app.data_engine.storage.archive_paths import archive_io_path
+
+from ..canonical import canonical_json
+from ..checkpoints import CHECKPOINT_COMPRESSION_MIN_BYTES, CheckpointPlan, pack_checkpoint
 from ..errors import ReplayDomainError, ReplayErrorCode
+from ..immutable_json import FrozenDict, FrozenList
 from ..timing import record_timing, timed_to_thread
+from .checkpoint_delta import CheckpointBatch, PreparedDelta
 from .schema import REPLAY_SCHEMA_VERSION, migrate_replay_schema
 
 
@@ -104,7 +109,8 @@ class _DatasetObjectStore:
     """Content-addressed compressed replay snapshots outside SQLite."""
 
     def __init__(self, root: Path) -> None:
-        self.root = root.resolve()
+        # Leave room for the hash directory and its <sha256>.json.zlib file.
+        self.root = archive_io_path(root.resolve(), reserve=78)
         self.root.mkdir(parents=True, exist_ok=True)
         self._cache = OrderedDict()
         self._cache_bytes = 0
@@ -123,9 +129,7 @@ class _DatasetObjectStore:
             return object_id
         compressed = zlib.compress(payload, level=6)
         reservation = budget.reserve_publication(len(compressed)) if budget is not None else None
-        temporary = destination.with_name(
-            f".{destination.name}.{uuid.uuid4().hex}.tmp"
-        )
+        temporary = destination.with_name(f".{uuid.uuid4().hex}.tmp")
         try:
             destination.parent.mkdir(parents=True, exist_ok=True)
             with temporary.open("xb") as handle:
@@ -330,6 +334,11 @@ class ReplaySQLiteStore:
                 )
             )
             self._compact_database_if_needed()
+            # Multi-row event inserts with foreign keys can spill SQLite's
+            # statement rollback journal to a temporary file even in WAL mode.
+            # Keep scratch space in memory only on this serialized writer.
+            # The database, WAL, FULL sync and read pool are unchanged.
+            self._connection.execute("PRAGMA temp_store=MEMORY")
         except BaseException:
             self._connection.close()
             self._closed = True
@@ -526,16 +535,38 @@ class ReplaySQLiteStore:
             return results
         return await self._write_async(write)
 
-    async def commit_command_phases(self, phases):
-        prepared = [([self._command_writer(**row) for row in rows], before, after)
-                    for rows, before, after in phases]
+    async def commit_command_phases(self, phases, *, before_commit: Callable[[], None] | None = None):
+        retention = CheckpointBatch()
+        # A recorded trajectory can insert intermediate bases of its own.
+        trajectory_sessions = {row["session_id"] for rows, _, _ in phases
+                               for row in rows if row.get("history_frames")}
+
+        def prepare_commands():
+            return [([self._command_writer(
+                **row, read_back=False,
+                retention=None if row["session_id"] in trajectory_sessions else retention,
+            ) for row in rows], before, after) for rows, before, after in phases]
+
+        # Candidates are sealed until the publication barrier is released.
+        # Prepare their log fields before joining the serialized writer.
+        prepared = await self.run_worker("multi_command_records", prepare_commands)
 
         def write(connection):
+            retention.reset()  # A busy retry starts from the original durable rows.
             for writers, before, after in prepared:
                 before(connection)
                 for writer in writers:
                     writer(connection)
                 after(connection)
+            # Every phase still has its own checkpoint and review anchor.
+            # Only the final retained window is visible outside this transaction.
+            retention.flush(connection)
+            for session_id in sorted(retention.sessions):
+                self._prune_checkpoints(connection, session_id)
+            # Notify only after the final SQL statement. The callback must
+            # not wait for the worker or depend on a successful commit.
+            if before_commit is not None:
+                before_commit()
 
         return await self._write_async(write)
 
@@ -550,18 +581,31 @@ class ReplaySQLiteStore:
         error_message: str | None,
         error_details: Mapping[str, object] | None,
         session_state: Mapping[str, object],
-        checkpoint: bytes | None,
+        checkpoint: bytes | CheckpointPlan | None,
         source_events: Sequence[Mapping[str, object]] = (),
         component_state: Mapping[str, object] | None = None,
         previous_component_state: Mapping[str, object] | None = None,
         history_frames: Sequence[Mapping[str, object]] = (),
+        read_back: bool = True,
+        retention: CheckpointBatch | None = None,
+        prepared_delta: PreparedDelta | None = None,
     ):
         command_payload = dict(command)
-        fingerprint = canonical_sha256(command_payload)
+        command_json = canonical_json(command_payload)
+        fingerprint = _blob_sha256(command_json.encode("utf-8"))
         command_id = str(command_payload.get("command_id", ""))
         now = self._validated_now_ms()
 
-        def write(connection: sqlite3.Connection) -> StoredCommand:
+        def log_fields():
+            state = self._normalize_session_state(session_state)
+            return (state, canonical_json(error_details or {}),
+                    None if result is None else canonical_json(result),
+                    canonical_json(state["cursor"]))
+
+        # Single-command retries must still look up the durable result first.
+        fields = None if read_back else log_fields()
+
+        def write(connection: sqlite3.Connection) -> StoredCommand | None:
             existing = self._load_command_row(connection, session_id, command_id)
             if existing is not None:
                 if existing.fingerprint != fingerprint:
@@ -571,7 +615,7 @@ class ReplaySQLiteStore:
                         details={"command_id": command_id},
                     )
                 return existing
-            state = self._normalize_session_state(session_state)
+            state, error_json, result_json, cursor_json = fields if fields is not None else log_fields()
             if accepted and checkpoint is None:
                 raise ValueError("accepted command requires a durable checkpoint")
             connection.execute(
@@ -587,13 +631,13 @@ class ReplaySQLiteStore:
                     session_id,
                     command_id,
                     fingerprint,
-                    canonical_json(command_payload),
+                    command_json,
                     int(accepted),
                     error_code,
                     error_message,
-                    canonical_json(error_details or {}),
-                    None if result is None else canonical_json(result),
-                    canonical_json(state["cursor"]),
+                    error_json,
+                    result_json,
+                    cursor_json,
                     state["event_sequence"],
                     state["state_hash"],
                     state["command_log_offset"],
@@ -609,7 +653,7 @@ class ReplaySQLiteStore:
                 (
                     session_id,
                     command_id,
-                    canonical_json(command_payload),
+                    command_json,
                     state["state_hash"],
                     now,
                 ),
@@ -637,6 +681,8 @@ class ReplaySQLiteStore:
                     initial=False,
                     mutation_id=mutation_id,
                     now_ms=now,
+                    retention=retention,
+                    prepared_delta=prepared_delta,
                 )
             self._update_session(connection, session_id, state, now_ms=now)
             self._sync_component_rows(
@@ -705,9 +751,15 @@ class ReplaySQLiteStore:
                     },
                     state,
                     component_state or {},
-                    None if checkpoint is None else bytes(checkpoint),
+                    # Internal tape commands have a separate phase review
+                    # writer. No full blob is needed by the command hook.
+                    bytes(checkpoint) if isinstance(checkpoint, bytes) else None,
                     now_ms=now,
                 )
+            # Atomic phases already hold the exact actor results. Only
+            # single-command and group callers consume a StoredCommand.
+            if not read_back:
+                return None
             row = self._load_command_row(connection, session_id, command_id)
             assert row is not None
             return row
@@ -1054,12 +1106,18 @@ class ReplaySQLiteStore:
             ).fetchall()
             valid: list[StoredCheckpoint] = []
             for row in rows:
-                from .checkpoint_delta import resolve
+                from .checkpoint_delta import MAGIC, resolve
                 try:
                     payload = resolve(connection, row)
                 except (ValueError, KeyError, TypeError, IndexError, zlib.error):
                     self._metrics["corrupt_checkpoints_skipped"] += 1
                     continue
+                # The raw v1 commitment was checked by resolve. Keep only a
+                # compressed copy in the actor recovery ring, never 32 large
+                # expanded candle windows. Review reads retain exact bytes.
+                if (len(payload) >= CHECKPOINT_COMPRESSION_MIN_BYTES
+                        and payload.startswith(b"{") and row["payload"].startswith(MAGIC)):
+                    payload = pack_checkpoint(payload)
                 valid.append(
                     StoredCheckpoint(
                         checkpoint_id=int(row["checkpoint_id"]),
@@ -1537,20 +1595,28 @@ class ReplaySQLiteStore:
         *,
         session_id: str,
         state: Mapping[str, object],
-        payload: bytes,
+        payload: bytes | CheckpointPlan,
         initial: bool,
         mutation_id: int,
         now_ms: int,
+        retention: CheckpointBatch | None = None,
+        prepared_delta: PreparedDelta | None = None,
     ) -> int:
-        from .checkpoint_delta import compact, collect
-        stored_payload, base_id = compact(connection, session_id, payload)
+        from .checkpoint_delta import compact
+        stored_payload, base_id = compact(connection, session_id, payload, batch=retention, prepared=prepared_delta)
+        if base_id is None:
+            checksum = _blob_sha256(stored_payload)
+        elif isinstance(payload, CheckpointPlan):
+            checksum = payload.sha256
+        else:
+            checksum = _blob_sha256(payload)
         cursor = connection.execute(
             """
             INSERT INTO replay_checkpoint(
                 session_id, mutation_id, source_sequence, command_log_offset,
                 event_sequence, state_hash, payload, payload_sha256, is_initial,
                 active, created_at_ms
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
             """,
             (
                 session_id,
@@ -1560,7 +1626,7 @@ class ReplaySQLiteStore:
                 state["event_sequence"],
                 state["state_hash"],
                 stored_payload,
-                _blob_sha256(payload),
+                checksum,
                 int(initial),
                 now_ms,
             ),
@@ -1568,24 +1634,32 @@ class ReplaySQLiteStore:
         checkpoint_id = int(cursor.lastrowid)
         if base_id is not None:
             connection.execute("INSERT INTO replay_checkpoint_delta_ref VALUES (?,?)", (checkpoint_id, base_id))
-        connection.execute(
-            "UPDATE replay_checkpoint SET active = 1 WHERE checkpoint_id = ?",
-            (checkpoint_id,),
-        )
-        connection.execute(
-            """
-            DELETE FROM replay_checkpoint
-            WHERE session_id = ? AND is_initial = 0 AND checkpoint_id NOT IN (
-                SELECT checkpoint_id FROM replay_checkpoint
-                WHERE session_id = ? AND is_initial = 0 AND active = 1
-                ORDER BY checkpoint_id DESC LIMIT ?
-            )
-            """,
-            (session_id, session_id, self._max_recent_checkpoints),
-        )
-        collect(connection, session_id)
+        if retention is None:
+            self._prune_checkpoints(connection, session_id)
+        else:
+            retention.sessions.add(session_id)
         self._metrics["checkpoints_written"] += 1
         return checkpoint_id
+
+    def _prune_checkpoints(self, connection: sqlite3.Connection, session_id: str) -> None:
+        from .checkpoint_delta import collect
+
+        # The row and its base reference become visible together at commit.
+        # Delete just the expired tail and any inactive non-initial rows.
+        connection.execute(
+            """
+            DELETE FROM replay_checkpoint WHERE checkpoint_id IN (
+                SELECT checkpoint_id FROM replay_checkpoint
+                WHERE session_id = ? AND is_initial = 0 AND active = 1
+                ORDER BY checkpoint_id DESC LIMIT -1 OFFSET ?
+            ) OR checkpoint_id IN (
+                SELECT checkpoint_id FROM replay_checkpoint
+                WHERE session_id = ? AND is_initial = 0 AND active = 0
+            )
+            """,
+            (session_id, self._max_recent_checkpoints, session_id),
+        )
+        collect(connection, session_id)
 
     @staticmethod
     def _insert_source_event(
@@ -1733,6 +1807,9 @@ class ReplaySQLiteStore:
             ("replay_journal_entry", "journal", "entry_id", "created_at_ms"),
         )
         for table, key, id_field, timestamp_field in collections:
+            current = component_state.get(key)
+            if type(current) in (FrozenList, FrozenDict) and current is previous_component_state.get(key):
+                continue
             previous_records = cls._component_records(
                 previous_component_state,
                 key=key,

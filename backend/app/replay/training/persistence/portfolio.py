@@ -9,7 +9,9 @@ from collections.abc import Mapping, Sequence
 from decimal import Decimal, InvalidOperation
 
 from app.replay.broker.models import decimal_to_string
-from app.replay.canonical import canonical_json, canonical_sha256
+from app.replay.canonical import (
+    _canonical_object_bytes, _canonical_object_sha256, canonical_json, canonical_json_bytes, canonical_sha256,
+)
 
 from ..hybrid_extensions import extension_rows
 from ..account import (
@@ -41,6 +43,7 @@ from ..multitrack import (
 from ..phase_projection import load_track_rules
 from . import account_math as account_math_ops
 from . import isolated_wallets as isolated_wallet_ops
+from . import ledger as ledger_ops
 from . import public_time as public_time_ops
 from . import run_records as run_records_ops
 
@@ -994,6 +997,7 @@ def contract_portfolio_projection(
     initial_equity: str,
     tracks: list[dict[str, object]],
     live: bool = False,
+    tape_review: bool = False,
 ) -> dict[str, object]:
     account = connection.execute(
         """
@@ -1113,58 +1117,13 @@ def contract_portfolio_projection(
     ]
     live_hedge_heads = live and base["position_mode"] == "HEDGE"
     live_fee_total = Decimal(0)
-    ledger_rows = (
-        ()
-        if live_hedge_heads
-        else tuple(
-            connection.execute(
-                """
-                SELECT ledger.*,
-                       json_type(ledger.metadata_json) AS metadata_type,
-                       json_extract(
-                           ledger.metadata_json,
-                           '$.position_side'
-                       ) AS accounting_position_side
-                FROM replay_training_contract_ledger AS ledger
-                WHERE ledger.run_id = ? ORDER BY ledger.ledger_sequence
-                """,
-                (run_id,),
-            ).fetchall()
-        )
+    ledger = (
+        ledger_ops.ContractLedgerSummary()
+        if live_hedge_heads else ledger_ops.contract_ledger_summary(connection, run_id)
     )
-    ledger_entry_count = (
-        int(
-            connection.execute(
-                """
-                SELECT COUNT(*) FROM replay_training_contract_ledger
-                WHERE run_id = ?
-                """,
-                (run_id,),
-            ).fetchone()[0]
-        )
-        if live_hedge_heads
-        else len(ledger_rows)
-    )
-    ledger_total = Decimal(0)
-    funding_total = Decimal(0)
-    liquidation_fee_total = Decimal(0)
-    ledger_entries_by_leg: dict[tuple[str, str], list[sqlite3.Row]] = {}
-    for row in ledger_rows:
-        cash_delta = Decimal(str(row["cash_delta"]))
-        ledger_total += cash_delta
-        if row["kind"] == "FUNDING_SETTLEMENT":
-            funding_total += cash_delta
-        elif row["kind"] == "LIQUIDATION_FEE":
-            liquidation_fee_total -= cash_delta
-        if row["metadata_type"] != "object":
-            raise TypeError("contract ledger metadata is invalid")
-        raw_track_id = row["track_id"]
-        raw_position_side = row["accounting_position_side"]
-        if raw_track_id is None or not isinstance(raw_position_side, str):
-            continue
-        ledger_entries_by_leg.setdefault(
-            (str(raw_track_id), raw_position_side), []
-        ).append(row)
+    ledger_total = ledger.cash
+    funding_total = ledger.funding
+    liquidation_fee_total = ledger.liquidation_fees
     position_leg_rows: tuple[sqlite3.Row, ...] | None = None
     try:
         cash = ledger_total
@@ -1372,7 +1331,11 @@ def contract_portfolio_projection(
                 raise TypeError("active instrument rule is missing")
             rule = parsed_rules.get(track_id)
             if rule is None:
-                rule = InstrumentRule.from_mapping(rule_payloads[track_id])
+                rule = (
+                    account_math_ops._stored_instrument_rule(str(rule_row["rule_json"]))
+                    if tape_review and live_hedge_heads
+                    else InstrumentRule.from_mapping(rule_payloads[track_id])
+                )
                 parsed_rules[track_id] = rule
             notional = Decimal(str(position["notional"]))
             leverage = Decimal(str(position.get("leverage") or configured_max_leverage))
@@ -1401,6 +1364,10 @@ def contract_portfolio_projection(
                         raise TypeError(f"hedge position leg {field_name} is invalid")
             total_initial_margin += initial_margin
             total_maintenance += maintenance
+            if tape_review and live_hedge_heads:
+                # The pinned tape frame consumes only the checked leg
+                # quantities and account totals, not per-leg report proofs.
+                continue
             allocation_key = isolated_margin_key(
                 track_id,
                 (
@@ -1495,6 +1462,24 @@ def contract_portfolio_projection(
             "contract account projection is invalid",
             status_code=503,
         ) from exc
+    if tape_review and live_hedge_heads:
+        return {
+            "equity": decimal_to_string(equity, field_name="equity"),
+            "available_equity": decimal_to_string(available, field_name="available_equity"),
+            "margin_used": decimal_to_string(margin_used, field_name="margin_used"),
+            "reserved_margin": decimal_to_string(reserved, field_name="reserved_margin"),
+            "unrealized_pnl": decimal_to_string(unrealized, field_name="unrealized_pnl"),
+            "positions": position_items,
+        }
+    # Only full reports expose the ledger length. Counting a growing ledger
+    # for every tape review would rescan all preceding entries at each mark.
+    ledger_entry_count = (
+        int(connection.execute(
+            "SELECT COUNT(*) FROM replay_training_contract_ledger WHERE run_id = ?",
+            (run_id,),
+        ).fetchone()[0])
+        if live_hedge_heads else ledger.entries
+    )
     order_count = connection.execute(
         """
         SELECT COUNT(*) AS total_count
@@ -1645,18 +1630,7 @@ def contract_portfolio_projection(
                 }
             )
             continue
-        matching_entries = ledger_entries_by_leg.get((track_id, position_side), [])
-        fee_entries = sum(entry["kind"] == "TRADING_FEE" for entry in matching_entries)
-        mutation_entries = sum(
-            entry["kind"]
-            in {
-                "POSITION_MUTATION",
-                "POSITION_ACCOUNTING_MUTATION",
-                "MARGIN_MUTATION",
-            }
-            for entry in matching_entries
-        )
-        last_entry = matching_entries[-1] if matching_entries else None
+        summary = ledger.by_leg.get((track_id, position_side)) or ledger_ops.LegLedgerSummary()
         leg_accounting.append(
             {
                 "schema_version": "replay.hedge-leg-accounting.v1",
@@ -1666,15 +1640,11 @@ def contract_portfolio_projection(
                 "trading_fees": str(leg["trading_fees"]),
                 "liquidation_fees": str(leg["liquidation_fees"]),
                 "funding_settlement_count": funding_count,
-                "fee_entry_count": fee_entries,
-                "mutation_entry_count": mutation_entries,
-                "ledger_entry_count": len(matching_entries),
-                "last_ledger_sequence": (
-                    None if last_entry is None else int(last_entry["ledger_sequence"])
-                ),
-                "last_ledger_hash": (
-                    None if last_entry is None else str(last_entry["entry_hash"])
-                ),
+                "fee_entry_count": summary.fees,
+                "mutation_entry_count": summary.mutations,
+                "ledger_entry_count": summary.entries,
+                "last_ledger_sequence": summary.last_sequence,
+                "last_ledger_hash": summary.last_hash,
                 "position_component_hash": str(leg["component_hash"]),
             }
         )
@@ -2469,12 +2439,14 @@ def insert_global_checkpoint(
             "previous_global_state_hash": state["previous_global_state_hash"],
             "portfolio_commitment": portfolio_commitment,
         }
-    state_hash = canonical_sha256(
-        {
-            "schema_version": checkpoint_schema_version,
-            "state": state,
-        }
+    # The persisted v1/v2 payload and the hashed state share the full track
+    # and portfolio subtrees. Encode each once from this transaction's rows.
+    shared = {key: canonical_json_bytes(state[key]) for key in state.keys() & stored_payload.keys()}
+    state_hash = _canonical_object_sha256(
+        {"schema_version": checkpoint_schema_version, "state": state},
+        encoded_fields={"state": _canonical_object_bytes(state, encoded_fields=shared)},
     )
+    stored_json = _canonical_object_bytes(stored_payload, encoded_fields=shared).decode("utf-8")
     connection.execute(
         """
         INSERT INTO replay_training_global_checkpoint(
@@ -2489,7 +2461,7 @@ def insert_global_checkpoint(
             GLOBAL_ORDERING_VERSION,
             virtual_time_ms,
             state_hash,
-            canonical_json(stored_payload),
+            stored_json,
             now_ms,
         ),
     )

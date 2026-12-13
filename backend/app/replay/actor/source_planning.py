@@ -14,6 +14,7 @@ from ..models import validate_counter, validate_timestamp_ms
 from ..source_chain import initial_source_chain_hash, next_source_chain_hash, source_event_payload
 from ..sources.bar_source import PagedBarReplaySource
 from ..sources.base import ReplayMarketSource
+from ..sources.trade_source import TradeReplaySource, trade_read_worker
 from .models import COMMAND_EVENT_LOOP_YIELD_INTERVAL, _DIGEST_PATTERN, _SeekPlan
 
 
@@ -22,8 +23,12 @@ class SourcePlanningMixin:
 
     async def _preflight_event_count(self, count: int) -> None:
         self._enforce_command_source_event_limit(count)
+        if type(self._source) is TradeReplaySource:
+            await self._source.prepare_page(count=count)
         source = self._fork_current_source()
         for index in range(count):
+            if type(source) is TradeReplaySource and not source.buffered_count:
+                await source.prepare_page()
             if source.next() is None:
                 raise ReplayDomainError(
                     ReplayErrorCode.SESSION_ENDED,
@@ -84,7 +89,7 @@ class SourcePlanningMixin:
             "prepared_events": len(index.bars),
         }
 
-    def _source_chunk_plan(
+    async def _source_chunk_plan(
         self,
         *,
         target_time_ms: int,
@@ -92,12 +97,13 @@ class SourcePlanningMixin:
         screen_interactions: bool = False,
         preserve_valuation: bool = False,
         prepare_tape: bool = False,
+        resident_plan=None,
     ) -> dict[str, object]:
-        if prepare_tape and not screen_interactions and not preserve_valuation:
-            from ..sources.prepared_tape import plan
-            prepared = plan(self, target_time_ms, max_events)
-            if prepared is not None:
-                return prepared
+        if type(self._source) is TradeReplaySource:
+            await self._source.prepare_page(through=target_time_ms, count=max_events)
+            if prepare_tape and not screen_interactions and not preserve_valuation:
+                from ..sources.prepared_tape import plan_async
+                return await plan_async(self, target_time_ms, max_events, resident_plan)
         source = self._fork_current_source()
         count = 0
         last_event_time_ms: int | None = None
@@ -107,6 +113,8 @@ class SourcePlanningMixin:
         valuation = getattr(self._reducer, "constant_valuation_prefix_length", None)
         paged_bar = isinstance(source, PagedBarReplaySource)
         while count < max_events:
+            if type(source) is TradeReplaySource and not source.buffered_count:
+                await source.prepare_page()
             if paged_bar:
                 next_close = source.next_close_time_ms()
                 if next_close is None or next_close > target_time_ms:
@@ -139,6 +147,8 @@ class SourcePlanningMixin:
         if paged_bar:
             next_time = source.next_close_time_ms()
         else:
+            if type(source) is TradeReplaySource and not source.buffered_count:
+                await source.prepare_page()
             next_event = source.peek()
             next_time = None if next_event is None else self._event_time_ms(next_event)
         screened_count = count
@@ -193,6 +203,8 @@ class SourcePlanningMixin:
         while count < max_events:
             if cancelled is not None and cancelled():
                 break
+            if type(source) is TradeReplaySource and not source.buffered_count:
+                await source.prepare_page()
             event = source.next()
             if event is None:
                 break
@@ -203,6 +215,8 @@ class SourcePlanningMixin:
                 if cancelled is not None and cancelled():
                     break
         was_cancelled = cancelled is not None and cancelled()
+        if not was_cancelled and type(source) is TradeReplaySource and not source.buffered_count:
+            await source.prepare_page()
         exhausted = not was_cancelled and source.exhausted()
         return {
             "revision": self._revision,
@@ -217,7 +231,7 @@ class SourcePlanningMixin:
             "max_events": max_events,
         }
 
-    def _source_events_page(
+    async def _source_events_page(
         self,
         *,
         after_sequence: int,
@@ -229,7 +243,14 @@ class SourcePlanningMixin:
                 ReplayErrorCode.UNSUPPORTED_SOURCE,
                 "replay source does not expose aggregate-trade pages",
             )
-        page = read_page(after_sequence=after_sequence, limit=limit)
+        if type(self._source) is TradeReplaySource:
+            cursor = self._source.fork()
+            page = await trade_read_worker(
+                "trade_revealed_page",
+                lambda: cursor.read_revealed_page(after_sequence=after_sequence, limit=limit),
+            )
+        else:
+            page = read_page(after_sequence=after_sequence, limit=limit)
         if not isinstance(page, Mapping):
             raise ReplayDomainError(
                 ReplayErrorCode.DATASET_MISMATCH,
@@ -248,6 +269,8 @@ class SourcePlanningMixin:
         return event if event is not None and self._event_time_ms(event) <= target_time_ms else None
 
     async def _preflight_advance_target(self, target_time_ms: int) -> int:
+        if type(self._source) is TradeReplaySource:
+            await self._source.prepare_page(through=target_time_ms, count=self._max_atomic_command_source_events)
         source = self._fork_current_source()
         count = 0
         while (event := self._peek_source_through(source, target_time_ms)) is not None:
@@ -266,6 +289,8 @@ class SourcePlanningMixin:
             self._metrics["command_preflight_events"] = (
                 int(self._metrics["command_preflight_events"] or 0) + 1
             )
+            if type(source) is TradeReplaySource and not source.buffered_count:
+                await source.prepare_page()
             if count % COMMAND_EVENT_LOOP_YIELD_INTERVAL == 0:
                 await asyncio.sleep(0)
         return count
@@ -318,6 +343,8 @@ class SourcePlanningMixin:
             previous_time = self._initial_virtual_time_ms
         replay_events = 0
         total_events = positioning_events
+        if type(scan_source) is TradeReplaySource:
+            await scan_source.prepare_page()
         while (event := scan_source.peek()) is not None:
             event_time = self._event_time_ms(event)
             if event_time < previous_time:
@@ -340,6 +367,8 @@ class SourcePlanningMixin:
                 )
             previous_time = event_time
             replay_events += 1
+            if type(scan_source) is TradeReplaySource and not scan_source.buffered_count:
+                await scan_source.prepare_page()
             total_events += 1
             self._metrics["command_preflight_events"] = (
                 int(self._metrics["command_preflight_events"] or 0) + 1
@@ -450,6 +479,8 @@ class SourcePlanningMixin:
                     requested=index + 1,
                     operation="seek_to",
                 )
+            if type(source) is TradeReplaySource and not source.buffered_count:
+                await source.prepare_page()
             event = source.next()
             if event is None:
                 raise ReplayDomainError(

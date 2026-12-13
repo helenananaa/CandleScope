@@ -200,3 +200,18 @@ def test_legacy_callable_snapshot_encoder_remains_supported():
     for kernel in (TradeSimulationKernel(), DualClockSimulationKernel("1m")):
         kernel.run(events(20, 1), lambda *_: [])
         assert kernel.snapshot(history_encoder=encoder) == kernel.snapshot()
+
+
+@pytest.mark.parametrize("previous", ["sha256:GENESIS", '旧"\\\n', "sha256:" + "a" * 64])
+def test_empty_trade_observation_chain_is_canonical(previous):
+    from app.market_dataset.snapshot import MarketEvent
+    from app.simulation.trade_kernel import _empty_trade_hash, derived_bar_feature
+
+    with localcontext() as ctx:
+        ctx.prec = 9
+        for i, price in enumerate(["1e-24", "100.0100", "9.1234567890123456E+20"]):
+            event = MarketEvent(i + 1, 2**65 + i, "TRADES", {"price": price, "qty": "0.1234567890123"})
+            decision = dict(sequence=event.sequence, watermark_ms=event.event_time_ms,
+                            intents=[], derived_bar=derived_bar_feature((event,)))
+            assert _empty_trade_hash(previous, event) == "sha256:" + sha256_hex(
+                dict(previous=previous, decision=decision))

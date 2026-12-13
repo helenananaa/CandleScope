@@ -8,7 +8,6 @@ base-bar prefix and never fabricates missing BAR-source intervals.
 from __future__ import annotations
 
 import re
-from hashlib import sha256
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from enum import Enum
@@ -22,9 +21,10 @@ from app.data_engine.interval_policy import (
     parse_monthly_count,
 )
 
-from ..canonical import _canonical_object_bytes, canonical_json_bytes, canonical_sha256
+from ..canonical import _encode_snapshot, canonical_json_bytes, canonical_sha256
 from ..dataset import ReplayBar
 from ..errors import ReplayDomainError, ReplayErrorCode
+from ..immutable_json import FrozenDict
 from ..market_halts import ReplayBarHalt
 from ..models import normalize_decimal_string, validate_timestamp_ms
 from .schedule import ReplayBarSchedule
@@ -542,7 +542,9 @@ class ReplayBarBuilder:
         return self.apply_bar(event).to_dict()
 
     def replace_projection(self) -> dict[str, object]:
-        bars = [bar.to_dict() for bar in self._closed_bars]
+        return self._projection_from_closed([bar.to_dict() for bar in self._closed_bars])
+
+    def _projection_from_closed(self, bars: list[dict[str, object]]) -> dict[str, object]:
         if self._active_bar is not None:
             bars.append(self._active_bar.to_dict())
         return {
@@ -579,7 +581,7 @@ class ReplayBarBuilder:
         self._prepared_closed_hashes = None
         self._active_bar: ReplayDisplayBar | None = None
         self._closed_bars: list[ReplayDisplayBar] = []
-        self._closed_encoding_cache: dict[int, tuple[ReplayDisplayBar, bytes]] = {}
+        self._closed_encoding_cache: dict[int, tuple[ReplayDisplayBar, bytes, FrozenDict]] = {}
         self._closed_count = 0
         self._closed_prefix_count = 0
         self._closed_prefix_hash = self._initial_closed_chain_hash()
@@ -597,47 +599,34 @@ class ReplayBarBuilder:
     def snapshot(self) -> dict[str, object]:
         return self._snapshot_with_encoding()[0]
 
-    def _snapshot_with_encoding(self) -> tuple[dict[str, object], bytes]:
-        payload = self._snapshot_payload()
+    def _snapshot_with_encoding(self, *, detached: bool = True) -> tuple[dict[str, object], bytes]:
+        payload, encoded, _ = self._snapshot_parts(detached=detached)
+        return payload, encoded
+
+    def _encoded_closed_bar(self, bar):
+        entry = self._closed_encoding_cache.get(id(bar))
+        if entry is None or entry[0] is not bar:
+            value = FrozenDict(bar.to_dict())
+            return bar, canonical_json_bytes(value), value
+        return entry
+
+    def _snapshot_parts(self, *, detached: bool) -> tuple[dict[str, object], bytes, bytes]:
         # A closed ReplayDisplayBar contains only frozen scalar fields. Retain
         # its validated encoding by identity, bounded by the retained window.
-        previous = getattr(self, "_closed_encoding_cache", {})
         retained = {}
         encoded_bars = []
-        for bar, value in zip(self._closed_bars, payload["closed_bars"], strict=True):
-            entry = previous.get(id(bar))
-            encoded = (
-                entry[1]
-                if entry is not None and entry[0] is bar
-                else canonical_json_bytes(value)
-            )
-            owned_value = (
-                entry[2]
-                if entry is not None and entry[0] is bar and len(entry) > 2
-                else dict(value)
-            )
-            retained[id(bar)] = (bar, encoded, owned_value)
-            encoded_bars.append(encoded)
+        closed_values = []
+        for bar in self._closed_bars:
+            entry = self._encoded_closed_bar(bar)
+            retained[id(bar)] = entry
+            encoded_bars.append(entry[1])
+            closed_values.append(dict(entry[2]) if detached else entry[2])
+        payload = self._snapshot_payload(closed_values)
         closed_bytes = b"[" + b",".join(encoded_bars) + b"]"
-        encoded_payload = _canonical_object_bytes(
-            payload, encoded_fields={"closed_bars": closed_bytes}
-        )
-        payload["state_hash"] = (
-            "sha256:"
-            + sha256(
-                _canonical_object_bytes(
-                    {
-                        "schema_version": BAR_BUILDER_STATE_HASH_SCHEMA_VERSION,
-                        "state": payload,
-                    },
-                    encoded_fields={"state": encoded_payload},
-                )
-            ).hexdigest()
-        )
+        encoded = _encode_snapshot(payload, BAR_BUILDER_STATE_HASH_SCHEMA_VERSION,
+                                   encoded_fields={"closed_bars": closed_bytes})
         self._closed_encoding_cache = retained
-        return payload, _canonical_object_bytes(
-            payload, encoded_fields={"closed_bars": closed_bytes}
-        )
+        return payload, encoded, closed_bytes
 
     def restore(self, state: Mapping[str, object]) -> None:
         try:
@@ -1160,16 +1149,7 @@ class ReplayBarBuilder:
             }
         )
 
-    def _snapshot_payload(self) -> dict[str, object]:
-        previous = getattr(self, "_closed_encoding_cache", {})
-        closed_values = []
-        for bar in self._closed_bars:
-            cached = previous.get(id(bar))
-            closed_values.append(
-                dict(cached[2])
-                if cached is not None and cached[0] is bar and len(cached) > 2
-                else bar.to_dict()
-            )
+    def _snapshot_payload(self, closed_values: list[dict[str, object]]) -> dict[str, object]:
         return {
             "schema_version": BAR_BUILDER_STATE_SCHEMA_VERSION,
             "base_interval": self._base_interval,

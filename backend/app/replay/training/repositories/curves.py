@@ -20,6 +20,23 @@ class TrainingCurveRepository:
 
     def __init__(self, base_store: ReplaySQLiteStore) -> None:
         self.base_store = base_store
+        self._tape_coverage = curve_records_ops.TapeSampleCoverage()
+
+    def remember_tape_minute(self, run_id, basis, payload, digest):
+        # This only records the identity of an already prepared, ordered
+        # window. Even after rollback or ID reuse a read needs an identical
+        # SQL header, body, bounds, and a current materialized bucket.
+        times = basis["times"]
+        interval = {
+            "samples_json": payload,
+            "start_sequence": basis["sequences"][0],
+            "end_sequence": basis["sequences"][-1],
+            "start_time_ms": times[0],
+            "end_time_ms": times[-1],
+        }
+        self._tape_coverage.remember_minute(
+            self._tape_coverage.key_from_digest(run_id, None, interval, digest)
+        )
 
     async def equity(
         self,
@@ -67,32 +84,27 @@ class TrainingCurveRepository:
                 connection, run_id=run_id, resolution=resolution, cutoff=cutoff
             )
             bases = {}
-            selected = resolution
-            if selected == "AUTO":
-                selected = "1H"
-                for candidate in ("EVENT", "1M", "15M", "1H"):
-                    size = curve_records_ops.attach_needed_curve_bodies(
-                        connection,
-                        pending,
-                        run_id=run_id,
-                        cached=cached,
-                        resolution=candidate,
-                        limit=limit + 1,
-                        bases=bases,
-                    )
-                    if size <= limit:
-                        selected = candidate
-                        break
-            else:
-                curve_records_ops.attach_needed_curve_bodies(
-                    connection,
-                    pending,
-                    run_id=run_id,
-                    cached=cached,
+            load_body = curve_records_ops.interval_body_loader(connection, run_id=run_id)
+            automatic = resolution == "AUTO"
+            candidates = ("EVENT", "1M", "15M", "1H") if automatic else (resolution,)
+            for selected in candidates:
+                # Existing distinct samples alone can rule out a resolution.
+                # Deferred intervals may add buckets but never remove one.
+                if (
+                    automatic and selected != "1H"
+                    and sum(name == selected for name, _ in cached) > limit
+                ):
+                    continue
+                # Probe one extra distinct bucket until the coarsest option.
+                # Keep the winning plan for valuation outside the SQL reader.
+                plan = curve_records_ops.plan_interval_curve_samples(
+                    pending, cached, run_id=run_id,
                     resolution=selected,
-                    limit=limit,
-                    bases=bases,
+                    limit=limit + 1 if automatic and selected != "1H" else limit,
+                    bases=bases, load_body=load_body, coverage=self._tape_coverage,
                 )
+                if len(plan) <= limit:
+                    break
             return {
                 "pending": pending,
                 "origins": curve_records_ops.interval_curve_origins(
@@ -100,7 +112,7 @@ class TrainingCurveRepository:
                 ),
                 "cached": cached,
                 "selected": selected,
-                "bases": bases,
+                "plan": plan,
             }
 
         loaded = await self.base_store.run_extension_read(load)
@@ -112,8 +124,7 @@ class TrainingCurveRepository:
             )
 
         def prepare():
-            bases = loaded["bases"]
-            selected = loaded.get("selected", resolution)
+            selected = loaded["selected"]
             rows, completed = curve_records_ops.expand_pending_interval_curves(
                 loaded["pending"],
                 loaded["origins"],
@@ -121,7 +132,7 @@ class TrainingCurveRepository:
                 resolution=selected,
                 limit=limit,
                 cached=loaded["cached"],
-                bases=bases,
+                plan=loaded["plan"],
             )
             return selected, rows, completed
 

@@ -14,7 +14,7 @@ from ..bars.builder import ReplayBarBuilder, ReplayDisplayBar
 from ..bars.trade_builder import TradeReplayBarBuilder
 from .. import canonical as _canonical
 from ..immutable_json import freeze
-from ..canonical import _canonical_object_bytes, _canonical_object_parts, _canonical_object_sha256, canonical_json_bytes, canonical_sha256
+from ..canonical import _encode_snapshot, canonical_json_bytes, canonical_sha256
 from ..constants import CommandType
 from ..internal_commands import (
     REVEALED_REFERENCE_CLOSE_FIDELITY,
@@ -2371,6 +2371,7 @@ class ConservativeBarBroker:
         self._ended = False
         self._equity_peak = self.config.initial_equity
         self._max_drawdown = "0"
+        self._valuation_snapshot = None
         self._snapshot_component_versions = {
             "orders": 0,
             "fills": 0,
@@ -2495,9 +2496,24 @@ class ConservativeBarBroker:
         }
         return freeze(components), frozen._owned_snapshot_with_encoding
 
+    def _owned_valuation(self):
+        # Immutable position and account models include the actual mark and
+        # both legs. A new order can change reserved margin at the same mark.
+        basis = self._position, self._account
+        cached = self._valuation_snapshot
+        if cached is None or cached[0] != basis:
+            position = freeze(self._position.to_dict())
+            account = freeze(self._account.to_dict())
+            cached = self._valuation_snapshot = (
+                basis, position, account, canonical_json_bytes(position), canonical_json_bytes(account),
+            )
+        return cached
+
     def _snapshot_with_encoding(self, *, detached=True):
         encoded_builder = None
         if type(self._bar_builder) is ReplayBarBuilder:
+            builder_state, encoded_builder = self._bar_builder._snapshot_with_encoding(detached=detached)
+        elif type(self._bar_builder) is TradeReplayBarBuilder and not detached:
             builder_state, encoded_builder = self._bar_builder._snapshot_with_encoding()
         else:
             builder_state = self._bar_builder.snapshot()
@@ -2519,6 +2535,10 @@ class ConservativeBarBroker:
             "ledger", self._ledger.snapshot
         )
         client_ids, client_ids_encoded = self._snapshot_component("client_order_ids", lambda: sorted(self._client_order_ids))
+        if detached:
+            position, account = self._position.to_dict(), self._account.to_dict()
+        else:
+            _, position, account, position_bytes, account_bytes = self._owned_valuation()
         payload = {
             "schema_version": BROKER_STATE_SCHEMA_VERSION,
             "model_version": self._model_version,
@@ -2530,8 +2550,8 @@ class ConservativeBarBroker:
             "closed_trades": self._copy_snapshot_component(closed_trades, closed_encoded, "closed_trades") if detached else closed_trades,
             "warnings": self._copy_snapshot_component(warnings, warnings_encoded, "warnings") if detached else warnings,
             "ledger": self._copy_snapshot_component(ledger, ledger_encoded, "ledger") if detached else ledger,
-            "position": self._position.to_dict(),
-            "account": self._account.to_dict(),
+            "position": position,
+            "account": account,
             "next_order": self._next_order,
             "next_fill": self._next_fill,
             "next_trade": self._next_trade,
@@ -2551,12 +2571,10 @@ class ConservativeBarBroker:
         }
         if encoded_builder is not None:
             encoded_fields["bar_builder"] = encoded_builder
-        payload_parts = tuple(_canonical_object_parts(payload, encoded_fields=encoded_fields))
-        payload["state_hash"] = _canonical_object_sha256(
-            {"schema_version": BROKER_STATE_HASH_SCHEMA_VERSION, "state": payload},
-            encoded_fields={"state": payload_parts},
-        )
-        encoded = _canonical_object_bytes(payload, encoded_fields=encoded_fields)
+        if not detached:
+            encoded_fields["position"] = position_bytes
+            encoded_fields["account"] = account_bytes
+        encoded = _encode_snapshot(payload, BROKER_STATE_HASH_SCHEMA_VERSION, encoded_fields=encoded_fields)
         return payload, encoded
 
     def restore(self, state: Mapping[str, object]) -> None:
@@ -2899,6 +2917,7 @@ class ConservativeBarBroker:
         self._equity_peak = equity_peak
         self._max_drawdown = max_drawdown
         self._snapshot_component_cache = {}
+        self._valuation_snapshot = None
         versions = getattr(self, "_snapshot_component_versions", None)
         if versions is not None:
             for name in versions:

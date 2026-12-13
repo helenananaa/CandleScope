@@ -10,10 +10,7 @@ from decimal import Decimal
 from app.replay.canonical import canonical_json, canonical_sha256
 from app.replay.storage.sqlite_store import ReplaySQLiteStore
 
-from ..anchor_codec import (
-    ANCHOR_PAYLOAD_ENCODING_RAW,
-    decode_anchor_payload,
-)
+from ..anchor_codec import resolve_anchor
 from ..errors import TrainingRunError
 from ..review_lifecycle import event_clock
 from ..models import (
@@ -845,6 +842,7 @@ class TrainingReviewRepository:
                 sqlite3.Row,
                 tuple[sqlite3.Row, ...],
                 dict[str, object],
+                dict[str, bytes],
             ]
             | None
         ):
@@ -896,7 +894,18 @@ class TrainingReviewRepository:
                                            "dormant review track lacks its exact actor anchor", status_code=409)
                 by_track[track_id] = exact
             anchors = tuple(by_track[key] for key in sorted(by_track))
-            return event, anchors, projection
+            decoded = {}
+            for anchor in anchors:
+                try:
+                    decoded[str(anchor["anchor_id"])] = resolve_anchor(connection, anchor)
+                except (TypeError, ValueError, KeyError, IndexError, OverflowError, RecursionError) as exc:
+                    raise TrainingRunError(
+                        "REVIEW_ANCHOR_CORRUPT",
+                        "review event actor anchor failed integrity validation",
+                        status_code=503,
+                        details={"anchor_id": str(anchor["anchor_id"]), "track_id": str(anchor["track_id"])},
+                    ) from exc
+            return event, anchors, projection, decoded
 
         result = await self.base_store.run_extension_read(read)
         if result is None:
@@ -905,7 +914,7 @@ class TrainingReviewRepository:
                 "review event is not backed by immutable actor anchors",
                 status_code=404,
             )
-        row, anchors, projection = result
+        row, anchors, projection, decoded_payloads = result
         primary = next(
             (anchor for anchor in anchors if anchor["adapter_session_id"] == row["adapter_session_id"]),
             None,
@@ -916,31 +925,6 @@ class TrainingReviewRepository:
                 "review event has no root actor anchor",
                 status_code=503,
             )
-        decoded_payloads: dict[str, bytes] = {}
-        for anchor in anchors:
-            stored_payload = bytes(anchor["payload"])
-            encoding = str(anchor["payload_encoding"])
-            stored_bytes = int(anchor["stored_bytes"])
-            if stored_bytes == 0 and encoding == ANCHOR_PAYLOAD_ENCODING_RAW:
-                stored_bytes = len(stored_payload)
-            try:
-                decoded_payloads[str(anchor["anchor_id"])] = decode_anchor_payload(
-                    stored_payload,
-                    encoding=encoding,
-                    raw_bytes=int(anchor["payload_bytes"]),
-                    stored_bytes=stored_bytes,
-                    raw_sha256=str(anchor["payload_sha256"]),
-                )
-            except (TypeError, ValueError) as exc:
-                raise TrainingRunError(
-                    "REVIEW_ANCHOR_CORRUPT",
-                    "review event actor anchor failed integrity validation",
-                    status_code=503,
-                    details={
-                        "anchor_id": str(anchor["anchor_id"]),
-                        "track_id": str(anchor["track_id"]),
-                    },
-                ) from exc
         return {
             "run_id": run_id,
             "adapter_session_id": str(primary["adapter_session_id"]),

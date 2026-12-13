@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Sequence
 
+from app.data_engine.storage.archive_paths import archive_tree_root
+
 from .canonical import canonical_sha256
 from .catalog import ReplaySeriesIdentity
 from .history_archive import (
@@ -36,6 +38,7 @@ from .history_archive import (
     _catalog_directory,
     _digest_token,
     _file_sha256,
+    _history_archive_root,
     _interval_path_component,
     _manifest_from_pointer,
     _manifest_key,
@@ -435,9 +438,10 @@ class ReplayHistoryOrigin:
 
     def _local_path(self, relative_path: str) -> Path:
         assert self.root is not None
-        path = (self.root / Path(relative_path)).resolve()
+        root = archive_tree_root(self.root)
+        path = (root / Path(relative_path)).resolve()
         try:
-            path.relative_to(self.root)
+            path.relative_to(root)
         except ValueError as exc:
             raise ReplayHistoryArchiveError(
                 "remote replay-history path escapes the origin root"
@@ -463,7 +467,10 @@ class RemoteReplayHistoryRepository(ReplayHistoryRepository):
             origin_uri,
             timeout_seconds=download_timeout_seconds,
         )
-        if self.origin.root is not None and self.origin.root == cache:
+        if (
+            self.origin.root is not None
+            and archive_tree_root(self.origin.root) == archive_tree_root(cache)
+        ):
             raise ValueError("replay-history origin and local cache must be different")
         self._refresh_seconds = float(refresh_seconds)
         self._next_remote_refresh = 0.0
@@ -720,7 +727,7 @@ def _build_remote_history_index(
 ) -> ReplayRemoteCatalogIndex:
     """Build and validate an index over a locked current-pointer snapshot."""
 
-    root = Path(origin_root).expanduser().resolve()
+    root = _history_archive_root(origin_root)
     pointers = sorted((root / "catalogs").glob("*/*/*/*/current.json"))
     if not pointers:
         raise ReplayHistoryArchiveError(

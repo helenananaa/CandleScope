@@ -9,6 +9,7 @@ from typing import Mapping
 from fastapi import WebSocket, WebSocketDisconnect
 
 from app.api.v1.replay import replay_error_payload, replay_service_from_state
+from app.api.v1.stream_replay_bars import TapeSnapshotEncoder
 from app.api.v1.stream_utils import send_json_with_timeout
 from app.replay.actor import ActorStreamSubscription, ReplaySessionActor
 from app.replay.constants import REPLAY_PROTOCOL, ReplayEventType
@@ -25,12 +26,15 @@ async def stream_replay_session(
     session_id: str,
     after_sequence: int | None,
     data_epoch: str | None,
+    compact_bars: bool = False,
 ) -> None:
     state = websocket.app.state
     manager = getattr(getattr(state, "data_manager_core", None), "replay", None)
     if manager is None:
-        await _stream_replay_session(websocket, session_id=session_id,
-                                     after_sequence=after_sequence, data_epoch=data_epoch)
+        await _stream_replay_session(
+            websocket, session_id=session_id, after_sequence=after_sequence,
+            data_epoch=data_epoch, compact_bars=compact_bars,
+        )
         return
     try:
         service = manager.control_plane()
@@ -40,7 +44,7 @@ async def stream_replay_session(
     try:
         await manager.serve_stream("adapter", session_id, lambda: _stream_replay_session(
             websocket, session_id=session_id, after_sequence=after_sequence, data_epoch=data_epoch,
-            service=service))
+            service=service, compact_bars=compact_bars))
     finally:
         if manager.closed:
             with suppress(Exception):
@@ -50,7 +54,7 @@ async def stream_replay_session(
 
 async def _stream_replay_session(
     websocket: WebSocket, *, session_id: str, after_sequence: int | None,
-    data_epoch: str | None, service=None,
+    data_epoch: str | None, compact_bars: bool, service=None,
 ) -> None:
     """Register inside the actor boundary, then deliver its atomic handoff."""
 
@@ -90,7 +94,7 @@ async def _stream_replay_session(
         # leak the actor-side subscriber.
         await websocket.accept()
         sender = asyncio.create_task(
-            _send_events(websocket, subscription),
+            _send_events(websocket, subscription, compact_bars=compact_bars),
             name=f"replay-ws-send-{normalized_session}",
         )
         receiver = asyncio.create_task(
@@ -187,12 +191,16 @@ async def _await_task_uninterruptibly(cleanup: asyncio.Task[None]) -> None:
 async def _send_events(
     websocket: WebSocket,
     subscription: ActorStreamSubscription,
+    *,
+    compact_bars: bool,
 ) -> None:
+    encoder = TapeSnapshotEncoder() if compact_bars else None
     for event in subscription.initial_events:
         await send_json_with_timeout(websocket, event.to_dict())
     while True:
         batch = await subscription.next_event()
-        await send_json_with_timeout(websocket, batch.to_wire_dict())
+        frame = encoder.encode(batch) if encoder is not None else batch.to_wire_dict()
+        await send_json_with_timeout(websocket, frame)
 
 
 async def _receive_heartbeats(websocket: WebSocket, service, session_id: str) -> None:

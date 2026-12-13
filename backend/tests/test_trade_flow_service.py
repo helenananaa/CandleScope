@@ -1292,7 +1292,8 @@ async def test_repair_consumes_committed_official_days_without_download(
         max_rows_per_file=2, opener=lambda url, **_: io.BytesIO(checksum if url.endswith(".CHECKSUM") else body),
     )
     if case == "corrupt":
-        next(verified_root.rglob("*.parquet")).write_bytes(b"damaged")
+        local = ParquetRawAggTradeArchive(verified_root)
+        next(local.root.rglob("*.parquet")).write_bytes(b"damaged")
     elif case == "orphan":
         next(verified_root.rglob("_verified_import.json")).unlink()
 
@@ -1366,7 +1367,8 @@ root, source, day = Path(sys.argv[1]), Path(sys.argv[2]), date.fromisoformat(sys
 identity = dict(exchange="binance", market_type="futures", symbol="BTCUSDT")
 with trade_archive_day_acquisition(ParquetRawAggTradeArchive(root), day=day, **identity) as owns:
     assert owns
-    print("locked", flush=True)
+    sys.stdout.buffer.write(b"locked\\n")
+    sys.stdout.buffer.flush()
     if sys.stdin.readline().strip() == "commit":
         body = source.read_bytes()
         checksum = f"{hashlib.sha256(body).hexdigest()}  {source.name}\\n".encode()

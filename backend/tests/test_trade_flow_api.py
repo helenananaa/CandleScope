@@ -383,7 +383,7 @@ def test_bounded_history_rebuilds_only_from_verified_archive_objects(tmp_path, m
         }).json()
         assert conflict["count"] == 1 and not conflict["data"][0]["is_complete"]
         assert not conflict["complete"] and conflict["coverage"]["verified_empty_ranges"] == []
-        with next(root.rglob("part-verified-*.parquet")).open("ab") as corrupt:
+        with next(archive.root.rglob("part-verified-*.parquet")).open("ab") as corrupt:
             corrupt.write(b"changed")
         fallback = client.get("/api/v1/trade-flow/history", params=params).json()
         assert fallback["data"][0]["buy_base_volume"] == 9

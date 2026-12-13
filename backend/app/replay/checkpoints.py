@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import zlib
 from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Mapping
 
-from .canonical import canonical_json_bytes, canonical_sha256, _is_native_canonical_json, _canonical_object_sha256, _canonical_object_bytes
+from .canonical import (
+    canonical_json_bytes, canonical_sha256, _is_native_canonical_json, _canonical_object_sha256,
+    _canonical_object_bytes, _canonical_object_parts,
+)
 from .immutable_json import freeze
 from .errors import ReplayDomainError, ReplayErrorCode
 from .models import validate_counter, validate_timestamp_ms
@@ -29,6 +33,48 @@ CHECKPOINT_ZLIB_LEVEL = 1
 
 class CheckpointError(ValueError):
     pass
+
+
+def pack_checkpoint(raw: bytes) -> bytes:
+    """Wrap canonical JSON in v1 zlib framing only when it saves space."""
+    framed = CHECKPOINT_ZLIB_MAGIC + zlib.compress(raw, level=CHECKPOINT_ZLIB_LEVEL)
+    return framed if len(framed) < len(raw) else raw
+
+
+@dataclass(frozen=True, slots=True)
+class CheckpointPlan:
+    """A private tape candidate. Its digest commits to the plain v1 envelope."""
+
+    payload: Mapping[str, object]
+    parts: tuple[bytes, ...]
+    sha256: str
+    raw_size: int
+
+    def __len__(self):
+        return self.raw_size
+
+    def __bytes__(self):
+        return b"".join(self.parts)
+
+    def full(self) -> bytes:
+        raw = bytes(self)
+        return _OwnedCheckpoint(pack_checkpoint(raw), self.payload, CHECKPOINT_SCHEMA_VERSION, len(raw))
+
+
+def plan_checkpoint(payload, component_bytes: bytes) -> CheckpointPlan:
+    """Hash immutable fragments without joining or compressing the retained history."""
+    frozen = freeze(payload)
+    inner = tuple(_canonical_object_parts(frozen, encoded_fields={"component_state": component_bytes}))
+    material = {"payload": frozen, "schema_version": CHECKPOINT_SCHEMA_VERSION}
+    checksum = _canonical_object_sha256(material, encoded_fields={"payload": inner})
+    parts = tuple(_canonical_object_parts({"checksum": checksum, **material}, encoded_fields={"payload": inner}))
+    size = sum(map(len, parts))
+    if size > CHECKPOINT_MAX_RAW_BYTES:
+        raise CheckpointError("checkpoint exceeds the raw byte budget")
+    digest = hashlib.sha256()
+    for part in parts:
+        digest.update(part)
+    return CheckpointPlan(frozen, parts, "sha256:" + digest.hexdigest(), size)
 
 
 class _OwnedCheckpoint(bytes):
@@ -70,6 +116,10 @@ class CheckpointCodec:
         self.schema_version = schema_version
 
     def encode(self, payload: Mapping[str, object], *, compress_small: bool = False) -> bytes:
+        return self._encode(payload, compress_small=compress_small, component_bytes=None)
+
+    def _encode(self, payload: Mapping[str, object], *, compress_small: bool,
+                component_bytes: bytes | None) -> bytes:
         if not isinstance(compress_small, bool):
             raise TypeError("compress_small must be a boolean")
         if not isinstance(payload, Mapping):
@@ -78,7 +128,12 @@ class CheckpointCodec:
         owned = _is_native_canonical_json(normalized_payload)
         if owned:
             normalized_payload = freeze(normalized_payload)
-        payload_bytes = canonical_json_bytes(normalized_payload)
+        if component_bytes is None:
+            payload_bytes = canonical_json_bytes(normalized_payload)
+        else:
+            payload_bytes = _canonical_object_bytes(
+                normalized_payload, encoded_fields={"component_state": component_bytes}
+            )
         material = {"payload": normalized_payload, "schema_version": self.schema_version}
         checksum = _canonical_object_sha256(material, encoded_fields={"payload": payload_bytes})
         encoded = _canonical_object_bytes(
@@ -89,9 +144,7 @@ class CheckpointCodec:
         if len(encoded) < CHECKPOINT_COMPRESSION_MIN_BYTES and not compress_small:
             wire = encoded
         else:
-            compressed = zlib.compress(encoded, level=CHECKPOINT_ZLIB_LEVEL)
-            framed = CHECKPOINT_ZLIB_MAGIC + compressed
-            wire = framed if len(framed) < len(encoded) else encoded
+            wire = pack_checkpoint(encoded)
         if owned:
             return _OwnedCheckpoint(wire, normalized_payload, self.schema_version, len(encoded))
         return wire

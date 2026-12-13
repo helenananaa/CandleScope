@@ -551,7 +551,7 @@ class CommandExecutionMixin:
                 and callable(batch_apply)
                 and (callable(safe_prefix) or callable(batch_preflight))
             ):
-                preview = self._preview_final_state_batch(
+                preview = await self._preview_final_state_batch(
                     target_time_ms=target,
                     max_events=maximum,
                 )
@@ -584,7 +584,7 @@ class CommandExecutionMixin:
                         use_batch = bool(preflight_result)
             batch_reducer_events = 0
             if command_type is InternalCommandType.RECORDED_INTERVAL:
-                preview = self._preview_final_state_batch(
+                preview = await self._preview_final_state_batch(
                     target_time_ms=target, max_events=maximum
                 )
                 if (

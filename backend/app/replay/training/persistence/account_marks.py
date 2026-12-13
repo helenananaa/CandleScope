@@ -260,6 +260,7 @@ def apply_hedge_mark_projection(
     run_id: str,
     now_ms: int,
     track_id: str | None = None,
+    phase_marks: dict | None = None,
 ) -> None:
     """Overlay the pinned HEDGE mark on every leg before risk evaluation."""
 
@@ -315,8 +316,20 @@ def apply_hedge_mark_projection(
     }
     rules = load_track_rules(connection, run_id, effective=True)
     for track in tracks:
+        tid = track["track_id"]
+        projection = projections.get(tid)
+        rule_row = rules.get(tid)
+        if phase_marks is not None and projection is not None and rule_row is not None:
+            # Only the original inputs, never just the price, identify an
+            # already validated mark. A later rule revision or an order
+            # change must recompute even inside the same transaction.
+            basis = (run_id, run["initial_equity"], tuple(projection), tuple(rule_row),
+                     track["position_json"], track["account_json"], track["open_orders_json"])
+            prior = phase_marks.get(tid)
+            if prior is not None and prior[0] == basis:
+                _write_mark(connection, run_id, track, now_ms, *prior[1])
+                continue
         try:
-            projection = projections.get(track["track_id"])
             if projection is None:
                 raise ValueError("track public projection is missing")
             state = json.loads(str(projection["state_json"]))
@@ -362,7 +375,6 @@ def apply_hedge_mark_projection(
             or not isinstance(orders, list)
         ):
             raise TypeError("HEDGE track projection is invalid")
-        rule_row = rules.get(track["track_id"])
         if rule_row is None:
             raise TypeError("HEDGE pinned instrument rule is missing")
         rule = account_math_ops._stored_instrument_rule(str(rule_row["rule_json"]))
@@ -439,30 +451,21 @@ def apply_hedge_mark_projection(
         position_json = canonical_json(position)
         account_json = canonical_json(account)
         public_price = decimal_to_string(mark, field_name="pinned public price")
-        if (
-            position_json == track["position_json"]
-            and account_json == track["account_json"]
-            and public_price == track["public_price"]
-        ):
-            # Validation above still runs. Reapplying an identical overlay
-            # must not dirty a WAL page just to refresh its write timestamp.
-            continue
-        connection.execute(
-            """
-            UPDATE replay_training_market_track
-            SET position_json = ?, account_json = ?, public_price = ?,
-                updated_at_ms = ?
-            WHERE run_id = ? AND track_id = ?
-            """,
-            (
-                position_json,
-                account_json,
-                public_price,
-                now_ms,
-                run_id,
-                track["track_id"],
-            ),
-        )
+        if phase_marks is not None:
+            phase_marks[tid] = (basis, (position_json, account_json, public_price))
+        _write_mark(connection, run_id, track, now_ms, position_json, account_json, public_price)
+
+
+def _write_mark(connection, run_id, track, now_ms, position_json, account_json, public_price):
+    if (position_json == track["position_json"] and account_json == track["account_json"]
+            and public_price == track["public_price"]):
+        return
+    connection.execute(
+        """UPDATE replay_training_market_track
+           SET position_json = ?, account_json = ?, public_price = ?, updated_at_ms = ?
+           WHERE run_id = ? AND track_id = ?""",
+        (position_json, account_json, public_price, now_ms, run_id, track["track_id"]),
+    )
 
 
 def apply_hedge_public_mark_batch(
@@ -703,6 +706,35 @@ def apply_hedge_public_mark_batch(
     return stable_market_event_order(stable)
 
 
+def _has_initial_dormant_position(
+    connection: sqlite3.Connection, run_id: str, track_id: str,
+) -> bool:
+    """Read the original two-sided position before the first FULL risk pass.
+
+    An attached track can switch straight back to WARM before the first
+    print. Its immutable empty actor projection is then the only snapshot.
+    Never infer flatness from absent rows or replace lost position history.
+    """
+    row = connection.execute(
+        """
+        SELECT json_extract(position_json, '$.long.quantity'),
+               json_extract(position_json, '$.short.quantity')
+        FROM replay_training_market_track
+        WHERE run_id=?1 AND track_id=?2 AND adapter_session_id IS NOT NULL
+          AND state IN ('READY', 'DORMANT') AND open_orders_json='[]'
+          AND json_extract(position_json, '$.position_mode')='HEDGE'
+          AND NOT EXISTS (SELECT 1 FROM replay_training_contract_order
+                          WHERE run_id=?1 AND track_id=?2)
+          AND NOT EXISTS (SELECT 1 FROM replay_training_contract_fill
+                          WHERE run_id=?1 AND track_id=?2)
+          AND NOT EXISTS (SELECT 1 FROM replay_training_contract_ledger
+                          WHERE run_id=?1 AND track_id=?2 AND kind='POSITION_MUTATION')
+        """,
+        (run_id, track_id),
+    ).fetchone()
+    return row is not None and tuple(row) == ("0", "0")
+
+
 def settle_hedge_funding_event(
     connection: sqlite3.Connection,
     *,
@@ -776,16 +808,21 @@ def settle_hedge_funding_event(
             status_code=409,
             details={"fallback_applied": False},
         )
-    legs = tuple(
-        connection.execute(
-            """
-            SELECT * FROM replay_training_position_leg
-            WHERE run_id = ? AND track_id = ?
-            ORDER BY CASE position_side WHEN 'LONG' THEN 0 ELSE 1 END
-            """,
-            (run_id, track_id),
-        ).fetchall()
-    )
+    leg_query = """
+        SELECT * FROM replay_training_position_leg
+        WHERE run_id = ? AND track_id = ?
+        ORDER BY CASE position_side WHEN 'LONG' THEN 0 ELSE 1 END
+    """
+    legs = connection.execute(leg_query, (run_id, track_id)).fetchall()
+    if (not legs and track["subscription_tier"] in {"WARM", "NONE"}
+            and _has_initial_dormant_position(connection, run_id, track_id)):
+        from .liquidation import detect_contract_liquidations
+
+        detect_contract_liquidations(
+            connection, run_id=run_id, now_ms=now_ms, trigger_virtual_time_ms=virtual_time_ms,
+            seed_position_track=track_id, detect_new_cases=False,
+        )
+        legs = connection.execute(leg_query, (run_id, track_id)).fetchall()
     if tuple(str(row["position_side"]) for row in legs) != (
         "LONG",
         "SHORT",

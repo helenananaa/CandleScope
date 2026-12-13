@@ -78,6 +78,7 @@ class _SourceChunkPlanRequest:
     preserve_valuation: bool = False
     indexed: bool = False
     prepare_tape: bool = False
+    resident_plan: object | None = None
 
 
 @dataclass(slots=True)

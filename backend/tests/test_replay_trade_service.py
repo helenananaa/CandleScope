@@ -93,7 +93,7 @@ async def test_raw_trade_retention_preview_reports_live_and_saved_protection(
     app.include_router(router, prefix="/api/v1")
     uri = "/api/v1/replay/runs/storage/raw-trades/preview"
     originals = {
-        p: p.read_bytes() for p in archive_root.rglob("*")
+        p: p.read_bytes() for p in archive.cache.root.rglob("*")
         if p.is_file() and (p.name == "_verified_import.json" or "part-verified-" in p.name)
     }
     hash_file = raw_trade_archive._file_sha256
@@ -246,8 +246,8 @@ async def test_retention_preview_reads_saved_refs_across_profiles(tmp_path):
 
 async def test_retention_rechecks_stale_preview_against_other_profile(tmp_path: Path) -> None:
     root = tmp_path / "archive"
-    verified_trade_archive(root)
-    receipt, = root.rglob("_verified_import.json")
+    local = verified_trade_archive(root)
+    receipt, = local.root.rglob("_verified_import.json")
     originals = {path: path.read_bytes() for path in receipt.parent.iterdir() if path.is_file()}
     first_db = tmp_path / "first" / "replay.db"
     first = await _service(first_db, OfficialAggTradeArchive(root, defer_refresh=True), prefix="first")
@@ -356,7 +356,7 @@ async def test_reclaim_revalidates_saved_references_for_each_batch(tmp_path: Pat
         # Simulate an older operator moving a day after the preview. The
         # reclaim owner must independently reject the new saved reference.
         assert archive.move_verified_retention_day(**operation, authorize=policy, restore=False) == "RETIRED"
-        retired, = root.glob("exchange=*/market_type=*/symbol=*/.retired-date=*")
+        retired, = archive.root.glob("exchange=*/market_type=*/symbol=*/.retired-date=*")
         originals = {file.name: file.read_bytes() for file in retired.iterdir()}
 
         async def reclaim():
