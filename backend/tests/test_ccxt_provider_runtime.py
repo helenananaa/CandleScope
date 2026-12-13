@@ -833,3 +833,62 @@ async def _wait_until(predicate: Any, timeout: float = 1.0) -> None:
     while not predicate() and time.monotonic() < deadline:
         await asyncio.sleep(0.01)
     assert predicate()
+
+
+def test_overflow_restarts_trades_and_depth_with_fresh_socket_state():
+    from app.data_engine.ingestion.feed_control import FeedControlLayer
+
+    class Transport:
+        def supports_ws(self, descriptor):
+            return True
+
+        async def http_fetch(self, request):
+            return []
+
+    async def run(stream):
+        class Profile(_FakeProfile):
+            def supports(self, descriptor):
+                return True
+
+        profile = Profile()
+        pool = CcxtRuntimePool()
+        cfg = IngestionConfig(ccxt_raw_queue_size=1, ws_reconnect_delay_initial=0.001,
+                              ws_reconnect_delay_max=0.001, ws_stale_timeout=60)
+        desc = StreamDescriptor("BTCUSDT", stream, market_type="futures")
+        session = CcxtProviderSession(config=cfg, descriptor=desc, profile=profile, pool=pool)
+        states, seen = [], []
+
+        async def health(state, reason):
+            states.append(state)
+
+        async def receive(message):
+            seen.append(message.payload)
+
+        feed = FeedControlLayer(cfg, Transport(), desc, session_factory=lambda: session)
+        feed.on_health_change(health)
+        feed.on_data(receive)
+        await feed.start()
+        try:
+            await _wait_until(lambda: session._runtime is not None)
+            session._enqueue_raw(_agg_event(1))
+            session._enqueue_raw(_agg_event(2))
+            await _wait_until(lambda: not session.snapshot()["overflowed"])
+            assert not seen
+            assert profile.exchange.clean_ws_calls == 1
+            assert feed.mode == (
+                FeedMode.HTTP_POLL if stream == StreamType.AGG_TRADE else FeedMode.PLUGIN_STREAM
+            )
+            await profile.exchange.watch_queue.put(_agg_event(3))
+            await _wait_until(lambda: session.health is SessionHealth.CONNECTED
+                              and feed.mode == FeedMode.PLUGIN_STREAM and _agg_event(3).payload in seen)
+            await profile.exchange.watch_queue.put(_agg_event(4))
+            await _wait_until(lambda: session.health is SessionHealth.CONNECTED and _agg_event(4).payload in seen)
+            assert SessionHealth.UNHEALTHY in states
+            assert session._runtime.websocket_generation >= 1
+            assert session.snapshot()["metrics"]["counters"]["raw_queue_overflows"] >= 1
+        finally:
+            await feed.stop()
+        assert pool.snapshot() == {"runtimes": {}}
+
+    for stream in (StreamType.AGG_TRADE, StreamType.FULL_DEPTH):
+        asyncio.run(run(stream))

@@ -232,7 +232,7 @@ class AppendBatchHub(Generic[RecordT]):
             "explicit_discontinuities": 0,
         }
 
-    def mark_discontinuity(self, *, missing_records: int = 1) -> bool:
+    def mark_discontinuity(self, *, missing_records: int = 1, record: RecordT | None = None) -> bool:
         """Mark the next published batch as requiring a consumer resync.
 
         This is used for source-level gaps, where no producer-buffer record was
@@ -243,7 +243,14 @@ class AppendBatchHub(Generic[RecordT]):
         if self._closed:
             return False
         missing = max(1, int(missing_records))
-        self._pending_dropped_since_flush += missing
+        if record is None:
+            self._pending_dropped_since_flush += missing
+        else:
+            # A source gap belongs to subscriptions receiving that stream.
+            # Hub-wide buffer loss still applies to every subscriber.
+            for subscription in tuple(self._subscriptions):
+                if subscription._predicate is None or subscription._predicate(record):
+                    subscription._deferred_dropped_before += missing
         self._metrics["explicit_discontinuities"] += 1
         return True
 
