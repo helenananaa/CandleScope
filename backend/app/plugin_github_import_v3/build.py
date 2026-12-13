@@ -69,6 +69,10 @@ _BUNDLE_SOURCE_PREFIXES = (
 # Entry kinds a GitHub Adapter package may carry: one out-of-process sidecar,
 # plus sandboxed views or data. In-process host code is never built from here.
 _ADAPTER_ENTRY_KINDS = frozenset({"sidecar", "sandbox-view", "data"})
+# Restricted sidecar runtimes the host can start in its isolated runtime today
+# (plugin_lifecycle.executors.restricted_policy grants a runtime directory only
+# to these). A restricted Java, Node or WASM package would never start.
+_RESTRICTED_RUNTIMES = frozenset({"python-module", "native-executable"})
 _JSON_LIMITS = JsonLimits(
     max_message_bytes=MAX_SOURCE_LOCK_BYTES,
     max_depth=32,
@@ -447,6 +451,14 @@ def validate_adapter_source(source: Path | str) -> ValidatedAdapterSource:
             "an Adapter package has exactly one sidecar entry and no in-process host entries",
         )
     entry = sidecars[0]
+    if manifest.trust == "restricted" and entry.runtime not in _RESTRICTED_RUNTIMES:
+        raise github_import_error(
+            "PLUGIN_ADAPTER_SOURCE_MANIFEST_INVALID",
+            f"a restricted {entry.runtime} sidecar cannot start yet: the host has no "
+            "isolated runtime for it. Use a Python or native Adapter, or set "
+            "trust to full-trust after review",
+            details={"runtime": entry.runtime},
+        )
 
     _, lock_raw = _file(root, "source-lock.json", maximum=MAX_SOURCE_LOCK_BYTES)
     lock = _mapping(
@@ -728,6 +740,13 @@ def validate_adapter_source(source: Path | str) -> ValidatedAdapterSource:
             "PLUGIN_ADAPTER_BUILD_RECEIPT_INVALID",
             "build receipt outputs must be path-sorted and unique",
         )
+    manifest_outputs = [item for item in outputs if item["path"] == "manifest.json"]
+    if len(manifest_outputs) != 1 or manifest_outputs[0]["sha256"] != _sha256(manifest_raw):
+        # The receipt must bind the manifest this gate parsed, not a later one.
+        raise github_import_error(
+            "PLUGIN_ADAPTER_BUILD_RECEIPT_INVALID",
+            "build receipt does not bind the validated manifest",
+        )
     matching_outputs = [item for item in outputs if item["path"] == entry_path]
     if (
         len(matching_outputs) != 1
@@ -775,6 +794,18 @@ def validate_adapter_source(source: Path | str) -> ValidatedAdapterSource:
         raise github_import_error(
             "PLUGIN_ADAPTER_SOURCE_LOCK_INCOMPLETE",
             "conformance plan must be replaced by a completed unified entry transcript",
+        )
+    if not any(
+        isinstance(request, dict)
+        and request.get("method") == "activate"
+        and isinstance(request.get("params"), dict)
+        and request["params"].get("protocol") == UNIFIED_ENTRY_PROTOCOL
+        and isinstance(request["params"].get("identity"), dict)
+        for request in requests
+    ):
+        raise github_import_error(
+            "PLUGIN_ADAPTER_SOURCE_LOCK_INCOMPLETE",
+            "the conformance transcript does not record a unified entry activation",
         )
     # Review evidence only: unified packages carry no probes, so the source
     # lock and the build receipt are what bind this transcript.
@@ -995,10 +1026,13 @@ class _Staging:
                         "without scripts, headers or data files",
                         path=wheel,
                     )
-                if top.endswith(".dist-info"):
-                    # Distribution lookup reads METADATA for the real version;
-                    # keep local-version directory names portable.
-                    top = top.replace("+", "_")
+                if "+" in top:
+                    # A renamed .dist-info would no longer match its RECORD.
+                    raise _build_error(
+                        "wheels with a local version label (+) cannot be unpacked "
+                        "into a package; build the wheel without one",
+                        path=wheel,
+                    )
                 if stat.S_IFMT(info.external_attr >> 16) not in {
                     0,
                     stat.S_IFREG,
@@ -1038,6 +1072,42 @@ def _output_path(output: Path | str, root: Path, *, force: bool) -> Path:
     return destination
 
 
+def _publish(built: Path, sha256: str, destination: Path, *, force: bool) -> None:
+    """Publish verified bytes; plain create, write and rename work on any disk."""
+
+    temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
+    reserved = False
+    try:
+        digest = hashlib.sha256()
+        with built.open("rb") as source, temporary.open("xb") as stream:
+            while chunk := source.read(1024 * 1024):
+                digest.update(chunk)
+                stream.write(chunk)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if "sha256:" + digest.hexdigest() != sha256:
+            raise _build_error("package bytes changed while they were published")
+        if not force:
+            # Claim the name first: an existing file is never replaced.
+            os.close(os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
+            reserved = True
+        os.replace(temporary, destination)
+        reserved = False
+    except FileExistsError as exc:
+        raise github_import_error(
+            "PLUGIN_ADAPTER_BUILD_OUTPUT_EXISTS",
+            "package output already exists; pass --force to replace it",
+        ) from exc
+    except OSError as exc:
+        raise _build_error(
+            "package output could not be written", errorType=type(exc).__name__
+        ) from exc
+    finally:
+        temporary.unlink(missing_ok=True)
+        if reserved:
+            destination.unlink(missing_ok=True)
+
+
 def build_reviewed_adapter_package(
     source: Path | str,
     output: Path | str,
@@ -1049,7 +1119,9 @@ def build_reviewed_adapter_package(
     validated = validate_adapter_source(source)
     destination = _output_path(output, validated.root, force=force)
     with tempfile.TemporaryDirectory(prefix="candlescope-adapter-package-") as value:
-        staging = _Staging(Path(value).resolve(strict=True))
+        workspace = Path(value).resolve(strict=True)
+        staging = _Staging(workspace / "package")
+        staging.root.mkdir()
         for source_path, item in sorted(
             (item["path"], item) for item in validated.package_inputs
         ):
@@ -1082,28 +1154,16 @@ def build_reviewed_adapter_package(
                 "the package does not carry the reviewed Adapter entry unchanged",
                 details={"path": validated.entry_path},
             )
-        # Build beside the output, then publish only a verified package.
-        temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
+        built = workspace / "adapter.cspkg"
         try:
-            package = build_package(staging.root, temporary)
-            if package.manifest.id != validated.plugin_id:
-                raise _build_error("built package identity changed after source-lock validation")
-            if force:
-                os.replace(temporary, destination)
-            else:
-                # Create-if-absent: never replaces a file that appeared meanwhile.
-                os.link(temporary, destination)
-        except FileExistsError as exc:
-            raise github_import_error(
-                "PLUGIN_ADAPTER_BUILD_OUTPUT_EXISTS",
-                "package output already exists; pass --force to replace it",
-            ) from exc
+            package = build_package(staging.root, built)
         except (PackageError, ManifestError) as exc:
             raise _build_error(
                 "the unified package could not be built", reason=str(exc)
             ) from exc
-        finally:
-            temporary.unlink(missing_ok=True)
+        if package.manifest.id != validated.plugin_id:
+            raise _build_error("built package identity changed after source-lock validation")
+        _publish(built, package.sha256, destination, force=force)
     return validated, package
 
 

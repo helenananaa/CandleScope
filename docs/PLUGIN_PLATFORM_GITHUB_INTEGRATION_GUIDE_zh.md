@@ -96,7 +96,9 @@ backend\.venv\Scripts\python.exe backend\scripts\candlescope_plugin.py `
 transcript 均为 pending，`thirdPartyCodeExecutionApproved=false`，也不会生成活动 workflow。
 
 生成的 `manifest.json` 是统一插件清单：一个 `sidecar` 入口加一条命令，默认 `trust: restricted`
-（只在宿主有隔离运行时的系统上运行，目前是 Windows AppContainer）。`--publisher` 和 `--license`
+（只在宿主有隔离运行时的系统上运行，目前是 Windows AppContainer 里的 Python 和原生可执行文件；
+Java、Node、WASM 还没有隔离运行时，restricted 的这类包在 build 时被拒绝，审核后改成 `full-trust`
+才能构建）。`--publisher` 和 `--license`
 记在 `source-lock.json` 的 `adapter` 里，统一清单没有这两个字段。
 
 ## 6. 第四步：人工审核并实现 thin Adapter
@@ -129,8 +131,8 @@ completed source lock 至少绑定：
 - 固定 toolchain 与离线构建状态；
 - 两次可复现构建；
 - 每个 package input 的 path/size/SHA-256；
-- 完成的 `candlescope.unified-entry-transcript/1` 一致性记录（统一包没有 probe，由 source lock
-  和 build receipt 绑定）；
+- 完成的 `candlescope.unified-entry-transcript/1` 一致性记录，至少含一次带身份的
+  `candlescope.unified-entry/1` 激活（统一包没有 probe，由 source lock 和 build receipt 绑定）；
 - CycloneDX SBOM、NOTICE；
 - reviewer、UTC time、public API、capability、Host import 和 execution approval。
 
@@ -154,7 +156,8 @@ backend\.venv\Scripts\python.exe backend\scripts\candlescope_plugin.py `
 ```
 
 build 只打包 receipt 绑定的内容：`manifest.json` 和 `licenses/`、`runtime/`、`sbom/`、`web/` 等目录
-原样放入；`wheels/` 里的 wheel 解到包根目录（宿主以 `python -I` 启动 Python 入口，只有包根目录可导入），
+原样放入；`wheels/` 里的 wheel 解到包根目录（宿主以 `python -I` 启动 Python 入口，只有包根目录可导入；
+带 `.data/` 目录或本地版本号 `+` 的 wheel 会被拒绝），
 并且包里的入口文件必须与 source lock 绑定的审核源码逐字节一致。审核源码、source lock、receipt 和一致性
 记录不进包。输出已存在时拒绝，`--force` 才替换。
 

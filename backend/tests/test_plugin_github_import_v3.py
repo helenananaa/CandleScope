@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import base64
 import csv
+import errno
 import hashlib
 import io
 import json
+import os
 import stat
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -108,7 +112,18 @@ def _unified_transcript() -> dict[str, Any]:
                 "id": "activate-1",
                 "generation": 1,
                 "method": "activate",
-                "params": {},
+                "params": {
+                    "protocol": UNIFIED_ENTRY_PROTOCOL,
+                    "identity": {
+                        "pluginId": "local.completed-adapter",
+                        "version": "0.1.0",
+                        "packageSha256": "sha256:" + "4" * 64,
+                        "generation": 1,
+                        "entryId": "main",
+                        "instanceId": "5" * 32,
+                    },
+                    "storage": "private",
+                },
             }
         ],
         "expected": {
@@ -116,6 +131,21 @@ def _unified_transcript() -> dict[str, Any]:
             "transcriptSha256": "sha256:" + "3" * 64,
         },
     }
+
+
+def _rebind(root: Path) -> None:
+    """Re-record the receipt and source lock after a deliberate source change."""
+
+    receipt_path = root / "build-receipt.json"
+    receipt = loads_strict(receipt_path.read_bytes())
+    for item in receipt["outputs"]:
+        raw = (root / item["path"]).read_bytes()
+        item["sha256"], item["size"] = _sha(raw), len(raw)
+    receipt_raw = _write_json(receipt_path, receipt)
+    lock_path = root / "source-lock.json"
+    lock = loads_strict(lock_path.read_bytes())
+    lock["adapter"]["buildReceiptSha256"] = _sha(receipt_raw)
+    _write_json(lock_path, lock)
 
 
 def _complete_python_source(
@@ -747,6 +777,7 @@ def test_build_refuses_a_wheel_that_changes_the_reviewed_entry(tmp_path: Path) -
     "member",
     [
         "local_completed_adapter-0.1.0.data/scripts/tool",
+        "vendored-1.0+local.dist-info/METADATA",
         "manifest.json",
         "LICENSES/license-mit.txt",
         "bundle.json",
@@ -848,3 +879,132 @@ def test_v3_cli_checks_builds_and_inspects_unified_packages(
     error = json.loads(capsys.readouterr().err)["error"]
     assert error["code"] == "PLUGIN_PACKAGE_INVALID"
     assert "update" in error["message"]
+
+
+@pytest.mark.parametrize("runtime", ["java-jar", "node-module", "wasm-component"])
+def test_restricted_sidecars_without_an_isolated_runtime_are_refused(
+    tmp_path: Path,
+    runtime: str,
+) -> None:
+    root = _complete_python_source(tmp_path)
+    manifest = loads_strict((root / "manifest.json").read_bytes())
+    manifest["entries"][0]["runtime"] = runtime
+    _write_json(root / "manifest.json", manifest)
+    with pytest.raises(GitHubImportError) as raised:
+        validate_adapter_source(root)
+    assert raised.value.code == "PLUGIN_ADAPTER_SOURCE_MANIFEST_INVALID"
+    assert raised.value.details == {"runtime": runtime}
+    assert "full-trust" in raised.value.message
+
+
+def test_transcript_without_a_unified_activation_is_not_evidence(tmp_path: Path) -> None:
+    carried_over = {
+        **_unified_transcript(),
+        "requests": [
+            {
+                "jsonrpc": "2.0",
+                "id": "handshake-1",
+                "generation": 0,
+                "method": "handshake",
+                "params": {},
+            }
+        ],
+    }
+    root = _complete_python_source(tmp_path, transcript=carried_over)
+    with pytest.raises(GitHubImportError) as raised:
+        validate_adapter_source(root)
+    assert raised.value.code == "PLUGIN_ADAPTER_SOURCE_LOCK_INCOMPLETE"
+
+
+def test_gate_refuses_a_receipt_for_a_different_manifest_than_it_parsed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.plugin_github_import_v3 import build as build_module
+
+    root = _complete_python_source(tmp_path)
+    read = build_module._file
+    swapped = []
+
+    def read_then_swap(base: Path, relative: str, *, maximum: int):
+        result = read(base, relative, maximum=maximum)
+        if relative == "manifest.json" and not swapped:
+            # Another completed revision lands right after the gate parsed
+            # the manifest; its receipt and lock are internally consistent.
+            swapped.append(True)
+            manifest = loads_strict((root / "manifest.json").read_bytes())
+            manifest["trust"] = "full-trust"
+            _write_json(root / "manifest.json", manifest)
+            _rebind(root)
+        return result
+
+    monkeypatch.setattr(build_module, "_file", read_then_swap)
+    with pytest.raises(GitHubImportError) as raised:
+        build_reviewed_adapter_package(root, tmp_path / "swapped.cspkg")
+    assert swapped
+    assert raised.value.code == "PLUGIN_ADAPTER_BUILD_RECEIPT_INVALID"
+    assert "validated manifest" in raised.value.message
+    assert not (tmp_path / "swapped.cspkg").exists()
+
+
+def test_build_publishes_where_hard_links_are_unavailable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _complete_python_source(tmp_path)
+    output_folder = tmp_path / "exfat"
+    output_folder.mkdir()
+    link = os.link
+
+    def no_links_on_the_output_drive(source, destination, *args, **kwargs):
+        if Path(destination).parent == output_folder:
+            raise OSError(errno.EPERM, "hard links are not supported here")
+        return link(source, destination, *args, **kwargs)
+
+    monkeypatch.setattr(os, "link", no_links_on_the_output_drive)
+    output = output_folder / "adapter.cspkg"
+    _, package = build_reviewed_adapter_package(root, output)
+    assert verify_package(output).sha256 == package.sha256
+    with pytest.raises(GitHubImportError) as exists:
+        build_reviewed_adapter_package(root, output)
+    assert exists.value.code == "PLUGIN_ADAPTER_BUILD_OUTPUT_EXISTS"
+    assert sorted(path.name for path in output_folder.iterdir()) == ["adapter.cspkg"]
+
+
+def test_generated_sidecar_stops_on_a_duplicate_json_key(tmp_path: Path) -> None:
+    root = tmp_path / "adapter"
+    scaffold_adapter("python-package", "local.duplicate-keys", root)
+    identity = {
+        "pluginId": "local.duplicate-keys",
+        "version": "0.1.0",
+        "packageSha256": "sha256:" + "4" * 64,
+        "generation": 1,
+        "entryId": "main",
+        "instanceId": "5" * 32,
+    }
+    activate = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "generation": 1,
+            "method": "activate",
+            "params": {"protocol": UNIFIED_ENTRY_PROTOCOL, "identity": identity},
+        }
+    )
+    duplicate = (
+        '{"jsonrpc":"2.0","id":2,"generation":1,"method":"invoke",'
+        '"params":{"input":{"x":1}},"params":{"input":{"x":2}}}'
+    )
+    completed = subprocess.run(
+        [sys.executable, "-I", "-B", str(root / "adapter" / "main.py")],
+        input=f"{activate}\n{duplicate}\n".encode("utf-8"),
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    assert completed.returncode == 2
+    (acknowledgement,) = completed.stdout.decode("utf-8").splitlines()
+    assert json.loads(acknowledgement)["result"] == {
+        "protocol": UNIFIED_ENTRY_PROTOCOL,
+        "identity": identity,
+    }

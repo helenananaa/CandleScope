@@ -289,6 +289,15 @@ MANIFEST = json.loads((Path(__file__).resolve().parents[1] / "manifest.json").re
 IDENTITY_FIELDS = {"pluginId", "version", "packageSha256", "generation", "entryId", "instanceId"}
 
 
+def unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    value: dict[str, object] = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError("duplicate JSON key")
+        value[key] = item
+    return value
+
+
 def activation(params: object, generation: int) -> dict[str, object]:
     if not isinstance(params, dict) or params.get("protocol") != PROTOCOL:
         raise ValueError("invalid unified activation protocol")
@@ -329,7 +338,7 @@ def serve() -> int:
         if not line.endswith(b"\n") or len(line.rstrip(b"\r\n")) > MAX_FRAME_BYTES:
             return 2
         try:
-            request = json.loads(line)
+            request = json.loads(line, object_pairs_hook=unique_keys)
         except (UnicodeError, ValueError):
             return 2
         if not isinstance(request, dict) or request.get("jsonrpc") != "2.0":
@@ -525,7 +534,8 @@ def _readme(template_kind: str, plugin_id: str, artifact: str) -> bytes:
 8. `candlescope-plugin v3 inspect` 核对后，在设置 → 插件里放入这个 `.cspkg`，审核信任级别后启用。
 
 `manifest.json` 默认 `trust: restricted`：只在宿主有隔离运行时的系统上运行（目前是 Windows
-AppContainer）。改成 `full-trust` 意味着代码以用户权限运行，安装时会要求用户确认完全信任。
+AppContainer，Python 和原生可执行文件）。Java、Node 和 WASM 入口还没有隔离运行时，restricted 的这类包
+在 build 时会被拒绝。改成 `full-trust` 意味着代码以用户权限运行，安装时会要求用户确认完全信任。
 
 assessment、scaffold 和 CI 模板都不会 clone 或执行第三方代码。`ci/` 下的 workflow 不是活动的
 GitHub Actions 文件；审核并固定所有 action commit 后，贡献者才可自行复制到 `.github/workflows/`。
