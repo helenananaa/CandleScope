@@ -625,3 +625,21 @@ test("conversion failures, converter throws, unsupported kinds, and id mismatch 
   }), null);
   assert.deepEqual(drawing, before);
 });
+
+test("resizing a price label never converts its offset box corner to a new price anchor", () => {
+  const anchor = derivedPoint(100, 2, 50);
+  const label: SavedTextDrawing = {
+    id: "price", type: "text", priceLabel: true, dataPoint: anchor, fontSize: 20, widthPx: 90,
+  };
+  for (const handle of ["l", "r", "tl", "tr", "bl", "br", "t", "b"] as const) {
+    const next = textDrawing(apply({
+      id: "price", type: "text-handle", handle,
+      origBox: { x: 110, y: 18, width: 90, height: 20 },
+      startMouse: { x: 0, y: 0 }, origFontSize: 20, origWidthPx: 90, origDataPoint: anchor,
+    }, label, { pos: { x: 15, y: 5 } }));
+    assert.deepEqual(next.dataPoint, anchor, handle);
+    if (handle === "l") assert.equal(next.widthPx, 75);
+    if (handle === "r") assert.equal(next.widthPx, 105);
+    if (handle === "t") assert.equal(next.fontSize, 15);
+  }
+});

@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import {
   CALCULATED_VARIANTS,
@@ -107,6 +107,14 @@ export function useDrawingToolbarController({
   const posClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const textClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const textBtnRef = useRef<HTMLDivElement | null>(null);
+
+  // A delayed single click may disarm only the tool that scheduled it.
+  useLayoutEffect(() => () => {
+    for (const timer of [freehandClickTimerRef, clickTimerRef, shapeClickTimerRef, posClickTimerRef, textClickTimerRef]) {
+      if (timer.current !== null) clearTimeout(timer.current);
+      timer.current = null;
+    }
+  }, [activeTool]);
 
   const activeCursorVariant = CURSOR_VARIANTS.find((variant) => variant.id === activeTool);
   const activeFreehandVariant = FREEHAND_VARIANTS.find((variant) => variant.id === activeTool);

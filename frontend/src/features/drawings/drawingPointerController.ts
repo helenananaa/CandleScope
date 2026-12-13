@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type { MutableRefObject } from "react";
 import type { ScreenPoint } from "./drawingTypes.js";
 import {
@@ -54,6 +54,10 @@ export function useDrawingPointerEvents({
   handlePointerCancel?: DrawingPointerHandler;
   handleWindowBlur?: (() => void) | undefined;
 }): void {
+  // Every pane receives the document's pointer events. Selection and tool
+  // changes can rebind listeners between down and up, so keep ownership here.
+  const ownerRef = useRef<number | null>(null);
+  const claimedTouchRef = useRef(false);
   useEffect(() => {
     const container = chartContainerRef?.current;
     if (!container) return undefined;
@@ -65,17 +69,35 @@ export function useDrawingPointerEvents({
     // to its end. Its touch events stop here, before the chart's own touch handling pans or scales,
     // and their default is prevented, so the browser does not take the touch over as a scroll and
     // cancel the pointer partway through the stroke.
-    let claimedTouches = 0;
+    const accepts = (event: PointerEvent) => ownerRef.current === null || ownerRef.current === event.pointerId;
     const handlePointerDown = (event: PointerEvent) => {
+      if (!accepts(event)) return;
+      const alreadyClaimed = event.defaultPrevented;
       handleMouseDown(event);
-      if (event.pointerType === "touch" && event.defaultPrevented) claimedTouches += 1;
+      if (!alreadyClaimed && event.defaultPrevented) {
+        ownerRef.current = event.pointerId;
+        claimedTouchRef.current = event.pointerType === "touch";
+      }
+    };
+    const handlePointerLeave = (event: PointerEvent) => {
+      if (accepts(event)) handleMouseLeave(event);
+    };
+    const finishPointer = (event: PointerEvent, finish: DrawingPointerHandler) => {
+      if (!accepts(event)) return;
+      ownerRef.current = null;
+      finish(event);
+    };
+    const resetOnBlur = () => {
+      ownerRef.current = null;
+      claimedTouchRef.current = false;
+      handleWindowBlur?.();
     };
     const holdClaimedTouch = (event: TouchEvent) => {
-      if (claimedTouches === 0) return;
+      if (!claimedTouchRef.current) return;
       if (event.cancelable) event.preventDefault();
       event.stopPropagation();
-      if ((event.type === "touchend" || event.type === "touchcancel") && event.touches.length === 0) {
-        claimedTouches = 0;
+      if ((event.type === "touchend" || event.type === "touchcancel") && ownerRef.current === null) {
+        claimedTouchRef.current = false;
       }
     };
     const touchOptions = { capture: true, passive: false } as const;
@@ -89,20 +111,22 @@ export function useDrawingPointerEvents({
         subscribeSharedDrawingDocumentEvent(
           document,
           "pointermove",
-          (event) => handleMouseMove(event as PointerEvent),
+          (event) => {
+            if (accepts(event as PointerEvent)) handleMouseMove(event as PointerEvent);
+          },
         ),
         subscribeSharedDrawingDocumentEvent(
           document,
           "pointerup",
-          (event) => handleMouseUp(event as PointerEvent),
+          (event) => finishPointer(event as PointerEvent, handleMouseUp),
         ),
         subscribeSharedDrawingDocumentEvent(
           document,
           "pointercancel",
-          (event) => handlePointerCancel(event as PointerEvent),
+          (event) => finishPointer(event as PointerEvent, handlePointerCancel),
         ),
       );
-      container.addEventListener("pointerleave", handleMouseLeave);
+      container.addEventListener("pointerleave", handlePointerLeave);
     } else {
       container.addEventListener("mousedown", handleMouseDown, true);
       sharedDocumentEventCleanups.push(
@@ -126,7 +150,7 @@ export function useDrawingPointerEvents({
 
     container.addEventListener("dblclick", handleDblClick);
     container.addEventListener("contextmenu", handleContextMenu);
-    if (handleWindowBlur) window.addEventListener("blur", handleWindowBlur);
+    window.addEventListener("blur", resetOnBlur);
 
     return () => {
       if (supportsPointerEvents) {
@@ -134,7 +158,7 @@ export function useDrawingPointerEvents({
         for (const type of ["touchstart", "touchmove", "touchend", "touchcancel"] as const) {
           container.removeEventListener(type, holdClaimedTouch, touchOptions);
         }
-        container.removeEventListener("pointerleave", handleMouseLeave);
+        container.removeEventListener("pointerleave", handlePointerLeave);
       } else {
         container.removeEventListener("mousedown", handleMouseDown, true);
         container.removeEventListener("mouseleave", handleMouseLeave);
@@ -147,7 +171,7 @@ export function useDrawingPointerEvents({
 
       container.removeEventListener("dblclick", handleDblClick);
       container.removeEventListener("contextmenu", handleContextMenu);
-      if (handleWindowBlur) window.removeEventListener("blur", handleWindowBlur);
+      window.removeEventListener("blur", resetOnBlur);
     };
   }, [
     chartContainerRef,
