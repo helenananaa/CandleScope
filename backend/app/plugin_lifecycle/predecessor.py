@@ -18,6 +18,7 @@ and leave the plugin's settings and private files behind.
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -52,6 +53,8 @@ from app.plugin_installer_v2.registry import (
 from app.plugin_lifecycle.paths import is_link
 from app.plugin_security_v2.grants import GrantDocument, PluginGrantRecord
 from app.plugin_security_v2.storage import read_json
+
+logger = logging.getLogger(__name__)
 
 GRANTS_FILE_NAME = "platform-grants-v2.json"
 TRANSACTION_FILE_NAME = "activation-grant-transaction-v1.json"
@@ -189,9 +192,12 @@ class PredecessorReader:
         try:
             return load_activation_registry(self.registry_path)
         except (PlatformInstallerBaseError, PlatformContractError, OSError) as exc:
+            # The message reaches the public marketplace catalog: no paths in it.
+            logger.warning("[plugins] %s is unreadable: %s", self.registry_path, exc)
             raise PredecessorError(
                 "PLUGIN_PREDECESSOR_UNREADABLE",
-                f"the previous plugin platform's activation registry is unreadable: {exc}",
+                "the previous plugin platform's activation registry is unreadable "
+                f"({type(exc).__name__})",
             ) from exc
 
     def _load_grants(self) -> GrantDocument:
@@ -201,9 +207,10 @@ class PredecessorReader:
             # Read exactly as the v2 Grant Store read its own file.
             return GrantDocument.from_wire(read_json(self.grants_path, "Grant Store"))
         except Exception as exc:  # the security and grant models raise their own types
+            logger.warning("[plugins] %s is unreadable: %s", self.grants_path, exc)
             raise PredecessorError(
                 "PLUGIN_PREDECESSOR_UNREADABLE",
-                f"the previous plugin platform's grants are unreadable: {exc}",
+                f"the previous plugin platform's grants are unreadable ({type(exc).__name__})",
             ) from exc
 
     def _signature(self) -> tuple[Any, ...]:

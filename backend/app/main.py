@@ -634,6 +634,13 @@ async def _startup_event_impl() -> None:
         from app.local_data.runtime import LocalOfflineRuntime
 
         try:
+            from app.plugin_core_v2 import DisabledCorePluginPlatform
+
+            # The plugin plane does not start offline; the retired-trading notice
+            # still shows. Read first, inside this cleanup, before anything starts.
+            app.state.plugin_platform_v2 = DisabledCorePluginPlatform(
+                notices=await _retired_trading_notices()
+            )
             local_runtime = LocalOfflineRuntime(LOCAL_DATA_DIR)
             local_runtime.start()
             app.state.local_offline_runtime = local_runtime
@@ -679,12 +686,6 @@ async def _startup_event_impl() -> None:
             await stop_unified(app)
             await lag_monitor.stop()
             raise
-        from app.plugin_core_v2 import DisabledCorePluginPlatform
-
-        # The plugin plane does not start offline; the retired-trading notice still shows.
-        app.state.plugin_platform_v2 = DisabledCorePluginPlatform(
-            notices=await _retired_trading_notices()
-        )
         logger.info("Started LOCAL_OFFLINE runtime at %s", LOCAL_DATA_DIR)
         print("[startup] LOCAL_OFFLINE runtime [ok]")
         await activate_unified(app)

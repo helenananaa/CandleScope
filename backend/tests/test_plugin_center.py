@@ -170,7 +170,13 @@ async def test_the_center_migrates_a_v2_install_and_rolls_back_without_writing_v
             assert [item["pluginId"] for item in permissions.json()["grants"]] == [plugin_id]
             # Routes for running v2 packages answer as a switched-off platform.
             assert (await get(f"{API}/manage/diagnostics")).status_code == 503
-            assert (await post(f"{API}/manage/{plugin_id}/enable")).status_code == 503
+            # … and running a v2 package gets the explicit "update required".
+            for refused in (
+                await post(f"{API}/manage/{plugin_id}/enable"),
+                await post(f"{API}/manage/commands/{plugin_id}.hello/invoke", json={}),
+            ):
+                assert refused.status_code == 410, refused.text
+                assert refused.json()["detail"]["code"] == "PLUGIN_PLATFORM_PACKAGE_UPDATE_REQUIRED"
 
             index = await client.post(
                 INDEX,
@@ -258,10 +264,21 @@ async def test_an_unreadable_predecessor_leaves_the_center_open_and_degraded(
 ) -> None:
     root = tmp_path / "platform"
     root.mkdir()
-    (root / "platform-registry-v2.json").write_text("{damaged", encoding="utf-8")
-    center = PluginCenter(root=root, host_version="0.4.0", notices=({"code": "X"},))
-    await center.start()
-    catalog = center.catalog()
+    registry = root / "platform-registry-v2.json"
+    registry.write_text('{"schemaVersion": 1}', encoding="utf-8")
+    # A registry the backend may not read: the OS error text names its path.
+    registry.chmod(0)
+    try:
+        center = PluginCenter(root=root, host_version="0.4.0", notices=({"code": "X"},))
+        await center.start()
+        catalog = center.catalog()
+        # The public marketplace catalog relays the reader's error: it names no path.
+        with pytest.raises(Exception) as failure:
+            center.marketplace.public_catalog()
+    finally:
+        registry.chmod(0o600)
+    assert str(tmp_path) not in str(failure.value)
+    assert str(tmp_path) not in json.dumps(failure.value.to_dict())
     assert catalog["platform"]["status"] == "degraded"
     assert catalog["platform"]["notices"] == [{"code": "X"}]
     assert catalog["plugins"] == []

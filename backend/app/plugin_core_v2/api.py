@@ -149,7 +149,9 @@ async def _activation_changed(
 
 
 async def _guarded_legacy_platform(request: Request) -> CorePluginPlatform:
-    platform = await _guarded_platform(request)
+    # The plugin center answers every running-v2 route with the explicit
+    # "update required" refusal, as the retired platform did without legacy execution.
+    platform = await _guarded_center(request)
     if not platform.allow_legacy_execution:
         raise _legacy_package_update()
     return platform
