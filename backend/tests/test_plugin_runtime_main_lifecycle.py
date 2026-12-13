@@ -564,3 +564,29 @@ async def test_an_unreadable_predecessor_degrades_the_plugin_plane_not_the_cente
         ]
     finally:
         await main_module.shutdown_event()
+
+
+def test_offline_mode_logs_the_notice_without_waiting_for_the_old_folder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    from app.plugin_core_v2 import bootstrap
+
+    release = threading.Event()
+    seen: list[str] = []
+
+    def hung_share(*_args, **_kwargs):
+        seen.append("scanning")
+        release.wait(5)  # an unreachable network folder
+        raise OSError("share went away")
+
+    monkeypatch.setattr(bootstrap, "retired_trading_notices_from_environment", hung_share)
+    thread = main_module._log_retired_trading_notice_in_background()
+    try:
+        # The caller (offline startup) is not held up, and exit would not be either.
+        assert thread.daemon and thread.is_alive()
+    finally:
+        release.set()
+        thread.join(5)
+    assert seen == ["scanning"] and not thread.is_alive()

@@ -23,6 +23,7 @@ import asyncio
 import logging
 import os
 import sys
+import threading
 
 # ── Monkey-patch: websockets recv_messages bug ──────────────────
 # websockets ≥15 initializes ``recv_messages`` in ``connection_made``,
@@ -492,6 +493,20 @@ async def _retired_trading_notices() -> tuple[dict, ...]:
         return ()
 
 
+def _log_retired_trading_notice_in_background() -> threading.Thread:
+    from app.plugin_core_v2.bootstrap import retired_trading_notices_from_environment
+
+    def scan() -> None:
+        try:
+            retired_trading_notices_from_environment()  # logs the notice itself
+        except Exception as exc:  # noqa: BLE001 -- only a look for old files
+            logger.warning("[startup] retired trading notice unavailable: %s", exc)
+
+    thread = threading.Thread(target=scan, name="retired-trading-notice", daemon=True)
+    thread.start()
+    return thread
+
+
 async def _stop_plugin_owner(owner: object | None) -> None:
     if owner is None:
         return
@@ -634,9 +649,6 @@ async def _startup_event_impl() -> None:
         from app.local_data.runtime import LocalOfflineRuntime
 
         try:
-            # Offline mode has no plugin center: the retired-trading notice goes to
-            # the startup log and shows in the center on the next normal start.
-            await _retired_trading_notices()
             local_runtime = LocalOfflineRuntime(LOCAL_DATA_DIR)
             local_runtime.start()
             app.state.local_offline_runtime = local_runtime
@@ -684,6 +696,10 @@ async def _startup_event_impl() -> None:
             raise
         logger.info("Started LOCAL_OFFLINE runtime at %s", LOCAL_DATA_DIR)
         print("[startup] LOCAL_OFFLINE runtime [ok]")
+        # Offline mode has no plugin center: the retired-trading notice only goes to
+        # the log (and to the center on the next normal start). A daemon thread, so
+        # an unreachable old plugin folder holds up neither offline work nor exit.
+        _log_retired_trading_notice_in_background()
         await activate_unified(app)
         freeze_startup_heap(enabled=GC_FREEZE_STARTUP_HEAP)
         return
