@@ -22,3 +22,10 @@ backend\.venv\Scripts\python.exe packages\plugin-conformance\check.py --run-pyth
 ## 修改规则
 
 协议、transcript 或期望摘要发生变化时，必须先审查兼容性，再在同一个变更中更新生成器、所有 SDK、manifest probe、测试和本注册表。仅修改 `suite.json` 以绕过失败不构成有效升级。
+
+## Host 侧证据（ADR-PLUGIN-001 P4）
+
+Platform v2 的监督器已删除，Host 侧用例现在由传输层测试
+（`backend/tests/test_plugin_host_v2.py`，直接驱动 `PlatformV2Transport`）、统一 provider 的取消测试和能力句柄测试作证据。
+`restart-budget` 和 `circuit-breaker` 只属于被删除的监督器，统一生命周期没有对应的 Host 行为，
+因此从清单中移除；历史证据见 `docs/evidence/`。

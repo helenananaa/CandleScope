@@ -32,11 +32,10 @@ v1 SDK 和 `.cspkg` 模板，Host 只把已校验 route 暴露成只读
 [`docs/protocol-v2.md`](docs/protocol-v2.md)；自动数浪、趋势通道、目标区等 live
 分析图层另见
 [`图表分析插件 SDK 指南`](docs/chart-analysis-v2_zh.md)。可运行参考见
-[`Hello Command`](examples/platform-v2/hello-command.manifest.json) 和
-[`Scheduled Notification`](examples/platform-v2/scheduled-notification.manifest.json)，以及 wheel
-内的 `platform_v2.examples.market_scanner` 参考插件。CandleScope Phase 2–6 已提供生产
-Host、Installer、权限/沙箱和 opt-in 核心产品组合根；SDK 本身仍不授予
-任何 Host 能力，实际 capability、scope 和信任级别以安装目标为准。
+[`Hello Command`](examples/platform-v2/hello-command.manifest.json) 和行情 provider 示例。
+Platform v2 的 Host、安装器和只服务 v2 的参考插件（Scheduled Notification、Market Scanner、
+Sandbox View、Integration Gateway、Paper Broker）已退役（ADR-PLUGIN-001 P4）；基于这些模型的
+provider 以统一包运行。SDK 本身仍不授予任何 Host 能力，实际 capability、scope 和信任级别以安装目标为准。
 
 ## v1 已冻结能力
 
@@ -126,17 +125,10 @@ v2 安装并提示更新，仓库命令行也不再构建或检查 v2 包。统�
 
 ```powershell
 candlescope-hello-command
-candlescope-scheduled-notification
-candlescope-market-scanner
-candlescope-integration-gateway
 candlescope-mock-exchange-provider
 ```
 
-`candlescope-scheduled-notification` 声明 `notification/1` 与 `job/1`，通过 `notifications.show` Host call 完成无 UI 定时
-通知。`candlescope-market-scanner` 演示 Phase 6 的链式 Host call、scope 内 live symbol/K 线
-读取、私有 document 存储和 marker-only `candlescope.render/1` 图层；
-`candlescope-integration-gateway` 演示 Phase 9 的 Host 代理 HTTPS、一次性用户文件 handle 与
-loopback namespaced endpoint；`candlescope-mock-exchange-provider` 演示 Phase 10 成对的
+`candlescope-mock-exchange-provider` 演示 Phase 10 成对的
 `symbol-provider/1`、`market-data-provider/1`，以及有界历史和
 `candlescope.stream/1` K 线/全深度 session。provider 输出仍必须回到 Host 拥有的 ingestion 与
 存储路径。插件不能获得 `DataManager`、用 live handle 读取 replay、注入任意前端代码，也没有
@@ -153,7 +145,6 @@ python scripts/package_smoke.py --dist-dir dist
 ```
 
 `package_smoke.py` 会把构建出的 wheel 离线安装到全新临时 venv，通过真实 console entry
-point 重放冻结的 v1 Hello Runtime 与 v2 Hello Command transcript，并确认 Scheduled
-Notification、Market Scanner、Integration Gateway 与 Mock Exchange Provider 的模块、manifest
-resource 和 console entry point 已被打包。发布前应在 Python
+point 重放冻结的 v1 Hello Runtime 与 v2 Hello Command transcript，并确认 Mock Exchange
+Provider 的模块、manifest resource 和 console entry point 已被打包。发布前应在 Python
 3.12 和 3.13 各运行一次。

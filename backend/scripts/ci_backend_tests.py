@@ -219,6 +219,11 @@ STAGES = {
     # routes and index checks, unified packages only (ADR-PLUGIN-001 P4c).
     # test_plugin_github_import_v3.py: the GitHub import CLI scaffolds and builds
     # unified packages whose generated sidecar runs (ADR-PLUGIN-001 Q5, P4d).
+    # test_plugin_host_v2.py + test_plugin_host_architecture.py: the JSONL sidecar
+    # transport every unified entry, provider and script runtime uses, driven
+    # directly now that the v2 supervisor is gone (ADR-PLUGIN-001 P4c).
+    # test_plugin_capabilities_v2.py: the capability authority and broker behind
+    # unified capability handles.
     "plugins": (
         "test_plugin_bundle_v2.py", "test_unified_damaged_packages.py",
         "test_bundled_script_seed.py", "test_script_runtime_bases.py",
@@ -227,6 +232,8 @@ STAGES = {
         "test_platform_marketplace_migration.py", "test_plugin_center.py",
         "test_plugin_github_import_v3.py", "test_plugin_integration_gateway_v2.py",
         "test_unified_marketplace.py", "test_plugin_marketplace_v2.py",
+        "test_plugin_host_v2.py", "test_plugin_host_architecture.py",
+        "test_plugin_capabilities_v2.py",
     ),
     # Backtest fill kernels: millisecond latency, quantity steps and participation on bars,
     # prints and books.

@@ -22,19 +22,11 @@ from .process import (
     validate_launch_target,
 )
 from .transport import HostCallHandler, PlatformV2Transport
-from .supervisor import (
-    EntrypointProcessSpec,
-    EntrypointSupervisor,
-    GrantedHostCallHandler,
-)
 
 __all__ = [
     "AsyncJsonLineConnection",
     "JsonLineError",
     "HostCallHandler",
-    "EntrypointProcessSpec",
-    "EntrypointSupervisor",
-    "GrantedHostCallHandler",
     "ManagedSidecarProcess",
     "PlatformHostError",
     "PlatformHostRemoteError",

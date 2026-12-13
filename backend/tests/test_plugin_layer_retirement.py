@@ -50,6 +50,10 @@ RETIRED_MODULES = (
     "app.plugin_installer_v2.probe_runner",
     "app.plugin_core_v2.runtime_providers",
     "app.plugin_runtime_registry_v3",
+    # The v2 entrypoint supervisor and contribution manager (ADR-PLUGIN-001 P4c).
+    # Every sidecar now runs on app.plugin_host.transport under its own caller.
+    "app.plugin_host.supervisor",
+    "app.plugin_platform",
 )
 RETIRED_FILES = (
     "frontend/desktop/trusted-extension-host.mjs",
@@ -86,6 +90,15 @@ RETIRED_FILES = (
     "backend/scripts/build_plugin_platform_phase7_registry.py",
     "backend/scripts/build_plugin_platform_phase8_registry.py",
     "backend/scripts/candlescope_runtime_registry.py",
+    # Drove the deleted supervisor and contribution manager.
+    "backend/scripts/plugin_platform_phase2_probe.py",
+    # The SDK's v2-only reference plugins (ADR-PLUGIN-001 P4c). The first-party
+    # Market Scanner package built on market_scanner.py went with it.
+    "packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/platform_v2/examples/market_scanner.py",
+    "packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/platform_v2/examples/paper_broker.py",
+    "packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/platform_v2/examples/sandbox_view.py",
+    "packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/platform_v2/examples/scheduled_notification.py",
+    "packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/platform_v2/examples/integration_gateway.py",
 )
 # Where a retired file could be launched from: desktop code, build and smoke
 # scripts, npm scripts and CI workflows.
