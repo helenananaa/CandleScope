@@ -17,7 +17,8 @@ __all__ = [
     "CorePluginError",
     "CorePluginPlatform",
     "DisabledCorePluginPlatform",
-    "build_core_plugin_platform_from_environment",
+    "PluginCenter",
+    "build_plugin_center_from_environment",
     "build_management_guard_from_environment",
     "core_contributions",
     "create_core_plugin_router",
@@ -29,10 +30,11 @@ _EXPORTS = {
     "CoreContribution": (".contracts", "CoreContribution"),
     "CorePluginError": (".errors", "CorePluginError"),
     "CorePluginPlatform": (".runtime", "CorePluginPlatform"),
-    "DisabledCorePluginPlatform": (".runtime", "DisabledCorePluginPlatform"),
-    "build_core_plugin_platform_from_environment": (
+    "DisabledCorePluginPlatform": (".disabled", "DisabledCorePluginPlatform"),
+    "PluginCenter": (".center", "PluginCenter"),
+    "build_plugin_center_from_environment": (
         ".bootstrap",
-        "build_core_plugin_platform_from_environment",
+        "build_plugin_center_from_environment",
     ),
     "build_management_guard_from_environment": (
         ".bootstrap",

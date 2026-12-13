@@ -1,5 +1,14 @@
 # Plugin Platform v2 核心产品组合根
 
+> **产品已不再构建本目录的 v2 平台（ADR-PLUGIN-001 P4b2）。** `main.py` 构建
+> `center.py` 的 `PluginCenter`：它只读列出旧 v2 安装（全部标“需要更新”），提供详情、权限和
+> 签名 Marketplace（从 v2 前任迁移到统一包并可回滚），不构建 v2 安装器、registry 写入方或
+> supervisor，也不写 v2 状态（前任经 `app/plugin_lifecycle/predecessor.py` 只读读取）。
+> 管理守卫由 `build_management_guard_from_environment()` 独立构建，关掉 v2 不影响统一插件、
+> 数据源和只读账户的管理。v2 的 trust、startup allowlist、Runtime Registry 和 trust UX
+> 开关只对运行中的 v2 包有意义，现已忽略。下文描述 `CorePluginPlatform`，它只剩历史测试使用，
+> 将在 P4c 删除。
+
 `app.plugin_core_v2` 是 Phase 5–12 的产品组合层。它把 Phase 2 的进程 Host、Phase 3 的
 immutable installation/activation registry 和 Phase 4 的 Grant Store/capability broker
 组合成最小通用插件平台，同时保持业务数据库、Data Engine 和私有 Python 对象不可见。

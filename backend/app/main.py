@@ -105,7 +105,7 @@ if RUNTIME_MODE == "LIVE":
     from app.api.v1.trading_accounts import router as trading_accounts_router
     from app.api.v1.local_data import router as local_data_router
     from app.data_engine.data_manager.capacity import build_capacity_snapshot
-    from app.plugin_core_v2 import CorePluginPlatform, create_core_plugin_router
+    from app.plugin_core_v2 import create_core_plugin_router
     from app.data_engine.storage import initialize_market_storage
     from app.readonly_accounts.api import router as readonly_accounts_router
     from app.data_sources.api import router as data_sources_router
@@ -479,6 +479,19 @@ def _mark_plugin_plane_degraded(*, code: str, message: str) -> None:
     logger.warning("Plugin plane degraded (%s): %s", code, message)
 
 
+async def _retired_trading_notices() -> tuple[dict, ...]:
+    """The retired-trading notice, read off the event loop (the data folder can
+    be on a slow share); a failure to look leaves the notice out, never startup."""
+
+    from app.plugin_core_v2.bootstrap import retired_trading_notices_from_environment
+
+    try:
+        return await asyncio.to_thread(retired_trading_notices_from_environment)
+    except Exception as exc:  # noqa: BLE001 -- only a look for old files
+        logger.warning("[startup] retired trading notice unavailable: %s", exc)
+        return ()
+
+
 async def _stop_plugin_owner(owner: object | None) -> None:
     if owner is None:
         return
@@ -500,8 +513,8 @@ async def _start_plugin_plane() -> None:
     )
     from app.plugin_core_v2 import (
         DisabledCorePluginPlatform,
-        build_core_plugin_platform_from_environment,
         build_management_guard_from_environment,
+        build_plugin_center_from_environment,
     )
     from app.plugin_lifecycle.script_runtime import ScriptRuntimeHost
 
@@ -526,19 +539,23 @@ async def _start_plugin_plane() -> None:
         )
         await indicator_runtime_service.start()
 
+    # Platform v2 no longer runs (ADR-PLUGIN-001 P4): the plugin center lists what
+    # it left and owns the marketplace; the management guard stands on its own.
+    notices = await _retired_trading_notices()
     try:
-        plugin_platform_v2 = build_core_plugin_platform_from_environment(
-            host_name=APP_NAME,
+        plugin_platform_v2 = build_plugin_center_from_environment(
             host_version=PLUGIN_PLATFORM_V2_HOST_VERSION,
-        )
-        plugin_platform_v2_guard = build_management_guard_from_environment(
-            platform=plugin_platform_v2,
+            notices=notices,
         )
     except Exception as exc:
         code, message = _plugin_plane_issue_from_exception(exc)
         _mark_plugin_plane_degraded(code=code, message=message)
-        await _stop_plugin_owner(plugin_platform_v2)
-        plugin_platform_v2 = DisabledCorePluginPlatform()
+        plugin_platform_v2 = DisabledCorePluginPlatform(notices=notices)
+    try:
+        plugin_platform_v2_guard = build_management_guard_from_environment()
+    except Exception as exc:
+        code, message = _plugin_plane_issue_from_exception(exc)
+        _mark_plugin_plane_degraded(code=code, message=message)
         plugin_platform_v2_guard = None
 
     if app.state.unified_plugin_runtime.errors:
@@ -662,6 +679,12 @@ async def _startup_event_impl() -> None:
             await stop_unified(app)
             await lag_monitor.stop()
             raise
+        from app.plugin_core_v2 import DisabledCorePluginPlatform
+
+        # The plugin plane does not start offline; the retired-trading notice still shows.
+        app.state.plugin_platform_v2 = DisabledCorePluginPlatform(
+            notices=await _retired_trading_notices()
+        )
         logger.info("Started LOCAL_OFFLINE runtime at %s", LOCAL_DATA_DIR)
         print("[startup] LOCAL_OFFLINE runtime [ok]")
         await activate_unified(app)
@@ -794,30 +817,21 @@ async def _startup_event_impl() -> None:
                 ),
             )
         try:
-            if data_manager is not None:
-                from app.plugin_market_v2 import DataManagerConsumerPort
-
-                plugin_platform_v2.bind_market_data(
-                    DataManagerConsumerPort(data_manager)
-                )
             from app.exchanges.symbol_catalog import (
                 evict_exchange_metadata,
                 refresh_exchange_metadata,
             )
 
-            plugin_platform_v2.bind_symbol_refresher(
-                refresh_exchange_metadata,
-                evictor=evict_exchange_metadata,
-            )
-            # Unified provider packages (ADR-PLUGIN-001 P3) refresh the same catalog.
+            # Unified provider packages (ADR-PLUGIN-001 P3) refresh the symbol catalog.
             unified_runtime = getattr(app.state, "unified_plugin_runtime", None)
             if unified_runtime is not None:
                 unified_runtime.providers.bind_symbol_refresher(
                     refresh_exchange_metadata,
                     evictor=evict_exchange_metadata,
                 )
-            if isinstance(plugin_platform_v2, CorePluginPlatform):
-                plugin_platform_v2.marketplace.bind_unified(app.state.unified_plugin_runtime)
+            marketplace = getattr(plugin_platform_v2, "marketplace", None)
+            if marketplace is not None:
+                marketplace.bind_unified(app.state.unified_plugin_runtime)
             await plugin_platform_v2.start()
             plugin_platform_v2.publish_event(
                 "candlescope.app.ready/1",
@@ -830,7 +844,9 @@ async def _startup_event_impl() -> None:
             app.state.unified_plugin_runtime.marketplace_policy = None
             from app.plugin_core_v2 import DisabledCorePluginPlatform
 
-            plugin_platform_v2 = DisabledCorePluginPlatform()
+            plugin_platform_v2 = DisabledCorePluginPlatform(
+                notices=getattr(plugin_platform_v2, "notices", ())
+            )
             app.state.plugin_platform_v2 = plugin_platform_v2
             print("[startup] Plugin Platform v2 degraded; core market runtime continues")
     except BaseException:

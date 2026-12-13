@@ -22,7 +22,12 @@ from candlescope_plugin_sdk.platform_v2.examples.hello_command import hello_mani
 
 from app.plugin_core_v2.api import create_core_plugin_router
 from app.plugin_core_v2.adapters import CoreCapabilityAdapters
-from app.plugin_core_v2.bootstrap import build_core_plugin_platform_from_environment
+from app.plugin_core_v2.bootstrap import (
+    build_management_guard_from_environment,
+    build_plugin_center_from_environment,
+)
+from app.plugin_core_v2.center import PluginCenter
+from app.plugin_security_v2.management import LocalManagementGuard
 from app.plugin_core_v2.contracts import core_contributions
 from app.plugin_core_v2.errors import CorePluginError
 from app.plugin_core_v2.events import PublicEventHub
@@ -292,27 +297,28 @@ def test_declarative_view_contract_rejects_unknown_slots_and_command_references(
         core_contributions(PluginManifest.from_wire(unknown_command))
 
 
-def test_environment_bootstrap_is_enabled_by_default_and_can_be_disabled(
+def test_environment_bootstrap_builds_the_plugin_center_and_can_be_disabled(
     tmp_path: Path,
 ) -> None:
-    enabled_by_default = build_core_plugin_platform_from_environment(
-        host_name="CandleScope",
+    enabled_by_default = build_plugin_center_from_environment(
         host_version="0.4.0",
         environ={"LOCALAPPDATA": str(tmp_path / "local"), "HOME": str(tmp_path / "home")},
     )
-    assert isinstance(enabled_by_default, CorePluginPlatform)
+    # Platform v2 no longer runs: the product builds only the plugin center.
+    assert isinstance(enabled_by_default, PluginCenter)
+    assert not isinstance(enabled_by_default, CorePluginPlatform)
     assert not enabled_by_default.allow_legacy_execution
     assert (
         enabled_by_default.root
         == ((tmp_path / "local" / "CandleScope" / "plugin-platform-v2") if os.name == "nt" else (tmp_path / "home" / ".candlescope" / "plugin-platform-v2")).resolve()
     )
 
-    disabled = build_core_plugin_platform_from_environment(
-        host_name="CandleScope",
+    disabled = build_plugin_center_from_environment(
         host_version="0.4.0",
         environ={"CANDLESCOPE_PLUGIN_PLATFORM_V2_ENABLED": "0"},
     )
     assert isinstance(disabled, DisabledCorePluginPlatform)
+    assert not isinstance(disabled, PluginCenter)
     assert disabled.health_summary() == {
         "status": "disabled",
         "enabled": False,
@@ -325,25 +331,29 @@ def test_environment_bootstrap_is_enabled_by_default_and_can_be_disabled(
         "failedPlugins": 0,
     }
 
-    enabled = build_core_plugin_platform_from_environment(
-        host_name="CandleScope",
+    root = tmp_path / "platform"
+    enabled = build_plugin_center_from_environment(
         host_version="0.4.0",
         environ={
             "CANDLESCOPE_PLUGIN_PLATFORM_V2_ENABLED": "1",
-            "CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT": str(tmp_path / "platform"),
+            "CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT": str(root),
+            # A running-v2 switch from an older profile no longer matters.
+            "CANDLESCOPE_PLUGIN_PLATFORM_V2_TRUST": "untrusted",
         },
     )
-    assert isinstance(enabled, CorePluginPlatform)
-    assert enabled.root == (tmp_path / "platform").resolve()
+    assert isinstance(enabled, PluginCenter)
+    assert enabled.root == root.resolve()
+    assert not root.exists(), "building the center creates nothing"
 
-    with pytest.raises(CorePluginError, match="SandboxPolicy"):
-        build_core_plugin_platform_from_environment(
-            host_name="CandleScope",
-            host_version="0.4.0",
-            environ={
-                "CANDLESCOPE_PLUGIN_PLATFORM_V2_ENABLED": "1",
-                "CANDLESCOPE_PLUGIN_PLATFORM_V2_TRUST": "untrusted",
-            },
+
+def test_the_management_guard_does_not_depend_on_platform_v2() -> None:
+    guard = build_management_guard_from_environment(
+        environ={"CANDLESCOPE_PLUGIN_PLATFORM_V2_ENABLED": "0"}
+    )
+    assert isinstance(guard, LocalManagementGuard)
+    with pytest.raises(CorePluginError, match="loopback management origin"):
+        build_management_guard_from_environment(
+            environ={"CANDLESCOPE_PLUGIN_PLATFORM_V2_MANAGEMENT_ORIGINS": " , "}
         )
 
 

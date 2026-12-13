@@ -462,3 +462,81 @@ async def test_invalid_bundled_script_does_not_abort_core_runtime(
         assert health["plugin_plane"]["reasonCode"] == "UNIFIED_PLUGIN_STARTUP_FAILED"
     finally:
         await main_module.shutdown_event()
+
+
+@pytest.mark.anyio
+async def test_startup_builds_the_plugin_center_and_a_guard_of_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from app.plugin_core_v2 import CorePluginPlatform, DisabledCorePluginPlatform, PluginCenter
+    from app.plugin_security_v2.management import LocalManagementGuard
+
+    _patch_startup_dependencies(monkeypatch, tmp_path / "plugins")
+    await main_module.startup_event()
+    try:
+        owner = main_module.app.state.plugin_platform_v2
+        # ADR-PLUGIN-001 P4: no v2 installer, registry writer or supervisor.
+        assert isinstance(owner, PluginCenter) and not isinstance(owner, CorePluginPlatform)
+        assert isinstance(
+            main_module.app.state.plugin_platform_v2_management_guard, LocalManagementGuard
+        )
+    finally:
+        await main_module.shutdown_event()
+
+    # Switching the retired platform off keeps unified, data-source and account
+    # management behind their guard.
+    monkeypatch.setenv("CANDLESCOPE_PLUGIN_PLATFORM_V2_ENABLED", "0")
+    await main_module.startup_event()
+    try:
+        owner = main_module.app.state.plugin_platform_v2
+        assert isinstance(owner, DisabledCorePluginPlatform) and not isinstance(owner, PluginCenter)
+        assert isinstance(
+            main_module.app.state.plugin_platform_v2_management_guard, LocalManagementGuard
+        )
+    finally:
+        await main_module.shutdown_event()
+
+
+@pytest.mark.anyio
+async def test_a_plugin_center_that_cannot_be_built_keeps_the_notice_and_the_guard(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from app.plugin_lifecycle.retired_trading import RETIRED_TRADING_CODE
+    from app.plugin_security_v2.management import LocalManagementGuard
+
+    platform_root = tmp_path / "plugins"
+    _patch_startup_dependencies(monkeypatch, platform_root)
+    broker = platform_root / "live-broker-v1"
+    broker.mkdir(parents=True)
+    (broker / "broker-state-v1.json").write_text("{}", encoding="utf-8")
+    # An empty marketplace-roots switch makes the center refuse to build.
+    monkeypatch.setenv("CANDLESCOPE_PLUGIN_PLATFORM_V2_MARKETPLACE_ROOTS", " ")
+    await main_module.startup_event()
+    try:
+        state = main_module.app.state
+        assert state.plugin_plane["status"] == "degraded"
+        notices = state.plugin_platform_v2.catalog()["platform"]["notices"]
+        assert [item["code"] for item in notices] == [RETIRED_TRADING_CODE]
+        assert isinstance(state.plugin_platform_v2_management_guard, LocalManagementGuard)
+    finally:
+        await main_module.shutdown_event()
+
+
+@pytest.mark.anyio
+async def test_the_retired_trading_look_never_stops_startup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.plugin_core_v2 import bootstrap
+
+    monkeypatch.setenv("CANDLESCOPE_PLUGIN_PLATFORM_V2_PAPER_TRADING_ENABLED", "1")
+    assert [item["switches"] for item in await main_module._retired_trading_notices()] == [
+        ["CANDLESCOPE_PLUGIN_PLATFORM_V2_PAPER_TRADING_ENABLED"]
+    ]
+
+    def broken(*_args, **_kwargs):
+        raise OSError("share went away")
+
+    monkeypatch.setattr(bootstrap, "retired_trading_notices_from_environment", broken)
+    assert await main_module._retired_trading_notices() == ()
