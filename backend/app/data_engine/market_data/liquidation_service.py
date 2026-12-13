@@ -503,6 +503,7 @@ class LiquidationService:
 
     async def _shutdown_impl(self) -> None:
         self._accepting_events = False
+        self.rollup_writer.stop_retries()
         await self._drain_stop_finalizers()
         async with self._lifecycle_lock:
             identities = tuple(self._physical)
@@ -863,7 +864,7 @@ class LiquidationService:
     ) -> None:
         final_rows: list[dict[str, Any]] = []
         for rollup in rollups:
-            row = _rollup_row(rollup, source="websocket")
+            row = _rollup_row(rollup, source=rollup.source)
             if rollup.is_final:
                 final_rows.append(row)
             elif not self.rollup_writer.offer(row):
@@ -871,7 +872,9 @@ class LiquidationService:
         if not final_rows:
             return
         try:
-            acknowledgement = await self.rollup_writer.enqueue(final_rows)
+            acknowledgement = await self.rollup_writer.enqueue(
+                final_rows, retry_until_close=True,
+            )
         except Exception:
             self._metrics["rollup_write_failures"] += 1
             logger.exception("Failed to enqueue final liquidation rollup")
@@ -1075,6 +1078,7 @@ def _stored_rollup(row: dict[str, Any]) -> LiquidationRollup:
         is_final=bool(row["is_final"]),
         revision=int(row["revision"]),
         updated_at_ms=int(row["received_at_ms"]),
+        source=str(row["source"]),
     )
 
 

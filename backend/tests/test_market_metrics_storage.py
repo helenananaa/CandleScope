@@ -2166,3 +2166,33 @@ async def test_settlement_refresh_current_edge_coverage_expires(
     ) == (True, historical_end_ms)
     assert calls == 3
     await service.shutdown()
+
+
+@_async_test
+async def test_hybrid_estimate_checks_earlier_minutes_in_same_cycle(tmp_path, monkeypatch):
+    minute = 60_000
+    start = 480 * minute
+    monkeypatch.setattr("app.data_engine.market_data.service.time.time", lambda: (start + 10 * minute) / 1000)
+    repo = MarketMetricsRepository(tmp_path / "cycle.sqlite")
+    repo.upsert_funding([_funding_row(rate=0.001, received_at_ms=start + 100, is_final=True, funding_time_ms=start)])
+    repo.upsert_premium_index([_premium_row(start + i * minute, 0.001) for i in (0, 2, 3, 4)])
+    service = MarketDataService(_Factory(), metrics_repository=repo)
+
+    async def page():
+        return await service._build_hybrid_funding_history(
+            _key(MarketChannel.FUNDING_RATE), period="1m",
+            start_ms=start + 3 * minute, end_ms=start + 4 * minute, limit=10, fetch_missing=False,
+        )
+
+    try:
+        incomplete = await page()
+        assert not incomplete.complete and not incomplete.events
+        assert any(item["start_ms"] == start + minute and item["reason"] == "premium_index_unavailable"
+                   for item in incomplete.excluded_ranges)
+        repo.upsert_premium_index([_premium_row(start + minute, 0.007)])
+        filled = await page()
+        assert filled.complete and len(filled.events) == 2
+        assert filled.events[0].data["input_samples"] == 4
+        assert filled.events[0].data["input_coverage"] == 1
+    finally:
+        await service.shutdown()

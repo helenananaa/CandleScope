@@ -61,6 +61,8 @@ class CcxtProviderSession:
             maxsize=max(1, int(config.ccxt_raw_queue_size)),
         )
         self._overflowed = False
+        self._route_changed = False
+        self._watch_timeout: asyncio.Timeout | None = None
         self._delivery_failed = False
         self._running = False
         self._watch_task: asyncio.Task[None] | None = None
@@ -151,12 +153,49 @@ class CcxtProviderSession:
             "metrics": self._metrics.snapshot(),
         }
 
+    def refresh_proxy_route(self) -> None:
+        """Wake even an idle watch when its bound route has been removed."""
+        if not self._running:
+            return
+        route = self._proxy_route
+        if self._cfg.proxy_mode == "pool":
+            from app.core.proxy_pool import get_proxy_pool
+
+            try:
+                allowed = get_proxy_pool().routes(self._cfg, self._descriptor.exchange)
+            except ValueError:
+                allowed = []  # no route allowed, stay off the old one
+            if route is not None and any(
+                (r.id, r.url, r.egress_group) == (route.id, route.url, route.egress_group)
+                for r in allowed
+            ):
+                return
+        elif route is None:
+            return
+        self._route_changed = True
+        self._interrupt_watch()
+
+    def _interrupt_watch(self) -> None:
+        # Interrupt only the active watch, never its supervisor or shutdown.
+        if self._watch_timeout is not None and not self._watch_timeout.expired():
+            self._watch_timeout.reschedule(0)
+
+    def _discard_raw_queue(self) -> None:
+        self._source_epoch += 1
+        while not self._queue.empty():
+            self._queue.get_nowait()
+            self._queue.task_done()
+        self._observe_proxy_queue()
+
     def _enqueue_raw(self, event: CcxtRawMarketEvent) -> None:
+        if self._route_changed or self._overflowed:
+            return
         try:
             self._queue.put_nowait(event)
         except asyncio.QueueFull:
             self._overflowed = True
             self._metrics.inc("raw_queue_overflows")
+            self._interrupt_watch()
         self._observe_proxy_queue()
 
     def _observe_proxy_queue(self) -> None:
@@ -168,13 +207,10 @@ class CcxtProviderSession:
         self._last_lifecycle = event
         self._metrics.inc(f"lifecycle_{event.state}")
         if self._running and event.state in {"resetting", "disconnected", "error"}:
-            self._source_epoch += 1
+            self._discard_raw_queue()
             interrupted = getattr(self._result_projector, "source_interrupted", None)
             if callable(interrupted):
                 interrupted()
-            while not self._queue.empty():
-                self._queue.get_nowait()
-                self._queue.task_done()
             if self._source_break_task is None or self._source_break_task.done():
                 self._source_break_task = asyncio.create_task(self._set_health(
                     SessionHealth.RECONNECTING, event.error or f"CCXT websocket {event.state}",
@@ -219,7 +255,15 @@ class CcxtProviderSession:
         while self._running:
             watch_generation: int | None = None
             try:
+                if self._route_changed:
+                    self._discard_raw_queue()
+                    await self._set_health(SessionHealth.RECONNECTING, "proxy route removed")
+                    await self._detach_runtime()
+                    self._failed_proxy_url = None
+                    self._route_changed = False
                 if self._overflowed:
+                    if self._runtime is not None:
+                        watch_generation = self._runtime.websocket_generation
                     raise CcxtRawQueueOverflow(
                         f"raw queue overflow for {self._descriptor.key}"
                     )
@@ -231,19 +275,23 @@ class CcxtProviderSession:
                     await asyncio.shield(self._source_break_task)
                 watch_generation = self._runtime.websocket_generation
                 source_epoch = self._source_epoch
-                watch = self._runtime.watch(self._descriptor, self._ccxt_symbol)
-                if self._descriptor.stream_type == StreamType.LIQUIDATION:
-                    # Liquidations are sparse by definition.  A quiet market is
-                    # valid and must not recycle the shared exchange runtime as
-                    # if the websocket had gone stale.  CCXT still terminates
-                    # this await on websocket errors/cancellation, which enters
-                    # the normal supervised reconnect path below.
-                    result = await watch
-                else:
-                    result = await asyncio.wait_for(
-                        watch,
-                        timeout=self._stale_timeout(),
-                    )
+                if self._route_changed:
+                    continue
+                # A quiet liquidation stream is healthy. Its watch still
+                # needs to wake on a route change or a raw queue overflow.
+                sparse = self._descriptor.stream_type == StreamType.LIQUIDATION
+                try:
+                    async with asyncio.timeout(None if sparse else self._stale_timeout()) as deadline:
+                        self._watch_timeout = deadline
+                        result = await self._runtime.watch(self._descriptor, self._ccxt_symbol)
+                except asyncio.TimeoutError:
+                    if self._route_changed or self._overflowed:
+                        continue
+                    raise
+                finally:
+                    self._watch_timeout = None
+                if self._route_changed:
+                    continue
                 if self._source_break_task is not None:
                     await asyncio.shield(self._source_break_task)
                 if (watch_generation != self._runtime.websocket_generation
@@ -274,6 +322,8 @@ class CcxtProviderSession:
                 current = asyncio.current_task()
                 if not self._running or (current is not None and current.cancelling()):
                     break
+                if self._route_changed or self._overflowed:
+                    continue
                 self._consecutive_failures += 1
                 self._metrics.inc("watch_cancellations")
                 self._metrics.inc("watch_failures")
@@ -320,28 +370,30 @@ class CcxtProviderSession:
                 )
                 await self._set_health(health, str(exc)[:256])
                 logger.warning("CCXT stream failed (%s): %s", self._descriptor.key, exc)
-                if self._overflowed or not self._running:
+                if not self._running:
                     break
-                if self._proxy_route is not None and self._consecutive_failures >= 3:
+                overflowed = self._overflowed
+                if overflowed:
+                    self._discard_raw_queue()
+                elif self._proxy_route is not None and self._consecutive_failures >= 3:
                     # Reattach a fresh, route-bound runtime. Its websocket book
                     # caches are empty; healthy sessions retain their runtime.
                     self._failed_proxy_url = self._proxy_route.url
                     await self._detach_runtime()
-                    self._result_projector = None
-                    while not self._queue.empty():
-                        self._queue.get_nowait()
-                        self._queue.task_done()
-                await self._rebuild_runtime_after_failure(watch_generation)
+                    self._discard_raw_queue()
+                recovered = await self._rebuild_runtime_after_failure(watch_generation)
+                if overflowed and recovered:
+                    self._overflowed = False
                 await asyncio.sleep(random.uniform(0.5, 1.0) * min(delay, self._cfg.ws_reconnect_delay_max))
                 delay = min(delay * 2, self._cfg.ws_reconnect_delay_max)
 
     async def _rebuild_runtime_after_failure(
         self,
         expected_generation: int | None,
-    ) -> None:
+    ) -> bool:
         runtime = self._runtime
         if runtime is None or expected_generation is None:
-            return
+            return runtime is None
         self._metrics.inc("runtime_rebuild_requests")
         try:
             rebuilt = await runtime.rebuild_if_generation(expected_generation)
@@ -352,9 +404,10 @@ class CcxtProviderSession:
                 self._descriptor.key,
                 exc,
             )
-            return
+            return False
         if rebuilt:
             self._metrics.inc("runtime_rebuilds")
+        return True
 
     async def _attach_runtime(self) -> None:
         config = self._cfg
@@ -392,6 +445,7 @@ class CcxtProviderSession:
                     from app.core.proxy_pool import get_proxy_pool
                     get_proxy_pool().release_ws(self._proxy_ws_lease)
                     self._proxy_ws_lease = None
+                    self._proxy_route = None
             raise
         self._runtime = runtime
         self._ccxt_symbol = ccxt_symbol
@@ -403,6 +457,7 @@ class CcxtProviderSession:
         runtime = self._runtime
         token = self._subscription_token
         self._runtime = None
+        self._proxy_route = None
         self._subscription_token = None
         self._ccxt_symbol = None
         self._result_projector = None
@@ -427,7 +482,7 @@ class CcxtProviderSession:
             source_epoch = self._source_epoch
             if self._source_break_task is not None:
                 await asyncio.shield(self._source_break_task)
-            if source_epoch != self._source_epoch:
+            if self._route_changed or self._overflowed or source_epoch != self._source_epoch:
                 self._queue.task_done()
                 continue
             message = RawMessage(
@@ -438,13 +493,19 @@ class CcxtProviderSession:
                 endpoint="ccxt+ws://" + self._profile.exchange_id,
             )
             while self._running:
+                if self._route_changed or self._overflowed or source_epoch != self._source_epoch:
+                    break
                 try:
                     if self._on_message is not None:
                         await self._on_message(message)
                     recovered = self._delivery_failed
                     self._delivery_failed = False
-                    if recovered:
+                    if recovered and source_epoch == self._source_epoch and not (
+                        self._route_changed or self._overflowed
+                    ):
                         await self._set_health(SessionHealth.CONNECTED, "source delivery recovered")
+                    self._last_message_time = time.monotonic()
+                    self._metrics.inc("events_forwarded")
                     break
                 except asyncio.CancelledError:
                     raise
@@ -454,8 +515,6 @@ class CcxtProviderSession:
                     await self._set_health(SessionHealth.UNHEALTHY, "source delivery failed; retrying")
                     logger.exception("CCXT source delivery failed (%s)", self._descriptor.key)
                     await asyncio.sleep(min(1.0, max(0.05, self._cfg.ws_reconnect_delay_initial)))
-            self._last_message_time = time.monotonic()
-            self._metrics.inc("events_forwarded")
             self._queue.task_done()
 
     async def _set_health(self, health: SessionHealth, reason: str) -> None:

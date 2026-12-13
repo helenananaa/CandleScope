@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass
+from itertools import count
 from typing import Any
 
 from .liquidation_store import LiquidationRollupStore
@@ -15,6 +17,7 @@ from .liquidation_store import LiquidationRollupStore
 class _DurableWrite:
     rows: list[dict[str, Any]]
     acknowledgement: asyncio.Future[int]
+    retry_until_close: bool
 
 
 class LiquidationRollupWriter:
@@ -57,6 +60,8 @@ class LiquidationRollupWriter:
         self._durable_wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._closing = False
+        self._stop_retries = asyncio.Event()
+        self._retrying_final = False
         self._metrics = {
             "batches_written": 0,
             "rows_written": 0,
@@ -91,6 +96,8 @@ class LiquidationRollupWriter:
     async def enqueue(
         self,
         rows: Iterable[dict[str, Any]],
+        *,
+        retry_until_close: bool = False,
     ) -> asyncio.Future[int] | None:
         """Losslessly enqueue final rows without waiting for storage I/O."""
 
@@ -104,7 +111,7 @@ class LiquidationRollupWriter:
             acknowledgement = asyncio.get_running_loop().create_future()
             acknowledgement.add_done_callback(self._consume_acknowledgement)
             await self._durable.put(
-                _DurableWrite(rows=copied, acknowledgement=acknowledgement)
+                _DurableWrite(copied, acknowledgement, retry_until_close)
             )
             self._durable_wake.set()
             self._wake.set()
@@ -134,9 +141,14 @@ class LiquidationRollupWriter:
         self._wake.set()
         return True
 
+    def stop_retries(self) -> None:
+        """Bound the final drain before waiting for blocked producers."""
+        self._stop_retries.set()
+
     async def close(self) -> None:
         """Drain durable/provisional work and stop the writer task."""
 
+        self.stop_retries()
         async with self._enqueue_lock:
             if not self._closing:
                 self._closing = True
@@ -170,7 +182,8 @@ class LiquidationRollupWriter:
                 "retry_base_seconds": self._retry_base_seconds,
                 "retry_max_seconds": self._retry_max_seconds,
             },
-            "degraded": self._durability_failed,
+            "degraded": self._durability_failed or self._retrying_final,
+            "retrying_final": self._retrying_final,
             **self._metrics,
         }
 
@@ -215,24 +228,37 @@ class LiquidationRollupWriter:
             deduplicated = _deduplicate(rows)
             error: Exception | None = None
             written = 0
-            for attempt in range(1, self._max_write_attempts + 1):
+            keep_final = any(request.retry_until_close for request in requests)
+            for attempt in count(1):
                 try:
                     written = await self.store.upsert_rollups(deduplicated)
                 except Exception as exc:
                     error = exc
                     self._metrics["write_failures"] += 1
-                    if attempt >= self._max_write_attempts:
-                        break
-                    self._metrics["retry_attempts"] += 1
                     delay = min(
-                        self._retry_base_seconds * (2 ** (attempt - 1)),
+                        self._retry_base_seconds * (2 ** min(attempt - 1, 10)),
                         self._retry_max_seconds,
                     )
-                    if delay:
+                    if attempt >= self._max_write_attempts:
+                        # Retain this bounded batch and its acknowledgements. Requeuing
+                        # on our own full queue would deadlock the only consumer.
+                        if not keep_final or not isinstance(exc, (OSError, sqlite3.OperationalError)):
+                            break
+                        if self._stop_retries.is_set() and self._retrying_final:
+                            break
+                        self._retrying_final = True
+                        self._metrics["last_error"] = str(exc)[:500]
+                        try:
+                            await asyncio.wait_for(self._stop_retries.wait(), max(0.1, delay))
+                        except asyncio.TimeoutError:
+                            pass
+                    elif delay:
                         await asyncio.sleep(delay)
+                    self._metrics["retry_attempts"] += 1
                 else:
                     error = None
                     break
+            self._retrying_final = False
             if error is not None:
                 self._durability_failed = True
                 self._metrics["provisional_lost_on_failure"] += len(provisional)
@@ -243,6 +269,8 @@ class LiquidationRollupWriter:
                     if not request.acknowledgement.done():
                         request.acknowledgement.set_exception(error)
             else:
+                if not self._durability_failed:
+                    self._metrics["last_error"] = None
                 self._metrics["batches_written"] += 1
                 self._metrics["rows_written"] += int(written)
                 for request in requests:

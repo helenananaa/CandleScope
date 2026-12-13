@@ -750,24 +750,36 @@ class CcxtUnifiedNormalizer:
         if not isinstance(value, dict):
             return None
         info = value.get("info") if isinstance(value.get("info"), dict) else {}
-        timestamp = _first_int(value, info, "timestamp", "ts", "T") or msg.received_at_ms
+        timestamp = _first_int(value, info, "timestamp", "ts", "T")
         price = _first_float(value, info, "price", "average", "bkPx", "ap", "p")
-        quantity = _first_float(
-            value,
-            info,
-            "contracts",
-            "amount",
-            "baseValue",
-            "sz",
-            "q",
-        )
-        if price is None or quantity is None:
-            return None
         side = str(value.get("side") or info.get("side") or info.get("S") or "").lower()
+        # Repeated REST snapshots must keep the same exchange time for deduplication.
+        if timestamp is None or price is None or price <= 0 or side not in {"buy", "sell"}:
+            return None
+        quantity = _first_float(value, info, "baseValue", "amount")
+        if quantity is None:
+            quote = _first_float(value, info, "quoteValue")
+            contracts = _first_float(value, info, "contracts", "sz", "q")
+            size = _first_float(value, info, "contractSize")
+            if quote is not None:
+                quantity = quote / price
+            elif contracts is not None:
+                quantity = contracts * (size if size is not None else 1.0)
+                if "inverse" in self._descriptor.market_type:
+                    quantity /= price
+        if quantity is None or quantity <= 0:
+            return None
+        # CCXT reports an observation, without Binance force-order metadata.
         data = {
             "side": side,
             "price": price,
             "quantity": quantity,
+            "order_type": "UNKNOWN",
+            "time_in_force": "UNKNOWN",
+            "order_status": "UNKNOWN",
+            "average_price": price,
+            "last_filled_quantity": quantity,
+            "filled_quantity": quantity,
             "trade_time_ms": timestamp,
             "source_quality": "ccxt_unified_public_liquidation",
         }

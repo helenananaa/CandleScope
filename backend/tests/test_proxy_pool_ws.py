@@ -479,3 +479,40 @@ async def test_real_local_connect_proxies_carry_balanced_websocket_connections()
             for task in list(proxy_tasks):
                 task.cancel()
             await asyncio.gather(*proxy_tasks, return_exceptions=True)
+
+
+@pytest.mark.anyio
+async def test_removed_proxy_rebinds_idle_ccxt_watch_without_losing_subscription():
+    cfg = config(strategy="failover")
+    transport = TransportLayer(cfg)
+    pool = CcxtRuntimePool()
+    watches = asyncio.Queue()
+
+    class Watching(Profile):
+        async def watch(self, exchange, desc, symbol):
+            watches.put_nowait(exchange)
+            await asyncio.Event().wait()
+
+    profile = Watching()
+    plugin = SimpleNamespace(
+        supports_provider_stream=lambda desc: True,
+        create_stream_session=lambda config, desc: CcxtProviderSession(
+            config=config, descriptor=desc, profile=profile, pool=pool),
+    )
+    transport._registry = SimpleNamespace(get_plugin=lambda _: plugin, list_plugins=lambda: [])
+    session = transport.create_provider_session(descriptor())
+    await session.start()
+    try:
+        old = await asyncio.wait_for(watches.get(), 2)
+        assert session.snapshot()["proxy_route_id"] == "a"
+        cfg.update(proxy_routes=cfg.proxy_routes[1:])
+        await transport.restart_http_session()
+        new = await asyncio.wait_for(watches.get(), 2)
+        assert new is not old and old.closed
+        assert session.snapshot()["proxy_route_id"] == "b"
+        await transport.restart_http_session()
+        assert not new.closed
+    finally:
+        await session.stop()
+        await transport.stop()
+    assert pool.snapshot() == {"runtimes": {}}

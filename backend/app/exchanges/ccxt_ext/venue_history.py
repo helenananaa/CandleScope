@@ -475,6 +475,8 @@ def rate_limit_endpoint(venue, req: TransportRequest) -> str | None:
     futures = descriptor.market_type.strip().lower() == "futures"
     if descriptor.stream_type == StreamType.KLINE:
         return "/fapi/v1/klines" if futures else "/api/v3/klines"
+    if descriptor.stream_type in {StreamType.TICKER, StreamType.MINI_TICKER}:
+        return "/fapi/v1/ticker/24hr" if futures else "/api/v3/ticker/24hr"
     if descriptor.stream_type == StreamType.AGG_TRADE:
         return "/fapi/v1/aggTrades" if futures else "/api/v3/aggTrades"
     if descriptor.stream_type == StreamType.FULL_DEPTH:

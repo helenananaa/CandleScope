@@ -1384,3 +1384,37 @@ def test_remove_target_discards_only_the_exact_forming_state() -> None:
         assert BarEventType.CLOSED not in [event.event_type for event in events]
 
     asyncio.run(_run())
+
+
+def test_late_live_component_completes_timeout_close_only_once(monkeypatch):
+    async def run():
+        monkeypatch.setattr(time, "time", lambda: 2400.0)
+        agg = BarAggregator(BarAggregatorConfig(finalize_timeout_ms=5000, update_throttle_ms=0))
+        agg.add_target("BTC-USDT", "45m", exchange="okx", market_type="spot")
+        events = []
+        _record_events(agg, events)
+
+        async def send(offset, close, final):
+            await agg.ingest_bar_input(
+                "okx", "spot", "BTC-USDT", "45m",
+                _input(offset, source_interval="15m", close=close, source=BarInputSource.REALTIME,
+                       is_closed=final, merge_mode=MergeMode.COMPONENT),
+            )
+
+        await send(0, 10, True)
+        await send(900_000, 11, True)
+        await send(1_800_000, 12, False)
+        assert not any(event.event_type == BarEventType.CLOSED for event in events)
+        monkeypatch.setattr(time, "time", lambda: 2706.0)
+        await agg._check_timeouts()
+        assert events[-1].event_type == BarEventType.CLOSED
+        assert events[-1].bar.finality == BarFinality.PROVISIONAL
+        await send(1_800_000, 13, True)
+        await send(1_800_000, 14, False)
+        await send(1_800_000, 15, True)
+        amended = [event.bar for event in events if event.event_type == BarEventType.AMENDED]
+        assert len(amended) == 1
+        assert amended[0].finality == BarFinality.AUTHORITATIVE
+        assert amended[0].close == 13 and amended[0].tick_count == 3
+
+    asyncio.run(run())
