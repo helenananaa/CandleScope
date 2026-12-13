@@ -555,13 +555,21 @@ async def test_an_unreadable_predecessor_degrades_the_plugin_plane_not_the_cente
     (platform_root / "platform-registry-v2.json").write_text("{damaged", encoding="utf-8")
     await main_module.startup_event()
     try:
-        state = main_module.app.state
-        assert isinstance(state.plugin_platform_v2, PluginCenter)
-        assert state.plugin_platform_v2.catalog()["platform"]["status"] == "degraded"
-        assert state.plugin_plane["status"] == "degraded"
-        assert [issue["code"] for issue in state.plugin_plane["issues"]] == [
+        center = main_module.app.state.plugin_platform_v2
+        assert isinstance(center, PluginCenter)
+        assert center.catalog()["platform"]["status"] == "degraded"
+        health = await main_module.health_check()
+        assert health["status"] == "degraded"
+        assert health["plugin_plane"]["status"] == "degraded"
+        assert [issue["code"] for issue in health["plugin_plane"]["issues"]] == [
             "PLUGIN_PREDECESSOR_UNREADABLE"
         ]
+        # Repaired while the app runs: the next read clears it in /health too.
+        (platform_root / "platform-registry-v2.json").unlink()
+        await center.reconcile_plugin("candlescope.any")
+        health = await main_module.health_check()
+        assert health["plugin_plane"]["status"] == "ok"
+        assert health["plugin_platform_v2"]["status"] == "ok"
     finally:
         await main_module.shutdown_event()
 

@@ -480,6 +480,38 @@ def _mark_plugin_plane_degraded(*, code: str, message: str) -> None:
     logger.warning("Plugin plane degraded (%s): %s", code, message)
 
 
+def _plugin_plane_health() -> dict | None:
+    """The plugin plane as /health reports it, with the plugin center's own state.
+
+    The center stays open when the previous plugin platform cannot be read and
+    clears that once a later read succeeds, so its failure is read live rather
+    than recorded once at startup.
+    """
+
+    center = getattr(app.state, "plugin_platform_v2", None)
+    failure = getattr(center, "failure", None)
+    current = getattr(app.state, "plugin_plane", None)
+    if not isinstance(current, dict):
+        return None
+    view = {
+        key: current[key]
+        for key in ("status", "reasonCode", "reason", "issues")
+        if key in current
+    }
+    if failure is None:
+        return view
+    issues = [
+        item for item in list(view.get("issues") or []) if item.get("code") != failure["code"]
+    ]
+    degraded = view.get("status") == "degraded"
+    return {
+        "status": "degraded",
+        "reasonCode": view.get("reasonCode") if degraded else failure["code"],
+        "reason": view.get("reason") if degraded else failure["message"],
+        "issues": [*issues, {"code": failure["code"]}][:8],
+    }
+
+
 async def _retired_trading_notices() -> tuple[dict, ...]:
     """The retired-trading notice, read off the event loop (the data folder can
     be on a slow share); a failure to look leaves the notice out, never startup."""
@@ -846,10 +878,6 @@ async def _startup_event_impl() -> None:
             if marketplace is not None:
                 marketplace.bind_unified(app.state.unified_plugin_runtime)
             await plugin_platform_v2.start()
-            failure = getattr(plugin_platform_v2, "failure", None)
-            if failure is not None:
-                # The center stays open (it says it is degraded); so does /health.
-                _mark_plugin_plane_degraded(code=failure["code"], message=failure["message"])
             plugin_platform_v2.publish_event(
                 "candlescope.app.ready/1",
                 {"hostVersion": PLUGIN_PLATFORM_V2_HOST_VERSION},
@@ -1220,13 +1248,9 @@ async def health_check() -> dict:
             "runtime": {"status": "unavailable", "started": False},
         }
         result["status"] = "degraded"
-    plugin_plane = getattr(app.state, "plugin_plane", None)
-    if isinstance(plugin_plane, dict):
-        result["plugin_plane"] = {
-            key: plugin_plane[key]
-            for key in ("status", "reasonCode", "reason", "issues")
-            if key in plugin_plane
-        }
+    plugin_plane = _plugin_plane_health()
+    if plugin_plane is not None:
+        result["plugin_plane"] = plugin_plane
         if plugin_plane.get("status") == "degraded":
             result["status"] = "degraded"
     plugin_platform_v2 = getattr(app.state, "plugin_platform_v2", None)
