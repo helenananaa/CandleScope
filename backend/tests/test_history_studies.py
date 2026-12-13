@@ -174,6 +174,22 @@ def test_incompatible_finer_series_never_creates_a_saved_study(tmp_path, source)
     assert repo.view("fine")["study"] is None
 
 
+@pytest.mark.parametrize("asset", ["stock", "etf"])
+def test_session_hour_cannot_replace_a_study_with_an_unprojectable_daily_capture(tmp_path, asset):
+    repo = HistoryStudyRepository(tmp_path / "fine.sqlite3")
+    before = capture(repo)
+    source = dict(SERIES, exchange="twelvedata", providerId="twelvedata", marketType=asset,
+                  symbol="AAPL", venue="xnas", assetClass=asset, interval="1h",
+                  seriesVariant="ohlcv", sessionVariant="regular", volumeSemantics="shares")
+    opened = 1735828200  # 2025-01-02 14:30 UTC
+    rows = [dict(ROWS[0], time=opened + i * 3600) for i in range(7)]
+    with pytest.raises(ValueError, match="session"):
+        repo.capture("workspace:cell-1", "hs_" + "f" * 32, dict(source, interval="1d"), rows,
+                     source_series=source, cursor_ms=(opened + 23400) * 1000, expected_revision=1)
+    assert repo.view("workspace:cell-1") == before
+    assert len(repo.saved("workspace:cell-1")) == 1
+
+
 def test_native_twelve_data_equity_hour_opens_at_half_past(tmp_path):
     repo = HistoryStudyRepository(tmp_path / "study.sqlite3")
     series = dict(SERIES, exchange="twelvedata", providerId="twelvedata", marketType="stock",

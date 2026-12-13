@@ -118,6 +118,8 @@ class HistoryStudyRepository:
         calendar = None
         if (source.get("providerId") == "twelvedata" and source.get("assetClass") in {"stock", "etf"}
                 and spec.canonical == "1h"):
+            if source["interval"] != series["interval"]:
+                raise ValueError("Native session hours cannot be projected onto a different study interval")
             calendar = UsEquityCalendar(calendar_id="study.us-equity")
         now, previous, captured = self.clock(), -1, []
         for bar in rows:

@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createIntervalTimeline } from "../../utils/intervalTimeline.js";
-import { intervalTiles, intervalWithAnchor } from "../../utils/intervals.js";
+import { intervalWithAnchor } from "../../utils/intervals.js";
 import { resolveKlineSeriesIdentity } from "../market-data/klineSeriesIdentity.js";
 import type { MarketDataManager } from "../market-data/manager/marketDataManager.js";
 import type { MarketSeries } from "../market-data/marketDataTypes.js";
 import { createManagedReplayHistoryReader, loadReplayBars } from "../trading-accounts/quickReplayData.js";
 import { commitStudyView } from "./historyStudyCommit.js";
-import { HistoryStudyPlayback, isSessionHour } from "./historyStudyPlayback.js";
+import { HistoryStudyPlayback, isSessionHour, supportsStudySource } from "./historyStudyPlayback.js";
 import type { HistoryStudyView } from "./historyStudyTypes.js";
 
 const hintKey = (owner: string) => `candlescope.history-study-active.v1:${owner}`;
@@ -113,7 +113,7 @@ export function useHistoryStudy(owner: string, manager: MarketDataManager | null
     // last just 30 minutes, so let the owning calendar check that candidate.
     const to = sessionHour ? timeline?.floor(endMs / 1000 - 1800)
       : timeline?.previous(timeline.floor(endMs / 1000));
-    if (!timeline || !intervalTiles(sourceInterval, series.interval) || from == null || to == null || from > to || endMs > Date.now()) {
+    if (!timeline || !supportsStudySource(seriesWithIdentity, sourceInterval) || from == null || to == null || from > to || endMs > Date.now()) {
       publish({ error: new Error("study_range_invalid") }); return false;
     }
     let count = 0;

@@ -12,7 +12,7 @@ const stock = { exchange: "twelvedata", providerId: "twelvedata", symbol: "AAPL"
   assetClass: "stock", venue: "xnas", sessionVariant: "regular", interval: "1h" };
 const crypto = { exchange: "binance", symbol: "BTCUSDT", marketType: "spot", interval: "1m" };
 
-async function capture(t: TestContext, series: MarketSeries, times: number[], start: number, end: number, width = 60) {
+async function capture(t: TestContext, series: MarketSeries, times: number[], start: number, end: number, width = 60, source = series.interval) {
   const root = hookRoot(t);
   const cache = new SharedMarketCache();
   const requests: number[][] = [];
@@ -45,7 +45,7 @@ async function capture(t: TestContext, series: MarketSeries, times: number[], st
     return null;
   }
   await act(async () => root.render(createElement(Host)));
-  await act(async () => { await state.capture(series, start * 1000, end * 1000, end * 1000); });
+  await act(async () => { await state.capture(series, start * 1000, end * 1000, end * 1000, source); });
   return { state, requests };
 }
 
@@ -54,6 +54,13 @@ test("Twelve Data equity capture retains the native half-hour opens through the 
   const { state, requests } = await capture(t, stock, [open, open + 3600], open, open + 7200, 3600);
   assert.deepEqual(requests, [[open, open + 3600]]);
   assert.equal(state.playback?.store.barCount, 2);
+});
+
+test("a daily study refuses session-aligned hourly input before loading or activating", async t => {
+  const open = Date.parse("2025-01-02T14:30Z") / 1000;
+  const { state, requests } = await capture(t, { ...stock, interval: "1d" }, [open], open, open + 3600, 3600, "1h");
+  assert.deepEqual(requests, []);
+  assert.equal(state.active, false);
 });
 
 test("an end inside a minute never admits that minute's future close", async t => {

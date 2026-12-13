@@ -10,6 +10,13 @@ export function isSessionHour(series: MarketSeries) {
     && canonicalizeIntervalValue(series.interval) === "1h";
 }
 
+export function supportsStudySource(series: MarketSeries, sourceInterval: string): boolean {
+  // Native hours can be replayed directly. The finer-bar projector requires
+  // a regular grid and cannot tile a session starting at 09:30 with a short tail.
+  return sourceInterval === series.interval || (intervalTiles(sourceInterval, series.interval)
+    && !isSessionHour({ ...series, interval: sourceInterval }));
+}
+
 function freeze<T>(value: T): T {
   if (value && typeof value === "object") {
     for (const child of Object.values(value)) freeze(child);
@@ -31,7 +38,7 @@ export class HistoryStudyPlayback {
     const sourceSeries = study.sourceSeries ?? study.series;
     const timeline = createIntervalTimeline(sourceSeries.interval);
     const display = createIntervalTimeline(study.series.interval);
-    if (!timeline || !display || !intervalTiles(sourceSeries.interval, study.series.interval)
+    if (!timeline || !display || !supportsStudySource(study.series, sourceSeries.interval)
       || JSON.stringify(Object.entries(sourceSeries).filter(([key]) => key !== "interval").sort())
         !== JSON.stringify(Object.entries(study.series).filter(([key]) => key !== "interval").sort())
       || !study.rows.length || study.rows.length > 5000) throw new Error("Invalid study input");
