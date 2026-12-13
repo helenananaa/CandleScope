@@ -11,6 +11,7 @@ import stat
 import tempfile
 import uuid
 import zipfile
+import zlib
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -767,7 +768,16 @@ def validate_adapter_source(source: Path | str) -> ValidatedAdapterSource:
         "conformance/control-transcript.json",
         maximum=MAX_REVIEWED_SOURCE_BYTES,
     )
-    if _sha256(transcript_raw) != transcript_digest:
+    # The receipt, the lock and the bytes checked below must be the same file.
+    receipt_transcript = [
+        item["sha256"]
+        for item in outputs
+        if item["path"] == "conformance/control-transcript.json"
+    ]
+    if (
+        _sha256(transcript_raw) != transcript_digest
+        or receipt_transcript != [transcript_digest]
+    ):
         raise github_import_error(
             "PLUGIN_ADAPTER_SOURCE_DIGEST_MISMATCH",
             "conformance transcript does not match the source lock",
@@ -801,11 +811,15 @@ def validate_adapter_source(source: Path | str) -> ValidatedAdapterSource:
         and isinstance(request.get("params"), dict)
         and request["params"].get("protocol") == UNIFIED_ENTRY_PROTOCOL
         and isinstance(request["params"].get("identity"), dict)
+        and request["params"]["identity"].get("pluginId") == manifest.id
+        and request["params"]["identity"].get("version") == manifest.version
+        and request["params"]["identity"].get("entryId") == entry.id
         for request in requests
     ):
         raise github_import_error(
             "PLUGIN_ADAPTER_SOURCE_LOCK_INCOMPLETE",
-            "the conformance transcript does not record a unified entry activation",
+            "the conformance transcript does not record a unified entry activation "
+            "of this Adapter version and entry",
         )
     # Review evidence only: unified packages carry no probes, so the source
     # lock and the build receipt are what bind this transcript.
@@ -1046,7 +1060,13 @@ class _Staging:
                 try:
                     with archive.open(info) as content, target.open("xb") as stream:
                         shutil.copyfileobj(content, stream)
-                except (zipfile.BadZipFile, OSError) as exc:
+                except (
+                    zipfile.BadZipFile,
+                    zlib.error,
+                    EOFError,
+                    NotImplementedError,
+                    OSError,
+                ) as exc:
                     raise _build_error(
                         "wheel member could not be unpacked",
                         path=wheel,
@@ -1068,15 +1088,42 @@ def _output_path(output: Path | str, root: Path, *, force: bool) -> Path:
             "PLUGIN_ADAPTER_BUILD_OUTPUT_EXISTS",
             "package output already exists; pass --force to replace it",
         )
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise _build_error(
+            "package output folder could not be created", errorType=type(exc).__name__
+        ) from exc
     return destination
 
 
+def _publish_new(temporary: Path, destination: Path) -> None:
+    """Move verified bytes to a name that must not exist yet, atomically."""
+
+    try:
+        os.link(temporary, destination)
+        return
+    except FileExistsError:
+        raise
+    except OSError:
+        pass  # This disk has no hard links (exFAT, some network shares).
+    if os.name == "nt":
+        os.rename(temporary, destination)  # Never replaces on Windows.
+        return
+    # POSIX without hard links has no atomic no-replace rename: claim the name,
+    # then replace only that claim; a failure removes the claim again.
+    os.close(os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
+    try:
+        os.replace(temporary, destination)
+    except BaseException:
+        destination.unlink(missing_ok=True)
+        raise
+
+
 def _publish(built: Path, sha256: str, destination: Path, *, force: bool) -> None:
-    """Publish verified bytes; plain create, write and rename work on any disk."""
+    """Copy verified bytes beside the output, check them, then publish them."""
 
     temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
-    reserved = False
     try:
         digest = hashlib.sha256()
         with built.open("rb") as source, temporary.open("xb") as stream:
@@ -1087,12 +1134,10 @@ def _publish(built: Path, sha256: str, destination: Path, *, force: bool) -> Non
             os.fsync(stream.fileno())
         if "sha256:" + digest.hexdigest() != sha256:
             raise _build_error("package bytes changed while they were published")
-        if not force:
-            # Claim the name first: an existing file is never replaced.
-            os.close(os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
-            reserved = True
-        os.replace(temporary, destination)
-        reserved = False
+        if force:
+            os.replace(temporary, destination)
+        else:
+            _publish_new(temporary, destination)
     except FileExistsError as exc:
         raise github_import_error(
             "PLUGIN_ADAPTER_BUILD_OUTPUT_EXISTS",
@@ -1104,8 +1149,6 @@ def _publish(built: Path, sha256: str, destination: Path, *, force: bool) -> Non
         ) from exc
     finally:
         temporary.unlink(missing_ok=True)
-        if reserved:
-            destination.unlink(missing_ok=True)
 
 
 def build_reviewed_adapter_package(

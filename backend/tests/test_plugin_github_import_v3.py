@@ -1008,3 +1008,81 @@ def test_generated_sidecar_stops_on_a_duplicate_json_key(tmp_path: Path) -> None
         "protocol": UNIFIED_ENTRY_PROTOCOL,
         "identity": identity,
     }
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("pluginId", "local.other-adapter"), ("version", "0.2.0"), ("entryId", "worker")],
+)
+def test_transcript_must_activate_this_adapter_version_and_entry(
+    tmp_path: Path,
+    field: str,
+    value: str,
+) -> None:
+    transcript = _unified_transcript()
+    transcript["requests"][0]["params"]["identity"][field] = value
+    root = _complete_python_source(tmp_path, transcript=transcript)
+    with pytest.raises(GitHubImportError) as raised:
+        validate_adapter_source(root)
+    assert raised.value.code == "PLUGIN_ADAPTER_SOURCE_LOCK_INCOMPLETE"
+
+
+def test_receipt_and_lock_must_bind_the_same_transcript_bytes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.plugin_github_import_v3 import build as build_module
+
+    root = _complete_python_source(tmp_path)
+    path = root / "conformance" / "control-transcript.json"
+    newer = {**_unified_transcript(), "requests": _unified_transcript()["requests"] * 2}
+    newer["expected"]["responseSha256"] = ["sha256:" + "2" * 64] * 2
+    newer_raw = (
+        json.dumps(newer, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+    ).encode("utf-8")
+    lock = loads_strict((root / "source-lock.json").read_bytes())
+    lock["adapter"]["conformanceTranscriptSha256"] = _sha(newer_raw)
+    _write_json(root / "source-lock.json", lock)
+    read = build_module._file
+    seen = []
+
+    def read_then_replace(base: Path, relative: str, *, maximum: int):
+        result = read(base, relative, maximum=maximum)
+        if relative == "conformance/control-transcript.json" and not seen:
+            # The receipt saw the old transcript; an editor saves the new one.
+            seen.append(True)
+            path.write_bytes(newer_raw)
+        return result
+
+    monkeypatch.setattr(build_module, "_file", read_then_replace)
+    with pytest.raises(GitHubImportError) as raised:
+        validate_adapter_source(root)
+    assert seen
+    assert raised.value.code == "PLUGIN_ADAPTER_SOURCE_DIGEST_MISMATCH"
+
+
+def test_build_reports_output_folders_it_cannot_create(tmp_path: Path) -> None:
+    root = _complete_python_source(tmp_path)
+    blocker = tmp_path / "not-a-folder"
+    blocker.write_bytes(b"file")
+    with pytest.raises(GitHubImportError) as raised:
+        build_reviewed_adapter_package(root, blocker / "adapter.cspkg")
+    assert raised.value.code == "PLUGIN_ADAPTER_BUILD_OUTPUT_INVALID"
+
+
+def test_build_reports_a_damaged_compressed_wheel_member(tmp_path: Path) -> None:
+    root = _complete_python_source(tmp_path)
+    wheel = next((root / "wheels").glob("*.whl"))
+    with zipfile.ZipFile(wheel, "a", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("adapter/extra.py", b"VALUE = 1\n" * 64)
+    with zipfile.ZipFile(wheel) as archive:
+        info = archive.getinfo("adapter/extra.py")
+    raw = bytearray(wheel.read_bytes())
+    start = info.header_offset + 30 + len(info.filename.encode()) + len(info.extra)
+    raw[start] = 0xFF  # Deflate block type 3 is reserved: zlib refuses it.
+    wheel.write_bytes(bytes(raw))
+    _rebind(root)
+    with pytest.raises(GitHubImportError) as raised:
+        build_reviewed_adapter_package(root, tmp_path / "damaged.cspkg")
+    assert raised.value.code == "PLUGIN_ADAPTER_BUILD_OUTPUT_INVALID"
+    assert raised.value.details["member"] == "adapter/extra.py"
