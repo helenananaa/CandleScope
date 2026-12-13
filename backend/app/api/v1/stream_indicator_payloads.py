@@ -8,6 +8,7 @@ import json
 import time
 import uuid
 from collections import OrderedDict
+from copy import copy
 from typing import Any
 
 from app.indicator.history_worker import run_builtin_history_range
@@ -19,6 +20,7 @@ from app.indicator.range_projection import (
 )
 from app.core import config
 from app.core.executors import run_indicator, run_script_wait, run_storage
+from app.data_engine.history.calendar import AlwaysOpenCalendar, bounded_query_pages
 from app.data_engine.interval_policy import (
     compute_bucket_end_ms,
     compute_bucket_start_ms,
@@ -422,10 +424,37 @@ def _query_indicator_compute_result(
     start_ms, end_ms, compute_start_ms, needed = _indicator_compute_query_bounds(
         dm, meta, start_s, end_s, warmup_bars=warmup_bars,
     )
-    result = _query_indicator_window(
-        dm, meta, compute_start_ms, end_ms, limit=needed+5,
-        auto_backfill=auto_backfill, min_revision=min_revision,
-    )
+
+    def query(first, last, count):
+        return _query_indicator_window(
+            dm, meta, first, last, limit=count,
+            auto_backfill=auto_backfill, min_revision=min_revision,
+        )
+
+    limit = max(1, int(getattr(dm, "query_row_limit", needed + 5)))
+    if needed <= limit:
+        return query(compute_start_ms, end_ms, min(needed + 5, limit)), start_ms, end_ms
+
+    # A single limited query returns the newest rows, dropping the EMA seed.
+    # Split by expected calendar opens, retaining repair evidence on every page.
+    calendar = _indicator_history_calendar(dm, meta) or AlwaysOpenCalendar()
+    rows, missing, request_ids = [], [], []
+    page = None
+    for first, last, count in bounded_query_pages(
+        calendar, meta["interval"], compute_start_ms, end_ms, limit,
+    ):
+        page = query(first, last, count)
+        if not page.bars and getattr(page, "history_state", None) == "pending" and not page.missing_ranges:
+            raise IndicatorRangeNotReadyError("Indicator history page is not available yet")
+        rows.extend(bar for bar in page.bars if first <= int(bar.time) * 1000 <= last)
+        missing.extend(page.missing_ranges)
+        request_ids.extend((getattr(page, "metadata", None) or {}).get("backfill_request_ids") or [])
+    if page is None:
+        raise IndicatorRangeNotReadyError("Indicator history has no expected opens")
+    result = copy(page)
+    result.bars, result.total, result.missing_ranges = rows, len(rows), missing
+    result.metadata = {**(getattr(page, "metadata", None) or {}),
+                       "backfill_request_ids": list(dict.fromkeys(request_ids))}
     return result, start_ms, end_ms
 
 

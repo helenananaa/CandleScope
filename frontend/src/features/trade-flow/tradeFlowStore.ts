@@ -8,6 +8,8 @@ import type {
   TradeFlowStoreSnapshot,
 } from "./tradeFlowTypes.js";
 
+export const DEFAULT_TRADE_FLOW_WINDOW = 2_000;
+
 export interface TradeFlowFrameScheduler {
   request(callback: () => void): number;
   cancel(handle: number): void;
@@ -116,7 +118,7 @@ function isStrictlyIncreasing(records: readonly AggregateTrade[]): boolean {
 }
 
 export function createTradeFlowStore({
-  maxRecords = 2_000,
+  maxRecords = DEFAULT_TRADE_FLOW_WINDOW,
   scheduler = defaultScheduler(),
 }: {
   maxRecords?: number;
