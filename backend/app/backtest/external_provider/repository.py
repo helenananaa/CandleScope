@@ -243,6 +243,21 @@ class ExternalConnectionRepository:
                    WHERE revoked_ms IS NULL"""
             )
             connection.execute("UPDATE external_provider_sessions SET status = 'INTERRUPTED' WHERE status = 'ACTIVE'")
+            # Host restart retires abandoned smoke probes as well as ones
+            # completed by older versions. Ordinary runs still need recovery.
+            released = connection.execute(
+                """DELETE FROM external_provider_states
+                   WHERE pinned = 0 AND run_id IN (
+                       SELECT run_id FROM external_provider_sessions
+                       WHERE run_id GLOB 'smoke_*' AND status IN ('INTERRUPTED', 'CLOSED', 'FAILED')
+                   ) RETURNING logical_bytes"""
+            )
+            reclaimed = sum(row[0] for row in released)
+            if reclaimed:
+                connection.execute(
+                    "UPDATE external_provider_usage SET logical_bytes = logical_bytes - ? WHERE singleton = 1",
+                    (reclaimed,),
+                )
 
     @staticmethod
     def _row(connection: sqlite3.Connection, connection_id: str) -> sqlite3.Row | None:

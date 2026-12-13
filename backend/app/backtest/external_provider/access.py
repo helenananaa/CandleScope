@@ -122,4 +122,8 @@ class ExternalProviderAccess:
     def reply(self, connection_id: str, *, token: str, values: dict[str, Any]) -> dict[str, Any]:
         journal = self._admit().external.journal(connection_id)
         result = journal.submit(connection_id, token=token, now_ms=int(time.time() * 1000), **values)
-        return {"call_id": result["call_id"], "reply_hash": result["reply_hash"], "committed": True}
+        receipt = {"call_id": result["call_id"], "reply_hash": result["reply_hash"], "committed": True}
+        if "rejected_reply_hash" in result["reply"]:
+            # Only the Host-generated failure and submitted digest are public.
+            receipt["rejection"] = result["reply"]
+        return receipt

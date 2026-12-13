@@ -54,8 +54,10 @@ def _decimal(value: object) -> str:
     raise TypeError("unsupported external JSON value")
 
 
-def encode(value: object, *, max_bytes: int = MAX_MESSAGE_BYTES) -> str:
-    _scan(value, depth=1, budget=[MAX_JSON_NODES])
+def encode(value: object, *, max_bytes: int = MAX_MESSAGE_BYTES, model_state: bool = False) -> str:
+    # The next poll nests a snapshot under call.bootstrap.model_state,
+    # one level deeper than the HTTP reply that supplied it.
+    _scan(value, depth=4 if model_state else 1, budget=[MAX_JSON_NODES])
     try:
         text = json.dumps(value, sort_keys=True, separators=(",", ":"),
                           ensure_ascii=True, allow_nan=False, default=_decimal)

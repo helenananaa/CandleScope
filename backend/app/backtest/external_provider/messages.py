@@ -152,7 +152,7 @@ def validate_reply(manifest: ExternalProviderManifest, operation: str, payload: 
     root = _object(result, {"decision", "model_state"}, set(), "reply")
     if type(root["model_state"]) is not dict:
         raise StrategyProviderError("PROVIDER_PROTOCOL_VIOLATION", "external model state must be a JSON object")
-    state_json = encode(root["model_state"], max_bytes=max_state_bytes)
+    state_json = encode(root["model_state"], max_bytes=max_state_bytes, model_state=True)
     state_hash = digest(root["model_state"])
     if operation != "step" and root["decision"] is not None:
         raise StrategyProviderError("PROVIDER_PROTOCOL_VIOLATION", "external decisions are allowed only during step")

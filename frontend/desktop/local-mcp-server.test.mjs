@@ -81,3 +81,22 @@ test("timeout and session revocation settle pending reads", async (t) => {
   assert.equal((await fetch(f.server.endpoint, { method: "DELETE", headers: f.headers })).status, 204);
   assert.equal((await f.raw({ jsonrpc: "2.0", id: 9, method: "ping" })).status, 404);
 });
+
+test("authenticated session cleanup survives request rate exhaustion", async (t) => {
+  const f = await fixture(t);
+  // Initialize and initialized already consumed two of the 240 requests.
+  for (let id = 3; id <= 240; id++) {
+    const { response } = await f.call("ping", {}, id);
+    assert.equal(response.status, 200);
+  }
+  const ping = { jsonrpc: "2.0", method: "ping", id: 241 };
+  assert.equal((await f.raw(ping)).status, 429);
+  const remove = (headers = {}) => fetch(f.server.endpoint, {
+    method: "DELETE", headers: { ...f.headers, ...headers },
+  });
+  assert.equal((await remove({ Authorization: "Bearer wrong" })).status, 401);
+  assert.equal((await remove({ Origin: "null" })).status, 403);
+  assert.equal((await remove()).status, 204);
+  assert.equal((await remove()).status, 404);
+  assert.equal((await f.raw(ping)).status, 429);
+});

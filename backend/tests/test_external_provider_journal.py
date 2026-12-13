@@ -268,3 +268,160 @@ def test_idle_delivery_poll_does_not_take_sqlite_writer_ownership(connected):
     finally:
         writer.rollback()
         writer.close()
+
+
+@pytest.mark.parametrize("nesting", [28, 29])
+def test_state_depth_accounts_for_the_whole_next_poll(connected, nesting):
+    from app.backtest.external_provider.wire import encode
+
+    store, journal, connection_id, _ = connected
+    state = {}
+    for _ in range(nesting):
+        state = {"nested": state}
+    # Even the larger state fits the incoming HTTP reply.
+    encode({"result": {"model_state": state, "decision": None}})
+    queue(journal)
+    record = submit(connected, poll(connected), state=state)
+    if nesting == 29:
+        assert record["reply"]["error"]["code"] == "BUDGET_EXCEEDED"
+        with store._read() as db:
+            assert not db.execute("SELECT 1 FROM external_provider_states").fetchone()
+        return
+    queue(journal, 2, operation="close")
+    packet = poll(connected)
+    assert packet["bootstrap"]["model_state"] == state
+    encode({"call": packet, "active_sessions": journal.live_sessions(connection_id)})
+
+
+@pytest.mark.parametrize("terminal", ["close", "failure", "interrupt"])
+def test_finished_smoke_releases_private_state_budget_but_retains_audit(connected, terminal):
+    store, journal, connection_id, _ = connected
+    queue(journal)
+    submit(connected, poll(connected), state={"regular": 1})
+    checkpoint = journal.snapshot("run_one", 1, host_generation=1)
+    journal.max_record_bytes = 60_000
+    for i in range(2):
+        run_id = f"smoke_{i:032x}"
+        journal.start(connection_id, run_id, host_generation=1, context={})
+        journal.enqueue(run_id, host_generation=1, cursor=1, operation="prepare", payload={}, now_ms=102)
+        state = {"private": "x" * 32000}
+        submit(connected, poll(connected), state=state)
+        journal.enqueue(run_id, host_generation=1, cursor=2, operation="close", payload={}, now_ms=104)
+        packet = poll(connected)
+        assert packet["bootstrap"]["model_state"] == state
+        if terminal == "interrupt":
+            journal.interrupt(run_id, host_generation=1)
+        else:
+            decision = {"invalid": True} if terminal == "failure" else None
+            result = submit(connected, packet, state=state, decision=decision)
+            assert submit(connected, packet, state=state, decision=decision) == result
+        assert journal.audit(run_id, 1, host_generation=1)["call_count"] == 1
+    with store._read() as db:
+        assert [row[0] for row in db.execute("SELECT run_id FROM external_provider_states")] == ["run_one"]
+        assert 0 < db.execute("SELECT logical_bytes FROM external_provider_usage").fetchone()[0] < 20_000
+    assert journal.snapshot("run_one", 1, host_generation=1) == checkpoint
+
+
+@pytest.mark.parametrize("tamper", [None, "receipt", "result"])
+def test_bad_smoke_decision_does_not_retire_another_model(connected, tmp_path, monkeypatch, tamper):
+    import threading
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from app.backtest.external_provider import access
+    from app.backtest.external_provider.wire import digest
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] /
+                                    "packages/candlescope-external-provider/src"))
+    from candlescope_external_provider.client import ExternalClient
+    from candlescope_external_provider.errors import ExternalProviderError
+
+    _, journal, connection_id, lease = connected
+    smoke = "smoke_" + "a" * 32
+    journal.start(connection_id, smoke, host_generation=1, context={})
+    queue(journal, payload={"context": {"name": "healthy"}})
+    observation = dict(run_id=smoke, sequence=7, phase="EVALUATION", event_time_ms=1, watermark_ms=1)
+    journal.enqueue(smoke, host_generation=1, cursor=1, operation="step",
+                    payload={"observation": observation}, now_ms=103)
+    control = SimpleNamespace(require_enabled=lambda: None, journal=lambda _: journal)
+    host = access.ExternalProviderAccess(lambda: SimpleNamespace(external=control), None)
+    monkeypatch.setattr(access, "time", SimpleNamespace(time=lambda: 0.104))
+    stopped = threading.Event()
+    events = []
+
+    class Model:
+        def prepare(self, context):
+            self.name = context.get("name", "bad")
+            events.append(("prepare", self.name))
+
+        def step(self, obs):
+            events.append(("step", self.name))
+            if self.name == "bad":
+                return {"sequence": 8, "kind": "TARGET_POSITION", "payload": {"targetExposure": "1"}}
+
+        def snapshot(self):
+            return {"private": self.name}
+
+        def close(self):
+            events.append(("close", self.name))
+
+    class LocalClient(ExternalClient):
+        def _load_document(self):
+            self._document = {"connection_id": connection_id}
+            self._generation = lease["client_generation"]
+            self.client_id = "client_one"
+
+        def _transport(self):
+            pass
+
+        def _post(self, action, payload):
+            if action == "poll":
+                delivery = host.poll(connection_id, token=TOKEN, values=payload)
+                assert delivery["call"] is not None
+                return delivery
+            assert action == "reply"
+            receipt = host.reply(connection_id, token=TOKEN, values=payload)
+            assert "private" not in str(receipt)
+            if payload["run_id"] == smoke:
+                if tamper == "receipt":
+                    receipt["reply_hash"] = digest({"unrelated": True})
+                elif tamper == "result":
+                    receipt["rejection"]["rejected_reply_hash"] = digest({"unrelated": True})
+                    receipt["reply_hash"] = digest(receipt["rejection"])
+            elif payload["cursor"] == 1:
+                journal.enqueue("run_one", host_generation=1, cursor=2, operation="step",
+                                payload={"observation": {**observation, "run_id": "run_one"}}, now_ms=105)
+            else:
+                stopped.set()
+            return receipt
+
+    client = LocalClient(tmp_path / "unused", journal.manifest.model_dump(mode="json"), Model)
+    if tamper:
+        with pytest.raises(ExternalProviderError, match="PROVIDER_PROTOCOL_VIOLATION"):
+            client.run(stopped)
+        return
+    client.run(stopped)
+    assert events == [("prepare", "healthy"), ("prepare", "bad"), ("step", "bad"), ("close", "bad"),
+                      ("step", "healthy"), ("close", "healthy")]
+    assert journal.recorded(smoke, 1, host_generation=1)["reply"]["error"]["code"] == "PROVIDER_PROTOCOL_VIOLATION"
+    assert journal.recorded("run_one", 2, host_generation=1)["reply"]["decision"] is None
+
+
+def test_host_restart_reclaims_abandoned_smoke_once_and_preserves_regular_recovery(connected):
+    store, journal, connection_id, _ = connected
+    queue(journal)
+    submit(connected, poll(connected), state={"regular": "must remain restorable"})
+    smoke = "smoke_" + "c" * 32
+    journal.start(connection_id, smoke, host_generation=1, context={})
+    journal.enqueue(smoke, host_generation=1, cursor=1, operation="prepare", payload={}, now_ms=102)
+    submit(connected, poll(connected), state={"temporary": "x" * 4096})
+    with store._read() as db:
+        used = db.execute("SELECT logical_bytes FROM external_provider_usage").fetchone()[0]
+        size = db.execute("SELECT logical_bytes FROM external_provider_states WHERE run_id = ?", (smoke,)).fetchone()[0]
+    for _ in range(2):
+        store.reset_client_leases()
+        with store._read() as db:
+            assert db.execute("SELECT logical_bytes FROM external_provider_usage").fetchone()[0] == used - size
+            assert [row[0] for row in db.execute("SELECT run_id FROM external_provider_states")] == ["run_one"]
+    assert journal.audit(smoke, 1, host_generation=1)["call_count"] == 1
+    assert journal.snapshot("run_one", 1, host_generation=1)["model_state_hash"]
