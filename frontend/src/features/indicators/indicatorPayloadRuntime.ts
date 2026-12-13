@@ -36,6 +36,13 @@ export function pineRuntimeNotice(meta: Record<string, unknown> | undefined, pre
   return previous || null;
 }
 
+/** A live changed range can report an alert delivery failure. Session resets
+ * and recoveries arrive as whole snapshots, and history range reads leave the
+ * shown notice as it is. */
+export function pineRangeRuntimeNotice(meta: Record<string, unknown> | undefined, previous?: IndicatorDefinition["runtimeNotice"]): NonNullable<IndicatorDefinition["runtimeNotice"]> | null {
+  return meta?.notificationStatus === "failed" ? "pine.host.alertFailed" : previous || null;
+}
+
 interface RuntimeDataMeta {
   version?: unknown;
   status?: unknown;

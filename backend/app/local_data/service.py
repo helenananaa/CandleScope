@@ -1485,7 +1485,8 @@ class LocalDatasetService:
 
     @staticmethod
     def _write_json(path: Path, payload: dict[str, Any], *, compact: bool = False) -> None:
-        temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        # Revision hashes already make project and cache paths long on Windows.
+        temporary = path.with_name(f".{uuid.uuid4().hex}.tmp")
         with temporary.open("w", encoding="utf-8", newline="\n") as handle:
             json.dump(payload, handle, ensure_ascii=False, indent=None if compact else 2,
                       separators=(",", ":") if compact else None, sort_keys=True)
@@ -1599,7 +1600,9 @@ class LocalDatasetService:
 
     def _active_revision(self, dataset_id: str) -> tuple[dict[str, Any], Path]:
         """Resolve the active manifest and its immutable directory exactly once."""
-        revision_dir = self._revision_dir(dataset_id)
+        return self._read_revision(dataset_id, self._revision_dir(dataset_id))
+
+    def _read_revision(self, dataset_id: str, revision_dir: Path) -> tuple[dict[str, Any], Path]:
         try:
             manifest = json.loads(
                 (revision_dir / "manifest.json").read_text(
@@ -2322,8 +2325,14 @@ class LocalDatasetService:
         before_ms: int | None = None,
         start_ms: int | None = None,
         end_ms: int | None = None,
+        data_epoch: str | None = None,
     ) -> dict[str, Any]:
-        manifest, revision_dir = self._active_revision(dataset_id)
+        if data_epoch is None:
+            manifest, revision_dir = self._active_revision(dataset_id)
+        else:
+            manifest, revision_dir = self._read_revision(
+                dataset_id, self._specific_revision_dir(dataset_id, data_epoch)
+            )
         plan = self.resolve_interval(manifest, interval)
         limit = max(1, min(int(limit), 5_000))
         if plan.derived:
@@ -2696,11 +2705,12 @@ class LocalDatasetService:
                 raise LocalDatasetError(
                     "Project package current revision does not match"
                 )
-            new_dataset_id = (
-                old_dataset_id
-                if not (self.root / old_dataset_id).exists()
-                else f"local-{uuid.uuid4().hex}"
+            # Trashing keeps the browser's notes, indicators and drawings
+            # under the original dataset ID and epoch until it is restored.
+            reserved = (self.root / old_dataset_id).exists() or any(
+                (entry / old_dataset_id).is_dir() for entry in (self.root / ".trash").iterdir()
             )
+            new_dataset_id = f"local-{uuid.uuid4().hex}" if reserved else old_dataset_id
             revision_count = 0
             for revision_dir in source_root.iterdir():
                 if (

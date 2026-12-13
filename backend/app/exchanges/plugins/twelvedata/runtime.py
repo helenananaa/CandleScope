@@ -92,10 +92,9 @@ LifecycleCallback = Callable[[TwelveDataLifecycleEvent], None]
 
 
 def provider_ws_symbol(symbol: str, market_type: str) -> str:
-    value = str(symbol or "").strip().upper()
-    if str(market_type or "").strip().lower() in {"stock", "etf"}:
-        return value.split(":", 1)[0]
-    return value
+    # Keep the same qualified listing as REST in the subscription, route
+    # lease and reference count. Intervals of one listing still share it.
+    return str(symbol or "").strip().upper()
 
 
 def _safe_error(exc: BaseException, api_key: str) -> str:
@@ -145,6 +144,9 @@ class TwelveDataRuntime:
             tuple[str, RawCallback, LifecycleCallback],
         ] = {}
         self._symbol_references: dict[str, int] = {}
+        # A late bare frame can belong to a listing just unsubscribed on
+        # this socket. Keep requiring a venue until the next connection.
+        self._ambiguous_tickers: set[str] = set()
         # Referenced symbols the proxy routes have no room for yet: not on the
         # socket, their charts on REST until a place frees.
         self._parked: set[str] = set()
@@ -199,6 +201,7 @@ class TwelveDataRuntime:
         async with self._lock:
             self._subscriptions.clear()
             self._symbol_references.clear()
+            self._ambiguous_tickers.clear()
             self._parked.clear()
             self._last_broadcast = None
 
@@ -287,6 +290,11 @@ class TwelveDataRuntime:
             remaining = self._symbol_references.get(provider_symbol, 0) - 1
             if remaining <= 0:
                 self._symbol_references.pop(provider_symbol, None)
+                ticker = provider_symbol.partition(":")[0]
+                if not any(s.partition(":")[0] == ticker for s in self._symbol_references):
+                    self._ambiguous_tickers.discard(ticker)
+                elif provider_symbol not in self._parked:
+                    self._ambiguous_tickers.add(ticker)
                 if provider_symbol in self._parked:
                     # Never on the socket and holds no place.
                     self._parked.discard(provider_symbol)
@@ -418,6 +426,7 @@ class TwelveDataRuntime:
                     continue
                 self._route_pool_call("mark_ws_connected", self._route_lease)
                 self._generation += 1
+                self._ambiguous_tickers.clear()
                 self._consecutive_failures = 0
                 delay = max(0.1, float(self._cfg.ws_reconnect_delay_initial))
                 # Symbols opened during the dial are on the lease too.
@@ -595,9 +604,25 @@ class TwelveDataRuntime:
                 # Settings raised its capacity.
                 await self._promote_parked()
 
+    def _matching_symbols(self, payload: dict[str, Any]) -> set[str]:
+        symbol = str(payload.get("symbol") or "").strip().upper()
+        ticker, _, suffix = symbol.partition(":")
+        exchange = str(payload.get("exchange") or "").strip().upper()
+        if not ticker or (suffix and exchange and suffix != exchange):
+            return set()
+        venue = suffix or exchange
+        candidates = {s for s in self._active_symbols() if s.partition(":")[0] == ticker}
+        if not venue:
+            return set() if ticker in self._ambiguous_tickers else candidates
+        qualified = f"{ticker}:{venue}"
+        if qualified in candidates:
+            return {qualified}
+        # Unqualified instruments include currency pairs and commodities.
+        return {ticker} if candidates == {ticker} else set()
+
     def _dispatch_price(self, payload: dict[str, Any]) -> None:
-        provider_symbol = str(payload.get("symbol") or "").strip().upper()
-        if not provider_symbol:
+        matches = self._matching_symbols(payload)
+        if len(matches) != 1:
             self._malformed_messages += 1
             return
         now = time.monotonic()
@@ -615,18 +640,20 @@ class TwelveDataRuntime:
             generation=self._generation,
         )
         for expected_symbol, callback, _ in tuple(self._subscriptions.values()):
-            if expected_symbol == provider_symbol:
+            if expected_symbol in matches:
                 callback(event)
 
     def _handle_subscribe_status(self, payload: dict[str, Any]) -> None:
         status = str(payload.get("status") or "").strip().lower()
         rejected = payload.get("fails") or payload.get("failed") or ()
         rejected_symbols = {
-            str(item.get("symbol") or "").strip().upper()
+            symbol
             for item in rejected
             if isinstance(item, dict)
+            for symbol in self._matching_symbols(item)
         } if isinstance(rejected, list) else set()
-        if status in {"ok", "success"} and not rejected_symbols:
+        if not rejected_symbols and (status in {"ok", "success"} or rejected):
+            # A rejection for a listing already removed is not a socket failure.
             return
         reason = str(
             payload.get("message")

@@ -17,6 +17,11 @@ CandleScope 不把 GitHub URL 当作可执行插件。GitHub helper 只做**只�
 
 这是“容易接入各种项目”与“默认运行任意仓库代码”之间的关键边界。
 
+`v3 build` 产出统一插件包（`candlescope.unified-plugin/1`，ADR-PLUGIN-001 Q5）。早先脚手架生成的
+Platform v2 源目录（`schemaVersion: 3` 的 manifest、`adapter-source-lock/1`、`plugin-v2-transcript`）
+会被明确拒绝（`PLUGIN_ADAPTER_SOURCE_UPDATE_REQUIRED`）：用当前版本重新生成脚手架，把审核过的源码
+搬过去，再完成新的 source lock。
+
 ## 2. 支持与不支持
 
 当前 assessment 支持公开 GitHub repository，加显式 tag 或完整 40 位 commit。固定 API origin 为
@@ -90,6 +95,12 @@ backend\.venv\Scripts\python.exe backend\scripts\candlescope_plugin.py `
 输出目录必须不存在。脚手架原子生成且不可执行：runtime、source lock、receipt、SBOM、license、
 transcript 均为 pending，`thirdPartyCodeExecutionApproved=false`，也不会生成活动 workflow。
 
+生成的 `manifest.json` 是统一插件清单：一个 `sidecar` 入口加一条命令，默认 `trust: restricted`
+（只在宿主有隔离运行时的系统上运行，目前是 Windows AppContainer 里的 Python 和原生可执行文件；
+Java、Node、WASM 还没有隔离运行时，restricted 的这类包在 build 时被拒绝，审核后改成 `full-trust`
+才能构建）。`--publisher` 和 `--license`
+记在 `source-lock.json` 的 `adapter` 里，统一清单没有这两个字段。
+
 ## 6. 第四步：人工审核并实现 thin Adapter
 
 审核者必须回答：
@@ -102,8 +113,9 @@ transcript 均为 pending，`thirdPartyCodeExecutionApproved=false`，也不会�
 6. 是否有 system runtime/package manager fallback？
 7. 依赖能否固定并离线构建？
 8. license/NOTICE/redistribution 是否允许当前打包方式？
-9. control transcript 是否覆盖生命周期与错误？
-10. OS/arch/runtime matrix 哪些是真实跑过的？
+9. 一致性记录是否覆盖 `candlescope.unified-entry/1` 的激活确认、命令、取消和错误？
+10. 哪些 OS/arch/runtime 是真实跑过的？统一包不带平台信封，平台相关的 wheel 或二进制只能在
+    对应系统上运行，要在说明里写清楚。
 
 Adapter 只能使用公共 SDK/协议，禁止导入 `backend/app` 或其他 Host private 模块。
 
@@ -119,7 +131,8 @@ completed source lock 至少绑定：
 - 固定 toolchain 与离线构建状态；
 - 两次可复现构建；
 - 每个 package input 的 path/size/SHA-256；
-- control transcript 及 manifest probe；
+- 完成的 `candlescope.unified-entry-transcript/1` 一致性记录，至少含一次带身份的
+  `candlescope.unified-entry/1` 激活（统一包没有 probe，由 source lock 和 build receipt 绑定）；
 - CycloneDX SBOM、NOTICE；
 - reviewer、UTC time、public API、capability、Host import 和 execution approval。
 
@@ -136,31 +149,39 @@ backend\.venv\Scripts\python.exe backend\scripts\candlescope_plugin.py `
 
 ```powershell
 backend\.venv\Scripts\python.exe backend\scripts\candlescope_plugin.py `
-  v3 --json build <adapter-root> dist\plugin.cspkg `
-  --os windows --arch x86_64
+  v3 --json build <adapter-root> dist\plugin.cspkg
 
 backend\.venv\Scripts\python.exe backend\scripts\candlescope_plugin.py `
   v3 --json inspect dist\plugin.cspkg
 ```
 
-必须在两个干净输出目录构建并比较完整 bytes。随后用新产品根目录执行：fresh install、同 bundle
-quick repeat、fresh-process check、update、rollback、disable/enable、uninstall。GitHub helper 此时应恢复
-为 `0`；已构建 bundle 不依赖它继续运行。
+build 只打包 receipt 绑定的内容：`manifest.json` 和 `licenses/`、`runtime/`、`sbom/`、`web/` 等目录
+原样放入；`wheels/` 里的 wheel 解到包根目录（宿主以 `python -I` 启动 Python 入口，只有包根目录可导入；
+带 `.data/` 目录、`.pth` 路径文件或本地版本号 `+` 的 wheel 会被拒绝；SBOM 要列出每个 wheel 的名称和版本），
+并且包里的入口文件必须与 source lock 绑定的审核源码逐字节一致。审核源码、source lock、receipt 和一致性
+记录不进包。输出已存在时拒绝，`--force` 才替换；在没有硬链接的磁盘（如 exFAT）上，macOS/Linux 新建输出
+需要 `--force` 或换一个目录。
+
+必须在两个干净输出目录构建并比较完整 bytes。随后在设置 → 插件里放入 `.cspkg`，审核信任级别后启用，
+再做更新、停用/启用和卸载。GitHub helper 此时应恢复为 `0`；已构建的包不依赖它继续运行。
 
 ## 9. 第七步：进入分发路径
 
 两种选择：
 
-- 团队/个人本地：保留 source lock 和 build receipt，用户走 trusted-local 双确认；
-- 公共生态：满足 `PLUGIN_PLATFORM_MARKETPLACE_RELEASE_CHECKLIST_zh.md`，进入签名 index、透明度、
-  rollout、revocation 和 AppContainer 路径。
+- 团队/个人本地：保留 source lock 和 build receipt，用户在设置 → 插件里审核信任级别后安装；
+- 公共生态：进入签名 index、透明度、rollout、revocation 和 AppContainer 路径。市场只接受
+  `trust: restricted` 的统一包，所以 Python 和原生 Adapter 可以走这条路；Java、Node、WASM Adapter
+  在有隔离运行时之前只能 `full-trust` 本地安装。`PLUGIN_PLATFORM_MARKETPLACE_RELEASE_CHECKLIST_zh.md`
+  是 Platform v2 时期的清单，其中 manifest probe 等条目不适用于统一包。
 
 不要把“assessment 通过”“可以构建”“可以本地执行”“可以 Marketplace 发布”合并成一个布尔值。
 
 ## 10. ta4j 与 aho-corasick 参考
 
-- Java/ta4j：`examples/plugins/ta4j-elliott-adapter`；
-- Native/aho-corasick：`examples/plugins/aho-corasick-adapter`；
+- Java/ta4j：`examples/plugins/ta4j-elliott-adapter`（Platform v2 源目录，历史证据）；
+- Native/aho-corasick：`examples/plugins/aho-corasick-adapter`（Platform v2 源目录，历史证据），
+  统一包迁移见 `examples/unified-plugins/aho-corasick`；
 - 已冻结 assessment：`docs/plugin-adapters/`；
 - ta4j 升级规则：`PLUGIN_PLATFORM_TA4J_PROVENANCE_UPGRADE_zh.md`。
 

@@ -1821,3 +1821,23 @@ test("invalid numeric coordinate indexes fail closed without logical fallback", 
     [{ time: 100, logical: 9 }],
   ), [null]);
 });
+
+test("a weekend gap does not double the next daily whitespace step", () => {
+  const day = 86400;
+  const rows = [{ time: day }, { time: day * 3 }];
+  const adapter = {
+    isReady: () => true, getSeriesData: () => rows,
+    getSourceInterval: () => "1d", getSourceIntervalSeconds: () => day,
+    timeToCoordinate: (time: number) => time === day ? 0 : 10,
+    coordinateToLogical: (x: number) => x / 10,
+  };
+  assert.equal(logicalToInterpolatedSeriesTime(adapter, 2), day * 4);
+  assert.equal(logicalToInterpolatedSeriesTime(adapter, 1.5), day * 3.5);
+  assert.equal(logicalToInterpolatedSeriesTime(adapter, 0.5), day * 2);
+  const chart = { timeScale: () => ({
+    timeToCoordinate: (time: unknown) => time === day ? 0 : time === day * 3 ? 10 : null,
+    options: () => ({ barSpacing: 10 }),
+  }) };
+  assert.equal(dataPointToCoordinate(chart, { data: () => rows }, { time: day * 3.5 },
+    { sourceInterval: "1d", sourceIntervalSeconds: day }), 15);
+});

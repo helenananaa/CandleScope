@@ -147,6 +147,7 @@ def main() -> int:
         in {
             "host-call",
             "host-call-chain",
+            "host-call-duplicate-id",
             "host-call-forged-user-action",
             "event-host-call",
             "accept-missing-host-api",
@@ -157,10 +158,6 @@ def main() -> int:
     first = True
     if MODE == "stdout-pollution":
         print("plugin wrote a log to stdout", flush=True)
-    if MODE == "invalid-utf8":
-        sys.stdout.buffer.write(b"\xff\n")
-        sys.stdout.buffer.flush()
-        return 0
     if MODE in {"stderr-flood", "stderr-crash-start"}:
         sys.stderr.write("S" * 200_000)
         sys.stderr.flush()
@@ -171,6 +168,14 @@ def main() -> int:
         request_id = _request_id(line)
         if first and MODE in {"crash-start", "stderr-crash-start"}:
             return 17
+        if first and MODE == "invalid-utf8":
+            # Answer the first request with invalid bytes and stay alive, so the
+            # Host classifies the frame instead of finding an exited process.
+            sys.stdout.buffer.write(b"\xff\n")
+            sys.stdout.buffer.flush()
+            for _ in sys.stdin:
+                pass
+            return 0
         if first and MODE == "oversize":
             print(json.dumps({"padding": "x" * 20_000}), flush=True)
             return 0
@@ -190,6 +195,10 @@ def main() -> int:
             return 23
 
         responses = [dict(item) for item in server.handle_line(line)]
+        if method == "invoke" and MODE == "host-call-duplicate-id":
+            responses += [
+                dict(item) for item in responses if item.get("method") == "host.call"
+            ]
         if method == "invoke" and MODE == "host-call-forged-user-action":
             for response in responses:
                 if response.get("method") == "host.call":

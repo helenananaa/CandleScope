@@ -128,7 +128,7 @@ class NativeBarSpec:
                     **({"required_series_identity": self.required_identity.to_dict()} if self.required_identity else {}),
                     close_convention="inclusive_ms")
 
-    def validate(self, open_ms: int, close_ms: int) -> None:
+    def validate(self, open_ms: int, close_ms: int, *, provider_date: bool = False) -> None:
         if self.basis_interval is None or self.qualification == "unknown":
             raise ValueError("native_bar_basis_unknown")
         schedule = BarBasis.parse(self.basis_interval).schedule
@@ -139,9 +139,20 @@ class NativeBarSpec:
                 raise ValueError("native_bar_calendar_unavailable")
             expected = calendar.first_expected_open(open_ms, open_ms, self.interval)
             end = calendar.bucket_end_ms(open_ms, self.interval)
-            if self.market_type in {"stock", "etf"} and self.interval == "1d":
+            if self.market_type in {"stock", "etf"} and self.interval == "1d" and not provider_date:
                 end = calendar.cash_session_end_ms(open_ms)
             if expected != open_ms or end is None or end - 1 != close_ms:
+                raise ValueError("native_bar_boundary_mismatch")
+            return
+        if (self.purpose == "history" and self.provider == "binance"
+                and self.market_type == "futures" and self.interval == "3d"):
+            from app.data_engine.history.exchange_policy import native_kline_calendar
+
+            calendar = native_kline_calendar(self.provider, self.market_type, self.interval)
+            # The phase transition changes the next open, not the declared
+            # three-day duration of the preceding REST bar.
+            if (calendar.first_expected_open(open_ms, open_ms, self.interval) != open_ms
+                    or schedule.next_ms(open_ms) - 1 != close_ms):
                 raise ValueError("native_bar_boundary_mismatch")
             return
         if schedule.floor_ms(open_ms) != open_ms or schedule.next_ms(open_ms) - 1 != close_ms:

@@ -197,6 +197,7 @@ export interface ActiveIndicatorStore {
     newScript: string,
     language?: string,
     securityMode?: string,
+    name?: string,
   ): void;
 }
 
@@ -346,11 +347,12 @@ export function useActiveIndicatorStore({
     newScript: string,
     language?: string,
     securityMode?: string,
+    name?: string,
   ) => {
     setActiveIndicators((prev) => prev.map((indicator) => {
       if (indicator.id !== indicatorId) return indicator;
       return applyIndicatorScriptUpdate(
-        indicator,
+        name && !isRetiredScriptIndicator(indicator) ? { ...indicator, name } : indicator,
         newScript,
         language,
         securityMode,

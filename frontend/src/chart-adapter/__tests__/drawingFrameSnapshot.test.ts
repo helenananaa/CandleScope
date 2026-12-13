@@ -1,3 +1,4 @@
+import { drawingPositionCurrentPrice } from "../../features/drawings/drawingPositionPresentation.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -410,4 +411,16 @@ test("frame revision equality covers every worker-visible generation boundary", 
     drawingViewport: { ...clone.drawingViewport!, maxPrice: 121 },
   }), false);
   assert.equal(drawingFrameRevisionsEqual(initial, { ...clone, coordinateKey: "other" }), false);
+});
+
+test("position drawings use the indicator anchor price independently of main OHLC", () => {
+  const factory = createDrawingFrameSnapshotFactory();
+  const input = baseInput([{ time: 1, close: 60000 }]);
+  assert.equal(drawingPositionCurrentPrice(factory.capture(input)), 60000);
+  const indicator = factory.capture({ ...input, paneCurrentPrice: 42 });
+  assert.equal(drawingPositionCurrentPrice(indicator), 42);
+  const update = factory.capture({ ...input, paneCurrentPrice: 43 });
+  assert.equal(drawingPositionCurrentPrice(update), 43);
+  assert.notEqual(indicator.dataRevision, update.dataRevision);
+  assert.equal(drawingPositionCurrentPrice(factory.capture({ ...input, paneCurrentPrice: null })), null);
 });

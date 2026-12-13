@@ -5,10 +5,25 @@ from __future__ import annotations
 import json
 import re
 import sys
-from dataclasses import replace
 from pathlib import Path
 
-from candlescope_plugin_sdk import AnalyzeRequest, Bar, ExecuteBatchRequest, MarketContext
+from candlescope_plugin_sdk import (
+    KNOWN_FEATURES_V1,
+    PROTOCOL_V1,
+    Bar,
+    ExecuteBatchRequest,
+    HandshakeRequest,
+    MarketContext,
+    ProtocolError,
+    RuntimeDispatcher,
+)
+from candlescope_plugin_sdk.constants import (
+    METHOD_ANALYZE,
+    METHOD_DESCRIBE,
+    METHOD_EXECUTE_BATCH,
+    METHOD_HANDSHAKE,
+    METHOD_RELEASE_STREAM,
+)
 from candlescope_plugin_sdk.platform_v2 import RpcError
 from candlescope_plugin_sdk.unified.chart import validate_chart_frame, validate_chart_result
 
@@ -17,6 +32,13 @@ from .runtime import PineCompatRuntimePlugin
 PROTOCOL = "candlescope.unified-entry/1"
 MAX_BYTES = 64 * 1024 * 1024
 MAX_LINE = 64 * 1024
+# Host exchange operations and the script runtime methods that serve them.
+METHODS = {
+    "describe": METHOD_DESCRIBE,
+    "analyze": METHOD_ANALYZE,
+    "calculate": METHOD_EXECUTE_BATCH,
+    "release": METHOD_RELEASE_STREAM,
+}
 
 
 def compute_chart(engine, params):
@@ -72,7 +94,7 @@ def compute_chart(engine, params):
     return output
 
 
-def _file_operation(engine, name, scratch):
+def _file_operation(dispatcher, name, scratch):
     if not isinstance(name, str) or not re.fullmatch(r"[a-f0-9]{32}", name):
         raise ValueError("invalid Pine exchange id")
     with (scratch / f"{name}.input").open("rb") as source:
@@ -81,22 +103,28 @@ def _file_operation(engine, name, scratch):
         raise ValueError("Pine input exceeds 64 MiB")
     request = json.loads(raw)
     operation, payload = request["operation"], request["payload"]
-    if operation == "describe":
-        result = engine.describe().to_wire()
-    elif operation == "analyze":
-        result = engine.analyze(AnalyzeRequest.from_wire(payload)).to_wire()
-    elif operation == "calculate":
-        batch = ExecuteBatchRequest.from_wire(payload)
-        # Each message owns the complete input window. Nonstandard bar axes,
-        # forming bars, parameters, requested contexts and session options stay intact.
-        result = engine.execute_batch(
-            replace(batch, bars_stream=None, bars_base=None, output_base=None)
-        ).to_wire()
-    elif operation == "release":
-        engine.release_stream(payload["stream"])
-        result = {"released": True}
-    else:
+    method = METHODS.get(operation)
+    if method is None:
         raise ValueError("unsupported Pine operation")
+    if not dispatcher.handshake_complete:
+        # This entry is the dispatcher's only host and accepts every feature
+        # Pine declares. The handshake loads the engine, as describe did.
+        dispatcher.dispatch(
+            METHOD_HANDSHAKE,
+            HandshakeRequest(
+                protocols=(PROTOCOL_V1,),
+                host_name=PROTOCOL,
+                host_version="1",
+                host_features=KNOWN_FEATURES_V1,
+            ).to_wire(),
+        )
+    # A live stream may send only the bars after those Pine already holds
+    # (barsPatch). The dispatcher rebuilds the complete window from the held
+    # bars, refuses a base it does not hold (BARS_PATCH_BASE_UNKNOWN) without
+    # running Pine, and answers with barsRevision; with a matching outputPatch
+    # base, Pine may answer with an output patch. Nonstandard bar axes, forming
+    # bars, parameters, requested contexts and session options stay intact.
+    result = dispatcher.dispatch(method, payload)
     size = 0
     with (scratch / f"{name}.output").open("xb") as output:
         for chunk in json.JSONEncoder(
@@ -110,8 +138,17 @@ def _file_operation(engine, name, scratch):
     return {"exchangeId": name, "size": size}
 
 
+def rpc_error(exc):
+    """The error frame for a failed request."""
+    if isinstance(exc, ProtocolError):
+        # Keeps the symbolic code, such as BARS_PATCH_BASE_UNKNOWN, which asks
+        # the host to resend every bar.
+        return RpcError(exc.rpc_code, exc.message[:1024] or exc.code, exc.code)
+    return RpcError(-32000, str(exc)[:1024] or type(exc).__name__, "PINE_REQUEST_FAILED")
+
+
 def main():
-    engine = None
+    engine = dispatcher = None
     context = None
     # The scratch directory is owned by this activation. The caller cannot
     # specify a path in a message, only the random name of one Host exchange.
@@ -138,20 +175,19 @@ def main():
                     engine = PineCompatRuntimePlugin(
                         journal_path=storage / "observations-v1.sqlite3"
                     )
+                    dispatcher = RuntimeDispatcher(engine)
                     context = identity
                     reply["result"] = {"protocol": PROTOCOL, "identity": identity}
                 elif engine is None or frame["generation"] != context["generation"]:
                     raise ValueError("Pine activation is not current")
                 elif frame["method"] == "pine.exchange":
-                    reply["result"] = _file_operation(engine, params["exchangeId"], scratch)
+                    reply["result"] = _file_operation(dispatcher, params["exchangeId"], scratch)
                 elif frame["method"] == "chart.compute":
                     reply["result"] = compute_chart(engine, params)
                 else:
                     raise ValueError("unsupported unified Pine entry method")
             except Exception as exc:  # noqa: BLE001 -- return failures as protocol frames
-                reply["error"] = RpcError(
-                    -32000, str(exc)[:1024] or type(exc).__name__, "PINE_REQUEST_FAILED"
-                ).to_wire()
+                reply["error"] = rpc_error(exc).to_wire()
             print(json.dumps(reply, ensure_ascii=False, allow_nan=False), flush=True)
     finally:
         if engine is not None:

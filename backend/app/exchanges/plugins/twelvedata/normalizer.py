@@ -6,11 +6,12 @@ from datetime import datetime, timezone
 from functools import lru_cache
 
 from app.data_engine.ingestion.config import IngestionConfig
-from app.data_engine.ingestion.models import MarketEvent, RawMessage, StreamDescriptor, StreamType
+from app.data_engine.ingestion.models import DataSource, MarketEvent, RawMessage, StreamDescriptor, StreamType
 from app.data_engine.interval_policy import parse_interval_spec
 
 from .adapter import EXCHANGE_DATE_CALENDAR_ID
 from .calendar import TwelveDataUsEquityCalendar
+from .identity import uses_equity_provider_date
 
 
 logger = logging.getLogger("ingestion.normalizers.twelvedata")
@@ -72,7 +73,7 @@ class TwelveDataNormalizer:
             open_time = _parse_open_time_ms(row.get("datetime"))
             market_type = str(self._descriptor.market_type or "").strip().lower()
             close_time = spec.next_ms(open_time) - 1
-            if market_type in {"stock", "etf"}:
+            if market_type in {"stock", "etf"} and not uses_equity_provider_date(self._descriptor):
                 calendar = _us_equity_calendar()
                 if spec.canonical == "1d":
                     session_end = calendar.cash_session_end_ms(open_time)
@@ -105,6 +106,10 @@ class TwelveDataNormalizer:
                 "provider_meta": dict(row.get("_twelve_data_meta") or {}),
             }
         except (TypeError, ValueError) as exc:
+            if msg.source == DataSource.HTTP_BACKFILL:
+                # Skipping one row would make a malformed page indistinguishable
+                # from a valid sparse response to the history coordinator.
+                raise ValueError("Invalid Twelve Data history candle") from exc
             logger.warning("Rejected Twelve Data K-line row: %s", exc)
             return None
 

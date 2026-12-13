@@ -276,10 +276,17 @@ class LocalBarSnapshotProvider:
                     event.sequence,
                 )
             )
-            events = tuple(
-                MarketEvent(index, event.event_time_ms, event.role, event.payload)
-                for index, event in enumerate(combined, start=1)
-            )
+            # A BAR gap leaves its sequence hole right after the last bar before it, so a paused
+            # run applies no mark, funding or rule event from inside the gap.
+            holes = iter([later.sequence - earlier.sequence - 1
+                          for earlier, later in zip(market_events, market_events[1:])])
+            merged = []
+            sequence = hole = 0
+            for event in combined:
+                sequence += 1 + hole
+                hole = next(holes, 0) if event.role == "BARS" else 0
+                merged.append(MarketEvent(sequence, event.event_time_ms, event.role, event.payload))
+            events = tuple(merged)
         else:
             events = market_events
         snapshot_hash = sha256_hex(

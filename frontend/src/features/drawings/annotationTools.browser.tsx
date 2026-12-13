@@ -233,6 +233,27 @@ export async function checkAnnotationTools() {
     await act(async () => { assert(api()?.control?.history("redo"), "Redo rejected"); }); await settle();
     assert(JSON.stringify(saved()) === JSON.stringify(before), "Redo changed the drawings");
     await selectTool("cursor-default");
+    // An uncommitted note must track its data anchor when the chart zooms.
+    await selectTool("text");
+    await click(380, 95);
+    const overlay = host.querySelector<HTMLElement>(".text-edit-overlay");
+    assert(overlay, "Missing uncommitted note");
+    await settle();
+    const left = overlay.getBoundingClientRect().left;
+    const spacing = chart.current!.getVisibleRange()?.barSpacing;
+    const pane = host.querySelector<HTMLElement>(".chart-pane")!;
+    const rect = pane.getBoundingClientRect();
+    const clientX = rect.left + 760, clientY = rect.top + 280;
+    const canvas = document.elementFromPoint(clientX, clientY)!;
+    await act(async () => canvas.dispatchEvent(new WheelEvent("wheel", {
+      bubbles: true, cancelable: true, clientX, clientY, deltaY: -100,
+    })));
+    await until(() => chart.current!.getVisibleRange()?.barSpacing !== spacing, "Wheel did not zoom");
+    await until(() => overlay.isConnected && overlay.getBoundingClientRect().left < left - 1, "Text editor stayed at its pre-zoom position");
+    await act(async () => overlay.querySelector("textarea")!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    ));
+    await selectTool("cursor-default");
     interval = "5m"; await act(async () => render()); await settle();
     await until(() => !!api()?.control?.isReady(), "Interval switch did not settle");
     assert(JSON.stringify(saved()) === JSON.stringify(before), "Interval switch altered source coordinates");
@@ -243,6 +264,6 @@ export async function checkAnnotationTools() {
     const exported = await chart.current!.prepareExport();
     assert(exported, "Drawing export could not synchronize the new tools");
     await exported.restore();
-    return { status: "PASS", saved: before, scope: "Real Chromium pointer creation (arrow, three-click channel, rectangle, plain/arrow paths, callout, price label), vertex edits, channel width drag, callout target drag, price label drag, zone options, history, interval switch, IndexedDB remount and export" };
+    return { status: "PASS", saved: before, scope: "Real Chromium pointer creation (arrow, three-click channel, rectangle, plain/arrow paths, callout, price label), vertex edits, channel width drag, callout target drag, price label drag, zone options, text editor zoom, history, interval switch, IndexedDB remount and export" };
   } finally { await act(async () => root.unmount()); host.remove(); }
 }

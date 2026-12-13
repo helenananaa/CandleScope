@@ -223,7 +223,7 @@ def test_owned_signal_ranges_preserve_all_cost_evidence(monkeypatch, end, strate
     offsets = []
 
     def strategy(visible, bar):
-        offsets.append(kernel.execution_event_count)
+        offsets.append((kernel.execution_event_count, bar.event_time_ms))
         if strategy_kind == "mixed":
             return mixed_orders(visible, bar)
         if strategy_kind == "partial" and bar.sequence in (1, 2, 17, 42):
@@ -243,7 +243,38 @@ def test_owned_signal_ranges_preserve_all_cost_evidence(monkeypatch, end, strate
     assert kernel.snapshot() == before
 
 
-@pytest.mark.parametrize("case", ["funding", "short_clock", "wrong_offset", "disabled"])
+def test_sparse_prints_preserve_signal_close_in_pruned_scenarios(monkeypatch):
+    from tests.test_backtest_dual_clock import _trade
+
+    # The prior print, signal close and next print are all distinct. Computing
+    # latency from either print would select the wrong fill in this window.
+    tape = (
+        _trade(1, 1_000, "100", "2"),
+        _trade(2, 60_500, "110", "2"),
+        _trade(3, 60_999, "120", "2"),
+        _trade(4, 61_500, "130", "2"),
+    )
+    kernel = DualClockSimulationKernel(
+        "1m", execution_model_revision="EXECUTION_REALISM_V2",
+        participation_rate=Decimal("1"), latency_ms=1_000,
+    )
+    offsets = []
+
+    def strategy(_, bar):
+        offsets.append((kernel.execution_event_count, bar.event_time_ms))
+        return [{"side": "BUY", "type": "MARKET", "qty": "1"}]
+
+    primary = kernel.run(tape, strategy, finalize=True)
+    assert offsets == [(1, 59_999)]
+    assert [fill["event_time_ms"] for fill in primary.fills] == [60_999]
+    monkeypatch.setenv("BACKTEST_FUSED_DUAL_SENSITIVITY_ENABLED", "0")
+    reference = build_cost_sensitivity_matrix(kernel, tape, primary)
+    monkeypatch.setenv("BACKTEST_FUSED_DUAL_SENSITIVITY_ENABLED", "1")
+    monkeypatch.setenv("BACKTEST_PRUNED_DUAL_SENSITIVITY_ENABLED", "1")
+    assert build_cost_sensitivity_matrix(kernel, tape, primary, _dual_offsets=offsets) == reference
+
+
+@pytest.mark.parametrize("case", ["funding", "short_clock", "wrong_offset", "late_close", "early_close", "disabled"])
 def test_ineligible_signal_range_uses_full_replay(case, monkeypatch):
     from app.simulation import cost_sensitivity as costs
 
@@ -254,11 +285,15 @@ def test_ineligible_signal_range_uses_full_replay(case, monkeypatch):
     )
     primary = kernel.run(tape, mixed_orders, finalize=True)
     reference = build_cost_sensitivity_matrix(kernel, tape, primary)
-    offsets = list(range(10, 400, 10))
+    offsets = [(pos, tape[pos].event_time_ms - 1) for pos in range(10, 400, 10)]
     if case == "short_clock":
         offsets.pop()
     if case == "wrong_offset":
-        offsets[-1] = len(tape)
+        offsets[-1] = (len(tape), offsets[-1][1])
+    if case == "late_close":
+        offsets[0] = (10, tape[10].event_time_ms)
+    if case == "early_close":
+        offsets[0] = (10, tape[9].event_time_ms - 1)
     if case == "disabled":
         monkeypatch.setenv("BACKTEST_PRUNED_DUAL_SENSITIVITY_ENABLED", "0")
     monkeypatch.setattr(costs, "_replay_signal_ranges", lambda *args: pytest.fail("unsafe range"))

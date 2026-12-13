@@ -13,7 +13,7 @@ from app.plugin_lifecycle.paths import is_link
 from app.plugin_marketplace_v2 import MarketplaceError
 from app.plugin_security_v2.storage import _fsync_directory, atomic_write_json
 
-from .private_storage import SNAPSHOT_JSON_LIMITS, StorageNamespace
+from .private_storage import SNAPSHOT_JSON_LIMITS
 
 MAX_PRIVATE_FILES = 8192
 MAX_PRIVATE_BYTES = 128 * 1024 * 1024
@@ -69,14 +69,13 @@ def _copy_private_files(source: Path, destination: Path) -> None:
         _fsync_directory(target)
 
 
-def export_marketplace_data(platform, plugin_id: str, migration: dict) -> None:
-    service = platform.marketplace
+def export_marketplace_data(service, plugin_id: str, migration: dict) -> None:
+    """Copy a verified v2 predecessor's settings and private files, reading only."""
+
+    predecessor = service.predecessor
     record, publisher_identity = service.migration_source(plugin_id, migration)
     destination = service.unified.store.private_directory(
         plugin_id, migration_generation=migration["generation"]
-    )
-    sandbox_key = platform._sandbox_key_for_identity(
-        plugin_id, record.version, publisher_identity
     )
     try:
         with tempfile.TemporaryDirectory(
@@ -88,14 +87,12 @@ def export_marketplace_data(platform, plugin_id: str, migration: dict) -> None:
                 export / "settings.json",
                 {
                     "schemaVersion": 1,
-                    "records": platform.settings.export_for_migration(
+                    "records": predecessor.settings_records(
                         plugin_id, publisher_identity
                     ),
                 },
             )
-            data = platform.private_storage.export_for_migration(
-                StorageNamespace(plugin_id, publisher_identity)
-            )
+            data = predecessor.private_storage_export(plugin_id, publisher_identity)
             if data is not None:
                 with (export / "host-storage.json").open(
                     "x", encoding="utf-8"
@@ -106,7 +103,9 @@ def export_marketplace_data(platform, plugin_id: str, migration: dict) -> None:
                     snapshot.flush()
                     os.fsync(snapshot.fileno())
             _copy_private_files(
-                platform.root / "sandbox-v2" / "private" / sandbox_key,
+                predecessor.sandbox_directory(
+                    plugin_id, record.version, publisher_identity
+                ),
                 export / "sandbox",
             )
             _fsync_directory(export)

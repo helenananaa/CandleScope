@@ -104,3 +104,14 @@ test("source-period events project onto their containing derived candle", () => 
 
   assert.equal(source.getSnapshot().markers[0]?.time, 0);
 });
+
+
+test("a note on an offset 2h open stays on its own candle", () => {
+  const seriesStore = new SeriesWindowStore({ intervalSeconds: 7200 });
+  seriesStore.replace([{ time: 10800, open: 1, high: 2, low: 1, close: 2 }]);
+  const eventStore = new LocalAnalysisEventStore({ datasetId: "offline", dataEpoch: "v1" },
+    { storage: new MemoryStorage(), idFactory: () => "note" });
+  eventStore.create({ time: 10800, kind: "note", price: null, label: "offset", note: "", color: "#22c55e" });
+  const source = createLocalAnalysisMarkerSource({ eventStore, seriesStore, interval: "2h" });
+  assert.deepEqual(source.getSnapshot().markers.map(marker => marker.time), [10800]);
+});

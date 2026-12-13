@@ -32,7 +32,6 @@ from app.indicator.runtime_service import (
     IndicatorRuntimeService,
     IndicatorRuntimeUnavailableError,
     build_unbound_indicator_runtime_service,
-    removed_in_process_runtime,
 )
 from app.indicator.serialization import (
     build_error_payload,
@@ -292,7 +291,6 @@ async def compute_indicator_range_payload_async(
         )
         return await service.execute(
             request,
-            legacy=removed_in_process_runtime,
             adapt_sidecar=lambda result: _compute_plugin_range_patch_from_bars(
                 client_id,
                 meta,
@@ -691,6 +689,7 @@ def _script_runtime_request(
     bars: list[Any],
     *,
     transport: str,
+    complete_output: bool = False,
 ) -> IndicatorRuntimeRequest:
     pine_options = {}
     if str(meta.get("language") or "pine") == "pine" and transport.startswith("websocket."):
@@ -720,6 +719,7 @@ def _script_runtime_request(
         },
         transport=transport,
         series_identity=identity_kwargs(meta).get("series_identity"),
+        complete_output=complete_output,
     )
 
 
@@ -729,7 +729,7 @@ def _plugin_runtime_failure_payload(
     return build_error_payload(
         failure.public_code,
         f"Script runtime {failure.runtime_id!r} is unavailable.",
-        hint="请检查插件激活和健康状态；sidecar 模式不会静默回退到 legacy。",
+        hint="请检查插件激活和健康状态。",
     )
 
 
@@ -931,6 +931,12 @@ async def _compute_script_snapshot_message_async(
     service = runtime_service or _unbound_indicator_runtime_service
     meta["pineLiveUpdate"] = bool(bar_time)
     meta["pineLiveBarTime"] = int(bar_time)
+    # Whether this subscription's socket has the session's last output. Only a
+    # live update adapted for the socket sets it again: after a reconnect, a
+    # correction (its output goes to the history cache and a range read), or a
+    # calculation that failed or was cancelled after the runtime kept its
+    # output, the next update is a whole output.
+    output_sent = bool(meta.pop("_runtimeOutputSent", False))
     bars = await run_script_wait(
         _query_script_snapshot_bars,
         dm,
@@ -940,21 +946,29 @@ async def _compute_script_snapshot_message_async(
         closed_bar=closed_bar,
     )
 
-    return await service.execute(
-        _script_runtime_request(
-            meta,
-            bars,
-            transport="websocket.snapshot",
-        ),
-        legacy=removed_in_process_runtime,
-        adapt_sidecar=lambda result: _plugin_snapshot_or_patch_from_result(
+    adapted = False
+
+    def adapt(result):
+        nonlocal adapted
+        payload = _plugin_snapshot_or_patch_from_result(
             client_id,
             meta,
             bars,
             result,
             bar_time=bar_time,
             reason="bar_update",
+        )
+        adapted = result.ok
+        return payload
+
+    payload = await service.execute(
+        _script_runtime_request(
+            meta,
+            bars,
+            transport="websocket.snapshot",
+            complete_output=not output_sent,
         ),
+        adapt_sidecar=adapt,
         adapt_failure=lambda failure: _plugin_snapshot_or_patch_from_failure(
             client_id,
             meta,
@@ -964,6 +978,8 @@ async def _compute_script_snapshot_message_async(
             reason="bar_update",
         ),
     )
+    meta["_runtimeOutputSent"] = bool(bar_time) and adapted
+    return payload
 
 
 def _indicator_event_to_ws_message(

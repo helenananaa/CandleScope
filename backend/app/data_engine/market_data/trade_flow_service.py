@@ -257,6 +257,7 @@ class TradeFlowService:
         self._pending_physical_stop_tasks: set[asyncio.Task[Any]] = set()
         self._pending_stop_finalizers: set[asyncio.Task[None]] = set()
         self._pending_repair_tasks: set[asyncio.Task[None]] = set()
+        self._stop_slow_repairs = asyncio.Event()
         self._repair_in_flight = 0
         self._degraded_identities: set[StreamIdentity] = set()
         self._shutdown_degraded = False
@@ -862,6 +863,7 @@ class TradeFlowService:
                 return
             if self._shutdown_task is None:
                 self._closing = True
+                self._stop_slow_repairs.set()
                 self._shutdown_task = asyncio.create_task(
                     self._shutdown_impl(),
                     name="trade-flow-shutdown",
@@ -1411,12 +1413,15 @@ class TradeFlowService:
     async def _forward_result(self, result: TradeFlowIngestResult, *, resumed: bool = False) -> None:
         assert result.trade is not None
         if result.is_gap_fill or result.detected_gap is not None:
+            identity = result.trade.stream_identity
+            if result.is_gap_fill and not self.engine.continuity_degraded(identity):
+                self._degraded_identities.discard(identity)
             self._notify_continuity()
         if not result.is_gap_fill:
             # Subscribers of this process never saw the trades before a restart.
             if result.detected_gap is not None and not resumed:
                 self.hub.mark_discontinuity(
-                    missing_records=result.detected_gap.missing_count,
+                    missing_records=result.detected_gap.missing_count, record=result.trade,
                 )
             if not self.hub.append(result.trade):
                 self._metrics["hub_append_rejected"] += 1
@@ -1495,7 +1500,14 @@ class TradeFlowService:
         *,
         delay_seconds: float,
     ) -> None:
-        if delay_seconds > 0:
+        if request.attempt > self._max_repair_attempts:
+            try:
+                await asyncio.wait_for(self._stop_slow_repairs.wait(), delay_seconds)
+                return
+            except asyncio.TimeoutError:
+                if self._closing or request.identity not in self._physical:
+                    return
+        elif delay_seconds > 0:
             await asyncio.sleep(delay_seconds)
         if not _range_is_open(
             self.engine.gap_snapshot(request.identity),
@@ -1545,31 +1557,24 @@ class TradeFlowService:
                     request.gap.end_id,
                     exc,
                 )
-                retryable = (
-                    not isinstance(exc, _RepairBudgetExceeded)
-                    and request.attempt < self._max_repair_attempts
-                    and _range_is_open(
-                        self.engine.gap_snapshot(request.identity),
-                        request.gap,
-                    )
-                )
-                if retryable:
-                    self._metrics["repair_retries"] += 1
-                    retry = _RepairRequest(
-                        identity=request.identity,
-                        gap=request.gap,
-                        attempt=request.attempt + 1,
-                    )
-                    self._schedule_repair(
-                        retry,
-                        delay_seconds=(
-                            self._repair_retry_backoff_seconds
-                            * (2 ** (request.attempt - 1))
-                        ),
-                    )
-                else:
+                if not _range_is_open(self.engine.gap_snapshot(request.identity), request.gap):
+                    continue
+                over_budget = isinstance(exc, _RepairBudgetExceeded)
+                if over_budget or request.attempt == self._max_repair_attempts:
                     self._metrics["repairs_exhausted"] += 1
                     self._mark_repair_degraded(request.identity)
+                if over_budget:
+                    continue
+                if request.attempt < self._max_repair_attempts:
+                    delay = self._repair_retry_backoff_seconds * 2 ** (request.attempt - 1)
+                else:
+                    # Keep a live, still-repairable gap eligible after the
+                    # fast attempts. Never occupy the shared worker in backoff.
+                    if self._closing or request.identity not in self._physical:
+                        continue
+                    delay = min(60.0, 2.0 ** min(6, request.attempt - self._max_repair_attempts))
+                self._metrics["repair_retries"] += 1
+                self._schedule_repair(replace(request, attempt=request.attempt + 1), delay_seconds=delay)
             finally:
                 self._repair_in_flight -= 1
                 self._repair_queue.task_done()

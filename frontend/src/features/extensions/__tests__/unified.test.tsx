@@ -23,13 +23,15 @@ const assets = (path: string) => {
 
 test("unified frontend plans require the approved package identity and host trust",()=>{
   assert.equal(parseUnifiedPlan(fixture(),assets).entries.length,1);
+  const newer=fixture(); newer.entries[0]!.manifest.hostApiVersion=2;
+  assert.equal(parseUnifiedPlan(newer,assets).entries.length,1);
   for(const mutate of [
     (value: ReturnType<typeof fixture>)=>{value.entries[0]!.manifest.trust="restricted";},
     (value: ReturnType<typeof fixture>)=>{value.entries[0]!.identity.generation=0;},
     (value: ReturnType<typeof fixture>)=>{value.entries[0]!.identity.pluginId="other";},
     (value: ReturnType<typeof fixture>)=>{value.entries[0]!.entry.kind="backend";},
     (value: ReturnType<typeof fixture>)=>{value.entries[0]!.entry.path="../ui.mjs";},
-    (value: ReturnType<typeof fixture>)=>{value.entries[0]!.manifest.hostApiVersion=2;},
+    (value: ReturnType<typeof fixture>)=>{value.entries[0]!.manifest.hostApiVersion=3;},
     (value: ReturnType<typeof fixture>)=>{value.entries.push(value.entries[0]!);},
     (value: ReturnType<typeof fixture>)=>{value.entries[0]!.assetBase="https://example.com/";},
   ]) {

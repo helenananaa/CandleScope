@@ -7,7 +7,9 @@ import pytest
 
 from app.indicator.runtime_routes import (
     INDICATOR_RUNTIME_ROUTES_ENV,
+    IndicatorRuntimeRoute,
     IndicatorRuntimeRoutesError,
+    IndicatorRuntimeRoutesRetiredModeError,
     default_indicator_runtime_routes_path,
     load_indicator_runtime_routes,
     load_indicator_runtime_routes_from_environment,
@@ -58,7 +60,7 @@ def test_explicit_routes_support_independent_language_rollouts(
         {
             "schemaVersion": 1,
             "routes": [
-                {"language": "fixture", "mode": "shadow", "runtimeId": "fixture.runtime"},
+                {"language": "fixture", "mode": "sidecar", "runtimeId": "fixture.runtime"},
                 {"language": "pine", "mode": "sidecar", "runtimeId": "pine.compat"},
             ],
         },
@@ -106,21 +108,15 @@ def test_missing_or_damaged_packaged_routes_fail_closed(tmp_path,contents):
         (
             {
                 "schemaVersion": 1,
-                "routes": [{"language": "pine", "mode": "legacy", "runtimeId": "bad"}],
-            },
-            "legacy routes must not declare runtimeId",
-        ),
-        (
-            {
-                "schemaVersion": 1,
                 "routes": [
-                    {"language": "pine", "mode": "legacy"},
-                    {"language": "pine", "mode": "legacy"},
+                    {"language": "pine", "mode": "sidecar", "runtimeId": "a.runtime"},
+                    {"language": "pine", "mode": "sidecar", "runtimeId": "b.runtime"},
                 ],
             },
             "duplicate languages",
         ),
         (
+            # Pyne is refused as a language before its mode is read.
             {
                 "schemaVersion": 1,
                 "routes": [{"language": "pyne", "mode": "legacy"}],
@@ -130,9 +126,16 @@ def test_missing_or_damaged_packaged_routes_fail_closed(tmp_path,contents):
         (
             {
                 "schemaVersion": 1,
-                "routes": [{"language": "pine", "mode": "automatic"}],
+                "routes": [{"language": "pine", "mode": "automatic", "runtimeId": "a.runtime"}],
             },
-            "legacy, shadow, or sidecar",
+            "route.mode must be sidecar",
+        ),
+        (
+            {
+                "schemaVersion": 1,
+                "routes": [{"language": "pine", "mode": "sidecar"}],
+            },
+            "route.runtimeId must be a lowercase plugin identifier",
         ),
     ],
 )
@@ -144,6 +147,65 @@ def test_invalid_routes_fail_closed(
     path = _write(tmp_path / "routes.json", value)
     with pytest.raises(IndicatorRuntimeRoutesError, match=message):
         load_indicator_runtime_routes(path)
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        {"language": "pine", "mode": "legacy"},
+        {"language": "pine", "mode": "shadow", "runtimeId": "candlescope.pine-compat"},
+        {"language": "fixture", "mode": "legacy", "runtimeId": "fixture.runtime"},
+    ],
+)
+def test_retired_route_modes_are_refused_with_the_fix(tmp_path: Path, route: dict) -> None:
+    """A profile from before the in-process runtime was deleted is refused, not reinterpreted."""
+    profile = {"CANDLE_DATA_DIR": str(tmp_path)}
+    path = default_indicator_runtime_routes_path(profile)
+    path.parent.mkdir(parents=True)
+    _write(path, {"schemaVersion": 1, "routes": [
+        {"language": "python", "mode": "sidecar", "runtimeId": "candlescope.python-indicator"},
+        route,
+    ]})
+    before = path.read_bytes()
+
+    with pytest.raises(IndicatorRuntimeRoutesRetiredModeError) as raised:
+        load_indicator_runtime_routes_from_environment(profile)
+
+    message = str(raised.value)
+    assert repr(route["mode"]) in message and repr(route["language"]) in message
+    assert '"sidecar"' in message and '"runtimeId"' in message
+    assert str(tmp_path) not in message
+    assert raised.value.source == "profile"
+    assert path.read_bytes() == before
+    with pytest.raises(IndicatorRuntimeRoutesRetiredModeError) as built:
+        IndicatorRuntimeRoute(route["language"], route["mode"], route.get("runtimeId"))
+    assert built.value.source is None
+
+
+def test_a_pyne_route_is_refused_before_retired_modes_in_the_same_file(tmp_path: Path) -> None:
+    path = _write(tmp_path / "routes.json", {"schemaVersion": 1, "routes": [
+        {"language": "pine", "mode": "legacy"},
+        {"language": "pyne", "mode": "sidecar", "runtimeId": "candlescope.pyne"},
+    ]})
+    with pytest.raises(IndicatorRuntimeRoutesError, match="unsupported script language: pyne") as raised:
+        load_indicator_runtime_routes(path)
+    assert not isinstance(raised.value, IndicatorRuntimeRoutesRetiredModeError)
+
+
+def test_retired_route_error_names_the_file_that_selected_it(tmp_path: Path) -> None:
+    retired = {"schemaVersion": 1, "routes": [{"language": "pine", "mode": "legacy"}]}
+    custom = _write(tmp_path / "custom-routes.json", retired)
+    with pytest.raises(IndicatorRuntimeRoutesRetiredModeError) as override:
+        load_indicator_runtime_routes_from_environment(
+            {"CANDLE_DATA_DIR": str(tmp_path / "profile"), INDICATOR_RUNTIME_ROUTES_ENV: str(custom)}
+        )
+    assert override.value.source == "override"
+    with pytest.raises(IndicatorRuntimeRoutesRetiredModeError) as packaged:
+        load_indicator_runtime_routes_from_environment(
+            {"CANDLE_DATA_DIR": str(tmp_path / "profile"),
+             "CANDLESCOPE_BUNDLED_INDICATOR_RUNTIME_ROUTES": str(custom)}
+        )
+    assert packaged.value.source == "packaged"
 
 
 def test_explicit_missing_or_empty_override_fails_closed(tmp_path: Path) -> None:
@@ -172,7 +234,7 @@ def test_duplicate_json_keys_and_unknown_fields_are_rejected(
         tmp_path / "unknown.json",
         {
             "schemaVersion": 1,
-            "routes": [{"language": "pine", "mode": "legacy", "command": "x"}],
+            "routes": [{"language": "pine", "mode": "sidecar", "command": "x"}],
         },
     )
     with pytest.raises(IndicatorRuntimeRoutesError, match="unsupported fields"):

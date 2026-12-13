@@ -176,3 +176,38 @@ def test_fused_bar_mark_liquidation_matches_complete_reference_matrix():
     reference = build_cost_sensitivity_matrix(kernel, rows, primary, fast_bar=False)
     assert build_cost_sensitivity_matrix(kernel, rows, primary) == reference
     assert kernel.snapshot() == before
+
+
+@pytest.mark.parametrize("lane", ["TRADE", "DUAL"])
+def test_fused_tape_mark_liquidation_matches_complete_reference_matrix(monkeypatch, lane):
+    from app.simulation.dual_clock_kernel import DualClockSimulationKernel
+    from app.simulation.trade_kernel import TradeSimulationKernel
+    from tests.test_backtest_account_v2_m4 import rules, event
+    from tests.test_backtest_dual_clock import _trade
+
+    rows = (
+        rules(1), event("MARK_INDEX", 2, mark_price="100", index_price="100"),
+        _trade(3, 1_000, "100", "100"), _trade(4, 60_000, "100", "100"),
+        _trade(5, 61_000, "100", "100"),
+        replace(event("MARK_INDEX", 62_000, mark_price="80", index_price="80"), sequence=6),
+    )
+    options = dict(
+        account_model="LINEAR_PERP_ONE_WAY_V2", funding_mode="HISTORICAL_REQUIRED",
+        initial_balance=Decimal("1000"), leverage=Decimal("10"),
+        execution_model_revision=EXECUTION_REALISM_V2, participation_rate=Decimal("1"),
+        taker_fee_bps=Decimal("0"), maker_fee_bps=Decimal("0"), slippage_bps=Decimal("0"),
+    )
+    kernel = (DualClockSimulationKernel("1m", **options) if lane == "DUAL"
+              else TradeSimulationKernel(**options))
+    primary = kernel.run(
+        rows, lambda _, row: [{"side": "BUY", "type": "MARKET", "qty": "50"}]
+        if row.sequence == 1 else [], finalize=True,
+    )
+    assert [fill["reason"] for fill in primary.fills] == ["NEXT_PRINT", "ACCOUNT_LIQUIDATION"]
+    setting = f"BACKTEST_FUSED_{lane}_SENSITIVITY_ENABLED"
+    monkeypatch.setenv(setting, "0")
+    reference = build_cost_sensitivity_matrix(kernel, rows, primary)
+    monkeypatch.setenv(setting, "1")
+    fused = build_cost_sensitivity_matrix(kernel, rows, primary)
+    assert fused["scenarios"][1]["metrics"]["fill_count"] == 2
+    assert fused == reference

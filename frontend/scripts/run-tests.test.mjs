@@ -44,11 +44,10 @@ test("frontend-only edits do not silently request the backend or omit colocated 
   assert.ok(selected.frontend.some((file) => file.includes("/strategy-research/")));
 });
 
-test("installer edits include actual integration while shared or unmapped inputs broaden to full", () => {
-  const installer = select(["dev", "--changed"], ["backend/app/plugin_installer_v2/installer.py"]);
-  assert.ok(installer.backend.includes("backend/tests/test_plugin_installer_v2.py"));
-  assert.ok(installer.serialBackend.includes("backend/tests/test_plugin_platform_multi_runtime_phase9_gate.py"));
-  assert.equal(installer.deferred.length, 0);
+test("plugin edits include actual integration while shared or unmapped inputs broaden to full", () => {
+  const plugin = select(["dev", "--changed"], ["backend/app/plugin_lifecycle/predecessor.py"]);
+  assert.ok(plugin.serialBackend.includes("backend/tests/test_plugin_windows_sandbox_v2.py"));
+  assert.equal(plugin.deferred.length, 0);
   const fastBacktest = select(["dev", "backtest"]);
   assert.ok(fastBacktest.backend.includes("backend/tests/test_python_million_bar.py"));
   assert.ok(fastBacktest.deferred.includes("backend/tests/test_python_million_bar_reference.py"));

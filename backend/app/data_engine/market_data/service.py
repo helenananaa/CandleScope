@@ -1700,10 +1700,21 @@ class MarketDataService:
                 end_ms=support_end_ms,
                 fetch_missing=fetch_missing,
             )
+            # The first estimate averages the entire settlement cycle, even
+            # when the chart page begins several minutes into that cycle.
+            relevant_start = bucket_starts[0]
+            if relevant_start not in settlement_by_bucket:
+                first_sample = compute_bucket_end_ms(
+                    relevant_start, period_ms, interval=period,
+                ) - 1
+                first_target, first_width = _funding_cycle_context_ms(
+                    first_sample, final_cycles=final_cycles,
+                )
+                relevant_start = max(support_start_ms, first_target - first_width)
             relevant_missing_ranges = [
-                (max(missing_start, bucket_starts[0]), min(missing_end, support_end_ms))
+                (max(missing_start, relevant_start), min(missing_end, support_end_ms))
                 for missing_start, missing_end in premium_missing_ranges
-                if missing_end >= bucket_starts[0] and missing_start <= support_end_ms
+                if missing_end >= relevant_start and missing_start <= support_end_ms
             ]
             if relevant_missing_ranges:
                 # Premium Index is a fixed 1m input stream. A later row cannot

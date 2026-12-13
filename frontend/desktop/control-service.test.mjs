@@ -77,11 +77,11 @@ test("observation scope denies generic edits and page creation", async () => {
   assert.equal(f.sent(), 0); await f.service.close();
 });
 
-test("trust and live scopes require both edit permission and their explicit launch grant", async () => {
+test("the trust scope requires both edit permission and its explicit launch grant; live control is retired", async () => {
   for (const options of [{ edit: false, trust: true, live: true }, { edit: true }, { edit: true, trust: true, live: true }]) {
     const f = fixture(options); const scopes = f.service.capabilities().scopes;
     assert.equal(scopes.includes("app.trust"), options.edit && options.trust === true);
-    assert.equal(scopes.includes("app.live"), options.edit && options.live === true);
+    assert.equal(scopes.includes("app.live"), false);
     await f.service.close();
   }
 });

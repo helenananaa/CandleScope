@@ -1104,7 +1104,6 @@ export const nativeRomanian: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.environmentOff": "Variabila de mediu {variable} menține conexiunile oprite, așa că acest comutator este blocat.",
   "externalModels.loadFailed": "Această setare nu a putut fi citită. Închideți Setări și încercați din nou.",
   "externalModels.saveFailed": "Această setare nu a putut fi salvată. Încercați din nou.",
-  "plugin.trust.scriptRuntimeExecution": "Programul de instalare creează un mediu Python separat și rulează testul de verificare a pachetului. După repornire, codul scripturilor rulează ca utilizatorul dvs. curent, fără sandbox al sistemului de operare. Fișierele, accesul la rețea și subprocesele nu sunt restricționate de rezumatul permisiunilor pluginurilor platformei.",
   "pine.host.alerts": "Trimite alertele Pine confirmate în centrul de notificări",
   "pine.host.alertHint": "Necesită un abonament activ la grafic. Istoricul și previzualizările nu trimit niciodată notificări. Gestionați canalele și starea de pauză a regulii Pine create în Alerte.",
   "pine.host.alertsUnavailable": "Indisponibil pe acest grafic: nu are abonament la indicatori în timp real, așa că alertele Pine nu pot fi activate.",

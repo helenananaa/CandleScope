@@ -1,3 +1,4 @@
+import { fitsDrawingStorageBudget } from "./drawingCodec.js";
 import {
   canonicalDrawingValueEquals,
   cloneDrawingEntity,
@@ -239,6 +240,9 @@ export function applyDrawingCommands(
   if (!draft.changed) return Object.freeze({ changed: false, document, ok: true });
   try {
     const next = commitDrawingDocumentDraft(document, draft.entities, draft.zOrder);
+    if (!fitsDrawingStorageBudget(next)) {
+      return fail(document, commands.length - 1, "drawing document exceeds storage limits or cannot be encoded");
+    }
     return Object.freeze({ changed: true, document: next, ok: true });
   } catch (error) {
     return fail(document, commands.length - 1, error);

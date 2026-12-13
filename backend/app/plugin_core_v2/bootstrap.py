@@ -1,27 +1,43 @@
-"""Environment-controlled bootstrap for the Phase 5 product composition root."""
+"""Environment bootstrap for the plugin center (ADR-PLUGIN-001 P4).
+
+Platform v2 no longer runs: the product builds ``PluginCenter``, which lists what
+a v2 install left read-only and owns the signed marketplace, and a management
+guard that does not depend on it. The v2 trust, startup-allowlist, Runtime
+Registry and trust-UX switches belonged to running v2 packages and are ignored.
+"""
 
 from __future__ import annotations
 
 from app.core.config import runtime_environment
 
+import logging
 import os
 from collections.abc import Mapping
 from pathlib import Path
 
-from app.plugin_security_v2 import TRUST_UX_ENABLED_ENV
 from app.plugin_security_v2.management import LocalManagementGuard
-from app.plugin_runtime_registry_v3 import (
-    RUNTIME_REGISTRY_ENABLED_ENV,
-    RUNTIME_REGISTRY_NETWORK_UPDATES_ENV,
-)
 from app.plugin_marketplace_v2 import (
     MarketplaceError,
     MarketplaceRoot,
     load_marketplace_roots_bytes,
 )
 
+from app.plugin_lifecycle.retired_trading import (
+    LIVE_ACCOUNT_READONLY_ENV,
+    LIVE_BROKER_FOUNDATION_ENV,
+    LIVE_NATIVE_CONTROL_ENV,
+    LIVE_RECONCILIATION_SHADOW_ENV,
+    LIVE_TESTNET_EXECUTION_ENV,
+    PAPER_TRADING_ENV,
+    retired_trading_log_line,
+    retired_trading_notice,
+)
+
+from .center import PluginCenter
+from .disabled import DisabledCorePluginPlatform
 from .errors import core_error
-from .runtime import CorePluginPlatform, DisabledCorePluginPlatform
+
+logger = logging.getLogger(__name__)
 
 
 PLUGIN_PLATFORM_V2_ENABLED_ENV = "CANDLESCOPE_PLUGIN_PLATFORM_V2_ENABLED"
@@ -33,24 +49,14 @@ PLUGIN_PLATFORM_V2_MANAGEMENT_ORIGINS_ENV = (
 PLUGIN_PLATFORM_V2_STARTUP_ALLOWLIST_ENV = (
     "CANDLESCOPE_PLUGIN_PLATFORM_V2_STARTUP_ALLOWLIST"
 )
-PLUGIN_PLATFORM_V2_PAPER_TRADING_ENV = (
-    "CANDLESCOPE_PLUGIN_PLATFORM_V2_PAPER_TRADING_ENABLED"
-)
-PLUGIN_PLATFORM_V2_LIVE_BROKER_FOUNDATION_ENV = (
-    "CANDLESCOPE_PLUGIN_PLATFORM_V2_LIVE_BROKER_FOUNDATION_ENABLED"
-)
-PLUGIN_PLATFORM_V2_LIVE_ACCOUNT_READONLY_ENV = (
-    "CANDLESCOPE_PLUGIN_PLATFORM_V2_LIVE_ACCOUNT_READONLY_ENABLED"
-)
-PLUGIN_PLATFORM_V2_LIVE_RECONCILIATION_SHADOW_ENV = (
-    "CANDLESCOPE_PLUGIN_PLATFORM_V2_LIVE_RECONCILIATION_SHADOW_ENABLED"
-)
-PLUGIN_PLATFORM_V2_LIVE_NATIVE_CONTROL_ENV = (
-    "CANDLESCOPE_PLUGIN_PLATFORM_V2_LIVE_NATIVE_CONTROL_ENABLED"
-)
-PLUGIN_PLATFORM_V2_LIVE_TESTNET_EXECUTION_ENV = (
-    "CANDLESCOPE_PLUGIN_PLATFORM_V2_LIVE_TESTNET_EXECUTION_ENABLED"
-)
+# Q2 retired Paper and the Live Broker; the switch names stay readable for the
+# startup notice and for the historical phase contracts that list them.
+PLUGIN_PLATFORM_V2_PAPER_TRADING_ENV = PAPER_TRADING_ENV
+PLUGIN_PLATFORM_V2_LIVE_BROKER_FOUNDATION_ENV = LIVE_BROKER_FOUNDATION_ENV
+PLUGIN_PLATFORM_V2_LIVE_ACCOUNT_READONLY_ENV = LIVE_ACCOUNT_READONLY_ENV
+PLUGIN_PLATFORM_V2_LIVE_RECONCILIATION_SHADOW_ENV = LIVE_RECONCILIATION_SHADOW_ENV
+PLUGIN_PLATFORM_V2_LIVE_NATIVE_CONTROL_ENV = LIVE_NATIVE_CONTROL_ENV
+PLUGIN_PLATFORM_V2_LIVE_TESTNET_EXECUTION_ENV = LIVE_TESTNET_EXECUTION_ENV
 PLUGIN_PLATFORM_V2_MARKETPLACE_ENV = (
     "CANDLESCOPE_PLUGIN_PLATFORM_V2_MARKETPLACE_ENABLED"
 )
@@ -75,6 +81,33 @@ def _environment_bool(environ: Mapping[str, str], name: str, *, default: bool) -
         "PLUGIN_CORE_ENVIRONMENT_INVALID",
         f"{name} must be one of 1/0, true/false, yes/no, or on/off",
     )
+
+
+def retired_trading_notices_from_environment(
+    environ: Mapping[str, str] | None = None,
+) -> tuple[dict, ...]:
+    """The retired-trading notice for this install; reads a few files, writes none.
+
+    Startup runs it off the event loop: the data folder can sit on a slow share.
+    """
+
+    env = runtime_environment() if environ is None else environ
+    configured = env.get(PLUGIN_PLATFORM_V2_ROOT_ENV)
+    try:
+        root: Path | None = (
+            Path(configured).expanduser()
+            if configured is not None and configured.strip()
+            else default_platform_root(env)
+        ).resolve()
+    except (OSError, RuntimeError, ValueError):
+        # Only a look for old files: a root that cannot be worked out (say, a removed
+        # account's ~user) must not stop a platform that is switched off from starting.
+        root = None
+    notice = retired_trading_notice(env, root)
+    if notice is None:
+        return ()
+    logger.warning("[startup] %s", retired_trading_log_line(notice, root))
+    return (notice,)
 
 
 def default_platform_root(environ: Mapping[str, str]) -> Path:
@@ -113,98 +146,53 @@ def marketplace_roots_from_environment(
         ) from exc
 
 
-def build_core_plugin_platform_from_environment(
+def build_plugin_center_from_environment(
     *,
-    host_name: str,
     host_version: str,
     environ: Mapping[str, str] | None = None,
-) -> CorePluginPlatform | DisabledCorePluginPlatform:
+    notices: tuple[dict, ...] | None = None,
+) -> PluginCenter | DisabledCorePluginPlatform:
     env = runtime_environment() if environ is None else environ
+    # An install that turned Platform v2 off after using Paper or the Broker is
+    # told too, so the notice comes first.
+    if notices is None:
+        notices = retired_trading_notices_from_environment(env)
     if not _environment_bool(env, PLUGIN_PLATFORM_V2_ENABLED_ENV, default=True):
-        return DisabledCorePluginPlatform()
+        return DisabledCorePluginPlatform(notices=notices)
     root_value = env.get(PLUGIN_PLATFORM_V2_ROOT_ENV)
     if root_value is not None and not root_value.strip():
         raise core_error(
             "PLUGIN_CORE_ENVIRONMENT_INVALID",
             f"{PLUGIN_PLATFORM_V2_ROOT_ENV} must not be empty",
         )
-    trust_level = env.get(PLUGIN_PLATFORM_V2_TRUST_ENV, "local-trusted").strip()
-    if trust_level == "untrusted":
-        raise core_error(
-            "PLUGIN_CORE_SANDBOX_REQUIRED",
-            "environment bootstrap cannot infer safe AppContainer runtime roots; inject an explicit SandboxPolicy factory",
-        )
-    allowlist = tuple(
-        sorted(
-            {
-                item.strip()
-                for item in env.get(PLUGIN_PLATFORM_V2_STARTUP_ALLOWLIST_ENV, "").split(
-                    ","
-                )
-                if item.strip()
-            }
-        )
-    )
-    return CorePluginPlatform(
-        root=Path(root_value).expanduser()
+    root = (
+        Path(root_value).expanduser()
         if root_value is not None
-        else default_platform_root(env),
-        host_name=host_name,
+        else default_platform_root(env)
+    )
+    return PluginCenter(
+        root=root,
         host_version=host_version,
-        trust_level=trust_level,
-        approved_startup_plugins=allowlist,
-        paper_trading_enabled=_environment_bool(
-            env, PLUGIN_PLATFORM_V2_PAPER_TRADING_ENV, default=False
-        ),
-        live_broker_foundation_enabled=_environment_bool(
-            env,
-            PLUGIN_PLATFORM_V2_LIVE_BROKER_FOUNDATION_ENV,
-            default=False,
-        ),
-        live_account_readonly_enabled=_environment_bool(
-            env,
-            PLUGIN_PLATFORM_V2_LIVE_ACCOUNT_READONLY_ENV,
-            default=False,
-        ),
-        live_reconciliation_shadow_enabled=_environment_bool(
-            env,
-            PLUGIN_PLATFORM_V2_LIVE_RECONCILIATION_SHADOW_ENV,
-            default=False,
-        ),
-        live_native_control_enabled=_environment_bool(
-            env,
-            PLUGIN_PLATFORM_V2_LIVE_NATIVE_CONTROL_ENV,
-            default=False,
-        ),
-        live_testnet_execution_enabled=_environment_bool(
-            env,
-            PLUGIN_PLATFORM_V2_LIVE_TESTNET_EXECUTION_ENV,
-            default=False,
-        ),
         marketplace_enabled=_environment_bool(
             env,
             PLUGIN_PLATFORM_V2_MARKETPLACE_ENV,
             default=False,
         ),
         marketplace_roots=marketplace_roots_from_environment(env),
-        runtime_registry_enabled=_environment_bool(
-            env, RUNTIME_REGISTRY_ENABLED_ENV, default=False
-        ),
-        runtime_registry_network_updates_enabled=_environment_bool(
-            env, RUNTIME_REGISTRY_NETWORK_UPDATES_ENV, default=False
-        ),
-        trust_ux_enabled=_environment_bool(env, TRUST_UX_ENABLED_ENV, default=False),
-        allow_legacy_execution=False,
+        notices=notices,
     )
 
 
 def build_management_guard_from_environment(
     *,
-    platform: CorePluginPlatform | DisabledCorePluginPlatform,
     environ: Mapping[str, str] | None = None,
-) -> LocalManagementGuard | None:
-    if isinstance(platform, DisabledCorePluginPlatform):
-        return None
+) -> LocalManagementGuard:
+    """The guard on every plugin, data-source and account management route.
+
+    Built on its own: switching the retired Platform v2 off must not take the
+    management of unified plugins, data sources or read-only accounts with it.
+    """
+
     env = runtime_environment() if environ is None else environ
     raw = env.get(
         PLUGIN_PLATFORM_V2_MANAGEMENT_ORIGINS_ENV,

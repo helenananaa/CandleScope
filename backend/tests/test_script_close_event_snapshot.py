@@ -30,7 +30,7 @@ class Host:
     async def descriptor(self, runtime_id):
         return self.runtime.describe()
 
-    async def execute_batch(self, runtime_id, request):
+    async def execute_batch(self, runtime_id, request, *, complete_output=False):
         self.requests.append(request)
         return self.runtime.execute_batch(request)
 
@@ -85,7 +85,7 @@ async def _check_close_event(amended):
     runtime_id = host.runtime.describe().id
     service = IndicatorRuntimeService(IndicatorRuntimeRoutes((
         IndicatorRuntimeRoute(language='python', mode='sidecar', runtime_id=runtime_id),
-    )), host=host, legacy_languages=frozenset())
+    )), host=host)
     tasks, metas, handles, sent = {}, {}, {}, []
     queue = asyncio.Queue()
 

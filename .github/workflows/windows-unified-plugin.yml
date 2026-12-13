@@ -9,6 +9,7 @@ on:
       - 'backend/app/plugin_security_v2/**'
       - 'backend/app/plugin_host/**'
       - 'backend/app/plugin_core_v2/**'
+      - 'backend/app/plugin_provider_v2/**'
       - 'backend/app/plugin_marketplace_v2/**'
       - 'docs/qa/unified-installed-processes.cjs'
       - 'docs/qa/unified-installed-processes.test.cjs'
@@ -116,6 +117,14 @@ jobs:
           python "$qa/build_upgrade.py" "$package/resources/python-runtime/plugins/unified-pine.json" "$env:RUNNER_TEMP/pine-upgrade.cspkg"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node "$qa/accept_installed.cjs" "$package/CandleScope.exe" "$output/pine.json" "$env:RUNNER_TEMP/pine-upgrade.cspkg"
+      - name: Check out the Platform v2 predecessor that seeds the migration profile
+        uses: actions/checkout@v4
+        with:
+          # The product no longer writes Platform v2 installs (ADR-PLUGIN-001 P4), so the
+          # profile an upgrading user brings comes from the last main that did: P4a's merge.
+          ref: de62845ef0e721b9975856fe0a051f41f4db6f13
+          path: plugin-seed-predecessor
+          persist-credentials: false
       - name: Verify installed marketplace migration and rollback
         shell: pwsh
         env:
@@ -125,8 +134,14 @@ jobs:
           $package = "$env:RUNNER_TEMP/desktop-build/win-unpacked"
           $output = "$env:RUNNER_TEMP/windows-unified-plugin"
           $qa = "docs/qa/unified-marketplace-migration-351-20261118"
-          $env:PYTHONPATH = "$package/resources/backend;$package/resources/python-runtime/site-packages;backend;packages/candlescope-plugin-sdk/src"
-          & "$package/resources/python-runtime/python/python.exe" "$qa/seed_marketplace.py" "$env:RUNNER_TEMP/marketplace"
+          # The predecessor's own seed and backend write the v2 install; the packaged app
+          # under test only reads it (accept_installed.cjs drops PYTHONPATH for the app).
+          $seed = "$env:GITHUB_WORKSPACE/plugin-seed-predecessor"
+          # Its installer's probe runs with -I and finds Host dependencies beside its
+          # backend, as in the package: give the checkout the packaged python-runtime.
+          New-Item -ItemType Junction -Path "$seed/python-runtime" -Target "$package/resources/python-runtime" | Out-Null
+          $env:PYTHONPATH = "$seed/backend;$package/resources/python-runtime/site-packages;$seed/packages/candlescope-plugin-sdk/src"
+          & "$package/resources/python-runtime/python/python.exe" "$seed/$qa/seed_marketplace.py" "$env:RUNNER_TEMP/marketplace"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:CANDLESCOPE_QA_PLAYWRIGHT = "$env:RUNNER_TEMP/driver/node_modules/playwright-core"
           node "$qa/accept_installed.cjs" "$package/CandleScope.exe" "$env:RUNNER_TEMP/marketplace" "$output/marketplace.json"

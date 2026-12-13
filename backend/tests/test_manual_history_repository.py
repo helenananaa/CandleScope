@@ -387,3 +387,16 @@ def test_schema_rejects_unknown_job_state_on_write(monkeypatch, tmp_path) -> Non
                 (created.job.job_id,),
             )
     assert repo.get_job(created.job.job_id).state is JobState.QUEUED
+
+
+def test_release_during_build_survives_seal(monkeypatch, tmp_path):
+    repo = _repo(_use_temp_db(monkeypatch, tmp_path))
+    created = repo.create_collection_and_job(_native_spec())
+    repo.release_collection(created.collection.collection_id)
+    assert repo.active_protection_snapshot()[0].transient_owner_count == 1
+    sealed = repo.seal_target(created.job.job_id, "BTCUSDT", "1m",
+                              sealed_end_open_ms=1_700_005_940_000, verified_rows=99)
+    assert sealed.job_targets[0].state is JobTargetState.READY
+    assert sealed.collection.status is CollectionStatus.RELEASED
+    assert sealed.collection_targets[0].status is TargetStatus.RELEASED
+    assert not repo.active_protection_snapshot()

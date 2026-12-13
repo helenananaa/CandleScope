@@ -62,6 +62,23 @@ test("CAS recovery advances request position without admitting an error as a pro
   assert.equal(reads,2);assert.equal(sessions.admit("one","definition",result),"reset");await sessions.dispose();
 });
 
+test("a read that gives up after CAS retries cannot make the chart skip live ranges still on the socket",async()=>{
+  const changed=(sequence:number)=>parseIndicatorPayloadEnvelope({ok:false,code:"INDICATOR_CALCULATION_CHANGED",
+    calculation:position(A,1,sequence)});
+  const reads=[payload(),changed(3),changed(4)];
+  const sessions=new ChartCalculationSessions({ open:async()=>payload(),read:async()=>reads.shift()!,close:async()=>{} },()=>{});
+  sessions.setContext("chart");
+  assert.equal(sessions.admit("one","definition",await sessions.range("chart","definition",input(),100)),"reset");
+  // Two live publications race the read; it gives up with the newest cursor.
+  await assert.rejects(sessions.range("chart","definition",input(),100),{name:"AbortError"});
+  for(const sequence of [2,3,4]) {
+    assert.equal(sessions.admit("one","definition",payload(position(A,1,sequence),"indicator.replace_range")),"same");
+    assert.equal(sessions.getReference("one","definition")?.sequence,4);
+  }
+  assert.equal(sessions.admit("one","definition",payload(position(A,1,3),"indicator.replace_range")),"reject");
+  await sessions.dispose();
+});
+
 test("failed cleanup retains the resource slot and is retried before opening replacement",async()=>{
   let fail=true,opens=0;
   const sessions=new ChartCalculationSessions({ open:async()=>payload(position(opens++?B:A)),read:async request=>payload(position(request.calculation.domainId)),

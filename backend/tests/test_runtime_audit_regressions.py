@@ -273,13 +273,11 @@ async def test_large_sidecar_conversion_and_adaptation_are_off_event_loop(monkey
         observed.append(("adapt", threading.get_ident()))
         return {"ok": result.ok}
     monkeypatch.setattr(IndicatorRuntimeRequest, "to_sdk_request", convert)
-    async def forbidden():
-        pytest.fail("sidecar must not fall back")
     request = _request()
     host = _Host()
-    service = IndicatorRuntimeService(_routes("sidecar"), host=host)
+    service = IndicatorRuntimeService(_routes(), host=host)
     try:
-        assert await service.execute(replace(request, bars=request.bars * 100), legacy=forbidden, adapt_sidecar=adapt) == {"ok": True}
+        assert await service.execute(replace(request, bars=request.bars * 100), adapt_sidecar=adapt) == {"ok": True}
         assert {name for name, _ in observed} == {"convert", "adapt"}
         assert all(thread != loop_thread for _, thread in observed)
     finally:
@@ -300,11 +298,9 @@ async def test_cancellation_during_large_conversion_does_not_send_ipc(monkeypatc
         return original(request)
     monkeypatch.setattr(IndicatorRuntimeRequest, "to_sdk_request", convert)
     host = _Host()
-    service = IndicatorRuntimeService(_routes("sidecar"), host=host)
+    service = IndicatorRuntimeService(_routes(), host=host)
     request = _request()
-    async def forbidden():
-        pytest.fail("unexpected legacy execution")
-    task = asyncio.create_task(service.execute(replace(request, bars=request.bars * 100), legacy=forbidden,
+    task = asyncio.create_task(service.execute(replace(request, bars=request.bars * 100),
                                                adapt_sidecar=lambda result: {"ok": result.ok}))
     try:
         assert await asyncio.to_thread(entered.wait, 2)

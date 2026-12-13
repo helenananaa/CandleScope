@@ -70,7 +70,7 @@ class PineRiskState:
     def blocked(self):
         return bool(self.permanent or self.window_halts)
 
-    def observe(self, *, time_ms, equity, netprofit, session=None, intraday=None, filled_order_id=None):
+    def observe(self, *, time_ms, equity, netprofit, session=None, intraday=None, filled_order_id=None, window_only=False):
         """Observe a market/account update or fill, including while halted.
 
         A filled order counts once per intraday window, including on its first
@@ -78,6 +78,7 @@ class PineRiskState:
         risk closes should omit filled_order_id to avoid recursively counting
         the stop's own liquidation. This explicit partial-fill convention still
         requires official-output differential qualification.
+        A BAR window rollover checks completed loss days before matching.
         """
         equity, netprofit = number(equity), number(netprofit)
         if type(time_ms) is not int or time_ms < 0 or (self.last_time is not None and time_ms < self.last_time):
@@ -105,11 +106,14 @@ class PineRiskState:
             self.filled_orders.clear()
         if self.needs_intraday and filled_order_id is not None:
             self.filled_orders.add(filled_order_id)
-        self.peak, self.intraday_peak = max(self.peak, equity), max(self.intraday_peak, equity)
+        if not window_only:
+            self.peak, self.intraday_peak = max(self.peak, equity), max(self.intraday_peak, equity)
         new = []
         for rule, threshold in self.rules:
             site, function = rule["callSiteId"], rule["function"]
             if site in self.permanent or site in self.window_halts:
+                continue
+            if window_only and not function.endswith("max_cons_loss_days"):
                 continue
             permanent, triggered = True, False
             if function.endswith("max_cons_loss_days"):

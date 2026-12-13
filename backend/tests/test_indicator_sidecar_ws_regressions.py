@@ -72,6 +72,8 @@ class _RecordingSidecarHost:
         self,
         runtime_id: str,
         request: ExecuteBatchRequest,
+        *,
+        complete_output: bool = False,
     ) -> ExecuteBatchResult:
         assert runtime_id == "test.pine"
         call_index = len(self.requests)

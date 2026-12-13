@@ -40,6 +40,7 @@ class HostOrderPlanner:
         execution_reporter: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.position = Decimal("0")
+        self._kernel = None
         self.config = HostPolicyConfig.from_mapping(config or {})
         self.sizing = (
             None if self.config is None else ConfiguredSizingPolicy(self.config)
@@ -50,6 +51,7 @@ class HostOrderPlanner:
 
     def bind_kernel(self, kernel) -> None:
         """Host-specific order ownership adapters may bind the actual ledger."""
+        self._kernel = kernel
 
     def plan(
         self,
@@ -146,12 +148,6 @@ class HostOrderPlanner:
             if isinstance(output, StrategyOutput)
             else str(output.get("kind") or "")
         )
-        authoritative = (
-            self.position
-            if current_position is None
-            else Decimal(str(current_position))
-        )
-        target = authoritative
         if kind == "TARGET_POSITION":
             target = Decimal(str(payload.get("targetExposure") or "0"))
         elif kind == "SIGNAL":
@@ -167,6 +163,9 @@ class HostOrderPlanner:
             return [dict(value) for value in values if isinstance(value, dict)]
         else:
             return []
+        if current_position is None and self._kernel is not None:
+            current_position = self._kernel.projected_position_qty
+        authoritative = self.position if current_position is None else Decimal(str(current_position))
         delta = target - authoritative
         if delta == 0:
             return []
@@ -212,8 +211,13 @@ class HostOrderPlanner:
         accepted: list[dict[str, Any]] = []
         projected = context.projected_position
         active_count = context.active_order_count
-        for raw in intents:
+        cumulative_fees = context.cumulative_fees
+        groups = self._exclusive_groups(intents)
+        group_fees: dict[str, Decimal] = {}
+        for index, raw in enumerate(intents):
             intent = dict(raw)
+            group = groups.get(index)
+            reserved = group_fees.get(group, Decimal("0"))
             try:
                 qty = Decimal(str(intent.get("qty")))
             except (InvalidOperation, TypeError, ValueError):
@@ -289,8 +293,8 @@ class HostOrderPlanner:
                 else context.taker_fee_bps
             )
             assert self.risk is not None
-            adjusted = replace(context, active_order_count=active_count)
-            risk_reason = self.risk.validate(
+            adjusted = replace(context, active_order_count=active_count, cumulative_fees=cumulative_fees - reserved)
+            risk_reason, estimated_fee = self.risk.validate_with_fee_estimate(
                 intent,
                 context=adjusted,
                 projected_after=projected_after,
@@ -308,7 +312,48 @@ class HostOrderPlanner:
             accepted.append(intent)
             projected = projected_after
             active_count += 1
+            if group is None:
+                cumulative_fees += estimated_fee
+            else:
+                # At most one leg of a one-cancels-other group fills.
+                cumulative_fees += max(reserved, estimated_fee) - reserved
+                group_fees[group] = max(reserved, estimated_fee)
         return HostPlan(accepted, decision=decision)
+
+    def _exclusive_groups(self, intents: list[dict[str, Any]]) -> dict[int, str]:
+        """The one-cancels-other groups the bound kernel forms from this batch, by intent index.
+
+        Mirrors the kernel's ``_enqueue_many``: an explicit ``oco_group``, or else exactly one
+        LIMIT and one STOP of the same side and quantity. Only the BAR kernel without execution
+        realism V2 always fills an order whole, so only there does one leg's fill cancel the rest
+        before they can fill; elsewhere every leg keeps its own reservation.
+        """
+        from app.simulation.execution_realism import EXECUTION_REALISM_V2
+        from app.simulation.kernel import SimulationKernel
+
+        kernel = self._kernel
+        if not isinstance(kernel, SimulationKernel) or kernel.execution_model_revision == EXECUTION_REALISM_V2:
+            return {}
+        groups: dict[int, str] = {}
+        legs: dict[str, list[int]] = {}
+        for index, raw in enumerate(intents):
+            if not isinstance(raw, Mapping):
+                continue
+            kind = str(raw.get("type") or "MARKET").upper()
+            if str(raw.get("oco_group") or "").strip():
+                groups[index] = "oco:" + str(raw["oco_group"])
+            elif not raw.get("oco_group") and kind in {"LIMIT", "STOP"}:
+                legs.setdefault(kind, []).append(index)
+        if len(legs.get("LIMIT", ())) == 1 and len(legs.get("STOP", ())) == 1:
+            limit, stop = intents[legs["LIMIT"][0]], intents[legs["STOP"][0]]
+            try:
+                same = (str(limit.get("side") or "").upper() == str(stop.get("side") or "").upper()
+                        and str(Decimal(str(limit.get("qty")))) == str(Decimal(str(stop.get("qty")))))
+            except (InvalidOperation, TypeError, ValueError):
+                same = False
+            if same:
+                groups[legs["LIMIT"][0]] = groups[legs["STOP"][0]] = "pair"
+        return groups
 
     def _rejected_plan(
         self,

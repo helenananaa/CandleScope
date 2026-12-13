@@ -245,8 +245,6 @@ class FeedControlLayer:
         """Called by L2 when WS health changes."""
         self._metrics.set("ws_health", health.value)
         self._metrics.mark("ws_health_changed_at")
-        await self._notify_health_observers(health, reason)
-
         fallback_states = (
             self._session.http_fallback_health_states
             if self._session is not None
@@ -257,15 +255,18 @@ class FeedControlLayer:
             if self._session is not None
             else FeedMode.WEBSOCKET
         )
-        if health in fallback_states and self._mode == session_mode:
-            await self._switch_to_http(reason)
-        elif health == SessionHealth.CONNECTED and self._mode == FeedMode.HTTP_POLL:
-            # The active session recovered on its own — switch back.
+        if health == SessionHealth.CONNECTED and self._mode == FeedMode.HTTP_POLL:
+            # The first recovered update can already be queued for delivery.
+            # Admit it before yielding to poll cancellation or observers.
+            self._set_mode(session_mode)
             await self._stop_http_poll()
             await self._stop_ws_probe()
-            self._set_mode(session_mode)
             self._metrics.inc("ws_recoveries")
             logger.info("WS self-recovered via L2: %s", self._descriptor.key)
+
+        await self._notify_health_observers(health, reason)
+        if health in fallback_states and self._mode == session_mode:
+            await self._switch_to_http(reason)
 
     async def _notify_health_observers(
         self,

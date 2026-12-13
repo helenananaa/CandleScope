@@ -82,30 +82,10 @@
     }
   },
   "integrationBackend": {
-    "test_plugin_installer_v2.py": "Real isolated venv install and transaction recovery",
-    "test_plugin_installer_v3_phase1.py": "Real plugin installation",
-    "test_plugin_core_v2.py": "Starts plugins from real installations",
-    "test_plugin_integration_gateway_v2.py": "Installs a real plugin to exercise the integration gateway",
-    "test_plugin_market_v2.py": "Installs and starts a real market plugin",
-    "test_plugin_marketplace_api_v2.py": "Installs signed marketplace bundles and executes Windows sandbox recovery",
-    "test_plugin_marketplace_phase10_service.py": "Installs signed marketplace artifacts and verifies their runtime",
-    "test_plugin_marketplace_v2.py": "Real marketplace installation",
-    "test_plugin_paper_core_v2.py": "Installs a real paper broker and runs its guarded order flow",
-    "test_plugin_provider_v2.py": "Real provider installation",
-    "test_plugin_sandbox_ui_v2.py": "Real plugin installation and sandbox",
-    "test_plugin_platform_multi_runtime_phase0.py": "Executes the real Python bundle lifecycle gate",
-    "test_plugin_platform_multi_runtime_phase1.py": "Executes a real v2 installation and migration gate",
-    "test_plugin_platform_multi_runtime_phase2.py": "Real runtime preparation and installation",
-    "test_plugin_platform_multi_runtime_phase2_gate.py": "Executes runtime installation gate",
-    "test_plugin_platform_multi_runtime_phase3.py": "Native compilation and runtime lifecycle",
-    "test_plugin_platform_multi_runtime_phase3_gate.py": "Native compilation and sandbox gate",
-    "test_plugin_platform_multi_runtime_phase6_api.py": "Installs plugins through the trust API and restarts real sandbox processes",
-    "test_plugin_platform_multi_runtime_phase9_gate.py": "Real reproducible native build, install and rollback",
     "test_plugin_windows_sandbox_v2.py": "Real Windows sandbox resource limits",
     "test_python_million_bar_reference.py": "Executes a full one-million-bar Python strategy capacity run"
   },
   "serialBackend": {
-    "test_plugin_platform_multi_runtime_phase9_gate.py": "Reserves machine-wide Q: drive during reproducible builds",
     "test_plugin_windows_sandbox_v2.py": "Measures real CPU, memory and process sandbox limits"
   },
   "integrationSources": [

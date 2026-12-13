@@ -94,7 +94,7 @@ def launch(runtime, intent, resolution, job_id):
             "dataset_id", "data_epoch", "start_time_ms", "end_time_ms", "interval", "fidelity_mode",
             "exchange", "market_type", "contract_data_mode", "account_model", "funding_mode")})
         require_contract_snapshot(preview, payload.contract_data_mode)
-        require_declared_snapshot(preview, payload)
+        require_declared_snapshot(preview, normalized)
         return runtime.service.create_run(normalized, idempotency_key=key)
     except BacktestError as exc:
         raise PreparationError(exc.code, str(exc)) from exc

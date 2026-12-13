@@ -321,9 +321,7 @@ cannot be reused.
 `complete_host_call()` may return another `HostCallInvocation`. This performs a
 sequential, bounded chain while retaining the original request context and
 generation; it does not create concurrent authority or bypass per-method rate,
-activation, response-size, and runtime in-flight budgets. Market Scanner uses
-this to read settings, symbols, each scoped series, private storage, and a chart
-layer without receiving any Host Python object.
+activation, response-size, and runtime in-flight budgets.
 
 `requestContext.userAction` is contextual information sent by the Host, never a
 capability credential supplied by the sidecar. For a Host method that requires a
@@ -650,23 +648,18 @@ Run the SDK examples after installation:
 
 ```powershell
 candlescope-hello-command
-candlescope-market-scanner
-candlescope-integration-gateway
 candlescope-mock-exchange-provider
-candlescope-paper-broker
 ```
 
 Hello Command contributes one permission-free `command/1`, supports activation, invocation,
 health, deferred cancellation, deactivation, and shutdown, and has a fixed
-transcript. Market Scanner is an integration reference for scoped read/storage/layer
-Host calls. Integration Gateway is the credential-free reference for Phase 9
-HTTPS, file, and endpoint contracts. An SDK executable alone still grants no
-capabilities. Mock Exchange Provider is the deterministic Phase 10 reference
-for symbol/history/Kline/full-depth contracts. Paper Broker is the deterministic
-Phase 11A reference for intent acknowledgement; it does not prove or obtain live
-execution. None of these examples proves secrets, live trading, or marketplace trust.
+transcript. An SDK executable alone still grants no capabilities. Mock Exchange
+Provider is the deterministic Phase 10 reference for symbol/history/Kline/full-depth
+contracts. Neither example proves secrets, live trading, or marketplace trust. The
+Market Scanner, Integration Gateway, Scheduled Notification, Sandbox View and Paper
+Broker references were retired with the Platform v2 Host (ADR-PLUGIN-001 P4).
 
-The reference server is deliberately synchronous and bounded. Phase 2 owns the
-production Host supervisor, async concurrent reader/writer, process generation,
-timeouts, reentrancy policy, and circuit breaking; it must preserve this wire
-contract rather than importing plugin implementation code.
+The reference server is deliberately synchronous and bounded. The Host side of the
+wire (`backend/app/plugin_host/transport.py`) owns the async concurrent
+reader/writer, generations, timeouts and reentrancy policy; it must preserve this
+wire contract rather than importing plugin implementation code.

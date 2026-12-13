@@ -15,7 +15,7 @@ from candlescope_plugin_sdk import FEATURE_RENDER_OUTPUT_PATCH_V1, FEATURE_STREA
 
 from .calculation_owner import CalculationCursor, CalculationExecution, CalculationOwnerError, CalculationPlan, RuntimeTailReset, ScriptCalculationOwner
 from .runtime_routes import ROUTE_MODE_SIDECAR
-from .runtime_service import IndicatorRuntimeRequest, IndicatorRuntimeService, removed_in_process_runtime, _value
+from .runtime_service import IndicatorRuntimeRequest, IndicatorRuntimeService, _value
 from .serialization import serialize_plugin_runtime_result
 
 _TRANSPORT_OPTIONS = frozenset({'pineSessionId', 'pineSessionEpoch', 'pineLeaseId', 'pineLiveUpdate', 'pineLiveBarTime'})
@@ -88,7 +88,7 @@ class PineCalculationRuntime:
                 'pineSessionEpoch': epoch, 'pineLeaseId': self.owner.plan.owner_id, 'pineChartCommit': commit,
                 'pineRequestOrigin': self.owner.plan.start,
                 **({'pineExpectedChartCommit': previous_commit} if previous_commit else {})})
-            await self.service.execute(bound, legacy=removed_in_process_runtime, adapt_sidecar=capture, notify_result=False)
+            await self.service.execute(bound, adapt_sidecar=capture, notify_result=False)
             if receipt is not None and not receipt.ok:
                 if not rebuild:
                     for item in receipt.diagnostics:

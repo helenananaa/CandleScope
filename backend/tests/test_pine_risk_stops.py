@@ -1,4 +1,5 @@
 from copy import deepcopy
+from dataclasses import replace
 from decimal import Decimal
 
 import pytest
@@ -36,6 +37,176 @@ def make(*rules, tape=False, config=None):
     controller = PineRiskStops(orders, CONTEXT if config is None else config)
     controller.configure(configuration(*rules))
     return kernel, orders, controller
+
+
+def test_bar_open_exit_precedes_the_drawdown_observation_at_close():
+    kernel, orders, stop = make(rule("max_drawdown", 2, "cash"))
+    rows = [event(i, price) for i, price in enumerate((100, 100, 97, 97), 1)]
+    rows[2] = replace(rows[2], payload={**rows[2].payload, "open": "100", "high": "100"})
+    batches = {1: [intent("L")], 2: [{"id": "L", "action": "close"}]}
+    kernel.run(rows, lambda _, e: orders.translate(batches.get(e.sequence, []), e.sequence))
+    assert [(fill.sequence, fill.price) for fill in kernel.fills] == [(2, 100), (3, 100)]
+    assert stop.state.trips == stop.actions == []
+
+
+def test_bar_spot_stop_entry_is_valued_at_its_fill_not_the_bars_open():
+    kernel = SimulationKernel(initial_balance=Decimal(1000), slippage_bps=Decimal(0), account_model="SPOT_CASH_V1")
+    orders = ExternalOrders(kernel, fidelity="BAR_APPROX")
+    orders.configure(8)
+    stop = PineRiskStops(orders, {**CONTEXT, "market_type": "spot"})
+    stop.configure(configuration(rule("max_drawdown", 5, "cash")))
+    rows = [event(1, 100), event(2, 110), event(3, 110)]
+    rows[1] = replace(rows[1], payload={**rows[1].payload, "open": "100", "low": "100"})
+    kernel.run(rows, lambda _, e: orders.translate([intent("L", qty=1, stop=110)] if e.sequence == 1 else [], e.sequence))
+    assert [(fill.sequence, fill.price) for fill in kernel.fills] == [(2, 110)]
+    assert stop.state.trips == [] and not stop.blocked
+
+
+def test_bar_spot_exits_at_a_new_sessions_open_value_the_rest_at_the_fill():
+    kernel = SimulationKernel(initial_balance=Decimal(1000), slippage_bps=Decimal(0), account_model="SPOT_CASH_V1")
+    orders = ExternalOrders(kernel, fidelity="BAR_APPROX")
+    orders.configure(8)
+    stop = PineRiskStops(orders, {**CONTEXT, "market_type": "spot"})
+    stop.configure(configuration(rule("max_intraday_loss", 2, "cash")))
+    rows = [event(i, price, time=DAY + (i-3)*60000 + 59999) for i, price in enumerate((100, 100, 97, 97), 1)]
+    rows[2] = replace(rows[2], payload={**rows[2].payload, "open": "100", "high": "100"})
+    batches = {1: [intent("A", qty=1), intent("B", qty=1)],
+               2: [{"action": "close", "id": "A"}, {"action": "close", "id": "B"}]}
+    kernel.run(rows, lambda _, e: orders.translate(batches.get(e.sequence, []), e.sequence))
+    assert [(fill.sequence, fill.price) for fill in kernel.fills] == [(2, 100), (2, 100), (3, 100), (3, 100)]
+    assert stop.state.trips == [] and kernel.account.position_qty == 0
+
+
+def test_bar_spot_open_fill_sees_its_slippage_at_once():
+    kernel = SimulationKernel(initial_balance=Decimal(1000), slippage_bps=Decimal(100), account_model="SPOT_CASH_V1")
+    orders = ExternalOrders(kernel, fidelity="BAR_APPROX")
+    orders.configure(8)
+    stop = PineRiskStops(orders, {**CONTEXT, "market_type": "spot"})
+    stop.configure(configuration(rule("max_drawdown", ".5", "cash")))
+    kernel.run([event(i, 100) for i in (1, 2, 3)],
+               lambda _, e: orders.translate([intent("A", qty=1), intent("B", qty=1)] if e.sequence == 1 else [], e.sequence))
+    # The first buy fills at 101 against a market of 100; that loss trips the stop before the second fills.
+    assert [(fill.sequence, fill.price) for fill in kernel.fills][:1] == [(2, Decimal(101))]
+    assert [fill.order_id for fill in kernel.fills].count(kernel.orders[1].order_id) == 0
+    assert Decimal(stop.state.trips[0]["equity"]) == 999
+
+
+def test_bar_spot_gapped_limit_exit_values_the_rest_at_the_open():
+    kernel = SimulationKernel(initial_balance=Decimal(1000), slippage_bps=Decimal(0), account_model="SPOT_CASH_V1")
+    orders = ExternalOrders(kernel, fidelity="BAR_APPROX")
+    orders.configure(8)
+    stop = PineRiskStops(orders, {**CONTEXT, "market_type": "spot"})
+    stop.configure(configuration(rule("max_drawdown", 7, "cash")))
+    batches = {1: [intent("A", qty=1), intent("B", qty=1)], 2: [{"action": "exit", "id": "X", "from_entry": "A", "limit": 90}]}
+    kernel.run([event(i, 95) for i in (1, 2, 3, 4)], lambda _, e: orders.translate(batches.get(e.sequence, []), e.sequence))
+    # The sell limit is booked at 90, but the bar opened at 95: B is still worth 95.
+    assert [(fill.sequence, fill.price, fill.reason) for fill in kernel.fills][-1] == (3, 90, "LIMIT_THROUGH")
+    assert stop.state.trips == [] and kernel.account.position_qty == 1
+
+
+def test_bar_funding_debit_trips_before_an_entry_due_at_the_open():
+    kernel, orders, stop = make(rule("max_drawdown", "1.5", "cash"))
+    kernel.funding_rate = Decimal(".01")
+    kernel.funding_interval_ms = 120000
+    batches = {1: [intent("L", qty=2)], 2: [intent("M", qty=2)]}
+    kernel.run([event(i, 100) for i in range(1, 6)], lambda _, e: orders.translate(batches.get(e.sequence, []), e.sequence))
+    # Bar 3 charges 2 of funding on flat prices; the stop trips before M, due at that open, can fill.
+    assert kernel.account.funding_paid == -2
+    assert [fill.sequence for fill in kernel.fills] == [2, 4]
+    assert kernel.orders[1].status == "CANCELLED" and kernel.account.position_qty == 0
+
+
+def test_bar_spot_stop_limit_activated_in_the_bar_is_valued_where_it_filled():
+    kernel = SimulationKernel(initial_balance=Decimal(1000), slippage_bps=Decimal(0), account_model="SPOT_CASH_V1")
+    orders = ExternalOrders(kernel, fidelity="BAR_APPROX")
+    orders.configure(8)
+    stop = PineRiskStops(orders, {**CONTEXT, "market_type": "spot"})
+    stop.configure(configuration(rule("max_drawdown", 5, "cash")))
+    rows = [event(1, 100), event(2, 110), event(3, 110)]
+    rows[1] = replace(rows[1], payload={**rows[1].payload, "open": "100", "low": "100"})
+    entry = [intent("L", qty=1, stop=110, limit=110)]
+    kernel.run(rows, lambda _, e: orders.translate(entry if e.sequence == 1 else [], e.sequence))
+    # The order only became active at 110, so the bar's open of 100 is not its market.
+    assert [(fill.sequence, fill.price) for fill in kernel.fills] == [(2, 110)]
+    assert stop.state.trips == []
+
+
+def test_bar_spot_stop_limit_is_valued_from_its_stop_not_its_limit():
+    kernel = SimulationKernel(initial_balance=Decimal(1000), slippage_bps=Decimal(0), account_model="SPOT_CASH_V1")
+    orders = ExternalOrders(kernel, fidelity="BAR_APPROX")
+    orders.configure(8)
+    stop = PineRiskStops(orders, {**CONTEXT, "market_type": "spot"})
+    stop.configure(configuration(rule("max_drawdown", 7, "cash")))
+    rows = [event(1, 100), event(2, 100), event(3, 105), event(4, 105)]
+    rows[2] = replace(rows[2], payload={**rows[2].payload, "open": "100", "low": "100"})
+    batches = {1: [intent("A", qty=1)], 2: [intent("B", qty=1, stop=105, limit=110)]}
+    kernel.run(rows, lambda _, e: orders.translate(batches.get(e.sequence, []), e.sequence))
+    # B is booked at its limit of 110, but the market only reached 105: equity never rose to 1010.
+    assert [(fill.sequence, fill.price) for fill in kernel.fills] == [(2, 100), (3, 110)]
+    assert stop.state.trips == [] and stop.state.peak == 1000
+
+
+def test_bar_session_rollover_and_funding_share_the_previous_close():
+    kernel, orders, stop = make(rule("max_intraday_loss", 1, "cash"))
+    kernel.funding_rate = Decimal(".001")
+    kernel.funding_interval_ms = 120000
+    rows = [event(i, 100 if i < 3 else 102, time=DAY + (i-3)*60000 + 59999) for i in range(1, 5)]
+    kernel.run(rows, lambda _, e: orders.translate([intent("L", qty=1)] if e.sequence == 1 else [], e.sequence))
+    # The new day's window opens at the previous close of 100, where its 0.102 funding debit is
+    # also checked: the jump to 102 is not a loss.
+    assert kernel.account.funding_paid == Decimal("-0.102")
+    assert [fill.sequence for fill in kernel.fills] == [2] and stop.state.trips == []
+
+
+def test_bar_spot_closing_fill_keeps_the_close_as_its_mark():
+    from app.simulation.closing_tick import match_closing_tick
+    kernel = SimulationKernel(initial_balance=Decimal(1000), slippage_bps=Decimal(100), account_model="SPOT_CASH_V1",
+                              process_orders_on_close=True)
+    orders = ExternalOrders(kernel, fidelity="BAR_APPROX")
+    orders.configure(8)
+    stop = PineRiskStops(orders, {**CONTEXT, "market_type": "spot"})
+    stop.configure(configuration(rule("max_drawdown", ".5", "cash")))
+    kernel.run([event(1, 100)], lambda _, e: orders.translate([intent("A", qty=1), intent("B", qty=1)], e.sequence),
+               close_callback=lambda bar, sequence: match_closing_tick(kernel, bar, sequence))
+    # The first buy pays 1 of slippage at the close, which trips the stop before the second fills.
+    assert [fill.price for fill in kernel.fills] == [Decimal(101)]
+    assert len(stop.state.trips) == 1
+
+
+def test_bar_loss_day_halt_cancels_an_order_due_at_the_new_sessions_open():
+    kernel, orders, stop = make(rule("max_cons_loss_days", 1))
+    rows = [event(i, price, time=DAY + (i-5)*60000 + 59999)
+            for i, price in enumerate((100, 100, 90, 90, 95, 95), 1)]
+    rows[4] = replace(rows[4], payload={**rows[4].payload, "open": "90", "low": "90"})
+    batches = {1: [intent("L", qty=2)], 3: [{"action": "close", "id": "L", "qty": 1}], 4: [intent("new")]}
+    kernel.run(rows, lambda _, e: orders.translate(batches.get(e.sequence, []), e.sequence))
+    assert [fill.sequence for fill in kernel.fills] == [2, 4, 6]
+    assert stop.state.loss_days == 1 and stop.blocked
+    assert kernel.orders[2].status == "CANCELLED"
+    assert Decimal(stop.state.trips[0]["equity"]) == 980
+
+
+def test_bar_session_rollover_does_not_trip_drawdown_before_an_open_exit():
+    kernel, orders, stop = make(rule("max_drawdown", 2, "cash"), rule("max_intraday_loss", 50, "cash"))
+    rows = [event(i, 100, time=DAY + (i-3)*60000 + 59999) for i in range(1, 5)]
+    rows[2] = replace(rows[2], payload={**rows[2].payload, "open": "97", "close": "97", "low": "97"})
+    batches = {1: [intent("L")], 2: [{"id": "L", "action": "close"}]}
+    kernel.run(rows, lambda _, e: orders.translate(batches.get(e.sequence, []), e.sequence))
+    assert [(fill.sequence, fill.price) for fill in kernel.fills] == [(2, 100), (3, 97)]
+    assert len(stop.state.trips) == 1 and stop.actions == []
+
+
+def test_bar_fixed_funding_opens_the_session_before_charging_its_first_debit():
+    kernel, orders, stop = make(rule("max_intraday_loss", 3, "cash"))
+    kernel.funding_rate = Decimal(".01")
+    kernel.funding_interval_ms = 120000
+    rows = [event(i, 100, time=DAY + (i-3)*60000 + 59999) for i in range(1, 5)]
+    rows[2] = replace(rows[2], payload={**rows[2].payload, "close": "99", "low": "99"})
+    kernel.run(rows, lambda _, e: orders.translate([intent("L", qty=2)] if e.sequence == 1 else [], e.sequence))
+    assert kernel.account.funding_paid == Decimal("-1.98")
+    assert [fill.sequence for fill in kernel.fills] == [2, 4]
+    assert stop.state.trips[0]["time_ms"] == DAY + 59999
+    assert Decimal(stop.state.trips[0]["intraday_peak"]) == 1000
 
 
 def test_drawdown_observes_a_peak_without_resting_orders_cancels_then_matches_a_real_close():

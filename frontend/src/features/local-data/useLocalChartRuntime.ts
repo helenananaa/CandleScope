@@ -1,12 +1,12 @@
 import { describeError } from "../../i18n/serverErrors.js";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n/index.js";
 import { SeriesDataFeed } from "../market-data/feed/seriesDataFeed.js";
 import type { FeedResult, AppliedKlineResult } from "../market-data/klineContracts.js";
 import type { EpochSeconds, MarketSeries } from "../market-data/marketDataTypes.js";
 import { SeriesWindowStore } from "../market-data/window/seriesWindowStore.js";
 import { parseIntervalSeconds } from "../../utils/intervals.js";
-import { floorIntervalTime } from "../../utils/intervalTimeline.js";
+import { localAnalysisBarTime } from "./localAnalysisMarkerSource.js";
 import { LocalKlineApi } from "./localDataApi.js";
 import type { LocalDatasetManifest } from "./localDataTypes.js";
 import type { ChartDataCommitMeta } from "../market-data/useChartDataRuntime.js";
@@ -19,7 +19,8 @@ export interface LocalChartRuntime {
   error: string | null;
   hasMoreLeft: boolean;
   loadMoreLeft(oldestLoadedTime?: EpochSeconds | null): Promise<void>;
-  focusTime(time: number): Promise<boolean>;
+  restoreLatestWindow(): Promise<boolean>;
+  focusTime(time: number): Promise<number | null>;
   retry(): void;
 }
 
@@ -57,6 +58,7 @@ export function useLocalChartRuntime(
   manifest: LocalDatasetManifest,
   interval: string = manifest.interval,
 ): LocalChartRuntime {
+  const lifetime = useRef<AbortSignal | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -73,7 +75,7 @@ export function useLocalChartRuntime(
     seriesKey: `local:${manifest.dataset_id}:${manifest.data_epoch}:${interval}`,
   }), [interval, manifest.data_epoch, manifest.dataset_id]);
   const feed = useMemo(() => new SeriesDataFeed({
-    api: new LocalKlineApi(manifest.dataset_id),
+    api: new LocalKlineApi(manifest.dataset_id, manifest.data_epoch),
     getActiveSeries: () => series,
     isActiveSeries: (candidate) => (
       candidate.exchange === series.exchange
@@ -87,13 +89,15 @@ export function useLocalChartRuntime(
     commitPatchedChartData: (_symbol, _interval, rows) => {
       seriesStore.applyRange(rows, { source: "local_dataset" });
     },
-  }), [manifest.dataset_id, series, seriesStore]);
+  }), [manifest.dataset_id, manifest.data_epoch, series, seriesStore]);
 
   useEffect(() => {
     const controller = new AbortController();
+    lifetime.current = controller.signal;
     feed.beginEpoch(series);
     seriesStore.clear({ source: "local_dataset_switch" });
     setLoading(true);
+    setLoadingMore(false);
     setError(null);
     void feed.getHistory(series, {
       countBack: 2_000,
@@ -116,7 +120,8 @@ export function useLocalChartRuntime(
   }, [attempt, feed, series, seriesStore]);
 
   const loadMoreLeft = useCallback(async (oldestLoadedTime?: EpochSeconds | null) => {
-    if (loadingMore || !hasMoreLeft) return;
+    const signal = lifetime.current;
+    if (!signal || signal.aborted || loadingMore || !hasMoreLeft) return;
     const before = oldestLoadedTime ?? seriesStore.first()?.time ?? undefined;
     if (before === undefined) return;
     setLoadingMore(true);
@@ -127,19 +132,45 @@ export function useLocalChartRuntime(
         bars: 1_000,
         commit: "active",
         source: "local-before",
+        signal,
       });
-      setHasMoreLeft(resultHasMore(result));
+      if (!signal.aborted && !result.stale) setHasMoreLeft(resultHasMore(result));
     } catch (reason) {
-      setError(reason instanceof Error ? describeError(reason, reason.message) : t("local.err.readOlderFailed"));
+      if (!signal.aborted) setError(reason instanceof Error ? describeError(reason, reason.message) : t("local.err.readOlderFailed"));
     } finally {
-      setLoadingMore(false);
+      if (!signal.aborted) setLoadingMore(false);
     }
   }, [feed, hasMoreLeft, loadingMore, series, seriesStore]);
 
-  const focusTime = useCallback(async (time: number): Promise<boolean> => {
-    if (!Number.isFinite(time) || time <= 0) return false;
-    const target = (floorIntervalTime(interval, time) ?? time) as EpochSeconds;
-    if (seriesStore.hasTime(target)) return true;
+  const restoreLatestWindow = useCallback(async (): Promise<boolean> => {
+    const signal = lifetime.current;
+    if (!signal || signal.aborted || loading || loadingMore || !seriesStore.rightTruncated) return false;
+    const version = seriesStore.version;
+    setLoadingMore(true);
+    setError(null);
+    try {
+      // Keep the historical window visible until the full tail read succeeds.
+      // A normal merge could splice two distant ranges and leave the right fence set.
+      const result = await feed.getHistory(series, {
+        countBack: 2_000, commit: "none", signal, source: "local-restore-latest",
+      });
+      if (signal.aborted || result.stale || seriesStore.version !== version || !result.rows.length) return false;
+      seriesStore.replace(result.rows, { source: "local_dataset" });
+      setHasMoreLeft(resultHasMore(result));
+      return true;
+    } catch (reason) {
+      if (!signal.aborted) setError(reason instanceof Error ? describeError(reason, reason.message) : t("local.err.readFailed"));
+      return false;
+    } finally {
+      if (!signal.aborted) setLoadingMore(false);
+    }
+  }, [feed, loading, loadingMore, series, seriesStore]);
+
+  const focusTime = useCallback(async (time: number): Promise<number | null> => {
+    const signal = lifetime.current;
+    if (!signal || signal.aborted || !Number.isFinite(time) || time <= 0) return null;
+    const loaded = localAnalysisBarTime(seriesStore, time, interval);
+    if (loaded !== null) return loaded;
     const intervalSeconds = parseIntervalSeconds(interval) ?? 60;
     const radius = Math.max(intervalSeconds * 120, 3_600);
     setLoadingMore(true);
@@ -153,17 +184,17 @@ export function useLocalChartRuntime(
         commit: "active",
         source: "local-analysis-focus",
         maxPages: 2,
+        signal,
       });
-      if (!seriesStore.hasTime(target)) {
-        setError(t("local.err.markerNotInData"));
-        return false;
-      }
-      return true;
+      if (signal.aborted) return null;
+      const target = localAnalysisBarTime(seriesStore, time, interval);
+      if (target === null) setError(t("local.err.markerNotInData"));
+      return target;
     } catch (reason) {
-      setError(reason instanceof Error ? describeError(reason, reason.message) : t("local.err.markerLocate"));
-      return false;
+      if (!signal.aborted) setError(reason instanceof Error ? describeError(reason, reason.message) : t("local.err.markerLocate"));
+      return null;
     } finally {
-      setLoadingMore(false);
+      if (!signal.aborted) setLoadingMore(false);
     }
   }, [feed, interval, series, seriesStore]);
 
@@ -175,6 +206,7 @@ export function useLocalChartRuntime(
     error,
     hasMoreLeft,
     loadMoreLeft,
+    restoreLatestWindow,
     focusTime,
     retry,
   };

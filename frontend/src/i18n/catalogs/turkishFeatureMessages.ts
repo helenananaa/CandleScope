@@ -1104,7 +1104,6 @@ export const nativeTurkish: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.environmentOff": "{variable} ortam değişkeni bağlantıları kapalı tutuyor, bu yüzden bu anahtar kilitli.",
   "externalModels.loadFailed": "Bu ayar okunamadı. Ayarlar'ı kapatıp yeniden deneyin.",
   "externalModels.saveFailed": "Bu ayar kaydedilemedi. Yeniden deneyin.",
-  "plugin.trust.scriptRuntimeExecution": "Yükleyici ayrı bir Python ortamı oluşturur ve paket doğrulama denetimini çalıştırır. Yeniden başlatmadan sonra betik kodu, işletim sistemi korumalı alanı olmadan geçerli kullanıcınız olarak çalışır. Dosyalar, ağ erişimi ve alt süreçler platformun eklenti izin özetiyle sınırlandırılmaz.",
   "pine.host.alerts": "Onaylanmış Pine uyarılarını bildirim merkezine gönder",
   "pine.host.alertHint": "Etkin bir grafik aboneliği gerektirir. Geçmiş ve önizlemeler asla bildirim göndermez. Oluşturulan Pine kuralının kanallarını ve duraklatma durumunu Uyarılar'da yönetin.",
   "pine.host.alertsUnavailable": "Bu grafikte kullanılamaz: canlı gösterge aboneliği olmadığı için Pine uyarıları etkinleşemez.",

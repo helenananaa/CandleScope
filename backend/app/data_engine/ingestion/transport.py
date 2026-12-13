@@ -22,6 +22,7 @@ import json
 import logging
 import sys
 import time
+import weakref
 from typing import Any
 
 import aiohttp
@@ -249,6 +250,7 @@ class TransportLayer:
         # Shared HTTP session (created lazily)
         self._http_session: aiohttp.ClientSession | None = None
         self._route_configs: dict[tuple[str, str, str], IngestionConfig] = {}
+        self._route_sessions = weakref.WeakSet()
         self._ws_contexts: dict[str, WsConnectionContext] = {}
 
     def _bound_route_config(self, route: Any) -> IngestionConfig:
@@ -381,7 +383,9 @@ class TransportLayer:
             logger.info("HTTP session closed")
 
     async def restart_http_session(self) -> None:
-        """Restart the HTTP session (e.g. after proxy config change)."""
+        """Refresh provider route bindings and restart the HTTP session."""
+        for session in tuple(self._route_sessions):
+            session.refresh_proxy_route()
         await self.stop()
         await self.start()
         proxy = self._resolve_proxy()
@@ -397,6 +401,14 @@ class TransportLayer:
         from app.core.proxy_pool import get_proxy_pool
 
         if getattr(self._cfg, "proxy_mode", "system") != "pool" and req.proxy_route is None:
+            return await self._http_fetch(req)
+        try:
+            plugin = self._registry.get_plugin(req.descriptor.exchange)
+        except KeyError:
+            plugin = None  # _http_fetch reports it and settles a reserved quota
+        if getattr(plugin, "bypasses_proxy_pool", False):
+            # Plugin providers reach their vendors through the plugin gateway: no
+            # route to enter, and a backfill's reservation already admitted it.
             return await self._http_fetch(req)
         pool = get_proxy_pool()
         reservation = req.quota_reservation
@@ -895,12 +907,21 @@ class TransportLayer:
             params=params,
         )
         quota_rule = plugin.rate_limit_policy(self._cfg).rule_for(quota_request)
-        if getattr(self._cfg, "proxy_mode", "system") == "pool":
+        # Plugin providers reach their vendors through the plugin gateway,
+        # never a proxy route: none is chosen (the pool skips a None route).
+        if getattr(self._cfg, "proxy_mode", "system") == "pool" and not getattr(
+            plugin, "bypasses_proxy_pool", False
+        ):
             from app.core.proxy_pool import get_proxy_pool
             from app.exchanges.rate_limits import scope_rate_limit_rule
-            req.proxy_route = await get_proxy_pool().select_rest(
-                self._cfg, quota_request, quota_rule, self._rate_limits,
-            )
+            try:
+                req.proxy_route = await get_proxy_pool().select_rest(
+                    self._cfg, quota_request, quota_rule, self._rate_limits,
+                )
+            except ValueError as exc:
+                # A proxy allowlist may temporarily exclude this venue.
+                # Keep the poll alive without ever falling back to direct I/O.
+                raise TransportError(str(exc)) from exc
             quota_request.egress_group = req.proxy_route.egress_group
             quota_rule = scope_rate_limit_rule(quota_rule, quota_request.egress_group)
         return await self._rate_limits.inspect(quota_rule, quota_request)
@@ -1164,7 +1185,10 @@ class TransportLayer:
             or not supports(descriptor)
         ):
             return None
-        return create_session(self._cfg, descriptor)
+        session = create_session(self._cfg, descriptor)
+        if callable(getattr(session, "refresh_proxy_route", None)):
+            self._route_sessions.add(session)
+        return session
 
     # ── Public: probe (used by L3 to test WS connectivity) ───
 

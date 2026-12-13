@@ -10,6 +10,8 @@ on:
     paths:
       - "backend/**"
       - "packages/**"
+      # test_unified_providers.py packages the unified FX provider examples.
+      - "examples/unified-plugins/**"
       # test_replay_tape_projection*.py run the frontend replay parser through tsx;
       # phase-10 replay checks read the replay scripts and package.json.
       - "frontend/src/features/replay/**"
@@ -24,6 +26,7 @@ on:
     paths:
       - "backend/**"
       - "packages/**"
+      - "examples/unified-plugins/**"
       - "frontend/src/features/replay/**"
       - "frontend/scripts/replay-*"
       - "frontend/package*.json"
@@ -86,16 +89,31 @@ jobs:
         run: >-
           python backend/scripts/ci_backend_tests.py indicators $PYTEST_STAGE_OPTIONS
           --junitxml=../output/backend-tests/indicators.xml
+      - name: Strategy hosts
+        if: success() || failure()
+        run: >-
+          python backend/scripts/ci_backend_tests.py strategy $PYTEST_STAGE_OPTIONS
+          --junitxml=../output/backend-tests/strategy.xml
       - name: Data engine
         if: success() || failure()
         run: >-
           python backend/scripts/ci_backend_tests.py data $PYTEST_STAGE_OPTIONS
           --junitxml=../output/backend-tests/data.xml
+      - name: Research backtests
+        if: success() || failure()
+        run: >-
+          python backend/scripts/ci_backend_tests.py research $PYTEST_STAGE_OPTIONS
+          --junitxml=../output/backend-tests/research.xml
       - name: Plugin installer
         if: success() || failure()
         run: >-
           python backend/scripts/ci_backend_tests.py plugins $PYTEST_STAGE_OPTIONS
           --junitxml=../output/backend-tests/plugins.xml
+      - name: Backtest
+        if: success() || failure()
+        run: >-
+          python backend/scripts/ci_backend_tests.py backtest $PYTEST_STAGE_OPTIONS
+          --junitxml=../output/backend-tests/backtest.xml
       - name: Upload test evidence
         if: always()
         uses: actions/upload-artifact@v4

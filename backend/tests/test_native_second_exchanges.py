@@ -396,3 +396,36 @@ def test_gate_minute_admission_and_captured_rows_preserve_native_boundaries(purp
     for exchange, market, interval in [('gate', 'spot', '7d'), ('gate', 'spot', '30d'),
                                         ('gate', 'swap.linear', '1m'), ('upbit', 'spot', '1m')]:
         assert native_bar_spec(exchange, market, interval, purpose).qualification == 'unknown'
+
+
+@pytest.mark.anyio
+async def test_gate_spot_minute_poll_preserves_confirmation(monkeypatch):
+    from app.data_engine.ingestion.normalize import NormalizeLayer
+
+    opened = NOW - 120_000
+    calls = []
+
+    class Exchange:
+        def market(self, _):
+            return {"id": "BTC_USDT"}
+
+        async def fetch_ohlcv(self, *args, **kwargs):
+            return [[opened, 10, 12, 9, 11, 1]]
+
+        async def publicSpotGetCandlesticks(self, params):
+            calls.append(params)
+            return [[str(opened // 1000 - 60), "10", "11", "12", "9", "10", "1", "true"],
+                    [str(opened // 1000), "10", "11", "12", "9", "10", "1", "false"]]
+
+    plugin = bind(monkeypatch, CcxtUnifiedPlugin(get_ccxt_catalog_entry("gate")), Exchange())
+    config = IngestionConfig()
+    desc = StreamDescriptor("BTC/USDT", StreamType.KLINE, interval="1m", exchange="gate")
+    layer = NormalizeLayer(config, desc)
+    rows = await plugin.fetch_history_with_config(TransportRequest(descriptor=desc, limit=2), config)
+    assert [layer.parse_raw(row).data["is_closed"] for row in rows] == [True, False]
+    assert calls[-1]["interval"] == "1m"
+    await plugin.fetch_history_with_config(TransportRequest(
+        descriptor=desc, start_ms=opened - 60_001, end_ms=opened + 60_000, limit=2,
+    ), config)
+    assert calls[-1] == {"currency_pair": "BTC_USDT", "interval": "1m",
+                         "from": opened // 1000 - 60, "to": opened // 1000}

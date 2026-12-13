@@ -208,7 +208,9 @@ function applyTextHandleDrag(
       ? Math.max(20, box.width + dx)
       : Math.max(20, box.width - dx);
     if (!finiteNumber(widthPx)) return null;
-    if (handle === "r") return frozenUpdate(drawing, { widthPx });
+    // A price label's box is offset from its price/time anchor. Resizing
+    // changes the box only, even when the left or top edge is dragged.
+    if (drawing.priceLabel || handle === "r") return frozenUpdate(drawing, { widthPx });
     const anchorX = box.x + box.width - widthPx;
     const dataPoint = immutableDataPoint(screenToData(anchorX, box.y));
     return dataPoint ? frozenUpdate(drawing, { dataPoint, widthPx }) : null;
@@ -233,7 +235,7 @@ function applyTextHandleDrag(
   const widthPatch = descriptor.origWidthPx === null
     ? {}
     : { widthPx: Math.max(20, descriptor.origWidthPx * scale) };
-  if (handle === "b" || handle === "br") {
+  if (drawing.priceLabel || handle === "b" || handle === "br") {
     return frozenUpdate(drawing, { fontSize, ...widthPatch });
   }
 

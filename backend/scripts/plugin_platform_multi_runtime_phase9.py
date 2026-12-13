@@ -8,9 +8,6 @@ import hashlib
 import json
 import os
 import platform
-import subprocess
-import sys
-import tempfile
 import uuid
 from pathlib import Path
 from typing import Any
@@ -18,7 +15,6 @@ from typing import Any
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 BACKEND_ROOT = REPOSITORY_ROOT / "backend"
-CLI_PATH = BACKEND_ROOT / "scripts" / "candlescope_plugin.py"
 CONTRACT_PATH = (
     BACKEND_ROOT
     / "tests"
@@ -30,13 +26,10 @@ ASSESSMENT_PATH = (
     REPOSITORY_ROOT / "docs" / "plugin-adapters" / "aho-corasick-assessment.json"
 )
 ADAPTER_ROOT = REPOSITORY_ROOT / "examples" / "plugins" / "aho-corasick-adapter"
-BUILD_SCRIPT = ADAPTER_ROOT / "scripts" / "build_release.py"
 MANIFEST_PATH = ADAPTER_ROOT / "manifest.json"
 SOURCE_LOCK_PATH = ADAPTER_ROOT / "source-lock.json"
 SUPPLY_LOCK_PATH = ADAPTER_ROOT / "supply-chain.lock.json"
 TRANSCRIPT_PATH = ADAPTER_ROOT / "conformance" / "control-transcript.json"
-BUILD_REPORT_PATH = ADAPTER_ROOT / "evidence" / "build-report.json"
-GATE_SCHEMA_VERSION = "candlescope.plugin-platform.multi-runtime.phase9-gate/1"
 CONTRACT_SCHEMA_VERSION = "candlescope.plugin-platform.multi-runtime.phase9-contract/2"
 EXPECTED_BUNDLE_SHA256 = (
     "sha256:7c507284903053e9c45e4acb3766e34c101e70d247c62760c071a98ea7b9a67d"
@@ -63,28 +56,12 @@ def _json(path: Path) -> dict[str, Any]:
     return value
 
 
-def _sha256_bytes(value: bytes) -> str:
-    return "sha256:" + hashlib.sha256(value).hexdigest()
-
-
 def _sha256_path(path: Path) -> str:
     value = hashlib.sha256()
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             value.update(chunk)
     return "sha256:" + value.hexdigest()
-
-
-def _canonical_sha256(value: Any) -> str:
-    return _sha256_bytes(
-        json.dumps(
-            value,
-            ensure_ascii=False,
-            allow_nan=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode("utf-8")
-    )
 
 
 def capture_contract() -> dict[str, Any]:
@@ -185,349 +162,14 @@ def capture_contract() -> dict[str, Any]:
     }
 
 
-def validate_contract() -> dict[str, Any]:
-    fixture = _json(CONTRACT_PATH)
-    current = capture_contract()
-    if fixture != current:
-        raise Phase9GateError(
-            "Phase 9 contract drift: "
-            f"fixture={_canonical_sha256(fixture)} current={_canonical_sha256(current)}"
-        )
-    return fixture
-
-
-def _command_json(
-    arguments: list[str],
-    *,
-    environment: dict[str, str],
-    expected_exit: int = 0,
-    timeout: int = 120,
-) -> tuple[dict[str, Any], subprocess.CompletedProcess[str]]:
-    completed = subprocess.run(
-        arguments,
-        cwd=REPOSITORY_ROOT,
-        env=environment,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=timeout,
-        check=False,
-    )
-    if completed.returncode != expected_exit:
-        raise Phase9GateError(
-            f"command exited {completed.returncode}, expected {expected_exit}: "
-            f"{' '.join(arguments)}\nstdout={completed.stdout}\nstderr={completed.stderr}"
-        )
-    payload_text = completed.stdout if expected_exit == 0 else completed.stderr
-    try:
-        value = json.loads(payload_text)
-    except json.JSONDecodeError as exc:
-        raise Phase9GateError(
-            f"command did not return one JSON object: {' '.join(arguments)}"
-        ) from exc
-    if not isinstance(value, dict):
-        raise Phase9GateError("command JSON root is not an object")
-    return value, completed
-
-
-def _environment(*, native: bool) -> dict[str, str]:
-    environment = os.environ.copy()
-    for name in ("GITHUB_TOKEN", "GH_TOKEN"):
-        environment.pop(name, None)
-    environment.update(
-        {
-            "CANDLESCOPE_PLUGIN_GITHUB_IMPORT_ENABLED": "0",
-            "CANDLESCOPE_PLUGIN_RUNTIME_PROVIDER_SEAM_ENABLED": "1",
-            "CANDLESCOPE_PLUGIN_MULTI_RUNTIME_ENABLED": "1",
-            "CANDLESCOPE_PLUGIN_RUNTIME_NATIVE_ENABLED": "1" if native else "0",
-        }
-    )
-    return environment
-
-
-def _v3(*arguments: str) -> list[str]:
-    return [sys.executable, str(CLI_PATH), "v3", "--json", *arguments]
-
-
-def _v2(root: Path, *arguments: str) -> list[str]:
-    return [
-        sys.executable,
-        str(Path(__file__).resolve()),
-        "--retained-installation-fixture",
-        str(root),
-        *arguments,
-    ]
-
-
-def _retained_installation_fixture(root: Path, command: str, *arguments: str) -> int:
-    # The frozen qualification uses an isolated temporary store through the old
-    # implementation directly. The application CLI accepts unified installs.
-    sys.path.insert(0, str(BACKEND_ROOT))
-    from plugin_sdk_isolation import pin_in_repo_plugin_sdk
-
-    pin_in_repo_plugin_sdk(BACKEND_ROOT)
-    from app.plugin_installer_v2.errors import PlatformInstallerBaseError
-    from app.plugin_installer_v2.installer import PlatformPluginInstaller
-
-    installer = PlatformPluginInstaller(root=root)
-    try:
-        if command == "install":
-            bundle, digest_flag, digest, enable_flag = arguments
-            if (digest_flag, enable_flag) != ("--sha256", "--enable"):
-                raise Phase9GateError("legacy fixture install arguments changed")
-            payload = {
-                "installation": installer.install(
-                    bundle, expected_sha256=digest, enabled=True
-                ).to_wire()
-            }
-        elif command == "check":
-            payload = {"check": installer.check(arguments[0]).to_wire()}
-        elif command == "list":
-            payload = {"plugins": list(installer.list_plugins())}
-        else:
-            change = {
-                "disable": installer.disable,
-                "enable": installer.enable,
-                "uninstall": installer.uninstall,
-            }[command]
-            payload = {"change": change(arguments[0]).to_wire()}
-    except PlatformInstallerBaseError as exc:
-        print(json.dumps({"ok": False, "error": exc.to_dict()}), file=sys.stderr)
-        return 1
-    print(json.dumps({"ok": True, **payload}))
-    return 0
-
-
 def run_gate() -> dict[str, Any]:
-    contract = validate_contract()
-    native_environment = _environment(native=True)
-    disabled_environment = _environment(native=False)
-    supply = _json(SUPPLY_LOCK_PATH)
-    with tempfile.TemporaryDirectory(prefix="candlescope-phase9-gate-") as raw:
-        temporary = Path(raw)
-        rebuilt = temporary / "rebuilt-adapter.exe"
-        rebuild_report = temporary / "rebuild-report.json"
-        rebuild, rebuild_process = _command_json(
-            [
-                sys.executable,
-                str(BUILD_SCRIPT),
-                "--output",
-                str(rebuilt),
-                "--report",
-                str(rebuild_report),
-            ],
-            environment=native_environment,
-        )
-        expected_runtime = supply["releaseArtifact"]
-        if (
-            rebuild["output"]["sha256"] != expected_runtime["sha256"]
-            or rebuild["output"]["size"] != expected_runtime["size"]
-            or _sha256_path(rebuilt) != expected_runtime["sha256"]
-        ):
-            raise Phase9GateError("offline double build did not reproduce the locked runtime")
-
-        checked, _ = _command_json(
-            _v3("source-lock-check", str(ADAPTER_ROOT)),
-            environment=native_environment,
-        )
-        first_bundle = temporary / "aho-first.cspkg"
-        second_bundle = temporary / "aho-second.cspkg"
-        first, _ = _command_json(
-            _v3(
-                "build",
-                str(ADAPTER_ROOT),
-                str(first_bundle),
-                "--os",
-                "windows",
-                "--arch",
-                "x86_64",
-            ),
-            environment=native_environment,
-        )
-        second, _ = _command_json(
-            _v3(
-                "build",
-                str(ADAPTER_ROOT),
-                str(second_bundle),
-                "--os",
-                "windows",
-                "--arch",
-                "x86_64",
-            ),
-            environment=native_environment,
-        )
-        bundle_sha256 = first["bundle"]["sha256"]
-        if (
-            bundle_sha256 != second["bundle"]["sha256"]
-            or _sha256_path(first_bundle) != bundle_sha256
-            or first_bundle.read_bytes() != second_bundle.read_bytes()
-            or bundle_sha256 != EXPECTED_BUNDLE_SHA256
-        ):
-            raise Phase9GateError("reviewed Adapter bundle is not byte-reproducible")
-        inspected, _ = _command_json(
-            _v3("inspect", str(first_bundle)),
-            environment=native_environment,
-        )
-
-        assessment_output = temporary / "must-not-exist.md"
-        helper_disabled, _ = _command_json(
-            _v3(
-                "assess-github",
-                "https://github.com/BurntSushi/aho-corasick",
-                "--tag",
-                "1.1.4",
-                "--output",
-                str(assessment_output),
-                "--allow-network",
-            ),
-            environment=native_environment,
-            expected_exit=1,
-        )
-        if (
-            helper_disabled["error"]["code"]
-            != "PLUGIN_GITHUB_IMPORT_FEATURE_DISABLED"
-            or assessment_output.exists()
-            or assessment_output.with_suffix(".json").exists()
-        ):
-            raise Phase9GateError("disabled GitHub helper did not fail before output/network")
-
-        disabled_root = temporary / "native-disabled"
-        disabled_root.mkdir()
-        native_disabled, _ = _command_json(
-            _v2(
-                disabled_root,
-                "install",
-                str(first_bundle),
-                "--sha256",
-                bundle_sha256,
-                "--enable",
-            ),
-            environment=disabled_environment,
-            expected_exit=1,
-        )
-        if native_disabled["error"]["code"] != "PLUGIN_RUNTIME_PROVIDER_UNAVAILABLE":
-            raise Phase9GateError("native Provider flag-off error changed")
-
-        install_root = temporary / "installation"
-        install_root.mkdir()
-        installed, _ = _command_json(
-            _v2(
-                install_root,
-                "install",
-                str(first_bundle),
-                "--sha256",
-                bundle_sha256,
-                "--enable",
-            ),
-            environment=native_environment,
-        )
-        repeated, _ = _command_json(
-            _v2(
-                install_root,
-                "install",
-                str(first_bundle),
-                "--sha256",
-                bundle_sha256,
-                "--enable",
-            ),
-            environment=native_environment,
-        )
-        checked_runtime, _ = _command_json(
-            _v2(install_root, "check", "candlescope.aho-corasick"),
-            environment=native_environment,
-        )
-        disabled, _ = _command_json(
-            _v2(install_root, "disable", "candlescope.aho-corasick"),
-            environment=native_environment,
-        )
-        enabled, _ = _command_json(
-            _v2(install_root, "enable", "candlescope.aho-corasick"),
-            environment=native_environment,
-        )
-        helper_rollback_check, _ = _command_json(
-            _v2(install_root, "check", "candlescope.aho-corasick"),
-            environment=native_environment,
-        )
-        listed, _ = _command_json(
-            _v2(install_root, "list"),
-            environment=native_environment,
-        )
-        uninstalled, _ = _command_json(
-            _v2(install_root, "uninstall", "candlescope.aho-corasick"),
-            environment=native_environment,
-        )
-        empty, _ = _command_json(
-            _v2(install_root, "list"),
-            environment=native_environment,
-        )
-
-        semantic = checked_runtime["check"]["freshProcessProbe"]["semanticProbes"]
-        if (
-            installed["installation"]["changed"] is not True
-            or installed["installation"]["reusedInstallation"] is not False
-            or repeated["installation"]["changed"] is not False
-            or repeated["installation"]["reusedInstallation"] is not True
-            or checked_runtime["check"]["state"] != "active"
-            or semantic[0]["sha256"]
-            != contract["referenceAdapter"]["transcriptSha256"]
-            or disabled["change"]["state"] != "disabled"
-            or enabled["change"]["state"] != "active"
-            or helper_rollback_check["check"]["state"] != "active"
-            or len(listed["plugins"]) != 1
-            or uninstalled["change"]["changed"] is not True
-            or uninstalled["change"]["state"] is not None
-            or empty["plugins"]
-        ):
-            raise Phase9GateError("fresh install/check/disable/enable/uninstall gate failed")
-
-    return {
-        "schemaVersion": GATE_SCHEMA_VERSION,
-        "result": "pass",
-        "contractSha256": _canonical_sha256(contract),
-        "environment": {
-            "system": platform.system(),
-            "release": platform.release(),
-            "machine": platform.machine(),
-            "python": platform.python_version(),
-            "rustc": supply["toolchain"]["rustc"],
-            "cargo": supply["toolchain"]["cargo"],
-        },
-        "assessment": {
-            "repository": contract["assessment"]["repository"],
-            "tag": contract["assessment"]["tag"],
-            "commit": contract["assessment"]["commit"],
-            "assessmentIdentity": contract["assessment"]["assessmentIdentity"],
-            "helperDisabledError": helper_disabled["error"]["code"],
-            "partialOutput": False,
-        },
-        "build": {
-            "networkAccessDuringBuild": rebuild["networkAccessDuringBuild"],
-            "reproducibleBuilds": rebuild["reproducibleBuilds"],
-            "buildPath": rebuild["buildPath"],
-            "runtimeSha256": rebuild["output"]["sha256"],
-            "runtimeSize": rebuild["output"]["size"],
-            "compilerLogSha256": _sha256_bytes(rebuild_process.stderr.encode("utf-8")),
-            "sourceLockSha256": checked["sourceLock"]["sourceLockSha256"],
-            "bundleSha256": bundle_sha256,
-            "bundleSize": first["bundle"]["size"],
-            "bundleRepeatIdentical": True,
-            "inspectPluginId": inspected["bundle"]["manifest"]["plugin"]["id"],
-        },
-        "installation": {
-            "pluginId": installed["installation"]["pluginId"],
-            "runtimeKind": listed["plugins"][0]["entrypoints"][0]["runtimeKind"],
-            "runtimeId": listed["plugins"][0]["entrypoints"][0]["runtimeId"],
-            "freshInstall": True,
-            "quickRepeat": True,
-            "freshProcessCheck": checked_runtime["check"]["state"],
-            "semanticProbeSha256": semantic[0]["sha256"],
-            "disableEnable": True,
-            "helperFlagRollbackCheck": helper_rollback_check["check"]["state"],
-            "nativeFlagOffError": native_disabled["error"]["code"],
-            "uninstall": uninstalled["change"]["changed"],
-            "finalRegistryEmpty": not empty["plugins"],
-        },
-    }
+    # ADR-PLUGIN-001 Q5: `v3 build` produces unified packages and refuses this
+    # Platform v2 Adapter source. The recorded gate evidence stays as written.
+    raise Phase9GateError(
+        "the Phase 9 gate built a Platform v2 bundle, which ADR-PLUGIN-001 Q5 retired; "
+        "its recorded evidence stays in docs/PLUGIN_PLATFORM_MULTI_RUNTIME_PHASE9_zh.md. "
+        "Unified Adapter builds are covered by tests/test_plugin_github_import_v3.py"
+    )
 
 
 def _atomic_write(path: Path, value: dict[str, Any]) -> None:
@@ -565,6 +207,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--retained-installation-fixture"]:
-        raise SystemExit(_retained_installation_fixture(Path(sys.argv[2]), *sys.argv[3:]))
     raise SystemExit(main())

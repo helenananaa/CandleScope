@@ -6,7 +6,6 @@ from pathlib import Path
 
 BACKEND_ROOT = Path(__file__).parents[1]
 HOST_ROOT = BACKEND_ROOT / "app" / "plugin_host"
-PLATFORM_ROOT = BACKEND_ROOT / "app" / "plugin_platform"
 
 
 def _imports(path: Path) -> set[str]:
@@ -27,28 +26,11 @@ def test_process_host_is_business_neutral_and_does_not_depend_on_compatibility_l
         "app.api",
         "app.data_engine",
         "app.indicator",
-        "app.plugin_platform",
         "app.plugin_runtime",
         "pine_compat",
         "pyne_runtime",
     )
     for path in HOST_ROOT.glob("*.py"):
-        for module in _imports(path):
-            assert not module.startswith(forbidden), f"{path.name} imports {module}"
-
-
-def test_platform_manager_depends_only_on_host_and_public_sdk_not_business_modules() -> (
-    None
-):
-    forbidden = (
-        "app.api",
-        "app.data_engine",
-        "app.indicator",
-        "app.plugin_runtime",
-        "pine_compat",
-        "pyne_runtime",
-    )
-    for path in PLATFORM_ROOT.glob("*.py"):
         for module in _imports(path):
             assert not module.startswith(forbidden), f"{path.name} imports {module}"
 
@@ -66,12 +48,3 @@ def test_host_launch_and_transport_have_no_shell_or_unbounded_reader_queue() -> 
     assert "len(self._pending) >= self.max_in_flight" in transport_source
     assert "_write_lock = asyncio.Lock()" in framing_source
     assert "asyncio.Queue" not in combined
-
-
-def test_phase2_does_not_wire_an_unversioned_product_route_or_default_startup() -> None:
-    production_sources = [
-        BACKEND_ROOT / "app" / "main.py",
-        *BACKEND_ROOT.joinpath("app", "api").rglob("*.py"),
-    ]
-    for path in production_sources:
-        assert "app.plugin_platform" not in path.read_text(encoding="utf-8")

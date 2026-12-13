@@ -83,10 +83,10 @@ export function PluginSettingsPanel({ runtime, initialSection = "installed", onB
   const sectionBody = (children: ReactNode) => section === "install"
     ? <div className="pc-content">{children}</div>
     : <TabPanel tabsId={tabsId} value={section} className="pc-content">{children}</TabPanel>;
-  return <div className="plugin-center" data-testid="plugin-manager" aria-label={t("plugin.title")} inert={!!runtime.view.openSettingsId}
+  return <div className="plugin-center" data-testid="plugin-manager" aria-label={t("plugin.title")}
     onKeyDown={(event) => {
       // Escape steps back from the install page before it closes Settings.
-      if (event.key !== "Escape" || section !== "install" || installBusy || runtime.view.openSettingsId) return;
+      if (event.key !== "Escape" || section !== "install" || installBusy) return;
       event.preventDefault();
       event.stopPropagation();
       navigate("installed");
@@ -121,7 +121,7 @@ export function PluginSettingsPanel({ runtime, initialSection = "installed", onB
             <nav className="pc-list" aria-label={t("pc.installed")}>{visible.map((plugin) => <OptionButton variant="row" key={plugin.id} aria-current={selected?.id === plugin.id ? "true" : undefined} onClick={() => { setSelectedId(plugin.id); setMobileDetail(true); }}>
               <span className="pc-list-title">{plugin.name}</span><span>{plugin.publisher} · {plugin.version}</span><small>{t(`pc.${pluginStatus(plugin)}`)}</small>
             </OptionButton>)}</nav>
-            {selected && <PluginDetail key={selected.id} selected={selected} {...detailState} runtime={runtime} onBack={() => setMobileDetail(false)} onDiscover={() => navigate("discover")} />}
+            {selected && <PluginDetail key={selected.id} selected={selected} {...detailState} onBack={() => setMobileDetail(false)} onDiscover={() => navigate("discover")} />}
           </> : unifiedCount ? null : <div className="pc-empty"><h3>{query || filter !== "all" ? t("pc.noResults") : t("plugin.empty")}</h3>
             <p>{query || filter !== "all" ? t("pc.search") : t("pc.emptyHint")}</p>
             {query || filter !== "all" ? <Button onClick={() => { setQuery(""); setFilter("all"); }}>{t("interval.clear")}</Button> : management && <Button variant="primary" onClick={() => navigate("install")}>{t("pc.install")}</Button>}

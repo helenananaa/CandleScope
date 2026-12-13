@@ -5,6 +5,7 @@ import {
   clearIndicatorLineData,
   normalizeIndicatorPayload,
   normalizeParsedIndicatorPayload,
+  pineRangeRuntimeNotice,
   replaceIndicatorItemsRange,
   replaceIndicatorLinesRange,
   upsertLinePoint,
@@ -132,6 +133,17 @@ test("indicator payload parser preserves terminal availability metadata", () => 
     end_ms: 1_699_999_999_999,
     reason: "market_closed",
   }]);
+});
+
+test("a live changed range shows an alert delivery failure and otherwise keeps the notice", () => {
+  // Live Pine updates reach the chart as changed ranges (ADR-PLUGIN-001 P2).
+  assert.equal(pineRangeRuntimeNotice({ notificationStatus: "failed" }), "pine.host.alertFailed");
+  assert.equal(pineRangeRuntimeNotice({ notificationStatus: "failed" }, "pine.host.recovered"), "pine.host.alertFailed");
+  assert.equal(pineRangeRuntimeNotice({}, "pine.host.alertFailed"), "pine.host.alertFailed");
+  // A history read's fresh session does not clear what the chart shows.
+  assert.equal(pineRangeRuntimeNotice({ sessionReset: true, sessionResetReason: "initial" }, "pine.host.resetNotice"),
+    "pine.host.resetNotice");
+  assert.equal(pineRangeRuntimeNotice(undefined), null);
 });
 
 test("replaceIndicatorLinesRange replaces only the target time window", () => {

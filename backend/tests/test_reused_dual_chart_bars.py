@@ -132,7 +132,7 @@ def test_fresh_worker_signal_positions_match_full_cost_replay(tmp_path, monkeypa
             run = service.create_run(request(True), idempotency_key=enabled, now_ms=2)
             completed = service.execute_dual_clock_run(run["run_id"], events=tape, provider=Orders(), now_ms=3)
             results.append(completed["result"])
-        assert observed == [list(range(40, 2001, 40))]
+        assert observed == [[(pos, tape[pos].event_time_ms - 1) for pos in range(40, 2001, 40)]]
         assert results[0] == results[1]
     finally:
         service.shutdown()

@@ -1,4 +1,4 @@
-import { sourceTimeFromAxisTime } from "./axisTime.js";
+import { findNumericDisplayIndexForTimeAnchor, sourceTimeFromAxisTime } from "./axisTime.js";
 import type { LogicalRange } from "./chartRepresentationTypes.js";
 import { addUtcCalendarMonths, createIntervalTimeline } from "../../utils/intervalTimeline.js";
 
@@ -14,8 +14,13 @@ function coordinates(rows: readonly ViewportTimeRow[], carriers: readonly Viewpo
   const cached = byCarrier.get(carriers);
   if (cached !== undefined) return cached;
   const times: number[] = [];
-  for (const list of [rows, carriers]) for (const row of list) {
+  const tail = rows.at(-1)?.time;
+  for (const [index, list] of [rows, carriers].entries()) for (const row of list) {
     const time = sourceTimeFromAxisTime(row.time);
+    // Numeric carriers reused after an append still contain the bars that
+    // just arrived. LWC gives both series one shared slot per timestamp.
+    if (index === 1 && typeof tail === "number" && typeof row.time === "number"
+      && row.time <= tail && rows[findNumericDisplayIndexForTimeAnchor(rows, row.time)]?.time === row.time) continue;
     if (time === null || (times.length > 0 && time < times[times.length - 1]!)) {
       byCarrier.set(carriers, null);
       return null;

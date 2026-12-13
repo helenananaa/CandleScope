@@ -32,7 +32,10 @@ forming replacements, confirmation and appends. A host that negotiated
 with complete Render IR snapshots, as do all other hosts. With
 `batch-execution.bars-patch/1` the host sends only the bars after those the runtime
 already holds; the SDK rebuilds the full window, and bars kept from the previous
-request are not normalized again. HTTP computations are independent.
+request are not normalized again. The unified entry (`unified_entry.py`) serves
+every operation through the same SDK dispatcher; the desktop host shortens a
+stream's window only after this sidecar acknowledged its `barsRevision`. HTTP
+computations are independent.
 
 Realtime results additionally report `meta.outputUpdate` with schema
 `render.update-range/1`. A proven range covers changed displayed timestamps,

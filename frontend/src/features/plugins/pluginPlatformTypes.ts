@@ -25,7 +25,6 @@ export interface PluginContributionLocalization {
 export type PluginPlacement = "commandPalette" | "topToolbar" | "chartContextMenu";
 export type PluginViewSlot = "sidePanel" | "bottomPanel" | "statusArea";
 export type PluginDeclarativeViewRenderer = "table" | "list" | "detail" | "status";
-export type PluginViewRenderer = PluginDeclarativeViewRenderer | "sandbox";
 export type PluginSandboxViewSlot = "sidePanel" | "bottomPanel";
 export type PluginFieldFormat = "text" | "number" | "percent" | "price" | "boolean" | "timestamp";
 
@@ -84,14 +83,6 @@ export interface PluginCommandFileInput {
   accept: string[];
   maxBytes: number;
   suggestedName?: string;
-}
-
-export interface PluginFileSelection {
-  handle: string;
-  name: string;
-  mediaType: string;
-  maxBytes: number;
-  expiresInSeconds: number;
 }
 
 export interface PluginSettingsContribution extends ContributionBase {
@@ -597,6 +588,13 @@ export interface PluginV1CompatibilityPreview {
   previewSha256: string | null;
 }
 
+export interface PluginPlatformNotice {
+  code: string;
+  message: string;
+  switches: string[];
+  paths: string[];
+}
+
 export interface PluginCatalog {
   schemaVersion: "candlescope.plugin-catalog/2";
   platform: {
@@ -604,6 +602,8 @@ export interface PluginCatalog {
     started: boolean;
     status: "disabled" | "ok" | "degraded";
     registryRevision: number;
+    /** Startup notices for retired features, such as Paper and the Live Broker. */
+    notices?: PluginPlatformNotice[];
   };
   plugins: PluginCatalogPlugin[];
   compatibility: PluginV1CompatibilityCatalog;
@@ -901,18 +901,6 @@ export interface PluginMarketplaceStatus {
   }>;
 }
 
-export interface PluginViewProjection {
-  id: string;
-  pluginId: string;
-  title: string;
-  slot: PluginViewSlot;
-  renderer: PluginDeclarativeViewRenderer;
-  state: "empty" | "ready" | "error";
-  sourceRevision?: number;
-  errorCode?: "PLUGIN_VIEW_DATA_INVALID";
-  data: { rows: Record<string, JsonScalar>[] } | { values: Record<string, JsonScalar> };
-}
-
 interface PluginChartLayerBase {
   id: string;
   pluginId: string;
@@ -920,72 +908,6 @@ interface PluginChartLayerBase {
   revision: number;
   context: { mode: "live"; exchange: string; marketType: string };
   series: { symbol: string; interval: string };
-}
-
-export interface PluginRuntimeDiff {
-  changed: boolean;
-  requiresConfirmation: boolean;
-  kindOrIdChanged: boolean;
-  signatureRootChanged: boolean;
-  systemRuntimePathChanged: boolean;
-  supplyChanged: boolean;
-  previous: PluginTrustRuntimeEntrypoint[];
-  current: PluginTrustRuntimeEntrypoint[];
-}
-
-export interface PluginLocalInstallPreview {
-  executionModel?: "script-runtime";
-  schemaVersion: "candlescope.plugin-trust-preview/1";
-  plugin: {
-    id: string;
-    name: string;
-    version: string;
-    publisher: string;
-    bundleSha256: string;
-    manifestSha256: string;
-  };
-  source: PluginTrustSource;
-  authorization: PluginTrustAuthorization;
-  permissionDiff: PluginMarketplacePermissionDiff;
-  runtimeDiff: PluginRuntimeDiff;
-  requests: PluginTrustRequests;
-  requiredAcknowledgements: string[];
-  warning: string;
-}
-
-export interface PluginLocalInstallCandidate {
-  candidateId: string;
-  previewSha256: string;
-  expiresAt: string;
-  preview: PluginLocalInstallPreview;
-}
-
-export interface PluginTrustReview {
-  candidateId: string;
-  previewSha256: string;
-  confirmationToken: string;
-  expiresAt: string;
-  confirmationStep: 1;
-}
-
-export interface PluginTrustChangeReview {
-  changeId: string;
-  previewSha256: string;
-  confirmationToken: string;
-  expiresAt: string;
-  preview: {
-    schemaVersion: "candlescope.plugin-trust-preview/1";
-    action: "trust-change";
-    pluginId: string;
-    bundleSha256: string;
-    source: PluginTrustSource;
-    from: PluginTrustAuthorization;
-    to: PluginTrustAuthorization;
-    permissionDiff: PluginMarketplacePermissionDiff;
-    runtimeDiff: PluginRuntimeDiff;
-    requests: PluginTrustRequests;
-    requiredAcknowledgements: string[];
-  };
 }
 
 export interface PluginChartLayerV1 extends PluginChartLayerBase {
@@ -1066,31 +988,9 @@ export interface PluginChartLayerV2 extends PluginChartLayerBase {
 
 export type PluginChartLayer = PluginChartLayerV1 | PluginChartLayerV2;
 
-export interface PluginChartContextSnapshot {
-  schemaVersion: "candlescope.chart-context/1";
-  chartId: "main-chart";
-  revision: number;
-  active: boolean;
-  context: { mode: "live"; exchange: string; marketType: string } | null;
-  series: { symbol: string; interval: string } | null;
-  updatedAtMs: number | null;
-}
-
-export interface PluginUiSnapshot {
-  schemaVersion: "candlescope.plugin-ui/1";
-  registryRevision: number;
-  views: PluginViewProjection[];
-  chartLayers: PluginChartLayer[];
-}
-
+/** Commands of active unified plugins. */
 export interface PluginRegistries {
   commandPalette: PluginCommandContribution[];
-  topToolbar: PluginCommandContribution[];
-  chartContextMenu: PluginCommandContribution[];
-  settings: PluginSettingsContribution[];
-  sidePanel: PluginViewContribution[];
-  bottomPanel: PluginViewContribution[];
-  statusArea: PluginViewContribution[];
 }
 
 export interface PluginManagementDetail {
@@ -1125,7 +1025,6 @@ export interface PluginManagementDetail {
     reason?: string;
     target?: { state: string; version: string | null };
   };
-  paperTrading: PluginPaperStatus & { available: boolean };
   dataRetention: {
     retainedOnDisable: true;
     retainedOnUninstall: true;
@@ -1134,186 +1033,18 @@ export interface PluginManagementDetail {
   };
 }
 
-export interface PluginPaperStatus {
-  schemaVersion: "candlescope.paper-status/1";
-  killSwitchEnabled: boolean;
-  mode: "paper-only";
-  liveTradingAvailable: false;
-  secretsAvailable: false;
-  brokers: Array<{
-    brokerId: string;
-    pluginId: string;
-    displayName: string;
-    accounts: string[];
-    orderTypes: Array<"market" | "limit">;
-    symbols: Array<{ symbol: string; marketType: string }>;
-    limits: {
-      maxOrderQuantity: string;
-      maxOrderNotional: string;
-      maxPositionNotional: string;
-      maxOpenOrders: number;
-      maxOrdersPerMinute: number;
-      allowShort: boolean;
-      maxQuoteAgeMs: number;
-    };
-  }>;
-}
-
-export type PluginLiveControlMode =
-  | "disabled"
-  | "unavailable"
-  | "disarmed"
-  | "armed"
-  | "killed";
-
-export interface PluginLiveControlStatus {
-  schemaVersion: "candlescope.live-control-status/1";
-  available: boolean;
-  mode: PluginLiveControlMode;
-  generation: number;
-  policyEpoch: number;
-  updatedAt: string | null;
-  outstandingConfirmationCount: number;
-  confirmationCounts: {
-    consumed: number;
-    expired: number;
-    issued: number;
-    revoked: number;
-  };
-  eventSequence: number;
-  eventSha256: string | null;
-  liveSubmitAvailable: boolean;
-  liveCancelAvailable: boolean;
-  liveTransferAvailable: false;
-}
-
-export interface PluginLiveConfirmationPreview {
-  schemaVersion:
-    | "candlescope.live-confirmation-preview/1"
-    | "candlescope.live-confirmation-preview/2";
-  intentSha256: string;
-  pluginId: string;
-  connectorId: string;
-  publisherIdentity: string;
-  version: string;
-  clientOrderId: string;
-  instrumentId: string;
-  side: "buy" | "sell";
-  orderType: "limit";
-  quantity: string;
-  limitPrice: string;
-  policyEpoch: number;
-  controlGeneration: number;
-  liveSubmitAvailable: boolean;
-  liveCancelAvailable: boolean;
-  orderIntentSha256?: string;
-  action?: "submit" | "cancel";
-  executionState?: "not-started" | "live" | "partially_filled";
-  notional?: string;
-  riskDecisionSha256?: string;
-  hardLimits?: {
-    instrumentId: "BTC-USDT";
-    maxOrderNotional: "100";
-    maxUnresolvedOrders: 2;
-    maxUnresolvedNotional: "200";
-  };
-}
-
-export interface PluginLiveConfirmationReceipt {
-  schemaVersion:
-    | "candlescope.live-confirmation/1"
-    | "candlescope.live-confirmation/2";
-  receiptRef: string;
-  receiptId: string;
-  intentSha256: string;
-  pluginId: string;
-  connectorId: string;
-  publisherIdentity: string;
-  version: string;
-  clientOrderId: string;
-  instrumentId: string;
-  side: "buy" | "sell";
-  orderType: "limit";
-  quantity: string;
-  limitPrice: string;
-  policyEpoch: number;
-  controlGeneration: number;
-  state: "issued";
-  issuedAt: string;
-  expiresAt: string;
-  resolvedAt: null;
-  liveSubmitAvailable: boolean;
-  liveCancelAvailable: boolean;
-  orderIntentSha256?: string;
-  action?: "submit" | "cancel";
-  executionState?: "not-started" | "live" | "partially_filled";
-  notional?: string;
-  riskDecisionSha256?: string;
-}
-
-export type PluginLiveExecutionState =
-  | "submitting"
-  | "unknown"
-  | "rejected"
-  | "live"
-  | "partially_filled"
-  | "filled"
-  | "canceled"
-  | "mmp_canceled"
-  | "canceling"
-  | "cancel_unknown";
-
-export interface PluginLiveExecutionRecord {
-  schemaVersion: "candlescope.live-execution-record/1";
-  pluginId: string;
-  connectorId: "candlescope.okx-demo-spot-execution";
-  publisherIdentity: string;
-  version: string;
-  clientOrderId: string;
-  orderIntentSha256: string;
-  instrumentId: "BTC-USDT";
-  side: "buy" | "sell";
-  orderType: "limit";
-  quantity: string;
-  limitPrice: string;
-  notional: string;
-  state: PluginLiveExecutionState;
-  priorState: "live" | "partially_filled" | null;
-  submitAttemptCount: 1;
-  cancelAttemptCount: number;
-  venueOrderIdSha256: string | null;
-  lastReceiptId: string;
-  lastConfirmationSha256: string;
-  lastRiskDecisionSha256: string;
-  lastErrorCode: string | null;
-  createdAt: string;
-  updatedAt: string;
-  policyEpoch: number;
-  controlGeneration: number;
-  terminal: boolean;
-  reconciliationRequired: boolean;
-  accepted?: boolean;
-  action?: "submit" | "cancel";
-}
-
 export interface PluginPlatformRuntime {
   view: {
+    /** Platform v2 installations: listed read-only, each asking for an update. */
     catalog: PluginCatalog | null;
     marketplaceCatalog: PluginMarketplaceCatalog | null;
-    snapshot: PluginUiSnapshot | null;
     registries: PluginRegistries;
     loading: boolean;
     error: string | null;
     managementAvailable: boolean;
     managerOpen: boolean;
     paletteOpen: boolean;
-    openViewId: string | null;
-    openSettingsId: string | null;
     notice: string | null;
-    liveControl: PluginLiveControlStatus;
-    liveControlOpen: boolean;
-    markerSource: ExternalMarkerSource;
-    chartLayerSource: PluginChartLayerSource;
     marketIdentity: PluginMarketIdentity;
   };
   actions: {
@@ -1322,14 +1053,8 @@ export interface PluginPlatformRuntime {
     closeManager(): void;
     openPalette(): void;
     closePalette(): void;
-    openView(id: string): void;
-    closeView(): void;
-    openSettings(id: string): void;
-    closeSettings(): void;
     clearNotice(): void;
     invokeCommand(id: string, input?: Record<string, JsonValue>): Promise<JsonValue>;
-    readSettings(id: string): Promise<Record<string, JsonValue>>;
-    writeSettings(id: string, value: Record<string, JsonValue>): Promise<Record<string, JsonValue>>;
     loadDetail(pluginId: string): Promise<PluginManagementDetail>;
     loadMarketplaceStatus(): Promise<PluginMarketplaceStatus>;
     refreshMarketplace(marketplaceId: string): Promise<void>;
@@ -1337,81 +1062,6 @@ export interface PluginPlatformRuntime {
     applyMarketplaceRelease(pluginId: string): Promise<void>;
     activateMarketplaceRelease(pluginId: string, approval?: PluginMarketplaceApproval): Promise<void>;
     rollbackMarketplaceMigration(pluginId: string, review: PluginMarketplaceRollbackReview): Promise<void>;
-    installBundle(file: File): Promise<{ restartRequired: boolean } | void>;
-    prepareLocalInstall(file: File): Promise<PluginLocalInstallCandidate>;
-    reviewLocalInstall(
-      candidateId: string,
-      previewSha256: string,
-      reason: string,
-      acknowledgements: string[],
-    ): Promise<PluginTrustReview>;
-    confirmLocalInstall(
-      candidateId: string,
-      previewSha256: string,
-      confirmationToken: string,
-    ): Promise<void>;
-    reviewTrustChange(
-      pluginId: string,
-      targetMode: "marketplace-sandboxed" | "trusted-local",
-      reason: string,
-      acknowledgements: string[],
-    ): Promise<PluginTrustChangeReview>;
-    confirmTrustChange(
-      pluginId: string,
-      changeId: string,
-      previewSha256: string,
-      confirmationToken: string,
-    ): Promise<void>;
-    stageUserFile(id: string, field: string, file: File): Promise<PluginFileSelection>;
-    prepareUserFileSave(id: string, field: string): Promise<PluginFileSelection>;
-    downloadUserFile(pluginId: string, downloadId: string): Promise<Blob>;
-    changeState(pluginId: string, action: "enable" | "disable" | "rollback" | "uninstall"): Promise<void>;
-    decidePermission(
-      pluginId: string,
-      permissionId: string,
-      decision: "grant" | "deny" | "revoke",
-      scope?: Record<string, JsonValue>,
-    ): Promise<void>;
-    setPaperKillSwitch(enabled: boolean): Promise<void>;
-    openLiveControl(): void;
-    closeLiveControl(): void;
-    setLiveControlMode(
-      mode: "armed" | "disarmed",
-      reason: string,
-      acknowledgeKill: boolean,
-    ): Promise<void>;
-    killLiveControl(reason: string): Promise<void>;
-    revokeLiveAuthority(
-      scopeType: "grant" | "plugin" | "publisher" | "credential",
-      subject: string,
-      reason: string,
-    ): Promise<void>;
-    previewLiveConfirmation(
-      accountRef: string,
-      shadowRef: string,
-    ): Promise<PluginLiveConfirmationPreview>;
-    issueLiveConfirmation(
-      accountRef: string,
-      shadowRef: string,
-      preview: PluginLiveConfirmationPreview,
-      ttlSeconds?: number,
-    ): Promise<PluginLiveConfirmationReceipt>;
-    revokeLiveConfirmation(receiptRef: string, reason: string): Promise<void>;
-    submitLiveExecution(
-      accountRef: string,
-      shadowRef: string,
-      receipt: PluginLiveConfirmationReceipt,
-    ): Promise<PluginLiveExecutionRecord>;
-    cancelLiveExecution(
-      accountRef: string,
-      shadowRef: string,
-      receipt: PluginLiveConfirmationReceipt,
-    ): Promise<PluginLiveExecutionRecord>;
-    reconcileLiveExecution(
-      accountRef: string,
-      shadowRef: string,
-    ): Promise<PluginLiveExecutionRecord>;
-    downloadLiveAudit(sink?: (blob: Blob) => Promise<void>): Promise<void>;
   };
 }
 

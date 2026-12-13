@@ -809,7 +809,7 @@ export function isDrawingBodyHit(hit: { readonly pointIndex?: number; readonly z
   if (hit.body === true) return true;
   if (hit.handle !== undefined) return false;
   if (typeof hit.pointIndex === "number" && hit.pointIndex >= 0) return false;
-  return hit.zone === undefined || BODY_HIT_ZONES.has(hit.zone);
+  return hit.zone === undefined || BODY_HIT_ZONES.has(hit.zone) || /^segment-\d+$/.test(hit.zone);
 }
 
 const INACTIVE_MULTI_SELECTION_DEPS: DrawingMultiSelectionDeps = Object.freeze({
@@ -1750,8 +1750,8 @@ export function useDrawing({
   }, [drawingPaneToContainerY, getPaneSceneScreenHandles]);
   savedDrawingGetterRef.current = getSavedDrawing;
   sceneScreenBoxGetterRef.current = getSceneScreenBox;
-  const prepareUserMutationScope = useCallback((): boolean => (
-    admitDrawingUserMutation(readOnly, exportVisibilityIntentGate.isLocked(), preparePersistenceUserMutationScope)
+  const prepareUserMutationScope = useCallback((intent?: "clear"): boolean => (
+    admitDrawingUserMutation(readOnly, exportVisibilityIntentGate.isLocked(), () => preparePersistenceUserMutationScope(intent))
   ), [readOnly, exportVisibilityIntentGate, preparePersistenceUserMutationScope]);
 
   const cancelActiveFreehandStroke = useCallback(() => {
@@ -1870,7 +1870,7 @@ export function useDrawing({
     return hadHandoff;
   }, []);
 
-  const prepareTerminalTextMutation = useCallback(() => {
+  const prepareTerminalTextMutation = useCallback((intent?: "clear") => {
     if (interactionSurfaceMode === "overlay") cancelDynamicPaintHandoff(true);
     if (liveInkControllerRef.current?.snapshot().retainingFinalFrame) {
       liveInkControllerRef.current.cancel();
@@ -1889,7 +1889,7 @@ export function useDrawing({
       removePreview,
       cancelActiveFreehandStroke,
     })) return false;
-    return prepareUserMutationScope();
+    return prepareUserMutationScope(intent);
   }, [cancelActiveFreehandStroke, cancelDynamicPaintHandoff, interactionSurfaceMode, prepareUserMutationScope, removePreview]);
 
   const deferCommittedTextScenePaint = useCallback((
@@ -3076,15 +3076,15 @@ export function useDrawing({
     return beginOverlayEntityDrag(saved);
   }, [beginOverlayEntityDrag, getSceneScreenBox]);
 
-  // ── While editing OR a text is selected, keep the textarea and toolbar
-  // pinned during chart interactions, then stop once the position stabilizes.
+  // Track only text. Other selections (especially large strokes) should not
+  // be serialized on every viewport invalidation just to position a toolbar.
+  const activeTextId = editingTextId ?? (selectedTextUi.snapshot ? selectedPrimId : null);
   useEffect(() => {
-    const activeId = editingTextId || selectedPrimId;
+    const activeId = activeTextId;
     if (!activeId) return;
 
     let raf = 0;
-    let lastX = NaN;
-    let lastY = NaN;
+    let last: ScreenPoint | null = null;
     let stableFrames = 0;
 
     const stop = () => {
@@ -3096,17 +3096,18 @@ export function useDrawing({
 
     const tick = () => {
       const prim = primitivesRef.current.find((p) => p.id === activeId);
+      // New notes and callouts are not in the document until confirmed.
+      const draft = editingTextId === activeId ? getEditingTextDrawing() : null;
       const saved = interactionSurfaceMode === "overlay"
-        ? getSavedDrawing(activeId)
+        ? (draft?.id === activeId ? draft : getSavedDrawing(activeId))
         : null;
       const dataPoint = prim instanceof TextDrawingPrimitive
         ? prim.dataPoint
         : saved?.type === "text" ? saved.dataPoint : null;
       if (dataPoint) {
         const sp = dataToScreen(dataPoint);
-        if (sp && (Math.abs(sp.x - lastX) > 0.5 || Math.abs(sp.y - lastY) > 0.5)) {
-          lastX = sp.x;
-          lastY = sp.y;
+        if (sp && (!last || Math.abs(sp.x - last.x) > 0.5 || Math.abs(sp.y - last.y) > 0.5)) {
+          last = sp;
           if (editingTextId === activeId) {
             setEditingTextPos({ x: sp.x, y: sp.y });
           } else {
@@ -3136,6 +3137,7 @@ export function useDrawing({
     start();
 
     const container = chartContainerRef?.current;
+    const unsubscribe = getChartAdapter()?.subscribeDrawingFrameInvalidation?.(start);
     container?.addEventListener("wheel", start, { passive: true });
     container?.addEventListener("pointerdown", start, true);
     container?.addEventListener("pointermove", start, { passive: true });
@@ -3143,6 +3145,7 @@ export function useDrawing({
 
     return () => {
       stop();
+      unsubscribe?.();
       container?.removeEventListener("wheel", start);
       container?.removeEventListener("pointerdown", start, true);
       container?.removeEventListener("pointermove", start);
@@ -3153,10 +3156,12 @@ export function useDrawing({
     dataToScreen,
     drawingCoordinateKey,
     editingTextId,
+    getChartAdapter,
+    getEditingTextDrawing,
     getSavedDrawing,
     interactionSurfaceMode,
     refreshSelectedTextUi,
-    selectedPrimId,
+    activeTextId,
     seriesReady,
     setEditingTextPos,
   ]);
@@ -4631,9 +4636,9 @@ export function useDrawing({
       return;
     }
     if (interactionSurfaceMode === "overlay"
-      && (draggingRef.current || isDrawingFreehandRef.current)) return;
+      && (draggingRef.current || isDrawingFreehandRef.current || multiSelection.isDragging())) return;
     handleMouseUp();
-  }, [handleMouseUp, interactionSurfaceMode]);
+  }, [handleMouseUp, interactionSurfaceMode, multiSelection]);
 
   // ── RIGHT-CLICK: cancel pending two-point placement ──
 
@@ -4730,7 +4735,9 @@ export function useDrawing({
     getScreenBox: getDynamicScreenBox,
     draftDecorations: (saved) => {
       const presentation = getDynamicFramePresentation();
-      return dynamicDecorationsForSavedDrawingDraft(saved, dataToScreen, presentation.themePalette, presentation.currentPrice, projectStroke);
+      return saved.type === "calculated"
+        ? calculatedDraftDecorations(saved, dataToScreen, presentation.seriesData)
+        : dynamicDecorationsForSavedDrawingDraft(saved, dataToScreen, presentation.themePalette, presentation.currentPrice, projectStroke);
     },
     isTextEditing: () => editingTextIdRef.current !== null,
     selectionColor: "#3b82f6",
@@ -4960,7 +4967,7 @@ export function useDrawing({
 
   /** Clear all drawings (lines + freehand + text) */
   const clearAll = useCallback(() => {
-    if (!prepareTerminalTextMutation()) return;
+    if (!prepareTerminalTextMutation("clear")) return;
     if (!cancelTextEditing()) return;
     if (!cancelActiveFreehandStroke()) return;
     if (!removePreview()) return;

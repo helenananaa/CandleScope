@@ -68,19 +68,36 @@ def qualified_descriptor(*, required: bool = False) -> Path:
 
 
 class CountingScriptHost(ScriptRuntimeHost):
-    """The product chart host, counting the sidecar exchanges it sends."""
+    """The product chart host, counting the sidecar exchanges it sends.
+
+    ``calculations`` records each calculate exchange: how many bars it sent, the
+    bars and output bases it named, and whether the sidecar answered with an
+    output patch.
+    """
 
     def __init__(self, runtime):
         super().__init__(runtime)
         self.exchanges = Counter()
+        self.calculations = []
 
     @property
     def requests(self) -> int:
         return sum(self.exchanges.values())
 
-    async def _call(self, run, operation, payload):
+    async def _send(self, run, operation, payload):
         self.exchanges[operation] += 1
-        return await super()._call(run, operation, payload)
+        if operation != "calculate":
+            return await super()._send(run, operation, payload)
+        record = {
+            "bars": len(payload["bars"]),
+            "barsBase": (payload.get("barsPatch") or {}).get("base"),
+            "outputBase": (payload.get("outputPatch") or {}).get("base"),
+            "outputPatch": None,
+        }
+        self.calculations.append(record)
+        result = await super()._send(run, operation, payload)
+        record["outputPatch"] = result.get("outputPatch") is not None
+        return result
 
 
 class UnifiedPine:

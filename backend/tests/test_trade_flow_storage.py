@@ -757,18 +757,26 @@ async def test_raw_archive_writer_retries_then_acknowledges_success() -> None:
     await writer.close()
 
 
+@pytest.mark.parametrize("failed_suffix", [".parquet", ".manifest.json"])
 @_async_test
 async def test_raw_archive_writer_exhaustion_is_sticky_and_fail_closed(
     tmp_path,
     monkeypatch,
+    failed_suffix,
 ) -> None:
     pytest.importorskip("pyarrow")
     archive = ParquetRawAggTradeArchive(tmp_path / "raw-trades")
 
-    def _fail(_rows) -> int:
-        raise OSError("disk full")
+    replace = archive_module.os.replace
+    staged = []
 
-    monkeypatch.setattr(archive, "append", _fail)
+    def _fail_publish(src, dst):
+        if dst.name.endswith(failed_suffix):
+            staged.append(src)
+            raise OSError("disk full")
+        return replace(src, dst)
+
+    monkeypatch.setattr(archive_module.os, "replace", _fail_publish)
     writer = RawAggTradeArchiveWriter(
         archive,
         flush_interval_seconds=0,
@@ -795,6 +803,9 @@ async def test_raw_archive_writer_exhaustion_is_sticky_and_fail_closed(
     assert "disk full" in str(coverage.error)
     await writer.close()
 
+    monkeypatch.setattr(archive_module.os, "replace", replace)
+    assert len(set(staged)) == 2
+    assert all(not path.exists() for path in staged)
     marker = tmp_path / "raw-trades" / "_archive_health.json"
     assert marker.is_file()
 

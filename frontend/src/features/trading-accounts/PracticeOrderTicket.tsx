@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { Button, Checkbox, Field, InlineAlert, Input, SegmentedControl } from "../../components/ui/index.js";
 import { t } from "../../i18n/index.js";
+import { ApiError } from "../../services/api.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { chartInstrumentFields } from "./chartInstrument.js";
 import { usePracticeMarketRules } from "./practiceMarketRules.js";
@@ -10,6 +11,14 @@ import type { AccountSummary, TradingAccount, TradingChartContext } from "./trad
 import { tradingErrorMessage } from "./useTradingAccountsRuntime.js";
 
 type OrderType = "market" | "limit" | "stop";
+
+const practiceOrderId = () => `ord_${crypto.randomUUID().replaceAll("-", "").slice(0, 20)}`;
+// An order whose reply never arrived may be placed already: sending it again reuses its id,
+// so the backend returns that order instead of placing a second one. Kept per account and order,
+// and outside the ticket so it survives the ticket being closed and opened again.
+const unanswered = new Map<string, string>();
+// A late reply to an earlier attempt must not drop the id of a newer, still unanswered one.
+const forget = (key: string, id: string) => { if (unanswered.get(key) === id) unanswered.delete(key); };
 
 export interface PlanDraft {
   entryPrice: string;
@@ -101,28 +110,42 @@ export default function PracticeOrderTicket({
   const submit = async () => {
     setBusy(true);
     setMessage(null);
+    const order = {
+      ...chartInstrumentFields(context),
+      side,
+      ...(hedge ? { positionSide, positionEffect: reduceOnly ? "close" : "open" } : {}),
+      type,
+      qty,
+      ...(type === "limit" ? { limitPrice: price } : {}),
+      ...(type === "stop" ? { stopPrice: price } : {}),
+      ...(!reduceOnly && stopLoss ? { bracketStop: stopLoss } : {}),
+      ...(!reduceOnly && takeProfit ? { bracketTarget: takeProfit } : {}),
+      reduceOnly,
+    };
+    const key = JSON.stringify([account.id, order]);
+    const clientOrderId = unanswered.get(key) ?? practiceOrderId();
+    unanswered.set(key, clientOrderId);
     try {
       const response = await tradingApi.placeOrder(account.id, {
-        ...chartInstrumentFields(context),
-        side,
-        ...(hedge ? { positionSide, positionEffect: reduceOnly ? "close" : "open" } : {}),
-        type,
-        qty,
-        ...(type === "limit" ? { limitPrice: price } : {}),
-        ...(type === "stop" ? { stopPrice: price } : {}),
-        ...(!reduceOnly && stopLoss ? { bracketStop: stopLoss } : {}),
-        ...(!reduceOnly && takeProfit ? { bracketTarget: takeProfit } : {}),
-        reduceOnly,
+        ...order,
+        clientOrderId,
         ...(reference ? { referencePrice: String(reference) } : {}),
       });
-      setMessage({
-        tone: "ok",
-        text: response.order.status === "filled"
-          ? t("trading.ticket.filled", { price: formatPrice(response.order.fillPrice) })
-          : t(response.waitsForOpen ? "trading.ticket.waitsForOpen" : "trading.ticket.working"),
-      });
+      forget(key, clientOrderId);
+      // A retry returns the order as it is now, which may already be cancelled or rejected.
+      const { status } = response.order;
+      setMessage(status === "cancelled" || status === "rejected"
+        ? { tone: "error", text: t(status === "cancelled" ? "common.state.cancelled" : "common.state.rejected") }
+        : {
+          tone: "ok",
+          text: status === "filled"
+            ? t("trading.ticket.filled", { price: formatPrice(response.order.fillPrice) })
+            : t(response.waitsForOpen ? "trading.ticket.waitsForOpen" : "trading.ticket.working"),
+        });
       onPlaced();
     } catch (cause) {
+      // A refusal the backend answered placed nothing; the next submission is a new order.
+      if (cause instanceof ApiError && cause.status < 500) forget(key, clientOrderId);
       setMessage({ tone: "error", text: tradingErrorMessage(cause) });
     } finally {
       setBusy(false);

@@ -54,32 +54,41 @@ async def fetch_unified_history(
         if descriptor.stream_type == StreamType.KLINE and uses_trade_candles(context.entry.exchange_id, descriptor.market_type, descriptor.interval):
             from .trade_candles import fetch_trade_candles
             rows = await fetch_trade_candles(exchange, symbol, req, now_ms=int(time.time() * 1000))
-        elif descriptor.stream_type == StreamType.KLINE and context.entry.exchange_id == "gate" and descriptor.interval == "1s":
+        elif (descriptor.stream_type == StreamType.KLINE and context.entry.exchange_id == "gate"
+              and (descriptor.interval == "1s" or (selection == "spot" and descriptor.interval == "1m"))):
             if selection != "spot":
                 raise ValueError("Gate native 1s candles are supported only for spot")
+            # CCXT's six-field OHLCV projection drops Gate's confirmation
+            # flag. Polls and history must both use the original spot rows.
+            step = 60 if descriptor.interval == "1m" else 1
+            width_ms = step * 1000
             limit = min(max(1, int(req.limit or 1)), 1000)
             params: dict[str, Any] = {
-                "currency_pair": exchange.market(symbol)["id"], "interval": "1s",
+                "currency_pair": exchange.market(symbol)["id"], "interval": descriptor.interval,
             }
             if req.start_ms is not None:
-                start_s = (int(req.start_ms) + 999) // 1000
+                start_s = -(-int(req.start_ms) // width_ms) * step
                 params["from"] = start_s
                 params["to"] = min(
-                    start_s + limit - 1,
+                    start_s + (limit - 1) * step,
                     int(req.end_ms) // 1000 if req.end_ms is not None else int(time.time()),
                 )
+                if params["to"] < start_s:
+                    return []
             elif req.end_ms is not None:
-                params["to"] = int(req.end_ms) // 1000
-                params["from"] = max(0, params["to"] - limit + 1)
+                params["to"] = int(req.end_ms) // width_ms * step
+                params["from"] = max(0, params["to"] - (limit - 1) * step)
             else:
                 # The latest few Gate rows can remain unconfirmed. Fetch
                 # an overlap so a two-second poll still sees final bars.
-                params["limit"] = max(limit, 10)
+                params["limit"] = max(limit, 10 if step == 1 else 2)
             values = await exchange.publicSpotGetCandlesticks(params)
             for row in values:
                 if not isinstance(row, (list, tuple)) or len(row) != 8:
                     raise ValueError("Unexpected Gate spot candle schema")
                 open_ms = int(row[0]) * 1000
+                if req.end_ms is not None and open_ms > req.end_ms:
+                    continue
                 rows.append(make_unified_payload(
                     "kline", [open_ms, row[5], row[3], row[4], row[2], row[6]],
                     is_closed=str(row[7]).lower() == "true",

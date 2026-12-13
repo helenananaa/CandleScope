@@ -21,6 +21,10 @@ import {
 } from "./chartTimeShortcuts.js";
 import "./chartTimeNavigation.css";
 
+function wallInput(timeMs: number, zone: string): { value: string; instant: number | null } {
+  return { value: formatZonedDateTimeInput(timeMs, zone), instant: Math.floor(timeMs / 1000) * 1000 };
+}
+
 export default function ChartTimeNavigationDialog({ cellId, onClose, onSubmit, initialTimeMs, hint, shortcuts = null, hideDates = false }: {
   cellId: string; onClose(): void;
   initialTimeMs?: number; hint?: string;
@@ -40,12 +44,13 @@ export default function ChartTimeNavigationDialog({ cellId, onClose, onSubmit, i
   const localZone = useMemo(localTimeZone, []);
   const [mode, setMode] = useState<ChartTimeZoneMode>(readChartTimeZoneMode);
   const zone = chartTimeZone(mode, localZone);
-  const [value, setValue] = useState(() => formatZonedDateTimeInput(initialTimeMs ?? Date.now(), zone));
+  const [input, setInput] = useState(() => wallInput(initialTimeMs ?? Date.now(), zone));
+  const { value, instant } = input;
   // Switching zones keeps the same instant and rewrites the wall time.
   const changeMode = (next: ChartTimeZoneMode) => {
     const nextZone = chartTimeZone(next, localZone);
-    const current = parseZonedDateTimeInput(value, zone);
-    if (current) setValue(formatZonedDateTimeInput(current.timeMs, nextZone));
+    const current = parseZonedDateTimeInput(value, zone, instant);
+    if (current) setInput(wallInput(current.timeMs, nextZone));
     setMode(next);
     writeChartTimeZoneMode(next);
   };
@@ -73,7 +78,7 @@ export default function ChartTimeNavigationDialog({ cellId, onClose, onSubmit, i
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (hideDates) return;
-    const parsed = parseZonedDateTimeInput(value, zone);
+    const parsed = parseZonedDateTimeInput(value, zone, instant);
     if (parsed === null || parsed.timeMs > Date.now()) { setMessage(t(mode === "local" ? "chartTime.invalidZoned" : "chartTime.invalid")); return; }
     const timeMs = parsed.timeMs;
     // Daylight saving: say which instant a skipped or repeated wall time became.
@@ -102,7 +107,7 @@ export default function ChartTimeNavigationDialog({ cellId, onClose, onSubmit, i
       if (outcomes.some((item) => item.cellId !== cellId && item.result.status !== "located")) text += ` ${t("chartTime.linkFailed")}`;
       setMessage(prefix + text);
       // A shortcut fills the field with where it went, so it can be adjusted from there.
-      if (syncInput && own?.status === "located") setValue(formatZonedDateTimeInput(own.actualTimeMs, zone));
+      if (syncInput && own?.status === "located") setInput(wallInput(own.actualTimeMs, zone));
     } catch { if (ticket === sequence.current) setMessage(t("chartTime.unavailable")); }
     finally { if (ticket === sequence.current) setBusy(false); }
   }
@@ -112,7 +117,7 @@ export default function ChartTimeNavigationDialog({ cellId, onClose, onSubmit, i
     const edge = await source.latest().catch(() => null);
     if (ticket !== sequence.current) return;
     setBusy(false);
-    if (edge !== null) setValue(formatZonedDateTimeInput(edge, zone));
+    if (edge !== null) setInput(wallInput(edge, zone));
     setMessage(t(edge !== null ? "chartTime.latestDone" : "chartTime.unavailable"));
   }
   return <dialog ref={dialog} className="chart-time-dialog" aria-labelledby={`${id}-title`} onCancel={onClose}>
@@ -123,7 +128,7 @@ export default function ChartTimeNavigationDialog({ cellId, onClose, onSubmit, i
           options={[{ value: "utc", label: t("chartTime.zoneUtc") }, { value: "local", label: t("chartTime.zoneLocal", { zone: localZone }) }]} />
         <label htmlFor={`${id}-input`}>{mode === "local" ? t("chartTime.inputZoned", { zone: localZone }) : t("chartTime.input")}</label>
         <input id={`${id}-input`} type="datetime-local" step="1" required value={value}
-          onChange={(event) => setValue(event.target.value)} autoFocus />
+          onChange={(event) => setInput({ value: event.target.value, instant: null })} autoFocus />
       </>}
       <p>{hint ?? t("chartTime.hint")}</p>
       {hideDates && <p>{t("chartTime.hiddenHint")}</p>}
@@ -145,7 +150,7 @@ export default function ChartTimeNavigationDialog({ cellId, onClose, onSubmit, i
           <Button size="sm" variant="secondary" onClick={() => {
             sequence.current += 1; setBusy(false);
             const first = shortcuts.firstLoaded();
-            if (first !== null) setValue(formatZonedDateTimeInput(first, zone));
+            if (first !== null) setInput(wallInput(first, zone));
             setMessage(first === null ? t("chartTime.unavailable")
               : hideDates ? t("chartTime.firstLoadedHidden") : t("chartTime.firstLoadedDone", { time: chartTimeLabel(first, zone) }));
           }}>{t("chartTime.firstLoaded")}</Button>

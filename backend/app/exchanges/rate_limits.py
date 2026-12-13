@@ -525,6 +525,9 @@ class RateLimitManager:
             parsed_retry_after = _parse_retry_after(
                 normalized_headers.get("retry-after"),
             )
+        if not parsed_retry_after and body_code == "50011" and rule.bucket_key.startswith("okx:"):
+            # OKX can signal throttling in a successful HTTP response alone.
+            parsed_retry_after = rule.cooldown_seconds
         cooldown_seconds = max(0.0, float(parsed_retry_after or 0.0),
                                float(fallback_cooldown_seconds or 0.0))
         if rule.bucket_key.startswith("bybit:") and body_code == BYBIT_RATE_LIMIT_CODE:
@@ -971,8 +974,13 @@ def _parse_retry_after(value: str | None) -> float | None:
     try:
         retry_after = float(value)
     except (TypeError, ValueError):
-        return None
-    if retry_after < 0:
+        from email.utils import parsedate_to_datetime
+
+        try:
+            retry_after = parsedate_to_datetime(value).timestamp() - time.time()
+        except (TypeError, ValueError, OverflowError, OSError):
+            return None
+    if not math.isfinite(retry_after) or retry_after < 0:
         return None
     return retry_after
 

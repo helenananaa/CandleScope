@@ -23,6 +23,37 @@ RETIRED_MODULES = (
     # The v1 script runtime: schema-1 bundles, runtime-registry.json, its installer
     # and supervisor. Plugins run through app.plugin_lifecycle (ADR-PLUGIN-001 P1b-3).
     "app.plugin_runtime",
+    # Platform v2 Paper trading and the Live Broker (ADR-PLUGIN-001 P4, Q2). Their
+    # state and audit files stay on disk; app.plugin_lifecycle.retired_trading
+    # tells installs that used them at startup.
+    "app.plugin_paper_v2",
+    "app.plugin_live_v2",
+    # The Platform v2 execution lifecycle (ADR-PLUGIN-001 P4c): CorePluginPlatform
+    # and what only it used. The plugin center lists a v2 install read-only and
+    # unified packages run through app.plugin_lifecycle.
+    "app.plugin_core_v2.runtime",
+    "app.plugin_core_v2.adapters",
+    "app.plugin_core_v2.assets",
+    "app.plugin_core_v2.events",
+    "app.plugin_core_v2.jobs",
+    "app.plugin_core_v2.local_bundle",
+    "app.plugin_market_v2",
+    "app.plugin_gateway_v2.endpoints",
+    "app.plugin_gateway_v2.files",
+    "app.plugin_gateway_v2.runtime",
+    "app.plugin_security_v2.trust",
+    # The v2 installer's write path and the runtime supply only it used
+    # (ADR-PLUGIN-001 P4c). The predecessor reader keeps the bundle, registry and
+    # receipt models in app.plugin_installer_v2; nothing installs a v2 package.
+    "app.plugin_installer_v2.installer",
+    "app.plugin_installer_v2.cli",
+    "app.plugin_installer_v2.probe_runner",
+    "app.plugin_core_v2.runtime_providers",
+    "app.plugin_runtime_registry_v3",
+    # The v2 entrypoint supervisor and contribution manager (ADR-PLUGIN-001 P4c).
+    # Every sidecar now runs on app.plugin_host.transport under its own caller.
+    "app.plugin_host.supervisor",
+    "app.plugin_platform",
 )
 RETIRED_FILES = (
     "frontend/desktop/trusted-extension-host.mjs",
@@ -40,6 +71,34 @@ RETIRED_FILES = (
     "packages/candlescope-plugin-python-indicator/scripts/build_bundle.py",
     # Benchmarked the v1 runtime; its recorded baselines stay under docs/perf-baselines.
     "backend/scripts/plugin_platform_phase0_baseline.py",
+    # Platform v2 multi-runtime and marketplace gates built on CorePluginPlatform
+    # (ADR-PLUGIN-001 P4c); their recorded evidence stays under docs/.
+    "backend/scripts/plugin_platform_multi_runtime_phase2.py",
+    "backend/scripts/plugin_platform_multi_runtime_phase3.py",
+    "backend/scripts/plugin_platform_multi_runtime_phase4.py",
+    "backend/scripts/plugin_platform_multi_runtime_phase5.py",
+    "backend/scripts/plugin_platform_multi_runtime_phase6.py",
+    "backend/scripts/plugin_platform_multi_runtime_phase7.py",
+    "backend/scripts/plugin_platform_multi_runtime_phase8.py",
+    "backend/scripts/plugin_platform_multi_runtime_phase10.py",
+    "backend/scripts/plugin_platform_multi_runtime_phase11_support.py",
+    # Gates and managed-runtime registry builders of the deleted v2 installer.
+    "backend/scripts/plugin_platform_multi_runtime_phase0.py",
+    "backend/scripts/plugin_platform_multi_runtime_phase1.py",
+    "backend/scripts/build_plugin_platform_phase5_registry.py",
+    "backend/scripts/build_plugin_platform_phase6_registry.py",
+    "backend/scripts/build_plugin_platform_phase7_registry.py",
+    "backend/scripts/build_plugin_platform_phase8_registry.py",
+    "backend/scripts/candlescope_runtime_registry.py",
+    # Drove the deleted supervisor and contribution manager.
+    "backend/scripts/plugin_platform_phase2_probe.py",
+    # The SDK's v2-only reference plugins (ADR-PLUGIN-001 P4c). The first-party
+    # Market Scanner package built on market_scanner.py went with it.
+    "packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/platform_v2/examples/market_scanner.py",
+    "packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/platform_v2/examples/paper_broker.py",
+    "packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/platform_v2/examples/sandbox_view.py",
+    "packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/platform_v2/examples/scheduled_notification.py",
+    "packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/platform_v2/examples/integration_gateway.py",
 )
 # Where a retired file could be launched from: desktop code, build and smoke
 # scripts, npm scripts and CI workflows.
@@ -171,7 +230,7 @@ def test_guard_sees_lazy_imports(tmp_path: Path) -> None:
 
 def test_guard_matches_retired_packages_not_their_namesakes() -> None:
     assert _retired("app.plugin_runtime.errors") == "app.plugin_runtime"
-    assert _retired("app.plugin_runtime_registry_v3.service") is None
+    assert _retired("app.plugin_runtime_extras.service") is None
 
 
 def test_guard_sees_dynamic_imports(tmp_path: Path) -> None:

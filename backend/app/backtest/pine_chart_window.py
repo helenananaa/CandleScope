@@ -23,6 +23,7 @@ class ChartWindowDiscovery:
             self.initial_kernel=deepcopy(kernel.snapshot())
             self.base_execution_reporter=planner.orders.execution_reporter
             self.base_market_observer=self.account_kernel.market_observer
+            self.base_bar_open_observer=getattr(self.account_kernel,"bar_open_observer",None)
 
     def pending(self):
         stream=self.provider.stream if self.enabled else None
@@ -61,6 +62,8 @@ class ChartWindowDiscovery:
             self.planner=self.new_planner()
             self.account_kernel.execution_reporter=self.base_execution_reporter
             self.account_kernel.market_observer=self.base_market_observer
+            if hasattr(self.account_kernel,"bar_open_observer"):
+                self.account_kernel.bar_open_observer=self.base_bar_open_observer
             self.planner.bind_kernel(self.kernel)
             self.provider.stream=stream
             self.provider._stream_environment=environment

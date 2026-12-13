@@ -1,20 +1,22 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
 import pytest
 from app.plugin_core_v2.api import create_core_plugin_router
+from app.plugin_core_v2.center import PluginCenter
 from app.plugin_core_v2.private_storage import StorageNamespace
-from app.plugin_core_v2.runtime import CorePluginPlatform
 from app.plugin_lifecycle.api import create_unified_router
 from app.plugin_lifecycle.bundle import BUNDLE_SCHEMA, build_package
+from app.plugin_lifecycle.predecessor import PredecessorReader
 from app.plugin_lifecycle.runtime import UnifiedRuntime
 from app.plugin_lifecycle.store import LifecycleError, PackageStore
 from app.plugin_marketplace_v2 import MarketplaceError
+from app.plugin_marketplace_v2.supply_chain import MultiRuntimeReleaseRecord
 from app.plugin_security_v2.management import LocalManagementGuard
-from app.plugin_security_v2.storage import atomic_write_json
 from candlescope_plugin_sdk.platform_v2 import canonical_sha256
 from fastapi import FastAPI
 
@@ -27,13 +29,25 @@ from tests.plugin_marketplace_testkit import (
     SignedMarketplaceBuilder,
     build_marketplace_bundle,
 )
-from tests.test_unified_marketplace import API, INDEX, MANAGE, sha, signed_package
+from tests.plugin_predecessor_testkit import (
+    V2_HOST_VERSION,
+    grants_path,
+    install_v2,
+    leave_interrupted_uninstall,
+    leave_v2_candidate,
+    private_storage,
+    registry_path,
+    sandbox_directory,
+    seed_signed_v2_install,
+    transaction_path,
+)
+from tests.test_unified_marketplace import API, INDEX, MANAGE, signed_package
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("allow_legacy_execution", [True, False])
+@pytest.mark.parametrize("interrupted", [False, True])
 async def test_republished_platform_package_preserves_data_and_rolls_back(
-    tmp_path, allow_legacy_execution
+    tmp_path, interrupted
 ):
     old = build_marketplace_bundle(tmp_path / "legacy").bundle
     plugin_id = old.manifest.plugin.id
@@ -49,57 +63,24 @@ async def test_republished_platform_package_preserves_data_and_rolls_back(
     app = FastAPI()
     store = PackageStore(tmp_path / "unified")
     runtime = UnifiedRuntime(app, store)
-    platform = CorePluginPlatform(
-        root=tmp_path / "platform",
-        host_name="CandleScope",
-        host_version="0.4.0",
-        allow_legacy_execution=allow_legacy_execution,
-        approved_startup_plugins=(plugin_id,) if not allow_legacy_execution else (),
+    root = tmp_path / "platform"
+    # What an older app left: an enabled v2 install with its reviewed signed
+    # publisher grants, a setting, host storage and sandboxed files.
+    publisher = f"publisher-key:{builder.publisher['keyId']}"
+    namespace = seed_signed_v2_install(root, old, publisher)
+    private_storage(root).kv_put(
+        StorageNamespace(plugin_id, "other-publisher"), "forbidden", True
+    )
+    sandbox = sandbox_directory(root, old, publisher)
+    platform = PluginCenter(
+        root=root,
+        host_version=V2_HOST_VERSION,
         marketplace_enabled=True,
         marketplace_roots=(builder.root,),
         marketplace_now_provider=lambda: MARKETPLACE_TEST_NOW,
     )
-    # Seed a persisted installation and its already-reviewed signed publisher
-    # grants without launching a Windows AppContainer in this cross-platform test.
-    platform.installer.install(old.path, expected_sha256=old.sha256, enabled=True)
-    publisher = f"publisher-key:{builder.publisher['keyId']}"
-    platform.grant_store.reconcile(
-        old.manifest,
-        bundle_sha256=old.sha256,
-        manifest_sha256=old.manifest_sha256,
-        publisher_identity=publisher,
-    )
-    retained = platform.installer.capture_activation_state(plugin_id)
+    retained = platform.predecessor.state(plugin_id)
     assert retained.activation.enabled
-    namespace = StorageNamespace(plugin_id, publisher)
-    platform.private_storage.kv_put(namespace, "account", {"saved": 7})
-    platform.private_storage.kv_put(
-        StorageNamespace(plugin_id, "other-publisher"), "forbidden", True
-    )
-    atomic_write_json(
-        platform.settings.path,
-        {
-            "schemaVersion": 1,
-            "revision": 1,
-            "records": [
-                {
-                    "pluginId": plugin_id,
-                    "publisherIdentityHash": sha(publisher.encode()).removeprefix(
-                        "sha256:"
-                    ),
-                    "contributionId": "preferences",
-                    "schemaSha256": sha(b"preferences"),
-                    "value": {"layout": "compact"},
-                    "updatedAt": "2026-07-23T02:00:00Z",
-                }
-            ],
-        },
-    )
-    sandbox = (
-        platform.root / "sandbox-v2" / "private" / platform._sandbox_key(old, publisher)
-    )
-    (sandbox / "nested").mkdir(parents=True)
-    (sandbox / "nested" / "state.bin").write_bytes(b"original")
     guard = LocalManagementGuard(
         ("http://127.0.0.1:5173",),
         session_token="legacy-migration-session-0123456789abcdef",
@@ -154,28 +135,22 @@ async def test_republished_platform_package_preserves_data_and_rolls_back(
                 f"{path}/prepare", json={"version": old.manifest.plugin.version}
             )
             assert legacy_prepare.status_code == 410, legacy_prepare.text
-            assert platform.installer.capture_activation_state(plugin_id) == retained
+            assert platform.predecessor.state(plugin_id) == retained
             await platform.start()
             assert plugin_id in platform._records
-            if not allow_legacy_execution:
-                item = platform.catalog()["plugins"][0]
-                assert not item["available"]
-                assert (
-                    item["unavailableReason"]
-                    == "PLUGIN_PLATFORM_PACKAGE_UPDATE_REQUIRED"
-                )
-                assert not platform.manager.owner_keys()
-                assert platform.health_summary()["activeRecords"] == 0
-                assert platform.health_summary()["status"] == "ok"
-                for suffix in (
-                    f"{plugin_id}/enable",
-                    f"commands/{plugin_id}.hello/invoke",
-                ):
-                    denied = await post(f"{API}/manage/{suffix}")
-                    assert denied.status_code == 410, denied.text
-                assert (
-                    platform.installer.capture_activation_state(plugin_id) == retained
-                )
+            item = platform.catalog()["plugins"][0]
+            assert not item["available"]
+            assert item["unavailableReason"] == "PLUGIN_PLATFORM_PACKAGE_UPDATE_REQUIRED"
+            assert platform.health_summary()["activeRecords"] == 1
+            assert platform.health_summary()["runningEntrypoints"] == 0
+            assert platform.health_summary()["status"] == "ok"
+            for suffix in (
+                f"{plugin_id}/enable",
+                f"commands/{plugin_id}.hello/invoke",
+            ):
+                denied = await post(f"{API}/manage/{suffix}")
+                assert denied.status_code == 410, denied.text
+            assert platform.predecessor.state(plugin_id) == retained
             review = await stage(failing, failing_bytes)
             assert review["legacy"] == {
                 "legacyActivationId": retained.activation.activation_id,
@@ -230,22 +205,29 @@ async def test_republished_platform_package_preserves_data_and_rolls_back(
                 "plugins"
             ][0]
             assert before_catalog["installable"]
+            if interrupted:
+                # Cut off after its state writes: the registry and grants no
+                # longer list the plugin, the journal's recovery target still
+                # does. Nothing in the product replays it, so the migration must
+                # read the journal's view or it would treat the signed successor
+                # as a fresh install and leave the plugin's data behind.
+                leave_interrupted_uninstall(root, plugin_id)
+                raw = json.loads(registry_path(root).read_bytes())
+                assert plugin_id not in {item["pluginId"] for item in raw["plugins"]}
             review = await stage(successor, successor_bytes)
+            if interrupted:
+                # Read, not recovered: the journal is still there.
+                assert transaction_path(root).is_file()
+                assert review["legacy"]["legacyGrantSha256"] == retained.grant_sha256
             activated = await post(f"{path}/activate", json=review)
             assert activated.status_code == 200, activated.text
             identity = store.identity(plugin_id)
             assert identity.package_sha256 == successor.sha256
             assert plugin_id not in platform._records
-            assert not any(
-                owner[0] == plugin_id for owner in platform.manager.owner_keys()
-            )
-            existing = platform.installer.capture_activation_state(plugin_id)
-            assert (
-                existing.activation == retained.activation
-                and existing.grant == retained.grant
-            )
+            # The interrupted case gets through the whole flow on reads alone.
+            assert platform.predecessor.state(plugin_id) == retained
             disabled = await post(f"{API}/manage/{plugin_id}/disable")
-            assert disabled.status_code == (409 if allow_legacy_execution else 410)
+            assert disabled.status_code == 410
             export = runtime.packages[plugin_id]["storage"] / "platform-v2"
             assert json.loads((export / "settings.json").read_bytes())["records"][0][
                 "value"
@@ -285,15 +267,15 @@ async def test_republished_platform_package_preserves_data_and_rolls_back(
             restored = await post(f"{path}/rollback-migration", json=approval)
             assert restored.status_code == 200, restored.text
             assert restored.json()["restoredVersion"] == old.manifest.plugin.version
-            if not allow_legacy_execution:
-                assert restored.json()["runtimeReady"] is False
-                assert not platform.manager.owner_keys()
-                assert (
-                    platform.installer.capture_activation_state(plugin_id) == retained
-                )
+            assert restored.json()["runtimeReady"] is False
+            assert platform.predecessor.state(plugin_id) == retained
+            # The Plugin Center lists the restored predecessor from the same view.
+            assert plugin_id in {item["id"] for item in platform.catalog()["plugins"]}
+            if interrupted:
+                assert transaction_path(root).is_file()
             assert plugin_id not in runtime.packages and plugin_id in platform._records
             assert store.identity(plugin_id) is None
-            assert platform.private_storage.kv_get(namespace, "account")["value"] == {
+            assert private_storage(root).kv_get(namespace, "account")["value"] == {
                 "saved": 7
             }
             assert copied.read_bytes() == b"new version data"
@@ -365,49 +347,58 @@ def test_legacy_marketplace_candidate_cannot_install_after_unified_cutover(tmp_p
     plugin_id = old.manifest.plugin.id
     builder = SignedMarketplaceBuilder.create()
     builder.add_release(old)
-    app = FastAPI()
-    platform = CorePluginPlatform(
+    platform = PluginCenter(
         root=tmp_path / "platform",
-        host_name="CandleScope",
-        host_version="0.4.0",
+        host_version=V2_HOST_VERSION,
         marketplace_enabled=True,
         marketplace_roots=(builder.root,),
         marketplace_now_provider=lambda: MARKETPLACE_TEST_NOW,
     )
     service = platform.marketplace
     service.import_index(builder.index_bytes(), marketplace_id=MARKETPLACE_ID)
-    candidate = service.prepare(plugin_id, artifact_bytes=old.path.read_bytes())
-    assert candidate["phase"] == "verified-staged"
-    retained = platform.installer.capture_activation_state(plugin_id)
-    assert retained.activation is None
-    runtime = UnifiedRuntime(app, PackageStore(tmp_path / "unified"))
+    runtime = UnifiedRuntime(FastAPI(), PackageStore(tmp_path / "unified"))
     service.bind_unified(runtime)
 
     assert not service.public_catalog()["plugins"][0]["installable"]
-    for operation in (service.prepare, service.apply, service.begin_activation):
+    with pytest.raises(MarketplaceError) as rejected:
+        service.prepare(plugin_id, artifact_bytes=old.path.read_bytes())
+    assert (rejected.value.code, rejected.value.status_code) == (
+        "PLUGIN_PLATFORM_PACKAGE_UPDATE_REQUIRED",
+        410,
+    )
+    # A v2 candidate an older app version prepared is refused the same way.
+    leave_v2_candidate(
+        platform.root,
+        old,
+        marketplace_id=MARKETPLACE_ID,
+        publisher_id=builder.publisher["publisherId"],
+    )
+    for operation in (service.apply, service.refuse_legacy_activation):
         with pytest.raises(MarketplaceError) as rejected:
             operation(plugin_id)
         assert rejected.value.code == "PLUGIN_PLATFORM_PACKAGE_UPDATE_REQUIRED"
         assert rejected.value.status_code == 410
-    assert platform.installer.capture_activation_state(plugin_id) == retained
+    assert platform.predecessor.state(plugin_id).activation is None
     assert service.status()["candidates"][0]["bundleSha256"] == old.sha256
 
 
 @pytest.mark.asyncio
-async def test_local_successor_requires_exclusive_activation_and_keeps_old_data(
+async def test_local_successor_takes_over_an_enabled_v2_install_and_keeps_its_data(
     tmp_path,
 ):
     old = build_marketplace_bundle(tmp_path / "legacy").bundle
     plugin_id = old.manifest.plugin.id
+    root = tmp_path / "platform"
+    # An older app left this v2 install enabled.
+    install_v2(root, old)
+    before = PredecessorReader(root, host_version=V2_HOST_VERSION).state(plugin_id)
+    assert before.activation.enabled
+    state_files = (registry_path(root), grants_path(root))
+    state_bytes = [path.read_bytes() for path in state_files]
+    namespace = StorageNamespace(plugin_id, before.grant.publisher_identity)
+    private_storage(root).kv_put(namespace, "kept", {"saved": 7})
     app = FastAPI()
-    platform = CorePluginPlatform(
-        root=tmp_path / "platform", host_name="CandleScope", host_version="0.4.0"
-    )
-    platform.installer.install(old.path, expected_sha256=old.sha256, force_staged=True)
-    grant = platform.installer.capture_activation_state(plugin_id).grant
-    assert grant is not None
-    namespace = StorageNamespace(plugin_id, grant.publisher_identity)
-    platform.private_storage.kv_put(namespace, "kept", {"saved": 7})
+    platform = PluginCenter(root=root, host_version=V2_HOST_VERSION)
     store = PackageStore(tmp_path / "unified")
     runtime = UnifiedRuntime(app, store)
     app.state.unified_plugin_runtime = runtime
@@ -438,48 +429,30 @@ async def test_local_successor_requires_exclusive_activation_and_keeps_old_data(
     }
     await runtime.prepare_startup()
     await runtime.start()
+    await platform.start()
     try:
+        assert plugin_id in platform._records
         transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 43212))
         async with httpx.AsyncClient(
             transport=transport, base_url="http://127.0.0.1"
         ) as client:
             headers = guard.trusted_headers(user_action="local-handover")
-            unified = f"{API}/manage/unified/change"
             legacy = f"{API}/manage/{plugin_id}"
             for action in ("enable", "disable"):
                 retired = await client.post(f"{legacy}/{action}", headers=headers)
                 assert retired.status_code == 410, retired.text
-            # Represent an installation that was already enabled before upgrading.
-            platform.installer.enable(plugin_id)
-            await platform.start()
-            conflict = await client.post(unified, json=review, headers=headers)
-            assert conflict.status_code == 409, conflict.text
-            assert store.identity(plugin_id) is None
-            assert (await client.post(f"{legacy}/disable", headers=headers)).is_success
-            accepted = await client.post(unified, json=review, headers=headers)
+            # The v2 install never runs, so nothing has to be stopped first.
+            accepted = await client.post(
+                f"{API}/manage/unified/change", json=review, headers=headers
+            )
             assert accepted.is_success, accepted.text
             assert store.identity(plugin_id).package_sha256 == package.sha256
-            conflict = await client.post(f"{legacy}/enable", headers=headers)
-            assert conflict.status_code == 409, conflict.text
-            assert not platform.installer.capture_activation_state(
-                plugin_id
-            ).activation.enabled
-            stopped = await client.post(
-                unified,
-                json={
-                    "action": "disable",
-                    "id": plugin_id,
-                    "revision": accepted.json()["revision"],
-                },
-                headers=headers,
-            )
-            assert stopped.is_success, stopped.text
-            restored = await client.post(f"{legacy}/enable", headers=headers)
-            assert restored.is_success, restored.text
-            assert platform.installer.capture_activation_state(
-                plugin_id
-            ).activation.enabled
-            assert platform.private_storage.kv_get(namespace, "kept") == {
+            await platform.reconcile_plugin(plugin_id)
+            assert plugin_id not in platform._records
+            # The v2 install and its data stay on disk, untouched.
+            assert platform.predecessor.state(plugin_id) == before
+            assert [path.read_bytes() for path in state_files] == state_bytes
+            assert private_storage(root).kv_get(namespace, "kept") == {
                 "found": True,
                 "value": {"saved": 7},
             }
@@ -495,10 +468,9 @@ def test_index_v2_appends_a_unified_successor_without_rewriting_the_old_release(
     plugin_id = old.manifest.plugin.id
     builder = SignedMarketplaceV2Builder.create()
     legacy = builder.add_release(old)
-    platform = CorePluginPlatform(
+    platform = PluginCenter(
         root=tmp_path / "platform",
-        host_name="CandleScope",
-        host_version="0.4.0",
+        host_version=V2_HOST_VERSION,
         marketplace_enabled=True,
         marketplace_roots=(builder.root,),
         marketplace_now_provider=lambda: MARKETPLACE_TEST_NOW.replace(month=8, day=10),
@@ -554,3 +526,40 @@ def test_index_v2_appends_a_unified_successor_without_rewriting_the_old_release(
         ]
         == package.sha256
     )
+
+
+def test_a_multi_runtime_predecessor_matches_its_release_without_a_runtime(tmp_path):
+    """Rollback lists the predecessor again and never runs it (ADR-PLUGIN-001 P4):
+    its signed runtime bindings must still match, but no managed runtime or sandbox
+    has to exist for it on this Host."""
+
+    old = build_marketplace_bundle(tmp_path / "legacy").bundle
+    builder = SignedMarketplaceV2Builder.create()
+    builder.add_release(old)
+    platform = PluginCenter(
+        root=tmp_path / "platform",
+        host_version=V2_HOST_VERSION,
+        marketplace_enabled=True,
+        marketplace_roots=(builder.root,),
+        marketplace_now_provider=lambda: MARKETPLACE_TEST_NOW.replace(month=8, day=10),
+    )
+    service = platform.marketplace
+    service.import_index(builder.index_bytes(), marketplace_id=MARKETPLACE_ID)
+    index, release = service._release_for_digest(old.sha256, include_expired=False)
+    assert isinstance(release, MultiRuntimeReleaseRecord)
+    publisher = index.publisher_by_id()[release.publisher_id]
+
+    service._assert_bundle_release(old, release, publisher)
+
+    artifact = next(item for item in release.platform_artifacts if item.sha256 == old.sha256)
+    binding = replace(artifact.runtime_bindings[0], plugin_artifact_sha256="sha256:" + "0" * 64)
+    tampered = replace(
+        release,
+        platform_artifacts=tuple(
+            replace(item, runtime_bindings=(binding,)) if item is artifact else item
+            for item in release.platform_artifacts
+        ),
+    )
+    with pytest.raises(MarketplaceError) as refused:
+        service._assert_bundle_release(old, tampered, publisher)
+    assert refused.value.code == "PLUGIN_MARKETPLACE_RUNTIME_INVALID"

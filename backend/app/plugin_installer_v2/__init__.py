@@ -1,50 +1,18 @@
-"""Explicit v2 bundle and installation control plane.
+"""What the retired Platform v2 installer left on disk, read-only (ADR-PLUGIN-001 P4).
 
-This package is intentionally separate from :mod:`app.plugin_runtime`.  The
-legacy runtime bundle parser and activation registry remain authoritative for
-schema v1 artifacts.
+Nothing here installs, activates or runs a v2 package. The plugin center's
+predecessor reader uses these models to list a v2 install and to verify it as
+a marketplace migration source.
 """
 
-from .bundle import (
-    ARTIFACT_ROLES,
-    BUNDLE_FORMAT,
-    BUNDLE_FORMAT_V2,
-    BUNDLE_FORMAT_V3,
-    BUNDLE_SCHEMA_VERSION,
-    BUNDLE_SCHEMA_VERSION_V2,
-    BUNDLE_SCHEMA_VERSION_V3,
-    ArtifactRecord,
-    VerifiedPlatformBundle,
-    build_platform_bundle,
-    inspect_platform_bundle,
-    verify_platform_bundle,
-)
-from .errors import (
-    MultiRuntimeFeatureDisabledError,
-    PlatformBundleError,
-    PlatformInstallerError,
-    RuntimeProviderReceiptMismatchError,
-    RuntimeProviderUnavailableError,
-)
-from .installer import PlatformPluginInstaller
+from .bundle import VerifiedPlatformBundle, inspect_platform_bundle, verify_platform_bundle
+from .errors import PlatformBundleError, PlatformInstallerBaseError, PlatformInstallerError
 
 __all__ = [
-    "ARTIFACT_ROLES",
-    "BUNDLE_FORMAT",
-    "BUNDLE_FORMAT_V2",
-    "BUNDLE_FORMAT_V3",
-    "BUNDLE_SCHEMA_VERSION",
-    "BUNDLE_SCHEMA_VERSION_V2",
-    "BUNDLE_SCHEMA_VERSION_V3",
-    "ArtifactRecord",
     "PlatformBundleError",
+    "PlatformInstallerBaseError",
     "PlatformInstallerError",
-    "MultiRuntimeFeatureDisabledError",
-    "RuntimeProviderUnavailableError",
-    "RuntimeProviderReceiptMismatchError",
-    "PlatformPluginInstaller",
     "VerifiedPlatformBundle",
-    "build_platform_bundle",
     "inspect_platform_bundle",
     "verify_platform_bundle",
 ]

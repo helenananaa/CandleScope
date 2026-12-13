@@ -7,6 +7,7 @@ import logging
 import time
 from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import replace
 from typing import Any, Protocol
 from itertools import islice
 
@@ -344,9 +345,14 @@ class BackfillCoordinator(BackfillAdmission, BackfillExecution):
                 requester="suppression_cache",
                 metadata=_decode_metadata_object(raw.get("metadata_json")),
             )
-            calendar, calendar_resolved = self._calendar_for_reconciliation(
-                cache_request
-            )
+            if cache_request.exchange == "upbit" and cache_request.interval == "1s":
+                # Suppression lookup is synchronous. Use the physical close
+                # edge, never query the sparse evidence table in the cache.
+                from app.data_engine.history.calendar import AlwaysOpenCalendar
+
+                calendar, calendar_resolved = AlwaysOpenCalendar(), True
+            else:
+                calendar, calendar_resolved = self._calendar_for_reconciliation(cache_request)
             scope = repair_series_key(*key, identity_from_metadata(key[0], cache_request.metadata))
             grouped.setdefault(scope, []).append({
                 "suppressed": True,
@@ -2184,14 +2190,20 @@ class BackfillCoordinator(BackfillAdmission, BackfillExecution):
                 status = "partial"
             missing_count = outcome.remaining_missing_bars
 
-        verified_coverage: tuple[int, int] | None = None
-        if status == "filled":
-            target_range = self._target_open_range(request)
-            if target_range is not None:
-                start_open_ms, _end_open_ms, end_exclusive_ms = target_range
-                verified_coverage = (start_open_ms, end_exclusive_ms - 1)
-
         def _persist() -> None:
+            # A merged parent verifies only the planned windows. Resolve the
+            # calendar on the storage thread (sparse seconds read SQLite).
+            coverage: list[tuple[int, int]] = []
+            if status == "filled":
+                calendar, resolved = self._calendar_for_reconciliation(request)
+                for start, end in BackfillScheduler._planned_ranges(request):
+                    target = self._target_open_range_with_calendar(
+                        replace(request, start_ms=start, end_ms=end),
+                        calendar=calendar, calendar_resolved=resolved,
+                    )
+                    if target is not None:
+                        coverage.append((target[0], target[2] - 1))
+
             finalize_parent = getattr(self._gap_ledger, "finalize_parent", None)
             if callable(finalize_parent):
                 finalize_parent(
@@ -2204,16 +2216,9 @@ class BackfillCoordinator(BackfillAdmission, BackfillExecution):
                         else outcome.error
                     ),
                     attempts=int(outcome.attempts or 0),
-                    coverage_start_ms=(
-                        verified_coverage[0]
-                        if verified_coverage is not None
-                        else None
-                    ),
-                    coverage_end_ms=(
-                        verified_coverage[1]
-                        if verified_coverage is not None
-                        else None
-                    ),
+                    coverage_start_ms=coverage[0][0] if coverage else None,
+                    coverage_end_ms=coverage[-1][1] if coverage else None,
+                    **({"coverage_ranges": coverage} if len(coverage) > 1 else {}),
                     next_retry_at=(
                         int(time.time() * 1000) + _TERMINAL_LEDGER_RETRY_MS
                         if status == "unavailable"
@@ -2251,12 +2256,9 @@ class BackfillCoordinator(BackfillAdmission, BackfillExecution):
                 mark_attempts(request, attempts=int(outcome.attempts or 0))
             if status == "filled":
                 mark_covered = getattr(self._gap_ledger, "mark_covered_resolved", None)
-                if callable(mark_covered) and verified_coverage is not None:
-                    mark_covered(
-                        request,
-                        coverage_start_ms=verified_coverage[0],
-                        coverage_end_ms=verified_coverage[1],
-                    )
+                if callable(mark_covered):
+                    for start, end in coverage:
+                        mark_covered(request, coverage_start_ms=start, coverage_end_ms=end)
 
         try:
             await run_storage(_persist)
@@ -2915,14 +2917,25 @@ class BackfillCoordinator(BackfillAdmission, BackfillExecution):
         if reported is not None and (earliest is None or reported <= earliest):
             return reported
         if earliest is not None:
-            if request.start_ms <= earliest <= request.end_ms:
-                return earliest
-            if request.end_ms < earliest and self._request_touches_left_edge(
-                request,
-                earliest,
-                context=context,
-            ):
-                return earliest
+            # Only the task that observed the empty page is evidence. The
+            # parent can straddle the local edge while fetching just a tail.
+            for result in self._report_fetch_results(report):
+                if not getattr(result, "source_complete", False):
+                    continue
+                task = getattr(result, "task", None)
+                if task is None:
+                    # Older reports without task bounds can only prove a
+                    # request lying entirely before the first local bar.
+                    if request.end_ms >= earliest:
+                        continue
+                    task = request
+                if task.interval != request.interval or task.start_ms >= earliest:
+                    continue
+                if task.end_ms >= earliest or self._request_touches_left_edge(
+                    task, earliest, context=context,
+                ):
+                    return earliest
+            return None
         if not allow_without_local_edge:
             return None
         if request.reason not in {

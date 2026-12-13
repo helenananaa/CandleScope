@@ -88,7 +88,6 @@ from app.indicator.runtime_service import (
     IndicatorRuntimeService,
     IndicatorRuntimeUnavailableError,
     build_unbound_indicator_runtime_service,
-    removed_in_process_runtime,
 )
 from app.indicator.runtime_routes import IndicatorRuntimeRoutesError
 from app.indicator.replay_context import IndicatorReplayContext, replay_execution_options
@@ -1045,7 +1044,7 @@ async def compute_range(req: IndicatorRangeRequest, request: Request):
         payload = build_error_payload(
             exc.failure.public_code,
             str(exc),
-            hint="脚本 runtime 插件当前不可用；sidecar 模式不会静默回退到 legacy。",
+            hint="脚本 runtime 插件当前不可用。",
         )
         payload["detail"] = {"range": {"start": start_s, "end": end_s}}
         return payload
@@ -1151,7 +1150,7 @@ def _batch_range_error_payload(
         payload = build_error_payload(
             exc.failure.public_code,
             str(exc),
-            hint="脚本 runtime 插件当前不可用；sidecar 模式不会静默回退到 legacy。",
+            hint="脚本 runtime 插件当前不可用。",
         )
     elif isinstance(exc, IndicatorRuntimeRoutesError):
         payload = build_error_payload(
@@ -1853,7 +1852,6 @@ async def _compute_script(
     try:
         payload = await service.execute(
             runtime_request,
-            legacy=removed_in_process_runtime,
             adapt_sidecar=serialize_plugin_runtime_result,
         )
     except asyncio.TimeoutError:

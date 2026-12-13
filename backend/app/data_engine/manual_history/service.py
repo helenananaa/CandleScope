@@ -997,6 +997,7 @@ class ManualHistoryService:
             return 0
         from app.data_engine.data_manager.backfill_contracts import (
             RepairRequest,
+            repair_status_value,
             series_identity_repair_metadata,
         )
 
@@ -1051,11 +1052,14 @@ class ManualHistoryService:
         else:
             outcome = await coordinator.request_and_wait(request)
         await self._durable(self._raise_if_interrupted, job.job_id)
-        status = str(getattr(outcome, "status", "completed") or "completed").lower()
+        if outcome is None:
+            raise RuntimeError("History repair returned no verification result")
+        status = repair_status_value(outcome.status).lower()
         if status == "cancelled":
             raise _JobCancelled(str(getattr(outcome, "error", None) or status))
-        if status in {"failed", "error"}:
-            raise RuntimeError(str(getattr(outcome, "error", None) or status))
+        if status != "completed" or outcome.verified_contiguous is not True:
+            detail = getattr(outcome, "error", None) or getattr(outcome, "terminal_reason", None)
+            raise RuntimeError(f"History repair {status}: {detail or 'continuity not verified'}")
         return 0
 
     def _fetch_collection_target(

@@ -468,7 +468,11 @@ class ComponentSnapshotOHLCVMerge:
                 bar_input.source in {BarInputSource.BACKFILL, BarInputSource.CORRECTION}
                 and bar_input.is_closed
             ),
-            allow_confirmed_close=bar_input.extra.get("bybit_close_confirmed") is True,
+            allow_confirmed_close=(
+                bar_input.extra.get("bybit_close_confirmed") is True
+                or (state.status == BarStatus.CLOSED and state.finality == BarFinality.PROVISIONAL
+                    and bar_input.source == BarInputSource.REALTIME)
+            ),
         ):
             logger.debug(
                 "Ignored non-monotonic or stale component snapshot %s "
@@ -836,7 +840,13 @@ class BarStateEngine:
             # For backfill data, we overwrite (is_new=True) instead of merge,
             # because backfill bars are complete final data and should replace
             # existing state rather than accumulate on top of it.
-            if bar_input.source in {
+            late_component = (
+                old_state.finality == BarFinality.PROVISIONAL
+                and merge_strategy is self._component_merge_strategy
+                and bar_input.source == BarInputSource.REALTIME
+                and bar_input.is_closed
+            )
+            if late_component or bar_input.source in {
                 BarInputSource.BACKFILL,
                 BarInputSource.CORRECTION,
             }:
@@ -855,7 +865,7 @@ class BarStateEngine:
                     # Late component repair may promote a provisional close
                     # only after the state proves complete closed coverage.
                     state.finality = BarFinality.AUTHORITATIVE
-                    state.close_reason = "backfill_amendment"
+                    state.close_reason = "late_component_close" if late_component else "backfill_amendment"
                 self._closed[key] = state
                 if (
                     merge_strategy is self._component_merge_strategy

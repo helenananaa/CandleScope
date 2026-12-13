@@ -812,3 +812,77 @@ async def test_timed_out_cancellation_resistant_stop_never_spawns_duplicate_feed
     assert await service.ensure_stream(_key(), consumer_id="replacement") is True
     assert len(factory.start_calls) == 2
     await service.shutdown()
+
+
+@_async_test
+async def test_bitfinex_ccxt_observation_reaches_the_liquidation_reducer(tmp_path):
+    from app.data_engine.ingestion.models import RawMessage
+    from app.exchanges.ccxt_ext.unified import CcxtUnifiedNormalizer, make_unified_payload
+
+    factory = _Factory()
+    service = _service(factory, tmp_path / "observations.db")
+    key = MarketStreamKey.build("bitfinex", "swap.linear", "BTC/USDT:USDT", MarketChannel.LIQUIDATION)
+    try:
+        await service.ensure_stream(key, consumer_id="ccxt")
+        normalizer = CcxtUnifiedNormalizer(factory.start_calls[0])
+        raw = make_unified_payload("liquidation", {
+            "timestamp": START_MS, "price": 100, "side": "sell",
+            "contracts": 5, "contractSize": 0.1, "baseValue": 0.5, "quoteValue": 50,
+        })
+        event = normalizer.parse(RawMessage(payload=raw, source=DataSource.HTTP,
+                                           stream_type=StreamType.LIQUIDATION, received_at_ms=START_MS + 1))
+        await factory.emit(event)
+        # The next REST poll may contain the same observation.
+        await factory.emit(normalizer.parse(RawMessage(
+            payload=raw, source=DataSource.HTTP,
+            stream_type=StreamType.LIQUIDATION, received_at_ms=START_MS + 1001,
+        )))
+        await service._command_queue.join()
+        assert service.diagnostics()["command_errors"] == 0
+        trade, = service.recent(key)
+        assert trade.position_side == "long"
+        assert trade.executed_notional == 50
+        assert trade.order_status == "UNKNOWN"
+        await _wait_until(lambda: service.rollup_writer.diagnostics()["rows_written"] > 0)
+        row, = await service.rollup_store.query_rollups(
+            exchange="bitfinex", market_type="swap.linear", symbol=key.symbol,
+        )
+        assert row["source"] == "http"
+        assert row["filled_notional"] == 50
+    finally:
+        await service.shutdown()
+
+
+@_async_test
+async def test_final_liquidation_survives_three_storage_failures(tmp_path):
+    class Flaky(SQLiteLiquidationRollupStore):
+        failures = 0
+        persisted = False
+
+        async def upsert_rollups(self, rows):
+            final = any(r["is_final"] and r["bucket_open_ms"] == START_MS for r in rows)
+            if final and self.failures < 3:
+                self.failures += 1
+                raise OSError("temporary write outage")
+            written = await super().upsert_rollups(rows)
+            self.persisted |= final
+            return written
+
+    path = tmp_path / "retry.db"
+    store = Flaky(path)
+    factory = _Factory()
+    service = _service(factory, path, rollup_store=store,
+                       rollup_writer=LiquidationRollupWriter(store, retry_base_seconds=0.001))
+    try:
+        await service.ensure_stream(_key(), consumer_id="final")
+        await factory.emit(_event(1))
+        await _wait_until(lambda: service.rollup_writer.diagnostics()["rows_written"] > 0)
+        await factory.emit(_event(2, trade_time_ms=START_MS + 2 * MINUTE))
+        await _wait_until(lambda: store.failures == 3)
+        await _wait_until(lambda: store.persisted)
+        assert not service.rollup_writer.diagnostics()["degraded"]
+        assert service.diagnostics()["rollup_write_failures"] == 0
+        rows = await store.query_rollups(exchange="binance", market_type="futures", symbol="BTCUSDT")
+        assert rows[0]["is_final"] and rows[0]["event_count"] == 1
+    finally:
+        await asyncio.wait_for(service.shutdown(), 2)

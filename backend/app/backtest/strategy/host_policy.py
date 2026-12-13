@@ -268,10 +268,24 @@ class HostRiskPolicy:
         projected_after: Decimal,
         opening_quantity: Decimal,
     ) -> str | None:
+        reason, _ = self.validate_with_fee_estimate(
+            intent, context=context, projected_after=projected_after, opening_quantity=opening_quantity,
+        )
+        return reason
+
+    def validate_with_fee_estimate(
+        self,
+        intent: Mapping[str, Any],
+        *,
+        context: PlanningContext,
+        projected_after: Decimal,
+        opening_quantity: Decimal,
+    ) -> tuple[str | None, Decimal]:
+        """Return the restriction and the opening fee used by that check."""
         self.observe(context)
         reduce_only = bool(intent.get("reduce_only") or False)
         if reduce_only:
-            return None
+            return None, Decimal("0")
         reason: str | None = None
         projected_notional = (
             abs(projected_after) * context.reference_price * context.contract_multiplier
@@ -334,7 +348,7 @@ class HostRiskPolicy:
                 context.sequence + self.config.cooldown_events,
             )
             reason = "RISK_DAILY_LOSS"
-        return reason
+        return reason, estimated_fee
 
     def snapshot(self) -> dict[str, Any]:
         return {

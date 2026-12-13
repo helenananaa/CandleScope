@@ -18,9 +18,11 @@ from app.plugin_lifecycle import (
     build_package,
     verify_package,
 )
+from app.plugin_lifecycle import grants
+from app.plugin_lifecycle.store import ACTIVATED_API_VERSIONS
 from app.plugin_security_v2.errors import PlatformSecurityError
 from candlescope_plugin_sdk.platform_v2 import PlatformContractError
-from candlescope_plugin_sdk.unified import ManifestError, PlanError
+from candlescope_plugin_sdk.unified import Manifest, ManifestError, PlanError
 
 
 def main(argv=None) -> int:
@@ -53,16 +55,39 @@ def main(argv=None) -> int:
         if args.command == "build":
             result = build_package(args.source, args.output).review()
         elif args.command == "inspect":
-            result = verify_package(args.package).review()
+            package = verify_package(args.package)
+            capabilities = grants.review(package.manifest)
+            result = {
+                **package.review(),
+                **({"capabilities": capabilities} if capabilities is not None else {}),
+            }
         else:
             store = PackageStore(args.root)
             if args.command == "stage":
-                result = store.stage(args.package).review()
+                # A package this build cannot activate is not kept: no record
+                # could free its space. inspect reviews it without a store.
+                package = store.stage(args.package)
+                if package.manifest.host_api_version not in ACTIVATED_API_VERSIONS:
+                    raise LifecycleError(
+                        f"this version cannot run hostApiVersion "
+                        f"{package.manifest.host_api_version} plugin packages yet; "
+                        "inspect reviews it without staging"
+                    )
+                result = package.review()
             elif args.command == "review":
                 result = store.review(args.digest)
             elif args.command == "list":
                 result = store.snapshot()
             elif args.command == "activate":
+                manifest = Manifest.from_wire(store.review(args.digest)["manifest"])
+                if manifest.host_api_version >= 2:
+                    # Only the app checks a version 2 package (its capabilities,
+                    # and its providers against the ones it runs) before it
+                    # commits; a CLI commit could replace a working version
+                    # with one the app refuses to run.
+                    raise LifecycleError(
+                        "hostApiVersion 2 packages are activated from the app"
+                    )
                 result = store.activate(
                     args.digest,
                     expected_revision=args.expected_revision,

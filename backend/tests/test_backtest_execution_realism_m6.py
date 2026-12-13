@@ -115,6 +115,147 @@ def test_bar_capacity_is_shared_in_order_acceptance_order() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("kind", "order_type", "has_step", "volume", "filled"),
+    [
+        ("bar", "MARKET", True, "0.015", "0.001"),
+        ("tape", "MARKET", True, "0.015", "0.001"),
+        ("tape", "LIMIT", True, "0.015", "0.001"),
+        ("tape", "STOP", True, "0.015", "0.001"),
+        ("tape", "STOP_LIMIT", True, "0.015", "0.001"),
+        ("bar", "MARKET", True, "0.005", "0"),
+        ("tape", "MARKET", True, "0.005", "0"),
+        ("bar", "MARKET", False, "0.015", "0.0015"),
+        ("tape", "MARKET", False, "0.015", "0.0015"),
+    ],
+)
+def test_participation_fill_respects_the_quantity_step(
+    kind, order_type, has_step, volume, filled
+):
+    from tests.test_backtest_account_v2_m4 import event, rules
+
+    is_bar = kind == "bar"
+    options = dict(execution_model_revision=EXECUTION_REALISM_V2,
+                   participation_rate=Decimal("0.1"))
+    if is_bar:
+        options["bar_path_scenario"] = BAR_PATH_SCENARIO
+    bootstrap = ()
+    if has_step:
+        options.update(account_model="LINEAR_PERP_ONE_WAY_V2", funding_mode="HISTORICAL_REQUIRED")
+        instrument = rules()
+        bootstrap = (
+            replace(instrument, payload={**instrument.payload, "min_notional": "0.01"}),
+            event("MARK_INDEX", 2, mark_price="100", index_price="100"),
+        )
+    kernel = (SimulationKernel if is_bar else TradeSimulationKernel)(**options)
+    start = 3 if has_step else 1
+    rows = tuple(
+        _bar(sequence, size) if is_bar else _trade(sequence, qty=size)
+        for sequence, size in enumerate(("10", volume, "10"), start=start)
+    )
+    opening = {"side": "BUY", "type": order_type, "qty": "0.1", "tif": "IOC"}
+    if order_type in {"LIMIT", "STOP_LIMIT"}:
+        opening["limit_price"] = "100"
+    if order_type in {"STOP", "STOP_LIMIT"}:
+        opening["stop_price"] = "100"
+
+    def strategy(_, row):
+        if row.sequence == 1:
+            return [opening]
+        if row.sequence == 2 and kernel.account.position_qty:
+            return [{"side": "SELL", "type": "MARKET", "reduce_only": True,
+                     "qty": str(kernel.account.position_qty)}]
+        return []
+
+    result = kernel.run((*bootstrap, *rows), strategy, finalize=True)
+    assert result.orders[0]["status"] == "EXPIRED"
+    assert [fill["qty"] for fill in result.fills] == ([Decimal(filled)] * 2 if Decimal(filled) else [])
+    assert kernel.account.position_qty == 0
+    if Decimal(filled):
+        assert result.orders[1]["status"] == "FILLED"
+
+
+@pytest.mark.parametrize(
+    ("latency_ms", "latency_events", "fill_time", "fill_price"),
+    [(1000, 0, 61_000, "120"), (0, 0, 60_000, "110"), (0, 1, 61_000, "120")],
+)
+def test_boundary_order_latency_starts_at_bar_close(
+    monkeypatch, latency_ms, latency_events, fill_time, fill_price
+):
+    from app.simulation.dual_clock_kernel import DualClockSimulationKernel
+    from tests.test_backtest_dual_clock import _trade as _print
+
+    tape = (_print(1, 1_000, "100", "2"), _print(2, 60_000, "110", "2"),
+            _print(3, 61_000, "120", "2"))
+    kernel = DualClockSimulationKernel(
+        "1m", execution_model_revision=EXECUTION_REALISM_V2,
+        participation_rate=Decimal("1"), latency_ms=latency_ms,
+        latency_events=latency_events, taker_fee_bps=Decimal("0"),
+        maker_fee_bps=Decimal("0"), slippage_bps=Decimal("0"),
+    )
+    primary = kernel.run(
+        tape, lambda *_: [{"side": "BUY", "type": "MARKET", "qty": "1"}], finalize=True
+    )
+    assert [(fill["event_time_ms"], fill["price"]) for fill in primary.fills] == [
+        (fill_time, Decimal(fill_price))
+    ]
+    monkeypatch.setenv("BACKTEST_FUSED_DUAL_SENSITIVITY_ENABLED", "1")
+    fused = build_cost_sensitivity_matrix(kernel, tape, primary)
+    assert fused["scenarios"][-1]["hashes"] == fused["scenarios"][0]["hashes"]
+    monkeypatch.setenv("BACKTEST_FUSED_DUAL_SENSITIVITY_ENABLED", "0")
+    assert fused == build_cost_sensitivity_matrix(kernel, tape, primary)
+
+
+def _v2_bar_kernel():
+    from tests.test_backtest_account_v2_m4 import event, rules
+
+    instrument = rules()
+    bootstrap = (
+        replace(instrument, payload={**instrument.payload, "min_notional": "0.01"}),
+        event("MARK_INDEX", 2, mark_price="100", index_price="100"),
+    )
+    kernel = SimulationKernel(
+        execution_model_revision=EXECUTION_REALISM_V2, participation_rate=Decimal("0.1"),
+        bar_path_scenario=BAR_PATH_SCENARIO, account_model="LINEAR_PERP_ONE_WAY_V2",
+        funding_mode="HISTORICAL_REQUIRED",
+    )
+    return kernel, bootstrap, instrument
+
+
+def test_tape_fills_without_realism_v2_keep_the_print_quantity():
+    from tests.test_backtest_account_v2_m4 import event, rules
+
+    instrument = rules()
+    bootstrap = (
+        replace(instrument, payload={**instrument.payload, "min_notional": "0.01"}),
+        event("MARK_INDEX", 2, mark_price="100", index_price="100"),
+    )
+    kernel = TradeSimulationKernel(account_model="LINEAR_PERP_ONE_WAY_V2", funding_mode="HISTORICAL_REQUIRED")
+    rows = tuple(_trade(sequence, qty=size) for sequence, size in enumerate(("10", "0.0015"), start=3))
+    result = kernel.run((*bootstrap, *rows),
+                        lambda _, row: [{"side": "BUY", "type": "MARKET", "qty": "0.1"}] if row.sequence == 1 else [])
+    assert [fill["qty"] for fill in result.fills] == [Decimal("0.0015")]
+
+
+def test_an_accepted_close_fills_whole_after_the_quantity_step_grows():
+    kernel, bootstrap, instrument = _v2_bar_kernel()
+    wider = replace(instrument, sequence=5, event_time_ms=5 * 60_000 - 1, payload={
+        **instrument.payload, "rule_version": "r2", "quantity_step": "0.002", "min_notional": "0.01",
+    })
+    rows = (_bar(3), _bar(4), wider, _bar(6))
+
+    def strategy(_, row):
+        if row.sequence == 1:
+            return [{"side": "BUY", "type": "MARKET", "qty": "0.003"}]
+        if row.sequence == 2:
+            return [{"side": "SELL", "type": "MARKET", "qty": "0.003", "reduce_only": True}]
+        return []
+
+    result = kernel.run((*bootstrap, *rows), strategy, finalize=True)
+    assert [fill["qty"] for fill in result.fills] == [Decimal("0.003")] * 2
+    assert kernel.account.position_qty == 0
+
+
 def test_trade_requires_both_latency_dimensions_before_partial_fill() -> None:
     events = tuple(_trade(index) for index in range(1, 6))
     result = _trade_v2(latency_ms=250, latency_events=2).run(

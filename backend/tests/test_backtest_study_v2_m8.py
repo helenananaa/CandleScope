@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import json
 import sqlite3
 import subprocess
@@ -10,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from app.backtest import study_v2
 from app.backtest.errors import BacktestError
 from app.backtest.repository import BacktestRepository
 from app.backtest.schema import SCHEMA_VERSION
@@ -28,6 +30,8 @@ from app.backtest.study_v2 import (
 )
 from app.core.config import load_backtest_settings
 from app.local_data.service import LocalDatasetService, LocalImportOptions
+from app.simulation.cost_sensitivity import _scenario_wire
+from app.simulation.kernel import SimulationKernel
 
 
 DAY = 86_400_000
@@ -88,7 +92,7 @@ def _report(
             "scenarios": [
                 {
                     "name": "COSTS_PLUS_25_PERCENT",
-                    "metrics": {"final_equity": "10001"},
+                    "metrics": {"ending_equity": "10001"},
                 }
             ]
         },
@@ -160,7 +164,12 @@ def test_sampler_and_selection_receipt_are_deterministic_without_test_input() ->
     space = {"length": [20, 24, 28], "oversold": [25, 30]}
     assert sample_candidates_v2(
         space, sampler="random", seed=7, candidate_budget=4
-    ) == (sample_candidates_v2(space, sampler="random", seed=7, candidate_budget=4))
+    ) == (
+        {"length": 28, "oversold": 25},
+        {"length": 20, "oversold": 25},
+        {"length": 28, "oversold": 30},
+        {"length": 24, "oversold": 30},
+    )
     fold = walk_forward_folds_v2(
         start_ms=0, end_ms=900, train_ms=400, test_ms=100, step_ms=200
     )[0]
@@ -194,6 +203,37 @@ def test_sampler_and_selection_receipt_are_deterministic_without_test_input() ->
     assert "report_hash" not in serialized
 
 
+def test_grid_only_consumes_the_candidate_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    product = itertools.product
+
+    def budgeted_product(*pools):
+        for index, values in enumerate(product(*pools)):
+            assert index < 4, "grid planning consumed more than candidate_budget"
+            yield values
+
+    monkeypatch.setattr(itertools, "product", budgeted_product)
+    space = {f"p{index}": list(range(10)) for index in reversed(range(8))}
+    assert sample_candidates_v2(space, sampler="grid", seed=7, candidate_budget=4) == tuple(
+        {**{f"p{index}": 0 for index in range(7)}, "p7": last}
+        for last in range(4)
+    )
+    # A budget beyond any index size still returns the whole small space.
+    assert sample_candidates_v2({"length": [2, 3]}, sampler="grid", seed=7, candidate_budget=2**80) == (
+        {"length": 2}, {"length": 3},
+    )
+
+
+def test_oversized_random_space_is_refused_before_expansion(monkeypatch: pytest.MonkeyPatch) -> None:
+    def forbidden_product(*_):
+        pytest.fail("random planning tried to expand an oversized space")
+
+    monkeypatch.setattr(itertools, "product", forbidden_product)
+    space = {f"p{index}": list(range(10)) for index in range(8)}
+    with pytest.raises(BacktestError, match="random parameter space") as refused:
+        sample_candidates_v2(space, sampler="random", seed=7, candidate_budget=4)
+    assert refused.value.code == "BUDGET_EXCEEDED"
+
+
 def test_no_trade_or_constraint_violating_candidate_cannot_win() -> None:
     fold = walk_forward_folds_v2(
         start_ms=0, end_ms=600, train_ms=400, test_ms=100, step_ms=100
@@ -209,6 +249,25 @@ def test_no_trade_or_constraint_violating_candidate_cannot_win() -> None:
     )
     assert high_but_empty["evaluation"]["eligible"] is False
     assert receipt["selected"]["params"]["length"] == 24
+
+
+@pytest.mark.parametrize("ending_equity", ["10001", "10000", None])
+def test_cost_constraint_uses_sensitivity_scenario_equity(ending_equity: str | None) -> None:
+    result = SimulationKernel(initial_balance=Decimal(ending_equity or "10001")).result()
+    scenario = _scenario_wire("COSTS_PLUS_25_PERCENT", {}, result)
+    if ending_equity is None:
+        del scenario["metrics"]["ending_equity"]
+
+    report = _report(total_return="0.01")
+    report["cost_sensitivity"] = {"scenarios": [scenario]}
+    evaluation = evaluate_train_candidate(report, objective="NET_RETURN", constraints={})
+    assert evaluation["eligible"] is (ending_equity == "10001")
+    if ending_equity != "10001":
+        assert evaluation["violations"] == ["COST_PLUS_25_NOT_POSITIVE"]
+
+    report["cost_sensitivity"]["scenarios"].clear()
+    evaluation = evaluate_train_candidate(report, objective="NET_RETURN", constraints={})
+    assert evaluation["violations"] == ["COST_PLUS_25_NOT_POSITIVE"]
 
 
 def test_oos_aggregation_accepts_test_runs_only() -> None:
@@ -306,6 +365,29 @@ def _study_payload() -> dict[str, object]:
         "constraints": {"cost_plus_25_must_be_positive": False},
         "warmup_bars": 25,
     }
+
+
+def test_admitted_random_study_keeps_its_plan_when_space_exceeds_new_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = BacktestService.start(
+        load_backtest_settings(
+            {"BACKTEST_ENABLED": "1", "BACKTEST_STUDY_ENABLED": "1"},
+            data_dir=tmp_path,
+            klines_db_path=tmp_path / "candlescope.db",
+            replay_db_path=tmp_path / "replay.db",
+        ),
+    )
+    try:
+        payload = {**_study_payload(), "sampler": "random"}
+        expected = sample_candidates_v2(payload["parameter_space"], sampler="random", seed=9, candidate_budget=2)
+        study_id = str(service.create_study(payload)["study_id"])
+        monkeypatch.setattr(study_v2, "MAX_RANDOM_SPACE", 1)
+        started = service.start_study(study_id)
+        for fold in started["folds"]:
+            assert tuple(json.loads(trial["params_json"]) for trial in fold["train_trials"]) == expected
+    finally:
+        service.shutdown()
 
 
 def test_schema_v3_additive_migration_and_v2_plan_are_idempotent(
@@ -935,7 +1017,7 @@ def test_rsi24_study_v2_completes_real_runtime_folds_and_oos(tmp_path: Path) -> 
                 "constraints": {
                     "min_closed_trades": 1,
                     "max_drawdown": "1",
-                    "cost_plus_25_must_be_positive": False,
+                    "cost_plus_25_must_be_positive": True,
                 },
             }
         )

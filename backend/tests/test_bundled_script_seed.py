@@ -29,7 +29,7 @@ class App:
         self.descriptors = {}
         self.digests = {}
 
-    def ship(self, version):
+    def ship(self, version, **manifest_changes):
         exchange = self.spec.exchange
         source = self.tmp_path / f"source-{version}"
         source.mkdir()
@@ -49,6 +49,7 @@ class App:
                 }
             ],
         }
+        manifest.update(manifest_changes)
         (source / "manifest.json").write_text(json.dumps(manifest))
         (source / "entry.py").write_text(f"# {version}\n")
         resources = self.tmp_path / f"app-{version}"
@@ -522,6 +523,18 @@ def test_invalid_receipt_is_refused(app, receipt):
     with pytest.raises(LifecycleError, match="seed receipt"):
         app.start("1.1.0")
     assert app.state() == ("1.0.0", "enabled")
+
+
+def test_bundled_runtime_must_be_a_version_1_package(app):
+    # ADR-PLUGIN-001 P3a: this build cannot activate version 2, so a bundled
+    # archive that declares it is refused before anything is kept.
+    app.start("1.0.0")
+    app.ship("2.0.0", hostApiVersion=2)
+    with pytest.raises(LifecycleError, match="selected contract"):
+        app.start("2.0.0")
+    assert app.state() == ("1.0.0", "enabled")
+    kept = {path.stem for path in (app.root / "packages").iterdir()}
+    assert app.digests["2.0.0"].removeprefix("sha256:") not in kept
 
 
 def stuck_under_1_1_0(app, *, enabled):

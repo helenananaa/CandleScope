@@ -152,7 +152,8 @@ def install_ccxt_ws_admission(client: Any, exchange: str, market_type: str,
         except BaseException as exc:
             if permit is not None:
                 status = getattr(exc, "status", None)
-                permit.finish(status_code=status, response_unknown=status is None)
+                permit.finish(status_code=status, headers=getattr(exc, "headers", None),
+                              response_unknown=status is None)
             raise
 
     async def open_connection(session: Any, backoff_delay: float = 0) -> None:

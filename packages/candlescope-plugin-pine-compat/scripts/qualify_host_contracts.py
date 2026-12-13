@@ -99,6 +99,9 @@ def main():
         "test_history_fetch_stream.py", "test_history_fetch_stream_engine.py",
         "test_chart_calculation_real_bus.py", "test_chart_calculation_ack_loss.py",
         "test_chart_calculation_source_fencing.py", "test_chart_calculation_transports.py",
+        # ADR-PLUGIN-001 P2 (#152): live updates send only the changed bars and range,
+        # also after a rollback to an archive that drops bar patches.
+        "test_chart_calculation_increments.py",
         # Retained Pine outputs, calculation ownership and stream release through ScriptRuntimeHost.
         "test_runtime_owned_output.py", "test_indicator_calculation_owner.py",
         "test_pine_calculation_runtime.py", "test_runtime_stream_release.py",

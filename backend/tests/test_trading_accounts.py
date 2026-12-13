@@ -25,6 +25,7 @@ from app.simulation.practice_account import (
     advance_cursor,
 )
 from app.data_engine.data_manager.models import DataEvent, DataEventType, SeriesKey
+from app.trading_accounts import practice_runtime
 from app.trading_accounts.practice_runtime import PracticeRuntime, contiguous_bars
 from app.trading_accounts.service import CURSOR_FLUSH_MS, TradingAccountService
 from app.trading_accounts.stats import LOW_SAMPLE_TRADES, TradeFacts, compute_stats, journal_tags
@@ -825,6 +826,124 @@ def test_trade_protection_orders_preserve_explicit_ownership_and_cancellation_on
         reopened.close()
 
 
+def test_practice_market_order_retry_returns_the_committed_placement(service, tmp_path):
+    service.test_market.bar = bar(T0 // 1000, "100", "100", "100", "100")
+    account = service.create_account({
+        "kind": "practice", "name": "Retry", "settings": {"positionMode": "ONE_WAY"},
+    })
+    account_id = account["id"]
+    payload = {**INSTRUMENT, "side": "buy", "type": "market", "qty": "1",
+               "clientOrderId": "ord_01234567890123456789"}
+    first = service.place_order(account_id, payload)
+    assert service.place_order(account_id, payload) == first
+
+    # The response was lost after commit. Retry through HTTP with an empty market cache.
+    service.test_clock.now += 5 * 60_000
+    reopened = TradingStore(service.store.path)
+    try:
+        app = FastAPI()
+        app.include_router(trading_router, prefix="/api/v1")
+        app.state.trading_accounts = TradingAccountService(
+            reopened, snapshot_dir=tmp_path / "snaps", clock=service.test_clock,
+        )
+        reply = TestClient(app).post(f"/api/v1/trading/accounts/{account_id}/orders", json=payload)
+        assert reply.status_code == 200, reply.json()
+        assert reply.json() == first
+        assert first["order"]["id"] == payload["clientOrderId"]
+        [fill] = reopened.fills(account_id)
+        assert fill["order_id"] == payload["clientOrderId"]
+        assert fill["fee"] == D(first["order"]["fillPrice"]) * D("0.0005")
+    finally:
+        reopened.close()
+
+
+def test_practice_order_retry_refuses_conflicts_and_returns_cancelled_state(service):
+    service.test_market.bar = bar(T0 // 1000, "100", "100", "100", "100")
+    settings = {"positionMode": "ONE_WAY"}
+    account_id = service.create_account({"kind": "practice", "name": "First", "settings": settings})["id"]
+    other_id = service.create_account({"kind": "practice", "name": "Other", "settings": settings})["id"]
+    payload = {**INSTRUMENT, "side": "buy", "type": "limit", "qty": "1", "limitPrice": "90",
+               "clientOrderId": "ord_01234567890123456789"}
+    first = service.place_order(account_id, payload)
+    with pytest.raises(TradingAccountError, match="already in use") as different_account:
+        service.place_order(other_id, payload)
+    assert different_account.value.status == 409
+    for changed in (
+        {"qty": "2"}, {"side": "sell"}, {"type": "market"}, {"symbol": "ETHUSDT"},
+        {"limitPrice": "91"}, {"stopPrice": "95"}, {"reduceOnly": True},
+        {"bracketStop": "80"},
+    ):
+        with pytest.raises(TradingAccountError, match="already in use") as different_order:
+            service.place_order(account_id, {**payload, **changed})
+        assert different_order.value.status == 409
+    for invalid_id in ("je_01234567890123456789", "ord_01234567890123456789~r", "ord_bad", ""):
+        with pytest.raises(TradingAccountError, match="Invalid clientOrderId"):
+            service.place_order(account_id, {**payload, "clientOrderId": invalid_id})
+
+    assert service.place_order(account_id, {**payload, "referencePrice": "101"}) == first
+
+    cancelled = service.cancel_order(account_id, first["order"]["id"])
+    retry = service.place_order(account_id, {**payload, "qty": "1.00"})
+    assert retry == {**first, **cancelled}
+    assert retry["order"]["status"] == "cancelled"
+    assert len(service.store.orders(account_id)) == 1
+    assert service.store.orders(other_id) == []
+
+
+def test_practice_order_retry_compares_prices_as_stored(service):
+    service.test_market.bar = bar(T0 // 1000, "100", "100", "100", "100")
+    account_id = service.create_account({
+        "kind": "practice", "name": "Precise", "settings": {"positionMode": "ONE_WAY"},
+    })["id"]
+    payload = {**INSTRUMENT, "side": "buy", "type": "limit", "qty": "1",
+               "limitPrice": "90.12345678901234567890123456789",
+               "clientOrderId": "ord_01234567890123456789"}
+    first = service.place_order(account_id, payload)
+    assert service.place_order(account_id, payload) == first
+    assert len(service.store.orders(account_id)) == 1
+
+
+def test_practice_orders_without_client_ids_are_independent(service):
+    service.test_market.bar = bar(T0 // 1000, "100", "100", "100", "100")
+    account = service.create_account({
+        "kind": "practice", "name": "Independent", "settings": {"positionMode": "ONE_WAY"},
+    })
+    payload = {**INSTRUMENT, "side": "buy", "type": "market", "qty": "1"}
+    first, second = (service.place_order(account["id"], payload) for _ in range(2))
+    assert first["order"]["id"] != second["order"]["id"]
+    assert len(service.store.fills(account["id"])) == 2
+
+
+def test_concurrent_practice_order_retries_share_one_fill(service, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    service.test_market.bar = bar(T0 // 1000, "100", "100", "100", "100")
+    account = service.create_account({
+        "kind": "practice", "name": "Concurrent", "settings": {"positionMode": "ONE_WAY"},
+    })
+    account_id = account["id"]
+    payload = {**INSTRUMENT, "side": "buy", "type": "market", "qty": "1",
+               "clientOrderId": "ord_01234567890123456789"}
+    ready = Barrier(2, timeout=5)
+
+    def submit(writer):
+        ready.wait()
+        return writer.place_order(account_id, payload)
+
+    second_store = TradingStore(service.store.path)
+    try:
+        second_writer = TradingAccountService(
+            second_store, snapshot_dir=tmp_path / "snaps", market=service.test_market, clock=service.test_clock,
+        )
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            first, second = executor.map(submit, (service, second_writer))
+        assert first == second
+        assert len(service.store.fills(account_id)) == 1
+    finally:
+        second_store.close()
+
+
 def test_practice_rejects_spot_short_and_wrong_side_stop(service):
     service.test_market.bar = bar(T0 // 1000, "100", "100", "100", "100")
     account = service.create_account({"kind": "practice", "name": "Spot", "settings": {"positionMode": "ONE_WAY"}})
@@ -1068,6 +1187,68 @@ def live_service(tmp_path: Path) -> tuple[TradingAccountService, FakeMarket]:
     market = FakeMarket()
     store = TradingStore(tmp_path / "live.sqlite3")
     return TradingAccountService(store, snapshot_dir=tmp_path / "snaps", market=market), market
+
+
+def test_practice_sweep_keeps_a_cached_candle_stale_until_history_catches_up(service, monkeypatch):
+    market, clock = service.test_market, service.test_clock
+    market.bar = bar(T0 // 1000, "100", "100", "100", "100")
+    market.history = [market.bar]
+    original_bars = market.bars
+
+    def incomplete_bars(*args):
+        rows, _ = original_bars(*args)
+        return rows, False
+
+    monkeypatch.setattr(market, "bars", incomplete_bars)
+    monkeypatch.setattr(practice_runtime, "_wall_ms", clock)
+    account = service.create_account({
+        "kind": "practice", "name": "Cached candle",
+        "settings": {"positionMode": "ONE_WAY", "slippageBps": "0"},
+    })
+    payload = {**INSTRUMENT, "side": "buy", "type": "market", "qty": "1"}
+    service.place_order(account["id"], payload)
+    runtime = PracticeRuntime(service, FakeDataManager(), market=market)
+
+    def sweep(at):
+        clock.now = at
+        runtime._step(FUTURES, at, time.perf_counter(), None)
+
+    sweep(T0 + 55_000)
+    feed = service._feed(FUTURES)
+    assert (feed.status, feed.cursor.observed_ms) == ("live", clock.now)
+    assert service.account_summary(account["id"])["positions"][0]["markSource"] == "practice"
+
+    sweep(T0 + 5 * 60_000)
+    with pytest.raises(TradingAccountError, match="No current price") as error:
+        service.place_order(account["id"], payload)
+    assert error.value.code == "TRADING_NO_PRICE"
+    assert (feed.status, feed.cursor.observed_ms) == ("catching_up", T0 + 59_999)
+    summary = service.account_summary(account["id"])
+    assert (summary["valuationStatus"], summary["positions"][0]["markSource"]) == ("stale", "stale")
+    assert len(service.store.fills(account["id"])) == 1
+
+    for minute in range(1, 6):
+        market.history.append(bar(T0 // 1000 + minute * 60, "110", "110", "110", "110"))
+    market.bar = market.history[-1]
+    sweep(T0 + 5 * 60_000 + 1_000)
+    assert (feed.status, feed.cursor.observed_ms) == ("live", clock.now)
+    placed = service.place_order(account["id"], payload)
+    assert placed["priceSource"] == "practice_feed"
+    assert placed["order"]["fillPrice"] == "110"
+
+
+def test_practice_market_order_cannot_use_a_recent_cursor_while_catching_up(service):
+    account = service.create_account({
+        "kind": "practice", "name": "Catching up", "settings": {"positionMode": "ONE_WAY"},
+    })
+    payload = {**INSTRUMENT, "side": "buy", "type": "market", "qty": "1"}
+    service.test_market.bar = bar(T0 // 1000, "100", "100", "100", "100")
+    service.place_order(account["id"], payload)
+    service.set_feed_status(FUTURES, "catching_up", "Waiting for 1m history")
+    service.test_market.bar = None
+
+    with pytest.raises(TradingAccountError, match="No current price"):
+        service.place_order(account["id"], payload)
 
 
 def test_sweep_steps_only_instruments_without_live_updates(tmp_path):

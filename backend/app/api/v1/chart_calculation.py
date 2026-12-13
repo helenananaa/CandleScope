@@ -165,7 +165,8 @@ class ChartCalculation:
         acquisition.commit(publish)
         return payload
 
-    async def _advance(self, rows, revision, *, client_id, rebuild, acquisition, bar_time=0, epoch=None, reset_reason='sourceRebuild'):
+    async def _advance(self, rows, revision, *, client_id, rebuild, acquisition, bar_time=0, epoch=None, reset_reason='sourceRebuild',
+                       whole=False):
         payload = None
         epoch = self._source_epoch if epoch is None else epoch
         # A successful detached rebuild already clears the gap. Only retain
@@ -174,10 +175,10 @@ class ChartCalculation:
         meta = {**self.meta, 'pineLiveUpdate':bool(bar_time), 'pineLiveBarTime':int(bar_time)}
         async def publish(cursor, result):
             nonlocal payload
-            recovered = result.meta.get('sessionRecovered') is True
+            full = whole or result.meta.get('sessionRecovered') is True
             payload = await run_indicator(_plugin_snapshot_or_patch_from_result,
-                client_id, meta, rows, result, bar_time=0 if recovered else bar_time, reason='chart-domain')
-            if recovered or not bar_time:
+                client_id, meta, rows, result, bar_time=0 if full else bar_time, reason='chart-domain')
+            if full or not bar_time:
                 payload['type'] = 'indicator.snapshot'
                 payload['range'] = {'start':self.owner.plan.start, 'end':cursor.observed_through}
             self._stamp(payload, cursor, revision, acquisition)
@@ -344,12 +345,17 @@ class ChartCalculation:
         if self._writer == writer_id:
             self._writer = self._dispose_writer = None
 
-    async def live(self, *, writer_id, client_id, through=0, input_bar=None):
+    async def live(self, *, writer_id, client_id, through=0, input_bar=None, shown=None):
+        """``shown`` is the (generation, sequence) of the last frame the writer sent."""
         async def update(*, reset_reason='sourceRebuild'):
             if self._writer != writer_id:
                 raise CalculationOwnerError('INDICATOR_CALCULATION_WRITER_CHANGED')
             self._require_source_ready()
             cursor, revision, epoch = self.owner.cursor, self._revision(), self._source_epoch
+            # The runtime patches the output it published last. If that output
+            # never reached this socket (an HTTP rebuild while attached), a
+            # changed range would land on a projection the chart may not have.
+            whole = shown != (cursor.generation, cursor.sequence)
             rebuild = self._input_token(revision,epoch) != cursor.input_revision or self.source.needs_rebuild()
             if not rebuild and self.owner.requires_rebuild:
                 # A cached read can discover loss of the runtime projection
@@ -392,7 +398,8 @@ class ChartCalculation:
                     # Never write it back into that canonical market cache.
                     rows = [input_bar if row.time == int(through) else row for row in rows]
             return await self._advance(rows, revision, client_id=client_id, rebuild=rebuild,
-                bar_time=0 if rebuild else int(through), epoch=epoch,acquisition=acquisition,reset_reason=reset_reason)
+                bar_time=0 if rebuild else int(through), epoch=epoch,acquisition=acquisition,reset_reason=reset_reason,
+                whole=whole)
         return await self._command(update,recover_tail=True)
 
     async def close(self):

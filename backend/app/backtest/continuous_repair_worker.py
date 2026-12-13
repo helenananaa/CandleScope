@@ -9,12 +9,17 @@ import threading
 from app.core.async_cleanup import finish_cleanup
 from app.data_engine.data_manager.models import DataEventType, SeriesKey
 from app.data_engine.series_identity import KlineSeriesIdentity
-from app.data_engine.storage.prefix_watches import PrefixReceipt
+from app.data_engine.storage.prefix_watches import PrefixAcquisitionChanged, PrefixReceipt, ProcessedPrefixChanged
 from .continuous_auto_repair import WAKE
 from .continuous_bar_host import ContinuousBarHost, ContinuousExecutionStopping
 from .continuous_bar_source import ContinuousMarketBarSource
 from .continuous_runtime import WAKE_EVENTS
+from .continuous_source_identity import affects_protected_prefix
 from .continuous_store import _wire, fail
+from .errors import BacktestError
+
+
+MAX_SOURCE_REFRESHES = 3
 
 
 class RepairWorker:
@@ -30,6 +35,7 @@ class RepairWorker:
         self.subscription = None
         self.demand_attempted = False
         self.subscription_lost = self.stream_unavailable = False
+        self.source_refreshes = 0
         self.cleaned = False
         self.reserved = asyncio.get_running_loop().create_future()
         self.reserved.add_done_callback(lambda done: None if done.cancelled() else done.exception())
@@ -166,11 +172,27 @@ class RepairWorker:
                 self._prepare_account()
                 batch = self.source.acquire(self.host, revealed_through_ms=self.plan["through_ms"])
                 batch.apply(self.host, self.owner.manager)
-            except Exception as failure:
-                if getattr(failure, "code", None) != "CONTINUOUS_SOURCE_GAP": raise
+            except PrefixAcquisitionChanged as failure:
+                if (isinstance(failure, ProcessedPrefixChanged) or self.host is None
+                        or failure.start_ms is None or failure.end_ms is None
+                        or failure.start_ms <= self.plan["source"]["through_ms"]
+                        or affects_protected_prefix(self.host.source_receipt, self.definition,
+                                                    failure.start_ms, failure.end_ms)):
+                    raise
+                if self.source_refreshes >= MAX_SOURCE_REFRESHES:
+                    raise fail("CONTINUOUS_REPAIR_SOURCE_UNSTABLE",
+                               f"Unprocessed repair input kept changing after {MAX_SOURCE_REFRESHES} retries") from failure
+                self.source_refreshes += 1
+                # Discard the attempted batch and reopen the last private checkpoint.
+                self.host.close()
+                self.host = None
+                return "MORE"
+            except BacktestError as failure:
+                if failure.code != "CONTINUOUS_SOURCE_GAP": raise
                 current = self.owner.store.epochs.describe(saved["id"])
                 self.owner.store.epochs.prepare(saved["id"], progress={**(current["progress"] or {}), "waiting": "SOURCE_GAP"})
                 return "WAIT"
+            self.source_refreshes = 0
             self.repairs.stage_owner().check(saved)
             self.owner.store.epochs.prepare(saved["id"], progress={"state": "REPLAYING",
                 "sequence": self.host.row["sequence"], "event_time_ms": self.host.row["event_time_ms"],

@@ -1,0 +1,91 @@
+{
+  "schema": "candlescope.unified-plugin/1",
+  "id": "candlescope.mock-fx-provider",
+  "name": "Mock FX Provider",
+  "version": "0.1.0",
+  "hostApiVersion": 2,
+  "trust": "full-trust",
+  "entries": [
+    {
+      "id": "provider",
+      "kind": "sidecar",
+      "path": "provider.py",
+      "runtime": "python-module"
+    }
+  ],
+  "contributions": [
+    {
+      "id": "symbols",
+      "kind": "symbol-provider/2",
+      "entryId": "provider",
+      "configuration": {
+        "exchange": "mock-fx",
+        "displayName": "Mock FX",
+        "marketTypes": [
+          {
+            "id": "forex",
+            "productType": "forex",
+            "label": "Mock FX",
+            "calendarId": "twelvedata.weekday.24x5.utc",
+            "timezone": "UTC",
+            "assetClass": "forex",
+            "venues": [
+              "mock-ecn",
+              "mock-otc"
+            ],
+            "currency": "USD",
+            "accountModel": "cash",
+            "seriesVariant": "ohlcv",
+            "sessionVariant": "continuous_24x5",
+            "volumeSemantics": "base_asset"
+          }
+        ],
+        "maxPageSize": 100,
+        "cacheTtlSeconds": 30
+      }
+    },
+    {
+      "id": "market-data",
+      "kind": "market-data-provider/2",
+      "entryId": "provider",
+      "configuration": {
+        "exchange": "mock-fx",
+        "dataPlane": "candlescope.stream/1",
+        "channels": [
+          {
+            "kind": "kline",
+            "marketTypes": [
+              "forex"
+            ],
+            "history": true,
+            "realtime": false,
+            "intervals": [
+              "1m",
+              "1d"
+            ],
+            "delivery": "append",
+            "finality": "explicit",
+            "corrections": false,
+            "maxPageSize": 500,
+            "maxBatch": 32,
+            "pollIntervalMs": 1000,
+            "ratePerMinute": 600,
+            "maxConcurrent": 2,
+            "barBasis": {
+              "schemaVersion": 1,
+              "intervals": {
+                "1m": "1m",
+                "1d": "1d"
+              }
+            }
+          }
+        ],
+        "sourceQuality": {
+          "quality": "synthetic",
+          "finality": "explicit",
+          "timestamp": "provider"
+        }
+      }
+    }
+  ]
+}

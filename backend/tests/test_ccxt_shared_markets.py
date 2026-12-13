@@ -408,3 +408,56 @@ def test_closing_the_loading_client_hands_the_load_to_a_waiter(
         assert _rails() == []
 
     asyncio.run(run())
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["rest", "pro", "spot_profile"])
+async def test_binance_spot_table_build_leaves_ingestion_loop(monkeypatch, kind):
+    import threading
+
+    if kind == "spot_profile":
+        client = BinanceSpotCcxtProfile().create_exchange(
+            IngestionConfig(), raw_event_sink=None, lifecycle_sink=None,
+        )
+    else:
+        client = _create_exchange(get_ccxt_catalog_entry("binance"), IngestionConfig(),
+                                  market_type="spot", websocket=kind == "pro")
+    shared = get_shared_ccxt_market_tables()
+    loop_thread = threading.get_ident()
+    requests, work = [], []
+
+    async def info(params):
+        requests.append(threading.get_ident())
+        return {"symbols": [{"symbol": "BTCUSDT", "baseAsset": "BTC", "quoteAsset": "USDT",
+                             "status": "TRADING", "isSpotTradingAllowed": True,
+                             "baseAssetPrecision": 8, "quotePrecision": 8, "filters": []}]}
+
+    monkeypatch.setattr(client, "publicGetExchangeInfo", info)
+    for method in ("parse_market", "set_markets"):
+        original = getattr(type(client), method)
+
+        def tracked(self, *args, _method=method, _original=original, **kwargs):
+            work.append((_method, threading.get_ident()))
+            return _original(self, *args, **kwargs)
+        monkeypatch.setattr(type(client), method, tracked)
+    try:
+        first = await shared.load(client)
+        assert first["BTC/USDT"]["id"] == "BTCUSDT"
+        assert await shared.load(client) is first
+        second = await shared.reload(client, stale_markets=first)
+        assert second is not first
+        assert requests == [loop_thread, loop_thread]
+        assert [name for name, _ in work] == ["parse_market", "set_markets"] * 2
+        assert all(thread != loop_thread for _, thread in work)
+
+        async def malformed(params):
+            return {"symbols": []}
+
+        monkeypatch.setattr(client, "publicGetExchangeInfo", malformed)
+        with pytest.raises(ccxt.ExchangeError):
+            await shared.reload(client, stale_markets=second)
+        assert client.markets is second
+        assert await shared.load(client) is second
+    finally:
+        shared.release(client)
+        await client.close()

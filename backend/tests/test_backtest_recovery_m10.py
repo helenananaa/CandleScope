@@ -4,6 +4,7 @@ import hashlib
 import json
 import shutil
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -286,6 +287,83 @@ def test_bar_worker_fault_points_resume_without_hash_drift(
             },
         }
     service.shutdown()
+
+
+def test_legacy_bar_targets_use_fills_and_pending_orders_after_resume(tmp_path, monkeypatch):
+    cases = [(110, False, [(2, "BUY"), (3, "SELL")]), (110, True, [(3, "BUY"), (4, "SELL")]), (90, False, [])]
+    for i, (first_close, pending, expected_fills) in enumerate(cases):
+        directory = tmp_path / str(i)
+        directory.mkdir()
+        _check_legacy_bar_targets_after_resume(directory, monkeypatch, first_close, pending, expected_fills)
+
+
+def _check_legacy_bar_targets_after_resume(tmp_path, monkeypatch, first_close, pending, expected_fills):
+    from app.backtest.strategy.host_planner import HostOrderPlanner
+
+    registry = build_default_strategy_registry()
+    revision = "builtin-expression-model-v1"
+    service = BacktestService.start(_bar_settings(tmp_path), strategy_registry=registry, now_ms=1)
+    value = {**_payload(), "strategy_revision_id": revision, "fidelity_mode": "BAR_APPROX",
+             "strategy_source": "close - open", "parameters": {}, "end_time_ms": 240000,
+             "initial_balance": "1000", "min_notional": "100", "slippage_bps": "0"}
+    checkpoint_at = 1 if first_close == 90 else 2
+    value["checkpoint_interval"] = checkpoint_at
+    if pending:
+        value.update(execution_model_revision=EXECUTION_REALISM_V2, participation_rate="0.1",
+                     bar_path_scenario=BAR_PATH_SCENARIO)
+    prices = [(first_close - 1, first_close), (109 if pending else 110, 110), (110, 110), (110, 110)]
+    rows = []
+    for i, (open_, close) in enumerate(prices, 1):
+        bar = _bar(i, volume="0" if pending and i == 2 else "10")
+        rows.append(replace(bar, payload={**bar.payload, "open": str(open_), "close": str(close),
+                                         "high": str(close), "low": str(open_)}))
+
+    def execute(key):
+        return service.execute_bar_run(key, events=rows, provider=registry.require(revision).factory(), now_ms=3)
+
+    def interrupt(point, details):
+        if point == "before_decision" and details["sequence"] == checkpoint_at + 1:
+            raise _InjectedWorkerDeath(point)
+
+    second_decision = None
+    save_checkpoint = service.repository.save_checkpoint
+
+    def capture_second_decision(checkpoint):
+        nonlocal second_decision
+        if checkpoint["sequence"] == 2:
+            second_decision = json.loads(checkpoint["payload_json"])["engine"]["decisions"][1]
+        return save_checkpoint(checkpoint)
+
+    try:
+        clean = service.create_run(value, idempotency_key="clean", now_ms=2)["run_id"]
+        with monkeypatch.context() as patch:
+            if first_close == 90:
+                patch.setattr(service.repository, "save_checkpoint", capture_second_decision)
+            result = execute(clean)
+        fills = [(row["sequence"], row["side"]) for row in result["report"]["fills"]]
+        assert fills == expected_fills
+        assert len(result["report"]["orders"]) == len(expected_fills)
+        if first_close == 90:
+            assert second_decision["intents"] == []
+
+        interrupted = service.create_run(value, idempotency_key="interrupted", now_ms=2)["run_id"]
+        service._fault_injector = interrupt
+        with monkeypatch.context() as patch:
+            if first_close == 90:
+                patch.setattr(HostOrderPlanner, "bind_kernel", lambda *_: None)
+            with pytest.raises(_InjectedWorkerDeath, match="before_decision"):
+                execute(interrupted)
+        checkpoint = service.repository.latest_checkpoint(interrupted)
+        assert checkpoint["sequence"] == checkpoint_at
+        if first_close == 90:
+            assert json.loads(checkpoint["payload_json"])["planner"]["position"] == "1"
+        assert service.requeue_interrupted_run(interrupted, expected_generation=1, now_ms=4)
+        service._fault_injector = None
+        resumed = execute(interrupted)
+        for key in ("decision_hash", "fill_hash", "ledger_hash", "report_hash"):
+            assert resumed["result"][key] == result["result"][key]
+    finally:
+        service.shutdown()
 
 
 def test_funding_fault_resume_does_not_duplicate_settlement(tmp_path: Path) -> None:

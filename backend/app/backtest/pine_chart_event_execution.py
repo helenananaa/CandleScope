@@ -234,6 +234,7 @@ class NativeChartEvents:
         if self.wire.get("closing_ticks"):
             from app.simulation.closing_tick import match_closing_tick
 
+            fill_count = len(self.kernel.fills)
             match_closing_tick(
                 self.kernel,
                 source,
@@ -244,6 +245,8 @@ class NativeChartEvents:
                     else None
                 ),
             )
+            if len(self.kernel.fills) > fill_count:
+                self.kernel._record_marked_equity(closing)
         self.cursor += 1
         self.raw = None
 

@@ -24,7 +24,7 @@ HTTP / WS APIs
         ├── custom indicator CRUD
         └── realtime indicator stream
 
-Script requests → IndicatorRuntimeService → legacy / shadow / sidecar
+Script requests → IndicatorRuntimeService → sidecar
 ```
 
 ## Main Files
@@ -39,8 +39,8 @@ Script requests → IndicatorRuntimeService → legacy / shadow / sidecar
 | [data_manager_bridge.py](data_manager_bridge.py) | Connects DataManager bar events to IndicatorEngine |
 | [custom_store.py](custom_store.py) | Local JSON store for user scripts |
 | [serialization.py](serialization.py) | Normalized frontend payloads for built-in and Pine results |
-| [runtime_routes.py](runtime_routes.py) | Strict per-language `legacy/shadow/sidecar` route table |
-| [runtime_service.py](runtime_service.py) | Shared script execution, shadow comparison, and sidecar dispatch |
+| [runtime_routes.py](runtime_routes.py) | Strict per-language sidecar route table |
+| [runtime_service.py](runtime_service.py) | Shared script execution and sidecar dispatch |
 | [RUNTIME_ROUTING.md](RUNTIME_ROUTING.md) | Operator and community-plugin rollout contract |
 | [errors.py](errors.py) | Structured error payload helpers |
 | [indicators](indicators/) | Built-in indicator implementations |

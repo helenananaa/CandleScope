@@ -30,7 +30,7 @@ export function parseUnifiedPlan(value: unknown, validateAssets = unifiedAssetBa
   let shellClaimed = false;
   for (const item of plan.entries) {
     if (!item || !item.manifest || !item.entry || !item.identity || item.manifest.schema !== "candlescope.unified-plugin/1"
-      || item.manifest.hostApiVersion !== 1 || !["restricted", "full-trust"].includes(item.manifest.trust)
+      || ![1, 2].includes(item.manifest.hostApiVersion) || !["restricted", "full-trust"].includes(item.manifest.trust)
       || item.pluginId !== item.identity.pluginId || item.pluginId !== item.manifest.id || item.manifest.version !== item.identity.version
       || !Number.isSafeInteger(item.identity.generation) || item.identity.generation < 1
       || !/^sha256:[a-f0-9]{64}$/.test(item.identity.packageSha256) || !/^[a-f0-9]{32}$/.test(item.instanceId)

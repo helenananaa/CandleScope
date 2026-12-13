@@ -513,6 +513,7 @@ export default function QuickReplayOverlay({
               externalPriceLineSource={priceLineSource}
               mainOverlayLines={indicators.view.mainOverlayLines}
               subPanes={indicators.view.subPanes}
+              indicatorDrawings={indicators.view.drawings}
               indicatorMarkers={indicators.view.markers}
               indicatorFills={indicators.view.fills}
               indicatorHlines={hlines}

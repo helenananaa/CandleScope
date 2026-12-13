@@ -191,6 +191,8 @@ export interface InterpolatedCoordinateAdapter {
   logicalToCoordinate?(logical: number): number | null | undefined;
   getSeriesIndexByTime?(time: number): unknown;
   getSeriesData?(): DisplayRow[];
+  getSourceInterval?(): unknown;
+  getSourceIntervalSeconds?(): unknown;
   timeToCoordinate?(time: number): number | null | undefined;
 }
 
@@ -1306,6 +1308,18 @@ export function projectDrawingCoordinateResolution(
   const { leftTime, rightTime, ratio, targetTime } = resolution.search;
   const exactTargetX = safeTimeToCoordinate(timeScale, targetTime);
   if (exactTargetX !== null) return exactTargetX;
+  // Fractional future anchors have no exact carrier. Their spacing follows
+  // the configured axis interval, not the last pair of traded bars.
+  if (resolution.search.position === "after" && context) {
+    const distance = futureIntervalDistanceFromTime(createFutureIntervalBasis({
+      horizon: rightTime,
+      sourceInterval: context.sourceInterval,
+      sourceIntervalSeconds: context.sourceIntervalSeconds,
+    }), targetTime);
+    const tailX = safeTimeToCoordinate(timeScale, rightTime);
+    const width = tailX === null ? null : ordinalCellWidth(timeScale, tailX);
+    if (distance !== null && width !== null && tailX !== null) return tailX + distance * width;
+  }
   const leftX = safeTimeToCoordinate(timeScale, leftTime);
   if (leftX === null) return null;
   if (leftTime === rightTime || ratio === 0) return leftX;
@@ -2057,6 +2071,14 @@ export function logicalToInterpolatedSeriesTime(
   }
 
   if (floorIdx >= numericTimes.length - 1) {
+    const distance = dataIndex - (numericTimes.length - 1);
+    if (distance === 0) return lastTime;
+    const basis = createFutureIntervalBasis({
+      horizon: lastTime,
+      sourceInterval: adapter.getSourceInterval?.(),
+      sourceIntervalSeconds: adapter.getSourceIntervalSeconds?.(),
+    });
+    if (basis) return futureTimeFromIntervalDistance(basis, distance);
     if (numericTimes.length >= 2) {
       const previousTime = numericTimes[numericTimes.length - 2];
       if (!isFiniteNumber(previousTime)) return null;

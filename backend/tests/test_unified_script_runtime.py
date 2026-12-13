@@ -18,12 +18,9 @@ from app.indicator.runtime_routes import IndicatorRuntimeRoutes
 from app.indicator.runtime_service import (
     IndicatorRuntimeRequest,
     IndicatorRuntimeService,
-    removed_in_process_runtime,
 )
 from app.plugin_core_v2.api import create_core_plugin_router
-from app.plugin_core_v2.errors import CorePluginError
-from app.plugin_core_v2.local_bundle import verify_local_platform_bundle
-from app.plugin_core_v2.runtime import CorePluginPlatform
+from app.plugin_core_v2.center import PluginCenter
 from app.plugin_lifecycle.api import create_unified_router
 from app.plugin_lifecycle.runtime import UnifiedRuntime
 from app.plugin_lifecycle.script_bundle import PYTHON_ID, build_script_package
@@ -127,7 +124,6 @@ async def test_python_indicator_runs_from_bundled_activation(tmp_path, monkeypat
         )
         result = await indicators.execute(
             request,
-            legacy=removed_in_process_runtime,
             adapt_sidecar=lambda response: response.to_wire(),
         )
         assert result["ok"], result
@@ -181,7 +177,6 @@ async def test_python_indicator_runs_from_bundled_activation(tmp_path, monkeypat
         ]
         failed = await indicators.execute(
             replace(request, source=SOURCE),
-            legacy=removed_in_process_runtime,
             adapt_sidecar=lambda response: response.to_wire(),
         )
         assert failed["ok"] is False
@@ -205,9 +200,7 @@ async def test_application_installers_reject_legacy_archive_without_registration
     digest = "sha256:" + hashlib.sha256(data).hexdigest()
 
     guard = LocalManagementGuard(("http://127.0.0.1:5173",))
-    platform = CorePluginPlatform(
-        root=tmp_path / "legacy", host_name="test", host_version="1.0.0"
-    )
+    platform = PluginCenter(root=tmp_path / "legacy", host_version="1.0.0")
     app = FastAPI()
     app.state.plugin_platform_v2 = platform
     app.state.plugin_platform_v2_management_guard = guard
@@ -224,8 +217,8 @@ async def test_application_installers_reject_legacy_archive_without_registration
     async with httpx.AsyncClient(
         transport=transport, base_url="http://127.0.0.1"
     ) as client:
-        # With the unified runtime attached, every Platform v2 local install
-        # route is retired (410) before the archive is read.
+        # Every Platform v2 local install route is retired (410) before the
+        # archive is read.
         for route in ("install", "install/prepare"):
             response = await client.post(
                 f"/api/v2/plugins/manage/{route}", content=data, headers=headers
@@ -240,13 +233,6 @@ async def test_application_installers_reject_legacy_archive_without_registration
         )
         assert response.status_code == 400
         assert "update the plugin package" in response.json()["detail"]
-    # The retired script-bundle format is still named by the archive verifier
-    # that the routes above no longer reach.
-    with pytest.raises(CorePluginError) as retired:
-        verify_local_platform_bundle(
-            archive, expected_sha256=digest, host_version="1.0.0"
-        )
-    assert retired.value.code == "PLUGIN_SCRIPT_RUNTIME_UPDATE_REQUIRED"
     assert not store.snapshot()["plugins"]
-    assert not platform.installer.list_plugins()
+    assert not (tmp_path / "legacy" / "platform-registry-v2.json").exists()
     assert archive.read_bytes() == data

@@ -1,7 +1,7 @@
 import { useExchangeCatalog } from "../chart-session/exchangeCatalogRuntime.js";
 import { manualHistoryExchanges, manualHistoryMarkets, servedManualHistoryMarketTypes } from "./manualHistoryMarkets.js";
 import { describeError } from "../../i18n/serverErrors.js";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Badge, Button, Checkbox, Field, InlineAlert, Input, Select, Textarea } from "../../components/ui/index.js";
 import { useControlCommands } from "../app-control/useControlCommands.js";
 import { command } from "../app-control/commandRegistry.js";
@@ -67,6 +67,8 @@ export function ManualHistoryDownloadPanel({
   const [symbolDraft, setSymbolDraft] = useState(symbols.join(", "));
   const [customIntervalDraft, setCustomIntervalDraft] = useState("");
   const [plan, setPlan] = useState<Record<string, unknown> | null>(null);
+  const [starting, setStarting] = useState(false);
+  const submission = useRef<{ plan: Record<string, unknown>; key: string; locked: boolean } | null>(null);
   const [job, setJob] = useState<Record<string, unknown> | null>(null);
   const [recentJobs, setRecentJobs] = useState<Record<string, unknown>[]>([]);
   const [collections, setCollections] = useState<Record<string, unknown>[]>([]);
@@ -82,7 +84,7 @@ export function ManualHistoryDownloadPanel({
   const exchangeChoices = manualHistoryExchanges(exchangeCatalog, servedMarketTypes);
   const marketChoices = manualHistoryMarkets(exchangeCatalog, form.exchange, servedMarketTypes);
   const selectionAvailable = marketChoices.some((market) => market.market_type === form.marketType);
-  const startEnabled = flagEnabled && selectionAvailable && isPlanFirstReady(form) && canStartDownload(plan);
+  const startEnabled = !starting && flagEnabled && selectionAvailable && isPlanFirstReady(form) && canStartDownload(plan);
   const jobState = String(job?.state || "");
   const jobId = String(job?.job_id || "");
   const jobTargets = Array.isArray(job?.targets)
@@ -182,8 +184,17 @@ export function ManualHistoryDownloadPanel({
   }
 
   async function onStart() {
-    if (!startEnabled || form.startMs == null) return;
-    const hash = String(plan?.plan_hash || plan?.planHash || "");
+    if (!startEnabled || !plan || form.startMs == null) return;
+    // Claim the preview synchronously, including calls before React commits.
+    // If the response is lost, retry the same server-side idempotency key.
+    const request = submission.current?.plan === plan
+      ? submission.current
+      : { plan, key: crypto.randomUUID(), locked: false };
+    if (request.locked) return;
+    submission.current = request;
+    request.locked = true;
+    setStarting(true);
+    const hash = String(plan.plan_hash || plan.planHash || "");
     setError("");
     try {
       const created = await createManualHistoryDownload({
@@ -193,13 +204,17 @@ export function ManualHistoryDownloadPanel({
         intervals: form.intervals,
         startMs: form.startMs,
         planHash: hash,
-        idempotencyKey: crypto.randomUUID(),
+        idempotencyKey: request.key,
       });
       const nextJob = (created.job || {}) as Record<string, unknown>;
       setJob(nextJob);
-      setRecentJobs((current) => [nextJob, ...current]);
+      setRecentJobs((current) => [nextJob, ...current.filter(item => item.job_id !== nextJob.job_id)]);
+      setPlan(current => current === plan ? null : current);
     } catch (reason) {
+      request.locked = false;
       setError(reason instanceof Error ? describeError(reason, reason.message) : String(reason));
+    } finally {
+      setStarting(false);
     }
   }
 

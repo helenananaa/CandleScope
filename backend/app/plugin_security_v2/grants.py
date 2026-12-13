@@ -543,6 +543,57 @@ class GrantMutationResult:
         }
 
 
+def summarize_grants(
+    document: GrantDocument,
+    *,
+    available_restricted_permissions: Iterable[str] = (),
+    plugin_id: str | None = None,
+) -> tuple[dict[str, Any], ...]:
+    """Summarize grants without a store: nothing is locked, audited or written."""
+
+    available = frozenset(available_restricted_permissions)
+
+    def required_satisfied(record: PluginGrantRecord) -> bool:
+        return all(
+            (
+                item.permission_id not in UNAVAILABLE_HIGH_RISK_PERMISSIONS
+                or item.permission_id in available
+            )
+            and item.decision == "granted"
+            and item.granted_scope is not None
+            and scope_contains(item.granted_scope, item.requested_scope)
+            for item in record.permissions
+            if item.kind == "required"
+        )
+
+    records = (
+        tuple(item for item in document.plugins if item.plugin_id == plugin_id)
+        if plugin_id is not None
+        else document.plugins
+    )
+    return tuple(
+        {
+            "pluginId": item.plugin_id,
+            "publisherIdentity": item.publisher_identity,
+            **(
+                {"authorizationIdentity": item.authorization_identity}
+                if item.authorization_identity is not None
+                else {}
+            ),
+            "majorVersion": item.major_version,
+            "bundleSha256": item.bundle_sha256,
+            "manifestSha256": item.manifest_sha256,
+            "updatedAt": item.updated_at,
+            "requiredSatisfied": required_satisfied(item),
+            "activationReady": required_satisfied(item)
+            and all(permission.decision != "pending" for permission in item.permissions),
+            "permissions": [permission.to_wire() for permission in item.permissions],
+            "storeRevision": document.revision,
+        }
+        for item in records
+    )
+
+
 class GrantStore:
     def __init__(
         self,
@@ -1385,34 +1436,15 @@ class GrantStore:
         )
 
     def summary(self, plugin_id: str | None = None) -> tuple[dict[str, Any], ...]:
-        document = self.load()
-        records = (
-            tuple(item for item in document.plugins if item.plugin_id == plugin_id)
-            if plugin_id is not None
-            else document.plugins
-        )
-        return tuple(
-            {
-                "pluginId": item.plugin_id,
-                "publisherIdentity": item.publisher_identity,
-                **(
-                    {"authorizationIdentity": item.authorization_identity}
-                    if item.authorization_identity is not None
-                    else {}
-                ),
-                "majorVersion": item.major_version,
-                "bundleSha256": item.bundle_sha256,
-                "manifestSha256": item.manifest_sha256,
-                "updatedAt": item.updated_at,
-                "requiredSatisfied": self._required_satisfied(item),
-                "activationReady": self._required_satisfied(item)
-                and all(
-                    permission.decision != "pending" for permission in item.permissions
-                ),
-                "permissions": [
-                    permission.to_wire() for permission in item.permissions
-                ],
-                "storeRevision": document.revision,
-            }
-            for item in records
+        return self.summary_of(self.load(), plugin_id)
+
+    def summary_of(
+        self, document: GrantDocument, plugin_id: str | None = None
+    ) -> tuple[dict[str, Any], ...]:
+        """Summarize a grant document under this store's permission policy."""
+
+        return summarize_grants(
+            document,
+            available_restricted_permissions=self.available_restricted_permissions,
+            plugin_id=plugin_id,
         )

@@ -22,7 +22,7 @@ def build_cost_sensitivity_matrix(
     kernel: SimulationKernel | TradeSimulationKernel | DualClockSimulationKernel,
     events: tuple[MarketEvent, ...],
     primary: SimulationResult,
-    *, fast_bar: bool = True, _dual_offsets: list[int] | None = None,
+    *, fast_bar: bool = True, _dual_offsets: list[tuple[int, int]] | None = None,
 ) -> dict[str, object]:
     """Replay immutable accepted decision intents without invoking the Provider."""
 
@@ -389,8 +389,9 @@ def _can_reuse_boundaries(kernel, events, replays, offsets, by_sequence):
         and 0 < len(events) == kernel.execution_event_count <= kernel.max_events
         and len(offsets) == kernel.builder.signal_count
         and all(1 <= seq <= len(offsets) for seq in by_sequence)
-        and all(0 < pos < len(events) and (i == 0 or pos > offsets[i - 1])
-                for i, pos in enumerate(offsets))
+        and all(0 < pos < len(events) and (i == 0 or pos > offsets[i - 1][0])
+                and events[pos - 1].event_time_ms <= close_ms < events[pos].event_time_ms
+                for i, (pos, close_ms) in enumerate(offsets))
         and getenv("BACKTEST_PRUNED_DUAL_SENSITIVITY_ENABLED", "1").strip() == "1"
         and all(r.execution._active_index_enabled for r in replays)
     )
@@ -401,18 +402,22 @@ def _replay_signal_ranges(replays, events, offsets, by_sequence):
 
     A zero-funding legacy perpetual has no mark-driven liquidation. Between
     orders only its mark and last event change. Restore both immediately
-    before admission (latency starts there), then process each print while
-    any order is working. Always value and finalize at the last real print.
+    before admission. Latency starts at the recorded signal close, even
+    between sparse prints. Process each print while any order is working
+    and always value and finalize at the last real print.
     """
     executions = [r.execution for r in replays]
-    signals = [(offsets[seq - 1], intents) for seq, intents in sorted(by_sequence.items())]
-    for i, (start, intents) in enumerate(signals):
+    signals = [(*offsets[seq - 1], intents) for seq, intents in sorted(by_sequence.items())]
+    for i, (start, close_ms, intents) in enumerate(signals):
         prior = events[start - 1]
         mark = Decimal(str(prior.payload["price"]))
         for execution in executions:
             execution._last_event = prior
             execution.account.mark = mark
-            execution._enqueue_many(intents, current_sequence=events[start].sequence - 1)
+            execution._enqueue_many(
+                intents, current_sequence=events[start].sequence - 1,
+                accepted_time_ms=close_ms,
+            )
         stop = signals[i + 1][0] if i + 1 < len(signals) else len(events)
         for index in range(start, stop):
             trade = events[index]
@@ -464,7 +469,10 @@ def _run_dual_scenarios(replays, events, by_sequence):
             intents = by_sequence.get(bar.sequence)
             if intents:
                 for execution in executions:
-                    execution._enqueue_many(intents, current_sequence=sequence - 1)
+                    execution._enqueue_many(
+                        intents, current_sequence=sequence - 1,
+                        accepted_time_ms=bar.event_time_ms,
+                    )
 
     previous = None
     count = 0
@@ -543,6 +551,7 @@ def _run_trade_scenarios(replays, events, by_sequence):
             for replay in replays:
                 replay._last_event = event
                 replay.account.apply(event)
+                publish_account_liquidation(replay)
             continue
         if event.role != "TRADES":
             raise MarketDatasetError("trade kernel received unsupported role", code="FIDELITY_MISLABEL")

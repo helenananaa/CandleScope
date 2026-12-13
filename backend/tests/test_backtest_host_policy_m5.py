@@ -433,6 +433,74 @@ def settings(tmp_path: Path):
     )
 
 
+def test_one_bar_decision_reserves_fees_for_each_admitted_open(tmp_path):
+    from app.backtest.strategy.registry import build_default_strategy_registry
+    from tests.test_backtest_recovery_m10 import _bar
+
+    registry = build_default_strategy_registry()
+    revision = "builtin-order-command-v1"
+    service = BacktestService.start(settings(tmp_path), strategy_registry=registry, now_ms=1)
+    try:
+        for cap, close_after, count, fees in (("2", False, 2, 2), ("1.50", False, 1, 1), ("1.50", True, 2, 2)):
+            commands = [{"sequence": 1, "action": "OPEN_LONG", "qty": "1"}] * 2
+            if close_after:
+                commands.append({"sequence": 2, "action": "CLOSE_LONG", "qty": "1"})
+            value = {
+                "strategy_revision_id": revision, "dataset_id": "local-policy", "data_epoch": "epoch",
+                "snapshot_hash": "sha256:snapshot", "fidelity_mode": "BAR_APPROX", "start_time_ms": 0,
+                "end_time_ms": 180000, "output_mode": "ORDER_INTENT", "initial_balance": "1000",
+                "strategy_source": json.dumps({"commands": commands}), "slippage_bps": "0", "taker_fee_bps": "100",
+                **config("FIXED_QTY_V1", max_cumulative_fees=cap),
+            }
+            run = service.create_run(value, idempotency_key=f"fee-cap-{cap}-{close_after}", now_ms=2)
+            report = service.execute_bar_run(run["run_id"], events=tuple(_bar(i) for i in (1, 2, 3)),
+                                             provider=registry.require(revision).factory(), now_ms=3)["report"]
+            assert len(report["fills"]) == count
+            assert sum(Decimal(fill["fee"]) for fill in report["fills"]) == fees
+            assert [row["reason_code"] for row in report["rejected_orders"]] == (
+                ["RISK_MAX_CUMULATIVE_FEES"] if cap == "1.50" else [])
+            if close_after:
+                assert report["fills"][-1]["action"] == "CLOSE_LONG"
+    finally:
+        service.shutdown()
+
+
+def test_one_cancels_other_legs_reserve_one_fee(tmp_path):
+    from app.backtest.strategy.registry import build_default_strategy_registry
+    from tests.test_backtest_recovery_m10 import _bar
+
+    registry = build_default_strategy_registry()
+    revision = "builtin-order-command-v1"
+    service = BacktestService.start(settings(tmp_path), strategy_registry=registry, now_ms=1)
+    # A bracket entry the kernel pairs by itself, an explicit group, and two independent limits.
+    cases = {
+        "pair": ([{"type": "LIMIT", "limit_price": "90"}, {"type": "STOP", "stop_price": "100.5"}], [("100.5", None)]),
+        "group": ([{"type": "LIMIT", "limit_price": "90", "oco_group": "g"},
+                   {"type": "LIMIT", "limit_price": "99.5", "oco_group": "g"}], [("99.5", None)]),
+        "independent": ([{"type": "LIMIT", "limit_price": "90"}, {"type": "LIMIT", "limit_price": "99.5"}],
+                        [(None, "RISK_MAX_CUMULATIVE_FEES")]),
+    }
+    try:
+        for name, (legs, expected) in cases.items():
+            commands = [{"sequence": 1, "action": "OPEN_LONG", "qty": "1", **leg} for leg in legs]
+            value = {
+                "strategy_revision_id": revision, "dataset_id": "local-policy", "data_epoch": "epoch",
+                "snapshot_hash": "sha256:snapshot", "fidelity_mode": "BAR_APPROX", "start_time_ms": 0,
+                "end_time_ms": 180000, "output_mode": "ORDER_INTENT", "initial_balance": "1000",
+                "strategy_source": json.dumps({"commands": commands}), "slippage_bps": "0",
+                "taker_fee_bps": "100", "maker_fee_bps": "100",
+                **config("FIXED_QTY_V1", max_cumulative_fees="1.50"),
+            }
+            run = service.create_run(value, idempotency_key=f"oco-{name}", now_ms=2)
+            report = service.execute_bar_run(run["run_id"], events=tuple(_bar(i) for i in (1, 2, 3)),
+                                             provider=registry.require(revision).factory(), now_ms=3)["report"]
+            fill, reason = expected[0]
+            assert [Decimal(row["price"]) for row in report["fills"]] == ([Decimal(fill)] if fill else []), name
+            assert [row["reason_code"] for row in report["rejected_orders"]] == ([reason] if reason else []), name
+    finally:
+        service.shutdown()
+
+
 def test_service_freezes_policy_identity_and_legacy_request_stays_legacy(
     tmp_path: Path,
 ) -> None:

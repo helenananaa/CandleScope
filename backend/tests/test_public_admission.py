@@ -334,3 +334,69 @@ def test_aged_background_cohort_does_not_burst_ahead_of_foreground():
         assert [name[:2] for name in order[:12]] == ["fg", "fg", "fg", "bg"] * 3
         assert len([name for name in order if name.startswith("bg")]) == 5
     asyncio.run(run())
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("http_date", [False, True])
+async def test_ccxt_handshake_throttle_honors_retry_after(monkeypatch, http_date):
+    from email.utils import formatdate
+    import time
+    from app.exchanges import public_ws
+
+    scheduler = PublicAdmission(RateLimitManager())
+    monkeypatch.setattr(public_ws, "get_public_admission", lambda: scheduler)
+
+    class Rejected(Exception):
+        status = 429
+        headers = {"Retry-After": formatdate(time.time() + 120, usegmt=True) if http_date else "120"}
+
+    class Client:
+        isConnected = False
+
+        async def create_connection(self, session):
+            raise Rejected()
+
+        async def open(self, session, delay):
+            await self.create_connection(session)
+
+        close = send = None
+
+    client = public_ws.install_ccxt_ws_admission(Client(), "binance", "spot", None)
+    with pytest.raises(Rejected):
+        await client.open(None)
+    assert scheduler.snapshot()["in_flight"] == 0
+    for quota in public_ws.connection_rules("binance", None):
+        assert 118 < scheduler.manager.snapshot()[quota.bucket_key]["cooldown_remaining_seconds"] <= 120
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("retry_after", [None, "120"])
+async def test_okx_catalog_body_limit_applies_rule_cooldown(retry_after):
+    from app.exchanges.ccxt_ext.admission import PublicCcxtAdmissionMixin
+    from app.exchanges.public_admission import get_public_admission, public_demand
+
+    class Response:
+        def on_rest_response(self, *args):
+            pass
+
+        async def fetch(self, url, method, headers, body):
+            self.on_rest_response(200, "OK", url, method,
+                                  {"Retry-After": retry_after} if retry_after else {},
+                                  '{"code":"50011"}', headers, body)
+            raise RuntimeError("rate limited")
+
+    class Client(PublicCcxtAdmissionMixin, Response):
+        id = "okx"
+        _candlescope_rate_limit_manager = RateLimitManager()
+
+    client = Client()
+    url = "https://www.okx.com/api/v5/public/instruments?instType=SPOT"
+    with public_demand(PublicDemand(defer=True)):
+        with pytest.raises(RuntimeError, match="rate limited"):
+            await client.fetch(url)
+        manager = client._candlescope_rate_limit_manager
+        assert get_public_admission(manager).snapshot()["in_flight"] == 0
+        bucket = manager.snapshot()["okx:public-instruments:spot:ip"]
+        assert bucket["cooldown_remaining_seconds"] > (119 if retry_after else 1)
+        with pytest.raises(RateLimitDeferred, match="cooldown"):
+            await client.fetch(url)

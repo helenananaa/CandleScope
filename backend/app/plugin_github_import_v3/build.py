@@ -1,10 +1,18 @@
-"""Human-review gate before a GitHub Adapter may become a local bundle."""
+"""Human-review gate before a GitHub Adapter may become a unified plugin package."""
 
 from __future__ import annotations
 
+import email.parser
 import hashlib
+import io
+import os
 import re
+import shutil
+import stat
 import tempfile
+import uuid
+import zipfile
+import zlib
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -14,17 +22,18 @@ from urllib.parse import urlsplit
 from candlescope_plugin_sdk.platform_v2 import (
     JsonLimits,
     PlatformContractError,
-    PluginManifest,
-    PythonModuleRuntime,
-    RuntimeEntrypoint,
     loads_strict,
 )
+from candlescope_plugin_sdk.unified import Entry, Manifest, ManifestError
+from candlescope_plugin_sdk.unified.manifest import package_path
 
-from app.plugin_installer_v2.bundle import (
-    DEFAULT_HOST_VERSION,
-    DEFAULT_PYTHON_REQUIRES,
-    VerifiedPlatformBundle,
-    build_platform_bundle,
+from app.plugin_lifecycle.bundle import (
+    MAX_FILE_BYTES,
+    MAX_FILES,
+    MAX_TOTAL_BYTES,
+    PackageError,
+    VerifiedPackage,
+    build_package,
 )
 
 from .errors import GitHubImportError, github_import_error
@@ -32,8 +41,12 @@ from .models import (
     ADAPTER_TEMPLATE_KINDS,
     ASSESSMENT_SCHEMA,
     BUILD_RECEIPT_SCHEMA,
+    CONFORMANCE_TRANSCRIPT_SCHEMA,
+    LEGACY_CONFORMANCE_TRANSCRIPT_SCHEMA,
+    LEGACY_SOURCE_LOCK_SCHEMA,
     MAX_ASSESSMENT_BYTES,
     SOURCE_LOCK_SCHEMA,
+    UNIFIED_ENTRY_PROTOCOL,
     GitHubRepository,
     canonical_sha256,
     require_commit,
@@ -55,6 +68,19 @@ _BUNDLE_SOURCE_PREFIXES = (
     "web/",
     "wheels/",
 )
+# Entry kinds a GitHub Adapter package may carry: one out-of-process sidecar,
+# plus sandboxed views or data. In-process host code is never built from here.
+_ADAPTER_ENTRY_KINDS = frozenset({"sidecar", "sandbox-view", "data"})
+# Restricted sidecar runtimes the host can start in its isolated runtime today
+# (plugin_lifecycle.executors.restricted_policy grants a runtime directory only
+# to these). A restricted Java, Node or WASM package would never start.
+_RESTRICTED_RUNTIMES = frozenset({"python-module", "native-executable"})
+_ACTIVATION_IDENTITY = frozenset(
+    {"pluginId", "version", "packageSha256", "generation", "entryId", "instanceId"}
+)
+_DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
+_INSTANCE = re.compile(r"[a-f0-9]{32}")
+_NORMALIZE_PACKAGE = re.compile(r"[-_.]+")
 _JSON_LIMITS = JsonLimits(
     max_message_bytes=MAX_SOURCE_LOCK_BYTES,
     max_depth=32,
@@ -74,7 +100,10 @@ class ValidatedAdapterSource:
     root: Path
     plugin_id: str
     template_kind: str
-    manifest: PluginManifest
+    manifest: Manifest
+    entry: Entry
+    publisher: str
+    license: str
     manifest_sha256: str
     source_lock_sha256: str
     assessment_sha256: str
@@ -90,6 +119,8 @@ class ValidatedAdapterSource:
         return {
             "pluginId": self.plugin_id,
             "templateKind": self.template_kind,
+            "publisher": self.publisher,
+            "license": self.license,
             "manifestSha256": self.manifest_sha256,
             "sourceLockSha256": self.source_lock_sha256,
             "assessmentSha256": self.assessment_sha256,
@@ -107,6 +138,74 @@ class ValidatedAdapterSource:
 
 def _sha256(value: bytes) -> str:
     return "sha256:" + hashlib.sha256(value).hexdigest()
+
+
+def _activates(request: Any, manifest: Manifest, entry: Entry) -> bool:
+    """Whether a recorded frame is an activation the host could send this entry."""
+
+    if not isinstance(request, dict) or request.get("method") != "activate":
+        return False
+    generation = request.get("generation")
+    params = request.get("params")
+    identity = params.get("identity") if isinstance(params, dict) else None
+    return (
+        request.get("jsonrpc") == "2.0"
+        and "id" in request
+        and type(generation) is int
+        and 1 <= generation <= 2**53 - 1
+        and params.get("protocol") == UNIFIED_ENTRY_PROTOCOL
+        and isinstance(identity, dict)
+        and set(identity) == _ACTIVATION_IDENTITY
+        and identity["pluginId"] == manifest.id
+        and identity["version"] == manifest.version
+        and identity["entryId"] == entry.id
+        and identity["generation"] == generation
+        and isinstance(identity["packageSha256"], str)
+        and _DIGEST.fullmatch(identity["packageSha256"]) is not None
+        and isinstance(identity["instanceId"], str)
+        and _INSTANCE.fullmatch(identity["instanceId"]) is not None
+    )
+
+
+def _wheel_distribution(root: Path, relative: str) -> str:
+    """Return ``name==version`` from a reviewed wheel's METADATA."""
+
+    _, raw = _file(root, relative, maximum=MAX_PACKAGE_INPUT_BYTES)
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            metadata = [
+                info
+                for info in archive.infolist()
+                if re.fullmatch(r"[^/]+\.dist-info/METADATA", info.filename)
+            ]
+            if len(metadata) != 1 or metadata[0].file_size > 1024 * 1024:
+                raise ValueError("wheel must carry one bounded .dist-info/METADATA")
+            headers = email.parser.BytesHeaderParser().parsebytes(
+                archive.read(metadata[0])
+            )
+    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, ValueError) as exc:
+        raise github_import_error(
+            "PLUGIN_ADAPTER_SOURCE_LOCK_INCOMPLETE",
+            "reviewed wheel metadata could not be read",
+            details={"path": relative, "reason": str(exc) or type(exc).__name__},
+        ) from exc
+    name, version = headers.get("Name"), headers.get("Version")
+    if not name or not version:
+        raise github_import_error(
+            "PLUGIN_ADAPTER_SOURCE_LOCK_INCOMPLETE",
+            "reviewed wheel metadata has no name or version",
+            details={"path": relative},
+        )
+    return f"{_NORMALIZE_PACKAGE.sub('-', name.strip()).lower()}=={version.strip()}"
+
+
+def _update_required(reason: str) -> GitHubImportError:
+    return github_import_error(
+        "PLUGIN_ADAPTER_SOURCE_UPDATE_REQUIRED",
+        f"{reason}. This version builds unified plugin packages only: scaffold the "
+        "Adapter again with 'candlescope-plugin v3 scaffold-adapter', move the "
+        "reviewed sources over, and complete the new source lock",
+    )
 
 
 def _mapping(
@@ -389,27 +488,45 @@ def validate_adapter_source(source: Path | str) -> ValidatedAdapterSource:
     _, manifest_raw = _file(root, "manifest.json", maximum=4 * 1024 * 1024)
     try:
         manifest_value = loads_strict(manifest_raw)
-        manifest = PluginManifest.from_wire(manifest_value)
     except PlatformContractError as exc:
         raise github_import_error(
             "PLUGIN_ADAPTER_SOURCE_MANIFEST_INVALID",
-            "Adapter manifest failed the schema-v3 contract",
+            "Adapter manifest is not strict JSON",
             details={"contractCode": exc.code, "path": exc.path},
         ) from exc
-    if (
-        manifest.schema_version != 3
-        or len(manifest.backend_entrypoints) != 1
-        or len(manifest.probes) != 1
+    try:
+        # The same parser the package verifier uses, on the same bytes. It
+        # rejects retired Pyne manifests before anything else.
+        manifest = Manifest.from_json(manifest_raw)
+    except ManifestError as exc:
+        if (
+            isinstance(manifest_value, dict)
+            and "schemaVersion" in manifest_value
+            and "schema" not in manifest_value
+            and not str(exc).startswith("Pyne is retired")
+        ):
+            raise _update_required("manifest.json is a Platform v2 Adapter manifest") from exc
+        raise github_import_error(
+            "PLUGIN_ADAPTER_SOURCE_MANIFEST_INVALID",
+            "Adapter manifest failed the unified plugin contract",
+            details={"reason": str(exc)},
+        ) from exc
+    sidecars = [item for item in manifest.entries if item.kind == "sidecar"]
+    if len(sidecars) != 1 or any(
+        item.kind not in _ADAPTER_ENTRY_KINDS for item in manifest.entries
     ):
         raise github_import_error(
             "PLUGIN_ADAPTER_SOURCE_MANIFEST_INVALID",
-            "Phase 9 source lock supports exactly one schema-v3 entrypoint and probe",
+            "an Adapter package has exactly one sidecar entry and no in-process host entries",
         )
-    entrypoint = manifest.backend_entrypoints[0]
-    if not isinstance(entrypoint, RuntimeEntrypoint):
+    entry = sidecars[0]
+    if manifest.trust == "restricted" and entry.runtime not in _RESTRICTED_RUNTIMES:
         raise github_import_error(
             "PLUGIN_ADAPTER_SOURCE_MANIFEST_INVALID",
-            "Phase 9 source lock requires a typed runtime entrypoint",
+            f"a restricted {entry.runtime} sidecar cannot start yet: the host has no "
+            "isolated runtime for it. Use a Python or native Adapter, or set "
+            "trust to full-trust after review",
+            details={"runtime": entry.runtime},
         )
 
     _, lock_raw = _file(root, "source-lock.json", maximum=MAX_SOURCE_LOCK_BYTES)
@@ -431,6 +548,8 @@ def validate_adapter_source(source: Path | str) -> ValidatedAdapterSource:
             }
         ),
     )
+    if lock["schemaVersion"] == LEGACY_SOURCE_LOCK_SCHEMA:
+        raise _update_required("source-lock.json binds a Platform v2 bundle")
     if lock["schemaVersion"] != SOURCE_LOCK_SCHEMA or lock["status"] != "complete":
         raise github_import_error(
             "PLUGIN_ADAPTER_SOURCE_LOCK_INCOMPLETE",
@@ -443,7 +562,7 @@ def validate_adapter_source(source: Path | str) -> ValidatedAdapterSource:
             "source lock template kind is unsupported",
         )
     plugin_id = _text(lock["pluginId"], "sourceLock.pluginId", maximum=128)
-    if _PLUGIN_ID.fullmatch(plugin_id) is None or plugin_id != manifest.plugin.id:
+    if _PLUGIN_ID.fullmatch(plugin_id) is None or plugin_id != manifest.id:
         raise github_import_error(
             "PLUGIN_ADAPTER_SOURCE_LOCK_INVALID",
             "source lock plugin id does not match the manifest",
@@ -608,6 +727,8 @@ def validate_adapter_source(source: Path | str) -> ValidatedAdapterSource:
         "sourceLock.adapter",
         required=frozenset(
             {
+                "publisher",
+                "license",
                 "entryArtifact",
                 "entryArtifactSha256",
                 "buildReceipt",
@@ -616,25 +737,14 @@ def validate_adapter_source(source: Path | str) -> ValidatedAdapterSource:
             }
         ),
     )
-    runtime = entrypoint.runtime
-    expected_entry = (
-        runtime.module
-        if isinstance(runtime, PythonModuleRuntime)
-        else str(getattr(runtime, "artifact", ""))
-    )
-    entry_artifact = _text(
-        adapter["entryArtifact"], "sourceLock.adapter.entryArtifact", maximum=512
-    )
-    if entry_artifact != expected_entry:
+    publisher = _text(adapter["publisher"], "sourceLock.adapter.publisher", maximum=64)
+    license_spdx = _text(adapter["license"], "sourceLock.adapter.license", maximum=64)
+    entry_path = _relative(adapter["entryArtifact"], "sourceLock.adapter.entryArtifact")
+    if entry_path != entry.path:
         raise github_import_error(
             "PLUGIN_ADAPTER_SOURCE_LOCK_INVALID",
-            "source lock entry artifact does not match the manifest runtime",
+            "source lock entry artifact does not match the manifest's sidecar entry",
         )
-    entry_path = (
-        entry_artifact.replace(".", "/") + ".py"
-        if isinstance(runtime, PythonModuleRuntime)
-        else _relative(entry_artifact, "sourceLock.adapter.entryArtifact")
-    )
     _, entry_raw = _file(root, entry_path, maximum=256 * 1024 * 1024)
     entry_digest = require_sha256(
         adapter["entryArtifactSha256"], "sourceLock.adapter.entryArtifactSha256"
@@ -699,6 +809,13 @@ def validate_adapter_source(source: Path | str) -> ValidatedAdapterSource:
             "PLUGIN_ADAPTER_BUILD_RECEIPT_INVALID",
             "build receipt outputs must be path-sorted and unique",
         )
+    manifest_outputs = [item for item in outputs if item["path"] == "manifest.json"]
+    if len(manifest_outputs) != 1 or manifest_outputs[0]["sha256"] != _sha256(manifest_raw):
+        # The receipt must bind the manifest this gate parsed, not a later one.
+        raise github_import_error(
+            "PLUGIN_ADAPTER_BUILD_RECEIPT_INVALID",
+            "build receipt does not bind the validated manifest",
+        )
     matching_outputs = [item for item in outputs if item["path"] == entry_path]
     if (
         len(matching_outputs) != 1
@@ -719,7 +836,16 @@ def validate_adapter_source(source: Path | str) -> ValidatedAdapterSource:
         "conformance/control-transcript.json",
         maximum=MAX_REVIEWED_SOURCE_BYTES,
     )
-    if _sha256(transcript_raw) != transcript_digest:
+    # The receipt, the lock and the bytes checked below must be the same file.
+    receipt_transcript = [
+        item["sha256"]
+        for item in outputs
+        if item["path"] == "conformance/control-transcript.json"
+    ]
+    if (
+        _sha256(transcript_raw) != transcript_digest
+        or receipt_transcript != [transcript_digest]
+    ):
         raise github_import_error(
             "PLUGIN_ADAPTER_SOURCE_DIGEST_MISMATCH",
             "conformance transcript does not match the source lock",
@@ -729,11 +855,13 @@ def validate_adapter_source(source: Path | str) -> ValidatedAdapterSource:
         "conformance/control-transcript.json",
         _JSON_LIMITS,
     )
+    if transcript.get("schemaVersion") == LEGACY_CONFORMANCE_TRANSCRIPT_SCHEMA:
+        raise _update_required("the conformance transcript records the Platform v2 protocol")
     expected_transcript = transcript.get("expected")
     requests = transcript.get("requests")
     if (
-        transcript.get("schemaVersion") != "candlescope.plugin-v2-transcript.v1"
-        or transcript.get("protocol") != "candlescope.plugin/2"
+        transcript.get("schemaVersion") != CONFORMANCE_TRANSCRIPT_SCHEMA
+        or transcript.get("protocol") != UNIFIED_ENTRY_PROTOCOL
         or transcript.get("transport") != "jsonl/1"
         or not isinstance(requests, list)
         or not requests
@@ -743,25 +871,25 @@ def validate_adapter_source(source: Path | str) -> ValidatedAdapterSource:
     ):
         raise github_import_error(
             "PLUGIN_ADAPTER_SOURCE_LOCK_INCOMPLETE",
-            "conformance plan must be replaced by a completed language-neutral transcript",
+            "conformance plan must be replaced by a completed unified entry transcript",
         )
-    expected_transcript_sha256 = require_sha256(
+    if not any(_activates(request, manifest, entry) for request in requests):
+        raise github_import_error(
+            "PLUGIN_ADAPTER_SOURCE_LOCK_INCOMPLETE",
+            "the conformance transcript does not record a unified entry activation "
+            "of this Adapter version and entry",
+        )
+    # Review evidence only: unified packages carry no probes, so the source
+    # lock and the build receipt are what bind this transcript.
+    require_sha256(
         expected_transcript.get("transcriptSha256"),
         "conformance.expected.transcriptSha256",
     )
     for index, value in enumerate(expected_transcript["responseSha256"]):
         require_sha256(value, f"conformance.expected.responseSha256[{index}]")
-    entrypoint_probes = [
-        probe.sha256 for probe in manifest.probes if probe.entrypoint == entrypoint.id
-    ]
-    if expected_transcript_sha256 not in entrypoint_probes:
-        raise github_import_error(
-            "PLUGIN_ADAPTER_SOURCE_LOCK_INVALID",
-            "manifest semantic probe does not bind the completed transcript digest",
-        )
 
     package_paths = _package_source_paths(root)
-    if isinstance(runtime, PythonModuleRuntime):
+    if entry.runtime == "python-module":
         if not any(path.startswith("wheels/") and path.endswith(".whl") for path in package_paths):
             raise github_import_error(
                 "PLUGIN_ADAPTER_SOURCE_LOCK_INCOMPLETE",
@@ -770,7 +898,7 @@ def validate_adapter_source(source: Path | str) -> ValidatedAdapterSource:
     elif entry_path not in package_paths:
         raise github_import_error(
             "PLUGIN_ADAPTER_SOURCE_LOCK_INCOMPLETE",
-            "typed runtime entry artifact is outside the packageable platform layout",
+            "the sidecar entry artifact is not under a packaged folder such as runtime/",
             details={"path": entry_path},
         )
     expected_output_paths = sorted(
@@ -797,6 +925,28 @@ def validate_adapter_source(source: Path | str) -> ValidatedAdapterSource:
         raise github_import_error(
             "PLUGIN_ADAPTER_SOURCE_LOCK_INCOMPLETE",
             "CycloneDX SBOM must identify the Adapter and reviewed dependencies",
+        )
+    declared = {
+        f"{_NORMALIZE_PACKAGE.sub('-', item['name']).lower()}=={item['version']}"
+        for item in sbom["components"]
+        if isinstance(item, dict)
+        and isinstance(item.get("name"), str)
+        and isinstance(item.get("version"), str)
+    }
+    missing_wheels = sorted(
+        distribution
+        for distribution in (
+            _wheel_distribution(root, path)
+            for path in package_paths
+            if path.startswith("wheels/") and path.endswith(".whl")
+        )
+        if distribution not in declared
+    )
+    if missing_wheels:
+        raise github_import_error(
+            "PLUGIN_ADAPTER_SOURCE_LOCK_INCOMPLETE",
+            "CycloneDX SBOM does not cover every bundled wheel",
+            details={"missing": missing_wheels},
         )
     _, notices_raw = _file(
         root,
@@ -891,6 +1041,9 @@ def validate_adapter_source(source: Path | str) -> ValidatedAdapterSource:
         plugin_id=plugin_id,
         template_kind=template_kind,
         manifest=manifest,
+        entry=entry,
+        publisher=publisher,
+        license=license_spdx,
         manifest_sha256=_sha256(manifest_raw),
         source_lock_sha256=_sha256(lock_raw),
         assessment_sha256=assessment_digest,
@@ -904,66 +1057,254 @@ def validate_adapter_source(source: Path | str) -> ValidatedAdapterSource:
     )
 
 
-def build_reviewed_adapter_bundle(
+def _build_error(message: str, **details: Any) -> GitHubImportError:
+    return github_import_error(
+        "PLUGIN_ADAPTER_BUILD_OUTPUT_INVALID",
+        message,
+        details=details or None,
+    )
+
+
+class _Staging:
+    """Package root being assembled, with the unified package's budgets."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.names: set[str] = set()
+        self.total = 0
+
+    def claim(self, name: str, size: int) -> Path:
+        try:
+            name = package_path(name)
+        except ManifestError as exc:
+            raise _build_error(
+                "package file path is not portable", path=name, reason=str(exc)
+            ) from exc
+        folded = name.casefold()
+        if folded in self.names or folded == "bundle.json":
+            raise _build_error("two package inputs would write the same file", path=name)
+        self.names.add(folded)
+        self.total += size
+        # One slot stays free for the package's bundle.json.
+        if len(self.names) > MAX_FILES - 1 or self.total > MAX_TOTAL_BYTES:
+            raise _build_error("Adapter package exceeds the unified package budget")
+        if size > MAX_FILE_BYTES:
+            raise _build_error("package file exceeds the unified file budget", path=name)
+        target = self.root.joinpath(*PurePosixPath(name).parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        return target
+
+    def write(self, name: str, raw: bytes) -> None:
+        with self.claim(name, len(raw)).open("xb") as stream:
+            stream.write(raw)
+
+    def unpack_wheel(self, wheel: str, raw: bytes) -> None:
+        """Unpack a reviewed wheel into the package root.
+
+        The host starts Python sidecars isolated (``python -I``) with only the
+        package root importable, so wheels cannot be installed at runtime.
+        """
+
+        try:
+            archive = zipfile.ZipFile(io.BytesIO(raw))
+        except zipfile.BadZipFile as exc:
+            raise _build_error("reviewed wheel is not a readable zip archive", path=wheel) from exc
+        with archive:
+            for info in archive.infolist():
+                if info.is_dir():
+                    continue
+                top, slash, rest = info.filename.partition("/")
+                if top.endswith(".data"):
+                    raise _build_error(
+                        "wheel .data directories are not unpacked; build a pure wheel "
+                        "without scripts, headers or data files",
+                        path=wheel,
+                    )
+                if not slash and top.casefold().endswith(".pth"):
+                    # The host puts only the package root on sys.path; it
+                    # never processes .pth files there.
+                    raise _build_error(
+                        "wheels that rely on .pth path files cannot run from a package; "
+                        "ship the modules at the wheel root",
+                        path=wheel,
+                        member=info.filename,
+                    )
+                if "+" in top:
+                    # A renamed .dist-info would no longer match its RECORD.
+                    raise _build_error(
+                        "wheels with a local version label (+) cannot be unpacked "
+                        "into a package; build the wheel without one",
+                        path=wheel,
+                    )
+                if stat.S_IFMT(info.external_attr >> 16) not in {
+                    0,
+                    stat.S_IFREG,
+                } or info.flag_bits & 0x1:
+                    raise _build_error(
+                        "wheel member is not a plain regular file",
+                        path=wheel,
+                        member=info.filename,
+                    )
+                target = self.claim(top + slash + rest, info.file_size)
+                try:
+                    with archive.open(info) as content, target.open("xb") as stream:
+                        shutil.copyfileobj(content, stream)
+                except (
+                    zipfile.BadZipFile,
+                    zlib.error,
+                    EOFError,
+                    NotImplementedError,
+                    OSError,
+                ) as exc:
+                    raise _build_error(
+                        "wheel member could not be unpacked",
+                        path=wheel,
+                        member=info.filename,
+                        errorType=type(exc).__name__,
+                    ) from exc
+
+
+def _output_path(output: Path | str, root: Path, *, force: bool) -> Path:
+    destination = Path(output).expanduser().absolute()
+    if destination.suffix != ".cspkg":
+        raise _build_error("package output must end in .cspkg")
+    if destination.resolve(strict=False).is_relative_to(root):
+        raise _build_error("package output must be outside the Adapter source tree")
+    if destination.is_symlink() or (destination.exists() and not destination.is_file()):
+        raise _build_error("package output exists and is not a regular file")
+    if destination.exists() and not force:
+        raise github_import_error(
+            "PLUGIN_ADAPTER_BUILD_OUTPUT_EXISTS",
+            "package output already exists; pass --force to replace it",
+        )
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise _build_error(
+            "package output folder could not be created", errorType=type(exc).__name__
+        ) from exc
+    return destination
+
+
+def _publish_new(temporary: Path, destination: Path) -> None:
+    """Move verified bytes to a name that must not exist yet, atomically."""
+
+    try:
+        os.link(temporary, destination)
+        return
+    except FileExistsError:
+        raise
+    except OSError:
+        pass  # This disk has no hard links (exFAT, some network shares).
+    if os.name == "nt":
+        os.rename(temporary, destination)  # Never replaces on Windows.
+        return
+    # POSIX offers no portable no-replace rename without links; refuse rather
+    # than leave a half-made file under the final name.
+    raise _build_error(
+        "this disk cannot publish a new file without risking an existing one; "
+        "build to another folder or pass --force"
+    )
+
+
+def _publish(built: Path, sha256: str, destination: Path, *, force: bool) -> None:
+    """Copy verified bytes beside the output, check them, then publish them."""
+
+    temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        digest = hashlib.sha256()
+        with built.open("rb") as source, temporary.open("xb") as stream:
+            while chunk := source.read(1024 * 1024):
+                digest.update(chunk)
+                stream.write(chunk)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if "sha256:" + digest.hexdigest() != sha256:
+            raise _build_error("package bytes changed while they were published")
+        if force:
+            os.replace(temporary, destination)
+        else:
+            _publish_new(temporary, destination)
+    except FileExistsError as exc:
+        raise github_import_error(
+            "PLUGIN_ADAPTER_BUILD_OUTPUT_EXISTS",
+            "package output already exists; pass --force to replace it",
+        ) from exc
+    except OSError as exc:
+        raise _build_error(
+            "package output could not be written", errorType=type(exc).__name__
+        ) from exc
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def build_reviewed_adapter_package(
     source: Path | str,
     output: Path | str,
     *,
-    python_requires: str = DEFAULT_PYTHON_REQUIRES,
-    operating_systems: tuple[str, ...] = ("windows",),
-    architectures: tuple[str, ...] = ("x86_64",),
-    host_version: str = DEFAULT_HOST_VERSION,
     force: bool = False,
-) -> tuple[ValidatedAdapterSource, VerifiedPlatformBundle]:
+) -> tuple[ValidatedAdapterSource, VerifiedPackage]:
+    """Build a unified ``.cspkg`` from a completed, human-reviewed Adapter source."""
+
     validated = validate_adapter_source(source)
-    inputs = {item["path"]: item for item in validated.package_inputs}
-    probe = validated.manifest.probes[0]
+    destination = _output_path(output, validated.root, force=force)
     with tempfile.TemporaryDirectory(prefix="candlescope-adapter-package-") as value:
-        staging = Path(value).resolve(strict=True)
-        for source_path, item in sorted(inputs.items()):
-            if source_path == "conformance/control-transcript.json":
-                destination_path = f"probes/{probe.id}.json"
-            elif source_path == "manifest.json" or source_path.startswith(
+        workspace = Path(value).resolve(strict=True)
+        staging = _Staging(workspace / "package")
+        staging.root.mkdir()
+        for source_path, item in sorted(
+            (item["path"], item) for item in validated.package_inputs
+        ):
+            if source_path != "manifest.json" and not source_path.startswith(
                 _BUNDLE_SOURCE_PREFIXES
             ):
-                destination_path = source_path
-            else:
-                # Reviewed source entries are receipt-bound but are not distributable
-                # platform content. Their built wheel/runtime counterpart is copied by
-                # one of the branches above.
+                # Reviewed sources and the conformance transcript are bound by
+                # the receipt but are not package content; their built
+                # counterparts (wheels, runtime artifacts) are.
                 continue
-            _, raw = _file(
-                validated.root,
-                source_path,
-                maximum=MAX_PACKAGE_INPUT_BYTES,
-            )
+            _, raw = _file(validated.root, source_path, maximum=MAX_PACKAGE_INPUT_BYTES)
             if len(raw) != item["size"] or _sha256(raw) != item["sha256"]:
                 raise github_import_error(
                     "PLUGIN_ADAPTER_SOURCE_DIGEST_MISMATCH",
                     "package input changed after source-lock validation",
                     details={"path": source_path},
                 )
-            destination = staging.joinpath(*PurePosixPath(destination_path).parts)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(raw)
-        bundle = build_platform_bundle(
-            staging,
-            Path(output),
-            python_requires=python_requires,
-            operating_systems=operating_systems,
-            architectures=architectures,
-            host_version=host_version,
-            force=force,
-        )
-    if bundle.manifest.schema_version != 3 or bundle.manifest.plugin.id != validated.plugin_id:
-        raise github_import_error(
-            "PLUGIN_ADAPTER_BUILD_OUTPUT_INVALID",
-            "built bundle identity changed after source-lock validation",
-        )
-    return validated, bundle
+            if source_path.startswith("wheels/") and source_path.endswith(".whl"):
+                staging.unpack_wheel(source_path, raw)
+            else:
+                staging.write(source_path, raw)
+        # The host runs exactly this file; it must be the reviewed entry.
+        staged_entry = staging.root.joinpath(*PurePosixPath(validated.entry_path).parts)
+        if (
+            not staged_entry.is_file()
+            or _sha256(staged_entry.read_bytes()) != validated.entry_sha256
+        ):
+            raise github_import_error(
+                "PLUGIN_ADAPTER_SOURCE_DIGEST_MISMATCH",
+                "the package does not carry the reviewed Adapter entry unchanged",
+                details={"path": validated.entry_path},
+            )
+        built = workspace / "adapter.cspkg"
+        try:
+            package = build_package(staging.root, built)
+        except (PackageError, ManifestError) as exc:
+            raise _build_error(
+                "the unified package could not be built", reason=str(exc)
+            ) from exc
+        except OSError as exc:
+            # The temporary folder may sit on a disk without hard links.
+            raise _build_error(
+                "the unified package could not be built in the temporary folder",
+                errorType=type(exc).__name__,
+            ) from exc
+        if package.manifest.id != validated.plugin_id:
+            raise _build_error("built package identity changed after source-lock validation")
+        _publish(built, package.sha256, destination, force=force)
+    return validated, package
 
 
 __all__ = [
     "ValidatedAdapterSource",
-    "build_reviewed_adapter_bundle",
+    "build_reviewed_adapter_package",
     "validate_adapter_source",
 ]

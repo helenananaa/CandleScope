@@ -45,9 +45,9 @@ def bars(count, *, forming=False):
     return tuple(replace(bar,time=(bar.time//60)*60) for bar in runtime_bars(count,forming=forming))
 
 TRACE = ContextVar('chart_calculation_wire_trace', default=None)
-# ScriptRuntimeHost sends every update as a full window until P2 (#152): a forming or
-# confirmed update reaches the chart as a complete snapshot, not as a changed range.
-UPDATE_FRAME = 'indicator.snapshot'
+# ScriptRuntimeHost keeps live bases (P2, #152): a forming or confirmed update reaches the
+# chart as its changed range, not as a complete snapshot.
+UPDATE_FRAME = 'indicator.replace_range'
 
 
 def process_exited(pid):

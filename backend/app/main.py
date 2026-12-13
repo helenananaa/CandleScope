@@ -23,6 +23,7 @@ import asyncio
 import logging
 import os
 import sys
+import threading
 
 # ── Monkey-patch: websockets recv_messages bug ──────────────────
 # websockets ≥15 initializes ``recv_messages`` in ``connection_made``,
@@ -105,7 +106,7 @@ if RUNTIME_MODE == "LIVE":
     from app.api.v1.trading_accounts import router as trading_accounts_router
     from app.api.v1.local_data import router as local_data_router
     from app.data_engine.data_manager.capacity import build_capacity_snapshot
-    from app.plugin_core_v2 import CorePluginPlatform, create_core_plugin_router
+    from app.plugin_core_v2 import create_core_plugin_router
     from app.data_engine.storage import initialize_market_storage
     from app.readonly_accounts.api import router as readonly_accounts_router
     from app.data_sources.api import router as data_sources_router
@@ -414,14 +415,49 @@ async def _init_replay_runtime() -> None:
 
 
 def _plugin_plane_issue_from_exception(exc: BaseException) -> tuple[str, str]:
-    from app.indicator.runtime_routes import IndicatorRuntimeRoutesError
+    from app.indicator.runtime_routes import (
+        IndicatorRuntimeRoutesError,
+        IndicatorRuntimeRoutesRetiredModeError,
+    )
 
+    if isinstance(exc, IndicatorRuntimeRoutesRetiredModeError):
+        return "INDICATOR_RUNTIME_ROUTES_RETIRED_MODE", _retired_route_hint(exc.source)
     if isinstance(exc, IndicatorRuntimeRoutesError):
         return (
             "INDICATOR_RUNTIME_ROUTES_INVALID",
             "indicator runtime routes are invalid",
         )
     return type(exc).__name__, "plugin plane failed during startup"
+
+
+def _retired_route_hint(source: str | None) -> str:
+    """Say which routes file to fix. Health is public to the local client: no paths."""
+    from app.indicator.runtime_routes import (
+        BUNDLED_INDICATOR_RUNTIME_ROUTES_ENV,
+        INDICATOR_RUNTIME_ROUTES_ENV,
+        ROUTE_SOURCE_OVERRIDE,
+        ROUTE_SOURCE_PACKAGED,
+    )
+
+    fix = (
+        'give each one "mode": "sidecar" and a "runtimeId" (candlescope.pine-compat '
+        "for pine, candlescope.python-indicator for python)"
+    )
+    if source == ROUTE_SOURCE_OVERRIDE:
+        return (
+            f"the routes file named by {INDICATOR_RUNTIME_ROUTES_ENV} uses a retired "
+            f"legacy or shadow route: {fix}, or remove {INDICATOR_RUNTIME_ROUTES_ENV} "
+            "from the environment and from .env to use the profile's routes"
+        )
+    if source == ROUTE_SOURCE_PACKAGED:
+        return (
+            f"the packaged routes file named by {BUNDLED_INDICATOR_RUNTIME_ROUTES_ENV} "
+            "uses a retired legacy or shadow route: reinstall CandleScope"
+        )
+    return (
+        "the profile's indicator-runtime-routes.json uses a retired legacy or shadow "
+        f"route: {fix}, or delete the file to use the built-in routes"
+    )
 
 
 def _mark_plugin_plane_degraded(*, code: str, message: str) -> None:
@@ -442,6 +478,65 @@ def _mark_plugin_plane_degraded(*, code: str, message: str) -> None:
         "issues": issues[:8],
     }
     logger.warning("Plugin plane degraded (%s): %s", code, message)
+
+
+def _plugin_plane_health() -> dict | None:
+    """The plugin plane as /health reports it, with the plugin center's own state.
+
+    The center stays open when the previous plugin platform cannot be read and
+    clears that once a later read succeeds, so its failure is read live rather
+    than recorded once at startup.
+    """
+
+    center = getattr(app.state, "plugin_platform_v2", None)
+    failure = getattr(center, "failure", None)
+    current = getattr(app.state, "plugin_plane", None)
+    if not isinstance(current, dict):
+        return None
+    view = {
+        key: current[key]
+        for key in ("status", "reasonCode", "reason", "issues")
+        if key in current
+    }
+    if failure is None:
+        return view
+    issues = [
+        item for item in list(view.get("issues") or []) if item.get("code") != failure["code"]
+    ]
+    degraded = view.get("status") == "degraded"
+    return {
+        "status": "degraded",
+        "reasonCode": view.get("reasonCode") if degraded else failure["code"],
+        "reason": view.get("reason") if degraded else failure["message"],
+        "issues": [*issues, {"code": failure["code"]}][:8],
+    }
+
+
+async def _retired_trading_notices() -> tuple[dict, ...]:
+    """The retired-trading notice, read off the event loop (the data folder can
+    be on a slow share); a failure to look leaves the notice out, never startup."""
+
+    from app.plugin_core_v2.bootstrap import retired_trading_notices_from_environment
+
+    try:
+        return await asyncio.to_thread(retired_trading_notices_from_environment)
+    except Exception as exc:  # noqa: BLE001 -- only a look for old files
+        logger.warning("[startup] retired trading notice unavailable: %s", exc)
+        return ()
+
+
+def _log_retired_trading_notice_in_background() -> threading.Thread:
+    from app.plugin_core_v2.bootstrap import retired_trading_notices_from_environment
+
+    def scan() -> None:
+        try:
+            retired_trading_notices_from_environment()  # logs the notice itself
+        except Exception as exc:  # noqa: BLE001 -- only a look for old files
+            logger.warning("[startup] retired trading notice unavailable: %s", exc)
+
+    thread = threading.Thread(target=scan, name="retired-trading-notice", daemon=True)
+    thread.start()
+    return thread
 
 
 async def _stop_plugin_owner(owner: object | None) -> None:
@@ -465,8 +560,8 @@ async def _start_plugin_plane() -> None:
     )
     from app.plugin_core_v2 import (
         DisabledCorePluginPlatform,
-        build_core_plugin_platform_from_environment,
         build_management_guard_from_environment,
+        build_plugin_center_from_environment,
     )
     from app.plugin_lifecycle.script_runtime import ScriptRuntimeHost
 
@@ -488,23 +583,26 @@ async def _start_plugin_plane() -> None:
         indicator_runtime_service = IndicatorRuntimeService(
             IndicatorRuntimeRoutes.first_party_sidecar_default(),
             host=chart_runtime_host,
-            legacy_languages=frozenset(),
         )
         await indicator_runtime_service.start()
 
+    # Platform v2 no longer runs (ADR-PLUGIN-001 P4): the plugin center lists what
+    # it left and owns the marketplace; the management guard stands on its own.
+    notices = await _retired_trading_notices()
     try:
-        plugin_platform_v2 = build_core_plugin_platform_from_environment(
-            host_name=APP_NAME,
+        plugin_platform_v2 = build_plugin_center_from_environment(
             host_version=PLUGIN_PLATFORM_V2_HOST_VERSION,
-        )
-        plugin_platform_v2_guard = build_management_guard_from_environment(
-            platform=plugin_platform_v2,
+            notices=notices,
         )
     except Exception as exc:
         code, message = _plugin_plane_issue_from_exception(exc)
         _mark_plugin_plane_degraded(code=code, message=message)
-        await _stop_plugin_owner(plugin_platform_v2)
-        plugin_platform_v2 = DisabledCorePluginPlatform()
+        plugin_platform_v2 = DisabledCorePluginPlatform(notices=notices)
+    try:
+        plugin_platform_v2_guard = build_management_guard_from_environment()
+    except Exception as exc:
+        code, message = _plugin_plane_issue_from_exception(exc)
+        _mark_plugin_plane_degraded(code=code, message=message)
         plugin_platform_v2_guard = None
 
     if app.state.unified_plugin_runtime.errors:
@@ -630,6 +728,10 @@ async def _startup_event_impl() -> None:
             raise
         logger.info("Started LOCAL_OFFLINE runtime at %s", LOCAL_DATA_DIR)
         print("[startup] LOCAL_OFFLINE runtime [ok]")
+        # Offline mode has no plugin center: the retired-trading notice only goes to
+        # the log (and to the center on the next normal start). A daemon thread, so
+        # an unreachable old plugin folder holds up neither offline work nor exit.
+        _log_retired_trading_notice_in_background()
         await activate_unified(app)
         freeze_startup_heap(enabled=GC_FREEZE_STARTUP_HEAP)
         return
@@ -760,28 +862,22 @@ async def _startup_event_impl() -> None:
                 ),
             )
         try:
-            if data_manager is not None:
-                from app.plugin_market_v2 import DataManagerConsumerPort
-
-                plugin_platform_v2.bind_market_data(
-                    DataManagerConsumerPort(data_manager)
-                )
             from app.exchanges.symbol_catalog import (
                 evict_exchange_metadata,
                 refresh_exchange_metadata,
             )
 
-            plugin_platform_v2.bind_symbol_refresher(
-                refresh_exchange_metadata,
-                evictor=evict_exchange_metadata,
-            )
-            if isinstance(plugin_platform_v2, CorePluginPlatform):
-                plugin_platform_v2.marketplace.bind_unified(app.state.unified_plugin_runtime)
+            # Unified provider packages (ADR-PLUGIN-001 P3) refresh the symbol catalog.
+            unified_runtime = getattr(app.state, "unified_plugin_runtime", None)
+            if unified_runtime is not None:
+                unified_runtime.providers.bind_symbol_refresher(
+                    refresh_exchange_metadata,
+                    evictor=evict_exchange_metadata,
+                )
+            marketplace = getattr(plugin_platform_v2, "marketplace", None)
+            if marketplace is not None:
+                marketplace.bind_unified(app.state.unified_plugin_runtime)
             await plugin_platform_v2.start()
-            plugin_platform_v2.publish_event(
-                "candlescope.app.ready/1",
-                {"hostVersion": PLUGIN_PLATFORM_V2_HOST_VERSION},
-            )
         except Exception as exc:
             code, message = _plugin_plane_issue_from_exception(exc)
             _mark_plugin_plane_degraded(code=code, message=message)
@@ -789,7 +885,9 @@ async def _startup_event_impl() -> None:
             app.state.unified_plugin_runtime.marketplace_policy = None
             from app.plugin_core_v2 import DisabledCorePluginPlatform
 
-            plugin_platform_v2 = DisabledCorePluginPlatform()
+            plugin_platform_v2 = DisabledCorePluginPlatform(
+                notices=getattr(plugin_platform_v2, "notices", ())
+            )
             app.state.plugin_platform_v2 = plugin_platform_v2
             print("[startup] Plugin Platform v2 degraded; core market runtime continues")
     except BaseException:
@@ -1020,9 +1118,6 @@ async def _shutdown_components() -> None:
     plugin_platform_v2 = getattr(app.state, "plugin_platform_v2", None)
     if plugin_platform_v2 is not None:
         try:
-            plugin_platform_v2.publish_event(
-                "candlescope.app.stopping/1", {"reason": "Application shutdown"}
-            )
             await plugin_platform_v2.stop()
         except Exception as exc:
             logger.warning("Plugin Platform v2 shutdown error: %s", exc, exc_info=True)
@@ -1146,13 +1241,9 @@ async def health_check() -> dict:
             "runtime": {"status": "unavailable", "started": False},
         }
         result["status"] = "degraded"
-    plugin_plane = getattr(app.state, "plugin_plane", None)
-    if isinstance(plugin_plane, dict):
-        result["plugin_plane"] = {
-            key: plugin_plane[key]
-            for key in ("status", "reasonCode", "reason", "issues")
-            if key in plugin_plane
-        }
+    plugin_plane = _plugin_plane_health()
+    if plugin_plane is not None:
+        result["plugin_plane"] = plugin_plane
         if plugin_plane.get("status") == "degraded":
             result["status"] = "degraded"
     plugin_platform_v2 = getattr(app.state, "plugin_platform_v2", None)

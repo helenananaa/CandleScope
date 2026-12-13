@@ -16,6 +16,7 @@ import httpx
 import pytest
 from app.local_data.runtime import LocalOfflineProfileMiddleware
 from app.plugin_lifecycle import LifecycleError, PackageStore, build_package
+from app.plugin_lifecycle import store as store_module
 from app.plugin_lifecycle.api import create_unified_router
 from app.plugin_lifecycle.bootstrap import (
     activate_unified,
@@ -55,6 +56,7 @@ def bundle(
     version="1.0.0",
     dependencies=None,
     commands=None,
+    manifest_changes=None,
 ):
     folder = tmp_path / uuid.uuid4().hex
     folder.mkdir()
@@ -71,6 +73,7 @@ def bundle(
     }
     if commands is not None:
         manifest["commands"] = commands
+    manifest.update(manifest_changes or {})
     (folder / "manifest.json").write_text(json.dumps(manifest))
     for name, content in (assets or {"backend.py": BACKEND}).items():
         target = folder / name
@@ -228,6 +231,52 @@ async def test_restricted_sidecar_never_silently_runs_as_full_trust(tmp_path):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("changes,error", [
+    # A provider contribution must follow the provider contract.
+    ({"contributions": [{"id": "symbols", "kind": "symbol-provider/2", "entryId": "worker",
+                         "configuration": {"exchange": "keyed-fx"}}]}, "symbol provider configuration"),
+    # Host capabilities are spent by contributions; a package without them asks for nothing.
+    ({"permissions": [{"id": "network.connect/1", "scope": {"domains": ["fx.example.com"]}}]},
+     "spent by contributions"),
+    ({"permissions": ["secrets.use/1"]}, "spent by contributions"),
+    ({"permissions": ["files.read/1"]}, "unsupported unified capability"),
+    # Such an entry speaks the contribution protocol only.
+    ({"commands": [{"id": "search", "title": "Search", "entryId": "worker"}],
+      "contributions": [{"id": "symbols", "kind": "symbol-provider/2", "entryId": "worker",
+                         "configuration": {"exchange": "keyed-fx"}}]},
+     "cannot also serve commands"),
+])
+async def test_version_2_packages_are_checked_before_they_run(tmp_path, changes, error):
+    # ADR-PLUGIN-001 P3: a registry that names an invalid one (written by hand or
+    # another build) still fails only that package.
+    async with owner(tmp_path) as (runtime, _):
+        source = bundle(tmp_path, entries=[{"id": "worker", "kind": "sidecar", "path": "worker.py",
+                                            "runtime": "python-module"}],
+                        assets={"worker.py": WORKER}, manifest_changes={"hostApiVersion": 2, **changes})
+        staged = runtime.store.stage(source)
+        with pytest.raises(LifecycleError, match=error):
+            runtime.validate_activation(staged.manifest)
+        approved = runtime.store.review(staged.sha256).get("capabilities")
+        runtime.store.activate(staged.sha256, expected_revision=0, acknowledgement=f"full-trust:{staged.sha256}"
+                               + (f":capabilities:{approved['sha256']}" if approved else ""))
+        await runtime.reconcile()
+        assert not runtime.running
+        assert error in runtime.errors["example.multi"]
+
+
+@pytest.mark.anyio
+async def test_a_version_2_package_without_contributions_runs_on_the_version_1_protocol(tmp_path):
+    async with owner(tmp_path) as (runtime, _):
+        source = bundle(tmp_path, entries=[{"id": "worker", "kind": "sidecar", "path": "worker.py",
+                                            "runtime": "python-module"}],
+                        assets={"worker.py": WORKER}, manifest_changes={"hostApiVersion": 2})
+        install(runtime.store, source)
+        await runtime.reconcile()
+        assert set(runtime.running) == {("example.multi", "worker")}
+        assert runtime.running[("example.multi", "worker")].executor.capabilities is None
+
+
+@pytest.mark.anyio
 async def test_late_results_and_published_callbacks_are_revoked_before_cleanup(
     tmp_path,
 ):
@@ -368,6 +417,7 @@ async def test_guarded_http_lifecycle_uses_actual_bootstrap_and_rejects_stale_in
                 )
             ).json()
             digest = review["packageSha256"]
+            assert "activationBlocked" not in review and "capabilities" not in review
             response = await client.post(
                 base + "/change",
                 json={
@@ -411,6 +461,66 @@ async def test_guarded_http_lifecycle_uses_actual_bootstrap_and_rejects_stale_in
             ).status_code == 409
             forwarded = {**headers, "X-Forwarded-For": "127.0.0.1"}
             assert (await client.get(base, headers=forwarded)).status_code == 403
+    finally:
+        await stop_unified(app)
+
+
+@pytest.mark.anyio
+async def test_review_says_when_this_build_cannot_activate_a_package(tmp_path, monkeypatch):
+    # The plugin center explains instead of offering a confirmation that
+    # activation would refuse (ADR-PLUGIN-001 P3a).
+    app = FastAPI()
+    app.state.log = []
+    app.include_router(create_unified_router())
+    prepare_unified(app, store=PackageStore(tmp_path / "store"))
+    guard = LocalManagementGuard(["http://127.0.0.1:15173"])
+    app.state.unified_management_guard = guard
+    await activate_unified(app)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 12345)),
+            base_url="http://127.0.0.1:18080",
+        ) as client:
+            base = "/api/v2/plugins/manage/unified"
+            headers = guard.trusted_headers(user_action="unified-test")
+            source = bundle(tmp_path, entries=[{"id": "worker", "kind": "sidecar", "path": "worker.py",
+                                                "runtime": "python-module"}],
+                            assets={"worker.py": WORKER}, manifest_changes={"hostApiVersion": 2, "contributions": [
+                                {"id": "symbols", "kind": "symbol-provider/2", "entryId": "worker",
+                                 "configuration": {"exchange": "keyed-fx", "_sandbox": 1}}],
+                                "permissions": [{"id": "network.connect/1", "scope": {"_sandbox": True}}]})
+            staged = (await client.post(base + "/stage", content=source.read_bytes(), headers=headers)).json()
+            digest = staged["packageSha256"]
+            # The provider contract refuses this configuration, so the review
+            # says so and the plugin center offers no confirmation.
+            assert "symbol provider configuration" in staged["activationBlocked"]
+            # Plugin-defined keys reach the review whole, whatever they start with.
+            assert staged["capabilities"]["permissions"] == [
+                {"id": "network.connect/1", "scope": {"_sandbox": True}}]
+            assert staged["manifest"]["contributions"][0]["configuration"] == {
+                "_sandbox": 1, "exchange": "keyed-fx"}
+            approval = f"full-trust:{digest}:capabilities:{staged['capabilities']['sha256']}"
+            refused = await client.post(base + "/change", json={
+                "action": "activate", "digest": digest, "revision": 0, "acknowledgement": approval},
+                headers=headers)
+            assert refused.status_code == 409
+            store = app.state.unified_plugin_runtime.store
+            assert store.snapshot()["plugins"] == {}
+            again = (await client.post(base + "/review", json={"digest": digest}, headers=headers)).json()
+            assert "symbol provider configuration" in again["activationBlocked"]
+            assert again["capabilities"] == staged["capabilities"]
+            # An older build that cannot run version 2 reviews it from the upload
+            # and keeps nothing.
+            with monkeypatch.context() as older:
+                older.setattr(store_module, "ACTIVATED_API_VERSIONS", frozenset({1}))
+                kept = sorted(store.packages.iterdir())
+                other = bundle(tmp_path, entries=[{"id": "worker", "kind": "sidecar", "path": "worker.py",
+                                                   "runtime": "python-module"}],
+                               assets={"worker.py": WORKER}, version="2.0.0",
+                               manifest_changes={"hostApiVersion": 2})
+                preview = (await client.post(base + "/stage", content=other.read_bytes(), headers=headers)).json()
+                assert "cannot run hostApiVersion 2" in preview["activationBlocked"]
+                assert sorted(store.packages.iterdir()) == kept
     finally:
         await stop_unified(app)
 

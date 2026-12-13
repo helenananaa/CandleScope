@@ -601,7 +601,6 @@ export const nativeTraditional: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.environmentOff": "環境變數 {variable} 讓連線保持關閉，因此這個開關無法變更。",
   "externalModels.loadFailed": "無法讀取此設定。請關閉設定後重試。",
   "externalModels.saveFailed": "無法儲存此設定，請重試。",
-  "plugin.trust.scriptRuntimeExecution": "安裝程式會建立獨立的 Python 環境並執行套件校驗探針。重新啟動後，指令碼以目前使用者身分執行，沒有作業系統沙箱；檔案、網路和子處理程序存取不受平台外掛權限摘要的限制。",
   "pine.host.alerts": "將收盤確認的 Pine 提醒傳送到通知中心",
   "pine.host.alertHint": "需要圖表保持訂閱。歷史計算和預覽不會通知；可在提醒面板管理自動建立的 Pine 規則、通知管道和暫停狀態。",
   "pine.host.alertsUnavailable": "此圖表不支援：沒有即時指標訂閱，因此 Pine 提醒無法生效。",

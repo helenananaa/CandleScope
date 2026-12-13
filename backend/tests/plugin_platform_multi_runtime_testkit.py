@@ -8,7 +8,8 @@ from typing import Any
 
 from candlescope_plugin_sdk.platform_v2 import PluginManifest
 
-from app.plugin_installer_v2.bundle import VerifiedPlatformBundle, build_platform_bundle
+from app.plugin_installer_v2.bundle import VerifiedPlatformBundle
+from tests.v2_bundle_builder import build_platform_bundle
 from tests.plugin_platform_bundle_testkit import build_platform_sdk_wheel
 
 

@@ -7,6 +7,8 @@ import logging
 import sqlite3
 import time
 import uuid
+from collections import deque
+from dataclasses import dataclass
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator, Protocol
@@ -417,6 +419,15 @@ class AlertOutboxStore:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class _PendingReceipt:
+    event_id: str
+    delivery_id: str
+    status: str
+    detail: str
+    retry_at: int | None = None
+
+
 class AlertOutboxWorker:
     """Drain durable webhook deliveries with capped exponential backoff."""
 
@@ -436,6 +447,7 @@ class AlertOutboxWorker:
         self._wake = asyncio.Event()
         self._stop_requested = False
         self._last_error: str | None = None
+        self._receipts: deque[_PendingReceipt] = deque()
 
     @property
     def running(self) -> bool:
@@ -446,6 +458,7 @@ class AlertOutboxWorker:
             return
         self._stop_requested = False
         await asyncio.to_thread(self.store.recover_incomplete)
+        self._receipts.clear()
         self._task = asyncio.create_task(self._run(), name="alerts:webhook-outbox")
         self._wake.set()
 
@@ -476,8 +489,22 @@ class AlertOutboxWorker:
         return activated
 
     async def run_once(self, *, now_ms: int | None = None, limit: int = 32) -> int:
+        # A failed history write leaves the row processing. Retry only the
+        # receipt, preserving the sender result and its original retry deadline.
+        # Rotate failures so a broken row cannot strand unrelated deliveries.
         processed = 0
-        while processed < max(1, int(limit)):
+        failure = None
+        for _ in range(len(self._receipts)):
+            if self._stop_requested:
+                return processed
+            try:
+                await self._commit_receipt(self._receipts[0])
+            except Exception as exc:
+                self._receipts.rotate(-1)
+                failure = exc
+            else:
+                self._receipts.popleft()
+        while processed < max(1, int(limit)) and len(self._receipts) < 32:
             if self._stop_requested:
                 break
             entry = await asyncio.to_thread(self.store.claim_due, now_ms=now_ms)
@@ -485,6 +512,8 @@ class AlertOutboxWorker:
                 break
             await self._deliver(entry, now_ms=now_ms)
             processed += 1
+        if failure is not None:
+            raise failure
         return processed
 
     async def _deliver(self, entry: dict[str, Any], *, now_ms: int | None = None) -> None:
@@ -503,29 +532,30 @@ class AlertOutboxWorker:
         attempts = int(entry.get("attempts") or 0)
         current = int(time.time() * 1000) if now_ms is None else int(now_ms)
         if result.delivered:
-            await self._record_receipt(event_id, delivery_id, "delivered", result.detail)
-            await asyncio.to_thread(self.store.mark_delivered, delivery_id, result.detail)
-            await self._prune_terminal()
-            return
-
-        if result.retryable and attempts < self.settings.max_attempts:
+            receipt = _PendingReceipt(event_id, delivery_id, "delivered", result.detail)
+        elif result.retryable and attempts < self.settings.max_attempts:
             delay = min(
                 self.settings.max_retry_delay_ms,
                 self.settings.base_retry_delay_ms * (2 ** max(0, attempts - 1)),
             )
             if result.retry_after_ms is not None:
                 delay = min(self.settings.max_retry_delay_ms, max(delay, result.retry_after_ms))
-            await self._record_receipt(event_id, delivery_id, "retrying", result.detail)
-            await asyncio.to_thread(
-                self.store.mark_retry,
-                delivery_id,
-                result.detail,
-                current + delay,
-            )
-            return
+            receipt = _PendingReceipt(event_id, delivery_id, "retrying", result.detail, current + delay)
+        else:
+            receipt = _PendingReceipt(event_id, delivery_id, "error", result.detail)
+        try:
+            await self._commit_receipt(receipt)
+        except Exception:
+            self._receipts.append(receipt)
+            raise
 
-        await self._record_receipt(event_id, delivery_id, "error", result.detail)
-        await asyncio.to_thread(self.store.mark_dead_letter, delivery_id, result.detail)
+    async def _commit_receipt(self, receipt: _PendingReceipt) -> None:
+        await self._record_receipt(receipt.event_id, receipt.delivery_id, receipt.status, receipt.detail)
+        if receipt.retry_at is not None:
+            await asyncio.to_thread(self.store.mark_retry, receipt.delivery_id, receipt.detail, receipt.retry_at)
+            return
+        mark = self.store.mark_delivered if receipt.status == "delivered" else self.store.mark_dead_letter
+        await asyncio.to_thread(mark, receipt.delivery_id, receipt.detail)
         await self._prune_terminal()
 
     async def _prune_terminal(self) -> None:
