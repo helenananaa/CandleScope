@@ -62,6 +62,42 @@ def test_gap_detector_reports_fully_empty_requested_interior_range() -> None:
     asyncio.run(_run())
 
 
+def test_sparse_snapshot_counts_only_empty_spans_overlapping_each_hole(monkeypatch):
+    from app.data_engine.storage import native_empty_seconds
+
+    reads = []
+
+    def read(symbol, start, end):
+        reads.append((start, end))
+        return [(10_000, 10_000)] if start <= 10_000 <= end else []
+
+    monkeypatch.setattr(native_empty_seconds, "read", read)
+    # One unknown hole on either side of a confirmed empty second.
+    existing = set(range(0, 21_000, 1000)) - {1000, 10_000, 19_000}
+
+    async def scan(tolerance):
+        detector = GapDetector(BackfillConfig(gap_tolerance_bars=tolerance), _Storage(existing))
+        gaps = await detector.detect(
+            symbol="BTC/KRW", intervals=["1s"], range_start_ms=0,
+            range_end_ms=20_000, exchange="upbit", market_type="spot",
+        )
+        return [(gap.start_ms, gap.end_ms, gap.missing_bars) for gap in gaps]
+
+    assert asyncio.run(scan(0)) == [(1000, 1000, 1), (19_000, 19_000, 1)]
+    assert asyncio.run(scan(1)) == []
+    assert reads == [(0, 20_000), (0, 20_000)]
+
+
+def test_sparse_trade_snapshot_includes_both_endpoints_of_partial_spans():
+    from app.data_engine.history.native_seconds import NativeSparseSecondsCalendar
+
+    evidence = [(0, 60_000), (180_000, 240_000), (420_000, 420_000)]
+    calendar = NativeSparseSecondsCalendar("TEST", lambda *_: evidence, interval="1m")
+    snapshot = calendar.snapshot(0, 420_000)
+    assert snapshot.count_expected(60_000, 180_000, "1m") == 1
+    assert list(snapshot.expected_opens(60_000, 180_000, "1m")) == [120_000]
+
+
 def test_gap_detector_reports_single_missing_native_3m_bar() -> None:
     async def _run() -> None:
         missing_open_ms = 1_783_648_260_000

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import calendar
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from datetime import datetime, timezone
 from typing import Callable
 
@@ -42,9 +42,17 @@ class NativeSparseSecondsCalendar(AlwaysOpenCalendar):
 
     def snapshot(self, start_ms: int, end_ms: int) -> NativeSparseSecondsCalendar:
         """Freeze the confirmed empty spans for a single bounded gap scan."""
-        spans = tuple(self._lookup(self.symbol, start_ms, end_ms))
+        spans = merge_ranges(self._lookup(self.symbol, start_ms, end_ms), self.width)
+        # Disjoint spans have sorted ends as well as starts. Match the storage
+        # lookup's inclusive overlap rule without rescanning the window per hole.
+        starts = [a for a, _ in spans]
+        ends = [b for _, b in spans]
+
+        def lookup(symbol, start, end):
+            return spans[bisect_left(ends, start):bisect_right(starts, end)]
+
         return NativeSparseSecondsCalendar(
-            self.symbol, lambda *_: spans, interval=self.interval, calendar_id=self.calendar_id,
+            self.symbol, lookup, interval=self.interval, calendar_id=self.calendar_id,
         )
 
     def _refresh(self):
