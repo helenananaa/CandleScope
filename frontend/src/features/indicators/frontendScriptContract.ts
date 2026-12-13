@@ -14,6 +14,31 @@ const values = bars.map((bar, index) => {
 plot("SMA", values, { pane: "main", color: "#f59e0b" });
 `;
 
+// The engine's reference text is Python-like documentation. Only offer
+// an executable fork when a matching browser implementation exists.
+export function builtinFrontendScript(engine: string): string | null {
+  if (engine.toUpperCase() !== "MA") return null;
+  return `const period = Number(params.period ?? 20);
+if (!Number.isInteger(period) || period < 1 || period > 500) throw new Error("Invalid period");
+const source = params.source ?? "close";
+const prices = bars.map(bar => {
+  switch (source) {
+    case "hl2": return (bar.high + bar.low) / 2;
+    case "hlc3": return (bar.high + bar.low + bar.close) / 3;
+    case "ohlc4": return (bar.open + bar.high + bar.low + bar.close) / 4;
+    default: return bar[source];
+  }
+});
+const values = prices.map((_, index) => {
+  if (index + 1 < period) return null;
+  let sum = 0;
+  for (let i = index + 1 - period; i <= index; i++) sum += prices[i];
+  return sum / period;
+});
+plot("MA(" + period + ")", values, { pane: "main", color: params.color ?? "#f59e0b" });
+`;
+}
+
 export function isFrontendScript(indicator: Pick<IndicatorDefinition, "language"> | null | undefined): boolean {
   return indicator?.language?.trim().toLowerCase() === FRONTEND_SCRIPT_LANGUAGE;
 }

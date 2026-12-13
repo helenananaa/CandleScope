@@ -344,7 +344,7 @@ export class IndicatorStreamConnection {
     }
     // A reconnect can arrive while the server is still draining the old writer.
     if (pending && this.subscriptionAckTimeoutMs > 0 && message.ok === false
-      && message.code === "INDICATOR_SNAPSHOT_WRITER_BUSY"
+      && (message.code === "INDICATOR_SNAPSHOT_WRITER_BUSY" || message.code === "INDICATOR_CALCULATION_WRITER_BUSY")
       && pending.attempts < this.maxSubscriptionAttempts) {
       return;
     }

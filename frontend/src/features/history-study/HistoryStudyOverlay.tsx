@@ -190,6 +190,7 @@ export default function HistoryStudyOverlay({ cellId, revision, workspaceId, lin
         theme={style.theme} customBg={style.customBg} inheritApplicationTheme={style.inheritApplicationTheme ?? true}
         followLatest canLoadMoreLeft={false} canRestoreLatestWindow={false}
         mainOverlayLines={indicators.view.mainOverlayLines} subPanes={indicators.view.subPanes}
+        indicatorDrawings={indicators.view.drawings}
         indicatorMarkers={indicators.view.markers} indicatorFills={indicators.view.fills}
         onCrosshairMove={value => linkCoordinator.publishCrosshair(cellId, typeof value?.time === "number" ? value.time : null)}
         onUserViewportRangeChange={linkedViewport}

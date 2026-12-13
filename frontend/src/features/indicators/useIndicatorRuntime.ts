@@ -16,6 +16,7 @@ import type { MarketDataRuntime } from "../market-data/useMarketDataRuntime.js";
 import type { ChartDataCommitMeta } from "../market-data/useChartDataRuntime.js";
 import type { KlineBar } from "../market-data/marketDataTypes.js";
 import type { IndicatorRangeEvent } from "../market-data/klineContracts.js";
+import { retainCurrentIndicatorRangeRequests } from "../market-data/marketDataEvents.js";
 import { useMarketDataWorkspaceResources } from "../market-data/marketDataWorkspaceContext.js";
 import type { IndicatorStreamIdentity } from "./sharedIndicatorStreamCoordinator.js";
 import { useActiveIndicatorStore } from "./activeIndicatorStore.js";
@@ -189,6 +190,7 @@ export interface UseIndicatorRuntimeOptions {
 }
 
 interface ResolvedIndicatorRuntimeInputs {
+  eventSessionKey: string;
   seriesIdentity: KlineSeriesIdentityInput;
   candleDownColor: string;
   candleUpColor: string;
@@ -324,7 +326,9 @@ function resolveRuntimeInputs(
   const exchange = options.exchange ?? sessionView?.exchange ?? "binance";
   const seriesIdentity = resolveKlineSeriesIdentity(exchange, options.seriesIdentity ?? marketDataView?.seriesIdentity);
   const legacySeries = isLegacyKlineSeriesIdentity(exchange, seriesIdentity);
+  const eventSessionKey = options.sessionKey ?? sessionView?.sessionKey ?? "";
   const inputs: ResolvedIndicatorRuntimeInputs = {
+    eventSessionKey,
     seriesIdentity,
     candleDownColor: options.candleDownColor || "#ef4444",
     candleUpColor: options.candleUpColor || "#22c55e",
@@ -344,7 +348,7 @@ function resolveRuntimeInputs(
     realtimeEnabled: legacySeries && (options.realtimeEnabled ?? (realtimeMode === "enabled")),
     requestDemand: options.requestDemand ?? marketDataStatus?.requestDemand ?? null,
     seriesReady: options.seriesReady ?? (marketDataStatus?.activeChartReady ? 1 : 0),
-    sessionKey: (options.sessionKey ?? sessionView?.sessionKey ?? "") + (legacySeries ? "" : "|" + klineSeriesIdentityKey(exchange, seriesIdentity)),
+    sessionKey: eventSessionKey + (legacySeries ? "" : "|" + klineSeriesIdentityKey(exchange, seriesIdentity)),
     savedVisibleRange: asIndicatorVisibleRange(
       options.savedVisibleRange ?? sessionView?.savedVisibleRange ?? null,
     ),
@@ -583,7 +587,8 @@ export function useIndicatorRuntime(
     historyWindowPending,
     initialHistoryPending,
     interval,
-    indicatorRangeRequests,
+    indicatorRangeRequests: rangeEvents,
+    eventSessionKey,
     consumeIndicatorRangeRequest,
     marketType,
     realtimeEnabled,
@@ -594,6 +599,11 @@ export function useIndicatorRuntime(
     savedVisibleRange,
     symbol,
   } = resolveRuntimeInputs(options);
+  // Market events use the producer's session key. Only the internal
+  // indicator lifecycle adds the identity suffix for standalone callers.
+  const indicatorRangeRequests = useMemo(() => retainCurrentIndicatorRangeRequests(
+    rangeEvents, { sessionKey: eventSessionKey, interval },
+  ), [rangeEvents, eventSessionKey, interval]);
   const identityJson = JSON.stringify(resolvedIdentity);
   const seriesIdentity = useMemo(() => JSON.parse(identityJson) as KlineSeriesIdentityInput, [identityJson]);
   const onIndicatorRemoved = options.onIndicatorRemoved;
@@ -1191,7 +1201,7 @@ export function useIndicatorRuntime(
               ),
               error,
               runtimeNotice: pineRuntimeNotice(payload.meta, indicator.runtimeNotice),
-              ...(schema.length > 0 ? { paramSchema: schema } : {}),
+              ...(!error && (schema.length || indicator.language === "pine") ? { paramSchema: schema } : {}),
             }, error ? indicator.partialSeed ?? [] : updatePartialSeedRanges(
               indicator.partialSeed, "snapshot", payload.range, payload.seed, normalized.lines,
             ))
@@ -1203,7 +1213,7 @@ export function useIndicatorRuntime(
       type: "snapshot",
       indicatorId,
       normalized,
-      schema,
+      ...(!error ? { schema } : {}),
     });
   }, [
     activeIndicatorsRef,
@@ -1682,6 +1692,11 @@ export function useIndicatorRuntime(
       }
     }
 
+    const ownsTarget = (target: IndicatorRangeTargetRuntime) => {
+      if (currentStreamLifecycleKeyRef.current !== requestLifecycleKey) return false;
+      const current = activeIndicatorsRef.current.find(item => item.id === target.indicator.id);
+      return current && buildIndicatorResultCacheKey(current, cacheContext) === target.key;
+    };
     const resultGuards = new WeakMap<object, () => boolean>();
     const scheduled = indicatorRangeScheduler.ensureCoverage({
       sessionKey: requestLifecycleKey,
@@ -1796,11 +1811,8 @@ export function useIndicatorRuntime(
       },
       apply: ({ range, result: payload, target }) => {
         if (payload && resultGuards.get(payload)?.() === false) return false;
-        if (currentStreamLifecycleKeyRef.current !== requestLifecycleKey) return false;
+        if (!ownsTarget(target)) return false;
         if (payload?.code === "INDICATOR_RANGE_EMPTY" && !isResolvedIndicatorRangeEmpty(payload)) return false;
-        const currentIndicator = activeIndicatorsRef.current.find((item) => item.id === target.indicator.id);
-        if (!currentIndicator) return false;
-        if (buildIndicatorResultCacheKey(currentIndicator, cacheContext) !== target.key) return false;
         const responseRange = normalizeIndicatorRange(payload?.range) || range;
         applyWsReplaceRange(target.indicator.id, {
           ...payload,
@@ -1821,12 +1833,7 @@ export function useIndicatorRuntime(
           );
           return;
         }
-        if (activeIndicatorsRef.current.some((item) => item.id === target.indicator.id)) {
-          setIndicatorError(
-            target.indicator.id,
-            message,
-          );
-        }
+        if (ownsTarget(target)) setIndicatorError(target.indicator.id, message);
       },
       ...(onSettled
         ? {
@@ -2474,6 +2481,21 @@ export function useIndicatorRuntime(
     // itself; only an explicit revision invalidation or dirty range does.
     if (!subscriptionCachePolicy.invalidate) {
       if (revision) rebaseCachedIndicatorRevision(indicator, cacheContext, revision);
+      // The displayed tail may be only a preview. Resume from verified
+      // coverage, not the latest rendered point, even if bars did not rerender.
+      if (resumeStatus === "history_required") {
+        const rows = chartDataRef.current;
+        const last = rows.at(-1)?.time;
+        const closed = revision?.closedThrough ?? inferFixedIntervalClosedThrough(rows, requestContext.interval);
+        const covered = cachedSegments.at(-1)?.end;
+        if (last && closed) {
+          const missing = covered ? nextIndicatorBarTime(covered, requestContext.interval)
+            : resolveProvisionalIndicatorPreview(indicator)?.preview.barTime;
+          const start = missing && Math.max(missing, rows[0]!.time);
+          const end = Math.min(closed, last);
+          if (start && start <= end) queueWsFallback({ start, end }, "ws-history-required", revision);
+        }
+      }
       return;
     }
 
@@ -2526,6 +2548,7 @@ export function useIndicatorRuntime(
     markHostedRealtimeUnavailable,
     queueDirectIndicatorRangeIntent,
     requestDemandRef,
+    resolveProvisionalIndicatorPreview,
     runtimeContextRef,
     savedVisibleRange,
     setIndicatorError,
@@ -2606,12 +2629,11 @@ export function useIndicatorRuntime(
     reconcileConsumedIndicatorRangeRequestIds(
       consumedIndicatorRangeRequestIdsRef.current,
       indicatorRangeRequests,
-      sessionKey,
+      eventSessionKey,
     );
     const hostedIndicators = getVisibleHostedIndicators(activeIndicators);
     if (hostedIndicators.length === 0) {
       for (const request of indicatorRangeRequests) {
-        if (!request || request.sessionKey !== sessionKey) continue;
         consumeIndicatorRangeRequest?.(request.id);
       }
       return undefined;
@@ -2642,7 +2664,6 @@ export function useIndicatorRuntime(
     );
     let nextCoalesceDelay: number | null = null;
     for (const request of indicatorRangeRequests) {
-      if (!request || request.sessionKey !== sessionKey) continue;
       if (consumedIndicatorRangeRequestIdsRef.current.has(request.id)) continue;
       const coalesceDelay = indicatorWindowCorrectionCoalesceDelay(request);
       if (coalesceDelay > 0) {
@@ -2655,7 +2676,7 @@ export function useIndicatorRuntime(
       reconcileConsumedIndicatorRangeRequestIds(
         consumedIndicatorRangeRequestIdsRef.current,
         indicatorRangeRequests,
-        sessionKey,
+        eventSessionKey,
       );
       const plannedRefreshes = planIndicatorWindowDeltaRefreshes(
         request,
@@ -2783,6 +2804,7 @@ export function useIndicatorRuntime(
     getIndicatorCacheContext,
     getCurrentVisibleRange,
     indicatorRangeRequests,
+    eventSessionKey,
     interval,
     marketType,
     rangeRetryTick,

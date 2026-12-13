@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { clampProvidedBarsIndicatorOutput } from "../providedBarsIndicatorOutput.js";
 import type { IndicatorDefinition, IndicatorOutputState } from "../indicatorTypes.js";
@@ -71,5 +72,20 @@ test("an empty or unrevealed chart clears all outputs but retains parameter sche
     for (const [key, value] of Object.entries(clipped.outputState)) {
       assert.deepEqual(value, key === "paramSchemas" ? output.paramSchemas : []);
     }
+  }
+});
+
+test("provided-bar charts pass only revealed Pine drawing scenes to their panes", () => {
+  const drawings = [20, 60].map(asOf => ({
+    id: "drawing-" + asOf, asOf, pane: "main", indicatorId: "recursive", times: [asOf],
+    objects: [{ kind: "labels" as const, row: { text: "at " + asOf } }],
+  }));
+  const clipped = clampProvidedBarsIndicatorOutput({ activeIndicators: indicators, outputState: { ...output, drawings },
+    visibleThroughSeconds: 40, outputBarTimes: [10, 20, 30, 40] });
+  assert.deepEqual(clipped.outputState.drawings, drawings.slice(0, 1));
+  for (const overlay of ["trading-accounts/QuickReplayOverlay", "history-study/HistoryStudyOverlay"]) {
+    const source = readFileSync(new URL(`../../${overlay}.tsx`, import.meta.url), "utf8");
+    const panes = source.split("<SingleChartPanes")[1]?.split("/>")[0] ?? "";
+    assert.match(panes, /indicatorDrawings=\{indicators\.view\.drawings\}/, overlay);
   }
 });

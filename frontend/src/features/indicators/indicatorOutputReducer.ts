@@ -295,7 +295,7 @@ function reduceOutputLanes(
     case "snapshot": {
       let next = replaceIndicatorOutputs(state, action.indicatorId, action.normalized);
       const schema = action.schema;
-      if (schema && schema.length > 0) {
+      if (schema && (schema.length || state.paramSchemas[action.indicatorId]?.length)) {
         next = {
           ...next,
           paramSchemas: { ...state.paramSchemas, [action.indicatorId]: schema },

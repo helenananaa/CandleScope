@@ -146,6 +146,7 @@ export interface IndicatorPanelProps {
     script: string,
     language?: string,
     securityMode?: string,
+    name?: string,
   ): void;
   computing: boolean;
   // A provided-data surface may supply its own truthful modeNotice instead
@@ -188,11 +189,6 @@ function isBuiltinIndicator(indicator: IndicatorBuiltinLike | null | undefined):
 /** A saved Pyne script: the backend lists it with `retired: true`. */
 function isRetiredCatalogItem(preset: CatalogIndicator): boolean {
   return ("retired" in preset && preset.retired === true) || isRetiredScriptIndicator(preset);
-}
-
-function stripEngineMarker(script = ""): string {
-  if (!script.startsWith(ENGINE_SCRIPT_MARKER)) return script;
-  return script.split("\n").slice(1).join("\n").replace(/^\s*\n/, "");
 }
 
 function normalizeParamSchema(schema: IndicatorParameterSchema[] | null | undefined): UiParamSchema[] {
@@ -317,7 +313,7 @@ export default function IndicatorPanel({
 
   const getSchemaForIndicator = useCallback((indicator: IndicatorDefinition): UiParamSchema[] => {
     const liveSchema = normalizeParamSchema(paramSchemas[indicator.id]);
-    if (liveSchema.length > 0) return liveSchema;
+    if (liveSchema.length > 0 || (indicator.language === "pine" && paramSchemas[indicator.id])) return liveSchema;
     const savedSchema = normalizeParamSchema(indicator.paramSchema);
     if (savedSchema.length > 0) return savedSchema;
     const preset = isBuiltinIndicator(indicator)
@@ -500,8 +496,6 @@ export default function IndicatorPanel({
       ...indicator,
       id: null,
       name: `${indicator.name || "Builtin Indicator"} Custom`,
-      script: stripEngineMarker(indicator.script || ""),
-      params: indicator.params || {},
       description: indicator.description || "",
       paneTarget: indicator.paneTarget || renderHintPaneTarget(indicator.renderHints) || "sub",
       securityMode: "safe",
@@ -527,7 +521,7 @@ export default function IndicatorPanel({
     }
   }, [activeIndicators, onAddIndicator, onUpdateScript, onUpdateParams, toCustomDraft]);
 
-  const handleEditorSave = useCallback(async (updated: IndicatorEditorValue) => {
+  const handleEditorSave = useCallback(async (updated: IndicatorEditorValue, isCurrent: () => boolean) => {
     const active = updated.id ? activeIndicators.find((i) => i.id === updated.id) : null;
     const shouldFork = !active || active.isPreset || active.engineName;
     const indicatorToSave = shouldFork ? toCustomDraft({ ...updated, id: null }) : toCustomDraft(updated);
@@ -567,6 +561,7 @@ export default function IndicatorPanel({
       return;
     }
 
+    if (!isCurrent()) return;
     if (!shouldFork && activeIndicators.some((i) => i.id === saved.id)) {
       // Update existing — these already trigger pendingForceCompute in the indicators runtime
       onUpdateScript(
@@ -574,6 +569,7 @@ export default function IndicatorPanel({
         saved.script,
         saved.language,
         saved.securityMode || indicatorToSave.securityMode,
+        saved.name,
       );
       if (saved.params) onUpdateParams(saved.id, saved.params);
     } else {
@@ -908,7 +904,7 @@ export default function IndicatorPanel({
                         const builtin = isBuiltinIndicator(ind);
                         const retired = isRetiredScriptIndicator(ind);
                         const schema = getSchemaForIndicator(ind);
-                        const freeParams = schema.length === 0 ? Object.entries(ind.params || {}) : [];
+                        const freeParams = schema.length === 0 && ind.language !== "pine" ? Object.entries(ind.params || {}) : [];
                         return (
                           <li key={ind.id} className="indicator-active-item" data-hidden={ind.visible ? undefined : "true"} data-retired={retired ? "true" : undefined}>
                             <div className="indicator-active-header">

@@ -10,7 +10,7 @@ import { Icon } from "../../components/icons/Icon.js";
 import { Button, IconButton } from "../../components/ui/Button.js";
 import { Disclosure, InlineAlert } from "../../components/ui/Display.js";
 import { Checkbox, Field, Input, Select, Textarea } from "../../components/ui/Field.js";
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { useExtensionEditorTheme } from "../../editor/extensionTheme.js";
@@ -21,7 +21,8 @@ import {
 } from "../../editor/pineLanguage";
 import { registerScriptTheme, getScriptEditorOptions, useScriptEditorTheme } from "../../editor/scriptTheme";
 import { fetchScriptRuntimes } from "../../services/indicatorApi.js";
-import { FRONTEND_SCRIPT_LANGUAGE, withFrontendScriptRuntime } from "./frontendScriptContract.js";
+import { getBuiltinIndicatorName } from "./indicatorPayloadRuntime.js";
+import { builtinFrontendScript, FRONTEND_SCRIPT_LANGUAGE, withFrontendScriptRuntime } from "./frontendScriptContract.js";
 import {
   resolveAvailableScriptLanguage,
   resolveScriptEditorProfile,
@@ -69,7 +70,7 @@ export interface IndicatorEditorPreviewState {
 export interface IndicatorEditorProps {
   allowedScriptLanguages?: readonly string[];
   indicator: IndicatorEditorSource;
-  onSave(value: IndicatorEditorValue): void | Promise<void>;
+  onSave(value: IndicatorEditorValue, isCurrent: () => boolean): void | Promise<void>;
   onBack(): void;
   onPreview(value: IndicatorEditorValue): void;
   onForkBuiltin?: (value: IndicatorEditorValue) => void;
@@ -202,8 +203,17 @@ export default function IndicatorEditor({
     }
   }, [editorProfile?.pineEnhancements, pineHostCapabilities]);
 
+  const forkSource = readOnly && allowedRuntimeCatalog?.languages.some(item =>
+    item.id === FRONTEND_SCRIPT_LANGUAGE && item.available)
+    ? builtinFrontendScript(getBuiltinIndicatorName({ ...indicator, id: indicator.id ?? "" })) : null;
+  // A pending save owns only this editor and the exact draft submitted.
+  const submission = useRef(0);
+  useLayoutEffect(() => () => { submission.current++; },
+    [draft, name, language, hostText, sessionEpoch, pineAlerts, libraryJson, contextJson, currencyJson]);
+
   const submit = (action: IndicatorEditorProps["onSave"]) => {
     if (readOnly || !selectedLanguage || !editorProfile || (selectedLanguage.id === "pine" && (!librariesValid || Boolean(hostConfig.error)))) return;
+    const ticket = ++submission.current;
     void action({
       id: indicator?.id || previewState?.id || null,
       name,
@@ -214,7 +224,7 @@ export default function IndicatorEditor({
       description: indicator?.description || "",
       language: selectedLanguage.id,
       isPreset: indicator?.isPreset || false,
-    });
+    }, () => submission.current === ticket);
   };
 
   const handleLanguageChange = useCallback((event: ChangeEvent<HTMLSelectElement>) => {
@@ -327,15 +337,15 @@ export default function IndicatorEditor({
               size="sm"
               variant="primary"
               className="indicator-editor-save"
-              disabled={actionsDisabled}
+              disabled={!forkSource}
               onClick={() => {
-                if (!selectedLanguage || !editorProfile) return;
+                if (!forkSource) return;
                 onForkBuiltin?.({
                   ...indicator,
                   name,
-                  script,
-                  params: editorParams,
-                  language: selectedLanguage.id,
+                  script: forkSource,
+                  params: indicator.params ?? {},
+                  language: FRONTEND_SCRIPT_LANGUAGE,
                 });
               }}
             >
