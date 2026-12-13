@@ -18,14 +18,12 @@ from .supply_chain import (
     SignedArtifactRecord,
 )
 from .service import (
-    BundleTrust,
     MarketplaceFetcher,
     PinnedMarketplaceFetcher,
     PluginMarketplaceService,
 )
 
 __all__ = [
-    "BundleTrust",
     "ED25519_ALGORITHM",
     "INDEX_SCHEMA_VERSION",
     "INDEX_SCHEMA_VERSION_V2",

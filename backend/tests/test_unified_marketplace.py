@@ -7,7 +7,7 @@ from datetime import timedelta
 import httpx
 import pytest
 from app.plugin_core_v2.api import create_core_plugin_router
-from app.plugin_core_v2.runtime import CorePluginPlatform
+from app.plugin_core_v2.center import PluginCenter
 from app.plugin_lifecycle.bundle import BUNDLE_SCHEMA, build_package
 from app.plugin_lifecycle.runtime import UnifiedRuntime
 from app.plugin_lifecycle.store import LifecycleError, PackageStore
@@ -105,9 +105,8 @@ async def test_signed_marketplace_routes_observe_rollback_and_revoke(tmp_path):
     app = FastAPI()
     store = PackageStore(tmp_path / "unified")
     runtime = UnifiedRuntime(app, store)
-    platform = CorePluginPlatform(
+    platform = PluginCenter(
         root=tmp_path / "platform",
-        host_name="CandleScope",
         host_version="0.4.0",
         marketplace_enabled=True,
         marketplace_roots=(builder.root,),
@@ -228,7 +227,7 @@ async def test_signed_marketplace_routes_observe_rollback_and_revoke(tmp_path):
             active = store.identity(PLUGIN_ID)
             assert active.package_sha256 == first.sha256
             assert runtime.packages[PLUGIN_ID]["data"]["main"] == {}
-            assert platform.installer.list_plugins() == ()
+            assert not (tmp_path / "platform" / "platform-registry-v2.json").exists()
 
             index = await post(
                 INDEX,

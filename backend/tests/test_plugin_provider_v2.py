@@ -51,15 +51,9 @@ from app.exchanges import (
     get_exchange_registry,
 )
 from app.plugin_core_v2 import CorePluginError
-from app.plugin_core_v2.contracts import core_contributions
-from app.plugin_core_v2.runtime import CorePluginPlatform
-from app.plugin_installer_v2 import PlatformPluginInstaller
 from app.plugin_provider_v2 import PluginProviderRuntime
 from app.exchanges.rate_limits import RateLimitManager
-from tests.plugin_platform_bundle_testkit import (
-    MOCK_FX_PROVIDER_MANIFEST,
-    build_mock_exchange_provider_bundle,
-)
+from tests.provider_contribution_testkit import provider_contributions
 
 
 def _async_test(function):
@@ -146,7 +140,7 @@ class _ProviderResponseAccounting(RateLimitManager):
 
 
 def _contributions():
-    return core_contributions(mock_exchange_provider_manifest())
+    return provider_contributions(mock_exchange_provider_manifest())
 
 
 @pytest.mark.parametrize("declaration", [
@@ -160,7 +154,7 @@ def test_provider_rejects_invalid_bar_basis_declarations(declaration) -> None:
     manifest = mock_exchange_provider_manifest().to_wire()
     manifest["contributions"][1]["configuration"]["channels"][0]["barBasis"] = declaration
     with pytest.raises(CorePluginError, match="provider barBasis requires"):
-        core_contributions(PluginManifest.from_wire(manifest))
+        provider_contributions(PluginManifest.from_wire(manifest))
 
 
 @_async_test
@@ -172,7 +166,7 @@ async def test_provider_without_bar_basis_does_not_infer_utc_from_market_timezon
     registry = get_exchange_registry()
     registry.unregister("mock")
     try:
-        runtime.register_plugin(core_contributions(PluginManifest.from_wire(manifest)))
+        runtime.register_plugin(provider_contributions(PluginManifest.from_wire(manifest)))
         capabilities = registry.get_capabilities("mock")
         assert capabilities.markets[0].timezone == "UTC"
         assert capabilities.bar_spec("spot", "1m", "history").qualification == "unknown"
@@ -192,14 +186,14 @@ def test_provider_contributions_fail_closed_on_unpaired_or_colliding_exchanges()
     unpaired = mock_exchange_provider_manifest().to_wire()
     unpaired["contributions"] = [unpaired["contributions"][0]]
     with pytest.raises(CorePluginError, match="exactly one symbol and one market-data"):
-        core_contributions(PluginManifest.from_wire(unpaired))
+        provider_contributions(PluginManifest.from_wire(unpaired))
 
     malformed = mock_exchange_provider_manifest().to_wire()
     malformed["contributions"][1]["configuration"]["channels"][0]["marketTypes"] = [
         {"not": "a-string"}
     ]
     with pytest.raises(CorePluginError, match="canonical string"):
-        core_contributions(PluginManifest.from_wire(malformed))
+        provider_contributions(PluginManifest.from_wire(malformed))
 
     colliding = mock_exchange_provider_manifest().to_wire()
     for contribution in colliding["contributions"]:
@@ -209,7 +203,7 @@ def test_provider_contributions_fail_closed_on_unpaired_or_colliding_exchanges()
     registry = get_exchange_registry()
     existing = registry.get_plugin("binance")
     with pytest.raises(ValueError, match="collide"):
-        runtime.register_plugin(core_contributions(PluginManifest.from_wire(colliding)))
+        runtime.register_plugin(provider_contributions(PluginManifest.from_wire(colliding)))
     assert registry.get_plugin("binance") is existing
 
 
@@ -570,146 +564,9 @@ async def test_provider_continuity_dedup_gap_and_out_of_order_are_deterministic(
     assert continuity.snapshot()["last_continuity_key"] == 120_000
 
 
-@_async_test
-async def test_installed_mock_provider_runs_in_real_supervised_sidecar(
-    tmp_path: Path,
-) -> None:
-    fixture = build_mock_exchange_provider_bundle(tmp_path / "bundle")
-    root = tmp_path / "managed"
-    installer = PlatformPluginInstaller(root=root, host_version="0.4.0")
-    installed = installer.install(
-        fixture.bundle.path,
-        expected_sha256=fixture.bundle.sha256,
-        enabled=True,
-    )
-    assert installed.state == "active"
-    registry = get_exchange_registry()
-    registry.unregister("mock")
-    refreshes: list[str] = []
-    evictions: list[str] = []
-
-    async def refresh(exchange: str) -> dict[str, int]:
-        refreshes.append(exchange)
-        symbols = await registry.get(exchange).list_symbols("spot")
-        return {f"{exchange}:spot": len(symbols)}
-
-    platform = CorePluginPlatform(
-        root=root,
-        host_name="CandleScope",
-        host_version="0.4.0",
-    )
-    platform.bind_symbol_refresher(refresh, evictor=evictions.append)
-    await platform.start()
-    try:
-        assert refreshes == ["mock"]
-        assert platform.providers.registered_exchanges() == ("mock",)
-        assert (
-            platform.manager.supervisor(installed.plugin_id, "main").state == "active"
-        )
-        catalog = platform.catalog()["plugins"][0]
-        assert catalog["available"] is True
-        assert {item["kind"] for item in catalog["contributions"]} == {
-            "symbol-provider/1",
-            "market-data-provider/1",
-        }
-
-        descriptor = StreamDescriptor(
-            "BTCUSDT",
-            StreamType.KLINE,
-            interval="1m",
-            exchange="mock",
-        )
-        messages = await TransportLayer(IngestionConfig(proxy_mode="none")).http_fetch(
-            TransportRequest(
-                descriptor=descriptor,
-                limit=2,
-                start_ms=1_700_000_000_000,
-                end_ms=1_700_000_300_000,
-            )
-        )
-        assert len(messages) == 2
-
-        cold_db = tmp_path / "cold" / "candlescope.db"
-        previous_db = klines_repo.KLINES_DB_PATH
-        klines_repo.KLINES_DB_PATH = cold_db
-        try:
-            klines_repo.init_klines_storage()
-            sync_storage = KlinesRepoAdapter(exchange="mock", market_type="spot")
-            assert sync_storage.query_bars("BTCUSDT", "1m") == []
-            transport = TransportLayer(IngestionConfig(proxy_mode="none"))
-            backfill = BackfillEngine(
-                config=BackfillConfig(
-                    fetch_batch_size=2,
-                    fetch_rate_limit_delay=0,
-                    fetch_max_retries=0,
-                ),
-                storage=AsyncKlinesRepoAdapter(exchange="mock", market_type="spot"),
-                transport=transport,
-                ingestion_config=IngestionConfig(proxy_mode="none"),
-            )
-            response_accounting = _ProviderResponseAccounting()
-            transport._rate_limits = response_accounting  # type: ignore[assignment]
-            backfill.fetcher._rate_limit_manager = response_accounting  # type: ignore[assignment]
-            start_ms = 1_700_000_040_000
-            requests_before = platform.manager.supervisor(
-                installed.plugin_id, "main"
-            ).snapshot()["requests"]
-            report = await backfill.run(
-                "BTCUSDT",
-                intervals=["1m"],
-                range_start_ms=start_ms,
-                range_end_ms=start_ms + 4 * 60_000,
-                exchange="mock",
-                market_type="spot",
-            )
-            assert report.status.value == "completed"
-            stored = sync_storage.query_bars(
-                "BTCUSDT",
-                "1m",
-                exchange="mock",
-                market_type="spot",
-            )
-            assert [row["open_time"] for row in stored] == [
-                start_ms + index * 60_000 for index in range(5)
-            ]
-            requests_after = platform.manager.supervisor(
-                installed.plugin_id, "main"
-            ).snapshot()["requests"]
-            assert requests_after - requests_before == 3
-            assert response_accounting.responses == [
-                {"status_code": 200},
-                {"status_code": 200},
-                {"status_code": 200},
-            ]
-        finally:
-            klines_repo.KLINES_DB_PATH = previous_db
-
-        installer.disable(installed.plugin_id)
-        await platform.reconcile_plugin(installed.plugin_id)
-        assert not registry.has("mock")
-        assert platform.providers.registered_exchanges() == ()
-        assert evictions == ["mock"]
-
-        assert installer.enable(installed.plugin_id).state == "active"
-        await platform.reconcile_plugin(installed.plugin_id)
-        assert registry.has("mock")
-        assert platform.providers.registered_exchanges() == ("mock",)
-        assert refreshes == ["mock", "mock"]
-        reenabled_catalog = platform.catalog()["plugins"][0]
-        assert reenabled_catalog["available"] is True
-        assert reenabled_catalog.get("unavailableReason") is None
-        assert [
-            item.symbol for item in await registry.get("mock").list_symbols("spot")
-        ] == ["BTCUSDT", "ETHUSDT"]
-    finally:
-        await platform.stop()
-        registry.unregister("mock")
-
-
 # Contract v2: a provider market declares its series identity (ADR-DATA-002 D6a).
 
 MINUTE_MS = 60_000
-DAY_MS = 86_400_000
 MONDAY_MS = 1_795_392_000_000  # 2026-11-23 00:00 UTC
 EURUSD_SERIES = KlineSeriesIdentity(
     provider_id="mock-fx",
@@ -738,7 +595,7 @@ def _fx_wire(**market_changes: Any) -> dict[str, Any]:
 
 
 def _fx_contributions(wire: dict[str, Any] | None = None):
-    return core_contributions(PluginManifest.from_wire(wire or _fx_wire()))
+    return provider_contributions(PluginManifest.from_wire(wire or _fx_wire()))
 
 
 class _FxSidecar(_MockSidecar):
@@ -800,7 +657,7 @@ def test_v1_markets_cannot_declare_identity_and_versions_cannot_mix() -> None:
     v1 = mock_exchange_provider_manifest().to_wire()
     v1["contributions"][0]["configuration"]["marketTypes"][0]["assetClass"] = "stock"
     with pytest.raises(CorePluginError, match=r"unknown=\['assetClass'\]"):
-        core_contributions(PluginManifest.from_wire(v1))
+        provider_contributions(PluginManifest.from_wire(v1))
 
     mixed = _fx_wire()
     mixed["contributions"][1]["kind"] = "market-data-provider/1"
@@ -1142,64 +999,4 @@ async def test_a_v2_fx_series_reaches_strategy_inputs_and_the_replay_archive(
     finally:
         klines_repo.KLINES_DB_PATH = previous_db
         await runtime.stop()
-        registry.unregister("mock-fx")
-
-
-@_async_test
-async def test_installed_v2_fx_provider_serves_its_series_from_a_real_sidecar(
-    tmp_path: Path,
-) -> None:
-    fixture = build_mock_exchange_provider_bundle(
-        tmp_path / "bundle", manifest_path=MOCK_FX_PROVIDER_MANIFEST
-    )
-    root = tmp_path / "managed"
-    installer = PlatformPluginInstaller(root=root, host_version="0.4.0")
-    installed = installer.install(
-        fixture.bundle.path, expected_sha256=fixture.bundle.sha256, enabled=True,
-    )
-    assert installed.state == "active"
-    registry = get_exchange_registry()
-    platform = CorePluginPlatform(root=root, host_name="CandleScope", host_version="0.4.0")
-    await platform.start()
-    previous_db = klines_repo.KLINES_DB_PATH
-    klines_repo.KLINES_DB_PATH = tmp_path / "candlescope.db"
-    try:
-        assert platform.providers.registered_exchanges() == ("mock-fx",)
-        catalog = platform.catalog()["plugins"][0]
-        assert {item["kind"] for item in catalog["contributions"]} == {
-            "symbol-provider/2",
-            "market-data-provider/2",
-        }
-        [euro, _] = await registry.get("mock-fx").list_symbols("forex")
-        assert (euro.symbol, euro.venue, euro.asset_class) == ("EURUSD", "mock-ecn", "forex")
-
-        klines_repo.init_klines_storage()
-        transport = TransportLayer(IngestionConfig(proxy_mode="none"))
-        backfill = BackfillEngine(
-            config=BackfillConfig(fetch_batch_size=500, fetch_rate_limit_delay=0, fetch_max_retries=0),
-            storage=AsyncKlinesRepoAdapter(exchange="mock-fx", market_type="forex"),
-            transport=transport,
-            ingestion_config=IngestionConfig(proxy_mode="none"),
-        )
-        accounting = _ProviderResponseAccounting()
-        transport._rate_limits = accounting  # type: ignore[assignment]
-        backfill.fetcher._rate_limit_manager = accounting  # type: ignore[assignment]
-        report = await backfill.run(
-            "EURUSD",
-            intervals=["1d"],
-            range_start_ms=MONDAY_MS,
-            range_end_ms=MONDAY_MS + 6 * DAY_MS,
-            metadata={"series_identity": EURUSD_SERIES.to_dict()},
-            exchange="mock-fx",
-            market_type="forex",
-        )
-        assert report.status.value == "completed"
-        stored = KlinesRepoAdapter(exchange="mock-fx", market_type="forex").query_bars(
-            "EURUSD", "1d", exchange="mock-fx", market_type="forex", series_identity=EURUSD_SERIES,
-        )
-        # Monday to Friday; the weekend has no bars.
-        assert [row["open_time"] for row in stored] == [MONDAY_MS + day * DAY_MS for day in range(5)]
-    finally:
-        klines_repo.KLINES_DB_PATH = previous_db
-        await platform.stop()
         registry.unregister("mock-fx")

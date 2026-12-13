@@ -469,7 +469,7 @@ async def test_startup_builds_the_plugin_center_and_a_guard_of_its_own(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from app.plugin_core_v2 import CorePluginPlatform, DisabledCorePluginPlatform, PluginCenter
+    from app.plugin_core_v2 import DisabledCorePluginPlatform, PluginCenter
     from app.plugin_security_v2.management import LocalManagementGuard
 
     _patch_startup_dependencies(monkeypatch, tmp_path / "plugins")
@@ -477,7 +477,7 @@ async def test_startup_builds_the_plugin_center_and_a_guard_of_its_own(
     try:
         owner = main_module.app.state.plugin_platform_v2
         # ADR-PLUGIN-001 P4: no v2 installer, registry writer or supervisor.
-        assert isinstance(owner, PluginCenter) and not isinstance(owner, CorePluginPlatform)
+        assert type(owner) is PluginCenter
         assert isinstance(
             main_module.app.state.plugin_platform_v2_management_guard, LocalManagementGuard
         )

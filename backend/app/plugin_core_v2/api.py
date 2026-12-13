@@ -1,117 +1,78 @@
-"""Public safe catalog and guarded local management API for Plugin Platform v2."""
+"""The plugin center's HTTP API under ``/api/v2/plugins`` (ADR-PLUGIN-001 P4).
+
+It serves the read-only list of what a retired Platform v2 install left, that
+record's detail and permissions, and the signed marketplace that migrates a v2
+predecessor to its unified successor. Nothing here installs, enables or runs a
+v2 package: the old management routes answer "update required" (410).
+"""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
-import ipaddress
-import json
 import re
 import secrets
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from candlescope_plugin_sdk.platform_v2 import PlatformContractError, loads_strict
-from fastapi import APIRouter, HTTPException, Request, Response
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, HTTPException, Request
 
 from app.plugin_installer_v2.errors import PlatformInstallerBaseError
 from app.plugin_lifecycle.predecessor import PredecessorError
-from app.plugin_installer_v2.registry import load_activation_registry
 from app.plugin_marketplace_v2 import MarketplaceError
 from app.plugin_marketplace_v2.models import MAX_INDEX_BYTES
 from app.plugin_security_v2.errors import PlatformSecurityError
 from app.plugin_security_v2.management import LocalManagementGuard
 
-from .local_bundle import verify_local_platform_bundle
-from .marketplace_migration import export_marketplace_data
-from .errors import CorePluginError
 from .center import PluginCenter
-from .runtime import CorePluginPlatform, DisabledCorePluginPlatform
+from .disabled import DisabledCorePluginPlatform
+from .errors import CorePluginError
+from .marketplace_migration import export_marketplace_data
 
 
 MAX_CORE_API_BODY_BYTES = 256 * 1024
 MAX_PLUGIN_BUNDLE_BYTES = 16 * 1024 * 1024
-MAX_USER_FILE_BYTES = 128 * 1024
 _BUNDLE_SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
-_BUNDLE_DIGEST = re.compile(r"^[0-9a-f]{64}$")
-_FORWARDED_HEADERS = frozenset(
-    {
-        "forwarded",
-        "x-forwarded-for",
-        "x-forwarded-host",
-        "x-forwarded-proto",
-        "x-real-ip",
-    }
+
+# Management routes of the retired v2 lifecycle. They stay registered so a caller
+# gets the explicit "update required" refusal rather than a missing route.
+_RETIRED_MANAGEMENT_ROUTES = (
+    ("POST", "/manage/files/open"),
+    ("POST", "/manage/files/save"),
+    ("POST", "/manage/files/download"),
+    ("POST", "/manage/install"),
+    ("POST", "/manage/install/prepare"),
+    ("POST", "/manage/install/review"),
+    ("POST", "/manage/install/confirm"),
+    ("POST", "/manage/{plugin_id}/trust/review"),
+    ("POST", "/manage/{plugin_id}/trust/confirm"),
+    ("POST", "/manage/{plugin_id}/enable"),
+    ("POST", "/manage/{plugin_id}/disable"),
+    ("POST", "/manage/{plugin_id}/rollback"),
+    ("POST", "/manage/{plugin_id}/uninstall"),
+    ("POST", "/manage/{plugin_id}/permissions/{permission_id}/{decision}"),
+    ("POST", "/manage/commands/{contribution_id:path}/invoke"),
+    ("POST", "/manage/jobs/{contribution_id:path}/run"),
+    ("GET", "/manage/settings/{contribution_id:path}"),
+    ("PUT", "/manage/settings/{contribution_id:path}"),
 )
 
 
-def _loopback_host(value: str | None) -> bool:
-    if value is None:
-        return False
-    if value.casefold() == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(value.split("%", 1)[0]).is_loopback
-    except ValueError:
-        return False
-
-
-def _endpoint_request_is_local(request: Request) -> bool:
-    if (
-        request.client is None
-        or not _loopback_host(request.client.host)
-        or not _loopback_host(request.url.hostname)
-        or any(name in request.headers for name in _FORWARDED_HEADERS)
-        or request.headers.get("sec-fetch-site", "same-origin")
-        not in {"same-origin", "none"}
-    ):
-        return False
-    origin = request.headers.get("origin")
-    if origin is None:
-        return True
-    try:
-        parsed = urlsplit(origin)
-    except ValueError:
-        return False
-    return bool(
-        parsed.scheme == request.url.scheme
-        and parsed.netloc == request.url.netloc
-        and _loopback_host(parsed.hostname)
-        and parsed.username is None
-        and parsed.password is None
-        and parsed.path in {"", "/"}
-        and not parsed.query
-        and not parsed.fragment
-    )
-
-
-def _platform(request: Request) -> CorePluginPlatform | DisabledCorePluginPlatform:
+def _platform(request: Request) -> PluginCenter | DisabledCorePluginPlatform:
     platform = getattr(request.app.state, "plugin_platform_v2", None)
     if platform is None:
         return DisabledCorePluginPlatform()
     return platform
 
 
-async def _guarded_center(request: Request) -> CorePluginPlatform | PluginCenter:
+async def _guarded_center(request: Request) -> PluginCenter:
     """The owner for routes the plugin center still serves (list, detail,
     permissions and the signed marketplace), guarded like every management route."""
 
     platform = _platform(request)
     guard = getattr(request.app.state, "plugin_platform_v2_management_guard", None)
-    if not isinstance(platform, (CorePluginPlatform, PluginCenter)) or not isinstance(
-        guard, LocalManagementGuard
-    ):
-        raise HTTPException(status_code=503, detail="plugin platform v2 is disabled")
-    await guard(request)
-    return platform
-
-
-async def _guarded_platform(request: Request) -> CorePluginPlatform:
-    platform = _platform(request)
-    guard = getattr(request.app.state, "plugin_platform_v2_management_guard", None)
-    if not isinstance(platform, CorePluginPlatform) or not isinstance(
+    if not isinstance(platform, PluginCenter) or not isinstance(
         guard, LocalManagementGuard
     ):
         raise HTTPException(status_code=503, detail="plugin platform v2 is disabled")
@@ -127,61 +88,6 @@ def _legacy_package_update() -> HTTPException:
             "message": "Install an updated unified package in the plugin center.",
         },
     )
-
-
-async def _stored_activation(platform: CorePluginPlatform, plugin_id: str) -> Any:
-    """The plugin's stored activation record, read without the installer's
-    whole-root checks (an uninstall does not use every managed folder)."""
-    registry = await asyncio.to_thread(
-        load_activation_registry, platform.installer.registry_path
-    )
-    return registry.by_id().get(plugin_id)
-
-
-async def _activation_changed(
-    platform: CorePluginPlatform, plugin_id: str, before: Any
-) -> bool:
-    try:
-        after = await _stored_activation(platform, plugin_id)
-    except Exception:
-        return True  # cannot tell: match the runtime to whatever is stored
-    return after != before
-
-
-async def _guarded_legacy_platform(request: Request) -> CorePluginPlatform:
-    # The plugin center answers every running-v2 route with the explicit
-    # "update required" refusal, as the retired platform did without legacy execution.
-    platform = await _guarded_center(request)
-    if not platform.allow_legacy_execution:
-        raise _legacy_package_update()
-    return platform
-
-
-def _reject_legacy_install(request: Request) -> None:
-    if getattr(request.app.state, "unified_plugin_runtime", None) is not None:
-        raise _legacy_package_update()
-
-
-async def _reject_staged_legacy_change(
-    platform: CorePluginPlatform, request: Request, plugin_id: str
-) -> None:
-    if getattr(request.app.state, "unified_plugin_runtime", None) is not None:
-        source = await asyncio.to_thread(
-            platform.installer.capture_activation_state, plugin_id
-        )
-        if source.activation is not None and source.activation.state == "staged":
-            _reject_legacy_install(request)
-
-
-async def _background_platform(request: Request) -> CorePluginPlatform:
-    platform = _platform(request)
-    guard = getattr(request.app.state, "plugin_platform_v2_management_guard", None)
-    if not isinstance(platform, CorePluginPlatform) or not isinstance(
-        guard, LocalManagementGuard
-    ):
-        raise HTTPException(status_code=503, detail="plugin platform v2 is disabled")
-    await guard.authorize_background(request)
-    return platform
 
 
 async def _body(
@@ -245,7 +151,7 @@ async def _bounded_binary_body(
 
 
 async def _bundle_upload(
-    request: Request, platform: CorePluginPlatform
+    request: Request, platform: PluginCenter
 ) -> tuple[Path, str]:
     expected_sha256 = request.headers.get("x-candlescope-bundle-sha256", "")
     if _BUNDLE_SHA256.fullmatch(expected_sha256) is None:
@@ -341,155 +247,10 @@ def create_core_plugin_router() -> APIRouter:
     @router.get("/marketplace/catalog")
     async def marketplace_catalog(request: Request) -> dict[str, Any]:
         platform = _platform(request)
-        if not isinstance(platform, (CorePluginPlatform, PluginCenter)):
+        if not isinstance(platform, PluginCenter):
             raise HTTPException(status_code=404, detail="marketplace unavailable")
         try:
             return await asyncio.to_thread(platform.marketplace.public_catalog)
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.get("/ui/snapshot")
-    async def ui_snapshot(request: Request) -> dict[str, Any]:
-        return await asyncio.to_thread(_platform(request).ui_snapshot)
-
-    @router.get("/assets/{plugin_id}/{bundle_digest}/{asset_path:path}")
-    async def sandbox_asset(
-        plugin_id: str,
-        bundle_digest: str,
-        asset_path: str,
-        request: Request,
-    ) -> Response:
-        platform = _platform(request)
-        if (
-            not isinstance(platform, CorePluginPlatform)
-            or _BUNDLE_DIGEST.fullmatch(bundle_digest) is None
-        ):
-            raise HTTPException(status_code=404, detail="plugin asset unavailable")
-        try:
-            asset = await asyncio.to_thread(
-                platform.sandbox_asset, plugin_id, bundle_digest, asset_path
-            )
-        except CorePluginError as exc:
-            status = 409 if exc.code == "PLUGIN_SANDBOX_ASSET_INTEGRITY_FAILED" else 404
-            raise HTTPException(
-                status_code=status, detail="plugin asset unavailable"
-            ) from exc
-        sentinel = "__candlescope_asset_root__"
-        asset_url = str(
-            request.url_for(
-                "sandbox_asset",
-                plugin_id=plugin_id,
-                bundle_digest=bundle_digest,
-                asset_path=sentinel,
-            )
-        )
-        if not asset_url.endswith(sentinel):
-            raise HTTPException(status_code=404, detail="plugin asset unavailable")
-        try:
-            headers = asset.headers(asset_base_url=asset_url[: -len(sentinel)])
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=404, detail="plugin asset unavailable"
-            ) from exc
-        if request.headers.get("if-none-match") == asset.etag:
-            return Response(status_code=304, headers=headers)
-        return Response(
-            content=asset.body, media_type=asset.media_type, headers=headers
-        )
-
-    @router.api_route("/endpoints/{plugin_id}/{endpoint_id}", methods=["GET", "POST"])
-    async def plugin_endpoint(
-        plugin_id: str, endpoint_id: str, request: Request
-    ) -> Response:
-        platform = _platform(request)
-        if not isinstance(
-            platform, CorePluginPlatform
-        ) or not _endpoint_request_is_local(request):
-            raise HTTPException(status_code=404, detail="plugin endpoint unavailable")
-        if not platform.allow_legacy_execution:
-            raise _legacy_package_update()
-        try:
-            maximum, methods = platform.integration.endpoints.limits(
-                plugin_id, endpoint_id
-            )
-            if request.method not in methods:
-                raise HTTPException(
-                    status_code=405,
-                    detail="plugin endpoint method unavailable",
-                    headers={"Allow": ", ".join(sorted(methods))},
-                )
-            body = await _bounded_binary_body(
-                request, maximum=maximum, allow_empty=True
-            )
-            remote_host = request.client.host if request.client is not None else ""
-            response = await platform.integration.endpoints.handle(
-                plugin_id=plugin_id,
-                endpoint_id=endpoint_id,
-                remote_host=remote_host,
-                method=request.method,
-                headers={
-                    key.lower(): value
-                    for key, value in request.headers.items()
-                    if key.lower()
-                    in {"accept", "content-type", "x-candlescope-event-id"}
-                },
-                query=tuple(request.query_params.multi_items()),
-                body=body,
-                trace_id=f"endpoint-{secrets.token_hex(16)}",
-            )
-        except HTTPException:
-            raise
-        except PlatformSecurityError as exc:
-            status = {
-                "PLUGIN_ENDPOINT_NOT_FOUND": 404,
-                "PLUGIN_ENDPOINT_METHOD_DENIED": 405,
-                "PLUGIN_ENDPOINT_REQUEST_TOO_LARGE": 413,
-                "PLUGIN_ENDPOINT_RATE_LIMITED": 429,
-                "PLUGIN_ENDPOINT_CONCURRENCY_EXCEEDED": 429,
-                "PLUGIN_ENDPOINT_REVOKED": 503,
-            }.get(exc.code, 502)
-            raise HTTPException(
-                status_code=status, detail="plugin endpoint unavailable"
-            ) from exc
-        headers = {
-            **response.headers,
-            "cache-control": "no-store",
-            "content-security-policy": "default-src 'none'; sandbox",
-            "cross-origin-resource-policy": "same-origin",
-            "referrer-policy": "no-referrer",
-            "x-frame-options": "DENY",
-            "x-content-type-options": "nosniff",
-        }
-        if response.body is not None:
-            return Response(
-                content=response.body, status_code=response.status, headers=headers
-            )
-
-        async def stream():
-            for chunk in response.event_chunks:
-                yield chunk
-
-        return StreamingResponse(stream(), status_code=response.status, headers=headers)
-
-    @router.get("/manage/diagnostics")
-    async def diagnostics(request: Request) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
-        return platform.diagnostics()
-
-    @router.put("/manage/chart-context")
-    async def update_chart_context(request: Request) -> dict[str, Any]:
-        platform = await _background_platform(request)
-        payload = await _body(
-            request,
-            required={"chartId", "active", "context", "series"},
-        )
-        try:
-            return platform.update_chart_context(
-                chart_id=payload["chartId"],
-                active=payload["active"],
-                context=payload["context"],
-                series=payload["series"],
-            )
         except Exception as exc:
             _raise_api_error(exc)
 
@@ -501,17 +262,15 @@ def create_core_plugin_router() -> APIRouter:
         except Exception as exc:
             _raise_api_error(exc)
 
-    async def _reconcile_marketplace_policy(
-        platform: CorePluginPlatform,
-    ) -> list[str]:
-        disabled = await asyncio.to_thread(platform.marketplace.enforce_trust_policy)
-        for plugin_id in disabled:
-            await platform.reconcile_plugin(plugin_id)
+    async def _reconcile_marketplace_policy(platform: PluginCenter) -> list[str]:
+        """Quarantine revoked candidates, then stop unified packages the new
+        index no longer vouches for; the plugins it stopped."""
+        await asyncio.to_thread(platform.marketplace.enforce_trust_policy)
         runtime = platform.marketplace.unified
         if runtime is None:
-            return list(disabled)
+            return []
         await runtime.reconcile()
-        return sorted(set(disabled) | runtime.marketplace_blocked)
+        return sorted(runtime.marketplace_blocked)
 
     async def _restore_marketplace_predecessor(
         platform, plugin_id, generation, revision
@@ -530,14 +289,8 @@ def create_core_plugin_router() -> APIRouter:
             expected_revision=revision,
         )
         await platform.reconcile_plugin(plugin_id)
-        runtime_ready = False
-        if record.enabled and platform.allow_legacy_execution:
-            try:
-                await platform.observe_plugin_health(plugin_id)
-                runtime_ready = True
-            except Exception:  # noqa: BLE001 -- report restored desired state independently of runtime health
-                pass
-        return {"restoredVersion": record.version, "runtimeReady": runtime_ready}
+        # The restored v2 predecessor is listed again but never runs.
+        return {"restoredVersion": record.version, "runtimeReady": False}
 
     async def _observe_unified_release(platform, plugin_id, approval):
         marketplace = platform.marketplace
@@ -784,13 +537,7 @@ def create_core_plugin_router() -> APIRouter:
     ) -> dict[str, Any]:
         platform = await _guarded_center(request)
         try:
-            result = await asyncio.to_thread(
-                platform.marketplace.apply,
-                plugin_id,
-            )
-            if "unifiedApproval" not in result["candidate"]:
-                await platform.reconcile_plugin(plugin_id)
-            return result
+            return await asyncio.to_thread(platform.marketplace.apply, plugin_id)
         except Exception as exc:
             _raise_api_error(exc)
 
@@ -816,342 +563,11 @@ def create_core_plugin_router() -> APIRouter:
                     lambda done: None if done.cancelled() else done.exception()
                 )
                 return await asyncio.shield(task)
-            async with marketplace.cutover_lock:
-                activation = await asyncio.to_thread(
-                    platform.marketplace.begin_activation,
-                    plugin_id,
-                )
-                try:
-                    await platform.reconcile_plugin(plugin_id)
-                    health_evidence = await platform.observe_plugin_health(plugin_id)
-                    observation = await asyncio.to_thread(
-                        platform.marketplace.finish_observation,
-                        plugin_id,
-                        healthy=True,
-                        detail=(
-                            f"Host runtime health passed for {len(health_evidence)} "
-                            "entrypoint(s)"
-                        ),
-                    )
-                except Exception as health_error:
-                    rollback_steps: list[dict[str, Any]] = []
-                    candidate_digest = activation["candidate"]["bundleSha256"]
-                    for _attempt in range(8):
-                        current = next(
-                            (
-                                item
-                                for item in await asyncio.to_thread(
-                                    platform.installer.list_plugins
-                                )
-                                if item["pluginId"] == plugin_id
-                            ),
-                            None,
-                        )
-                        if (
-                            current is None
-                            or current["bundleSha256"] != candidate_digest
-                        ):
-                            break
-                        rollback_status = await asyncio.to_thread(
-                            platform.installer.rollback_status,
-                            plugin_id,
-                        )
-                        if not rollback_status["available"]:
-                            raise MarketplaceError(
-                                "PLUGIN_MARKETPLACE_HEALTH_ROLLBACK_FAILED",
-                                "failed marketplace activation could not reach its previous activation",
-                                details={"reason": rollback_status.get("reason")},
-                            ) from health_error
-                        rollback = await asyncio.to_thread(
-                            platform.installer.rollback,
-                            plugin_id,
-                        )
-                        rollback_steps.append(rollback.to_wire())
-                    else:
-                        raise MarketplaceError(
-                            "PLUGIN_MARKETPLACE_HEALTH_ROLLBACK_FAILED",
-                            "failed marketplace activation exceeded the bounded rollback chain",
-                        ) from health_error
-                    await platform.reconcile_plugin(plugin_id)
-                    await asyncio.to_thread(
-                        platform.marketplace.mark_rolled_back,
-                        plugin_id,
-                        detail="runtime health observation failed; activation rolled back",
-                    )
-                    raise MarketplaceError(
-                        "PLUGIN_MARKETPLACE_HEALTH_ROLLBACK",
-                        "marketplace activation failed runtime health observation and was rolled back",
-                        details={
-                            "rollbackSteps": rollback_steps,
-                            "healthErrorType": type(health_error).__name__,
-                        },
-                    ) from health_error
-                return {
-                    "activation": activation,
-                    "observation": observation,
-                    "health": health_evidence,
-                    "rollback": platform.installer.rollback_status(plugin_id),
-                }
+            # A non-unified candidate an older app version left behind: the
+            # marketplace checks it is still current, then refuses it (410).
+            await asyncio.to_thread(marketplace.refuse_legacy_activation, plugin_id)
         except HTTPException:
             raise
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.post("/manage/files/open")
-    async def open_user_file(request: Request) -> dict[str, Any]:
-        platform = await _guarded_legacy_platform(request)
-        parameters = request.query_params.multi_items()
-        if len(parameters) != 2 or {key for key, _value in parameters} != {
-            "contributionId",
-            "field",
-        }:
-            raise HTTPException(
-                status_code=400, detail="file selection query is invalid"
-            )
-        values = dict(parameters)
-        name = request.headers.get("x-candlescope-file-name", "")
-        media_type = request.headers.get("content-type", "").split(";", 1)[0].lower()
-        body = await _bounded_binary_body(
-            request, maximum=MAX_USER_FILE_BYTES, allow_empty=False
-        )
-        try:
-            action = request.state.plugin_user_action
-            selection = await asyncio.to_thread(
-                platform.stage_user_file,
-                values["contributionId"],
-                values["field"],
-                name=name,
-                media_type=media_type,
-                body=body,
-                trace_id=f"management-{action}",
-            )
-            return {"fileSelection": selection.to_wire()}
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.post("/manage/files/save")
-    async def save_user_file(request: Request) -> dict[str, Any]:
-        platform = await _guarded_legacy_platform(request)
-        value = await _body(request, required={"contributionId", "field"})
-        if not all(isinstance(value[key], str) for key in value):
-            raise HTTPException(
-                status_code=400, detail="file selection body is invalid"
-            )
-        try:
-            action = request.state.plugin_user_action
-            selection = await asyncio.to_thread(
-                platform.prepare_user_file_save,
-                value["contributionId"],
-                value["field"],
-                trace_id=f"management-{action}",
-            )
-            return {"fileSelection": selection.to_wire()}
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.post("/manage/files/download")
-    async def download_user_file(request: Request) -> Response:
-        platform = await _guarded_legacy_platform(request)
-        value = await _body(request, required={"pluginId", "downloadId"})
-        if not all(isinstance(value[key], str) for key in value):
-            raise HTTPException(status_code=400, detail="file download body is invalid")
-        try:
-            action = request.state.plugin_user_action
-            download = await asyncio.to_thread(
-                platform.download_user_file,
-                value["pluginId"],
-                value["downloadId"],
-                trace_id=f"management-{action}",
-            )
-        except Exception as exc:
-            _raise_api_error(exc)
-        return Response(
-            content=download.body,
-            headers={
-                "Cache-Control": "no-store",
-                "Content-Disposition": f'attachment; filename="{download.name}"',
-                "Content-Type": download.media_type,
-                "Referrer-Policy": "no-referrer",
-                "X-CandleScope-Content-SHA256": download.sha256,
-                "X-Content-Type-Options": "nosniff",
-            },
-        )
-
-    @router.post("/manage/install")
-    async def install(request: Request) -> dict[str, Any]:
-        platform = await _guarded_legacy_platform(request)
-        _reject_legacy_install(request)
-        if platform.trust_ux_enabled:
-            raise HTTPException(
-                status_code=409,
-                detail="direct local install is disabled; use the Phase 6 prepare/review/confirm flow",
-            )
-        upload = None
-        try:
-            upload, expected_sha256 = await _bundle_upload(request, platform)
-            bundle = await asyncio.to_thread(
-                verify_local_platform_bundle,
-                upload,
-                expected_sha256=expected_sha256,
-                host_version=platform.installer.host_version,
-            )
-            async with platform.marketplace.cutover_lock:
-                await asyncio.to_thread(
-                    platform.assert_legacy_mutable, bundle.manifest.plugin.id
-                )
-                await asyncio.to_thread(
-                    platform.marketplace.record_local_bundle,
-                    bundle,
-                )
-                result = await asyncio.to_thread(
-                    platform.installer.install,
-                    upload,
-                    expected_sha256=expected_sha256,
-                    enabled=True,
-                )
-            await platform.reconcile_plugin(result.plugin_id)
-            return {"installation": result.to_wire()}
-        except HTTPException:
-            raise
-        except Exception as exc:
-            _raise_api_error(exc)
-        finally:
-            if upload is not None:
-                await asyncio.to_thread(upload.unlink, missing_ok=True)
-
-    @router.post("/manage/install/prepare")
-    async def prepare_local_install(request: Request) -> dict[str, Any]:
-        platform = await _guarded_legacy_platform(request)
-        _reject_legacy_install(request)
-        upload = None
-        try:
-            upload, expected_sha256 = await _bundle_upload(request, platform)
-            bundle = await asyncio.to_thread(
-                verify_local_platform_bundle,
-                upload,
-                expected_sha256=expected_sha256,
-                host_version=platform.installer.host_version,
-            )
-            action = request.state.plugin_user_action
-            return await asyncio.to_thread(
-                platform.prepare_local_install,
-                upload,
-                bundle,
-                user_action_id=action,
-            )
-        except HTTPException:
-            raise
-        except Exception as exc:
-            _raise_api_error(exc)
-        finally:
-            if upload is not None:
-                await asyncio.to_thread(upload.unlink, missing_ok=True)
-
-    @router.post("/manage/install/review")
-    async def review_local_install(request: Request) -> dict[str, Any]:
-        platform = await _guarded_legacy_platform(request)
-        _reject_legacy_install(request)
-        value = await _body(
-            request,
-            required={
-                "candidateId",
-                "previewSha256",
-                "reason",
-                "acknowledgements",
-            },
-        )
-        if (
-            not all(
-                isinstance(value[key], str)
-                for key in ("candidateId", "previewSha256", "reason")
-            )
-            or not isinstance(value["acknowledgements"], list)
-            or not all(isinstance(item, str) for item in value["acknowledgements"])
-        ):
-            raise HTTPException(status_code=400, detail="trust review body is invalid")
-        try:
-            return await asyncio.to_thread(
-                platform.review_local_install,
-                candidate_id=value["candidateId"],
-                preview_sha256=value["previewSha256"],
-                reason=value["reason"],
-                acknowledgements=value["acknowledgements"],
-                user_action_id=request.state.plugin_user_action,
-            )
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.post("/manage/install/confirm")
-    async def confirm_local_install(request: Request) -> dict[str, Any]:
-        platform = await _guarded_legacy_platform(request)
-        _reject_legacy_install(request)
-        value = await _body(
-            request,
-            required={"candidateId", "previewSha256", "confirmationToken"},
-        )
-        if not all(isinstance(value[key], str) for key in value):
-            raise HTTPException(
-                status_code=400, detail="trust confirmation body is invalid"
-            )
-        try:
-            async with platform.marketplace.cutover_lock:
-                return await platform.confirm_local_install(
-                    candidate_id=value["candidateId"],
-                    preview_sha256=value["previewSha256"],
-                    confirmation_token=value["confirmationToken"],
-                    user_action_id=request.state.plugin_user_action,
-                )
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.post("/manage/{plugin_id}/trust/review")
-    async def review_trust_change(plugin_id: str, request: Request) -> dict[str, Any]:
-        platform = await _guarded_legacy_platform(request)
-        value = await _body(
-            request,
-            required={"targetMode", "reason", "acknowledgements"},
-        )
-        if (
-            not isinstance(value["targetMode"], str)
-            or not isinstance(value["reason"], str)
-            or not isinstance(value["acknowledgements"], list)
-            or not all(isinstance(item, str) for item in value["acknowledgements"])
-        ):
-            raise HTTPException(
-                status_code=400, detail="trust change review is invalid"
-            )
-        try:
-            return await asyncio.to_thread(
-                platform.begin_trust_change,
-                plugin_id,
-                target_mode=value["targetMode"],
-                reason=value["reason"],
-                acknowledgements=value["acknowledgements"],
-                user_action_id=request.state.plugin_user_action,
-            )
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.post("/manage/{plugin_id}/trust/confirm")
-    async def confirm_trust_change(plugin_id: str, request: Request) -> dict[str, Any]:
-        platform = await _guarded_legacy_platform(request)
-        value = await _body(
-            request,
-            required={"changeId", "previewSha256", "confirmationToken"},
-        )
-        if not all(isinstance(value[key], str) for key in value):
-            raise HTTPException(
-                status_code=400, detail="trust change confirmation is invalid"
-            )
-        try:
-            async with platform.marketplace.cutover_lock:
-                return await platform.confirm_trust_change(
-                    plugin_id,
-                    change_id=value["changeId"],
-                    preview_sha256=value["previewSha256"],
-                    confirmation_token=value["confirmationToken"],
-                    user_action_id=request.state.plugin_user_action,
-                )
         except Exception as exc:
             _raise_api_error(exc)
 
@@ -1174,225 +590,16 @@ def create_core_plugin_router() -> APIRouter:
         except Exception as exc:
             _raise_api_error(exc)
 
-    @router.post("/manage/{plugin_id}/enable")
-    async def enable(plugin_id: str, request: Request) -> dict[str, Any]:
-        platform = await _guarded_legacy_platform(request)
-        try:
-            async with platform.marketplace.cutover_lock:
-                await _reject_staged_legacy_change(platform, request, plugin_id)
-                await asyncio.to_thread(platform.assert_legacy_mutable, plugin_id)
-                result = await asyncio.to_thread(platform.installer.enable, plugin_id)
-                await platform.reconcile_plugin(plugin_id)
-                return {"stateChange": result.to_wire()}
-        except HTTPException:
-            raise
-        except Exception as exc:
-            _raise_api_error(exc)
+    async def retired_management_route(request: Request) -> None:
+        await _guarded_center(request)
+        raise _legacy_package_update()
 
-    @router.post("/manage/{plugin_id}/disable")
-    async def disable(plugin_id: str, request: Request) -> dict[str, Any]:
-        platform = await _guarded_legacy_platform(request)
-        try:
-            async with platform.marketplace.cutover_lock:
-                await _reject_staged_legacy_change(platform, request, plugin_id)
-                await asyncio.to_thread(platform.assert_legacy_mutable, plugin_id)
-                result = await asyncio.to_thread(platform.installer.disable, plugin_id)
-                await platform.reconcile_plugin(plugin_id)
-                return {"stateChange": result.to_wire()}
-        except HTTPException:
-            raise
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.post("/manage/{plugin_id}/rollback")
-    async def rollback(plugin_id: str, request: Request) -> dict[str, Any]:
-        platform = await _guarded_legacy_platform(request)
-        try:
-            async with platform.marketplace.cutover_lock:
-                await asyncio.to_thread(platform.assert_legacy_mutable, plugin_id)
-                result = await asyncio.to_thread(platform.installer.rollback, plugin_id)
-                await platform.reconcile_plugin(plugin_id)
-                await asyncio.to_thread(
-                    platform.marketplace.mark_rolled_back,
-                    plugin_id,
-                    detail="user requested rollback",
-                )
-                return {"rollback": result.to_wire()}
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.post("/manage/{plugin_id}/uninstall")
-    async def uninstall(plugin_id: str, request: Request) -> dict[str, Any]:
-        platform = await _guarded_legacy_platform(request)
-        lock = platform.marketplace.cutover_lock
-        await lock.acquire()
-
-        async def run() -> Any:
-            try:
-                await asyncio.to_thread(platform.assert_legacy_mutable, plugin_id)
-                # An unreadable registry refuses the uninstall before anything stops.
-                before = await _stored_activation(platform, plugin_id)
-                # Uninstalling revokes secrets.use: close the provider streams
-                # first, while their closes may still use the plugin's keys.
-                removed = await platform.remove_providers(
-                    plugin_id, reason="plugin-uninstall"
-                )
-                try:
-                    result = await asyncio.to_thread(
-                        platform.installer.uninstall, plugin_id
-                    )
-                except BaseException:
-                    # Reconciling restarts the plugin, as enabling does: only
-                    # to put back its providers, or when the failed uninstall
-                    # still changed (or hid) what is stored.
-                    if removed or await _activation_changed(
-                        platform, plugin_id, before
-                    ):
-                        await platform.reconcile_plugin(plugin_id)
-                    raise
-                await platform.reconcile_plugin(plugin_id)
-                return result
-            finally:
-                lock.release()
-
-        # Once it has the lock, the uninstall runs to the end even if the
-        # request goes away, so the runtime never disagrees with the installer.
-        job = asyncio.ensure_future(run())
-        job.add_done_callback(lambda done: done.cancelled() or done.exception())
-        try:
-            result = await asyncio.shield(job)
-            return {"stateChange": result.to_wire()}
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.post("/manage/{plugin_id}/permissions/{permission_id}/{decision}")
-    async def permission_change(
-        plugin_id: str,
-        permission_id: str,
-        decision: str,
-        request: Request,
-    ) -> dict[str, Any]:
-        platform = await _guarded_legacy_platform(request)
-        if decision not in {"grant", "deny", "revoke"}:
-            raise HTTPException(
-                status_code=404, detail="permission decision is unknown"
-            )
-        try:
-            async with platform.marketplace.cutover_lock:
-                await asyncio.to_thread(platform.assert_legacy_mutable, plugin_id)
-                action = request.state.plugin_user_action
-                if decision == "grant":
-                    value = await _body(request, required={"scope"})
-                    if value["scope"] is not None and not isinstance(
-                        value["scope"], dict
-                    ):
-                        raise HTTPException(
-                            status_code=400, detail="scope must be an object or null"
-                        )
-                    result = await asyncio.to_thread(
-                        platform.installer.grant_permission,
-                        plugin_id,
-                        permission_id,
-                        scope=value["scope"],
-                        source="management-api",
-                        trace_id=f"management-{action}",
-                    )
-                else:
-                    if await request.body():
-                        raise HTTPException(
-                            status_code=400, detail="decision body must be empty"
-                        )
-                    method = (
-                        platform.installer.deny_permission
-                        if decision == "deny"
-                        else platform.installer.revoke_permission
-                    )
-                    result = await asyncio.to_thread(
-                        method,
-                        plugin_id,
-                        permission_id,
-                        source="management-api",
-                        trace_id=f"management-{action}",
-                    )
-                await platform.reconcile_plugin(plugin_id)
-                return {"permissionChange": result.to_wire()}
-        except HTTPException:
-            raise
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.post("/manage/commands/{contribution_id:path}/invoke")
-    async def invoke_command(contribution_id: str, request: Request) -> dict[str, Any]:
-        platform = await _guarded_legacy_platform(request)
-        try:
-            value = await _body(request, required={"input"}, optional={"locale"})
-            if not isinstance(value["input"], dict):
-                raise HTTPException(
-                    status_code=400, detail="command input must be an object"
-                )
-            action = request.state.plugin_user_action
-            result = await platform.invoke_command(
-                contribution_id,
-                value["input"],
-                user_action=True,
-                trace_id=f"management-{action}",
-                locale=value.get("locale"),
-            )
-            return {"result": result}
-        except HTTPException:
-            raise
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.post("/manage/jobs/{contribution_id:path}/run")
-    async def run_job(contribution_id: str, request: Request) -> dict[str, Any]:
-        platform = await _guarded_legacy_platform(request)
-        try:
-            if await request.body():
-                raise HTTPException(
-                    status_code=400, detail="job trigger body must be empty"
-                )
-            return {
-                "jobRun": await platform.trigger_job(contribution_id, user_action=True)
-            }
-        except HTTPException:
-            raise
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.get("/manage/settings/{contribution_id:path}")
-    async def read_settings(contribution_id: str, request: Request) -> dict[str, Any]:
-        platform = await _guarded_legacy_platform(request)
-        try:
-            return {"settings": await platform.read_settings(contribution_id)}
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.put("/manage/settings/{contribution_id:path}")
-    async def write_settings(contribution_id: str, request: Request) -> dict[str, Any]:
-        platform = await _guarded_legacy_platform(request)
-        try:
-            value = await _body(request, required={"value"})
-            if not isinstance(value["value"], dict):
-                raise HTTPException(
-                    status_code=400, detail="settings value must be an object"
-                )
-            async with platform.marketplace.cutover_lock:
-                return {
-                    "settings": await platform.write_settings(
-                        contribution_id, value["value"]
-                    )
-                }
-        except HTTPException:
-            raise
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.get("/manage/notifications")
-    async def notifications(
-        request: Request, plugin_id: str | None = None
-    ) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
-        return {"notifications": platform.notifications.snapshot(plugin_id=plugin_id)}
+    for method, path in _RETIRED_MANAGEMENT_ROUTES:
+        router.add_api_route(
+            path,
+            retired_management_route,
+            methods=[method],
+            name=f"retired {method} {path}",
+        )
 
     return router

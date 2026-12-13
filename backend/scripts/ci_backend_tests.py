@@ -203,15 +203,20 @@ STAGES = {
     # app updates without replacing a user's selection (#809).
     # test_unified_providers.py: unified provider packages in real sidecars, keys
     # through the Host gateway, drain before revoke (ADR-PLUGIN-001 P3).
-    # test_plugin_provider_credentials.py shares its runtime and gateway until P4
-    # (ccxt-integration.yml already runs test_plugin_provider_v2.py).
+    # test_plugin_provider_credentials.py: provider keys, quotas and stream teardown
+    # in the provider runtime unified packages use (ccxt-integration.yml already
+    # runs test_plugin_provider_v2.py).
+    # test_plugin_integration_gateway_v2.py: the Host network gateway unified
+    # sidecars call.
     # test_retired_trading_notice.py: installs that used the retired Paper or Live
     # Broker are told at startup and in the plugin catalog (ADR-PLUGIN-001 Q2).
     # test_plugin_predecessor_reader.py + test_platform_marketplace_migration.py: the
     # marketplace reads a retired v2 predecessor without writing, interrupted
     # transactions included, migrates its data and rolls back (ADR-PLUGIN-001 P4).
     # test_plugin_center.py: the product's plugin center does that without building
-    # the v2 installer or supervisor, and answers as v2 did (ADR-PLUGIN-001 P4b2).
+    # the v2 installer or supervisor; retired v2 routes answer "update required".
+    # test_unified_marketplace.py + test_plugin_marketplace_v2.py: signed marketplace
+    # routes and index checks, unified packages only (ADR-PLUGIN-001 P4c).
     # test_plugin_github_import_v3.py: the GitHub import CLI scaffolds and builds
     # unified packages whose generated sidecar runs (ADR-PLUGIN-001 Q5, P4d).
     "plugins": (
@@ -220,7 +225,8 @@ STAGES = {
         "test_unified_providers.py", "test_plugin_provider_credentials.py",
         "test_retired_trading_notice.py", "test_plugin_predecessor_reader.py",
         "test_platform_marketplace_migration.py", "test_plugin_center.py",
-        "test_plugin_github_import_v3.py",
+        "test_plugin_github_import_v3.py", "test_plugin_integration_gateway_v2.py",
+        "test_unified_marketplace.py", "test_plugin_marketplace_v2.py",
     ),
     # Backtest fill kernels: millisecond latency, quantity steps and participation on bars,
     # prints and books.
