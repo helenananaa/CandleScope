@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import httpx
@@ -283,3 +284,20 @@ async def test_an_unreadable_predecessor_leaves_the_center_open_and_degraded(
     assert catalog["platform"]["notices"] == [{"code": "X"}]
     assert catalog["plugins"] == []
     assert center.health_summary()["status"] == "degraded"
+
+
+def test_the_published_schema_declares_every_path_parameter() -> None:
+    app = FastAPI()
+    app.include_router(create_core_plugin_router())
+    schema = app.openapi()
+    undeclared = sorted(
+        f"{method.upper()} {path} {{{name}}}"
+        for path, operations in schema["paths"].items()
+        for method, operation in operations.items()
+        for name in re.findall(r"{([^}:]+)(?::[^}]*)?}", path)
+        if name
+        not in {item["name"] for item in operation.get("parameters", ()) if item["in"] == "path"}
+    )
+    assert undeclared == []
+    # The retired management routes still answer, just unpublished.
+    assert not any("/invoke" in path or path.endswith("/enable") for path in schema["paths"])

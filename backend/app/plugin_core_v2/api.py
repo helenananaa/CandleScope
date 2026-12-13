@@ -595,11 +595,14 @@ def create_core_plugin_router() -> APIRouter:
         raise _legacy_package_update()
 
     for method, path in _RETIRED_MANAGEMENT_ROUTES:
+        # One handler answers them all, so it declares none of their path
+        # parameters: listing them would publish operations OpenAPI rejects.
         router.add_api_route(
             path,
             retired_management_route,
             methods=[method],
             name=f"retired {method} {path}",
+            include_in_schema=False,
         )
 
     return router

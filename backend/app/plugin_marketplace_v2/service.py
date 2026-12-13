@@ -2077,10 +2077,6 @@ class PluginMarketplaceService:
         state["candidates"].append(replacement)
         self._commit_state(state)
 
-    def _replace_candidate(self, replacement: dict[str, Any]) -> None:
-        with security_lock(self.lock_path):
-            self._replace_candidate_in_state(self._state(), replacement)
-
     def apply(self, plugin_id: str) -> dict[str, Any]:
         with security_lock(self.lock_path):
             candidate, _release, _publisher, path = self._verified_candidate(plugin_id)

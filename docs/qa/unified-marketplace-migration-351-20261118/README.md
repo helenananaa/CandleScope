@@ -63,16 +63,22 @@ Windows 工作流可通过 `verify_predecessor` 复验同一配置，启动历�
 
 ## 重跑
 
-将签名后的 macOS 应用复制到测试目录。用能运行后端测试的 Python 环境生成数据，再用
-Playwright Core 启动复制的应用。从仓库根目录执行以下命令。
+将签名后的 macOS 应用复制到测试目录。当前代码已删除 v2 安装器，旧安装只能由历史版本
+生成：与 Windows 工作流相同，生成器从 P4a 合并点 `de62845ef` 的检出运行，用能运行该版本
+后端测试的 Python 环境。再用 Playwright Core 启动复制的应用，旧命令按退役行为核对。
+从仓库根目录执行以下命令。
 
 ```sh
 qa_root="$(mktemp -d)"
 qa_scripts=docs/qa/unified-marketplace-migration-351-20261118
-PYTHONPATH=backend UV_OFFLINE=1 python "$qa_scripts/seed_marketplace.py" "$qa_root"
+seed="$(mktemp -d)/predecessor"
+git worktree add --detach "$seed" de62845ef0e721b9975856fe0a051f41f4db6f13
+PYTHONPATH="$seed/backend" UV_OFFLINE=1 python "$seed/$qa_scripts/seed_marketplace.py" "$qa_root"
 ditto "$CANDLESCOPE_APP" "$qa_root/CandleScope.app"
-CANDLESCOPE_QA_PLAYWRIGHT="$PLAYWRIGHT_CORE" node "$qa_scripts/accept_installed.cjs" \
+CANDLESCOPE_QA_LEGACY_EXECUTION_RETIRED=1 CANDLESCOPE_QA_PLAYWRIGHT="$PLAYWRIGHT_CORE" \
+  node "$qa_scripts/accept_installed.cjs" \
   "$qa_root/CandleScope.app" "$qa_root" "$qa_root/macos-arm64.json"
+git worktree remove "$seed"
 ```
 
 设置 `CANDLESCOPE_APP` 为签名后的应用路径，`PLAYWRIGHT_CORE` 为 Playwright Core 的
