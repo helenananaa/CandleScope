@@ -211,10 +211,15 @@ try {
   assert.equal(groups.filter((group) => group.id.startsWith("chart:")).length, 4);
   await record("command-catalog", groups.map((group) => ({ id: group.id, commands: group.commands.length })));
   for (const group of groups) assert.equal((await query(group.id)).state, "ready", `JSON snapshot: ${group.id}`);
-  for (const group of groups.filter((item) => item.id.startsWith("plugins:"))) {
-    for (const item of group.commands.filter((item) => item.requiredScope === "app.trust")) assert.equal(item.available, false);
+  // Launched without --control-trust, and live control is retired: neither scope is granted,
+  // and no command that needs one is offered as available.
+  assert.ok(Array.isArray(capabilities.scopes), "control connection reports its scopes");
+  assert.equal(capabilities.scopes.includes("app.trust"), false);
+  assert.equal(capabilities.scopes.includes("app.live"), false);
+  for (const group of groups) {
+    for (const item of group.commands.filter((item) => ["app.trust", "app.live"].includes(item.requiredScope))) assert.equal(item.available, false);
   }
-  await record("all-main-group-snapshots-and-privileged-scope-gates", { inspected: groups.length, trustEnabled: false });
+  await record("all-main-group-snapshots-and-privileged-scope-gates", { inspected: groups.length, scopes: capabilities.scopes });
   const watchlist = await execute("watchlist", "create", { name: "Agent acceptance" });
   assert.ok((await query("watchlist")).snapshot.watchlists.some((item) => item.id === watchlist.output.listId));
   await execute("watchlist", "delete", { listId: watchlist.output.listId });
