@@ -89,6 +89,9 @@ test("the preparation entry point promotes installed dependencies and built plug
   const { cache, result, calls } = await prepareFixture(t);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.ok(calls.some(call => call.phase === "plugins"));
+  const install = calls.find(call => call.phase === "dependencies");
+  assert.ok(install.args.some(arg => arg.endsWith(path.join("backend", "native", "tape"))));
+  assert.ok(calls.some(call => call.phase === "imports" && call.args[1].includes("tape.TAPE_ABI")));
   if (process.platform === "darwin" || process.platform === "win32") {
     assert.equal(await fs.readFile(path.join(cache, "runtime", "mihomo", "SOURCE.txt"), "utf8"), "verified fixture");
   }

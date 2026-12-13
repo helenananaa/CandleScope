@@ -61,10 +61,20 @@ const destination = await prepareDesktopRuntime(cache, async staging => {
   const site = path.join(staging, "site-packages");
   run(uv, ["pip", "install", "--python", python, "--target", site, "-r", requirementsPath,
     ...localWheels,
+    // Build for the managed interpreter, never copy a developer's extension.
+    path.join(repo, "backend", "native", "tape"),
     path.join(repo, "packages", "candlescope-plugin-sdk"), path.join(repo, "packages", "candlescope-backtest-sdk")]);
   run(python, ["-c", "import fastapi, uvicorn, numpy, pandas, orjson, ccxt, exchange_calendars, pyarrow.parquet, candlescope_plugin_sdk, candlescope_backtest_sdk"], {
     env: { ...process.env, PYTHONPATH: site, PYTHONNOUSERSITE: "1" },
   });
+  run(python, ["-c", [
+    "import importlib.util",
+    "if importlib.util.find_spec('_candlescope_tape') is not None:",
+    "    import _candlescope_tape as tape",
+    "    assert tape.TAPE_ABI == 1",
+    "else:",
+    "    print('Optional replay kernel unavailable, using Python replay')",
+  ].join("\n")], { env: { ...process.env, PYTHONPATH: site, PYTHONNOUSERSITE: "1" } });
   run(python, [path.join(repo, "backend", "scripts", "verify_ccxt_runtime.py"),
     "--lock", lockPath,
     "--output", path.join(staging, "ccxt-receipt.json")], {
