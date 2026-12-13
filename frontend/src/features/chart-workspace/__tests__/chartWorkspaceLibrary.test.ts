@@ -337,3 +337,14 @@ test("a pending strategy removal survives a remote strategy addition on another 
   assert.deepEqual(chartWorkspaceCell(document, "cell-1").nativeStrategies!.items, []);
   assert.equal(chartWorkspaceCell(document, "cell-2").nativeStrategies!.items[0]!.runs.context, "child-run");
 });
+
+test("confirmation templates keep the active contract-count series on every timeframe", () => {
+  const source = createDefaultChartWorkspace();
+  const session = { exchange: "gate", marketType: "swap.inverse", symbol: "BTC_USD", interval: "30m",
+    volumeSemantics: "contract_count" } as const;
+  chartWorkspaceCell(source, activeChartWorkspaceWindow(source).activeCellId).session = session;
+  const document = createTemplateChartWorkspaceDocument("main-confirmation", source);
+  const cells = Object.values(document.cells);
+  assert.deepEqual(cells.map(cell => cell.session.interval), ["30m", "4h", "1d", "15m"]);
+  for (const cell of cells) assert.equal(cell.session.volumeSemantics, "contract_count");
+});

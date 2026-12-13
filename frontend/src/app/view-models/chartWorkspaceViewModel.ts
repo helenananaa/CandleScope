@@ -1,4 +1,4 @@
-import { hasScheduledMarketClosures } from "../../features/market-data/klineSeriesIdentity.js";
+import { hasScheduledMarketClosures, resolveKlineSeriesIdentity } from "../../features/market-data/klineSeriesIdentity.js";
 import type { ChartWorkspaceProps } from "../ChartWorkspace.js";
 import type { AppShellViewModelContext } from "../appShellContracts.js";
 import { isMarketMetricId } from "../../features/advanced-market-data/marketMetricSelectionTypes.js";
@@ -9,10 +9,6 @@ function errorMessage(error: unknown): string | null {
   if (error == null) return null;
   if (error instanceof Error) return error.message;
   return typeof error === "string" ? error : String(error);
-}
-
-function addAlertAtPrice(price: number): void {
-  requestAlertPanelOpen({ price });
 }
 
 export function buildChartWorkspaceViewModel({
@@ -198,7 +194,10 @@ export function buildChartWorkspaceViewModel({
         onInvertScaleChange: priceScaleActions.setInvertScale,
         priceScaleMode: priceScaleView.priceScaleMode,
         onPriceScaleModeChange: priceScaleActions.setPriceScaleMode,
-        onAddAlertAtPrice: addAlertAtPrice,
+        onAddAlertAtPrice: (price) => requestAlertPanelOpen({
+          price,
+          session: { exchange, marketType, symbol, interval, ...resolveKlineSeriesIdentity(exchange, sessionView) },
+        }),
       },
     },
     watchlist: {

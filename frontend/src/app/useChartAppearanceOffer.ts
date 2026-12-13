@@ -1,5 +1,5 @@
-import { useEffect } from "react";
-import { notify } from "../components/ui/overlay/overlayApi.js";
+import { useLayoutEffect, useRef } from "react";
+import { dismissToast, notify } from "../components/ui/overlay/overlayApi.js";
 import { t } from "../i18n/index.js";
 import { takeChartAppearanceOfferCheck, type ChartTheme } from "../features/settings/chartAppearanceSettings.js";
 
@@ -14,24 +14,38 @@ export function shouldOfferChartTheme(shared: "dark" | "light" | null, appTheme:
  * let the charts follow it. A chart set on its own after that launch is the user's choice and never
  * triggers the offer.
  */
-export function useChartAppearanceOffer({ ready, charts, shared, appTheme, adopt }: {
+export function useChartAppearanceOffer({ workspace, ready, charts, shared, appTheme, adopt }: {
+  workspace: string;
   ready: boolean;
   charts: number;
   shared: "dark" | "light" | null;
   appTheme: ChartTheme;
   adopt(theme: "dark" | "light"): void;
 }): void {
-  useEffect(() => {
+  const offered = useRef<string | null>(null);
+  useLayoutEffect(() => {
     if (!ready) return;
-    if (!shouldOfferChartTheme(shared, appTheme, takeChartAppearanceOfferCheck())) return;
+    // StrictMode replays the first mount. Reuse its decision only for the same offer.
+    const key = JSON.stringify([workspace, charts, shared, appTheme]);
+    const checked = offered.current !== key && takeChartAppearanceOfferCheck();
+    if (!shouldOfferChartTheme(shared, appTheme, checked)) {
+      offered.current = null;
+      return;
+    }
+    offered.current = key;
+    let active = true;
     const label = t(shared === "light" ? "settings.appearance.theme.light" : "settings.appearance.theme.dark");
-    notify({
+    const id = notify({
       tone: "info",
       title: t(charts === 1 ? "chartAppearance.offerOne" : "chartAppearance.offer", { theme: label }),
-      action: { label: t("chartAppearance.offerAction"), onClick: () => adopt(shared) },
+      action: { label: t("chartAppearance.offerAction"), onClick: () => { if (active) adopt(shared); } },
       durationMs: 0,
     });
-    // Only the first ready state decides; later changes are the user's own edits.
+    return () => {
+      active = false;
+      dismissToast(id);
+    };
+    // The inline adopt callback changes every render. Only invalidate on changes to the offer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready]);
+  }, [ready, workspace, charts, shared, appTheme]);
 }

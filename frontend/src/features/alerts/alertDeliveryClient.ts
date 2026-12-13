@@ -1,3 +1,4 @@
+import type { ChartSession } from "../chart-session/chartSessionTypes.js";
 import { t } from "../../i18n/index.js";
 import type { AlertNotificationMessage } from "./alertTypes.js";
 import { alertTargetLabel } from "./alertRuleModel.js";
@@ -7,6 +8,7 @@ export const ALERT_PANEL_OPEN_REQUEST_EVENT = "candlescope:alert-panel-open-requ
 
 export interface AlertDraftRequest {
   price: number;
+  session: ChartSession;
 }
 
 let pendingAlertDraft: AlertDraftRequest | null = null;

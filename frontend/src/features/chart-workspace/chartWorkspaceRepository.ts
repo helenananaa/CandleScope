@@ -1,5 +1,6 @@
 import {
   createDefaultChartWorkspaceRecord,
+  mergeLoadedChartWorkspaceLibrary,
   mergeWorkspaceRecoveryRecord,
   normalizeChartWorkspaceId,
   normalizeChartWorkspaceLibrary,
@@ -224,6 +225,7 @@ class BrowserChartWorkspaceRepository implements ChartWorkspaceRepository {
   private readonly now: () => number;
   private memorySnapshot: ChartWorkspaceLibrarySnapshot | null = null;
   private expectedV7Revisions = new Map<ChartWorkspaceId, number>();
+  private fallbackRaw: string | null = null;
   private expectedFallbackRevisions = new Map<ChartWorkspaceId, number>();
 
   constructor(options: CreateChartWorkspaceRepositoryOptions) {
@@ -248,6 +250,8 @@ class BrowserChartWorkspaceRepository implements ChartWorkspaceRepository {
     const recovery = this.readBootstrapRecord();
     const requestedActiveId = this.readActiveWorkspaceId() ?? recovery?.id ?? null;
     const fallback = this.readFallbackLibrary();
+    const fallbackRaw = this.fallbackRaw;
+    let reconciled: ChartWorkspaceLibrarySnapshot | null = null;
     if (this.adapter) {
       try {
         const rawV7 = await this.adapter.loadV7Records();
@@ -260,13 +264,20 @@ class BrowserChartWorkspaceRepository implements ChartWorkspaceRepository {
           recovery ?? createDefaultChartWorkspaceRecord(this.now()),
           this.now(),
         );
-        const snapshot = mergeWorkspaceRecoveryRecord(normalized, recovery, requestedActiveId);
+        // The bootstrap contains only the active record. Include inactive edits
+        // and creations made during an outage, preserving newer database revisions.
+        const merged = fallback && v7Records.length
+          ? mergeLoadedChartWorkspaceLibrary(fallback, normalized)
+          : normalized;
+        const snapshot = mergeWorkspaceRecoveryRecord(merged, recovery, requestedActiveId);
+        reconciled = snapshot;
         this.expectedV7Revisions = v7Records.length > 0
           ? revisionMap(normalizeChartWorkspaceLibrary({ workspaces: v7Records }))
           : new Map<ChartWorkspaceId, number>();
-        if (v7Records.length === 0) {
+        if (v7Records.length === 0 || fallback) {
           await this.adapter.compareAndSwapV7Library(snapshot, this.expectedV7Revisions);
           this.expectedV7Revisions = revisionMap(snapshot);
+          this.retireFallback(fallbackRaw);
         }
         this.memorySnapshot = snapshot;
         this.writeBootstrap(snapshot);
@@ -276,7 +287,7 @@ class BrowserChartWorkspaceRepository implements ChartWorkspaceRepository {
         // IndexedDB can be disabled or temporarily unavailable. Keep the v7 fallback usable.
       }
     }
-    const localSeed = fallback
+    const localSeed = reconciled ?? fallback
       ?? this.memorySnapshot
       ?? { activeWorkspaceId: null, workspaces: [createDefaultChartWorkspaceRecord(this.now())] };
     const snapshot = mergeWorkspaceRecoveryRecord(
@@ -297,10 +308,12 @@ class BrowserChartWorkspaceRepository implements ChartWorkspaceRepository {
 
   async saveLibrary(value: ChartWorkspaceLibrarySnapshot): Promise<ChartWorkspacePersistenceMode> {
     const snapshot = normalizeChartWorkspaceLibrary(value, activeRecord(value), this.now());
+    const fallbackRaw = this.fallbackRaw;
     if (this.adapter) {
       try {
         await this.adapter.compareAndSwapV7Library(snapshot, this.expectedV7Revisions);
         this.expectedV7Revisions = revisionMap(snapshot);
+        this.retireFallback(fallbackRaw);
         this.memorySnapshot = snapshot;
         this.writeBootstrap(snapshot);
         return "indexeddb";
@@ -352,18 +365,36 @@ class BrowserChartWorkspaceRepository implements ChartWorkspaceRepository {
     }
   }
 
+  private retireFallback(raw: string | null): void {
+    if (!raw || !this.storage?.removeItem) return;
+    try {
+      // Another window can save a new fallback while IndexedDB commits.
+      if (this.storage.getItem(CHART_WORKSPACE_FALLBACK_LIBRARY_KEY) !== raw) return;
+      this.storage.removeItem(CHART_WORKSPACE_FALLBACK_LIBRARY_KEY);
+      this.expectedFallbackRevisions.clear();
+      this.fallbackRaw = null;
+    } catch {
+      // The database commit succeeded. The backup can be reconciled on next load.
+    }
+  }
+
   private readFallbackLibrary(): ChartWorkspaceLibrarySnapshot | null {
+    this.fallbackRaw = null;
+    this.expectedFallbackRevisions = new Map();
     if (!this.storage) return null;
     try {
       const raw = this.storage.getItem(CHART_WORKSPACE_FALLBACK_LIBRARY_KEY);
-      if (!raw) {
-        this.expectedFallbackRevisions = new Map();
-        return null;
-      }
+      const value = parseJson(raw);
+      if (!value || typeof value !== "object" || !("workspaces" in value) || !Array.isArray(value.workspaces)) return null;
+      // Never seed a healthy database with the normalizer's synthetic default
+      // or retire unreadable records as if the migration had succeeded.
+      const records = normalizedRecords(value.workspaces, this.now());
+      if (!records.length) return null;
       const snapshot = normalizeChartWorkspaceLibrary(
-        parseJson(raw),
+        { ...value, workspaces: records },
         createDefaultChartWorkspaceRecord(this.now()),
       );
+      if (snapshot.workspaces.length === value.workspaces.length) this.fallbackRaw = raw;
       this.expectedFallbackRevisions = revisionMap(snapshot);
       return snapshot;
     } catch {
@@ -382,7 +413,9 @@ class BrowserChartWorkspaceRepository implements ChartWorkspaceRepository {
         this.expectedFallbackRevisions,
         current ? revisionMap(current) : new Map(),
       );
-      this.storage.setItem(CHART_WORKSPACE_FALLBACK_LIBRARY_KEY, JSON.stringify(snapshot));
+      const serialized = JSON.stringify(snapshot);
+      this.storage.setItem(CHART_WORKSPACE_FALLBACK_LIBRARY_KEY, serialized);
+      this.fallbackRaw = serialized;
       this.expectedFallbackRevisions = revisionMap(snapshot);
       return true;
     } catch (error) {

@@ -158,3 +158,69 @@ test("two writers reject a stale revision instead of last-write-wins", async () 
   assert.equal(stored.document.revision, 1);
   assert.equal(activeChartWorkspaceWindow(stored.document).layoutLocked, true);
 });
+
+test("after an outage the whole fallback library is reconciled once, including inactive edits", async () => {
+  const { storage, values } = memoryStorage();
+  const one = createChartWorkspaceRecord({ id: "one", name: "First", createdAt: 1 });
+  const two = createChartWorkspaceRecord({ id: "two", name: "Second", createdAt: 2 });
+  const three = createChartWorkspaceRecord({ id: "three", name: "Third", createdAt: 3 });
+  const adapter = new MemoryV7Adapter([one, two]);
+  const offline = createChartWorkspaceRepository({ adapter: null, storage });
+  await offline.loadLibrary();
+  const edited = changedSnapshot({ activeWorkspaceId: one.id, workspaces: [one] }, true).workspaces[0]!;
+  await offline.saveLibrary({ activeWorkspaceId: two.id, workspaces: [edited, two, three] });
+  const online = createChartWorkspaceRepository({ adapter, storage });
+  const loaded = await online.loadLibrary();
+  assert.equal(loaded.activeWorkspaceId, two.id);
+  assert.deepEqual(revisions(loaded.workspaces), revisions([edited, two, three]));
+  assert.deepEqual(revisions(adapter.records), revisions(loaded.workspaces));
+  assert.equal(values.has(CHART_WORKSPACE_FALLBACK_LIBRARY_KEY), false);
+  await online.saveLibrary({ activeWorkspaceId: two.id, workspaces: [edited, two] });
+  assert.deepEqual(revisions((await online.loadLibrary()).workspaces), revisions([edited, two]));
+});
+
+test("recovery keeps newer database records and a concurrently changed fallback", async () => {
+  const { storage, values } = memoryStorage();
+  const one = createChartWorkspaceRecord({ id: "one", name: "First", createdAt: 1 });
+  const two = createChartWorkspaceRecord({ id: "two", name: "Second", createdAt: 2 });
+  const fresh = changedSnapshot({ activeWorkspaceId: one.id, workspaces: [one] }, true);
+  const adapter = new MemoryV7Adapter(fresh.workspaces);
+  const offline = createChartWorkspaceRepository({ adapter: null, storage });
+  await offline.saveLibrary({ activeWorkspaceId: one.id, workspaces: [one, two] });
+  const loading = createChartWorkspaceRepository({ adapter, storage }).loadLibrary();
+  await offline.saveLibrary({ activeWorkspaceId: two.id, workspaces: [one, { ...two, name: "Renamed" }] });
+  const loaded = await loading;
+  assert.equal(loaded.workspaces.find(item => item.id === one.id)?.document.revision, 1);
+  assert.match(values.get(CHART_WORKSPACE_FALLBACK_LIBRARY_KEY)!, /Renamed/);
+});
+
+test("a failed migration keeps both stores visible and the backup available for a later retry", async () => {
+  const { storage, values } = memoryStorage();
+  const one = createChartWorkspaceRecord({ id: "one", name: "First", createdAt: 1 });
+  const two = createChartWorkspaceRecord({ id: "two", name: "Second", createdAt: 2 });
+  const offline = createChartWorkspaceRepository({ adapter: null, storage });
+  await offline.saveLibrary({ activeWorkspaceId: two.id, workspaces: [two] });
+  const adapter = new MemoryV7Adapter([one]);
+  const write = adapter.compareAndSwapV7Library.bind(adapter);
+  adapter.compareAndSwapV7Library = async () => { throw new Error("outage"); };
+  const online = createChartWorkspaceRepository({ adapter, storage });
+  const loaded = await online.loadLibrary();
+  assert.deepEqual(revisions(loaded.workspaces), revisions([one, two]));
+  assert.ok(values.has(CHART_WORKSPACE_FALLBACK_LIBRARY_KEY));
+  adapter.compareAndSwapV7Library = write;
+  assert.equal(await online.saveLibrary(loaded), "indexeddb");
+  assert.deepEqual(revisions(adapter.records), revisions([one, two]));
+  assert.equal(values.has(CHART_WORKSPACE_FALLBACK_LIBRARY_KEY), false);
+});
+
+test("an unreadable backup does not insert a synthetic workspace into a healthy database", async () => {
+  const raw = '{"workspaces":[null]}';
+  const { storage, values } = memoryStorage({ [CHART_WORKSPACE_FALLBACK_LIBRARY_KEY]: raw });
+  const one = createChartWorkspaceRecord({ id: "one", name: "First", createdAt: 1 });
+  const adapter = new MemoryV7Adapter([one]);
+  const online = createChartWorkspaceRepository({ adapter, storage });
+  const loaded = await online.loadLibrary();
+  assert.deepEqual(loaded.workspaces.map(item => item.id), ["one"]);
+  assert.equal(adapter.writeCount, 0);
+  assert.equal(values.get(CHART_WORKSPACE_FALLBACK_LIBRARY_KEY), raw);
+});

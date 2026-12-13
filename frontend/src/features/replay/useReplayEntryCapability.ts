@@ -39,23 +39,31 @@ export function useReplayEntryCapability({
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
-    const pending = suppliedApi
-      ? request(signal => suppliedApi.capabilities(signal), controller.signal)
-      : managedApi.capabilities(controller.signal);
-    void pending.then(
-      (capability) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let delay = 1000;
+    const check = async () => {
+      try {
+        const capability = suppliedApi
+          ? await request(signal => suppliedApi.capabilities(signal), controller.signal)
+          : await managedApi.capabilities(controller.signal);
         if (!controller.signal.aborted) setView(replayEntryCapabilityFromPayload(capability));
-      },
-      (error: unknown) => {
+      } catch (error) {
         if (controller.signal.aborted) return;
         setView({
           state: "disabled",
           href: "/replay.html",
           reason: error instanceof Error ? describeError(error, error.message) : "Replay capability check failed",
         });
-      },
-    );
-    return () => controller.abort();
+        // Transport failure during startup is not an authoritative disabled response.
+        timer = setTimeout(check, delay);
+        delay = Math.min(30_000, delay * 2);
+      }
+    };
+    void check();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
   }, [enabled, managedApi, request, suppliedApi]);
 
   return view;

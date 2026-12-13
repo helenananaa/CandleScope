@@ -7,7 +7,7 @@ import { DateTimeInput } from "../ui/Inputs.js";
 import { fromDateTimeInputValue, toDateTimeInputValue } from "../ui/helpers.js";
 import { confirmAction } from "../ui/overlay/overlayApi.js";
 import { OverlayLayer } from "../ui/Overlays.js";
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useControlCommands } from "../../features/app-control/useControlCommands.js";
 import { command } from "../../features/app-control/commandRegistry.js";
 import { bool, choice, empty, object, optional, text } from "../../features/app-control/commandSchema.js";
@@ -905,7 +905,7 @@ export default function AlertsPanel({
   const [systemStatus, setSystemStatus] = useState<AlertSystemStatus | null>(null);
   const [alertLoading, setAlertLoading] = useState(false);
   const [alertSaving, setAlertSaving] = useState(false);
-  const [alertError, setAlertError] = useState("");
+  const [operationError, setAlertError] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState<AlertStatusFilter>("all");
   const [historyRange, setHistoryRange] = useState<AlertHistoryRange>("7d");
@@ -917,8 +917,7 @@ export default function AlertsPanel({
     price: displayPrice,
   }));
   const [testContext, setTestContext] = useState(() => createDefaultTestContext(displayPrice));
-  const [testLoading, setTestLoading] = useState(false);
-  const [testResult, setTestResult] = useState<AlertEvaluateResult | null>(null);
+  const [chartDraftProduct, setChartDraftProduct] = useState<WatchlistAlertProduct | null>(null);
 
   const formattedPrice = formatPrice(displayPrice);
   const normalizedExchange = currentExchange || "binance";
@@ -947,6 +946,9 @@ export default function AlertsPanel({
     const products = new Map<string, WatchlistAlertProduct>();
     for (const item of watchlistProducts) products.set(item.key, { ...item, listNames: [...item.listNames] });
 
+    if (chartDraftProduct && !products.has(chartDraftProduct.key)) {
+      products.set(chartDraftProduct.key, chartDraftProduct);
+    }
     let currentChartProduct: WatchlistAlertProduct | null = null;
     if (currentSymbol) {
       const existing = products.get(currentProductKey);
@@ -979,12 +981,26 @@ export default function AlertsPanel({
       ...(currentChartProduct ? [currentChartProduct] : []),
       ...Array.from(products.values()).sort((a, b) => a.symbol.localeCompare(b.symbol)),
     ];
-  }, [currentIdentity, currentMarketType, currentProductKey, currentSymbol, locale, normalizedExchange, rules, watchlistProducts]);
+  }, [chartDraftProduct, currentIdentity, currentMarketType, currentProductKey, currentSymbol, locale, normalizedExchange, rules, watchlistProducts]);
   const selectedProductExists = alertProducts.some((item) => item.key === selectedProductKey);
   const defaultProductKey = currentSymbol ? currentProductKey : (alertProducts[0]?.key || "");
   const effectiveSelectedProductKey = selectedProductExists ? selectedProductKey : defaultProductKey;
   const selectedProduct = alertProducts.find((item) => item.key === effectiveSelectedProductKey) || null;
   const effectiveInterval = selectedInterval || (intervalLabel !== "--" ? intervalLabel : "1m");
+  const testInput = useMemo(() => ({ draft, testContext, effectiveSelectedProductKey, effectiveInterval, isOpen }),
+    [draft, testContext, effectiveSelectedProductKey, effectiveInterval, isOpen]);
+  const testRequest = useRef<AbortController | null>(null);
+  const [evaluation, setEvaluation] = useState<{
+    input: typeof testInput;
+    loading: boolean;
+    result?: AlertEvaluateResult;
+    error?: string;
+  } | null>(null);
+  const currentTest = evaluation?.input === testInput ? evaluation : null;
+  const testLoading = currentTest?.loading ?? false;
+  const testResult = currentTest?.result ?? null;
+  const alertError = operationError || currentTest?.error || "";
+  useLayoutEffect(() => () => testRequest.current?.abort(), [testInput]);
   const canCreateAlert = Boolean(selectedProduct?.symbol || currentSymbol) && !alertSaving;
   const editorModeLabel = editingRuleId ? t("alert.update") : t("alert.create");
   const runtimeRuleStates = useMemo(() => systemStatus?.runtime.rules || [], [systemStatus]);
@@ -1100,7 +1116,6 @@ export default function AlertsPanel({
       interval: effectiveInterval,
       price: displayPrice,
     }));
-    setTestResult(null);
     setTab("add");
   }, [currentSymbol, displayPrice, effectiveInterval, selectedProduct]);
 
@@ -1109,28 +1124,28 @@ export default function AlertsPanel({
     const applyPendingDraft = () => {
       const request = takePendingAlertDraft();
       if (!request) return;
+      const { session } = request;
+      const key = alertProductKey(session);
+      // Keep the originating series selectable even if it is no longer the
+      // active chart and does not appear on a watchlist.
+      setChartDraftProduct({ ...session, key, listNames: [], color: "var(--text-muted)" });
+      setSelectedProductKey(key);
+      setSelectedInterval(session.interval);
       setEditingRuleId("");
-      setDraft(createDefaultAlertDraft({
-        ...((selectedProduct?.symbol || currentSymbol) === undefined
-          ? {}
-          : { symbol: selectedProduct?.symbol || currentSymbol }),
-        interval: effectiveInterval,
-        price: request.price,
-      }));
-      setTestResult(null);
+      setDraft(createDefaultAlertDraft({ symbol: session.symbol, interval: session.interval, price: request.price }));
+      setTestContext(createDefaultTestContext(request.price));
       setTab("add");
     };
     applyPendingDraft();
     window.addEventListener(ALERT_PANEL_OPEN_REQUEST_EVENT, applyPendingDraft);
     return () => window.removeEventListener(ALERT_PANEL_OPEN_REQUEST_EVENT, applyPendingDraft);
-  }, [currentSymbol, effectiveInterval, selectedProduct]);
+  }, []);
 
   const applyExpressionAction = useCallback((action: AlertExpressionDraftAction) => {
     setDraft((prev) => ({
       ...prev,
       expression: expressionDraftReducer(prev.expression, action),
     }));
-    setTestResult(null);
   }, []);
 
   const updateTestContext = useCallback((bucket: TestContextBucket, key: string, value: string) => {
@@ -1141,17 +1156,18 @@ export default function AlertsPanel({
         [key]: value,
       },
     }));
-    setTestResult(null);
   }, []);
 
   const resetTestContext = useCallback(() => {
     setTestContext(createDefaultTestContext(displayPrice));
-    setTestResult(null);
   }, [displayPrice]);
 
   const runRuleTest = useCallback(async () => {
     if (!canCreateAlert) return;
-    setTestLoading(true);
+    testRequest.current?.abort();
+    const controller = new AbortController();
+    testRequest.current = controller;
+    setEvaluation({ input: testInput, loading: true });
     setAlertError("");
     try {
       const payload = buildAlertPayloadFromDraft({
@@ -1166,14 +1182,15 @@ export default function AlertsPanel({
       const result = await evaluateAlertExpression({
         expression: payload.expression,
         context: normalizeTestContext(testContext),
-      });
-      setTestResult(result);
+      }, { signal: controller.signal });
+      if (!controller.signal.aborted) setEvaluation({ input: testInput, loading: false, result });
     } catch (err: unknown) {
-      setAlertError(errorMessage(err, t("alert.testFailed")));
-    } finally {
-      setTestLoading(false);
+      if (!controller.signal.aborted) {
+        setEvaluation({ input: testInput, loading: false, error: errorMessage(err, t("alert.testFailed")) });
+      }
     }
   }, [
+    testInput,
     canCreateAlert,
     currentIdentity,
     currentMarketType,
@@ -1231,7 +1248,6 @@ export default function AlertsPanel({
     const target = rule.target || {};
     setEditingRuleId(rule.id);
     setDraft(createDraftFromRule(rule));
-    setTestResult(null);
     setSelectedInterval(target.interval || "");
     const nextProductKey = alertRuleProduct(rule)?.key;
     if (nextProductKey && alertProducts.some((item) => item.key === nextProductKey)) {
@@ -1360,7 +1376,7 @@ export default function AlertsPanel({
         if (input.tab) setTab(input.tab); if (input.search !== undefined) setSearchTerm(input.search); if (input.status) setStatusFilter(input.status); if (input.historyRange) setHistoryRange(input.historyRange); if (input.acknowledged) setAcknowledgementFilter(input.acknowledged);
       }),
       command("target", "Select a current watchlist alert product and interval.", object({ productKey: text(256), interval: text(24) }), ({ productKey, interval }) => { if (!alertProducts.some((row) => row.key === productKey)) throw new Error("PRODUCT_UNAVAILABLE"); setSelectedProductKey(productKey); setSelectedInterval(interval); }),
-      command("draft", "Patch known alert draft fields, channels and a bounded expression tree.", alertDraftPatchSchema, (patch) => { setDraft((value) => ({ ...value, ...patch })); setTestResult(null); }),
+      command("draft", "Patch known alert draft fields, channels and a bounded expression tree.", alertDraftPatchSchema, (patch) => { setDraft((value) => ({ ...value, ...patch })); }),
       command("reset", "Start a new alert draft.", empty, () => resetDraft()),
       command("edit", "Edit a currently loaded alert rule.", object({ ruleId: text(128) }), ({ ruleId }) => { const rule = ruleById.get(ruleId); if (!rule) throw new Error("RULE_UNAVAILABLE"); editRule(rule); }),
       command("save", "Create/update the inspected draft through the existing payload validation and save workflow.", empty, () => createCurrentAlert(), { available: () => canCreateAlert && !alertSaving }),
@@ -1452,7 +1468,7 @@ export default function AlertsPanel({
                       </Field>
                       <Field label={t("alert.interval")}>
                         <Select value={effectiveInterval} onChange={(event) => setSelectedInterval(event.target.value)}>
-                          {Array.from(new Set([intervalLabel, "1m", "5m", "15m", "1h", "4h", "1d"].filter(Boolean))).map((item) => (
+                          {Array.from(new Set([currentInterval, "1m", "5m", "15m", "1h", "4h", "1d", effectiveInterval].filter(Boolean))).map((item) => (
                             <option key={item}>{item}</option>
                           ))}
                         </Select>

@@ -322,10 +322,7 @@ export function createTemplateChartWorkspaceDocument(
   const copyCellPreferences = (cell: ChartCellState, index: number): ChartCellState => ({
     ...cell,
     session: {
-      ...cell.session,
-      exchange: anchor.session.exchange,
-      marketType: anchor.session.marketType,
-      symbol: anchor.session.symbol,
+      ...anchor.session,
       interval: templateId === "main-confirmation"
         ? mainConfirmationIntervals[index] ?? cell.session.interval
         : index === 0 ? anchor.session.interval : cell.session.interval,
