@@ -319,6 +319,10 @@ def test_a_journal_pending_at_startup_is_shown_not_replayed(
     assert listed[installed.plugin_id]["version"] == shown_version
     detail = platform.management_detail(installed.plugin_id)
     assert detail["permissions"] and detail["permissions"][0]["pluginId"] == installed.plugin_id
+    # GET /manage/permissions answers from the same view.
+    assert [item["pluginId"] for item in platform.permission_summary(installed.plugin_id)] == [
+        installed.plugin_id
+    ]
     assert detail["rollback"] == {
         "available": False,
         "reason": "PLUGIN_PLATFORM_PACKAGE_UPDATE_REQUIRED",

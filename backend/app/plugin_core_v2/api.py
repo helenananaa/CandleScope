@@ -1152,9 +1152,7 @@ def create_core_plugin_router() -> APIRouter:
     ) -> dict[str, Any]:
         platform = await _guarded_platform(request)
         try:
-            values = await asyncio.to_thread(
-                platform.installer.permission_summary, plugin_id
-            )
+            values = await asyncio.to_thread(platform.permission_summary, plugin_id)
             return {"grants": list(values)}
         except Exception as exc:
             _raise_api_error(exc)

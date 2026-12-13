@@ -2156,6 +2156,11 @@ class CorePluginPlatform:
             ),
         }
 
+    def permission_summary(self, plugin_id: str | None = None) -> tuple[dict[str, Any], ...]:
+        """Grants as the predecessor view shows them, interrupted work included."""
+
+        return self.grant_store.summary_of(self.marketplace.predecessor.view().grants, plugin_id)
+
     def management_detail(self, plugin_id: str) -> dict[str, Any]:
         """Return guarded lifecycle, grant, health and retention metadata."""
 
