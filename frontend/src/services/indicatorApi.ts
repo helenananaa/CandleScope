@@ -407,13 +407,7 @@ export async function computeIndicatorRangeBatch({
 export async function fetchCustomIndicators(): Promise<
   CustomIndicatorRecord[]
 > {
-  let payload: unknown;
-  try {
-    payload = await request(`${API_BASE}/indicators/custom`);
-  } catch {
-    // Endpoint may not exist yet — return empty list
-    return [];
-  }
+  const payload = await request(`${API_BASE}/indicators/custom`);
   return parseCustomIndicatorList(payload);
 }
 

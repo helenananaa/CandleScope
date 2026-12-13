@@ -845,6 +845,10 @@ export function useChartInitialLoad({
 
       const retryInitialHistory = async () => {
         if (controller.signal.aborted || stoppedRetrying) return false;
+        if (!ownsInitialResult(undefined)) {
+          stopRetrying();
+          return false;
+        }
         try {
           const retryResult = await seriesDataFeed.getBars(series, {
             countBack: initialViewportCountBack,
@@ -1028,10 +1032,6 @@ export function useChartInitialLoad({
           ? "viewport-history-tail-already-fresh"
           : "derived-interval-history-owns-tail",
       });
-    }
-
-    if (initialPaintReady) {
-      setLoading(false);
     }
   }, [
     sharedCacheOwnsHealth,

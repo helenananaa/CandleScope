@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {
   canonicalizeIntervalValue,
   intervalWithAnchor,
@@ -80,47 +80,71 @@ export function sanitizeCustomIntervalRecords(raw: unknown): CustomIntervalRecor
     .sort((a, b) => a.order - b.order || a.value.localeCompare(b.value));
 }
 
-function persistRecords(records: readonly CustomIntervalRecord[]): void {
-  try {
-    const cleanRecords = sanitizeCustomIntervalRecords(records);
-    localStorage.setItem(CUSTOM_INTERVAL_RECORDS_KEY, JSON.stringify(cleanRecords));
-    localStorage.setItem(LEGACY_CUSTOM_INTERVALS_KEY, JSON.stringify(cleanRecords.map((record) => record.value)));
-  } catch {
-    // Ignore storage failures; UI state should still work for this session.
-  }
-}
+const listeners = new Set<() => void>();
+let snapshot: CustomIntervalRecord[] | undefined;
+let stored: string | null | undefined;
 
-function readJson(key: string): unknown {
+function parseRecords(raw: string | null): CustomIntervalRecord[] | null {
+  if (raw === null) return null;
   try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : null;
+    const value: unknown = JSON.parse(raw);
+    return Array.isArray(value) ? sanitizeCustomIntervalRecords(value) : null;
   } catch {
     return null;
   }
 }
 
-function loadCustomIntervalRecords(): CustomIntervalRecord[] {
-  const metaRecords = sanitizeCustomIntervalRecords(readJson(CUSTOM_INTERVAL_RECORDS_KEY));
-  if (metaRecords.length > 0) {
-    persistRecords(metaRecords);
-    return metaRecords;
+function readRecords(): CustomIntervalRecord[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_INTERVAL_RECORDS_KEY);
+    if (snapshot && stored === raw) return snapshot;
+    snapshot = parseRecords(raw) ?? parseRecords(localStorage.getItem(LEGACY_CUSTOM_INTERVALS_KEY)) ?? [];
+    stored = raw;
+  } catch {
+    // Storage may be disabled; all charts still share the in-memory edits.
+    snapshot ??= [];
   }
+  return snapshot;
+}
 
-  const legacyRecords = sanitizeCustomIntervalRecords(readJson(LEGACY_CUSTOM_INTERVALS_KEY));
-  if (legacyRecords.length > 0) persistRecords(legacyRecords);
-  return legacyRecords;
+function getSnapshot() {
+  return snapshot ?? readRecords();
+}
+
+function subscribe(listener: () => void) {
+  readRecords();
+  listeners.add(listener);
+  const refresh = (event: StorageEvent) => {
+    if (event.key === null || event.key === CUSTOM_INTERVAL_RECORDS_KEY) {
+      readRecords();
+      listener();
+    }
+  };
+  window.addEventListener("storage", refresh);
+  return () => {
+    listeners.delete(listener);
+    window.removeEventListener("storage", refresh);
+  };
+}
+
+function saveAndSetRecords(nextRecords: readonly CustomIntervalRecord[]) {
+  const clean = sanitizeCustomIntervalRecords(nextRecords);
+  snapshot = clean;
+  try {
+    const raw = JSON.stringify(clean);
+    localStorage.setItem(CUSTOM_INTERVAL_RECORDS_KEY, raw);
+    stored = raw;
+    localStorage.setItem(LEGACY_CUSTOM_INTERVALS_KEY, JSON.stringify(clean.map(record => record.value)));
+  } catch {
+    // Retain the session snapshot until the persisted value actually changes.
+  }
+  for (const listener of listeners) listener();
+  return clean;
 }
 
 export function useCustomIntervals(): CustomIntervalsRuntime {
-  const [records, setRecords] = useState<CustomIntervalRecord[]>(loadCustomIntervalRecords);
-
-  const saveAndSetRecords = useCallback((nextRecords: readonly CustomIntervalRecord[]) => {
-    const cleanRecords = sanitizeCustomIntervalRecords(nextRecords);
-    persistRecords(cleanRecords);
-    setRecords(cleanRecords);
-    return cleanRecords;
-  }, []);
-
+  // Commands read synchronously too: two cells can edit before React renders.
+  const records = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const values = useMemo(() => records.map((record) => record.value), [records]);
 
   const addCustomInterval = useCallback((
@@ -131,6 +155,7 @@ export function useCustomIntervals(): CustomIntervalsRuntime {
     const seconds = parseIntervalSeconds(value);
     if (!value || !seconds) return { ok: false, reason: "invalid" };
 
+    const records = readRecords();
     const existing = records.find((record) => record.value === value);
     const timestamp = now();
     if (existing) {
@@ -162,10 +187,11 @@ export function useCustomIntervals(): CustomIntervalsRuntime {
     };
     const next = saveAndSetRecords([...records, record]);
     return { ok: true, added: true, value, record: next.find((item) => item.value === value) };
-  }, [records, saveAndSetRecords]);
+  }, []);
 
   const markIntervalUsed = useCallback((interval: unknown): void => {
     const value = canonicalizeIntervalValue(interval);
+    const records = readRecords();
     if (!value || !records.some((record) => record.value === value)) return;
     const timestamp = now();
     saveAndSetRecords(records.map((record) => (
@@ -173,17 +199,19 @@ export function useCustomIntervals(): CustomIntervalsRuntime {
         ? { ...record, lastUsedAt: timestamp, usageCount: record.usageCount + 1 }
         : record
     )));
-  }, [records, saveAndSetRecords]);
+  }, []);
 
   const removeCustomInterval = useCallback((interval: unknown): CustomIntervalRecord | null => {
     const value = canonicalizeIntervalValue(interval);
+    const records = readRecords();
     const removed = records.find((record) => record.value === value) || null;
     if (!removed) return null;
     saveAndSetRecords(records.filter((record) => record.value !== value));
     return removed;
-  }, [records, saveAndSetRecords]);
+  }, []);
 
   const restoreCustomInterval = useCallback((record: unknown): CustomIntervalRecord | null => {
+    const records = readRecords();
     const normalized = normalizeRecord(record, records.length);
     if (!normalized) return null;
     const next = records.some((item) => item.value === normalized.value)
@@ -191,12 +219,13 @@ export function useCustomIntervals(): CustomIntervalsRuntime {
       : [...records, normalized];
     saveAndSetRecords(next);
     return normalized;
-  }, [records, saveAndSetRecords]);
+  }, []);
 
   const togglePinCustomInterval = useCallback((
     interval: unknown,
   ): CustomIntervalRecord | undefined | null => {
     const value = canonicalizeIntervalValue(interval);
+    const records = readRecords();
     const target = records.find((record) => record.value === value);
     if (!target) return null;
     const next = records.map((record) => (
@@ -204,13 +233,13 @@ export function useCustomIntervals(): CustomIntervalsRuntime {
     ));
     saveAndSetRecords(next);
     return next.find((record) => record.value === value);
-  }, [records, saveAndSetRecords]);
+  }, []);
 
   const clearCustomIntervals = useCallback((): CustomIntervalRecord[] => {
-    const removed = records;
+    const removed = readRecords();
     saveAndSetRecords([]);
     return removed;
-  }, [records, saveAndSetRecords]);
+  }, []);
 
   return {
     customIntervalRecords: records,

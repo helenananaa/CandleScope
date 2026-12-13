@@ -3,6 +3,7 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 
+import { KlineConsumerRecovery } from "../feed/klineConsumerRecovery.js";
 import { SeriesDataFeed } from "../feed/seriesDataFeed.js";
 import { useChartInitialLoad, type UseChartInitialLoadOptions } from "../useChartInitialLoad.js";
 import type { KlineApi, KlineFetchResult, KlineHistoryRequestOptions } from "../klineContracts.js";
@@ -22,6 +23,7 @@ function harness(response: () => Promise<KlineFetchResult>, interval = "10007m",
   const calls: KlineHistoryRequestOptions[] = [];
   const commits: KlineBar[][] = [];
   const errors: unknown[] = [];
+  const loading: unknown[] = [];
   const pending: unknown[] = [];
   let markStarted!: () => void;
   const started = new Promise<void>(resolve => { markStarted = resolve; });
@@ -54,7 +56,7 @@ function harness(response: () => Promise<KlineFetchResult>, interval = "10007m",
     commitMergedChartData: (_symbol, _interval, rows) => { commits.push(rows); },
     commitPatchedChartData: noop, pendingInitialHistoryRef: { current: null },
     setInitialHistoryPending: value => { pending.push(value); },
-    updateLastPrice: noop, setConnectionStatus: noop, setLoading: noop,
+    updateLastPrice: noop, setConnectionStatus: noop, setLoading: value => { loading.push(value); },
     setError: value => { errors.push(value); }, setLoadingMoreLeft: noop,
     setHasMoreLeft: noop, setCrosshairData: noop, setDataSource: noop,
   };
@@ -67,7 +69,7 @@ function harness(response: () => Promise<KlineFetchResult>, interval = "10007m",
   }
   // Exercise the real hook callback and feed without mounting a desktop app.
   renderToString(createElement(Host));
-  return { calls, commits, errors, pending, feed, load, started };
+  return { calls, commits, errors, pending, feed, load, started, activeSeries, loading };
 }
 
 for (const interval of ["45m", "90m", "2d", "4d", "5d"]) {
@@ -132,4 +134,50 @@ test("a superseded materialized result never publishes into the next generation"
   await work;
   assert.deepEqual(h.commits, []);
   assert.equal(h.errors.some(error => error instanceof Error), false);
+});
+
+for (const interval of ["45m", "10007m"]) {
+  test(`resume during the first ${interval} request keeps an owner for the cold window`, async () => {
+    let finish!: (value: KlineFetchResult) => void;
+    const h = harness(() => new Promise(resolve => { finish = resolve; }), interval);
+    const work = h.load(series.symbol, interval);
+    await h.started;
+    const recovery = new KlineConsumerRecovery();
+    recovery.capture(h.feed, h.activeSeries, []);
+    recovery.capture(h.feed, h.activeSeries, [], { discoverTail: true });
+    finish(ready);
+    await work;
+    assert.equal(h.loading.at(-1), false);
+    assert.deepEqual(h.commits.filter(rows => rows.length), [ready.data]);
+    assert.equal(recovery.required, true);
+  });
+}
+
+test("aborted latest cannot clear loading for the next symbol", async () => {
+  let finish!: () => void;
+  let started!: () => void;
+  const latest = new Promise<void>(resolve => { started = resolve; });
+  let release!: () => void;
+  const h = harness(async () => {
+    if (h.activeSeries.symbol === "ETHUSDT") {
+      await new Promise<void>(resolve => { release = resolve; });
+      return ready;
+    }
+    return { ...ready, history_state: "exhausted", complete: false };
+  }, "1m");
+  h.feed.getLatest = () => new Promise((_resolve, reject) => {
+    finish = () => reject(new Error("aborted"));
+    started();
+  });
+  const first = h.load(series.symbol, "1m");
+  await Promise.race([latest, first.then(() => assert.fail("latest not requested"))]);
+  h.activeSeries.symbol = "ETHUSDT";
+  const next = h.load("ETHUSDT", "1m");
+  finish();
+  await first;
+  const stillLoading = h.loading.at(-1);
+  release();
+  await next;
+  assert.equal(stillLoading, true);
+  assert.equal(h.loading.at(-1), false);
 });
