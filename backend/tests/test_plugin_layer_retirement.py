@@ -99,6 +99,42 @@ RETIRED_FILES = (
     "packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/platform_v2/examples/sandbox_view.py",
     "packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/platform_v2/examples/scheduled_notification.py",
     "packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/platform_v2/examples/integration_gateway.py",
+    # Language SDKs, reference plugins and the conformance registry that spoke only
+    # candlescope.plugin/2 (ADR-PLUGIN-002). Unified sidecars speak
+    # candlescope.unified-entry/1. The Rust/WASM SDK and the ta4j adapter stay
+    # frozen; Phase 9/11 evidence stays under docs/.
+    "packages/candlescope-plugin-sdk-java/src/main/java/io/candlescope/plugin/sdk/v2/Dispatcher.java",
+    "packages/candlescope-plugin-sdk-java/src/main/java/io/candlescope/plugin/sdk/v2/JsonLineServer.java",
+    "packages/candlescope-plugin-sdk-java/scripts/check.py",
+    "packages/candlescope-plugin-sdk-typescript/src/index.mts",
+    "packages/candlescope-plugin-sdk-typescript/release/candlescope-plugin-sdk-node-0.1.0.tgz",
+    "packages/candlescope-plugin-sdk-typescript/scripts/check.py",
+    "examples/plugin-platform-native-rust/src/main.rs",
+    "examples/plugin-platform-node-typescript/runtime/sdk.mjs",
+    "examples/plugin-platform-node-typescript/scripts/build_release.py",
+    "examples/plugin-platform-wasm-rust/src/main.rs",
+    "examples/plugin-platform-wasm-rust/runtime/main.wasm",
+    "examples/plugin-platform-wasm-rust/scripts/build_release.py",
+    "examples/plugin-platform-wasm-rust/scripts/wasmtime_policy.py",
+    "packages/plugin-conformance/check.py",
+    "packages/plugin-conformance/suite.json",
+    "backend/scripts/plugin_platform_multi_runtime_phase9.py",
+    "backend/scripts/plugin_platform_multi_runtime_phase11_sdk.py",
+    "backend/scripts/plugin_platform_multi_runtime_phase11_ta4j.py",
+    "backend/scripts/plugin_platform_multi_runtime_phase11_regression.py",
+    "backend/scripts/plugin_platform_multi_runtime_phase11_browser_evidence.py",
+    "backend/tests/test_plugin_platform_multi_runtime_phase9.py",
+    "backend/tests/plugin_platform_native_testkit.py",
+    "backend/tests/plugin_platform_node_testkit.py",
+    "backend/tests/plugin_platform_wasm_testkit.py",
+    "backend/tests/plugin_platform_java_testkit.py",
+    # The SDK's chart-layer, market-consumer, Render IR v2 and Paper models; the
+    # capabilities were retired by ADR-PLUGIN-001 Q1 and Q2.
+    "packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/platform_v2/chart.py",
+    "packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/platform_v2/market.py",
+    "packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/platform_v2/paper.py",
+    "packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/platform_v2/render.py",
+    "packages/candlescope-plugin-sdk/tests/test_platform_v2_market_render.py",
 )
 # Where a retired file could be launched from: desktop code, build and smoke
 # scripts, npm scripts and CI workflows.

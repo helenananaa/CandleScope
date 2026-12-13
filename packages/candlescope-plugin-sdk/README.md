@@ -38,10 +38,10 @@ release checklist, compatibility matrix, and troubleshooting guide.
 
 The general platform identifiers are `candlescope.plugin/2` and
 `candlescope.host-api/1`. See
-[`docs/protocol-v2.md`](docs/protocol-v2.md). Plugins that draw live analytical
-geometry such as Elliott-wave counts should also use the
-[`chart analysis SDK guide`](docs/chart-analysis-v2_zh.md). Packaged references
-include the
+[`docs/protocol-v2.md`](docs/protocol-v2.md). The chart-layer, market-consumer
+and Paper models were removed from the SDK (ADR-PLUGIN-002); the
+[`chart analysis guide`](docs/chart-analysis-v2_zh.md) is kept as history.
+Packaged references include the
 [`Hello Command`](examples/platform-v2/hello-command.manifest.json) and the
 market-data provider examples. The Platform v2 Host, installer and the
 v2-only reference plugins (Scheduled Notification, Market Scanner, Sandbox

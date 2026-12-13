@@ -314,7 +314,7 @@ Binance 品种键规范化和 `i18n/t.ts` 的显示名属于命名，不是功�
 | 档 | 方式 | 说明 |
 | --- | --- | --- |
 | 零代码 | 导入 CSV/Parquet（D2e 起可声明交易日历） | 现在导入的数据走 `local-*` 和 `local_bar`（`replay/local_bar_repository.py`），策略走 `ImportedDatasetSource`，两条路分开。改成一个"本地 provider"，产出同样的 SeriesRef，和 #169 并库一起做 |
-| 写脚本 | Python 模板实现 `symbols`、`history`、可选 `stream`，加一份声明清单 | 从文件夹热加载开发；用 `packages/plugin-conformance` 做一致性检查；分页循环、限流、重连、缺口由宿主负责 |
+| 写脚本 | Python 模板实现 `symbols`、`history`、可选 `stream`，加一份声明清单 | 从文件夹热加载开发；一致性检查基于统一入口握手记录（`candlescope.unified-entry-transcript/1`，v3 build 校验），provider 部分待建（ADR-PLUGIN-002 §4）；分页循环、限流、重连、缺口由宿主负责 |
 | 填 key | 内置来源在设置页填 key | §8 |
 
 ### 7.5 D6 的拆分与 D6a 的契约

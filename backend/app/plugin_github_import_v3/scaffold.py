@@ -383,7 +383,8 @@ def _source_files(template_kind: str) -> dict[str, bytes]:
         return {
             "src/main/java/io/candlescope/adapter/Main.java": b'''package io.candlescope.adapter;
 
-// Generated skeleton. Add only the public CandleScope Java SDK and the reviewed upstream library.
+// Generated skeleton. Add only the reviewed upstream library. No CandleScope Java SDK speaks the
+// unified entry protocol (ADR-PLUGIN-002), so this entry implements it directly.
 // TODO: speak candlescope.unified-entry/1 over JSONL: echo the exact activation identity, then
 // validate input, honour cancellation, and return canonical output. The host runs `java -jar`,
 // so set Main-Class in the jar manifest.
@@ -398,7 +399,7 @@ public final class Main {
             "build.gradle.kts": b'''plugins { java }
 
 repositories { /* Add only reviewed, digest-pinned repositories after human approval. */ }
-dependencies { /* Add exact CandleScope SDK and upstream artifacts after license review. */ }
+dependencies { /* Add exact upstream artifacts after license review. */ }
 ''',
         }
     if template_kind == "native-cli":
@@ -446,7 +447,8 @@ dependencies = []
                     "devDependencies": {},
                 }
             ),
-            "src/main.ts": b'''// Generated skeleton. Import only the public CandleScope Node SDK and reviewed upstream package.
+            "src/main.ts": b'''// Generated skeleton. Import only the reviewed upstream package. No CandleScope Node SDK speaks the
+// unified entry protocol (ADR-PLUGIN-002), so this entry implements it directly.
 // TODO: speak candlescope.unified-entry/1 over JSONL (echo the exact activation identity) without
 // install scripts, dynamic imports, workers, or child processes.
 throw new Error("complete source lock and Adapter implementation before build");
@@ -473,7 +475,8 @@ edition = "2021"
 publish = false
 
 [dependencies]
-# Add exact reviewed dependencies and the public CandleScope Rust/WASM SDK.
+# Add exact reviewed dependencies. No CandleScope Rust/WASM SDK speaks the unified entry protocol
+# (ADR-PLUGIN-002), so this entry implements it directly.
 ''',
             "src/main.rs": b'''fn main() {
     // TODO: expose wasi:cli/run and speak candlescope.unified-entry/1 over stdin/stdout JSONL only.

@@ -25,18 +25,11 @@ examples/plugins/aho-corasick-adapter/**/*.rs text eol=lf
 examples/plugins/aho-corasick-adapter/**/*.toml text eol=lf
 examples/plugins/aho-corasick-adapter/**/*.txt text eol=lf
 examples/plugins/aho-corasick-adapter/**/*.yml text eol=lf
-examples/plugin-platform-native-rust/Cargo.lock text eol=lf
-examples/plugin-platform-native-rust/Cargo.toml text eol=lf
-examples/plugin-platform-native-rust/LICENSE text eol=lf
-examples/plugin-platform-native-rust/*.md text eol=lf
-examples/plugin-platform-native-rust/**/*.rs text eol=lf
 
 # Multi-runtime gates freeze SDK bundle bytes from the historical Windows
 # release layout. Preserve that reviewed layout in every worktree, while the
 # explicitly listed Phase 1 additions retain their reviewed LF bytes.
 packages/candlescope-plugin-sdk/src/** text eol=crlf
-packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/platform_v2/chart.py text eol=lf
-packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/platform_v2/render.py text eol=lf
 packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/platform_v2/schemas/manifest-v3.schema.json text eol=lf
 packages/candlescope-plugin-sdk/examples/platform-v2/hello-command.manifest.json text eol=crlf
 packages/candlescope-plugin-sdk/tests/fixtures/hello_command_transcript_v2.json text eol=crlf

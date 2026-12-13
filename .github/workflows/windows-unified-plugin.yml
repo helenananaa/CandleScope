@@ -19,6 +19,9 @@ on:
       - 'docs/qa/unified-pine-351-20261118/build_upgrade.py'
       - 'docs/qa/unified-plugin-takeover-350-20261118/accept_installed.mjs'
       - 'examples/unified-plugins/aho-corasick/**'
+      # Frozen inputs the aho-corasick build compiles (ADR-PLUGIN-002).
+      - 'examples/plugins/aho-corasick-adapter/**'
+      - 'packages/candlescope-plugin-sdk-rust-wasm/**'
   workflow_dispatch:
     inputs:
       verify_predecessor:
