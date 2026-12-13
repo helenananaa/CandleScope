@@ -311,14 +311,9 @@ function orderFlowKey(
   return null;
 }
 
-export function useReplaySharedIndicatorRuntime(
-  runtime: ReplayRuntime,
-  viewer: ReplayViewerRuntime,
-  runScope: string,
-  cellPersistence?: ActiveIndicatorPersistence,
-  appearance: Partial<ChartSettings> = {},
-): ReplaySharedIndicatorRuntime {
-  const locale = useLocale();
+/** Capture the displayed series and reveal boundary together. During playback
+ * a trailing sample belongs exclusively to the projection that produced it. */
+export function useReplayIndicatorSample(runtime: ReplayRuntime, viewer: ReplayViewerRuntime, sourceScopeKey: string) {
   const seriesStore = viewer.seriesStore;
   const seriesRevisionSource = useMemo(
     () => createReplaySeriesProjectionRevisionSource(seriesStore),
@@ -342,8 +337,9 @@ export function useReplaySharedIndicatorRuntime(
     void seriesRevision;
     void sourceSequence;
     return selectRevealedIndicatorBars(excludeIncompleteReplayHistory(seriesStore.snapshot(), cursorMs), cursorMs);
-  }, [cursorMs, seriesRevision, seriesStore, sourceSequence]);
+  }, [cursorMs, seriesRevision, seriesStore, sourceSequence, sourceScopeKey]);
   const latestIndicatorBoundaryRef = useRef({
+    sourceScopeKey, seriesStore,
     revision: seriesRevision,
     structureRevision: seriesStructureRevision,
     cursorMs,
@@ -352,6 +348,7 @@ export function useReplaySharedIndicatorRuntime(
     bars: currentIndicatorBars,
   });
   const [sampledIndicatorBoundary, setSampledIndicatorBoundary] = useState({
+    sourceScopeKey, seriesStore,
     revision: seriesRevision,
     structureRevision: seriesStructureRevision,
     cursorMs,
@@ -364,6 +361,7 @@ export function useReplaySharedIndicatorRuntime(
   const wasPlayingRef = useRef(false);
   useEffect(() => {
     latestIndicatorBoundaryRef.current = {
+      sourceScopeKey, seriesStore,
       revision: seriesRevision,
       structureRevision: seriesStructureRevision,
       cursorMs,
@@ -384,7 +382,8 @@ export function useReplaySharedIndicatorRuntime(
       setSampledIndicatorBoundary(latestIndicatorBoundaryRef.current);
     }
     setSampledIndicatorBoundary(current => (
-      current.historyEpoch !== historyEpoch || (current.cursorMs === null && cursorMs !== null)
+      current.sourceScopeKey !== sourceScopeKey || current.seriesStore !== seriesStore
+        || current.historyEpoch !== historyEpoch || (current.cursorMs === null && cursorMs !== null)
         || (current.cursorMs !== null && (cursorMs === null || current.cursorMs > cursorMs))
         || current.sourceSequence > sourceSequence
         ? latestIndicatorBoundaryRef.current : current
@@ -398,13 +397,14 @@ export function useReplaySharedIndicatorRuntime(
       if (canonicalPreparingRef.current) return;
       const latest = latestIndicatorBoundaryRef.current;
       setSampledIndicatorBoundary((current) => (
-        current.revision === latest.revision && current.cursorMs === latest.cursorMs && current.sourceSequence === latest.sourceSequence
+        current.sourceScopeKey === latest.sourceScopeKey && current.seriesStore === latest.seriesStore
+          && current.revision === latest.revision && current.cursorMs === latest.cursorMs && current.sourceSequence === latest.sourceSequence
           && current.historyEpoch === latest.historyEpoch
           ? current
           : latest
       ));
     }, REPLAY_INDICATOR_PLAYING_REFRESH_MS);
-  }, [cursorMs, sourceSequence, historyEpoch, playing, seriesRevision, seriesStructureRevision, currentIndicatorBars]);
+  }, [cursorMs, sourceSequence, historyEpoch, playing, seriesRevision, seriesStructureRevision, currentIndicatorBars, seriesStore, sourceScopeKey]);
   useEffect(() => () => {
     if (indicatorRefreshTimerRef.current !== null) {
       globalThis.clearTimeout(indicatorRefreshTimerRef.current);
@@ -415,6 +415,7 @@ export function useReplaySharedIndicatorRuntime(
   // same render. During forward playback a trailing sample may be older, but
   // can never contain data newer than the authoritative replay cursor.
   const usePlaybackSample = playing && wasPlayingRef.current && cursorMs !== null
+    && sampledIndicatorBoundary.sourceScopeKey === sourceScopeKey && sampledIndicatorBoundary.seriesStore === seriesStore
     && sampledIndicatorBoundary.cursorMs !== null && sampledIndicatorBoundary.cursorMs <= cursorMs
     && sampledIndicatorBoundary.sourceSequence <= sourceSequence && sampledIndicatorBoundary.historyEpoch === historyEpoch;
   const indicatorRevision = usePlaybackSample
@@ -429,6 +430,24 @@ export function useReplaySharedIndicatorRuntime(
   const indicatorSourceSequence = usePlaybackSample ? sampledIndicatorBoundary.sourceSequence : sourceSequence;
   const indicatorHistoryEpoch = usePlaybackSample ? sampledIndicatorBoundary.historyEpoch : historyEpoch;
   const indicatorBars = usePlaybackSample ? sampledIndicatorBoundary.bars : currentIndicatorBars;
+  const syncToDisplay = useCallback(() => {
+    setSampledIndicatorBoundary(latestIndicatorBoundaryRef.current);
+  }, []);
+  return {
+    tapeObservation, cursorMs, sourceSequence, historyEpoch, playing, canonicalPreparingRef, syncToDisplay,
+    indicatorRevision, indicatorStructureRevision, indicatorCursorMs, indicatorSourceSequence, indicatorHistoryEpoch, indicatorBars,
+  };
+}
+
+export function useReplaySharedIndicatorRuntime(
+  runtime: ReplayRuntime,
+  viewer: ReplayViewerRuntime,
+  runScope: string,
+  cellPersistence?: ActiveIndicatorPersistence,
+  appearance: Partial<ChartSettings> = {},
+): ReplaySharedIndicatorRuntime {
+  const locale = useLocale();
+  const seriesStore = viewer.seriesStore;
   const selectedTrackId = viewer.viewerState?.selected_track_id ?? null;
   const selectedTrack = viewer.marketTracks?.tracks.find(
     (track) => track.track_id === selectedTrackId,
@@ -450,6 +469,10 @@ export function useReplaySharedIndicatorRuntime(
     String(seriesStore.seriesKey ?? "uninitialized"),
     interval,
   ].join("|");
+  const {
+    tapeObservation, cursorMs, sourceSequence, historyEpoch, playing, canonicalPreparingRef, syncToDisplay,
+    indicatorRevision, indicatorStructureRevision, indicatorCursorMs, indicatorSourceSequence, indicatorHistoryEpoch, indicatorBars,
+  } = useReplayIndicatorSample(runtime, viewer, sourceScopeKey);
   const persistence = useMemo(
     () => createActiveIndicatorPersistence(
       replayIndicatorStorageKey(resolvedRunScope),
@@ -489,11 +512,8 @@ export function useReplaySharedIndicatorRuntime(
     } : null);
   canonicalPreparingRef.current = tapeObservation !== undefined && canonical.preparation.active > 0;
   useEffect(() => {
-    if (playing && !canonical.preparation.active) {
-      setSampledIndicatorBoundary(current => current === latestIndicatorBoundaryRef.current
-        ? current : latestIndicatorBoundaryRef.current);
-    }
-  }, [canonical.preparation.active, playing]);
+    if (playing && !canonical.preparation.active) syncToDisplay();
+  }, [canonical.preparation.active, playing, syncToDisplay]);
   const computeBatch = canonical.compute;
   const canonicalScopeKey = `${sourceScopeKey}|${canonical.sourceKey}`;
   const outputBarTimes = useMemo(() => indicatorBars.map(bar => bar.time), [indicatorBars]);

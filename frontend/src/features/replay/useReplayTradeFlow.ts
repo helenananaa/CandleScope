@@ -23,11 +23,13 @@ export function useReplayTradeFlow({
   trackId,
   sourceKind,
   revealedSequence,
+  projectionKey,
 }: {
   readonly runId: string | null;
   readonly trackId: string | null;
   readonly sourceKind: string | null;
   readonly revealedSequence: number;
+  readonly projectionKey?: string;
 }): ReplayTradeFlowRuntime {
   const { api } = useReplayOperations(runId, "rail");
   const [view, setView] = useState<ReplayTradeFlowRuntime & { readonly key: string }>({
@@ -38,13 +40,12 @@ export function useReplayTradeFlow({
     key: string;
     sequence: number;
     epoch: string;
-    cvd: string;
     tape: readonly ReplayTradeFlowTapeItem[];
   } | null>(null);
-  const key = runId !== null && trackId !== null ? `${runId}:${trackId}` : "unavailable";
+  const key = JSON.stringify([runId, trackId, projectionKey]);
 
   useEffect(() => {
-    if (sourceKind !== "agg_trade" || runId === null || trackId === null) {
+    if (sourceKind !== "agg_trade" || runId === null || trackId === null || revealedSequence === 0) {
       cursorRef.current = null;
       return;
     }
@@ -55,25 +56,30 @@ export function useReplayTradeFlow({
       && revealedSequence - current.sequence <= 200
       ? current
       : null;
-    const afterSequence = incrementalCursor?.sequence;
+    // The run can be ahead of this chart. Request the chart's window, not
+    // the server's latest 200 prints, including on first open and rewind.
+    const afterSequence = incrementalCursor?.sequence ?? Math.max(0, revealedSequence - 200);
+    if (afterSequence === revealedSequence) return;
     void api.tradeFlowRun(
       runId,
       {
         trackId,
-        ...(afterSequence === undefined ? {} : { afterSequence }),
-        limit: 200,
+        afterSequence,
+        limit: revealedSequence - afterSequence,
       },
       abort.signal,
     ).then((page) => {
-      if (incrementalCursor !== null && page.continuity.after_sequence !== incrementalCursor.sequence) {
+      if (abort.signal.aborted) return;
+      if (page.continuity.after_sequence !== afterSequence) {
         throw new Error("REPLAY_TRADE_FLOW_RESYNC_REQUIRED");
       }
       if (incrementalCursor !== null && page.continuity.data_epoch !== incrementalCursor.epoch) {
         throw new Error("REPLAY_TRADE_FLOW_DATA_EPOCH_CHANGED");
       }
+      const visible = page.tape.filter(item => item.source_sequence <= revealedSequence);
       const nextTape = [
         ...(incrementalCursor?.tape ?? []),
-        ...page.tape,
+        ...visible,
       ].slice(-200);
       const nextCvd = nextTape.reduce(
         (sum, item) => addReplayTradeFlowDecimals(sum, item.cvd_delta),
@@ -81,9 +87,8 @@ export function useReplayTradeFlow({
       );
       cursorRef.current = {
         key,
-        sequence: page.next_cursor.source_sequence,
+        sequence: visible.at(-1)?.source_sequence ?? afterSequence,
         epoch: page.next_cursor.data_epoch,
-        cvd: nextCvd,
         tape: nextTape,
       };
       setView({
@@ -91,11 +96,12 @@ export function useReplayTradeFlow({
         state: "CONTIGUOUS",
         tape: nextTape,
         cvd: nextCvd,
-        pageDelta: page.page_flow.delta,
+        pageDelta: visible.reduce((sum, item) => addReplayTradeFlowDecimals(sum, item.cvd_delta), "0"),
         fidelity: page.fidelity,
         error: null,
       });
     }).catch((cause: unknown) => {
+      if (abort.signal.aborted) return;
       if (cause instanceof DOMException && cause.name === "AbortError") return;
       cursorRef.current = null;
       setView({
@@ -121,7 +127,7 @@ export function useReplayTradeFlow({
       error: null,
     };
   }
-  if (view.key !== key) {
+  if (view.key !== key || revealedSequence === 0 || (view.tape.at(-1)?.source_sequence ?? 0) > revealedSequence) {
     return {
       state: "LOADING",
       tape: [],

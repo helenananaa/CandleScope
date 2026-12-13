@@ -28,10 +28,29 @@ export function replayChartNoteVersions(
   return value.notes;
 }
 
-export function replayChartEventBarTime(eventTimeMs: number, interval: string, closedBarClock: boolean): number | null {
-  // A BAR replay advances to the closed candle's exclusive end. The
-  // candle starting at that exact instant has not been revealed yet.
-  const anchorMs = eventTimeMs - (closedBarClock ? 1 : 0);
+/** The review store can still hold the previous event while the new prefix loads. */
+export function replayHeaderPrice<T>(
+  displayed: T | null | undefined, live: T | null, reviewKey: string | null, loadedKey: string | null,
+) {
+  if (reviewKey === null) return displayed ?? live;
+  return reviewKey === loadedKey ? displayed ?? null : null;
+}
+
+// Resting BAR orders carry a timestamp inside the matching candle (its
+// open for entries). Notes and immediate commands use the exclusive cursor.
+const matchingBarReasons = new Set([
+  "MARKET_NEXT_OPEN", "LIMIT_TOUCH", "LIMIT_GAP", "STOP_TRIGGER", "TAKE_PROFIT_TRIGGER",
+]);
+
+export function replayChartEventBarTime(
+  eventTimeMs: number, interval: string, closedBarClock: boolean, fillReason?: string,
+  revealedThroughMs?: number | null,
+): number | null {
+  const matchingBar = closedBarClock && fillReason !== undefined && matchingBarReasons.has(fillReason);
+  // A coarser chart can already have a point for this bucket even when the
+  // base bar beginning exactly at the reveal boundary is still hidden.
+  if (matchingBar && revealedThroughMs != null && eventTimeMs >= revealedThroughMs) return null;
+  const anchorMs = eventTimeMs - (closedBarClock && !matchingBar ? 1 : 0);
   return floorIntervalTime(interval, Math.floor(anchorMs / 1_000));
 }
 

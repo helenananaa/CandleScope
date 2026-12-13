@@ -54,6 +54,7 @@ import {
 } from "../../utils/intervals.js";
 import type { IntervalString } from "../../utils/intervals.js";
 import ReplayStatePanel from "./components/ReplayStatePanel.js";
+import type { ReplayPlayback } from "./components/ReplayControlBar.js";
 import ReplayBottomControlDock from "./components/ReplayBottomControlDock.js";
 import ReplayIntegrityReviewPanel from "./components/ReplayIntegrityReviewPanel.js";
 import ReplayTrainingResultsPanel from "./components/ReplayTrainingResultsPanel.js";
@@ -73,7 +74,7 @@ import {
 } from "./replayViewerProjection.js";
 import { handleReplayShortcut } from "./replayShortcuts.js";
 import { buildReplayPositionHlines } from "./replayPositionHlines.js";
-import { replayChartEventBarTime, replayChartNotePoints, useReplayChartNoteVersions } from "./replayChartAnnotations.js";
+import { replayChartEventBarTime, replayChartNotePoints, replayHeaderPrice, useReplayChartNoteVersions } from "./replayChartAnnotations.js";
 import { replayChartTradeInputs, replayFillMarkerText } from "./replayChartTradeInputs.js";
 import type { ChartAccountOverlaySettings } from "../chart-workspace/chartAccountOverlaySettings.js";
 import {
@@ -314,6 +315,7 @@ export default function ReplayTrainingPageShell({
   const config = runtime.store.sessionConfig;
   const active = runtime.phase === "ACTIVE" && config !== null && runtime.store.hasAuthoritativeSnapshot;
   const ownsController = replayOwnsController(runtime.store, runtime.clientInstanceId);
+  const playbackRef = useRef<ReplayPlayback>(null);
   const globalClock = viewer.marketTracks?.global_clock ?? null;
   const effectiveState = replayEffectiveTrainingState(
     globalClock?.state,
@@ -647,13 +649,10 @@ export default function ReplayTrainingPageShell({
           return true;
         }
         if (action === "toggle-play" && effectiveState === "PAUSED") {
-          if (globalClock === null || !globalClock.playback_bases.includes(globalClock.basis)) {
-            return false;
-          }
-          void viewer.actions.submitControl("play", {
-            basis: globalClock.basis,
-            rate: globalClock.rate,
-          }).catch(() => undefined);
+          if (globalClock === null) return false;
+          const playback = playbackRef.current ?? { basis: globalClock.basis, rate: globalClock.rate };
+          if (!globalClock.playback_bases.includes(playback.basis)) return false;
+          void viewer.actions.submitControl("play", { ...playback }).catch(() => undefined);
           return true;
         }
         if (action === "step" && effectiveState === "PAUSED") {
@@ -976,7 +975,7 @@ export default function ReplayTrainingPageShell({
   const replayTradeMarkers = useMemo<IndicatorMarker[]>(() => {
     const labels = { buy: t("replay.shell.buy", {}, locale), sell: t("replay.shell.sell", {}, locale) };
     const data = tradeInputs.fills.flatMap(fill => {
-      const time = replayChartEventBarTime(fill.event_time_ms, displayedInterval, closedBarClock);
+      const time = replayChartEventBarTime(fill.event_time_ms, displayedInterval, closedBarClock, fill.reason, noteCutoff);
       if (time === null || !displayedSeriesStore.hasTime(time)) return [];
       return [{
         time,
@@ -989,7 +988,7 @@ export default function ReplayTrainingPageShell({
     return data.length ? [{ id: "replay-trade-fills", pane: "main", data }] : [];
   // The store retains its identity across history and projection updates.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tradeInputs.fills, displayedInterval, closedBarClock, displayedSeriesStore, viewerVersion, locale, pricePrecision]);
+  }, [tradeInputs.fills, displayedInterval, closedBarClock, displayedSeriesStore, viewerVersion, locale, pricePrecision, noteCutoff]);
   const replayTradeHlines = useMemo<IndicatorHLine[]>(() => {
     const selectedTrackId = viewer.viewerState?.selected_track_id;
     const portfolio = tradeInputs.portfolio;
@@ -1039,7 +1038,8 @@ export default function ReplayTrainingPageShell({
     ...indicators.view.hlines,
     ...replayTradeHlines,
   ], [indicators.view.hlines, replayTradeHlines]);
-  const last = viewerLast ?? runtime.store.lastPrice;
+  const last = replayHeaderPrice(viewerLast, runtime.store.lastPrice, reviewPrefixKey,
+    reviewChartLoading || reviewChartError ? null : reviewLoadedPrefixKey);
   const removeIndicator = indicators.actions.removeIndicator;
   const removeMarketStudy = indicators.marketStudyActions.remove;
   const removeSubPane = useCallback((pane: IndicatorSubPane) => {
@@ -1405,7 +1405,7 @@ export default function ReplayTrainingPageShell({
             <IconButton size="sm" label={t("replay.shell.dismissHistory")} icon={<Icon name="close" size={14} />} onClick={history.dismissNotice} />
           </div>
         )}
-        {review === null && <ReplayBottomControlDock runtime={runtime} viewer={cell?.controlViewer ?? viewer} publicTimeLabel={publicTime} independentCharts={cell !== undefined} />}
+        {review === null && <ReplayBottomControlDock playbackRef={playbackRef} runtime={runtime} viewer={cell?.controlViewer ?? viewer} publicTimeLabel={publicTime} independentCharts={cell !== undefined} />}
         {review === null && indicatorPanelOpen && (
           <div id="replay-indicator-panel">
             <IndicatorPanel

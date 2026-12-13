@@ -1,5 +1,5 @@
 import { describeError } from "../../../i18n/serverErrors.js";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { Badge, Button, Dialog, Disclosure, Field, InlineAlert, Input, Select } from "../../../components/ui/index.js";
 import { t } from "../../../i18n/index.js";
 import { useLocale } from "../../../i18n/useLocale.js";
@@ -75,14 +75,20 @@ function fastForwardPlan(value: ReplayV2Json | undefined): {
   return { mode, explanation, reasons, equivalence, summaryStatus };
 }
 
+export interface ReplayPlayback {
+  readonly basis: ReplayV2AdvanceBasis;
+  readonly rate: number;
+}
+
 export interface ReplayControlBarProps {
+  readonly playbackRef?: Ref<ReplayPlayback> | undefined;
   readonly runtime: ReplayRuntime;
   readonly viewer: ReplayViewerRuntime;
   readonly publicTimeLabel?: string | undefined;
   readonly independentCharts?: boolean;
 }
 
-export default function ReplayControlBar({ runtime, viewer, publicTimeLabel, independentCharts = false }: ReplayControlBarProps) {
+export default function ReplayControlBar({ runtime, viewer, playbackRef, publicTimeLabel, independentCharts = false }: ReplayControlBarProps) {
   useLocale();
   const [showEnd, setShowEnd] = useState(false);
   const [openOrderDisposition, setOpenOrderDisposition] = useState<"expire" | "cancel" | "preserve">("expire");
@@ -180,10 +186,8 @@ export default function ReplayControlBar({ runtime, viewer, publicTimeLabel, ind
       ? { basis, duration_ms: bounded * virtualTimeQuantumMs }
       : { basis, count: bounded });
   };
-  const canonicalPlaybackPayload = (): Readonly<Record<string, ReplayV2Json>> => ({
-    basis: advanceBasis,
-    rate: playbackRate,
-  });
+  const canonicalPlaybackPayload = () => ({ basis: advanceBasis, rate: playbackRate });
+  useImperativeHandle(playbackRef, canonicalPlaybackPayload, [advanceBasis, playbackRate]);
 
   const displayInterval = viewer.viewerState?.display_interval ?? null;
   // With the display interval equal to the base interval, "next display bar" and "next base bar" are the same step.
