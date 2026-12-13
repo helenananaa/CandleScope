@@ -20,7 +20,7 @@ from app.plugin_core_v2 import PluginCenter, create_core_plugin_router
 from app.plugin_core_v2.private_storage import StorageNamespace
 from app.plugin_lifecycle.store import PackageStore
 from app.plugin_lifecycle.runtime import UnifiedRuntime
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.security.management import LocalManagementGuard
 from tests.plugin_marketplace_testkit import (
     MARKETPLACE_TEST_NOW,
     SignedMarketplaceBuilder,

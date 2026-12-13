@@ -37,14 +37,14 @@ from app.plugin_gateway_v2.adapters import (
 )
 from app.plugin_gateway_v2.credentials import ProviderCredentialInjector
 from app.plugin_gateway_v2.network import HostHttpGateway
-from app.plugin_host.errors import PlatformHostRequestError
-from app.plugin_security_v2.audit import AuditLog
-from app.plugin_security_v2.capabilities import (
+from app.plugins.host.errors import PlatformHostRequestError
+from app.plugins.security.audit import AuditLog
+from app.plugins.security.capabilities import (
     CapabilityBroker,
     CapabilityHandleAuthority,
 )
-from app.plugin_security_v2.errors import PlatformSecurityError
-from app.plugin_security_v2.grants import EffectiveGrant
+from app.plugins.security.errors import PlatformSecurityError
+from app.plugins.security.grants import EffectiveGrant
 
 from .host_capabilities import HOST_PERMISSIONS
 

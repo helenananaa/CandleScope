@@ -13,8 +13,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from app.data_sources.registry import DataSource, plugin_sources
-from app.plugin_security_v2.capabilities import CapabilityLease
-from app.plugin_security_v2.errors import security_error
+from app.plugins.security.capabilities import CapabilityLease
+from app.plugins.security.errors import security_error
 
 
 SECRETS_PERMISSION = "secrets.use"

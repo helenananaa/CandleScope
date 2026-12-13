@@ -470,7 +470,7 @@ async def test_startup_builds_the_plugin_center_and_a_guard_of_its_own(
     tmp_path: Path,
 ) -> None:
     from app.plugin_core_v2 import DisabledCorePluginPlatform, PluginCenter
-    from app.plugin_security_v2.management import LocalManagementGuard
+    from app.plugins.security.management import LocalManagementGuard
 
     _patch_startup_dependencies(monkeypatch, tmp_path / "plugins")
     await main_module.startup_event()
@@ -504,7 +504,7 @@ async def test_a_plugin_center_that_cannot_be_built_keeps_the_notice_and_the_gua
     tmp_path: Path,
 ) -> None:
     from app.plugin_lifecycle.retired_trading import RETIRED_TRADING_CODE
-    from app.plugin_security_v2.management import LocalManagementGuard
+    from app.plugins.security.management import LocalManagementGuard
 
     platform_root = tmp_path / "plugins"
     _patch_startup_dependencies(monkeypatch, platform_root)

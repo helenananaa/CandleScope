@@ -6,7 +6,7 @@ import hashlib
 import inspect
 from contextlib import contextmanager
 
-from app.plugin_security_v2.storage import atomic_write_json, read_json
+from app.plugins.security.storage import atomic_write_json, read_json
 
 from .store import LifecycleError
 

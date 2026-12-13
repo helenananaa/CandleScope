@@ -20,9 +20,9 @@ from urllib.parse import parse_qsl, quote, urljoin, urlsplit, urlunsplit
 
 from candlescope_plugin_sdk.platform_v2 import HostCallRequest
 
-from app.plugin_security_v2.audit import AuditLog
-from app.plugin_security_v2.capabilities import CapabilityLease
-from app.plugin_security_v2.errors import PlatformSecurityError, security_error
+from app.plugins.security.audit import AuditLog
+from app.plugins.security.capabilities import CapabilityLease
+from app.plugins.security.errors import PlatformSecurityError, security_error
 
 from .credentials import CredentialInjection, ProviderCredentialInjector
 

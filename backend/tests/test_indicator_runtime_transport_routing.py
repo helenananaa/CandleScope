@@ -41,7 +41,7 @@ from app.indicator.runtime_routes import (
     IndicatorRuntimeRoutes,
 )
 from app.indicator.runtime_service import IndicatorRuntimeService
-from app.plugin_host.errors import PlatformHostTransportError
+from app.plugins.host.errors import PlatformHostTransportError
 
 
 FIXTURE_PATH = (

@@ -31,7 +31,7 @@ DESCRIPTOR_ENV = "CANDLESCOPE_TEST_QUALIFIED_PINE_DESCRIPTOR"
 # from the archive whenever they are there. Requiring them keeps an interpreter with
 # installed Pine wheels from standing in for an incomplete archive.
 ARCHIVE_PACKAGES = ("pine_compat", "candlescope_plugin_pine_compat", "candlescope_plugin_sdk")
-# Exit statuses the unified executor's own stop produces (app/plugin_host/process.py):
+# Exit statuses the unified executor's own stop produces (app/plugins/host/process.py):
 # a clean exit once stdin closes, its terminate signal, or its forced kill. Anything
 # else, such as SIGSEGV, means the sidecar crashed.
 OWNER_STOP_STATUSES = frozenset(

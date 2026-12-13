@@ -26,7 +26,7 @@ from app.plugin_lifecycle.runtime import UnifiedRuntime
 from app.plugin_lifecycle.script_bundle import PYTHON_ID, build_script_package
 from app.plugin_lifecycle.script_runtime import ScriptRuntimeHost
 from app.plugin_lifecycle.store import PackageStore
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.security.management import LocalManagementGuard
 from candlescope_plugin_sdk import (
     AnalyzeRequest,
     Bar,

@@ -48,6 +48,10 @@ test("plugin edits include actual integration while shared or unmapped inputs br
   const plugin = select(["dev", "--changed"], ["backend/app/plugin_lifecycle/predecessor.py"]);
   assert.ok(plugin.serialBackend.includes("backend/tests/test_plugin_windows_sandbox_v2.py"));
   assert.equal(plugin.deferred.length, 0);
+  // ADR-PLUGIN-001 P5: packages under backend/app/plugins/ select the same tests.
+  const moved = select(["dev", "--changed"], ["backend/app/plugins/host/transport.py"]);
+  assert.ok(moved.serialBackend.includes("backend/tests/test_plugin_windows_sandbox_v2.py"));
+  assert.ok(moved.backend.includes("backend/tests/test_plugin_host_v2.py"));
   const fastBacktest = select(["dev", "backtest"]);
   assert.ok(fastBacktest.backend.includes("backend/tests/test_python_million_bar.py"));
   assert.ok(fastBacktest.deferred.includes("backend/tests/test_python_million_bar_reference.py"));

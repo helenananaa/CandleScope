@@ -4,7 +4,7 @@ import asyncio
 import httpx
 
 from app.main import app
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.security.management import LocalManagementGuard
 from app.trading_accounts.service import TradingAccountService
 from app.trading_accounts.store import TradingStore
 from tests.test_readonly_account_service import fixture_service

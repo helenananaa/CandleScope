@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.plugin_security_v2.capabilities import CapabilityMethodPolicy
+from app.plugins.security.capabilities import CapabilityMethodPolicy
 
 from .network import HostHttpGateway, network_required_scope
 

@@ -37,7 +37,7 @@ from candlescope_plugin_sdk.platform_v2.constants import (
     METHOD_SHUTDOWN,
 )
 
-from app.plugin_host import (
+from app.plugins.host import (
     PlatformHostRemoteError,
     PlatformHostRequestError,
     PlatformHostTransportError,

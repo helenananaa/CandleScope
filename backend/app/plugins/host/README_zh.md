@@ -1,6 +1,6 @@
 # Plugin Host 内核
 
-`app.plugin_host` 是插件 sidecar 的业务无关进程 Host：进程、JSONL 传输、请求关联、取消、
+`app.plugins.host` 是插件 sidecar 的业务无关进程 Host：进程、JSONL 传输、请求关联、取消、
 generation 和故障隔离。它不知道指标、行情、HTTP 路由、数据库、UI 或交易。
 
 统一生命周期的执行器（`plugin_lifecycle/executors.py`、`script_runtime.py`）、provider 运行时

@@ -25,7 +25,7 @@ from candlescope_plugin_sdk.platform_v2 import HostCallRequest, HostHttpRequest
 from app.data_engine.ingestion.models import StreamDescriptor, StreamType, TransportRequest
 from app.exchanges import get_exchange_registry
 from app.plugin_gateway_v2.network import PinnedHttpResponse
-from app.plugin_host.errors import (
+from app.plugins.host.errors import (
     PlatformHostRemoteError,
     PlatformHostRequestError,
     PlatformHostTransportError,
@@ -35,7 +35,7 @@ from app.plugin_lifecycle import capabilities as capabilities_module
 from app.plugin_lifecycle import providers as providers_module
 from app.plugin_lifecycle.capabilities import UnifiedCapabilities
 from app.plugin_lifecycle.runtime import UnifiedRuntime
-from app.plugin_security_v2.audit import AuditLog
+from app.plugins.security.audit import AuditLog
 from tests.test_plugin_provider_credentials import (
     EURUSD,
     KEY,

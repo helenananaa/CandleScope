@@ -11,7 +11,7 @@ import pytest
 from starlette.websockets import WebSocketDisconnect
 
 from app.api.v1 import stream_indicators
-from app.plugin_host.errors import PlatformHostTransportError
+from app.plugins.host.errors import PlatformHostTransportError
 from tests import test_chart_calculation_transports as transport
 from tests.test_chart_calculation_real_bus import real_bus_wire, storage, wire  # noqa: F401
 

@@ -12,7 +12,7 @@ from candlescope_plugin_sdk.platform_v2 import (
     loads_strict,
 )
 
-from app.plugin_security_v2.storage import atomic_write_json, security_lock
+from app.plugins.security.storage import atomic_write_json, security_lock
 
 from .errors import MarketplaceError
 

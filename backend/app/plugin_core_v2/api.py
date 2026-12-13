@@ -18,12 +18,12 @@ from typing import Any
 from candlescope_plugin_sdk.platform_v2 import PlatformContractError, loads_strict
 from fastapi import APIRouter, HTTPException, Request
 
-from app.plugin_installer_v2.errors import PlatformInstallerBaseError
+from app.plugins.legacy_v2.errors import PlatformInstallerBaseError
 from app.plugin_lifecycle.predecessor import PredecessorError
 from app.plugin_marketplace_v2 import MarketplaceError
 from app.plugin_marketplace_v2.models import MAX_INDEX_BYTES
-from app.plugin_security_v2.errors import PlatformSecurityError
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.security.errors import PlatformSecurityError
+from app.plugins.security.management import LocalManagementGuard
 
 from .center import PluginCenter
 from .disabled import DisabledCorePluginPlatform

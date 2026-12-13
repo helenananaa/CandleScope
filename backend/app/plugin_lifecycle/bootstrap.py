@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import os
 
-from app.plugin_security_v2.errors import PlatformSecurityError
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.security.errors import PlatformSecurityError
+from app.plugins.security.management import LocalManagementGuard
 
 from .pine import bind_strategy_runtime
 from .runtime import UnifiedRuntime

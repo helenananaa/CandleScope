@@ -7,9 +7,9 @@ import pytest
 
 from candlescope_plugin_sdk.platform_v2 import PluginManifest, canonical_sha256
 
-from app.plugin_security_v2 import AuditLog, GrantStore, PlatformSecurityError
-from app.plugin_security_v2.grants import GRANT_STORE_FILE_NAME
-from app.plugin_security_v2.scope import classify_scope_change, scope_contains
+from app.plugins.security import AuditLog, GrantStore, PlatformSecurityError
+from app.plugins.security.grants import GRANT_STORE_FILE_NAME
+from app.plugins.security.scope import classify_scope_change, scope_contains
 from tests.plugin_platform_bundle_testkit import hello_platform_manifest
 
 

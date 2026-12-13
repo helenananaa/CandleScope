@@ -13,7 +13,7 @@ from candlescope_plugin_sdk.platform_v2 import (
     descriptor_from_manifest,
 )
 
-from app.plugin_security_v2 import (
+from app.plugins.security import (
     AuditLog,
     CapabilityBroker,
     CapabilityHandleAuthority,

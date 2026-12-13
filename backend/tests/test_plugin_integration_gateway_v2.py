@@ -18,9 +18,9 @@ from app.plugin_gateway_v2.network import (
     PinnedHttpRequest,
     PinnedHttpResponse,
 )
-from app.plugin_security_v2.audit import AuditLog
-from app.plugin_security_v2.capabilities import CapabilityLease
-from app.plugin_security_v2.errors import PlatformSecurityError
+from app.plugins.security.audit import AuditLog
+from app.plugins.security.capabilities import CapabilityLease
+from app.plugins.security.errors import PlatformSecurityError
 
 
 PLUGIN_ID = "candlescope.integration-gateway"

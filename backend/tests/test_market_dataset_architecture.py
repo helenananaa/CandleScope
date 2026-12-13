@@ -8,7 +8,7 @@ FORBIDDEN_PREFIXES = (
     "app.replay",
     "app.backtest",
     "app.plugin_core_v2",
-    "app.plugin_host",
+    "app.plugins.host",
     "fastapi",
     "starlette",
 )

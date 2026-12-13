@@ -10,7 +10,7 @@ from candlescope_plugin_sdk.platform_v2 import canonical_dumps, canonical_sha256
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from app.plugin_installer_v2.bundle import VerifiedPlatformBundle
+from app.plugins.legacy_v2.bundle import VerifiedPlatformBundle
 from app.plugin_marketplace_v2 import MarketplaceRoot, encode_base64url, key_id
 from app.plugin_marketplace_v2.models import ZERO_SHA256
 from tests.plugin_marketplace_testkit import (
