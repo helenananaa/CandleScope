@@ -541,7 +541,8 @@ def test_library_revision_quality_compare_rollback_and_trash(tmp_path: Path) -> 
     assert restored["data_epoch"] == first["data_epoch"]
 
 
-def test_project_package_round_trip_and_collision_remap(tmp_path: Path) -> None:
+@pytest.mark.parametrize("trashed", [False, True])
+def test_project_package_round_trip_and_collision_remap(tmp_path: Path, trashed: bool) -> None:
     service = LocalDatasetService(tmp_path / "local-data")
     manifest = service.import_csv(
         _write_csv(tmp_path / "bars.csv"),
@@ -558,12 +559,19 @@ def test_project_package_round_trip_and_collision_remap(tmp_path: Path) -> None:
         client_state={"events": [{"label": "FOMC"}], "indicators": [{"name": "MA"}]},
     )
     assert package.suffix == ".csproject"
+    if trashed:
+        entry = service.trash_dataset(manifest["dataset_id"])
 
     imported = service.import_project_package(package)
     assert imported["identity_changed"] is True
     assert imported["dataset_id"] != manifest["dataset_id"]
     assert imported["dataset"]["data_epoch"] == manifest["data_epoch"]
     assert imported["client_state"]["events"][0]["label"] == "FOMC"
+    if trashed:
+        # Notes, drawings and indicators are keyed by (dataset_id, data_epoch).
+        original = service.restore_trash(entry["trash_id"])
+        assert original["dataset_id"] == manifest["dataset_id"]
+        assert original["data_epoch"] == manifest["data_epoch"]
     assert (
         service.query(imported["dataset_id"], interval="1m", limit=10)["count"]
         == manifest["rows"]

@@ -640,7 +640,7 @@ function toKlineFetchResult(payload: unknown, operation: string): KlineFetchResu
 }
 
 export class LocalKlineApi implements KlineApi {
-  constructor(readonly datasetId: string) {}
+  constructor(readonly datasetId: string, readonly dataEpoch: string) {}
 
   private async get(
     path: string,
@@ -648,9 +648,12 @@ export class LocalKlineApi implements KlineApi {
     signal?: AbortSignal,
   ): Promise<KlineFetchResult> {
     const payload = await responseJson(await fetch(
-      localUrl(`/datasets/${encodeURIComponent(this.datasetId)}/klines${path}`, params),
+      localUrl(`/datasets/${encodeURIComponent(this.datasetId)}/klines${path}`, { ...params, data_epoch: this.dataEpoch }),
       signal === undefined ? {} : { signal },
     ));
+    if (!isJsonRecord(payload) || payload.dataset_id !== this.datasetId || payload.data_epoch !== this.dataEpoch) {
+      throw new LocalDataApiError(t("local.err.readFailed"), 409, "dataset_revision_changed");
+    }
     return toKlineFetchResult(payload, `GET local klines${path}`);
   }
 

@@ -621,3 +621,33 @@ def test_a_file_cannot_join_while_an_import_is_checked(tmp_path: Path, monkeypat
     assert refused.value.code == "parquet_range"
     # A refused import gives the batch back.
     store.reserve_file(batch_id)
+
+
+def test_open_chart_keeps_its_epoch_when_batch_revises_symbol(tmp_path: Path) -> None:
+    service = LocalDatasetService(tmp_path / "local")
+    names, paths = _write_years(tmp_path / "first", ("sh600519",))
+    assert import_parquet_batch(service, names, paths, _options())["created"] == 1
+    original, = service.list_datasets()
+    app = FastAPI()
+    app.state.local_data_service = service
+    app.include_router(local_data.router, prefix="/api/v1")
+    client = TestClient(PeerASGIApp(app, "127.0.0.1"), headers=_TRUSTED_HEADERS)
+    base = f"/api/v1/local/datasets/{original['dataset_id']}/klines/"
+    params = {"interval": "1d", "data_epoch": original["data_epoch"]}
+    first = client.get(base + "history", params={**params, "count_back": 3}).json()["data"]
+    names, paths = _write_years(tmp_path / "next", ("sh600519",), bump=10)
+    assert import_parquet_batch(service, names, paths, _options())["revised"] == 1
+    for route, query, expected in [
+        ("history/before", {"before": first[-1]["time"], "bars": 2}, first[:2]),
+        ("range", {"start": first[0]["time"], "end": first[1]["time"]}, first[:2]),
+        ("latest", {"limit": 3}, first),
+        ("history", {"count_back": 3}, first),
+    ]:
+        page = client.get(base + route, params={**params, **query}).json()
+        assert page["data_epoch"] == original["data_epoch"]
+        assert page["data"] == expected
+    latest = client.get(base + "history", params={"interval": "1d", "count_back": 3}).json()
+    assert latest["data_epoch"] != original["data_epoch"]
+    assert latest["data"][0]["open"] == first[0]["open"] + 10
+    missing = client.get(base + "history", params={**params, "data_epoch": "sha256:" + "f"*64})
+    assert missing.status_code == 404

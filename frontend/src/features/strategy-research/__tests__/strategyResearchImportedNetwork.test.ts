@@ -59,6 +59,7 @@ function jsonResponse(payload: unknown): Response {
 function localKlinePayload() {
   return {
     source: "local_dataset",
+    dataset_id: manifest().dataset_id, data_epoch: manifest().data_epoch,
     data: [{
       time: 1_704_067_200,
       open: 100,
@@ -135,7 +136,7 @@ test("LocalKlineApi and local indicator compute stay on the /api/v1/local allowl
     return jsonResponse(localKlinePayload());
   };
 
-  const api = new LocalKlineApi(manifest().dataset_id);
+  const api = new LocalKlineApi(manifest().dataset_id, manifest().data_epoch);
   const start = toEpochSeconds(1_704_067_200);
   const end = toEpochSeconds(1_704_070_000);
   assert.ok(start);
@@ -143,6 +144,7 @@ test("LocalKlineApi and local indicator compute stay on the /api/v1/local allowl
   await api.fetchKlinesHistory("BTC-USDT", "15m", null, "spot", "binance", { countBack: 200 });
   await api.fetchKlinesBefore("BTC-USDT", "30m", start, 100, "spot", "binance", {});
   await api.fetchKlinesRange("BTC-USDT", "1h", start, end, "spot", "binance", {});
+  await api.fetchLatestKlines("BTC-USDT", "15m", 50, "spot", "binance", "local", {});
   await computeLocalIndicatorBatch(manifest(), [{
     clientId: "local-ma-one",
     jobKey: "ma-job-one",
@@ -150,8 +152,11 @@ test("LocalKlineApi and local indicator compute stay on the /api/v1/local allowl
     params: { period: 3 },
   }], "30m");
 
-  assert.equal(seen.length, 4);
+  assert.equal(seen.length, 5);
   for (const href of seen) {
+    if (href.includes("/klines/")) {
+      assert.equal(new URL(href, "http://localhost").searchParams.get("data_epoch"), manifest().data_epoch);
+    }
     assert.doesNotMatch(href, /\/stream/i);
     assert.doesNotMatch(href, /wss?:\/\//i);
     assert.match(href, /\/api\/v1\/local\/datasets\/local-[a-f0-9]+/);

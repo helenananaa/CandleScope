@@ -1,5 +1,5 @@
 import { describeError } from "../../i18n/serverErrors.js";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Button, Disclosure, Field, FileDrop, InlineAlert, Select } from "../../components/ui/index.js";
 import { useControlCommands } from "../app-control/useControlCommands.js";
 import { command } from "../app-control/commandRegistry.js";
@@ -90,12 +90,27 @@ export default function LocalAnalysisCsvImport({
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<ImportReport | null>(null);
 
+  // The same dataset can be reopened with a new store while a batch is
+  // resolving. Only the mounted store may publish this work.
+  const owner = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    owner.current = controller;
+    setBusy(false);
+    setReport(null);
+    setLoaded(null);
+    return () => controller.abort();
+  }, [eventStore]);
+
   const loadFile = async (file: File) => {
+    const signal = owner.current?.signal;
+    if (!signal || signal.aborted) return;
     setBusy(true);
     setReport(null);
     try {
       if (file.size > MAX_EVENT_CSV_BYTES) throw new Error(t("local.csvOversize"));
       const bytes = await file.arrayBuffer();
+      if (signal.aborted) return;
       let text: string;
       try {
         text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -104,24 +119,28 @@ export default function LocalAnalysisCsvImport({
       }
       const document = parseEventCsvText(text);
       const hash = await sha256EventCsv(bytes);
+      if (signal.aborted) return;
       setLoaded({ fileName: file.name, hash, document });
       setMapping(suggestEventCsvMapping(document.headers));
     } catch (reason) {
+      if (signal.aborted) return;
       setLoaded(null);
       setMapping(EMPTY_MAPPING);
       onError(reason instanceof Error ? describeError(reason, reason.message) : t("local.csvReadFailed"));
     } finally {
-      setBusy(false);
+      if (!signal.aborted) setBusy(false);
     }
   };
 
   const importEvents = async () => {
-    if (loaded === null) return;
+    const signal = owner.current?.signal;
+    if (loaded === null || !signal || signal.aborted) return;
     setBusy(true);
     setReport(null);
     try {
       // Let the busy state paint before a large file is checked row by row.
       await new Promise((resolve) => setTimeout(resolve, 0));
+      if (signal.aborted) return;
       const prepared = prepareEventCsv(loaded.document, mapping, timestampUnit, defaultKind, manifest.symbol);
       if (prepared.accepted.length === 0) {
         setReport({ imported: 0, skipped: 0, otherSymbols: prepared.otherSymbols, rejected: prepared.rejected });
@@ -129,7 +148,8 @@ export default function LocalAnalysisCsvImport({
       }
       const results: LocalEventTimeResolution[] = [];
       for (const batch of eventResolveBatches(prepared.accepted)) {
-        const resolution = await resolveLocalEventTimes(manifest, batch.map((row) => row.inputTimeMs), resolutionMode);
+        const resolution = await resolveLocalEventTimes(manifest, batch.map((row) => row.inputTimeMs), resolutionMode, signal);
+        if (signal.aborted) return;
         results.push(...resolution.results);
       }
       const rejected = [...prepared.rejected];
@@ -168,9 +188,9 @@ export default function LocalAnalysisCsvImport({
       const result = drafts.length > 0 ? eventStore.importBatch(drafts) : { imported: 0, skipped: 0 };
       setReport({ imported: result.imported, skipped: result.skipped + duplicates, otherSymbols: prepared.otherSymbols, rejected });
     } catch (reason) {
-      onError(reason instanceof Error ? describeError(reason, reason.message) : t("local.csvImportFailed"));
+      if (!signal.aborted) onError(reason instanceof Error ? describeError(reason, reason.message) : t("local.csvImportFailed"));
     } finally {
-      setBusy(false);
+      if (!signal.aborted) setBusy(false);
     }
   };
 
