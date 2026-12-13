@@ -65,3 +65,13 @@ test("host complete position episodes supply statistics without counting fill ro
   assert.equal(data.winRate, 100);
   assert.equal(data.netProfit, 0.007312);
 });
+
+test("aggregate statistics do not scan order metadata for each trade", () => {
+  const data = result({ trades: [trade(10), trade(-5), trade(0)] });
+  Object.defineProperty(data, "orders", { get() { throw new Error("unexpected order access"); } });
+  const report = reportAnalytics(data);
+  assert.equal(report.netProfit, 5);
+  assert.equal(report.closedCount, 3);
+  assert.equal(report.wins, 1);
+  assert.equal(report.profitFactor, 2);
+});

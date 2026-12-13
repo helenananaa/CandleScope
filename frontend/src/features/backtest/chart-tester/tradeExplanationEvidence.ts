@@ -1,6 +1,5 @@
 import type {
   BacktestChartData,
-  BacktestFillRecord,
   BacktestReport,
   BacktestTradeRecord,
   TradeExplanationV1,
@@ -173,13 +172,24 @@ export async function sanitizeTradeExplanation(value: unknown): Promise<TradeExp
   return unavailableExplanation(value);
 }
 
-async function sanitizeFill(fill: BacktestFillRecord): Promise<BacktestFillRecord> {
-  if (!("explanation" in fill)) return { ...fill };
-  return { ...fill, explanation: await sanitizeTradeExplanation(fill.explanation) };
+// Most runs have no decision explanations. Keep the detached rows, but
+// avoid allocating a Promise for each fill, rejection and closed trade.
+async function sanitizeExecutions<T extends { explanation?: unknown }>(
+  rows: readonly T[],
+): Promise<T[]> {
+  if (!rows.some((row) => "explanation" in row)) return rows.map((row) => ({ ...row }));
+  return Promise.all(rows.map(async (row) => (
+    "explanation" in row
+      ? { ...row, explanation: await sanitizeTradeExplanation(row.explanation) }
+      : { ...row }
+  )));
 }
 
-async function sanitizeTrade(trade: BacktestTradeRecord): Promise<BacktestTradeRecord> {
-  return {
+async function sanitizeTrades(rows: readonly BacktestTradeRecord[]): Promise<BacktestTradeRecord[]> {
+  if (!rows.some((row) => row.entry_explanation !== undefined || row.exit_explanation !== undefined)) {
+    return rows.map((row) => ({ ...row }));
+  }
+  return Promise.all(rows.map(async (trade) => ({
     ...trade,
     ...(trade.entry_explanation === undefined
       ? {}
@@ -187,26 +197,18 @@ async function sanitizeTrade(trade: BacktestTradeRecord): Promise<BacktestTradeR
     ...(trade.exit_explanation === undefined
       ? {}
       : { exit_explanation: await sanitizeTradeExplanation(trade.exit_explanation) }),
-  };
+  })));
 }
 
 export async function sanitizeBacktestEvidence(
   report: BacktestReport,
   chart: BacktestChartData,
 ): Promise<{ report: BacktestReport; chart: BacktestChartData }> {
-  const reportFills = await Promise.all(report.fills.map(sanitizeFill));
-  const chartFills = await Promise.all(chart.fills.map(sanitizeFill));
-  const trades = await Promise.all(report.trades.map(sanitizeTrade));
-  const rejectedOrders = await Promise.all((report.rejected_orders ?? []).map(async (item) => (
-    "explanation" in item
-      ? { ...item, explanation: await sanitizeTradeExplanation(item.explanation) }
-      : { ...item }
-  )));
-  const chartRejectedOrders = await Promise.all((chart.rejected_orders ?? []).map(async (item) => (
-    "explanation" in item
-      ? { ...item, explanation: await sanitizeTradeExplanation(item.explanation) }
-      : { ...item }
-  )));
+  const reportFills = await sanitizeExecutions(report.fills);
+  const chartFills = await sanitizeExecutions(chart.fills);
+  const trades = await sanitizeTrades(report.trades);
+  const rejectedOrders = await sanitizeExecutions(report.rejected_orders ?? []);
+  const chartRejectedOrders = await sanitizeExecutions(chart.rejected_orders ?? []);
   return {
     report: {
       ...report,
