@@ -1530,6 +1530,7 @@ export const it = {
   "settings.diag.deletedRows": "Eliminate {count} righe",
   "settings.diag.affectedSeries": "Interessate {count} serie",
   "settings.diag.elapsed": "Trascorsi {count} ms",
+  "settings.diag.risk.outsideRefetchWindow": "Dopo l’eliminazione non sarà possibile scaricare di nuovo alcune candele meno recenti.",
   "settings.diag.checkpointDone": "Checkpoint eseguito",
   "settings.diag.checkpointSkip": "Checkpoint saltato",
   "settings.diag.vacuumResult": "Risultato della compattazione",

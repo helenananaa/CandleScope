@@ -91,12 +91,12 @@ async def _run_storage_batch(
         raise cancelled
 
 
-def _storage_victim_identity(victim: dict[str, Any]) -> tuple[str, str, str, str]:
-    return (
-        str(victim.get("exchange") or "binance").strip().lower(),
-        str(victim.get("market_type") or "spot").strip().lower(),
-        str(victim.get("symbol") or "").strip().upper(),
-        str(victim.get("interval") or "").strip(),
+def _storage_victim_identity(victim: dict[str, Any]) -> SeriesKey:
+    exchange = str(victim.get("exchange") or "binance").strip().lower()
+    return SeriesKey.create(
+        str(victim.get("symbol") or ""), str(victim.get("interval") or ""),
+        exchange=exchange, market_type=str(victim.get("market_type") or "spot"),
+        identity=identity_from_mapping(exchange, victim),
     )
 
 
@@ -856,12 +856,12 @@ class MaintenanceService:
                 total_backend_delete_elapsed_ms = 0.0
                 last_contract_error = ""
 
-                key = SeriesKey(
-                    symbol,
-                    interval,
-                    exchange=exchange,
-                    market_type=market_type,
-                ) if symbol and interval else None
+                key = _storage_victim_identity(victim) if symbol and interval else None
+                identity_kwargs = (
+                    {"series_identity": key.identity}
+                    if key is not None and not key.identity.is_legacy_default_for(exchange)
+                    else {}
+                )
                 protection_reason = (
                     self._storage_gc_protection(
                         key,
@@ -950,6 +950,7 @@ class MaintenanceService:
                             "batch_size": step,
                             "exchange": exchange,
                             "market_type": market_type,
+                            **identity_kwargs,
                             "delete_before_ms": victim.get("protected_start_ms"),
                             "planned_owner_ids": list(
                                 victim.get("protected_owner_ids") or ()
@@ -973,6 +974,7 @@ class MaintenanceService:
                                     interval,
                                     exchange=exchange,
                                     market_type=market_type,
+                                    **identity_kwargs,
                                 )
 
                         batch_result = await _run_storage_batch(

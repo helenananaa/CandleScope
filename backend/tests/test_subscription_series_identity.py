@@ -366,3 +366,74 @@ def test_watchlist_sync_keeps_a_full_choice_made_while_it_waited(tmp_path) -> No
         assert dm.series == [("ensure", "5m", GATE_INVERSE_CONTRACTS)]
 
     asyncio.run(_run())
+
+
+@pytest.mark.parametrize("prior", [None, "price_only", "full"])
+def test_failed_full_upgrade_releases_only_new_intervals(tmp_path, prior):
+    service, dm = _service(tmp_path)
+    key = "binance:spot:BTCUSDT"
+    async def run():
+        if prior == "price_only":
+            await service.set_tier(key, SubscriptionTier.PRICE_ONLY)
+        elif prior == "full":
+            await service.set_tier(key, SubscriptionTier.FULL, intervals=["15m"])
+        original = dm.ensure_stream
+        intents = dm.held_intents.copy()
+        async def ensure(symbol, interval, **kwargs):
+            if interval == "5m":
+                raise RuntimeError("second stream failed")
+            await original(symbol, interval, **kwargs)
+        dm.ensure_stream = ensure
+        with pytest.raises(RuntimeError, match="second stream"):
+            await service.set_tier(key, SubscriptionTier.FULL, intervals=["1m", "5m"])
+        assert ("release", "1m", None) in dm.series
+        assert ("release", "15m", None) not in dm.series
+        assert dm.held_intents == intents
+        await service.remove(key)
+        assert not dm.held_intents
+    asyncio.run(run())
+
+
+def test_watchlist_sqlite_contention_leaves_event_loop_responsive(tmp_path):
+    import threading
+
+    service, _ = _service(tmp_path)
+    key = "binance:spot:BTCUSDT"
+
+    async def while_locked(action):
+        lock = sqlite3.connect(tmp_path / "subs.db", check_same_thread=False)
+        lock.execute("BEGIN IMMEDIATE")
+        pulse = threading.Event()
+        seen = []
+        def unlock():
+            seen.append(pulse.wait(0.5))
+            lock.rollback()
+            lock.close()
+        thread = threading.Thread(target=unlock)
+        thread.start()
+        asyncio.get_running_loop().call_later(0.04, pulse.set)
+        await action
+        thread.join()
+        return seen[0]
+
+    async def run():
+        results = [await while_locked(service.set_tier(key, SubscriptionTier.PRICE_ONLY)),
+                   await while_locked(service.remove(key))]
+        assert results == [True, True]
+        assert SubscriptionService(tmp_path / "subs.db").get(key) is None
+    asyncio.run(run())
+
+
+def test_failed_price_start_rolls_back_full_streams(tmp_path):
+    service, dm = _service(tmp_path)
+    async def fail(*args, **kwargs):
+        raise RuntimeError("price unavailable")
+    dm.ensure_price_stream = fail
+
+    async def run():
+        with pytest.raises(RuntimeError, match="price unavailable"):
+            await service.set_tier("BTCUSDT", SubscriptionTier.FULL, intervals=["1m", "5m"])
+        assert [item[1] for item in dm.series if item[0] == "release"] == ["5m", "1m"]
+        assert not dm.held_intents
+        assert service.get("BTCUSDT") is None
+    asyncio.run(run())

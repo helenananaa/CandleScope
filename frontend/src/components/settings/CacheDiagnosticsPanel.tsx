@@ -31,6 +31,7 @@ const RISK_KEYS: Record<string, MessageKey> = {
   "custom-interval": "settings.diag.risk.customInterval",
   "latest-data-close-to-now": "settings.diag.risk.nearRealtime",
   "storage-intent": "settings.diag.risk.storageIntent",
+  "outside-refetch-window": "settings.diag.risk.outsideRefetchWindow",
 };
 
 const WATERMARK_KEYS: Record<string, MessageKey> = {
@@ -187,7 +188,12 @@ export default function CacheDiagnosticsPanel({
   const scriptCache = backendDiagnostics?.indicator?.script_cache || {};
   const canRunFrontendGc = Boolean(frontendGcPlan?.victims?.length) && !frontendGcResult;
   const canRunBackendMemoryGc = Boolean(backendMemoryGcPlan?.victims?.length) && !backendMemoryGcResult;
-  const canRunStorageGc = Boolean(storageGcPlan?.series?.length) && !storageGcResult;
+  const canRunStorageGc = Boolean(storageGcPlan?.plan_id && storageGcPlan.series?.length) && !storageGcResult;
+  const checkpoint = storageGcResult?.checkpoint_result;
+  const checkpointDone = (checkpoint?.busy ?? checkpoint?.result?.[0]) === 0
+    && !checkpoint?.error && (!checkpoint?.status || checkpoint.status === "ok");
+  const storageSucceeded = storageGcResult?.status === "ok" && (!checkpoint || checkpointDone);
+  const refetchRisk = storageGcPlan?.series?.some(row => row.risk_flags?.includes("outside-refetch-window"));
   const canVacuumStorage = Boolean(
     storageGcResult?.vacuum_recommended || storageGcPlan?.vacuum_recommended
   ) && !storageVacuumResult;
@@ -313,7 +319,8 @@ export default function CacheDiagnosticsPanel({
           <Button size="sm" onClick={() => onVacuumStorage?.()} disabled={loading || !canVacuumStorage}>{t("settings.diag.vacuum")}</Button>
         </div>
         {storageGcPlan && !storageGcResult ? (
-          <InlineAlert tone={storageGcPlan.unable_to_reach_budget ? "warning" : "info"}>
+          <InlineAlert tone={storageGcPlan.unable_to_reach_budget || refetchRisk ? "warning" : "info"}>
+            {refetchRisk ? <div>{t("settings.diag.risk.outsideRefetchWindow")}</div> : null}
             {storageGcPlan.series?.length
               ? t("settings.diag.dbPlanSummary", { rows: formatNumber(storageGcPlan.would_delete_rows), bytes: formatBytes(storageGcPlan.would_free_estimated_bytes) })
               : t("settings.diag.noStorageVictims")}
@@ -321,12 +328,16 @@ export default function CacheDiagnosticsPanel({
           </InlineAlert>
         ) : null}
         {storageGcResult ? (
-          <InlineAlert tone="success" title={t("settings.diag.storageResult")}>
+          <InlineAlert
+            tone={storageSucceeded ? "success" : "warning"}
+            title={storageGcResult.status === "blocked" || storageGcResult.status === "stale"
+              ? t("core.error.storageGcRun") : t("settings.diag.storageResult")}
+          >
             {[
               t("settings.diag.deletedRows", { count: formatNumber(storageGcResult.deleted_rows) }),
               t("settings.diag.affectedSeries", { count: formatNumber(storageGcResult.affected_series) }),
               t("settings.diag.elapsed", { count: formatNumber(storageGcResult.elapsed_ms) }),
-              storageGcResult.checkpoint_result ? t("settings.diag.checkpointDone") : t("settings.diag.checkpointSkip"),
+              checkpointDone ? t("settings.diag.checkpointDone") : t("settings.diag.checkpointSkip"),
             ].join(" · ")}
           </InlineAlert>
         ) : null}
@@ -359,7 +370,7 @@ export default function CacheDiagnosticsPanel({
               </div>
               {storageGcPlan.series?.length ? (
                 <div className="st-diagnostics-list">
-                  {storageGcPlan.series.slice(0, 8).map((entry) => (
+                  {storageGcPlan.series.map((entry) => (
                     <div key={`${entry.owner}:${entry.key}`} className="st-diagnostics-row st-diagnostics-row-storage">
                       <span className="st-diagnostics-row-key" title={entry.key}>{cacheEntryLabel(entry.key)}</span>
                       <span>{reasonLabel(entry.reason)}</span>
