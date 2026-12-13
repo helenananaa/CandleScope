@@ -38,9 +38,9 @@ from candlescope_plugin_sdk import (
 )
 
 from app.plugins.host.errors import PlatformHostRemoteError, PlatformHostTransportError
-from app.plugin_lifecycle.script_bundle import PINE_ID
-from app.plugin_lifecycle.script_runtime import ScriptRuntimeHost
-from app.plugin_lifecycle.store import LifecycleError
+from app.plugins.lifecycle.script_bundle import PINE_ID
+from app.plugins.lifecycle.script_runtime import ScriptRuntimeHost
+from app.plugins.lifecycle.store import LifecycleError
 
 # Backend CI installs only the SDK; the qualification run has the bridge installed.
 if importlib.util.find_spec("candlescope_plugin_pine_compat") is None:

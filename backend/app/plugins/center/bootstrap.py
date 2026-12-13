@@ -16,13 +16,13 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from app.plugins.security.management import LocalManagementGuard
-from app.plugin_marketplace_v2 import (
+from app.plugins.marketplace import (
     MarketplaceError,
     MarketplaceRoot,
     load_marketplace_roots_bytes,
 )
 
-from app.plugin_lifecycle.retired_trading import (
+from app.plugins.lifecycle.retired_trading import (
     LIVE_ACCOUNT_READONLY_ENV,
     LIVE_BROKER_FOUNDATION_ENV,
     LIVE_NATIVE_CONTROL_ENV,
@@ -64,7 +64,7 @@ PLUGIN_PLATFORM_V2_MARKETPLACE_ROOTS_ENV = (
     "CANDLESCOPE_PLUGIN_PLATFORM_V2_MARKETPLACE_ROOTS"
 )
 DEFAULT_MARKETPLACE_ROOTS = (
-    Path(__file__).resolve().parents[1] / "official-marketplace-roots.json"
+    Path(__file__).resolve().parents[2] / "official-marketplace-roots.json"
 )
 
 

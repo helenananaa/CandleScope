@@ -19,9 +19,9 @@ from candlescope_plugin_sdk.platform_v2 import PlatformContractError, loads_stri
 from fastapi import APIRouter, HTTPException, Request
 
 from app.plugins.legacy_v2.errors import PlatformInstallerBaseError
-from app.plugin_lifecycle.predecessor import PredecessorError
-from app.plugin_marketplace_v2 import MarketplaceError
-from app.plugin_marketplace_v2.models import MAX_INDEX_BYTES
+from app.plugins.lifecycle.predecessor import PredecessorError
+from app.plugins.marketplace import MarketplaceError
+from app.plugins.marketplace.models import MAX_INDEX_BYTES
 from app.plugins.security.errors import PlatformSecurityError
 from app.plugins.security.management import LocalManagementGuard
 

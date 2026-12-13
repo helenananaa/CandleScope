@@ -9,8 +9,8 @@ from pathlib import Path
 
 from candlescope_plugin_sdk.platform_v2 import canonical_dumps
 
-from app.plugin_lifecycle.paths import is_link
-from app.plugin_marketplace_v2 import MarketplaceError
+from app.plugins.lifecycle.paths import is_link
+from app.plugins.marketplace import MarketplaceError
 from app.plugins.security.storage import _fsync_directory, atomic_write_json
 
 from .private_storage import SNAPSHOT_JSON_LIMITS

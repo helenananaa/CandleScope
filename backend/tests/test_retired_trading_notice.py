@@ -12,10 +12,10 @@ from pathlib import Path
 
 import pytest
 
-from app.plugin_core_v2 import bootstrap
-from app.plugin_core_v2.bootstrap import build_plugin_center_from_environment
-from app.plugin_core_v2.disabled import DisabledCorePluginPlatform
-from app.plugin_lifecycle.retired_trading import (
+from app.plugins.center import bootstrap
+from app.plugins.center.bootstrap import build_plugin_center_from_environment
+from app.plugins.center.disabled import DisabledCorePluginPlatform
+from app.plugins.lifecycle.retired_trading import (
     LIVE_BROKER_FOUNDATION_ENV,
     PAPER_TRADING_ENV,
     RETIRED_TRADING_CODE,
@@ -146,7 +146,7 @@ def test_an_install_that_turned_platform_v2_off_is_still_told(
     broker.mkdir(parents=True)
     (broker / "broker-state-v1.json").write_text("{}", encoding="utf-8")
 
-    with caplog.at_level(logging.WARNING, logger="app.plugin_core_v2.bootstrap"):
+    with caplog.at_level(logging.WARNING, logger="app.plugins.center.bootstrap"):
         platform = build_plugin_center_from_environment(
             host_version="0.4.0",
             environ={
@@ -169,7 +169,7 @@ def test_a_root_that_cannot_be_worked_out_still_reports_the_switches(
         raise RuntimeError("Could not determine home directory.")
 
     monkeypatch.setattr(bootstrap, "default_platform_root", no_home)
-    with caplog.at_level(logging.WARNING, logger="app.plugin_core_v2.bootstrap"):
+    with caplog.at_level(logging.WARNING, logger="app.plugins.center.bootstrap"):
         platform = build_plugin_center_from_environment(
             host_version="0.4.0",
             environ={"CANDLESCOPE_PLUGIN_PLATFORM_V2_ENABLED": "0", PAPER_TRADING_ENV: "1"},

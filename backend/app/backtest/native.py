@@ -127,8 +127,8 @@ def resolve_plugin(language):
     env = runtime_environment()
     if env.get("CANDLESCOPE_PLUGIN_HOST_ENABLED", "1").lower() in {"0", "false", "off"}:
         raise BacktestError("FLAG_DISABLED", "plugin host is disabled")
-    from app.plugin_lifecycle.pine import strategy_launch
-    from app.plugin_lifecycle.store import LifecycleError
+    from app.plugins.lifecycle.pine import strategy_launch
+    from app.plugins.lifecycle.store import LifecycleError
 
     try:
         unified = strategy_launch()
@@ -138,8 +138,8 @@ def resolve_plugin(language):
 
 
 def pin_native_launch(plugin, *, restore=False):
-    from app.plugin_lifecycle.pine import pin_strategy_launch
-    from app.plugin_lifecycle.store import LifecycleError
+    from app.plugins.lifecycle.pine import pin_strategy_launch
+    from app.plugins.lifecycle.store import LifecycleError
 
     try:
         return pin_strategy_launch(plugin, restore=restore)
@@ -149,7 +149,7 @@ def pin_native_launch(plugin, *, restore=False):
 
 def invoke(plugin, payload, cancelled=None, timeout=120):
     """File-backed IPC bounds memory; timeout/cancellation kill and reap the child."""
-    from app.plugin_lifecycle.pine import track_strategy_process, untrack_strategy_process
+    from app.plugins.lifecycle.pine import track_strategy_process, untrack_strategy_process
 
     plugin = pin_native_launch(plugin)
     raw = encoded(payload).encode("utf-8")

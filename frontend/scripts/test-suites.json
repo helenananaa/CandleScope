@@ -100,6 +100,7 @@
   ],
   "fullSources": [
     "packages/", "examples/", "backend/app/core/", "backend/app/main.py",
+    "backend/app/plugins/trusted_extensions/",
     "backend/requirements", "backend/pytest.ini", "backend/tests/conftest.py",
     "frontend/package", "frontend/tsconfig", "frontend/vite.config", "frontend/eslint.config",
     "frontend/scripts/run-tests", "frontend/scripts/test-suites.json"

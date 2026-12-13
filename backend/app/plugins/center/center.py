@@ -20,8 +20,8 @@ from pathlib import Path
 from typing import Any
 
 from app.plugins.legacy_v2.registry import ActivationRecord, ActivationRegistry
-from app.plugin_lifecycle.predecessor import PredecessorError, PredecessorReader
-from app.plugin_marketplace_v2 import MarketplaceRoot, PluginMarketplaceService
+from app.plugins.lifecycle.predecessor import PredecessorError, PredecessorReader
+from app.plugins.marketplace import MarketplaceRoot, PluginMarketplaceService
 from app.plugins.security.grants import GrantDocument, summarize_grants
 
 from .disabled import (

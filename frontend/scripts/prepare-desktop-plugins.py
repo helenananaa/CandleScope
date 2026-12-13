@@ -146,7 +146,7 @@ def main():
             export_engine_tests(name, engine, download(engine["archive"], downloads), args.output, args.cache)
 
     sys.path[:0] = [str(REPO / "backend"), str(REPO / "packages" / "candlescope-plugin-sdk" / "src")]
-    from app.plugin_lifecycle.script_bundle import PYTHON_ID, build_pine_package, build_script_package
+    from app.plugins.lifecycle.script_bundle import PYTHON_ID, build_pine_package, build_script_package
 
     # Current SDK/bridge source is always built, so source edits cannot be
     # hidden by a same-version cached wheel from an earlier package.

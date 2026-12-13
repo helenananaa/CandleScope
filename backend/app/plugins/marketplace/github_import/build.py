@@ -27,7 +27,7 @@ from candlescope_plugin_sdk.platform_v2 import (
 from candlescope_plugin_sdk.unified import Entry, Manifest, ManifestError
 from candlescope_plugin_sdk.unified.manifest import package_path
 
-from app.plugin_lifecycle.bundle import (
+from app.plugins.lifecycle.bundle import (
     MAX_FILE_BYTES,
     MAX_FILES,
     MAX_TOTAL_BYTES,
@@ -72,7 +72,7 @@ _BUNDLE_SOURCE_PREFIXES = (
 # plus sandboxed views or data. In-process host code is never built from here.
 _ADAPTER_ENTRY_KINDS = frozenset({"sidecar", "sandbox-view", "data"})
 # Restricted sidecar runtimes the host can start in its isolated runtime today
-# (plugin_lifecycle.executors.restricted_policy grants a runtime directory only
+# (lifecycle.executors.restricted_policy grants a runtime directory only
 # to these). A restricted Java, Node or WASM package would never start.
 _RESTRICTED_RUNTIMES = frozenset({"python-module", "native-executable"})
 _ACTIVATION_IDENTITY = frozenset(

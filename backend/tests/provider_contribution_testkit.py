@@ -1,7 +1,7 @@
 """Provider contributions of a v2-shaped test manifest, checked by the provider contract.
 
 The provider contract lives in ``app.plugin_provider_v2.contract`` (ADR-PLUGIN-001
-P3); unified packages reach it through ``app.plugin_lifecycle.providers``. Tests
+P3); unified packages reach it through ``app.plugins.lifecycle.providers``. Tests
 that drive ``PluginProviderRuntime`` directly keep their v2-shaped SDK example
 manifests and read the provider contributions from them with the same checks.
 """
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from candlescope_plugin_sdk.platform_v2 import PluginManifest
 
-from app.plugin_lifecycle.providers import ProviderContribution
+from app.plugins.lifecycle.providers import ProviderContribution
 from app.plugin_provider_v2.contract import (
     MARKET_PROVIDER_KINDS,
     SYMBOL_PROVIDER_KINDS,

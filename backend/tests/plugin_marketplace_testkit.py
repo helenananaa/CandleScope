@@ -13,12 +13,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.plugins.legacy_v2.bundle import VerifiedPlatformBundle
 from tests.v2_bundle_builder import build_platform_bundle
-from app.plugin_marketplace_v2 import (
+from app.plugins.marketplace import (
     MarketplaceRoot,
     encode_base64url,
     key_id,
 )
-from app.plugin_marketplace_v2.models import ZERO_SHA256
+from app.plugins.marketplace.models import ZERO_SHA256
 from tests.plugin_platform_bundle_testkit import (
     PlatformBundleFixture,
     build_hello_platform_bundle,

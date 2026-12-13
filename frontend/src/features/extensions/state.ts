@@ -49,7 +49,7 @@ export function extensionSafeMode(): boolean {
 }
 
 /**
- * Colour names of the candlescope.theme/1 contract (backend plugin_lifecycle/appearance.py) that the
+ * Colour names of the candlescope.theme/1 contract (backend app/plugins/lifecycle/appearance.py) that the
  * stylesheets know by their design-token names. A theme keeps its names; each value is written as the
  * token it stands for, so it colours every surface and border.
  */

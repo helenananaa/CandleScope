@@ -11,7 +11,7 @@ from app.api.v1 import indicators
 from app.indicator.replay_context import IndicatorReplayContext, replay_execution_options
 from app.indicator.runtime_routes import IndicatorRuntimeRoute, IndicatorRuntimeRoutes
 from app.indicator.runtime_service import IndicatorRuntimeService
-from app.plugin_lifecycle.pine import PINE_ID
+from app.plugins.lifecycle.pine import PINE_ID
 from app.replay.training.errors import TrainingRunError
 from candlescope_plugin_sdk import Bar
 from tests.test_replay_v2_training_phase5 import _request, _service

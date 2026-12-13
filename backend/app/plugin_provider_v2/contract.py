@@ -11,7 +11,7 @@ import ipaddress
 import re
 from typing import Any
 
-from app.plugin_core_v2.contract_helpers import _bounded_int, _exact_keys, _fail
+from app.plugins.center.contract_helpers import _bounded_int, _exact_keys, _fail
 
 _DOMAIN = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"

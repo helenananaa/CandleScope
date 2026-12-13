@@ -6,11 +6,11 @@ from datetime import timedelta
 
 import httpx
 import pytest
-from app.plugin_core_v2.api import create_core_plugin_router
-from app.plugin_core_v2.center import PluginCenter
-from app.plugin_lifecycle.bundle import BUNDLE_SCHEMA, build_package
-from app.plugin_lifecycle.runtime import UnifiedRuntime
-from app.plugin_lifecycle.store import LifecycleError, PackageStore
+from app.plugins.center.api import create_core_plugin_router
+from app.plugins.center.center import PluginCenter
+from app.plugins.lifecycle.bundle import BUNDLE_SCHEMA, build_package
+from app.plugins.lifecycle.runtime import UnifiedRuntime
+from app.plugins.lifecycle.store import LifecycleError, PackageStore
 from app.plugins.security.management import LocalManagementGuard
 from fastapi import FastAPI
 

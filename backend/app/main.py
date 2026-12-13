@@ -106,7 +106,7 @@ if RUNTIME_MODE == "LIVE":
     from app.api.v1.trading_accounts import router as trading_accounts_router
     from app.api.v1.local_data import router as local_data_router
     from app.data_engine.data_manager.capacity import build_capacity_snapshot
-    from app.plugin_core_v2 import create_core_plugin_router
+    from app.plugins.center import create_core_plugin_router
     from app.data_engine.storage import initialize_market_storage
     from app.readonly_accounts.api import router as readonly_accounts_router
     from app.data_sources.api import router as data_sources_router
@@ -126,9 +126,9 @@ app = FastAPI(
     version=APP_VERSION,
 )
 app.include_router(support_router)
-from app.plugin_lifecycle.api import create_unified_router
-from app.plugin_lifecycle.bootstrap import prepare_unified, prepare_unified_startup, activate_unified, stop_unified
-from app.plugin_lifecycle.composition import startup_factory
+from app.plugins.lifecycle.api import create_unified_router
+from app.plugins.lifecycle.bootstrap import prepare_unified, prepare_unified_startup, activate_unified, stop_unified
+from app.plugins.lifecycle.composition import startup_factory
 
 app.include_router(create_unified_router())
 
@@ -516,7 +516,7 @@ async def _retired_trading_notices() -> tuple[dict, ...]:
     """The retired-trading notice, read off the event loop (the data folder can
     be on a slow share); a failure to look leaves the notice out, never startup."""
 
-    from app.plugin_core_v2.bootstrap import retired_trading_notices_from_environment
+    from app.plugins.center.bootstrap import retired_trading_notices_from_environment
 
     try:
         return await asyncio.to_thread(retired_trading_notices_from_environment)
@@ -526,7 +526,7 @@ async def _retired_trading_notices() -> tuple[dict, ...]:
 
 
 def _log_retired_trading_notice_in_background() -> threading.Thread:
-    from app.plugin_core_v2.bootstrap import retired_trading_notices_from_environment
+    from app.plugins.center.bootstrap import retired_trading_notices_from_environment
 
     def scan() -> None:
         try:
@@ -558,12 +558,12 @@ async def _start_plugin_plane() -> None:
         IndicatorRuntimeService,
         build_indicator_runtime_service_from_environment,
     )
-    from app.plugin_core_v2 import (
+    from app.plugins.center import (
         DisabledCorePluginPlatform,
         build_management_guard_from_environment,
         build_plugin_center_from_environment,
     )
-    from app.plugin_lifecycle.script_runtime import ScriptRuntimeHost
+    from app.plugins.lifecycle.script_runtime import ScriptRuntimeHost
 
     app.state.plugin_plane = {"status": "ok", "issues": []}
     chart_runtime_host = ScriptRuntimeHost(app.state.unified_plugin_runtime)
@@ -883,7 +883,7 @@ async def _startup_event_impl() -> None:
             _mark_plugin_plane_degraded(code=code, message=message)
             await _stop_plugin_owner(plugin_platform_v2)
             app.state.unified_plugin_runtime.marketplace_policy = None
-            from app.plugin_core_v2 import DisabledCorePluginPlatform
+            from app.plugins.center import DisabledCorePluginPlatform
 
             plugin_platform_v2 = DisabledCorePluginPlatform(
                 notices=getattr(plugin_platform_v2, "notices", ())

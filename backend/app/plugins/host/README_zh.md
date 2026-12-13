@@ -3,7 +3,7 @@
 `app.plugins.host` 是插件 sidecar 的业务无关进程 Host：进程、JSONL 传输、请求关联、取消、
 generation 和故障隔离。它不知道指标、行情、HTTP 路由、数据库、UI 或交易。
 
-统一生命周期的执行器（`plugin_lifecycle/executors.py`、`script_runtime.py`）、provider 运行时
+统一生命周期的执行器（`lifecycle/executors.py`、`script_runtime.py`）、provider 运行时
 （`plugin_provider_v2/runtime.py`）和指标运行时都在 `PlatformV2Transport` 上与 sidecar 通信；
 握手、激活和能力句柄由这些调用方负责。Platform v2 的监督器（`supervisor.py`）和贡献管理器
 （`app/plugin_platform`）已在 ADR-PLUGIN-001 P4c2b 删除。

@@ -44,8 +44,8 @@ from app.data_sources.credentials import DataSourceCredentialError, DataSourceCr
 from app.data_sources.registry import plugin_sources, provider_sources
 from app.exchanges import get_exchange_registry
 from app.host_credentials import CredentialVaultError
-from app.plugin_core_v2 import CorePluginError
-from app.plugin_core_v2.errors import core_error
+from app.plugins.center import CorePluginError
+from app.plugins.center.errors import core_error
 from app.plugin_gateway_v2.credentials import ProviderCredentialInjector
 from app.plugin_gateway_v2.network import (
     ConnectionControl,

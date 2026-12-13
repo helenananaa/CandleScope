@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[1] / "app" / "market_dataset"
 FORBIDDEN_PREFIXES = (
     "app.replay",
     "app.backtest",
-    "app.plugin_core_v2",
+    "app.plugins.center",
     "app.plugins.host",
     "fastapi",
     "starlette",

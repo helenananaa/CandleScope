@@ -1,6 +1,6 @@
 """The retired `.csext` store: staging, approval and integrity checks.
 
-The product no longer runs `.csext` extensions. `plugin_lifecycle.legacy_extensions`
+The product no longer runs `.csext` extensions. `plugins.lifecycle.legacy_extensions`
 still reads this store to list old installs and to stage appearance-only packages
 for review (ADR-PLUGIN-001), so its validation stays covered. The last case boots
 the current app over a profile with an approved executable `.csext`: the old
@@ -16,7 +16,7 @@ import zipfile
 
 import pytest
 
-from app.trusted_extensions.store import ExtensionStore
+from app.plugins.trusted_extensions.store import ExtensionStore
 
 
 def bundle(*, extension_id="example.skin", version="1.0.0", entries=None, extra=None, **fields):
@@ -118,7 +118,7 @@ def test_dependencies_block_disable_and_incompatible_upgrade(tmp_path):
 
 
 def test_local_offline_boot_keeps_network_guard_and_protects_extension_management(tmp_path):
-    from app.plugin_lifecycle import PackageStore, build_package
+    from app.plugins.lifecycle import PackageStore, build_package
     from tests.source_checkout_testkit import BACKEND_ROOT, source_checkout_environment
     store = ExtensionStore(tmp_path / "plugins")
     enable(store, bundle(entries={"backend": "main.py"}, extra={"main.py":
