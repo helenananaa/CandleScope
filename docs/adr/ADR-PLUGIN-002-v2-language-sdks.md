@@ -113,7 +113,7 @@ SDK 移植本身不大。让 Java/Node/WASM 插件真正能用的是宿主侧的
 | Phase 9 脚本及其测试 | 退役 | 门禁已经一进来就失败；测试不在 CI |
 | Phase 11 脚本（4 个） | 退役 | 手动 GA 编排，针对已删的 v2 运行时；证据 JSON 留在 `docs/evidence/` |
 | 4 个无人 import 的 testkit | 退役 | 没有使用者 |
-| `platform_v2/{chart,market,paper,render}.py` | 退役 | 对应 Q1/Q2 已退役的能力；多资产会话确认 D6e 不需要它们（D6e 建在 `provider.py` 上）。同一个 PR 必须删掉 `platform_v2/__init__.py` 里对它们的无条件 import 和 `__all__` 名字（不删的话 SDK 一 import 就失败，后端启动时 `plugin_lifecycle` 也会 import 这个包）、`tests/test_platform_v2_market_render.py`、`scripts/package_smoke.py` 里的 `PAPER_PROTOCOL_V1`，以及 `docs/protocol-v2.md` 的对应章节 |
+| `platform_v2/{chart,market,paper,render}.py` | 退役 | 对应 Q1/Q2 已退役的能力；多资产会话确认 D6e 不需要它们（D6e 建在 `provider.py` 上）。同一个 PR 必须删掉 `platform_v2/__init__.py` 里对它们的无条件 import 和 `__all__` 名字（不删的话 SDK 一 import 就失败，后端启动时 `plugin_lifecycle` 也会 import 这个包）、`tests/test_platform_v2_market_render.py`、`scripts/package_smoke.py` 里的 `PAPER_PROTOCOL_V1` 和它期望的输出 `candlescope.paper/1`（只删 import 的话，冒烟检查会拒绝正常的 wheel），以及 `docs/protocol-v2.md` 的对应章节 |
 
 随之要处理的三件事：
 
