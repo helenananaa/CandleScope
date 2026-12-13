@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import email.parser
 import hashlib
 import io
 import os
@@ -74,6 +75,12 @@ _ADAPTER_ENTRY_KINDS = frozenset({"sidecar", "sandbox-view", "data"})
 # (plugin_lifecycle.executors.restricted_policy grants a runtime directory only
 # to these). A restricted Java, Node or WASM package would never start.
 _RESTRICTED_RUNTIMES = frozenset({"python-module", "native-executable"})
+_ACTIVATION_IDENTITY = frozenset(
+    {"pluginId", "version", "packageSha256", "generation", "entryId", "instanceId"}
+)
+_DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
+_INSTANCE = re.compile(r"[a-f0-9]{32}")
+_NORMALIZE_PACKAGE = re.compile(r"[-_.]+")
 _JSON_LIMITS = JsonLimits(
     max_message_bytes=MAX_SOURCE_LOCK_BYTES,
     max_depth=32,
@@ -131,6 +138,65 @@ class ValidatedAdapterSource:
 
 def _sha256(value: bytes) -> str:
     return "sha256:" + hashlib.sha256(value).hexdigest()
+
+
+def _activates(request: Any, manifest: Manifest, entry: Entry) -> bool:
+    """Whether a recorded frame is an activation the host could send this entry."""
+
+    if not isinstance(request, dict) or request.get("method") != "activate":
+        return False
+    generation = request.get("generation")
+    params = request.get("params")
+    identity = params.get("identity") if isinstance(params, dict) else None
+    return (
+        request.get("jsonrpc") == "2.0"
+        and "id" in request
+        and type(generation) is int
+        and 1 <= generation <= 2**53 - 1
+        and params.get("protocol") == UNIFIED_ENTRY_PROTOCOL
+        and isinstance(identity, dict)
+        and set(identity) == _ACTIVATION_IDENTITY
+        and identity["pluginId"] == manifest.id
+        and identity["version"] == manifest.version
+        and identity["entryId"] == entry.id
+        and identity["generation"] == generation
+        and isinstance(identity["packageSha256"], str)
+        and _DIGEST.fullmatch(identity["packageSha256"]) is not None
+        and isinstance(identity["instanceId"], str)
+        and _INSTANCE.fullmatch(identity["instanceId"]) is not None
+    )
+
+
+def _wheel_distribution(root: Path, relative: str) -> str:
+    """Return ``name==version`` from a reviewed wheel's METADATA."""
+
+    _, raw = _file(root, relative, maximum=MAX_PACKAGE_INPUT_BYTES)
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            metadata = [
+                info
+                for info in archive.infolist()
+                if re.fullmatch(r"[^/]+\.dist-info/METADATA", info.filename)
+            ]
+            if len(metadata) != 1 or metadata[0].file_size > 1024 * 1024:
+                raise ValueError("wheel must carry one bounded .dist-info/METADATA")
+            headers = email.parser.BytesHeaderParser().parsebytes(
+                archive.read(metadata[0])
+            )
+    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, ValueError) as exc:
+        raise github_import_error(
+            "PLUGIN_ADAPTER_SOURCE_LOCK_INCOMPLETE",
+            "reviewed wheel metadata could not be read",
+            details={"path": relative, "reason": str(exc) or type(exc).__name__},
+        ) from exc
+    name, version = headers.get("Name"), headers.get("Version")
+    if not name or not version:
+        raise github_import_error(
+            "PLUGIN_ADAPTER_SOURCE_LOCK_INCOMPLETE",
+            "reviewed wheel metadata has no name or version",
+            details={"path": relative},
+        )
+    return f"{_NORMALIZE_PACKAGE.sub('-', name.strip()).lower()}=={version.strip()}"
 
 
 def _update_required(reason: str) -> GitHubImportError:
@@ -428,16 +494,18 @@ def validate_adapter_source(source: Path | str) -> ValidatedAdapterSource:
             "Adapter manifest is not strict JSON",
             details={"contractCode": exc.code, "path": exc.path},
         ) from exc
-    if (
-        isinstance(manifest_value, dict)
-        and "schemaVersion" in manifest_value
-        and "schema" not in manifest_value
-    ):
-        raise _update_required("manifest.json is a Platform v2 Adapter manifest")
     try:
-        # The same parser the package verifier uses, on the same bytes.
+        # The same parser the package verifier uses, on the same bytes. It
+        # rejects retired Pyne manifests before anything else.
         manifest = Manifest.from_json(manifest_raw)
     except ManifestError as exc:
+        if (
+            isinstance(manifest_value, dict)
+            and "schemaVersion" in manifest_value
+            and "schema" not in manifest_value
+            and not str(exc).startswith("Pyne is retired")
+        ):
+            raise _update_required("manifest.json is a Platform v2 Adapter manifest") from exc
         raise github_import_error(
             "PLUGIN_ADAPTER_SOURCE_MANIFEST_INVALID",
             "Adapter manifest failed the unified plugin contract",
@@ -805,17 +873,7 @@ def validate_adapter_source(source: Path | str) -> ValidatedAdapterSource:
             "PLUGIN_ADAPTER_SOURCE_LOCK_INCOMPLETE",
             "conformance plan must be replaced by a completed unified entry transcript",
         )
-    if not any(
-        isinstance(request, dict)
-        and request.get("method") == "activate"
-        and isinstance(request.get("params"), dict)
-        and request["params"].get("protocol") == UNIFIED_ENTRY_PROTOCOL
-        and isinstance(request["params"].get("identity"), dict)
-        and request["params"]["identity"].get("pluginId") == manifest.id
-        and request["params"]["identity"].get("version") == manifest.version
-        and request["params"]["identity"].get("entryId") == entry.id
-        for request in requests
-    ):
+    if not any(_activates(request, manifest, entry) for request in requests):
         raise github_import_error(
             "PLUGIN_ADAPTER_SOURCE_LOCK_INCOMPLETE",
             "the conformance transcript does not record a unified entry activation "
@@ -867,6 +925,28 @@ def validate_adapter_source(source: Path | str) -> ValidatedAdapterSource:
         raise github_import_error(
             "PLUGIN_ADAPTER_SOURCE_LOCK_INCOMPLETE",
             "CycloneDX SBOM must identify the Adapter and reviewed dependencies",
+        )
+    declared = {
+        f"{_NORMALIZE_PACKAGE.sub('-', item['name']).lower()}=={item['version']}"
+        for item in sbom["components"]
+        if isinstance(item, dict)
+        and isinstance(item.get("name"), str)
+        and isinstance(item.get("version"), str)
+    }
+    missing_wheels = sorted(
+        distribution
+        for distribution in (
+            _wheel_distribution(root, path)
+            for path in package_paths
+            if path.startswith("wheels/") and path.endswith(".whl")
+        )
+        if distribution not in declared
+    )
+    if missing_wheels:
+        raise github_import_error(
+            "PLUGIN_ADAPTER_SOURCE_LOCK_INCOMPLETE",
+            "CycloneDX SBOM does not cover every bundled wheel",
+            details={"missing": missing_wheels},
         )
     _, notices_raw = _file(
         root,
@@ -1040,6 +1120,15 @@ class _Staging:
                         "without scripts, headers or data files",
                         path=wheel,
                     )
+                if not slash and top.casefold().endswith(".pth"):
+                    # The host puts only the package root on sys.path; it
+                    # never processes .pth files there.
+                    raise _build_error(
+                        "wheels that rely on .pth path files cannot run from a package; "
+                        "ship the modules at the wheel root",
+                        path=wheel,
+                        member=info.filename,
+                    )
                 if "+" in top:
                     # A renamed .dist-info would no longer match its RECORD.
                     raise _build_error(
@@ -1110,14 +1199,12 @@ def _publish_new(temporary: Path, destination: Path) -> None:
     if os.name == "nt":
         os.rename(temporary, destination)  # Never replaces on Windows.
         return
-    # POSIX without hard links has no atomic no-replace rename: claim the name,
-    # then replace only that claim; a failure removes the claim again.
-    os.close(os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
-    try:
-        os.replace(temporary, destination)
-    except BaseException:
-        destination.unlink(missing_ok=True)
-        raise
+    # POSIX offers no portable no-replace rename without links; refuse rather
+    # than leave a half-made file under the final name.
+    raise _build_error(
+        "this disk cannot publish a new file without risking an existing one; "
+        "build to another folder or pass --force"
+    )
 
 
 def _publish(built: Path, sha256: str, destination: Path, *, force: bool) -> None:
@@ -1203,6 +1290,12 @@ def build_reviewed_adapter_package(
         except (PackageError, ManifestError) as exc:
             raise _build_error(
                 "the unified package could not be built", reason=str(exc)
+            ) from exc
+        except OSError as exc:
+            # The temporary folder may sit on a disk without hard links.
+            raise _build_error(
+                "the unified package could not be built in the temporary folder",
+                errorType=type(exc).__name__,
             ) from exc
         if package.manifest.id != validated.plugin_id:
             raise _build_error("built package identity changed after source-lock validation")

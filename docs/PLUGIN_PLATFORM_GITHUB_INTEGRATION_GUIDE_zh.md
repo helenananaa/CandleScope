@@ -157,9 +157,10 @@ backend\.venv\Scripts\python.exe backend\scripts\candlescope_plugin.py `
 
 build 只打包 receipt 绑定的内容：`manifest.json` 和 `licenses/`、`runtime/`、`sbom/`、`web/` 等目录
 原样放入；`wheels/` 里的 wheel 解到包根目录（宿主以 `python -I` 启动 Python 入口，只有包根目录可导入；
-带 `.data/` 目录或本地版本号 `+` 的 wheel 会被拒绝），
+带 `.data/` 目录、`.pth` 路径文件或本地版本号 `+` 的 wheel 会被拒绝；SBOM 要列出每个 wheel 的名称和版本），
 并且包里的入口文件必须与 source lock 绑定的审核源码逐字节一致。审核源码、source lock、receipt 和一致性
-记录不进包。输出已存在时拒绝，`--force` 才替换。
+记录不进包。输出已存在时拒绝，`--force` 才替换；在没有硬链接的磁盘（如 exFAT）上，macOS/Linux 新建输出
+需要 `--force` 或换一个目录。
 
 必须在两个干净输出目录构建并比较完整 bytes。随后在设置 → 插件里放入 `.cspkg`，审核信任级别后启用，
 再做更新、停用/启用和卸载。GitHub helper 此时应恢复为 `0`；已构建的包不依赖它继续运行。

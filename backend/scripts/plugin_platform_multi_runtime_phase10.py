@@ -662,6 +662,12 @@ def _build_ta4j_candidate(
 
 
 def _build_reviewed_aho_bundle(directory: Path) -> VerifiedPlatformBundle:
+    # ADR-PLUGIN-001 Q5: `v3 build` produces unified packages and refuses this
+    # Platform v2 Adapter source; the recorded Phase 10 evidence stays as written.
+    raise Phase10GateError(
+        "the Phase 10 gate rebuilt a Platform v2 aho-corasick bundle, which "
+        "ADR-PLUGIN-001 Q5 retired; validate the recorded evidence instead"
+    )
     output = directory / "reviewed-aho.cspkg"
     command = (
         sys.executable,

@@ -777,7 +777,8 @@ def test_build_refuses_a_wheel_that_changes_the_reviewed_entry(tmp_path: Path) -
     "member",
     [
         "local_completed_adapter-0.1.0.data/scripts/tool",
-        "vendored-1.0+local.dist-info/METADATA",
+        "vendored-1.0+local.dist-info/RECORD",
+        "vendored-paths.pth",
         "manifest.json",
         "LICENSES/license-mit.txt",
         "bundle.json",
@@ -947,7 +948,7 @@ def test_gate_refuses_a_receipt_for_a_different_manifest_than_it_parsed(
     assert not (tmp_path / "swapped.cspkg").exists()
 
 
-def test_build_publishes_where_hard_links_are_unavailable(
+def test_build_never_leaves_a_partial_file_where_hard_links_are_unavailable(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -963,8 +964,18 @@ def test_build_publishes_where_hard_links_are_unavailable(
 
     monkeypatch.setattr(os, "link", no_links_on_the_output_drive)
     output = output_folder / "adapter.cspkg"
-    _, package = build_reviewed_adapter_package(root, output)
-    assert verify_package(output).sha256 == package.sha256
+    if os.name == "nt":
+        # Windows renames without replacing, so a new output still works.
+        _, package = build_reviewed_adapter_package(root, output)
+        assert verify_package(output).sha256 == package.sha256
+    else:
+        with pytest.raises(GitHubImportError) as refused:
+            build_reviewed_adapter_package(root, output)
+        assert refused.value.code == "PLUGIN_ADAPTER_BUILD_OUTPUT_INVALID"
+        assert "--force" in refused.value.message
+        assert list(output_folder.iterdir()) == []
+        _, package = build_reviewed_adapter_package(root, output, force=True)
+        assert verify_package(output).sha256 == package.sha256
     with pytest.raises(GitHubImportError) as exists:
         build_reviewed_adapter_package(root, output)
     assert exists.value.code == "PLUGIN_ADAPTER_BUILD_OUTPUT_EXISTS"
@@ -1086,3 +1097,51 @@ def test_build_reports_a_damaged_compressed_wheel_member(tmp_path: Path) -> None
         build_reviewed_adapter_package(root, tmp_path / "damaged.cspkg")
     assert raised.value.code == "PLUGIN_ADAPTER_BUILD_OUTPUT_INVALID"
     assert raised.value.details["member"] == "adapter/extra.py"
+
+
+def test_sbom_must_cover_every_bundled_wheel(tmp_path: Path) -> None:
+    root = _complete_python_source(tmp_path)
+    sbom = loads_strict((root / "sbom" / "cyclonedx.json").read_bytes())
+    # The SBOM still lists the adapter, but at an older version than the wheel.
+    sbom["components"] = [
+        {"type": "application", "name": "local.completed-adapter", "version": "0.0.9"}
+    ]
+    _write_json(root / "sbom" / "cyclonedx.json", sbom)
+    _rebind(root)
+    with pytest.raises(GitHubImportError) as raised:
+        validate_adapter_source(root)
+    assert raised.value.code == "PLUGIN_ADAPTER_SOURCE_LOCK_INCOMPLETE"
+    assert raised.value.details == {"missing": ["local-completed-adapter==0.1.0"]}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda frame: frame["params"]["identity"].pop("packageSha256"),
+        lambda frame: frame["params"]["identity"].update(instanceId="not-hex"),
+        lambda frame: frame["params"]["identity"].update(generation=2),
+        lambda frame: frame.pop("id"),
+    ],
+)
+def test_transcript_activation_must_be_a_frame_the_host_could_send(
+    tmp_path: Path,
+    change: Any,
+) -> None:
+    transcript = _unified_transcript()
+    change(transcript["requests"][0])
+    root = _complete_python_source(tmp_path, transcript=transcript)
+    with pytest.raises(GitHubImportError) as raised:
+        validate_adapter_source(root)
+    assert raised.value.code == "PLUGIN_ADAPTER_SOURCE_LOCK_INCOMPLETE"
+
+
+def test_retired_pyne_manifest_keeps_its_retirement_diagnostic(tmp_path: Path) -> None:
+    root = _complete_python_source(tmp_path)
+    _write_json(
+        root / "manifest.json",
+        {"schemaVersion": 1, "plugin": {"id": "candlescope.pyne", "version": "0.1.0"}},
+    )
+    with pytest.raises(GitHubImportError) as raised:
+        validate_adapter_source(root)
+    assert raised.value.code == "PLUGIN_ADAPTER_SOURCE_MANIFEST_INVALID"
+    assert raised.value.details["reason"].startswith("Pyne is retired")
