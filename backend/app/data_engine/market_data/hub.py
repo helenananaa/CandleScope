@@ -180,6 +180,11 @@ class MarketEventHub:
                 records.append(record)
         return records
 
+    def is_current(self, record: HubRecord) -> bool:
+        """Check that this raw hub record is still latest and has no known source gap."""
+        key = record.event.key
+        return key not in self._source_gaps and self._latest.get(key) is record
+
     def snapshot(
         self,
         keys: Iterable[MarketStreamKey] | None = None,
