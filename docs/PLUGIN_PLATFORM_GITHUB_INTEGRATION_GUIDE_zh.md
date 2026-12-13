@@ -170,8 +170,10 @@ build 只打包 receipt 绑定的内容：`manifest.json` 和 `licenses/`、`run
 两种选择：
 
 - 团队/个人本地：保留 source lock 和 build receipt，用户在设置 → 插件里审核信任级别后安装；
-- 公共生态：满足 `PLUGIN_PLATFORM_MARKETPLACE_RELEASE_CHECKLIST_zh.md`，进入签名 index、透明度、
-  rollout、revocation 和 AppContainer 路径。
+- 公共生态：进入签名 index、透明度、rollout、revocation 和 AppContainer 路径。市场只接受
+  `trust: restricted` 的统一包，所以 Python 和原生 Adapter 可以走这条路；Java、Node、WASM Adapter
+  在有隔离运行时之前只能 `full-trust` 本地安装。`PLUGIN_PLATFORM_MARKETPLACE_RELEASE_CHECKLIST_zh.md`
+  是 Platform v2 时期的清单，其中 manifest probe 等条目不适用于统一包。
 
 不要把“assessment 通过”“可以构建”“可以本地执行”“可以 Marketplace 发布”合并成一个布尔值。
 
