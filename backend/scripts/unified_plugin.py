@@ -22,7 +22,7 @@ from app.plugin_lifecycle import grants
 from app.plugin_lifecycle.store import ACTIVATED_API_VERSIONS
 from app.plugin_security_v2.errors import PlatformSecurityError
 from candlescope_plugin_sdk.platform_v2 import PlatformContractError
-from candlescope_plugin_sdk.unified import ManifestError, PlanError
+from candlescope_plugin_sdk.unified import Manifest, ManifestError, PlanError
 
 
 def main(argv=None) -> int:
@@ -79,6 +79,15 @@ def main(argv=None) -> int:
             elif args.command == "list":
                 result = store.snapshot()
             elif args.command == "activate":
+                manifest = Manifest.from_wire(store.review(args.digest)["manifest"])
+                if manifest.host_api_version >= 2:
+                    # Only the app checks a version 2 package (its capabilities,
+                    # and its providers against the ones it runs) before it
+                    # commits; a CLI commit could replace a working version
+                    # with one the app refuses to run.
+                    raise LifecycleError(
+                        "hostApiVersion 2 packages are activated from the app"
+                    )
                 result = store.activate(
                     args.digest,
                     expected_revision=args.expected_revision,

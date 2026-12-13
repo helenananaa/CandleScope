@@ -217,6 +217,29 @@ class _InvocationGate:
         self._admit()
 
 
+def unregistered_provider_calendars(contributions: Iterable[Any]) -> list[str]:
+    """The trading calendars v2 provider markets name, their own and any bar
+    basis override, that no plugin registered. They must exist before a series
+    can be planned; builtin plugins register theirs in the bootstrap."""
+    bootstrap_default_adapters()
+    calendars = get_history_calendar_registry()
+    declared = set()
+    for item in contributions:
+        if SYMBOL_PROVIDER_KINDS.get(item.kind) == 2:
+            declared |= {
+                market["calendarId"] for market in item.configuration["marketTypes"]
+            }
+        elif MARKET_PROVIDER_KINDS.get(item.kind) == 2:
+            declared |= {
+                channel["barBasis"]["calendarId"]
+                for channel in item.configuration["channels"]
+                if "calendarId" in channel.get("barBasis", {})
+            }
+    return sorted(
+        calendar_id for calendar_id in declared if calendars.get(calendar_id) is None
+    )
+
+
 class _ProviderProtocol:
     """Explicit no-network protocol; Host transport dispatches provider calls directly."""
 
@@ -335,6 +358,15 @@ class ProviderExchangePlugin:
 
     def symbol_normalizer(self) -> DefaultSymbolNormalizer:
         return self._symbol_normalizer
+
+    # Its calls go through the plugin gateway's pinned connections, never a
+    # proxy route: in proxy-pool mode the data engine chooses, charges and
+    # scores no route for them.
+    bypasses_proxy_pool = True
+
+    def provider_rate_limit_endpoint(self, req: Any) -> str:
+        """The quota endpoint the data engine charges a provider call to."""
+        return f"plugin-provider:{req.descriptor.stream_type.value}"
 
     def rate_limit_policy(self, config: Any | None = None) -> RateLimitPolicy:
         channels = self._market_config["channels"]
@@ -714,6 +746,15 @@ class ProviderExchangePlugin:
         for session in self._sessions:
             session.refuse_start(f"Exchange is being removed: {self.id}")
 
+    async def abandon(self, reason: str) -> None:
+        """Its removal was cut short: pending stream closes are dropped and the
+        sessions report disconnected."""
+        await asyncio.gather(
+            *(session.abandon(reason) for session in tuple(self._sessions)),
+            return_exceptions=True,
+        )
+        self._sessions.clear()
+
     async def shutdown(self, reason: str) -> None:
         await asyncio.gather(
             *(session.invalidate(reason) for session in tuple(self._sessions)),
@@ -1013,14 +1054,25 @@ class PluginProviderRuntime:
     """Own dynamic registry entries and tear them down before sidecars disappear."""
 
     def __init__(
-        self, *, invoke: InvokeContribution, instance: InstanceLookup | None = None
+        self,
+        *,
+        invoke: InvokeContribution,
+        instance: InstanceLookup | None = None,
+        registry_source: str = "platform-v2",
     ) -> None:
         self._instance = instance
         self._invoke = invoke
+        # Names the owning lifecycle in exchange registry entries.
+        self._registry_source = registry_source
         self._plugins: dict[str, tuple[ProviderExchangePlugin, ...]] = {}
         # Teardowns still running, by plugin. A cancelled caller leaves its
         # teardown running, and a retry joins it.
         self._teardowns: dict[str, asyncio.Future[None]] = {}
+        # The providers each teardown is removing.
+        self._tearing: dict[str, tuple[ProviderExchangePlugin, ...]] = {}
+        # Abandonments still running, by plugin: a cancelled caller leaves its
+        # abandonment running too, and a retry or stop joins it.
+        self._abandoning: dict[str, asyncio.Future[None]] = {}
         self._symbol_refresher: SymbolRefresher | None = None
         self._symbol_evictor: SymbolEvictor | None = None
 
@@ -1060,24 +1112,8 @@ class PluginProviderRuntime:
                 "provider exchange IDs collide with registered exchanges: "
                 + ", ".join(collisions)
             )
-        # A v2 market's calendars, its own and any bar basis override, must
-        # exist before its series can be planned; builtin plugins register
-        # theirs during the bootstrap above.
-        calendars = get_history_calendar_registry()
-        declared = {
-            market["calendarId"]
-            for item in symbols.values()
-            if SYMBOL_PROVIDER_KINDS[item.kind] == 2
-            for market in item.configuration["marketTypes"]
-        } | {
-            channel["barBasis"]["calendarId"]
-            for item in markets.values()
-            if MARKET_PROVIDER_KINDS[item.kind] == 2
-            for channel in item.configuration["channels"]
-            if "calendarId" in channel.get("barBasis", {})
-        }
-        unknown = sorted(
-            calendar_id for calendar_id in declared if calendars.get(calendar_id) is None
+        unknown = unregistered_provider_calendars(
+            (*symbols.values(), *markets.values())
         )
         if unknown:
             raise ValueError(
@@ -1096,7 +1132,7 @@ class PluginProviderRuntime:
         registered: list[ProviderExchangePlugin] = []
         try:
             for provider in providers:
-                registry.register(provider, source=f"platform-v2:{plugin_id}")
+                registry.register(provider, source=f"{self._registry_source}:{plugin_id}")
                 registered.append(provider)
         except Exception:
             for provider in reversed(registered):
@@ -1124,15 +1160,49 @@ class PluginProviderRuntime:
                 self._tear_down(plugin_id, providers, reason)
             )
             self._teardowns[plugin_id] = teardown
+            self._tearing[plugin_id] = providers
 
             def finished(done: asyncio.Future[None]) -> None:
                 if self._teardowns.get(plugin_id) is done:
                     del self._teardowns[plugin_id]
+                    self._tearing.pop(plugin_id, None)
 
             teardown.add_done_callback(finished)
         # Cancelling the caller does not stop the teardown: the sidecar's
         # streams are closed and the keys go only once nothing needs them.
         await asyncio.shield(teardown)
+
+    async def abandon_teardown(self, plugin_id: str) -> None:
+        """Cancel a teardown its owner stopped waiting for: its exchange ids and
+        keys are still released, its pending stream closes are dropped, and its
+        sessions report disconnected."""
+        abandoning = self._abandoning.get(plugin_id)
+        if abandoning is None:
+            teardown = self._teardowns.get(plugin_id)
+            if teardown is None:
+                return
+            abandoning = asyncio.ensure_future(
+                self._abandon(teardown, self._tearing.get(plugin_id, ()))
+            )
+            self._abandoning[plugin_id] = abandoning
+
+            def forget(done: asyncio.Future[None]) -> None:
+                if self._abandoning.get(plugin_id) is done:
+                    del self._abandoning[plugin_id]
+
+            abandoning.add_done_callback(forget)
+        await asyncio.shield(abandoning)
+
+    @staticmethod
+    async def _abandon(
+        teardown: asyncio.Future[None], providers: tuple[ProviderExchangePlugin, ...]
+    ) -> None:
+        teardown.cancel()
+        await asyncio.wait({teardown})
+        await asyncio.gather(
+            *(provider.abandon("provider-removal-overdue") for provider in providers),
+            return_exceptions=True,
+        )
 
     async def _tear_down(
         self,
@@ -1164,6 +1234,8 @@ class PluginProviderRuntime:
             await self.clear_plugin(plugin_id, reason="platform-stop")
         for teardown in tuple(self._teardowns.values()):
             await asyncio.shield(teardown)
+        for abandoning in tuple(self._abandoning.values()):
+            await asyncio.shield(abandoning)
 
     def registered_exchanges(self) -> tuple[str, ...]:
         return tuple(

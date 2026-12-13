@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.util
 import inspect
 import shutil
@@ -12,6 +13,7 @@ import uuid
 from contextvars import ContextVar
 from pathlib import Path
 
+from app.plugin_host.errors import PlatformHostError
 from app.plugin_host.process import SidecarProcessSpec
 from app.plugin_host.transport import PlatformV2Transport
 from app.plugin_security_v2.sandbox import (
@@ -24,6 +26,17 @@ from .script_bundle import SCRIPT_BUNDLES
 from .store import LifecycleError
 
 PROTOCOL = "candlescope.unified-entry/1"
+# Contribution entries (hostApiVersion 2): how long a cancel may wait for its
+# acknowledgement, and each lifecycle request (deactivate, shutdown) at stop.
+CONTRIBUTION_CANCEL_TIMEOUT_SECONDS = 120.0
+LIFECYCLE_TIMEOUT_SECONDS = 2.0
+# At app shutdown the contribution entries' deactivate and shutdown hooks, and
+# the provider drains before them, fit in this budget from the start of the
+# stop: the desktop app kills the backend 15 s after quit.
+QUIT_BUDGET_SECONDS = 10.0
+# Cancels a busy sidecar may owe on top of the calls its providers admit, so
+# that charts switching during a slow call do not crowd out live calls.
+PENDING_CANCELS = 512
 SCOPED_CHART_CALL = ContextVar("scoped_chart_call", default=False)
 
 
@@ -210,8 +223,14 @@ class BackendEntry:
 
 
 class SidecarEntry:
-    def __init__(self, context, instance_id, executables):
+    def __init__(
+        self, context, instance_id, executables, capabilities=None, contribution_calls=1
+    ):
         self.context, self.instance_id = context, instance_id
+        # EntryCapabilities of a version 2 entry with contributions, else None.
+        self.capabilities = capabilities
+        # Loop time by which its lifecycle hooks must end (app shutdown).
+        self.hook_deadline: float | None = None
         entry, root = context.entry, context.root
         path = root / entry.path
         if entry.runtime == "native-executable":
@@ -266,7 +285,10 @@ class SidecarEntry:
                 working_directory=root,
                 manage_process_tree=True,
                 max_processes=max_processes,
-                terminate_on_cancel=True,
+                # Version 2 contribution entries speak the Platform v2 invoke
+                # protocol: a cancelled call sends cancel, as Platform v2
+                # sidecars do, so closing one chart does not stop the others.
+                terminate_on_cancel=capabilities is None,
                 trust_level="untrusted"
                 if context.trust == "restricted"
                 else "local-trusted",
@@ -274,6 +296,27 @@ class SidecarEntry:
             ),
             plugin_id=context.id,
             entrypoint_id=entry.id,
+            host_call_handler=None if capabilities is None else capabilities.handle,
+            # Each contribution call has at most one host call at a time, so as
+            # many as calls can be in flight; a provider's approved concurrency
+            # never turns into a protocol failure.
+            **(
+                {}
+                if capabilities is None
+                else {
+                    # contribution_calls: the most calls its providers' gates
+                    # admit at once. Each may make one host call at a time
+                    # (EntryCapabilities.handle), but a call cancelled here may
+                    # still send one before the sidecar reads the cancel; that
+                    # one is refused, and the slack keeps it from failing the
+                    # transport. The same slack is for owed cancels.
+                    "max_host_calls": contribution_calls + PENDING_CANCELS,
+                    "max_in_flight": contribution_calls + PENDING_CANCELS,
+                    # A synchronous SDK sidecar reads cancel only after the
+                    # call it is computing returns.
+                    "cancel_timeout_seconds": CONTRIBUTION_CANCEL_TIMEOUT_SECONDS,
+                }
+            ),
         )
 
     async def start(self):
@@ -284,13 +327,17 @@ class SidecarEntry:
         }
         self.transport.set_active_generation(self.context.identity.generation)
         await self.transport.start()
+        params = {
+            "protocol": PROTOCOL,
+            "identity": identity,
+            "storage": str(self.context.storage),
+        }
+        if self.capabilities is not None:
+            # hostApiVersion 2: the handles this activation was approved for.
+            params["capabilities"] = self.capabilities.mint()
         result = await self.transport.request(
             "activate",
-            {
-                "protocol": PROTOCOL,
-                "identity": identity,
-                "storage": str(self.context.storage),
-            },
+            params,
             generation=self.context.identity.generation,
             timeout=10,
         )
@@ -299,7 +346,13 @@ class SidecarEntry:
                 "sidecar did not acknowledge the exact unified entry identity"
             )
 
+    def _legacy_frames(self):
+        if self.capabilities is not None:
+            # A version 2 entry with contributions speaks only their protocol.
+            raise LifecycleError("this entry serves contributions only")
+
     async def invoke(self, payload):
+        self._legacy_frames()
         return await self.transport.request(
             "invoke",
             {"input": payload},
@@ -307,7 +360,39 @@ class SidecarEntry:
             timeout=10,
         )
 
+    async def invoke_contribution(
+        self, contribution_id, payload, *, timeout=10, closing=False
+    ):
+        """Invoke one contribution; its host calls may spend this entry's handles.
+
+        ``closing``: a stream.close sent while the package's providers drain.
+        """
+        if self.capabilities is None:
+            raise LifecycleError("entry has no contributions")
+        with self.capabilities.invocation(contribution_id, closing=closing) as context:
+            request = asyncio.ensure_future(
+                self.transport.request(
+                    "invoke",
+                    {
+                        "contributionId": contribution_id,
+                        "input": payload,
+                        "requestContext": context.to_wire(),
+                    },
+                    generation=self.context.identity.generation,
+                    timeout=timeout,
+                )
+            )
+            self.capabilities.invoking[context] = request
+            try:
+                return await request
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling() or not request.cancelled():
+                    raise
+                # The package's providers drain; this call was ended for them.
+                raise LifecycleError("provider is being removed") from None
+
     async def compute_chart(self, payload):
+        self._legacy_frames()
         return await self.transport.request(
             "chart.compute",
             payload,
@@ -315,10 +400,61 @@ class SidecarEntry:
             timeout=10,
         )
 
+    async def _goodbye(self):
+        """Deactivate and shut down a contribution entry, as Platform v2 stops
+        its sidecars, so the plugin's own lifecycle hooks run."""
+        transport = self.transport
+        if (
+            transport.process is None
+            or transport.process.returncode is not None
+            or transport.fatal_error is not None
+        ):
+            return
+        loop = asyncio.get_running_loop()
+
+        def budget():
+            if self.hook_deadline is None:
+                return LIFECYCLE_TIMEOUT_SECONDS
+            return min(LIFECYCLE_TIMEOUT_SECONDS, self.hook_deadline - loop.time())
+
+        # As the Platform v2 supervisor does: a failed deactivate still shuts
+        # down, with the activation's generation, if the process can take it.
+        shutdown_generation = self.context.identity.generation
+        if budget() <= 0:
+            return
+        with contextlib.suppress(PlatformHostError):
+            await transport.request(
+                "deactivate",
+                {"reason": "unified-stop"},
+                generation=shutdown_generation,
+                timeout=budget(),
+            )
+            shutdown_generation = 0
+            transport.set_active_generation(0)
+        if transport.fatal_error is not None or budget() <= 0:
+            return
+        transport.expect_process_exit()
+        with contextlib.suppress(PlatformHostError):
+            await transport.request(
+                "shutdown",
+                {},
+                generation=shutdown_generation,
+                timeout=budget(),
+            )
+
     async def stop(self):
         self.context.disposed = True
-        await self.transport.close()
-        errors = await self.context.dispose()
+        try:
+            if self.capabilities is not None:
+                # Handles die before the process: a late host call finds none.
+                self.capabilities.revoke()
+                await self._goodbye()
+        finally:
+            # Even if recording the revocation failed, the process goes.
+            try:
+                await self.transport.close()
+            finally:
+                errors = await self.context.dispose()
         if errors:
             raise LifecycleError("; ".join(errors))
 

@@ -408,10 +408,12 @@ def _validate_market_provider_channel(
         pattern=_INTERVAL_ID,
     )
     if kind == "kline":
-        if value["delivery"] != "append" or value["finality"] not in {
-            "explicit",
-            "inferred",
-        }:
+        if (
+            value["delivery"] != "append"
+            # A string before the set lookup: a list would raise TypeError.
+            or not isinstance(value["finality"], str)
+            or value["finality"] not in {"explicit", "inferred"}
+        ):
             _fail(
                 "kline providers require append delivery and declared finality",
                 plugin_id=plugin_id,

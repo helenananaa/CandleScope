@@ -23,6 +23,7 @@ from app.plugin_security_v2.sandbox import restricted_runtime_profile
 from app.plugin_security_v2.storage import security_lock
 
 from .appearance import APPEARANCE_KINDS, appearance_kind, parse_appearance
+from .host_capabilities import HOST_PERMISSIONS
 from .composition import StartupComposition
 from .executors import (
     BackendEntry,
@@ -33,6 +34,7 @@ from .executors import (
 )
 from .paths import is_link
 from .script_bundle import PINE_ENTRY, PINE_ID, SCRIPT_BUNDLES
+from . import store as store_module
 from .store import CHART_PERMISSION, LifecycleError, PackageStore
 
 
@@ -99,6 +101,108 @@ class UnifiedRuntime:
         self.bundled_pine = False
         self.marketplace_policy = None
         self.marketplace_blocked = frozenset()
+        # ADR-PLUGIN-001 P3: capability calls and providers of version 2
+        # packages, built on first use: they import the HTTPS gateway and the
+        # market data stack, which version 1 packages never need.
+        self._capabilities = None
+        self._providers = None
+
+    @property
+    def providers(self):
+        if self._providers is None:
+            from .providers import UnifiedProviders
+
+            self._providers = UnifiedProviders(self)
+        return self._providers
+
+    @property
+    def capabilities(self):
+        if self._capabilities is None:
+            from app.plugin_security_v2.audit import AuditLog
+
+            from .capabilities import UnifiedCapabilities
+
+            self._capabilities = UnifiedCapabilities(
+                AuditLog(self.store.root.parent / "audit-v2" / "events"),
+                current=self._capability_current,
+                alive=self._capability_alive,
+                snapshot=self.store.snapshot,
+            )
+        return self._capabilities
+
+    def _check_exchange_owners(self, plugin_id, contributions):
+        """The exchange ids a package declares must be free or its own already:
+        registration refuses others only after an upgrade stopped the working
+        version."""
+        if not contributions:
+            return
+        from app.exchanges.registry import bootstrap_default_adapters
+
+        registry = bootstrap_default_adapters()
+        owned = set()
+        if self._providers is not None:
+            runtime = self._providers.providers
+            for provider in (
+                *runtime._plugins.get(plugin_id, ()), *runtime._tearing.get(plugin_id, ())
+            ):
+                owned.add(provider.id)
+        taken = sorted(
+            exchange
+            for exchange in {item.configuration["exchange"] for item in contributions}
+            if exchange not in owned and registry.has(exchange)
+        )
+        if taken:
+            raise LifecycleError(
+                "provider exchange IDs are already registered: " + ", ".join(taken)
+            )
+
+    def _contribution_entry(self, manifest, identity, entry_id, instance):
+        """(capabilities, call capacity) of a version 2 entry with contributions."""
+        if manifest.host_api_version < 2:
+            return None, 1
+        capabilities = self.capabilities.entry(manifest, identity, entry_id, instance)
+        if capabilities is None:
+            return None, 1
+        from .providers import entry_calls, provider_contributions
+
+        return capabilities, entry_calls(provider_contributions(manifest), entry_id)
+
+    def _alive(self, run):
+        """The entry still runs, whether or not its activation is still current."""
+        if (
+            not run.active
+            or self.running.get((run.identity.plugin_id, run.entry.id)) is not run
+        ):
+            return False
+        transport = getattr(run.executor, "transport", None)
+        return transport is None or (
+            transport.process is not None
+            and transport.process.returncode is None
+            and not transport.fatal_error
+        )
+
+    def _capability_runs(self, plugin_id, package_sha256, generation):
+        return [
+            run
+            for (owner, _), run in list(self.running.items())
+            if owner == plugin_id
+            and run.identity.package_sha256 == package_sha256
+            and run.identity.generation == generation
+        ]
+
+    def _capability_current(self, plugin_id, package_sha256, generation, snapshot):
+        """The activation runs and is the package's current one in ``snapshot``."""
+        return any(
+            self._current(run, snapshot=snapshot)
+            for run in self._capability_runs(plugin_id, package_sha256, generation)
+        )
+
+    def _capability_alive(self, plugin_id, package_sha256, generation):
+        """The activation's sidecar still runs, current or not."""
+        return any(
+            self._alive(run)
+            for run in self._capability_runs(plugin_id, package_sha256, generation)
+        )
 
     def _current(self, run, *, permission=None, snapshot=None):
         if (
@@ -154,15 +258,40 @@ class UnifiedRuntime:
         self.validate(manifest, marketplace=True)
 
     def validate(self, manifest, *, marketplace=False):
-        # ADR-PLUGIN-001 P3: hostApiVersion 2 packages can be staged and
-        # reviewed. None is activated before their contributions and capabilities
-        # can run, so no registry or recovery journal names one that an older
-        # build would have to parse.
-        if manifest.host_api_version >= 2:
+        if manifest.host_api_version not in store_module.ACTIVATED_API_VERSIONS:
             raise LifecycleError(
-                "this version cannot run hostApiVersion 2 plugin packages yet"
+                f"this version cannot run hostApiVersion "
+                f"{manifest.host_api_version} plugin packages yet"
             )
-        if manifest.trust == "restricted" and manifest.permissions and not marketplace:
+        host_grants = set()
+        if manifest.host_api_version >= 2:
+            # ADR-PLUGIN-001 P3: provider contributions and the capabilities
+            # they spend through the host (network, keys).
+            host_grants = set(manifest.permissions) & set(HOST_PERMISSIONS)
+            unsupported = set(manifest.permissions) - host_grants - {CHART_PERMISSION}
+            if unsupported:
+                raise LifecycleError(
+                    f"unsupported unified capability: {sorted(unsupported)[0]}"
+                )
+            if host_grants and not manifest.contributions:
+                raise LifecycleError(
+                    "host capabilities are spent by contributions; none are declared"
+                )
+            served = {item.entry_id for item in manifest.contributions}
+            if any(command.entry_id in served for command in manifest.commands):
+                # Such an entry speaks the contribution protocol only.
+                raise LifecycleError(
+                    "an entry with contributions cannot also serve commands"
+                )
+            from .providers import provider_contributions
+
+            self._check_exchange_owners(manifest.id, provider_contributions(manifest))
+        # Host-mediated capabilities need no isolation exemption; others do.
+        if (
+            manifest.trust == "restricted"
+            and set(manifest.permissions) - host_grants
+            and not marketplace
+        ):
             raise LifecycleError(
                 "restricted capability grants are not wired for unified entries"
             )
@@ -236,6 +365,12 @@ class UnifiedRuntime:
         self.changed = True
 
     async def _stop_package(self, plugin_id, *, shutdown=False):
+        # Providers drain first: pending stream.close calls still reach the old
+        # activation and its handles (ADR-PLUGIN-001 P3).
+        if self._providers is not None:
+            await self._providers.remove(
+                plugin_id, reason="unified-shutdown" if shutdown else "unified-change"
+            )
         # Revoke all remote assets/results before waiting on arbitrary cleanup.
         self.tickets = {
             key: value for key, value in self.tickets.items() if value[0] != plugin_id
@@ -276,6 +411,10 @@ class UnifiedRuntime:
             except Exception as exc:  # noqa: BLE001 -- arbitrary plugin cleanup is isolated
                 self.quarantined.add(plugin_id)
                 self.errors[plugin_id] = f"cleanup failed; restart required: {exc}"
+        # A provider removal that outlived its grace ends now that nothing it
+        # waits for can reach the entries; an upgrade can take its exchange ids.
+        if self._providers is not None:
+            await self._providers.finish_removal(plugin_id)
         package = self.packages.pop(plugin_id, None)
         if package and not shutdown and plugin_id in self.prepared:
             self.retained[(plugin_id, None)] = package
@@ -477,6 +616,8 @@ class UnifiedRuntime:
                             await run.executor.start()
                         if not self._current(run):
                             raise LifecycleError("activation changed while starting")
+                    if manifest.host_api_version >= 2:
+                        await self.providers.register(manifest)
                     self.packages[plugin_id]["coreReady"] = True
                     self.outputs.extend(self.packages[plugin_id]["pendingOutputs"])
                     self.packages[plugin_id]["pendingOutputs"].clear()
@@ -541,7 +682,12 @@ class UnifiedRuntime:
         run.executor = (
             BackendEntry(context)
             if entry.kind == "backend"
-            else SidecarEntry(context, run.instance, self.executables)
+            else SidecarEntry(
+                context,
+                run.instance,
+                self.executables,
+                *self._contribution_entry(package["manifest"], identity, entry.id, run.instance),
+            )
         )
         self.running[(plugin_id, entry.id)] = run
         return run
@@ -705,6 +851,16 @@ class UnifiedRuntime:
             self.watcher = None
         async with self.lock:
             self.ready = False
+            # The contribution entries' hooks share one quit budget.
+            from .executors import QUIT_BUDGET_SECONDS
+
+            quit_deadline = asyncio.get_running_loop().time() + QUIT_BUDGET_SECONDS
+            for run in self.running.values():
+                if getattr(run.executor, "capabilities", None) is not None:
+                    run.executor.hook_deadline = quit_deadline
+            if self._providers is not None:
+                # The provider drains share one short deadline at shutdown.
+                self._providers.begin_shutdown()
             for plugin_id in reversed(list(self.packages)):
                 await self._stop_package(plugin_id, shutdown=True)
             for (plugin_id, entry_id), value in reversed(list(self.retained.items())):
@@ -729,6 +885,11 @@ class UnifiedRuntime:
             self.sessions.clear()
             self.expired.clear()
             self.tickets.clear()
+            if self._providers is not None:
+                await self._providers.stop()
+            if self._capabilities is not None:
+                self._capabilities.close()
+                self._capabilities = None
             if self.owner_lock:
                 self.owner_lock.__exit__(None, None, None)
                 self.owner_lock = None

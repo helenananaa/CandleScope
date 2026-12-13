@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import traceback
 from abc import ABC, abstractmethod
+from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -176,6 +177,9 @@ class PlatformDispatcher:
         self._capabilities: dict[str, str] = {}
         self._pending: dict[RpcId, _PendingInvocation] = {}
         self._host_calls: dict[RpcId, RpcId] = {}
+        # host.call ids dropped with a cancelled invocation (recent ones), for
+        # dispatchers whose host may still answer one it was handling.
+        self._dropped_host_calls: deque[RpcId] = deque(maxlen=256)
         self._next_host_call_id = 1
 
     @property
@@ -678,7 +682,7 @@ class PlatformDispatcher:
                 ),
             )
         if pending.host_call_id is not None:
-            self._host_calls.pop(pending.host_call_id, None)
+            self._drop_host_call(pending.host_call_id)
         self._plugin.cancel(pending.token)
         cancelled = PlatformProtocolError(
             RPC_REQUEST_CANCELLED,
@@ -736,12 +740,16 @@ class PlatformDispatcher:
         self._state = "closed"
         return (*cancelled, response)
 
+    def _drop_host_call(self, host_call_id: RpcId) -> None:
+        if self._host_calls.pop(host_call_id, None) is not None:
+            self._dropped_host_calls.append(host_call_id)
+
     def _cancel_all(self, message: str) -> tuple[RpcFailure, ...]:
         frames: list[RpcFailure] = []
         for request_id, pending in tuple(self._pending.items()):
             self._plugin.cancel(pending.token)
             if pending.host_call_id is not None:
-                self._host_calls.pop(pending.host_call_id, None)
+                self._drop_host_call(pending.host_call_id)
             frames.append(
                 failure_from_exception(
                     request_id,

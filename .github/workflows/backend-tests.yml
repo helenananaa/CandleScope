@@ -10,6 +10,8 @@ on:
     paths:
       - "backend/**"
       - "packages/**"
+      # test_unified_providers.py packages the unified FX provider examples.
+      - "examples/unified-plugins/**"
       # test_replay_tape_projection*.py run the frontend replay parser through tsx;
       # phase-10 replay checks read the replay scripts and package.json.
       - "frontend/src/features/replay/**"
@@ -24,6 +26,7 @@ on:
     paths:
       - "backend/**"
       - "packages/**"
+      - "examples/unified-plugins/**"
       - "frontend/src/features/replay/**"
       - "frontend/scripts/replay-*"
       - "frontend/package*.json"

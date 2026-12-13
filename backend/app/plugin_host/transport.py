@@ -94,6 +94,7 @@ class PlatformV2Transport:
         host_call_handler: HostCallHandler | None = None,
         max_in_flight: int = 32,
         max_host_calls: int = 8,
+        cancel_timeout_seconds: float = 1.0,
     ) -> None:
         if (
             isinstance(max_in_flight, bool)
@@ -114,6 +115,8 @@ class PlatformV2Transport:
         self.entrypoint_id = entrypoint_id
         self.max_in_flight = max_in_flight
         self.max_host_calls = max_host_calls
+        # A sidecar that does not acknowledge a cancel in time is stopped.
+        self.cancel_timeout_seconds = float(cancel_timeout_seconds)
         self._host_call_handler = host_call_handler or self._deny_host_call
         self._process = ManagedSidecarProcess(process_spec)
         self._limits = JsonLimits(max_message_bytes=process_spec.max_message_bytes)
@@ -203,19 +206,25 @@ class PlatformV2Transport:
         request_id = f"host:{self._next_request_id}"
         self._next_request_id += 1
         loop = asyncio.get_running_loop()
+        # The deadline covers the write too: a plugin that stops reading its
+        # input must not hold the request, and its slot, forever.
+        deadline = loop.time() + timeout
         future: asyncio.Future[dict[str, Any]] = loop.create_future()
         pending = _PendingRequest(request_id, method, generation, future)
         self._pending[request_id] = pending
         self._request_count += 1
         try:
-            await self._write_frame(
-                RpcRequest(
-                    id=request_id,
-                    method=method,
-                    params=params,
-                    generation=generation,
+            # An inline timeout: wait_for on CPython 3.11 can swallow a
+            # cancellation that arrives as the write finishes.
+            async with asyncio.timeout(timeout):
+                await self._write_frame(
+                    RpcRequest(
+                        id=request_id,
+                        method=method,
+                        params=params,
+                        generation=generation,
+                    )
                 )
-            )
         except asyncio.CancelledError:
             self._cancel_pending_request(
                 request_id,
@@ -224,13 +233,17 @@ class PlatformV2Transport:
                 send_cancel=send_cancel_on_cancel,
             )
             raise
+        except TimeoutError as exc:
+            raise self._timed_out(request_id, method, timeout) from exc
         except BaseException:
             removed = self._pending.pop(request_id, None)
             if removed is not None and not removed.future.done():
                 removed.future.cancel()
             raise
         try:
-            result = await asyncio.wait_for(asyncio.shield(future), timeout=timeout)
+            result = await asyncio.wait_for(
+                asyncio.shield(future), timeout=max(0.0, deadline - loop.time())
+            )
             # The stderr drainer and stdout reader are independent tasks. A
             # sidecar can fill stderr before reading the request yet race a
             # successful stdout response ahead of the drainer on a busy loop.
@@ -260,21 +273,27 @@ class PlatformV2Transport:
             )
             raise
         except TimeoutError as exc:
-            removed = self._pending.pop(request_id, None)
-            if removed is not None:
-                if not removed.future.done():
-                    removed.future.cancel()
-                self._remember_tombstone(request_id)
-            error = PlatformHostTransportError(
-                code="PLUGIN_PLATFORM_TIMEOUT",
-                message=f"plugin did not answer {method!r} within {timeout:g} seconds",
-                plugin_id=self.plugin_id,
-                entrypoint_id=self.entrypoint_id,
-                details={"method": method, "timeoutSeconds": timeout},
-                fatal=True,
-            )
-            self._fail(error)
-            raise error from exc
+            raise self._timed_out(request_id, method, timeout) from exc
+
+    def _timed_out(
+        self, request_id: str, method: str, timeout: float
+    ) -> PlatformHostTransportError:
+        """Fail the transport: the plugin took or answered no request in time."""
+        removed = self._pending.pop(request_id, None)
+        if removed is not None:
+            if not removed.future.done():
+                removed.future.cancel()
+            self._remember_tombstone(request_id)
+        error = PlatformHostTransportError(
+            code="PLUGIN_PLATFORM_TIMEOUT",
+            message=f"plugin did not answer {method!r} within {timeout:g} seconds",
+            plugin_id=self.plugin_id,
+            entrypoint_id=self.entrypoint_id,
+            details={"method": method, "timeoutSeconds": timeout},
+            fatal=True,
+        )
+        self._fail(error)
+        return error
 
     def _cancel_pending_request(
         self,
@@ -317,7 +336,7 @@ class PlatformV2Transport:
                 METHOD_CANCEL,
                 {"requestId": request_id},
                 generation=generation,
-                timeout=1.0,
+                timeout=self.cancel_timeout_seconds,
                 send_cancel_on_cancel=False,
             )
         except (asyncio.CancelledError, PlatformHostError):
