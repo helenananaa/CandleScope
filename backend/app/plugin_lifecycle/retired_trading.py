@@ -7,6 +7,7 @@ switches and checks whether the Broker ever wrote its state, and never writes.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,8 @@ RETIRED_TRADING_ENVS = (
     LIVE_TESTNET_EXECUTION_ENV,
 )
 RETIRED_TRADING_CODE = "PLUGIN_TRADING_FOUNDATION_RETIRED"
+# Paper state larger than this certainly holds accounts, so it is not read.
+MAX_PAPER_STATE_BYTES = 64 * 1024 * 1024
 
 
 def _switched_on(value: str | None) -> bool:
@@ -41,25 +44,31 @@ def _switched_on(value: str | None) -> bool:
 
 
 def retired_trading_notice(
-    environ: Mapping[str, str], platform_root: Path
+    environ: Mapping[str, str], platform_root: Path | None
 ) -> dict[str, Any] | None:
     """The public notice for this install, or None when it never used either feature.
 
-    The Broker state file is written only after the Broker first started, so it
-    also catches an install whose switch has since been removed. The Paper state
-    file alone is not used: an agent-control command could write it without Paper
-    ever being switched on.
+    Evidence of use is a retired switch that is still set, Broker state (written
+    only after the Broker first started), or Paper state that holds accounts
+    (only a started Paper runtime adds them; the old kill-switch command could
+    write the file with none). ``platform_root`` is None when the folder could
+    not be worked out; then only the switches are checked.
 
     ``paths`` are relative to the platform root, because the catalog that carries
     the notice is public; ``retired_trading_log_line`` names the full folders.
     """
 
     switches = sorted(name for name in RETIRED_TRADING_ENVS if _switched_on(environ.get(name)))
-    broker_used = _exists(platform_root / "live-broker-v1" / "broker-state-v1.json", file=True)
-    if not switches and not broker_used:
+    broker_used = platform_root is not None and _exists(
+        platform_root / "live-broker-v1" / "broker-state-v1.json", file=True
+    )
+    paper_used = platform_root is not None and _paper_has_accounts(
+        platform_root / "paper-v1" / "paper-state-v1.json"
+    )
+    if not switches and not broker_used and not paper_used:
         return None
     paths = ["live-broker-v1"] if broker_used else []
-    if _exists(platform_root / "paper-v1", file=False):
+    if platform_root is not None and _exists(platform_root / "paper-v1", file=False):
         paths.append("paper-v1")
         # Paper wrote its order events to the platform's shared audit log, not to paper-v1.
         if _exists(platform_root / "audit-v2" / "events", file=False):
@@ -75,10 +84,13 @@ def retired_trading_notice(
     }
 
 
-def retired_trading_log_line(notice: Mapping[str, Any], platform_root: Path) -> str:
+def retired_trading_log_line(notice: Mapping[str, Any], platform_root: Path | None) -> str:
     """The startup log line, with the full folders the public notice leaves out."""
 
-    kept = ", ".join(str(platform_root / item) for item in notice["paths"]) or "nothing on disk"
+    if platform_root is None:
+        kept = "the plugin platform folder could not be worked out"
+    else:
+        kept = ", ".join(str(platform_root / item) for item in notice["paths"]) or "nothing on disk"
     switches = ", ".join(notice["switches"]) or "none"
     return f"{notice['code']}: {notice['message']} Kept: {kept}. Switches still set: {switches}."
 
@@ -88,3 +100,17 @@ def _exists(path: Path, *, file: bool) -> bool:
         return path.is_file() if file else path.is_dir()
     except OSError:
         return False
+
+
+def _paper_has_accounts(path: Path) -> bool:
+    try:
+        if not path.is_file():
+            return False
+        if path.stat().st_size > MAX_PAPER_STATE_BYTES:
+            return True
+        value = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        # Unreadable or damaged state is not evidence either way; the file stays as it is.
+        return False
+    accounts = value.get("accounts") if isinstance(value, dict) else None
+    return isinstance(accounts, dict) and bool(accounts)

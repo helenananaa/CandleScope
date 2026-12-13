@@ -83,11 +83,16 @@ def _environment_bool(environ: Mapping[str, str], name: str, *, default: bool) -
 
 def _retired_trading_notices(env: Mapping[str, str]) -> tuple[dict, ...]:
     configured = env.get(PLUGIN_PLATFORM_V2_ROOT_ENV)
-    root = (
-        Path(configured).expanduser()
-        if configured is not None and configured.strip()
-        else default_platform_root(env)
-    ).resolve()
+    try:
+        root: Path | None = (
+            Path(configured).expanduser()
+            if configured is not None and configured.strip()
+            else default_platform_root(env)
+        ).resolve()
+    except (OSError, RuntimeError, ValueError):
+        # Only a look for old files: a root that cannot be worked out (say, a removed
+        # account's ~user) must not stop a platform that is switched off from starting.
+        root = None
     notice = retired_trading_notice(env, root)
     if notice is None:
         return ()
