@@ -23,6 +23,10 @@ def number(row, key):
 
 def covered(data, kind, start, end):
     ranges = [row for row in data['coverage'] if row['kind'] == kind]
+    # Older interrupted scans could claim coverage across a recorded gap.
+    if any(row['kind'] == kind and row['start_ms'] <= end and row['end_ms'] >= start
+           for row in data['gaps']):
+        return False
     return not uncovered_ranges(start, end, ranges)
 
 
@@ -72,6 +76,10 @@ def cash_check(data, bills):
     groups = defaultdict(list)
     for item in bills:
         groups[item['value']['currency']].append(item['raw'])
+    # Bill scans span every currency. A gap between completed scans can
+    # hide the first movements of a currency that appears only after it.
+    history_start = min((row['start_ms'] for row in data['coverage'] if row['kind'] == 'bills'),
+                        default=None)
     snapshot = data['snapshots'].get('balances', {})
     balances = {row['ccy']: row for account in snapshot.get('data', []) for row in account.get('details', [])}
     result = []
@@ -103,7 +111,12 @@ def cash_check(data, bills):
             else:
                 difference = decimal(output['snapshot']) - previous
                 output['difference'] = exact(difference)
-                enough = covered(data, 'bills', timestamp(rows[0]['ts']), timestamp(rows[-1]['ts']))
+                # Equal balances can hide offsetting missing bills, including
+                # a retention gap after the last bill in this currency.
+                first, last = timestamp(rows[0]['ts']), timestamp(rows[-1]['ts'])
+                through = output['snapshotMs']
+                enough = (history_start is not None and through is not None
+                          and covered(data, 'bills', min(first, history_start), max(last, through)))
                 # Snapshot and ledger are independent reads. A difference is
                 # displayed, not silently dismissed as a timing race.
                 output['reason'] = 'cashDifference' if abs(difference) > decimal(output['tolerance']) or output['breaks'] else 'coverageGap' if not enough else None

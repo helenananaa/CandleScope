@@ -137,3 +137,28 @@ def test_numeric_callback_close_preserves_self_and_concurrent_shutdown(dm, query
             block.set()
             await cleanup(service, dm, leases)
     asyncio.run(run())
+
+
+@pytest.mark.parametrize('tier, event_type, ordered', [
+    ('alerts', DataEventType.BAR_UPDATED, True),
+    ('alerts', DataEventType.BAR_CLOSED, False),
+    ('indicators', DataEventType.BAR_UPDATED, False),
+])
+def test_only_intrabar_numeric_alerts_require_ordered_previews(dm, query, monkeypatch, tier, event_type, ordered):
+    service, leases, releases = bind_service(dm, query, monkeypatch)
+
+    async def run():
+        async def ignore(*args):
+            pass
+
+        try:
+            subscription = await service.subscribe(replace(query, through_ms=None), ignore,
+                on_recovery=ignore, consumer_id='numeric:preview', subscription_tier=tier,
+                event_types={event_type})
+            queue = dm.event_bus._callback_subs[subscription.handle.id].queue
+            assert queue.preserve_updates is ordered
+        finally:
+            await service.close()
+        assert not leases and releases == ['numeric:preview']
+
+    asyncio.run(run())

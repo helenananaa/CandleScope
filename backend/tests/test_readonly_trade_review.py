@@ -240,3 +240,33 @@ def test_derived_weighted_price_is_not_revalidated_as_raw_exchange_amount(tmp_pa
     assert adapted.to_dict()['entryQty'] == view['entryQty']
     assert adapted.net_pnl == Decimal(view['netPnl'])
     review.store.close()
+
+
+@pytest.mark.parametrize("failure", ["insert", "commit"])
+def test_failed_snapshot_write_removes_only_the_new_image(tmp_path, monkeypatch, failure):
+    import base64
+    import sqlite3
+
+    review, _ = review_fixture(tmp_path, monkeypatch)
+    try:
+        trade = review.refresh()['trades'][0]
+        note = review.create_entry(trade['accountId'], dict(kind='note', exchange='okx',
+            marketType='futures', symbol='BTC-USDT-SWAP', tradeId=trade['id'], body='test'))
+        payload = {'image': base64.b64encode(b'\x89PNG\r\n\x1a\n' + bytes(16)).decode()}
+        first = review.add_snapshot(note['id'], payload)['snapshots'][0]
+        saved = review.snapshot_image_path(first['id'])
+        with review.store.transaction() as db:
+            if failure == 'insert':
+                db.execute("CREATE TRIGGER refuse BEFORE INSERT ON snapshots BEGIN SELECT RAISE(ABORT,'full'); END")
+            else:
+                db.execute("CREATE TABLE deferred_check (id TEXT REFERENCES snapshots(id) DEFERRABLE INITIALLY DEFERRED)")
+                db.execute("CREATE TRIGGER refuse AFTER INSERT ON snapshots "
+                           "BEGIN INSERT INTO deferred_check VALUES('missing'); END")
+        with pytest.raises(sqlite3.IntegrityError):
+            review.add_snapshot(note['id'], payload)
+        with review.store.transaction() as db:
+            db.execute('DROP TRIGGER refuse')
+        assert list(review.snapshot_dir.iterdir()) == [saved]
+        assert len(review.entry_detail(note['id'])['snapshots']) == 1
+    finally:
+        review.store.close()

@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Callable
 
@@ -416,22 +417,25 @@ class JournalService:
             if len(image_bytes) > MAX_SNAPSHOT_IMAGE_BYTES:
                 raise invalid("image is too large")
         snapshot_id = self.new_id("snp")
-        image_file = None
-        if image_bytes is not None:
-            self.snapshot_dir.mkdir(parents=True, exist_ok=True)
-            image_file = f"{snapshot_id}.png"
-            target = self.snapshot_dir / image_file
-            temp = target.with_suffix(".tmp")
-            temp.write_bytes(image_bytes)
-            temp.replace(target)
-        with self.store.transaction() as conn:
-            self.store.insert(conn, "snapshots", {
-                "id": snapshot_id,
-                "entry_id": entry_id,
-                "created_at_ms": self.clock(),
-                "image_file": image_file,
-                "state_json": state_json,
-            })
+        image_file = f"{snapshot_id}.png" if image_bytes is not None else None
+        # Readers resolve images through committed snapshot rows. Until commit
+        # this file belongs only to this call, including on a failed write.
+        with ExitStack() as rollback:
+            if image_file is not None:
+                self.snapshot_dir.mkdir(parents=True, exist_ok=True)
+                target = self.snapshot_dir / image_file
+                with target.open("xb") as output:
+                    rollback.callback(target.unlink, missing_ok=True)
+                    output.write(image_bytes)
+            with self.store.transaction() as conn:
+                self.store.insert(conn, "snapshots", {
+                    "id": snapshot_id,
+                    "entry_id": entry_id,
+                    "created_at_ms": self.clock(),
+                    "image_file": image_file,
+                    "state_json": state_json,
+                })
+            rollback.pop_all()
         return self.entry_detail(entry_id)
 
     def snapshot_image_path(self, snapshot_id: str) -> Path:
