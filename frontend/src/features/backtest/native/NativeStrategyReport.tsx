@@ -24,6 +24,7 @@ import { nativeReportMarket } from "./nativeReportMarket.js";
 
 interface NativeMarker { time: number; value: number; kind: "entry" | "exit" | "fill" }
 const NO_MARKERS: NativeMarker[] = [];
+const NO_ROWS: ReadonlyArray<Record<string, unknown>> = [];
 export function NativeCurve({ points, title, markers = NO_MARKERS, onLocate }: { points: Array<{ time: number; value: number | null }>; title: string;
   markers?: NativeMarker[]; onLocate?: ((time: number) => void) | undefined }) {
   const locale = useLocale();
@@ -163,7 +164,7 @@ function NativeResultBody({ run, onLocate, exportUrl, view, controls, onReviewTr
       prices: result.bars.map(bar => ({ time: bar.time, value: bar.close })) };
   }, [result, run.execution_mode]);
   const grouped = section === "closed_trades" || (section === "trades" && run.execution_mode !== "CANDLESCOPE");
-  const rows = result?.[section] ?? [];
+  const rows = result?.[section] ?? NO_ROWS;
   const columns = useMemo(() => {
     if (grouped) return [];
     const sourceColumns = [...new Set(rows.flatMap((row) => Object.keys(row)))].filter((column) => !["entryBarIndex", "exitBarIndex"].includes(column));
