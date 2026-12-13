@@ -59,13 +59,14 @@ ADR-PLUGIN-001 P4 删掉了 Platform v2 Host（#892、#894、#896）。统一 si
 - 统一清单接受这三种运行时（SDK `unified/manifest.py:47` 的 `RUNTIMES`）。
 - 市场拒绝：签名包的 sidecar 只能是 `native-executable` 或 `python-module`（`plugin_marketplace_v2/service.py:1096`）。
 - `restricted` 不行：宿主的隔离运行时只为 Python 和 native 准备了运行环境，`v3 build` 拒绝 restricted 的 Java/Node/WASM 包
-  （`plugin_github_import_v3/build.py:77`、`:523`），只能 `full-trust`。
+  （`plugin_github_import_v3/build.py:77`、`:523`）。作者必须在打包前把清单改成 `trust: full-trust`；
+  安装时只能确认包里已经声明的信任级别，不能在那一步改。脚手架生成的清单默认是 `restricted`。
 - 解释器从后端进程的 `PATH` 找（`executors.py:500`–`:506` 的 `shutil.which`）；受管运行时供应已在 P4c2a 删除。
   打包版上从 `PATH` 找到 `java`/`node`/`wasmtime` 的情况没有验证过。
 - 没有测试真的启动过这类 sidecar：`test_unified_plugin_runtime.py:182` 只测"找不到解释器时整包拒绝"。
 
-所以今天唯一的路是：本地放入 `.cspkg`、选完全信任、机器上 `PATH` 里有解释器，作者再手写 unified-entry/1，
-因为没有一个非 Python SDK 会说它。
+所以今天唯一的路是：作者手写 unified-entry/1（没有一个非 Python SDK 会说它），清单声明 `full-trust` 后打包，
+用户在本地放入 `.cspkg` 并确认完全信任，机器上 `PATH` 里还要有解释器。
 
 ## 4. 移植要做什么
 
@@ -112,25 +113,33 @@ SDK 移植本身不大。让 Java/Node/WASM 插件真正能用的是宿主侧的
 | Phase 9 脚本及其测试 | 退役 | 门禁已经一进来就失败；测试不在 CI |
 | Phase 11 脚本（4 个） | 退役 | 手动 GA 编排，针对已删的 v2 运行时；证据 JSON 留在 `docs/evidence/` |
 | 4 个无人 import 的 testkit | 退役 | 没有使用者 |
-| `platform_v2/{chart,market,paper,render}.py` | 退役 | 对应 Q1/Q2 已退役的能力；多资产会话确认 D6e 不需要它们（D6e 建在 `provider.py` 上） |
+| `platform_v2/{chart,market,paper,render}.py` | 退役 | 对应 Q1/Q2 已退役的能力；多资产会话确认 D6e 不需要它们（D6e 建在 `provider.py` 上）。同一个 PR 必须删掉 `platform_v2/__init__.py` 里对它们的无条件 import 和 `__all__` 名字（不删的话 SDK 一 import 就失败，后端启动时 `plugin_lifecycle` 也会 import 这个包）、`tests/test_platform_v2_market_render.py`、`scripts/package_smoke.py` 里的 `PAPER_PROTOCOL_V1`，以及 `docs/protocol-v2.md` 的对应章节 |
 
-随之要处理的两件事：
+随之要处理的三件事：
 
-- **`examples/plugins/ta4j-elliott-adapter`** 的构建把 Java SDK 源码编进 jar，Java SDK 退役它就无法重建。
-  建议一起退役，`evidence/` 下的对比和语料移到 `docs/evidence/` 保留。
-  `examples/plugins/aho-corasick-adapter` 留着（统一 aho-corasick 依赖它）。
+- **`examples/plugins/ta4j-elliott-adapter`** 的构建把 Java SDK 源码编进 jar，Java SDK 退役后它不能在新的提交上重建。
+  `docs/PLUGIN_PLATFORM_TA4J_PROVENANCE_UPGRADE_zh.md` §3 要求它的供应链锁、SBOM、构建回执、语料和对比结果一起保留，
+  所以建议整个目录原地冻结、不删，删掉的只是驱动它的 `phase11_ta4j.py`。它的 README 和那份 provenance 指南写明：
+  要重放构建，用退役 PR 之前的提交（那时 Java SDK 还在）。
+  `examples/plugins/aho-corasick-adapter` 也留着（统一 aho-corasick 依赖它）。
 - **脚手架和作者指南**：`java-library`、`node-library`、`wasm-computation` 模板的注释让作者用"公共 SDK"，
   而那些 SDK 不会说 unified-entry/1。建议保留模板、改掉这句，说明作者按 `backend/app/plugin_lifecycle/README_zh.md`
-  （帧格式，参考 `examples/unified-plugins/workbench/worker.py`）手写 unified-entry/1，只能完全信任本地安装。`docs/PLUGIN_PLATFORM_AUTHOR_RUNTIME_GUIDE_zh.md` 开头加同样的说明。
+  （帧格式，参考 `examples/unified-plugins/workbench/worker.py`）手写 unified-entry/1，打包前把清单改成 `full-trust`，
+  只能本地安装。
+- **作者入口**：`README.md:164`、`:278` 和 `README_zh.md:145`、`:249` 把插件作者指向
+  `docs/PLUGIN_PLATFORM_AUTHOR_RUNTIME_GUIDE_zh.md`，那份指南的发布步骤会运行 `plugin-conformance/check.py`、
+  引用要删的示例清单。同一个 PR 把 README 改指 `docs/PLUGIN_PLATFORM_GITHUB_INTEGRATION_GUIDE_zh.md`
+  （统一包的当前步骤，作者指南 §7 自己也这样说），作者指南标成历史文档。
 
 退役时按 `AGENTS.md` 的做法：删除的文件写进 `backend/tests/test_plugin_layer_retirement.py` 的 `RETIRED_FILES`
 （每个包写入口文件，如 `Dispatcher.java`、`src/index.mts`、`src/main.rs`、`check.py` 和各脚本），
 SDK 模块写进 `RETIRED_MODULES` 前先确认 `plugin-layer-retirement.yml` 的 job 能 import SDK
-（现在只设了 `PYTHONPATH: '.'`）。`.gitattributes` 里两个已删目录的行一起删。
+（现在只设了 `PYTHONPATH: '.'`，不能 import 的模块会让这条检查空过）。`.gitattributes` 里 native-rust 示例那几行一起删，
+Rust SDK 的保留。
 
 ## 6. 请用户选择
 
-- **A（建议）**：按 §5 执行。Rust SDK 冻结，其余退役，脚手架和作者指南改说明。一个 PR，Mac 上可做（只删文件和改文档，不需要构建工具链）。
+- **A（建议）**：按 §5 执行。Rust SDK 和 ta4j 适配器冻结，其余退役；脚手架、README 和作者指南改说明。一个 PR，Mac 上可做（只删文件和改文档，不需要构建工具链）。
 - **B**：移植。Java、TypeScript、Rust SDK 各加统一入口模式（先做 `hostApiVersion` 1），三个示例和一致性套件按统一协议重写。
   三到四个 PR，需要 JDK、Node、Rust/wasmtime 的 CI job。做完后这类插件仍然只能完全信任本地安装，
   直到宿主侧运行时供应、隔离和市场的问题另有决定（建议另写 ADR）。
