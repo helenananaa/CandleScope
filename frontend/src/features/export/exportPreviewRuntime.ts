@@ -39,6 +39,26 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string)
   ]);
 }
 
+export async function awaitDrawingExportLease(
+  preparation: Promise<ExportDrawingLease | null>,
+  controller: AbortController,
+): Promise<ExportDrawingLease | null> {
+  try {
+    return await withTimeout(preparation, 5_250, t("export.drawPrepareTimeout"));
+  } catch (error) {
+    // The caller never acquired a lease, so its finally cannot restore one.
+    // Cancel outstanding panes and take ownership of any late success.
+    controller.abort();
+    void preparation.then(
+      lease => lease?.restore(),
+      () => {}, // Preparation owns rollback on rejection.
+    ).catch(restoreError => {
+      console.warn("Failed to restore late drawing export", restoreError);
+    });
+    throw error;
+  }
+}
+
 export interface ExportPreviewState {
   url: string | null;
   blob: Blob | null;
@@ -215,15 +235,14 @@ export function useExportPreviewRuntime({
       }
 
       if (prepareDrawingExport) {
-        drawingLease = await withTimeout(
+        drawingLease = await awaitDrawingExportLease(
           prepareDrawingExport({
             scope: exportOptions.scope,
             hideDrawings: exportOptions.hideDrawings,
             timeoutMs: 5_000,
             signal: runAbortController.signal,
           }),
-          5_250,
-          t("export.drawPrepareTimeout"),
+          runAbortController,
         );
         drawingTarget = drawingLease
           ? Object.freeze({

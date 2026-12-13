@@ -87,3 +87,19 @@ test("invalid or unavailable presence errors propagate fail-closed", async () =>
   });
   await assert.rejects(prepareDrawingExportFailClosed(state.dependencies), /IDB denied/);
 });
+
+test("aborting a blocked pane probe lets earlier panes restore immediately", async () => {
+  const controller = new AbortController();
+  let finish!: (present: boolean) => void;
+  const state = fixture({
+    probePresence: () => new Promise(resolve => { finish = resolve; }),
+  });
+  const pending = prepareDrawingExportFailClosed(state.dependencies, { signal: controller.signal });
+  controller.abort();
+  const outcome = await Promise.race([
+    pending.catch((error: Error) => error.name),
+    new Promise(resolve => setImmediate(() => resolve("blocked"))),
+  ]);
+  finish(false);
+  assert.equal(outcome, "AbortError");
+});

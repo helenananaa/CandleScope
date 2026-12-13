@@ -1750,8 +1750,8 @@ export function useDrawing({
   }, [drawingPaneToContainerY, getPaneSceneScreenHandles]);
   savedDrawingGetterRef.current = getSavedDrawing;
   sceneScreenBoxGetterRef.current = getSceneScreenBox;
-  const prepareUserMutationScope = useCallback((): boolean => (
-    admitDrawingUserMutation(readOnly, exportVisibilityIntentGate.isLocked(), preparePersistenceUserMutationScope)
+  const prepareUserMutationScope = useCallback((intent?: "clear"): boolean => (
+    admitDrawingUserMutation(readOnly, exportVisibilityIntentGate.isLocked(), () => preparePersistenceUserMutationScope(intent))
   ), [readOnly, exportVisibilityIntentGate, preparePersistenceUserMutationScope]);
 
   const cancelActiveFreehandStroke = useCallback(() => {
@@ -1870,7 +1870,7 @@ export function useDrawing({
     return hadHandoff;
   }, []);
 
-  const prepareTerminalTextMutation = useCallback(() => {
+  const prepareTerminalTextMutation = useCallback((intent?: "clear") => {
     if (interactionSurfaceMode === "overlay") cancelDynamicPaintHandoff(true);
     if (liveInkControllerRef.current?.snapshot().retainingFinalFrame) {
       liveInkControllerRef.current.cancel();
@@ -1889,7 +1889,7 @@ export function useDrawing({
       removePreview,
       cancelActiveFreehandStroke,
     })) return false;
-    return prepareUserMutationScope();
+    return prepareUserMutationScope(intent);
   }, [cancelActiveFreehandStroke, cancelDynamicPaintHandoff, interactionSurfaceMode, prepareUserMutationScope, removePreview]);
 
   const deferCommittedTextScenePaint = useCallback((
@@ -4960,7 +4960,7 @@ export function useDrawing({
 
   /** Clear all drawings (lines + freehand + text) */
   const clearAll = useCallback(() => {
-    if (!prepareTerminalTextMutation()) return;
+    if (!prepareTerminalTextMutation("clear")) return;
     if (!cancelTextEditing()) return;
     if (!cancelActiveFreehandStroke()) return;
     if (!removePreview()) return;

@@ -177,6 +177,7 @@ export function createDrawingPersistenceCoordinator({
     throw new TypeError("drawing persistence debounce must be non-negative");
   }
   const scopes = new Map<string, PersistenceScopeState>();
+  const checkpointed = new WeakSet<PersistenceJob>();
 
   const stateFor = (store: DrawingDocumentStore): PersistenceScopeState | null => {
     const scopeKey = store.getSnapshot().scopeKey;
@@ -380,6 +381,7 @@ export function createDrawingPersistenceCoordinator({
     const targetDocument = state.store.getSnapshot();
     const targetRevision = targetDocument.documentRevision;
     if (state.store.dirty
+      && state.inFlight?.document !== targetDocument
       && (!state.pending || state.pending.documentRevision < targetRevision)) {
       state.pending = jobFromStore(state.store, now);
       state.latestScheduledDocument = targetDocument;
@@ -398,9 +400,13 @@ export function createDrawingPersistenceCoordinator({
       }
       const attempt = await active;
       if (!attempt.ok) {
-        const newerPending = state.pending && state.pending !== attempt.job
-          && state.pending.documentRevision > attempt.job.documentRevision;
-        if (!newerPending) {
+        // The completion handler may already have promoted pending to inFlight
+        // before this await resumes. Never retry the failed job itself here.
+        const newer = Math.max(
+          state.pending?.documentRevision ?? -1,
+          state.inFlight?.documentRevision ?? -1,
+        );
+        if (newer <= attempt.job.documentRevision) {
           return Object.freeze({
             ok: false as const,
             scopeKey,
@@ -432,6 +438,22 @@ export function createDrawingPersistenceCoordinator({
     },
     flush,
     async flushAll() {
+      // All panes share this queue and may observe the same lifecycle event.
+      // Checkpoint each dirty job synchronously, before the first host yield.
+      for (const state of scopes.values()) {
+        if (!state.store.dirty) continue;
+        const current = state.store.getSnapshot();
+        const job = state.pending?.document === current ? state.pending
+          : state.inFlight?.document === current ? state.inFlight
+          : jobFromStore(state.store, now);
+        if (checkpointed.has(job)) continue;
+        try {
+          repository.checkpoint(job.document, job.updatedAt);
+          checkpointed.add(job);
+        } catch (error) {
+          console.warn("Failed to checkpoint drawings before background flush", error);
+        }
+      }
       return Object.freeze(await Promise.all([...scopes.keys()].map((scopeKey) => flush(scopeKey))));
     },
     schedule,

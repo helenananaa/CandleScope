@@ -1591,7 +1591,12 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       }>[];
     } | null = null;
     let barSpacing = 1;
+    let paneCurrentPrice: number | null | undefined;
     try {
+      if (paneId !== "main") {
+        const last = series.lastValueData(true);
+        paneCurrentPrice = !last.noData && Number.isFinite(last.price) ? last.price : null;
+      }
       const timeScale = chart.timeScale();
       const logical = timeScale.getVisibleLogicalRange() || null;
       const visibleTime = timeScale.getVisibleRange() || null;
@@ -1670,6 +1675,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       drawingViewport,
       heightCssPx,
       ordinalSeriesIndex: snapshot.ordinalSeriesIndex,
+      paneCurrentPrice,
       projectionKey: owner.drawingProjectionConfig ?? surfaceAxisModeRef.current,
       seriesData: snapshot.seriesData,
       sourceInterval: owner.sourceInterval,

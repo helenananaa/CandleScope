@@ -47,6 +47,8 @@ export interface DrawingFrameSnapshot {
   readonly lineageIndexRevision: number;
   readonly ordinalSeriesIndex: DrawingLineageIndex | null;
   readonly projectionRevision: number;
+  /** Undefined on the main chart, null when the indicator has no last value. */
+  readonly paneCurrentPrice?: number | null | undefined;
   readonly seriesData: DisplayRow[];
   readonly sourceInterval: unknown;
   readonly sourceIntervalSeconds: unknown;
@@ -70,6 +72,7 @@ export interface DrawingFrameSnapshotInput {
   heightCssPx?: unknown;
   ordinalSeriesIndex?: DrawingLineageIndex | null;
   projectionKey?: unknown;
+  paneCurrentPrice?: number | null | undefined;
   seriesData: DisplayRow[];
   sourceInterval?: unknown;
   sourceIntervalSeconds?: unknown;
@@ -308,6 +311,7 @@ export function createDrawingFrameSnapshotFactory(): DrawingFrameSnapshotFactory
         || !sameValue(input.sourceTimeHorizon, state.lastSourceTimeHorizon)
         || !sameValue(input.sourceInterval, state.lastSourceInterval)
         || !sameValue(input.sourceIntervalSeconds, state.lastSourceIntervalSeconds);
+      const priceChanged = input.paneCurrentPrice !== state.snapshot?.paneCurrentPrice;
       const projectionChanged = state.snapshot === null
         || !sameValue(projectionKey, state.lastProjectionKey)
         || coordinateKey !== state.lastCoordinateKey
@@ -326,13 +330,14 @@ export function createDrawingFrameSnapshotFactory(): DrawingFrameSnapshotFactory
         || themePalette.downColor !== state.snapshot.themePalette.downColor;
 
       if (surfaceChanged) state.surfaceGeneration += 1;
-      if (dataChanged) state.dataRevision += 1;
+      if (dataChanged || priceChanged) state.dataRevision += 1;
       if (projectionChanged) state.projectionRevision += 1;
       if (viewportChanged) state.viewportRevision += 1;
       if (themeChanged) state.themeRevision += 1;
 
       if (!surfaceChanged
         && !dataChanged
+        && !priceChanged
         && !projectionChanged
         && !lineageChanged
         && !viewportChanged
@@ -364,6 +369,7 @@ export function createDrawingFrameSnapshotFactory(): DrawingFrameSnapshotFactory
         lineageIndexRevision: lineageRevision,
         ordinalSeriesIndex,
         projectionRevision: state.projectionRevision,
+        paneCurrentPrice: input.paneCurrentPrice,
         seriesData,
         sourceInterval: input.sourceInterval,
         sourceIntervalSeconds: input.sourceIntervalSeconds,

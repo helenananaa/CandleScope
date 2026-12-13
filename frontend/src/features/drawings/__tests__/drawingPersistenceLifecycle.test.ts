@@ -19,6 +19,7 @@ import {
   drawingLegacyPrimitiveRuntimeEvidence,
   ensureHiddenDrawingSceneRuntimeForExactExport,
   flushDrawingPersistenceTarget,
+  prepareDrawingMutationScopeWithSynchronousRecovery,
   isDrawingExportExactSceneEmpty,
   isDrawingHiddenExportFrameCurrent,
   isDrawingHiddenExportSceneRetired,
@@ -740,4 +741,22 @@ test("legacy runtime evidence counts direct primitive attachment independently o
     legacyPrimitiveInstanceCount: 1,
     zeroLegacyPrimitiveInvariant: false,
   });
+});
+
+test("hidden clear admits only a loaded matching scope without publishing a visible scene", () => {
+  const prepare = (requestedScope: string, loaded: boolean, hiddenClear: boolean) =>
+    prepareDrawingMutationScopeWithSynchronousRecovery({
+      hiddenClear,
+      readState: () => ({
+        activeScope: "A", previousScope: "A", surfaceScope: "A", requestedScope,
+        hasSeries: true, ready: false,
+      }),
+      canRecoverCurrentScope: () => loaded,
+      flushCurrentSurface: () => false,
+      requestRetry: () => {},
+    });
+  assert.equal(prepare("A", true, true), true);
+  assert.equal(prepare("B", true, true), false);
+  assert.equal(prepare("A", false, true), false);
+  assert.equal(prepare("A", true, false), false);
 });

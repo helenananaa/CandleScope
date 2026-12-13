@@ -972,3 +972,16 @@ test("freehand draft fails closed on identity, caps, invalid input, and cancel",
   assert.equal(appendFreehandStrokeCapture(draft, capture(span, 0, 0), identity), false);
   assert.equal(finalizeFreehandStrokeDraft(draft, { captureIdentity: identity }), null);
 });
+
+test("window simplification cannot spend the full 1.5px tolerance twice", () => {
+  const identity = {};
+  const draft = createFreehandStrokeDraft(draftBatch(identity, []));
+  const width = FREEHAND_STROKE_DRAFT_CHUNK_CAPACITY - 1;
+  const captures = Array.from({ length: width * 2 + 1 }, (_, i) => {
+    const y = 1.4 * (1 - Math.abs(i - width) / width) + (i === 127 ? 1.3 : 0);
+    return absoluteCapture(i + 1, i, y);
+  });
+  assert.equal(appendFreehandStrokeCaptureBatch(draft, draftBatch(identity, captures)), true);
+  const stroke = mustBeDefined(finalizeFreehandStrokeDraft(draft, { captureIdentity: identity }));
+  assert.ok(stroke.points.some(point => point.price > 1.5), "peak flattened to the baseline");
+});

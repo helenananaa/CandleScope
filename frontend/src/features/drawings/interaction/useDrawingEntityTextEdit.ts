@@ -389,7 +389,7 @@ export function createDrawingEntityTextEditController(
       editingTextPos: isFiniteScreenPoint(projected)
         ? { x: projected.x, y: projected.y }
         : null,
-      editingTextValue: drawing.text === "Text" ? "" : drawing.text ?? "",
+      editingTextValue: isNew && drawing.text === "Text" ? "" : drawing.text ?? "",
     });
     invokeSafely(() => options.setActiveSceneEntityId(drawing.id));
     invokeSafely(() => options.selectDrawing(drawing.id));
