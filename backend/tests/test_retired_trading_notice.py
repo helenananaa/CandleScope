@@ -51,6 +51,23 @@ def test_an_install_that_never_used_either_feature_gets_no_notice(tmp_path: Path
     assert retired_trading_notice({}, tmp_path) is None
     (tmp_path / "paper-v1" / "paper-state-v1.json").write_text("{damaged", encoding="utf-8")
     assert retired_trading_notice({}, tmp_path) is None
+    (tmp_path / "paper-v1" / "paper-state-v1.json").write_text("[" * 100_000, encoding="utf-8")
+    assert retired_trading_notice({}, tmp_path) is None
+
+
+def test_live_broker_users_are_pointed_at_the_shared_audit_log(tmp_path: Path) -> None:
+    broker = tmp_path / "live-broker-v1"
+    broker.mkdir()
+    (broker / "broker-state-v1.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "audit-v2" / "events").mkdir(parents=True)
+    # Deeply nested damaged Paper state does not stop the Broker from being reported.
+    (tmp_path / "paper-v1").mkdir()
+    (tmp_path / "paper-v1" / "paper-state-v1.json").write_text("[" * 100_000, encoding="utf-8")
+
+    notice = retired_trading_notice({}, tmp_path)
+
+    assert notice is not None
+    assert notice["paths"] == ["live-broker-v1", "paper-v1", "audit-v2/events"]
 
 
 def test_paper_accounts_left_after_the_switch_was_removed_are_reported(tmp_path: Path) -> None:

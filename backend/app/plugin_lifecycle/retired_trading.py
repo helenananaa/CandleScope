@@ -70,9 +70,10 @@ def retired_trading_notice(
     paths = ["live-broker-v1"] if broker_used else []
     if platform_root is not None and _exists(platform_root / "paper-v1", file=False):
         paths.append("paper-v1")
-        # Paper wrote its order events to the platform's shared audit log, not to paper-v1.
-        if _exists(platform_root / "audit-v2" / "events", file=False):
-            paths.append("audit-v2/events")
+    # Paper orders and the Live control changes were audited in the platform's
+    # shared log, not in their own folders.
+    if platform_root is not None and _exists(platform_root / "audit-v2" / "events", file=False):
+        paths.append("audit-v2/events")
     return {
         "code": RETIRED_TRADING_CODE,
         "message": (
@@ -109,8 +110,9 @@ def _paper_has_accounts(path: Path) -> bool:
         if path.stat().st_size > MAX_PAPER_STATE_BYTES:
             return True
         value = json.loads(path.read_bytes())
-    except (OSError, ValueError):
-        # Unreadable or damaged state is not evidence either way; the file stays as it is.
+    except (OSError, ValueError, RecursionError):
+        # Unreadable or damaged state (deep nesting included) is not evidence either
+        # way; the file stays as it is.
         return False
     accounts = value.get("accounts") if isinstance(value, dict) else None
     return isinstance(accounts, dict) and bool(accounts)
