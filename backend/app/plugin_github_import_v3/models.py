@@ -13,8 +13,16 @@ from .errors import github_import_error
 
 
 ASSESSMENT_SCHEMA = "candlescope.github-assessment/1"
-SOURCE_LOCK_SCHEMA = "candlescope.adapter-source-lock/1"
+# Version 2 binds a unified package (ADR-PLUGIN-001 Q5): the entry is a package
+# path and the conformance transcript speaks the unified entry protocol.
+# Version 1 bound a Platform v2 bundle and is refused with an update hint.
+SOURCE_LOCK_SCHEMA = "candlescope.adapter-source-lock/2"
+LEGACY_SOURCE_LOCK_SCHEMA = "candlescope.adapter-source-lock/1"
 BUILD_RECEIPT_SCHEMA = "candlescope.adapter-build-receipt/1"
+CONFORMANCE_PLAN_SCHEMA = "candlescope.adapter-conformance-plan/2"
+CONFORMANCE_TRANSCRIPT_SCHEMA = "candlescope.unified-entry-transcript/1"
+LEGACY_CONFORMANCE_TRANSCRIPT_SCHEMA = "candlescope.plugin-v2-transcript.v1"
+UNIFIED_ENTRY_PROTOCOL = "candlescope.unified-entry/1"
 GITHUB_IMPORT_ENABLED_ENV = "CANDLESCOPE_PLUGIN_GITHUB_IMPORT_ENABLED"
 MAX_GITHUB_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_PACKAGE_METADATA_BYTES = 512 * 1024
@@ -201,14 +209,19 @@ __all__ = [
     "ADAPTER_TEMPLATE_KINDS",
     "ASSESSMENT_SCHEMA",
     "BUILD_RECEIPT_SCHEMA",
+    "CONFORMANCE_PLAN_SCHEMA",
+    "CONFORMANCE_TRANSCRIPT_SCHEMA",
     "GITHUB_IMPORT_ENABLED_ENV",
     "GitHubPin",
     "GitHubRepository",
+    "LEGACY_CONFORMANCE_TRANSCRIPT_SCHEMA",
+    "LEGACY_SOURCE_LOCK_SCHEMA",
     "MAX_ASSESSMENT_BYTES",
     "MAX_GITHUB_RESPONSE_BYTES",
     "MAX_PACKAGE_METADATA_BYTES",
     "PACKAGE_METADATA_PATHS",
     "SOURCE_LOCK_SCHEMA",
+    "UNIFIED_ENTRY_PROTOCOL",
     "canonical_sha256",
     "require_commit",
     "require_sha256",

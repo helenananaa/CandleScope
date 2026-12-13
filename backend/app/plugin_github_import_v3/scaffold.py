@@ -15,17 +15,19 @@ from typing import Any
 from candlescope_plugin_sdk.platform_v2 import (
     JsonLimits,
     PlatformContractError,
-    PluginManifest,
     loads_strict,
 )
+from candlescope_plugin_sdk.unified import Manifest, ManifestError
 
 from .errors import GitHubImportError, github_import_error
 from .models import (
     ADAPTER_TEMPLATE_KINDS,
     ASSESSMENT_SCHEMA,
     BUILD_RECEIPT_SCHEMA,
+    CONFORMANCE_PLAN_SCHEMA,
     MAX_ASSESSMENT_BYTES,
     SOURCE_LOCK_SCHEMA,
+    UNIFIED_ENTRY_PROTOCOL,
     canonical_sha256,
 )
 
@@ -174,58 +176,21 @@ def _load_assessment(path: Path | None) -> tuple[dict[str, Any] | None, bytes | 
     return dict(value), raw
 
 
-def _runtime(template_kind: str) -> tuple[dict[str, Any], str]:
+def _runtime(template_kind: str) -> tuple[str, str]:
+    """Return the unified sidecar runtime and its entry path in the package."""
+
     if template_kind == "java-library":
-        return (
-            {
-                "kind": "java-jar",
-                "artifact": "runtime/adapter.jar",
-                "runtimeId": "temurin-21.0.12.8",
-                "mainClass": "io.candlescope.adapter.Main",
-            },
-            "runtime/adapter.jar",
-        )
+        return "java-jar", "runtime/adapter.jar"
     if template_kind == "native-cli":
-        return (
-            {
-                "kind": "native-executable",
-                "artifact": "runtime/adapter.exe",
-                "operatingSystems": ["windows"],
-                "architectures": ["x86_64"],
-            },
-            "runtime/adapter.exe",
-        )
-    if template_kind in {"python-package", "service", "sandbox-view"}:
-        module = "adapter.service" if template_kind == "service" else "adapter.main"
-        return (
-            {
-                "kind": "python-module",
-                "module": module,
-                "runtimeId": "python-v2-compat",
-            },
-            module,
-        )
+        return "native-executable", "runtime/adapter"
+    if template_kind == "service":
+        return "python-module", "adapter/service.py"
+    if template_kind in {"python-package", "sandbox-view"}:
+        return "python-module", "adapter/main.py"
     if template_kind == "node-library":
-        return (
-            {
-                "kind": "node-module",
-                "artifact": "runtime/main.mjs",
-                "runtimeId": "node-24.19.0",
-                "nodeArgs": ["--enable-source-maps", "--max-old-space-size=128"],
-            },
-            "runtime/main.mjs",
-        )
+        return "node-module", "runtime/main.mjs"
     if template_kind == "wasm-computation":
-        return (
-            {
-                "kind": "wasm-component",
-                "artifact": "runtime/main.wasm",
-                "runtimeId": "wasmtime-47.0.3",
-                "export": "wasi:cli.run",
-                "wasiProfile": "wasi-preview2",
-            },
-            "runtime/main.wasm",
-        )
+        return "wasm-component", "runtime/main.wasm"
     raise github_import_error(
         "PLUGIN_ADAPTER_SCAFFOLD_ARGUMENT_INVALID",
         "unknown Adapter template kind",
@@ -233,28 +198,26 @@ def _runtime(template_kind: str) -> tuple[dict[str, Any], str]:
     )
 
 
-def _conformance(plugin_id: str, contribution_id: str) -> dict[str, Any]:
+def _conformance(plugin_id: str, command_id: str) -> dict[str, Any]:
     return {
-        "schemaVersion": "candlescope.adapter-conformance-plan/1",
+        "schemaVersion": CONFORMANCE_PLAN_SCHEMA,
         "status": "pending-human-review",
-        "protocol": "candlescope.plugin/2",
+        "protocol": UNIFIED_ENTRY_PROTOCOL,
         "transport": "jsonl/1",
         "pluginId": plugin_id,
-        "contributionId": contribution_id,
+        "commandId": command_id,
         "requiredCases": [
-            "handshake",
-            "describe",
             "activate",
+            "activateWrongIdentity",
             "invoke",
-            "healthCheck",
+            "invokeInvalidInput",
             "cancel",
-            "prepareUpgrade",
-            "deactivate",
-            "shutdown",
+            "staleGeneration",
+            "unknownMethod",
             "invalidUtf8",
             "duplicateJsonKey",
             "oversizedMessage",
-            "staleGeneration",
+            "endOfInput",
         ],
         "expectedTranscriptSha256": None,
     }
@@ -265,125 +228,145 @@ def _manifest(
     template_kind: str,
     plugin_id: str,
     plugin_name: str,
-    publisher: str,
-    license_spdx: str,
-    probe_sha256: str,
 ) -> tuple[dict[str, Any], str]:
-    runtime, artifact = _runtime(template_kind)
-    contribution_id = _local_id(plugin_id)
-    contributions = []
-    if template_kind != "sandbox-view":
-        contributions = [
-            {
-                "id": contribution_id,
-                "kind": "command/1",
-                "title": f"Run {plugin_name}",
-                "entrypoint": "main",
-                "configuration": {
-                    "requiresUserAction": True,
-                    "placements": ["commandPalette"],
-                },
-            }
-        ]
+    runtime, entry_path = _runtime(template_kind)
+    entries: list[dict[str, Any]] = [
+        {"id": "main", "kind": "sidecar", "runtime": runtime, "path": entry_path}
+    ]
+    if template_kind == "sandbox-view":
+        entries.append({"id": "main-view", "kind": "sandbox-view", "path": "web/index.html"})
+    # Third-party code starts restricted: it runs only where the host has an
+    # isolated runtime for it. A reviewer may choose full trust deliberately,
+    # and installing the package then asks the user to approve exactly that.
     manifest: dict[str, Any] = {
-        "schemaVersion": 3,
-        "plugin": {
-            "id": plugin_id,
-            "name": plugin_name,
-            "version": "0.1.0",
-            "publisher": publisher,
-            "license": license_spdx,
-            "engines": {"candlescope": ">=0.4.0 <0.5.0"},
-        },
-        "backend": {
-            "entrypoints": [
-                {
-                    "id": "main",
-                    "runtime": runtime,
-                    "transport": "jsonl/1",
-                    "resourceProfile": "standard",
-                    "activationEvents": ["onCommand"],
-                }
-            ]
-        },
-        "contributions": contributions,
-        "permissions": {"required": [], "optional": []},
-        "probes": [
+        "schema": "candlescope.unified-plugin/1",
+        "id": plugin_id,
+        "name": plugin_name,
+        "version": "0.1.0",
+        "hostApiVersion": 1,
+        "trust": "restricted",
+        "permissions": [],
+        "entries": entries,
+        "commands": [
             {
-                "id": "control-transcript",
-                "kind": "controlTranscript",
-                "sha256": probe_sha256,
-                "entrypoint": "main",
+                "id": _local_id(plugin_id),
+                "entryId": "main",
+                "title": f"Run {plugin_name}",
             }
         ],
     }
-    if template_kind == "sandbox-view":
-        manifest["frontend"] = {
-            "assetsRoot": "web",
-            "surfaces": [
-                {
-                    "id": "main-view",
-                    "type": "sandbox",
-                    "entry": "index.html",
-                    "slot": "side-panel",
-                }
-            ],
-        }
     try:
-        PluginManifest.from_wire(manifest)
-    except PlatformContractError as exc:
+        Manifest.from_wire(manifest)
+    except ManifestError as exc:
         raise github_import_error(
             "PLUGIN_ADAPTER_SCAFFOLD_INTERNAL_MANIFEST_INVALID",
-            "generated manifest failed the schema-v3 contract",
-            details={"contractCode": exc.code, "path": exc.path},
+            "generated manifest failed the unified plugin contract",
+            details={"reason": str(exc)},
         ) from exc
-    return manifest, artifact
+    return manifest, entry_path
 
 
-def _python_source(class_name: str = "GeneratedAdapter") -> str:
-    return f'''"""Generated Adapter skeleton; review the upstream API before completing the source lock."""
+# Standard library only, modelled on examples/unified-plugins/hello-command.
+_PYTHON_SIDECAR = r'''"""Generated Adapter skeleton; review the upstream API before completing the source lock.
+
+The host starts this file as a sidecar and speaks __PROTOCOL__ as JSON lines
+on stdin/stdout. Only the package root is importable, so ship dependencies as
+reviewed wheels; the build unpacks them into the package.
+"""
 
 from __future__ import annotations
 
+import json
+import re
+import sys
 from pathlib import Path
 
-from candlescope_plugin_sdk.platform_v2 import (
-    BasePlatformPlugin,
-    InvokeRequest,
-    PluginManifest,
-    RuntimeDescriptor,
-    descriptor_from_manifest,
-    loads_strict,
-    serve_platform_plugin,
-)
+PROTOCOL = "__PROTOCOL__"
+ENTRY_ID = "main"
+MAX_FRAME_BYTES = 1024 * 1024
+MAX_GENERATION = 2**53 - 1
+MANIFEST = json.loads((Path(__file__).resolve().parents[1] / "manifest.json").read_bytes())
+IDENTITY_FIELDS = {"pluginId", "version", "packageSha256", "generation", "entryId", "instanceId"}
 
 
-class {class_name}(BasePlatformPlugin):
-    def __init__(self) -> None:
-        manifest_path = Path(__file__).resolve().parents[1] / "manifest.json"
-        self._manifest = PluginManifest.from_wire(loads_strict(manifest_path.read_bytes()))
+def activation(params: object, generation: int) -> dict[str, object]:
+    if not isinstance(params, dict) or params.get("protocol") != PROTOCOL:
+        raise ValueError("invalid unified activation protocol")
+    identity = params.get("identity")
+    if not isinstance(identity, dict) or set(identity) != IDENTITY_FIELDS:
+        raise ValueError("invalid unified activation identity")
+    digest, instance = identity["packageSha256"], identity["instanceId"]
+    if (
+        identity["pluginId"] != MANIFEST["id"]
+        or identity["version"] != MANIFEST["version"]
+        or type(identity["generation"]) is not int
+        or identity["generation"] != generation
+        or identity["entryId"] != ENTRY_ID
+        or not isinstance(digest, str)
+        or not re.fullmatch(r"sha256:[a-f0-9]{64}", digest)
+        or not isinstance(instance, str)
+        or not re.fullmatch(r"[a-f0-9]{32}", instance)
+    ):
+        raise ValueError("invalid unified activation identity")
+    # The host sends commands only after this exact acknowledgement.
+    return {"protocol": PROTOCOL, "identity": identity}
 
-    def manifest(self) -> PluginManifest:
-        return self._manifest
 
-    def describe(self) -> RuntimeDescriptor:
-        return descriptor_from_manifest(self._manifest, entrypoint_id="main")
-
-    def invoke(self, request: InvokeRequest) -> dict[str, object]:
-        # TODO: validate input, call only the reviewed public upstream API, and return canonical data.
-        return {{"status": "adapter-not-implemented", "contributionId": request.contribution_id}}
-
-    def health_check(self) -> dict[str, object]:
-        return {{"status": "ready", "sourceLock": "pending-human-review"}}
+def handle(payload: dict[str, object]) -> dict[str, object]:
+    # TODO: validate input, call only the reviewed public upstream API, and return canonical data.
+    return {"status": "adapter-not-implemented"}
 
 
-def main() -> int:
-    return serve_platform_plugin({class_name}())
+def invoke(params: object) -> dict[str, object]:
+    if not isinstance(params, dict) or set(params) != {"input"} or not isinstance(params["input"], dict):
+        raise ValueError("command input must be an object")
+    return handle(params["input"])
+
+
+def serve() -> int:
+    current = None
+    while line := sys.stdin.buffer.readline(MAX_FRAME_BYTES + 2):
+        if not line.endswith(b"\n") or len(line.rstrip(b"\r\n")) > MAX_FRAME_BYTES:
+            return 2
+        try:
+            request = json.loads(line)
+        except (UnicodeError, ValueError):
+            return 2
+        if not isinstance(request, dict) or request.get("jsonrpc") != "2.0":
+            return 2
+        method = request.get("method")
+        if method == "cancel" and "id" not in request:
+            continue
+        generation = request.get("generation")
+        if "id" not in request or type(generation) is not int or not 1 <= generation <= MAX_GENERATION:
+            return 2
+        response = {"jsonrpc": "2.0", "id": request["id"], "generation": generation}
+        try:
+            if method == "activate" and current is None:
+                response["result"] = activation(request.get("params"), generation)
+                current = generation
+            elif method == "invoke" and generation == current:
+                response["result"] = invoke(request.get("params"))
+            else:
+                raise ValueError("unsupported method or inactive generation")
+        except ValueError as error:
+            response["error"] = {
+                "code": -32602,
+                "message": str(error),
+                "data": {"code": "INVALID_CONTRACT"},
+            }
+        sys.stdout.buffer.write(json.dumps(response, ensure_ascii=False).encode("utf-8") + b"\n")
+        sys.stdout.buffer.flush()
+    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(serve())
 '''
+
+
+def _python_source() -> str:
+    return _PYTHON_SIDECAR.replace("__PROTOCOL__", UNIFIED_ENTRY_PROTOCOL)
 
 
 def _source_files(template_kind: str) -> dict[str, bytes]:
@@ -392,7 +375,9 @@ def _source_files(template_kind: str) -> dict[str, bytes]:
             "src/main/java/io/candlescope/adapter/Main.java": b'''package io.candlescope.adapter;
 
 // Generated skeleton. Add only the public CandleScope Java SDK and the reviewed upstream library.
-// TODO: implement strict JSONL lifecycle, input validation, cancellation, and canonical output.
+// TODO: speak candlescope.unified-entry/1 over JSONL: echo the exact activation identity, then
+// validate input, honour cancellation, and return canonical output. The host runs `java -jar`,
+// so set Main-Class in the jar manifest.
 public final class Main {
     private Main() {}
 
@@ -419,7 +404,8 @@ publish = false
 # Add exact reviewed dependencies, generate Cargo.lock, and record crate checksums in source-lock.json.
 ''',
             "src/main.rs": b'''fn main() {
-    // TODO: use a public CandleScope SDK and the reviewed upstream API to implement JSONL lifecycle.
+    // TODO: speak candlescope.unified-entry/1 over JSONL (echo the exact activation identity)
+    // and call only the reviewed upstream API.
     panic!("complete source lock and Adapter implementation before build");
 }
 ''',
@@ -452,7 +438,8 @@ dependencies = []
                 }
             ),
             "src/main.ts": b'''// Generated skeleton. Import only the public CandleScope Node SDK and reviewed upstream package.
-// TODO: implement strict JSONL lifecycle without install scripts, dynamic imports, workers, or child processes.
+// TODO: speak candlescope.unified-entry/1 over JSONL (echo the exact activation identity) without
+// install scripts, dynamic imports, workers, or child processes.
 throw new Error("complete source lock and Adapter implementation before build");
 ''',
             "tsconfig.json": _json_bytes(
@@ -480,7 +467,7 @@ publish = false
 # Add exact reviewed dependencies and the public CandleScope Rust/WASM SDK.
 ''',
             "src/main.rs": b'''fn main() {
-    // TODO: expose wasi:cli/run and use stdin/stdout strict JSONL only.
+    // TODO: expose wasi:cli/run and speak candlescope.unified-entry/1 over stdin/stdout JSONL only.
     panic!("complete source lock and Adapter implementation before build");
 }
 ''',
@@ -488,10 +475,10 @@ publish = false
     if template_kind == "service":
         return {
             "adapter/__init__.py": b"\"\"\"Generated managed service Adapter package.\"\"\"\n",
-            "adapter/service.py": _python_source("GeneratedServiceAdapter").encode("utf-8"),
+            "adapter/service.py": _python_source().encode("utf-8"),
             "SERVICE_BOUNDARY.md": b'''# Managed service boundary
 
-- Keep health/lifecycle on the CandleScope JSONL process.
+- Keep the lifecycle on the CandleScope unified entry process (candlescope.unified-entry/1).
 - Do not spawn a daemon until process count, shutdown, ports, authentication, and cleanup are reviewed.
 - Never inherit secrets, network, or filesystem authority from the assessment.
 ''',
@@ -499,7 +486,7 @@ publish = false
     if template_kind == "sandbox-view":
         return {
             "adapter/__init__.py": b"\"\"\"Generated sandbox-view descriptor package.\"\"\"\n",
-            "adapter/main.py": _python_source("GeneratedSandboxViewAdapter").encode("utf-8"),
+            "adapter/main.py": _python_source().encode("utf-8"),
             "web/index.html": b'''<!doctype html>
 <html lang="en">
   <head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Adapter view</title></head>
@@ -523,16 +510,22 @@ def _readme(template_kind: str, plugin_id: str, artifact: str) -> bytes:
 
 状态：`PENDING_HUMAN_REVIEW_NOT_EXECUTABLE`
 
-模板：`{template_kind}`；计划入口：`{artifact}`。
+模板：`{template_kind}`；计划入口：`{artifact}`（统一插件包，`candlescope.unified-plugin/1`）。
 
 1. 审核 `assessment/github-assessment.json` 的固定 tag/commit、许可证和包元数据；
 2. 独立获取上游 source/package/release artifact，记录 URL、size、SHA-256 和许可证；
-3. 只调用稳定公共 API，实现输入验证、canonical output、取消和诊断；
-4. 完成 conformance/golden/boundary 测试；
-5. 生成确定性运行产物、SBOM、完整 licenses/notices 和 build receipt；
+3. 只调用稳定公共 API，实现输入验证、canonical output、取消和诊断；入口进程走
+   `candlescope.unified-entry/1`：激活时原样回显宿主给的身份，之后才处理命令；
+4. 按 `conformance/control-transcript.json` 的用例跑完一致性测试，换成完成的
+   `candlescope.unified-entry-transcript/1` 记录；
+5. 生成确定性运行产物、SBOM、完整 licenses/notices 和 build receipt；Python 入口和依赖放在
+   `wheels/` 里的纯 Python wheel 中，build 会把它们解到包根目录（宿主只让包根目录可导入）；
 6. 人工把 `source-lock.json` 改成 `complete`，填写确认者、时间、全部 artifact pin；
-7. 显式运行 `candlescope-plugin v3 build`；pending lock 会被拒绝；
-8. inspect 后按 digest 执行本地 install/check/update/rollback。
+7. 显式运行 `candlescope-plugin v3 build <源目录> <输出.cspkg>`；pending lock 会被拒绝；
+8. `candlescope-plugin v3 inspect` 核对后，在设置 → 插件里放入这个 `.cspkg`，审核信任级别后启用。
+
+`manifest.json` 默认 `trust: restricted`：只在宿主有隔离运行时的系统上运行（目前是 Windows
+AppContainer）。改成 `full-trust` 意味着代码以用户权限运行，安装时会要求用户确认完全信任。
 
 assessment、scaffold 和 CI 模板都不会 clone 或执行第三方代码。`ci/` 下的 workflow 不是活动的
 GitHub Actions 文件；审核并固定所有 action commit 后，贡献者才可自行复制到 `.github/workflows/`。
@@ -560,6 +553,8 @@ def _source_lock(
     template_kind: str,
     plugin_id: str,
     artifact: str,
+    publisher: str,
+    license_spdx: str,
     assessment: dict[str, Any] | None,
     assessment_bytes: bytes | None,
 ) -> dict[str, Any]:
@@ -589,6 +584,10 @@ def _source_lock(
             "files": [],
         },
         "adapter": {
+            # The unified manifest has no publisher or license fields; the
+            # reviewed source lock keeps them with the rest of the provenance.
+            "publisher": publisher,
+            "license": license_spdx,
             "entryArtifact": artifact,
             "entryArtifactSha256": None,
             "buildReceipt": "build-receipt.json",
@@ -644,21 +643,19 @@ def scaffold_adapter(
             "publisher must be a lowercase local identifier",
         )
     assessment, assessment_bytes = _load_assessment(assessment_path)
-    contribution_id = _local_id(plugin_id)
-    conformance_bytes = _json_bytes(_conformance(plugin_id, contribution_id))
+    conformance_bytes = _json_bytes(_conformance(plugin_id, _local_id(plugin_id)))
     manifest, artifact = _manifest(
         template_kind=template_kind,
         plugin_id=plugin_id,
         plugin_name=plugin_name,
-        publisher=publisher.strip(),
-        license_spdx=license_spdx.strip(),
-        probe_sha256=_sha256(conformance_bytes),
     )
     manifest_bytes = _json_bytes(manifest)
     source_lock = _source_lock(
         template_kind=template_kind,
         plugin_id=plugin_id,
         artifact=artifact,
+        publisher=publisher.strip(),
+        license_spdx=license_spdx.strip(),
         assessment=assessment,
         assessment_bytes=assessment_bytes,
     )

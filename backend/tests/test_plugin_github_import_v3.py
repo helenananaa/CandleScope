@@ -8,6 +8,7 @@ import json
 import stat
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,12 +23,16 @@ from app.plugin_github_import_v3.errors import GitHubImportError
 from app.plugin_github_import_v3.github import GitHubApiClient, GitHubApiResult
 from app.plugin_github_import_v3.models import GitHubPin, GitHubRepository
 from app.plugin_github_import_v3.build import (
-    build_reviewed_adapter_bundle,
+    build_reviewed_adapter_package,
     validate_adapter_source,
 )
 from app.plugin_github_import_v3.cli import main as github_import_cli
+from app.plugin_github_import_v3.models import UNIFIED_ENTRY_PROTOCOL
 from app.plugin_github_import_v3.scaffold import scaffold_adapter
-from candlescope_plugin_sdk.platform_v2 import PluginManifest, loads_strict
+from app.plugin_lifecycle import PackageStore, verify_package
+from app.plugin_lifecycle.runtime import UnifiedRuntime
+from candlescope_plugin_sdk.platform_v2 import loads_strict
+from candlescope_plugin_sdk.unified import Manifest
 
 
 COMMIT = "17f8b3223456789012345678901234567890abcd"
@@ -52,12 +57,20 @@ def _record_hash(value: bytes) -> str:
     return f"sha256={digest.decode('ascii')}"
 
 
-def _build_adapter_wheel(root: Path) -> Path:
+def _build_adapter_wheel(
+    root: Path,
+    *,
+    entry: bytes | None = None,
+    extra: dict[str, bytes] | None = None,
+) -> Path:
     wheel = root / "wheels" / "local_completed_adapter-0.1.0-py3-none-any.whl"
     wheel.parent.mkdir()
     entries = {
+        **(extra or {}),
         "adapter/__init__.py": (root / "adapter" / "__init__.py").read_bytes(),
-        "adapter/main.py": (root / "adapter" / "main.py").read_bytes(),
+        "adapter/main.py": (
+            entry if entry is not None else (root / "adapter" / "main.py").read_bytes()
+        ),
         "local_completed_adapter-0.1.0.dist-info/METADATA": (
             b"Metadata-Version: 2.4\nName: local-completed-adapter\n"
             b"Version: 0.1.0\nRequires-Python: >=3.11\n\n"
@@ -84,7 +97,35 @@ def _build_adapter_wheel(root: Path) -> Path:
     return wheel
 
 
-def _complete_python_source(tmp_path: Path) -> Path:
+def _unified_transcript() -> dict[str, Any]:
+    return {
+        "schemaVersion": "candlescope.unified-entry-transcript/1",
+        "protocol": UNIFIED_ENTRY_PROTOCOL,
+        "transport": "jsonl/1",
+        "requests": [
+            {
+                "jsonrpc": "2.0",
+                "id": "activate-1",
+                "generation": 1,
+                "method": "activate",
+                "params": {},
+            }
+        ],
+        "expected": {
+            "responseSha256": ["sha256:" + "2" * 64],
+            "transcriptSha256": "sha256:" + "3" * 64,
+        },
+    }
+
+
+def _complete_python_source(
+    tmp_path: Path,
+    *,
+    trust: str | None = None,
+    transcript: dict[str, Any] | None = None,
+    wheel_entry: bytes | None = None,
+    wheel_extra: dict[str, bytes] | None = None,
+) -> Path:
     assessment = assess_github_repository(
         "https://github.com/BurntSushi/aho-corasick",
         GitHubPin("tag", "1.1.4"),
@@ -111,32 +152,15 @@ def _complete_python_source(tmp_path: Path) -> Path:
         encoding="utf-8",
         newline="\n",
     )
-    transcript_digest = "sha256:" + "3" * 64
     transcript_raw = _write_json(
         root / "conformance" / "control-transcript.json",
-        {
-            "schemaVersion": "candlescope.plugin-v2-transcript.v1",
-            "protocol": "candlescope.plugin/2",
-            "transport": "jsonl/1",
-            "requests": [
-                {
-                    "jsonrpc": "2.0",
-                    "id": "handshake-1",
-                    "generation": 0,
-                    "method": "handshake",
-                    "params": {},
-                }
-            ],
-            "expected": {
-                "responseSha256": ["sha256:" + "2" * 64],
-                "transcriptSha256": transcript_digest,
-            },
-        },
+        transcript if transcript is not None else _unified_transcript(),
     )
-    manifest_path = root / "manifest.json"
-    manifest = loads_strict(manifest_path.read_bytes())
-    manifest["probes"][0]["sha256"] = transcript_digest
-    _write_json(manifest_path, manifest)
+    if trust is not None:
+        manifest_path = root / "manifest.json"
+        manifest = loads_strict(manifest_path.read_bytes())
+        manifest["trust"] = trust
+        _write_json(manifest_path, manifest)
     _write_json(
         root / "sbom" / "cyclonedx.json",
         {
@@ -154,7 +178,7 @@ def _complete_python_source(tmp_path: Path) -> Path:
             "dependencies": [],
         },
     )
-    wheel_path = _build_adapter_wheel(root)
+    wheel_path = _build_adapter_wheel(root, entry=wheel_entry, extra=wheel_extra)
     entry_path = root / "adapter" / "main.py"
     entry_raw = entry_path.read_bytes()
     receipt_paths = sorted(
@@ -218,7 +242,9 @@ def _complete_python_source(tmp_path: Path) -> Path:
         ],
     }
     lock["adapter"] = {
-        "entryArtifact": "adapter.main",
+        "publisher": "local-developer",
+        "license": "GPL-3.0-only",
+        "entryArtifact": "adapter/main.py",
         "entryArtifactSha256": _sha(entry_raw),
         "buildReceipt": "build-receipt.json",
         "buildReceiptSha256": _sha(receipt_raw),
@@ -473,7 +499,7 @@ def test_github_client_token_is_bounded_and_never_enters_the_url() -> None:
         "sandbox-view",
     ],
 )
-def test_all_scaffolds_are_schema_v3_pending_and_non_executable(
+def test_all_scaffolds_are_unified_pending_and_non_executable(
     tmp_path: Path,
     template_kind: str,
 ) -> None:
@@ -484,9 +510,24 @@ def test_all_scaffolds_are_schema_v3_pending_and_non_executable(
         root,
     )
     assert result.root == root.resolve()
-    manifest = PluginManifest.from_wire(loads_strict((root / "manifest.json").read_bytes()))
-    assert manifest.schema_version == 3
+    manifest = Manifest.from_json((root / "manifest.json").read_bytes())
+    assert manifest.trust == "restricted"
+    assert manifest.host_api_version == 1
+    (sidecar,) = [entry for entry in manifest.entries if entry.kind == "sidecar"]
+    assert [(command.entry_id, command.id) for command in manifest.commands] == [
+        ("main", f"local-example-{template_kind}")
+    ]
+    plan = loads_strict((root / "conformance" / "control-transcript.json").read_bytes())
+    assert plan["protocol"] == UNIFIED_ENTRY_PROTOCOL
     lock = loads_strict((root / "source-lock.json").read_bytes())
+    assert lock["schemaVersion"] == "candlescope.adapter-source-lock/2"
+    assert lock["adapter"]["entryArtifact"] == sidecar.path
+    assert lock["adapter"]["publisher"] == "local-developer"
+    if sidecar.runtime == "python-module":
+        generated = (root / sidecar.path).read_text(encoding="utf-8")
+        assert f'PROTOCOL = "{UNIFIED_ENTRY_PROTOCOL}"' in generated
+        assert "platform_v2" not in generated
+        compile(generated, sidecar.path, "exec")
     receipt = loads_strict((root / "build-receipt.json").read_bytes())
     assert lock["status"] == "pending-human-review"
     assert lock["review"]["thirdPartyCodeExecutionApproved"] is False
@@ -627,22 +668,183 @@ def test_completed_source_lock_rejects_host_internal_imports(tmp_path: Path) -> 
     assert raised.value.code == "PLUGIN_ADAPTER_SOURCE_HOST_IMPORT_FORBIDDEN"
 
 
-def test_reviewed_build_and_v3_cli_produce_inspectable_bundle(
+def test_build_ships_the_reviewed_entry_and_unpacked_wheels_as_a_unified_package(
+    tmp_path: Path,
+) -> None:
+    root = _complete_python_source(tmp_path)
+    output = tmp_path / "completed.cspkg"
+    validated, package = build_reviewed_adapter_package(root, output)
+    assert validated.plugin_id == package.manifest.id == "local.completed-adapter"
+    verified = verify_package(output)
+    assert verified.sha256 == package.sha256
+    assert verified.review()["manifest"]["trust"] == "restricted"
+    with zipfile.ZipFile(output) as archive:
+        names = set(archive.namelist())
+        shipped_entry = archive.read("adapter/main.py")
+        shipped_manifest = archive.read("manifest.json")
+    assert shipped_entry == (root / "adapter" / "main.py").read_bytes()
+    assert shipped_manifest == (root / "manifest.json").read_bytes()
+    assert {
+        "bundle.json",
+        "manifest.json",
+        "adapter/__init__.py",
+        "adapter/main.py",
+        "local_completed_adapter-0.1.0.dist-info/METADATA",
+        "licenses/LICENSE-MIT.txt",
+        "sbom/cyclonedx.json",
+    } <= names
+    # Wheels are unpacked; review evidence and build sources stay out.
+    assert not any(
+        name.startswith(("wheels/", "conformance/", "assessment/", "ci/"))
+        or name in {"source-lock.json", "build-receipt.json", "pyproject.toml"}
+        for name in names
+    )
+
+
+@pytest.mark.parametrize("part", ["manifest", "source-lock", "transcript"])
+def test_platform_v2_adapter_sources_are_refused_with_an_update_hint(
+    tmp_path: Path,
+    part: str,
+) -> None:
+    legacy_transcript = {
+        **_unified_transcript(),
+        "schemaVersion": "candlescope.plugin-v2-transcript.v1",
+        "protocol": "candlescope.plugin/2",
+    }
+    root = _complete_python_source(
+        tmp_path, transcript=legacy_transcript if part == "transcript" else None
+    )
+    if part == "manifest":
+        _write_json(
+            root / "manifest.json",
+            {
+                "schemaVersion": 3,
+                "plugin": {"id": "local.completed-adapter", "version": "0.1.0"},
+            },
+        )
+    elif part == "source-lock":
+        lock = loads_strict((root / "source-lock.json").read_bytes())
+        lock["schemaVersion"] = "candlescope.adapter-source-lock/1"
+        _write_json(root / "source-lock.json", lock)
+    with pytest.raises(GitHubImportError) as raised:
+        build_reviewed_adapter_package(root, tmp_path / "legacy.cspkg")
+    assert raised.value.code == "PLUGIN_ADAPTER_SOURCE_UPDATE_REQUIRED"
+    assert "scaffold-adapter" in raised.value.message
+    assert not (tmp_path / "legacy.cspkg").exists()
+
+
+def test_build_refuses_a_wheel_that_changes_the_reviewed_entry(tmp_path: Path) -> None:
+    root = _complete_python_source(tmp_path, wheel_entry=b"print('not reviewed')\n")
+    validate_adapter_source(root)  # Every input matches its receipt digest.
+    with pytest.raises(GitHubImportError) as raised:
+        build_reviewed_adapter_package(root, tmp_path / "changed.cspkg")
+    assert raised.value.code == "PLUGIN_ADAPTER_SOURCE_DIGEST_MISMATCH"
+    assert raised.value.details == {"path": "adapter/main.py"}
+    assert not (tmp_path / "changed.cspkg").exists()
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        "local_completed_adapter-0.1.0.data/scripts/tool",
+        "manifest.json",
+        "LICENSES/license-mit.txt",
+        "bundle.json",
+        "adapter/name with space.py",
+    ],
+)
+def test_build_refuses_wheel_members_it_cannot_unpack_faithfully(
+    tmp_path: Path,
+    member: str,
+) -> None:
+    root = _complete_python_source(tmp_path, wheel_extra={member: b"x\n"})
+    with pytest.raises(GitHubImportError) as raised:
+        build_reviewed_adapter_package(root, tmp_path / "wheel.cspkg")
+    assert raised.value.code == "PLUGIN_ADAPTER_BUILD_OUTPUT_INVALID"
+    assert not (tmp_path / "wheel.cspkg").exists()
+
+
+def test_build_output_is_created_once_unless_forced(tmp_path: Path) -> None:
+    root = _complete_python_source(tmp_path)
+    output = tmp_path / "out" / "adapter.cspkg"
+    output.parent.mkdir()
+    output.write_bytes(b"user file")
+    with pytest.raises(GitHubImportError) as exists:
+        build_reviewed_adapter_package(root, output)
+    assert exists.value.code == "PLUGIN_ADAPTER_BUILD_OUTPUT_EXISTS"
+    assert output.read_bytes() == b"user file"
+    _, package = build_reviewed_adapter_package(root, output, force=True)
+    assert verify_package(output).sha256 == package.sha256
+    assert sorted(path.name for path in output.parent.iterdir()) == ["adapter.cspkg"]
+    for invalid in (root / "runtime" / "self.cspkg", tmp_path / "adapter.zip"):
+        with pytest.raises(GitHubImportError) as raised:
+            build_reviewed_adapter_package(root, invalid)
+        assert raised.value.code == "PLUGIN_ADAPTER_BUILD_OUTPUT_INVALID"
+        assert not invalid.exists()
+
+
+@pytest.mark.anyio
+async def test_built_python_adapter_answers_the_unified_entry_protocol(
+    tmp_path: Path,
+) -> None:
+    # Restricted sidecars need an isolated runtime (Windows AppContainer);
+    # the reviewer-chosen full-trust variant runs the same generated entry here.
+    root = _complete_python_source(tmp_path, trust="full-trust")
+    _, package = build_reviewed_adapter_package(root, tmp_path / "run.cspkg")
+    app = SimpleNamespace(state=SimpleNamespace())
+    runtime = UnifiedRuntime(app, PackageStore(tmp_path / "store"))
+    await runtime.start()
+    try:
+        staged = runtime.store.stage(tmp_path / "run.cspkg")
+        assert staged.sha256 == package.sha256
+        runtime.store.activate(
+            staged.sha256,
+            expected_revision=runtime.store.snapshot()["revision"],
+            acknowledgement=f"full-trust:{staged.sha256}",
+        )
+        await runtime.reconcile()
+        assert runtime.errors == {}
+        (command,) = runtime.command_catalog()
+        result = await runtime.invoke_command(
+            "local.completed-adapter",
+            command["id"],
+            command["identity"],
+            command["instanceId"],
+            {"text": "波浪"},
+        )
+        assert result == {"status": "adapter-not-implemented"}
+    finally:
+        await runtime.stop()
+
+
+def test_v3_cli_checks_builds_and_inspects_unified_packages(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     root = _complete_python_source(tmp_path)
-    bundle_path = tmp_path / "completed.cspkg"
-    validated, bundle = build_reviewed_adapter_bundle(root, bundle_path)
-    assert validated.plugin_id == "local.completed-adapter"
-    assert bundle.manifest.plugin.id == "local.completed-adapter"
-    assert bundle_path.is_file()
+    output = tmp_path / "completed.cspkg"
     assert github_import_cli(["--json", "source-lock-check", str(root)]) == 0
     check_payload = json.loads(capsys.readouterr().out)
     assert check_payload["sourceLock"]["executionApprovedBySourceLock"] is True
-    assert github_import_cli(["--json", "inspect", str(bundle_path)]) == 0
+    assert github_import_cli(["--json", "build", str(root), str(output)]) == 0
+    build_payload = json.loads(capsys.readouterr().out)
+    assert build_payload["package"]["manifest"]["id"] == "local.completed-adapter"
+    assert github_import_cli(["--json", "inspect", str(output)]) == 0
     inspect_payload = json.loads(capsys.readouterr().out)
-    assert (
-        inspect_payload["bundle"]["manifest"]["plugin"]["id"]
-        == "local.completed-adapter"
+    assert inspect_payload["package"]["packageSha256"] == (
+        build_payload["package"]["packageSha256"]
     )
+    legacy = tmp_path / "legacy-v2.cspkg"
+    with zipfile.ZipFile(legacy, "w") as archive:
+        archive.writestr(
+            "bundle.json",
+            json.dumps({"schemaVersion": 3, "format": "candlescope.plugin-bundle/3"}),
+        )
+        archive.writestr(
+            "manifest.json",
+            json.dumps({"schemaVersion": 3, "plugin": {"id": "local.legacy"}}),
+        )
+    assert github_import_cli(["--json", "inspect", str(legacy)]) == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["code"] == "PLUGIN_PACKAGE_INVALID"
+    assert "update" in error["message"]
