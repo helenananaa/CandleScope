@@ -30,10 +30,58 @@ from tests.plugin_marketplace_testkit import (
 from tests.test_unified_marketplace import API, INDEX, MANAGE, sha, signed_package
 
 
+def _leave_interrupted_uninstall(platform, plugin_id: str) -> None:
+    """Leave what a v2 uninstall cut off after its registry write leaves on disk.
+
+    The registry and grants no longer list the plugin; the journal's recovery
+    target still does, and the v2 installer would have written it back. Nothing
+    in the product runs that recovery any more, so the migration must read the
+    journal's view, not the raw files, or it would treat the signed successor as
+    a fresh install and leave the plugin's settings and files behind.
+    """
+
+    registry = json.loads(platform.installer.registry_path.read_bytes())
+    grants = json.loads(platform.grant_store.path.read_bytes())
+    after_registry = {
+        **registry,
+        "plugins": [item for item in registry["plugins"] if item["pluginId"] != plugin_id],
+    }
+    after_grants = {
+        **grants,
+        "plugins": [item for item in grants["plugins"] if item["pluginId"] != plugin_id],
+    }
+    atomic_write_json(
+        platform.installer.state_transaction_path,
+        {
+            "schemaVersion": 1,
+            "transactionId": f"state-{'a' * 32}",
+            "operation": "uninstall",
+            "pluginId": plugin_id,
+            "createdAt": "2026-12-13T00:00:00Z",
+            "beforeRegistryPresent": True,
+            "beforeRegistry": registry,
+            "beforeGrantsPresent": True,
+            "beforeGrants": grants,
+            "afterRegistry": after_registry,
+            "recoveryTarget": {
+                "registryPresent": True,
+                "registry": registry,
+                "grantStorePresent": True,
+                "grants": grants,
+            },
+        },
+    )
+    atomic_write_json(platform.installer.registry_path, after_registry)
+    atomic_write_json(platform.grant_store.path, after_grants)
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("allow_legacy_execution", [True, False])
+@pytest.mark.parametrize(
+    ("allow_legacy_execution", "interrupted"),
+    [(True, False), (False, False), (False, True)],
+)
 async def test_republished_platform_package_preserves_data_and_rolls_back(
-    tmp_path, allow_legacy_execution
+    tmp_path, allow_legacy_execution, interrupted
 ):
     old = build_marketplace_bundle(tmp_path / "legacy").bundle
     plugin_id = old.manifest.plugin.id
@@ -230,7 +278,15 @@ async def test_republished_platform_package_preserves_data_and_rolls_back(
                 "plugins"
             ][0]
             assert before_catalog["installable"]
+            if interrupted:
+                _leave_interrupted_uninstall(platform, plugin_id)
+                raw = json.loads(platform.installer.registry_path.read_bytes())
+                assert plugin_id not in {item["pluginId"] for item in raw["plugins"]}
             review = await stage(successor, successor_bytes)
+            if interrupted:
+                # Read, not recovered: the journal is still there.
+                assert platform.installer.state_transaction_path.is_file()
+                assert review["legacy"]["legacyGrantSha256"] == retained.grant_sha256
             activated = await post(f"{path}/activate", json=review)
             assert activated.status_code == 200, activated.text
             identity = store.identity(plugin_id)

@@ -535,7 +535,7 @@ def create_core_plugin_router() -> APIRouter:
                 if migration is not None:
                     await platform.reconcile_plugin(plugin_id)
                     await asyncio.to_thread(
-                        export_marketplace_data, platform, plugin_id, migration
+                        export_marketplace_data, marketplace, plugin_id, migration
                     )
                     marketplace.migration_ready.add(
                         (plugin_id, migration["generation"])

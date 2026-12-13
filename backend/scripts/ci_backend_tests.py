@@ -207,11 +207,15 @@ STAGES = {
     # (ccxt-integration.yml already runs test_plugin_provider_v2.py).
     # test_retired_trading_notice.py: installs that used the retired Paper or Live
     # Broker are told at startup and in the plugin catalog (ADR-PLUGIN-001 Q2).
+    # test_plugin_predecessor_reader.py + test_platform_marketplace_migration.py: the
+    # marketplace reads a retired v2 predecessor without writing, interrupted
+    # transactions included, migrates its data and rolls back (ADR-PLUGIN-001 P4).
     "plugins": (
         "test_plugin_installer_v2.py", "test_unified_damaged_packages.py",
         "test_bundled_script_seed.py", "test_script_runtime_bases.py",
         "test_unified_providers.py", "test_plugin_provider_credentials.py",
-        "test_retired_trading_notice.py",
+        "test_retired_trading_notice.py", "test_plugin_predecessor_reader.py",
+        "test_platform_marketplace_migration.py",
     ),
     # Backtest fill kernels: millisecond latency, quantity steps and participation on bars,
     # prints and books.

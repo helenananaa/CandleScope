@@ -40,6 +40,7 @@ from app.plugin_installer_v2.registry import (
     ActivationRegistry,
     load_activation_registry,
 )
+from app.plugin_lifecycle.predecessor import PredecessorReader
 from app.plugin_marketplace_v2 import (
     BundleTrust,
     MarketplaceFetcher,
@@ -273,7 +274,10 @@ class CorePluginPlatform:
         self.wasm_runtime_enabled = self.installer.wasm_runtime_enabled
         self.marketplace = PluginMarketplaceService(
             root=self.root,
-            installer=self.installer,
+            # Legacy install/activation only; the predecessor is read by the reader.
+            installer=self.installer if allow_legacy_execution else None,
+            predecessor=PredecessorReader(self.root, host_version=self.installer.host_version),
+            host_version=self.installer.host_version,
             roots=tuple(marketplace_roots),
             enabled=marketplace_enabled,
             allow_legacy_execution=allow_legacy_execution,
