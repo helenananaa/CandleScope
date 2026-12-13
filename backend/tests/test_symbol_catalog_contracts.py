@@ -11,7 +11,6 @@ from app.api.v1.symbols import router
 from app.data_engine.history.exchange_policy import ExchangeHistoryPolicyResolver
 from app.exchanges import symbol_catalog as catalog
 from app.exchanges.rate_limits import RateLimitAdmission, RateLimitDeferred
-from app.plugin_market_v2.data_manager_port import DataManagerConsumerPort
 
 
 @pytest.mark.anyio
@@ -74,7 +73,7 @@ async def test_no_usable_catalog_is_retryable_failure_in_both_http_paths(monkeyp
 
 
 @pytest.mark.anyio
-async def test_http_history_and_plugin_share_one_catalog_and_eviction(monkeypatch):
+async def test_http_and_history_share_one_catalog_and_eviction(monkeypatch):
     now = time.time()
     row = {"symbol": "AAPL:XNAS", "baseAsset": "AAPL", "quoteAsset": "USD", "active": True,
            "exchange": "test", "marketType": "stock", "providerId": "provider", "venue": "XNAS",
@@ -96,14 +95,11 @@ async def test_http_history_and_plugin_share_one_catalog_and_eviction(monkeypatc
         response = await client.get("/symbols/exchange-info", params={"exchange": "test", "market_type": "stock"})
     assert response.status_code == 200
     assert response.json()["symbols"] == [row]
-    port = DataManagerConsumerPort(None)
-    request = SimpleNamespace(context=SimpleNamespace(exchange="test", market_type="stock"))
-    rows, _ = await port.list_symbols(request)
     resolver = ExchangeHistoryPolicyResolver(None)
     key = SimpleNamespace(exchange="test", market_type="stock", symbol="AAPL:XNAS")
-    assert rows == [row] and resolver._lookup_symbol(key) == row
-    rows[0]["venue"] = "mutated"
+    looked_up = resolver._lookup_symbol(key)
+    assert looked_up == row
+    looked_up["venue"] = "mutated"
     assert resolver._lookup_symbol(key)["venue"] == "XNAS"
     assert catalog.evict_exchange_metadata("test") == 1
-    assert (await port.list_symbols(request))[0] == []
     assert resolver._lookup_symbol(key) is None

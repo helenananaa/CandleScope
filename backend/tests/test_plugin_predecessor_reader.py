@@ -277,7 +277,7 @@ def test_a_listing_without_a_pending_journal_reads_only_the_registry(tmp_path: P
 def test_a_journal_pending_at_startup_is_shown_not_replayed(
     tmp_path: Path, operation: str
 ) -> None:
-    from app.plugin_core_v2 import CorePluginPlatform
+    from app.plugin_core_v2 import PluginCenter
 
     initial = build_hello_platform_bundle(tmp_path / "initial", version="0.1.0")
     update = build_hello_platform_bundle(tmp_path / "update", version="0.2.0")
@@ -305,14 +305,9 @@ def test_a_journal_pending_at_startup_is_shown_not_replayed(
     state_files = (installer.state_transaction_path, installer.registry_path, installer.grant_store.path)
     before = {path.name: path.read_bytes() for path in state_files}
 
-    # An upgraded app starts on this data folder with legacy execution off.
-    platform = CorePluginPlatform(
-        root=root,
-        host_name="CandleScope",
-        host_version=installer.host_version,
-        allow_legacy_execution=False,
-    )
-    asyncio.run(platform._refresh_static_state())
+    # An upgraded app starts its plugin center on this data folder.
+    platform = PluginCenter(root=root, host_version=installer.host_version)
+    asyncio.run(platform.start())
     assert {path.name: path.read_bytes() for path in state_files} == before
 
     listed = {item["id"]: item for item in platform.catalog()["plugins"]}

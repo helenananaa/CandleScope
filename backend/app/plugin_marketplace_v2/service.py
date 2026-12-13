@@ -16,7 +16,6 @@ import tempfile
 import uuid
 import zipfile
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -29,15 +28,12 @@ from candlescope_plugin_sdk.platform_v2 import (
     loads_strict,
 )
 
-from app.plugin_installer_v2 import PlatformPluginInstaller
 from app.plugin_installer_v2.bundle import (
     MAX_BUNDLE_BYTES,
     SBOM_PATH,
     VerifiedPlatformBundle,
-    verify_platform_bundle,
 )
 from app.plugin_installer_v2.errors import PlatformInstallerBaseError
-from app.plugin_installer_v2.registry import load_activation_registry
 from app.plugin_lifecycle.predecessor import (
     PredecessorError,
     PredecessorReader,
@@ -50,7 +46,6 @@ from app.plugin_lifecycle.store import (
     LifecycleError,
     RevisionConflict,
 )
-from app.plugin_security_v2.grants import manifest_publisher_identity
 from app.plugin_security_v2.sandbox import restricted_runtime_profile
 from app.plugin_security_v2.storage import atomic_write_json, security_lock
 from app.plugin_runtime_registry_v3.service import host_platform
@@ -640,26 +635,6 @@ class PinnedMarketplaceFetcher:
             connection.close()
 
 
-@dataclass(frozen=True, slots=True)
-class BundleTrust:
-    trust_level: str
-    publisher_identity: str
-    source: str
-    marketplace_id: str | None
-    release: ReleaseRecord | None
-
-    def to_wire(self) -> dict[str, Any]:
-        return {
-            "trustLevel": self.trust_level,
-            "publisherIdentity": self.publisher_identity,
-            "source": self.source,
-            "marketplaceId": self.marketplace_id,
-            "releaseSha256": (
-                self.release.artifact.sha256 if self.release is not None else None
-            ),
-        }
-
-
 class PluginMarketplaceService:
     """Own signed metadata and updates without owning grants or activation policy."""
 
@@ -667,12 +642,10 @@ class PluginMarketplaceService:
         self,
         *,
         root: Path | str,
-        installer: PlatformPluginInstaller | None = None,
-        predecessor: PredecessorReader | None = None,
-        host_version: str | None = None,
+        predecessor: PredecessorReader,
+        host_version: str,
         roots: tuple[MarketplaceRoot, ...] = (),
         enabled: bool = False,
-        allow_legacy_execution: bool = True,
         fetcher: MarketplaceFetcher | None = None,
         managed_runtime_registry: Any | None = None,
         operating_system: str | None = None,
@@ -682,31 +655,16 @@ class PluginMarketplaceService:
         now_provider: Callable[[], datetime] | None = None,
     ) -> None:
         self.root = Path(root).expanduser().resolve(strict=False)
-        # Only the legacy v2 install and activation branches use the installer; they
-        # run only when legacy execution is allowed (historical tests). Everything
-        # the product needs from a v2 predecessor comes from the read-only reader.
-        self.installer = installer
-        if host_version is None and installer is not None:
-            host_version = installer.host_version
+        # Nothing here installs or activates a v2 package (ADR-PLUGIN-001 P4):
+        # everything about a v2 predecessor comes from the read-only reader.
         if not isinstance(host_version, str) or not host_version.strip():
             raise ValueError("Marketplace needs the Host version")
         self.host_version = host_version.strip()
-        if predecessor is None:
-            if installer is None:
-                raise ValueError("Marketplace needs the previous plugin platform's root")
-            predecessor = PredecessorReader(installer.root, host_version=self.host_version)
         self.predecessor = predecessor
         self.roots = {item.marketplace_id: item for item in roots}
         self.enabled = enabled
-        if allow_legacy_execution and installer is None:
-            raise ValueError("legacy execution needs the v2 installer")
-        self.allow_legacy_execution = allow_legacy_execution
         self.fetcher = fetcher or PinnedMarketplaceFetcher()
-        self.managed_runtime_registry = (
-            managed_runtime_registry
-            if managed_runtime_registry is not None
-            else getattr(installer, "managed_runtime_registry", None)
-        )
+        self.managed_runtime_registry = managed_runtime_registry
         detected_os, detected_arch = host_platform()
         self.operating_system = operating_system or detected_os
         self.architecture = architecture or detected_arch
@@ -779,34 +737,8 @@ class PluginMarketplaceService:
     def legacy_fenced(self, plugin_id: str) -> bool:
         return plugin_id in self.legacy_fences()
 
-    def assert_legacy_inactive(self, plugin_id: str) -> None:
-        if not self.allow_legacy_execution:
-            return
-        previous = self._active_record(plugin_id)
-        if previous is not None and previous.enabled:
-            raise LifecycleError(
-                "Disable the existing Platform v2 plugin before activating a unified local package."
-            )
-
-    def _legacy_installer(self) -> PlatformPluginInstaller:
-        """The v2 installer for a legacy install or activation, or the update refusal.
-
-        A non-unified candidate can still be in the state file from an older app
-        version; in the product nothing installs, enables or disables v2 packages.
-        """
-
-        if not self.allow_legacy_execution or self.installer is None:
-            raise MarketplaceError(
-                "PLUGIN_PLATFORM_PACKAGE_UPDATE_REQUIRED",
-                "The publisher must provide an updated unified marketplace package.",
-                status_code=410,
-            )
-        return self.installer
-
     def _require_current_install_format(self, artifact) -> None:
-        if (
-            self.unified is not None or not self.allow_legacy_execution
-        ) and not self._is_unified(artifact):
+        if not self._is_unified(artifact):
             raise MarketplaceError(
                 "PLUGIN_PLATFORM_PACKAGE_UPDATE_REQUIRED",
                 "The publisher must provide an updated unified marketplace package.",
@@ -991,19 +923,12 @@ class PluginMarketplaceService:
                 raise MarketplaceError(
                     "PLUGIN_MARKETPLACE_RELEASE_REVOKED", "previous release was revoked"
                 )
-            if self.allow_legacy_execution:
-                # The restored predecessor will run again: check its launch target
-                # before the successor is disabled.
-                bundle, _installation = self._legacy_installer().verify_activation_static(
-                    record
-                )
-            else:
-                try:
-                    bundle = self.predecessor.verify_static(record)
-                except PredecessorError as exc:
-                    raise MarketplaceError(
-                        "PLUGIN_MARKETPLACE_MIGRATION_SOURCE_UNVERIFIED", exc.message
-                    ) from exc
+            try:
+                bundle = self.predecessor.verify_static(record)
+            except PredecessorError as exc:
+                raise MarketplaceError(
+                    "PLUGIN_MARKETPLACE_MIGRATION_SOURCE_UNVERIFIED", exc.message
+                ) from exc
             self._assert_bundle_release(bundle, release, publisher)
         return record, f"publisher-key:{publisher.key_id}"
 
@@ -1174,23 +1099,16 @@ class PluginMarketplaceService:
                         "signed sidecar entry digest does not match",
                     )
 
-    def _verify_artifact(self, path, release, publisher, artifact):
-        if self._is_unified(artifact):
-            manifest = self._verify_unified_artifact(path, release, artifact)
-            return {
-                "manifest": manifest,
-                "runtimeKinds": sorted(
-                    {entry.runtime for entry in manifest.entries if entry.runtime}
-                ),
-                "runtimeRegistry": [],
-                "sandboxAvailable": True,
-            }
-        bundle = verify_platform_bundle(
-            path,
-            expected_sha256=artifact.sha256,
-            host_version=self.host_version,
-        )
-        return self._assert_bundle_release(bundle, release, publisher, artifact)
+    def _verify_artifact(self, path, release, artifact):
+        manifest = self._verify_unified_artifact(path, release, artifact)
+        return {
+            "manifest": manifest,
+            "runtimeKinds": sorted(
+                {entry.runtime for entry in manifest.entries if entry.runtime}
+            ),
+            "runtimeRegistry": [],
+            "sandboxAvailable": True,
+        }
 
     @staticmethod
     def _unified_permission_diff(manifest, digest, current):
@@ -1704,142 +1622,6 @@ class PluginMarketplaceService:
                 details={"expected": expected, "actual": declared},
             )
 
-    def bundle_trust(
-        self,
-        bundle: VerifiedPlatformBundle,
-        *,
-        fallback_trust_level: str,
-    ) -> BundleTrust:
-        known = self._release_for_digest(bundle.sha256, include_expired=True)
-        if known is not None:
-            known_index, known_release = known
-            current_indexes = self._current_indexes()
-            valid_index = current_indexes.get(known_index.marketplace_id)
-            if valid_index is None:
-                cache_errors = self._current_cache_errors(current_indexes)
-                raise MarketplaceError(
-                    "PLUGIN_MARKETPLACE_OFFLINE_CACHE_INVALID",
-                    "verified publisher activation has no current valid offline index",
-                    details={
-                        "marketplaceId": known_index.marketplace_id,
-                        "reason": cache_errors.get(
-                            known_index.marketplace_id,
-                            "CACHE_UNAVAILABLE",
-                        ),
-                    },
-                )
-            release = valid_index.release_by_digest()[bundle.sha256]
-            publisher = valid_index.publisher_by_id()[release.publisher_id]
-            if valid_index.is_revoked(release, now=self._now()):
-                raise MarketplaceError(
-                    "PLUGIN_MARKETPLACE_RELEASE_REVOKED",
-                    "verified publisher release is revoked",
-                    details={
-                        "marketplaceId": valid_index.marketplace_id,
-                        "pluginId": release.plugin_id,
-                    },
-                )
-            self._assert_bundle_release(bundle, release, publisher)
-            return BundleTrust(
-                "verified-publisher",
-                f"publisher-key:{publisher.key_id}",
-                "signed-marketplace",
-                valid_index.marketplace_id,
-                release,
-            )
-        state = self._state()
-        candidate = next(
-            (
-                item
-                for item in state["candidates"]
-                if item["bundleSha256"] == bundle.sha256
-            ),
-            None,
-        )
-        if candidate is not None:
-            raise MarketplaceError(
-                "PLUGIN_MARKETPLACE_OFFLINE_CACHE_INVALID",
-                "signed marketplace candidate has no current verified index",
-                details={
-                    "marketplaceId": candidate["marketplaceId"],
-                    "pluginId": candidate["pluginId"],
-                    "reason": self._cache_errors.get(
-                        candidate["marketplaceId"],
-                        "CACHE_UNAVAILABLE",
-                    ),
-                },
-            )
-        local = next(
-            (
-                item
-                for item in state["localBundles"]
-                if item["bundleSha256"] == bundle.sha256
-            ),
-            None,
-        )
-        if local is not None:
-            expected = {
-                "pluginId": bundle.manifest.plugin.id,
-                "version": bundle.manifest.plugin.version,
-                "publisher": bundle.manifest.plugin.publisher,
-            }
-            if any(local[key] != value for key, value in expected.items()):
-                raise MarketplaceError(
-                    "PLUGIN_MARKETPLACE_LOCAL_EVIDENCE_INVALID",
-                    "local bundle evidence does not match the immutable bundle",
-                )
-            return BundleTrust(
-                "local-developer",
-                manifest_publisher_identity(bundle.manifest),
-                "local-file",
-                None,
-                None,
-            )
-        return BundleTrust(
-            fallback_trust_level,
-            manifest_publisher_identity(bundle.manifest),
-            "legacy-or-first-party-bootstrap",
-            None,
-            None,
-        )
-
-    def record_local_bundle(self, bundle: VerifiedPlatformBundle) -> None:
-        if self._release_for_digest(bundle.sha256, include_expired=True) is not None:
-            raise MarketplaceError(
-                "PLUGIN_MARKETPLACE_TRUST_DOWNGRADE_DENIED",
-                "signed marketplace artifact cannot be relabeled as local",
-            )
-        with security_lock(self.lock_path):
-            state = self._state()
-            current = next(
-                (
-                    item
-                    for item in state["localBundles"]
-                    if item["bundleSha256"] == bundle.sha256
-                ),
-                None,
-            )
-            record = {
-                "bundleSha256": bundle.sha256,
-                "pluginId": bundle.manifest.plugin.id,
-                "version": bundle.manifest.plugin.version,
-                "publisher": bundle.manifest.plugin.publisher,
-                "recordedAt": _utc_now(),
-            }
-            if current is not None:
-                comparable = {
-                    key: current[key] for key in record if key != "recordedAt"
-                }
-                expected = {key: record[key] for key in record if key != "recordedAt"}
-                if comparable != expected:
-                    raise MarketplaceError(
-                        "PLUGIN_MARKETPLACE_LOCAL_EVIDENCE_INVALID",
-                        "local bundle digest was rebound to another identity",
-                    )
-                return
-            state["localBundles"].append(record)
-            self._commit_state(state)
-
     def _cache_index(
         self,
         verified: VerifiedMarketplaceIndex,
@@ -2018,59 +1800,6 @@ class PluginMarketplaceService:
         index, release = matches[0]
         return index, release, index.publisher_by_id()[release.publisher_id]
 
-    def _assert_ownership(
-        self,
-        plugin_id: str,
-        release: ReleaseRecord,
-        marketplace_id: str,
-    ) -> Any | None:
-        if self.unified is not None and (
-            plugin_id in self.unified.store.snapshot()["plugins"]
-            or self.legacy_fenced(plugin_id)
-        ):
-            raise MarketplaceError(
-                "PLUGIN_MARKETPLACE_ACTIVATION_OWNED",
-                "a unified activation already owns this plugin ID",
-            )
-        current = self._active_record(plugin_id)
-        if current is None:
-            return None
-        trust = self._release_for_digest(
-            current.bundle_sha256,
-            include_expired=True,
-        )
-        if trust is None:
-            raise MarketplaceError(
-                "PLUGIN_MARKETPLACE_ACTIVATION_OWNED",
-                "marketplace cannot override a local or first-party activation",
-                details={"pluginId": plugin_id},
-            )
-        current_index, current_release = trust
-        if (
-            current_index.marketplace_id != marketplace_id
-            or current_release.publisher_id != release.publisher_id
-        ):
-            raise MarketplaceError(
-                "PLUGIN_MARKETPLACE_ACTIVATION_OWNED",
-                "marketplace cannot replace another source or publisher",
-                details={"pluginId": plugin_id},
-            )
-        if _major(current.version) != _major(release.version):
-            raise MarketplaceError(
-                "PLUGIN_MARKETPLACE_MIGRATION_REQUIRED",
-                "major-version marketplace updates require a future explicit migration contract",
-                details={
-                    "fromVersion": current.version,
-                    "toVersion": release.version,
-                },
-            )
-        if _version_key(release.version) <= _version_key(current.version):
-            raise MarketplaceError(
-                "PLUGIN_MARKETPLACE_UPDATE_NOT_NEWER",
-                "marketplace update must have a newer version",
-            )
-        return current
-
     def _artifact_path(self, digest: str) -> Path:
         if _SHA256.fullmatch(digest) is None:
             raise MarketplaceError(
@@ -2151,11 +1880,7 @@ class PluginMarketplaceService:
         artifact = self._artifact_for_host(release)
         self._require_current_install_format(artifact)
         self._assert_minimum_host(release)
-        unified = self._is_unified(artifact)
-        if unified:
-            self._unified_owner(plugin_id, release, index, publisher)
-        else:
-            self._assert_ownership(plugin_id, release, index.marketplace_id)
+        self._unified_owner(plugin_id, release, index, publisher)
         destination = self._artifact_path(artifact.sha256)
         cache_reused = False
         if artifact_bytes is None:
@@ -2206,9 +1931,7 @@ class PluginMarketplaceService:
             os.fsync(temporary.fileno())
             temporary_path = Path(temporary.name)
         try:
-            compatibility = self._verify_artifact(
-                temporary_path, release, publisher, artifact
-            )
+            compatibility = self._verify_artifact(temporary_path, release, artifact)
             _write_bytes(destination, artifact_bytes)
         finally:
             temporary_path.unlink(missing_ok=True)
@@ -2226,24 +1949,15 @@ class PluginMarketplaceService:
                     "PLUGIN_MARKETPLACE_CANDIDATE_STALE",
                     "marketplace release changed while its artifact was being verified",
                 )
-            if unified:
-                manifest = compatibility["manifest"]
-                current = self._unified_owner(plugin_id, release, index, publisher)
-                permission_diff = self._unified_permission_diff(
-                    manifest, artifact.sha256, current
-                )
-                legacy_review, legacy_version = self._legacy_review(
-                    plugin_id, release, index, publisher, self.unified.store.snapshot()
-                )
-                from_version = current["version"] if current else legacy_version
-            else:
-                current = self._assert_ownership(
-                    plugin_id, release, index.marketplace_id
-                )
-                permission_diff = self._legacy_installer().preview_permission_diff(
-                    destination, expected_sha256=artifact.sha256
-                ).to_wire()
-                from_version = current.version if current is not None else None
+            manifest = compatibility["manifest"]
+            current = self._unified_owner(plugin_id, release, index, publisher)
+            permission_diff = self._unified_permission_diff(
+                manifest, artifact.sha256, current
+            )
+            legacy_review, legacy_version = self._legacy_review(
+                plugin_id, release, index, publisher, self.unified.store.snapshot()
+            )
+            from_version = current["version"] if current else legacy_version
             candidate = {
                 "pluginId": plugin_id,
                 "version": release.version,
@@ -2281,13 +1995,12 @@ class PluginMarketplaceService:
                     "detail": None,
                 },
             }
-            if unified:
-                candidate["unifiedApproval"] = {
-                    "packageSha256": artifact.sha256,
-                    "permissions": list(manifest.permissions),
-                    "previousGeneration": current["generation"] if current else None,
-                    **({"legacy": legacy_review} if legacy_review else {}),
-                }
+            candidate["unifiedApproval"] = {
+                "packageSha256": artifact.sha256,
+                "permissions": list(manifest.permissions),
+                "previousGeneration": current["generation"] if current else None,
+                **({"legacy": legacy_review} if legacy_review else {}),
+            }
             state = self._state()
             existing = self._candidate(state, plugin_id)
             if existing and self._candidate_status(existing)["phase"] == "observing":
@@ -2328,17 +2041,7 @@ class PluginMarketplaceService:
                 "PLUGIN_MARKETPLACE_CANDIDATE_STALE",
                 "marketplace candidate no longer matches the verified index",
             )
-        if "unifiedApproval" in candidate:
-            self._unified_owner(plugin_id, release, index, publisher)
-        else:
-            if self.legacy_fenced(plugin_id):
-                raise MarketplaceError(
-                    "PLUGIN_MARKETPLACE_ACTIVATION_OWNED",
-                    "plugin already migrated to the unified lifecycle",
-                )
-            current = self._active_record(plugin_id)
-            if current is None or current.bundle_sha256 != artifact.sha256:
-                self._assert_ownership(plugin_id, release, index.marketplace_id)
+        self._unified_owner(plugin_id, release, index, publisher)
         path = self.artifact_directory / candidate["artifactFile"]
         if (
             path.is_symlink()
@@ -2353,7 +2056,7 @@ class PluginMarketplaceService:
                 "PLUGIN_MARKETPLACE_CACHE_INVALID",
                 "staged marketplace artifact failed its content-addressed check",
             )
-        self._verify_artifact(path, release, publisher, artifact)
+        self._verify_artifact(path, release, artifact)
         return dict(candidate), release, publisher, path
 
     def _replace_candidate_in_state(
@@ -2374,79 +2077,28 @@ class PluginMarketplaceService:
         state["candidates"].append(replacement)
         self._commit_state(state)
 
-    def _replace_candidate(self, replacement: dict[str, Any]) -> None:
-        with security_lock(self.lock_path):
-            self._replace_candidate_in_state(self._state(), replacement)
-
     def apply(self, plugin_id: str) -> dict[str, Any]:
         with security_lock(self.lock_path):
-            candidate, release, _publisher, path = self._verified_candidate(plugin_id)
-            if "unifiedApproval" in candidate:
-                if candidate["phase"] not in {"verified-staged", "activation-staged"}:
-                    raise MarketplaceError(
-                        "PLUGIN_MARKETPLACE_ACTIVATION_STATE_INVALID",
-                        "prepare the unified marketplace release before staging it",
-                    )
-                try:
-                    package = self.unified.store.stage(
-                        path, marketplace_digest=candidate["bundleSha256"]
-                    )
-                except (PackageError, LifecycleError) as exc:
-                    raise MarketplaceError(
-                        "PLUGIN_MARKETPLACE_CACHE_INVALID", str(exc)
-                    ) from exc
-                candidate["phase"] = "activation-staged"
-                self._replace_candidate_in_state(self._state(), candidate)
-                return {
-                    "candidate": candidate,
-                    "installation": {**package.review(), "publisherVerified": True},
-                }
-            installer = self._legacy_installer()
-            activation_savepoint = installer.capture_activation_state(plugin_id)
-            result = installer.install(
-                path,
-                expected_sha256=candidate["bundleSha256"],
-                enabled=False,
-                force_staged=True,
-            )
-            candidate["phase"] = "activation-staged"
-            candidate["permissionDiff"] = result.permission_diff
+            candidate, _release, _publisher, path = self._verified_candidate(plugin_id)
+            if candidate["phase"] not in {"verified-staged", "activation-staged"}:
+                raise MarketplaceError(
+                    "PLUGIN_MARKETPLACE_ACTIVATION_STATE_INVALID",
+                    "prepare the unified marketplace release before staging it",
+                )
             try:
-                self._replace_candidate_in_state(self._state(), candidate)
-            except BaseException as state_error:
-                if result.changed:
-                    try:
-                        installer.restore_activation_state(
-                            activation_savepoint,
-                            expected_activation_id=result.activation_id,
-                            expected_grant_record_sha256=(result.grant_record_sha256),
-                        )
-                    except BaseException as compensation_error:
-                        raise MarketplaceError(
-                            "PLUGIN_MARKETPLACE_APPLY_COMPENSATION_FAILED",
-                            "marketplace candidate commit failed and activation rollback did not complete",
-                            details={
-                                "pluginId": plugin_id,
-                                "activationId": result.activation_id,
-                                "stateError": (
-                                    f"{type(state_error).__name__}: {state_error}"
-                                )[:1024],
-                                "compensationError": (
-                                    f"{type(compensation_error).__name__}: "
-                                    f"{compensation_error}"
-                                )[:1024],
-                            },
-                        ) from compensation_error
-                raise
-        self.telemetry.record(
-            self._runtime_kind_label(self._artifact_for_host(release)),
-            "apply",
-            "success",
-        )
-        return {
-            "candidate": candidate,
-            "installation": result.to_wire(),
-        }
+                package = self.unified.store.stage(
+                    path, marketplace_digest=candidate["bundleSha256"]
+                )
+            except (PackageError, LifecycleError) as exc:
+                raise MarketplaceError(
+                    "PLUGIN_MARKETPLACE_CACHE_INVALID", str(exc)
+                ) from exc
+            candidate["phase"] = "activation-staged"
+            self._replace_candidate_in_state(self._state(), candidate)
+            return {
+                "candidate": candidate,
+                "installation": {**package.review(), "publisherVerified": True},
+            }
 
     def is_unified_candidate(self, plugin_id: str) -> bool:
         candidate = self._candidate(self._state(), plugin_id)
@@ -2632,179 +2284,30 @@ class PluginMarketplaceService:
                 else None,
             }
 
-    def begin_activation(self, plugin_id: str) -> dict[str, Any]:
-        with security_lock(self.lock_path):
-            candidate, release, _publisher, _path = self._verified_candidate(plugin_id)
-            if "unifiedApproval" in candidate:
-                raise MarketplaceError(
-                    "PLUGIN_MARKETPLACE_APPROVAL_REQUIRED",
-                    "unified marketplace releases require explicit approval",
-                    status_code=409,
-                )
-            installer = self._legacy_installer()
-            current = self._active_record(plugin_id)
-            artifact = self._artifact_for_host(release)
-            if (
-                current is None
-                or current.bundle_sha256 != artifact.sha256
-                or candidate["phase"] not in {"activation-staged", "observing"}
-            ):
-                raise MarketplaceError(
-                    "PLUGIN_MARKETPLACE_ACTIVATION_STATE_INVALID",
-                    "marketplace candidate is not the current staged activation",
-                )
-            result = installer.enable(plugin_id)
-            candidate["phase"] = "observing"
-            candidate["observation"] = {
-                "status": "observing",
-                "observedAt": None,
-                "detail": None,
-            }
-            try:
-                self._replace_candidate_in_state(self._state(), candidate)
-            except BaseException:
-                installer.disable(plugin_id)
-                raise
-        self.telemetry.record(
-            self._runtime_kind_label(self._artifact_for_host(release)),
-            "activate",
-            "success",
-        )
-        return {"candidate": candidate, "stateChange": result.to_wire()}
+    def refuse_legacy_activation(self, plugin_id: str) -> None:
+        """Answer an activation request that carries no unified approval.
 
-    def finish_observation(
-        self,
-        plugin_id: str,
-        *,
-        healthy: bool,
-        detail: str,
-    ) -> dict[str, Any]:
-        observed_release: ReleaseRecord | None = None
-        with security_lock(self.lock_path):
-            state = self._state()
-            candidate = self._candidate(state, plugin_id)
-            if candidate is None or candidate["phase"] != "observing":
-                raise MarketplaceError(
-                    "PLUGIN_MARKETPLACE_OBSERVATION_INVALID",
-                    "marketplace candidate is not under health observation",
-                )
-            if healthy:
-                _verified, release, _publisher, _path = self._verified_candidate(
-                    plugin_id
-                )
-                observed_release = release
-                current = self._active_record(plugin_id)
-                if (
-                    current is None
-                    or current.state != "active"
-                    or current.bundle_sha256 != self._artifact_for_host(release).sha256
-                ):
-                    raise MarketplaceError(
-                        "PLUGIN_MARKETPLACE_OBSERVATION_INVALID",
-                        "marketplace candidate lost its active verified activation",
-                    )
-            replacement = dict(candidate)
-            replacement["phase"] = "active" if healthy else "failed"
-            replacement["observation"] = {
-                "status": "passed" if healthy else "failed",
-                "observedAt": _utc_now(),
-                "detail": detail[:512],
-            }
-            self._replace_candidate_in_state(state, replacement)
-        if observed_release is None:
-            _index, observed_release, _publisher = self._release(
-                plugin_id,
-                candidate["version"],
-            )
-        self.telemetry.record(
-            self._runtime_kind_label(self._artifact_for_host(observed_release)),
-            "observation",
-            "success" if healthy else "failure",
-        )
-        return replacement
+        A missing or changed candidate gets its own error and a v2 candidate an
+        older app version prepared is refused as "update required"; a current
+        unified candidate needs the reviewed approval.
+        """
 
-    def mark_rolled_back(self, plugin_id: str, *, detail: str) -> None:
         with security_lock(self.lock_path):
-            state = self._state()
-            candidate = self._candidate(state, plugin_id)
-            if candidate is None:
-                return
-            replacement = dict(candidate)
-            replacement["phase"] = "rolled-back"
-            replacement["observation"] = {
-                "status": "rolled-back",
-                "observedAt": _utc_now(),
-                "detail": detail[:512],
-            }
-            self._replace_candidate_in_state(state, replacement)
-        try:
-            _index, release, _publisher = self._release(
-                plugin_id,
-                candidate["version"],
-            )
-        except MarketplaceError:
-            return
-        self.telemetry.record(
-            self._runtime_kind_label(self._artifact_for_host(release)),
-            "rollback",
-            "success",
+            self._verified_candidate(plugin_id)
+        raise MarketplaceError(
+            "PLUGIN_MARKETPLACE_APPROVAL_REQUIRED",
+            "unified marketplace releases require explicit approval",
+            status_code=409,
         )
 
-    def enforce_trust_policy(self) -> tuple[str, ...]:
-        changed: list[str] = []
+    def enforce_trust_policy(self) -> None:
+        """Quarantine cached candidates whose signed release was revoked."""
+
         quarantined_digests: set[str] = set()
         with security_lock(self.lock_path):
             state = self._state()
             state_changed = False
             current_indexes = self._current_indexes()
-            legacy_records = (
-                load_activation_registry(self.installer.registry_path).plugins
-                if self.allow_legacy_execution
-                else ()
-            )
-            fenced = self.legacy_fences() if legacy_records else set()
-            for record in legacy_records:
-                if record.state != "active" or record.plugin_id in fenced:
-                    continue
-                known = self._release_for_digest(
-                    record.bundle_sha256,
-                    include_expired=True,
-                )
-                if known is None:
-                    candidate = next(
-                        (
-                            item
-                            for item in state["candidates"]
-                            if item["bundleSha256"] == record.bundle_sha256
-                        ),
-                        None,
-                    )
-                    if candidate is None:
-                        continue
-                    result = self.installer.disable(record.plugin_id)
-                    if result.changed:
-                        changed.append(record.plugin_id)
-                    continue
-                index, release = known
-                valid = current_indexes.get(index.marketplace_id)
-                blocked = valid is None or valid.is_revoked(release, now=self._now())
-                if blocked:
-                    result = self.installer.disable(record.plugin_id)
-                    if result.changed:
-                        changed.append(record.plugin_id)
-                    if valid is not None and valid.is_revoked(release, now=self._now()):
-                        artifact = next(
-                            item
-                            for item in release.artifacts
-                            if item.sha256 == record.bundle_sha256
-                        )
-                        if self._artifact_path(artifact.sha256).exists():
-                            self._quarantine_cached_artifact(
-                                release=release,
-                                artifact=artifact,
-                                reason="SIGNED_REVOCATION",
-                            )
-                            quarantined_digests.add(artifact.sha256)
             for candidate in state["candidates"]:
                 known = self._release_for_digest(
                     candidate["bundleSha256"],
@@ -2853,7 +2356,6 @@ class PluginMarketplaceService:
                     "revocation-quarantine",
                     "quarantined",
                 )
-        return tuple(changed)
 
     def _update_for_record(self, record: Any) -> dict[str, Any]:
         state = self._state()
@@ -3017,10 +2519,7 @@ class PluginMarketplaceService:
                     for index, release in releases
                     if not index.is_revoked(release, now=self._now())
                     and self._release_available_on_host(release)
-                    and (
-                        (self.unified is None and self.allow_legacy_execution)
-                        or self._is_unified(self._artifact_for_host(release))
-                    )
+                    and self._is_unified(self._artifact_for_host(release))
                 ),
                 None,
             )

@@ -1,8 +1,6 @@
-"""Host-owned Phase 9 integration gateways."""
+"""Host-owned network and provider-key gateways for unified sidecars."""
 
 from .credentials import CredentialInjection, ProviderCredentialInjector
-from .endpoints import PluginEndpointResponse, PluginHttpEndpointGateway
-from .files import UserFileDownload, UserFileSelection, UserSelectedFileBroker
 from .network import (
     ConnectionControl,
     HostHttpGateway,
@@ -11,7 +9,6 @@ from .network import (
     PinnedHttpResponse,
     resolve_public_addresses,
 )
-from .runtime import PluginIntegrationGateway
 
 __all__ = [
     "ConnectionControl",
@@ -20,12 +17,6 @@ __all__ = [
     "HttpTransport",
     "PinnedHttpRequest",
     "PinnedHttpResponse",
-    "PluginEndpointResponse",
-    "PluginHttpEndpointGateway",
-    "PluginIntegrationGateway",
     "ProviderCredentialInjector",
-    "UserFileDownload",
-    "UserFileSelection",
-    "UserSelectedFileBroker",
     "resolve_public_addresses",
 ]

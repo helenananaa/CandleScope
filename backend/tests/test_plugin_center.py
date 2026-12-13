@@ -1,32 +1,33 @@
-"""The plugin center without Platform v2 running (ADR-PLUGIN-001 P4b2).
+"""The plugin center without Platform v2 running (ADR-PLUGIN-001 P4).
 
-The product builds ``PluginCenter`` instead of ``CorePluginPlatform``: no v2
-installer, activation writer or supervisor. These tests seed what an older app
-left on disk, then drive the center through the same routes the desktop uses.
+No v2 installer, activation writer or supervisor runs in the product. These
+tests seed what an older app left on disk, then drive the center through the
+same routes the desktop uses.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import httpx
 import pytest
 from fastapi import FastAPI
 
-from app.plugin_core_v2 import CorePluginPlatform, PluginCenter, create_core_plugin_router
+from app.plugin_core_v2 import PluginCenter, create_core_plugin_router
 from app.plugin_core_v2.private_storage import StorageNamespace
 from app.plugin_lifecycle.store import PackageStore
 from app.plugin_lifecycle.runtime import UnifiedRuntime
 from app.plugin_security_v2.management import LocalManagementGuard
-from app.plugin_security_v2.storage import atomic_write_json
 from tests.plugin_marketplace_testkit import (
     MARKETPLACE_TEST_NOW,
     SignedMarketplaceBuilder,
     build_marketplace_bundle,
 )
-from tests.test_unified_marketplace import API, INDEX, MANAGE, sha, signed_package
+from tests.plugin_predecessor_testkit import seed_signed_v2_install
+from tests.test_unified_marketplace import API, INDEX, MANAGE, signed_package
 
 # What v2 owned; the center must never change any of it.
 V2_STATE = (
@@ -62,47 +63,10 @@ def _v2_state(root: Path) -> dict[str, str]:
 
 def _seed_v2_install(root: Path, old, builder) -> tuple[str, StorageNamespace]:
     """What an older CandleScope left: an enabled v2 install, its signed grants,
-    settings, host storage and sandbox files. The old platform is then dropped."""
+    settings, host storage and sandbox files."""
 
-    legacy = CorePluginPlatform(
-        root=root,
-        host_name="CandleScope",
-        host_version="0.4.0",
-        allow_legacy_execution=False,
-        marketplace_enabled=True,
-        marketplace_roots=(builder.root,),
-        marketplace_now_provider=lambda: MARKETPLACE_TEST_NOW,
-    )
-    legacy.installer.install(old.path, expected_sha256=old.sha256, enabled=True)
     publisher = f"publisher-key:{builder.publisher['keyId']}"
-    legacy.grant_store.reconcile(
-        old.manifest,
-        bundle_sha256=old.sha256,
-        manifest_sha256=old.manifest_sha256,
-        publisher_identity=publisher,
-    )
-    namespace = StorageNamespace(old.manifest.plugin.id, publisher)
-    legacy.private_storage.kv_put(namespace, "account", {"saved": 7})
-    atomic_write_json(
-        legacy.settings.path,
-        {
-            "schemaVersion": 1,
-            "revision": 1,
-            "records": [
-                {
-                    "pluginId": old.manifest.plugin.id,
-                    "publisherIdentityHash": sha(publisher.encode()).removeprefix("sha256:"),
-                    "contributionId": "preferences",
-                    "schemaSha256": sha(b"preferences"),
-                    "value": {"layout": "compact"},
-                    "updatedAt": "2026-07-23T02:00:00Z",
-                }
-            ],
-        },
-    )
-    sandbox = root / "sandbox-v2" / "private" / legacy._sandbox_key(old, publisher)
-    (sandbox / "nested").mkdir(parents=True)
-    (sandbox / "nested" / "state.bin").write_bytes(b"original")
+    _installer, namespace = seed_signed_v2_install(root, old, publisher)
     return publisher, namespace
 
 
@@ -168,12 +132,15 @@ async def test_the_center_migrates_a_v2_install_and_rolls_back_without_writing_v
             assert detail.json()["rollback"]["available"] is False
             permissions = await get(f"{API}/manage/permissions?plugin_id={plugin_id}")
             assert [item["pluginId"] for item in permissions.json()["grants"]] == [plugin_id]
-            # Routes for running v2 packages answer as a switched-off platform.
-            assert (await get(f"{API}/manage/diagnostics")).status_code == 503
-            # … and running a v2 package gets the explicit "update required".
+            # Views, assets, endpoints and diagnostics of running v2 packages are gone.
+            for removed in ("ui/snapshot", "manage/diagnostics", "manage/notifications"):
+                assert (await get(f"{API}/{removed}")).status_code == 404, removed
+            # Running or changing a v2 package gets the explicit "update required".
             for refused in (
                 await post(f"{API}/manage/{plugin_id}/enable"),
                 await post(f"{API}/manage/commands/{plugin_id}.hello/invoke", json={}),
+                await post(f"{API}/manage/install"),
+                await get(f"{API}/manage/settings/{plugin_id}.preferences"),
             ):
                 assert refused.status_code == 410, refused.text
                 assert refused.json()["detail"]["code"] == "PLUGIN_PLATFORM_PACKAGE_UPDATE_REQUIRED"
@@ -233,29 +200,63 @@ async def test_the_center_migrates_a_v2_install_and_rolls_back_without_writing_v
 
 
 @pytest.mark.asyncio
-async def test_the_center_shows_what_the_retired_platform_showed(tmp_path: Path) -> None:
+async def test_the_center_lists_a_v2_install_read_only_as_update_required(
+    tmp_path: Path,
+) -> None:
     old = build_marketplace_bundle(tmp_path / "legacy").bundle
     builder = SignedMarketplaceBuilder.create()
     builder.add_release(old)
     root = tmp_path / "platform"
-    _seed_v2_install(root, old, builder)
+    publisher, _namespace = _seed_v2_install(root, old, builder)
     plugin_id = old.manifest.plugin.id
+    before = _v2_state(root)
 
-    legacy = CorePluginPlatform(
-        root=root, host_name="CandleScope", host_version="0.4.0", allow_legacy_execution=False
-    )
     center = PluginCenter(root=root, host_version="0.4.0")
-    await legacy.start()
     await center.start()
     try:
-        # The desktop's parsers are strict: the same records give the same answers.
-        assert center.catalog() == legacy.catalog()
-        assert center.management_detail(plugin_id) == legacy.management_detail(plugin_id)
-        assert center.permission_summary() == legacy.permission_summary()
-        assert center.health_summary()["installed"] == 1
+        # The desktop's parsers are strict: this is the shape they read.
+        [item] = center.catalog()["plugins"]
+        assert item == {
+            "id": plugin_id,
+            "name": old.manifest.plugin.name,
+            "version": old.manifest.plugin.version,
+            "publisher": old.manifest.plugin.publisher,
+            "state": "active",
+            "enabled": True,
+            "trustLevel": "untrusted",
+            "available": False,
+            "unavailableReason": "PLUGIN_PLATFORM_PACKAGE_UPDATE_REQUIRED",
+            "permissions": {
+                "activationReady": True,
+                "requiredSatisfied": True,
+                "permissions": [],
+                "requiredPermissionIds": [],
+            },
+            "contributions": [],
+            "runtime": {"entrypoints": []},
+        }
+        detail = center.management_detail(plugin_id)
+        assert detail["plugin"] == item
+        assert detail["health"] == {
+            "available": False,
+            "unavailableReason": "PLUGIN_PLATFORM_PACKAGE_UPDATE_REQUIRED",
+            "entrypoints": [],
+        }
+        assert detail["rollback"] == {
+            "available": False,
+            "reason": "PLUGIN_PLATFORM_PACKAGE_UPDATE_REQUIRED",
+        }
+        [summary] = center.permission_summary()
+        assert (summary["pluginId"], summary["publisherIdentity"], summary["bundleSha256"]) == (
+            plugin_id,
+            publisher,
+            old.sha256,
+        )
+        health = center.health_summary()
+        assert (health["installed"], health["runningEntrypoints"]) == (1, 0)
     finally:
-        await legacy.stop()
         await center.stop()
+    assert _v2_state(root) == before
 
 
 @pytest.mark.asyncio
@@ -283,3 +284,20 @@ async def test_an_unreadable_predecessor_leaves_the_center_open_and_degraded(
     assert catalog["platform"]["notices"] == [{"code": "X"}]
     assert catalog["plugins"] == []
     assert center.health_summary()["status"] == "degraded"
+
+
+def test_the_published_schema_declares_every_path_parameter() -> None:
+    app = FastAPI()
+    app.include_router(create_core_plugin_router())
+    schema = app.openapi()
+    undeclared = sorted(
+        f"{method.upper()} {path} {{{name}}}"
+        for path, operations in schema["paths"].items()
+        for method, operation in operations.items()
+        for name in re.findall(r"{([^}:]+)(?::[^}]*)?}", path)
+        if name
+        not in {item["name"] for item in operation.get("parameters", ()) if item["in"] == "path"}
+    )
+    assert undeclared == []
+    # The retired management routes still answer, just unpublished.
+    assert not any("/invoke" in path or path.endswith("/enable") for path in schema["paths"])

@@ -192,10 +192,6 @@ def create_unified_router():
                         runtime.store.review, body["digest"]
                     )
                     manifest = Manifest.from_wire(review["manifest"])
-                    if marketplace is not None:
-                        await asyncio.to_thread(
-                            marketplace.assert_legacy_inactive, manifest.id
-                        )
                     await asyncio.to_thread(runtime.validate_activation, manifest)
                     result = await asyncio.to_thread(
                         runtime.store.activate,

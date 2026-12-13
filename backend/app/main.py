@@ -878,10 +878,6 @@ async def _startup_event_impl() -> None:
             if marketplace is not None:
                 marketplace.bind_unified(app.state.unified_plugin_runtime)
             await plugin_platform_v2.start()
-            plugin_platform_v2.publish_event(
-                "candlescope.app.ready/1",
-                {"hostVersion": PLUGIN_PLATFORM_V2_HOST_VERSION},
-            )
         except Exception as exc:
             code, message = _plugin_plane_issue_from_exception(exc)
             _mark_plugin_plane_degraded(code=code, message=message)
@@ -1122,9 +1118,6 @@ async def _shutdown_components() -> None:
     plugin_platform_v2 = getattr(app.state, "plugin_platform_v2", None)
     if plugin_platform_v2 is not None:
         try:
-            plugin_platform_v2.publish_event(
-                "candlescope.app.stopping/1", {"reason": "Application shutdown"}
-            )
             await plugin_platform_v2.stop()
         except Exception as exc:
             logger.warning("Plugin Platform v2 shutdown error: %s", exc, exc_info=True)

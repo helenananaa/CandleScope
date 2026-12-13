@@ -28,6 +28,20 @@ RETIRED_MODULES = (
     # tells installs that used them at startup.
     "app.plugin_paper_v2",
     "app.plugin_live_v2",
+    # The Platform v2 execution lifecycle (ADR-PLUGIN-001 P4c): CorePluginPlatform
+    # and what only it used. The plugin center lists a v2 install read-only and
+    # unified packages run through app.plugin_lifecycle.
+    "app.plugin_core_v2.runtime",
+    "app.plugin_core_v2.adapters",
+    "app.plugin_core_v2.assets",
+    "app.plugin_core_v2.events",
+    "app.plugin_core_v2.jobs",
+    "app.plugin_core_v2.local_bundle",
+    "app.plugin_market_v2",
+    "app.plugin_gateway_v2.endpoints",
+    "app.plugin_gateway_v2.files",
+    "app.plugin_gateway_v2.runtime",
+    "app.plugin_security_v2.trust",
 )
 RETIRED_FILES = (
     "frontend/desktop/trusted-extension-host.mjs",
@@ -45,6 +59,17 @@ RETIRED_FILES = (
     "packages/candlescope-plugin-python-indicator/scripts/build_bundle.py",
     # Benchmarked the v1 runtime; its recorded baselines stay under docs/perf-baselines.
     "backend/scripts/plugin_platform_phase0_baseline.py",
+    # Platform v2 multi-runtime and marketplace gates built on CorePluginPlatform
+    # (ADR-PLUGIN-001 P4c); their recorded evidence stays under docs/.
+    "backend/scripts/plugin_platform_multi_runtime_phase2.py",
+    "backend/scripts/plugin_platform_multi_runtime_phase3.py",
+    "backend/scripts/plugin_platform_multi_runtime_phase4.py",
+    "backend/scripts/plugin_platform_multi_runtime_phase5.py",
+    "backend/scripts/plugin_platform_multi_runtime_phase6.py",
+    "backend/scripts/plugin_platform_multi_runtime_phase7.py",
+    "backend/scripts/plugin_platform_multi_runtime_phase8.py",
+    "backend/scripts/plugin_platform_multi_runtime_phase10.py",
+    "backend/scripts/plugin_platform_multi_runtime_phase11_support.py",
 )
 # Where a retired file could be launched from: desktop code, build and smoke
 # scripts, npm scripts and CI workflows.

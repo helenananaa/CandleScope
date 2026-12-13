@@ -59,8 +59,6 @@ def _permission_summary(
 
 class PluginCenter(DisabledCorePluginPlatform):
     enabled = True
-    allow_legacy_execution = False
-    trust_ux_enabled = False
 
     def __init__(
         self,
@@ -83,7 +81,6 @@ class PluginCenter(DisabledCorePluginPlatform):
             host_version=host_version,
             roots=tuple(marketplace_roots),
             enabled=marketplace_enabled,
-            allow_legacy_execution=False,
             fetcher=marketplace_fetcher,
             now_provider=marketplace_now_provider,
         )
