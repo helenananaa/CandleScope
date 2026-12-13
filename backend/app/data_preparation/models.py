@@ -91,6 +91,12 @@ class PreparationRequest(BaseModel):
             raise ValueError("intent exceeds 256 KB")
         return self
 
+    @property
+    def replay_context(self) -> bool:
+        return (self.consumer == "PREFETCH" and not self.progressive
+                and self.intent == {"purpose": "replay_display_history"}
+                and all(item.role == "BARS" for item in self.requirements))
+
     def identity(self) -> str:
         return fingerprint(self.model_dump(exclude={"idempotency_key"}))
 

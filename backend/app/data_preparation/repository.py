@@ -225,6 +225,19 @@ class PreparationRepository:
         result["cancel_requested"] = bool(result["cancel_requested"])
         return result
 
+    @staticmethod
+    def _retain_context(db, job):
+        """Check a prior READY selection and pin all its inputs in the caller's transaction."""
+        missing = db.execute("""SELECT 1 FROM json_each(?, '$.inputs') AS item
+            LEFT JOIN preparation_chunks AS c ON c.key=json_extract(item.value, '$.key')
+            WHERE c.key IS NULL LIMIT 1""", (job["result"],)).fetchone()
+        if missing:
+            return False
+        db.execute("""INSERT OR IGNORE INTO preparation_refs(owner,chunk_key)
+            SELECT ?,json_extract(value,'$.key') FROM json_each(?, '$.inputs')""",
+            (job["id"], job["result"]))
+        return True
+
     def create(self, request: PreparationRequest, total: int):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -233,7 +246,12 @@ class PreparationRepository:
             if old:
                 if old["fingerprint"] != request.identity():
                     raise PreparationError("IDEMPOTENCY_CONFLICT", "Key belongs to a different preparation")
-                return self.wire(old)
+                if not (request.replay_context and old["state"] == "READY"):
+                    return self.wire(old)
+                if self._retain_context(db, old):
+                    return self.wire(old)
+                # A legacy unpinned selection was evicted. Re-admit it under
+                # the original key, with today's coverage and budget checks.
             count = db.execute("SELECT COUNT(*) FROM preparation_jobs WHERE state NOT IN ('READY','FAILED','CANCELLED')").fetchone()[0]
             if count >= 64:
                 raise PreparationError("QUEUE_FULL", "Too many active data preparation jobs")
@@ -252,12 +270,20 @@ class PreparationRepository:
             active_reserved = db.execute("SELECT COALESCE(SUM(reserved_bytes),0) FROM preparation_jobs WHERE state IN ('QUEUED','RUNNING')").fetchone()[0]
             if used + active_reserved + reserved > self.cache_budget_bytes:
                 raise PreparationError("STORAGE_BUDGET", "Preparation cache budget is reserved; wait for active jobs or release unused cached inputs")
-            job_id = uuid.uuid4().hex
             now = self.now()
-            db.execute("""INSERT INTO preparation_jobs
-                (id,idempotency_key,fingerprint,request,state,stage,total,reserved_bytes,created_ms,updated_ms)
-                VALUES (?,?,?,?,'QUEUED','QUEUED',?,?,?,?)""",
-                (job_id, request.idempotency_key, request.identity(), canonical(request.model_dump()), total, reserved, now, now))
+            if old:
+                job_id = old["id"]
+                db.execute("DELETE FROM preparation_refs WHERE owner=?", (job_id,))
+                db.execute("""UPDATE preparation_jobs SET state='QUEUED',stage='QUEUED',
+                    completed=0,total=?,reserved_bytes=?,result=NULL,error=NULL,attempts=0,
+                    next_attempt_ms=0,revision=revision+1,updated_ms=? WHERE id=?""",
+                    (total, reserved, now, job_id))
+            else:
+                job_id = uuid.uuid4().hex
+                db.execute("""INSERT INTO preparation_jobs
+                    (id,idempotency_key,fingerprint,request,state,stage,total,reserved_bytes,created_ms,updated_ms)
+                    VALUES (?,?,?,?,'QUEUED','QUEUED',?,?,?,?)""",
+                    (job_id, request.idempotency_key, request.identity(), canonical(request.model_dump()), total, reserved, now, now))
             created = self.wire(db.execute("SELECT * FROM preparation_jobs WHERE id=?", (job_id,)).fetchone())
         self.updates.notify(job_id)
         return created
@@ -273,9 +299,7 @@ class PreparationRepository:
         Cold acquisition, training launch and other consumers keep their budget
         barrier. All coverage and retained references commit together.
         """
-        if (request.consumer != "PREFETCH" or request.progressive
-                or request.intent != {"purpose": "replay_display_history"}
-                or any(item.role != "BARS" for item in request.requirements)):
+        if not request.replay_context:
             return None
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -285,7 +309,7 @@ class PreparationRepository:
                 if old["fingerprint"] != request.identity():
                     raise PreparationError("IDEMPOTENCY_CONFLICT", "Key belongs to a different preparation")
                 if old["state"] == "READY":
-                    return self.wire(old)
+                    return self.wire(old) if self._retain_context(db, old) else None
                 # A worker may already own any nonterminal job. Never replace
                 # its selected inputs or cancel/retry it from this read path.
                 return None
@@ -345,8 +369,10 @@ class PreparationRepository:
                 db.execute("INSERT OR REPLACE INTO preparation_settings VALUES ('storage_inventory_generation',?)", (canonical(generation),))
                 db.execute("INSERT OR REPLACE INTO preparation_settings VALUES ('storage_inventory_state',?)", (canonical("SCANNING"),))
             # Cancellation wins over late publication/consumer replies.
-            if job["cancel_requested"] and state == "READY":
-                state, stage = "CANCELLED", "CANCELLED"
+            if job["cancel_requested"] and state in {"READY", "BLOCKED_STORAGE", "FAILED"}:
+                state, stage, error = "CANCELLED", "CANCELLED", None
+            if state == "CANCELLED":
+                db.execute("DELETE FROM preparation_refs WHERE owner=?", (job_id,))
             db.execute("""UPDATE preparation_jobs SET state=?,stage=?,completed=?,result=?,error=?,
                 waiting=NULL,revision=revision+1,updated_ms=? WHERE id=?""",
                 (state or job["state"], stage or job["stage"],
@@ -364,13 +390,22 @@ class PreparationRepository:
                 (value, self.now(), job_id, value, value))
         self.updates.notify(job_id)
 
+    def _cancel_blocked(self, db, job_id):
+        # A blocked job has no worker to observe a cancellation checkpoint.
+        db.execute("""UPDATE preparation_jobs SET state='CANCELLED',stage='CANCELLED',
+            cancel_requested=1,waiting=NULL,error=NULL,revision=revision+1,updated_ms=? WHERE id=?""",
+            (self.now(), job_id))
+        db.execute("DELETE FROM preparation_refs WHERE owner=?", (job_id,))
+
     def cancel(self, job_id):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = self.wire(db.execute("SELECT * FROM preparation_jobs WHERE id=?", (job_id,)).fetchone())
             if row["stage"] == "STARTING":
                 raise PreparationError("START_IN_PROGRESS", "Prepared data is being attached to a run; wait for the run result")
-            if row["state"] not in TERMINAL:
+            if row["state"] == "BLOCKED_STORAGE":
+                self._cancel_blocked(db, job_id)
+            elif row["state"] not in TERMINAL:
                 db.execute("UPDATE preparation_jobs SET cancel_requested=1,revision=revision+1,updated_ms=? WHERE id=?",
                            (self.now(), job_id))
         self.updates.notify(job_id)
@@ -429,6 +464,10 @@ class PreparationRepository:
     def recover(self):
         with self.connect() as db:
             db.execute("UPDATE preparation_jobs SET state='QUEUED',stage='RECOVERING',waiting=NULL,revision=revision+1 WHERE state='RUNNING'")
+            # Older processes could leave a cancellation pending indefinitely.
+            for row in db.execute("""SELECT id FROM preparation_jobs
+                    WHERE state='BLOCKED_STORAGE' AND cancel_requested=1""").fetchall():
+                self._cancel_blocked(db, row["id"])
             db.execute("DELETE FROM preparation_refs WHERE owner LIKE 'acquire:%'")
             db.execute("UPDATE preparation_publication_writes SET state='ABANDONED'")
 
