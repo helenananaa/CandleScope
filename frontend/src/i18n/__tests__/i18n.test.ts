@@ -495,7 +495,7 @@ test("pt-BR host chrome uses Brazilian trading copy rather than English clones o
     assert.equal(t("alert.empty"), "Ainda não há regras de alerta");
     assert.equal(t("export.saveCurrent"), "Salvar prévia atual");
     assert.equal(t("export.chartLoading"), "O gráfico ainda está carregando dados.");
-    assert.equal(t("plugin.live.reviewTitle"), "Revisar uma intenção preparada exata");
+    assert.match(t("plugin.notice.tradingRetired", { paths: "x" }), /negociação simulada/);
     assert.equal(t("core.error.exchangeList"), "Falha ao carregar a lista de exchanges");
     const clones: string[] = [];
     const mashups: string[] = [];

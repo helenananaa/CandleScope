@@ -44,7 +44,6 @@ const appShell = fs.readFileSync(path.join(root, "src", "app", "AppShell.tsx"), 
 assert.doesNotMatch(appShell, /candlescope\.market-scanner|hello-command|scheduled-notification/, "AppShell must not branch on plugin IDs");
 assert.match(appShell, /PluginPlatformToolbar/);
 assert.match(appShell, /PluginPlatformSurfaces/);
-assert.match(appShell, /PluginPlatformStatus/);
 assert.match(appShell, /PluginUiErrorBoundary/);
 
 // Executable host modules have one separate gateway; ordinary v2 views remain opaque.

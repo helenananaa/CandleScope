@@ -205,10 +205,13 @@ STAGES = {
     # through the Host gateway, drain before revoke (ADR-PLUGIN-001 P3).
     # test_plugin_provider_credentials.py shares its runtime and gateway until P4
     # (ccxt-integration.yml already runs test_plugin_provider_v2.py).
+    # test_retired_trading_notice.py: installs that used the retired Paper or Live
+    # Broker are told at startup and in the plugin catalog (ADR-PLUGIN-001 Q2).
     "plugins": (
         "test_plugin_installer_v2.py", "test_unified_damaged_packages.py",
         "test_bundled_script_seed.py", "test_script_runtime_bases.py",
         "test_unified_providers.py", "test_plugin_provider_credentials.py",
+        "test_retired_trading_notice.py",
     ),
     # Backtest fill kernels: millisecond latency, quantity steps and participation on bars,
     # prints and books.

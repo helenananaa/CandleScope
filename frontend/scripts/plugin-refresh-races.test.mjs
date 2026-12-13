@@ -12,8 +12,6 @@ const compiled = ts.transpileModule(source, { compilerOptions: {
   module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
 } }).outputText;
 const catalog = revision => ({ platform: { registryRevision: revision }, plugins: [] });
-const snapshot = revision => ({ registryRevision: revision, views: [], chartLayers: [] });
-const status = mode => ({ available: true, mode, generation: 1 });
 function deferred() {
   let resolve;
   const promise = new Promise(done => { resolve = done; });
@@ -29,12 +27,8 @@ function harness(overrides = {}) {
   const api = {
     pluginManagementAvailable: () => false,
     fetchPluginCatalog: async () => catalog(1),
-    fetchPluginUiSnapshot: async () => snapshot(1),
-    fetchPluginLiveControlStatus: async () => status('disarmed'),
-    invalidatePluginControlReads: () => {},
-    setLiveControlMode: async mode => status(mode),
-    killLiveControl: async () => status('killed'),
-    revokeLiveAuthority: async () => status('revoked'),
+    fetchPluginMarketplaceCatalog: async () => ({ marketplaces: [] }),
+    preparePluginMarketplaceRelease: async () => {},
     PluginPlatformApiError: class extends Error {},
     ...overrides,
   };
@@ -53,23 +47,16 @@ function harness(overrides = {}) {
     useCallback: fn => fn,
     useEffect: fn => { effects.push(fn); },
   };
-  class Source { update() {} }
   const imports = {
     react,
     './pluginPlatformApi.js': api,
-    './pluginMarkerSource.js': { PluginMarkerSource: Source },
-    './pluginChartLayerSource.js': { PluginChartLayerSource: Source },
-    './pluginRegistries.js': { buildPluginRegistries: () => ({ sidePanel: [], bottomPanel: [], settings: [] }) },
+    './pluginRegistries.js': { buildPluginRegistries: () => ({ commandPalette: [] }) },
     './pluginRefreshRuntime.js': {
       ...refreshHelpers,
       createDeferredAbortableTask: () => ({ start() {}, stop() {} }),
-      pluginCatalogNeedsUiPolling: value => value !== null,
-      pluginCatalogNeedsChartContextSync: () => false,
-      pluginLivePollIntervalMs: () => 2000,
     },
     '../../desktop/backendConnection.js': { useBackendRestored: callback => { restored.push(callback); } },
-    '../../i18n/useLocale.js': { useLocale: () => 'en' },
-    '../../i18n/index.js': { t: key => key },
+    '../../i18n/index.js': { t: (key, vars) => vars ? `${key}:${JSON.stringify(vars)}` : key },
   };
   const exports = {};
   vm.runInNewContext(compiled, {
@@ -97,93 +84,56 @@ function harness(overrides = {}) {
   };
 }
 
-for (const [action, args, expected] of [
-  ['setLiveControlMode', ['armed', 'test', false], 'armed'],
-  ['killLiveControl', ['test'], 'killed'],
-  ['revokeLiveAuthority', ['plugin', 'example.plugin', 'test'], 'revoked'],
-]) {
-  test(`a stale status poll cannot overwrite ${action}`, async () => {
-    const h = harness();
-    await h.render().actions.refresh();
-    let runtime = h.render();
-    const polls = h.startPolls();
-    const slow = deferred();
-    h.api.fetchPluginLiveControlStatus = () => slow.promise;
-    polls.at(-1).fn();
-    await runtime.actions[action](...args);
-    slow.resolve(status('disarmed'));
-    await flush();
-    runtime = h.render();
-    assert.equal(runtime.view.liveControl.mode, expected);
-  });
-}
-
-test('revision skew retries both catalog and snapshot with fresh reads', async () => {
-  let catalogReads = 0;
-  let snapshotReads = 0;
-  let invalidations = 0;
-  const h = harness({
-    fetchPluginCatalog: async () => catalog(++catalogReads === 1 ? 1 : 2),
-    fetchPluginUiSnapshot: async () => { snapshotReads++; return snapshot(2); },
-    invalidatePluginControlReads: () => { invalidations++; },
-  });
-  await h.render().actions.refresh();
-  const runtime = h.render();
-  assert.equal(runtime.view.catalog.platform.registryRevision, 2);
-  assert.equal(runtime.view.snapshot.registryRevision, 2);
-  assert.equal(catalogReads, 2);
-  assert.equal(snapshotReads, 2);
-  assert.ok(invalidations > 0);
-});
-
-test('an overlapping UI poll cannot discard a coordinated snapshot refresh', async () => {
+test('a stale catalog poll cannot overwrite a newer refresh', async () => {
   const h = harness();
   await h.render().actions.refresh();
   const runtime = h.render();
   const polls = h.startPolls();
-  const nextCatalog = deferred();
-  const nextSnapshot = deferred();
-  h.api.fetchPluginCatalog = () => nextCatalog.promise;
-  const pollSnapshot = deferred();
-  let snapshotCalls = 0;
-  h.api.fetchPluginUiSnapshot = () => ++snapshotCalls === 1 ? nextSnapshot.promise : pollSnapshot.promise;
-  const refresh = runtime.actions.refresh();
-  polls[1].fn();
-  nextCatalog.resolve(catalog(2));
-  nextSnapshot.resolve(snapshot(2));
-  await refresh;
-  pollSnapshot.resolve(snapshot(2));
+  const slow = deferred();
+  h.api.fetchPluginCatalog = () => slow.promise;
+  polls[0].fn();
+  h.api.fetchPluginCatalog = async () => catalog(3);
+  await runtime.actions.refresh();
+  slow.resolve(catalog(2));
   await flush();
-  assert.equal(h.render().view.snapshot?.registryRevision, 2);
+  assert.equal(h.render().view.catalog.platform.registryRevision, 3);
 });
 
-test('persistent revision skew stops after one retry and fails closed', async () => {
-  let reads = 0;
-  const h = harness({
-    fetchPluginCatalog: async () => { reads++; return catalog(1); },
-    fetchPluginUiSnapshot: async () => snapshot(2),
-  });
-  await assert.rejects(h.render().actions.refresh(), /catalog changed/);
-  assert.equal(reads, 2);
-  assert.equal(h.render().view.catalog, null);
-  assert.equal(h.render().view.snapshot, null);
-  h.api.fetchPluginCatalog = async () => catalog(2);
+test('a failed catalog read fails closed and publishes its error', async () => {
+  const h = harness({ fetchPluginCatalog: async () => { throw new Error('catalog offline'); } });
+  await assert.rejects(h.render().actions.refresh(), /catalog offline/);
+  const runtime = h.render();
+  assert.equal(runtime.view.catalog, null);
+  assert.equal(runtime.view.error, 'catalog offline');
+});
+
+test('a marketplace change that worked stays reported as done when the refresh after it fails', async () => {
+  const h = harness();
   await h.render().actions.refresh();
-  assert.equal(h.render().view.snapshot.registryRevision, 2);
+  h.api.fetchPluginCatalog = async () => { throw new Error('catalog offline'); };
+  await h.render().actions.prepareMarketplaceRelease('acme.plugin', '1.2.0');
+  await flush();
+  const runtime = h.render();
+  assert.equal(runtime.view.notice, 'plugin.notice.marketplacePrepared');
+  assert.equal(runtime.view.error, 'catalog offline');
 });
 
-test('a restarted local service refreshes the catalog and live control at once', async () => {
+test('a marketplace change that failed reports its own error', async () => {
+  const h = harness({ preparePluginMarketplaceRelease: async () => { throw new Error('release revoked'); } });
+  await h.render().actions.refresh();
+  await assert.rejects(h.render().actions.prepareMarketplaceRelease('acme.plugin', '1.2.0'), /release revoked/);
+  assert.equal(h.render().view.notice, 'release revoked');
+});
+
+test('a restarted local service refreshes the catalog at once', async () => {
   let catalogReads = 0;
-  let liveReads = 0;
   const h = harness({
     fetchPluginCatalog: async () => { catalogReads++; return catalog(1); },
-    fetchPluginLiveControlStatus: async () => { liveReads++; return status('disarmed'); },
   });
   h.render();
   assert.equal(catalogReads, 0);
   h.backendRestored();
   await flush();
   assert.equal(catalogReads, 1);
-  assert.equal(liveReads, 1);
-  assert.equal(h.render().view.liveControl.mode, 'disarmed');
+  assert.equal(h.render().view.catalog.platform.registryRevision, 1);
 });

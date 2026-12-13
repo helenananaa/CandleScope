@@ -10,8 +10,6 @@ import type { OrderBookRuntime } from "../features/order-book/orderBookTypes.js"
 import type { AdvancedMarketRuntimeView } from "../features/advanced-market-data/advancedMarketDataTypes.js";
 import MarketChartWorkspace from "./MarketChartWorkspace.js";
 import type { TradeFlowRuntime } from "../features/trade-flow/tradeFlowTypes.js";
-import type { ExternalMarkerSource } from "../chart-adapter/externalMarkerSource.js";
-import type { ChartLayerSource } from "../features/plugins/pluginChartLayerSource.js";
 import { preloadDrawingEngineHost } from "../features/drawings/drawingEngineLoader.js";
 import { drawingToolWhenInteractionReady } from "./drawingInteractionReadiness.js";
 import ChartCellCanvas from "./ChartCellCanvas.js";
@@ -48,8 +46,6 @@ export interface ChartWorkspaceProps {
   orderBook: OrderBookRuntime;
   tradeFlow: TradeFlowRuntime;
   marketRail: ChartWorkspaceRailLayout;
-  pluginMarkerSource?: ExternalMarkerSource | null;
-  pluginChartLayerSource?: ChartLayerSource | null;
   errorBoundary?: ComponentType<PropsWithChildren>;
 }
 
@@ -61,8 +57,6 @@ function ChartWorkspace({
   orderBook,
   tradeFlow,
   marketRail,
-  pluginMarkerSource = null,
-  pluginChartLayerSource = null,
   errorBoundary = ChartErrorBoundary,
 }: ChartWorkspaceProps) {
   const Boundary = errorBoundary;
@@ -79,8 +73,6 @@ function ChartWorkspace({
     <ChartCellCanvas
       chart={chart}
       tradeFlow={tradeFlow}
-      pluginMarkerSource={pluginMarkerSource}
-      pluginChartLayerSource={pluginChartLayerSource}
       errorBoundary={Boundary}
       drawingInteractionReady={drawingInteractionReady}
       onDrawingInteractionReadyChange={setDrawingInteractionReady}

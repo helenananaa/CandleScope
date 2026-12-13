@@ -40,7 +40,6 @@ from app.plugin_installer_v2.registry import (
     ActivationRegistry,
     load_activation_registry,
 )
-from app.plugin_live_v2 import LiveBrokerController
 from app.plugin_marketplace_v2 import (
     BundleTrust,
     MarketplaceFetcher,
@@ -50,7 +49,6 @@ from app.plugin_marketplace_v2 import (
 from app.plugin_gateway_v2 import PluginIntegrationGateway
 from app.plugin_platform import PluginManager
 from app.plugin_market_v2.runtime import PluginMarketRuntime
-from app.plugin_paper_v2 import PaperQuote, PluginPaperRuntime
 from app.plugin_provider_v2 import PluginProviderRuntime
 from app.plugin_runtime_registry_v3 import (
     ManagedRuntimeRegistryService,
@@ -167,12 +165,6 @@ class CorePluginPlatform:
         trust_level: str = "local-trusted",
         sandbox_factory: SandboxFactory | None = None,
         approved_startup_plugins: Iterable[str] = (),
-        paper_trading_enabled: bool = False,
-        live_broker_foundation_enabled: bool = False,
-        live_account_readonly_enabled: bool = False,
-        live_reconciliation_shadow_enabled: bool = False,
-        live_native_control_enabled: bool = False,
-        live_testnet_execution_enabled: bool = False,
         marketplace_enabled: bool = False,
         marketplace_roots: Iterable[MarketplaceRoot] = (),
         marketplace_fetcher: MarketplaceFetcher | None = None,
@@ -191,6 +183,7 @@ class CorePluginPlatform:
         managed_runtime_registry: ManagedRuntimeRegistryService | None = None,
         trust_ux_enabled: bool = False,
         allow_legacy_execution: bool = True,
+        notices: Iterable[dict[str, Any]] = (),
     ) -> None:
         if trust_level not in TRUST_LEVELS:
             raise ValueError("plugin platform trust level is invalid")
@@ -199,71 +192,21 @@ class CorePluginPlatform:
                 "PLUGIN_CORE_SANDBOX_REQUIRED",
                 "untrusted product activation requires an explicit SandboxPolicy factory",
             )
-        if not isinstance(live_broker_foundation_enabled, bool):
-            raise ValueError("live_broker_foundation_enabled must be a boolean")
-        if not isinstance(live_account_readonly_enabled, bool):
-            raise ValueError("live_account_readonly_enabled must be a boolean")
-        if not isinstance(live_reconciliation_shadow_enabled, bool):
-            raise ValueError("live_reconciliation_shadow_enabled must be a boolean")
-        if not isinstance(live_native_control_enabled, bool):
-            raise ValueError("live_native_control_enabled must be a boolean")
-        if not isinstance(live_testnet_execution_enabled, bool):
-            raise ValueError("live_testnet_execution_enabled must be a boolean")
         if not isinstance(marketplace_enabled, bool):
             raise ValueError("marketplace_enabled must be a boolean")
         if not isinstance(trust_ux_enabled, bool):
             raise ValueError("trust_ux_enabled must be a boolean")
-        if live_account_readonly_enabled and not live_broker_foundation_enabled:
-            raise core_error(
-                "PLUGIN_LIVE_ACCOUNT_FOUNDATION_REQUIRED",
-                "Phase 11B read-only accounts require the Broker foundation",
-            )
-        if live_reconciliation_shadow_enabled and not live_account_readonly_enabled:
-            raise core_error(
-                "PLUGIN_LIVE_SHADOW_ACCOUNT_REQUIRED",
-                "Phase 11B reconciliation shadow requires read-only accounts",
-            )
-        if live_native_control_enabled and not live_reconciliation_shadow_enabled:
-            raise core_error(
-                "PLUGIN_LIVE_CONTROL_SHADOW_REQUIRED",
-                "Phase 11B native Live control requires reconciliation shadow",
-            )
-        if live_testnet_execution_enabled and not live_native_control_enabled:
-            raise core_error(
-                "PLUGIN_LIVE_EXECUTION_CONTROL_REQUIRED",
-                "Phase 11B OKX Demo execution requires native Live control",
-            )
-        if paper_trading_enabled and trust_level != "first-party-pinned":
-            raise core_error(
-                "PLUGIN_PAPER_TRUST_REQUIRED",
-                "Phase 11A paper permissions require an explicitly pinned first-party platform",
-            )
-        if (
-            live_broker_foundation_enabled
-            or live_account_readonly_enabled
-            or live_reconciliation_shadow_enabled
-            or live_native_control_enabled
-            or live_testnet_execution_enabled
-        ) and trust_level != "first-party-pinned":
-            raise core_error(
-                "PLUGIN_LIVE_BROKER_TRUST_REQUIRED",
-                "Phase 11B Broker foundation requires an explicitly pinned first-party platform",
-            )
         self.root = Path(root).expanduser().resolve(strict=False)
         self.host_name = host_name
         self.host_version = host_version
         self.trust_level = trust_level
         self.sandbox_factory = sandbox_factory
         self.approved_startup_plugins = frozenset(approved_startup_plugins)
-        self.paper_trading_enabled = paper_trading_enabled
-        self.live_broker_foundation_enabled = live_broker_foundation_enabled
-        self.live_account_readonly_enabled = live_account_readonly_enabled
-        self.live_reconciliation_shadow_enabled = live_reconciliation_shadow_enabled
-        self.live_native_control_enabled = live_native_control_enabled
-        self.live_testnet_execution_enabled = live_testnet_execution_enabled
         self.marketplace_enabled = marketplace_enabled
         self.trust_ux_enabled = trust_ux_enabled
         self.allow_legacy_execution = allow_legacy_execution
+        # Startup notices for retired features (ADR-PLUGIN-001 Q2), shown as is.
+        self.notices = tuple(dict(item) for item in notices)
         self._pinned_python_runtime: PinnedPythonRuntime | None = None
         if managed_runtime_registry is None:
             managed_runtime_registry = build_official_runtime_registry(
@@ -275,27 +218,11 @@ class CorePluginPlatform:
             raise ValueError("managed_runtime_registry is invalid")
         self.managed_runtime_registry = managed_runtime_registry
         self.runtime_registry_enabled = managed_runtime_registry.enabled
-        self.live_broker = LiveBrokerController(
-            enabled=live_broker_foundation_enabled,
-            root=self.root / "live-broker-v1",
-            read_only_accounts_enabled=live_account_readonly_enabled,
-            reconciliation_shadow_enabled=(live_reconciliation_shadow_enabled),
-            native_control_enabled=live_native_control_enabled,
-            testnet_execution_enabled=live_testnet_execution_enabled,
-        )
-
         self.audit_log = AuditLog(self.root / "audit-v2" / "events")
         self.grant_store = GrantStore(
             self.root / "platform-grants-v2.json",
             audit_log=self.audit_log,
-            available_restricted_permissions=(
-                "secrets.use",
-                *(
-                    ("accounts.read", "trade.simulate")
-                    if self.paper_trading_enabled
-                    else ()
-                ),
-            ),
+            available_restricted_permissions=("secrets.use",),
         )
         base_python = Path(sys.base_prefix) / (
             "python.exe" if os.name == "nt" else "bin/python"
@@ -390,11 +317,6 @@ class CorePluginPlatform:
         )
         self.providers = PluginProviderRuntime(
             invoke=self._invoke_provider, instance=self._provider_activation
-        )
-        self.paper = PluginPaperRuntime(
-            root=self.root,
-            audit_log=self.audit_log,
-            invoke=self._invoke_paper,
         )
 
         self._registry = ActivationRegistry()
@@ -739,40 +661,32 @@ class CorePluginPlatform:
                 return
             await asyncio.to_thread(self.marketplace.recover_legacy_migrations)
             await asyncio.to_thread(self.marketplace.enforce_trust_policy)
-            await self.live_broker.start()
-            try:
-                self.market.start()
-                await self._refresh_static_state()
-                for record in self._registry.plugins:
-                    if record.state == "active":
-                        await self._add_live_plugin(record.plugin_id)
-                await self.manager.start()
-                self._started = True
-                for record in self._registry.plugins:
-                    if record.state == "active" and record.plugin_id in self._bundles:
-                        await self._register_work(record.plugin_id)
-                for record in self._registry.plugins:
-                    if (
-                        record.state == "active"
-                        and record.plugin_id in self._bundles
-                        and record.plugin_id in self.approved_startup_plugins
-                    ):
-                        manifest = self._bundles[record.plugin_id].manifest
-                        for entrypoint in manifest.backend_entrypoints:
-                            if "onStartup" in entrypoint.activation_events:
-                                await self._ensure_active(
-                                    record.plugin_id, entrypoint.id
-                                )
-                self._maintenance_task = asyncio.create_task(
-                    self._maintenance_loop(), name="plugin-core-maintenance"
-                )
-            except BaseException:
-                await self.live_broker.stop()
-                raise
+            self.market.start()
+            await self._refresh_static_state()
+            for record in self._registry.plugins:
+                if record.state == "active":
+                    await self._add_live_plugin(record.plugin_id)
+            await self.manager.start()
+            self._started = True
+            for record in self._registry.plugins:
+                if record.state == "active" and record.plugin_id in self._bundles:
+                    await self._register_work(record.plugin_id)
+            for record in self._registry.plugins:
+                if (
+                    record.state == "active"
+                    and record.plugin_id in self._bundles
+                    and record.plugin_id in self.approved_startup_plugins
+                ):
+                    manifest = self._bundles[record.plugin_id].manifest
+                    for entrypoint in manifest.backend_entrypoints:
+                        if "onStartup" in entrypoint.activation_events:
+                            await self._ensure_active(record.plugin_id, entrypoint.id)
+            self._maintenance_task = asyncio.create_task(
+                self._maintenance_loop(), name="plugin-core-maintenance"
+            )
 
     async def stop(self) -> None:
         async with self._reconcile_lock:
-            await self.live_broker.stop()
             maintenance = self._maintenance_task
             self._maintenance_task = None
             if maintenance is not None:
@@ -781,7 +695,6 @@ class CorePluginPlatform:
             await self.jobs.stop()
             await self.events.stop()
             await self.providers.stop()
-            await self.paper.stop()
             await self.market.stop()
             await self.integration.stop()
             plugin_ids = set(self._records)
@@ -1123,15 +1036,10 @@ class CorePluginPlatform:
         try:
             self.providers.register_plugin(self._plugin_contributions[plugin_id])
             await self.providers.refresh_plugin_symbols(plugin_id)
-            self.paper.register_plugin(
-                self._plugin_contributions[plugin_id],
-                self._effective_grants[plugin_id],
-            )
         except Exception as exc:
             await self.providers.clear_plugin(
                 plugin_id, reason="provider-registration-failed"
             )
-            await self.paper.clear_plugin(plugin_id)
             self.authority.revoke_plugin(plugin_id)
             self.settings.unbind_plugin(plugin_id)
             await self.manager.remove_plugin(plugin_id)
@@ -1256,20 +1164,6 @@ class CorePluginPlatform:
             input_value,
             user_action=False,
             trace_id="provider:" + uuid.uuid4().hex,
-        )
-
-    async def _invoke_paper(
-        self,
-        contribution: CoreContribution,
-        input_value: dict[str, Any],
-        user_action: bool,
-        trace_id: str,
-    ) -> dict[str, Any]:
-        return await self._invoke(
-            contribution,
-            input_value,
-            user_action=user_action,
-            trace_id=trace_id,
         )
 
     async def _invoke_integration_endpoint(
@@ -1514,332 +1408,6 @@ class CorePluginPlatform:
             value,
         )
 
-    async def publish_paper_quote(self, quote: PaperQuote, *, trace_id: str) -> None:
-        """Accept a quote only from a Host-owned market-data integration."""
-
-        await self.paper.publish_quote(quote, trace_id=trace_id)
-
-    async def paper_account_snapshot(
-        self, broker_id: str, account_id: str
-    ) -> dict[str, Any]:
-        return await self.paper.account_snapshot(broker_id, account_id)
-
-    async def submit_paper_order(
-        self, intent: dict[str, Any], *, trace_id: str
-    ) -> dict[str, Any]:
-        return await self.paper.submit(intent, trace_id=trace_id, user_action=True)
-
-    async def cancel_paper_order(
-        self,
-        *,
-        broker_id: str,
-        account_id: str,
-        order_id: str,
-        idempotency_key: str,
-        trace_id: str,
-    ) -> dict[str, Any]:
-        return await self.paper.cancel(
-            broker_id=broker_id,
-            account_id=account_id,
-            order_id=order_id,
-            idempotency_key=idempotency_key,
-            trace_id=trace_id,
-            user_action=True,
-        )
-
-    async def recover_paper_order(
-        self,
-        *,
-        broker_id: str,
-        account_id: str,
-        idempotency_key: str,
-        trace_id: str,
-        target_operation: str = "orders.submit",
-        order_id: str | None = None,
-    ) -> dict[str, Any]:
-        return await self.paper.recover(
-            broker_id=broker_id,
-            account_id=account_id,
-            idempotency_key=idempotency_key,
-            trace_id=trace_id,
-            target_operation=target_operation,
-            order_id=order_id,
-            user_action=True,
-        )
-
-    async def set_paper_kill_switch(
-        self, enabled: bool, *, trace_id: str
-    ) -> dict[str, Any]:
-        return await self.paper.set_kill_switch(enabled, trace_id=trace_id)
-
-    def live_control_public_status(self) -> dict[str, Any]:
-        """Return only the safe cached projection needed by the Host banner."""
-
-        return self.live_broker.control_status_cached()
-
-    async def refresh_live_control_status(self) -> dict[str, Any]:
-        return await self.live_broker.control_status()
-
-    async def set_live_control(
-        self,
-        mode: str,
-        *,
-        reason: str,
-        acknowledge_kill: bool,
-        trace_id: str,
-    ) -> dict[str, Any]:
-        result = await self.live_broker.set_control_mode(
-            mode,
-            reason=reason,
-            acknowledge_kill=acknowledge_kill,
-        )
-        self.audit_log.append(
-            category="live-control",
-            action=f"control-{mode}",
-            outcome="applied",
-            trace_id=trace_id,
-            data={
-                "mode": result["mode"],
-                "generation": result["generation"],
-                "policyEpoch": result["policyEpoch"],
-            },
-        )
-        return result
-
-    async def kill_live_control(
-        self,
-        *,
-        reason: str,
-        trace_id: str,
-    ) -> dict[str, Any]:
-        result = await self.live_broker.kill_control(reason=reason)
-        self.audit_log.append(
-            category="live-control",
-            action="global-kill",
-            outcome="applied",
-            trace_id=trace_id,
-            data={
-                "mode": result["mode"],
-                "generation": result["generation"],
-                "policyEpoch": result["policyEpoch"],
-                "revokedConfirmationCount": result["revokedConfirmationCount"],
-            },
-        )
-        return result
-
-    async def revoke_live_authority(
-        self,
-        *,
-        scope_type: str,
-        subject: str,
-        reason: str,
-        trace_id: str,
-    ) -> dict[str, Any]:
-        if not self.live_native_control_enabled:
-            return self.live_control_public_status()
-        result = await self.live_broker.revoke_authority(
-            scope_type=scope_type,
-            subject=subject,
-            reason=reason,
-        )
-        self.audit_log.append(
-            category="live-control",
-            action="authority-revoke",
-            outcome="applied",
-            trace_id=trace_id,
-            data={
-                "scopeType": scope_type,
-                "subjectSha256": "sha256:"
-                + hashlib.sha256(subject.encode("utf-8")).hexdigest(),
-                "generation": result["generation"],
-                "policyEpoch": result["policyEpoch"],
-            },
-        )
-        return result
-
-    async def preview_live_confirmation(
-        self,
-        *,
-        account_ref: str,
-        shadow_ref: str,
-    ) -> dict[str, Any]:
-        return await self.live_broker.preview_confirmation(
-            account_ref=account_ref,
-            shadow_ref=shadow_ref,
-        )
-
-    async def issue_live_confirmation(
-        self,
-        *,
-        account_ref: str,
-        shadow_ref: str,
-        expected_intent_sha256: str,
-        expected_policy_epoch: int,
-        expected_control_generation: int,
-        ttl_seconds: int,
-        trace_id: str,
-    ) -> dict[str, Any]:
-        result = await self.live_broker.issue_confirmation(
-            account_ref=account_ref,
-            shadow_ref=shadow_ref,
-            expected_intent_sha256=expected_intent_sha256,
-            expected_policy_epoch=expected_policy_epoch,
-            expected_control_generation=expected_control_generation,
-            ttl_seconds=ttl_seconds,
-        )
-        self.audit_log.append(
-            category="live-control",
-            action="confirmation-issue",
-            outcome="issued",
-            trace_id=trace_id,
-            plugin_id=result["pluginId"],
-            data={
-                "receiptId": result["receiptId"],
-                "intentSha256": result["intentSha256"],
-                "policyEpoch": result["policyEpoch"],
-                "controlGeneration": result["controlGeneration"],
-                "expiresAt": result["expiresAt"],
-            },
-        )
-        return result
-
-    async def revoke_live_confirmation(
-        self,
-        *,
-        receipt_ref: str,
-        reason: str,
-        trace_id: str,
-    ) -> dict[str, Any]:
-        result = await self.live_broker.revoke_confirmation(
-            receipt_ref,
-            reason=reason,
-        )
-        self.audit_log.append(
-            category="live-control",
-            action="confirmation-revoke",
-            outcome=result["state"],
-            trace_id=trace_id,
-            plugin_id=result["pluginId"],
-            data={
-                "receiptId": result["receiptId"],
-                "intentSha256": result["intentSha256"],
-                "policyEpoch": result["policyEpoch"],
-                "controlGeneration": result["controlGeneration"],
-            },
-        )
-        return result
-
-    async def describe_live_execution(
-        self,
-        *,
-        shadow_ref: str,
-    ) -> dict[str, Any]:
-        return await self.live_broker.describe_execution(
-            shadow_ref=shadow_ref,
-        )
-
-    async def submit_live_execution(
-        self,
-        *,
-        account_ref: str,
-        shadow_ref: str,
-        receipt_ref: str,
-        expected_confirmation_sha256: str,
-        expected_policy_epoch: int,
-        expected_control_generation: int,
-        trace_id: str,
-    ) -> dict[str, Any]:
-        result = await self.live_broker.submit_execution(
-            account_ref=account_ref,
-            shadow_ref=shadow_ref,
-            receipt_ref=receipt_ref,
-            expected_confirmation_sha256=(expected_confirmation_sha256),
-            expected_policy_epoch=expected_policy_epoch,
-            expected_control_generation=expected_control_generation,
-        )
-        self.audit_log.append(
-            category="live-execution",
-            action="demo-spot-submit",
-            outcome=("accepted" if result["accepted"] else "rejected"),
-            trace_id=trace_id,
-            plugin_id=result["pluginId"],
-            data={
-                "clientOrderId": result["clientOrderId"],
-                "orderIntentSha256": result["orderIntentSha256"],
-                "state": result["state"],
-                "notional": result["notional"],
-                "policyEpoch": result["policyEpoch"],
-                "controlGeneration": result["controlGeneration"],
-            },
-        )
-        return result
-
-    async def cancel_live_execution(
-        self,
-        *,
-        account_ref: str,
-        shadow_ref: str,
-        receipt_ref: str,
-        expected_confirmation_sha256: str,
-        expected_policy_epoch: int,
-        expected_control_generation: int,
-        trace_id: str,
-    ) -> dict[str, Any]:
-        result = await self.live_broker.cancel_execution(
-            account_ref=account_ref,
-            shadow_ref=shadow_ref,
-            receipt_ref=receipt_ref,
-            expected_confirmation_sha256=(expected_confirmation_sha256),
-            expected_policy_epoch=expected_policy_epoch,
-            expected_control_generation=expected_control_generation,
-        )
-        self.audit_log.append(
-            category="live-execution",
-            action="demo-spot-cancel",
-            outcome=("accepted" if result["accepted"] else "rejected"),
-            trace_id=trace_id,
-            plugin_id=result["pluginId"],
-            data={
-                "clientOrderId": result["clientOrderId"],
-                "orderIntentSha256": result["orderIntentSha256"],
-                "state": result["state"],
-                "policyEpoch": result["policyEpoch"],
-                "controlGeneration": result["controlGeneration"],
-            },
-        )
-        return result
-
-    async def reconcile_live_execution(
-        self,
-        *,
-        account_ref: str,
-        shadow_ref: str,
-        trace_id: str,
-    ) -> dict[str, Any]:
-        result = await self.live_broker.reconcile_execution(
-            account_ref=account_ref,
-            shadow_ref=shadow_ref,
-        )
-        execution = result["execution"]
-        self.audit_log.append(
-            category="live-execution",
-            action="demo-spot-reconcile",
-            outcome=execution["state"],
-            trace_id=trace_id,
-            plugin_id=execution["pluginId"],
-            data={
-                "clientOrderId": execution["clientOrderId"],
-                "orderIntentSha256": execution["orderIntentSha256"],
-                "state": execution["state"],
-                "reconciliationRequired": execution["reconciliationRequired"],
-                "policyEpoch": execution["policyEpoch"],
-            },
-        )
-        return result
-
-    async def export_live_audit(self) -> dict[str, Any]:
-        return await self.live_broker.export_audit()
-
     async def remove_providers(self, plugin_id: str, *, reason: str) -> bool:
         """Tear the plugin's providers down now, while its grants still hold:
         their stream closes may send requests that need its keys. Waits at most
@@ -1865,7 +1433,6 @@ class CorePluginPlatform:
             await self.jobs.unregister_plugin(plugin_id)
             await self.events.unregister_plugin(plugin_id)
             await self.providers.clear_plugin(plugin_id, reason="plugin-reconcile")
-            await self.paper.clear_plugin(plugin_id)
             await self.market.clear_plugin(plugin_id, reason="plugin-reconcile")
             await self.integration.clear_plugin(plugin_id)
             self.authority.revoke_plugin(plugin_id)
@@ -2181,6 +1748,7 @@ class CorePluginPlatform:
                 "started": self._started,
                 "status": "degraded" if self._load_failures else "ok",
                 "registryRevision": self._registry.revision,
+                **({"notices": list(self.notices)} if self.notices else {}),
             },
             "plugins": plugins,
             "compatibility": (
@@ -2622,10 +2190,6 @@ class CorePluginPlatform:
             }
             for item in self.installer.permission_summary(plugin_id)
         ]
-        paper_status = self.paper.status()
-        paper_brokers = [
-            item for item in paper_status["brokers"] if item["pluginId"] == plugin_id
-        ]
         return {
             "schemaVersion": MANAGEMENT_DETAIL_SCHEMA_VERSION,
             "plugin": plugin,
@@ -2644,11 +2208,6 @@ class CorePluginPlatform:
                 **self.marketplace.update_status(plugin_id),
             },
             "rollback": self.installer.rollback_status(plugin_id),
-            "paperTrading": {
-                **paper_status,
-                "brokers": paper_brokers,
-                "available": bool(paper_brokers),
-            },
             "dataRetention": {
                 "retainedOnDisable": True,
                 "retainedOnUninstall": True,
@@ -2776,8 +2335,9 @@ class DisabledCorePluginPlatform:
 
     enabled = False
 
-    def __init__(self) -> None:
+    def __init__(self, *, notices: Iterable[dict[str, Any]] = ()) -> None:
         self.v1_compatibility: Any | None = None
+        self.notices = tuple(dict(item) for item in notices)
 
     def bind_v1_compatibility(self, compatibility: Any) -> None:
         if not callable(getattr(compatibility, "public_catalog", None)):
@@ -2826,6 +2386,7 @@ class DisabledCorePluginPlatform:
                 "started": False,
                 "status": "disabled",
                 "registryRevision": 0,
+                **({"notices": list(self.notices)} if self.notices else {}),
             },
             "plugins": [],
             "compatibility": (
@@ -2841,28 +2402,6 @@ class DisabledCorePluginPlatform:
             "registryRevision": 0,
             "views": [],
             "chartLayers": [],
-        }
-
-    def live_control_public_status(self) -> dict[str, Any]:
-        return {
-            "schemaVersion": "candlescope.live-control-status/1",
-            "available": False,
-            "mode": "disabled",
-            "generation": 0,
-            "policyEpoch": 0,
-            "updatedAt": None,
-            "outstandingConfirmationCount": 0,
-            "confirmationCounts": {
-                "consumed": 0,
-                "expired": 0,
-                "issued": 0,
-                "revoked": 0,
-            },
-            "eventSequence": 0,
-            "eventSha256": None,
-            "liveSubmitAvailable": False,
-            "liveCancelAvailable": False,
-            "liveTransferAvailable": False,
         }
 
     def health_summary(self) -> dict[str, Any]:

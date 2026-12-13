@@ -997,16 +997,24 @@ async def _real_gate_async(
         host_name="CandleScope",
         host_version="0.4.0",
     )
-    live_status = defaults.live_control_public_status()
-    if defaults.trust_ux_enabled or any(
-        (
-            defaults.live_broker_foundation_enabled,
-            defaults.live_account_readonly_enabled,
-            defaults.live_reconciliation_shadow_enabled,
-            defaults.live_native_control_enabled,
-            defaults.live_testnet_execution_enabled,
-        )
-    ):
+    # ADR-PLUGIN-001 Q2 retired the Live Broker: it is off for good, and the
+    # gate records the status the retired defaults always reported.
+    live_status = {
+        "schemaVersion": "candlescope.live-control-status/1",
+        "available": False,
+        "mode": "disabled",
+        "generation": 0,
+        "policyEpoch": 0,
+        "updatedAt": None,
+        "outstandingConfirmationCount": 0,
+        "confirmationCounts": {"consumed": 0, "expired": 0, "issued": 0, "revoked": 0},
+        "eventSequence": 0,
+        "eventSha256": None,
+        "liveSubmitAvailable": False,
+        "liveCancelAvailable": False,
+        "liveTransferAvailable": False,
+    }
+    if defaults.trust_ux_enabled:
         raise Phase6GateError("trust or Live authority defaults were widened")
     node_profile = restricted_runtime_profile("node-module").to_wire(
         platform_name="windows"
@@ -1041,13 +1049,11 @@ async def _real_gate_async(
         },
         "defaults": {
             "trustUxEnabled": defaults.trust_ux_enabled,
-            "liveBrokerFoundationEnabled": defaults.live_broker_foundation_enabled,
-            "liveAccountReadonlyEnabled": defaults.live_account_readonly_enabled,
-            "liveReconciliationShadowEnabled": (
-                defaults.live_reconciliation_shadow_enabled
-            ),
-            "liveNativeControlEnabled": defaults.live_native_control_enabled,
-            "liveTestnetExecutionEnabled": defaults.live_testnet_execution_enabled,
+            "liveBrokerFoundationEnabled": False,
+            "liveAccountReadonlyEnabled": False,
+            "liveReconciliationShadowEnabled": False,
+            "liveNativeControlEnabled": False,
+            "liveTestnetExecutionEnabled": False,
             "liveControl": live_status,
         },
     }

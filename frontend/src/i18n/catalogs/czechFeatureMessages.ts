@@ -1104,7 +1104,6 @@ export const nativeCzech: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.environmentOff": "Proměnná prostředí {variable} drží připojení vypnutá, proto je tento přepínač uzamčený.",
   "externalModels.loadFailed": "Nastavení se nepodařilo načíst. Zavřete Nastavení a zkuste to znovu.",
   "externalModels.saveFailed": "Nastavení se nepodařilo uložit. Zkuste to znovu.",
-  "plugin.trust.scriptRuntimeExecution": "Instalátor vytvoří samostatné prostředí Python a spustí ověřovací test balíčku. Po restartu se kód skriptů spouští pod vaším aktuálním uživatelem bez sandboxu operačního systému. Soubory, přístup k síti a podprocesy nejsou omezeny souhrnem oprávnění pluginů platformy.",
   "pine.host.alerts": "Odesílat potvrzená upozornění Pine do centra oznámení",
   "pine.host.alertHint": "Vyžaduje aktivní odběr grafu. Historie a náhledy nikdy neodesílají oznámení. Kanály a stav pozastavení vytvořeného pravidla Pine spravujte v Upozorněních.",
   "pine.host.alertsUnavailable": "Na tomto grafu nedostupné: nemá živý odběr indikátorů, takže upozornění Pine nelze aktivovat.",

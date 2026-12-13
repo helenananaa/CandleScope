@@ -18,10 +18,8 @@ from fastapi.responses import StreamingResponse
 
 from app.plugin_installer_v2.errors import PlatformInstallerBaseError
 from app.plugin_installer_v2.registry import load_activation_registry
-from app.plugin_live_v2 import LiveBrokerError
 from app.plugin_marketplace_v2 import MarketplaceError
 from app.plugin_marketplace_v2.models import MAX_INDEX_BYTES
-from app.plugin_paper_v2.errors import PaperTradingError
 from app.plugin_security_v2.errors import PlatformSecurityError
 from app.plugin_security_v2.management import LocalManagementGuard
 
@@ -304,8 +302,6 @@ def _raise_api_error(exc: Exception) -> None:
             CorePluginError,
             PlatformInstallerBaseError,
             PlatformSecurityError,
-            PaperTradingError,
-            LiveBrokerError,
             MarketplaceError,
         ),
     ):
@@ -336,10 +332,6 @@ def create_core_plugin_router() -> APIRouter:
     @router.get("/ui/snapshot")
     async def ui_snapshot(request: Request) -> dict[str, Any]:
         return await asyncio.to_thread(_platform(request).ui_snapshot)
-
-    @router.get("/live/control/status")
-    async def live_control_status(request: Request) -> dict[str, Any]:
-        return _platform(request).live_control_public_status()
 
     @router.get("/assets/{plugin_id}/{bundle_digest}/{asset_path:path}")
     async def sandbox_asset(
@@ -1164,450 +1156,6 @@ def create_core_plugin_router() -> APIRouter:
         except Exception as exc:
             _raise_api_error(exc)
 
-    @router.get("/manage/live/control/status")
-    async def protected_live_control_status(request: Request) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
-        try:
-            return await platform.refresh_live_control_status()
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.post("/manage/live/control")
-    async def set_live_control(request: Request) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
-        try:
-            value = await _body(
-                request,
-                required={"mode", "reason", "acknowledgeKill"},
-            )
-            if (
-                value["mode"] not in {"armed", "disarmed"}
-                or not isinstance(value["reason"], str)
-                or not isinstance(value["acknowledgeKill"], bool)
-            ):
-                raise HTTPException(
-                    status_code=400,
-                    detail="Live control values are invalid",
-                )
-            action = request.state.plugin_user_action
-            return await platform.set_live_control(
-                value["mode"],
-                reason=value["reason"],
-                acknowledge_kill=value["acknowledgeKill"],
-                trace_id=f"management-{action}",
-            )
-        except HTTPException:
-            raise
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.post("/manage/live/kill")
-    async def kill_live_control(request: Request) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
-        try:
-            value = await _body(request, required={"reason"})
-            if not isinstance(value["reason"], str):
-                raise HTTPException(
-                    status_code=400,
-                    detail="Live kill reason must be a string",
-                )
-            action = request.state.plugin_user_action
-            return await platform.kill_live_control(
-                reason=value["reason"],
-                trace_id=f"management-{action}",
-            )
-        except HTTPException:
-            raise
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.post("/manage/live/revoke")
-    async def revoke_live_authority(request: Request) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
-        try:
-            value = await _body(
-                request,
-                required={"scopeType", "subject", "reason"},
-            )
-            if (
-                value["scopeType"] not in {"grant", "plugin", "publisher", "credential"}
-                or not isinstance(value["subject"], str)
-                or not isinstance(value["reason"], str)
-            ):
-                raise HTTPException(
-                    status_code=400,
-                    detail="Live revoke values are invalid",
-                )
-            action = request.state.plugin_user_action
-            return await platform.revoke_live_authority(
-                scope_type=value["scopeType"],
-                subject=value["subject"],
-                reason=value["reason"],
-                trace_id=f"management-{action}",
-            )
-        except HTTPException:
-            raise
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.post("/manage/live/confirmations/preview")
-    async def preview_live_confirmation(request: Request) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
-        try:
-            value = await _body(
-                request,
-                required={"accountRef", "shadowRef"},
-            )
-            if not all(isinstance(value[key], str) for key in value):
-                raise HTTPException(
-                    status_code=400,
-                    detail="Live confirmation references must be strings",
-                )
-            return await platform.preview_live_confirmation(
-                account_ref=value["accountRef"],
-                shadow_ref=value["shadowRef"],
-            )
-        except HTTPException:
-            raise
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.post("/manage/live/confirmations/issue")
-    async def issue_live_confirmation(request: Request) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
-        try:
-            value = await _body(
-                request,
-                required={
-                    "accountRef",
-                    "shadowRef",
-                    "expectedIntentSha256",
-                    "expectedPolicyEpoch",
-                    "expectedControlGeneration",
-                    "ttlSeconds",
-                },
-            )
-            if (
-                not isinstance(value["accountRef"], str)
-                or not isinstance(value["shadowRef"], str)
-                or not isinstance(value["expectedIntentSha256"], str)
-                or any(
-                    isinstance(value[key], bool) or not isinstance(value[key], int)
-                    for key in (
-                        "expectedPolicyEpoch",
-                        "expectedControlGeneration",
-                        "ttlSeconds",
-                    )
-                )
-            ):
-                raise HTTPException(
-                    status_code=400,
-                    detail="Live confirmation issue values are invalid",
-                )
-            action = request.state.plugin_user_action
-            return await platform.issue_live_confirmation(
-                account_ref=value["accountRef"],
-                shadow_ref=value["shadowRef"],
-                expected_intent_sha256=value["expectedIntentSha256"],
-                expected_policy_epoch=value["expectedPolicyEpoch"],
-                expected_control_generation=value["expectedControlGeneration"],
-                ttl_seconds=value["ttlSeconds"],
-                trace_id=f"management-{action}",
-            )
-        except HTTPException:
-            raise
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.post("/manage/live/confirmations/revoke")
-    async def revoke_live_confirmation(request: Request) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
-        try:
-            value = await _body(
-                request,
-                required={"receiptRef", "reason"},
-            )
-            if not all(isinstance(value[key], str) for key in value):
-                raise HTTPException(
-                    status_code=400,
-                    detail="Live confirmation revoke values are invalid",
-                )
-            action = request.state.plugin_user_action
-            return await platform.revoke_live_confirmation(
-                receipt_ref=value["receiptRef"],
-                reason=value["reason"],
-                trace_id=f"management-{action}",
-            )
-        except HTTPException:
-            raise
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.get("/manage/live/execution/{shadow_ref}")
-    async def describe_live_execution(
-        shadow_ref: str,
-        request: Request,
-    ) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
-        if not platform.live_testnet_execution_enabled:
-            raise HTTPException(
-                status_code=404,
-                detail="Live Demo execution is disabled",
-            )
-        try:
-            return await platform.describe_live_execution(
-                shadow_ref=shadow_ref,
-            )
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    async def _live_execution_mutation(
-        request: Request,
-        *,
-        action_name: str,
-    ) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
-        if not platform.live_testnet_execution_enabled:
-            raise HTTPException(
-                status_code=404,
-                detail="Live Demo execution is disabled",
-            )
-        value = await _body(
-            request,
-            required={
-                "accountRef",
-                "shadowRef",
-                "receiptRef",
-                "expectedConfirmationSha256",
-                "expectedPolicyEpoch",
-                "expectedControlGeneration",
-            },
-        )
-        if not all(
-            isinstance(value[key], str)
-            for key in (
-                "accountRef",
-                "shadowRef",
-                "receiptRef",
-                "expectedConfirmationSha256",
-            )
-        ) or any(
-            isinstance(value[key], bool) or not isinstance(value[key], int)
-            for key in (
-                "expectedPolicyEpoch",
-                "expectedControlGeneration",
-            )
-        ):
-            raise HTTPException(
-                status_code=400,
-                detail="Live execution values are invalid",
-            )
-        trace_id = f"management-{request.state.plugin_user_action}"
-        arguments = {
-            "account_ref": value["accountRef"],
-            "shadow_ref": value["shadowRef"],
-            "receipt_ref": value["receiptRef"],
-            "expected_confirmation_sha256": value["expectedConfirmationSha256"],
-            "expected_policy_epoch": value["expectedPolicyEpoch"],
-            "expected_control_generation": value["expectedControlGeneration"],
-            "trace_id": trace_id,
-        }
-        if action_name == "submit":
-            return await platform.submit_live_execution(**arguments)
-        return await platform.cancel_live_execution(**arguments)
-
-    @router.post("/manage/live/execution/submit")
-    async def submit_live_execution(request: Request) -> dict[str, Any]:
-        try:
-            return await _live_execution_mutation(
-                request,
-                action_name="submit",
-            )
-        except HTTPException:
-            raise
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.post("/manage/live/execution/cancel")
-    async def cancel_live_execution(request: Request) -> dict[str, Any]:
-        try:
-            return await _live_execution_mutation(
-                request,
-                action_name="cancel",
-            )
-        except HTTPException:
-            raise
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.post("/manage/live/execution/reconcile")
-    async def reconcile_live_execution(request: Request) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
-        if not platform.live_testnet_execution_enabled:
-            raise HTTPException(
-                status_code=404,
-                detail="Live Demo execution is disabled",
-            )
-        try:
-            value = await _body(
-                request,
-                required={"accountRef", "shadowRef"},
-            )
-            if not all(isinstance(value[key], str) for key in value):
-                raise HTTPException(
-                    status_code=400,
-                    detail="Live execution references must be strings",
-                )
-            return await platform.reconcile_live_execution(
-                account_ref=value["accountRef"],
-                shadow_ref=value["shadowRef"],
-                trace_id=(f"management-{request.state.plugin_user_action}"),
-            )
-        except HTTPException:
-            raise
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.get("/manage/live/audit-export")
-    async def export_live_audit(request: Request) -> Response:
-        platform = await _guarded_platform(request)
-        try:
-            value = await platform.export_live_audit()
-            body = json.dumps(
-                value,
-                ensure_ascii=True,
-                allow_nan=False,
-                sort_keys=True,
-                separators=(",", ":"),
-            ).encode("utf-8")
-            return Response(
-                content=body,
-                media_type="application/json",
-                headers={
-                    "Cache-Control": "no-store",
-                    "Content-Disposition": (
-                        'attachment; filename="candlescope-live-audit.json"'
-                    ),
-                    "Referrer-Policy": "no-referrer",
-                    "X-Content-Type-Options": "nosniff",
-                    "X-CandleScope-Content-SHA256": (
-                        "sha256:" + hashlib.sha256(body).hexdigest()
-                    ),
-                },
-            )
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.get("/manage/paper/status")
-    async def paper_status(request: Request) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
-        return platform.paper.status()
-
-    @router.get("/manage/paper/accounts/{broker_id}/{account_id}")
-    async def paper_account(
-        broker_id: str, account_id: str, request: Request
-    ) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
-        try:
-            return await platform.paper_account_snapshot(broker_id, account_id)
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.post("/manage/paper/orders/submit")
-    async def paper_submit(request: Request) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
-        try:
-            value = await _body(request, required={"intent"})
-            if not isinstance(value["intent"], dict):
-                raise HTTPException(
-                    status_code=400, detail="OrderIntent must be an object"
-                )
-            action = request.state.plugin_user_action
-            return await platform.submit_paper_order(
-                value["intent"], trace_id=f"management-{action}"
-            )
-        except HTTPException:
-            raise
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.post("/manage/paper/orders/cancel")
-    async def paper_cancel(request: Request) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
-        try:
-            value = await _body(
-                request,
-                required={"brokerId", "accountId", "orderId", "idempotencyKey"},
-            )
-            if not all(isinstance(value[key], str) for key in value):
-                raise HTTPException(
-                    status_code=400, detail="paper cancel identifiers must be strings"
-                )
-            action = request.state.plugin_user_action
-            return await platform.cancel_paper_order(
-                broker_id=value["brokerId"],
-                account_id=value["accountId"],
-                order_id=value["orderId"],
-                idempotency_key=value["idempotencyKey"],
-                trace_id=f"management-{action}",
-            )
-        except HTTPException:
-            raise
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.post("/manage/paper/orders/recover")
-    async def paper_recover(request: Request) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
-        try:
-            value = await _body(
-                request,
-                required={"brokerId", "accountId", "idempotencyKey"},
-                optional={"targetOperation", "orderId"},
-            )
-            if not all(isinstance(value[key], str) for key in value):
-                raise HTTPException(
-                    status_code=400, detail="paper recovery identifiers must be strings"
-                )
-            target_operation = value.get("targetOperation", "orders.submit")
-            order_id = value.get("orderId")
-            if target_operation not in {"orders.submit", "orders.cancel"} or (
-                target_operation == "orders.cancel"
-            ) != (order_id is not None):
-                raise HTTPException(
-                    status_code=400,
-                    detail="paper recovery target is invalid",
-                )
-            action = request.state.plugin_user_action
-            return await platform.recover_paper_order(
-                broker_id=value["brokerId"],
-                account_id=value["accountId"],
-                idempotency_key=value["idempotencyKey"],
-                trace_id=f"management-{action}",
-                target_operation=target_operation,
-                order_id=order_id,
-            )
-        except HTTPException:
-            raise
-        except Exception as exc:
-            _raise_api_error(exc)
-
-    @router.post("/manage/paper/kill-switch")
-    async def paper_kill_switch(request: Request) -> dict[str, Any]:
-        platform = await _guarded_platform(request)
-        try:
-            value = await _body(request, required={"enabled"})
-            if not isinstance(value["enabled"], bool):
-                raise HTTPException(status_code=400, detail="enabled must be boolean")
-            action = request.state.plugin_user_action
-            return await platform.set_paper_kill_switch(
-                value["enabled"], trace_id=f"management-{action}"
-            )
-        except HTTPException:
-            raise
-        except Exception as exc:
-            _raise_api_error(exc)
-
     @router.post("/manage/{plugin_id}/enable")
     async def enable(plugin_id: str, request: Request) -> dict[str, Any]:
         platform = await _guarded_legacy_platform(request)
@@ -1630,13 +1178,6 @@ def create_core_plugin_router() -> APIRouter:
             async with platform.marketplace.cutover_lock:
                 await _reject_staged_legacy_change(platform, request, plugin_id)
                 await asyncio.to_thread(platform.assert_legacy_mutable, plugin_id)
-                action = request.state.plugin_user_action
-                await platform.revoke_live_authority(
-                    scope_type="plugin",
-                    subject=plugin_id,
-                    reason="plugin-disable",
-                    trace_id=f"management-{action}",
-                )
                 result = await asyncio.to_thread(platform.installer.disable, plugin_id)
                 await platform.reconcile_plugin(plugin_id)
                 return {"stateChange": result.to_wire()}
@@ -1651,13 +1192,6 @@ def create_core_plugin_router() -> APIRouter:
         try:
             async with platform.marketplace.cutover_lock:
                 await asyncio.to_thread(platform.assert_legacy_mutable, plugin_id)
-                action = request.state.plugin_user_action
-                await platform.revoke_live_authority(
-                    scope_type="plugin",
-                    subject=plugin_id,
-                    reason="plugin-rollback",
-                    trace_id=f"management-{action}",
-                )
                 result = await asyncio.to_thread(platform.installer.rollback, plugin_id)
                 await platform.reconcile_plugin(plugin_id)
                 await asyncio.to_thread(
@@ -1672,19 +1206,12 @@ def create_core_plugin_router() -> APIRouter:
     @router.post("/manage/{plugin_id}/uninstall")
     async def uninstall(plugin_id: str, request: Request) -> dict[str, Any]:
         platform = await _guarded_legacy_platform(request)
-        action = request.state.plugin_user_action
         lock = platform.marketplace.cutover_lock
         await lock.acquire()
 
         async def run() -> Any:
             try:
                 await asyncio.to_thread(platform.assert_legacy_mutable, plugin_id)
-                await platform.revoke_live_authority(
-                    scope_type="plugin",
-                    subject=plugin_id,
-                    reason="plugin-uninstall",
-                    trace_id=f"management-{action}",
-                )
                 # An unreadable registry refuses the uninstall before anything stops.
                 before = await _stored_activation(platform, plugin_id)
                 # Uninstalling revokes secrets.use: close the provider streams
@@ -1762,13 +1289,6 @@ def create_core_plugin_router() -> APIRouter:
                         if decision == "deny"
                         else platform.installer.revoke_permission
                     )
-                    if decision == "revoke":
-                        await platform.revoke_live_authority(
-                            scope_type="grant",
-                            subject=f"{plugin_id}:{permission_id}",
-                            reason="permission-revoke",
-                            trace_id=f"management-{action}",
-                        )
                     result = await asyncio.to_thread(
                         method,
                         plugin_id,

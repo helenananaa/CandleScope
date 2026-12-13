@@ -74,7 +74,6 @@ import {
   type DesktopBootstrap,
 } from "../desktop/desktopWindowManager.js";
 import "../index.css";
-import "../features/plugins/pluginTrustUx.css";
 
 import WorkspaceCellLinkSelect from "../features/chart-workspace/WorkspaceCellLinkSelect.js";
 
