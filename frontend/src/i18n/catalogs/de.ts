@@ -3456,7 +3456,7 @@ export const de = {
   "plugin.notice.permission.grant": "Berechtigung gewährt",
   "plugin.notice.permission.deny": "Berechtigung abgelehnt",
   "plugin.notice.permission.revoke": "Berechtigung widerrufen",
-  "plugin.notice.tradingRetired": "Simulierter Handel und Live-Brokerage der alten Plugin-Plattform wurden eingestellt und starten nicht mehr. Ihre Status- und Prüfdateien bleiben erhalten unter: {paths}",
+  "plugin.notice.tradingRetired": "Simulierter Handel und Live-Brokerage der alten Plugin-Plattform wurden eingestellt und starten nicht mehr. Ihre Status- und Prüfdateien bleiben im Datenordner der alten Plugin-Plattform erhalten: {paths}",
   "plugin.notice.tradingRetiredNoFiles": "Simulierter Handel und Live-Brokerage der alten Plugin-Plattform wurden eingestellt und starten nicht mehr.",
   "plugin.notice.marketplaceRefreshed": "Signierter Marktplatzindex aktualisiert",
   "plugin.notice.marketplacePrepared": "Marktplatz-Artefakt heruntergeladen, geprüft und bereitgestellt",

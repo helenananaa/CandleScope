@@ -3456,7 +3456,7 @@ export const hu = {
   "plugin.notice.permission.grant": "Engedély megadva",
   "plugin.notice.permission.deny": "Engedély elutasítva",
   "plugin.notice.permission.revoke": "Engedély visszavonva",
-  "plugin.notice.tradingRetired": "A régi bővítményplatform szimulált kereskedése és valós brókerfunkciója megszűnt, és többé nem indul el. Állapot- és auditfájljaik itt maradnak: {paths}",
+  "plugin.notice.tradingRetired": "A régi bővítményplatform szimulált kereskedése és valós brókerfunkciója megszűnt, és többé nem indul el. Állapot- és auditfájljaik a régi bővítményplatform adatmappájában maradnak: {paths}",
   "plugin.notice.tradingRetiredNoFiles": "A régi bővítményplatform szimulált kereskedése és valós brókerfunkciója megszűnt, és többé nem indul el.",
   "plugin.notice.marketplaceRefreshed": "Aláírt piactérindex frissítve",
   "plugin.notice.marketplacePrepared": "Piactér-artefaktum letöltve, ellenőrizve és előkészítve",

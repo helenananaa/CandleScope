@@ -1034,7 +1034,7 @@ test("catalog platform notices are optional, exact and keep the folders they nam
     code: "PLUGIN_TRADING_FOUNDATION_RETIRED",
     message: "retired",
     switches: ["CANDLESCOPE_PLUGIN_PLATFORM_V2_PAPER_TRADING_ENABLED"],
-    paths: ["C:\\Users\\me\\AppData\\Local\\CandleScope\\plugin-platform-v2\\live-broker-v1"],
+    paths: ["live-broker-v1", "paper-v1", "audit-v2/events"],
   };
   const withNotice = structuredClone(catalog()) as ReturnType<typeof catalog> & { platform: Record<string, unknown> };
   withNotice.platform.notices = [notice];

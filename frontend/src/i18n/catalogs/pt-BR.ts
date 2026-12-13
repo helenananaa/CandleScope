@@ -4136,7 +4136,7 @@ export const ptBR = {
   "plugin.notice.permission.grant": "Permissão concedida",
   "plugin.notice.permission.deny": "Permissão negada",
   "plugin.notice.permission.revoke": "Permissão revogada",
-  "plugin.notice.tradingRetired": "A negociação simulada e a corretagem real da antiga plataforma de plugins foram descontinuadas e não iniciam mais. Os arquivos de estado e auditoria ficam em: {paths}",
+  "plugin.notice.tradingRetired": "A negociação simulada e a corretagem real da antiga plataforma de plugins foram descontinuadas e não iniciam mais. Os arquivos de estado e auditoria ficam na pasta de dados da antiga plataforma de plugins: {paths}",
   "plugin.notice.tradingRetiredNoFiles": "A negociação simulada e a corretagem real da antiga plataforma de plugins foram descontinuadas e não iniciam mais.",
   "plugin.notice.marketplaceRefreshed": "Índice do catálogo assinado atualizado",
   "plugin.notice.marketplacePrepared": "Artefato do catálogo baixado, verificado e preparado",

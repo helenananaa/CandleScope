@@ -3802,7 +3802,7 @@ export const ja = {
   "plugin.notice.permission.grant": "権限を付与しました",
   "plugin.notice.permission.deny": "権限を拒否しました",
   "plugin.notice.permission.revoke": "権限を取り消しました",
-  "plugin.notice.tradingRetired": "旧プラグインプラットフォームのシミュレーション取引と実取引ブローカー機能は廃止され、起動しなくなりました。状態と監査ファイルは次の場所に残っています：{paths}",
+  "plugin.notice.tradingRetired": "旧プラグインプラットフォームのシミュレーション取引と実取引ブローカー機能は廃止され、起動しなくなりました。状態と監査ファイルは旧プラグインプラットフォームのデータフォルダーに残っています：{paths}",
   "plugin.notice.tradingRetiredNoFiles": "旧プラグインプラットフォームのシミュレーション取引と実取引ブローカー機能は廃止され、起動しなくなりました。",
   "plugin.notice.marketplaceRefreshed": "署名付きプラグインマーケットのインデックスを更新しました",
   "plugin.notice.marketplacePrepared": "マーケットの成果物をダウンロード、検証、ステージングしました",

@@ -3456,7 +3456,7 @@ export const cs = {
   "plugin.notice.permission.grant": "Oprávnění uděleno",
   "plugin.notice.permission.deny": "Oprávnění odepřeno",
   "plugin.notice.permission.revoke": "Oprávnění odvoláno",
-  "plugin.notice.tradingRetired": "Simulované obchodování a skutečné makléřské služby staré platformy zásuvných modulů byly vyřazeny a už se nespouštějí. Jejich soubory stavu a auditu zůstávají v: {paths}",
+  "plugin.notice.tradingRetired": "Simulované obchodování a skutečné makléřské služby staré platformy zásuvných modulů byly vyřazeny a už se nespouštějí. Jejich soubory stavu a auditu zůstávají ve složce dat staré platformy zásuvných modulů: {paths}",
   "plugin.notice.tradingRetiredNoFiles": "Simulované obchodování a skutečné makléřské služby staré platformy zásuvných modulů byly vyřazeny a už se nespouštějí.",
   "plugin.notice.marketplaceRefreshed": "Podepsaný index tržiště obnoven",
   "plugin.notice.marketplacePrepared": "Artefakt tržiště stažen, ověřen a připraven",

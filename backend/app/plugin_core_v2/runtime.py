@@ -2335,8 +2335,9 @@ class DisabledCorePluginPlatform:
 
     enabled = False
 
-    def __init__(self) -> None:
+    def __init__(self, *, notices: Iterable[dict[str, Any]] = ()) -> None:
         self.v1_compatibility: Any | None = None
+        self.notices = tuple(dict(item) for item in notices)
 
     def bind_v1_compatibility(self, compatibility: Any) -> None:
         if not callable(getattr(compatibility, "public_catalog", None)):
@@ -2385,6 +2386,7 @@ class DisabledCorePluginPlatform:
                 "started": False,
                 "status": "disabled",
                 "registryRevision": 0,
+                **({"notices": list(self.notices)} if self.notices else {}),
             },
             "plugins": [],
             "compatibility": (

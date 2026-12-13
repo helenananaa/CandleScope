@@ -22,7 +22,7 @@ immutable installation/activation registry 和 Phase 4 的 Grant Store/capabilit
 | `http-endpoint/1` | loopback namespace 内的受控 endpoint；网络与用户文件均经 Host gateway |
 | `symbol-provider/1` + `market-data-provider/1` | 成对 sidecar provider；输出回到 Host ingestion/Data Engine 真相路径 |
 | `symbol-provider/2` + `market-data-provider/2` | 同上；市场声明序列身份（资产类别、交易场所、币种、账户模型等），日历必须已注册，品种行带 venue（ADR-DATA-002 D6a）；market-data 可声明 `credentials` 和 `quotas`（D6b）。契约在 `app/plugin_provider_v2/contract.py`（ADR-PLUGIN-001 P3），本目录 `contracts.py` 从那里导入 |
-| `account-provider/1` + `order-executor/1` | first-party pinned、显式开启的 Paper-only intent/ack；账本、成交和风控归 Host |
+| `account-provider/1` + `order-executor/1` | 已退役（ADR-PLUGIN-001 Q2）：清单仍可解析，但 Paper 不再启动 |
 
 公共事件当前包括 `candlescope.app.ready/1`、`candlescope.app.stopping/1`、
 `candlescope.plugin.enabled/1`、`candlescope.plugin.disabled/1` 和
@@ -38,15 +38,13 @@ $env:CANDLESCOPE_PLUGIN_PLATFORM_V2_ENABLED='0'
 ```
 
 默认数据目录是 `%LOCALAPPDATA%\CandleScope\plugin-platform-v2`。受控部署可用
-`CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT` 覆盖该目录。Marketplace、Paper 和 Live Broker
-仍是相互独立、默认关闭的能力。
+`CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT` 覆盖该目录。Marketplace 是默认关闭的能力。
 
-Paper 还必须同时显式设置：
-
-```powershell
-$env:CANDLESCOPE_PLUGIN_PLATFORM_V2_TRUST='first-party-pinned'
-$env:CANDLESCOPE_PLUGIN_PLATFORM_V2_PAPER_TRADING_ENABLED='1'
-```
+Paper 和 Live Broker 已退役（ADR-PLUGIN-001 Q2，P4a）：旧开关不再启动任何东西。开过任一开关、
+或 Broker 写过 `live-broker-v1/broker-state-v1.json` 的安装，启动日志会写一条
+`PLUGIN_TRADING_FOUNDATION_RETIRED`（带完整目录），插件目录 `platform.notices` 只给出相对目录名。
+`paper-v1/`、`live-broker-v1/` 和共享审计 `audit-v2/events/` 原样留在磁盘上。即使关掉了 Platform v2
+（`CANDLESCOPE_PLUGIN_PLATFORM_V2_ENABLED=0`）也会检查并提示。
 
 签名 Marketplace 同样是独立、默认关闭的能力：
 
@@ -84,7 +82,7 @@ supervisor、不注册 event/job，也不启动插件进程。平台启用后，
 
 普通插件只因 command、event delivery 或 job execution 激活。`onStartup` 还必须同时出现在
 `CANDLESCOPE_PLUGIN_PLATFORM_V2_STARTUP_ALLOWLIST`。disable、uninstall、rollback 或 grant
-变化统一走 `reconcile_plugin()`：先释放 market subscription/layer/provider/Paper broker，再撤销 handle、event、job、settings binding 和 supervisor，
+变化统一走 `reconcile_plugin()`：先释放 market subscription/layer/provider，再撤销 handle、event、job、settings binding 和 supervisor，
 再读取新 registry；旧 generation 和迟到结果不能重新发布。
 
 环境 bootstrap 默认 `local-trusted`。把
@@ -96,7 +94,7 @@ AppContainer runtime roots 不能从字符串推断；调用方必须注入显�
 - `GET /api/v2/plugins/catalog` 是公开安全投影，不含 executable、安装路径、PID、stderr、
   capability handle 或 secret；
 - `/api/v2/plugins/manage/*` 提供 diagnostics、权限决策、enable/disable、rollback、uninstall、
-  command/job、settings、notification、Paper/Live 管理操作，以及 Marketplace 的
+  command/job、settings、notification，以及 Marketplace 的
   refresh/prepare/apply/activate；
 - `GET /api/v2/plugins/marketplace/catalog` 只投影签名 publisher/release 与安装状态；
 - Marketplace 的 prepare、inactive apply 和 explicit activate 是三个独立 mutation；没有自动更新、
@@ -122,8 +120,8 @@ plugin-platform-v2/
 ├── installations/
 ├── history/
 ├── audit-v2/events/
-├── paper-v1/paper-state-v1.json
-├── live-broker-v1/
+├── paper-v1/paper-state-v1.json        # 已退役，只保留
+├── live-broker-v1/                     # 已退役，只保留
 │   ├── broker.lock
 │   ├── broker-state-v1.json
 │   └── vault-v1/<record-id>.dpapi

@@ -3820,7 +3820,7 @@ export const en = {
   "plugin.notice.permission.grant": "Permission granted",
   "plugin.notice.permission.deny": "Permission denied",
   "plugin.notice.permission.revoke": "Permission revoked",
-  "plugin.notice.tradingRetired": "Simulated trading and live brokerage from the old plugin platform are retired and no longer start. Their state and audit files are kept in: {paths}",
+  "plugin.notice.tradingRetired": "Simulated trading and live brokerage from the old plugin platform are retired and no longer start. Their state and audit files are kept in the old plugin platform's data folder: {paths}",
   "plugin.notice.tradingRetiredNoFiles": "Simulated trading and live brokerage from the old plugin platform are retired and no longer start.",
   "plugin.notice.marketplaceRefreshed": "Signed marketplace index refreshed",
   "plugin.notice.marketplacePrepared": "Marketplace artifact downloaded, verified, and staged",

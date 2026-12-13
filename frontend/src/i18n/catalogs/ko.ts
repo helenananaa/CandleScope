@@ -4071,7 +4071,7 @@ export const ko = {
   "plugin.notice.permission.grant": "권한 허용됨",
   "plugin.notice.permission.deny": "권한 거부됨",
   "plugin.notice.permission.revoke": "권한 철회됨",
-  "plugin.notice.tradingRetired": "이전 플러그인 플랫폼의 모의거래와 실거래 브로커 기능은 지원이 종료되어 더 이상 시작되지 않습니다. 상태 및 감사 파일은 다음 위치에 보관됩니다: {paths}",
+  "plugin.notice.tradingRetired": "이전 플러그인 플랫폼의 모의거래와 실거래 브로커 기능은 지원이 종료되어 더 이상 시작되지 않습니다. 상태 및 감사 파일은 이전 플러그인 플랫폼의 데이터 폴더에 보관됩니다: {paths}",
   "plugin.notice.tradingRetiredNoFiles": "이전 플러그인 플랫폼의 모의거래와 실거래 브로커 기능은 지원이 종료되어 더 이상 시작되지 않습니다.",
   "plugin.notice.marketplaceRefreshed": "서명된 마켓 인덱스를 새로고침함",
   "plugin.notice.marketplacePrepared": "마켓 산출물을 다운로드·검증·스테이징함",

@@ -3456,7 +3456,7 @@ export const ar = {
   "plugin.notice.permission.grant": "مُنح الإذن",
   "plugin.notice.permission.deny": "رُفض الإذن",
   "plugin.notice.permission.revoke": "أُلغي الإذن",
-  "plugin.notice.tradingRetired": "أُوقف التداول المحاكى والوساطة الفعلية في منصة الإضافات القديمة ولم يعودا يبدآن. تبقى ملفات الحالة والتدقيق الخاصة بهما في: {paths}",
+  "plugin.notice.tradingRetired": "أُوقف التداول المحاكى والوساطة الفعلية في منصة الإضافات القديمة ولم يعودا يبدآن. تبقى ملفات الحالة والتدقيق الخاصة بهما في مجلد بيانات منصة الإضافات القديمة: {paths}",
   "plugin.notice.tradingRetiredNoFiles": "أُوقف التداول المحاكى والوساطة الفعلية في منصة الإضافات القديمة ولم يعودا يبدآن.",
   "plugin.notice.marketplaceRefreshed": "حُدِّث فهرس السوق الموقَّع",
   "plugin.notice.marketplacePrepared": "نُزِّل أثر السوق وتحقق وجُهِّز",

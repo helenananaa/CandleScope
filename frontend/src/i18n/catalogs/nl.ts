@@ -3456,7 +3456,7 @@ export const nl = {
   "plugin.notice.permission.grant": "Machtiging toegekend",
   "plugin.notice.permission.deny": "Machtiging geweigerd",
   "plugin.notice.permission.revoke": "Machtiging ingetrokken",
-  "plugin.notice.tradingRetired": "Gesimuleerd handelen en echte brokerage van het oude pluginplatform zijn uitgefaseerd en starten niet meer. Hun status- en auditbestanden blijven bewaard in: {paths}",
+  "plugin.notice.tradingRetired": "Gesimuleerd handelen en echte brokerage van het oude pluginplatform zijn uitgefaseerd en starten niet meer. Hun status- en auditbestanden blijven bewaard in de gegevensmap van het oude pluginplatform: {paths}",
   "plugin.notice.tradingRetiredNoFiles": "Gesimuleerd handelen en echte brokerage van het oude pluginplatform zijn uitgefaseerd en starten niet meer.",
   "plugin.notice.marketplaceRefreshed": "Ondertekende marktplaatsindex vernieuwd",
   "plugin.notice.marketplacePrepared": "Marktplaatsartefact gedownload, geverifieerd en voorbereid",

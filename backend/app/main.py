@@ -534,13 +534,6 @@ async def _start_plugin_plane() -> None:
         plugin_platform_v2_guard = build_management_guard_from_environment(
             platform=plugin_platform_v2,
         )
-        for notice in getattr(plugin_platform_v2, "notices", ()):
-            logger.warning(
-                "[startup] %s: %s %s",
-                notice["code"],
-                notice["message"],
-                " ".join(notice["paths"]),
-            )
     except Exception as exc:
         code, message = _plugin_plane_issue_from_exception(exc)
         _mark_plugin_plane_degraded(code=code, message=message)

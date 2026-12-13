@@ -3456,7 +3456,7 @@ export const vi = {
   "plugin.notice.permission.grant": "Đã cấp quyền",
   "plugin.notice.permission.deny": "Đã từ chối quyền",
   "plugin.notice.permission.revoke": "Đã thu hồi quyền",
-  "plugin.notice.tradingRetired": "Giao dịch mô phỏng và môi giới thực từ nền tảng plugin cũ đã ngừng hỗ trợ và không còn khởi động. Tệp trạng thái và kiểm toán của chúng vẫn được giữ tại: {paths}",
+  "plugin.notice.tradingRetired": "Giao dịch mô phỏng và môi giới thực từ nền tảng plugin cũ đã ngừng hỗ trợ và không còn khởi động. Tệp trạng thái và kiểm toán của chúng vẫn được giữ trong thư mục dữ liệu của nền tảng plugin cũ: {paths}",
   "plugin.notice.tradingRetiredNoFiles": "Giao dịch mô phỏng và môi giới thực từ nền tảng plugin cũ đã ngừng hỗ trợ và không còn khởi động.",
   "plugin.notice.marketplaceRefreshed": "Đã làm mới chỉ mục cửa hàng đã ký",
   "plugin.notice.marketplacePrepared": "Hiện vật cửa hàng đã được tải, xác minh và xếp giai đoạn",

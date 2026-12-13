@@ -3456,7 +3456,7 @@ export const sv = {
   "plugin.notice.permission.grant": "Behörighet beviljad",
   "plugin.notice.permission.deny": "Behörighet nekad",
   "plugin.notice.permission.revoke": "Behörighet återkallad",
-  "plugin.notice.tradingRetired": "Simulerad handel och verklig mäklartjänst från den gamla tilläggsplattformen har avvecklats och startar inte längre. Deras status- och granskningsfiler finns kvar i: {paths}",
+  "plugin.notice.tradingRetired": "Simulerad handel och verklig mäklartjänst från den gamla tilläggsplattformen har avvecklats och startar inte längre. Deras status- och granskningsfiler finns kvar i den gamla tilläggsplattformens datamapp: {paths}",
   "plugin.notice.tradingRetiredNoFiles": "Simulerad handel och verklig mäklartjänst från den gamla tilläggsplattformen har avvecklats och startar inte längre.",
   "plugin.notice.marketplaceRefreshed": "Signerat marknadsplatsindex uppdaterat",
   "plugin.notice.marketplacePrepared": "Marknadsplatsartefakt nedladdad, verifierad och stagad",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from app.core.config import runtime_environment
 
+import logging
 import os
 from collections.abc import Mapping
 from pathlib import Path
@@ -27,11 +28,14 @@ from app.plugin_lifecycle.retired_trading import (
     LIVE_RECONCILIATION_SHADOW_ENV,
     LIVE_TESTNET_EXECUTION_ENV,
     PAPER_TRADING_ENV,
+    retired_trading_log_line,
     retired_trading_notice,
 )
 
 from .errors import core_error
 from .runtime import CorePluginPlatform, DisabledCorePluginPlatform
+
+logger = logging.getLogger(__name__)
 
 
 PLUGIN_PLATFORM_V2_ENABLED_ENV = "CANDLESCOPE_PLUGIN_PLATFORM_V2_ENABLED"
@@ -77,6 +81,20 @@ def _environment_bool(environ: Mapping[str, str], name: str, *, default: bool) -
     )
 
 
+def _retired_trading_notices(env: Mapping[str, str]) -> tuple[dict, ...]:
+    configured = env.get(PLUGIN_PLATFORM_V2_ROOT_ENV)
+    root = (
+        Path(configured).expanduser()
+        if configured is not None and configured.strip()
+        else default_platform_root(env)
+    ).resolve()
+    notice = retired_trading_notice(env, root)
+    if notice is None:
+        return ()
+    logger.warning("[startup] %s", retired_trading_log_line(notice, root))
+    return (notice,)
+
+
 def default_platform_root(environ: Mapping[str, str]) -> Path:
     if os.name == "nt" and environ.get("LOCALAPPDATA"):
         return Path(environ["LOCALAPPDATA"]) / "CandleScope" / "plugin-platform-v2"
@@ -120,8 +138,11 @@ def build_core_plugin_platform_from_environment(
     environ: Mapping[str, str] | None = None,
 ) -> CorePluginPlatform | DisabledCorePluginPlatform:
     env = runtime_environment() if environ is None else environ
+    # Checked before anything else: an install that turned Platform v2 off after
+    # using Paper or the Broker is told too.
+    notices = _retired_trading_notices(env)
     if not _environment_bool(env, PLUGIN_PLATFORM_V2_ENABLED_ENV, default=True):
-        return DisabledCorePluginPlatform()
+        return DisabledCorePluginPlatform(notices=notices)
     root_value = env.get(PLUGIN_PLATFORM_V2_ROOT_ENV)
     if root_value is not None and not root_value.strip():
         raise core_error(
@@ -150,7 +171,6 @@ def build_core_plugin_platform_from_environment(
         if root_value is not None
         else default_platform_root(env)
     )
-    notice = retired_trading_notice(env, root.resolve())
     return CorePluginPlatform(
         root=root,
         host_name=host_name,
@@ -171,7 +191,7 @@ def build_core_plugin_platform_from_environment(
         ),
         trust_ux_enabled=_environment_bool(env, TRUST_UX_ENABLED_ENV, default=False),
         allow_legacy_execution=False,
-        notices=(notice,) if notice is not None else (),
+        notices=notices,
     )
 
 

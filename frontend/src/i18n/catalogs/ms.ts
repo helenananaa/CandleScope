@@ -3456,7 +3456,7 @@ export const ms = {
   "plugin.notice.permission.grant": "Kebenaran diberikan",
   "plugin.notice.permission.deny": "Kebenaran ditolak",
   "plugin.notice.permission.revoke": "Kebenaran dibatalkan",
-  "plugin.notice.tradingRetired": "Dagangan simulasi dan pembrokeran sebenar daripada platform pemalam lama telah dihentikan dan tidak lagi bermula. Fail status dan auditnya disimpan di: {paths}",
+  "plugin.notice.tradingRetired": "Dagangan simulasi dan pembrokeran sebenar daripada platform pemalam lama telah dihentikan dan tidak lagi bermula. Fail status dan auditnya disimpan dalam folder data platform pemalam lama: {paths}",
   "plugin.notice.tradingRetiredNoFiles": "Dagangan simulasi dan pembrokeran sebenar daripada platform pemalam lama telah dihentikan dan tidak lagi bermula.",
   "plugin.notice.marketplaceRefreshed": "Indeks pasaran ditandatangani disegarkan",
   "plugin.notice.marketplacePrepared": "Artifak pasaran dimuat turun, disahkan, dan dipentaskan",

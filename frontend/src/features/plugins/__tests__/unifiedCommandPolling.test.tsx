@@ -193,7 +193,7 @@ test("a successful command poll without the command closes its form", async (t) 
 
 test("the retired trading notice names the kept folders and stays dismissed when another chart mounts", async (t) => {
   const notices = [
-    { code: "PLUGIN_TRADING_FOUNDATION_RETIRED", message: "retired", switches: [], paths: ["/profile/live-broker-v1"] },
+    { code: "PLUGIN_TRADING_FOUNDATION_RETIRED", message: "retired", switches: [], paths: ["live-broker-v1", "audit-v2/events"] },
     { code: "SOME_SWITCH_ONLY_NOTICE", message: "switch only", switches: ["X"], paths: [] },
   ];
   const runtime = {
@@ -223,7 +223,7 @@ test("the retired trading notice names the kept folders and stays dismissed when
 
   await act(async () => { root.render(<PluginPlatformSurfaces key="first-chart" runtime={runtime} />); });
   const retired = shown("PLUGIN_TRADING_FOUNDATION_RETIRED");
-  assert.match(retired?.textContent ?? "", /\/profile\/live-broker-v1/);
+  assert.match(retired?.textContent ?? "", /live-broker-v1, audit-v2\/events/);
   assert.equal(shown("SOME_SWITCH_ONLY_NOTICE")?.textContent, "switch only");
   await act(async () => { handlers(retired!).onClick?.(); });
   assert.equal(shown("PLUGIN_TRADING_FOUNDATION_RETIRED"), undefined);

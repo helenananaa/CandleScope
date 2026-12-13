@@ -3456,7 +3456,7 @@ export const ro = {
   "plugin.notice.permission.grant": "Permisiune acordată",
   "plugin.notice.permission.deny": "Permisiune refuzată",
   "plugin.notice.permission.revoke": "Permisiune revocată",
-  "plugin.notice.tradingRetired": "Tranzacționarea simulată și brokerajul real din vechea platformă de pluginuri au fost retrase și nu mai pornesc. Fișierele lor de stare și audit rămân în: {paths}",
+  "plugin.notice.tradingRetired": "Tranzacționarea simulată și brokerajul real din vechea platformă de pluginuri au fost retrase și nu mai pornesc. Fișierele lor de stare și audit rămân în dosarul de date al vechii platforme de pluginuri: {paths}",
   "plugin.notice.tradingRetiredNoFiles": "Tranzacționarea simulată și brokerajul real din vechea platformă de pluginuri au fost retrase și nu mai pornesc.",
   "plugin.notice.marketplaceRefreshed": "Indexul pieței semnate a fost reîmprospătat",
   "plugin.notice.marketplacePrepared": "Artifactul pieței a fost descărcat, verificat și pus în scenă",

@@ -4127,7 +4127,7 @@ export const zhCN = {
   "plugin.notice.permission.grant": "权限已授予",
   "plugin.notice.permission.deny": "权限已拒绝",
   "plugin.notice.permission.revoke": "权限已撤销",
-  "plugin.notice.tradingRetired": "旧版插件平台的模拟交易和实盘经纪功能已退役，不会再启动。它们的状态和审计文件保留在：{paths}",
+  "plugin.notice.tradingRetired": "旧版插件平台的模拟交易和实盘经纪功能已退役，不会再启动。它们的状态和审计文件保留在旧版插件平台的数据文件夹中：{paths}",
   "plugin.notice.tradingRetiredNoFiles": "旧版插件平台的模拟交易和实盘经纪功能已退役，不会再启动。",
   "plugin.notice.marketplaceRefreshed": "已刷新签名插件市场索引",
   "plugin.notice.marketplacePrepared": "插件市场制品已下载、验证并暂存",

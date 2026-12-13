@@ -3456,7 +3456,7 @@ export const id = {
   "plugin.notice.permission.grant": "Izin diberikan",
   "plugin.notice.permission.deny": "Izin ditolak",
   "plugin.notice.permission.revoke": "Izin dicabut",
-  "plugin.notice.tradingRetired": "Perdagangan simulasi dan perantara nyata dari platform plugin lama telah dihentikan dan tidak lagi berjalan. File status dan auditnya tetap disimpan di: {paths}",
+  "plugin.notice.tradingRetired": "Perdagangan simulasi dan perantara nyata dari platform plugin lama telah dihentikan dan tidak lagi berjalan. File status dan auditnya tetap disimpan di folder data platform plugin lama: {paths}",
   "plugin.notice.tradingRetiredNoFiles": "Perdagangan simulasi dan perantara nyata dari platform plugin lama telah dihentikan dan tidak lagi berjalan.",
   "plugin.notice.marketplaceRefreshed": "Indeks marketplace bertanda tangan disegarkan",
   "plugin.notice.marketplacePrepared": "Artefak marketplace diunduh, diverifikasi, dan disiapkan",

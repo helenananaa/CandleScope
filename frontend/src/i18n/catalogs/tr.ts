@@ -3456,7 +3456,7 @@ export const tr = {
   "plugin.notice.permission.grant": "İzin verildi",
   "plugin.notice.permission.deny": "İzin reddedildi",
   "plugin.notice.permission.revoke": "İzin geri alındı",
-  "plugin.notice.tradingRetired": "Eski eklenti platformunun simülasyon işlemleri ve gerçek aracılık özelliği kullanımdan kaldırıldı ve artık başlamıyor. Durum ve denetim dosyaları şurada korunuyor: {paths}",
+  "plugin.notice.tradingRetired": "Eski eklenti platformunun simülasyon işlemleri ve gerçek aracılık özelliği kullanımdan kaldırıldı ve artık başlamıyor. Durum ve denetim dosyaları eski eklenti platformunun veri klasöründe korunuyor: {paths}",
   "plugin.notice.tradingRetiredNoFiles": "Eski eklenti platformunun simülasyon işlemleri ve gerçek aracılık özelliği kullanımdan kaldırıldı ve artık başlamıyor.",
   "plugin.notice.marketplaceRefreshed": "İmzalı pazaryeri dizini yenilendi",
   "plugin.notice.marketplacePrepared": "Pazaryeri artefaktı indirildi, doğrulandı ve sahnelendi",

@@ -3457,7 +3457,7 @@ export const fr = {
   "plugin.notice.permission.grant": "Autorisation accordée",
   "plugin.notice.permission.deny": "Autorisation refusée",
   "plugin.notice.permission.revoke": "Autorisation révoquée",
-  "plugin.notice.tradingRetired": "Le trading simulé et le courtage réel de l'ancienne plateforme de plugins sont retirés et ne démarrent plus. Leurs fichiers d'état et d'audit sont conservés dans : {paths}",
+  "plugin.notice.tradingRetired": "Le trading simulé et le courtage réel de l'ancienne plateforme de plugins sont retirés et ne démarrent plus. Leurs fichiers d'état et d'audit sont conservés dans le dossier de données de l'ancienne plateforme de plugins : {paths}",
   "plugin.notice.tradingRetiredNoFiles": "Le trading simulé et le courtage réel de l'ancienne plateforme de plugins sont retirés et ne démarrent plus.",
   "plugin.notice.marketplaceRefreshed": "Index de marketplace signé actualisé",
   "plugin.notice.marketplacePrepared": "Artefact de marketplace téléchargé, vérifié et préparé",

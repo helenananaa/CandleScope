@@ -3456,7 +3456,7 @@ export const pl = {
   "plugin.notice.permission.grant": "Uprawnienie przyznane",
   "plugin.notice.permission.deny": "Uprawnienie odrzucone",
   "plugin.notice.permission.revoke": "Uprawnienie cofnięte",
-  "plugin.notice.tradingRetired": "Handel symulowany i rzeczywiste pośrednictwo ze starej platformy wtyczek zostały wycofane i już się nie uruchamiają. Ich pliki stanu i audytu pozostają w: {paths}",
+  "plugin.notice.tradingRetired": "Handel symulowany i rzeczywiste pośrednictwo ze starej platformy wtyczek zostały wycofane i już się nie uruchamiają. Ich pliki stanu i audytu pozostają w folderze danych starej platformy wtyczek: {paths}",
   "plugin.notice.tradingRetiredNoFiles": "Handel symulowany i rzeczywiste pośrednictwo ze starej platformy wtyczek zostały wycofane i już się nie uruchamiają.",
   "plugin.notice.marketplaceRefreshed": "Odświeżono podpisany indeks marketplace",
   "plugin.notice.marketplacePrepared": "Artefakt marketplace pobrany, zweryfikowany i przygotowany",

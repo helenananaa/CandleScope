@@ -3456,7 +3456,7 @@ export const it = {
   "plugin.notice.permission.grant": "Autorizzazione concessa",
   "plugin.notice.permission.deny": "Autorizzazione negata",
   "plugin.notice.permission.revoke": "Autorizzazione revocata",
-  "plugin.notice.tradingRetired": "Il trading simulato e l'intermediazione reale della vecchia piattaforma di plugin sono stati ritirati e non si avviano più. I loro file di stato e di audit restano in: {paths}",
+  "plugin.notice.tradingRetired": "Il trading simulato e l'intermediazione reale della vecchia piattaforma di plugin sono stati ritirati e non si avviano più. I loro file di stato e di audit restano nella cartella dati della vecchia piattaforma di plugin: {paths}",
   "plugin.notice.tradingRetiredNoFiles": "Il trading simulato e l'intermediazione reale della vecchia piattaforma di plugin sono stati ritirati e non si avviano più.",
   "plugin.notice.marketplaceRefreshed": "Indice del marketplace firmato aggiornato",
   "plugin.notice.marketplacePrepared": "Artefatto del marketplace scaricato, verificato e preparato",

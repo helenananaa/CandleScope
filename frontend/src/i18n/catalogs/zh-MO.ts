@@ -3460,7 +3460,7 @@ export const zhMO = {
   "plugin.notice.permission.grant": "權限已授予",
   "plugin.notice.permission.deny": "權限已拒絕",
   "plugin.notice.permission.revoke": "權限已撤銷",
-  "plugin.notice.tradingRetired": "舊版外掛程式平台的模擬交易和實盤經紀功能已退役，不會再啟動。其狀態和稽核檔案保留在：{paths}",
+  "plugin.notice.tradingRetired": "舊版外掛程式平台的模擬交易和實盤經紀功能已退役，不會再啟動。其狀態和稽核檔案保留在舊版外掛程式平台的資料夾中：{paths}",
   "plugin.notice.tradingRetiredNoFiles": "舊版外掛程式平台的模擬交易和實盤經紀功能已退役，不會再啟動。",
   "plugin.notice.marketplaceRefreshed": "已重新整理簽名插件市場索引",
   "plugin.notice.marketplacePrepared": "插件市場製品已下載、驗證並暫存",

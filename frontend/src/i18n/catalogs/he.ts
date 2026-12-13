@@ -3456,7 +3456,7 @@ export const he = {
   "plugin.notice.permission.grant": "הרשאה הוענקה",
   "plugin.notice.permission.deny": "הרשאה נדחתה",
   "plugin.notice.permission.revoke": "הרשאה בוטלה",
-  "plugin.notice.tradingRetired": "מסחר מדומה ותיווך אמיתי מפלטפורמת התוספים הישנה הוצאו משימוש ואינם מופעלים עוד. קובצי המצב והביקורת שלהם נשמרים ב: {paths}",
+  "plugin.notice.tradingRetired": "מסחר מדומה ותיווך אמיתי מפלטפורמת התוספים הישנה הוצאו משימוש ואינם מופעלים עוד. קובצי המצב והביקורת שלהם נשמרים בתיקיית הנתונים של פלטפורמת התוספים הישנה: {paths}",
   "plugin.notice.tradingRetiredNoFiles": "מסחר מדומה ותיווך אמיתי מפלטפורמת התוספים הישנה הוצאו משימוש ואינם מופעלים עוד.",
   "plugin.notice.marketplaceRefreshed": "אינדקס החנות החתומה רוענן",
   "plugin.notice.marketplacePrepared": "ארטיפקט חנות הורד, אומת והוכן",

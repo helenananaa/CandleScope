@@ -43,29 +43,27 @@ def _switched_on(value: str | None) -> bool:
 def retired_trading_notice(
     environ: Mapping[str, str], platform_root: Path
 ) -> dict[str, Any] | None:
-    """The notice for this install, or None when it never used either feature.
+    """The public notice for this install, or None when it never used either feature.
 
     The Broker state file is written only after the Broker first started, so it
     also catches an install whose switch has since been removed. The Paper state
-    file is not used: an agent-control command could write it without Paper ever
-    being switched on.
+    file alone is not used: an agent-control command could write it without Paper
+    ever being switched on.
+
+    ``paths`` are relative to the platform root, because the catalog that carries
+    the notice is public; ``retired_trading_log_line`` names the full folders.
     """
 
     switches = sorted(name for name in RETIRED_TRADING_ENVS if _switched_on(environ.get(name)))
-    broker = platform_root / "live-broker-v1"
-    try:
-        broker_used = (broker / "broker-state-v1.json").is_file()
-    except OSError:
-        broker_used = False
+    broker_used = _exists(platform_root / "live-broker-v1" / "broker-state-v1.json", file=True)
     if not switches and not broker_used:
         return None
-    paths = [str(broker)] if broker_used else []
-    paper = platform_root / "paper-v1"
-    try:
-        if paper.is_dir():
-            paths.append(str(paper))
-    except OSError:
-        pass
+    paths = ["live-broker-v1"] if broker_used else []
+    if _exists(platform_root / "paper-v1", file=False):
+        paths.append("paper-v1")
+        # Paper wrote its order events to the platform's shared audit log, not to paper-v1.
+        if _exists(platform_root / "audit-v2" / "events", file=False):
+            paths.append("audit-v2/events")
     return {
         "code": RETIRED_TRADING_CODE,
         "message": (
@@ -75,3 +73,18 @@ def retired_trading_notice(
         "switches": switches,
         "paths": paths,
     }
+
+
+def retired_trading_log_line(notice: Mapping[str, Any], platform_root: Path) -> str:
+    """The startup log line, with the full folders the public notice leaves out."""
+
+    kept = ", ".join(str(platform_root / item) for item in notice["paths"]) or "nothing on disk"
+    switches = ", ".join(notice["switches"]) or "none"
+    return f"{notice['code']}: {notice['message']} Kept: {kept}. Switches still set: {switches}."
+
+
+def _exists(path: Path, *, file: bool) -> bool:
+    try:
+        return path.is_file() if file else path.is_dir()
+    except OSError:
+        return False
