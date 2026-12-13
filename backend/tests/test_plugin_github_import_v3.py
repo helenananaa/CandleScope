@@ -553,6 +553,12 @@ def test_all_scaffolds_are_unified_pending_and_non_executable(
     assert lock["schemaVersion"] == "candlescope.adapter-source-lock/2"
     assert lock["adapter"]["entryArtifact"] == sidecar.path
     assert lock["adapter"]["publisher"] == "local-developer"
+    # The Java, Node and Rust/WASM SDKs spoke only the retired Platform v2
+    # protocol (ADR-PLUGIN-002); no template may send authors to them.
+    for generated_file in root.rglob("*"):
+        if generated_file.is_file():
+            text = generated_file.read_bytes().decode("utf-8", errors="replace")
+            assert "public CandleScope" not in text and "CandleScope SDK" not in text
     if sidecar.runtime == "python-module":
         generated = (root / sidecar.path).read_text(encoding="utf-8")
         assert f'PROTOCOL = "{UNIFIED_ENTRY_PROTOCOL}"' in generated

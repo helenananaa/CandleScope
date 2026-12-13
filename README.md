@@ -161,7 +161,7 @@ file access.
 | Your provider (plugin template) | Private feeds or any other market |
 
 Plugins can also add indicators, strategies and runtimes. See the
-[plugin author guide (Chinese)](docs/PLUGIN_PLATFORM_AUTHOR_RUNTIME_GUIDE_zh.md).
+[plugin author guide (Chinese)](docs/PLUGIN_PLATFORM_GITHUB_INTEGRATION_GUIDE_zh.md).
 
 ## Ecosystem
 
@@ -275,7 +275,7 @@ npm run dev
 | Market data and storage | [Data Engine guide](backend/app/data_engine/README.md) |
 | Offline data | [Local offline mode](docs/local-offline-mode.md) |
 | Desktop on macOS | [macOS packaging guide](docs/MACOS_DESKTOP.md) |
-| Plugins | [Plugin author guide](docs/PLUGIN_PLATFORM_AUTHOR_RUNTIME_GUIDE_zh.md) (Chinese) |
+| Plugins | [Plugin author guide](docs/PLUGIN_PLATFORM_GITHUB_INTEGRATION_GUIDE_zh.md) (Chinese) |
 | Backtesting | [Python strategy guide](docs/BACKTEST_PYTHON_LOCAL_BETA_GUIDE_zh.md) (Chinese) |
 | Replay | [Replay training contract](docs/KLINE_REPLAY_TRAINING_PRODUCT_CONTRACT_zh.md) (Chinese) |
 | Alerts | [Alert delivery](docs/ALERTS_DELIVERY_zh.md) (Chinese) |

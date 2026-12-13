@@ -1,5 +1,9 @@
 # CandleScope 插件作者运行时选择与发布指南
 
+> **历史文档（Platform v2）。** 本文写的是已退役的 `candlescope.plugin/2` 平台。它引用的 Java、TypeScript SDK、
+> `examples/plugin-platform-*` 示例和 `packages/plugin-conformance` 已按 ADR-PLUGIN-002 删除，下面的命令不能再运行。
+> 现在的插件作者流程见 [GitHub 项目接入指南](PLUGIN_PLATFORM_GITHUB_INTEGRATION_GUIDE_zh.md)。
+
 > 适用版本：CandleScope `0.4.x`、manifest schema v3、`candlescope.plugin/2`。
 > 当前 GA 验证目标仅为 Windows x86_64；其他系统不得由此文档推断为已支持。
 

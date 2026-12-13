@@ -1,5 +1,9 @@
 # CandleScope 图表分析插件 SDK
 
+> **已退役，只作历史记录。** chart-layer 能力随 ADR-PLUGIN-001 Q1 退役；本文用到的
+> `ChartContextReadRequest`、`ChartLayerPublishRequest`、`RENDER_IR_V2` 等模型
+> （`platform_v2/chart.py`、`market.py`、`render.py`）已按 ADR-PLUGIN-002 从 SDK 删除，下面的代码不能再运行。
+
 本文描述当前源码中的 additive 图表分析契约。它面向自动数浪、结构识别、
 趋势通道、目标区和失效位等插件；不会改变冻结的 `chart-layer/1` 与
 `candlescope.render/1` marker 行为。
