@@ -143,7 +143,9 @@ jobs:
           # Its installer's probe runs with -I and finds Host dependencies beside its
           # backend, as in the package: give the checkout the packaged python-runtime.
           New-Item -ItemType Junction -Path "$seed/python-runtime" -Target "$package/resources/python-runtime" | Out-Null
-          $env:PYTHONPATH = "$seed/backend;$package/resources/python-runtime/site-packages;$seed/packages/candlescope-plugin-sdk/src"
+          # The predecessor's own SDK comes before the packaged site-packages: the packaged
+          # SDK is the one under test and need not keep what the predecessor imports.
+          $env:PYTHONPATH = "$seed/backend;$seed/packages/candlescope-plugin-sdk/src;$package/resources/python-runtime/site-packages"
           & "$package/resources/python-runtime/python/python.exe" "$seed/$qa/seed_marketplace.py" "$env:RUNNER_TEMP/marketplace"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:CANDLESCOPE_QA_PLAYWRIGHT = "$env:RUNNER_TEMP/driver/node_modules/playwright-core"
