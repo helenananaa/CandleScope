@@ -36,6 +36,7 @@ export function formatPrice(price: number | null | undefined): string {
     });
   }
   if (price >= 1) return price.toFixed(4);
+  if (price !== 0 && Math.abs(price) < 1e-8) return String(price);
   return price.toFixed(8);
 }
 
@@ -45,6 +46,7 @@ export function formatPriceDiff(diff: number | null | undefined): string {
   let raw: string;
   if (abs >= 1000) raw = abs.toFixed(2);
   else if (abs >= 1) raw = abs.toFixed(4);
+  else if (abs < 1e-8) return String(abs);
   else raw = abs.toFixed(8);
   return parseFloat(raw).toString();
 }

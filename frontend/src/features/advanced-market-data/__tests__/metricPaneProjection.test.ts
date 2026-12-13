@@ -159,6 +159,7 @@ test("funding settlement is as-of aligned while preview overwrites only current 
     { time: epochSeconds(540), value: -0.02, color: "#fb7185" },
   ]);
   assert.equal(panes[0]?.dataMarketPane, "funding-rate");
+  assert.equal(panes[0]?.pointMetadataFallback, "none", "a cursor before settlement must not show the latest rate");
 });
 
 test("funding countdown uses the current realtime target and disappears at settlement", () => {

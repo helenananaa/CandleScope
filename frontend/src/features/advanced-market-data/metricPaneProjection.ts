@@ -647,6 +647,7 @@ export function buildFundingRatePaneFromHistoryProjection(
     dataMarketPane: "funding-rate",
     legendItems: fundingRateLegend(),
     pointMetadata: fundingProjection.metadata,
+    pointMetadataFallback: "none",
     ...(nextSettlementTimeMs === null ? {} : {
       liveCountdown: {
         label: t("pane.funding.next"),

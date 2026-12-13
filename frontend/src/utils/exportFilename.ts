@@ -105,7 +105,10 @@ export function buildDefaultWatermark({
   symbol,
   interval,
 }: DefaultWatermarkOptions = {}): string {
-  const market = marketType === "futures" ? "Futures" : "Spot";
+  const family = marketType?.trim().toLowerCase().split(".")[0];
+  const market = family === "swap" || family === "perpetual" || family === "perp" ? "Perpetual"
+    : family === "futures" || family === "future" ? "Futures"
+    : !family || family === "spot" ? "Spot" : marketType;
   const venue = [exchange, market].filter(Boolean).join(" ");
   const pair = [symbol, interval].filter(Boolean).join(" · ");
   return ["CandleScope", venue, pair].filter(Boolean).join(" · ");

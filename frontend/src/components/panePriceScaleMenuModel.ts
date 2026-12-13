@@ -58,10 +58,10 @@ export function resolvePanePriceScaleMenu({
     autoScale: scaleOptions.autoScale,
     invertScale: scaleOptions.invertScale,
     mode: scaleOptions.mode,
-    price: priceAtPaneY?.(
+    price: target.paneId === "main" ? priceAtPaneY?.(
       target.paneIndex,
       clientY - (layout?.boundaries[target.paneIndex]?.top ?? rect.top),
-    ) ?? null,
+    ) ?? null : null,
   };
 }
 

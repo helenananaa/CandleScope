@@ -240,7 +240,7 @@ export function findDisplayIndexForAxisAnchor(
  * its nearest edge, matching `findDisplayIndexForAxisAnchor`.
  */
 export function findNumericDisplayIndexForTimeAnchor(
-  displayRows: readonly DisplayRow[] | null | undefined,
+  displayRows: readonly AxisRangeRow[] | null | undefined,
   axisTime: unknown,
 ): number {
   if (typeof axisTime !== "number"

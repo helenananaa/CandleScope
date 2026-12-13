@@ -65,3 +65,12 @@ test("invalid values and zones are refused", () => {
   assert.equal(parseZonedDateTimeInput("2026-01-01T00:00", "Mars/Olympus"), null);
   assert.equal(formatZonedDateTimeInput(-1, "UTC"), "");
 });
+
+test("changing clock preserves the second occurrence of a repeated New York time", () => {
+  const zone = "America/New_York";
+  const later = Date.parse("2024-11-03T06:30:00Z");
+  const value = formatZonedDateTimeInput(later, zone);
+  assert.equal(parseZonedDateTimeInput(value, zone, later)?.timeMs, later);
+  assert.equal(parseZonedDateTimeInput(value, zone)?.timeMs, later - 3600000);
+  assert.equal(parseZonedDateTimeInput("2024-11-03T01:31:00", zone, later)?.timeMs, later - 3540000);
+});

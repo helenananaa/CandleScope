@@ -37,3 +37,15 @@ test("cold price precision updates on history arrival and tick work stays bounde
   assert.equal(tracker.resolve(appended, { type: "append", addedRight: 1 }).precision, 8);
   assert.equal(tracker.resolve([{ time: 1, close: 63.43 }], { type: "replace" }).precision, 2);
 });
+
+test("tiny prices survive tick updates without exceeding the native formatter's digit limit", () => {
+  const tracker = new MainSeriesPriceFormatTracker();
+  tracker.resolve([{ time: 1, close: 1e-8 }]);
+  for (const price of [1.25e-9, 1e-12, 1e-18]) {
+    const format = tracker.resolve([{ time: 1, close: price }], { type: "tick" });
+    assert.equal(format.type, "custom");
+    const text = format.formatter(price);
+    assert.equal(Number(text), price);
+    assert.ok(format.precision <= 16);
+  }
+});
