@@ -76,6 +76,39 @@ def test_composed_viewport_does_not_pop_every_waiting_chunk_while_interactive_sl
     asyncio.run(run())
 
 
+def test_deferred_seed_keeps_its_turn_ahead_of_older_planner_pieces_without_blocking_other_symbols():
+    from app.exchanges.rate_limits import RateLimitAdmission, RateLimitDeferred
+    import time
+
+    async def run():
+        observed = []
+
+        async def execute(req):
+            observed.append((req.symbol, req.start_ms))
+            if len(observed) == 1:
+                raise RateLimitDeferred(RateLimitAdmission(
+                    False, "binance:futures:request_weight:ip", 1, "probe_in_flight", .12,
+                    time.monotonic() + .12, int(time.time() * 1000) + 120, "binance_futures_klines"))
+            return RepairOutcome(req, "completed", verified_contiguous=True)
+
+        scheduler = scheduler_for(execute)
+        try:
+            latest = request(4, 4, name="seed", metadata={"symbol_history_piece": "p1"})
+            latest.priority, latest.reason = 5, "visible_seed_gap"
+            older = request(0, 3, name="history", metadata={"symbol_history_piece": "p2"})
+            older.priority, older.reason = 10, "initial_history"
+            other = request(0, 0, name="other", metadata={"symbol_history_piece": "p3"})
+            other.symbol, other.priority = "ETHUSDT", 20
+            work = [scheduler.submit(item)[1] for item in (latest, older, other)]
+            await asyncio.wait_for(asyncio.gather(*work), 3)
+            assert observed == [("BTCUSDT", 4 * MINUTE), ("ETHUSDT", 0),
+                                ("BTCUSDT", 4 * MINUTE), ("BTCUSDT", 0)]
+            assert scheduler.snapshot()["deferred_chunks"] == 0
+        finally:
+            await scheduler.shutdown()
+    asyncio.run(run())
+
+
 def test_active_envelope_cannot_swallow_a_hole_outside_its_actual_plan():
     async def run():
         entered, release = asyncio.Event(), asyncio.Event()

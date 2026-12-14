@@ -1831,6 +1831,36 @@ class BackfillScheduler:
                 get_public_admission().forget(chunk.public_demand)
             self._drain()
 
+    def _hold_older_history(self, chunk: _FetchChunk, until: float) -> None:
+        """Give a visible edge its short admission recheck before older work.
+
+        A mixed request has one chunk per candle. Shared source pieces have
+        separate request IDs. Both can otherwise occupy the same series lane
+        for seconds while the newest data waits for a brief metadata probe.
+        """
+        request = chunk.request
+        shared = request.metadata.get("symbol_history_piece")
+        composed = request.metadata.get("required_history_composition")
+        if not (shared or composed) or not self._is_interactive(request):
+            return
+        now = time.monotonic()
+        until = min(until, now + _PROBE_RECHECK_SECONDS)
+        retry = int(time.time() * 1000 + 1000 * (until - now))
+        series = request.series_key
+        for older in self._chunks.values():
+            if (older.defer_count or older.eligible_at_monotonic >= until
+                    or older.request.end_ms >= request.start_ms
+                    or older.request.priority < request.priority):
+                continue
+            if older.parent_id != chunk.parent_id and not (
+                shared and older.request.metadata.get("symbol_history_piece")
+                and older.request.series_key == series
+            ):
+                continue
+            older.eligible_at_monotonic = until
+            older.retry_at_ms = retry
+            older.defer_reason = "waiting_for_history_edge"
+
     async def _defer_chunk(
         self,
         chunk: _FetchChunk,
@@ -1889,22 +1919,8 @@ class BackfillScheduler:
         chunk.defer_count += 1
         if isinstance(exc, RateLimitDeferred):
             self.exchange_rate_limit_deferrals += 1
-            if (chunk.request.metadata.get("required_history_composition")
-                    and self._is_interactive(chunk.request)
-                    and exc.reason in {"probe_in_flight", "metadata_pending", "endpoint_concurrency"}):
-                # Every candle would plan its own mixed cover against the same
-                # busy endpoint. Give the newest one its short recheck first.
-                # Other owners, real cooldowns and previously deferred work
-                # keep their own admission and timers.
-                until = min(eligible_at, now_monotonic + _PROBE_RECHECK_SECONDS)
-                retry = int(time.time() * 1000 + 1000 * (until - now_monotonic))
-                for sibling_id in state.chunk_ids:
-                    sibling = self._chunks.get(sibling_id)
-                    if (sibling is not None and not sibling.defer_count
-                            and sibling.eligible_at_monotonic < until):
-                        sibling.eligible_at_monotonic = until
-                        sibling.retry_at_ms = retry
-                        sibling.defer_reason = "waiting_for_composed_edge"
+            if exc.reason in {"probe_in_flight", "metadata_pending", "endpoint_concurrency"}:
+                self._hold_older_history(chunk, eligible_at)
         if series is None:
             series = self._series.setdefault(
                 chunk.request.series_key,
