@@ -245,7 +245,7 @@ def test_missing_composed_manager_method_fails_closed_over_http(composed_dm, mon
     assert response.status_code == 503
 
 
-@pytest.mark.parametrize("mode", ["cold", "finer", "defer"])
+@pytest.mark.parametrize("mode", ["cold", "finer", "defer", "probe"])
 def test_large_composed_page_can_join_seams_but_keeps_single_bucket_recovery(composed_dm, mode):
     from app.data_engine.data_manager.backfill_coordinator import BackfillCoordinator
     from app.data_engine.storage.gap_ledger import GapLedger
@@ -264,6 +264,12 @@ def test_large_composed_page_can_join_seams_but_keeps_single_bucket_recovery(com
         async def fetch(self, tasks, **kwargs):
             gap = tasks[0].parent_gap
             attempts.append((gap.start_ms // WIDTH, gap.end_ms // WIDTH))
+            if mode == "probe" and len(attempts) == 1:
+                import time
+                from app.exchanges.rate_limits import RateLimitAdmission, RateLimitDeferred
+                raise RateLimitDeferred(RateLimitAdmission(
+                    False, "binance:futures:request_weight:ip", 1, "probe_in_flight", .05,
+                    time.monotonic() + .05, int(time.time() * 1000) + 50, "binance_futures_klines"))
             if mode == "defer" and len(attempts) == 2:
                 raise _quota_deferral(.05)
             return await super().fetch(tasks, **kwargs)

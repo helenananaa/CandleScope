@@ -1845,9 +1845,12 @@ class BackfillScheduler:
         if state.request.end_ms - state.request.start_ms < 2 * group_size * width:
             return None
         start = request.start_ms
+        now = time.monotonic()
         for offset in range(1, group_size):
             older = self._chunks.get(f"{chunk.parent_id}:{chunk.sequence - offset}")
-            if (older is None or older.defer_count or older.eligible_at_monotonic
+            # A startup probe briefly holds untouched siblings. An expired
+            # hold is not an actual attempt or a pending provider cooldown.
+            if (older is None or older.defer_count or older.eligible_at_monotonic > now
                     or older.request.priority != request.priority or older.request.reason != request.reason
                     or older.request.start_ms != start - width or older.request.end_ms != start - width):
                 break
