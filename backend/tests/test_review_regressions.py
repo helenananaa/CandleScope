@@ -20,7 +20,7 @@ from app.data_engine.data_manager.indicator_inputs import IndicatorInputPort
 from app.indicator.numeric_queries import NumericIndicatorService
 from app.indicator.query_contracts import IndicatorQuery
 from app.indicator.range_result_service import IndicatorRangeResultService
-from app.plugin_security_v2.windows_runner import _directory_size
+from app.plugins.security.windows_runner import _directory_size
 from tests.test_shared_blocks_integration import DAY, KEY, dm
 
 

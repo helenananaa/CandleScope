@@ -13,7 +13,7 @@ from typing import Any
 
 from candlescope_plugin_sdk.platform_v2 import loads_strict
 from app.plugin_lifecycle.appearance import validate_layout, validate_theme
-from app.plugin_security_v2.storage import atomic_write_json, read_json, security_lock
+from app.plugins.security.storage import atomic_write_json, read_json, security_lock
 
 MAX_PACKAGE = 16 * 1024 * 1024
 API_VERSION = 1

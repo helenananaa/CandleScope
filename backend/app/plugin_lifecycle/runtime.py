@@ -18,9 +18,9 @@ from candlescope_plugin_sdk.unified.chart import (
     validate_chart_result,
 )
 
-from app.plugin_host.errors import PlatformHostRemoteError
-from app.plugin_security_v2.sandbox import restricted_runtime_profile
-from app.plugin_security_v2.storage import security_lock
+from app.plugins.host.errors import PlatformHostRemoteError
+from app.plugins.security.sandbox import restricted_runtime_profile
+from app.plugins.security.storage import security_lock
 
 from .appearance import APPEARANCE_KINDS, appearance_kind, parse_appearance
 from .host_capabilities import HOST_PERMISSIONS
@@ -118,7 +118,7 @@ class UnifiedRuntime:
     @property
     def capabilities(self):
         if self._capabilities is None:
-            from app.plugin_security_v2.audit import AuditLog
+            from app.plugins.security.audit import AuditLog
 
             from .capabilities import UnifiedCapabilities
 
@@ -724,7 +724,7 @@ class UnifiedRuntime:
         bundled = bundled or {}
         self.bundled_pine = PINE_ID in bundled
         if bundled and not self.safe_mode and not self.script_host_disabled:
-            from app.plugin_security_v2.errors import PlatformSecurityError
+            from app.plugins.security.errors import PlatformSecurityError
 
             from .script_runtime import stage_bundled_script
 

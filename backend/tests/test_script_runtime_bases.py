@@ -37,7 +37,7 @@ from candlescope_plugin_sdk import (
     RuntimeDescriptor,
 )
 
-from app.plugin_host.errors import PlatformHostRemoteError, PlatformHostTransportError
+from app.plugins.host.errors import PlatformHostRemoteError, PlatformHostTransportError
 from app.plugin_lifecycle.script_bundle import PINE_ID
 from app.plugin_lifecycle.script_runtime import ScriptRuntimeHost
 from app.plugin_lifecycle.store import LifecycleError

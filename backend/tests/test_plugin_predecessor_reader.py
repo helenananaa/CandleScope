@@ -17,15 +17,15 @@ from typing import Any
 
 import pytest
 
-from app.plugin_installer_v2.registry import ActivationRegistry, load_activation_registry
+from app.plugins.legacy_v2.registry import ActivationRegistry, load_activation_registry
 from app.plugin_lifecycle.predecessor import (
     ALL_PLUGINS,
     PredecessorError,
     PredecessorReader,
     grant_record_sha256,
 )
-from app.plugin_security_v2.grants import GrantDocument
-from app.plugin_security_v2.storage import atomic_write_json, read_json
+from app.plugins.security.grants import GrantDocument
+from app.plugins.security.storage import atomic_write_json, read_json
 from tests.plugin_platform_bundle_testkit import build_hello_platform_bundle
 from tests.plugin_predecessor_testkit import (
     V2_HOST_VERSION,

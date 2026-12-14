@@ -7,7 +7,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.security.management import LocalManagementGuard
 from app.readonly_accounts.api import router
 from app.readonly_accounts.normalization import AccountDataError
 from app.readonly_accounts.service import ReadOnlyAccountService

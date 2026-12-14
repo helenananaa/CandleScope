@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from candlescope_plugin_sdk.platform_v2 import PlatformContractError, loads_strict
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from app.plugin_installer_v2.errors import PlatformInstallerBaseError
+from app.plugins.legacy_v2.errors import PlatformInstallerBaseError
 
 from .errors import PlatformSecurityError
 

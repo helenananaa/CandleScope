@@ -16,7 +16,7 @@ from candlescope_plugin_sdk.platform_v2 import PlatformContractError, loads_stri
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.security.management import LocalManagementGuard
 
 from .credentials import DataSourceCredentialError, DataSourceCredentials
 from .registry import data_source

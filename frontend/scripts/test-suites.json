@@ -38,7 +38,7 @@
     "plugins": {
       "backend": ["test_plugin_", "test_first_party_plugin_"],
       "frontend": ["src/features/plugins/"],
-      "sources": ["backend/app/plugin_", "frontend/src/features/plugins/"]
+      "sources": ["backend/app/plugin_", "backend/app/plugins/", "frontend/src/features/plugins/"]
     },
     "alerts": {
       "backend": ["test_alerts_"],
@@ -90,6 +90,7 @@
   },
   "integrationSources": [
     "backend/app/plugin_",
+    "backend/app/plugins/",
     "backend/app/research_data/",
     "backend/scripts/plugin_",
     "backend/tests/plugin_",

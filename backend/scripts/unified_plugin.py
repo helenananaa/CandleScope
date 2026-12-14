@@ -20,7 +20,7 @@ from app.plugin_lifecycle import (
 )
 from app.plugin_lifecycle import grants
 from app.plugin_lifecycle.store import ACTIVATED_API_VERSIONS
-from app.plugin_security_v2.errors import PlatformSecurityError
+from app.plugins.security.errors import PlatformSecurityError
 from candlescope_plugin_sdk.platform_v2 import PlatformContractError
 from candlescope_plugin_sdk.unified import Manifest, ManifestError, PlanError
 

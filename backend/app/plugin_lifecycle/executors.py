@@ -13,10 +13,10 @@ import uuid
 from contextvars import ContextVar
 from pathlib import Path
 
-from app.plugin_host.errors import PlatformHostError
-from app.plugin_host.process import SidecarProcessSpec
-from app.plugin_host.transport import PlatformV2Transport
-from app.plugin_security_v2.sandbox import (
+from app.plugins.host.errors import PlatformHostError
+from app.plugins.host.process import SidecarProcessSpec
+from app.plugins.host.transport import PlatformV2Transport
+from app.plugins.security.sandbox import (
     SandboxPolicy,
     restricted_runtime_profile,
     sandbox_profile_name,

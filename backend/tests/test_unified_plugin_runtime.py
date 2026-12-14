@@ -24,8 +24,8 @@ from app.plugin_lifecycle.bootstrap import (
     stop_unified,
 )
 from app.plugin_lifecycle.runtime import UnifiedRuntime
-from app.plugin_security_v2.management import LocalManagementGuard
-from app.plugin_security_v2.sandbox import restricted_runtime_profile
+from app.plugins.security.management import LocalManagementGuard
+from app.plugins.security.sandbox import restricted_runtime_profile
 from fastapi import FastAPI
 
 WORKER = """import json,sys,os

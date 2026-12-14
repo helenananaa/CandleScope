@@ -15,7 +15,7 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.security.management import LocalManagementGuard
 from app.plugin_marketplace_v2 import (
     MarketplaceError,
     MarketplaceRoot,

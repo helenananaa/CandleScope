@@ -30,7 +30,7 @@ from candlescope_plugin_sdk.unified.manifest import (
     version,
 )
 
-from app.plugin_security_v2.storage import (
+from app.plugins.security.storage import (
     _fsync_directory,
     atomic_write_json,
     security_lock,

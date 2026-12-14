@@ -33,7 +33,7 @@ from app.exchanges.plugins.alpaca.protocol import AlpacaExchangeProtocol
 from app.exchanges.plugins.alpaca.symbols import parse_assets_payload
 from app.exchanges.plugins.alpaca.timeline import SIP_DELAY_MS
 from app.exchanges.rate_limits import HistoricalRequest
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.security.management import LocalManagementGuard
 from tests.test_data_source_credentials import service
 
 KEYS = IngestionConfig(alpaca_api_key_id="AKTESTKEYID00000", alpaca_api_secret_key="server-secret-0000")

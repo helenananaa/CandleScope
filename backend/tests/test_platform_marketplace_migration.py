@@ -16,7 +16,7 @@ from app.plugin_lifecycle.runtime import UnifiedRuntime
 from app.plugin_lifecycle.store import LifecycleError, PackageStore
 from app.plugin_marketplace_v2 import MarketplaceError
 from app.plugin_marketplace_v2.supply_chain import MultiRuntimeReleaseRecord
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.security.management import LocalManagementGuard
 from candlescope_plugin_sdk.platform_v2 import canonical_sha256
 from fastapi import FastAPI
 

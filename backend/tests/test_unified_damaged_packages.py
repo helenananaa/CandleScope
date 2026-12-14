@@ -28,7 +28,7 @@ from app.plugin_lifecycle.bootstrap import (
 from app.plugin_lifecycle import bundle as bundle_module
 from app.plugin_lifecycle.runtime import RESTORED, UnifiedRuntime
 from app.plugin_lifecycle.script_bundle import PYTHON_ID, SCRIPT_BUNDLES
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.security.management import LocalManagementGuard
 from tests.test_unified_plugin_runtime import WORKER, bundle, install
 
 GOOD, BAD, CHILD = "example.good", "example.bad", "example.child"

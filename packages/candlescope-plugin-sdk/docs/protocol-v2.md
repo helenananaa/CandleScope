@@ -562,6 +562,6 @@ Market Scanner, Integration Gateway, Scheduled Notification, Sandbox View and Pa
 Broker references were retired with the Platform v2 Host (ADR-PLUGIN-001 P4).
 
 The reference server is deliberately synchronous and bounded. The Host side of the
-wire (`backend/app/plugin_host/transport.py`) owns the async concurrent
+wire (`backend/app/plugins/host/transport.py`) owns the async concurrent
 reader/writer, generations, timeouts and reentrancy policy; it must preserve this
 wire contract rather than importing plugin implementation code.

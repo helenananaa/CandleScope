@@ -53,18 +53,18 @@ from app.plugin_gateway_v2.network import (
     PinnedHttpRequest,
     PinnedHttpResponse,
 )
-from app.plugin_host.errors import (
+from app.plugins.host.errors import (
     PlatformHostRemoteError,
     PlatformHostRequestError,
     PlatformHostStateError,
 )
 from app.plugin_provider_v2 import PluginProviderRuntime
 from app.plugin_provider_v2.runtime import _InvocationGate, _Pace
-from app.plugin_security_v2.audit import AuditLog
-from app.plugin_security_v2.capabilities import CapabilityHandleAuthority, CapabilityLease
-from app.plugin_security_v2.errors import PlatformSecurityError
-from app.plugin_security_v2.grants import GRANT_STORE_FILE_NAME, GrantStore
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.security.audit import AuditLog
+from app.plugins.security.capabilities import CapabilityHandleAuthority, CapabilityLease
+from app.plugins.security.errors import PlatformSecurityError
+from app.plugins.security.grants import GRANT_STORE_FILE_NAME, GrantStore
+from app.plugins.security.management import LocalManagementGuard
 from tests.provider_contribution_testkit import provider_contributions
 
 
@@ -939,7 +939,7 @@ async def test_saving_a_plugin_key_through_the_settings_route_succeeds(tmp_path,
     from fastapi import FastAPI
 
     from app.data_sources.api import router
-    from app.plugin_security_v2.management import LocalManagementGuard
+    from app.plugins.security.management import LocalManagementGuard
 
     vault = _Vault()
     # The real environment reader: plugin keys have no environment variable to read.

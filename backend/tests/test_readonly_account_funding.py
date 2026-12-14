@@ -7,7 +7,7 @@ import pytest
 from ccxt.pro.okx import okx as CcxtOkx
 from fastapi import FastAPI
 
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.security.management import LocalManagementGuard
 from app.readonly_accounts import sync as sync_module
 from app.readonly_accounts.api import router
 from app.readonly_accounts.normalization import AccountDataError, deposit, funding_balance, transfer, withdrawal

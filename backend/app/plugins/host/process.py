@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from app.plugin_security_v2.sandbox import SandboxPolicy, prepare_sandbox_launch
+from app.plugins.security.sandbox import SandboxPolicy, prepare_sandbox_launch
 
 from .framing import AsyncJsonLineConnection
 from .windows_job import CREATE_SUSPENDED, WindowsJobController

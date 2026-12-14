@@ -30,13 +30,13 @@ from candlescope_plugin_sdk.platform_v2 import (
     loads_strict,
 )
 
-from app.plugin_installer_v2.bundle import (
+from app.plugins.legacy_v2.bundle import (
     ContentRecord,
     VerifiedPlatformBundle,
     inspect_platform_bundle,
 )
-from app.plugin_installer_v2.errors import PlatformInstallerBaseError
-from app.plugin_installer_v2.state import (
+from app.plugins.legacy_v2.errors import PlatformInstallerBaseError
+from app.plugins.legacy_v2.state import (
     _PLUGIN_ID,
     _STATE_TRANSACTION_ID,
     MAX_STATE_JSON_BYTES,
@@ -44,15 +44,15 @@ from app.plugin_installer_v2.state import (
     STATE_TRANSACTION_SCHEMA_VERSION,
     InstallationReceipt,
 )
-from app.plugin_installer_v2.registry import (
+from app.plugins.legacy_v2.registry import (
     REGISTRY_FILE_NAME,
     ActivationRecord,
     ActivationRegistry,
     load_activation_registry,
 )
 from app.plugin_lifecycle.paths import is_link
-from app.plugin_security_v2.grants import GrantDocument, PluginGrantRecord
-from app.plugin_security_v2.storage import read_json
+from app.plugins.security.grants import GrantDocument, PluginGrantRecord
+from app.plugins.security.storage import read_json
 
 logger = logging.getLogger(__name__)
 

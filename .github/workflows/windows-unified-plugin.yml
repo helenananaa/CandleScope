@@ -6,8 +6,8 @@ on:
     paths:
       - '.github/workflows/windows-unified-plugin.yml'
       - 'backend/app/plugin_lifecycle/**'
-      - 'backend/app/plugin_security_v2/**'
-      - 'backend/app/plugin_host/**'
+      - 'backend/app/plugins/security/**'
+      - 'backend/app/plugins/host/**'
       - 'backend/app/plugin_core_v2/**'
       - 'backend/app/plugin_provider_v2/**'
       - 'backend/app/plugin_marketplace_v2/**'

@@ -9,7 +9,7 @@ from typing import Any
 
 from candlescope_plugin_sdk.platform_v2 import normalize_json
 
-from app.plugin_security_v2.storage import read_json
+from app.plugins.security.storage import read_json
 
 from .errors import core_error
 

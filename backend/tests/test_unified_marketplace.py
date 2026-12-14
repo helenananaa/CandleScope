@@ -11,7 +11,7 @@ from app.plugin_core_v2.center import PluginCenter
 from app.plugin_lifecycle.bundle import BUNDLE_SCHEMA, build_package
 from app.plugin_lifecycle.runtime import UnifiedRuntime
 from app.plugin_lifecycle.store import LifecycleError, PackageStore
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.security.management import LocalManagementGuard
 from fastapi import FastAPI
 
 from tests.plugin_marketplace_testkit import (

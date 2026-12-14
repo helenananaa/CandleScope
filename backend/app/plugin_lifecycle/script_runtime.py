@@ -23,8 +23,8 @@ from candlescope_plugin_sdk import (
 
 from app.core.executors import run_indicator
 from app.core.runtime_output import RuntimeOutputReference, RuntimeOutputSnapshot
-from app.plugin_host.errors import PlatformHostRemoteError
-from app.plugin_security_v2.storage import atomic_write_json, read_json
+from app.plugins.host.errors import PlatformHostRemoteError
+from app.plugins.security.storage import atomic_write_json, read_json
 
 from .bundle import verify_package
 from .paths import is_link

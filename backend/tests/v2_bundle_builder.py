@@ -24,7 +24,7 @@ from candlescope_plugin_sdk.platform_v2 import (
     PluginManifest,
 )
 
-from app.plugin_installer_v2.bundle import (
+from app.plugins.legacy_v2.bundle import (
     ArtifactRecord,
     BUNDLE_DESCRIPTOR_PATH,
     BUNDLE_EXTENSION,
@@ -55,7 +55,7 @@ from app.plugin_installer_v2.bundle import (
     _string_set,
     inspect_platform_bundle,
 )
-from app.plugin_installer_v2.errors import PlatformBundleError
+from app.plugins.legacy_v2.errors import PlatformBundleError
 
 
 def _content_kind(path: str) -> str:

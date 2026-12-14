@@ -13,7 +13,7 @@ from app.plugin_lifecycle.api import create_unified_router
 from app.plugin_lifecycle.bundle import PackageError, build_package
 from app.plugin_lifecycle.runtime import UnifiedRuntime
 from app.plugin_lifecycle.store import PackageStore
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.security.management import LocalManagementGuard
 from app.trusted_extensions.store import ExtensionStore
 from fastapi import FastAPI
 

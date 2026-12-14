@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[1] / "app" / "backtest"
 FORBIDDEN = (
     "app.replay",
     "app.plugin_core_v2",
-    "app.plugin_host",
+    "app.plugins.host",
     "candlescope_plugin_pyne",
 )
 

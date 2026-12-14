@@ -19,10 +19,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from app.plugin_installer_v2.registry import ActivationRecord, ActivationRegistry
+from app.plugins.legacy_v2.registry import ActivationRecord, ActivationRegistry
 from app.plugin_lifecycle.predecessor import PredecessorError, PredecessorReader
 from app.plugin_marketplace_v2 import MarketplaceRoot, PluginMarketplaceService
-from app.plugin_security_v2.grants import GrantDocument, summarize_grants
+from app.plugins.security.grants import GrantDocument, summarize_grants
 
 from .disabled import (
     CATALOG_SCHEMA_VERSION,

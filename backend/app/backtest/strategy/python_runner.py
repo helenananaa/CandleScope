@@ -62,7 +62,7 @@ def sandbox_available() -> bool:
     if os.name != "nt":
         return False
     try:
-        from app.plugin_security_v2.sandbox import ensure_appcontainer_profile
+        from app.plugins.security.sandbox import ensure_appcontainer_profile
 
         ensure_appcontainer_profile("candlescope.python.strategy.v1")
         return True
@@ -128,12 +128,12 @@ class IsolatedPythonRunner:
         working = self.bundle_dir
         try:
             if self.mode == "SANDBOXED_LOCAL":
-                from app.plugin_security_v2.sandbox import (
+                from app.plugins.security.sandbox import (
                     SandboxPolicy,
                     prepare_sandbox_launch,
                     ensure_appcontainer_profile,
                 )
-                from app.plugin_security_v2.python_runtime import (
+                from app.plugins.security.python_runtime import (
                     prepare_pinned_python_runtime,
                 )
 
@@ -444,13 +444,13 @@ class IsolatedPythonRunner:
 
     def _cleanup_sandbox(self) -> None:
         if self._sandbox_sid is not None:
-            from app.plugin_security_v2.sandbox import revoke_appcontainer_read_access
+            from app.plugins.security.sandbox import revoke_appcontainer_read_access
 
             revoke_appcontainer_read_access(self._sandbox_read_roots, self._sandbox_sid)
             self._sandbox_sid = None
             self._sandbox_read_roots = ()
         if self._sandbox_profile is not None:
-            from app.plugin_security_v2.sandbox import delete_appcontainer_profile
+            from app.plugins.security.sandbox import delete_appcontainer_profile
 
             delete_appcontainer_profile(self._sandbox_profile)
             self._sandbox_profile = None

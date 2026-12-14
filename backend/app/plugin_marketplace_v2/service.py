@@ -29,12 +29,12 @@ from candlescope_plugin_sdk.platform_v2 import (
     loads_strict,
 )
 
-from app.plugin_installer_v2.bundle import (
+from app.plugins.legacy_v2.bundle import (
     MAX_BUNDLE_BYTES,
     SBOM_PATH,
     VerifiedPlatformBundle,
 )
-from app.plugin_installer_v2.errors import PlatformInstallerBaseError
+from app.plugins.legacy_v2.errors import PlatformInstallerBaseError
 from app.plugin_lifecycle.predecessor import (
     PredecessorError,
     PredecessorReader,
@@ -47,8 +47,8 @@ from app.plugin_lifecycle.store import (
     LifecycleError,
     RevisionConflict,
 )
-from app.plugin_security_v2.sandbox import restricted_runtime_profile
-from app.plugin_security_v2.storage import atomic_write_json, security_lock
+from app.plugins.security.sandbox import restricted_runtime_profile
+from app.plugins.security.storage import atomic_write_json, security_lock
 
 from .errors import MarketplaceError
 from .models import (

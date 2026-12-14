@@ -8,7 +8,7 @@ on:
       - "backend/app/backtest/continuous*.py"
       - "backend/app/data_engine/storage/prefix_watches.py"
       - "backend/app/core/pre_migration_copy.py"
-      - "backend/app/plugin_security_v2/**"
+      - "backend/app/plugins/security/**"
       - "backend/app/host_credentials/**"
       - "backend/app/data_sources/**"
       - "backend/app/readonly_accounts/credentials.py"
