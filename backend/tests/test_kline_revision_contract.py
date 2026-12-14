@@ -212,6 +212,38 @@ def test_multiple_unseen_history_edits_revoke_the_series_without_inventing_an_ex
     assert notice.revision == storage.revision_store.head()
 
 
+@pytest.mark.parametrize("case", ["complete", "missing", "deleted", "overrun"])
+def test_coalesced_history_import_only_narrows_readback_with_a_complete_footprint(storage, case):
+    from app.data_engine.storage.revisions import BLOCK_CHANGE_WINDOW
+
+    write()
+    manager = DataManager()
+    manager.set_storage(storage)
+    consumer = manager.cache.revision_consumer
+    consumer.readbacks_enabled = True
+    previous = consumer.sync(force=True)
+    if case == "deleted":
+        storage.delete_bars("BTCUSDT", "1m")
+    count = BLOCK_CHANGE_WINDOW + 1 if case == "overrun" else 30
+    # A 10007m chart imports a minute edge far before the other charts.
+    first = START - 20_000 * STEP
+    storage.upsert_bars("BTCUSDT", "1m", [_row(first + i * STEP) for i in range(count)], source=SOURCE)
+    revision = storage.revision_store.head()
+    write(symbol="ETHUSDT")
+    if case == "missing":
+        with klines_repo._connect() as conn:
+            conn.execute("DELETE FROM kline_block_changes WHERE revision=?", (previous + 2,))
+            conn.commit()
+    consumer.sync(force=True)
+    reset, notices = consumer.pending_readbacks()
+    assert reset is None and len(notices) == 2
+    by_symbol = {notice.key.symbol: notice for notice in notices}
+    assert by_symbol["ETHUSDT"].bounds == (START, START)
+    assert by_symbol["BTCUSDT"].revision == revision
+    assert by_symbol["BTCUSDT"].bounds == ((first, first + (count - 1) * STEP)
+                                           if case == "complete" else None)
+
+
 def test_durable_revision_rewind_during_query_retires_stream_epoch(storage, monkeypatch):
     write()
     dm = DataManager()

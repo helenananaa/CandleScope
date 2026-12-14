@@ -131,10 +131,10 @@ class CacheRevisionConsumer:
             self._reset_readbacks()
             return
         start, end = change["readback_start_ms"], change["readback_end_ms"]
-        # The database keeps the last exact mutation. If an observer skipped
-        # another mutation of this series, the safe range is the whole series.
+        # Across multiple writes only a complete journal can bound an
+        # import. Missing evidence still revokes the whole series.
         bounds = ((start, end) if start is not None and end is not None
-                  and change["readback_previous"] <= self.revision else None)
+                  and change["readback_previous"] <= self.revision else change.get("readback_bounds"))
         if previous is not None:
             if previous.revision == change["readback_revision"]:
                 return  # retry after a partially adopted batch

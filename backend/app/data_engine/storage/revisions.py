@@ -305,6 +305,38 @@ def block_change_receipts(conn, revision, head):
     return receipts if len(receipts) == head - revision else ()
 
 
+def _add_batch_readback_bounds(conn, revision, head, changes):
+    """Bound a coalesced import by the complete B130 open-time journal.
+
+    The last direct write alone cannot identify every affected candle.
+    Include even owner-announced changes in the envelope, using the same
+    SQLite snapshot. Deletions and an incomplete suffix keep the full read.
+    """
+    if not 0 < head - revision <= BLOCK_CHANGE_WINDOW:
+        return
+    imports = {
+        tuple(change[name] for name in IDENTITY_COLUMNS): change
+        for change in changes
+        if (change["operation"] == "insert" and change["delete_revision"] <= revision
+            and (change["readback_previous"] or 0) > revision)
+    }
+    if not imports:
+        return
+    # revision is the primary key. A row for every revision is required
+    # before a per-series envelope can narrow a history notification.
+    keys = ",".join(IDENTITY_COLUMNS)
+    rows = conn.execute(f"""
+        SELECT {keys}, COUNT(*) AS n, MIN(start_ms) AS first_ms, MAX(end_ms) AS last_ms
+        FROM kline_block_changes WHERE revision>? AND revision<=? GROUP BY {keys}
+        """, (revision, head)).fetchall()
+    if sum(row["n"] for row in rows) != head - revision:
+        return
+    for row in rows:
+        change = imports.get(tuple(row[name] for name in IDENTITY_COLUMNS))
+        if change is not None:
+            change["readback_bounds"] = (row["first_ms"], row["last_ms"])
+
+
 def series_values(symbol, interval, exchange, market_type, identity=None):
     identity = identity or KlineSeriesIdentity.for_exchange(exchange)
     return (exchange, market_type, symbol, interval, *identity.storage_values)
@@ -393,9 +425,12 @@ class RevisionStore:
                 FROM kline_series_changes c LEFT JOIN kline_history_readback h USING ({keys})
                 WHERE c.revision>? ORDER BY c.revision LIMIT ?
                 """, (revision, limit + 1)).fetchall()
+            reset = len(rows) > limit or revision > head
+            changes = [dict(row) for row in rows[:limit]]
+            if not reset:
+                _add_batch_readback_bounds(conn, revision, head, changes)
             self.observed_revision = head
-            return {"revision": head, "reset": len(rows) > limit or revision > head,
-                    "changes": [dict(row) for row in rows[:limit]]}
+            return {"revision": head, "reset": reset, "changes": changes}
 
     def head(self):
         with closing(self.connect()) as conn:
