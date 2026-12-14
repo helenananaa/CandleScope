@@ -1601,6 +1601,10 @@ class KlinesRepoAdapter:
         from .kline_sources import closed_components
         return closed_components(series, start_ms, end_ms)
 
+    def retained_compositions(self, exchange: str, market_type: str, symbol: str):
+        from .composed_audit import retained_compositions
+        return retained_compositions(self.revision_store, exchange, market_type, symbol)
+
     def fold_source_window(self, *args):
         from .source_window_summary import fold_source_window
         return fold_source_window(*args)
