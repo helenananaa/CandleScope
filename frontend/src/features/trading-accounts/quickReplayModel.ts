@@ -4,7 +4,8 @@
  * Nothing after the cursor reaches the chart. Candles, fill markers, notes,
  * position and P&L are all cut by the same `time < cursor` rule, so the exit
  * and post-exit notes are simply absent until the cursor passes them. The
- * cursor is always a step boundary in epoch seconds; a candle that opened at
+ * cursor is in epoch seconds and can be between boundaries after switching steps.
+ * A candle that opened at
  * `t` is complete once its next boundary is reached, and a candle forming at
  * the cursor is rebuilt from finer candles that closed before it.
  */
@@ -44,7 +45,16 @@ type ReplayPeriod = number | IntervalTimeline;
 
 export function shiftReplayTime(time: number, period: ReplayPeriod, steps = 1): number {
   if (typeof period === "number") return time + steps * period;
+  if (steps === 0) return time;
   if (period.spec.monthCount) {
+    // A fine step can leave the cursor inside a month. Going backwards
+    // reaches this month's start first, going forwards reaches the next one.
+    const start = period.floor(time);
+    if (start === null) throw new RangeError("Invalid replay month");
+    if (steps < 0 && start < time) steps += 1;
+    time = start;
+  }
+  if (period.spec.monthCount && !period.spec.timezone) {
     const next = addUtcCalendarMonths(time, steps * period.spec.monthCount);
     if (next === null) throw new RangeError("Invalid replay month");
     return next;
