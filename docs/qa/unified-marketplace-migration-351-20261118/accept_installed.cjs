@@ -303,9 +303,11 @@ async function main() {
               owned.observe();
             }
             // The launcher first, so the app cannot restart the backend it supervises; then
-            // what the tracker still matches by PID and start time.
+            // what the tracker still matches by PID and start time. Without a tracker the
+            // launcher is left alone: killing only cmd.exe on Windows would leave the app
+            // running and make Playwright skip its own tree kill when this script exits.
             const killed = [];
-            if (running && launcher.kill("SIGKILL")) killed.push(launcher.pid);
+            if (running && owned && launcher.kill("SIGKILL")) killed.push(launcher.pid);
             for (const { pid } of owned ? owned.remaining() : []) {
               if (killed.includes(pid)) continue;
               try {
