@@ -634,6 +634,10 @@ class BackfillCoordinator(BackfillAdmission, BackfillExecution):
                 continue
             normalized_series.append(key)
         normalized_tail_series = {repair_series_key(*raw) for raw in tail_series or ()}
+        # Defer speculative interior repairs only for the duration of this
+        # audit pass. Explicit maintenance, live tails, storage gap reporting
+        # and ledger verification keep their usual contracts.
+        composed = self._scheduler.composed_input_ranges() if repair and not detailed else {}
 
         async def _queue_scan_gaps(
             scan: dict[str, Any],
@@ -679,6 +683,11 @@ class BackfillCoordinator(BackfillAdmission, BackfillExecution):
                         "gap_type": gap.get("reason", "unknown"),
                     },
                 )
+                if lane == "interior" and any(
+                    request.start_ms < stop and request.end_ms + parse_interval_ms(interval) > start
+                    for start, stop in composed.get(request.series_key, ())
+                ):
+                    continue
                 decision: dict[str, Any] = {}
                 skip = (
                     await self._should_skip_audited_gap(request, decision=decision)

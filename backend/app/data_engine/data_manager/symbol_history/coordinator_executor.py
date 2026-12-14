@@ -54,11 +54,13 @@ class CoordinatorPieceExecutor:
         key: SymbolKey,
         *,
         targets_for: Callable[[Piece], list[dict[str, Any]]] | None = None,
+        floor_for: Callable[[Piece], int | None] | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> None:
         self._coordinator = coordinator
         self._key = key
         self._targets_for = targets_for
+        self._floor_for = floor_for
         self._metadata = dict(metadata or {})
 
     def submit(self, piece: Piece) -> str:
@@ -67,12 +69,18 @@ class CoordinatorPieceExecutor:
             **self._metadata,
             "requires_trusted_finality": True,
             "symbol_history_piece": piece.piece_id,
+            "symbol_history_demand_bars": piece.demand_bars,
+            "symbol_history_demand_start_ms": piece.demand_start_ms,
             "demand_owner_id": self.lease_owner(piece),
             "requested_range": {"start_ms": piece.start_ms, "end_ms": piece.end_ms - piece.width_ms},
         }
         targets = self._targets_for(piece) if self._targets_for is not None else []
         if targets:
             metadata["derived_repair_targets"] = targets
+        if self._floor_for is not None:
+            floor = self._floor_for(piece)
+            if floor is not None:
+                metadata["acquisition_revision"] = floor
         # RepairRequest ranges are inclusive opens; pieces are half-open.
         return self._coordinator.trigger(
             self._key.symbol, piece.source_interval, piece.start_ms, piece.end_ms - piece.width_ms,
@@ -83,6 +91,11 @@ class CoordinatorPieceExecutor:
     def lease_owner(self, piece: Piece) -> str:
         key = self._key
         return f"{REQUESTER}:{key.exchange}:{key.market_type}:{key.symbol}:{piece.piece_id}"
+
+    def reprioritize(self, handle: str, piece: Piece, urgency: int) -> None:
+        update = getattr(self._coordinator, "update_piece_priority", None)
+        if callable(update):
+            update(handle, self.lease_owner(piece), *request_fields(urgency))
 
     async def release(self, handle: str, piece: Piece) -> None:
         """No demand wants this piece any more: drop its lease (cancels it if no API lease remains)."""

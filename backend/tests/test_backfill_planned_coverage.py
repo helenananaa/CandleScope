@@ -14,6 +14,7 @@ import pytest
 
 from app.data_engine.data_manager.backfill_contracts import RepairRequest, RepairOutcome
 from app.data_engine.data_manager.backfill_scheduler import BackfillScheduler
+from app.data_engine.series_identity import KlineSeriesIdentity
 
 MINUTE = 60_000
 
@@ -42,6 +43,37 @@ def scheduler_for(execute, *, chunk_bars=1000, concurrency=1):
 def windows():
     return {'history_fetch_ranges':[{'start_ms':0,'end_ms':9*MINUTE},
                                     {'start_ms':20*MINUTE,'end_ms':29*MINUTE}]}
+
+
+def test_composed_viewport_does_not_pop_every_waiting_chunk_while_interactive_slot_is_taken():
+    async def run():
+        entered = asyncio.Event()
+        calls = []
+
+        async def execute(req):
+            entered.set()
+            await asyncio.Event().wait()
+
+        scheduler = scheduler_for(execute)
+        pop = scheduler._pop_ready
+
+        def counted():
+            calls.append(True)
+            return pop()
+
+        scheduler._pop_ready = counted
+        try:
+            page = request(0, 127, name="page", interval="10007m",
+                           metadata={"required_history_composition": "binance.usdm.trade-klines/base-utc/1"})
+            scheduler.submit(page)
+            await asyncio.wait_for(entered.wait(), 2)
+            assert len(calls) == 1
+            assert len(scheduler._ready) == 127
+            scheduler._drain()
+            assert len(calls) == 1
+        finally:
+            await scheduler.shutdown()
+    asyncio.run(run())
 
 
 def test_active_envelope_cannot_swallow_a_hole_outside_its_actual_plan():
@@ -136,6 +168,39 @@ def test_overlapping_planned_ranges_execute_each_requested_open_once():
             await scheduler.shutdown()
     asyncio.run(run())
 
+
+
+@pytest.mark.parametrize("market", ["spot", "futures"])
+@pytest.mark.parametrize("period,per_page", [(89, 3), (97, 3), (101, 2)])
+def test_okx_minute_page_counts_only_fetched_buckets_and_reserves_local_lookaround(market, period, per_page):
+    scheduler = scheduler_for(None)
+    width = period * MINUTE
+    requested = RepairRequest("BTC-USDT", f"{period}m", 0, 7 * width, exchange="okx",
+        market_type=market, reason="initial_history", requester="klines_history",
+        metadata={"history_page_size": 300, "history_calendar_id": "crypto.24x7.utc",
+                  "series_identity": KlineSeriesIdentity.for_exchange("okx").to_dict()})
+    chunks = scheduler._split_request(requested)
+    assert len(chunks) == (8 + per_page - 1) // per_page
+    assert sorted(t for c in chunks for t in range(c.request.start_ms, c.request.end_ms + 1, width)) == [
+        i * width for i in range(8)]
+    for chunk in chunks:
+        plan = chunk.request.metadata["interval_work_plan"]
+        actual = (chunk.request.end_ms - chunk.request.start_ms) // width + 1
+        assert actual == plan["effective_target_bars"] <= per_page
+        assert actual * plan["source_factor"] <= 300
+        assert plan["planned_source_rows"] == (actual + 3) * period <= plan["source_row_budget"] <= 1000
+
+
+@pytest.mark.parametrize("metadata", [
+    {"history_calendar_id": "different-calendar"}, {"bounded_history_batch_contract": "explicit"},
+    {"required_history_composition": "explicit"}, {"series_identity": {"provider_id": "other"}},
+])
+def test_okx_page_lookaround_optimization_excludes_other_contracts(metadata):
+    scheduler = scheduler_for(None)
+    requested = RepairRequest("BTC-USDT", "89m", 0, 2 * 89 * MINUTE, exchange="okx",
+        market_type="spot", reason="initial_history", requester="klines_history",
+        metadata={"history_page_size": 300, "history_calendar_id": "crypto.24x7.utc", **metadata})
+    assert len(scheduler._split_request(requested)) == 3
 
 
 @pytest.mark.parametrize('period',[89,97,101,10007])
