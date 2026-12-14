@@ -41,18 +41,24 @@ class BackfillExecution:
         series = registry.series_key(exchange=request.exchange, market_type=request.market_type,
                                      symbol=request.symbol, interval=request.interval)
         group = request._cold_group
-        if group is not None:
-            from app.data_engine.backfill import BackfillEngine
-            if (type(self._engine) is BackfillEngine
-                    and getattr(self._engine.run, "__func__", None) is BackfillEngine.run):
-                try:
-                    with registry.preparing_repair(series, group.start_ms, group.end_ms):
+        # D126 checks the target series across sibling chunks. A late
+        # readback of a deferred sibling would otherwise invalidate the
+        # next acquisition, repeating the conflict down the entire page.
+        # Only optional query persistence yields. Actual writer permissions
+        # and verification remain limited to the admitted chunk or group.
+        page = request.metadata.get("ledger_range") or {}
+        start = page.get("start_ms", (group or request).start_ms)
+        end = page.get("end_ms", request.end_ms)
+        with registry.preparing_repair(series, start, end):
+            if group is not None:
+                from app.data_engine.backfill import BackfillEngine
+                if (type(self._engine) is BackfillEngine
+                        and getattr(self._engine.run, "__func__", None) is BackfillEngine.run):
+                    try:
                         return await self._execute_range(group, cold_group=True)
-                except ColdGroupDeclined:
-                    # Nothing fetched or published. The original request and
-                    # all its siblings retain their own attempt budgets.
-                    pass
-        with registry.preparing_repair(series, request.start_ms, request.end_ms):
+                    except ColdGroupDeclined:
+                        # No fetch or publication. Keep each attempt budget.
+                        pass
             return await self._execute_range(request)
 
     async def _execute_range(self, request: RepairRequest, *, cold_group: bool = False) -> RepairOutcome:

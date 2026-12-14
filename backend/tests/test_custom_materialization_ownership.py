@@ -353,6 +353,36 @@ def _query_materialization_fixture(
     return service, bars, QueryResult(metadata={"all_rows_final": True})
 
 
+def test_late_readback_of_a_sibling_cannot_move_the_active_composed_page_revision():
+    from app.data_engine.data_manager.backfill_contracts import RepairRequest
+    from app.data_engine.data_manager.backfill_execution import BackfillExecution
+
+    width = 10007 * 60_000
+    writes = []
+    def persist(opened):
+        service, bars, result = _query_materialization_fixture(open_times=(opened,), writes=writes)
+        return service._persist_rebuilt_target(bars, result, symbol="BTCUSDT",
+            interval="10007m", exchange="binance", market_type="futures")
+
+    class Execution(BackfillExecution):
+        async def _execute_range(self, request):
+            # The most recent candle's readback arrives after its deferred
+            # write and after the next acquisition has already started.
+            assert persist(5 * width) == (0, "repair_pending")
+            assert persist(6 * width) == (1, "owner")
+            raise asyncio.CancelledError
+
+    request = RepairRequest("BTCUSDT", "10007m", 3 * width, 3 * width, market_type="futures",
+        metadata={"required_history_composition": "binance.usdm.trade-klines/base-utc/1",
+                  "ledger_range": {"start_ms": 0, "end_ms": 5 * width}})
+    try:
+        asyncio.run(Execution()._run_with_retries(request))
+    except asyncio.CancelledError:
+        pass
+    assert persist(5 * width) == (1, "owner")
+    assert len(writes) == 2
+
+
 def test_query_materialization_does_not_wait_for_covering_owner(
     monkeypatch,
 ) -> None:
