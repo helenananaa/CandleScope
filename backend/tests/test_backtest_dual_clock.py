@@ -397,6 +397,22 @@ def test_every_production_backtest_runtime_receives_the_verified_trade_archive()
     main_path = Path(__file__).parents[1] / "app" / "main.py"
     tree = ast.parse(main_path.read_text(encoding="utf-8"))
     starts = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        and node.func.id == "start_runtime"
+    ]
+    assert len(starts) == 2
+    assert all(
+        any(keyword.arg == "trade_archive_dir"
+            and isinstance(keyword.value, ast.Name)
+            and keyword.value.id == "REPLAY_AGG_TRADE_ARCHIVE_DIR"
+            for keyword in call.keywords)
+        for call in starts
+    )
+    # Both normal and degraded startup must forward the archive option.
+    startup = main_path.parent / "backtest" / "external_provider" / "startup.py"
+    tree = ast.parse(startup.read_text(encoding="utf-8"))
+    starts = [
         node
         for node in ast.walk(tree)
         if isinstance(node, ast.Call)
@@ -407,6 +423,7 @@ def test_every_production_backtest_runtime_receives_the_verified_trade_archive()
     ]
     assert len(starts) == 2
     assert all(
-        any(keyword.arg == "trade_archive_dir" for keyword in call.keywords)
+        any(keyword.arg is None and isinstance(keyword.value, ast.Name)
+            and keyword.value.id == "options" for keyword in call.keywords)
         for call in starts
     )
