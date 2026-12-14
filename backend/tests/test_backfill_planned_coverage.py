@@ -76,6 +76,41 @@ def test_composed_viewport_does_not_pop_every_waiting_chunk_while_interactive_sl
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("original_reason", ["tail_gap", "background_gap_audit"])
+def test_promoting_a_shared_multi_page_tail_dispatches_the_newest_open_first(original_reason):
+    async def run():
+        release = asyncio.Event()
+        opens = []
+
+        async def execute(req):
+            if req.symbol == "ETHUSDT":
+                await release.wait()
+            else:
+                opens.append(req.start_ms)
+            return RepairOutcome(req, "completed", verified_contiguous=True)
+
+        scheduler = scheduler_for(execute)
+        try:
+            blocker = request(0, 0, name="seed")
+            blocker.symbol = "ETHUSDT"
+            scheduler.submit(blocker)
+            piece = request(0, 1423, name="tail", metadata={
+                "symbol_history_piece": "tail",
+                "demand_owner_id": "chart",
+                "requires_trusted_finality": True,
+            })
+            piece.requester, piece.reason, piece.priority = "symbol_history", original_reason, 25
+            handle, done = scheduler.submit(piece)
+            scheduler.update_piece_priority(handle, "chart", "initial_history", 10)
+            release.set()
+            await asyncio.wait_for(done, 3)
+            assert opens == [1000 * MINUTE, 0]
+        finally:
+            release.set()
+            await scheduler.shutdown()
+    asyncio.run(run())
+
+
 def test_deferred_seed_keeps_its_turn_ahead_of_older_planner_pieces_without_blocking_other_symbols():
     from app.exchanges.rate_limits import RateLimitAdmission, RateLimitDeferred
     import time

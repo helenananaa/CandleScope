@@ -526,7 +526,12 @@ class BackfillScheduler:
         pending = {key for key in state.chunk_ids if key in self._chunks and key not in self._tasks}
         self._ready = [entry for entry in self._ready if entry[3] not in pending]
         heapq.heapify(self._ready)
-        chunk_ids = reversed(state.chunk_ids) if promoted and self._newest_first(state.request) else state.chunk_ids
+        chunk_ids = state.chunk_ids
+        if promoted and self._newest_first(state.request):
+            # _split_request already reversed a tail or seed, whereas a
+            # background audit may still be chronological. Promote by open.
+            chunk_ids = sorted((key for key in chunk_ids if key in self._chunks),
+                               key=lambda key: self._chunks[key].request.start_ms, reverse=True)
         for chunk_id in chunk_ids:
             chunk = self._chunks.get(chunk_id)
             if chunk is None:
