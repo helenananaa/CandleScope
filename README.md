@@ -161,7 +161,7 @@ file access.
 | Your provider (plugin template) | Private feeds or any other market |
 
 Plugins can also add indicators, strategies and runtimes. See the
-[plugin author guide (Chinese)](docs/PLUGIN_PLATFORM_AUTHOR_RUNTIME_GUIDE_zh.md).
+[plugin author guide (Chinese)](docs/PLUGIN_PLATFORM_GITHUB_INTEGRATION_GUIDE_zh.md).
 
 ## Ecosystem
 
@@ -169,7 +169,7 @@ Plugins can also add indicators, strategies and runtimes. See the
 |---|---|---|
 | **CandleScope** (this repository) | The workstation: charts, replay, paper trading, backtesting and the journal | GPL-3.0 |
 | [pine-compat-runtime](https://github.com/helenananaa/pine-compat-runtime) | The Pine engine behind CandleScope's Pine plugin: a clean-room runtime for a tested Pine-compatible subset that any app can embed from Rust, Python, WASM or the CLI | MIT |
-| [Plugin SDKs](packages/) | Python, TypeScript, Rust/WASM and Java SDKs for data providers, indicators and strategies | GPL-3.0 |
+| [Plugin SDK](packages/candlescope-plugin-sdk/) | Python SDK for unified plugin packages: data providers, indicators and strategies | GPL-3.0 |
 
 ## Quick start
 
@@ -275,7 +275,7 @@ npm run dev
 | Market data and storage | [Data Engine guide](backend/app/data_engine/README.md) |
 | Offline data | [Local offline mode](docs/local-offline-mode.md) |
 | Desktop on macOS | [macOS packaging guide](docs/MACOS_DESKTOP.md) |
-| Plugins | [Plugin author guide](docs/PLUGIN_PLATFORM_AUTHOR_RUNTIME_GUIDE_zh.md) (Chinese) |
+| Plugins | [Plugin author guide](docs/PLUGIN_PLATFORM_GITHUB_INTEGRATION_GUIDE_zh.md) (Chinese) |
 | Backtesting | [Python strategy guide](docs/BACKTEST_PYTHON_LOCAL_BETA_GUIDE_zh.md) (Chinese) |
 | Replay | [Replay training contract](docs/KLINE_REPLAY_TRAINING_PRODUCT_CONTRACT_zh.md) (Chinese) |
 | Alerts | [Alert delivery](docs/ALERTS_DELIVERY_zh.md) (Chinese) |

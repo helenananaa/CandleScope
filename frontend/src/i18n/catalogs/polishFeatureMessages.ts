@@ -1104,7 +1104,6 @@ export const nativePolish: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.environmentOff": "Zmienna środowiskowa {variable} utrzymuje połączenia wyłączone, dlatego ten przełącznik jest zablokowany.",
   "externalModels.loadFailed": "Nie udało się odczytać tego ustawienia. Zamknij Ustawienia i spróbuj ponownie.",
   "externalModels.saveFailed": "Nie udało się zapisać tego ustawienia. Spróbuj ponownie.",
-  "plugin.trust.scriptRuntimeExecution": "Instalator tworzy osobne środowisko Python i uruchamia test weryfikacyjny pakietu. Po ponownym uruchomieniu kod skryptów działa jako bieżący użytkownik, bez piaskownicy systemu operacyjnego. Pliki, dostęp do sieci i podprocesy nie są ograniczane przez podsumowanie uprawnień wtyczek platformy.",
   "pine.host.alerts": "Wysyłaj potwierdzone alerty Pine do centrum powiadomień",
   "pine.host.alertHint": "Wymaga aktywnej subskrypcji wykresu. Historia i podglądy nigdy nie wysyłają powiadomień. Kanałami i stanem wstrzymania utworzonej reguły Pine zarządzaj w Alertach.",
   "pine.host.alertsUnavailable": "Niedostępne na tym wykresie: brak subskrypcji wskaźników w czasie rzeczywistym, więc alerty Pine nie mogą zostać aktywowane.",

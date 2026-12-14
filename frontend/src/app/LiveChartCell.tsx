@@ -107,12 +107,10 @@ import type { WatchlistSubscriptionContext } from "../features/watchlist/watchli
 import { usePluginPlatformRuntime } from "../features/plugins/usePluginPlatformRuntime.js";
 import { buildSeriesWindowKey } from "../features/market-data/window/seriesWindowKey.js";
 import { livePluginChartSource, usePluginChartSource } from "../features/plugins/unifiedChartContext.js";
-import { pluginCommands, PluginControlSession } from "../features/app-control/pluginCommands.js";
+import { pluginCommands } from "../features/app-control/pluginCommands.js";
 import { useExtensionService } from "../features/extensions/hooks.js";
 import PluginPlatformSurfaces, { PluginUiErrorBoundary } from "../features/plugins/PluginPlatformSurfaces.js";
 import PluginPlatformToolbar from "../features/plugins/PluginPlatformToolbar.js";
-import PluginPlatformStatus from "../features/plugins/PluginPlatformStatus.js";
-import PluginLiveControl from "../features/plugins/PluginLiveControl.js";
 import { t } from "../i18n/index.js";
 import { useLocale } from "../i18n/useLocale.js";
 import { LIVE_RAIL_VIEW_IDS } from "../shared/marketRailLayout.js";
@@ -478,7 +476,7 @@ function LiveChartCell({
     marketType: chartSession.view.marketType,
     symbol: chartSession.view.symbol,
     interval: chartSession.view.interval,
-  }, livePluginContext);
+  });
   useExtensionService(`charts.${cell.id}`, { session: chartSession, surface: chartSurface });
   const initialViewportCountBackCap = initialViewportCountBackCapForCellCount(
     layoutCellIds.length,
@@ -825,8 +823,7 @@ function LiveChartCell({
     marketData: sourceMarketData, surface: chartSurface, drawings }), liveControlsEnabled);
   useControlCommands(() => drawingCommands(cell.id, chartSurface, drawings, chartSession.view.sessionKey), liveControlsEnabled);
   useControlCommands(() => exportCommands(cell.id, exportFlow), liveControlsEnabled);
-  const [pluginControlSession] = useState(() => new PluginControlSession());
-  useControlCommands(() => pluginCommands(cell.id, plugins, pluginControlSession), liveControlsEnabled);
+  useControlCommands(() => pluginCommands(cell.id, plugins), liveControlsEnabled);
   useControlCommands(() => ({ id: `panels:${cell.id}`, title: "Chart panels", context: () => ({ session: chartSession.view.sessionKey, historical: study.masked }),
     snapshot: () => ({ indicators: showIndicatorPanel, settings: showSettings, alerts: !study.masked && showAlertsPanel, strategy: !study.masked && strategyPanelOpen }), commands: [
       command("show", "Open/close a chart panel. Rediscover commands after opening lazy strategy or settings panels.",
@@ -912,8 +909,8 @@ function LiveChartCell({
   }, []);
   const strategyMarkerSource = runOverlaySource?.markers ?? null;
   const combinedChartLayerSource = useMemo(
-    () => combineChartLayerSources([plugins.view.chartLayerSource, runOverlaySource?.layer]),
-    [plugins.view.chartLayerSource, runOverlaySource],
+    () => combineChartLayerSources([runOverlaySource?.layer]),
+    [runOverlaySource],
   );
   const upstreamViewportRangeChangeRef = useRef(
     model.chartWorkspace.chart.chartProps.onViewportRangeChange,
@@ -1219,7 +1216,6 @@ function LiveChartCell({
             source={liveReferenceSource}
             tradeFlow={tradeFlow}
             strategyMarkerSource={strategyMarkerSource}
-            pluginMarkerSource={plugins.view.markerSource}
             accountMarkerSource={tradingOverlay.markerSource}
             accountPriceLineSource={tradingOverlay.priceLineSource}
             pluginChartLayerSource={combinedChartLayerSource}
@@ -1389,22 +1385,12 @@ function LiveChartCell({
             owner={studyOwner} manager={marketWorkspaceResources.dataManager.historyStudy} onSelect={selectStudy}
             series={liveSourceSession} bars={sourceMarketData.view.bars} busy={study.busy ?? false} error={study.error}
             onCapture={captureStudy} onClose={() => setStudySetup(false)} /></Suspense>}
-          <PluginUiErrorBoundary>
-            <PluginLiveControl runtime={plugins} />
-          </PluginUiErrorBoundary>
           <PluginPlatformSurfaces runtime={plugins} />
         </>,
         portalHosts.featureSurfaces,
       )}
       {active && portalHosts.statusBar && createPortal(
-        <StatusBar
-          status={model.statusBar}
-          extensions={(
-            <PluginUiErrorBoundary>
-              <PluginPlatformStatus runtime={plugins} />
-            </PluginUiErrorBoundary>
-          )}
-        />,
+        <StatusBar status={model.statusBar} />,
         portalHosts.statusBar,
       )}
     </>

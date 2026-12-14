@@ -342,3 +342,39 @@ def test_startup_direct_delete_oldest_is_disabled(monkeypatch, tmp_path) -> None
     assert len(klines_repo.query_klines(
         "BTCUSDT", "1m", exchange="binance", market_type="spot"
     )) == 20
+
+
+@pytest.mark.anyio
+async def test_gc_series_identity_survives_floor_and_deletion(monkeypatch, tmp_path):
+    from dataclasses import replace
+
+    dm = _seed_series(monkeypatch, tmp_path, rows=1)
+    stock = SeriesKey("ABC", "1m", exchange="twelvedata", venue="xnas", asset_class="stock",
+                      series_variant="regular", price_adjustment="splits", volume_semantics="shares")
+    other = replace(stock, venue="xnys")
+    store = dm.query_engine.storage
+    default = SeriesKey("ABC", "1m", exchange="twelvedata")
+    for key, count in [(stock, 10), (other, 8), (default, 2)]:
+        store.upsert_bars("ABC", "1m", [_row(START_MS + i * STEP_MS) for i in range(count)],
+                          exchange=key.exchange, market_type=key.market_type,
+                          series_identity=key.identity, source="backfill_rest_verified")
+    dm.durable_protections.replace([replace(_floor(START_MS + 4 * STEP_MS), key=stock)])
+    plan = _plan(dm, keep=2)
+    dm._register_stream_leases((other,), consumer_id="chart")
+    report = await dm.maintenance.run_storage_gc(plan=plan, batch_size=2)
+    assert report["deleted_rows"] == 4
+    assert {row["key"] for row in plan["series"]} == {str(stock), str(other)}
+    for key, count in [(stock, 6), (other, 8), (default, 2)]:
+        rows = store.query_bars("ABC", "1m", exchange=key.exchange, market_type=key.market_type,
+                                series_identity=key.identity, order="ASC")
+        assert len(rows) == count
+    assert next(row for row in plan["series"] if row["key"] == str(stock))["rows_before_protected_floor"] == 4
+
+
+def test_gc_revalidation_rejects_a_different_venue():
+    from app.data_engine.data_manager.maintenance import _intersect_revalidated_storage_series
+
+    row = dict(symbol="ABC", interval="1m", exchange="twelvedata", market_type="spot",
+               asset_class="stock", venue="xnas", would_delete_rows=3, current_rows=8, keep_rows=5)
+    approved, skipped = _intersect_revalidated_storage_series([row], [{**row, "venue": "xnys"}])
+    assert not approved and skipped[0]["status"] == "adjusted-at-revalidation"

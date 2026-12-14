@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from app.core.external_model_setting import ENVIRONMENT_VARIABLE, ExternalModelSetting
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.security.management import LocalManagementGuard
 
 router = APIRouter(prefix="/settings/external-models", tags=["settings"])
 _MAX_BODY = 256

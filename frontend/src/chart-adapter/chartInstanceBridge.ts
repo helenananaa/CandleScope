@@ -646,6 +646,8 @@ export function createLightweightChartAdapter({
     formatDrawingPrice: (price: number) => getSeries()?.priceFormatter().format(price) ?? null,
     isLogarithmicPriceScale: () => isLogarithmicDrawingPriceScale(getSeries()),
     getSeriesData,
+    getSourceInterval,
+    getSourceIntervalSeconds,
     captureDrawingFrame,
     isDrawingFrameCurrent,
     runDrawingFrameProjectionSession,

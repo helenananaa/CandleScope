@@ -5,7 +5,7 @@ export const FRONTEND_SCRIPT_MAX_BARS = 50_000;
 const MAX_MESSAGE = 1_048_576;
 
 export function frontendScriptPayload(lines: IndicatorLine[] = [], error?: string): IndicatorPayloadEnvelope {
-  return { ok: !error, ...(error ? { error } : {}), lines,
+  return { ok: error === undefined, ...(error === undefined ? {} : { error: error.trim() || "Frontend script failed" }), lines,
     series: [], annotations: [], fills: [], legacyFills: [], markers: [], hlines: [],
     bgcolors: [], barcolors: [], signals: [], param_schema: [] };
 }
@@ -71,8 +71,9 @@ interface SandboxSlot {
   host?: SandboxHost;
   idleTimer?: ReturnType<typeof setTimeout>;
 }
-const slots: SandboxSlot[] = [{ busy: false }, { busy: false }];
-const waiting: (() => void)[] = [];
+export const FRONTEND_SCRIPT_CONCURRENCY = 2;
+const slots: SandboxSlot[] = Array.from({ length: FRONTEND_SCRIPT_CONCURRENCY }, () => ({ busy: false }));
+const waiting = new Set<() => void>();
 const HOST_IDLE_MS = 30_000;
 let startedComputations = 0;
 
@@ -89,7 +90,7 @@ export function releaseIdleFrontendScriptHosts(): void {
 
 export function frontendScriptRuntimeDiagnostics() {
   return { hosts: slots.filter(slot => slot.host?.frame.isConnected).length,
-    running: slots.filter(slot => slot.busy).length, queued: waiting.length, started: startedComputations };
+    running: slots.filter(slot => slot.busy).length, queued: waiting.size, started: startedComputations };
 }
 
 function getHost(slot: SandboxSlot): SandboxHost {
@@ -168,14 +169,15 @@ function isolatedCompute(slot: SandboxSlot, request: IndicatorComputeRequest, si
 /** Two reusable opaque hosts; every computation still gets a fresh Worker. */
 export async function computeFrontendScript(request: IndicatorComputeRequest, signal?: AbortSignal): Promise<IndicatorPayloadEnvelope> {
   if (signal?.aborted) throw abortError();
-  if (waiting.length >= 32) return frontendScriptPayload([], "Frontend script queue is full");
+  // Only admitted jobs create an iframe channel or copy bars into a Worker.
+  // Keep later requests cancellable in FIFO order until either slot drains.
   const slot = await new Promise<SandboxSlot>((resolve, reject) => {
     const abort = () => {
-      const index = waiting.indexOf(enter);
-      if (index !== -1) waiting.splice(index, 1);
+      waiting.delete(enter);
       reject(abortError());
     };
     const enter = () => {
+      waiting.delete(enter);
       signal?.removeEventListener("abort", abort);
       const available = slots.find(candidate => !candidate.busy)!;
       clearTimeout(available.idleTimer);
@@ -183,7 +185,7 @@ export async function computeFrontendScript(request: IndicatorComputeRequest, si
       resolve(available);
     };
     if (slots.some(candidate => !candidate.busy)) enter();
-    else { waiting.push(enter); signal?.addEventListener("abort", abort, { once: true }); }
+    else { waiting.add(enter); signal?.addEventListener("abort", abort, { once: true }); }
   });
   try {
     return await isolatedCompute(slot, request, signal);
@@ -193,6 +195,6 @@ export async function computeFrontendScript(request: IndicatorComputeRequest, si
   } finally {
     slot.busy = false;
     slot.idleTimer = setTimeout(() => retireHost(slot), HOST_IDLE_MS);
-    waiting.shift()?.();
+    waiting.values().next().value?.();
   }
 }

@@ -159,3 +159,15 @@ test("indicator pane descriptors isolate same-named plots by indicator and prese
   const repeat = buildPaneDescriptors(options);
   assert.equal(repeat[0]?.hlines, sub.hlines, "unchanged source collections retain their filtered identity");
 });
+
+test("alert lookup follows the main pane below an indicator", () => {
+  const { chart } = priceScaleFixture();
+  const options = {
+    chart, activePaneIds: ["rsi", "main"],
+    layout: buildPanePointerLayout(["rsi", "main"], [200, 400], 10),
+    rect: { left: 10, right: 1010, top: 10, bottom: 610 }, clientX: 1000,
+    priceAtPaneY: (_index: number, y: number) => 500 - y,
+  };
+  assert.equal(resolvePanePriceScaleMenu({ ...options, clientY: 60 })?.price, null);
+  assert.equal(resolvePanePriceScaleMenu({ ...options, clientY: 310 })?.price, 400);
+});

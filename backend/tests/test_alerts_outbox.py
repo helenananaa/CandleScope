@@ -528,3 +528,63 @@ def test_pinned_webhook_transport_preserves_retry_after(
         assert result.retry_after_ms == 7_000
 
     asyncio.run(_run())
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('result, expected', [
+    (WebhookDeliveryResult(True, False, 'ok', 204), 'delivered'),
+    (WebhookDeliveryResult(False, False, 'invalid', 400), 'dead_letter'),
+    (WebhookDeliveryResult(False, True, 'busy', 503), 'retrying'),
+])
+async def test_transient_receipt_failure_finishes_claim_without_resending(tmp_path, result, expected):
+    store = AlertOutboxStore(tmp_path / 'receipts.sqlite3')
+    staged = store.stage({'id': 'event', 'ruleId': 'rule', 'message': 'hit'},
+                         {'type': 'webhook', 'config': {'url': 'https://hooks.example.com/a'}})
+    store.activate_event('event')
+    now = staged['nextAttemptAt'] + 1000
+    statuses = []
+
+    def receipt(event_id, delivery_id, *, status, detail):
+        statuses.append(status)
+        if len(statuses) == 1:
+            raise OSError('temporary write error')
+
+    sender = SequenceSender([result, WebhookDeliveryResult(True, False, 'ok', 204)])
+    worker = AlertOutboxWorker(store, sender, _settings(tmp_path), receipt_callback=receipt)
+    with pytest.raises(OSError, match='temporary write error'):
+        await worker.run_once(now_ms=now)
+    await worker.run_once(now_ms=now+1)
+    row = store.list_entries()[0]
+    assert row['status'] == expected
+    assert len(sender.entries) == row['attempts'] == 1
+    assert len(statuses) == 2 and statuses[0] == statuses[1]
+    if expected == 'retrying':
+        assert row['nextAttemptAt'] == now+100
+        assert await worker.run_once(now_ms=now+100) == 1
+        assert store.list_entries()[0]['status'] == 'delivered'
+
+
+@pytest.mark.anyio
+async def test_failed_receipt_does_not_block_another_webhook(tmp_path):
+    store = AlertOutboxStore(tmp_path / 'independent.sqlite3')
+    action = {'type': 'webhook', 'config': {'url': 'https://hooks.example.com/a'}}
+    sender = SequenceSender([WebhookDeliveryResult(True, False, 'ok', 204)] * 2)
+    blocked = {'first'}
+
+    def receipt(event_id, *args, **kwargs):
+        if event_id in blocked:
+            raise OSError('history busy')
+
+    worker = AlertOutboxWorker(store, sender, _settings(tmp_path), receipt_callback=receipt)
+    for event_id in ('first', 'second'):
+        store.stage({'id': event_id, 'ruleId': 'rule', 'message': 'hit'}, action)
+        store.activate_event(event_id)
+        with pytest.raises(OSError, match='history busy'):
+            await worker.run_once()
+    assert {row['eventId']: row['status'] for row in store.list_entries()} == {
+        'first': 'processing', 'second': 'delivered',
+    }
+    blocked.clear()
+    await worker.run_once()
+    assert all(row['status'] == 'delivered' for row in store.list_entries())
+    assert len(sender.entries) == 2

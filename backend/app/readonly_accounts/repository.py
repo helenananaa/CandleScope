@@ -189,6 +189,18 @@ class AccountRepository:
                        (kind,start_ms,end_ms,int(time.time()*1000)))
             return dict(db.execute("SELECT * FROM sync_scan WHERE kind=?", (kind,)).fetchone())
 
+    def trim_scan(self, kind: str, scan: dict, start_ms: int) -> dict:
+        """Keep the pagination cursor, but certify only the still readable suffix."""
+        with self.transaction() as db:
+            changed = db.execute(
+                "UPDATE sync_scan SET start_ms=? WHERE kind=? AND complete=0 "
+                "AND start_ms=? AND end_ms=? AND cursor IS ?",
+                (start_ms, kind, scan["start_ms"], scan["end_ms"], scan["cursor"]),
+            )
+            if changed.rowcount != 1:
+                raise AccountDataError("SYNC_CURSOR_CONFLICT")
+        return {**scan, "start_ms": start_ms}
+
     @staticmethod
     def _raw(db, kind: str, key: str, value: dict, received_ms: int, source: str) -> str:
         body = canonical(value)
@@ -214,18 +226,7 @@ class AccountRepository:
             scan = db.execute("SELECT * FROM sync_scan WHERE kind=?", (kind,)).fetchone()
             if scan is None or scan["complete"] or scan["cursor"] != expected_cursor:
                 raise AccountDataError("SYNC_CURSOR_CONFLICT")
-            for (key, raw, normalized), digest in zip(rows, digests, strict=True):
-                payload = canonical(normalized)
-                previous = db.execute("SELECT * FROM fact WHERE kind=? AND external_key=?", (kind,key)).fetchone()
-                if previous is not None:
-                    if kind != "orders" and previous["payload"] != payload:
-                        raise AccountDataError("EXCHANGE_FACT_CONFLICT")
-                    if normalized["eventTimeMs"] < previous["event_ms"]:
-                        continue
-                    if kind == "orders" and normalized["eventTimeMs"] == previous["event_ms"] and previous["payload"] != payload:
-                        raise AccountDataError("EXCHANGE_FACT_CONFLICT")
-                db.execute("INSERT OR REPLACE INTO fact VALUES(?,?,?,?,?)",
-                           (kind,key,normalized["eventTimeMs"],payload,digest))
+            self._write_facts(db, kind, rows, digests)
             db.execute("UPDATE sync_scan SET cursor=?,complete=?,pages=pages+1,updated_ms=? WHERE kind=?",
                        (next_cursor,complete,now,kind))
             if complete:
@@ -250,17 +251,29 @@ class AccountRepository:
         with self.transaction() as db:
             digests = [self._raw(db,kind,key,raw,now,"REST") for key,raw,_ in rows]
         with self.transaction() as db:
-            for (key, raw, normalized), digest in zip(rows,digests,strict=True):
-                payload = canonical(normalized)
-                previous = db.execute("SELECT * FROM fact WHERE kind=? AND external_key=?",(kind,key)).fetchone()
-                if previous is not None:
-                    if kind != "orders" and previous["payload"] != payload:
+            self._write_facts(db, kind, rows, digests)
+
+    @staticmethod
+    def _write_facts(db, kind, rows, digests):
+        for (key, _, normalized), digest in zip(rows, digests, strict=True):
+            payload = canonical(normalized)
+            previous = db.execute("SELECT * FROM fact WHERE kind=? AND external_key=?", (kind, key)).fetchone()
+            if previous is not None:
+                if kind == "orders" and normalized["eventTimeMs"] < previous["event_ms"]:
+                    continue
+                if previous["payload"] != payload:
+                    # A lot increment controls new orders, not a historical
+                    # execution. Keep the original projection and raw link.
+                    if kind == "fills" and previous["raw_hash"] == digest and "contract" in normalized:
+                        prior = json.loads(previous["payload"])
+                        if "contract" in prior:
+                            prior["contract"]["lotSize"] = normalized["contract"]["lotSize"]
+                            if prior == normalized:
+                                continue
+                    if kind != "orders" or normalized["eventTimeMs"] == previous["event_ms"]:
                         raise AccountDataError("EXCHANGE_FACT_CONFLICT")
-                    if normalized["eventTimeMs"] < previous["event_ms"]:
-                        continue
-                    if normalized["eventTimeMs"] == previous["event_ms"] and previous["payload"] != payload:
-                        raise AccountDataError("EXCHANGE_FACT_CONFLICT")
-                db.execute("INSERT OR REPLACE INTO fact VALUES(?,?,?,?,?)",(kind,key,normalized["eventTimeMs"],payload,digest))
+            db.execute("INSERT OR REPLACE INTO fact VALUES(?,?,?,?,?)",
+                       (kind, key, normalized["eventTimeMs"], payload, digest))
 
     def observe(self, channel: str, rows: Sequence[dict], *, received_ms: int) -> None:
         if channel not in {"orders", "positions", "account"} or len(rows) > 1000:

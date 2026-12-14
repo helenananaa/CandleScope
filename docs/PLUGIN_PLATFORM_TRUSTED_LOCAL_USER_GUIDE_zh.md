@@ -1,5 +1,7 @@
 # CandleScope `trusted-local` 用户指南
 
+> **历史文档。** 本文写的是 Platform v2（`candlescope.plugin/2`）时期的设计，Platform v2 生命周期已按 ADR-PLUGIN-001 P4（#892、#894、#896）删除，文中的代码路径是 P5 移动前的旧路径。`trusted-local` 是 Platform v2 的信任级别；统一包只有 `restricted` 和 `full-trust`。现在产品只有一套插件生命周期，见[统一插件实施记录](UNIFIED_PLUGIN_IMPLEMENTATION_zh.md) §8 和[运行指南](../backend/app/plugins/lifecycle/README_zh.md)。下文保留原样，作为历史记录。
+
 ## 1. 一句话理解
 
 `trusted-local` 的含义是：**你允许这个本地插件以当前 Windows 用户身份执行应用代码**。

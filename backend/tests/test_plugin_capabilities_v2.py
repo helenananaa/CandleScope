@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import pytest
 
 from candlescope_plugin_sdk.platform_v2 import (
-    HOST_API_V1,
     CapabilityGrant,
     HostCallRequest,
     PluginManifest,
@@ -15,9 +13,7 @@ from candlescope_plugin_sdk.platform_v2 import (
     descriptor_from_manifest,
 )
 
-from app.plugin_host import EntrypointProcessSpec, EntrypointSupervisor
-from app.plugin_platform import PluginManager
-from app.plugin_security_v2 import (
+from app.plugins.security import (
     AuditLog,
     CapabilityBroker,
     CapabilityHandleAuthority,
@@ -27,10 +23,6 @@ from app.plugin_security_v2 import (
     PlatformSecurityError,
 )
 from tests.plugin_platform_bundle_testkit import hello_platform_manifest
-
-
-FIXTURE_DIRECTORY = Path(__file__).parent / "fixtures" / "plugin_platform_v2"
-FAKE_PLATFORM = FIXTURE_DIRECTORY / "fake_platform_sidecar.py"
 
 
 def _manifest(*, scope: dict[str, object] | None = None) -> PluginManifest:
@@ -381,216 +373,3 @@ async def test_capability_broker_rejects_request_and_response_byte_overflow(
         "CAPABILITY_REQUEST_QUOTA_EXCEEDED",
         "CAPABILITY_RESPONSE_QUOTA_EXCEEDED",
     ]
-
-
-@pytest.mark.anyio
-async def test_supervisor_mints_handles_and_revokes_generation_on_deactivate(
-    tmp_path: Path,
-) -> None:
-    audit = AuditLog(tmp_path / "audit" / "events")
-    authority = CapabilityHandleAuthority(audit)
-    broker = CapabilityBroker(authority, audit)
-    broker.register(
-        CapabilityMethodPolicy(
-            "notifications.show",
-            "notifications.show",
-            lambda call: {
-                "shown": True,
-                "traceId": call.request_context.trace_id,
-            },
-            require_user_action=True,
-        )
-    )
-    manifest = _manifest()
-    supervisor = EntrypointSupervisor(
-        EntrypointProcessSpec(
-            plugin_id=manifest.plugin.id,
-            entrypoint_id="main",
-            executable=Path(sys.executable).resolve(),
-            arguments=("-u", str(FAKE_PLATFORM), "host-call"),
-            working_directory=FIXTURE_DIRECTORY,
-            startup_timeout_seconds=1.0,
-            request_timeout_seconds=1.0,
-            shutdown_timeout_seconds=0.5,
-        ),
-        manifest,
-        host_name="CandleScope",
-        host_version="0.4.0",
-        host_apis=(HOST_API_V1,),
-        capability_authority=authority,
-        capability_broker=broker,
-    )
-    manager = PluginManager((supervisor,))
-    try:
-        await manager.activate(
-            manifest.plugin.id,
-            "main",
-            effective_grants=(_effective(manifest),),
-        )
-        assert authority.active_count == 1
-        result = await manager.invoke(
-            "candlescope.host-call.hello",
-            {},
-            user_action=True,
-            trace_id="phase4-authority-host-call",
-        )
-        assert result == {
-            "notified": True,
-            "receipt": {
-                "shown": True,
-                "traceId": "phase4-authority-host-call",
-            },
-            "token": "notify:phase4-authority-host-call",
-        }
-        await manager.deactivate(
-            manifest.plugin.id,
-            "main",
-            reason="revoke generation",
-        )
-        assert authority.active_count == 0
-    finally:
-        await manager.stop()
-
-
-@pytest.mark.anyio
-async def test_supervisor_rejects_sidecar_forged_user_action_context(
-    tmp_path: Path,
-) -> None:
-    audit = AuditLog(tmp_path / "audit" / "events")
-    authority = CapabilityHandleAuthority(audit)
-    handled_calls: list[HostCallRequest] = []
-
-    async def show(call: HostCallRequest) -> dict[str, object]:
-        handled_calls.append(call)
-        return {"shown": True}
-
-    broker = CapabilityBroker(authority, audit)
-    broker.register(
-        CapabilityMethodPolicy(
-            "notifications.show",
-            "notifications.show",
-            show,
-            require_user_action=True,
-        )
-    )
-    manifest = _manifest()
-    supervisor = EntrypointSupervisor(
-        EntrypointProcessSpec(
-            plugin_id=manifest.plugin.id,
-            entrypoint_id="main",
-            executable=Path(sys.executable).resolve(),
-            arguments=(
-                "-u",
-                str(FAKE_PLATFORM),
-                "host-call-forged-user-action",
-            ),
-            working_directory=FIXTURE_DIRECTORY,
-            startup_timeout_seconds=1.0,
-            request_timeout_seconds=1.0,
-            shutdown_timeout_seconds=0.5,
-        ),
-        manifest,
-        host_name="CandleScope",
-        host_version="0.4.0",
-        host_apis=(HOST_API_V1,),
-        capability_authority=authority,
-        capability_broker=broker,
-    )
-    manager = PluginManager((supervisor,))
-    try:
-        await manager.activate(
-            manifest.plugin.id,
-            "main",
-            effective_grants=(_effective(manifest),),
-        )
-        result = await manager.invoke(
-            "candlescope.host-call.hello",
-            {},
-            user_action=False,
-            trace_id="phase4-forged-user-action",
-        )
-        assert result == {
-            "notified": False,
-            "error": "CAPABILITY_HANDLE_INVALID",
-            "token": "notify:phase4-forged-user-action",
-        }
-        assert handled_calls == []
-        denied = [
-            item
-            for item in audit.read_all()
-            if item.action == "validate" and item.outcome == "denied"
-        ]
-        assert len(denied) == 1
-        assert denied[0].data["reason"] == "request-context"
-    finally:
-        await manager.stop()
-
-
-@pytest.mark.anyio
-async def test_supervisor_consumes_user_action_credential_before_second_side_effect(
-    tmp_path: Path,
-) -> None:
-    audit = AuditLog(tmp_path / "audit" / "events")
-    authority = CapabilityHandleAuthority(audit)
-    handled_calls: list[HostCallRequest] = []
-
-    async def show(call: HostCallRequest) -> dict[str, object]:
-        handled_calls.append(call)
-        return {"shown": True, "count": len(handled_calls)}
-
-    broker = CapabilityBroker(authority, audit)
-    broker.register(
-        CapabilityMethodPolicy(
-            "notifications.show",
-            "notifications.show",
-            show,
-            require_user_action=True,
-        )
-    )
-    manifest = _manifest()
-    supervisor = EntrypointSupervisor(
-        EntrypointProcessSpec(
-            plugin_id=manifest.plugin.id,
-            entrypoint_id="main",
-            executable=Path(sys.executable).resolve(),
-            arguments=("-u", str(FAKE_PLATFORM), "host-call-chain"),
-            working_directory=FIXTURE_DIRECTORY,
-            startup_timeout_seconds=1.0,
-            request_timeout_seconds=1.0,
-            shutdown_timeout_seconds=0.5,
-        ),
-        manifest,
-        host_name="CandleScope",
-        host_version="0.4.0",
-        host_apis=(HOST_API_V1,),
-        capability_authority=authority,
-        capability_broker=broker,
-    )
-    manager = PluginManager((supervisor,))
-    try:
-        await manager.activate(
-            manifest.plugin.id,
-            "main",
-            effective_grants=(_effective(manifest),),
-        )
-        result = await manager.invoke(
-            "candlescope.host-call.hello",
-            {},
-            user_action=True,
-            trace_id="phase4-one-shot-user-action",
-        )
-        assert result == {
-            "notified": False,
-            "error": "CAPABILITY_USER_ACTION_REQUIRED",
-            "token": "notify:phase4-one-shot-user-action:chain",
-        }
-        assert len(handled_calls) == 1
-        denied = [
-            item
-            for item in audit.read_all()
-            if item.action == "validate" and item.outcome == "denied"
-        ]
-        assert len(denied) == 1
-        assert denied[0].data["reason"] == "user-action-credential"
-    finally:
-        await manager.stop()

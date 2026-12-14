@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -146,6 +147,8 @@ async def set_subscription_tier(request: Request, symbol: str, body: SetTierRequ
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+    except sqlite3.Error as exc:
+        raise HTTPException(503, "Subscription could not be saved. Retry later.") from exc
     return result
 
 

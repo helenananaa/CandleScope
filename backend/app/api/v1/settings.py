@@ -12,9 +12,12 @@ from __future__ import annotations
 from app.core.config import getenv as app_getenv
 
 import asyncio
-import sys
 import logging
+import secrets
+import sys
 import time
+from copy import deepcopy
+from dataclasses import dataclass
 from typing import Any
 
 import aiohttp
@@ -1102,9 +1105,20 @@ class StorageGcRequest(StoragePolicyRequest):
     """Optional policy overrides for SQLite storage GC dry-run."""
 
 
+@dataclass(frozen=True, slots=True)
+class _StorageGcPreview:
+    plan_id: str
+    manager: Any
+    binding: object
+    retention: dict
+    policy: dict
+    plan: dict
+
+
 class StorageGcRunRequest(StoragePolicyRequest):
     """Confirmed request for SQLite storage GC execution."""
 
+    plan_id: str | None = None
     confirm: bool = False
     batch_size: int = Field(default=1_000, ge=1, le=1_000)
 
@@ -1263,24 +1277,22 @@ async def storage_gc_dry_run(
     plan = getattr(dm, "plan_storage_gc", None)
     if not callable(plan):
         raise HTTPException(status_code=503, detail="DataManager 不支持 storage GC")
+    policy = (body or StorageGcRequest()).model_dump()
+    binding = dm.storage_gc_binding
+    retention = dm.retention_snapshot()
     file_snapshot = await run_storage(_storage_file_snapshot)
     async_plan = getattr(dm, "plan_storage_gc_async", None)
     if callable(async_plan):
-        return await async_plan(
-            db_limits=(body.db_limits if body else None),
-            sqlite_budget_bytes=(body.sqlite_budget_bytes if body else None),
-            storage_row_limits_enabled=(
-                body.storage_row_limits_enabled if body else None
-            ),
-            file_snapshot=file_snapshot,
-        )
-    return await run_storage(
-        plan,
-        db_limits=(body.db_limits if body else None),
-        sqlite_budget_bytes=(body.sqlite_budget_bytes if body else None),
-        storage_row_limits_enabled=(body.storage_row_limits_enabled if body else None),
-        file_snapshot=file_snapshot,
+        report = await async_plan(**policy, file_snapshot=file_snapshot)
+    else:
+        report = await run_storage(plan, **policy, file_snapshot=file_snapshot)
+    # Keep only one bounded-lifetime preview. Never trust client-provided
+    # victims, or replace a confirmed list with the newest eligible series.
+    plan_id = secrets.token_urlsafe(24)
+    request.app.state.storage_gc_preview = _StorageGcPreview(
+        plan_id, dm, binding, retention, policy, deepcopy(report),
     )
+    return {**report, "plan_id": plan_id}
 
 
 @router.post("/cache-gc/storage/run")
@@ -1297,14 +1309,22 @@ async def storage_gc_run(
     run = getattr(dm, "run_storage_gc", None)
     if not callable(run):
         raise HTTPException(status_code=503, detail="DataManager 不支持 storage GC")
+    preview = getattr(request.app.state, "storage_gc_preview", None)
+    policy = body.model_dump(include=set(StoragePolicyRequest.model_fields))
+    if (
+        preview is None
+        or body.plan_id != preview.plan_id
+        or dm is not preview.manager
+        or dm.storage_gc_binding is not preview.binding
+        or policy != preview.policy
+        or dm.retention_snapshot() != preview.retention
+    ):
+        raise HTTPException(status_code=409, detail="数据库清理预览已失效，请重新预览")
+    # Consume before the first await so concurrent requests cannot reuse it.
+    request.app.state.storage_gc_preview = None
     try:
-        file_snapshot = await run_storage(_storage_file_snapshot)
         report = await run(
-            db_limits=body.db_limits,
-            sqlite_budget_bytes=body.sqlite_budget_bytes,
-            storage_row_limits_enabled=body.storage_row_limits_enabled,
-            file_snapshot=file_snapshot,
-            batch_size=body.batch_size,
+            **policy, confirmed_plan=preview.plan, batch_size=body.batch_size,
         )
         report["storage_files_after"] = await run_storage(_storage_file_snapshot)
         return report

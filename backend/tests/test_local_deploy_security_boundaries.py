@@ -25,8 +25,6 @@ from fastapi.testclient import TestClient
 
 from app.backtest.request_contracts import RunCreateRequest, StrategySmokeRequest
 from app.api.v1.backtests import _operator_python_payload
-from app.api.v1 import stream_indicators
-from app.api.v1.stream import indicator_stream
 from app.backtest.service import BacktestService
 from app.backtest.strategy.builtin import (
     BuiltinExpressionModelProvider,
@@ -38,10 +36,6 @@ from app.core.operator_origin import (
     effective_script_security_mode,
     effective_python_runtime_mode,
 )
-from app.core.python_wheel_install import host_wheel_install_command, venv_site_packages
-from app.plugin_core_v2.runtime_providers.base import RuntimeInstallationRequest
-from app.plugin_core_v2.runtime_providers.python import PythonModuleProvider
-from app.plugin_installer_v2 import installer as installer_mod
 
 SMA_FIXTURE = (
     Path(__file__).resolve().parents[2]
@@ -115,121 +109,6 @@ def test_isolated_python_still_executes_venv_pth_import_hooks(tmp_path: Path) ->
     assert marker.read_text(encoding="utf-8") == "hook-ran"
 
 
-def _write_dist_info(site: Path, name: str, version: str) -> None:
-    dist = site / f"{name}-{version}.dist-info"
-    dist.mkdir(parents=True, exist_ok=True)
-    (dist / "METADATA").write_text(
-        f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
-        encoding="utf-8",
-    )
-
-
-def _installation_with_venv(tmp_path: Path) -> tuple[Path, Path, Path]:
-    installation = tmp_path / "install"
-    installation.mkdir()
-    wheel = installation / "payload.whl"
-    wheel.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
-    python = installation / (
-        "venv/Scripts/python.exe" if sys.platform == "win32" else "venv/bin/python"
-    )
-    python.parent.mkdir(parents=True, exist_ok=True)
-    python.write_bytes(b"")
-    site = venv_site_packages(installation)
-    site.mkdir(parents=True, exist_ok=True)
-    return installation, wheel, site
-
-
-def test_python_verify_does_not_execute_venv_pth_hooks(tmp_path: Path) -> None:
-    installation, wheel, site = _installation_with_venv(tmp_path)
-    marker = tmp_path / "verify-hook-ran.txt"
-    (site / "pth_hook_marker.py").write_text(
-        textwrap.dedent(
-            f"""
-            from pathlib import Path
-            Path({str(marker)!r}).write_text("hook-ran", encoding="utf-8")
-            """
-        ),
-        encoding="utf-8",
-    )
-    (site / "candlescope_pth_hook.pth").write_text(
-        "import pth_hook_marker\n", encoding="utf-8"
-    )
-    _write_dist_info(site, "demo", "1.0.0")
-
-    def run_command(*_args, **_kwargs):
-        raise AssertionError("verify_installation must not start an interpreter")
-
-    PythonModuleProvider().verify_installation(
-        RuntimeInstallationRequest(
-            installation=installation,
-            host_executable=Path(sys.executable),
-            wheel_paths=(wheel,),
-            distributions=(("demo", "1.0.0"),),
-            runtime_ids=("python-main",),
-        ),
-        run_command,
-    )
-    assert not marker.exists()
-
-
-def test_prepare_installs_wheels_with_host_python_target(tmp_path: Path) -> None:
-    installation, wheel, site = _installation_with_venv(tmp_path)
-    recorded: list[tuple[str, ...]] = []
-
-    def run_command(command, **_kwargs):
-        recorded.append(tuple(str(part) for part in command))
-        _write_dist_info(site, "demo", "1.0.0")
-        return b""
-
-    PythonModuleProvider().prepare_installation(
-        RuntimeInstallationRequest(
-            installation=installation,
-            host_executable=Path(sys.executable),
-            wheel_paths=(wheel,),
-            distributions=(("demo", "1.0.0"),),
-            runtime_ids=("python-main",),
-        ),
-        run_command,
-    )
-    assert recorded
-    venv_python = (
-        installation
-        / ("venv/Scripts/python.exe" if sys.platform == "win32" else "venv/bin/python")
-    )
-    for command in recorded:
-        # A drive alias/junction can spell the same executable differently.
-        assert Path(command[0]).resolve() != venv_python.resolve()
-        assert Path(command[0]).samefile(sys.executable)
-    install = recorded[-1]
-    assert install[1:3] == ("-I", "-m")
-    assert "pip" in install
-    assert "--target" in install
-    expected = host_wheel_install_command(
-        Path(sys.executable).resolve(), site, (wheel,)
-    )
-    assert install == expected
-
-
-def test_install_prepares_python_runtime_before_probe() -> None:
-    source = inspect.getsource(installer_mod.PlatformPluginInstaller._create_installation)
-    prepare_at = source.find("_prepare_runtime_providers")
-    probe_at = source.find("_run_probe")
-    assert prepare_at != -1 and probe_at != -1
-    assert prepare_at < probe_at
-    run_command = inspect.getsource(installer_mod._run_command)
-    assert "subprocess.run" in run_command
-    assert "sandbox" not in run_command.lower()
-
-
-def test_untrusted_probe_sandbox_does_not_cover_earlier_verify_commands() -> None:
-    probe = inspect.getsource(installer_mod.PlatformPluginInstaller._run_probe)
-    assert 'trust_level == "untrusted"' in probe
-    assert "--sandbox-policies" in probe
-    verify = inspect.getsource(installer_mod.PlatformPluginInstaller._verify_runtime_providers)
-    assert "_run_command" in verify
-    assert "sandbox" not in verify.lower()
-
-
 def test_host_authority_modes_require_trusted_origin() -> None:
     assert effective_python_runtime_mode(
         "TRUSTED_LOCAL", True, trusted=False
@@ -295,8 +174,6 @@ def test_host_authority_modes_require_trusted_origin() -> None:
     trusted = _operator_python_payload(_request(allowed), dumped)
     assert trusted["python_runtime_mode"] == "TRUSTED_LOCAL"
     assert trusted["python_trusted_confirmed"] is True
-
-
 
 
 def test_cors_does_not_prevent_cross_origin_simple_post() -> None:

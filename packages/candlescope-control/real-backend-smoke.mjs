@@ -111,7 +111,7 @@ try {
   const electronEnv = { ...process.env, CANDLESCOPE_DESKTOP_SKIP_SIDECAR: "1", CANDLESCOPE_EXTENSIONS_SAFE_MODE: "1",
     CANDLESCOPE_DESKTOP_USER_DATA: path.join(root, "profile"), CANDLESCOPE_DESKTOP_URL: assets.appUrl,
     CANDLESCOPE_DESKTOP_BACKEND_PORT: String(backendPort), CANDLESCOPE_CONTROL_ENABLED: "0", CANDLESCOPE_CONTROL_EDIT: "0",
-    CANDLESCOPE_CONTROL_TRUST: "0", CANDLESCOPE_CONTROL_LIVE: "0" };
+    CANDLESCOPE_CONTROL_TRUST: "0" };
   delete electronEnv.ELECTRON_RUN_AS_NODE;
   for (const key of ["CANDLESCOPE_DESKTOP_SPIKE_OUT", "CANDLESCOPE_DESKTOP_RESTORE_PROBE_OUT", "CANDLESCOPE_DESKTOP_PHASE7_OUT", "CANDLESCOPE_DESKTOP_PHASE8_OUT"]) delete electronEnv[key];
   app = await electron.launch({ executablePath: createRequire(path.join(repo, "frontend/package.json"))("electron"), args: [path.join(repo, "frontend/desktop/main.mjs")], env: electronEnv, timeout: 45_000 });

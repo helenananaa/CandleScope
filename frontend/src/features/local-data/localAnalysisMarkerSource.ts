@@ -39,6 +39,14 @@ function markerForEvent(event: LocalAnalysisEvent, time = event.time): ExternalS
   }
 }
 
+/** Native dataset opens can be offset from UTC. Only project onto a
+ * containing interval when the exact source candle is not on this axis. */
+export function localAnalysisBarTime(seriesStore: SeriesWindowView, time: number, interval?: string): number | null {
+  if (seriesStore.hasTime(time)) return time;
+  const bucket = interval === undefined ? null : floorIntervalTime(interval, time);
+  return bucket !== null && seriesStore.hasTime(bucket) ? bucket : null;
+}
+
 export function createLocalAnalysisMarkerSource({
   eventStore,
   seriesStore,
@@ -60,10 +68,8 @@ export function createLocalAnalysisMarkerSource({
     eventRevision = eventSnapshot.revision;
     axisRevision = nextAxisRevision;
     const markers = eventSnapshot.events.flatMap((event) => {
-      const displayTime = interval === undefined
-        ? event.time
-        : floorIntervalTime(interval, event.time);
-      return displayTime !== null && seriesStore.hasTime(displayTime)
+      const displayTime = localAnalysisBarTime(seriesStore, event.time, interval);
+      return displayTime !== null
         ? [markerForEvent(event, displayTime)]
         : [];
     });

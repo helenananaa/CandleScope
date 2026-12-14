@@ -1104,7 +1104,6 @@ export const nativeFrench: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.environmentOff": "La variable d’environnement {variable} maintient les connexions désactivées ; cet interrupteur est donc verrouillé.",
   "externalModels.loadFailed": "Impossible de lire ce réglage. Fermez les paramètres et réessayez.",
   "externalModels.saveFailed": "Impossible d’enregistrer ce réglage. Réessayez.",
-  "plugin.trust.scriptRuntimeExecution": "L’installateur crée un environnement Python distinct et exécute la sonde de vérification du paquet. Après le redémarrage, le code du script s’exécute sous votre utilisateur actuel, sans sandbox du système. Les fichiers, l’accès réseau et les sous-processus ne sont pas restreints par le résumé des permissions des plugins de la plateforme.",
   "pine.host.alerts": "Envoyer les alertes Pine confirmées au centre de notifications",
   "pine.host.alertHint": "Nécessite un abonnement de graphique actif. L’historique et les aperçus ne notifient jamais. Gérez les canaux et la pause de la règle Pine créée dans Alertes.",
   "pine.host.alertsUnavailable": "Indisponible sur ce graphique : il n’a pas d’abonnement d’indicateurs en temps réel, les alertes Pine ne peuvent donc pas s’activer.",

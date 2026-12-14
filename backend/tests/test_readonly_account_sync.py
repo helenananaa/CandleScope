@@ -140,3 +140,53 @@ def test_malformed_financial_record_is_preserved_without_cursor_or_projection(tm
         with repo.connection() as db:
             assert '"fee":[]' in db.execute('SELECT body FROM raw_fact').fetchone()[0]
     asyncio.run(run())
+
+
+@pytest.mark.anyio
+async def test_resumed_cursor_cannot_certify_expired_history(tmp_path):
+    now = ms('2026-10-25')
+    floor = three_months_before(now)
+    repo = AccountRepository(tmp_path)
+    repo.bind('123', 'virtual', floor)
+    repo.start_scan('bills', floor, now)
+    repo.page('bills', None, [], next_cursor='42', complete=False)
+    calls = []
+
+    class Client:
+        async def privateGetAccountBillsArchive(self, params):
+            calls.append(params)
+            return {'code': '0', 'data': []}
+
+    sync = AccountSynchronizer(repo, Client(), now_ms=lambda: now + 5000)
+    assert await sync.history('bills', full=True)
+    assert calls[0]['after'] == '42'
+    assert [(r['start_ms'], r['end_ms']) for r in repo.gaps()] == [(floor, floor + 4999)]
+    assert [(r['start_ms'], r['end_ms']) for r in repo.coverage()] == [(floor + 5000, now)]
+    assert int(calls[0]['begin']) == floor + 5000
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('recent', [True, False])
+async def test_rereading_fill_after_lot_change_keeps_historical_contract(tmp_path, recent):
+    now = ms('2026-10-25')
+    repo = AccountRepository(tmp_path)
+    repo.bind('123', 'virtual', three_months_before(now))
+    sync = AccountSynchronizer(repo, None, now_ms=lambda: now)
+    raw = dict(fill_row(now), fee='-0.100000000000000001')
+    sync.contracts[MARKET['instId']] = Contract.from_okx(MARKET)
+    repo.ingest_recent('fills', await sync.project('fills', [raw]))
+    original = repo.facts('fills')
+    sync.contracts[MARKET['instId']] = Contract.from_okx(dict(MARKET, lotSz='0.001'))
+    rows = await sync.project('fills', [raw])
+    if recent:
+        repo.ingest_recent('fills', rows)
+    else:
+        repo.start_scan('fills', now-1000, now)
+        repo.page('fills', None, rows, next_cursor='10', complete=False)
+        assert repo.scans()[0]['cursor'] == '10'
+    assert repo.facts('fills') == original
+    with pytest.raises(AccountDataError, match='EXCHANGE_FACT_CONFLICT'):
+        repo.ingest_recent('fills', await sync.project('fills', [dict(raw, fee='-0.1')]))
+    sync.contracts[MARKET['instId']] = Contract.from_okx(dict(MARKET, ctVal='0.1'))
+    with pytest.raises(AccountDataError, match='EXCHANGE_FACT_CONFLICT'):
+        repo.ingest_recent('fills', await sync.project('fills', [raw]))

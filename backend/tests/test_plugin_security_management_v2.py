@@ -7,7 +7,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from app.plugin_security_v2.management import (
+from app.plugins.security.management import (
     LocalManagementGuard,
     create_permission_management_router,
 )

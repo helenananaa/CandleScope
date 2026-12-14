@@ -19,15 +19,15 @@ from app.indicator.runtime_service import (
     IndicatorRuntimeRequest,
     IndicatorRuntimeService,
 )
-from app.plugin_lifecycle.pine import (
+from app.plugins.lifecycle.pine import (
     PINE_ID,
     bind_strategy_runtime,
     import_pine_observations,
 )
-from app.plugin_lifecycle.runtime import UnifiedRuntime
-from app.plugin_lifecycle.script_bundle import PINE_ENTRY, build_pine_package
-from app.plugin_lifecycle.script_runtime import ScriptRuntimeHost
-from app.plugin_lifecycle.store import LifecycleError, PackageStore
+from app.plugins.lifecycle.runtime import UnifiedRuntime
+from app.plugins.lifecycle.script_bundle import PINE_ENTRY, build_pine_package
+from app.plugins.lifecycle.script_runtime import ScriptRuntimeHost
+from app.plugins.lifecycle.store import LifecycleError, PackageStore
 from candlescope_plugin_sdk import (
     AnalyzeRequest,
     Bar,

@@ -106,6 +106,7 @@ async def stream_order_book(websocket: WebSocket, dm: Any) -> None:
                 attachment = dm.attach_order_books(
                     keys,
                     max_pending=MAX_SUBSCRIPTIONS,
+                    continuity="gap_aware",
                 )
             except asyncio.CancelledError:
                 await _release(acquired)
@@ -158,6 +159,22 @@ async def stream_order_book(websocket: WebSocket, dm: Any) -> None:
             record = await attachment.subscription.receive()
             if record is None:
                 return
+            continuity = record.event.data.get("source_continuity", {})
+            if continuity.get("state") == "gapped":
+                # The gap notice precedes any queued pre-gap book. Never
+                # project the notice or forward the obsolete levels as live.
+                if record.event.data.get("stale"):
+                    await _send_json({
+                        "type": "order_book.status",
+                        "protocol": PROTOCOL,
+                        "state": "stale",
+                        "data": {
+                            "key": record.event.key.to_dict(),
+                            "data": {"stale_reason": continuity.get("reason")},
+                        },
+                        **_contract_metadata(),
+                    })
+                continue
             await _send_json({
                 "type": "order_book.snapshot",
                 "protocol": PROTOCOL,

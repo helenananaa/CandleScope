@@ -430,3 +430,35 @@ async def test_writer_exhaustion_is_sticky_and_ack_fails() -> None:
     assert diagnostics["failed_rows"] == 1
     assert diagnostics["last_error"] == "sqlite disk I/O error"
     assert diagnostics["durable_batches_pending"] == 0
+
+
+@_async_test
+async def test_writer_shutdown_wakes_retries_with_full_durable_queue():
+    class Unavailable:
+        async def upsert_rollups(self, rows):
+            raise OSError("storage unavailable")
+
+    writer = LiquidationRollupWriter(
+        Unavailable(), max_durable_batches=1, max_write_attempts=1,
+        retry_base_seconds=10,
+    )
+
+    async def submit(revision):
+        return await writer.enqueue(
+            [_rollup(revision=revision, is_final=True)], retry_until_close=True,
+        )
+
+    first = await submit(1)
+    second = await submit(2)
+    blocked = asyncio.create_task(submit(3))
+    await asyncio.sleep(0)
+    assert not blocked.done()
+    assert writer.diagnostics()["retrying_final"]
+    await asyncio.wait_for(writer.close(), timeout=1)
+    for ack in (first, second, await blocked):
+        with pytest.raises(OSError, match="storage unavailable"):
+            await ack
+    diagnostics = writer.diagnostics()
+    assert diagnostics["degraded"] and diagnostics["failed_batches"] == 3
+    assert diagnostics["durable_batches_pending"] == 0
+    assert not diagnostics["retrying_final"]

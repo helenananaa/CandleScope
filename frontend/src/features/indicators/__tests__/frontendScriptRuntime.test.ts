@@ -66,3 +66,20 @@ test("mixed batch never sends browser source to backend and retains per-item ide
   assert.equal(result.results[1]!.payload.ok, true);
   assert.deepEqual(publications, ["js"]);
 });
+
+test("a large JS batch feeds only two jobs at a time and publishes every result", async () => {
+  const jobs = Array.from({ length: 42 }, (_, i) => ({ clientId: String(i), jobKey: "job" + i, request }));
+  const published = new Set<string>();
+  let active = 0, peak = 0;
+  const batch = await routeIndicatorComputeBatch({
+    jobs, onResults: results => results.forEach(item => published.add(item.jobKey)),
+  }, async () => { throw new Error("JavaScript must run locally"); }, async () => {
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    return frontendScriptPayload();
+  });
+  assert.equal(peak, 2);
+  assert.equal(published.size, jobs.length);
+  assert.deepEqual(batch.results.map(item => item.jobKey), jobs.map(job => job.jobKey));
+});

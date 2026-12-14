@@ -22,6 +22,7 @@ from app.api.v1.full_order_book import (
     full_order_book_key,
     serialize_record_async,
 )
+from app.data_engine.market_data.events import HubRecord
 from app.data_engine.market_data.order_book_auto import AutoGroupingState
 from app.data_engine.market_data.order_book_projection import (
     FULL_PRICE_GROUPINGS,
@@ -56,6 +57,8 @@ async def stream_full_order_book(websocket: WebSocket, dm: Any) -> None:
     tasks: list[asyncio.Task[None]] = []
     send_lock = asyncio.Lock()
     display_active = True
+    display_lock = asyncio.Lock()
+    hidden_latest: dict[MarketStreamKey, HubRecord] = {}
     display_options = {"target_rows": 12, "range_bps": 0, "auto_frozen": False}
     auto_states: dict[MarketStreamKey, AutoGroupingState] = {}
 
@@ -189,6 +192,7 @@ async def stream_full_order_book(websocket: WebSocket, dm: Any) -> None:
                 ),
             })
             if not display_active:
+                hidden_latest.update(attachment.current)
                 return True
             serialized_current = await asyncio.gather(*(
                 serialize_record_async(
@@ -212,6 +216,30 @@ async def stream_full_order_book(websocket: WebSocket, dm: Any) -> None:
             })
             return True
 
+    async def _send_record(requested: _RequestedStream, record: HubRecord) -> None:
+        output_limit = requested.output_limit
+        live = bool(record.event.data.get("live"))
+        metadata = contract_metadata(output_limit=output_limit)
+        metadata["backend_sequence_continuity"] = live
+        await _send_json({
+            "type": (
+                "full_order_book.snapshot"
+                if live
+                else "full_order_book.status"
+            ),
+            "protocol": PROTOCOL,
+            "state": record.event.data.get("state", "live" if live else "stale"),
+            "data": await serialize_record_async(
+                record,
+                limit=output_limit,
+                price_grouping=requested.price_grouping,
+                price_tick_size=requested.price_tick_size,
+                auto_state=auto_states[record.event.key],
+                **display_options,
+            ),
+            **metadata,
+        })
+
     async def _forward() -> None:
         assert attachment is not None
         requested_by_key = {requested.key: requested for requested in active}
@@ -219,34 +247,13 @@ async def stream_full_order_book(websocket: WebSocket, dm: Any) -> None:
             record = await attachment.subscription.receive()
             if record is None:
                 return
-            # Keep draining the bounded subscription and retain the source
-            # lease. Hidden views need neither Decimal aggregation nor JSON;
-            # the next visible delivery is a complete authoritative snapshot.
-            if not display_active:
-                continue
-            requested = requested_by_key[record.event.key]
-            output_limit = requested.output_limit
-            live = bool(record.event.data.get("live"))
-            metadata = contract_metadata(output_limit=output_limit)
-            metadata["backend_sequence_continuity"] = live
-            await _send_json({
-                "type": (
-                    "full_order_book.snapshot"
-                    if live
-                    else "full_order_book.status"
-                ),
-                "protocol": PROTOCOL,
-                "state": record.event.data.get("state", "live" if live else "stale"),
-                "data": await serialize_record_async(
-                    record,
-                    limit=output_limit,
-                    price_grouping=requested.price_grouping,
-                    price_tick_size=requested.price_tick_size,
-                    auto_state=auto_states[record.event.key],
-                    **display_options,
-                ),
-                **metadata,
-            })
+            async with display_lock:
+                if not display_active:
+                    # Bound retention to one record per key, including stale
+                    # states which may never be followed by another update.
+                    hidden_latest[record.event.key] = record
+                    continue
+                await _send_record(requested_by_key[record.event.key], record)
 
     async def _read_after_subscribe() -> None:
         nonlocal display_active
@@ -257,7 +264,19 @@ async def stream_full_order_book(websocket: WebSocket, dm: Any) -> None:
             request_id = message.get("request_id")
             action = str(message.get("action", "")).strip().lower()
             if action == "set_display_active" and isinstance(message.get("active"), bool):
-                display_active = message["active"]
+                async with display_lock:
+                    if message["active"] and not display_active:
+                        # A visibility command can run before the forwarder
+                        # consumes the hub's latest coalesced state. A pending
+                        # receive completes synchronously on this event loop.
+                        while attachment.subscription.pending_count:
+                            record = await attachment.subscription.receive()
+                            hidden_latest[record.event.key] = record
+                        for requested in active:
+                            record = hidden_latest.pop(requested.key, None)
+                            if record is not None:
+                                await _send_record(requested, record)
+                    display_active = message["active"]
                 continue
             if action == "set_display_options":
                 try:

@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from app.plugin_installer_v2.errors import PlatformInstallerError
-from app.plugin_installer_v2.registry import (
+from app.plugins.legacy_v2.errors import PlatformInstallerError
+from app.plugins.legacy_v2.registry import (
     ActivationRecord,
     ActivationRegistry,
     EntrypointActivation,

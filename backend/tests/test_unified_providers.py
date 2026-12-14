@@ -24,18 +24,18 @@ import pytest
 from candlescope_plugin_sdk.platform_v2 import HostCallRequest, HostHttpRequest
 from app.data_engine.ingestion.models import StreamDescriptor, StreamType, TransportRequest
 from app.exchanges import get_exchange_registry
-from app.plugin_gateway_v2.network import PinnedHttpResponse
-from app.plugin_host.errors import (
+from app.plugins.capabilities.gateway.network import PinnedHttpResponse
+from app.plugins.host.errors import (
     PlatformHostRemoteError,
     PlatformHostRequestError,
     PlatformHostTransportError,
 )
-from app.plugin_lifecycle import LifecycleError, PackageStore, build_package, grants
-from app.plugin_lifecycle import capabilities as capabilities_module
-from app.plugin_lifecycle import providers as providers_module
-from app.plugin_lifecycle.capabilities import UnifiedCapabilities
-from app.plugin_lifecycle.runtime import UnifiedRuntime
-from app.plugin_security_v2.audit import AuditLog
+from app.plugins.lifecycle import LifecycleError, PackageStore, build_package, grants
+from app.plugins.lifecycle import capabilities as capabilities_module
+from app.plugins.lifecycle import providers as providers_module
+from app.plugins.lifecycle.capabilities import UnifiedCapabilities
+from app.plugins.lifecycle.runtime import UnifiedRuntime
+from app.plugins.security.audit import AuditLog
 from tests.test_plugin_provider_credentials import (
     EURUSD,
     KEY,
@@ -169,7 +169,7 @@ async def test_a_unified_fx_provider_serves_its_series_and_leaves_with_its_packa
         expected = providers_module.entry_calls(
             providers_module.provider_contributions(staged.manifest), "provider"
         )
-        from app.plugin_lifecycle.executors import PENDING_CANCELS
+        from app.plugins.lifecycle.executors import PENDING_CANCELS
 
         transport = run.executor.transport
         # Room above them for owed cancels, and for a host call that a call
@@ -597,7 +597,7 @@ async def test_the_drain_stops_other_host_calls_before_they_reach_the_vendor(tmp
 async def test_an_abandoned_session_drops_its_queued_close_and_reports_disconnected():
     from app.data_engine.ingestion.config import IngestionConfig
     from app.data_engine.ingestion.models import SessionHealth
-    from app.plugin_provider_v2.session import ProviderStreamSession
+    from app.plugins.capabilities.provider.session import ProviderStreamSession
 
     sent = []
 
@@ -671,9 +671,9 @@ def test_version_1_packages_never_import_the_provider_stack():
     # and jsonschema installed.
     script = (
         "import sys\n"
-        "import app.plugin_lifecycle.runtime\n"
+        "import app.plugins.lifecycle.runtime\n"
         "loaded = [m for m in sys.modules if m.startswith(("
-        "'app.data_engine', 'app.plugin_provider_v2', 'app.plugin_gateway_v2', 'app.plugin_core_v2'))]\n"
+        "'app.data_engine', 'app.plugins.capabilities.provider', 'app.plugins.capabilities.gateway', 'app.plugins.center'))]\n"
         "assert not loaded, loaded\n"
     )
     backend = Path(__file__).resolve().parents[1]
@@ -993,7 +993,7 @@ raise SystemExit(serve_unified_platform_plugin(Plugin()))
 
 @pytest.mark.anyio
 async def test_app_shutdown_bounds_the_entries_hooks_together(tmp_path, monkeypatch):
-    from app.plugin_lifecycle import executors as executors_module
+    from app.plugins.lifecycle import executors as executors_module
 
     monkeypatch.setattr(executors_module, "QUIT_BUDGET_SECONDS", 0.4)
     log = tmp_path / "hooks.log"

@@ -51,3 +51,14 @@ test("one loaded synthetic output can retain a range while history is pending", 
   const logical = mustBeDefined(scale.logicalRange(range));
   assert.deepEqual(scale.sourceRange(logical), range);
 });
+
+test("reused numeric carriers share logical slots with the newly arrived bars", () => {
+  const carriers = [120, 180, 240, 300].map(time => ({ time }));
+  const rows = [0, 60, 120, 180].map(time => ({ time }));
+  assert.equal(createViewportTimeScale(rows, "1m", [{ time: 90 }]), null);
+  const scale = mustBeDefined(createViewportTimeScale(rows, "1m", carriers));
+  assert.deepEqual(scale.sourceRange({ from: 2.5, to: 4.5 }), { from: 150, to: 270 });
+  assert.deepEqual(scale.logicalRange({ from: 150, to: 270 }), { from: 2.5, to: 4.5 });
+  const one = mustBeDefined(createViewportTimeScale(rows.slice(0, 3), "1m", carriers));
+  assert.deepEqual(one.sourceRange({ from: 2, to: 3 }), { from: 120, to: 180 });
+});

@@ -489,3 +489,62 @@ def test_a_revoked_key_while_reading_fee_rates_still_stops_the_sync(account):
         with pytest.raises(AccountDataError, match="OKX_AUTH_50111"):
             await sync.reconcile()
     asyncio.run(run())
+
+
+@pytest.mark.anyio
+async def test_sync_now_cannot_be_satisfied_by_pending_incremental_pages(account):
+    repo, client, sync = account
+    assert await sync.reconcile()
+    client_now[0] += 300_000
+    client.endless.add('bills')
+    assert not await sync.reconcile()
+    cursor = next(r['cursor'] for r in repo.scans() if r['kind'] == 'bills')
+    client.endless.clear()
+    client_now[0] += 60_000
+    sync.requested_full = True
+    assert not await sync.reconcile()
+    assert sync.requested_full and sync.last_full_scan == NOW
+    assert client.history_calls['bills'][-1]['after'] == cursor
+    assert await sync.reconcile()
+    assert not sync.requested_full
+    for kind in HISTORY:
+        assert scan_begins(client, kind)[-1] == str(three_months_before(client_now[0]))
+
+
+@pytest.mark.anyio
+async def test_sync_now_during_full_scan_requires_another_round(account):
+    repo, client, sync = account
+    reads = client.privateGetTradeOrdersHistoryArchive
+
+    async def request_again(params):
+        if params['begin'] == str(three_months_before(NOW)):
+            sync.requested_full = True
+        return await reads(params)
+
+    client.privateGetTradeOrdersHistoryArchive = request_again
+    await sync.reconcile()
+    assert sync.requested_full
+    client.privateGetTradeOrdersHistoryArchive = reads
+    client_now[0] += 60_000
+    assert await sync.reconcile()
+    assert not sync.requested_full
+    for calls in client.history_calls.values():
+        assert [p['begin'] for p in calls if int(p['begin']) < NOW - 600_000] == [
+            str(three_months_before(NOW)), str(three_months_before(client_now[0])),
+        ]
+
+
+@pytest.mark.anyio
+async def test_sync_now_after_restart_resumes_old_page_then_rescans_all_kinds(account):
+    repo, client, original = account
+    assert await original.reconcile()
+    repo.start_scan("bills", NOW-60_000, NOW)
+    repo.page("bills", None, [], next_cursor="5", complete=False)
+    client_now[0] += 120_000
+    sync = AccountSynchronizer(repo, client, now_ms=lambda: client_now[0])
+    assert not await sync.reconcile(force_full=True)
+    assert client.history_calls["bills"][-1]["after"] == "5"
+    assert sync.last_full_scan == 0
+    assert await sync.reconcile()
+    for kind in HISTORY:
+        assert client.history_calls[kind][-1]["begin"] == str(three_months_before(client_now[0]))

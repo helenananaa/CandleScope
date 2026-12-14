@@ -29,6 +29,12 @@ export function useChartTimeNavigation({
 }) {
   const [open, setOpen] = useState(false);
   const sequence = useRef(0);
+  const pendingSeek = useRef<AbortController | null>(null);
+  const supersede = useCallback(() => {
+    pendingSeek.current?.abort();
+    pendingSeek.current = null;
+    return ++sequence.current;
+  }, []);
   const [tracker] = useState(() => new RelativeJumpTracker());
   // Where the view was before the last jump, for "Last viewed" (PL-8). Kept
   // across reloads for the same chart slot and series.
@@ -47,10 +53,16 @@ export function useChartTimeNavigation({
   }, [slot, viewKey]);
   const seek = marketData.actions.seekToTime;
   const navigate = useCallback(async (requestedTimeMs: number): Promise<ChartTimeSeekResult> => {
-    const ticket = ++sequence.current;
+    const ticket = supersede();
     const viewport = surface.getVisibleRange() ?? undefined;
     if (!enabled || !seek) return { status: "unavailable", requestedTimeMs };
-    const result = await seek(requestedTimeMs);
+    // Latest can be just a scroll. Cancel at the data owner before a slow
+    // date read replaces the window, even if no new read is needed.
+    const controller = new AbortController();
+    pendingSeek.current = controller;
+    const result = await seek(requestedTimeMs, controller.signal);
+    if (ticket !== sequence.current) return { status: "superseded", requestedTimeMs };
+    pendingSeek.current = null;
     if (result.status !== "located") return result;
     // A dense workspace may defer its display projection beyond the next frame.
     // The surface accepts centering only after it has painted this store version.
@@ -71,12 +83,12 @@ export function useChartTimeNavigation({
       if (settled) unsubscribe();
       else position();
     });
-  }, [enabled, seek, surface]);
+  }, [enabled, seek, surface, supersede]);
   useEffect(() => {
     if (!enabled || !seek || !links) return undefined;
     return links.registerTimeNavigator(cellId, navigate, workspaceId);
   }, [cellId, enabled, links, navigate, seek, workspaceId]);
-  useEffect(() => () => { sequence.current += 1; tracker.reset(); }, [sessionKey, enabled, workspaceId, cellId, seek, surface, tracker]);
+  useEffect(() => () => { supersede(); tracker.reset(); }, [sessionKey, enabled, workspaceId, cellId, seek, surface, tracker, supersede]);
   useGoToDateHotkey(active && enabled && !!seek, () => setOpen(true));
   const centerTimeMs = useCallback(() => visibleCenterTimeMs(surface.getVisibleRange()?.time as { from?: unknown; to?: unknown } | null), [surface]);
   const go = useCallback(async (timeMs: number): Promise<ChartTimeOutcomes> => {
@@ -102,12 +114,13 @@ export function useChartTimeNavigation({
     // any newer navigation cancels.
     latest: async () => {
       tracker.reset();
-      const ticket = ++sequence.current;
+      const ticket = supersede();
       const before = centerTimeMs();
       for (let attempt = 0; attempt < LATEST_ATTEMPTS; attempt += 1) {
         if (attempt > 0) await new Promise((resolve) => { setTimeout(resolve, LATEST_RETRY_MS); });
         if (ticket !== sequence.current) return null;
         if (await surface.returnToLatest()) {
+          if (ticket !== sequence.current) return null;
           remember(before);
           return ceilingMs ?? Date.now();
         }
@@ -116,7 +129,7 @@ export function useChartTimeNavigation({
     },
     firstLoaded: () => {
       tracker.reset();
-      sequence.current += 1;
+      supersede();
       const before = centerTimeMs();
       const first = surface.showFirstLoadedBar();
       if (first === null) return null;
@@ -125,6 +138,6 @@ export function useChartTimeNavigation({
     },
     lastViewedMs,
     jumpLastViewed: () => (lastViewedMs === null ? null : submit(lastViewedMs)),
-  }), [ceilingMs, centerTimeMs, go, lastViewedMs, remember, submit, surface, tracker]);
+  }), [ceilingMs, centerTimeMs, go, lastViewedMs, remember, submit, surface, tracker, supersede]);
   return { open: open && active && enabled, setOpen, submit, shortcuts, available: enabled && !!seek };
 }

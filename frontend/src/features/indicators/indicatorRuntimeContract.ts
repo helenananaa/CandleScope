@@ -42,6 +42,7 @@ export interface IndicatorRuntime {
       script: string,
       language?: string,
       securityMode?: string,
+      name?: string,
     ): void;
   };
   status: {

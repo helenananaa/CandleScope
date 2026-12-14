@@ -7,7 +7,7 @@ is in progress under #349/#350/#351. The dependency-free
 `candlescope_plugin_sdk.unified` namespace provides metadata validation and
 dependency preflight. The unified host now consumes these contracts through its
 common store, lifecycle, management UI and entry executors; see the
-[host guide](../../backend/app/plugin_lifecycle/README_zh.md). The older APIs
+[host guide](../../backend/app/plugins/lifecycle/README_zh.md). The older APIs
 described below remain for consumers pending migration and retirement in #351.
 Native product qualification and pre-construction takeover remain separate gates.
 
@@ -38,17 +38,17 @@ release checklist, compatibility matrix, and troubleshooting guide.
 
 The general platform identifiers are `candlescope.plugin/2` and
 `candlescope.host-api/1`. See
-[`docs/protocol-v2.md`](docs/protocol-v2.md). Plugins that draw live analytical
-geometry such as Elliott-wave counts should also use the
-[`chart analysis SDK guide`](docs/chart-analysis-v2_zh.md). Packaged references
-include the
-[`Hello Command`](examples/platform-v2/hello-command.manifest.json) and
-[`Scheduled Notification`](examples/platform-v2/scheduled-notification.manifest.json), plus the
-packaged `platform_v2.examples.market_scanner` reference plugin. CandleScope
-Phases 2–6 now provide the production Host, Installer,
-permission/sandbox controls, and an opt-in core product composition root. The
-SDK itself grants no Host capability; effective scopes and trust policy remain
-owned by the installation target.
+[`docs/protocol-v2.md`](docs/protocol-v2.md). The chart-layer, market-consumer
+and Paper models were removed from the SDK (ADR-PLUGIN-002); the
+[`chart analysis guide`](docs/chart-analysis-v2_zh.md) is kept as history.
+Packaged references include the
+[`Hello Command`](examples/platform-v2/hello-command.manifest.json) and the
+market-data provider examples. The Platform v2 Host, installer and the
+v2-only reference plugins (Scheduled Notification, Market Scanner, Sandbox
+View, Integration Gateway, Paper Broker) are retired (ADR-PLUGIN-001 P4);
+providers built on these models run as unified packages. The SDK itself grants
+no Host capability; effective scopes and trust policy remain owned by the
+installation target.
 
 ## What v1 freezes
 
@@ -172,52 +172,27 @@ now installs plugins through its unified lifecycle. Plugins
 must not import `app.*` or depend on a CandleScope source snapshot; integration
 stays on the public SDK protocol and Render IR.
 
-General `candlescope.plugin/2` plugins use the explicit v2 package namespace.
-Prepare a directory containing `manifest.json`, `wheels/`, `probes/`, and
-`sbom/cyclonedx.json`, then run:
-
-```powershell
-python backend\scripts\candlescope_plugin.py v2 --json build `
-  C:\path\to\plugin-source C:\path\to\plugin.cspkg
-python backend\scripts\candlescope_plugin.py v2 --json inspect `
-  C:\path\to\plugin.cspkg
-```
-
-The v2 parser never guesses a migration from a v1 bundle. See the
-[`Plugin Platform v2 Phase 3 record`](../../docs/PLUGIN_PLATFORM_V2_PHASE3_zh.md)
-for the layout, pinned SHA-256, staged state, installation, and rollback
-contracts.
+`candlescope.plugin/2` packages are retired with the v2 installer
+(ADR-PLUGIN-001 P4): CandleScope lists an existing v2 install read-only and
+asks for an updated package, and the repository CLI no longer builds or
+inspects them. Build unified packages with
+`python backend\scripts\candlescope_plugin.py unified build`, or from a GitHub
+source with `v3 build` (see the
+[GitHub integration guide](../../docs/PLUGIN_PLATFORM_GITHUB_INTEGRATION_GUIDE_zh.md)).
 
 The installed wheel also exposes:
 
 ```powershell
 candlescope-hello-command
-candlescope-scheduled-notification
-candlescope-market-scanner
-candlescope-integration-gateway
 candlescope-mock-exchange-provider
-candlescope-paper-broker
 ```
 
-The latter declares `notification/1` plus `job/1` and completes a no-UI
-scheduled notification through the `notifications.show` Host call. It only
-demonstrates Phase 5 capabilities. `candlescope-market-scanner` demonstrates
-Phase 6 chained Host calls, scoped live symbol/bar reads, private document
-storage, and a marker-only `candlescope.render/1` chart layer. Plugins still
-cannot access `DataManager` or replay data through a live handle.
-`candlescope-integration-gateway` demonstrates Phase 9 credential-free,
-Host-mediated HTTPS, one-shot user-selected file handles, and a loopback-only
-namespaced HTTP endpoint. `candlescope-mock-exchange-provider` demonstrates the
+`candlescope-mock-exchange-provider` demonstrates the
 paired Phase 10 `symbol-provider/1` and `market-data-provider/1` contributions,
 bounded history plus `candlescope.stream/1` Kline/full-depth sessions. Provider
 output always returns to the Host-owned ingestion and storage path. These
 contracts do not grant direct network or filesystem access, secrets, accounts,
-or trading APIs. `candlescope-paper-broker` is the Phase 11A reference for paired
-`account-provider/1` and `order-executor/1` contributions. It exchanges strict
-Paper intents and acknowledgements only; the Host owns balances, positions,
-quotes, fills, risk, idempotency, audit, and the global kill switch. Live
-credentials, `trade.submit`, `trade.cancel`, and plugin network access remain
-unavailable.
+or trading APIs.
 
 ## Development checks
 
@@ -231,8 +206,8 @@ python scripts/package_smoke.py --dist-dir dist
 
 `package_smoke.py` installs the wheel into a fresh offline venv, replays both
 the frozen v1 Hello Runtime transcript and the v2 Hello Command transcript, and
-checks that the Scheduled Notification, Market Scanner, Integration Gateway, and
-Mock Exchange Provider modules, manifest resources, and console entry points were packaged. Run it once
+checks that the Mock Exchange Provider module, manifest resource, and console
+entry point were packaged. Run it once
 with Python 3.12 and once with Python 3.13 before promoting a release.
 
 Use `python -m build --no-isolation` only when the selected interpreter already

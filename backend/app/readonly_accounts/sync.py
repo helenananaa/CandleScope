@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import calendar
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -75,6 +76,13 @@ def uncovered_ranges(start: int, end: int, coverage: list[dict]) -> list[tuple[i
     return gaps
 
 
+@dataclass
+class _ScanRound:
+    remaining: list[str]
+    full: bool
+    overflows: int
+
+
 class AccountSynchronizer:
     def __init__(self, repository: AccountRepository, client, *, now_ms=None, state_changed=None,
                  network_result=None):
@@ -100,6 +108,7 @@ class AccountSynchronizer:
         self.overflows = 0
         self.ignored_contracts = 0
         self.requested_full = False
+        self._round: _ScanRound | None = None
         self.channel_errors: dict[str,str] = {}
 
     async def initialize(self, expected_uid: str) -> None:
@@ -224,6 +233,8 @@ class AccountSynchronizer:
             if unfinished["end_ms"] < available_from:
                 await asyncio.to_thread(self.repository.discard_expired_scan,kind,unfinished["end_ms"])
                 unfinished = None
+            else:
+                unfinished = await asyncio.to_thread(self.repository.trim_scan, kind, unfinished, available_from)
         through = max((row["end_ms"] for row in coverage),default=account["requested_from_ms"])
         if through < available_from:
             for start,end in uncovered_ranges(through,available_from-1,coverage):
@@ -288,27 +299,40 @@ class AccountSynchronizer:
         await self.current()
         await self.recent()
         now = self.now_ms()
-        overflows = self.overflows
-        full = force_full or self.requested_full or self.overflow or now-self.last_full_scan >= 60*60*1000
-        scans = {row["kind"]:row for row in await asyncio.to_thread(self.repository.scans)}
-        pending = [kind for kind in HISTORY if kind not in scans or not scans[kind]["complete"]]
-        # Finish the durable round before starting another one. Otherwise a
-        # shorter channel can perpetually restart while a longer one catches up.
-        completed = [await self.history(kind,full=full) for kind in (pending or list(HISTORY))]
-        if all(completed):
-            await self.position_history(force=full)
-            await self.fee_rates(force=full)
-            await self.funding(force=full)
-            if full:
-                self.last_full_scan = now
+        if force_full:
+            self.requested_full = True
+        if self._round is None:
+            scans = {row["kind"]: row for row in await asyncio.to_thread(self.repository.scans)}
+            pending = [kind for kind in HISTORY if kind in scans and not scans[kind]["complete"]]
+            # A cursor inherited from another session has no proof that this
+            # request preceded it. Finish that round without crediting a rescan.
+            if pending:
+                remaining = [kind for kind in HISTORY if kind in pending or kind not in scans]
+                self._round = _ScanRound(remaining, False, self.overflows)
+            else:
+                full = self.requested_full or self.overflow or now - self.last_full_scan >= 3_600_000
+                self._round = _ScanRound(list(HISTORY), full, self.overflows)
+                # Only consume requests present when a fresh round starts.
+                # Requests arriving during any of its pages remain pending.
                 self.requested_full = False
-            # Only an overflow seen before this round chose its scan range is
-            # answered by it; a later one still needs its own full rescan.
-            if self.overflows == overflows:
-                self.overflow = False
-            await asyncio.to_thread(self.repository.status,"synced",success=True)
-            return True
-        await asyncio.to_thread(self.repository.status,"syncing")
+
+        scan = self._round
+        for kind in scan.remaining.copy():
+            if await self.history(kind, full=scan.full):
+                scan.remaining.remove(kind)
+        if not scan.remaining:
+            await self.position_history(force=scan.full)
+            await self.fee_rates(force=scan.full)
+            await self.funding(force=scan.full)
+            if scan.full:
+                self.last_full_scan = now
+                if self.overflows == scan.overflows:
+                    self.overflow = False
+            self._round = None
+            if not self.requested_full and now - self.last_full_scan < 3_600_000:
+                await asyncio.to_thread(self.repository.status, "synced", success=True)
+                return True
+        await asyncio.to_thread(self.repository.status, "syncing")
         return False
 
     async def position_history(self, *, force: bool = False) -> None:

@@ -1,8 +1,21 @@
 import { createIntervalTimeline } from "../../utils/intervalTimeline.js";
-import { intervalTiles } from "../../utils/intervals.js";
+import { canonicalizeIntervalValue, intervalTiles } from "../../utils/intervals.js";
 import { projectStudyBars } from "./historyStudyProjection.js";
 import { SeriesWindowStore } from "../market-data/window/seriesWindowStore.js";
 import type { HistoryStudy } from "./historyStudyTypes.js";
+import type { MarketSeries } from "../market-data/marketDataTypes.js";
+
+export function isSessionHour(series: MarketSeries) {
+  return series.providerId === "twelvedata" && (series.assetClass === "stock" || series.assetClass === "etf")
+    && canonicalizeIntervalValue(series.interval) === "1h";
+}
+
+export function supportsStudySource(series: MarketSeries, sourceInterval: string): boolean {
+  // Native hours can be replayed directly. The finer-bar projector requires
+  // a regular grid and cannot tile a session starting at 09:30 with a short tail.
+  return sourceInterval === series.interval || (intervalTiles(sourceInterval, series.interval)
+    && !isSessionHour({ ...series, interval: sourceInterval }));
+}
 
 function freeze<T>(value: T): T {
   if (value && typeof value === "object") {
@@ -25,14 +38,17 @@ export class HistoryStudyPlayback {
     const sourceSeries = study.sourceSeries ?? study.series;
     const timeline = createIntervalTimeline(sourceSeries.interval);
     const display = createIntervalTimeline(study.series.interval);
-    if (!timeline || !display || !intervalTiles(sourceSeries.interval, study.series.interval)
+    if (!timeline || !display || !supportsStudySource(study.series, sourceSeries.interval)
       || JSON.stringify(Object.entries(sourceSeries).filter(([key]) => key !== "interval").sort())
         !== JSON.stringify(Object.entries(study.series).filter(([key]) => key !== "interval").sort())
       || !study.rows.length || study.rows.length > 5000) throw new Error("Invalid study input");
+    const sessionHour = isSessionHour(sourceSeries);
     let previous = -1;
     for (const row of study.rows) {
+      // The server's session calendar closes the last hourly candle early.
+      const shortClose = sessionHour && row.closeTimeMs === (row.time + 1800) * 1000;
       if (!Number.isSafeInteger(row.time) || row.time <= previous
-        || row.closeTimeMs !== timeline.next(row.time)! * 1000
+        || (!shortClose && row.closeTimeMs !== timeline.next(row.time)! * 1000)
         || ![row.open, row.high, row.low, row.close, row.volume].every(Number.isFinite)
         || row.is_closed !== true || row.volume < 0 || row.low > Math.min(row.open, row.close)
         || row.high < Math.max(row.open, row.close) || row.low > row.high) throw new Error("Invalid study candle");

@@ -21,11 +21,14 @@ pin_in_repo_plugin_sdk(BACKEND_ROOT)
 def main(argv: list[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments[:1] == ["v2"]:
-        from app.plugin_installer_v2.cli import main as platform_v2_main
-
-        return platform_v2_main(arguments[1:])
+        # ADR-PLUGIN-001 P4: nothing builds, inspects or installs v2 packages.
+        print(
+            "Platform v2 packages are retired. Build an updated package with 'unified build' or 'v3 build'.",
+            file=sys.stderr,
+        )
+        return 2
     if arguments[:1] == ["v3"]:
-        from app.plugin_github_import_v3.cli import main as platform_v3_main
+        from app.plugins.marketplace.github_import.cli import main as platform_v3_main
 
         return platform_v3_main(arguments[1:])
     if arguments[:1] == ["unified"]:
@@ -33,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
 
         return unified_main(arguments[1:])
     print(
-        "The legacy script installer is retired. Use 'unified' with an updated package, or 'v2'/'v3' for platform tools.",
+        "The legacy script installer is retired. Use 'unified' with an updated package, or 'v3' for GitHub imports.",
         file=sys.stderr,
     )
     return 2

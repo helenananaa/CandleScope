@@ -8,7 +8,7 @@ import { flushSync } from "react-dom";
 import { useLayoutEffect, useState } from "react";
 import { t } from "../../i18n/index.js";
 import { useProvidedBarsIndicatorRuntime } from "../../features/indicators/useProvidedBarsIndicatorRuntime.js";
-import { createActiveIndicatorPersistence } from "../../features/indicators/activeIndicatorStore.js";
+import { createActiveIndicatorPersistence, useActiveIndicatorStore } from "../../features/indicators/activeIndicatorStore.js";
 import type { IndicatorRuntime } from "../../features/indicators/indicatorRuntimeContract.js";
 import { epochSeconds } from "../testHelpers.js";
 import IndicatorPanel from "../../features/indicators/IndicatorPanel.js";
@@ -265,6 +265,8 @@ export async function checkFrontendScriptEditor() {
   const alerts: string[] = [], added: IndicatorDefinition[] = [], saved: Record<string, unknown>[] = [];
   let pineCatalog = false;
   let rejectSave = true;
+  let delaySave = false;
+  let releaseSave: (() => void) | undefined;
   let finishPreview: (() => Promise<void>) | undefined;
   let previewBars = bars;
   globalThis.fetch = async (input, options) => {
@@ -273,6 +275,7 @@ export async function checkFrontendScriptEditor() {
     if (url.pathname.endsWith("/custom") && options?.method === "POST") {
       const data = JSON.parse(String(options.body)) as Record<string, unknown>;
       if (rejectSave) return Response.json({ detail: "fixture storage unavailable" }, { status: 503 });
+      if (delaySave) await new Promise<void>(resolve => { releaseSave = resolve; });
       saved.push(data);
       return Response.json(data);
     }
@@ -340,6 +343,67 @@ export async function checkFrontendScriptEditor() {
     (document.querySelector(".indicator-editor-save") as HTMLButtonElement).click();
     await until(() => saved.length === 1 && !document.querySelector(".indicator-editor"));
     assert(saved[0]?.language === "frontend-js" && saved[0]?.script === FRONTEND_SCRIPT_STARTER, "retry changed saved source/language");
+    const failures: string[] = [];
+    const initial: IndicatorDefinition[] = [
+      { id: "a", name: "First", language: "frontend-js", kind: "script", script: FRONTEND_SCRIPT_STARTER },
+      { id: "ma", name: "MA", engineName: "MA", kind: "builtin", script: "# __ENGINE__:MA\ndef compute(bars): pass",
+        params: { period: 3, source: "high", color: "#abcdef" } },
+    ];
+    const persistence = { load: () => initial, save: () => {} };
+    let fork: IndicatorDefinition | undefined;
+    function ActivePanel() {
+      const store = useActiveIndicatorStore({ autoAddVolume: false, persistence });
+      return <IndicatorPanel isOpen initialTab="active" onClose={() => {}} computing={false}
+        activeIndicators={store.activeIndicators} onAddIndicator={value => { fork = value; }}
+        onUpdateScript={store.updateIndicatorScript} onUpdateParams={store.updateIndicatorParams}
+        onRemoveIndicator={store.removeIndicator} onToggleVisibility={store.toggleVisibility} />;
+    }
+    const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector);
+    const click = (selector: string) => flushSync(() => button(selector)!.click());
+    const byLabel = (key: "indicator.editor.close" | "indicator.editCode" | "indicator.viewReference") =>
+      `button[aria-label="${t(key)}"]`;
+    const ready = () => until(() => button(".indicator-editor-save")?.disabled === false);
+    const nameInput = () => document.querySelector<HTMLInputElement>(".indicator-editor-body input");
+    const rename = (name: string) => flushSync(() => {
+      const field = nameInput()!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, name);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    flushSync(() => root.render(<ActivePanel />));
+    click(byLabel("indicator.editCode"));
+    await ready();
+    rename("Renamed");
+    click(".indicator-editor-save");
+    await until(() => !document.querySelector(".indicator-editor"));
+    if (document.querySelector(".indicator-active-name strong")?.textContent !== "Renamed") failures.push("stale active name");
+
+    click(byLabel("indicator.viewReference"));
+    await ready();
+    click(".indicator-editor-save");
+    await ready();
+    click(".indicator-editor-run");
+    assert(fork?.script, "MA fork did not preview");
+    const ma = await computeFrontendScript({ ...request, script: fork.script, params: fork.params || {} });
+    if (fork.language !== "frontend-js" || !ma.ok || ma.lines[0]?.data[0]?.value !== 3
+      || ma.lines[0]?.color !== "#abcdef") failures.push("MA fork is not runnable with its source and period");
+    click(byLabel("indicator.editor.close"));
+
+    delaySave = true;
+    click(byLabel("indicator.editCode"));
+    await ready();
+    click(".indicator-editor-save");
+    await until(() => Boolean(releaseSave));
+    click(byLabel("indicator.editor.close"));
+    click(".indicator-tab-create");
+    await ready();
+    rename("Unsaved B");
+    const count = saved.length;
+    releaseSave!();
+    await until(() => saved.length > count);
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    if (nameInput()?.value !== "Unsaved B") failures.push("older save discarded the new draft");
+    assert(!failures.length, failures.join(", "));
+
     pineCatalog = true;
     const originalScript = '//@version=6\nindicator("Inputs")\nlen = input.int(10)\nplot(close)';
     const editedScript = originalScript.replace("len = input.int(10)\n", "");
@@ -366,7 +430,7 @@ export async function checkFrontendScriptEditor() {
         && submitted.at(-1)?.params["1"] === undefined
         && submitted.at(-1)?.params.__pineAlerts === true, `Pine ${action} submitted stale input overrides`);
     }
-    return { checks: ["real panel/editor offers frontend JS when plugin catalog fails", "new and updated previews stay pending until worker output; all-null warm-up completes", "preview retains exact starter, failed HTTP save keeps draft open, successful retry preserves source/language", "Pine Run and Save drop removed input overrides and keep host settings"] };
+    return { checks: ["active rename, runnable MA fork and delayed save ownership", "real panel/editor offers frontend JS when plugin catalog fails", "new and updated previews stay pending until worker output; all-null warm-up completes", "preview retains exact starter, failed HTTP save keeps draft open, successful retry preserves source/language", "Pine Run and Save drop removed input overrides and keep host settings"] };
   } finally {
     flushSync(() => root.unmount()); host.remove(); globalThis.fetch = originalFetch; window.alert = originalAlert;
   }

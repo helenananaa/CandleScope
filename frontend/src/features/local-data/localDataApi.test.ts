@@ -148,6 +148,7 @@ test("local kline adapter uses dataset-scoped HTTP and exposes no stream URL", a
     capturedUrl = String(url);
     return jsonResponse({
       source: "local_dataset",
+      dataset_id: manifest().dataset_id, data_epoch: manifest().data_epoch,
       data: [{
         time: 1_704_067_200,
         open: 100,
@@ -166,7 +167,7 @@ test("local kline adapter uses dataset-scoped HTTP and exposes no stream URL", a
       excluded_ranges: [],
     });
   };
-  const api = new LocalKlineApi("local-0123456789abcdef0123456789abcdef");
+  const api = new LocalKlineApi(manifest().dataset_id, manifest().data_epoch);
 
   const result = await api.fetchKlinesHistory(
     "BTC-USDT",
@@ -188,6 +189,7 @@ test("local kline adapter omits volume when the dataset marks it unavailable", a
   context.after(() => { globalThis.fetch = originalFetch; });
   globalThis.fetch = async () => jsonResponse({
     source: "local_dataset",
+    dataset_id: manifest().dataset_id, data_epoch: manifest().data_epoch,
     volume_available: false,
     data: [{
       time: 1_704_067_200,
@@ -200,7 +202,7 @@ test("local kline adapter omits volume when the dataset marks it unavailable", a
     }],
     has_more: false,
   });
-  const api = new LocalKlineApi("local-0123456789abcdef0123456789abcdef");
+  const api = new LocalKlineApi(manifest().dataset_id, manifest().data_epoch);
 
   const result = await api.fetchLatestKlines(
     "BTC-USDT",
@@ -304,4 +306,20 @@ test("local indicator compute sends identities and params without browser OHLCV"
     params: { period: 3, source: "close" },
   }]);
   assert.equal(result.results[0]?.payload.lines[0]?.data[0]?.value, 102);
+});
+
+
+test("local paging requests the open epoch and rejects rows from another publication", async (context) => {
+  const originalFetch = globalThis.fetch;
+  context.after(() => { globalThis.fetch = originalFetch; });
+  const { dataset_id, data_epoch } = manifest();
+  const api = new LocalKlineApi(dataset_id, data_epoch);
+  let requested = "";
+  globalThis.fetch = async url => {
+    requested = String(url);
+    return jsonResponse({ dataset_id, data_epoch: "sha256:" + "b".repeat(64), data: [], has_more: false });
+  };
+  await assert.rejects(api.fetchKlinesBefore("BTC-USDT", "1m", toEpochSeconds(1_704_067_200)!,
+    1000, "local", "local", {}), { code: "dataset_revision_changed" });
+  assert.equal(new URL(requested, "http://localhost").searchParams.get("data_epoch"), data_epoch);
 });

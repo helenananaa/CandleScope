@@ -444,3 +444,40 @@ test("close clears every timer and late callbacks cannot revive the controller",
   assert.deepEqual(timers.delays(), []);
   assert.equal(sockets.length, 1);
 });
+
+test("reconnect replaces the entire retained 2000-trade window", () => {
+  const sockets: FakeSocket[] = [];
+  const timers = new FakeTimers();
+  const frames: Array<() => void> = [];
+  const store = createTradeFlowStore({
+    scheduler: { request(cb) { frames.push(cb); return frames.length; }, cancel() {} },
+  });
+  const controller = new TradeFlowStreamController({
+    url: "ws://example.test/api/v1/stream/trade-flow", identity: IDENTITY, store,
+    socketFactory: () => { const socket = new FakeSocket(); sockets.push(socket); return socket; },
+    commandTimeoutMs: 0, reconnectBaseMs: 10, setTimer: timers.set, clearTimer: timers.clear,
+  });
+  const allIds = Array.from({ length: 2_000 }, (_, index) => index + 1);
+  try {
+    controller.start();
+    const first = sockets[0]!;
+    const initial = emitConnected(first);
+    emitSubscribed(first, initial);
+    emitRecent(first, initial, allIds);
+    frames.shift()!();
+    first.emitClose();
+    timers.runNext(10);
+    const second = sockets[1]!;
+    const resumed = emitConnected(second);
+    const command = JSON.parse(second.sent[0]!) as { recent_limit: number };
+    emitSubscribed(second, resumed);
+    emitRecent(second, resumed, allIds.slice(-command.recent_limit));
+    frames.shift()!();
+    const recent = store.getSnapshot().records;
+    assert.equal(recent.length, allIds.length);
+    assert.equal(recent[0]?.aggTradeId, 1);
+    assert.equal(recent.at(-1)?.aggTradeId, 2_000);
+  } finally {
+    controller.close();
+  }
+});

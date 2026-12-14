@@ -1400,7 +1400,8 @@ with trade_archive_day_acquisition(ParquetRawAggTradeArchive(root), day=day, **i
     else:
         service = _service(factory, tmp_path, verified_archive_root=verified_root)
     try:
-        assert await asyncio.wait_for(publisher.stdout.readline(), timeout=15) == b"locked\n"
+        ready = await asyncio.wait_for(publisher.stdout.readline(), timeout=15)
+        assert ready.rstrip(b"\r\n") == b"locked"
         await service.ensure_stream(_key(), consumer_id="in-flight-official")
         await factory.emit(_event(1, trade_time_ms=start + 1))
         await factory.emit(_event(7, trade_time_ms=start + 7))
@@ -1484,3 +1485,84 @@ async def test_live_initial_bucket_requires_archive_boundary_and_contiguous_pref
     assert stored["is_final"] == 1
     assert stored["is_complete"] == int(proven)
     assert stored["agg_trade_count"] == expected_count
+
+
+@_async_test
+async def test_gap_resync_only_reaches_subscribers_of_the_gapped_symbol(tmp_path):
+    factory = _Factory()
+    service = _service(factory, tmp_path)
+    try:
+        for symbol in ("BTCUSDT", "ETHUSDT"):
+            await service.ensure_stream(_key(symbol), consumer_id="two-streams")
+        btc = service.attach(_key(), recent_limit=0).subscription
+        eth = service.attach(_key("ETHUSDT"), recent_limit=0).subscription
+        both = service.attach_many([_key(), _key("ETHUSDT")], recent_limit=0).subscription
+        await factory.emit(_event(1))
+        await service._command_queue.join()
+        service.hub.flush_all()
+        await btc.receive()
+        await both.receive()
+        await factory.emit(_event(3))
+        await service._command_queue.join()
+        service.hub.flush_all()
+        assert (await btc.receive()).resync_required
+        assert (await both.receive()).resync_required
+        await factory.emit(_event(1, symbol="ETHUSDT"))
+        await service._command_queue.join()
+        service.hub.flush_all()
+        healthy = await eth.receive()
+        assert healthy.continuity and not healthy.resync_required and healthy.dropped_before == 0
+    finally:
+        await service.shutdown()
+
+
+@_async_test
+async def test_repair_recovers_after_fast_retries_exhausted(tmp_path):
+    factory = _Factory()
+    factory.fetch_failures_remaining = 3
+    factory.repair_rows = {2: _event(2, source=DataSource.HTTP_BACKFILL)}
+    service = _service(factory, tmp_path, repair_retry_backoff_seconds=0.001)
+    try:
+        await service.ensure_stream(_key(), consumer_id="retry")
+        await factory.emit(_event(1))
+        await factory.emit(_event(3))
+        await _wait_until(lambda: service.diagnostics()["repairs_exhausted"] == 1)
+        assert service.diagnostics()["degraded"]
+        await factory.emit(_event(4, trade_time_ms=START_MS + 60_000))
+        await service._command_queue.join()
+        before = service.engine.bucket_snapshot(IDENTITY)[0]
+        assert before.is_final and not before.is_complete
+        await _wait_until(lambda: service.diagnostics()["repairs_succeeded"] == 1)
+        assert len(factory.fetch_calls) == 4
+        assert not service.engine.gap_snapshot(IDENTITY)
+        assert service.engine.bucket_snapshot(IDENTITY)[0].is_complete
+        assert not service.diagnostics()["degraded"]
+    finally:
+        await asyncio.wait_for(service.shutdown(), 2)
+
+    reopened = SQLiteTradeFlowRollupStore(tmp_path / "trade-flow.sqlite")
+    stored, = await reopened.query_rollups(
+        exchange="binance", market_type="futures", symbol="BTCUSDT",
+        start_ms=START_MS, end_ms=START_MS,
+    )
+    assert stored["is_final"] and stored["is_complete"]
+    assert stored["agg_trade_count"] == 3
+
+
+@_async_test
+async def test_shutdown_wakes_slow_trade_repair_during_persistent_outage(tmp_path):
+    factory = _Factory()
+    factory.fetch_failures_remaining = 100
+    service = _service(factory, tmp_path, repair_retry_backoff_seconds=0.001)
+    try:
+        await service.ensure_stream(_key(), consumer_id="outage")
+        await factory.emit(_event(1))
+        await factory.emit(_event(3))
+        await _wait_until(lambda: service.diagnostics()["repairs_exhausted"] == 1)
+        assert service._pending_repair_tasks
+        assert not service.engine.bucket_snapshot(IDENTITY)[0].is_complete
+    finally:
+        await asyncio.wait_for(service.shutdown(), 0.8)
+    assert len(factory.fetch_calls) == 3
+    assert not service._pending_repair_tasks
+    assert service.diagnostics()["degraded"]

@@ -257,8 +257,9 @@ export function parseOrderBookSocketMessage(
     }
     return { kind: "records", initial: false, records: [parseOrderBookRecord(message.data, mode)] };
   }
-  if (type === "full_order_book.status" && mode === "full") {
-    if (message.state !== "stale") throw new Error("full order-book status must be stale");
+  if ((type === "full_order_book.status" && mode === "full")
+    || (type === "order_book.status" && mode === "partial")) {
+    if (message.state !== "stale") throw new Error("order-book status must be stale");
     const record = object(message.data, "message.data");
     const data = object(record.data, "message.data.data");
     return {

@@ -11,7 +11,7 @@
 - 行情数据 runtime：`app/data_engine/runtime.py`
 - 交易所 registry/plugins：`app/exchanges`
 - 指标引擎和 script runtime：`app/indicator`
-- 通用脚本 runtime Host/Supervisor/Installer：`app/plugin_runtime`
+- 插件层，只有一套生命周期（host、security、lifecycle、插件中心、marketplace、能力）：`app/plugins`
 - SQLite K 线存储：`app/data_engine/storage`
 
 ## 快速启动
@@ -20,7 +20,7 @@ Web 后端在 CPython 3.11+ 上可以启动。Pine 在首方 `candlescope.pine-c
 需要 CPython 3.12。Windows x64 和 macOS（Apple Silicon 与 Intel）桌面安装包已内置该插件，
 按 `frontend/scripts/desktop-plugin-sources.json` 的固定版本构建。源码安装需要先通过插件管理
 安装它，或用 `CANDLESCOPE_BUNDLED_UNIFIED_PINE` 指定随包描述符，见
-[插件生命周期说明](app/plugin_lifecycle/README_zh.md)。未安装时 Pine 不可用，后端继续提供
+[插件生命周期说明](app/plugins/lifecycle/README_zh.md)。未安装时 Pine 不可用，后端继续提供
 K 线和内置指标。
 
 Linux / macOS：
@@ -86,7 +86,7 @@ curl http://127.0.0.1:18080/debug/snapshot
 
 关闭时先停止 lag monitor 和 IndicatorEngine，再回收插件 sidecar，最后关闭 Data
 Engine runtime。插件的安装、启用和执行走统一生命周期，见
-[`app/plugin_lifecycle/README_zh.md`](app/plugin_lifecycle/README_zh.md)；v1
+[`app/plugins/lifecycle/README_zh.md`](app/plugins/lifecycle/README_zh.md)；v1
 `.cspkg` 运行时宿主已按
 [ADR-PLUGIN-001](../docs/adr/ADR-PLUGIN-001-one-plugin-lifecycle.md) 退役。
 

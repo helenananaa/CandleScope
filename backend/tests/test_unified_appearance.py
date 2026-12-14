@@ -9,12 +9,12 @@ from pathlib import Path
 
 import httpx
 import pytest
-from app.plugin_lifecycle.api import create_unified_router
-from app.plugin_lifecycle.bundle import PackageError, build_package
-from app.plugin_lifecycle.runtime import UnifiedRuntime
-from app.plugin_lifecycle.store import PackageStore
-from app.plugin_security_v2.management import LocalManagementGuard
-from app.trusted_extensions.store import ExtensionStore
+from app.plugins.lifecycle.api import create_unified_router
+from app.plugins.lifecycle.bundle import PackageError, build_package
+from app.plugins.lifecycle.runtime import UnifiedRuntime
+from app.plugins.lifecycle.store import PackageStore
+from app.plugins.security.management import LocalManagementGuard
+from app.plugins.trusted_extensions.store import ExtensionStore
 from fastapi import FastAPI
 
 THEME = {"base": "light", "tokens": {"bg-primary": "#faf8f2"}}

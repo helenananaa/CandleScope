@@ -1104,7 +1104,6 @@ export const nativeHungarian: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.environmentOff": "A(z) {variable} környezeti változó kikapcsolva tartja a kapcsolatokat, ezért ez a kapcsoló zárolva van.",
   "externalModels.loadFailed": "Nem sikerült beolvasni ezt a beállítást. Zárja be a Beállításokat, és próbálja újra.",
   "externalModels.saveFailed": "Nem sikerült menteni ezt a beállítást. Próbálja újra.",
-  "plugin.trust.scriptRuntimeExecution": "A telepítő külön Python-környezetet hoz létre, és lefuttatja a csomag ellenőrző tesztjét. Újraindítás után a szkriptkód az aktuális felhasználóként fut, operációsrendszer-szintű sandbox nélkül. A fájlokat, a hálózati hozzáférést és az alfolyamatokat a platform bővítményjogosultsági összesítője nem korlátozza.",
   "pine.host.alerts": "Megerősített Pine-riasztások küldése az értesítési központba",
   "pine.host.alertHint": "Aktív diagram-előfizetést igényel. Az előzmények és az előnézetek soha nem küldenek értesítést. A létrehozott Pine-szabály csatornáit és szüneteltetését a Riasztásokban kezelheti.",
   "pine.host.alertsUnavailable": "Ezen a diagramon nem érhető el: nincs élő indikátor-előfizetése, így a Pine-riasztások nem aktiválhatók.",

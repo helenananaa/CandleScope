@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 from fastapi import FastAPI
@@ -87,6 +88,7 @@ def test_hidden_display_keeps_source_lease_and_resumes_full_snapshots():
             assert len(dm._leases) == 1
             assert dm.release_calls == []
             ws.send_json({"action": "set_display_active", "active": True})
+            assert ws.receive_json()["type"] == "full_order_book.status"
             ws.send_text("ping")
             assert ws.receive_text() == "pong"
             client.portal.call(lambda: dm.hub.publish(_event(dm.ensure_calls[0][0], update_id=11)))
@@ -362,6 +364,7 @@ def test_display_options_update_without_reacquiring_source():
             assert ws.receive_text() == "pong"
             assert len(dm.ensure_calls) == 1
             ws.send_json({"action": "set_display_active", "active": True})
+            assert ws.receive_json()["type"] == "full_order_book.status"
             ws.send_text("ping")
             assert ws.receive_text() == "pong"
             client.portal.call(dm.hub.publish, _event(dm.ensure_calls[0][0], update_id=12))
@@ -370,3 +373,34 @@ def test_display_options_update_without_reacquiring_source():
             assert data["range_bps"] == 25
             assert len(dm.ensure_calls) == 1
     assert len(dm.release_calls) == 1
+
+
+def test_resume_replays_stale_without_waiting_for_new_market_data():
+    dm = _FullOrderBookDataManager()
+    with _client(dm) as client:
+        with client.websocket_connect("/api/v1/stream/full-order-book") as ws:
+            ws.receive_json()
+            ws.send_json({"action": "subscribe", "streams": [_stream()]})
+            assert ws.receive_json()["type"] == "subscribed"
+            assert ws.receive_json()["type"] == "snapshot"
+            assert ws.receive_json()["type"] == "full_order_book.status"
+            key = dm.ensure_calls[0][0]
+            client.portal.call(lambda: dm.hub.publish(_event(key, update_id=11)))
+            assert ws.receive_json()["type"] == "full_order_book.snapshot"
+            ws.send_json({"action": "set_display_active", "active": False})
+            ws.send_text("ping")
+            assert ws.receive_text() == "pong"
+            client.portal.call(lambda: dm.hub.publish(_event(key, update_id=12)))
+            client.portal.call(lambda: dm.hub.publish(_stale_event(key, update_id=12)))
+            ws.send_json({"action": "set_display_active", "active": True})
+            ws.send_text("ping")
+            frame = ws.receive_text()
+            assert frame != "pong"
+            state = json.loads(frame)
+            assert state["type"] == "full_order_book.status"
+            assert state["state"] == "stale" and not state["backend_sequence_continuity"]
+            assert state["data"]["data"]["bids"] == []
+            assert state["data"]["data"]["last_live_update_id"] == 12
+            assert ws.receive_text() == "pong"
+            assert len(dm.ensure_calls) == 1 and not dm.release_calls
+    assert dm.release_calls == dm.ensure_calls

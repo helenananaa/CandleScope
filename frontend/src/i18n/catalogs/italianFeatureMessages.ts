@@ -1104,7 +1104,6 @@ export const nativeItalian: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.environmentOff": "La variabile d’ambiente {variable} tiene disattivate le connessioni, quindi questo interruttore è bloccato.",
   "externalModels.loadFailed": "Impossibile leggere questa impostazione. Chiudi le Impostazioni e riprova.",
   "externalModels.saveFailed": "Impossibile salvare questa impostazione. Riprova.",
-  "plugin.trust.scriptRuntimeExecution": "Il programma di installazione crea un ambiente Python separato ed esegue la verifica del pacchetto. Dopo il riavvio, il codice degli script viene eseguito con il tuo utente attuale, senza sandbox del sistema operativo. File, accesso alla rete e sottoprocessi non sono limitati dal riepilogo delle autorizzazioni dei plugin della piattaforma.",
   "pine.host.alerts": "Invia gli avvisi Pine confermati al centro notifiche",
   "pine.host.alertHint": "Richiede un abbonamento attivo al grafico. Lo storico e le anteprime non inviano mai notifiche. Gestisci i canali e lo stato di pausa della regola Pine creata in Avvisi.",
   "pine.host.alertsUnavailable": "Non disponibile su questo grafico: non ha una sottoscrizione indicatori in tempo reale, quindi gli avvisi Pine non possono attivarsi.",

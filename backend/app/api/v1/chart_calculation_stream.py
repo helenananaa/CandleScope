@@ -93,7 +93,8 @@ async def handle_chart_calculation_subscribe(*, dm, service, meta, reference, cl
                     await chart.wait_corrections()
                     async with registry.borrow(reference.domainId) as current:
                         payload = await current.live(writer_id=stream_consumer_id, client_id=client_id,
-                            through=batch['through'], input_bar=batch['bar'], shown=entry.get('_chartShown'))
+                            through=batch['through'], input_bar=batch['bar'], shown=entry.get('_chartShown'),
+                            follow_revision=batch['bar'] is None and not pending)
                         if batch['watermark'] is not None:
                             current.acknowledge_delivery(stream_consumer_id, batch['watermark'])
                 except (IndicatorRangeNotReadyError, CalculationOwnerError) as exc:
@@ -142,6 +143,10 @@ async def handle_chart_calculation_subscribe(*, dm, service, meta, reference, cl
             if is_zero_bar_backfill_completion(event): return
             dirty = indicator_dirty_range_for_interval(event,meta['interval'],data_manager=dm)
             if dirty is None: return
+            # The frozen origin already includes all Pine warmup. A parent
+            # repair entirely before it cannot invalidate this writer.
+            if 0 < dirty['end'] < chart.owner.plan.start:
+                return
             # Historical repair supersedes queued observations; it does not
             # certify their opaque intrabar state. Rebuild the new generation.
             pending.clear()
@@ -179,6 +184,11 @@ async def handle_chart_calculation_subscribe(*, dm, service, meta, reference, cl
     closed = max((bar.time for bar in latest.bars if bar.is_closed), default=0)
     await chart.wait_corrections()
     async with registry.borrow(reference.domainId) as current:
+        # The first queued observation queries its own canonical prefix.
+        # Let it do that catchup if the storage snapshot already includes it.
+        # The shared revision may advance again while live() takes the lock.
+        if any(item['bar'] is not None and item['through'] <= closed for item in pending):
+            closed = 0
         await current.live(writer_id=stream_consumer_id,client_id=client_id,
             through=closed if closed > current.owner.cursor.closed_through else 0)
         payload = await current.view(reference_for(current.owner),

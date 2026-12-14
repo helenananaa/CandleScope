@@ -12,7 +12,7 @@ from app.indicator.pine_host import PineHostInputs
 from app.indicator.pine_host_inputs import requested_data
 from app.indicator.runtime_routes import IndicatorRuntimeRoute, IndicatorRuntimeRoutes
 from app.indicator.runtime_service import IndicatorRuntimeService
-from app.plugin_lifecycle.script_bundle import PINE_ID
+from app.plugins.lifecycle.script_bundle import PINE_ID
 from tests.test_pine_host_inputs import _LocalCandles, _requested_markets
 from tests.test_pine_host_completion import bar, request
 from tests.test_script_runtime_bases import Runtime, Counting, live, bars

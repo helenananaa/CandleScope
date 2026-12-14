@@ -372,6 +372,7 @@ class LiquidationRollup:
     is_final: bool
     revision: int
     updated_at_ms: int
+    source: str = "websocket"
 
     @property
     def stream_identity(self) -> StreamIdentity:
@@ -437,8 +438,13 @@ class _BucketAccumulator:
     updated_at_ms: int = 0
     revision: int = 0
     is_final: bool = False
+    source: str = "websocket"
 
     def add(self, event: NormalizedLiquidation) -> None:
+        if not self.event_count:
+            self.source = event.source.value
+        elif self.source != event.source.value:
+            self.source = "mixed"
         quantity = Decimal(str(event.filled_quantity))
         notional = event._executed_notional_decimal
         self.filled_quantity += quantity
@@ -644,6 +650,7 @@ class LiquidationEngine:
                 first_event_time_ms=rollup.first_event_time_ms,
                 last_event_time_ms=rollup.last_event_time_ms,
                 updated_at_ms=rollup.updated_at_ms,
+                source=rollup.source,
                 revision=rollup.revision,
                 is_final=rollup.is_final,
             )
@@ -879,6 +886,7 @@ class LiquidationEngine:
             is_final=accumulator.is_final,
             revision=accumulator.revision,
             updated_at_ms=accumulator.updated_at_ms,
+            source=accumulator.source,
         )
 
 

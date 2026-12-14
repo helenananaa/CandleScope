@@ -29,6 +29,7 @@ import {
   planInitialHistoryAdmission,
   planInitialHistoryCountBack,
   planInitialViewportCountBack,
+  releasePendingInitialIndicatorWindow,
   useChartInitialLoad,
 } from "./useChartInitialLoad.js";
 import { useActiveChartHistoryHydration } from "./useActiveChartHistoryHydration.js";
@@ -692,6 +693,19 @@ export function useMarketDataRuntime({
     commitMergedChartData,
   });
 
+  const beginNavigation = useCallback(() => {
+    // beginEpoch removes repair callbacks. Retire their UI and indicator
+    // ownership too, including when navigation later fails or is cancelled.
+    const pending = pendingInitialHistoryRef.current;
+    pendingInitialHistoryRef.current = null;
+    setInitialHistoryPending(false);
+    if (pending) {
+      releasePendingInitialIndicatorWindow(commitMergedChartData, pending, "initial-history-terminal");
+      setConnectionStatus("connected");
+    }
+    return seriesDataFeed.beginEpoch(activeSeries);
+  }, [activeSeries, commitMergedChartData, pendingInitialHistoryRef, seriesDataFeed]);
+
   const loadMoreRight = useCallback((): Promise<boolean> => {
     backgroundPrefetchPriority.yieldToForeground();
     if (!marketDataReady || activeSessionKeyRef.current !== sessionKey) {
@@ -720,7 +734,7 @@ export function useMarketDataRuntime({
 
     resetPagination();
     const series = activeSeries;
-    const epoch = seriesDataFeed.beginEpoch(series);
+    const epoch = beginNavigation();
     const controller = new AbortController();
     rightWindowPageAbortRef.current?.abort();
     rightWindowPageAbortRef.current = controller;
@@ -813,6 +827,7 @@ export function useMarketDataRuntime({
     loadingMoreLeft,
     marketDataReady,
     paginationState.phase,
+    beginNavigation,
     resetPagination,
     seriesDataFeed,
     sessionKey,
@@ -850,7 +865,7 @@ export function useMarketDataRuntime({
 
     resetPagination();
     const series = activeSeries;
-    const epoch = seriesDataFeed.beginEpoch(series);
+    const epoch = beginNavigation();
     const controller = new AbortController();
     rightWindowRestoreAbortRef.current?.abort();
     rightWindowRestoreAbortRef.current = controller;
@@ -946,6 +961,7 @@ export function useMarketDataRuntime({
     activeHistoryAdmission.compositionContract,
     paginationState.phase,
     replaceChartData,
+    beginNavigation,
     resetPagination,
     seriesDataFeed,
     sessionKey,
@@ -956,7 +972,7 @@ export function useMarketDataRuntime({
     updateLastPrice,
   ]);
 
-  const seekToTime = useCallback((requestedTimeMs: number): Promise<ChartTimeSeekResult> => {
+  const seekToTime = useCallback((requestedTimeMs: number, navigationSignal?: AbortSignal): Promise<ChartTimeSeekResult> => {
     const plan = planChartTimeSeek(interval, requestedTimeMs, Date.now());
     if (!plan) return Promise.resolve({ status: "invalid", requestedTimeMs });
     const demand = requestDemandRef.current;
@@ -974,7 +990,7 @@ export function useMarketDataRuntime({
     const controller = new AbortController();
     rightWindowRestoreAbortRef.current = controller;
     const series = activeSeries;
-    const epoch = seriesDataFeed.beginEpoch(series);
+    const epoch = beginNavigation();
     const owner = { requestId: ++rightWindowRestoreRequestIdRef.current, sessionKey,
       kind: "date" as const, promise: Promise.resolve(false) };
     rightWindowRestoreInFlightRef.current = owner;
@@ -990,7 +1006,8 @@ export function useMarketDataRuntime({
         });
     };
     const promise = seekChartTimeWindow({
-      plan, series, feed: seriesDataFeed, signal: controller.signal, ownsRequest,
+      plan, series, feed: seriesDataFeed, ownsRequest,
+      signal: navigationSignal ? AbortSignal.any([navigationSignal, controller.signal]) : controller.signal,
       hasCachedRange: workspaceResources?.dataManager.read(series, { from: plan.start, to: plan.end }).complete === true,
       commit: (result) => {
         replaceChartData(symbol, interval, result.data ?? [], {
@@ -1012,7 +1029,7 @@ export function useMarketDataRuntime({
     owner.promise = promise.then((result) => result.status === "located");
     return promise;
   }, [activeSeries, backgroundPrefetchPriority, interval, loading, marketDataReady, replaceChartData,
-    resetPagination, seriesDataFeed, sessionKey, setHasMoreLeft, setLoadingMoreRight,
+    beginNavigation, resetPagination, seriesDataFeed, sessionKey, setHasMoreLeft, setLoadingMoreRight,
     setRestoringLatestWindow, symbol, workspaceResources]);
 
   const getSeriesCacheRows = useCallback((series: MarketSeries) => getCache(series.symbol, series.interval, {

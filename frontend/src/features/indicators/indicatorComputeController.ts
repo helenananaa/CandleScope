@@ -394,6 +394,8 @@ export function useIndicatorComputeController({
       const cachedJobKeys: string[] = [];
       for (const { id, normalized, error } of processedResults) {
         if (error || !normalized) continue;
+        // A complete Pine result can legitimately remove the last input.
+        if (indicatorById.get(id)?.language === "pine") newParamSchemas[id] ??= [];
         const jobKey = acceptedJobKeyById.get(id);
         // A separately provided builtin viewport cannot certify the larger
         // script-input cache identity. Its completed job can still publish.

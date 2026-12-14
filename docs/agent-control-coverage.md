@@ -30,7 +30,7 @@
 | replay-initial-market | 目录/过滤/选择、领域生成的降级确认 | 目录 epoch、可用性；先 prepare，不能用自带 confirmed 跳过检查 |
 | replay、回放工作区/面板组 | 控制权、播放/暂停/速度/步进/推进/结束、轨道/等级、模拟账户交易/预览/审计、公开历史簿、布局/指标/绘图/周期/侧栏 | ownership、view revision、payload、公开投影；不读取内部未来数据 |
 | replay-integrity、replay-results:<id> | 规则/时间揭露/资金/费用/杠杆/funding、标记、review/分叉、训练交易定位、报告 JSON/CSV | 策略/挑战限制、公开投影和披露过滤、事件/状态；账户为模拟账户 |
-| plugins:<cell> | 管理/声明命令/设置、市场与版本、安装准备/审查/确认、状态/权限/信任、用户文件、paper kill switch、实盘预览/确认/提交/撤销/核对/审计 | 声明贡献及插件 schema/权限/信任；信任需 app.trust，实盘需 app.live，默认关闭 |
+| plugins:<cell> | 管理器/命令面板、统一包命令、旧 v2 记录的只读详情、市场与版本（准备/应用/启用） | 统一包声明的命令和输入 schema；旧 v2 记录只读并提示需要更新（ADR-PLUGIN-001 Q4） |
 
 ## 协议和产品边界
 

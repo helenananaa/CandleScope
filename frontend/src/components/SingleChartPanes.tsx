@@ -16,6 +16,7 @@ import { buildPaneDescriptors, type PaneDescriptor } from "./singleChartIndicato
 import {
   ensurePanePlaceholderSeries,
   moveMainPane,
+  orderedPaneHeights,
   preparePaneLayout,
   reindexPanePlaceholderSeries,
   resolveMainPaneIndex,
@@ -1716,8 +1717,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       if (adapter !== chartAdapter) adapter.notifyDrawingFrameInvalidation();
     }
   }, [chartAdapter]);
-  const priceAtPaneY = useCallback((paneIndex: number, y: number): number | null => {
-    if (paneIndex !== 0) return null;
+  const priceAtPaneY = useCallback((_paneIndex: number, y: number): number | null => {
     const price = mainSeriesRef.current?.coordinateToPrice(y);
     return typeof price === "number" && Number.isFinite(price) ? price : null;
   }, []);
@@ -1938,6 +1938,9 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     const syncSize = () => {
       if (frameLifecycle.isDisposed()) return;
       syncOverlays();
+      // Pane offsets also change on height-only resizes. The chart's time
+      // scale can keep its size and emit no size event in that case.
+      notifyDrawingFrameInvalidation();
       const nextWidth = wrapper.getBoundingClientRect().width;
       if (!Number.isFinite(nextWidth)
         || nextWidth <= 0
@@ -2052,7 +2055,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       window.removeEventListener("blur", stopPaneResizeTracking);
       window.removeEventListener("resize", syncSize);
     };
-  }, [activePaneIds, activePaneIdsKey, readableMinimums, seriesReady, subPaneIdsKey]);
+  }, [activePaneIds, activePaneIdsKey, notifyDrawingFrameInvalidation, readableMinimums, seriesReady, subPaneIdsKey]);
 
   const saveCurrentPaneHeights = useCallback((
     chart = chartRef.current,
@@ -2069,7 +2072,9 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     }
     try {
       const saved = loadPaneHeights();
-      saved[storageKey] = heights;
+      const canonical = orderedPaneHeights(heights, paneIds, [...paneIds].sort());
+      if (!canonical) return false;
+      saved[`by-id:${storageKey}`] = canonical;
       savePaneHeights(saved);
       return true;
     } catch {
@@ -2613,7 +2618,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     }, VISIBLE_RANGE_SAVE_DEBOUNCE_MS);
   }, [captureVisibleRange]);
 
-  const setLinkedCrosshairTime = useCallback((time: number | null): boolean => {
+  const setLinkedCrosshairTime = useCallback((time: number | null, refresh = false): boolean => {
     const chart = chartRef.current;
     const series = mainSeriesRef.current;
     if (!chart || !series) return false;
@@ -2659,15 +2664,16 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       }
       const displayAxisKey = axisTimeKey(displayRow.time);
       const previous = linkedCrosshairRenderStateRef.current;
-      if (displayAxisKey !== null
+      const samePosition = displayAxisKey !== null
         && previous?.chart === chart
         && previous.axisKey === displayAxisKey
         && previous.price === price
-        && previous.sourceTime === sourceTime) {
-        return true;
+        && previous.sourceTime === sourceTime;
+      if (samePosition && !refresh) return true;
+      if (!samePosition) {
+        chart.setCrosshairPosition(price, displayRow.time, series);
+        paneCrosshairStore.publish(displayRow.time);
       }
-      chart.setCrosshairPosition(price, displayRow.time, series);
-      paneCrosshairStore.publish(displayRow.time);
       const includeVolume = !isOrdinalAxisTime(displayRow.time)
         || isLastDisplayTargetForSourceTime(displayRowsRef.current, displayIndex);
       publishMainLegendCrosshair(buildMainSeriesCrosshairValue(
@@ -2691,6 +2697,15 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       isSyncingRef.current = previousSyncing;
     }
   }, [paneCrosshairStore, publishMainLegendCrosshair]);
+
+  // Projection commits suppress native crosshair events. Re-resolve the
+  // linked bar even when its close is unchanged (e.g. a volume correction).
+  const refreshLinkedCrosshair = useCallback(() => {
+    const linked = linkedCrosshairRenderStateRef.current;
+    if (linked && linked.chart === chartRef.current && linked.sourceTime !== null) {
+      setLinkedCrosshairTime(linked.sourceTime, true);
+    }
+  }, [setLinkedCrosshairTime]);
 
   const positionVisibleTime = useCallback((time: number, center: boolean, savedViewport?: ChartSurfaceVisibleRange): boolean => {
     if (!Number.isFinite(time)) return false;
@@ -2843,6 +2858,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     if (!container) return undefined;
     linkedViewportReadyStateRef.current = false;
     const drawingApisForSurface = drawingApisByPaneRef.current;
+    const latestWindowScrollGate = latestWindowScrollGateRef.current;
     const surfaceViewportCache = surfaceViewportCacheRef.current;
     const initialSubPaneCount = activeSubPaneCountRef.current;
     const initialPaneHeightStorageKey = paneHeightStorageKeyRef.current;
@@ -2972,6 +2988,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     reindexPanePlaceholderSeries(panePlaceholderSeriesRef);
     preparePaneLayout(chart, {
       storageKey: initialPaneHeightStorageKey,
+      paneIds: activePaneIdsRef.current,
       subPaneCount: initialSubPaneCount,
       totalHeight,
       mainPaneIndex: materializedMainPaneIndexRef.current,
@@ -3139,8 +3156,9 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
         cancelAnimationFrame(transferredHistoryFrameRef.current);
         transferredHistoryFrameRef.current = null;
       }
-      latestWindowScrollGateRef.current.reset();
+      latestWindowScrollGate.reset();
       explicitLatestWindowRestoreRef.current = null;
+      setLatestWindowRestorePending(false);
       rightWindowRestoreRef.current = null;
       // Stop exposing the old chart before touching the underlying LWC
       // instance.  During interval/session transitions its API object can
@@ -3954,6 +3972,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     );
     preparePaneLayout(chart, {
       storageKey: paneHeightStorageKeyRef.current,
+      paneIds: activePaneIdsRef.current,
       subPaneCount,
       totalHeight,
       mainPaneIndex,
@@ -4439,6 +4458,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
         paintedSourceRef.current = { store, version: store.version, datasetKey: datasetKeyRef.current };
         schedulePaintedSessionViewportRestore();
         latestWindowScrollGateRef.current.didCommit(store, store.version);
+        refreshLinkedCrosshair();
       }
     } finally {
       isSyncingRef.current = false;
@@ -4682,6 +4702,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
           paintedSourceRef.current = { store: currentStore, version: currentStore.version, datasetKey: datasetKeyRef.current };
           schedulePaintedSessionViewportRestore();
           latestWindowScrollGateRef.current.didCommit(currentStore, currentStore.version);
+          refreshLinkedCrosshair();
         }
       } finally {
         isSyncingRef.current = false;
@@ -4691,7 +4712,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       scheduleVisibleRangeSave();
     });
     return () => { unsubscribe(); };
-  }, [captureCommitLiveTail, chartAdapter, clearFutureTimeAxis, commitFutureTimeAxisPlan, createFutureTimeAxisPlan, displaySubscription, ensureTransferredHistoryFill, followCommitLiveTail, followLatestViewport, mainSeriesRenderContext, materializeRuntimePaneLayout, notifyLinkedViewportReady, projectionSettings, publishDrawingProjectionStore, refitProvisionalFit, refreshOrdinalSurfaceTimeScale, refreshScrolledAwayFromLatest, schedulePaintedSessionViewportRestore, scheduleLeftHistoryDemandFlush, scheduleTransferredHistoryFill, scheduleVisibleRangeSave, seriesReady, seriesStore, settleDatasetViewportTransfer, updateMainSeriesReference]);
+  }, [captureCommitLiveTail, chartAdapter, clearFutureTimeAxis, commitFutureTimeAxisPlan, createFutureTimeAxisPlan, displaySubscription, ensureTransferredHistoryFill, followCommitLiveTail, followLatestViewport, mainSeriesRenderContext, materializeRuntimePaneLayout, notifyLinkedViewportReady, projectionSettings, publishDrawingProjectionStore, refitProvisionalFit, refreshLinkedCrosshair, refreshOrdinalSurfaceTimeScale, refreshScrolledAwayFromLatest, schedulePaintedSessionViewportRestore, scheduleLeftHistoryDemandFlush, scheduleTransferredHistoryFill, scheduleVisibleRangeSave, seriesReady, seriesStore, settleDatasetViewportTransfer, updateMainSeriesReference]);
 
   useEffect(() => {
     schedulePaintedSessionViewportRestore();
@@ -4942,6 +4963,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       const totalHeight = wrapper?.getBoundingClientRect?.().height || wrapper?.clientHeight || 0;
       preparePaneLayout(chart, {
         storageKey: paneHeightStorageKeyRef.current,
+        paneIds: activePaneIdsRef.current,
         subPaneCount: expectedPaneCount - 1,
         totalHeight,
         mainPaneIndex: materializedMainPaneIndexRef.current,
@@ -4974,9 +4996,10 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       activeSubPaneCount,
       totalHeight,
       materializedMainPaneIndexRef.current,
+      activePaneIdsRef.current,
     );
     if (paneHeights) setPaneHeights(chart, paneHeights);
-  }, [activeSubPaneCount, paneDescriptors.length, paneHeightStorageKey, seriesReady, subPaneIdsKey]);
+  }, [activePaneIdsKey, activeSubPaneCount, paneDescriptors.length, paneHeightStorageKey, seriesReady]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -5003,13 +5026,14 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
   }, [activePaneIds]);
 
   const handleMovePane = useCallback((paneId: string, direction: "up" | "down") => {
+    saveCurrentPaneHeights();
     const incomingIds = ["main", ...subPanes.map((pane) => pane.id)];
     setPaneOrder((previous) => movePaneInOrder(
       reconcilePaneOrder(previous, incomingIds),
       paneId,
       direction,
     ));
-  }, [subPanes]);
+  }, [saveCurrentPaneHeights, subPanes]);
 
   const handleTogglePaneCollapse = useCallback((paneId: string) => {
     const alreadyCollapsed = collapsedPaneIds.includes(paneId);

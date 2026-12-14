@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createIntervalTimeline } from "../../utils/intervalTimeline.js";
-import { intervalTiles } from "../../utils/intervals.js";
+import { intervalWithAnchor } from "../../utils/intervals.js";
 import { resolveKlineSeriesIdentity } from "../market-data/klineSeriesIdentity.js";
 import type { MarketDataManager } from "../market-data/manager/marketDataManager.js";
 import type { MarketSeries } from "../market-data/marketDataTypes.js";
 import { createManagedReplayHistoryReader, loadReplayBars } from "../trading-accounts/quickReplayData.js";
 import { commitStudyView } from "./historyStudyCommit.js";
-import { HistoryStudyPlayback } from "./historyStudyPlayback.js";
+import { HistoryStudyPlayback, isSessionHour, supportsStudySource } from "./historyStudyPlayback.js";
 import type { HistoryStudyView } from "./historyStudyTypes.js";
 
 const hintKey = (owner: string) => `candlescope.history-study-active.v1:${owner}`;
@@ -100,18 +100,26 @@ export function useHistoryStudy(owner: string, manager: MarketDataManager | null
     if (!manager || current.current.owner !== owner || current.current.loading || current.current.busy || current.current.readRequired) return false;
     const token = epoch.current, view = current.current.view;
     if (!view) { publish({ error: new Error("study_unavailable") }); return false; }
-    const timeline = createIntervalTimeline(sourceInterval);
-    const from = timeline?.floor(startMs / 1000), to = timeline?.floor((endMs - 1) / 1000);
-    if (!timeline || !intervalTiles(sourceInterval, series.interval) || from == null || to == null || from > to || endMs > Date.now()) {
+    const seriesWithIdentity = { exchange: series.exchange, marketType: series.marketType,
+      symbol: series.symbol, interval: series.interval, ...resolveKlineSeriesIdentity(series.exchange, series) };
+    const sourceSeries = { ...seriesWithIdentity, interval: sourceInterval };
+    // Only align the query. Changing the interval on the wire would request
+    // a different, composed series instead of the provider's native bars.
+    const sessionHour = isSessionHour(sourceSeries);
+    const timeline = createIntervalTimeline(sessionHour ? intervalWithAnchor(sourceInterval, 1_800_000) : sourceInterval);
+    const first = timeline?.floor(startMs / 1000);
+    const from = first != null && first * 1000 < startMs ? timeline?.next(first) : first;
+    // Range reads have inclusive open bounds. A session's final hour may
+    // last just 30 minutes, so let the owning calendar check that candidate.
+    const to = sessionHour ? timeline?.floor(endMs / 1000 - 1800)
+      : timeline?.previous(timeline.floor(endMs / 1000));
+    if (!timeline || !supportsStudySource(seriesWithIdentity, sourceInterval) || from == null || to == null || from > to || endMs > Date.now()) {
       publish({ error: new Error("study_range_invalid") }); return false;
     }
     let count = 0;
     for (let time = from; time <= to; time = timeline.next(time) ?? Infinity) {
       if (++count > 5000) { publish({ error: new Error("study_range_too_large") }); return false; }
     }
-    const seriesWithIdentity = { exchange: series.exchange, marketType: series.marketType,
-      symbol: series.symbol, interval: series.interval, ...resolveKlineSeriesIdentity(series.exchange, series) };
-    const sourceSeries = { ...seriesWithIdentity, interval: sourceInterval };
     const retain = manager.cache.retain(sourceSeries, { from, to });
     const controller = new AbortController();
     captures.current.add(controller);
@@ -130,13 +138,18 @@ export function useHistoryStudy(owner: string, manager: MarketDataManager | null
           .filter(key => row[key] !== undefined).map(key => [key, row[key]])) }));
       hint(owner, true);
       const input = { id: `hs_${crypto.randomUUID().replaceAll("-", "")}`,
+        ...(sessionHour ? { endMs } : {}),
         series: seriesWithIdentity, ...(sourceInterval === series.interval ? {} : { sourceSeries }), rows, cursorMs: Math.max(rows[0]!.time * 1000,
           Math.min(timeline.next(rows.at(-1)!.time)! * 1000, cursorMs)), expectedRevision: view.revision };
       publish({ readRequired: true });
       const next = await commitStudyView({ before: view,
         write: () => manager.historyStudy.capture(owner, input, controller.signal),
         read: () => manager.historyStudy.read(owner, controller.signal),
-        matches: next => next.active && next.study?.id === input.id && next.cursorMs === input.cursorMs,
+        matches: next => next.active && next.study?.id === input.id
+          && (sessionHour
+            ? next.study.rows.at(-1)!.closeTimeMs <= endMs
+              && next.cursorMs === Math.min(input.cursorMs, next.study.rows.at(-1)!.closeTimeMs)
+            : next.cursorMs === input.cursorMs),
         uncertain: () => publish({ readRequired: true }), current: () => token === epoch.current });
       if (token !== epoch.current) return false;
       publish({ view: next, playback: new HistoryStudyPlayback(next.study!, next.cursorMs!), busy: false, readRequired: false });

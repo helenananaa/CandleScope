@@ -7,8 +7,8 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from app.plugin_lifecycle.bundle import build_package, verify_package
-from app.plugin_lifecycle.script_bundle import PINE_ID
+from app.plugins.lifecycle.bundle import build_package, verify_package
+from app.plugins.lifecycle.script_bundle import PINE_ID
 from candlescope_plugin_sdk.platform_v2 import canonical_dumps, loads_strict
 
 

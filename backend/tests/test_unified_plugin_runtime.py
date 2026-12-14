@@ -15,17 +15,17 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from app.local_data.runtime import LocalOfflineProfileMiddleware
-from app.plugin_lifecycle import LifecycleError, PackageStore, build_package
-from app.plugin_lifecycle import store as store_module
-from app.plugin_lifecycle.api import create_unified_router
-from app.plugin_lifecycle.bootstrap import (
+from app.plugins.lifecycle import LifecycleError, PackageStore, build_package
+from app.plugins.lifecycle import store as store_module
+from app.plugins.lifecycle.api import create_unified_router
+from app.plugins.lifecycle.bootstrap import (
     activate_unified,
     prepare_unified,
     stop_unified,
 )
-from app.plugin_lifecycle.runtime import UnifiedRuntime
-from app.plugin_security_v2.management import LocalManagementGuard
-from app.plugin_security_v2.sandbox import restricted_runtime_profile
+from app.plugins.lifecycle.runtime import UnifiedRuntime
+from app.plugins.security.management import LocalManagementGuard
+from app.plugins.security.sandbox import restricted_runtime_profile
 from fastapi import FastAPI
 
 WORKER = """import json,sys,os
@@ -907,7 +907,7 @@ async def test_startup_removes_code_left_by_killed_backends(tmp_path, monkeypatc
     (killed[1] / "backend.py").write_text("edited by the user")
     (killed[3] / "manifest.json").unlink()  # killed before the tree was complete
     older = killed[4].rename(store.root / "runs" / uuid.uuid4().hex)  # older naming
-    monkeypatch.setattr("app.plugin_lifecycle.store.MAX_RETAINED_PACKAGE_BYTES", 1)
+    monkeypatch.setattr("app.plugins.lifecycle.store.MAX_RETAINED_PACKAGE_BYTES", 1)
     with pytest.raises(LifecycleError, match="budget exhausted"):
         store.materialize(installed.sha256)
     monkeypatch.undo()
@@ -1075,7 +1075,7 @@ async def test_restricted_view_serves_opaque_assets_and_revokes_tickets(tmp_path
 
 @pytest.mark.anyio
 async def test_startup_claim_is_frozen_and_retained_until_consumers_stop(tmp_path):
-    from app.plugin_lifecycle.composition import startup_factory
+    from app.plugins.lifecycle.composition import startup_factory
 
     store = PackageStore(tmp_path / "store")
     entries = [
@@ -1145,7 +1145,7 @@ def activate(ctx):
 
 @pytest.mark.anyio
 async def test_interrupted_factory_and_independent_disable_keep_package_data(tmp_path):
-    from app.plugin_lifecycle.composition import startup_factory
+    from app.plugins.lifecycle.composition import startup_factory
 
     store = PackageStore(tmp_path / "store")
     entries = [

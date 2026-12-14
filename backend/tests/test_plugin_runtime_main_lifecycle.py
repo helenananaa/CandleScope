@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from app import main as main_module
-from app.plugin_lifecycle.script_runtime import ScriptRuntimeHost
+from app.plugins.lifecycle.script_runtime import ScriptRuntimeHost
 
 
 def test_lifecycle_print_literals_are_windows_console_safe() -> None:
@@ -95,7 +95,7 @@ def _patch_startup_dependencies(
 ) -> _RoutingService:
     import app.indicator.runtime_service as runtime_service_module
     from app.core import config
-    from app.plugin_lifecycle import pine
+    from app.plugins.lifecycle import pine
     from starlette.datastructures import State
 
     if not hasattr(main_module, "initialize_market_storage"):
@@ -129,7 +129,7 @@ def _patch_startup_dependencies(
     monkeypatch.setenv("CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT", str(platform_root))
     # No inherited bundled script package or previous Pine journal: a test that
     # wants a bundled runtime sets its own descriptor after this.
-    from app.plugin_lifecycle.script_bundle import SCRIPT_BUNDLES
+    from app.plugins.lifecycle.script_bundle import SCRIPT_BUNDLES
 
     for spec in SCRIPT_BUNDLES.values():
         monkeypatch.delenv(spec.environment, raising=False)
@@ -462,3 +462,139 @@ async def test_invalid_bundled_script_does_not_abort_core_runtime(
         assert health["plugin_plane"]["reasonCode"] == "UNIFIED_PLUGIN_STARTUP_FAILED"
     finally:
         await main_module.shutdown_event()
+
+
+@pytest.mark.anyio
+async def test_startup_builds_the_plugin_center_and_a_guard_of_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from app.plugins.center import DisabledCorePluginPlatform, PluginCenter
+    from app.plugins.security.management import LocalManagementGuard
+
+    _patch_startup_dependencies(monkeypatch, tmp_path / "plugins")
+    await main_module.startup_event()
+    try:
+        owner = main_module.app.state.plugin_platform_v2
+        # ADR-PLUGIN-001 P4: no v2 installer, registry writer or supervisor.
+        assert type(owner) is PluginCenter
+        assert isinstance(
+            main_module.app.state.plugin_platform_v2_management_guard, LocalManagementGuard
+        )
+    finally:
+        await main_module.shutdown_event()
+
+    # Switching the retired platform off keeps unified, data-source and account
+    # management behind their guard.
+    monkeypatch.setenv("CANDLESCOPE_PLUGIN_PLATFORM_V2_ENABLED", "0")
+    await main_module.startup_event()
+    try:
+        owner = main_module.app.state.plugin_platform_v2
+        assert isinstance(owner, DisabledCorePluginPlatform) and not isinstance(owner, PluginCenter)
+        assert isinstance(
+            main_module.app.state.plugin_platform_v2_management_guard, LocalManagementGuard
+        )
+    finally:
+        await main_module.shutdown_event()
+
+
+@pytest.mark.anyio
+async def test_a_plugin_center_that_cannot_be_built_keeps_the_notice_and_the_guard(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from app.plugins.lifecycle.retired_trading import RETIRED_TRADING_CODE
+    from app.plugins.security.management import LocalManagementGuard
+
+    platform_root = tmp_path / "plugins"
+    _patch_startup_dependencies(monkeypatch, platform_root)
+    broker = platform_root / "live-broker-v1"
+    broker.mkdir(parents=True)
+    (broker / "broker-state-v1.json").write_text("{}", encoding="utf-8")
+    # An empty marketplace-roots switch makes the center refuse to build.
+    monkeypatch.setenv("CANDLESCOPE_PLUGIN_PLATFORM_V2_MARKETPLACE_ROOTS", " ")
+    await main_module.startup_event()
+    try:
+        state = main_module.app.state
+        assert state.plugin_plane["status"] == "degraded"
+        notices = state.plugin_platform_v2.catalog()["platform"]["notices"]
+        assert [item["code"] for item in notices] == [RETIRED_TRADING_CODE]
+        assert isinstance(state.plugin_platform_v2_management_guard, LocalManagementGuard)
+    finally:
+        await main_module.shutdown_event()
+
+
+@pytest.mark.anyio
+async def test_the_retired_trading_look_never_stops_startup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.plugins.center import bootstrap
+
+    monkeypatch.setenv("CANDLESCOPE_PLUGIN_PLATFORM_V2_PAPER_TRADING_ENABLED", "1")
+    assert [item["switches"] for item in await main_module._retired_trading_notices()] == [
+        ["CANDLESCOPE_PLUGIN_PLATFORM_V2_PAPER_TRADING_ENABLED"]
+    ]
+
+    def broken(*_args, **_kwargs):
+        raise OSError("share went away")
+
+    monkeypatch.setattr(bootstrap, "retired_trading_notices_from_environment", broken)
+    assert await main_module._retired_trading_notices() == ()
+
+
+@pytest.mark.anyio
+async def test_an_unreadable_predecessor_degrades_the_plugin_plane_not_the_center(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from app.plugins.center import PluginCenter
+
+    platform_root = tmp_path / "plugins"
+    _patch_startup_dependencies(monkeypatch, platform_root)
+    platform_root.mkdir(parents=True)
+    (platform_root / "platform-registry-v2.json").write_text("{damaged", encoding="utf-8")
+    await main_module.startup_event()
+    try:
+        center = main_module.app.state.plugin_platform_v2
+        assert isinstance(center, PluginCenter)
+        assert center.catalog()["platform"]["status"] == "degraded"
+        health = await main_module.health_check()
+        assert health["status"] == "degraded"
+        assert health["plugin_plane"]["status"] == "degraded"
+        assert [issue["code"] for issue in health["plugin_plane"]["issues"]] == [
+            "PLUGIN_PREDECESSOR_UNREADABLE"
+        ]
+        # Repaired while the app runs: the next read clears it in /health too.
+        (platform_root / "platform-registry-v2.json").unlink()
+        await center.reconcile_plugin("candlescope.any")
+        health = await main_module.health_check()
+        assert health["plugin_plane"]["status"] == "ok"
+        assert health["plugin_platform_v2"]["status"] == "ok"
+    finally:
+        await main_module.shutdown_event()
+
+
+def test_offline_mode_logs_the_notice_without_waiting_for_the_old_folder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    from app.plugins.center import bootstrap
+
+    release = threading.Event()
+    seen: list[str] = []
+
+    def hung_share(*_args, **_kwargs):
+        seen.append("scanning")
+        release.wait(5)  # an unreachable network folder
+        raise OSError("share went away")
+
+    monkeypatch.setattr(bootstrap, "retired_trading_notices_from_environment", hung_share)
+    thread = main_module._log_retired_trading_notice_in_background()
+    try:
+        # The caller (offline startup) is not held up, and exit would not be either.
+        assert thread.daemon and thread.is_alive()
+    finally:
+        release.set()
+        thread.join(5)
+    assert seen == ["scanning"] and not thread.is_alive()

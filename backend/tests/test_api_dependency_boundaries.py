@@ -94,7 +94,6 @@ def test_business_imports_and_lazy_launch_paths_work_without_http():
         from app.data_preparation.bar_adapter import BarPreparationAdapter
         from app.data_preparation import native_plan, strategy_launcher
         from app.data_preparation.models import PreparationError
-        from app.plugin_market_v2.data_manager_port import DataManagerConsumerPort
 
         adapter = BarPreparationAdapter.__new__(BarPreparationAdapter)
         adapter.local_data = object()
@@ -122,9 +121,6 @@ def test_business_imports_and_lazy_launch_paths_work_without_http():
             {"symbol": "BTCUSDT", "exchange": "test", "marketType": "spot", "active": True}]
         resolver = ExchangeHistoryPolicyResolver(None)
         assert resolver._lookup_symbol(NS(exchange="test", market_type="spot", symbol="BTCUSDT"))["symbol"] == "BTCUSDT"
-        port = DataManagerConsumerPort(None)
-        rows, _ = asyncio.run(port.list_symbols(NS(context=NS(exchange="test", market_type="spot"))))
-        assert len(rows) == 1
         assert serialize_record(NS(to_dict=lambda: {"data": {"bids": [[100, 1]], "asks": [[101, 2]]}}))["data"]["bids"] == [[100.0, 1.0]]
         assert not any(name == "app.api" or name.startswith("app.api.") for name in sys.modules)
     ''')

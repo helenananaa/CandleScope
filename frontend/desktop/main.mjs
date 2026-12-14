@@ -67,7 +67,7 @@ const strategyStorage = new DesktopStrategyStorage(path.join(app.getPath("userDa
 let unifiedPlugins = null;
 let workflowControl = null;
 const registeredWorkflowContents = new WeakSet();
-const workflowScopes = ["observe", "workspace.edit", "app.edit", ...(process.argv.includes("--control-trust") ? ["app.trust"] : []), ...(process.argv.includes("--control-live") ? ["app.live"] : [])];
+const workflowScopes = ["observe", "workspace.edit", "app.edit", ...(process.argv.includes("--control-trust") ? ["app.trust"] : [])];
 const workspaceBus = new WorkspaceBusHub();
 const appWorkBudget = new AppWorkBudgetHub();
 const seriesSnapshots = new SeriesSnapshotHub();
@@ -213,7 +213,7 @@ async function boot() {
   workflowControl = new WorkflowControlHost({ manager, channels: DESKTOP_IPC,
     directory: path.join(app.getPath("userData"), "control"), executable: process.execPath,
     adapter: app.isPackaged ? path.join(process.resourcesPath, "control/cli.mjs") : path.join(repoRoot, "packages/candlescope-control/cli.mjs"),
-    trust: process.argv.includes("--control-trust"), live: process.argv.includes("--control-live") });
+    trust: process.argv.includes("--control-trust") });
   localMcp.workflow = workflowControl;
   trustedIpc.on(DESKTOP_IPC.controlReady, (event) => {
     const windowId = windowIdForSender(event.sender);

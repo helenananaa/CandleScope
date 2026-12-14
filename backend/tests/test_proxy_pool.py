@@ -372,3 +372,50 @@ async def test_ccxt_session_releases_old_route_before_backup_attach(strategy):
     assert session.snapshot()["proxy_route_id"] == "b"
     await session.stop()
     assert released == ["a", "b"]
+
+
+@pytest.mark.anyio
+async def test_oi_poll_resumes_when_route_returns(monkeypatch):
+    import asyncio
+    from app.data_engine.ingestion.feed_control import FeedControlLayer
+
+    cfg = config()
+    transport = TransportLayer(cfg)
+    for route in cfg.proxy_routes:
+        route["exchanges"] = ["okx"]
+    desc = StreamDescriptor("BTCUSDT", StreamType.OPEN_INTEREST, market_type="futures",
+                            poll_interval_seconds=0.01)
+    resumed = asyncio.Event()
+
+    async def fetch(req):
+        assert req.proxy_route is not None
+        resumed.set()
+        return []
+
+    monkeypatch.setattr(transport, "_http_fetch", fetch)
+    feed = FeedControlLayer(cfg, transport, desc)
+    await feed.start()
+    try:
+        await asyncio.sleep(0.05)
+        assert not resumed.is_set()
+        cfg.proxy_routes[0]["exchanges"] = ["binance"]
+        await asyncio.wait_for(resumed.wait(), 1)
+    finally:
+        await feed.stop()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("market", ["spot", "futures"])
+@pytest.mark.parametrize("stream", [StreamType.TICKER, StreamType.MINI_TICKER])
+async def test_binance_ticker_fallback_uses_pool_route(monkeypatch, market, stream):
+    transport = TransportLayer(config())
+    calls = []
+
+    async def fetch(req):
+        calls.append(req.proxy_route.id)
+        return []
+
+    monkeypatch.setattr(transport, "_http_fetch", fetch)
+    req = TransportRequest(StreamDescriptor("BTCUSDT", stream, market_type=market), limit=1)
+    await transport.http_fetch(req)
+    assert calls == ["a"]

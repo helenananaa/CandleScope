@@ -1,11 +1,9 @@
 import type {
-  JsonScalar,
   JsonValue,
   PluginCatalog,
   PluginCatalogContribution,
   PluginCatalogPlugin,
   PluginCanonicalTrustMode,
-  PluginChartLayer,
   PluginCommandFileInput,
   PluginCommandContribution,
   PluginContributionLocalization,
@@ -13,12 +11,6 @@ import type {
   PluginFieldFormat,
   PluginJsonSchema,
   PluginManagementDetail,
-  PluginLiveConfirmationPreview,
-  PluginLiveConfirmationReceipt,
-  PluginLiveControlStatus,
-  PluginLiveExecutionRecord,
-  PluginLocalInstallCandidate,
-  PluginLocalInstallPreview,
   PluginMarketProviderChannel,
   PluginProviderCredential,
   PluginProviderMarket,
@@ -33,25 +25,20 @@ import type {
   PluginMarketplaceUpdate,
   PluginPaperAccountContribution,
   PluginPaperExecutorContribution,
-  PluginPaperStatus,
   PluginPlacement,
+  PluginPlatformNotice,
   PluginRuntimeRegistryStatus,
-  PluginRuntimeDiff,
   PluginRuntimeSupply,
   PluginSettingsContribution,
   PluginSchemaLocalization,
-  PluginUiSnapshot,
   PluginViewContribution,
-  PluginViewProjection,
   PluginViewSlot,
   PluginV1CompatibilityCatalog,
   PluginV1CompatibilityContribution,
   PluginV1CompatibilityPreview,
   PluginRestrictedRuntimeProfile,
   PluginTrustAuthorization,
-  PluginTrustChangeReview,
   PluginTrustRequests,
-  PluginTrustReview,
   PluginTrustRuntimeEntrypoint,
   PluginTrustSource,
   PluginTrustSummary,
@@ -176,13 +163,6 @@ function jsonValue(value: unknown, path: string, depth = 0): JsonValue {
   const data = record(value, path);
   if (Object.keys(data).length > 64) fail(path);
   return Object.fromEntries(Object.entries(data).map(([key, item]) => [key, jsonValue(item, `${path}.${key}`, depth + 1)]));
-}
-
-function jsonScalar(value: unknown, path: string): JsonScalar {
-  const parsed = jsonValue(value, path);
-  if (parsed !== null && typeof parsed === "object") fail(path);
-  if (typeof parsed === "string" && parsed.length > 512) fail(path);
-  return parsed as JsonScalar;
 }
 
 function schema(value: unknown, path: string, depth = 0): PluginJsonSchema {
@@ -1270,24 +1250,6 @@ function trustRequests(value: unknown, path: string): PluginTrustRequests {
   };
 }
 
-function runtimeDiff(value: unknown, path: string): PluginRuntimeDiff {
-  const data = record(value, path);
-  exact(data, ["changed", "requiresConfirmation", "kindOrIdChanged", "signatureRootChanged", "systemRuntimePathChanged", "supplyChanged", "previous", "current"], [], path);
-  const changed = boolean(data.changed, `${path}.changed`);
-  const requiresConfirmation = boolean(data.requiresConfirmation, `${path}.requiresConfirmation`);
-  if (changed !== requiresConfirmation) fail(`${path}.requiresConfirmation`);
-  return {
-    changed,
-    requiresConfirmation,
-    kindOrIdChanged: boolean(data.kindOrIdChanged, `${path}.kindOrIdChanged`),
-    signatureRootChanged: boolean(data.signatureRootChanged, `${path}.signatureRootChanged`),
-    systemRuntimePathChanged: boolean(data.systemRuntimePathChanged, `${path}.systemRuntimePathChanged`),
-    supplyChanged: boolean(data.supplyChanged, `${path}.supplyChanged`),
-    previous: array(data.previous, `${path}.previous`, 64).map((item, index) => trustRuntimeEntrypoint(item, `${path}.previous[${index}]`)),
-    current: array(data.current, `${path}.current`, 64).map((item, index) => trustRuntimeEntrypoint(item, `${path}.current[${index}]`)),
-  };
-}
-
 function trustSummary(value: unknown, path: string): PluginTrustSummary {
   const data = record(value, path);
   exact(data, ["schemaVersion", "uxEnabled", "mode", "defaultMode", "decisionRecorded", "source", "authorization", "requests", "profiles", "changeAllowed", "highRiskAuthorityIndependent"], [], path);
@@ -1629,13 +1591,30 @@ function v1CompatibilityCatalog(
   };
 }
 
+function platformNotices(value: unknown, path: string): PluginPlatformNotice[] {
+  const notices = array(value, path, 8).map((item, index) => {
+    const notice = record(item, `${path}[${index}]`);
+    exact(notice, ["code", "message", "switches", "paths"], [], `${path}[${index}]`);
+    return {
+      code: string(notice.code, `${path}[${index}].code`, 128),
+      message: string(notice.message, `${path}[${index}].message`, 1024),
+      switches: array(notice.switches, `${path}[${index}].switches`, 16)
+        .map((name, item) => string(name, `${path}[${index}].switches[${item}]`, 128)),
+      paths: array(notice.paths, `${path}[${index}].paths`, 16)
+        .map((entry, item) => string(entry, `${path}[${index}].paths[${item}]`, 4096)),
+    };
+  });
+  if (new Set(notices.map((item) => item.code)).size !== notices.length) fail(path);
+  return notices;
+}
+
 export function parsePluginCatalog(value: unknown): PluginCatalog {
   if (JSON.stringify(value).length > 2 * 1024 * 1024) fail("catalog");
   const data = record(value, "catalog");
   exact(data, ["schemaVersion", "platform", "plugins", "compatibility"], ["runtimeRegistry", "trustUx"], "catalog");
   if (data.schemaVersion !== "candlescope.plugin-catalog/2") fail("catalog.schemaVersion");
   const platform = record(data.platform, "catalog.platform");
-  exact(platform, ["enabled", "started", "status", "registryRevision"], [], "catalog.platform");
+  exact(platform, ["enabled", "started", "status", "registryRevision"], ["notices"], "catalog.platform");
   const contributionIds = new Set<string>();
   const plugins = array(data.plugins, "catalog.plugins", 256).map((item, index) => catalogPlugin(item, `catalog.plugins[${index}]`, contributionIds));
   if (new Set(plugins.map((item) => item.id)).size !== plugins.length) fail("catalog.plugins");
@@ -1646,6 +1625,7 @@ export function parsePluginCatalog(value: unknown): PluginCatalog {
       started: boolean(platform.started, "catalog.platform.started"),
       status: oneOf(platform.status, new Set(["disabled", "ok", "degraded"] as const), "catalog.platform.status"),
       registryRevision: integer(platform.registryRevision, "catalog.platform.registryRevision"),
+      ...(platform.notices === undefined ? {} : { notices: platformNotices(platform.notices, "catalog.platform.notices") }),
     },
     plugins,
     compatibility: v1CompatibilityCatalog(data.compatibility, "catalog.compatibility"),
@@ -1720,689 +1700,6 @@ export function parsePluginV1CompatibilityPreview(
       ),
     changes,
     previewSha256,
-  };
-}
-
-function viewProjection(value: unknown, path: string): PluginViewProjection {
-  const data = record(value, path);
-  exact(data, ["id", "pluginId", "title", "slot", "renderer", "state", "data"], ["sourceRevision", "errorCode"], path);
-  const state = oneOf(data.state, new Set(["empty", "ready", "error"] as const), `${path}.state`);
-  const renderer = oneOf(data.renderer, VIEW_RENDERERS, `${path}.renderer`);
-  const payload = record(data.data, `${path}.data`);
-  let parsedData: PluginViewProjection["data"];
-  if (renderer === "table" || renderer === "list") {
-    exact(payload, ["rows"], [], `${path}.data`);
-    parsedData = { rows: array(payload.rows, `${path}.data.rows`, 200).map((raw, index) => {
-      const row = record(raw, `${path}.data.rows[${index}]`);
-      if (Object.keys(row).length > 16) fail(`${path}.data.rows[${index}]`);
-      return Object.fromEntries(Object.entries(row).map(([key, item]) => [key, jsonScalar(item, `${path}.data.rows[${index}].${key}`)]));
-    }) };
-  } else {
-    exact(payload, ["values"], [], `${path}.data`);
-    const values = record(payload.values, `${path}.data.values`);
-    if (Object.keys(values).length > 16) fail(`${path}.data.values`);
-    parsedData = { values: Object.fromEntries(Object.entries(values).map(([key, item]) => [key, jsonScalar(item, `${path}.data.values.${key}`)])) };
-  }
-  if (state === "error" && data.errorCode !== "PLUGIN_VIEW_DATA_INVALID") fail(`${path}.errorCode`);
-  return {
-    id: string(data.id, `${path}.id`, 256),
-    pluginId: string(data.pluginId, `${path}.pluginId`, 128),
-    title: string(data.title, `${path}.title`, 128),
-    slot: oneOf(data.slot, VIEW_SLOTS, `${path}.slot`),
-    renderer,
-    state,
-    ...(data.sourceRevision === undefined ? {} : { sourceRevision: integer(data.sourceRevision, `${path}.sourceRevision`, 1) }),
-    ...(data.errorCode === undefined ? {} : { errorCode: "PLUGIN_VIEW_DATA_INVALID" as const }),
-    data: parsedData,
-  };
-}
-
-function chartLayer(value: unknown, path: string): PluginChartLayer {
-  const data = record(value, path);
-  const context = record(data.context, `${path}.context`);
-  const series = record(data.series, `${path}.series`);
-  const render = record(data.render, `${path}.render`);
-  exact(context, ["mode", "exchange", "marketType"], [], `${path}.context`);
-  exact(series, ["symbol", "interval"], [], `${path}.series`);
-  exact(render, ["schemaVersion", "items"], [], `${path}.render`);
-  if (context.mode !== "live" || render.schemaVersion !== data.schemaVersion) fail(path);
-  const base = {
-    id: string(data.id, `${path}.id`, 256),
-    pluginId: string(data.pluginId, `${path}.pluginId`, 128),
-    generation: integer(data.generation, `${path}.generation`, 1),
-    revision: integer(data.revision, `${path}.revision`, 1),
-    context: {
-      mode: "live" as const,
-      exchange: string(context.exchange, `${path}.context.exchange`, 64),
-      marketType: string(context.marketType, `${path}.context.marketType`, 64),
-    },
-    series: {
-      symbol: string(series.symbol, `${path}.series.symbol`, 64),
-      interval: string(series.interval, `${path}.series.interval`, 64),
-    },
-  };
-  if (render.schemaVersion === "candlescope.render/1") {
-    exact(data, ["id", "pluginId", "generation", "revision", "context", "series", "itemCount", "schemaVersion", "render"], [], path);
-    const items = array(render.items, `${path}.render.items`, 5_000).map((raw, index) => {
-      const item = record(raw, `${path}.render.items[${index}]`);
-      exact(item, ["id", "type", "time", "position", "shape", "color", "text"], ["price"], `${path}.render.items[${index}]`);
-      const color = string(item.color, `${path}.render.items[${index}].color`, 9);
-      if (!COLOR.test(color) || item.type !== "marker") fail(`${path}.render.items[${index}]`);
-      return {
-        id: string(item.id, `${path}.render.items[${index}].id`, 128),
-        type: "marker" as const,
-        time: integer(item.time, `${path}.render.items[${index}].time`),
-        position: oneOf(item.position, new Set(["aboveBar", "belowBar", "inBar"] as const), `${path}.render.items[${index}].position`),
-        shape: oneOf(item.shape, new Set(["circle", "square", "arrowUp", "arrowDown"] as const), `${path}.render.items[${index}].shape`),
-        color,
-        text: typeof item.text === "string" && item.text.length <= 1_024 ? item.text : fail(`${path}.render.items[${index}].text`),
-        ...(item.price === undefined ? {} : { price: finite(item.price, `${path}.render.items[${index}].price`) }),
-      };
-    });
-    if (integer(data.itemCount, `${path}.itemCount`) !== items.length) fail(`${path}.itemCount`);
-    return {
-      ...base,
-      render: { schemaVersion: "candlescope.render/1", items },
-    };
-  }
-  if (render.schemaVersion !== "candlescope.render/2") fail(`${path}.render.schemaVersion`);
-  exact(data, [
-    "id", "pluginId", "generation", "revision", "chartId", "chartRevision",
-    "zOrder", "context", "series", "itemCount", "schemaVersion", "render",
-  ], [], path);
-  if (data.chartId !== "main-chart") fail(`${path}.chartId`);
-  const lineStyles = new Set(["solid", "dashed", "dotted"] as const);
-  const items = array(render.items, `${path}.render.items`, 5_000).map((raw, index) => {
-    const itemPath = `${path}.render.items[${index}]`;
-    const item = record(raw, itemPath);
-    const id = string(item.id, `${itemPath}.id`, 128);
-    if (item.type === "marker") {
-      exact(item, ["id", "type", "time", "position", "shape", "color", "text"], ["price"], itemPath);
-      const color = string(item.color, `${itemPath}.color`, 9);
-      if (!COLOR.test(color)) fail(`${itemPath}.color`);
-      return {
-        id,
-        type: "marker" as const,
-        time: integer(item.time, `${itemPath}.time`),
-        position: oneOf(item.position, new Set(["aboveBar", "belowBar", "inBar"] as const), `${itemPath}.position`),
-        shape: oneOf(item.shape, new Set(["circle", "square", "arrowUp", "arrowDown"] as const), `${itemPath}.shape`),
-        color,
-        text: typeof item.text === "string" && item.text.length <= 1_024 ? item.text : fail(`${itemPath}.text`),
-        ...(item.price === undefined ? {} : { price: finite(item.price, `${itemPath}.price`) }),
-      };
-    }
-    if (item.type === "polyline") {
-      exact(item, ["id", "type", "points", "color", "width", "style"], [], itemPath);
-      const points = array(item.points, `${itemPath}.points`, 10_000).map((rawPoint, pointIndex) => {
-        const point = record(rawPoint, `${itemPath}.points[${pointIndex}]`);
-        exact(point, ["time", "price"], [], `${itemPath}.points[${pointIndex}]`);
-        return {
-          time: integer(point.time, `${itemPath}.points[${pointIndex}].time`),
-          price: finite(point.price, `${itemPath}.points[${pointIndex}].price`),
-        };
-      });
-      if (points.length < 2 || points.some((point, pointIndex) => pointIndex > 0 && point.time <= points[pointIndex - 1]!.time)) fail(`${itemPath}.points`);
-      const color = string(item.color, `${itemPath}.color`, 9);
-      if (!COLOR.test(color)) fail(`${itemPath}.color`);
-      return {
-        id,
-        type: "polyline" as const,
-        points,
-        color,
-        width: integer(item.width, `${itemPath}.width`, 1, 8),
-        style: oneOf(item.style, lineStyles, `${itemPath}.style`),
-      };
-    }
-    if (item.type === "price-line") {
-      exact(item, ["id", "type", "price", "color", "width", "style"], ["text"], itemPath);
-      const color = string(item.color, `${itemPath}.color`, 9);
-      if (!COLOR.test(color)) fail(`${itemPath}.color`);
-      return {
-        id,
-        type: "price-line" as const,
-        price: finite(item.price, `${itemPath}.price`),
-        color,
-        width: integer(item.width, `${itemPath}.width`, 1, 8),
-        style: oneOf(item.style, lineStyles, `${itemPath}.style`),
-        ...(item.text === undefined ? {} : { text: typeof item.text === "string" && item.text.length <= 1_024 ? item.text : fail(`${itemPath}.text`) }),
-      };
-    }
-    if (item.type === "band") {
-      exact(item, ["id", "type", "startTime", "endTime", "lowerPrice", "upperPrice", "fillColor"], ["borderColor"], itemPath);
-      const startTime = integer(item.startTime, `${itemPath}.startTime`);
-      const endTime = integer(item.endTime, `${itemPath}.endTime`);
-      const lowerPrice = finite(item.lowerPrice, `${itemPath}.lowerPrice`);
-      const upperPrice = finite(item.upperPrice, `${itemPath}.upperPrice`);
-      const fillColor = string(item.fillColor, `${itemPath}.fillColor`, 9);
-      const borderColor = item.borderColor === undefined ? undefined : string(item.borderColor, `${itemPath}.borderColor`, 9);
-      if (endTime <= startTime || upperPrice < lowerPrice || !COLOR.test(fillColor) || (borderColor !== undefined && !COLOR.test(borderColor))) fail(itemPath);
-      return {
-        id,
-        type: "band" as const,
-        startTime,
-        endTime,
-        lowerPrice,
-        upperPrice,
-        fillColor,
-        ...(borderColor === undefined ? {} : { borderColor }),
-      };
-    }
-    if (item.type === "label") {
-      exact(item, ["id", "type", "time", "price", "text", "color", "position"], ["backgroundColor"], itemPath);
-      const color = string(item.color, `${itemPath}.color`, 9);
-      const backgroundColor = item.backgroundColor === undefined ? undefined : string(item.backgroundColor, `${itemPath}.backgroundColor`, 9);
-      if (!COLOR.test(color) || (backgroundColor !== undefined && !COLOR.test(backgroundColor))) fail(itemPath);
-      return {
-        id,
-        type: "label" as const,
-        time: integer(item.time, `${itemPath}.time`),
-        price: finite(item.price, `${itemPath}.price`),
-        text: typeof item.text === "string" && item.text.length <= 1_024 ? item.text : fail(`${itemPath}.text`),
-        color,
-        position: oneOf(item.position, new Set(["above", "below", "center"] as const), `${itemPath}.position`),
-        ...(backgroundColor === undefined ? {} : { backgroundColor }),
-      };
-    }
-    return fail(`${itemPath}.type`);
-  });
-  if (integer(data.itemCount, `${path}.itemCount`) !== items.length) fail(`${path}.itemCount`);
-  return {
-    ...base,
-    chartId: "main-chart",
-    chartRevision: integer(data.chartRevision, `${path}.chartRevision`, 1),
-    zOrder: oneOf(data.zOrder, new Set(["above-series", "below-series"] as const), `${path}.zOrder`),
-    render: { schemaVersion: "candlescope.render/2", items },
-  };
-}
-
-export function parsePluginUiSnapshot(value: unknown): PluginUiSnapshot {
-  if (JSON.stringify(value).length > 2 * 1024 * 1024) fail("ui");
-  const data = record(value, "ui");
-  exact(data, ["schemaVersion", "registryRevision", "views", "chartLayers"], [], "ui");
-  if (data.schemaVersion !== "candlescope.plugin-ui/1") fail("ui.schemaVersion");
-  const views = array(data.views, "ui.views", 256).map((item, index) => viewProjection(item, `ui.views[${index}]`));
-  if (new Set(views.map((item) => item.id)).size !== views.length) fail("ui.views");
-  const chartLayers = array(data.chartLayers, "ui.chartLayers", 256).map((item, index) => chartLayer(item, `ui.chartLayers[${index}]`));
-  if (new Set(chartLayers.map((item) => item.id)).size !== chartLayers.length) fail("ui.chartLayers");
-  return { schemaVersion: "candlescope.plugin-ui/1", registryRevision: integer(data.registryRevision, "ui.registryRevision"), views, chartLayers };
-}
-
-export function parsePluginLiveControlStatus(value: unknown): PluginLiveControlStatus {
-  const path = "liveControl";
-  const data = record(value, path);
-  exact(data, [
-    "schemaVersion", "available", "mode", "generation", "policyEpoch",
-    "updatedAt", "outstandingConfirmationCount", "confirmationCounts",
-    "eventSequence", "eventSha256", "liveSubmitAvailable",
-    "liveCancelAvailable", "liveTransferAvailable",
-  ], [], path);
-  const available = boolean(data.available, `${path}.available`);
-  const mode = oneOf(
-    data.mode,
-    new Set(["disabled", "unavailable", "disarmed", "armed", "killed"] as const),
-    `${path}.mode`,
-  );
-  const liveSubmitAvailable = boolean(
-    data.liveSubmitAvailable,
-    `${path}.liveSubmitAvailable`,
-  );
-  const liveCancelAvailable = boolean(
-    data.liveCancelAvailable,
-    `${path}.liveCancelAvailable`,
-  );
-  if (
-    data.schemaVersion !== "candlescope.live-control-status/1"
-    || available !== new Set(["disarmed", "armed", "killed"]).has(mode)
-    || liveSubmitAvailable !== liveCancelAvailable
-    || data.liveTransferAvailable !== false
-  ) fail(path);
-  const counts = record(data.confirmationCounts, `${path}.confirmationCounts`);
-  exact(counts, ["consumed", "expired", "issued", "revoked"], [], `${path}.confirmationCounts`);
-  const confirmationCounts = {
-    consumed: integer(counts.consumed, `${path}.confirmationCounts.consumed`),
-    expired: integer(counts.expired, `${path}.confirmationCounts.expired`),
-    issued: integer(counts.issued, `${path}.confirmationCounts.issued`),
-    revoked: integer(counts.revoked, `${path}.confirmationCounts.revoked`),
-  };
-  const outstandingConfirmationCount = integer(
-    data.outstandingConfirmationCount,
-    `${path}.outstandingConfirmationCount`,
-  );
-  if (outstandingConfirmationCount !== confirmationCounts.issued) fail(path);
-  const eventSha256 = data.eventSha256 === null
-    ? null
-    : string(data.eventSha256, `${path}.eventSha256`, 71);
-  if (eventSha256 !== null && !BUNDLE_DIGEST.test(eventSha256)) fail(`${path}.eventSha256`);
-  return {
-    schemaVersion: "candlescope.live-control-status/1",
-    available,
-    mode,
-    generation: integer(data.generation, `${path}.generation`),
-    policyEpoch: integer(data.policyEpoch, `${path}.policyEpoch`),
-    updatedAt: data.updatedAt === null ? null : string(data.updatedAt, `${path}.updatedAt`, 64),
-    outstandingConfirmationCount,
-    confirmationCounts,
-    eventSequence: integer(data.eventSequence, `${path}.eventSequence`),
-    eventSha256,
-    liveSubmitAvailable,
-    liveCancelAvailable,
-    liveTransferAvailable: false,
-  };
-}
-
-export function parsePluginLiveConfirmationPreview(
-  value: unknown,
-): PluginLiveConfirmationPreview {
-  const path = "liveConfirmationPreview";
-  const data = record(value, path);
-  const commonFields = [
-    "schemaVersion", "intentSha256", "pluginId", "connectorId",
-    "publisherIdentity", "version", "clientOrderId", "instrumentId",
-    "side", "orderType", "quantity", "limitPrice", "policyEpoch",
-    "controlGeneration", "liveSubmitAvailable", "liveCancelAvailable",
-  ];
-  const executionFields = [
-    "orderIntentSha256", "action", "executionState", "notional",
-    "riskDecisionSha256", "hardLimits",
-  ];
-  const execution = data.schemaVersion === "candlescope.live-confirmation-preview/2";
-  exact(data, execution ? [...commonFields, ...executionFields] : commonFields, [], path);
-  const intentSha256 = string(data.intentSha256, `${path}.intentSha256`, 71);
-  const clientOrderId = string(data.clientOrderId, `${path}.clientOrderId`, 32);
-  const liveSubmitAvailable = boolean(
-    data.liveSubmitAvailable,
-    `${path}.liveSubmitAvailable`,
-  );
-  const liveCancelAvailable = boolean(
-    data.liveCancelAvailable,
-    `${path}.liveCancelAvailable`,
-  );
-  if (
-    !new Set([
-      "candlescope.live-confirmation-preview/1",
-      "candlescope.live-confirmation-preview/2",
-    ]).has(String(data.schemaVersion))
-    || !BUNDLE_DIGEST.test(intentSha256)
-    || !/^[A-Za-z0-9]{32}$/.test(clientOrderId)
-    || data.orderType !== "limit"
-  ) fail(path);
-  const pluginId = string(data.pluginId, `${path}.pluginId`, 128);
-  const connectorId = string(data.connectorId, `${path}.connectorId`, 128);
-  if (!PLUGIN_ID.test(pluginId) || !PLUGIN_ID.test(connectorId)) fail(path);
-  const common = {
-    intentSha256,
-    pluginId,
-    connectorId,
-    publisherIdentity: string(data.publisherIdentity, `${path}.publisherIdentity`, 256),
-    version: string(data.version, `${path}.version`, 64),
-    clientOrderId,
-    instrumentId: string(data.instrumentId, `${path}.instrumentId`, 64),
-    side: oneOf(data.side, new Set(["buy", "sell"] as const), `${path}.side`),
-    orderType: "limit" as const,
-    quantity: string(data.quantity, `${path}.quantity`, 64),
-    limitPrice: string(data.limitPrice, `${path}.limitPrice`, 64),
-    policyEpoch: integer(data.policyEpoch, `${path}.policyEpoch`),
-    controlGeneration: integer(data.controlGeneration, `${path}.controlGeneration`),
-    liveSubmitAvailable,
-    liveCancelAvailable,
-  };
-  if (!execution) {
-    if (liveSubmitAvailable || liveCancelAvailable) fail(path);
-    return {
-      schemaVersion: "candlescope.live-confirmation-preview/1",
-      ...common,
-    };
-  }
-  const orderIntentSha256 = string(
-    data.orderIntentSha256,
-    `${path}.orderIntentSha256`,
-    71,
-  );
-  const riskDecisionSha256 = string(
-    data.riskDecisionSha256,
-    `${path}.riskDecisionSha256`,
-    71,
-  );
-  const action = oneOf(
-    data.action,
-    new Set(["submit", "cancel"] as const),
-    `${path}.action`,
-  );
-  const executionState = oneOf(
-    data.executionState,
-    new Set(["not-started", "live", "partially_filled"] as const),
-    `${path}.executionState`,
-  );
-  const notional = string(data.notional, `${path}.notional`, 64);
-  const limits = record(data.hardLimits, `${path}.hardLimits`);
-  exact(limits, [
-    "instrumentId", "maxOrderNotional", "maxUnresolvedOrders",
-    "maxUnresolvedNotional",
-  ], [], `${path}.hardLimits`);
-  if (
-    !BUNDLE_DIGEST.test(orderIntentSha256)
-    || !BUNDLE_DIGEST.test(riskDecisionSha256)
-    || !PAPER_DECIMAL.test(notional)
-    || notional === "0"
-    || common.instrumentId !== "BTC-USDT"
-    || connectorId !== "candlescope.okx-demo-spot-execution"
-    || (action === "submit" && executionState !== "not-started")
-    || (action === "cancel" && !new Set(["live", "partially_filled"]).has(executionState))
-    || liveSubmitAvailable !== (action === "submit")
-    || liveCancelAvailable !== (action === "cancel")
-    || limits.instrumentId !== "BTC-USDT"
-    || limits.maxOrderNotional !== "100"
-    || limits.maxUnresolvedOrders !== 2
-    || limits.maxUnresolvedNotional !== "200"
-  ) fail(path);
-  return {
-    schemaVersion: "candlescope.live-confirmation-preview/2",
-    ...common,
-    orderIntentSha256,
-    action,
-    executionState,
-    notional,
-    riskDecisionSha256,
-    hardLimits: {
-      instrumentId: "BTC-USDT",
-      maxOrderNotional: "100",
-      maxUnresolvedOrders: 2,
-      maxUnresolvedNotional: "200",
-    },
-  };
-}
-
-export function parsePluginLiveConfirmationReceipt(
-  value: unknown,
-): PluginLiveConfirmationReceipt {
-  const path = "liveConfirmationReceipt";
-  const data = record(value, path);
-  const commonFields = [
-    "schemaVersion", "receiptRef", "receiptId", "intentSha256", "pluginId",
-    "connectorId", "publisherIdentity", "version", "clientOrderId",
-    "instrumentId", "side", "orderType", "quantity", "limitPrice",
-    "policyEpoch", "controlGeneration", "state", "issuedAt", "expiresAt",
-    "resolvedAt", "liveSubmitAvailable", "liveCancelAvailable",
-  ];
-  const executionFields = [
-    "orderIntentSha256", "action", "executionState", "notional",
-    "riskDecisionSha256",
-  ];
-  const execution = data.schemaVersion === "candlescope.live-confirmation/2";
-  exact(data, execution ? [...commonFields, ...executionFields] : commonFields, [], path);
-  const preview = parsePluginLiveConfirmationPreview({
-    schemaVersion: execution
-      ? "candlescope.live-confirmation-preview/2"
-      : "candlescope.live-confirmation-preview/1",
-    intentSha256: data.intentSha256,
-    pluginId: data.pluginId,
-    connectorId: data.connectorId,
-    publisherIdentity: data.publisherIdentity,
-    version: data.version,
-    clientOrderId: data.clientOrderId,
-    instrumentId: data.instrumentId,
-    side: data.side,
-    orderType: data.orderType,
-    quantity: data.quantity,
-    limitPrice: data.limitPrice,
-    policyEpoch: data.policyEpoch,
-    controlGeneration: data.controlGeneration,
-    liveSubmitAvailable: data.liveSubmitAvailable,
-    liveCancelAvailable: data.liveCancelAvailable,
-    ...(execution ? {
-      orderIntentSha256: data.orderIntentSha256,
-      action: data.action,
-      executionState: data.executionState,
-      notional: data.notional,
-      riskDecisionSha256: data.riskDecisionSha256,
-      hardLimits: {
-        instrumentId: "BTC-USDT",
-        maxOrderNotional: "100",
-        maxUnresolvedOrders: 2,
-        maxUnresolvedNotional: "200",
-      },
-    } : {}),
-  });
-  const receiptRef = string(data.receiptRef, `${path}.receiptRef`, 64);
-  const receiptId = string(data.receiptId, `${path}.receiptId`, 32);
-  if (
-    !new Set([
-      "candlescope.live-confirmation/1",
-      "candlescope.live-confirmation/2",
-    ]).has(String(data.schemaVersion))
-    || !/^livecfm_[A-Za-z0-9_-]{43}$/.test(receiptRef)
-    || !/^[0-9a-f]{32}$/.test(receiptId)
-    || data.state !== "issued"
-    || data.resolvedAt !== null
-  ) fail(path);
-  return {
-    schemaVersion: execution
-      ? "candlescope.live-confirmation/2"
-      : "candlescope.live-confirmation/1",
-    receiptRef,
-    receiptId,
-    intentSha256: preview.intentSha256,
-    pluginId: preview.pluginId,
-    connectorId: preview.connectorId,
-    publisherIdentity: preview.publisherIdentity,
-    version: preview.version,
-    clientOrderId: preview.clientOrderId,
-    instrumentId: preview.instrumentId,
-    side: preview.side,
-    orderType: "limit",
-    quantity: preview.quantity,
-    limitPrice: preview.limitPrice,
-    policyEpoch: preview.policyEpoch,
-    controlGeneration: preview.controlGeneration,
-    state: "issued",
-    issuedAt: string(data.issuedAt, `${path}.issuedAt`, 64),
-    expiresAt: string(data.expiresAt, `${path}.expiresAt`, 64),
-    resolvedAt: null,
-    liveSubmitAvailable: preview.liveSubmitAvailable,
-    liveCancelAvailable: preview.liveCancelAvailable,
-    ...(execution ? {
-      orderIntentSha256: preview.orderIntentSha256,
-      action: preview.action,
-      executionState: preview.executionState,
-      notional: preview.notional,
-      riskDecisionSha256: preview.riskDecisionSha256,
-    } : {}),
-  };
-}
-
-export function parsePluginLiveExecutionRecord(
-  value: unknown,
-): PluginLiveExecutionRecord {
-  const path = "liveExecution";
-  const data = record(value, path);
-  const optionalAction = "action" in data || "accepted" in data;
-  const fields = [
-    "schemaVersion", "pluginId", "connectorId", "publisherIdentity",
-    "version", "clientOrderId", "orderIntentSha256", "instrumentId",
-    "side", "orderType", "quantity", "limitPrice", "notional", "state",
-    "priorState", "submitAttemptCount", "cancelAttemptCount",
-    "venueOrderIdSha256", "lastReceiptId", "lastConfirmationSha256",
-    "lastRiskDecisionSha256", "lastErrorCode", "createdAt", "updatedAt",
-    "policyEpoch", "controlGeneration", "terminal", "reconciliationRequired",
-  ];
-  exact(data, optionalAction ? [...fields, "accepted", "action"] : fields, [], path);
-  const state = oneOf(
-    data.state,
-    new Set([
-      "submitting", "unknown", "rejected", "live", "partially_filled",
-      "filled", "canceled", "mmp_canceled", "canceling", "cancel_unknown",
-    ] as const),
-    `${path}.state`,
-  );
-  const terminalStates = new Set(["rejected", "filled", "canceled", "mmp_canceled"]);
-  const venueOrderIdSha256 = data.venueOrderIdSha256 === null
-    ? null
-    : string(data.venueOrderIdSha256, `${path}.venueOrderIdSha256`, 71);
-  const lastErrorCode = data.lastErrorCode === null
-    ? null
-    : string(data.lastErrorCode, `${path}.lastErrorCode`, 128);
-  const priorState = data.priorState === null
-    ? null
-    : oneOf(
-        data.priorState,
-        new Set(["live", "partially_filled"] as const),
-        `${path}.priorState`,
-      );
-  const orderIntentSha256 = string(
-    data.orderIntentSha256,
-    `${path}.orderIntentSha256`,
-    71,
-  );
-  const lastConfirmationSha256 = string(
-    data.lastConfirmationSha256,
-    `${path}.lastConfirmationSha256`,
-    71,
-  );
-  const lastRiskDecisionSha256 = string(
-    data.lastRiskDecisionSha256,
-    `${path}.lastRiskDecisionSha256`,
-    71,
-  );
-  const digestFields = [
-    orderIntentSha256,
-    lastConfirmationSha256,
-    lastRiskDecisionSha256,
-  ];
-  const quantity = string(data.quantity, `${path}.quantity`, 64);
-  const limitPrice = string(data.limitPrice, `${path}.limitPrice`, 64);
-  const notional = string(data.notional, `${path}.notional`, 64);
-  const terminal = boolean(data.terminal, `${path}.terminal`);
-  const reconciliationRequired = boolean(
-    data.reconciliationRequired,
-    `${path}.reconciliationRequired`,
-  );
-  if (
-    data.schemaVersion !== "candlescope.live-execution-record/1"
-    || data.connectorId !== "candlescope.okx-demo-spot-execution"
-    || data.instrumentId !== "BTC-USDT"
-    || data.orderType !== "limit"
-    || !digestFields.every((item) => BUNDLE_DIGEST.test(item))
-    || (venueOrderIdSha256 !== null && !BUNDLE_DIGEST.test(venueOrderIdSha256))
-    || !/^[A-Za-z0-9]{32}$/.test(string(data.clientOrderId, `${path}.clientOrderId`, 32))
-    || !/^[0-9a-f]{32}$/.test(string(data.lastReceiptId, `${path}.lastReceiptId`, 32))
-    || ![quantity, limitPrice, notional].every((item) => PAPER_DECIMAL.test(item) && item !== "0")
-    || terminal !== terminalStates.has(state)
-    || reconciliationRequired !== new Set(["unknown", "cancel_unknown"]).has(state)
-    || (new Set(["canceling", "cancel_unknown"]).has(state) !== (priorState !== null))
-    || (new Set([
-      "live", "partially_filled", "filled", "canceled", "mmp_canceled",
-      "canceling", "cancel_unknown",
-    ]).has(state) && venueOrderIdSha256 === null)
-    || (lastErrorCode !== null && !/^[A-Z][A-Z0-9_]{0,127}$/.test(lastErrorCode))
-  ) fail(path);
-  const action = optionalAction
-    ? oneOf(data.action, new Set(["submit", "cancel"] as const), `${path}.action`)
-    : undefined;
-  const accepted = optionalAction
-    ? boolean(data.accepted, `${path}.accepted`)
-    : undefined;
-  const parsed: PluginLiveExecutionRecord = {
-    schemaVersion: "candlescope.live-execution-record/1",
-    pluginId: string(data.pluginId, `${path}.pluginId`, 128),
-    connectorId: "candlescope.okx-demo-spot-execution",
-    publisherIdentity: string(data.publisherIdentity, `${path}.publisherIdentity`, 256),
-    version: string(data.version, `${path}.version`, 64),
-    clientOrderId: string(data.clientOrderId, `${path}.clientOrderId`, 32),
-    orderIntentSha256,
-    instrumentId: "BTC-USDT",
-    side: oneOf(data.side, new Set(["buy", "sell"] as const), `${path}.side`),
-    orderType: "limit",
-    quantity,
-    limitPrice,
-    notional,
-    state,
-    priorState,
-    submitAttemptCount: integer(data.submitAttemptCount, `${path}.submitAttemptCount`, 1, 1) as 1,
-    cancelAttemptCount: integer(data.cancelAttemptCount, `${path}.cancelAttemptCount`, 0, 10),
-    venueOrderIdSha256,
-    lastReceiptId: string(data.lastReceiptId, `${path}.lastReceiptId`, 32),
-    lastConfirmationSha256,
-    lastRiskDecisionSha256,
-    lastErrorCode,
-    createdAt: string(data.createdAt, `${path}.createdAt`, 64),
-    updatedAt: string(data.updatedAt, `${path}.updatedAt`, 64),
-    policyEpoch: integer(data.policyEpoch, `${path}.policyEpoch`),
-    controlGeneration: integer(data.controlGeneration, `${path}.controlGeneration`),
-    terminal,
-    reconciliationRequired,
-  };
-  if (!optionalAction) return parsed;
-  return {
-    ...parsed,
-    accepted: accepted as boolean,
-    action: action as "submit" | "cancel",
-  };
-}
-
-function paperStatus(value: unknown, path: string, withAvailable = false): PluginPaperStatus & { available?: boolean } {
-  const data = record(value, path);
-  const required = [
-    "schemaVersion", "killSwitchEnabled", "mode", "liveTradingAvailable",
-    "secretsAvailable", "brokers",
-  ];
-  exact(data, withAvailable ? [...required, "available"] : required, [], path);
-  if (
-    data.schemaVersion !== "candlescope.paper-status/1"
-    || data.mode !== "paper-only"
-    || data.liveTradingAvailable !== false
-    || data.secretsAvailable !== false
-  ) fail(path);
-  const brokers = array(data.brokers, `${path}.brokers`, 16).map((raw, index) => {
-    const broker = record(raw, `${path}.brokers[${index}]`);
-    exact(broker, ["brokerId", "pluginId", "displayName", "accounts", "orderTypes", "symbols", "limits"], [], `${path}.brokers[${index}]`);
-    const brokerId = string(broker.brokerId, `${path}.brokers[${index}].brokerId`, 64);
-    const pluginId = string(broker.pluginId, `${path}.brokers[${index}].pluginId`, 128);
-    if (!EXCHANGE_ID.test(brokerId) || !PLUGIN_ID.test(pluginId)) fail(`${path}.brokers[${index}]`);
-    const accounts = array(broker.accounts, `${path}.brokers[${index}].accounts`, 64).map((item, accountIndex) => {
-      const account = string(item, `${path}.brokers[${index}].accounts[${accountIndex}]`, 128);
-      if (!PAPER_ACCOUNT_ID.test(account)) fail(`${path}.brokers[${index}].accounts[${accountIndex}]`);
-      return account;
-    });
-    const orderTypes = array(broker.orderTypes, `${path}.brokers[${index}].orderTypes`, 2).map((item, typeIndex) => (
-      oneOf(item, new Set(["market", "limit"] as const), `${path}.brokers[${index}].orderTypes[${typeIndex}]`)
-    ));
-    const symbols = array(broker.symbols, `${path}.brokers[${index}].symbols`, 128).map((item, symbolIndex) => {
-      const symbol = record(item, `${path}.brokers[${index}].symbols[${symbolIndex}]`);
-      exact(symbol, ["symbol", "marketType"], [], `${path}.brokers[${index}].symbols[${symbolIndex}]`);
-      const symbolId = string(symbol.symbol, `${path}.brokers[${index}].symbols[${symbolIndex}].symbol`, 64);
-      const marketType = string(symbol.marketType, `${path}.brokers[${index}].symbols[${symbolIndex}].marketType`, 32);
-      if (!PAPER_SYMBOL.test(symbolId) || !MARKET_TYPE_ID.test(marketType)) fail(`${path}.brokers[${index}].symbols[${symbolIndex}]`);
-      return { symbol: symbolId, marketType };
-    });
-    const limits = record(broker.limits, `${path}.brokers[${index}].limits`);
-    exact(limits, ["maxOrderQuantity", "maxOrderNotional", "maxPositionNotional", "maxOpenOrders", "maxOrdersPerMinute", "allowShort", "maxQuoteAgeMs"], [], `${path}.brokers[${index}].limits`);
-    return {
-      brokerId,
-      pluginId,
-      displayName: string(broker.displayName, `${path}.brokers[${index}].displayName`, 128),
-      accounts,
-      orderTypes,
-      symbols,
-      limits: {
-        maxOrderQuantity: paperDecimal(limits.maxOrderQuantity, `${path}.brokers[${index}].limits.maxOrderQuantity`),
-        maxOrderNotional: paperDecimal(limits.maxOrderNotional, `${path}.brokers[${index}].limits.maxOrderNotional`),
-        maxPositionNotional: paperDecimal(limits.maxPositionNotional, `${path}.brokers[${index}].limits.maxPositionNotional`),
-        maxOpenOrders: integer(limits.maxOpenOrders, `${path}.brokers[${index}].limits.maxOpenOrders`, 1, 1024),
-        maxOrdersPerMinute: integer(limits.maxOrdersPerMinute, `${path}.brokers[${index}].limits.maxOrdersPerMinute`, 1, 10_000),
-        allowShort: boolean(limits.allowShort, `${path}.brokers[${index}].limits.allowShort`),
-        maxQuoteAgeMs: integer(limits.maxQuoteAgeMs, `${path}.brokers[${index}].limits.maxQuoteAgeMs`, 100, 60_000),
-      },
-    };
-  });
-  if (new Set(brokers.map((item) => item.brokerId)).size !== brokers.length) fail(`${path}.brokers`);
-  return {
-    schemaVersion: "candlescope.paper-status/1",
-    killSwitchEnabled: boolean(data.killSwitchEnabled, `${path}.killSwitchEnabled`),
-    mode: "paper-only",
-    liveTradingAvailable: false,
-    secretsAvailable: false,
-    brokers,
-    ...(withAvailable ? { available: boolean(data.available, `${path}.available`) } : {}),
   };
 }
 
@@ -2598,63 +1895,6 @@ function exactAcknowledgements(value: unknown, path: string): string[] {
   const values = array(value, path, 256).map((item, index) => string(item, `${path}[${index}]`, 256));
   if (values.join("\0") !== [...new Set(values)].sort().join("\0")) fail(path);
   return values;
-}
-
-function expectedTrustAcknowledgements(
-  authorization: PluginTrustAuthorization,
-  requests: PluginTrustRequests,
-): string[] {
-  return [
-    "execute-local-code",
-    "sandbox-status",
-    "live-authority-separate",
-    ...authorization.entrypoints.map((item) => `runtime:${item.entrypointId}:${item.runtimeKind}:${item.runtimeId}`),
-    ...requests.permissions.map((item) => `permission:${item.permissionId}`),
-  ].sort();
-}
-
-function localInstallPreview(value: unknown, path: string): PluginLocalInstallPreview {
-  const data = record(value, path);
-  exact(data, ["schemaVersion", "plugin", "source", "authorization", "permissionDiff", "runtimeDiff", "requests", "requiredAcknowledgements", "warning"], ["executionModel"], path);
-  if (data.schemaVersion !== "candlescope.plugin-trust-preview/1") fail(`${path}.schemaVersion`);
-  const plugin = record(data.plugin, `${path}.plugin`);
-  exact(plugin, ["id", "name", "version", "publisher", "bundleSha256", "manifestSha256"], [], `${path}.plugin`);
-  const pluginId = string(plugin.id, `${path}.plugin.id`, 128);
-  if (!PLUGIN_ID.test(pluginId)) fail(`${path}.plugin.id`);
-  const permissionDiff = marketplacePermissionDiff(data.permissionDiff, `${path}.permissionDiff`);
-  if (permissionDiff.pluginId !== pluginId) fail(`${path}.permissionDiff.pluginId`);
-  const source = trustSource(data.source, `${path}.source`);
-  const authorization = trustAuthorization(data.authorization, `${path}.authorization`);
-  const parsedRuntimeDiff = runtimeDiff(data.runtimeDiff, `${path}.runtimeDiff`);
-  const requests = trustRequests(data.requests, `${path}.requests`);
-  const requiredAcknowledgements = exactAcknowledgements(data.requiredAcknowledgements, `${path}.requiredAcknowledgements`);
-  if (
-    authorization.mode !== "trusted-local"
-    || source.rawTrustLevel !== "local-developer"
-    || source.source !== "local-file"
-    || source.publisherIdentity !== `manifest:${string(plugin.publisher, `${path}.plugin.publisher`, 128)}`
-    || JSON.stringify(parsedRuntimeDiff.current) !== JSON.stringify(authorization.entrypoints)
-    || requiredAcknowledgements.join("\0") !== expectedTrustAcknowledgements(authorization, requests).join("\0")
-  ) fail(path);
-  return {
-    schemaVersion: "candlescope.plugin-trust-preview/1",
-    plugin: {
-      id: pluginId,
-      name: string(plugin.name, `${path}.plugin.name`, 128),
-      version: string(plugin.version, `${path}.plugin.version`, 64),
-      publisher: string(plugin.publisher, `${path}.plugin.publisher`, 128),
-      bundleSha256: digest(plugin.bundleSha256, `${path}.plugin.bundleSha256`),
-      manifestSha256: digest(plugin.manifestSha256, `${path}.plugin.manifestSha256`),
-    },
-    source,
-    authorization,
-    permissionDiff,
-    runtimeDiff: parsedRuntimeDiff,
-    requests,
-    requiredAcknowledgements,
-    warning: string(data.warning, `${path}.warning`, 1024),
-    ...(data.executionModel === undefined ? {} : { executionModel: oneOf(data.executionModel, new Set(["script-runtime"] as const), `${path}.executionModel`) }),
-  };
 }
 
 const MARKETPLACE_RUNTIME_KINDS = new Set([
@@ -2940,85 +2180,6 @@ function marketplaceRelease(value: unknown, path: string): PluginMarketplaceRele
   return "artifacts" in data
     ? marketplaceReleaseV2(data, path)
     : marketplaceReleaseV1(data, path);
-}
-
-export function parsePluginLocalInstallCandidate(value: unknown): PluginLocalInstallCandidate {
-  const data = record(value, "localInstallCandidate");
-  exact(data, ["candidateId", "previewSha256", "expiresAt", "preview"], [], "localInstallCandidate");
-  const candidateId = string(data.candidateId, "localInstallCandidate.candidateId", 64);
-  if (!/^candidate-[0-9a-f]{32}$/.test(candidateId)) fail("localInstallCandidate.candidateId");
-  return {
-    candidateId,
-    previewSha256: digest(data.previewSha256, "localInstallCandidate.previewSha256"),
-    expiresAt: utcTimestamp(data.expiresAt, "localInstallCandidate.expiresAt"),
-    preview: localInstallPreview(data.preview, "localInstallCandidate.preview"),
-  };
-}
-
-export function parsePluginTrustReview(value: unknown): PluginTrustReview {
-  const data = record(value, "trustReview");
-  exact(data, ["candidateId", "previewSha256", "confirmationToken", "expiresAt", "confirmationStep"], [], "trustReview");
-  const candidateId = string(data.candidateId, "trustReview.candidateId", 64);
-  if (!/^candidate-[0-9a-f]{32}$/.test(candidateId) || data.confirmationStep !== 1) fail("trustReview");
-  const confirmationToken = string(data.confirmationToken, "trustReview.confirmationToken", 256);
-  if (!/^trust-review-[A-Za-z0-9_-]{32,192}$/.test(confirmationToken)) fail("trustReview.confirmationToken");
-  return {
-    candidateId,
-    previewSha256: digest(data.previewSha256, "trustReview.previewSha256"),
-    confirmationToken,
-    expiresAt: utcTimestamp(data.expiresAt, "trustReview.expiresAt"),
-    confirmationStep: 1,
-  };
-}
-
-export function parsePluginTrustChangeReview(value: unknown): PluginTrustChangeReview {
-  const data = record(value, "trustChangeReview");
-  exact(data, ["changeId", "previewSha256", "confirmationToken", "expiresAt", "preview"], [], "trustChangeReview");
-  const changeId = string(data.changeId, "trustChangeReview.changeId", 64);
-  if (!/^trust-change-[0-9a-f]{32}$/.test(changeId)) fail("trustChangeReview.changeId");
-  const preview = record(data.preview, "trustChangeReview.preview");
-  exact(preview, ["schemaVersion", "action", "pluginId", "bundleSha256", "source", "from", "to", "permissionDiff", "runtimeDiff", "requests", "requiredAcknowledgements"], [], "trustChangeReview.preview");
-  if (preview.schemaVersion !== "candlescope.plugin-trust-preview/1" || preview.action !== "trust-change") fail("trustChangeReview.preview");
-  const pluginId = string(preview.pluginId, "trustChangeReview.preview.pluginId", 128);
-  if (!PLUGIN_ID.test(pluginId)) fail("trustChangeReview.preview.pluginId");
-  const source = trustSource(preview.source, "trustChangeReview.preview.source");
-  const from = trustAuthorization(preview.from, "trustChangeReview.preview.from");
-  const to = trustAuthorization(preview.to, "trustChangeReview.preview.to");
-  const permissionDiff = marketplacePermissionDiff(preview.permissionDiff, "trustChangeReview.preview.permissionDiff");
-  const parsedRuntimeDiff = runtimeDiff(preview.runtimeDiff, "trustChangeReview.preview.runtimeDiff");
-  const requests = trustRequests(preview.requests, "trustChangeReview.preview.requests");
-  const requiredAcknowledgements = exactAcknowledgements(preview.requiredAcknowledgements, "trustChangeReview.preview.requiredAcknowledgements");
-  const confirmationToken = string(data.confirmationToken, "trustChangeReview.confirmationToken", 256);
-  if (
-    !/^trust-change-[A-Za-z0-9_-]{32,192}$/.test(confirmationToken)
-    || source.source !== "signed-marketplace"
-    || permissionDiff.pluginId !== pluginId
-    || from.mode === to.mode
-    || !new Set([from.mode, to.mode]).has("marketplace-sandboxed")
-    || !new Set([from.mode, to.mode]).has("trusted-local")
-    || JSON.stringify(parsedRuntimeDiff.previous) !== JSON.stringify(from.entrypoints)
-    || JSON.stringify(parsedRuntimeDiff.current) !== JSON.stringify(to.entrypoints)
-    || requiredAcknowledgements.join("\0") !== expectedTrustAcknowledgements(to, requests).join("\0")
-  ) fail("trustChangeReview.preview");
-  return {
-    changeId,
-    previewSha256: digest(data.previewSha256, "trustChangeReview.previewSha256"),
-    confirmationToken,
-    expiresAt: utcTimestamp(data.expiresAt, "trustChangeReview.expiresAt"),
-    preview: {
-      schemaVersion: "candlescope.plugin-trust-preview/1",
-      action: "trust-change",
-      pluginId,
-      bundleSha256: digest(preview.bundleSha256, "trustChangeReview.preview.bundleSha256"),
-      source,
-      from,
-      to,
-      permissionDiff,
-      runtimeDiff: parsedRuntimeDiff,
-      requests,
-      requiredAcknowledgements,
-    },
-  };
 }
 
 function marketplaceCandidate(value: unknown, path: string): PluginMarketplaceCandidate {
@@ -3542,7 +2703,7 @@ export function parsePluginMarketplaceStatus(value: unknown): PluginMarketplaceS
 
 export function parsePluginManagementDetail(value: unknown): PluginManagementDetail {
   const data = record(value, "detail");
-  exact(data, ["schemaVersion", "plugin", "permissions", "health", "update", "rollback", "paperTrading", "dataRetention"], ["trust"], "detail");
+  exact(data, ["schemaVersion", "plugin", "permissions", "health", "update", "rollback", "dataRetention"], ["trust"], "detail");
   if (data.schemaVersion !== "candlescope.plugin-management-detail/1") fail("detail.schemaVersion");
   const contributionIds = new Set<string>();
   const plugin = catalogPlugin(data.plugin, "detail.plugin", contributionIds);
@@ -3614,7 +2775,6 @@ export function parsePluginManagementDetail(value: unknown): PluginManagementDet
       ...(rollback.reason === undefined ? {} : { reason: string(rollback.reason, "detail.rollback.reason", 128) }),
       ...(target === undefined ? {} : { target: { state: string(target.state, "detail.rollback.target.state", 64), version: target.version === null ? null : string(target.version, "detail.rollback.target.version", 64) } }),
     },
-    paperTrading: paperStatus(data.paperTrading, "detail.paperTrading", true) as PluginPaperStatus & { available: boolean },
     dataRetention: {
       retainedOnDisable: retention.retainedOnDisable === true ? true : fail("detail.dataRetention.retainedOnDisable"),
       retainedOnUninstall: retention.retainedOnUninstall === true ? true : fail("detail.dataRetention.retainedOnUninstall"),

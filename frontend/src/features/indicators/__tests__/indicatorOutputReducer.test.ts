@@ -414,3 +414,15 @@ test("live bgcolor range clears and restores a forming color without losing hist
     assert.deepEqual(bgcolorRegionTimes(state), [10, 20, 30, 40]);
   }
 });
+
+test("a successful Pine snapshot with no inputs clears the preceding program's live schema", () => {
+  const state = structuralMock<IndicatorOutputState>({
+    ...createIndicatorOutputState(), paramSchemas: { pine: [{ key: "period" }], other: [{ key: "length" }] },
+  });
+  const next = indicatorOutputReducer(state, structuralMock({
+    type: "snapshot", indicatorId: "pine", schema: [],
+    normalized: { lines: [], markers: [], fills: [], hlines: [], bgcolors: [], barcolors: [], signals: [] },
+  }));
+  assert.deepEqual(next.paramSchemas.pine, []);
+  assert.equal(next.paramSchemas.other, state.paramSchemas.other);
+});

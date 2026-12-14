@@ -22,14 +22,29 @@ export interface PanePlaceholderState {
   seriesByPane: Map<number, PanePlaceholderEntry>;
 }
 
+// The configuration key identifies a set of panes. Store its heights in
+// stable id order, independent of the currently displayed pane positions.
+export function orderedPaneHeights(
+  heights: readonly number[], from: readonly string[], to: readonly string[],
+): number[] | null {
+  if (from.length !== heights.length || to.length !== heights.length) return null;
+  const byId = new Map(from.map((id, i) => [id, heights[i]!]));
+  return to.every(id => byId.has(id)) ? to.map(id => byId.get(id)!) : null;
+}
+
 export function resolvePaneHeightLayout(
   storageKey: string | null | undefined,
   subPaneCount: number,
   totalHeight: number,
   mainPaneIndex = 0,
+  paneIds?: readonly string[],
 ): number[] | null {
   const expectedPaneCount = Math.max(1, subPaneCount + 1);
-  const saved = storageKey ? loadPaneHeights()[storageKey] : undefined;
+  const stored = storageKey ? loadPaneHeights() : {};
+  const canonical = stored[`by-id:${storageKey}`];
+  const saved = canonical && paneIds
+    ? orderedPaneHeights(canonical, [...paneIds].sort(), paneIds)
+    : storageKey ? stored[storageKey] : undefined;
   if (Array.isArray(saved)
     && saved.length === expectedPaneCount
     && saved.every((height) => Number.isFinite(height) && height > 0)) {
@@ -53,11 +68,13 @@ export function preparePaneLayout(chart: AdapterChart | null, {
   subPaneCount,
   totalHeight,
   mainPaneIndex = 0,
+  paneIds,
 }: {
   storageKey?: string | null;
   subPaneCount?: number;
   totalHeight?: number;
   mainPaneIndex?: number;
+  paneIds?: readonly string[];
 } = {}): boolean {
   const resolvedSubPaneCount = subPaneCount ?? -1;
   const resolvedTotalHeight = totalHeight ?? 0;
@@ -70,6 +87,7 @@ export function preparePaneLayout(chart: AdapterChart | null, {
     resolvedSubPaneCount,
     resolvedTotalHeight,
     mainPaneIndex,
+    paneIds,
   );
   if (!paneHeights) return resolvedSubPaneCount === 0;
   setPaneHeights(chart, paneHeights);

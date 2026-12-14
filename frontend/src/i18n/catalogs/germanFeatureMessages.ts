@@ -1104,7 +1104,6 @@ export const nativeGerman: Record<keyof typeof nativeEnglish, string> = {
   "externalModels.environmentOff": "Die Umgebungsvariable {variable} hält die Verbindungen ausgeschaltet. Dieser Schalter ist deshalb gesperrt.",
   "externalModels.loadFailed": "Diese Einstellung konnte nicht gelesen werden. Schließen Sie die Einstellungen und versuchen Sie es erneut.",
   "externalModels.saveFailed": "Diese Einstellung konnte nicht gespeichert werden. Versuchen Sie es erneut.",
-  "plugin.trust.scriptRuntimeExecution": "Das Installationsprogramm erstellt eine separate Python-Umgebung und führt die Prüfsonde des Pakets aus. Nach dem Neustart läuft Skriptcode als Ihr aktueller Benutzer ohne Sandbox des Betriebssystems. Dateien, Netzwerkzugriff und Unterprozesse werden durch die Berechtigungsübersicht der Plugin-Plattform nicht eingeschränkt.",
   "pine.host.alerts": "Bestätigte Pine-Alarme an die Mitteilungszentrale senden",
   "pine.host.alertHint": "Erfordert ein aktives Chart-Abonnement. Historie und Vorschauen benachrichtigen nie. Kanäle und Pausenstatus der erstellten Pine-Regel verwalten Sie unter Alarme.",
   "pine.host.alertsUnavailable": "Auf diesem Chart nicht verfügbar: Er hat kein Echtzeit-Indikatorabonnement, daher können Pine-Alarme nicht scharf geschaltet werden.",

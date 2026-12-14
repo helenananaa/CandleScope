@@ -262,3 +262,27 @@ def test_unknown_or_open_current_exposure_blocks_historical_funding_inference(st
         'instrument':'BTC-USDT-SWAP','marginMode':'cross','positionSide':'short','contracts':'2'}]
     result=report(data)
     assert result['counts']['assignedFunding']==0 and result['positions'][0]['status']=='partial'
+
+
+@pytest.mark.parametrize('gap', ['inside', 'after', 'overlap'])
+def test_cash_requires_contiguous_bill_evidence_through_balance_snapshot(gap):
+    data = fixture()
+    bills = next(r for r in data['coverage'] if r['kind'] == 'bills')
+    if gap == 'inside':
+        bills['start_ms'] = START + 1
+    elif gap == 'after':
+        bills['end_ms'] = END
+    else:
+        # Older stores could report coverage over a known retention gap.
+        data['gaps'] = [dict(kind='bills', start_ms=END+1, end_ms=NOW-1)]
+    result = report(data)
+    assert Decimal(result['cash'][0]['difference']) == 0
+    assert result['cash'][0]['reason'] == 'coverageGap'
+    assert result['status'] == 'partial'
+
+
+def test_offline_gap_before_currency_first_appearance_still_limits_cash_evidence():
+    data = fixture()
+    data['coverage'].append(dict(kind='bills', start_ms=START-5000, end_ms=START-3000))
+    data['gaps'].append(dict(kind='bills', start_ms=START-2999, end_ms=START-1001))
+    assert report(data)['cash'][0]['reason'] == 'coverageGap'

@@ -134,7 +134,7 @@ def test_stream_route_authenticates_before_subscription_and_releases_on_disconne
     import httpx
     from fastapi import FastAPI
     from starlette.requests import Request
-    from app.plugin_security_v2.management import LocalManagementGuard
+    from app.plugins.security.management import LocalManagementGuard
     from app.readonly_accounts.api import router, stream_state
 
     async def run():

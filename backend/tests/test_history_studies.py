@@ -135,6 +135,10 @@ def test_api_is_local_bounded_and_routes_through_common_manager(tmp_path, monkey
                 "cursorMs": 240_000, "expectedRevision": 1, "active": True})).status_code == 200
             assert (await client.patch("/history-studies/views/a", json={"studyId": ID,
                 "cursorMs": 120_000, "expectedRevision": 1, "active": True})).status_code == 409
+            bounded = await client.post("/history-studies/views/bounded", json={**body,
+                "id": "hs_" + "b" * 32, "endMs": 195_000})
+            assert bounded.status_code == 200
+            assert bounded.json()["study"]["rows"][-1]["closeTimeMs"] == 180_000
             fine = await client.post("/history-studies/views/fine", json={**body,
                 "id": "hs_" + "f" * 32, "series": {**SERIES, "interval": "5m"}, "sourceSeries": SERIES})
             assert fine.status_code == 200
@@ -168,3 +172,42 @@ def test_incompatible_finer_series_never_creates_a_saved_study(tmp_path, source)
         repo.capture("fine", ID, {**SERIES, "interval": "5m"}, ROWS,
                      source_series=source, cursor_ms=180_000, expected_revision=0)
     assert repo.view("fine")["study"] is None
+
+
+@pytest.mark.parametrize("asset", ["stock", "etf"])
+def test_session_hour_cannot_replace_a_study_with_an_unprojectable_daily_capture(tmp_path, asset):
+    repo = HistoryStudyRepository(tmp_path / "fine.sqlite3")
+    before = capture(repo)
+    source = dict(SERIES, exchange="twelvedata", providerId="twelvedata", marketType=asset,
+                  symbol="AAPL", venue="xnas", assetClass=asset, interval="1h",
+                  seriesVariant="ohlcv", sessionVariant="regular", volumeSemantics="shares")
+    opened = 1735828200  # 2025-01-02 14:30 UTC
+    rows = [dict(ROWS[0], time=opened + i * 3600) for i in range(7)]
+    with pytest.raises(ValueError, match="session"):
+        repo.capture("workspace:cell-1", "hs_" + "f" * 32, dict(source, interval="1d"), rows,
+                     source_series=source, cursor_ms=(opened + 23400) * 1000, expected_revision=1)
+    assert repo.view("workspace:cell-1") == before
+    assert len(repo.saved("workspace:cell-1")) == 1
+
+
+def test_native_twelve_data_equity_hour_opens_at_half_past(tmp_path):
+    repo = HistoryStudyRepository(tmp_path / "study.sqlite3")
+    series = dict(SERIES, exchange="twelvedata", providerId="twelvedata", marketType="stock",
+                  symbol="AAPL", venue="xnas", assetClass="stock", interval="1h",
+                  seriesVariant="ohlcv", sessionVariant="regular", volumeSemantics="shares")
+    opened = 1735828200  # 2025-01-02 14:30 UTC
+    rows = [dict(ROWS[0], time=opened)]
+    study = repo.capture("one", ID, series, rows, cursor_ms=opened * 1000, expected_revision=0)["study"]
+    assert study["rows"][0]["closeTimeMs"] == (opened + 3600) * 1000
+    last = opened + 6 * 3600
+    close_ms = (last + 1800) * 1000
+    view = repo.capture("last", "hs_" + "d" * 32, series, [dict(ROWS[0], time=last)],
+                        end_ms=close_ms, cursor_ms=close_ms, expected_revision=0)
+    assert view["study"]["rows"][0]["closeTimeMs"] == view["cursorMs"] == close_ms
+    with pytest.raises(ValueError, match="no closed candles"):
+        repo.capture("partial", "hs_" + "e" * 32, series, rows, end_ms=(opened + 1800) * 1000,
+                     cursor_ms=opened * 1000, expected_revision=0)
+    for other, time in [(dict(SERIES, interval="1h"), opened), (series, opened + 60)]:
+        with pytest.raises(ValueError, match="ordered, valid closed"):
+            repo.capture("two", "hs_" + "c" * 32, other, [dict(ROWS[0], time=time)],
+                         cursor_ms=time * 1000, expected_revision=0)

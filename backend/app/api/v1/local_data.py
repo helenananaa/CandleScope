@@ -753,6 +753,7 @@ def _query(
     dataset_id: str,
     *,
     interval: str,
+    data_epoch: str | None = None,
     limit: int,
     before_ms: int | None = None,
     start_ms: int | None = None,
@@ -762,6 +763,7 @@ def _query(
         return _service(request).query(
             dataset_id,
             interval=interval,
+            data_epoch=data_epoch,
             limit=limit,
             before_ms=before_ms,
             start_ms=start_ms,
@@ -776,12 +778,13 @@ async def history(
     dataset_id: str,
     request: Request,
     interval: str,
+    data_epoch: str | None = None,
     days: int | None = None,
     count_back: Annotated[int, Query(ge=1, le=5_000)] = 1_000,
 ) -> dict[str, Any]:
     del days
     return await asyncio.to_thread(
-        _query, request, dataset_id, interval=interval, limit=count_back
+        _query, request, dataset_id, interval=interval, data_epoch=data_epoch, limit=count_back
     )
 
 
@@ -792,12 +795,14 @@ async def before(
     interval: str,
     before: Annotated[int, Query(ge=0)],
     bars: Annotated[int, Query(ge=1, le=5_000)] = 1_000,
+    data_epoch: str | None = None,
 ) -> dict[str, Any]:
     return await asyncio.to_thread(
         _query,
         request,
         dataset_id,
         interval=interval,
+        data_epoch=data_epoch,
         limit=bars,
         before_ms=before * 1_000,
     )
@@ -810,6 +815,7 @@ async def range_query(
     interval: str,
     start: Annotated[int, Query(ge=0)],
     end: Annotated[int, Query(ge=0)],
+    data_epoch: str | None = None,
     limit: Annotated[int, Query(ge=1, le=5_000)] = 5_000,
 ) -> dict[str, Any]:
     if end < start:
@@ -821,6 +827,7 @@ async def range_query(
         request,
         dataset_id,
         interval=interval,
+        data_epoch=data_epoch,
         limit=limit,
         start_ms=start * 1_000,
         end_ms=end * 1_000,
@@ -832,8 +839,9 @@ async def latest(
     dataset_id: str,
     request: Request,
     interval: str,
+    data_epoch: str | None = None,
     limit: Annotated[int, Query(ge=1, le=5_000)] = 1_000,
 ) -> dict[str, Any]:
     return await asyncio.to_thread(
-        _query, request, dataset_id, interval=interval, limit=limit
+        _query, request, dataset_id, interval=interval, data_epoch=data_epoch, limit=limit
     )

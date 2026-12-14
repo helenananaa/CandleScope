@@ -54,6 +54,7 @@ class NumericIndicatorSubscription:
         # during stream acquisition and the canonical snapshot; no shadow bus.
         self.handle = await self.manager.subscribe_async(self._receive,
             on_recovery=self._recover, event_types=set(self.event_types) | {DataEventType.BACKFILL_COMPLETED},
+            preserve_updates=self.subscription_tier == 'alerts' and DataEventType.BAR_UPDATED in self.event_types,
             **self._target())
         await self.manager.ensure_stream(**self._target(), focus_scope='background',
             subscription_tier=self.subscription_tier, consumer_id=self.consumer_id)

@@ -6,6 +6,7 @@ import { createIntervalTimeline } from "../../utils/intervalTimeline.js";
 import { intervalTiles } from "../../utils/intervals.js";
 import type { KlineBar, MarketSeries } from "../market-data/marketDataTypes.js";
 import type { HistoryStudyDataManager } from "./historyStudyDataManager.js";
+import { supportsStudySource } from "./historyStudyPlayback.js";
 import type { SavedStudySummary } from "./historyStudyTypes.js";
 import { formatDateTime } from "../trading-accounts/tradingFormat.js";
 import "./historyStudySetup.css";
@@ -59,7 +60,8 @@ export default function HistoryStudySetupPopover({ anchorRef, owner, manager, on
     setInvalid(false);
     if (await onCapture(series, start, end, cursor, sourceInterval)) onClose();
   }
-  const finer = ["1m", "5m", "1h", "1d"].filter(candidate => intervalTiles(candidate, series.interval) && !intervalTiles(series.interval, candidate));
+  const finer = ["1m", "5m", "1h", "1d"].filter(candidate =>
+    supportsStudySource(series, candidate) && !intervalTiles(series.interval, candidate));
   return (
     <Popover open onClose={close} anchorRef={anchorRef} placement="bottom-end" label={t("study.title")} className="history-study-setup">
       <form onSubmit={event => { void submit(event); }}>

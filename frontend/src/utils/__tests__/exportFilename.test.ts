@@ -52,3 +52,10 @@ test("export pixel budget rejects oversized captures", () => {
     /导出尺寸过大/,
   );
 });
+
+test("default watermarks identify both perpetual contract families", () => {
+  for (const marketType of ["swap.linear", "swap.inverse"]) {
+    assert.match(buildDefaultWatermark({ exchange: "gate", marketType }), /gate Perpetual/);
+  }
+  assert.equal(buildDefaultWatermark({ marketType: "spot" }), "CandleScope · Spot");
+});

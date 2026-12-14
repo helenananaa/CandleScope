@@ -14,6 +14,7 @@ from app.data_engine.storage import klines_repo
 
 class _DataManager:
     def __init__(self) -> None:
+        self.storage_gc_binding = object()
         self.memory_gc_calls: list[tuple[str, dict]] = []
 
     def prewarm_targets(self):
@@ -92,7 +93,9 @@ class _DataManager:
         storage_row_limits_enabled=None,
         file_snapshot=None,
         batch_size=10_000,
+        confirmed_plan=None,
     ) -> dict:
+        assert confirmed_plan["series"][0]["symbol"] == "BTCUSDT"
         self.memory_gc_calls.append(("storage-run", {
             "db_limits": db_limits,
             "sqlite_budget_bytes": sqlite_budget_bytes,
@@ -617,16 +620,18 @@ def test_storage_gc_run_requires_confirm() -> None:
 
 def test_storage_gc_run_endpoint_calls_data_manager_run() -> None:
     dm = _DataManager()
-    response = _client_with_dm(dm).post(
-        "/api/v1/settings/cache-gc/storage/run",
-        json={
-            "confirm": True,
-            "db_limits": {"minutes": 123},
-            "sqlite_budget_bytes": 2048,
-            "storage_row_limits_enabled": True,
-            "batch_size": 50,
-        },
-    )
+    client = _client_with_dm(dm)
+    root = "/api/v1/settings/cache-gc/storage/"
+    policy = {"db_limits": {"minutes": 123}, "sqlite_budget_bytes": 2048,
+              "storage_row_limits_enabled": True}
+    plan_id = client.post(root + "dry-run", json=policy).json()["plan_id"]
+    dm.memory_gc_calls.clear()
+    body = {**policy, "confirm": True, "batch_size": 50}
+    assert client.post(root + "run", json=body).status_code == 409
+    assert client.post(root + "run", json={**body, "plan_id": "wrong"}).status_code == 409
+    assert client.post(root + "run", json={**body, "plan_id": plan_id, "db_limits": {}}).status_code == 409
+    assert not dm.memory_gc_calls
+    response = client.post(root + "run", json={**body, "plan_id": plan_id})
 
     assert response.status_code == 200
     assert response.json()["mode"] == "execute"
@@ -706,3 +711,53 @@ def test_cache_limits_endpoint_can_clear_sqlite_budget() -> None:
             "storage_row_limits_enabled": False,
         },
     )]
+
+
+def test_storage_gc_rebind_invalidates_preview_even_after_switching_back(monkeypatch):
+    from app.data_engine.data_manager import DataManager
+    from tests.test_storage_retention_gc import _MutableStorage
+
+    monkeypatch.setattr(settings_api, "_storage_file_snapshot", lambda: {})
+    dm = DataManager()
+    first, second = _MutableStorage(), _MutableStorage()
+    dm.set_storage(first)
+    client = _client_with_dm(dm)
+    root = "/api/v1/settings/cache-gc/storage/"
+    policy = {"db_limits": {"minutes": 6}, "storage_row_limits_enabled": True}
+    preview = client.post(root + "dry-run", json=policy).json()
+    body = {**policy, "confirm": True, "plan_id": preview["plan_id"]}
+    dm.set_storage(second)
+    dm.set_storage(first)
+    assert client.post(root + "run", json=body).status_code == 409
+    assert first.batches == second.batches == []
+
+
+def test_storage_gc_execution_cannot_expand_the_preview(monkeypatch):
+    from app.data_engine.data_manager import DataManager
+    from tests.test_storage_retention_gc import _MutableStorage
+
+    monkeypatch.setattr(settings_api, "_storage_file_snapshot", lambda: {})
+    dm = DataManager()
+    storage = _MutableStorage()
+    dm.set_storage(storage)
+    client = _client_with_dm(dm)
+    root = "/api/v1/settings/cache-gc/storage/"
+    policy = {"db_limits": {"minutes": 6}, "storage_row_limits_enabled": True}
+    preview = client.post(root + "dry-run", json=policy).json()
+    assert [s["symbol"] for s in preview["series"]] == ["ETHUSDT"]
+    storage.counts.update(BTCUSDT=12, ETHUSDT=20)
+    body = {**policy, "confirm": True, "plan_id": preview.get("plan_id")}
+    response = client.post(root + "run", json=body)
+    assert storage.counts["BTCUSDT"] == 12
+    assert storage.counts["ETHUSDT"] == 16
+    assert response.status_code == 200 and response.json()["deleted_rows"] == 4
+    assert client.post(root + "run", json=body).status_code == 409
+    assert storage.counts == {"BTCUSDT": 12, "ETHUSDT": 16}
+
+    body["plan_id"] = client.post(root + "dry-run", json=policy).json()["plan_id"]
+    newer = client.post(root + "dry-run", json=policy).json()
+    assert client.post(root + "run", json=body).status_code == 409
+    body["plan_id"] = newer["plan_id"]
+    dm.update_retention_limits(db_limits={"minutes": 25})
+    assert client.post(root + "run", json=body).status_code == 409
+    assert storage.counts == {"BTCUSDT": 12, "ETHUSDT": 16}

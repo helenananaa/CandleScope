@@ -19,7 +19,8 @@ from candlescope_plugin_sdk.platform_v2 import (
 )
 from candlescope_plugin_sdk.platform_v2.examples.hello_command import HelloCommandPlugin
 
-from app.plugin_installer_v2.bundle import VerifiedPlatformBundle, build_platform_bundle
+from app.plugins.legacy_v2.bundle import VerifiedPlatformBundle
+from tests.v2_bundle_builder import build_platform_bundle
 
 
 REPOSITORY_ROOT = Path(__file__).parents[2]
@@ -47,19 +48,6 @@ TRANSCRIPT = (
     / "hello_command_transcript_v2.json"
 )
 MANIFEST_SCHEMA = SDK_SOURCE / "platform_v2" / "schemas" / "manifest-v2.schema.json"
-SCHEDULED_MANIFEST = (
-    SDK_SOURCE / "platform_v2" / "examples" / "scheduled-notification.manifest.json"
-)
-MARKET_SCANNER_MANIFEST = (
-    SDK_SOURCE / "platform_v2" / "examples" / "market-scanner.manifest.json"
-)
-SANDBOX_VIEW_MANIFEST = (
-    SDK_SOURCE / "platform_v2" / "examples" / "sandbox-view.manifest.json"
-)
-SANDBOX_VIEW_WEB = SDK_SOURCE / "platform_v2" / "examples" / "sandbox-view-web"
-INTEGRATION_GATEWAY_MANIFEST = (
-    SDK_SOURCE / "platform_v2" / "examples" / "integration-gateway.manifest.json"
-)
 MOCK_EXCHANGE_PROVIDER_MANIFEST = (
     SDK_SOURCE / "platform_v2" / "examples" / "mock-exchange-provider.manifest.json"
 )
@@ -68,9 +56,6 @@ MOCK_FX_PROVIDER_MANIFEST = (
 )
 KEYED_FX_PROVIDER_MANIFEST = (
     SDK_SOURCE / "platform_v2" / "examples" / "keyed-fx-provider.manifest.json"
-)
-PAPER_BROKER_MANIFEST = (
-    SDK_SOURCE / "platform_v2" / "examples" / "paper-broker.manifest.json"
 )
 
 
@@ -259,182 +244,6 @@ def build_hello_platform_bundle(
     return PlatformBundleFixture(bundle, source, wheel_path, manifest)
 
 
-def build_scheduled_notification_bundle(
-    directory: Path,
-    *,
-    interval_seconds: float = 60.0,
-    run_on_startup: bool = False,
-) -> PlatformBundleFixture:
-    directory.mkdir(parents=True, exist_ok=True)
-    manifest = json.loads(SCHEDULED_MANIFEST.read_text(encoding="utf-8"))
-    job = next(item for item in manifest["contributions"] if item["kind"] == "job/1")
-    job["configuration"]["schedule"]["intervalSeconds"] = interval_seconds
-    job["configuration"]["runOnStartup"] = run_on_startup
-    manifest["permissions"]["required"][1]["scope"]["maxRunsPerHour"] = min(
-        3600, 3600 / interval_seconds
-    )
-    source = directory / "source"
-    (source / "wheels").mkdir(parents=True)
-    (source / "schemas").mkdir()
-    (source / "sbom").mkdir()
-    wheel = build_platform_sdk_wheel(
-        directory / "wheelhouse",
-        manifest,
-        manifest_resource="platform_v2/examples/scheduled-notification.manifest.json",
-    )
-    wheel_path = source / "wheels" / wheel.name
-    shutil.copyfile(wheel, wheel_path)
-    (source / "manifest.json").write_text(
-        json.dumps(manifest, indent=2), encoding="utf-8"
-    )
-    shutil.copyfile(MANIFEST_SCHEMA, source / "schemas" / "manifest-v2.schema.json")
-    sbom = {
-        "bomFormat": "CycloneDX",
-        "specVersion": "1.6",
-        "serialNumber": "urn:uuid:00000000-0000-4000-8000-000000000002",
-        "version": 1,
-        "components": [
-            {
-                "type": "library",
-                "name": "candlescope-plugin-sdk",
-                "version": "0.2.0",
-            }
-        ],
-    }
-    (source / "sbom" / "cyclonedx.json").write_text(
-        json.dumps(sbom, indent=2), encoding="utf-8"
-    )
-    bundle = build_platform_bundle(
-        source,
-        directory / "scheduled-notification-0.1.0.cspkg",
-    )
-    return PlatformBundleFixture(bundle, source, wheel_path, manifest)
-
-
-def build_market_scanner_bundle(directory: Path) -> PlatformBundleFixture:
-    directory.mkdir(parents=True, exist_ok=True)
-    manifest = json.loads(MARKET_SCANNER_MANIFEST.read_text(encoding="utf-8"))
-    source = directory / "source"
-    (source / "wheels").mkdir(parents=True)
-    (source / "schemas").mkdir()
-    (source / "sbom").mkdir()
-    wheel = build_platform_sdk_wheel(
-        directory / "wheelhouse",
-        manifest,
-        manifest_resource="platform_v2/examples/market-scanner.manifest.json",
-    )
-    wheel_path = source / "wheels" / wheel.name
-    shutil.copyfile(wheel, wheel_path)
-    (source / "manifest.json").write_text(
-        json.dumps(manifest, indent=2), encoding="utf-8"
-    )
-    shutil.copyfile(MANIFEST_SCHEMA, source / "schemas" / "manifest-v2.schema.json")
-    sbom = {
-        "bomFormat": "CycloneDX",
-        "specVersion": "1.6",
-        "serialNumber": "urn:uuid:00000000-0000-4000-8000-000000000003",
-        "version": 1,
-        "components": [
-            {
-                "type": "library",
-                "name": "candlescope-plugin-sdk",
-                "version": "0.2.0",
-            }
-        ],
-    }
-    (source / "sbom" / "cyclonedx.json").write_text(
-        json.dumps(sbom, indent=2), encoding="utf-8"
-    )
-    bundle = build_platform_bundle(
-        source,
-        directory / "market-scanner-0.1.0.cspkg",
-    )
-    return PlatformBundleFixture(bundle, source, wheel_path, manifest)
-
-
-def build_sandbox_view_bundle(directory: Path) -> PlatformBundleFixture:
-    directory.mkdir(parents=True, exist_ok=True)
-    manifest = json.loads(SANDBOX_VIEW_MANIFEST.read_text(encoding="utf-8"))
-    source = directory / "source"
-    (source / "wheels").mkdir(parents=True)
-    (source / "schemas").mkdir()
-    (source / "sbom").mkdir()
-    shutil.copytree(SANDBOX_VIEW_WEB, source / "web")
-    wheel = build_platform_sdk_wheel(
-        directory / "wheelhouse",
-        manifest,
-        manifest_resource="platform_v2/examples/sandbox-view.manifest.json",
-    )
-    wheel_path = source / "wheels" / wheel.name
-    shutil.copyfile(wheel, wheel_path)
-    (source / "manifest.json").write_text(
-        json.dumps(manifest, indent=2), encoding="utf-8"
-    )
-    shutil.copyfile(MANIFEST_SCHEMA, source / "schemas" / "manifest-v2.schema.json")
-    sbom = {
-        "bomFormat": "CycloneDX",
-        "specVersion": "1.6",
-        "serialNumber": "urn:uuid:00000000-0000-4000-8000-000000000004",
-        "version": 1,
-        "components": [
-            {
-                "type": "library",
-                "name": "candlescope-plugin-sdk",
-                "version": "0.2.0",
-            }
-        ],
-    }
-    (source / "sbom" / "cyclonedx.json").write_text(
-        json.dumps(sbom, indent=2), encoding="utf-8"
-    )
-    bundle = build_platform_bundle(
-        source,
-        directory / "sandbox-view-0.1.0.cspkg",
-    )
-    return PlatformBundleFixture(bundle, source, wheel_path, manifest)
-
-
-def build_integration_gateway_bundle(directory: Path) -> PlatformBundleFixture:
-    directory.mkdir(parents=True, exist_ok=True)
-    manifest = json.loads(INTEGRATION_GATEWAY_MANIFEST.read_text(encoding="utf-8"))
-    source = directory / "source"
-    (source / "wheels").mkdir(parents=True)
-    (source / "schemas").mkdir()
-    (source / "sbom").mkdir()
-    wheel = build_platform_sdk_wheel(
-        directory / "wheelhouse",
-        manifest,
-        manifest_resource="platform_v2/examples/integration-gateway.manifest.json",
-    )
-    wheel_path = source / "wheels" / wheel.name
-    shutil.copyfile(wheel, wheel_path)
-    (source / "manifest.json").write_text(
-        json.dumps(manifest, indent=2), encoding="utf-8"
-    )
-    shutil.copyfile(MANIFEST_SCHEMA, source / "schemas" / "manifest-v2.schema.json")
-    sbom = {
-        "bomFormat": "CycloneDX",
-        "specVersion": "1.6",
-        "serialNumber": "urn:uuid:00000000-0000-4000-8000-000000000005",
-        "version": 1,
-        "components": [
-            {
-                "type": "library",
-                "name": "candlescope-plugin-sdk",
-                "version": "0.2.0",
-            }
-        ],
-    }
-    (source / "sbom" / "cyclonedx.json").write_text(
-        json.dumps(sbom, indent=2), encoding="utf-8"
-    )
-    bundle = build_platform_bundle(
-        source,
-        directory / "integration-gateway-0.1.0.cspkg",
-    )
-    return PlatformBundleFixture(bundle, source, wheel_path, manifest)
-
-
 def build_mock_exchange_provider_bundle(
     directory: Path, *, manifest_path: Path = MOCK_EXCHANGE_PROVIDER_MANIFEST
 ) -> PlatformBundleFixture:
@@ -475,46 +284,5 @@ def build_mock_exchange_provider_bundle(
     bundle = build_platform_bundle(
         source,
         directory / f"{manifest_path.name.removesuffix('.manifest.json')}-0.1.0.cspkg",
-    )
-    return PlatformBundleFixture(bundle, source, wheel_path, manifest)
-
-
-def build_paper_broker_bundle(directory: Path) -> PlatformBundleFixture:
-    directory.mkdir(parents=True, exist_ok=True)
-    manifest = json.loads(PAPER_BROKER_MANIFEST.read_text(encoding="utf-8"))
-    source = directory / "source"
-    (source / "wheels").mkdir(parents=True)
-    (source / "schemas").mkdir()
-    (source / "sbom").mkdir()
-    wheel = build_platform_sdk_wheel(
-        directory / "wheelhouse",
-        manifest,
-        manifest_resource="platform_v2/examples/paper-broker.manifest.json",
-    )
-    wheel_path = source / "wheels" / wheel.name
-    shutil.copyfile(wheel, wheel_path)
-    (source / "manifest.json").write_text(
-        json.dumps(manifest, indent=2), encoding="utf-8"
-    )
-    shutil.copyfile(MANIFEST_SCHEMA, source / "schemas" / "manifest-v2.schema.json")
-    sbom = {
-        "bomFormat": "CycloneDX",
-        "specVersion": "1.6",
-        "serialNumber": "urn:uuid:00000000-0000-4000-8000-000000000007",
-        "version": 1,
-        "components": [
-            {
-                "type": "library",
-                "name": "candlescope-plugin-sdk",
-                "version": "0.2.0",
-            }
-        ],
-    }
-    (source / "sbom" / "cyclonedx.json").write_text(
-        json.dumps(sbom, indent=2), encoding="utf-8"
-    )
-    bundle = build_platform_bundle(
-        source,
-        directory / "paper-broker-0.1.0.cspkg",
     )
     return PlatformBundleFixture(bundle, source, wheel_path, manifest)

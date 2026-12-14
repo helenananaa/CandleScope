@@ -196,19 +196,44 @@ STAGES = {
         "test_backtest_contract_history_m3.py", "test_backtest_study_v2_m8.py",
         "test_strategy_run_derive.py", "test_continuous_repairs.py",
     ),
-    # Plugin platform v2 installer: install, activation, rollback, uninstall and the
-    # managed-root guards every state change runs first.
+    # test_plugin_bundle_v2.py: the v2 bundle reader the predecessor check uses, and
+    # the repository CLI refusing v2 package commands (ADR-PLUGIN-001 P4).
     # test_unified_damaged_packages.py: one broken unified package fails alone (#808).
     # test_bundled_script_seed.py: bundled Pine and Python indicator runtimes follow
     # app updates without replacing a user's selection (#809).
     # test_unified_providers.py: unified provider packages in real sidecars, keys
     # through the Host gateway, drain before revoke (ADR-PLUGIN-001 P3).
-    # test_plugin_provider_credentials.py shares its runtime and gateway until P4
-    # (ccxt-integration.yml already runs test_plugin_provider_v2.py).
+    # test_plugin_provider_credentials.py: provider keys, quotas and stream teardown
+    # in the provider runtime unified packages use (ccxt-integration.yml already
+    # runs test_plugin_provider_v2.py).
+    # test_plugin_integration_gateway_v2.py: the Host network gateway unified
+    # sidecars call.
+    # test_retired_trading_notice.py: installs that used the retired Paper or Live
+    # Broker are told at startup and in the plugin catalog (ADR-PLUGIN-001 Q2).
+    # test_plugin_predecessor_reader.py + test_platform_marketplace_migration.py: the
+    # marketplace reads a retired v2 predecessor without writing, interrupted
+    # transactions included, migrates its data and rolls back (ADR-PLUGIN-001 P4).
+    # test_plugin_center.py: the product's plugin center does that without building
+    # the v2 installer or supervisor; retired v2 routes answer "update required".
+    # test_unified_marketplace.py + test_plugin_marketplace_v2.py: signed marketplace
+    # routes and index checks, unified packages only (ADR-PLUGIN-001 P4c).
+    # test_plugin_github_import_v3.py: the GitHub import CLI scaffolds and builds
+    # unified packages whose generated sidecar runs (ADR-PLUGIN-001 Q5, P4d).
+    # test_plugin_host_v2.py + test_plugin_host_architecture.py: the JSONL sidecar
+    # transport every unified entry, provider and script runtime uses, driven
+    # directly now that the v2 supervisor is gone (ADR-PLUGIN-001 P4c).
+    # test_plugin_capabilities_v2.py: the capability authority and broker behind
+    # unified capability handles.
     "plugins": (
-        "test_plugin_installer_v2.py", "test_unified_damaged_packages.py",
+        "test_plugin_bundle_v2.py", "test_unified_damaged_packages.py",
         "test_bundled_script_seed.py", "test_script_runtime_bases.py",
         "test_unified_providers.py", "test_plugin_provider_credentials.py",
+        "test_retired_trading_notice.py", "test_plugin_predecessor_reader.py",
+        "test_platform_marketplace_migration.py", "test_plugin_center.py",
+        "test_plugin_github_import_v3.py", "test_plugin_integration_gateway_v2.py",
+        "test_unified_marketplace.py", "test_plugin_marketplace_v2.py",
+        "test_plugin_host_v2.py", "test_plugin_host_architecture.py",
+        "test_plugin_capabilities_v2.py",
     ),
     # Backtest fill kernels: millisecond latency, quantity steps and participation on bars,
     # prints and books.

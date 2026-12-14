@@ -1,5 +1,6 @@
 import { t } from "../../i18n/index.js";
 import { describeError } from "../../i18n/serverErrors.js";
+import { DEFAULT_TRADE_FLOW_WINDOW } from "./tradeFlowStore.js";
 import { parseTradeFlowSocketMessage } from "./tradeFlowParser.js";
 import type {
   TradeFlowContinuityMode,
@@ -72,7 +73,7 @@ export class TradeFlowStreamController {
     store,
     channel = "agg_trade",
     continuityMode = "strict_repairable",
-    recentLimit = 1_000,
+    recentLimit = DEFAULT_TRADE_FLOW_WINDOW,
     socketFactory = (target) => new WebSocket(target),
     reconnectBaseMs = 1_000,
     reconnectMaxMs = 15_000,

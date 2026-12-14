@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import math
 
+from app.data_engine.calendar_basis import calendar_shift_ms
 from app.data_engine.interval_policy import (
+    IntervalSpec,
     compute_bucket_end_ms,
     compute_bucket_start_ms,
     interval_tiles,
@@ -234,6 +236,23 @@ def compatible_step_interval_ms(
     return step_ms
 
 
+def _zoned_step_target_ms(current: int, spec: IntervalSpec, steps: int) -> int:
+    # Calendar days do not all have the nominal width. Shift directly from
+    # the containing local midnight, including when the cursor is at close.
+    try:
+        start = spec.floor_ms(current)
+        boundaries = steps + int(current == spec.next_ms(start) - 1)
+        return calendar_shift_ms(
+            start, boundaries * spec.count, spec.calendar_unit, spec.timezone
+        ) - 1
+    except (ValueError, OverflowError) as exc:
+        raise TrainingRunError(
+            "REPLAY_CONTROL_INVALID",
+            "step target exceeds the calendar range",
+            status_code=422,
+        ) from exc
+
+
 def aligned_step_target_ms(
     *,
     current_virtual_time_ms: int,
@@ -257,6 +276,9 @@ def aligned_step_target_ms(
         step_interval=step_interval,
     )
     steps = control_count(count)
+    spec = parse_interval_spec(step_interval)
+    if spec is not None and spec.timezone:
+        return _zoned_step_target_ms(current, spec, steps)
     bucket_start = compute_bucket_start_ms(current, step_ms, interval=step_interval)
     bucket_close = (
         compute_bucket_end_ms(bucket_start, step_ms, interval=step_interval) - 1
@@ -343,22 +365,28 @@ def source_aligned_step_target_ms(
             status_code=422,
         )
     actual_current = actual_start + elapsed_ms
+    spec = parse_interval_spec(step_interval)
     try:
-        mapper = SourceBucketTimeMapper.create(
-            interval=step_interval,
-            actual_replay_start_ms=actual_start,
-            public_replay_start_ms=public_start,
-            source_bucket_anchor_ms=source_bucket_anchor_ms,
-        )
-        bucket_open = mapper.actual_containing_bucket_open(actual_current)
-        bucket_close = mapper.actual_bucket_end(bucket_open) - 1
-        remaining = steps if actual_current >= bucket_close else steps - 1
-        if mapper.monthly_count is None:
-            actual_target = bucket_close + remaining * mapper.interval_ms
+        if spec is not None and spec.timezone:
+            # Apply DST on the original calendar, then transfer elapsed time
+            # to the public clock using the same bounds checks below.
+            actual_target = _zoned_step_target_ms(actual_current, spec, steps)
         else:
-            for _ in range(remaining):
-                bucket_open = mapper.actual_bucket_end(bucket_open)
-            actual_target = mapper.actual_bucket_end(bucket_open) - 1
+            mapper = SourceBucketTimeMapper.create(
+                interval=step_interval,
+                actual_replay_start_ms=actual_start,
+                public_replay_start_ms=public_start,
+                source_bucket_anchor_ms=source_bucket_anchor_ms,
+            )
+            bucket_open = mapper.actual_containing_bucket_open(actual_current)
+            bucket_close = mapper.actual_bucket_end(bucket_open) - 1
+            remaining = steps if actual_current >= bucket_close else steps - 1
+            if mapper.monthly_count is None:
+                actual_target = bucket_close + remaining * mapper.interval_ms
+            else:
+                for _ in range(remaining):
+                    bucket_open = mapper.actual_bucket_end(bucket_open)
+                actual_target = mapper.actual_bucket_end(bucket_open) - 1
     except (OverflowError, ValueError) as exc:
         raise TrainingRunError(
             "REPLAY_CONTROL_INVALID",

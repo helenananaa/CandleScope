@@ -6,7 +6,6 @@ import base64
 import contextlib
 import copy
 import json
-import threading
 import time
 from functools import wraps
 from pathlib import Path
@@ -45,35 +44,28 @@ from app.data_sources.credentials import DataSourceCredentialError, DataSourceCr
 from app.data_sources.registry import plugin_sources, provider_sources
 from app.exchanges import get_exchange_registry
 from app.host_credentials import CredentialVaultError
-from app.plugin_core_v2 import CorePluginError
-from app.plugin_core_v2.api import create_core_plugin_router
-from app.plugin_core_v2.contracts import core_contributions
-from app.plugin_core_v2.errors import core_error
-from app.plugin_core_v2.runtime import CorePluginPlatform
-from app.plugin_gateway_v2.credentials import ProviderCredentialInjector
-from app.plugin_gateway_v2.network import (
+from app.plugins.center import CorePluginError
+from app.plugins.center.errors import core_error
+from app.plugins.capabilities.gateway.credentials import ProviderCredentialInjector
+from app.plugins.capabilities.gateway.network import (
     ConnectionControl,
     HostHttpGateway,
     PinnedHttpRequest,
     PinnedHttpResponse,
 )
-from app.plugin_host.errors import (
+from app.plugins.host.errors import (
     PlatformHostRemoteError,
     PlatformHostRequestError,
     PlatformHostStateError,
 )
-from app.plugin_installer_v2 import PlatformPluginInstaller, PlatformInstallerError
-from app.plugin_provider_v2 import PluginProviderRuntime
-from app.plugin_provider_v2.runtime import _InvocationGate, _Pace
-from app.plugin_security_v2.audit import AuditLog
-from app.plugin_security_v2.capabilities import CapabilityHandleAuthority, CapabilityLease
-from app.plugin_security_v2.errors import PlatformSecurityError
-from app.plugin_security_v2.grants import GRANT_STORE_FILE_NAME, GrantStore
-from app.plugin_security_v2.management import LocalManagementGuard
-from tests.plugin_platform_bundle_testkit import (
-    KEYED_FX_PROVIDER_MANIFEST,
-    build_mock_exchange_provider_bundle,
-)
+from app.plugins.capabilities.provider import PluginProviderRuntime
+from app.plugins.capabilities.provider.runtime import _InvocationGate, _Pace
+from app.plugins.security.audit import AuditLog
+from app.plugins.security.capabilities import CapabilityHandleAuthority, CapabilityLease
+from app.plugins.security.errors import PlatformSecurityError
+from app.plugins.security.grants import GRANT_STORE_FILE_NAME, GrantStore
+from app.plugins.security.management import LocalManagementGuard
+from tests.provider_contribution_testkit import provider_contributions
 
 
 PLUGIN = "candlescope.keyed-fx-provider"
@@ -101,13 +93,6 @@ def _async_test(function):
     return _wrapped
 
 
-@pytest.fixture(autouse=True)
-def _no_active_key_store():
-    credentials_module.activate(None)
-    yield
-    credentials_module.activate(None)
-
-
 def _wire() -> dict[str, Any]:
     return copy.deepcopy(keyed_fx_provider_manifest().to_wire())
 
@@ -123,7 +108,7 @@ def _permission(wire: dict[str, Any], permission_id: str) -> dict[str, Any]:
 
 
 def _contributions(wire: dict[str, Any] | None = None):
-    return core_contributions(PluginManifest.from_wire(wire or _wire()))
+    return provider_contributions(PluginManifest.from_wire(wire or _wire()))
 
 
 def _two_keys(wire: dict[str, Any]) -> None:
@@ -208,13 +193,13 @@ def test_keys_belong_to_contract_v2_and_secrets_use_to_declared_keys() -> None:
     v1 = copy.deepcopy(mock_exchange_provider_manifest().to_wire())
     v1["contributions"][1]["configuration"]["quotas"] = {"ratePerMinute": 60}
     with pytest.raises(CorePluginError, match="configuration"):
-        core_contributions(PluginManifest.from_wire(v1))
+        provider_contributions(PluginManifest.from_wire(v1))
     keyless = copy.deepcopy(mock_fx_provider_manifest().to_wire())
     keyless["permissions"]["required"] = [
         {"id": "secrets.use", "scope": {"credentials": [{"id": "apiKey", "domain": "fx.example.com"}]}}
     ]
     with pytest.raises(CorePluginError, match="only for credentials"):
-        core_contributions(PluginManifest.from_wire(keyless))
+        provider_contributions(PluginManifest.from_wire(keyless))
 
 
 # -- grants -------------------------------------------------------------------
@@ -681,7 +666,7 @@ async def test_a_cancelled_caller_leaves_the_teardown_running() -> None:
 
 @_async_test
 async def test_cancelled_teardown_keeps_keys_until_running_closes_finish(monkeypatch) -> None:
-    import app.plugin_provider_v2.runtime as provider_runtime
+    import app.plugins.capabilities.provider.runtime as provider_runtime
 
     sidecar = _FxSidecar()
     closing, release = asyncio.Event(), asyncio.Event()
@@ -703,7 +688,7 @@ async def test_cancelled_teardown_keeps_keys_until_running_closes_finish(monkeyp
     runtime = PluginProviderRuntime(invoke=invoke)
     registry = get_exchange_registry()
     try:
-        runtime.register_plugin(core_contributions(
+        runtime.register_plugin(provider_contributions(
             PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=2))))
         provider = registry.get_plugin("mock-fx")
         euro = provider.create_stream_session(IngestionConfig(proxy_mode="none"), _fx_descriptor("EURUSD", "mock-ecn"))
@@ -735,7 +720,7 @@ async def test_a_teardown_cancelled_before_shutdown_starts_still_closes_streams(
     runtime = PluginProviderRuntime(invoke=sidecar.invoke)
     registry = get_exchange_registry()
     try:
-        runtime.register_plugin(core_contributions(
+        runtime.register_plugin(provider_contributions(
             PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=2))))
         provider = registry.get_plugin("mock-fx")
         euro = provider.create_stream_session(IngestionConfig(proxy_mode="none"), _fx_descriptor("EURUSD", "mock-ecn"))
@@ -760,7 +745,7 @@ async def test_a_session_made_before_removal_refuses_to_start() -> None:
     runtime = PluginProviderRuntime(invoke=sidecar.invoke)
     registry = get_exchange_registry()
     try:
-        runtime.register_plugin(core_contributions(
+        runtime.register_plugin(provider_contributions(
             PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=2))))
         provider = registry.get_plugin("mock-fx")
         # A subscription made the session, then paused before starting it.
@@ -781,7 +766,7 @@ async def test_a_provider_being_removed_is_sent_only_stream_closes() -> None:
     runtime = PluginProviderRuntime(invoke=sidecar.invoke)
     registry = get_exchange_registry()
     try:
-        runtime.register_plugin(core_contributions(
+        runtime.register_plugin(provider_contributions(
             PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=2))))
         provider = registry.get_plugin("mock-fx")
         provider.retire()
@@ -811,7 +796,7 @@ async def test_a_running_stream_stops_quietly_when_removal_starts() -> None:
     runtime = PluginProviderRuntime(invoke=invoke)
     registry = get_exchange_registry()
     try:
-        runtime.register_plugin(core_contributions(
+        runtime.register_plugin(provider_contributions(
             PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=2))))
         provider = registry.get_plugin("mock-fx")
         # One counted failure would report the session unhealthy.
@@ -848,7 +833,7 @@ async def test_no_realtime_stream_opens_while_a_provider_is_removed() -> None:
     ingress = MarketDataIngress(IngestionConfig(proxy_mode="none"))
     release = asyncio.Event()
     try:
-        runtime.register_plugin(core_contributions(
+        runtime.register_plugin(provider_contributions(
             PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=2))))
         provider = registry.get_plugin("mock-fx")
         shutdown = provider.shutdown
@@ -895,7 +880,7 @@ async def test_an_open_waiting_its_turn_is_refused_once_removal_starts() -> None
     runtime = PluginProviderRuntime(invoke=invoke)
     registry = get_exchange_registry()
     try:
-        runtime.register_plugin(core_contributions(PluginManifest.from_wire(wire)))
+        runtime.register_plugin(provider_contributions(PluginManifest.from_wire(wire)))
         provider = registry.get_plugin("mock-fx")
         config = IngestionConfig(proxy_mode="none")
         euro = provider.create_stream_session(config, _fx_descriptor("EURUSD", "mock-ecn"))
@@ -954,7 +939,7 @@ async def test_saving_a_plugin_key_through_the_settings_route_succeeds(tmp_path,
     from fastapi import FastAPI
 
     from app.data_sources.api import router
-    from app.plugin_security_v2.management import LocalManagementGuard
+    from app.plugins.security.management import LocalManagementGuard
 
     vault = _Vault()
     # The real environment reader: plugin keys have no environment variable to read.
@@ -1029,7 +1014,7 @@ async def test_the_rate_quota_paces_reads_the_host_starts() -> None:
     runtime = PluginProviderRuntime(invoke=sidecar.invoke)
     registry = get_exchange_registry()
     try:
-        runtime.register_plugin(core_contributions(
+        runtime.register_plugin(provider_contributions(
             PluginManifest.from_wire(_fx_with_quotas(ratePerMinute=6_000))))
         provider = registry.get_plugin("mock-fx")
         for gate in provider._channel_gates.values():
@@ -1080,7 +1065,7 @@ async def test_reads_queued_behind_a_busy_channel_still_keep_the_quota_pace() ->
     runtime = PluginProviderRuntime(invoke=slow_first)
     registry = get_exchange_registry()
     try:
-        runtime.register_plugin(core_contributions(PluginManifest.from_wire(wire)))
+        runtime.register_plugin(provider_contributions(PluginManifest.from_wire(wire)))
         provider = registry.get_plugin("mock-fx")
         await provider.list_symbols("forex")
         request = TransportRequest(descriptor=_fx_descriptor("EURUSD", "mock-ecn"), limit=2,
@@ -1265,7 +1250,7 @@ async def test_a_stall_between_turn_and_start_keeps_the_quota_spacing() -> None:
 async def test_a_coarse_clock_delays_starts_instead_of_bunching_them(monkeypatch) -> None:
     from types import SimpleNamespace
 
-    from app.plugin_provider_v2 import runtime as provider_runtime
+    from app.plugins.capabilities.provider import runtime as provider_runtime
 
     tick = 0.015625  # a Windows-like monotonic clock
 
@@ -1304,7 +1289,7 @@ async def test_a_coarse_clock_delays_starts_instead_of_bunching_them(monkeypatch
 async def test_an_early_timer_admits_nothing_until_the_clock_moves(monkeypatch) -> None:
     from types import SimpleNamespace
 
-    from app.plugin_provider_v2 import runtime as provider_runtime
+    from app.plugins.capabilities.provider import runtime as provider_runtime
 
     clock = [100.0]
     monkeypatch.setattr(provider_runtime, "time",
@@ -1372,7 +1357,7 @@ async def test_a_closing_stream_keeps_its_realtime_slot_until_closed() -> None:
     runtime = PluginProviderRuntime(invoke=slow_close)
     registry = get_exchange_registry()
     try:
-        runtime.register_plugin(core_contributions(
+        runtime.register_plugin(provider_contributions(
             PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=1))))
         provider = registry.get_plugin("mock-fx")
         config = IngestionConfig(proxy_mode="none")
@@ -1399,7 +1384,7 @@ async def test_a_stream_counts_from_scheduling_its_close_until_it_closes() -> No
     runtime = PluginProviderRuntime(invoke=sidecar.invoke)
     registry = get_exchange_registry()
     try:
-        runtime.register_plugin(core_contributions(
+        runtime.register_plugin(provider_contributions(
             PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=1))))
         provider = registry.get_plugin("mock-fx")
         config = IngestionConfig(proxy_mode="none")
@@ -1436,7 +1421,7 @@ async def test_stopping_a_feed_lets_its_stream_close_finish() -> None:
     runtime = PluginProviderRuntime(invoke=invoke)
     registry = get_exchange_registry()
     try:
-        runtime.register_plugin(core_contributions(
+        runtime.register_plugin(provider_contributions(
             PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=1))))
         provider = registry.get_plugin("mock-fx")
         config = IngestionConfig(proxy_mode="none")
@@ -1474,7 +1459,7 @@ async def test_a_failed_close_keeps_the_realtime_slot_until_the_provider_stops(f
     runtime = PluginProviderRuntime(invoke=failing_close)
     registry = get_exchange_registry()
     try:
-        runtime.register_plugin(core_contributions(
+        runtime.register_plugin(provider_contributions(
             PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=1))))
         provider = registry.get_plugin("mock-fx")
         config = IngestionConfig(proxy_mode="none")
@@ -1514,7 +1499,7 @@ async def test_an_open_the_provider_refused_holds_no_slot(refusal: Exception) ->
     runtime = PluginProviderRuntime(invoke=invoke)
     registry = get_exchange_registry()
     try:
-        runtime.register_plugin(core_contributions(
+        runtime.register_plugin(provider_contributions(
             PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=1))))
         provider = registry.get_plugin("mock-fx")
         config = IngestionConfig(proxy_mode="none")
@@ -1550,7 +1535,7 @@ async def test_an_unconfirmed_open_keeps_its_slot_until_the_provider_stops(failu
     runtime = PluginProviderRuntime(invoke=invoke)
     registry = get_exchange_registry()
     try:
-        runtime.register_plugin(core_contributions(
+        runtime.register_plugin(provider_contributions(
             PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=1))))
         provider = registry.get_plugin("mock-fx")
         config = IngestionConfig(proxy_mode="none")
@@ -1585,7 +1570,7 @@ async def test_a_restarted_sidecar_frees_the_slots_it_could_not_confirm() -> Non
     runtime = PluginProviderRuntime(invoke=invoke, instance=lambda contribution: activation[0])
     registry = get_exchange_registry()
     try:
-        runtime.register_plugin(core_contributions(
+        runtime.register_plugin(provider_contributions(
             PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=1))))
         provider = registry.get_plugin("mock-fx")
         config = IngestionConfig(proxy_mode="none")
@@ -1620,7 +1605,7 @@ async def test_a_sidecar_that_stopped_holds_no_slot() -> None:
     runtime = PluginProviderRuntime(invoke=invoke, instance=lambda contribution: activation[0])
     registry = get_exchange_registry()
     try:
-        runtime.register_plugin(core_contributions(
+        runtime.register_plugin(provider_contributions(
             PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=1))))
         provider = registry.get_plugin("mock-fx")
         config = IngestionConfig(proxy_mode="none")
@@ -1641,7 +1626,7 @@ async def test_an_open_cancelled_before_it_is_sent_holds_no_slot() -> None:
     runtime = PluginProviderRuntime(invoke=sidecar.invoke)
     registry = get_exchange_registry()
     try:
-        runtime.register_plugin(core_contributions(
+        runtime.register_plugin(provider_contributions(
             PluginManifest.from_wire(_fx_with_quotas(ratePerMinute=1, realtimeSymbols=2))))
         provider = registry.get_plugin("mock-fx")
         config = IngestionConfig(proxy_mode="none")
@@ -1668,7 +1653,7 @@ async def test_the_realtime_quota_caps_symbols_with_open_streams() -> None:
     runtime = PluginProviderRuntime(invoke=sidecar.invoke)
     registry = get_exchange_registry()
     try:
-        runtime.register_plugin(core_contributions(
+        runtime.register_plugin(provider_contributions(
             PluginManifest.from_wire(_fx_with_quotas(realtimeSymbols=1))))
         provider = registry.get_plugin("mock-fx")
         config = IngestionConfig(proxy_mode="none")
@@ -1693,488 +1678,3 @@ async def test_the_realtime_quota_caps_symbols_with_open_streams() -> None:
 
 
 # -- installed provider -------------------------------------------------------
-
-
-@_async_test
-async def test_an_installed_provider_reads_history_with_the_users_key(tmp_path: Path) -> None:
-    fixture = build_mock_exchange_provider_bundle(
-        tmp_path / "bundle", manifest_path=KEYED_FX_PROVIDER_MANIFEST
-    )
-    root = tmp_path / "managed"
-    audit = AuditLog(root / "audit-v2" / "events")
-    installer = PlatformPluginInstaller(
-        root=root, host_version="0.4.0",
-        grant_store=GrantStore(root / GRANT_STORE_FILE_NAME, audit_log=audit,
-                               available_restricted_permissions=("secrets.use",)),
-    )
-    installed = installer.install(
-        fixture.bundle.path, expected_sha256=fixture.bundle.sha256, enabled=True,
-    )
-    assert installed.state == "staged"
-    for permission_id in ("network.connect", "secrets.use"):
-        installer.grant_permission(PLUGIN, permission_id)
-    assert installer.enable(PLUGIN).state == "active"
-
-    bars = [
-        {"t": MONDAY_MS + index * MINUTE_MS, "o": 1.08, "h": 1.09, "l": 1.07, "c": 1.085, "v": 12}
-        for index in range(3)
-    ]
-    transport = _Transport(PinnedHttpResponse(
-        200, (("content-type", "application/json"),),
-        json.dumps({"bars": bars, "account": KEY}).encode(),
-    ))
-    platform = CorePluginPlatform(
-        root=root, host_name="CandleScope", host_version="0.4.0",
-        network_resolver=lambda host, port: (PUBLIC_IP,), network_transport=transport,
-    )
-    await platform.start()
-    owner, _ = _key_store(tmp_path)
-    registry = get_exchange_registry()
-    try:
-        assert platform.providers.registered_exchanges() == ("keyed-fx",)
-        assert [item["id"] for item in owner.status()["pluginSources"]] == [SOURCE]
-        provider = registry.get_plugin("keyed-fx")
-        request = TransportRequest(
-            descriptor=StreamDescriptor("EURUSD", StreamType.KLINE, interval="1m",
-                                        exchange="keyed-fx", market_type="forex",
-                                        series_identity=EURUSD),
-            limit=3, start_ms=MONDAY_MS, end_ms=MONDAY_MS + 2 * MINUTE_MS,
-        )
-        # Nothing saved yet: the gateway refuses and nothing reaches the vendor.
-        with pytest.raises(PlatformHostRemoteError) as missing:
-            await provider.fetch_history(request)
-        assert missing.value.details["remoteCode"] == "PLUGIN_CREDENTIAL_MISSING"
-        assert transport.requests == []
-
-        owner.save(SOURCE, "apiKey", KEY)
-        messages = await provider.fetch_history(request)
-        assert [item.payload["payload"]["openTimeMs"] for item in messages] == [
-            bar["t"] for bar in bars
-        ]
-        [sent] = transport.requests
-        assert sent.host == "fx.example.com"
-        assert sent.headers["x-api-key"] == KEY
-        # Slots the Host cannot confirm are scoped to this sidecar activation.
-        market = provider._market_contribution
-        activation = platform._provider_activation(market)
-        assert isinstance(activation, int) and activation > 0
-        assert platform._provider_activation(market) == platform.manager.supervisor(
-            market.plugin_id, market.entrypoint_id).generation
-        assert parse_qs(urlsplit(sent.target).query) == {
-            "symbol": ["EURUSD"], "interval": ["1m"], "limit": ["3"],
-            "start": [str(MONDAY_MS)], "end": [str(MONDAY_MS + 2 * MINUTE_MS)],
-        }
-        events = b"".join(path.read_bytes() for path in (root / "audit-v2" / "events").glob("*.json"))
-        assert KEY.encode() not in events
-    finally:
-        await platform.stop()
-        registry.unregister("keyed-fx")
-
-    # Uninstalling keeps the saved key but not the approval to use it.
-    installer.uninstall(PLUGIN)
-    reinstalled = installer.install(
-        fixture.bundle.path, expected_sha256=fixture.bundle.sha256, enabled=True,
-    )
-    assert reinstalled.state == "staged"
-    decisions = {
-        item.permission_id: item.decision
-        for item in installer.grant_store.load().by_id()[PLUGIN].permissions
-    }
-    assert decisions == {"network.connect": "granted", "secrets.use": "revoked"}
-    assert credentials_module.saved_secret(SOURCE, "apiKey") == KEY
-
-
-async def _keyed_platform(tmp_path: Path) -> tuple[PlatformPluginInstaller, CorePluginPlatform]:
-    installer = _keyed_installer(tmp_path)
-    assert installer.enable(PLUGIN).state == "active"
-    platform = CorePluginPlatform(
-        root=tmp_path / "managed", host_name="CandleScope", host_version="0.4.0",
-        network_resolver=lambda host, port: (PUBLIC_IP,),
-        network_transport=_Transport(PinnedHttpResponse(200, (), b"{}")),
-    )
-    await platform.start()
-    return installer, platform
-
-
-def _management_client(platform: CorePluginPlatform) -> tuple[httpx.AsyncClient, LocalManagementGuard]:
-    guard = LocalManagementGuard(
-        ("http://127.0.0.1:5173",),
-        session_token="d6b-session-token-0123456789abcdef",
-        csrf_token="d6b-csrf-token-0123456789abcdefghi",
-    )
-    app = FastAPI()
-    app.state.plugin_platform_v2 = platform
-    app.state.plugin_platform_v2_management_guard = guard
-    app.include_router(create_core_plugin_router())
-    client = httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 43209)),
-        base_url="http://127.0.0.1",
-    )
-    return client, guard
-
-
-@pytest.mark.parametrize("fails", [False, True])
-@_async_test
-async def test_uninstall_closes_provider_streams_before_revoking_the_key(
-    tmp_path: Path, fails: bool
-) -> None:
-    installer, platform = await _keyed_platform(tmp_path)
-    registry = get_exchange_registry()
-    seen: list[str] = []
-    clear = platform.providers.clear_plugin
-
-    async def recording(plugin_id: str, *, reason: str) -> None:
-        if platform.providers.registered_exchanges():
-            # A stream close sent now may need the key: is it still approved?
-            seen.append(_decisions(installer)["secrets.use"])
-        await clear(plugin_id, reason=reason)
-
-    platform.providers.clear_plugin = recording  # type: ignore[method-assign]
-    if fails:
-        def broken(plugin_id: str) -> None:
-            raise RuntimeError("registry write failed")
-
-        platform.installer.uninstall = broken  # type: ignore[method-assign]
-    client, guard = _management_client(platform)
-    try:
-        async with client:
-            response = await client.post(
-                f"/api/v2/plugins/manage/{PLUGIN}/uninstall",
-                headers=guard.trusted_headers(user_action="uninstall-keyed"),
-            )
-        assert seen == ["granted"]
-        if fails:
-            assert response.status_code >= 400
-            # Still installed: reconciling started it again, provider too.
-            assert platform.providers.registered_exchanges() == ("keyed-fx",)
-            assert _decisions(installer)["secrets.use"] == "granted"
-        else:
-            assert response.status_code == 200
-            assert platform.providers.registered_exchanges() == ()
-            assert _decisions(installer)["secrets.use"] == "revoked"
-    finally:
-        await platform.stop()
-        registry.unregister("keyed-fx")
-
-
-@_async_test
-async def test_slow_stream_closes_do_not_hold_up_revoking_the_key(tmp_path: Path, monkeypatch) -> None:
-    import app.plugin_core_v2.runtime as core_runtime
-
-    monkeypatch.setattr(core_runtime, "PROVIDER_REMOVAL_GRACE_SECONDS", 0.1)
-    installer, platform = await _keyed_platform(tmp_path)
-    registry = get_exchange_registry()
-    release = asyncio.Event()
-    provider = registry.get_plugin("keyed-fx")
-    shutdown = provider.shutdown
-
-    async def slow(reason: str) -> None:
-        await release.wait()  # stream closes stuck behind a slow channel
-        await shutdown(reason)
-
-    provider.shutdown = slow  # type: ignore[method-assign]
-    client, guard = _management_client(platform)
-    try:
-        async with client:
-            request = asyncio.create_task(client.post(
-                f"/api/v2/plugins/manage/{PLUGIN}/uninstall",
-                headers=guard.trusted_headers(user_action="uninstall-keyed"),
-            ))
-            for _ in range(500):
-                if _decisions(installer)["secrets.use"] == "revoked" or request.done():
-                    break
-                await asyncio.sleep(0.01)
-            # After the grace period the key approval goes, closes or not.
-            assert _decisions(installer)["secrets.use"] == "revoked"
-            assert not request.done()  # reconciling still waits for the teardown
-            release.set()
-            response = await asyncio.wait_for(request, timeout=10)
-        assert response.status_code == 200
-        assert platform.providers.registered_exchanges() == ()
-    finally:
-        release.set()
-        await platform.stop()
-        registry.unregister("keyed-fx")
-
-
-@_async_test
-async def test_the_grace_period_counts_waiting_for_another_reconcile(tmp_path: Path, monkeypatch) -> None:
-    import app.plugin_core_v2.runtime as core_runtime
-
-    monkeypatch.setattr(core_runtime, "PROVIDER_REMOVAL_GRACE_SECONDS", 0.1)
-    installer, platform = await _keyed_platform(tmp_path)
-    registry = get_exchange_registry()
-    client, guard = _management_client(platform)
-    held = False
-    try:
-        await platform._reconcile_lock.acquire()  # another plugin is reconciling
-        held = True
-        async with client:
-            request = asyncio.create_task(client.post(
-                f"/api/v2/plugins/manage/{PLUGIN}/uninstall",
-                headers=guard.trusted_headers(user_action="uninstall-keyed"),
-            ))
-            for _ in range(500):
-                if _decisions(installer)["secrets.use"] == "revoked" or request.done():
-                    break
-                await asyncio.sleep(0.01)
-            assert _decisions(installer)["secrets.use"] == "revoked"
-            platform._reconcile_lock.release()
-            held = False
-            response = await asyncio.wait_for(request, timeout=10)
-        assert response.status_code == 200
-        assert platform.providers.registered_exchanges() == ()
-    finally:
-        if held:
-            platform._reconcile_lock.release()
-        await platform.stop()
-        registry.unregister("keyed-fx")
-
-
-@_async_test
-async def test_an_uninstall_abandoned_before_its_turn_changes_nothing(tmp_path: Path) -> None:
-    installer, platform = await _keyed_platform(tmp_path)
-    registry = get_exchange_registry()
-    client, guard = _management_client(platform)
-    lock = platform.marketplace.cutover_lock
-    held = False
-    try:
-        await lock.acquire()  # an update is cutting over
-        held = True
-        async with client:
-            request = asyncio.create_task(client.post(
-                f"/api/v2/plugins/manage/{PLUGIN}/uninstall",
-                headers=guard.trusted_headers(user_action="uninstall-keyed"),
-            ))
-            await asyncio.sleep(0.1)
-            request.cancel()  # the request goes away while it waits its turn
-            await asyncio.gather(request, return_exceptions=True)
-        lock.release()
-        held = False
-        await asyncio.sleep(0.1)
-        assert not lock.locked()
-        assert _decisions(installer)["secrets.use"] == "granted"
-        assert platform.providers.registered_exchanges() == ("keyed-fx",)
-    finally:
-        if held:
-            lock.release()
-        await platform.stop()
-        registry.unregister("keyed-fx")
-
-
-@_async_test
-async def test_a_failed_uninstall_leaves_a_plugin_without_providers_running(tmp_path: Path) -> None:
-    installer, platform = await _keyed_platform(tmp_path)
-    registry = get_exchange_registry()
-    reconciled: list[str] = []
-
-    async def reconcile(plugin_id: str) -> None:
-        reconciled.append(plugin_id)
-
-    def broken(plugin_id: str) -> None:
-        raise RuntimeError("installer lock busy")
-
-    platform.providers.has_providers = lambda plugin_id: False  # type: ignore[method-assign]
-    platform.reconcile_plugin = reconcile  # type: ignore[method-assign]
-    platform.installer.uninstall = broken  # type: ignore[method-assign]
-    client, guard = _management_client(platform)
-    try:
-        async with client:
-            response = await client.post(
-                f"/api/v2/plugins/manage/{PLUGIN}/uninstall",
-                headers=guard.trusted_headers(user_action="uninstall-keyed"),
-            )
-        assert response.status_code >= 400
-        assert reconciled == []  # nothing to put back: its work keeps running
-    finally:
-        await platform.stop()
-        registry.unregister("keyed-fx")
-
-
-@_async_test
-async def test_a_failed_uninstall_that_changed_the_registry_reconciles(tmp_path: Path) -> None:
-    installer, platform = await _keyed_platform(tmp_path)
-    registry = get_exchange_registry()
-    reconciled: list[str] = []
-    real_reconcile = platform.reconcile_plugin
-
-    async def reconcile(plugin_id: str) -> None:
-        reconciled.append(plugin_id)
-        await real_reconcile(plugin_id)
-
-    uninstall = platform.installer.uninstall
-
-    def half_done(plugin_id: str) -> None:
-        uninstall(plugin_id)
-        raise OSError("read-only storage")  # removed, then cleanup failed
-
-    platform.providers.has_providers = lambda plugin_id: False  # type: ignore[method-assign]
-    platform.reconcile_plugin = reconcile  # type: ignore[method-assign]
-    platform.installer.uninstall = half_done  # type: ignore[method-assign]
-    client, guard = _management_client(platform)
-    try:
-        async with client:
-            response = await client.post(
-                f"/api/v2/plugins/manage/{PLUGIN}/uninstall",
-                headers=guard.trusted_headers(user_action="uninstall-keyed"),
-            )
-        assert response.status_code >= 400
-        # The registry no longer lists it, so the runtime stops it too.
-        assert reconciled == [PLUGIN]
-        assert not any(owner[0] == PLUGIN for owner in platform.manager.owner_keys())
-    finally:
-        await platform.stop()
-        registry.unregister("keyed-fx")
-
-
-@_async_test
-async def test_uninstall_does_not_need_the_installers_whole_root_checks(tmp_path: Path) -> None:
-    installer, platform = await _keyed_platform(tmp_path)
-    registry = get_exchange_registry()
-
-    def unsafe(plugin_id: str) -> None:
-        raise RuntimeError("staging directory is a symlink")  # unrelated to uninstall
-
-    platform.installer.capture_activation_state = unsafe  # type: ignore[method-assign]
-    client, guard = _management_client(platform)
-    try:
-        async with client:
-            response = await client.post(
-                f"/api/v2/plugins/manage/{PLUGIN}/uninstall",
-                headers=guard.trusted_headers(user_action="uninstall-keyed"),
-            )
-        assert response.status_code == 200
-        assert _decisions(installer)["secrets.use"] == "revoked"
-    finally:
-        await platform.stop()
-        registry.unregister("keyed-fx")
-
-
-@_async_test
-async def test_an_unreadable_registry_refuses_uninstall_before_anything_stops(tmp_path: Path) -> None:
-    installer, platform = await _keyed_platform(tmp_path)
-    registry = get_exchange_registry()
-    client, guard = _management_client(platform)
-    try:
-        platform.installer.registry_path.write_text("{not json", encoding="utf-8")
-        async with client:
-            response = await client.post(
-                f"/api/v2/plugins/manage/{PLUGIN}/uninstall",
-                headers=guard.trusted_headers(user_action="uninstall-keyed"),
-            )
-        assert response.status_code >= 400
-        assert platform.providers.registered_exchanges() == ("keyed-fx",)
-        assert any(owner[0] == PLUGIN for owner in platform.manager.owner_keys())
-    finally:
-        await platform.stop()
-        registry.unregister("keyed-fx")
-
-
-@_async_test
-async def test_removing_providers_reports_what_it_retired_under_the_lock(tmp_path: Path) -> None:
-    installer, platform = await _keyed_platform(tmp_path)
-    registry = get_exchange_registry()
-    try:
-        async with platform._reconcile_lock:  # another reconcile is replacing them
-            await platform.providers.clear_plugin(PLUGIN, reason="plugin-reconcile")
-            removing = asyncio.create_task(
-                platform.remove_providers(PLUGIN, reason="plugin-uninstall"))
-            await asyncio.sleep(0.05)
-            platform.providers.register_plugin(platform._plugin_contributions[PLUGIN])
-        # It retired the replacements, so a failed uninstall must put them back.
-        assert await asyncio.wait_for(removing, timeout=5) is True
-        assert platform.providers.registered_exchanges() == ()
-    finally:
-        await platform.stop()
-        registry.unregister("keyed-fx")
-
-
-@_async_test
-async def test_an_uninstall_whose_request_goes_away_still_finishes(tmp_path: Path) -> None:
-    installer, platform = await _keyed_platform(tmp_path)
-    registry = get_exchange_registry()
-    started, release = threading.Event(), threading.Event()
-    uninstall = platform.installer.uninstall
-
-    def slow(plugin_id: str) -> Any:
-        started.set()
-        release.wait(10)
-        return uninstall(plugin_id)
-
-    platform.installer.uninstall = slow  # type: ignore[method-assign]
-    client, guard = _management_client(platform)
-    try:
-        async with client:
-            request = asyncio.create_task(client.post(
-                f"/api/v2/plugins/manage/{PLUGIN}/uninstall",
-                headers=guard.trusted_headers(user_action="uninstall-keyed"),
-            ))
-            for _ in range(500):
-                if started.is_set() or request.done():
-                    break
-                await asyncio.sleep(0.01)
-            assert started.is_set(), request.result() if request.done() else "never started"
-            request.cancel()  # the request goes away while the installer works
-            await asyncio.gather(request, return_exceptions=True)
-            release.set()
-            for _ in range(500):
-                if (_decisions(installer)["secrets.use"] == "revoked"
-                        and not platform.manager.owner_keys()):
-                    break
-                await asyncio.sleep(0.01)
-        # The uninstall committed and the runtime agrees: nothing left running.
-        assert _decisions(installer)["secrets.use"] == "revoked"
-        assert platform.providers.registered_exchanges() == ()
-        assert not any(owner[0] == PLUGIN for owner in platform.manager.owner_keys())
-    finally:
-        release.set()
-        await platform.stop()
-        registry.unregister("keyed-fx")
-
-
-def _keyed_installer(tmp_path: Path) -> PlatformPluginInstaller:
-    fixture = build_mock_exchange_provider_bundle(
-        tmp_path / "bundle", manifest_path=KEYED_FX_PROVIDER_MANIFEST
-    )
-    root = tmp_path / "managed"
-    installer = PlatformPluginInstaller(
-        root=root, host_version="0.4.0",
-        grant_store=GrantStore(root / GRANT_STORE_FILE_NAME,
-                               audit_log=AuditLog(root / "audit-v2" / "events"),
-                               available_restricted_permissions=("secrets.use",)),
-    )
-    installer.install(fixture.bundle.path, expected_sha256=fixture.bundle.sha256)
-    for permission_id in ("network.connect", "secrets.use"):
-        installer.grant_permission(PLUGIN, permission_id)
-    return installer
-
-
-def _decisions(installer: PlatformPluginInstaller) -> dict[str, str]:
-    record = installer.grant_store.load().by_id()[PLUGIN]
-    return {item.permission_id: item.decision for item in record.permissions}
-
-
-def test_a_provider_whose_files_are_broken_can_still_be_uninstalled(tmp_path, monkeypatch) -> None:
-    installer = _keyed_installer(tmp_path)
-
-    def broken(*args: Any, **kwargs: Any) -> Any:
-        raise PlatformInstallerError("installation files are damaged")
-
-    monkeypatch.setattr(installer, "_verify_installation", broken)
-    installer.uninstall(PLUGIN)
-    assert [item["pluginId"] for item in installer.list_plugins()] == []
-    assert _decisions(installer) == {"network.connect": "granted", "secrets.use": "revoked"}
-
-
-def test_a_failed_uninstall_keeps_the_key_approval(tmp_path, monkeypatch) -> None:
-    installer = _keyed_installer(tmp_path)
-
-    def disk_full(*args: Any, **kwargs: Any) -> Any:
-        raise OSError("disk full")
-
-    monkeypatch.setattr(installer, "_commit_registry_change", disk_full)
-    with pytest.raises(OSError):
-        installer.uninstall(PLUGIN)
-    assert [item["pluginId"] for item in installer.list_plugins()] == [PLUGIN]
-    assert _decisions(installer) == {"network.connect": "granted", "secrets.use": "granted"}
-    assert not installer.state_transaction_path.exists()
