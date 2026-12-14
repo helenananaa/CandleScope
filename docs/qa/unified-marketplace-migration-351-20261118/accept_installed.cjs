@@ -36,11 +36,11 @@ async function within(ms, label, promise) {
   }
 }
 // The tails of the application's own logs: the startup error box's text and the backend's.
-async function logTails(profile) {
+async function logTails(userData) {
   const tails = {};
   for (const name of ["desktop-startup-error.log", "backend-sidecar.log"]) {
     try {
-      tails[name] = (await fs.readFile(path.join(profile, "logs", name), "utf8")).slice(-4000);
+      tails[name] = (await fs.readFile(path.join(userData, "logs", name), "utf8")).slice(-4000);
     } catch (err) {
       if (err.code !== "ENOENT") tails[name] = String(err);
     }
@@ -83,6 +83,36 @@ async function main() {
     "CANDLESCOPE_DESKTOP_URL", "CANDLESCOPE_DESKTOP_SKIP_SIDECAR",
     "CANDLESCOPE_DESKTOP_SIDECAR_COMMAND_JSON", "CANDLESCOPE_PYTHON",
   ]) delete env[key];
+  const predecessor = mode === "--verify-restored-predecessor";
+  let userData = profile;
+  if (predecessor) {
+    // The previous application reopens only the migrated plugin data (#914): the retained
+    // theme selection, the old catalog entry and the byte-identical files all live under
+    // profile/plugins. Every other data location is a new empty folder, so a database that
+    // the current application moved to a newer schema (replay training schema 30 in run
+    // 49223462800) cannot stop the previous application from starting. Going back across
+    // those database versions follows RELEASE_NOTES' restore steps instead. The folder name
+    // stays short: programs put sockets under TMPDIR, and macOS limits socket paths to 104 bytes.
+    const fresh = path.join(qa, "old-app");
+    await fs.mkdir(fresh);
+    const folders = {
+      userData: "user-data", data: "data", library: "library", home: "home", temp: "tmp",
+    };
+    for (const name of Object.values(folders)) await fs.mkdir(path.join(fresh, name));
+    const at = key => path.join(fresh, folders[key]);
+    userData = at("userData");
+    Object.assign(env, {
+      HOME: at("home"), TMPDIR: at("temp"),
+      CANDLESCOPE_DESKTOP_USER_DATA: userData,
+      CANDLE_DATA_DIR: at("data"),
+      CANDLESCOPE_LOCAL_DATA_DIR: at("library"),
+    });
+    // Relative to the QA folder.
+    receipt.previousAppFolders = {
+      pluginData: path.relative(qa, env.CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT),
+      fresh: Object.fromEntries(Object.keys(folders).map(key => [key, path.relative(qa, at(key))])),
+    };
+  }
   const record = () => writeFileSync(receiptPath, JSON.stringify(receipt, null, 2) + "\n");
   // Also written at every phase, so a run that is stopped from outside still says how far it
   // got: whole (written beside it, then renamed over it) and never stopping the cleanup. The
@@ -128,7 +158,7 @@ async function main() {
       })));
       processTree = trackInstalledProcesses(identity.pid);
       assert.equal(identity.packaged, true);
-      assert.equal(path.resolve(identity.userData), profile);
+      assert.equal(path.resolve(identity.userData), userData);
       result.electron = identity.electron;
       phase("first window");
       const page = await electron.firstWindow({ timeout: 90000 });
@@ -268,7 +298,7 @@ async function main() {
       result.failure = String(err);
       result.failedAt = result.phase;
       progress(`${name}: failed at ${result.phase}: ${result.failure}`);
-      result.appLogs = await logTails(profile);
+      result.appLogs = await logTails(userData);
       const startupError = result.appLogs["desktop-startup-error.log"];
       if (startupError) progress(`${name}: desktop-startup-error.log ends with:\n${startupError}`);
       throw err;
@@ -320,7 +350,7 @@ async function main() {
             result.killedAfterCloseTimeout = killed;
             progress(`${name}: ${err.message}; killed ${killed.join(", ") || "nothing"}`);
             // Again after the kill: what the app wrote while it was closing.
-            result.appLogs = await logTails(profile);
+            result.appLogs = await logTails(userData);
             snapshot();
           }
           if (owned) {
@@ -350,8 +380,8 @@ async function main() {
     }
   }
 
-  if (mode === "--verify-restored-predecessor") {
-    await inSession("reuse retained data in the previous application", async q => {
+  if (predecessor) {
+    await inSession("reuse retained plugin data in the previous application", async q => {
       q.check("retained appearance");
       q.result.retainedAppearance = await q.color(fixtures.upgrade.color);
       q.check("previous catalog");
@@ -367,6 +397,14 @@ async function main() {
       q.check("legacy files");
       await preserved();
       q.result.legacyFilesByteIdentical = true;
+      q.check("fresh folders");
+      // The backend opened its databases in the new data folder, not the migrated profile's.
+      const { fresh } = receipt.previousAppFolders;
+      q.result.freshFolderContents = {
+        data: (await fs.readdir(path.join(qa, fresh.data))).sort(),
+        userData: (await fs.readdir(path.join(qa, fresh.userData))).sort(),
+      };
+      assert.notDeepEqual(q.result.freshFolderContents.data, []);
     });
     receipt.ok = true;
     record();
