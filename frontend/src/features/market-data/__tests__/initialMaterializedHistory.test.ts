@@ -11,7 +11,7 @@ import { epochSeconds } from "../../../test/testHelpers.js";
 import type { ComposedHistoryCapability } from "../composedHistoryAdmission.js";
 
 const series = { exchange: "binance", marketType: "futures", symbol: "BTCUSDT", interval: "10007m" };
-const ready: KlineFetchResult = {
+const ready: KlineFetchResult & { data: KlineBar[] } = {
   data: [{ time: epochSeconds(600420), open: 1, high: 2, low: 1, close: 2, volume: 3, is_closed: true }],
   source: "storage", complete: true, retryable: false, history_state: "ready",
   all_rows_final: true, verified_contiguous: true, has_tail_gap: false, missing_ranges: [],
@@ -189,6 +189,39 @@ test("qualified over-budget initial history carries its contract through the rea
   assert.notEqual(h.calls[0]?.materializedOnly, true);
   assert.deepEqual(h.commits.filter(rows => rows.length), [ready.data]);
 });
+
+for (const fence of ["probe", "retry", "new-chart"] as const) {
+  test(`a disconnect during the composed ${fence} only retries the same active chart`, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let calls = 0;
+    const h = harness(async () => {
+      calls++;
+      if (calls === 1 && fence !== "probe") return {
+        ...ready, data: [], backfill_triggered: false, history_state: "pending", retryable: true,
+        complete: false, verified_contiguous: false,
+      };
+      if (calls === (fence === "probe" ? 1 : 2)) {
+        if (fence === "new-chart") h.feed.beginEpoch(series);
+        else h.feed.fenceDisconnectedRequests(series);
+        return { ...ready, data: [{ ...ready.data[0]!, close: 1.5 }] };
+      }
+      return ready;
+    }, "10007m", {
+      contractId: "qualified-v1", sourceWidthsSeconds: [86400, 14400, 3600, 900, 300, 60],
+    });
+    await h.load("BTCUSDT", "10007m");
+    t.mock.timers.tick(0);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(calls, fence === "probe" ? 1 : 2);
+    assert.deepEqual(h.commits.filter(rows => rows.length), []);
+    t.mock.timers.tick(3_000);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(calls, fence === "retry" ? 3 : 2);
+    assert.deepEqual(h.commits.filter(rows => rows.length), fence === "new-chart" ? [] : [ready.data]);
+    assert.ok(h.calls.every(c => c.countBack === 128 && c.compositionContract === "qualified-v1"));
+    assert.equal(h.pending.at(-1), false);
+  });
+}
 
 test("over-budget initial history paints a trusted stored target using one read-only probe", async () => {
   const h = harness(async () => ready);

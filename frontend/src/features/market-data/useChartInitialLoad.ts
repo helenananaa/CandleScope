@@ -648,6 +648,13 @@ export function useChartInitialLoad({
       readOnlyProbe = false,
     ): boolean {
       if (!ownsInitialResult(historyResult)) {
+        // A stream disconnect fences HTTP reads without changing the
+        // active chart's epoch. Its latest-two recovery cannot satisfy
+        // this viewport. Discard the response and keep the bounded retry.
+        if (historyResult?.stale && historyResult.active && ownsInitialResult(undefined)) {
+          startInitialHistoryRetry();
+          return false;
+        }
         relinquishInitialOwnership();
         return false;
       }
@@ -913,7 +920,7 @@ export function useChartInitialLoad({
               source: retryResult.source || "unknown",
               bars: retryResult.data?.length || 0,
             });
-            commitHistoryResult(retryResult);
+            if (!commitHistoryResult(retryResult)) return false;
             return !isKlineResultRepairPending(retryResult);
           }
         } catch (retryErr) {
