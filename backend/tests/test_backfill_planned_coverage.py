@@ -201,6 +201,39 @@ def test_large_cold_groups_yield_to_another_interactive_chart_until_its_page_fin
     asyncio.run(run())
 
 
+def test_finished_viewport_in_a_longer_warm_tail_no_longer_prevents_cold_grouping():
+    async def run():
+        seen = []
+
+        async def execute(req):
+            seen.append((req.interval, req.priority, req._cold_group is not None))
+            return RepairOutcome(req, "completed", verified_contiguous=True)
+
+        scheduler = scheduler_for(execute)
+        try:
+            page = request(0, 15, name="page", interval="10007m", metadata={
+                "required_history_composition": "binance.usdm.trade-klines/base-utc/1",
+                "query_reason": "query_empty", "history_calendar_id": "crypto.24x7.utc",
+            })
+            page.priority, page.reason = 10, "initial_history"
+            tail = request(0, 1999, name="tail")
+            tail.requester, tail.priority, tail.reason = "warm_start_custom_tail", 25, "visible_seed_gap"
+            visible = request(1000, 1999, name="visible")
+            visible.requester, visible.priority, visible.reason = "klines_history", 10, "initial_history"
+            _, complete = scheduler.submit(page)
+            handle, shared = scheduler.submit(tail)
+            assert scheduler.submit(visible)[0] == handle
+            await asyncio.wait_for(asyncio.gather(complete, shared), 3)
+            # The parent retains priority 10. Only the 25-priority chunk
+            # remains once the shared visible half has finished.
+            first = seen.index(("1m", 10, False))
+            last = seen.index(("1m", 25, False))
+            assert ("10007m", 10, True) in seen[first + 1:last]
+        finally:
+            await scheduler.shutdown()
+    asyncio.run(run())
+
+
 def test_composed_restart_keeps_its_contract_floor_and_gets_a_turn_before_old_ledger_audit():
     from app.data_engine.data_manager.backfill_coordinator import BackfillCoordinator
 

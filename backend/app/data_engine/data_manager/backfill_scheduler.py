@@ -1847,10 +1847,13 @@ class BackfillScheduler:
         # Dispatch fairness rotates per chunk, not per HTTP page. A group
         # can occupy nine REST turns. Keep rotations short while another
         # visible page of equal or higher priority still needs the lane.
-        if any(other is not state and not other.stale and not other.cancel_requested
-               and other.failed is None and other.pending_count
-               and other.request.priority <= request.priority and self._is_interactive(other.request)
-               for other in self._requests.values()):
+        # A warm tail can share just one chunk with the visible page.
+        # Its parent retains that rank after the visible chunk has finished.
+        if any(peer.parent_id != chunk.parent_id and peer.request.priority <= request.priority
+               and self._is_interactive(peer.request)
+               and (owner := self._requests.get(peer.parent_id)) is not None
+               and not owner.stale and not owner.cancel_requested and owner.failed is None
+               for peer in self._chunks.values()):
             return None
         start = request.start_ms
         now = time.monotonic()
