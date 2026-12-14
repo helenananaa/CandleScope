@@ -200,6 +200,9 @@ jobs:
       - name: Check retained rollback data in the previous packaged application
         id: predecessor
         if: github.event_name == 'workflow_dispatch' && inputs.verify_predecessor
+        # Packaging the previous application took 17 min on macos-15-intel (run 49206977720).
+        # A hang here ends this step, not the job, so the summary and receipts still upload.
+        timeout-minutes: 30
         working-directory: plugin-rollback-predecessor
         env:
           CSC_FOR_PULL_REQUEST: 'true'
