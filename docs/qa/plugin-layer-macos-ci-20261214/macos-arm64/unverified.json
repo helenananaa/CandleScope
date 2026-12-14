@@ -1,0 +1,146 @@
+{
+  "platform": "darwin",
+  "arch": "arm64",
+  "steps": [
+    {
+      "id": "tracker",
+      "check": "Installed process tracker",
+      "outcome": "success",
+      "result": "passed"
+    },
+    {
+      "id": "rust",
+      "check": "Rust aho-corasick build",
+      "outcome": "success",
+      "result": "passed"
+    },
+    {
+      "id": "candidate",
+      "check": "Candidate executor check from the source checkout; the source-level marketplace policy refuses the restricted sidecar without isolation",
+      "outcome": "success",
+      "result": "passed"
+    },
+    {
+      "id": "package",
+      "check": "Unpacked .app, ad-hoc signed; codesign --verify",
+      "outcome": "success",
+      "result": "passed"
+    },
+    {
+      "id": "installed",
+      "check": "Hello Command: install, invoke, full quit, restart, invoke; the bundled Python indicator computes the same values before and after the restart (sent afresh each time); restricted aho-corasick imported locally is refused with the isolation message",
+      "outcome": "success",
+      "result": "passed"
+    },
+    {
+      "id": "takeover",
+      "check": "LOCAL_OFFLINE: startup takeover, startup fault, independent disable, restart, private file unchanged",
+      "outcome": "success",
+      "result": "passed"
+    },
+    {
+      "id": "pine",
+      "check": "Bundled Pine: chart frames, CSV import, queued and native runs, replay snapshot, restart restore, upgrade, rollback, disable, process cleanup",
+      "outcome": "success",
+      "result": "passed"
+    },
+    {
+      "id": "marketplace",
+      "check": "Marketplace install, upgrade, migration from a Platform v2 predecessor, restart, manual and health rollback",
+      "outcome": "success",
+      "result": "passed"
+    },
+    {
+      "id": "predecessor",
+      "check": "Migrated profile reopened in the preceding packaged application",
+      "outcome": "skipped",
+      "result": "待验"
+    }
+  ],
+  "verified": [
+    "tracker",
+    "rust",
+    "candidate",
+    "package",
+    "installed",
+    "takeover",
+    "pine",
+    "marketplace"
+  ],
+  "platformResults": {
+    "restrictedSidecar": {
+      "sourceMarketplacePolicy": "refused",
+      "installedLocalImport": "refused; still not enabled after a full restart",
+      "installedMarketplace": "待验"
+    }
+  },
+  "unverified": [
+    {
+      "id": "predecessor-reopen",
+      "status": "待验",
+      "reason": "Runs only on workflow_dispatch with verify_predecessor."
+    },
+    {
+      "id": "other-architecture",
+      "status": "待验",
+      "reason": "This run covers arm64 only; x64 (Intel) needs its own run."
+    },
+    {
+      "id": "dmg-install",
+      "status": "待验",
+      "reason": "CI tests the unpacked .app; no DMG is built, mounted or installed."
+    },
+    {
+      "id": "developer-id-signing",
+      "status": "待验",
+      "reason": "The app is ad-hoc signed (build.mac.identity \"-\"); no Developer ID signature exists."
+    },
+    {
+      "id": "notarization",
+      "status": "待验",
+      "reason": "The app is not notarized (build.mac.notarize false)."
+    },
+    {
+      "id": "gatekeeper-quarantine",
+      "status": "待验",
+      "reason": "The app is launched by path without a quarantine attribute; Gatekeeper does not assess it."
+    },
+    {
+      "id": "cross-release-upgrade",
+      "status": "待验",
+      "reason": "The desktop app is not upgraded from a previous release; only plugin upgrades within one build run."
+    },
+    {
+      "id": "live-market-data",
+      "status": "待验",
+      "reason": "Live market data is not asserted. LIVE-mode steps check no market data (the app may still refresh exchange metadata in the background); only the marketplace step routes network to a closed local proxy."
+    },
+    {
+      "id": "pine-in-chart-windows",
+      "status": "待验",
+      "reason": "Pine runs through scripted chart frames and a replay snapshot; it is not mounted in live and replay chart windows across several windows."
+    },
+    {
+      "id": "cmd-q",
+      "status": "待验",
+      "reason": "The scripts end the app by closing it, not with Cmd+Q from the menu."
+    },
+    {
+      "id": "live-startup-takeover",
+      "status": "待验",
+      "reason": "Startup takeover runs in LOCAL_OFFLINE only; LIVE takeover of the other factories and non-main windows is #496."
+    },
+    {
+      "id": "saved-python-indicator-restore",
+      "status": "待验",
+      "reason": "The Python indicator source is sent again after the restart; restoring a saved Python indicator from the workspace is not checked."
+    },
+    {
+      "id": "installed-marketplace-restricted",
+      "status": "待验",
+      "reason": "The packaged marketplace step uses theme fixtures; no restricted sidecar package is submitted through the installed app's marketplace."
+    }
+  ],
+  "commit": "9feafb002fa2323e13b84df0c0d69539e3ef20dc",
+  "run": "https://github.com/helenananaa/CandleScope/actions/runs/49200601981/attempts/1"
+}
