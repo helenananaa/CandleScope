@@ -91,22 +91,23 @@ async function main() {
     // profile/plugins. Every other data location is a new empty folder, so a database that
     // the current application moved to a newer schema (replay training schema 30 in run
     // 49223462800) cannot stop the previous application from starting. Going back across
-    // those database versions follows RELEASE_NOTES' restore steps instead. The folder name
-    // stays short: programs put sockets under TMPDIR, and macOS limits socket paths to 104 bytes.
-    const fresh = path.join(qa, "old-app");
-    await fs.mkdir(fresh);
-    const folders = {
-      userData: "user-data", data: "data", library: "library", home: "home", temp: "tmp",
-    };
+    // those database versions follows RELEASE_NOTES' restore steps instead. One new folder per
+    // attempt, with a short name: programs put sockets under TMPDIR, and macOS limits socket
+    // paths to 104 bytes.
+    const fresh = await fs.mkdtemp(path.join(qa, "old-app-"));
+    const folders = { userData: "user-data", data: "data", library: "library" };
+    // HOME and TMPDIR do not move Electron's profile or temp folders on Windows (USERPROFILE,
+    // TEMP and TMP do), so there they stay as for the other sessions and are not claimed.
+    if (!windows) Object.assign(folders, { home: "home", temp: "tmp" });
     for (const name of Object.values(folders)) await fs.mkdir(path.join(fresh, name));
     const at = key => path.join(fresh, folders[key]);
     userData = at("userData");
     Object.assign(env, {
-      HOME: at("home"), TMPDIR: at("temp"),
       CANDLESCOPE_DESKTOP_USER_DATA: userData,
       CANDLE_DATA_DIR: at("data"),
       CANDLESCOPE_LOCAL_DATA_DIR: at("library"),
     });
+    if (!windows) Object.assign(env, { HOME: at("home"), TMPDIR: at("temp") });
     // Relative to the QA folder.
     receipt.previousAppFolders = {
       pluginData: path.relative(qa, env.CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT),

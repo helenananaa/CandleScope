@@ -62,8 +62,9 @@ Windows 工作流可通过 `verify_predecessor` 复验同一配置，启动历�
 将结果写入 `previous-app.json`。
 
 自 #914 起，历史应用只沿用迁移配置里的插件数据（`profile/plugins`）：保留的主题选择、旧
-制品记录和逐字节核对的旧文件都在这里。应用数据、`data`、`library`、HOME 和临时目录改用
-QA 目录下 `old-app/` 里的新空目录，回执的 `previousAppFolders` 记录这些目录。当前应用会把
+制品记录和逐字节核对的旧文件都在这里。应用数据、`data`、`library` 以及 macOS 上的 HOME
+和临时目录，改用 QA 目录下每次新建的 `old-app-*/` 里的空目录，回执的 `previousAppFolders`
+记录这些目录。当前应用会把
 其他数据库升到新版本（例如 replay 训练库 schema 30），历史应用打不开；跨这些数据库版本
 回退按 `RELEASE_NOTES.md` 的恢复步骤，不在本检查范围内。
 
