@@ -75,6 +75,46 @@ def test_warm_prefix_live_tail_and_canonical_correction_match_full_recompute(dm,
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("repeated", [False, True])
+def test_live_prefix_refresh_restarts_at_most_once_with_the_original_floor(dm, runtime, monkeypatch, repeated):
+    from app.data_engine.aggregation.blocks import BlockRevisionChanged
+    agg, service, recovery = runtime
+
+    async def check():
+        rows = read_rows(dm)
+        tail = replace(rows[-1], time=120 * DAY // 1000, volume=4)
+        await feed(agg, tail)
+        assert await service.seed(KEY, "121d", 0, 120 * DAY)
+        previous = actual(agg)._history_prefix
+        write([replace(rows[31], volume=31)])
+        floor = dm.query_engine.storage.revision_store.head()
+        read = service.reader._read_page
+        calls = []
+
+        def racing_read(*args, **kwargs):
+            result = read(*args, **kwargs)
+            calls.append(args[4])
+            if len(calls) == 1 or repeated:
+                write([replace(rows[35], volume=35 + len(calls))])
+            return result
+
+        monkeypatch.setattr(service.reader, "_read_page", racing_read)
+        changed = replace(tail, volume=8)
+        if repeated:
+            with pytest.raises(BlockRevisionChanged):
+                await feed(agg, changed)
+            assert actual(agg)._history_prefix is previous and recovery
+        else:
+            await feed(agg, changed)
+            equal(actual(agg), reference(dm, changed))
+            assert actual(agg)._history_prefix.acquisition_revision == floor
+            assert not recovery
+        assert calls == [None, None]
+        await service.close()
+
+    asyncio.run(check())
+
+
 def test_fresh_prefix_never_upgrades_the_acquisition_of_a_retained_live_tail(dm, runtime):
     agg, service, _ = runtime
     agg.acquisition_revision_provider = lambda: 1
@@ -251,6 +291,32 @@ def test_actual_data_manager_warm_start_uses_bounded_storage_pages_and_cache(dm,
         assert calls and all(limit is not None and limit <= 257 for _thread, limit in calls)
         assert all(name != threading.main_thread().name for name, _limit in calls)
         assert dm.history_prefix_runtime.snapshot()['adoptions'] == 1
+    asyncio.run(check())
+
+
+def test_early_first_subscription_seeds_only_the_current_10007m_bucket(dm, monkeypatch):
+    minute = 60_000
+    start = 10007 * minute
+    monkeypatch.setattr(HistoryPrefixRuntime, "MIN_ROWS", PRODUCTION_MIN_ROWS)
+    monkeypatch.setattr("time.time", lambda: (start + 8 * minute + 30_000) / 1000)
+    from tests.test_mixed_history_reader import row
+    storage = dm.query_engine.storage
+    storage.upsert_bars("BTCUSDT", "1m", [row(start + i * minute, minute) for i in range(-2, 8)],
+                        source="backfill", market_type="futures")
+    calls = []
+    read = storage.query_bars
+    def query(**kwargs):
+        calls.append(kwargs["start_ms"])
+        return read(**kwargs)
+    monkeypatch.setattr(storage, "query_bars", query)
+    async def check():
+        dm.bar_aggregator.add_target("BTCUSDT", "10007m", market_type="futures")
+        await dm.warm_start.seed_if_needed("BTCUSDT", "10007m", exchange="binance",
+                                          market_type="futures", had_stream=True)
+        assert calls == [start]
+        current = dm.bar_aggregator.get_bucket_state("BTCUSDT", "10007m", start, market_type="futures")
+        assert current.tick_count == current.volume == current.trades == 8
+        assert not current._history_prefix
     asyncio.run(check())
 
 

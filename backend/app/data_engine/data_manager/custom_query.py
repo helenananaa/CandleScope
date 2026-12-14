@@ -1480,6 +1480,17 @@ class CustomIntervalQueryService:
             merged.metadata["base_page_limit"] = max_pages
         return merged
 
+    def fits_stream_window(self, source_rows: int, factor: int) -> bool:
+        """Bound the mixed-reader shortcut to six pages including edge padding.
+
+        With 4,096-row pages this leaves room in the 64 MiB query budget for
+        a decoded page, the boundary bucket and summaries. The actual read
+        still goes through reserve_work and the revision-checked query.
+        """
+        page = min(self._cfg.max_limit, _STREAM_SOURCE_PAGE_ROWS)
+        return (self._base_query_before is not None and factor <= page // 2
+                and source_rows + 3 * factor <= 6 * page)
+
     def _can_stream_history(self, interval: str, calendar: Any | None, *, source_interval: str) -> bool:
         spec = parse_interval_spec(interval)
         source_spec = parse_interval_spec(source_interval)

@@ -99,8 +99,22 @@ def query_closed_mixed(engine, key, *, start_ms=None, end_ms=None, before_ms=Non
                   mixed_fallbacks=0, mixed_accepted_rows=0, mixed_planned_rows=0,
                   mixed_contract=policy.contract_id)
     expected_base_rows = (stop - first) // base_spec.nominal_ms if base_spec is not None else 0
+    # A full 89m viewport exceeds one 10k source read. When its finest
+    # native grid is already local, the bounded streaming reader can consume
+    # it in a few pages instead of probing every candidate span per candle.
+    # Keep large individual buckets, unbounded windows and required mixed
+    # contracts on the exact-cover path. Count is a cost hint only.
+    stream_local = (
+        composition_contract is None and config.stream_custom_history
+        and base_spec is not None and spec.nominal_ms % base_spec.nominal_ms == 0
+        and base_spec.nominal_ms == min(source.width_ms for source in sources)
+        and (before_ms is not None or start_ms == first)
+        and expected_base_rows > config.max_limit
+        and engine.custom_intervals.fits_stream_window(
+            expected_base_rows, spec.nominal_ms // base_spec.nominal_ms)
+    )
     if (base_spec is not None and first % base_spec.nominal_ms == 0
-            and stop % base_spec.nominal_ms == 0 and 0 < expected_base_rows <= engine._cfg.max_limit
+            and stop % base_spec.nominal_ms == 0 and (0 < expected_base_rows <= config.max_limit or stream_local)
             and callable(getattr(storage, "count_bars", None))):
         report["mixed_count_reads"] += 1
         try:

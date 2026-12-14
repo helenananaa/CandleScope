@@ -159,17 +159,22 @@ class HistoryPrefixRuntime:
             storage_rows=prefix.storage_rows, cache_hits=prefix.cache_hits)
         return result
 
-    async def seed(self, source, interval, start_ms, through_ms):
-        """Return False outside qualified scope; partial coverage stays explicit."""
+    def supports_grid(self, source, interval):
+        """Whether this target uses bounded prefixes once its current bucket grows."""
         target = parse_interval_spec(interval)
         base = parse_interval_spec(source.interval)
+        return (target is not None and base is not None
+                and target.alignment is IntervalAlignment.FIXED_EPOCH
+                and target.phase_ms == 0 and target.nominal_ms % base.nominal_ms == 0
+                and self.MIN_ROWS <= target.nominal_ms // base.nominal_ms <= MAX_PREFIX_ROWS)
+
+    async def seed(self, source, interval, start_ms, through_ms):
+        """Return False outside qualified scope; partial coverage stays explicit."""
         token = self.aggregator.history_target_token(source, interval)
-        if (token is None or target is None or base is None
-                or target.alignment is not IntervalAlignment.FIXED_EPOCH
-                or target.phase_ms != 0 or target.nominal_ms % base.nominal_ms
-                or target.nominal_ms // base.nominal_ms > MAX_PREFIX_ROWS
-                or target.nominal_ms // base.nominal_ms < self.MIN_ROWS
-                or (through_ms - start_ms) // base.nominal_ms < self.MIN_ROWS):
+        if token is None or not self.supports_grid(source, interval):
+            return False
+        base = parse_interval_spec(source.interval)
+        if (through_ms - start_ms) // base.nominal_ms < self.MIN_ROWS:
             return False
         key = token[0]
         slot = self.targets.get(key)
@@ -371,11 +376,15 @@ class HistoryPrefixRuntime:
         closed_rebuild = (self.flush_delivery is not None and state.status == BarStatus.CLOSED
                           and state.finality == BarFinality.AUTHORITATIVE)
         through = state.bucket_end_ms if closed_rebuild else prefix.through_ms
+
+        def current():
+            return self._current(slot) and pipeline.bar_state.get_state(
+                state.exchange, state.market_type, state.symbol, state.bucket_start_ms) is state
+
         try:
             async with self.reader.stage(slot.source, prefix.start_ms, through,
-                                         require_complete=False) as fresh:
-                if pipeline.bar_state.get_state(state.exchange, state.market_type,
-                                                state.symbol, state.bucket_start_ms) is not state:
+                                         require_complete=False, retry_current=current) as fresh:
+                if not current():
                     raise BlockRevisionChanged('history builder replaced during refresh')
                 adopted = self._adopt(slot, fresh, refresh=True)
         except EmptyHistoryPrefix:

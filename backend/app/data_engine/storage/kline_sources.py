@@ -604,7 +604,26 @@ def validate_component_preview(conn, components, *, symbol, interval, exchange,
             return 'canonical_changed'
     target=series_change(conn,series_values(symbol,interval,exchange,market_type,series_identity))
     if target is not None and target['revision']>revision_floor:
-        return 'canonical_changed'
+        # Importing earlier closed candles cannot replace the forming one.
+        # Check the inclusive mutation envelope and actual opens, since a
+        # legacy row can have a close before its open. A delete (even after a
+        # refill) still revokes the receipt. All source checks above remain.
+        from app.data_engine.interval_policy import IntervalAlignment
+        spec = parse_interval_spec(interval)
+        if (exchange not in {"binance", "okx"} or market_type not in {"spot", "futures"}
+                or spec is None or spec.alignment is not IntervalAlignment.FIXED_EPOCH
+                or spec.phase_ms or target['delete_revision'] > revision_floor):
+            return 'canonical_changed'
+        first = (source_window.start_ms if source_window is not None
+                 else min(held['open_time_ms'] for held in components))
+        start = spec.floor_ms(first)
+        if target['end_ms'] >= start:
+            return 'canonical_changed'
+        where, params, _ = klines_repo._series_where(exchange=exchange, market_type=market_type,
+            symbol=symbol, interval=interval, series_identity=series_identity)
+        if conn.execute("SELECT 1 FROM klines WHERE " + " AND ".join(where)
+                        + " AND open_time>=? LIMIT 1", (*params, start)).fetchone():
+            return 'canonical_changed'
     return 'current'
 
 

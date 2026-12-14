@@ -393,6 +393,25 @@ def test_rollback_retains_source_data_and_valid_target_materialization(mixed_que
         interval == "1m" for interval, _ in inserted)
 
 
+@pytest.mark.parametrize("mode", ["range", "before"])
+def test_full_local_minute_viewport_streams_beyond_one_page(mixed_query, mode):
+    engine = mixed_query
+    width, count = 89 * MINUTE, 221
+    stop = count * width
+    engine.storage.upsert_bars("BTCUSDT", "1m", [row(t, MINUTE) for t in range(0, stop, MINUTE)],
+                               source="backfill", market_type="futures")
+    options = dict(market_type="futures", limit=count, min_revision=engine.storage.revision_store.head())
+    if mode == "range":
+        result = engine.query("BTCUSDT", "89m", start_ms=0, end_ms=stop - width, **options)
+    else:
+        result = engine.query_before("BTCUSDT", "89m", before_ms=stop, **options)
+    assert [bar.time_ms for bar in result.bars] == list(range(0, stop, width))
+    assert all(bar.trusted_final and bar.volume == bar.trades == 89 for bar in result.bars)
+    assert result.metadata["mixed_fallback_reason"] == "local_single_base_preferred"
+    assert result.metadata["mixed_page_reads"] == 0
+    assert result.metadata["base_streaming"] and result.metadata["base_page_count"] <= 6
+
+
 def test_large_fine_only_target_uses_bounded_h127_pages_instead_of_large_base_window(mixed_query, monkeypatch):
     engine = mixed_query
     stop = 10007 * MINUTE

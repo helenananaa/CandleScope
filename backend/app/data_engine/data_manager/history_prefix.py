@@ -114,7 +114,8 @@ class HistoryPrefixReader:
         return valid
 
     @asynccontextmanager
-    async def stage(self, source, start_ms, through_ms, *, page_rows=256, require_complete=True):
+    async def stage(self, source, start_ms, through_ms, *, page_rows=256, require_complete=True,
+                    retry_current=None):
         from app.data_engine.interval_policy import parse_interval_spec
 
         spec = parse_interval_spec(source.interval)
@@ -127,34 +128,52 @@ class HistoryPrefixReader:
         store = getattr(storage, 'revision_store', None)
         if store is None:
             raise BlockUnavailable('history prefix requires durable acquisition fencing')
+        adapter = manager.source
         # Capture before the first page, never relabel old inputs with a head
         # obtained after staging. This is D126's existing global delete floor.
         acquisition_revision = await run_storage(store.head)
         cancel = threading.Event()
+
+        async def collect():
+            cursor = summary = None
+            pages = storage_rows = cache_hits = 0
+            while True:
+                summary, receipt = await run_storage(self._read_page, source,
+                    start_ms, through_ms, summary, cursor, page_rows, cancel, require_complete)
+                pages += 1
+                storage_rows += receipt.storage_rows
+                cache_hits += receipt.cache_hits
+                cursor = receipt.continuation
+                if cursor is None:
+                    break
+            if summary is None:
+                raise EmptyHistoryPrefix('history prefix has no canonical components')
+            if require_complete and not summary.is_authoritative(start_ms, through_ms):
+                raise BlockUnavailable("history prefix cannot prove closed coverage")
+            result = HistoryPrefix(summary, start_ms, through_ms, spec.nominal_ms,
+                                   pages, storage_rows, cache_hits, acquisition_revision,
+                                   (id(storage), id(manager), id(policy)))
+            await run_storage(self.validate, result, storage=storage, manager=manager, policy=policy)
+            return result
+
         # Covers retained summary and intermediate folding metadata; H127
         # independently reserves its page/decode work and B130 its shared cache.
         with engine.memory_budget.reserve("history-query", PREFIX_BYTES * 2):
             try:
-                cursor = summary = None
-                pages = storage_rows = cache_hits = 0
-                while True:
-                    summary, receipt = await run_storage(self._read_page, source,
-                        start_ms, through_ms, summary, cursor, page_rows, cancel, require_complete)
-                    pages += 1
-                    storage_rows += receipt.storage_rows
-                    cache_hits += receipt.cache_hits
-                    cursor = receipt.continuation
-                    if cursor is None:
-                        break
-                if summary is None:
-                    raise EmptyHistoryPrefix('history prefix has no canonical components')
-                if require_complete and not summary.is_authoritative(start_ms, through_ms):
-                    raise BlockUnavailable("history prefix cannot prove closed coverage")
-                prefix = HistoryPrefix(summary, start_ms, through_ms, spec.nominal_ms,
-                                       pages, storage_rows, cache_hits, acquisition_revision,
-                                       (id(storage), id(manager), id(policy)))
-                await run_storage(self.validate, prefix, storage=storage,
-                                  manager=manager, policy=policy)
+                try:
+                    prefix = await collect()
+                except BlockRevisionChanged:
+                    if (retry_current is None or not retry_current()
+                            or engine.storage is not storage or storage.revision_store is not store
+                            or engine.shared_blocks is not manager or manager.source is not adapter
+                            or engine.history_policy is not policy or manager.snapshot()["closed"]):
+                        raise
+                    prefix = None
+                if prefix is None:
+                    # A live refresh may race a historical commit. Discard
+                    # every page and cursor, keep the original deletion floor,
+                    # and take one complete new snapshot under the same lease.
+                    prefix = await collect()
                 yield prefix
             finally:
                 cancel.set()

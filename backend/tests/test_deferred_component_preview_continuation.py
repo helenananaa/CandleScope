@@ -10,6 +10,42 @@ from app.data_engine.storage import klines_repo, kline_sources
 from tests.test_source_window_recovery import database, record, incoming, manager_for, feed, W
 
 
+@pytest.mark.parametrize("mutation", ["older", "current", "malformed_close", "delete_then_refill"])
+def test_preceding_history_can_commit_during_forming_preview(database, monkeypatch, mutation):
+    monkeypatch.setattr("time.time", lambda: (90 * W + 1000) / 1000)
+
+    async def run():
+        record(89)
+        ref = record(90, closed=False)["ref"]
+        manager = manager_for("89m")
+        recovered = []
+        try:
+            await feed(manager, "89m", replace(incoming(90, closed=False, ref=ref),
+                                              source=BarInputSource.REALTIME))
+            state = manager.bar_aggregator.get_pipeline("89m").bar_state.get_active(
+                "binance", "futures", "BTCUSDT", 89 * W)
+            assert state._source_recovery is not None
+            manager.aggregator_bridge._require_recovery = recovered.append
+            floor = manager.query_engine.storage.revision_store.head()
+            if mutation == "delete_then_refill":
+                klines_repo.delete_klines("BTCUSDT", "89m", start_ms=0, end_ms=0, market_type="futures")
+            opened = 89 * W if mutation in {"current", "malformed_close"} else 0
+            row = dict(open_time=opened, close_time=opened + 89 * W - 1,
+                       open=10., high=20., low=5., close=11., volume=89., is_closed=True,
+                       quote_volume=178., trades=89, taker_buy_base=44.5, taker_buy_quote=89.)
+            if mutation == "malformed_close":
+                row["close_time"] = opened - 1
+            assert klines_repo.upsert_klines("BTCUSDT", "89m", [row], market_type="futures",
+                                             source="backfill_aggregated") == 1
+            status = await manager.aggregator_bridge.validate_component_preview(state, revision_floor=floor)
+            assert status == ("current" if mutation == "older" else "canonical_changed")
+            assert bool(recovered) == (mutation != "older")
+        finally:
+            await manager.shutdown()
+        assert manager.memory_budget.snapshot()["reserved_bytes"] == 0
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize('preserve_updates', [False, True])
 def test_source_minute_close_keeps_next_quiet_preview_delivery(database, monkeypatch, preserve_updates):
     clock = [6 * W + 1000]

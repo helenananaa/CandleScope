@@ -331,6 +331,45 @@ def test_base_mutations_invalidate_materialized_dependents(storage):
     assert {row["interval"] for row in changed} == {"1m", "5m"}
 
 
+def test_wider_import_keeps_smaller_cache_and_refill_but_delete_and_finer_changes_fence(storage):
+    dm = DataManager()
+    dm.set_storage(storage)
+    target = SeriesKey("BTCUSDT", "89m")
+    consumer = dm.cache.revision_consumer
+    day = 86_400_000
+    start = START - START % day
+
+    def import_day(close):
+        storage.upsert_bars("BTCUSDT", "1d", [{**_row(start, close), "close_time": start + day - 1}],
+                            source=SOURCE)
+
+    try:
+        before = consumer.sync(force=True)
+        bar = BarData.from_storage_row({**_row(start), "source": "backfill_aggregated"})
+        dm.cache.bulk_load(target, [bar])
+        with dm.cache.read_token(target) as token:
+            import_day(100)
+            consumer.sync(force=True)
+            assert dm.cache.get_latest(target, 1) == [bar] and not token.invalidated
+            assert not consumer.conflicts(before, target)
+            assert consumer.conflicts(before, SeriesKey("BTCUSDT", "1d"))
+            assert consumer.conflicts(before, SeriesKey("BTCUSDT", "10007m"))
+        before = consumer.sync(force=True)
+        with dm.cache.read_token(target) as token:
+            storage.delete_bars("BTCUSDT", "1d")
+            import_day(110)
+            consumer.sync(force=True)
+            assert token.invalidated and consumer.conflicts(before, target)
+            assert not dm.cache.get_latest(target, 1)
+        before = consumer.sync(force=True)
+        with dm.cache.read_token(target) as token:
+            write()
+            consumer.sync(force=True)
+            assert token.invalidated and consumer.conflicts(before, target)
+    finally:
+        asyncio.run(dm.shutdown())
+
+
 def test_duplicate_changes_are_coalesced_and_lagging_consumer_resets(storage):
     for close in range(40):
         write(close)
