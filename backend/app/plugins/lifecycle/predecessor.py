@@ -50,7 +50,7 @@ from app.plugins.legacy_v2.registry import (
     ActivationRegistry,
     load_activation_registry,
 )
-from app.plugin_lifecycle.paths import is_link
+from app.plugins.lifecycle.paths import is_link
 from app.plugins.security.grants import GrantDocument, PluginGrantRecord
 from app.plugins.security.storage import read_json
 
@@ -514,7 +514,7 @@ class PredecessorReader:
         )
 
     def settings_records(self, plugin_id: str, publisher_identity: str) -> list[dict[str, Any]]:
-        from app.plugin_core_v2.services import PluginSettingsStore
+        from app.plugins.center.services import PluginSettingsStore
 
         return PluginSettingsStore(self.root / SETTINGS_FILE_NAME).export_for_migration(
             plugin_id, publisher_identity
@@ -523,7 +523,7 @@ class PredecessorReader:
     def private_storage_export(
         self, plugin_id: str, publisher_identity: str
     ) -> dict[str, Any] | None:
-        from app.plugin_core_v2.private_storage import PluginPrivateStorage, StorageNamespace
+        from app.plugins.center.private_storage import PluginPrivateStorage, StorageNamespace
 
         if not (self.root / "private").is_dir():
             return None

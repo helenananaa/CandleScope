@@ -11,7 +11,7 @@ from typing import Any
 from candlescope_plugin_sdk.platform_v2 import PlatformContractError
 from candlescope_plugin_sdk.unified import ManifestError
 
-from app.plugin_lifecycle.bundle import PackageError, verify_package
+from app.plugins.lifecycle.bundle import PackageError, verify_package
 
 from .assessment import assess_github_repository, write_assessment
 from .build import build_reviewed_adapter_package, validate_adapter_source

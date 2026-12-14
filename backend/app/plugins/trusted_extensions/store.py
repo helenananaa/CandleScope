@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from candlescope_plugin_sdk.platform_v2 import loads_strict
-from app.plugin_lifecycle.appearance import validate_layout, validate_theme
+from app.plugins.lifecycle.appearance import validate_layout, validate_theme
 from app.plugins.security.storage import atomic_write_json, read_json, security_lock
 
 MAX_PACKAGE = 16 * 1024 * 1024

@@ -5,12 +5,12 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/windows-unified-plugin.yml'
-      - 'backend/app/plugin_lifecycle/**'
+      - 'backend/app/plugins/lifecycle/**'
       - 'backend/app/plugins/security/**'
       - 'backend/app/plugins/host/**'
-      - 'backend/app/plugin_core_v2/**'
+      - 'backend/app/plugins/center/**'
       - 'backend/app/plugin_provider_v2/**'
-      - 'backend/app/plugin_marketplace_v2/**'
+      - 'backend/app/plugins/marketplace/**'
       - 'docs/qa/unified-installed-processes.cjs'
       - 'docs/qa/unified-installed-processes.test.cjs'
       - 'docs/qa/unified-marketplace-migration-351-20261118/*.cjs'

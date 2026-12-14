@@ -22,8 +22,8 @@ from typing import Any
 
 from candlescope_plugin_sdk.platform_v2 import PlatformContractError, RequestContext
 
-from app.plugin_core_v2.contracts import validate_network_scope
-from app.plugin_core_v2.errors import CorePluginError
+from app.plugins.center.contracts import validate_network_scope
+from app.plugins.center.errors import CorePluginError
 from app.plugin_provider_v2.contract import (
     SYMBOL_PROVIDER_KINDS,
     validate_provider_configuration,

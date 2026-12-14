@@ -50,7 +50,7 @@ from app.exchanges import (
     bootstrap_default_adapters,
     get_exchange_registry,
 )
-from app.plugin_core_v2 import CorePluginError
+from app.plugins.center import CorePluginError
 from app.plugin_provider_v2 import PluginProviderRuntime
 from app.exchanges.rate_limits import RateLimitManager
 from tests.provider_contribution_testkit import provider_contributions

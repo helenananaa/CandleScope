@@ -21,8 +21,8 @@ from candlescope_plugin_sdk import Bar, ExecuteBatchRequest, MarketContext
 from app.api.v1 import stream_indicator_payloads as payloads
 from app.data_engine.data_manager.models import BarData, DataEvent, DataEventType, SeriesKey
 from app.indicator.runtime_service import IndicatorRuntimeRequest
-from app.plugin_lifecycle.bundle import build_package
-from app.plugin_lifecycle.pine import PINE_ID
+from app.plugins.lifecycle.bundle import build_package
+from app.plugins.lifecycle.pine import PINE_ID
 from tests import test_chart_calculation_transports as transport
 from tests.test_chart_calculation_transports import storage, wire  # noqa: F401
 from tests.unified_pine_owner import UnifiedPine, qualified_descriptor

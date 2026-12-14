@@ -7,7 +7,7 @@ from pathlib import Path
 
 from candlescope_plugin_sdk.platform_v2 import canonical_dumps
 
-from app.trusted_extensions.store import ExtensionStore
+from app.plugins.trusted_extensions.store import ExtensionStore
 
 from .appearance import APPEARANCE_KINDS
 from .bundle import build_package

@@ -11,9 +11,9 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 from app.plugins.host.errors import PlatformHostRemoteError
-from app.plugin_lifecycle import LifecycleError, PackageStore
-from app.plugin_lifecycle.executors import PROTOCOL, OwnedContext, SidecarEntry
-from app.plugin_lifecycle.runtime import UnifiedRuntime
+from app.plugins.lifecycle import LifecycleError, PackageStore
+from app.plugins.lifecycle.executors import PROTOCOL, OwnedContext, SidecarEntry
+from app.plugins.lifecycle.runtime import UnifiedRuntime
 from app.plugins.security.sandbox import restricted_runtime_profile
 from build_candidate import CANDIDATE, LEGACY
 from candlescope_plugin_sdk.platform_v2 import canonical_sha256

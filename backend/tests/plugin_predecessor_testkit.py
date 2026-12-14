@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from app.plugin_core_v2.private_storage import PluginPrivateStorage, StorageNamespace
+from app.plugins.center.private_storage import PluginPrivateStorage, StorageNamespace
 from app.plugins.legacy_v2.bundle import VerifiedPlatformBundle
 from app.plugins.legacy_v2.registry import (
     REGISTRY_FILE_NAME,
@@ -28,7 +28,7 @@ from app.plugins.legacy_v2.registry import (
     load_activation_registry,
 )
 from app.plugins.legacy_v2.state import STATE_TRANSACTION_SCHEMA_VERSION, InstallationReceipt
-from app.plugin_lifecycle.predecessor import (
+from app.plugins.lifecycle.predecessor import (
     GRANTS_FILE_NAME,
     TRANSACTION_FILE_NAME,
     PredecessorReader,

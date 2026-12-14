@@ -131,7 +131,7 @@ def _json_container_copier(value):
 class SessionWorker:
     def __init__(self, plugin, wire, cancelled, *, evaluator=False):
         from .native import pin_native_launch
-        from app.plugin_lifecycle.pine import track_strategy_process
+        from app.plugins.lifecycle.pine import track_strategy_process
 
         plugin = pin_native_launch(plugin)
         self.plugin = plugin
@@ -432,7 +432,7 @@ class SessionWorker:
                 **envelope}
 
     def close(self):
-        from app.plugin_lifecycle.pine import untrack_strategy_process
+        from app.plugins.lifecycle.pine import untrack_strategy_process
 
         # Cancellation can race with request()'s exception cleanup. Only one
         # owner reaps the process and closes the pipes; later calls are no-ops.

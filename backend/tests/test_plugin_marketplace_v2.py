@@ -4,14 +4,14 @@ from datetime import UTC, datetime
 
 import pytest
 
-from app.plugin_lifecycle.predecessor import PredecessorReader
-from app.plugin_marketplace_v2 import (
+from app.plugins.lifecycle.predecessor import PredecessorReader
+from app.plugins.marketplace import (
     MarketplaceError,
     PinnedMarketplaceFetcher,
     PluginMarketplaceService,
 )
-from app.plugin_marketplace_v2.models import _SEMVER, verify_marketplace_index
-from app.plugin_marketplace_v2.service import _version_key
+from app.plugins.marketplace.models import _SEMVER, verify_marketplace_index
+from app.plugins.marketplace.service import _version_key
 from tests.plugin_marketplace_testkit import (
     MARKETPLACE_ID,
     PUBLISHER_ID,

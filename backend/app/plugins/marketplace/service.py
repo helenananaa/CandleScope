@@ -35,14 +35,14 @@ from app.plugins.legacy_v2.bundle import (
     VerifiedPlatformBundle,
 )
 from app.plugins.legacy_v2.errors import PlatformInstallerBaseError
-from app.plugin_lifecycle.predecessor import (
+from app.plugins.lifecycle.predecessor import (
     PredecessorError,
     PredecessorReader,
     PredecessorState,
 )
-from app.plugin_lifecycle.bundle import PackageError, verify_package
-from app.plugin_lifecycle.runtime import UnifiedRuntime
-from app.plugin_lifecycle.store import (
+from app.plugins.lifecycle.bundle import PackageError, verify_package
+from app.plugins.lifecycle.runtime import UnifiedRuntime
+from app.plugins.lifecycle.store import (
     CHART_PERMISSION,
     LifecycleError,
     RevisionConflict,

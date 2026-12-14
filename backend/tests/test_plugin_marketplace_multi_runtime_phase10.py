@@ -4,8 +4,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from app.plugin_marketplace_v2 import MarketplaceError
-from app.plugin_marketplace_v2.models import verify_marketplace_index
+from app.plugins.marketplace import MarketplaceError
+from app.plugins.marketplace.models import verify_marketplace_index
 from tests.plugin_marketplace_phase10_testkit import SignedMarketplaceV2Builder
 from tests.plugin_marketplace_testkit import build_marketplace_bundle
 

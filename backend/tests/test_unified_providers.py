@@ -30,11 +30,11 @@ from app.plugins.host.errors import (
     PlatformHostRequestError,
     PlatformHostTransportError,
 )
-from app.plugin_lifecycle import LifecycleError, PackageStore, build_package, grants
-from app.plugin_lifecycle import capabilities as capabilities_module
-from app.plugin_lifecycle import providers as providers_module
-from app.plugin_lifecycle.capabilities import UnifiedCapabilities
-from app.plugin_lifecycle.runtime import UnifiedRuntime
+from app.plugins.lifecycle import LifecycleError, PackageStore, build_package, grants
+from app.plugins.lifecycle import capabilities as capabilities_module
+from app.plugins.lifecycle import providers as providers_module
+from app.plugins.lifecycle.capabilities import UnifiedCapabilities
+from app.plugins.lifecycle.runtime import UnifiedRuntime
 from app.plugins.security.audit import AuditLog
 from tests.test_plugin_provider_credentials import (
     EURUSD,
@@ -169,7 +169,7 @@ async def test_a_unified_fx_provider_serves_its_series_and_leaves_with_its_packa
         expected = providers_module.entry_calls(
             providers_module.provider_contributions(staged.manifest), "provider"
         )
-        from app.plugin_lifecycle.executors import PENDING_CANCELS
+        from app.plugins.lifecycle.executors import PENDING_CANCELS
 
         transport = run.executor.transport
         # Room above them for owed cancels, and for a host call that a call
@@ -671,9 +671,9 @@ def test_version_1_packages_never_import_the_provider_stack():
     # and jsonschema installed.
     script = (
         "import sys\n"
-        "import app.plugin_lifecycle.runtime\n"
+        "import app.plugins.lifecycle.runtime\n"
         "loaded = [m for m in sys.modules if m.startswith(("
-        "'app.data_engine', 'app.plugin_provider_v2', 'app.plugin_gateway_v2', 'app.plugin_core_v2'))]\n"
+        "'app.data_engine', 'app.plugin_provider_v2', 'app.plugin_gateway_v2', 'app.plugins.center'))]\n"
         "assert not loaded, loaded\n"
     )
     backend = Path(__file__).resolve().parents[1]
@@ -993,7 +993,7 @@ raise SystemExit(serve_unified_platform_plugin(Plugin()))
 
 @pytest.mark.anyio
 async def test_app_shutdown_bounds_the_entries_hooks_together(tmp_path, monkeypatch):
-    from app.plugin_lifecycle import executors as executors_module
+    from app.plugins.lifecycle import executors as executors_module
 
     monkeypatch.setattr(executors_module, "QUIT_BUDGET_SECONDS", 0.4)
     log = tmp_path / "hooks.log"

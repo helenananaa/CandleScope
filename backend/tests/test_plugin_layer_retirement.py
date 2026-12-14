@@ -23,16 +23,16 @@ RETIRED_MODULES = (
     "app.trusted_extensions.api",
     "app.trusted_extensions.runtime",
     # The v1 script runtime: schema-1 bundles, runtime-registry.json, its installer
-    # and supervisor. Plugins run through app.plugin_lifecycle (ADR-PLUGIN-001 P1b-3).
+    # and supervisor. Plugins run through app.plugins.lifecycle (ADR-PLUGIN-001 P1b-3).
     "app.plugin_runtime",
     # Platform v2 Paper trading and the Live Broker (ADR-PLUGIN-001 P4, Q2). Their
-    # state and audit files stay on disk; app.plugin_lifecycle.retired_trading
+    # state and audit files stay on disk; app.plugins.lifecycle.retired_trading
     # tells installs that used them at startup.
     "app.plugin_paper_v2",
     "app.plugin_live_v2",
     # The Platform v2 execution lifecycle (ADR-PLUGIN-001 P4c): CorePluginPlatform
     # and what only it used. The plugin center lists a v2 install read-only and
-    # unified packages run through app.plugin_lifecycle.
+    # unified packages run through app.plugins.lifecycle.
     "app.plugin_core_v2.runtime",
     "app.plugin_core_v2.adapters",
     "app.plugin_core_v2.assets",
@@ -61,6 +61,11 @@ RETIRED_MODULES = (
     "app.plugin_host",
     "app.plugin_security_v2",
     "app.plugin_installer_v2",
+    "app.plugin_lifecycle",
+    "app.plugin_core_v2",
+    "app.plugin_marketplace_v2",
+    "app.plugin_github_import_v3",
+    "app.trusted_extensions",
 )
 RETIRED_FILES = (
     "frontend/desktop/trusted-extension-host.mjs",

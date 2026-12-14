@@ -28,7 +28,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     if arguments[:1] == ["v3"]:
-        from app.plugin_github_import_v3.cli import main as platform_v3_main
+        from app.plugins.marketplace.github_import.cli import main as platform_v3_main
 
         return platform_v3_main(arguments[1:])
     if arguments[:1] == ["unified"]:

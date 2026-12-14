@@ -4,13 +4,13 @@ Platform v2 生命周期已退役（ADR-PLUGIN-001 P4）：产品不再安装、
 `CorePluginPlatform`、行情桥（`app/plugin_market_v2`）、只服务 v2 包的网关（HTTP endpoint、
 用户文件）、v2 安装器的写入路径、运行时供应（`runtime_providers`）、托管 Runtime Registry、
 v2 监督器（`plugin_host/supervisor.py`）和贡献管理器（`app/plugin_platform`）都已删除。插件只由统一生命周期
-（`app/plugin_lifecycle`）执行。`app/plugins/legacy_v2` 只剩读取旧安装用的 bundle、注册表和回执模型。
+（`app/plugins/lifecycle`）执行。`app/plugins/legacy_v2` 只剩读取旧安装用的 bundle、注册表和回执模型。
 
 本目录剩下的是插件中心的 owner 和 HTTP API：
 
 | 文件 | 作用 |
 | --- | --- |
-| `center.py` | `PluginCenter`：经 `app/plugin_lifecycle/predecessor.py` 只读列出旧 v2 安装（全部标“需要更新”），提供详情和权限，持有签名 Marketplace |
+| `center.py` | `PluginCenter`：经 `app/plugins/lifecycle/predecessor.py` 只读列出旧 v2 安装（全部标“需要更新”），提供详情和权限，持有签名 Marketplace |
 | `disabled.py` | `DisabledCorePluginPlatform`：关掉插件中心（`CANDLESCOPE_PLUGIN_PLATFORM_V2_ENABLED=0`）或启动失败时的空目录 |
 | `bootstrap.py` | 按环境构建插件中心、Marketplace roots 和独立的管理守卫；检查已退役的 Paper/Live 开关并提示 |
 | `api.py` | `/api/v2/plugins` 路由 |

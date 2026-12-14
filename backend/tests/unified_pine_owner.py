@@ -21,10 +21,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.plugin_lifecycle.pine import PINE_ID
-from app.plugin_lifecycle.runtime import UnifiedRuntime
-from app.plugin_lifecycle.script_runtime import ScriptRuntimeHost, pin_script
-from app.plugin_lifecycle.store import LifecycleError, PackageStore
+from app.plugins.lifecycle.pine import PINE_ID
+from app.plugins.lifecycle.runtime import UnifiedRuntime
+from app.plugins.lifecycle.script_runtime import ScriptRuntimeHost, pin_script
+from app.plugins.lifecycle.store import LifecycleError, PackageStore
 
 DESCRIPTOR_ENV = "CANDLESCOPE_TEST_QUALIFIED_PINE_DESCRIPTOR"
 # The sidecar puts the extracted archive first on sys.path, so these packages load

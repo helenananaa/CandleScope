@@ -17,7 +17,7 @@ def prepare_unified(app, *, store=None):
     from pathlib import Path
 
     if store is None:
-        from app.plugin_core_v2.bootstrap import default_platform_root
+        from app.plugins.center.bootstrap import default_platform_root
 
         configured = os.environ.get("CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT")
         root = Path(configured) if configured else default_platform_root(os.environ)
