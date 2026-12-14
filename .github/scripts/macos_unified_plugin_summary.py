@@ -62,8 +62,9 @@ ALWAYS_UNVERIFIED = (
     ),
     (
         "live-market-data",
-        "No exchange data is fetched: LIVE-mode steps use no market data and the marketplace "
-        "step routes network to a closed local proxy.",
+        "Live market data is not asserted. LIVE-mode steps check no market data (the app may "
+        "still refresh exchange metadata in the background); only the marketplace step routes "
+        "network to a closed local proxy.",
     ),
     (
         "pine-in-chart-windows",
@@ -74,6 +75,16 @@ ALWAYS_UNVERIFIED = (
 )
 
 RESULT = {"success": "passed", "failure": "failed", "cancelled": "cancelled"}
+
+
+def restricted_refusal(outcomes):
+    """The macOS result for restricted sidecars, claimed only where a step checked it."""
+    return {
+        "marketplace": "refused" if outcomes.get("candidate") == "success" else "待验",
+        "installedPluginCenter": "refused; still not enabled after a full restart"
+        if outcomes.get("installed") == "success"
+        else "待验",
+    }
 
 
 def build(outcomes, arch, predecessor_requested):
@@ -111,9 +122,7 @@ def build(outcomes, arch, predecessor_requested):
         "arch": arch,
         "steps": steps,
         "verified": [step["id"] for step in steps if step["outcome"] == "success"],
-        "platformResults": {
-            "restrictedSidecar": "refused: macOS has no isolated runtime for restricted sidecars",
-        },
+        "platformResults": {"restrictedSidecar": restricted_refusal(outcomes)},
         "unverified": unverified,
     }
 
@@ -128,9 +137,20 @@ def markdown(report):
         "| --- | --- | --- |",
     ]
     lines += [f"| {s['id']} | {s['check']} | {s['result']} |" for s in report["steps"]]
+    refusal = report["platformResults"]["restrictedSidecar"]
+    if all(value != "待验" for value in refusal.values()):
+        note = (
+            "Restricted sidecars: **refused** by the marketplace check and in the installed "
+            "plugin center (macOS has no isolated runtime). That refusal is the macOS result."
+        )
+    else:
+        note = (
+            "Restricted sidecar refusal: **待验** (marketplace: "
+            f"{refusal['marketplace']}; installed plugin center: {refusal['installedPluginCenter']})."
+        )
     lines += [
         "",
-        "Restricted sidecars: **refused** on macOS (no isolated runtime). That refusal is the macOS result.",
+        note,
         "",
         "### 待验 / 未验 (not verified by this run)",
         "",

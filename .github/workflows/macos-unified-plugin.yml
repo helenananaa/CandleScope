@@ -10,6 +10,12 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/macos-unified-plugin.yml'
+      - '.github/scripts/macos_unified_plugin_summary.py'
+      # The Windows filter, plus what the macOS refusal check also depends on: the plugin
+      # center that must show the isolation message and the Hello Command fixture.
+      - 'frontend/src/features/extensions/**'
+      - 'frontend/src/features/plugins/**'
+      - 'examples/unified-plugins/hello-command/**'
       - 'backend/app/plugins/lifecycle/**'
       - 'backend/app/plugins/security/**'
       - 'backend/app/plugins/host/**'
