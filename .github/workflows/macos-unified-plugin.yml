@@ -11,11 +11,19 @@ on:
     paths:
       - '.github/workflows/macos-unified-plugin.yml'
       - '.github/scripts/macos_unified_plugin_summary.py'
-      # The Windows filter, plus what the macOS refusal check also depends on: the plugin
-      # center that must show the isolation message and the Hello Command fixture.
+      # The Windows filter, plus direct inputs of these checks: the plugin center that must
+      # show the isolation message, the desktop bridge the drivers use, the fixtures they
+      # build and the bundled Pine and Python plugin packaging.
       - 'frontend/src/features/extensions/**'
       - 'frontend/src/features/plugins/**'
+      - 'frontend/desktop/preload.cjs'
+      - 'frontend/scripts/prepare-desktop-plugins.py'
+      - 'frontend/scripts/desktop-plugin-sources.json'
       - 'examples/unified-plugins/hello-command/**'
+      - 'examples/unified-plugins/startup-takeover/**'
+      - 'packages/candlescope-plugin-sdk/**'
+      - 'packages/candlescope-plugin-pine-compat/**'
+      - 'packages/candlescope-plugin-python-indicator/**'
       - 'backend/app/plugins/lifecycle/**'
       - 'backend/app/plugins/security/**'
       - 'backend/app/plugins/host/**'
