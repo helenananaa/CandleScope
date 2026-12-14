@@ -2306,6 +2306,14 @@ class BackfillCoordinator(BackfillAdmission, BackfillExecution):
         identity = identity_from_metadata(exchange, decoded_metadata)
         if identity is not None:
             metadata["series_identity"] = identity.to_dict()
+        composition = decoded_metadata.get("required_history_composition")
+        if composition is not None:
+            if not isinstance(composition, str) or not composition.strip():
+                raise ValueError("ledger row has an invalid composition contract")
+            # Recovery must requalify the original contract. Otherwise an
+            # older ordinary audit can absorb the page and replace its
+            # bounded covers with full minute downloads.
+            metadata["required_history_composition"] = composition
         if repair_requires_trusted_finality(
             decoded_metadata,
             reason=row.get("reason"),
@@ -2336,6 +2344,8 @@ class BackfillCoordinator(BackfillAdmission, BackfillExecution):
         )
         revision = decoded_metadata.get("acquisition_revision")
         if type(revision) is int and revision >= 0:
+            if composition is not None:
+                request.metadata["acquisition_revision"] = revision
             source_gap_id = bybit_recovery_source_gap_id(exchange, market_type, row.get("reason"), decoded_metadata)
             if source_gap_id is not None:
                 request.metadata["source_gap_id"] = source_gap_id

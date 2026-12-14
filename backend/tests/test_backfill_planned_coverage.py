@@ -8,6 +8,7 @@ consumer that required one. ADR-DATA-001 S3, salvaged from the parked #467
 (9258f0d2f); its aged-dispatch fairness and chunk diagnostics are not taken.
 """
 import asyncio
+import json
 from collections import Counter
 
 import pytest
@@ -165,6 +166,46 @@ def test_active_envelope_cannot_swallow_a_hole_outside_its_actual_plan():
             assert 15*MINUTE in opened and 10*MINUTE not in opened
         finally:
             release.set(); await scheduler.shutdown()
+    asyncio.run(run())
+
+
+def test_composed_restart_keeps_its_contract_floor_and_gets_a_turn_before_old_ledger_audit():
+    from app.data_engine.data_manager.backfill_coordinator import BackfillCoordinator
+
+    async def run():
+        width = 10007 * MINUTE
+        contract = "binance.usdm.trade-klines/base-utc/1"
+        def recovery(index, first, metadata):
+            recovered = BackfillCoordinator._repair_request_from_ledger_row({
+                "symbol": "BTCUSDT", "interval": "10007m", "market_type": "futures", "exchange": "binance",
+                "id": index, "status": "repairing", "start_ms": first * width, "end_ms": 10 * width,
+                "reason": "initial_history" if index == 2 else "background_gap_audit",
+                "metadata_json": json.dumps(metadata),
+            })
+            recovered.reason = "ledger_recovery"
+            recovered.priority = 35
+            return recovered
+
+        calls = []
+        async def execute(req):
+            calls.append((req.start_ms // width, req.metadata.get("required_history_composition")))
+            return RepairOutcome(req, "completed", verified_contiguous=True)
+
+        scheduler = scheduler_for(execute)
+        try:
+            audit = recovery(1, 0, {"requires_trusted_finality": True})
+            page = recovery(2, 5, {"required_history_composition": contract, "acquisition_revision": 17})
+            assert page.metadata.get("required_history_composition") == contract
+            assert page.metadata["acquisition_revision"] == 17
+            first, older = scheduler.submit(audit)
+            second, recent = scheduler.submit(page)
+            assert first != second
+            await asyncio.wait_for(asyncio.gather(older, recent), 3)
+            assert calls[:2] == [(0, None), (10, contract)]
+            assert sorted(t for t, c in calls if c == contract) == list(range(5, 11))
+        finally:
+            await scheduler.shutdown()
+
     asyncio.run(run())
 
 

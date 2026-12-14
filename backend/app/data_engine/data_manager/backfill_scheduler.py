@@ -1301,6 +1301,8 @@ class BackfillScheduler:
             for part in str(request.reason or "").split("+")
             if part.strip()
         }
+        if "ledger_recovery" in reasons and request.metadata.get("required_history_composition"):
+            return True
         return bool(reasons & {
             "initial_history",
             "active_history_hydration",
@@ -1630,6 +1632,10 @@ class BackfillScheduler:
         demand_scope = str(metadata.get("demand_scope") or "").strip()
         if demand_scope:
             return demand_scope
+        # Separate recovered composition work from the incompatible broad
+        # audit of the same symbol. Both retain ordinary recovery priority.
+        if request.requester == "ledger_reconcile" and metadata.get("required_history_composition"):
+            return f"ledger_reconcile:composed:{':'.join(request.series_key)}"
         return f"{request.requester}:{':'.join(request.series_key)}"
 
     @classmethod
