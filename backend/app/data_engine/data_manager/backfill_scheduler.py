@@ -1844,6 +1844,14 @@ class BackfillScheduler:
         group_size = min(4, 1 + padding)
         if state.request.end_ms - state.request.start_ms < 2 * group_size * width:
             return None
+        # Dispatch fairness rotates per chunk, not per HTTP page. A group
+        # can occupy nine REST turns. Keep rotations short while another
+        # visible page of equal or higher priority still needs the lane.
+        if any(other is not state and not other.stale and not other.cancel_requested
+               and other.failed is None and other.pending_count
+               and other.request.priority <= request.priority and self._is_interactive(other.request)
+               for other in self._requests.values()):
+            return None
         start = request.start_ms
         now = time.monotonic()
         for offset in range(1, group_size):

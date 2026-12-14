@@ -169,6 +169,38 @@ def test_active_envelope_cannot_swallow_a_hole_outside_its_actual_plan():
     asyncio.run(run())
 
 
+def test_large_cold_groups_yield_to_another_interactive_chart_until_its_page_finishes():
+    async def run():
+        phase = {"peer_done": False}
+        offers = []
+
+        async def execute(req):
+            if req.interval == "10007m":
+                offers.append((phase["peer_done"], req._cold_group is not None))
+            elif req.start_ms == 0:
+                phase["peer_done"] = True
+            return RepairOutcome(req, "completed", verified_contiguous=True)
+
+        scheduler = scheduler_for(execute)
+        try:
+            large = request(0, 15, name="large", interval="10007m", metadata={
+                "required_history_composition": "binance.usdm.trade-klines/base-utc/1",
+                "query_reason": "query_empty", "history_calendar_id": "crypto.24x7.utc",
+            })
+            peer = request(0, 2999, name="peer", metadata={"symbol_history_piece": "1m-source"})
+            for req in (large, peer):
+                req.priority, req.reason = 10, "initial_history"
+            _, complete = scheduler.submit(large)
+            _, shared = scheduler.submit(peer)
+            await asyncio.wait_for(asyncio.gather(complete, shared), 3)
+            assert offers.count((False, False)) >= 2
+            assert (False, True) not in offers
+            assert (True, True) in offers
+        finally:
+            await scheduler.shutdown()
+    asyncio.run(run())
+
+
 def test_composed_restart_keeps_its_contract_floor_and_gets_a_turn_before_old_ledger_audit():
     from app.data_engine.data_manager.backfill_coordinator import BackfillCoordinator
 
