@@ -55,12 +55,14 @@ class _OrderBookDataManager:
         keys: list[MarketStreamKey],
         *,
         max_pending: int,
+        continuity=None,
     ):
         self.attach_calls.append((keys, max_pending))
         self.subscription = self.hub.subscribe(
             keys,
             max_pending=max_pending,
             replay=False,
+            continuity=continuity,
         )
         current = {
             key: self.hub.snapshot([key])[0]
@@ -188,6 +190,31 @@ def test_order_book_ws_orders_snapshot_before_live_latest_state() -> None:
     assert dm.attach_calls[0][1] == 32
     assert dm.subscription.closed is True
     assert dm._leases == set()
+
+
+def test_partial_ws_reports_poll_gap_before_another_book() -> None:
+    class GapAfterAttach(_OrderBookDataManager):
+        def attach_order_books(self, keys, **kwargs):
+            attachment = super().attach_order_books(keys, **kwargs)
+            self.hub.mark_source_gap(keys, reason="source_snapshot_empty")
+            return attachment
+
+    dm = GapAfterAttach()
+    stream = _stream(exchange="bigone", market_type="spot", symbol="BTC/USDT",
+                     depth_levels=10, update_interval_ms=1000)
+    with _client(dm).websocket_connect("/api/v1/stream/order-book") as ws:
+        assert ws.receive_json()["type"] == "connected"
+        ws.send_json({"action": "subscribe", "streams": [stream]})
+        assert ws.receive_json()["type"] == "subscribed"
+        assert ws.receive_json()["type"] == "snapshot"
+        status = ws.receive_json()
+        assert status["type"] == "order_book.status"
+        assert status["state"] == "stale"
+        assert status["data"]["key"]["symbol"] == "BTC/USDT"
+        assert status["data"]["data"]["stale_reason"] == "source_snapshot_empty"
+        assert "bids" not in status["data"]["data"]
+        ws.send_json({"action": "unsubscribe"})
+        assert ws.receive_json()["type"] == "unsubscribed"
 
 
 def test_order_book_ws_rejects_non_partial_or_unsupported_streams() -> None:

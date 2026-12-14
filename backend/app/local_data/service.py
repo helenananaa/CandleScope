@@ -17,6 +17,8 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
+from threading import Lock
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from app.data_engine.bar_basis import BarBasis
@@ -200,6 +202,11 @@ class PinnedBarWindow:
         self.close()
 
 
+# Serialize only the final filesystem handoff with moves to Trash. Imports
+# can parse and stage concurrently, including through other service instances.
+_PUBLICATION_LOCK = Lock()
+
+
 class LocalDatasetService:
     def __init__(self, root: Path) -> None:
         self.root = Path(root).resolve()
@@ -223,6 +230,7 @@ class LocalDatasetService:
         *,
         progress: ProgressCallback | None = None,
         cancelled: CancellationCheck | None = None,
+        require_existing: bool = False,
     ) -> dict[str, Any]:
         self.start()
         self._raise_if_cancelled(cancelled)
@@ -241,7 +249,8 @@ class LocalDatasetService:
             raise LocalDatasetError("Symbol is required")
         instrument = self._import_instrument(options)
         calendar_id = (options.calendar_id or "").strip() or None
-        if options.dataset_id is not None and (self.root / dataset_id).exists():
+        revising = require_existing or (options.dataset_id is not None and (self.root / dataset_id).exists())
+        if revising:
             current = self.get_manifest(dataset_id)
             if current.get("market_trade_input") is not None:
                 raise LocalDatasetError("Use the market-trade importer to revise this dataset", code="dataset_identity_mismatch")
@@ -307,7 +316,7 @@ class LocalDatasetService:
                 manifest_metadata=metadata,
             )
             self._raise_if_cancelled(cancelled)
-            published = self._publish(staging, dataset_id, epoch_hex, manifest)
+            published = self._publish(staging, dataset_id, epoch_hex, manifest, require_existing=revising)
             staging = None
             self._report_progress(progress, "completed", len(bars), len(bars))
             return published
@@ -1456,9 +1465,39 @@ class LocalDatasetService:
         dataset_id: str,
         epoch_hex: str,
         manifest: dict[str, Any],
+        *,
+        require_existing: bool = False,
     ) -> dict[str, Any]:
         dataset_root = self.root / dataset_id
-        dataset_root.mkdir(exist_ok=True)
+        with _PUBLICATION_LOCK:
+            if dataset_root.is_dir():
+                self._install_revision(dataset_root, staging, epoch_hex, manifest)
+            elif require_existing:
+                raise LocalDatasetError("Dataset moved to Trash during import", code="dataset_not_found")
+            else:
+                # A first publication becomes visible only as a complete dataset.
+                with TemporaryDirectory(dir=self.root / ".staging") as directory:
+                    self._install_revision(Path(directory), staging, epoch_hex, manifest)
+                    os.rename(directory, dataset_root)
+            return self.get_manifest(dataset_id)
+
+    def _install_revision(
+        self,
+        dataset_root: Path,
+        staging: Path,
+        epoch_hex: str,
+        manifest: dict[str, Any],
+    ) -> None:
+        metadata_path = dataset_root / "library.json"
+        if not metadata_path.exists():
+            self._write_json(
+                metadata_path,
+                {
+                    "name": manifest["name"],
+                    "archived": False,
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                },
+            )
         target = dataset_root / epoch_hex
         try:
             os.rename(staging, target)
@@ -1471,17 +1510,6 @@ class LocalDatasetService:
             dataset_root / "current.json",
             {"data_epoch": manifest["data_epoch"], "revision": epoch_hex},
         )
-        metadata_path = dataset_root / "library.json"
-        if not metadata_path.exists():
-            self._write_json(
-                metadata_path,
-                {
-                    "name": manifest["name"],
-                    "archived": False,
-                    "updated_at": datetime.now(timezone.utc).isoformat(),
-                },
-            )
-        return self.get_manifest(dataset_id)
 
     @staticmethod
     def _write_json(path: Path, payload: dict[str, Any], *, compact: bool = False) -> None:
@@ -1694,6 +1722,10 @@ class LocalDatasetService:
         return self.get_manifest(dataset_id)
 
     def trash_dataset(self, dataset_id: str) -> dict[str, Any]:
+        with _PUBLICATION_LOCK:
+            return self._trash_dataset(dataset_id)
+
+    def _trash_dataset(self, dataset_id: str) -> dict[str, Any]:
         manifest = self.get_manifest(dataset_id)
         trash_id = f"trash-{uuid.uuid4().hex}"
         trash_root = self.root / ".trash" / trash_id

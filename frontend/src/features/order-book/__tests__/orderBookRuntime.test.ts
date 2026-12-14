@@ -401,7 +401,7 @@ for (const mode of ["partial", "full"] as const) {
   });
 }
 
-test("P3 controller marks a snapshot stale, keeping the last book, when its freshness watchdog expires", () => {
+test("P3 clears a known source gap, recovers, and retains the book on watchdog expiry", () => {
   const socket = new FakeSocket();
   const { store, flush } = flushableStore();
   const timers = new Map<number, { callback: () => void; delay: number }>();
@@ -438,6 +438,17 @@ test("P3 controller marks a snapshot stale, keeping the last book, when its fres
     streams: subscribe.streams,
   });
   socket.message({ type: "order_book.snapshot", data: wireRecord("partial", 7) });
+  flush();
+  assert.equal(store.getSnapshot().status, "live");
+
+  socket.message({
+    type: "order_book.status",
+    state: "stale",
+    data: { key: wireRecord("partial", 7).key, data: { stale_reason: "source_snapshot_empty" } },
+  });
+  assert.equal(store.getSnapshot().status, "stale");
+  assert.equal(store.getSnapshot().book, null);
+  socket.message({ type: "order_book.snapshot", data: wireRecord("partial", 8) });
   flush();
   assert.equal(store.getSnapshot().status, "live");
 

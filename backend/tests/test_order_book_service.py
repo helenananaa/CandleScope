@@ -233,6 +233,45 @@ async def test_consumers_share_one_physical_feed_until_last_release() -> None:
     await service.shutdown()
 
 
+@pytest.mark.parametrize("empty", [True, False])
+@_async_test
+async def test_poll_gap_invalidates_recent_book_until_next_snapshot(empty):
+    class PollWithGap(_PollingFactory):
+        async def fetch_market(self, descriptor, *, limit=1):
+            if self.revision == 2:
+                await recover.wait()
+            if self.revision == 1:
+                self.revision += 1
+                if empty:
+                    return []
+                raise OSError("provider temporarily unavailable")
+            return await super().fetch_market(descriptor, limit=limit)
+
+    recover = asyncio.Event()
+    service = _service(PollWithGap())
+    key = _key(exchange="bigone", market_type="spot", symbol="BTC/USDT",
+               depth_levels=10, update_interval_ms=1000)
+    await service.ensure_stream(key, consumer_id="first")
+    try:
+        first = await service.wait_for_snapshot(key)
+        metric = "rest_poll_empty" if empty else "rest_poll_failures"
+        await _wait_until(lambda: service.diagnostics()[metric] == 1, timeout=3)
+        assert service.current(key) is None
+        attachment = service.attach(key)
+        try:
+            assert attachment.current == {}
+        finally:
+            await attachment.subscription.close()
+        with pytest.raises(TimeoutError):
+            await service.wait_for_snapshot(key, timeout_seconds=0.01)
+        recover.set()
+        restored = await service.wait_for_snapshot(key, timeout_seconds=3)
+        assert restored.revision > first.revision
+        assert service.current(key) == restored
+    finally:
+        await service.shutdown()
+
+
 @_async_test
 async def test_rest_only_snapshot_polling_shares_one_lifecycle_and_stops_on_last_release() -> None:
     factory = _PollingFactory()
@@ -607,6 +646,30 @@ async def test_wait_is_bounded_and_transient_snapshot_releases_lease() -> None:
 
 
 @_async_test
+async def test_waiter_rechecks_a_book_queued_just_before_a_gap(monkeypatch) -> None:
+    factory = _Factory()
+    service = _service(factory)
+    key = _key()
+    await service.ensure_stream(key, consumer_id="waiter")
+    publish = service.hub.publish
+
+    def publish_then_gap(event):
+        record = publish(event)
+        service.hub.mark_source_gap([key], reason="source_snapshot_empty")
+        return record
+
+    monkeypatch.setattr(service.hub, "publish", publish_then_gap)
+    try:
+        await factory.emit(key, _event(1))
+        # The worker will publish when wait_for_snapshot first yields.
+        with pytest.raises(TimeoutError):
+            await service.wait_for_snapshot(key, timeout_seconds=0.05)
+        assert service.hub.snapshot([key])
+    finally:
+        await service.shutdown()
+
+
+@_async_test
 async def test_wall_clock_stale_snapshot_is_not_served(monkeypatch) -> None:
     factory = _Factory()
     service = _service(factory, max_snapshot_age_ms=100)
@@ -620,6 +683,29 @@ async def test_wall_clock_stale_snapshot_is_not_served(monkeypatch) -> None:
     assert service.current(key) is None
     assert service.diagnostics()["snapshot_stale_reads"] == 1
     await service.shutdown()
+
+
+@_async_test
+async def test_reopen_after_timeout_before_late_stop_callback_runs() -> None:
+    factory = _Factory()
+    factory.stop_gate = asyncio.Event()
+    service = _service(factory, physical_stop_timeout_seconds=0.02)
+    key = _key()
+    await service.ensure_stream(key, consumer_id="first")
+    try:
+        assert await service.release_stream(key, consumer_id="first") is False
+        # Let cancellation finish, but reopen before its done callback reconciles.
+        await asyncio.sleep(0)
+        factory.stop_gate.set()
+        assert await service.ensure_stream(key, consumer_id="replacement")
+        assert factory.stop_invocations == 2
+        assert len(factory.start_calls) == 2
+        await factory.emit(key, _event(1))
+        await _wait_until(lambda: service.current(key) is not None)
+        assert await service.release_stream(key, consumer_id="replacement")
+    finally:
+        factory.stop_gate.set()
+        await service.shutdown()
 
 
 @_async_test
