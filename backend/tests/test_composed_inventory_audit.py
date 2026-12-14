@@ -43,6 +43,8 @@ def publish(repository, *, contract=CONTRACT, source="backfill_aggregated", stat
                 "acquisition_revision": storage.revision_store.head(),
             })
         ledger.upsert_detected(request, status=status)
+        if status == "filled":
+            ledger.mark_resolved(request, status="filled", missing_count=0)
 
 
 async def audit(repository, *, detailed=False, repair=True, max_gaps=100):
@@ -99,6 +101,22 @@ def test_deleting_a_projected_candle_reopens_the_interior_at_the_next_audit(repo
     storage.delete_bars("BTCUSDT", "10007m", 0, 0, market_type="futures")
     scheduled, _ = asyncio.run(audit(repository))
     assert scheduled[0] == (START, END)
+
+
+@pytest.mark.parametrize("change, preserve", [
+    ("finer_import", True), ("explicit_delete", False), ("interrupted", False),
+])
+def test_invalidated_history_only_preserves_completed_demand_without_a_delete(repository, change, preserve):
+    storage, _ = repository
+    publish(repository, status="verifying" if change == "interrupted" else "filled")
+    # A legitimate finer input discards the old projection via the SQLite
+    # trigger. It does not ask to download the other 9,899 minutes.
+    storage.upsert_bars("BTCUSDT", "1m", [row(START, MINUTE)], source="backfill", market_type="futures")
+    assert storage.count_bars("BTCUSDT", "10007m", 0, WIDTH, market_type="futures") == 0
+    if change == "explicit_delete":
+        storage.delete_bars("BTCUSDT", "1m", START, START, market_type="futures")
+    scheduled, _ = asyncio.run(audit(repository))
+    assert (scheduled == [(WIDTH + MINUTE, WIDTH + MINUTE)]) is preserve
 
 
 @pytest.mark.parametrize("reason, flags, retry", [

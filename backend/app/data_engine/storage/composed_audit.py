@@ -1,7 +1,7 @@
 """Read already composed windows as a hint for *speculative* native audits.
 
-A declared request by itself proves nothing. Only a continuous run of retained
-aggregate rows, inside that exact request, can defer a periodic inventory fill.
+A declared request by itself proves nothing. Require retained aggregate
+rows or a previously completed composition invalidated by a native import.
 Never use this result as native availability, deletion authority or query data.
 """
 from collections import defaultdict
@@ -25,13 +25,25 @@ def retained_compositions(store, exchange, market_type, symbol):
             return ()
         # Bound the number and size of advisory receipts. An absent, invalid
         # or compacted receipt simply leaves that gap with the normal audit.
+        family_values = tuple(key[name] for name in family)
+        # A native revision discards its derived projections, whereas an
+        # explicit deletion also advances the durable permission watermark.
+        # A completed demand can inform scheduling only across the former.
+        deletion = conn.execute(f"""
+            SELECT COALESCE(MAX(revision), 0) FROM kline_delete_permissions d WHERE {where}
+        """, family_values).fetchone()[0]
+        same_target = " AND ".join(f"c.{name}=d.{name}" for name in IDENTITY_COLUMNS)
         rows = conn.execute(f"""
-            SELECT g.interval, g.start_ms, g.end_ms, CASE WHEN length(g.metadata_json)<=16384 THEN g.metadata_json END AS meta
+            SELECT g.interval, g.start_ms, g.end_ms, g.status, g.expected_count,
+                   g.missing_count, g.resolved_at, c.delete_revision,
+                   CASE WHEN length(g.metadata_json)<=16384 THEN g.metadata_json END AS meta
             FROM kline_derived_series d JOIN {_LEGACY_TABLE} g USING(exchange, market_type, symbol, interval)
+            JOIN kline_series_changes c ON {same_target}
             WHERE {where} AND g.status IN ('filled', 'verifying', 'repairing', 'partial', 'queued')
             LIMIT 128
-        """, tuple(key[name] for name in family))
+        """, family_values)
         demands = defaultdict(list)
+        spans = []
         for row in rows:
             meta = _metadata_object(row["meta"])
             contract = meta.get("required_history_composition")
@@ -42,10 +54,15 @@ def retained_compositions(store, exchange, market_type, symbol):
             first, last = row["start_ms"], row["end_ms"]
             if (width and type(first) is int and type(last) is int and 0 <= first <= last
                     and first % width == last % width == 0):
-                demands[target, contract, width].append((first, last))
+                floor = meta.get("acquisition_revision")
+                if (row["status"] == "filled" and row["resolved_at"] is not None
+                        and row["missing_count"] == 0 and row["expected_count"] == (last - first) // width + 1
+                        and type(floor) is int and deletion <= floor < row["delete_revision"]):
+                    spans.append((target, contract, first, last + width))
+                else:
+                    demands[target, contract, width].append((first, last))
 
         remaining = 2048
-        spans = []
         for (target, contract, width), ranges in demands.items():
             values = series_values(symbol, target, exchange, market_type)
             stop = None
