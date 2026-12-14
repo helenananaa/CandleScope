@@ -31,7 +31,8 @@ STEPS = (
     ),
     (
         "takeover",
-        "Startup takeover, startup fault, independent disable, restart, private file unchanged",
+        "LOCAL_OFFLINE: startup takeover, startup fault, independent disable, restart, "
+        "private file unchanged",
     ),
     (
         "pine",
@@ -74,6 +75,11 @@ ALWAYS_UNVERIFIED = (
         "and replay chart windows across several windows.",
     ),
     ("cmd-q", "The scripts end the app by closing it, not with Cmd+Q from the menu."),
+    (
+        "live-startup-takeover",
+        "Startup takeover runs in LOCAL_OFFLINE only; LIVE takeover of the other factories "
+        "and non-main windows is #496.",
+    ),
     (
         "saved-python-indicator-restore",
         "The Python indicator source is sent again after the restart; restoring a saved "

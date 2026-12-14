@@ -32,12 +32,11 @@ on:
       - 'packages/candlescope-plugin-sdk/**'
       - 'packages/candlescope-plugin-pine-compat/**'
       - 'packages/candlescope-plugin-python-indicator/**'
-      - 'backend/app/plugins/lifecycle/**'
-      - 'backend/app/plugins/security/**'
-      - 'backend/app/plugins/host/**'
-      - 'backend/app/plugins/center/**'
-      - 'backend/app/plugins/capabilities/provider/**'
-      - 'backend/app/plugins/marketplace/**'
+      # The Windows filter names these plugin subpackages; this one takes the whole
+      # plugin layer, since the migration checks also read legacy_v2 and the rest.
+      - 'backend/app/plugins/**'
+      - 'backend/scripts/unified_plugin.py'
+      - 'backend/ccxt-fork.lock.json'
       - 'docs/qa/unified-installed-processes.cjs'
       - 'docs/qa/unified-installed-processes.test.cjs'
       - 'docs/qa/unified-marketplace-migration-351-20261118/*.cjs'
