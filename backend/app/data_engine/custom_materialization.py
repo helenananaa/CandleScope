@@ -16,6 +16,18 @@ from dataclasses import dataclass
 MaterializationSeries = tuple[str, str, str, str]
 
 
+def automatic_recovery(reason, requester, metadata):
+    """All merged owners must be automatic maintenance, never a user refresh."""
+    if metadata.get("manual_audit"):
+        return False
+    reasons = set(str(reason).split("+"))
+    if not reasons <= {"background_gap_audit", "ledger_recovery", "bar_delivery_recovery"}:
+        return False
+    owners = metadata.get("requester_kinds") if requester == "mixed" else (requester,)
+    return (isinstance(owners, (list, tuple)) and 0 < len(owners) <= 32
+            and all(owner in ("background_audit", "ledger_reconcile", "bar_delivery") for owner in owners))
+
+
 @dataclass(frozen=True, slots=True)
 class MaterializationOutcome:
     owner: str

@@ -191,6 +191,42 @@ def test_rollback_before_materialization_rejects_old_plan_and_original_route_can
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("scenario", ["dense", "partial_archive", "manual", "unknown_owner", "untrusted"])
+def test_large_maintenance_repair_reuses_only_proven_local_inputs(mixed_query, scenario):
+    start = 2951 * 10007 * MINUTE
+    end = start + 10007 * MINUTE
+    storage = mixed_query.storage
+    if scenario == "partial_archive":
+        storage.upsert_bars("BTCUSDT", "15m", [row(t, 15 * MINUTE)
+            for t in range(start + 8063 * MINUTE, start + 9983 * MINUTE, 15 * MINUTE)],
+            source="source_snapshot_verified", market_type="futures")
+    storage.upsert_bars("BTCUSDT", "1m", [row(t, MINUTE) for t in range(start, end, MINUTE)
+                        if scenario != "partial_archive" or not 8063 <= (t-start) // MINUTE < 9983],
+                        source="backfill_archive_verified" if scenario != "untrusted" else "unknown",
+                        market_type="futures")
+    meta = {**META, "reason": "background_gap_audit+ledger_recovery",
+            "origin": "stale_ledger_recovery", "requester": "mixed",
+            "requester_kinds": ["background_audit", "ledger_reconcile"]}
+    if scenario == "manual":
+        meta["manual_audit"] = True
+    if scenario == "unknown_owner":
+        meta["requester_kinds"].append("explicit_refresh")
+    engine = engine_for(mixed_query)
+    upstream = Upstream()
+    engine._fetcher = upstream
+    report = asyncio.run(engine.run("BTCUSDT", intervals=["10007m"], range_start_ms=start,
+        range_end_ms=start, exchange="binance", market_type="futures", metadata=meta))
+    if scenario in {"manual", "unknown_owner", "untrusted"}:
+        assert upstream.calls
+        return
+    assert not upstream.calls, [(t.interval, t.estimated_bars) for t in upstream.calls]
+    assert report.status == BackfillStatus.COMPLETED, report.errors
+    assert report.reconcile_result.custom_bars_written == 1
+    rows = storage.query_bars("BTCUSDT", "10007m", start_ms=start, end_ms=start, market_type="futures")
+    assert len(rows) == 1 and rows[0]["volume"] == rows[0]["trades"] == 10007
+    assert rows[0]["quote_volume"] == 20014
+
+
 def test_complete_fine_history_with_unknown_enhancements_keeps_original_unknown_contract(mixed_query):
     mixed_query.storage.upsert_bars("BTCUSDT", "1m", [dict(
         open_time=t * MINUTE, close_time=(t + 1) * MINUTE - 1,

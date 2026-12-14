@@ -13,12 +13,15 @@ import time
 
 from app.core.executors import run_preparation, run_storage
 from app.data_engine.aggregation.adapters import chart_field_summary
+from app.data_engine.custom_materialization import automatic_recovery
 from app.data_engine.series_key import SeriesKey
 from app.data_engine.history.cover_plan import (
     CoverUnavailable, FixedHistorySource, HistoryReadSpan,
     plan_fixed_batch, plan_fixed_range,
 )
-from app.data_engine.history.source_precedence import collect_presence_windows, finer_requirements
+from app.data_engine.history.source_precedence import (
+    MAX_SPLIT_ROWS, collect_presence_windows, finer_probes, finer_requirements, split_finer_runs,
+)
 from app.data_engine.history import AlwaysOpenCalendar
 from app.data_engine.interval_policy import parse_interval_spec, row_is_closed
 from app.data_engine.interval_resolution import IntervalPurpose, IntervalRouteKind, IntervalResolver
@@ -197,8 +200,17 @@ async def build_mixed_backfill_plan(engine, gaps, metadata, diagnostics, *, cold
     count = await storage.count_bars(target.symbol, base.canonical, first, stop - 1,
         exchange=target.exchange, market_type=target.market_type)
     if count >= (stop - first) // base.nominal_ms and not required_contract:
-        diagnostics["mixed_plan_fallback"] = "local_single_base_preferred"
-        return None
+        # The ordinary read repair reuses its local base. Maintenance does
+        # not, so that fallback would redownload an entire minute archive.
+        # Keep the same grid and let the qualified reader verify every row.
+        local = tuple(source for source in sources if source.series.interval == base.canonical)
+        if (not local or stop - first != spec.nominal_ms or spec.nominal_ms <= page_size * base.nominal_ms
+                or spec.nominal_ms > MAX_SOURCE_ROWS * base.nominal_ms
+                or not automatic_recovery(metadata.get("reason"), metadata.get("requester"), metadata)):
+            diagnostics["mixed_plan_fallback"] = "local_single_base_preferred"
+            return None
+        sources = local
+        diagnostics["mixed_local_maintenance"] = True
     _, changes = await run_storage(store.read_series_changes, keys)
     if any(change and change["revision"] > floor for change in changes):
         raise StaleAcquisition("mixed planning sources changed after acquisition")
@@ -416,6 +428,15 @@ class _MixedBackfillBuilder:
             self.presence[key] = flags[0]
         return self.presence[key]
 
+    async def probe(self, source, chunk):
+        self.report["mixed_plan_probe_reads"] += 1
+        flags = await self.storage.query_bars_range_presence(source.symbol, source.interval, chunk,
+            exchange=source.exchange, market_type=source.market_type, series_identity=source.identity)
+        self.report["mixed_plan_probe_rows"] += len(flags)
+        if len(flags) != len(chunk) or any(type(flag) is not bool for flag in flags):
+            raise StaleAcquisition("mixed planning presence receipt is invalid")
+        return flags
+
     async def prefetch(self, covers):
         self.presence.clear()
         requests = collect_presence_windows((span for cover in covers for span in cover.spans),
@@ -423,13 +444,35 @@ class _MixedBackfillBuilder:
         for source, ranges in requests.items():
             for offset in range(0, len(ranges), 256):
                 chunk = ranges[offset:offset + 256]
-                self.report["mixed_plan_probe_reads"] += 1
-                flags = await self.storage.query_bars_range_presence(source.symbol, source.interval, chunk,
-                    exchange=source.exchange, market_type=source.market_type, series_identity=source.identity)
-                self.report["mixed_plan_probe_rows"] += len(flags)
-                if len(flags) != len(chunk) or any(type(flag) is not bool for flag in flags):
-                    raise StaleAcquisition("mixed planning presence receipt is invalid")
+                flags = await self.probe(source, chunk)
                 self.presence.update(((source, lo, hi), flag) for (lo, hi), flag in zip(chunk, flags))
+
+    async def split_at_finer_inputs(self, span):
+        """Keep a locally available coarse suffix or prefix alongside an archive."""
+        source = span.source.series
+        change = self.mutations[source]
+        requirements = tuple(finer_requirements(span, self.precedences, self.mutations))
+        if (change is None or change["start_ms"] >= span.end_ms
+                or any(deleted for _, _, _, deleted in requirements)
+                or not await self.present(source, span.start_ms, span.end_ms)):
+            return ()
+        blocked = [False] * span.rows
+        for fine, offset, windows in finer_probes(span, requirements, self.precedences):
+            for i, present in enumerate(await self.probe(fine, windows), offset):
+                blocked[i] |= present
+            if all(blocked):
+                return ()
+        runs = split_finer_runs(span, blocked)
+        if not runs:
+            return ()
+        # Split only to reuse actual native opens, never to introduce a
+        # new coarse download. known_inputs still checks all nine fields.
+        opens = range(span.start_ms, span.end_ms, span.source.width_ms)
+        for offset in range(0, span.rows, 256):
+            local = tuple((t, t + 1) for i, t in enumerate(opens[offset:offset + 256], offset) if not blocked[i])
+            if local and not all(await self.probe(source, local)):
+                return ()
+        return runs
 
     async def finer_present(self, span):
         for source, lo, hi, deleted in finer_requirements(span, self.precedences, self.mutations):
@@ -470,6 +513,12 @@ class _MixedBackfillBuilder:
             span = pending.popleft()
             finer = tuple(source for source in self.sources if source.width_ms < span.source.width_ms)
             rejected = await self.finer_present(span)
+            if (rejected and 1 < span.rows <= MAX_SPLIT_ROWS and span.rows < self.remaining_positions()):
+                runs = await self.split_at_finer_inputs(span)
+                if runs:
+                    self.positions(span.rows)
+                    pending.extendleft(reversed(runs))
+                    continue
             bad, trusted = (False, set()) if rejected else await self.known_inputs(span)
             if rejected or bad:
                 if not finer:
