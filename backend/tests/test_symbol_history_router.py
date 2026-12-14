@@ -316,6 +316,78 @@ def test_cold_read_derives_only_the_newly_complete_suffix_including_cross_piece_
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("verified", [True, False])
+def test_first_verified_page_serves_complete_buckets_while_older_pages_are_blocked(verified):
+    from app.data_engine.data_manager.backfill_coordinator import BackfillCoordinator
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        coordinator = BackfillCoordinator(storage=SimpleNamespace(), bars_backfilled=None,
+            emit_event=None, loop=loop, chunk_bars=300, max_concurrency=1)
+        targets = []
+        router = HistoryDemandRouter(coordinator, loop=loop, project_target=project,
+            trigger_target=lambda *args, **kw: targets.append((args[2], args[3], kw["metadata"])),
+            resolver=FakeResolver(), clock_ms=lambda: NOW)
+        end = NOW - NOW % TARGET
+        start = end - 16 * TARGET
+        older, release = asyncio.Event(), asyncio.Event()
+
+        async def execute(req):
+            if req.end_ms != end - MINUTE:
+                older.set()
+                await release.wait()
+            return RepairOutcome(req, "completed", verified_contiguous=verified,
+                                 remaining_missing_bars=0 if verified else 1)
+
+        coordinator._scheduler._execute = execute
+        try:
+            [handle] = read(router, start=start, end=end - MINUTE)
+            await asyncio.wait_for(older.wait(), 2)
+            await tick()
+            if verified:
+                # 1,424 source rows split into 224 newest + four pages of 300.
+                # Only two whole 89m bars belong to the first page.
+                assert [(a, b) for a, b, _ in targets] == [(end - 2 * TARGET, end - TARGET)]
+                assert targets[0][2]["requires_trusted_finality"]
+                assert targets[0][2]["demand_generation"] == 3
+            else:
+                assert not targets
+            release.set()
+            await asyncio.wait_for(coordinator.wait_for_request(handle), 3)
+            await tick()
+            if verified:
+                assert [(a, b) for a, b, _ in targets[1:]] == [(start, end - 3 * TARGET)]
+        finally:
+            release.set()
+            await router.close()
+            await coordinator.shutdown()
+    asyncio.run(run())
+
+
+def test_newest_page_hint_cannot_outlive_its_chart_generation_or_settle_a_warm_tail():
+    async def run():
+        coordinator = FakeCoordinator()
+        router = make_router(coordinator, asyncio.get_running_loop())
+        end = NOW - NOW % TARGET
+        start = end - 16 * TARGET
+        [tail] = router.register(symbol="BTCUSDT", exchange="binance", market_type="futures",
+            target_interval="89m", base_interval="1m", start_ms=start, end_ms=end - MINUTE,
+            reason="tail_gap", requester="warm_start_custom_tail", metadata={})
+        assert read(router, start=start, end=end - MINUTE) == [tail]
+        page = SimpleNamespace(**{**coordinator.pieces()[0], "start_ms": end - 224 * MINUTE})
+        coordinator.listeners[0]("source_page", page)
+        coordinator.listeners[0]("scope", "pane-1", 4)
+        await tick()
+        assert not coordinator.targets() and not coordinator.released
+        coordinator.finish(tail)
+        await tick()
+        [repair] = coordinator.targets()
+        assert repair["requester"] == "warm_start_custom_tail"
+        assert (repair["start_ms"], repair["end_ms"]) == (start, end - TARGET)
+        await router.close()
+    asyncio.run(run())
+
+
 def test_progress_waits_for_the_right_edge_and_hands_back_only_the_unserved_prefix():
     async def run():
         coordinator = FakeCoordinator()

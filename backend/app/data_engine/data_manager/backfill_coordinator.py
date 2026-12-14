@@ -232,6 +232,7 @@ class BackfillCoordinator(BackfillAdmission, BackfillExecution):
             finalize=self._ledger_finalize_parent,
             on_queued=self._ledger_upsert_detected,
             on_progress=self._note_progress,
+            on_verified_page=lambda page: self._notify_demand_listeners("source_page", page),
             max_concurrency=max_concurrency,
             chunk_bars=chunk_bars,
             calendars=history_service.calendars if history_service is not None else None,

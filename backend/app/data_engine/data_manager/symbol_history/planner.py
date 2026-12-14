@@ -194,6 +194,12 @@ class SymbolHistoryPlanner:
                 if source == piece.source_interval and demand.start_ms < piece.end_ms
                 and piece.start_ms < demand.end_ms]
 
+    def active_piece(self, piece_id: str) -> Piece | None:
+        current = self._running.get(piece_id)
+        if self._closed or current is None or piece_id in self._releasing:
+            return None
+        return current[0]
+
     def ready_suffix(self, piece: Piece, demand: Demand, end: int, target_ms: int) -> int:
         """First complete target of the contiguous committed suffix ending at end.
 

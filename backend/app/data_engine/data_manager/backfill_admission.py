@@ -227,7 +227,8 @@ class BackfillAdmission:
 
         Called as ``listener("scope", scope, generation)`` when a newer
         generation supersedes a scope, and ``listener("owner", owner_id)``
-        when an owner is revoked.
+        when an owner is revoked. A shared source's newest verified page
+        arrives as ``listener("source_page", request)`` before the parent settles.
         """
         self.__dict__.setdefault("_demand_listeners", []).append(listener)
 

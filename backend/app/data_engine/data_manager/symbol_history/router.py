@@ -318,9 +318,18 @@ class HistoryDemandRouter:
         last_open = last_closed_bar_open_ms(now, source_interval)
         return last_open + width if last_open is not None else now - now % width
 
-    def _settle(self, key: SymbolKey, planner: SymbolHistoryPlanner, piece: Piece) -> None:
+    def _serve_page(self, key: SymbolKey, piece_id: str, source: str, first: int, last: int) -> None:
+        planner = self._registry.existing(key)
+        piece = planner.active_piece(piece_id) if planner is not None else None
+        if (piece is not None and source == piece.source_interval
+                and piece.start_ms <= first <= last and last + piece.width_ms == piece.end_ms):
+            self._settle(key, planner, piece, page_start=first)
+
+    def _settle(self, key: SymbolKey, planner: SymbolHistoryPlanner, piece: Piece, *,
+                page_start: int | None = None) -> None:
         """Release new target windows without waiting for older pieces."""
-        settled = {d.key: (bounds, complete) for d, bounds, complete in planner.settled(piece)}
+        settled = {} if page_start is not None else {
+            d.key: (bounds, complete) for d, bounds, complete in planner.settled(piece)}
         for demand in planner.demands_over(piece):
             entry = self._origins[key, demand.key]
             requester, origin = entry.requester, entry.metadata
@@ -340,7 +349,16 @@ class HistoryDemandRouter:
                 if requester not in READ_REQUESTERS or demand.target_interval == piece.source_interval:
                     continue
                 end = entry.unserved_end
-                start = planner.ready_suffix(piece, demand, end, parse_interval_ms(demand.target_interval))
+                width = parse_interval_ms(demand.target_interval)
+                if page_start is None:
+                    start = planner.ready_suffix(piece, demand, end, width)
+                else:
+                    # Only the first display can use this hint. Keep all
+                    # source slots in flight until their normal settlement.
+                    if end != demand.end_ms or end > piece.end_ms or end % width:
+                        continue
+                    start = max(page_start, demand.start_ms)
+                    start += (-start) % width
                 complete = True
             if start >= end:
                 continue
@@ -382,7 +400,14 @@ class HistoryDemandRouter:
     # Lifecycle -----------------------------------------------------------------
 
     def on_demand_event(self, kind: str, *args: Any) -> None:
-        """The coordinator's demand scopes and owners end planner demand too (§6)."""
+        """Allow early target work and track demand revocation (§6)."""
+        if kind == "source_page":
+            page = args[0]
+            key = SymbolKey(page.exchange, page.market_type, page.symbol)
+            # Finish the scheduler's dispatch before submitting target work.
+            self._loop.call_soon(self._serve_page, key, page.metadata["symbol_history_piece"],
+                                 page.interval, page.start_ms, page.end_ms)
+            return
         for planner_key in self._registry.keys():
             planner = self._registry.existing(planner_key)
             if planner is None:

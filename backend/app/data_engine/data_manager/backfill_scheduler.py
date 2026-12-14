@@ -271,6 +271,7 @@ class BackfillScheduler:
         finalize: Callable[[RepairRequest, RepairOutcome], Awaitable[None]],
         on_queued: Callable[[RepairRequest], None],
         on_progress: Callable[[RepairRequest, dict[str, Any]], None] | None = None,
+        on_verified_page: Callable[[RepairRequest], None] | None = None,
         max_concurrency: int = 4,
         chunk_bars: int = 1000,
         calendars: CalendarRegistry | None = None,
@@ -281,6 +282,7 @@ class BackfillScheduler:
         self._finalize = finalize
         self._on_queued = on_queued
         self._on_progress = on_progress
+        self._on_verified_page = on_verified_page
         self._max_concurrency = max(1, max_concurrency)
         self._chunk_bars = max(1, chunk_bars)
         self._interval_resolver = IntervalResolver()
@@ -2128,6 +2130,14 @@ class BackfillScheduler:
                 "start_ms": chunk.request.start_ms,
                 "end_ms": chunk.request.end_ms,
             })
+            # A multi-page source piece can take several seconds. Signal its
+            # newest verified page without releasing the parent or its leases.
+            if (self._on_verified_page is not None and chunk.request.metadata.get("symbol_history_piece")
+                    and state.pending_count and state.failed is None and not state.stale
+                    and not state.cancel_requested and not outcome.retryable
+                    and repair_status_value(outcome.status) == "completed" and not outcome.terminal_reason
+                    and outcome.remaining_missing_bars == 0 and chunk.request.end_ms == state.request.end_ms):
+                self._on_verified_page(chunk.request)
 
         if state.failed is not None or state.completed >= state.total:
             final = (
