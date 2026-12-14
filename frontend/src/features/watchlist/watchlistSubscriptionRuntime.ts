@@ -153,7 +153,7 @@ export function useWatchlistSubscriptionRuntime({
   const [subscriptionSeries, setSubscriptionSeries] = useState<Record<string, WatchlistFullSeries>>({});
   const [priceStoreController] = useState(createWatchlistPriceStore);
   const [tierCoordinator] = useState(() => new WatchlistTierMutationCoordinator());
-  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncQueue = useRef<Promise<void> | null>(null);
   const subscriptionTiersRef = useRef(subscriptionTiers);
   const lifecycleGenerationRef = useRef(0);
   const tierMutationInFlightRef = useRef(new Set<string>());
@@ -355,21 +355,22 @@ export function useWatchlistSubscriptionRuntime({
 
   useEffect(() => {
     const allSymbols = [...new Set(watchlists.flatMap((watchlist) => watchlist.symbols))];
-    if (allSymbols.length === 0) return undefined;
-
-    if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
-    syncTimerRef.current = setTimeout(() => {
-      syncWatchlistSymbols(allSymbols)
-        .then((response) => {
-          if (response.auto_registered > 0) {
-            refreshSubscriptions().catch(() => {});
-          }
-        })
-        .catch(() => {});
+    // A previous registration may not have published its streams yet. Apply
+    // the latest membership (including empty) after that write has settled.
+    let superseded = false;
+    const timer = setTimeout(() => {
+      syncQueue.current = (syncQueue.current ?? Promise.resolve()).then(async () => {
+        if (superseded) return;
+        const response = await syncWatchlistSymbols(allSymbols);
+        if (!superseded && (response.auto_registered > 0 || allSymbols.length === 0)) {
+          void refreshSubscriptions().catch(() => {});
+        }
+      }).catch(() => {});
     }, WATCHLIST_SYNC_DEBOUNCE_MS);
 
     return () => {
-      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      superseded = true;
+      clearTimeout(timer);
     };
   }, [refreshSubscriptions, watchlists]);
 

@@ -6,12 +6,12 @@ import StorageMaintenancePanel from "../StorageMaintenancePanel.js";
 import { getLocale, setLocale } from "../../../i18n/index.js";
 import type { MaintenanceResult } from "../../../features/settings/maintenanceSettingsRuntime.js";
 
-function render(result: MaintenanceResult) {
+function render(result: MaintenanceResult, scope: "current" | "watchlist" = "current") {
   return renderToStaticMarkup(<StorageMaintenancePanel
     currentSymbol="BTCUSDT" currentMarketType="spot" currentExchange="binance"
     currentScopeSymbols={["BTCUSDT"]} watchlistScopeSymbols={["BTCUSDT", "ETHUSDT"]}
     storageRepairLoading={false} storageRepairResult={null}
-    gapScanLoading={false} gapScanResult={result} maintenanceScope="current"
+    gapScanLoading={false} gapScanResult={result} maintenanceScope={scope}
     exchangeRefreshLoading={false} exchangeRefreshResult={null}
     onStorageRepair={() => {}} onGapScan={() => {}} onExchangeRefresh={() => {}}
   />);
@@ -50,5 +50,16 @@ test("empty inspection has no success styling or invented gap count", () => {
     assert.ok(html.includes('class="ui-alert" data-tone="warning"'));
     assert.ok(!html.includes('data-tone="success"'));
     assert.ok(!html.includes("Remaining gaps: 0"));
+  } finally { setLocale(previous); }
+});
+
+test("a watchlist repair cannot relabel a previous current-chart scan", () => {
+  const previous = getLocale();
+  try {
+    setLocale("en");
+    const html = render({ scope: "current", status: "partial", has_more: true, results: [] }, "watchlist");
+    assert.match(html, /Scope: Current chart/);
+    assert.doesNotMatch(html, /Scope: Watchlist/);
+    assert.match(html, /Continue checking.*Watchlist/s);
   } finally { setLocale(previous); }
 });

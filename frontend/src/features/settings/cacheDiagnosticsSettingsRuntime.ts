@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   fetchCacheDiagnostics,
   planBackendMemoryGc,
@@ -169,7 +169,19 @@ export function useCacheDiagnosticsRuntime({
   const [frontendGcResult, setFrontendGcResult] = useState<FrontendGcExecutionResult | null>(null);
   const [backendMemoryGcPlan, setBackendMemoryGcPlan] = useState<BackendDiagnosticsResult | null>(null);
   const [backendMemoryGcResult, setBackendMemoryGcResult] = useState<BackendDiagnosticsResult | null>(null);
-  const [storageGcPlan, setStorageGcPlan] = useState<BackendDiagnosticsResult | null>(null);
+  const policyKey = JSON.stringify([settings.cacheLimits, settings.sqliteStorageBudgetBytes, settings.storageRowLimitsEnabled]);
+  const previewVersion = useRef<symbol | null>(null);
+  const [preview, setPreview] = useState<{
+    version: symbol;
+    policyKey: string;
+    policy: NonNullable<Parameters<typeof planStorageGc>[0]>;
+    plan: BackendDiagnosticsResult;
+  } | null>(null);
+  const storageGcPlan = preview?.policyKey === policyKey ? preview.plan : null;
+  useLayoutEffect(() => {
+    setPreview(null);
+    return () => { previewVersion.current = null; };
+  }, [policyKey]);
   const [storageGcResult, setStorageGcResult] = useState<BackendDiagnosticsResult | null>(null);
   const [storageVacuumResult, setStorageVacuumResult] = useState<BackendDiagnosticsResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -184,7 +196,8 @@ export function useCacheDiagnosticsRuntime({
     setFrontendGcResult(null);
     setBackendMemoryGcPlan(null);
     setBackendMemoryGcResult(null);
-    setStorageGcPlan(null);
+    previewVersion.current = null;
+    setPreview(null);
     setStorageGcResult(null);
     setStorageVacuumResult(null);
     setLoading(true);
@@ -252,21 +265,25 @@ export function useCacheDiagnosticsRuntime({
   }, []);
 
   const planStorageGcDryRun = useCallback(async () => {
-    setStorageGcPlan(null);
+    const version = Symbol();
+    previewVersion.current = version;
+    setPreview(null);
     setLoading(true);
     setError("");
     try {
-      const rawPlan = await planStorageGc({
-        ...(settings.cacheLimits === undefined ? {} : { dbLimits: settings.cacheLimits }),
+      const policy = {
+        ...(settings.cacheLimits === undefined ? {} : { dbLimits: { ...settings.cacheLimits } }),
         ...(settings.sqliteStorageBudgetBytes === undefined
           ? {}
           : { sqliteBudgetBytes: settings.sqliteStorageBudgetBytes }),
         ...(settings.storageRowLimitsEnabled === undefined
           ? {}
           : { storageRowLimitsEnabled: settings.storageRowLimitsEnabled }),
-      });
+      };
+      const rawPlan = await planStorageGc(policy);
+      if (version !== previewVersion.current) return null;
       const plan = isRecord(rawPlan) ? rawPlan : {};
-      setStorageGcPlan(plan);
+      setPreview({ version, policyKey, policy, plan });
       setStorageGcResult(null);
       setStorageVacuumResult(null);
       return plan;
@@ -276,24 +293,17 @@ export function useCacheDiagnosticsRuntime({
     } finally {
       setLoading(false);
     }
-  }, [settings.cacheLimits, settings.sqliteStorageBudgetBytes, settings.storageRowLimitsEnabled]);
+  }, [policyKey, settings.cacheLimits, settings.sqliteStorageBudgetBytes, settings.storageRowLimitsEnabled]);
 
   const runStorageGcNow = useCallback(async () => {
-    if (!storageGcPlan?.plan_id || storageGcResult) return null;
+    if (!storageGcPlan?.plan_id || storageGcResult || !preview || preview.version !== previewVersion.current) return null;
+    previewVersion.current = null;
     setLoading(true);
     setError("");
     try {
       const rawResult = await runStorageGc({
         planId: storageGcPlan.plan_id,
-        policy: {
-          ...(settings.cacheLimits === undefined ? {} : { dbLimits: settings.cacheLimits }),
-          ...(settings.sqliteStorageBudgetBytes === undefined
-            ? {}
-            : { sqliteBudgetBytes: settings.sqliteStorageBudgetBytes }),
-          ...(settings.storageRowLimitsEnabled === undefined
-            ? {}
-            : { storageRowLimitsEnabled: settings.storageRowLimitsEnabled }),
-        },
+        policy: preview.policy,
       });
       const result = isRecord(rawResult) ? rawResult : {};
       setStorageGcResult(result);
@@ -301,13 +311,13 @@ export function useCacheDiagnosticsRuntime({
       setBackendDiagnostics(isRecord(backend) ? backend : {});
       return result;
     } catch (err: unknown) {
-      setStorageGcPlan(null);
+      setPreview(null);
       setError(errorMessage(err, t("core.error.storageGcRun")));
       return null;
     } finally {
       setLoading(false);
     }
-  }, [settings.cacheLimits, settings.sqliteStorageBudgetBytes, settings.storageRowLimitsEnabled, storageGcPlan, storageGcResult]);
+  }, [preview, storageGcPlan, storageGcResult]);
 
   const vacuumStorageNow = useCallback(async () => {
     setLoading(true);

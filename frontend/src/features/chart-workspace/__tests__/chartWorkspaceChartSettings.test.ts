@@ -153,3 +153,9 @@ test("workspace appearance overrides can be counted, reset together, and recogni
   assert.equal(Object.hasOwn(reset.cells["cell-1"]!.chartSettings, "theme"), false);
   assert.equal(withoutCellAppearanceOverrides(reset, ["cell-1"]), reset, "nothing to reset keeps the same document");
 });
+
+test("a seconds-only retention edit is an application setting", () => {
+  const cacheLimits = { ...DEFAULT_SETTINGS.cacheLimits, seconds: 4321 };
+  const next = normalizeSettings({ ...DEFAULT_SETTINGS, cacheLimits });
+  assert.deepEqual(applicationSettingsPatch(DEFAULT_SETTINGS, next).cacheLimits, cacheLimits);
+});

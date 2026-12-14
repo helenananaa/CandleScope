@@ -355,7 +355,7 @@ def test_watchlist_sync_keeps_a_full_choice_made_while_it_waited(tmp_path) -> No
         await starting.wait()
         assert service.get_tier(GATE_INVERSE) == SubscriptionTier.NONE
         register = asyncio.create_task(service.set_tier(
-            GATE_INVERSE, SubscriptionTier.PRICE_ONLY, only_if_tier=SubscriptionTier.NONE,
+            GATE_INVERSE, SubscriptionTier.PRICE_ONLY, only_if_missing=True,
         ))
         await asyncio.sleep(0)
         proceed.set()

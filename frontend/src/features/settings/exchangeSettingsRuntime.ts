@@ -32,7 +32,10 @@ function errorMessage(error: unknown, fallback: string): string {
 
 function symbolCountFromRefresh(payload: unknown, key: string): number {
   if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return 0;
-  const counts = (payload as Record<string, unknown>).counts;
+  const { counts, markets } = payload as Record<string, unknown>;
+  if (typeof markets !== "object" || !markets) return 0;
+  const market = (markets as Record<string, unknown>)[key];
+  if (!market || typeof market !== "object" || !("stale" in market) || market.stale !== false) return 0;
   if (typeof counts !== "object" || counts === null || Array.isArray(counts)) return 0;
   const count = Number((counts as Record<string, unknown>)[key]);
   return Number.isInteger(count) && count >= 0 ? count : 0;
@@ -71,11 +74,13 @@ export function useExchangeSettingsRuntime({
     }));
     try {
       const payload = await refreshExchangeInfo(exchange, marketType);
+      const symbolCount = symbolCountFromRefresh(payload, key);
+      if (!symbolCount) throw new Error(t("settings.exchange.testFailed"));
       setExchangeConnectionChecks((current) => ({
         ...current,
         [key]: {
           status: "success",
-          symbolCount: symbolCountFromRefresh(payload, key),
+          symbolCount,
           checkedAt: Date.now(),
         },
       }));

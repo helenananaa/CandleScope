@@ -44,6 +44,7 @@ export interface TradingRailBinding {
 }
 
 export interface RightMarketRailProps {
+  studyMasked?: boolean;
   watchlist: WatchlistSidebarProps;
   orderBook: OrderBookRuntime;
   tradeFlow: TradeFlowRuntime;
@@ -135,6 +136,7 @@ function builtInViews(locale: LocaleId): MarketRailViewDescriptor[] {
 }
 
 function RightMarketRail({
+  studyMasked = false,
   watchlist,
   orderBook,
   tradeFlow,
@@ -158,10 +160,14 @@ function RightMarketRail({
   const hasTrading = trading !== undefined;
   const views = useMemo(
     () => mergeMarketRailViews(
-      builtInViews(locale).filter((view) => hasTrading || view.id !== LIVE_RAIL_VIEW_IDS.accounts),
+      builtInViews(locale).filter(({ id }) => {
+        if (studyMasked && (id === LIVE_RAIL_VIEW_IDS.orderBook || id === LIVE_RAIL_VIEW_IDS.tape
+          || id === LIVE_RAIL_VIEW_IDS.profile)) return false;
+        return hasTrading || id !== LIVE_RAIL_VIEW_IDS.accounts;
+      }),
       contributed,
     ),
-    [contributed, hasTrading, locale],
+    [contributed, hasTrading, locale, studyMasked],
   );
 
   const closeView = useCallback((viewId: string) => {

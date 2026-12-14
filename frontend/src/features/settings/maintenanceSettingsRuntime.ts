@@ -30,6 +30,7 @@ export interface MaintenanceSeriesResult extends Record<string, unknown> {
 }
 
 export interface MaintenanceResult extends Record<string, unknown> {
+  scope?: MaintenanceScope;
   status?: string;
   message?: string;
   exchange?: string;
@@ -134,9 +135,10 @@ export function useSettingsMaintenanceRuntime({
         exchange: currentExchange,
         symbols,
       });
-      setStorageRepairResult(isRecord(res) ? res : {});
+      setStorageRepairResult({ ...(isRecord(res) ? res : {}), scope });
     } catch (err: unknown) {
       setStorageRepairResult({
+        scope,
         status: "error",
         message: t("core.error.maintenanceRepair", { error: errorMessage(err) }),
         exchange: currentExchange,
@@ -167,9 +169,10 @@ export function useSettingsMaintenanceRuntime({
         exchange: currentExchange,
         symbols,
       });
-      setGapScanResult(isRecord(res) ? res : {});
+      setGapScanResult({ ...(isRecord(res) ? res : {}), scope });
     } catch (err: unknown) {
       setGapScanResult({
+        scope,
         status: "error",
         message: t("core.error.maintenanceScan", { error: errorMessage(err) }),
         exchange: currentExchange,

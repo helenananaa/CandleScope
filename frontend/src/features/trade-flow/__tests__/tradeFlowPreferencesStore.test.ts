@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { act } from "react";
+import { mountMarketRuntime } from "../../../test/marketRuntimeProbe.js";
 import {
+  useTradeFlowPreferences,
   DEFAULT_TRADE_FLOW_PREFERENCES,
   loadTradeFlowPreferences,
 } from "../tradeFlowPreferencesStore.js";
@@ -48,4 +51,23 @@ test("TradeFlow v2 keeps right rail and chart indicator selections independent",
     cvd: { added: true, visible: false },
     delta: { added: false, visible: false },
   });
+});
+
+test("two cells merge preference edits against the same live value", async t => {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  let raw: string | null = null;
+  const storage = { getItem: () => raw, setItem: (_key: string, value: string) => { raw = value; } };
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+  t.after(() => {
+    if (saved) Object.defineProperty(globalThis, "localStorage", saved);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  });
+  const cells = await mountMarketRuntime(t, () => [useTradeFlowPreferences(), useTradeFlowPreferences()] as const);
+  await act(async () => {
+    cells.read()[0].actions.setSideFilter("sell");
+    cells.read()[1].actions.setMinNotional(10000);
+  });
+  const expected = { ...DEFAULT_TRADE_FLOW_PREFERENCES, sideFilter: "sell", minNotional: 10000 };
+  assert.deepEqual(loadTradeFlowPreferences(storage), expected);
+  for (const cell of cells.read()) assert.deepEqual(cell.preferences, expected);
 });

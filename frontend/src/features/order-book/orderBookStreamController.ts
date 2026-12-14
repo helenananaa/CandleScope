@@ -96,6 +96,7 @@ export class OrderBookStreamController {
   private commandTimer: ReturnType<typeof setTimeout> | null = null;
   private staleTimer: ReturnType<typeof setTimeout> | null = null;
   private displayActive = true;
+  private subscribedDisplayActive = true;
   private readonly partialAuto = new AutoGroupingState();
   private supportsDisplayVisibility = false;
   private supportsAdaptiveGrouping = false;
@@ -248,6 +249,7 @@ export class OrderBookStreamController {
           this.pendingRequestId = null;
           this.subscribed = true;
           this.sendDisplayOptions();
+          if (this.subscribedDisplayActive !== this.displayActive) this.setDisplayActive(this.displayActive);
           // A successful subscription does not guarantee that a first book arrives.
           this.armStaleWatchdog();
           if (this.supportsDisplayVisibility && !this.displayActive) this.clearStaleTimer();
@@ -328,6 +330,7 @@ export class OrderBookStreamController {
     if (!this.isOpen(socket)) throw new Error("Order-book socket was not open at handshake");
     const requestId = this.nextRequestId("subscribe");
     this.pendingRequestId = requestId;
+    this.subscribedDisplayActive = this.displayActive;
     socket.send(JSON.stringify({
       action: "subscribe",
       request_id: requestId,

@@ -5,13 +5,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import RightMarketRail, { type RightMarketRailProps } from "../RightMarketRail.js";
 
-function renderRail(withTrading: boolean): string {
+function renderRail(withTrading: boolean, studyMasked = false): string {
   // Collapsed views must expose their navigation without opening either account
   // service, requiring a live order book, or loading credentials.
   return renderToStaticMarkup(<RightMarketRail
     watchlist={{} as RightMarketRailProps["watchlist"]}
     orderBook={{} as RightMarketRailProps["orderBook"]}
     tradeFlow={{} as RightMarketRailProps["tradeFlow"]}
+    studyMasked={studyMasked}
     openViewIds={[]}
     panelCollapsed
     onToggleView={() => undefined}
@@ -35,4 +36,11 @@ test("read-only navigation remains available without a practice chart binding", 
   const html = renderRail(false);
   assert.doesNotMatch(html, /data-rail-view="accounts"/);
   assert.match(html, /data-rail-view="readonly-accounts"/);
+});
+
+test("historical study removes live depth, tape and profile even from the rail switcher", () => {
+  for (const id of ["order-book", "tape", "profile"]) {
+    assert.ok(renderRail(false).includes(`data-rail-view="${id}"`));
+    assert.ok(!renderRail(false, true).includes(`data-rail-view="${id}"`));
+  }
 });

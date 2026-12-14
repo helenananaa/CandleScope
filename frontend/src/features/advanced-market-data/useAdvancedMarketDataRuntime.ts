@@ -19,7 +19,7 @@ import {
   fetchAdvancedMarketSnapshot,
   getAdvancedMarketStreamUrl,
 } from "./advancedMarketDataApi.js";
-import { advancedMarketDataStore } from "./advancedMarketDataStore.js";
+import { advancedMarketDataStore, MAX_METRIC_RECORDS } from "./advancedMarketDataStore.js";
 import {
   clampHistoryRangeToNow,
   HistoryGapRetryBudget,
@@ -615,9 +615,12 @@ export function useAdvancedMarketDataRuntime({
       );
       void (async () => {
         try {
-          for (let page = 0; page < MAX_HISTORY_PAGES_PER_LOAD; page += 1) {
+          let observationPage: MarketHistoryRange | null = null;
+          let observationFallback = false;
+          const observationPages = Math.ceil(MAX_METRIC_RECORDS / descriptor.limit);
+          for (let page = 0; page < (observationPage ? observationPages : MAX_HISTORY_PAGES_PER_LOAD); page += 1) {
             if (!isCurrentRequest()) return;
-            const pageRange = nextPage();
+            const pageRange: MarketHistoryRange | null = observationPage ?? nextPage();
             if (!pageRange) return;
             const gapKey = `${coverageKey}:${pageRange.startMs}:${pageRange.endMs}`;
             lastGapKey = gapKey;
@@ -633,7 +636,7 @@ export function useAdvancedMarketDataRuntime({
                 endMs: pageRange.endMs,
                 limit: descriptor.limit,
                 signal: controller.signal,
-                ...(forceRefresh ? { mode: "refresh" as const } : {}),
+                ...(observationPage ? { mode: "local_only" as const } : forceRefresh ? { mode: "refresh" as const } : {}),
               },
             );
             if (!isCurrentRequest()) return;
@@ -651,9 +654,22 @@ export function useAdvancedMarketDataRuntime({
               descriptor.period,
             );
             if (payload.coverage.basis === OBSERVATIONS_ONLY_HISTORY) {
-              // Remember the acquisition window, without promoting it to coverage.
+              // A cursor only proves more local observations, never provider coverage.
+              // Follow it without triggering another upstream fill or refresh.
+              observationFallback ||= !!payload.fallback;
+              const { next_start_ms: start, next_end_ms: end } = payload;
+              if (payload.has_more && page + 1 < observationPages) {
+                if (descriptor.direction === "backward" && end != null && end >= pageRange.startMs && end < pageRange.endMs) {
+                  observationPage = { startMs: pageRange.startMs, endMs: end };
+                  continue;
+                }
+                if (descriptor.direction === "forward" && start != null && start > pageRange.startMs && start <= pageRange.endMs) {
+                  observationPage = { startMs: start, endMs: pageRange.endMs };
+                  continue;
+                }
+              }
               recordObservationAttempt();
-              if (payload.fallback) {
+              if (observationFallback) {
                 setHistoryErrorState((current) => !isCurrentRequest() ? current : ({
                   historyContextKey: expectedHistoryContextKey,
                   errors: {
