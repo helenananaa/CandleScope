@@ -12,11 +12,16 @@ on:
       - '.github/workflows/macos-unified-plugin.yml'
       - '.github/scripts/macos_unified_plugin_summary.py'
       # The Windows filter, plus direct inputs of these checks: the plugin center that must
-      # show the isolation message, the desktop bridge the drivers use, the fixtures they
-      # build and the bundled Pine and Python plugin packaging.
+      # show the isolation message, the desktop host that launches and stops the bundled
+      # Python, the packaging scripts, the fixtures the drivers build and the bundled Pine
+      # and Python plugins.
       - 'frontend/src/features/extensions/**'
       - 'frontend/src/features/plugins/**'
-      - 'frontend/desktop/preload.cjs'
+      - 'frontend/desktop/**'
+      - 'frontend/scripts/package-desktop.mjs'
+      - 'frontend/scripts/desktop-package-options.mjs'
+      - 'frontend/scripts/prepare-desktop-runtime.mjs'
+      - 'frontend/scripts/compile-desktop-python.cjs'
       - 'frontend/scripts/prepare-desktop-plugins.py'
       - 'frontend/scripts/desktop-plugin-sources.json'
       - 'examples/unified-plugins/hello-command/**'
@@ -109,7 +114,7 @@ jobs:
           python examples/unified-plugins/aho-corasick/build_candidate.py "$RUNNER_TEMP/aho-corasick.cspkg"
       - name: Build the self-contained Hello Command candidate
         run: python backend/scripts/unified_plugin.py build examples/unified-plugins/hello-command "$RUNNER_TEMP/hello-command.cspkg"
-      - name: Verify the candidate and that the marketplace refuses it without isolation
+      - name: Verify the candidate; the source marketplace policy refuses it without isolation
         id: candidate
         run: |
           python examples/unified-plugins/aho-corasick/verify_candidate.py \
@@ -199,9 +204,11 @@ jobs:
           CANDLESCOPE_QA_PLAYWRIGHT: ${{ runner.temp }}/driver/node_modules/playwright-core
         run: |
           npm --prefix frontend ci --ignore-scripts
+          # Its own lock's wheel: a fork update can keep the file name but change the bytes.
           wheel_url=$(node -p 'require("./backend/ccxt-fork.lock.json").wheel_url')
-          wheel="$RUNNER_TEMP/$(basename "$wheel_url")"
-          test -f "$wheel" || curl -fsSL --retry 2 --retry-delay 4 -o "$wheel" "$wheel_url"
+          mkdir -p "$RUNNER_TEMP/predecessor-wheel"
+          wheel="$RUNNER_TEMP/predecessor-wheel/$(basename "$wheel_url")"
+          curl -fsSL --retry 2 --retry-delay 4 -o "$wheel" "$wheel_url"
           previous="$RUNNER_TEMP/rollback-app"
           CANDLESCOPE_CCXT_WHEEL="$wheel" npm --prefix frontend run desktop:package:dir -- --mac "--$ARCH" --publish never "--config.directories.output=$previous"
           apps=("$previous"/mac*/CandleScope.app)

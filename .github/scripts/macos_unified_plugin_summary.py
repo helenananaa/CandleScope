@@ -19,13 +19,14 @@ STEPS = (
     ("rust", "Rust aho-corasick build"),
     (
         "candidate",
-        "Candidate executor check; the marketplace refuses the restricted sidecar without isolation",
+        "Candidate executor check from the source checkout; the source-level marketplace "
+        "policy refuses the restricted sidecar without isolation",
     ),
     ("package", "Unpacked .app, ad-hoc signed; codesign --verify"),
     (
         "installed",
-        "Python indicator and Hello Command: install, invoke, full quit, restart; "
-        "restricted aho-corasick refused with the isolation message",
+        "Python indicator and Hello Command: install, invoke, full quit, restart; restricted "
+        "aho-corasick imported locally is refused with the isolation message",
     ),
     (
         "takeover",
@@ -72,6 +73,11 @@ ALWAYS_UNVERIFIED = (
         "and replay chart windows across several windows.",
     ),
     ("cmd-q", "The scripts end the app by closing it, not with Cmd+Q from the menu."),
+    (
+        "installed-marketplace-restricted",
+        "The packaged marketplace step uses theme fixtures; no restricted sidecar package is "
+        "submitted through the installed app's marketplace.",
+    ),
 )
 
 RESULT = {"success": "passed", "failure": "failed", "cancelled": "cancelled"}
@@ -80,10 +86,13 @@ RESULT = {"success": "passed", "failure": "failed", "cancelled": "cancelled"}
 def restricted_refusal(outcomes):
     """The macOS result for restricted sidecars, claimed only where a step checked it."""
     return {
-        "marketplace": "refused" if outcomes.get("candidate") == "success" else "待验",
-        "installedPluginCenter": "refused; still not enabled after a full restart"
+        "sourceMarketplacePolicy": "refused"
+        if outcomes.get("candidate") == "success"
+        else "待验",
+        "installedLocalImport": "refused; still not enabled after a full restart"
         if outcomes.get("installed") == "success"
         else "待验",
+        "installedMarketplace": "待验",
     }
 
 
@@ -138,16 +147,16 @@ def markdown(report):
     ]
     lines += [f"| {s['id']} | {s['check']} | {s['result']} |" for s in report["steps"]]
     refusal = report["platformResults"]["restrictedSidecar"]
-    if all(value != "待验" for value in refusal.values()):
-        note = (
-            "Restricted sidecars: **refused** by the marketplace check and in the installed "
-            "plugin center (macOS has no isolated runtime). That refusal is the macOS result."
-        )
-    else:
-        note = (
-            "Restricted sidecar refusal: **待验** (marketplace: "
-            f"{refusal['marketplace']}; installed plugin center: {refusal['installedPluginCenter']})."
-        )
+    verified = {
+        "source marketplace policy": refusal["sourceMarketplacePolicy"],
+        "installed app, local import": refusal["installedLocalImport"],
+        "installed app, marketplace": refusal["installedMarketplace"],
+    }
+    note = (
+        "Restricted sidecars (macOS has no isolated runtime; refusal is the macOS result): "
+        + "; ".join(f"{where}: **{value}**" for where, value in verified.items())
+        + "."
+    )
     lines += [
         "",
         note,
