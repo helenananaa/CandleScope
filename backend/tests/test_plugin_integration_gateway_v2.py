@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from candlescope_plugin_sdk.platform_v2 import HostCallRequest, RequestContext
 
-from app.plugin_gateway_v2.network import (
+from app.plugins.capabilities.gateway.network import (
     ConnectionControl,
     HostHttpGateway,
     PinnedHttpRequest,

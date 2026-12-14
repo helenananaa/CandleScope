@@ -24,7 +24,7 @@ import pytest
 from candlescope_plugin_sdk.platform_v2 import HostCallRequest, HostHttpRequest
 from app.data_engine.ingestion.models import StreamDescriptor, StreamType, TransportRequest
 from app.exchanges import get_exchange_registry
-from app.plugin_gateway_v2.network import PinnedHttpResponse
+from app.plugins.capabilities.gateway.network import PinnedHttpResponse
 from app.plugins.host.errors import (
     PlatformHostRemoteError,
     PlatformHostRequestError,
@@ -597,7 +597,7 @@ async def test_the_drain_stops_other_host_calls_before_they_reach_the_vendor(tmp
 async def test_an_abandoned_session_drops_its_queued_close_and_reports_disconnected():
     from app.data_engine.ingestion.config import IngestionConfig
     from app.data_engine.ingestion.models import SessionHealth
-    from app.plugin_provider_v2.session import ProviderStreamSession
+    from app.plugins.capabilities.provider.session import ProviderStreamSession
 
     sent = []
 
@@ -673,7 +673,7 @@ def test_version_1_packages_never_import_the_provider_stack():
         "import sys\n"
         "import app.plugins.lifecycle.runtime\n"
         "loaded = [m for m in sys.modules if m.startswith(("
-        "'app.data_engine', 'app.plugin_provider_v2', 'app.plugin_gateway_v2', 'app.plugins.center'))]\n"
+        "'app.data_engine', 'app.plugins.capabilities.provider', 'app.plugins.capabilities.gateway', 'app.plugins.center'))]\n"
         "assert not loaded, loaded\n"
     )
     backend = Path(__file__).resolve().parents[1]

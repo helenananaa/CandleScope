@@ -66,6 +66,8 @@ RETIRED_MODULES = (
     "app.plugin_marketplace_v2",
     "app.plugin_github_import_v3",
     "app.trusted_extensions",
+    "app.plugin_gateway_v2",
+    "app.plugin_provider_v2",
 )
 RETIRED_FILES = (
     "frontend/desktop/trusted-extension-host.mjs",
