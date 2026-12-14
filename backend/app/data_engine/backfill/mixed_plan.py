@@ -211,6 +211,12 @@ async def build_mixed_backfill_plan(engine, gaps, metadata, diagnostics):
     try:
         with work:
             cold = all(change is None or change['start_ms'] >= stop for change in changes)
+            if not cold and required_contract and stop - first == spec.nominal_ms:
+                # Successful siblings can commit before quota deferral.
+                # Recompute the cheap grid choice for this chunk, then do
+                # the same canonical reads and finer-source checks as usual.
+                cold = (metadata.get("resume_cold_cover") is True and count < spec.nominal_ms // base.nominal_ms
+                        or not count and await builder.empty_window(first, stop))
             if cold:
                 planning = budget.reserve("history-backfill", PLAN_BYTES) if budget else nullcontext()
                 with planning:
@@ -320,6 +326,33 @@ class _MixedBackfillBuilder:
             raise _DeclineMixed("planning_work_budget")
         return min(32_768, remaining)
 
+    async def empty_window(self, first, stop):
+        """An older chunk may have finished before this one was admitted.
+
+        The earliest mutation of a series then says nothing about this gap.
+        Probe only potentially overlapping grids including the left seam.
+        Deletions, actual input reads and final revision fences stay in force.
+        """
+        for source, width in self.precedences:
+            change = self.mutations[source]
+            if change is None or change["start_ms"] >= stop:
+                continue
+            if change["delete_revision"] or await self.present(source, max(0, first - width + 1), stop):
+                return False
+        return True
+
+    async def present(self, source, lo, hi):
+        key = source, lo, hi
+        if key not in self.presence:
+            self.report["mixed_plan_probe_reads"] += 1
+            flags = await self.storage.query_bars_range_presence(source.symbol, source.interval, ((lo, hi),),
+                exchange=source.exchange, market_type=source.market_type, series_identity=source.identity)
+            self.report["mixed_plan_probe_rows"] += len(flags)
+            if len(flags) != 1 or type(flags[0]) is not bool:
+                raise StaleAcquisition("mixed refinement presence receipt is invalid")
+            self.presence[key] = flags[0]
+        return self.presence[key]
+
     async def prefetch(self, covers):
         self.presence.clear()
         requests = collect_presence_windows((span for cover in covers for span in cover.spans),
@@ -337,18 +370,7 @@ class _MixedBackfillBuilder:
 
     async def finer_present(self, span):
         for source, lo, hi, deleted in finer_requirements(span, self.precedences, self.mutations):
-            if deleted:
-                return True
-            key = source, lo, hi
-            if key not in self.presence:
-                self.report["mixed_plan_probe_reads"] += 1
-                flags = await self.storage.query_bars_range_presence(source.symbol, source.interval, ((lo, hi),),
-                    exchange=source.exchange, market_type=source.market_type, series_identity=source.identity)
-                self.report["mixed_plan_probe_rows"] += len(flags)
-                if len(flags) != 1 or type(flags[0]) is not bool:
-                    raise StaleAcquisition("mixed refinement presence receipt is invalid")
-                self.presence[key] = flags[0]
-            if self.presence[key]:
+            if deleted or await self.present(source, lo, hi):
                 return True
         return False
 

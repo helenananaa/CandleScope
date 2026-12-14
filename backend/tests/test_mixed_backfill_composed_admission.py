@@ -16,12 +16,54 @@ from app.data_engine.interval_resolution import IntervalResolutionError
 from app.data_engine.history.exchange_policy import ExchangeHistoryPolicyResolver
 from app.data_engine.history.service import HistoryAvailabilityService
 from app.data_engine.storage import klines_repo
-from tests.test_mixed_backfill_plan import engine_for
+from tests.test_mixed_backfill_plan import engine_for, gap
 from tests.test_mixed_backfill_pipeline import Upstream, META
 from tests.test_mixed_history_reader import row, MINUTE, FIELDS
 
 CONTRACT = 'binance.usdm.trade-klines/base-utc/1'
 WIDTH = 10007 * MINUTE
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_sparse_old_write_does_not_disable_cold_cover_or_hide_finer_amendments(composed_dm, inside):
+    from app.data_engine.backfill.mixed_plan import build_mixed_backfill_plan
+    from app.data_engine.interval_policy import parse_interval_ms
+    from app.data_engine.storage.revisions import ensure_acquisition
+    query = composed_dm.query_engine
+    engine = engine_for(query)
+    target = gap()
+    first = 111 * WIDTH
+    target.start_ms = target.end_ms = first
+    for interval, step in (("1m", MINUTE), ("1h", 60 * MINUTE)):
+        query.storage.upsert_bars("BTCUSDT", interval, [row(0, step), row(120 * WIDTH, step)],
+                                  source="backfill", market_type="futures")
+    change = first + 960 * MINUTE
+    if inside:
+        query.storage.upsert_bars("BTCUSDT", "3m", [row(change, 3 * MINUTE)],
+                                  source="data_manager_amended", market_type="futures")
+    report = {}
+
+    async def run():
+        try:
+            with ensure_acquisition(query.storage.revision_store.head()):
+                return await build_mixed_backfill_plan(engine, [target],
+                    {"required_history_composition": CONTRACT}, report)
+        finally:
+            await engine.close()
+
+    plan = asyncio.run(run())
+    assert report["mixed_plan_probe_reads"] > 0
+    if inside:
+        assert "mixed_cold_candidates" not in report and report["mixed_plan_refinements"] > 0
+        if plan is not None:
+            for task in plan.derived_source_windows:
+                width = parse_interval_ms(task.interval)
+                assert width <= 3 * MINUTE or not task.start_ms <= change < task.end_ms + width
+    else:
+        assert plan is not None and plan.estimated_requests <= 3
+        assert report["mixed_cold_candidates"] > 0
+        assert sum(task.estimated_bars * parse_interval_ms(task.interval)
+                   for task in plan.derived_source_windows) == WIDTH
 
 
 class ClosingUpstream(Upstream):

@@ -211,6 +211,8 @@ class BackfillExecution:
                 progress = exc.progress if isinstance(exc, NativeBackfillDeferred) else None
                 if progress is not None:
                     scheduled_request._native_progress = progress
+                if isinstance(exc, StreamBackfillDeferred) and exc.resume_cold_cover:
+                    scheduled_request.metadata["resume_cold_cover"] = True
                 await self._ledger_mark_retry_wait(
                     request,
                     attempt=attempt,
