@@ -83,8 +83,16 @@ async function main() {
     "CANDLESCOPE_DESKTOP_URL", "CANDLESCOPE_DESKTOP_SKIP_SIDECAR",
     "CANDLESCOPE_DESKTOP_SIDECAR_COMMAND_JSON", "CANDLESCOPE_PYTHON",
   ]) delete env[key];
-  // Written at every phase, so a run that is stopped from outside still says how far it got.
   const record = () => writeFileSync(receiptPath, JSON.stringify(receipt, null, 2) + "\n");
+  // Also written at every phase, so a run that is stopped from outside still says how far it
+  // got. These copies must not stop the cleanup; the final record() still fails loudly.
+  const snapshot = () => {
+    try {
+      record();
+    } catch (err) {
+      progress(`receipt not written: ${err}`);
+    }
+  };
   let migratedStorage;
   let healthyGeneration;
   let legacyExport;
@@ -98,7 +106,7 @@ async function main() {
     const phase = step => {
       result.phase = step;
       progress(`${name}: ${step}`);
-      record();
+      snapshot();
     };
     let electron;
     let processTree;
@@ -277,26 +285,34 @@ async function main() {
             closeTimeout = err;
             closing.catch(() => {});
             result.closeTimedOut = true;
-            const root = electron.process()?.pid;
-            if (!owned && root) {
+            // The process Playwright launched (the app itself, or cmd.exe in front of it on
+            // Windows). Until Node has seen it exit its PID cannot be reused, and
+            // ChildProcess.kill does nothing after that.
+            const launcher = electron.process();
+            const running = launcher && launcher.exitCode === null && launcher.signalCode === null;
+            if (!owned && running) {
               try {
-                owned = trackInstalledProcesses(root);
+                owned = trackInstalledProcesses(launcher.pid);
               } catch (trackError) {
                 result.closeTrackingFailure = String(trackError);
               }
             }
-            // The application first, so it cannot restart the backend it supervises.
-            result.killedAfterCloseTimeout = [...new Set([root, ...(owned ? owned.remaining().map(item => item.pid) : [])])]
-              .filter(Boolean);
-            for (const pid of result.killedAfterCloseTimeout) {
+            // The launcher first, so the app cannot restart the backend it supervises; then
+            // what the tracker still matches by PID and start time.
+            const killed = [];
+            if (running && launcher.kill("SIGKILL")) killed.push(launcher.pid);
+            for (const { pid } of owned ? owned.remaining() : []) {
+              if (killed.includes(pid)) continue;
               try {
                 process.kill(pid, "SIGKILL");
+                killed.push(pid);
               } catch (killError) {
                 if (killError.code !== "ESRCH") throw killError;
               }
             }
-            progress(`${name}: ${err.message}; killed ${result.killedAfterCloseTimeout.join(", ")}`);
-            record();
+            result.killedAfterCloseTimeout = killed;
+            progress(`${name}: ${err.message}; killed ${killed.join(", ") || "nothing"}`);
+            snapshot();
           }
           if (owned) {
             for (let attempt = 0; attempt < 10; attempt++) {
