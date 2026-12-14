@@ -15,6 +15,7 @@ function headline(state: BackendConnectionState): string {
       ? t("backend.restarting", { attempt: state.attempt, max: Math.max(state.attempt, state.maxAttempts) })
       : t("backend.restartingRequested");
   }
+  if (state.phase === "unresponsive") return t("status.disconnected");
   return state.phase === "failed" ? t("backend.failed") : t("backend.stopped");
 }
 
@@ -27,7 +28,7 @@ export default function BackendStatusBanner({ store = backendConnectionStore() }
   const state = useBackendConnection(store);
   const [requesting, setRequesting] = useState(false);
   if (state.phase === "running") return null;
-  const canRestart = state.phase === "failed" || state.phase === "stopped";
+  const canRestart = state.phase === "unresponsive" || state.phase === "failed" || state.phase === "stopped";
   const restart = () => {
     setRequesting(true);
     void store.restart().finally(() => setRequesting(false));

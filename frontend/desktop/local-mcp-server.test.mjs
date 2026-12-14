@@ -75,6 +75,49 @@ test("cancellation is bounded even if an adapter ignores abort", async (t) => {
   assert.deepEqual((await f.call("tools/call", params, 9)).body.result, result);
 });
 
+test("abandoned MCP sessions expire without evicting a recently used client", async t => {
+  let now = 0;
+  const f = await fixture(t, { sessionIdleMs: 1000, now: () => now });
+  const initialize = () => f.raw({ jsonrpc: "2.0", id: 1, method: "initialize",
+    params: { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "mock", version: "1" } } });
+  let abandoned;
+  for (let i = 1; i < 16; i++) {
+    const response = await initialize();
+    assert.equal(response.status, 200);
+    abandoned = response.headers.get("mcp-session-id");
+    await response.json();
+  }
+  assert.equal((await initialize()).status, 429);
+  now = 750;
+  assert.equal((await f.call("ping")).response.status, 200);
+  now = 1001;
+  assert.equal((await initialize()).status, 200);
+  const ping = { jsonrpc: "2.0", method: "ping", id: 2 };
+  assert.equal((await f.raw(ping, { headers: { "Mcp-Session-Id": abandoned } })).status, 404);
+  assert.equal((await f.call("ping")).response.status, 200);
+  now += 1001;
+  assert.equal((await f.raw(ping)).status, 404);
+});
+
+
+test("MCP inactivity never evicts a call in progress or its fresh receipt", async t => {
+  let now = 0, begin, complete;
+  const started = new Promise(resolve => { begin = resolve; });
+  const f = await fixture(t, { sessionIdleMs: 100, now: () => now, invoke: () => {
+    begin();
+    return new Promise(resolve => { complete = resolve; });
+  } });
+  const pending = f.call("tools/call", { name: "candlescope_list_views", arguments: {} });
+  await started;
+  now = 200;
+  const missing = await f.raw({ jsonrpc: "2.0", id: 9, method: "ping" }, { headers: { "Mcp-Session-Id": "other" } });
+  assert.equal(missing.status, 404);
+  complete({ views: [] });
+  assert.deepEqual((await pending).body.result.structuredContent, { views: [] });
+  now = 250;
+  assert.equal((await f.call("ping")).response.status, 200);
+});
+
 test("timeout and session revocation settle pending reads", async (t) => {
   const f = await fixture(t, { timeoutMs: 20, invoke: () => new Promise(() => {}) });
   assert.equal((await f.call("tools/call", { name: "candlescope_list_views" })).body.result.structuredContent.code, "CONTROL_CANCELLED");

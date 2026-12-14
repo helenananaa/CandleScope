@@ -248,10 +248,7 @@ async function boot() {
     const sender = event.sender;
     if (!registeredControlContents.has(sender)) {
       registeredControlContents.add(sender);
-      sender.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
-        if (isMainFrame && !isInPlace) localMcp.broker.remove(windowId);
-      });
-      sender.once("destroyed", () => localMcp.broker.remove(windowId));
+      trackControlWindowLifecycle(sender, () => localMcp.broker.remove(windowId));
     }
     if (!localMcp.broker.windows.has(windowId)) localMcp.broker.register(windowId, (value) => {
       if (sender.isDestroyed()) throw new Error("CONTROL_WINDOW_CLOSED");
@@ -461,11 +458,7 @@ if (!gotSingleInstanceLock) {
   app.quit();
 } else {
   app.on("second-instance", () => {
-    const window = manager?.windows.get("main-window") || manager?.windows.values().next().value;
-    if (!window) return;
-    if (window.isMinimized()) window.restore();
-    window.show();
-    window.focus();
+    if (manager) void manager.openAppPage(manager.options.appUrl).catch(() => {});
   });
   app.whenReady().then(boot).catch(async (error) => {
     const logsPath = app.getPath("logs");
@@ -516,10 +509,12 @@ app.on("before-quit", () => {
 
 // Close renderer-owned streams before waiting for the backend to shut down.
 app.on("will-quit", (event) => {
-  if (shutdownComplete || (!supervisor && !assetServer && !localMcp.server)) return;
+  if (shutdownComplete || (!manager && !supervisor && !assetServer && !localMcp.server)) return;
   event.preventDefault();
   supervisor?.beginQuit();
-  shutdownPromise ??= Promise.resolve(localMcp.close()).then(() => unifiedPlugins?.stop()).then(() => Promise.all([supervisor?.stop(), assetServer?.close(), strategyStorage.flush()])).finally(() => {
+  shutdownPromise ??= Promise.resolve(localMcp.close()).then(() => unifiedPlugins?.stop()).then(() =>
+    Promise.all([supervisor?.stop(), assetServer?.close(), strategyStorage.flush(), manager?.reconcileQueue])
+  ).finally(() => {
     shutdownComplete = true;
     app.quit();
   });

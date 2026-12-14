@@ -57,3 +57,11 @@ test("the banner is translated", () => {
   assert.match(html, />重启本地服务</);
   assert.match(render("zh-CN", { phase: "restarting", attempt: 1 }), /第 1 次，共 3 次/);
 });
+
+
+test("an unresponsive process offers a restart without claiming the process exited", () => {
+  const html = render("en", { phase: "unresponsive" });
+  assert.match(html, /data-backend-phase="unresponsive"/);
+  assert.match(html, /data-backend-restart="true"/);
+  assert.doesNotMatch(html, /stopped unexpectedly/);
+});

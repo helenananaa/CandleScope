@@ -115,6 +115,13 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
       - name: Download the assembled release
         uses: actions/download-artifact@v4
         with:
@@ -127,27 +134,5 @@ jobs:
           TAG: ${{ github.ref_name }}
           VERSION: ${{ needs.version.outputs.version }}
           PRERELEASE: ${{ needs.version.outputs.prerelease }}
-        run: |
-          # Upload the packages assemble verified, as SHA256SUMS lists them, so a
-          # new package format needs no change here.
-          files=()
-          while read -r _ name; do files+=("release/$name"); done < release/SHA256SUMS
-          test "${#files[@]}" -gt 0
-          files+=(release/SHA256SUMS release/build-manifests.json)
-          for file in "${files[@]}"; do
-            if [[ ! -f "$file" ]]; then echo "::error::Missing $file"; exit 1; fi
-          done
-          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
-            # A rerun refreshes its own draft; a published release is never replaced.
-            if [[ "$draft" != "true" ]]; then
-              echo "::error::Release $TAG is already published. Tag a new version instead."
-              exit 1
-            fi
-            gh release upload "$TAG" "${files[@]}" --clobber
-            gh release edit "$TAG" --title "CandleScope $VERSION" --notes-file release/release-notes.md
-          else
-            flags=(--draft --verify-tag --title "CandleScope $VERSION" --notes-file release/release-notes.md)
-            if [[ "$PRERELEASE" == "true" ]]; then flags+=(--prerelease); fi
-            gh release create "$TAG" "${flags[@]}" "${files[@]}"
-          fi
-          echo "Draft release $TAG is ready for review: $(gh release view "$TAG" --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"
+          COMMIT: ${{ needs.version.outputs.commit }}
+        run: node .github/scripts/desktop_release_publish.mjs

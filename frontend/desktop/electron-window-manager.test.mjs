@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import { ElectronWindowManager } from "./electron-window-manager.mjs";
-import { compareAndSwapShellState, emptyShellState, normalizeShellState } from "./shell-state-store.mjs";
+import { DesktopShellStateStore, compareAndSwapShellState, emptyShellState, normalizeShellState } from "./shell-state-store.mjs";
 
 const display = {
   id: 1,
@@ -261,4 +264,65 @@ test("app appearance recolors the sending window and windows opened afterwards",
   assert.equal([...manager.appWindows.values()][0].options.backgroundColor, "#ffffff");
   manager.setAppearance({ unknown: true }, "#0d0e10");
   assert.deepEqual(applied, ["#ffffff"], "unknown senders change only the default for new windows");
+});
+
+
+test("Live Market recreates the closed main window from a surviving replay", async () => {
+  const store = new MemoryStore(topology(3, ["main-window"]));
+  const manager = createManager(store, false);
+  await manager.restoreCached(store.snapshot());
+  const { windowId } = await manager.openAppPage("/replay.html?run=one");
+  manager.windows.get("main-window").close();
+  const reopened = await Promise.all([manager.openAppPage("/"), manager.openAppPage("/index.html")]);
+  assert.deepEqual(reopened.map(item => item.windowId), ["main-window", "main-window"]);
+  const main = manager.windows.get("main-window");
+  assert.ok(main.focused && main.visible);
+  assert.equal(new URL(main.url).searchParams.get("workspaceId"), "workspace-default");
+  assert.equal(manager.appWindows.get(windowId).destroyed, false);
+  assert.equal(FakeWindow.created.length, 3);
+  assert.equal(manager.quitting, false);
+  manager.approveQuit();
+  main.close();
+  await assert.rejects(manager.openAppPage("/"));
+});
+
+test("single-window placement survives immediate close without overwriting cached peers", async () => {
+  const state = topology(9, ["main-window", "window-2"]);
+  const store = new MemoryStore(state);
+  const manager = createManager(store, false);
+  await manager.restoreCached(state);
+  const main = manager.windows.get("main-window");
+  const bounds = { x: 213, y: 75, width: 1120, height: 788 };
+  main.setBounds(bounds);
+  main.emit("resize");
+  main.maximize();
+  main.emit("maximize");
+  main.close();
+  await manager.reconcileQueue;
+  const saved = store.snapshot();
+  assert.equal(saved.workspaceRevision, 9);
+  assert.deepEqual(saved.windows["window-2"], state.windows["window-2"]);
+  assert.deepEqual(saved.windows["main-window"].boundsDip, bounds);
+  const restored = createManager(store, false);
+  await restored.restoreCached(saved);
+  assert.deepEqual(restored.windows.get("main-window").bounds, bounds);
+  assert.equal(restored.windows.get("main-window").maximized, true);
+});
+
+test("single-window first placement persists before a fast quit", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "cs-window-placement-"));
+  const file = path.join(directory, "desktop-windows-v1.json");
+  const store = new DesktopShellStateStore(file);
+  const manager = createManager(store, false);
+  await manager.restoreCached(store.snapshot());
+  const main = manager.windows.get("main-window");
+  main.setBounds({ x: 80, y: 72, width: 888, height: 712 });
+  main.emit("move");
+  manager.approveQuit();
+  await manager.reconcileQueue;
+  const loaded = await new DesktopShellStateStore(file).load();
+  assert.deepEqual(loaded.windows["main-window"]?.boundsDip, main.bounds);
+  const restored = createManager(new MemoryStore(loaded), false);
+  await restored.restoreCached(loaded);
+  assert.deepEqual(restored.windows.get("main-window").bounds, main.bounds);
 });

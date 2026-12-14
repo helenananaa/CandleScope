@@ -88,6 +88,7 @@ function signalProcessGroup(pid, signal) {
  *
  * Emits "status" whenever the backend phase changes:
  * - running: healthy; `generation` counts healthy starts.
+ * - unresponsive: the child is alive but repeated probes failed. Only an explicit restart stops it.
  * - restarting: the backend stopped and an attempt is scheduled (`retryAt`) or in progress.
  * - failed: the restart budget is used up, or a requested restart failed.
  * - stopped: stopped on purpose (by `stop()`), so no restart follows.
@@ -101,6 +102,9 @@ export class SidecarSupervisor extends EventEmitter {
     this.options = {
       fetchImpl: globalThis.fetch,
       healthTimeoutMs: 60_000,
+      healthIntervalMs: 5_000,
+      probeTimeoutMs: 2_000,
+      healthFailureLimit: 3,
       shutdownTimeoutMs: 10_000,
       restartDelaysMs: SIDECAR_RESTART_DELAYS_MS,
       // A sidecar that exits sooner than this after a restart uses up the same tries.
@@ -125,6 +129,9 @@ export class SidecarSupervisor extends EventEmitter {
     this.restartCount = 0;
     this.attemptsUsed = 0;
     this.healthyAt = null;
+    this.healthWatch = null;
+    this.healthTimer = null;
+    this.manualRestart = null;
     this.state = {
       phase: "stopped", generation: 0, attempt: 0,
       maxAttempts: this.options.restartDelaysMs.length,
@@ -234,6 +241,7 @@ export class SidecarSupervisor extends EventEmitter {
         cancelled,
         () => readBackendFailure(failureFile),
       );
+      if (cancelled()) throw cancelledStart();
       // Existing renderers retain this endpoint. Restarts must bind it exactly.
       if (endpointFile) this.boundPort = Number(new URL(this.options.healthUrl).port);
       // Publish in the same turn as the health result: a later exit then
@@ -245,6 +253,7 @@ export class SidecarSupervisor extends EventEmitter {
       this.publish({
         phase: "running", generation: this.state.generation + 1, attempt: 0, retryAt: null, error: null,
       });
+      this.watchHealth(child, instanceId);
       if (recovered) {
         await this.note(recovered.attempt
           ? `sidecar restarted (attempt ${recovered.attempt} of ${recovered.maxAttempts})`
@@ -264,23 +273,71 @@ export class SidecarSupervisor extends EventEmitter {
     }
   }
 
+  watchHealth(child, instanceId) {
+    this.stopHealthWatch();
+    const watch = new AbortController();
+    this.healthWatch = watch;
+    const current = () => this.child === child && !watch.signal.aborted && !this.quitting;
+    let failures = 0;
+    const schedule = () => {
+      if (!current()) return;
+      this.healthTimer = setTimeout(check, this.options.healthIntervalMs);
+      this.healthTimer.unref();
+    };
+    const check = async () => {
+      if (!current()) return;
+      let healthy = false;
+      try {
+        const signal = AbortSignal.any([watch.signal, AbortSignal.timeout(this.options.probeTimeoutMs)]);
+        const response = await this.options.fetchImpl(this.options.healthUrl, { signal });
+        healthy = response.ok && (await response.json()).desktop_instance_id === instanceId;
+      } catch {
+        // Timeouts and transport failures count only against this child.
+      }
+      if (!current()) return;
+      if (healthy) {
+        failures = 0;
+        if (this.state.phase === "unresponsive") this.publish({ phase: "running", error: null });
+      } else if (++failures >= this.options.healthFailureLimit && this.state.phase === "running") {
+        this.publish({ phase: "unresponsive", error: "The local backend did not answer its health checks." });
+      }
+      schedule();
+    };
+    schedule();
+  }
+
+  stopHealthWatch() {
+    clearTimeout(this.healthTimer);
+    this.healthWatch?.abort();
+    this.healthWatch = null;
+  }
+
   /** Restart now: skips a scheduled wait, or retries once after the budget is used up. */
   async restart() {
     if (this.quitting) throw cancelledStart();
-    if (this.running) return this.diagnostics();
+    if (this.manualRestart) return this.manualRestart;
+    if (this.running && this.state.phase !== "unresponsive") return this.diagnostics();
     if (this.recovery) {
       this.wakeRecovery?.();
       return this.recovery;
     }
+    const epoch = this.epoch;
+    this.manualRestart = this.restartOnce(epoch).finally(() => { this.manualRestart = null; });
+    return this.manualRestart;
+  }
+
+  async restartOnce(epoch) {
     this.publish({ phase: "restarting", attempt: 0, retryAt: null, error: null });
     // Someone asked for this start: later exits get the full automatic budget again.
     this.attemptsUsed = 0;
     try {
+      if (this.running) await this.terminateChild();
+      if (this.quitting || this.epoch !== epoch) throw cancelledStart();
       const result = await this.start();
       if (!this.running) throw new SidecarStartupError("Sidecar exited right after it became healthy", {});
       return result;
     } catch (error) {
-      if (!this.quitting && !this.running && !this.recovery) {
+      if (!this.quitting && this.epoch === epoch && !this.running && !this.recovery) {
         this.publish({ phase: "failed", retryAt: null, error: error instanceof Error ? error.message : String(error) });
       }
       throw error;
@@ -289,6 +346,7 @@ export class SidecarSupervisor extends EventEmitter {
 
   async onUnexpectedExit(child, code, signal) {
     if (this.child !== child || this.quitting) return;
+    this.stopHealthWatch();
     this.child = null;
     const exit = { code, signal, at: new Date().toISOString() };
     if (this.healthyAt === null || Date.now() - this.healthyAt >= this.options.stableAfterMs) this.attemptsUsed = 0;
@@ -363,6 +421,7 @@ export class SidecarSupervisor extends EventEmitter {
   /** Stops supervision for good: no later exit is restarted. Call before quitting. */
   beginQuit() {
     this.quitting = true;
+    this.stopHealthWatch();
     this.cancelRecovery();
   }
 
@@ -378,7 +437,9 @@ export class SidecarSupervisor extends EventEmitter {
   /** Deliberate stop. Never restarts; a later `start()` or `restart()` may. */
   async stop() {
     this.epoch += 1;
+    this.stopHealthWatch();
     this.cancelRecovery();
+    await this.manualRestart?.catch(() => {});
     const pending = this.startPromise;
     if (pending) await pending.catch(() => {});
     await this.terminateChild();
@@ -388,6 +449,7 @@ export class SidecarSupervisor extends EventEmitter {
   }
 
   async terminateChild() {
+    this.stopHealthWatch();
     const child = this.child;
     this.child = null;
     if (child && child.exitCode === null && child.signalCode === null) {

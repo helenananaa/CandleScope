@@ -52,3 +52,32 @@ test("research handoffs survive a reload within a bounded desktop namespace", as
     assert.throws(() => restored.setItem(key(65), "x".repeat(2049)), /Invalid/);
   } finally { await rm(root, {recursive: true, force: true}); }
 });
+
+
+test("a failed research save cannot enter an unrelated queued write", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "cs-rollback-"));
+  try {
+    const file = path.join(root, "state.json");
+    const store = new DesktopStrategyStorage(file);
+    const research = "candlescope:strategy-research:v1";
+    const drafts = "candlescope-strategy-drafts-v1";
+    await store.setItem(research, "saved");
+    // Force rename to fail for exactly one operation, while the other is queued.
+    let unblock;
+    const gate = new Promise(resolve => { unblock = resolve; });
+    store.writeQueue = gate;
+    store.filePath = root;
+    const failed = store.setItem(research, "reverted");
+    failed.catch(() => { store.filePath = file; });
+    const next = store.setItem(drafts, "unrelated");
+    assert.equal(store.getItem(drafts), "unrelated");
+    unblock();
+    await assert.rejects(failed);
+    await next;
+    assert.equal(store.getItem(research), "saved");
+    const restarted = new DesktopStrategyStorage(file);
+    await restarted.load();
+    assert.equal(restarted.getItem(research), "saved");
+    assert.equal(restarted.getItem(drafts), "unrelated");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

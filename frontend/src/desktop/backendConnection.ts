@@ -7,7 +7,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
  * endpoint and reports each phase here. The web build has no supervised
  * backend: it always reads as running.
  */
-export type BackendPhase = "running" | "restarting" | "failed" | "stopped";
+export type BackendPhase = "running" | "restarting" | "unresponsive" | "failed" | "stopped";
 
 export interface BackendConnectionState {
   readonly phase: BackendPhase;
@@ -27,7 +27,7 @@ export interface BackendStatusBridge {
   restartBackend?(): Promise<unknown>;
 }
 
-const PHASES: ReadonlySet<string> = new Set(["running", "restarting", "failed", "stopped"]);
+const PHASES: ReadonlySet<string> = new Set(["running", "restarting", "unresponsive", "failed", "stopped"]);
 
 export const BACKEND_RUNNING: BackendConnectionState = Object.freeze({
   phase: "running", generation: 0, attempt: 0, maxAttempts: 0, retryAt: null, error: null,

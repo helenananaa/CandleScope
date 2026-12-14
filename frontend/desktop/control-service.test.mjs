@@ -195,3 +195,22 @@ test("local HTTP requires a private credential, exact host, no browser origin an
   await f.service.close();
   await assert.rejects(readFile(file), { code: "ENOENT" });
 });
+
+
+test("renderer process loss disconnects pending control and allows a fresh registration", async () => {
+  const f = fixture();
+  try {
+    await f.service.call("workspace.configure", configuration);
+    f.contents.isCrashed = () => true;
+    f.contents.emit("render-process-gone", {}, { reason: "crashed" });
+    await Promise.resolve();
+    assert.deepEqual(f.service.capabilities().windows, []);
+    f.contents.isCrashed = () => false;
+    assert.equal(f.service.capabilities().windows[0].ready, false);
+    const result = await f.service.call("request.get", { requestId: configuration.requestId });
+    assert.equal(result.final, true);
+    assert.equal(result.code, "OUTCOME_UNKNOWN");
+    f.service.ready("main-window");
+    assert.equal(f.service.capabilities().windows[0].ready, true);
+  } finally { await f.service.close(); }
+});
