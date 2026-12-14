@@ -13,8 +13,11 @@ on:
       - '.github/scripts/macos_unified_plugin_summary.py'
       # The Windows filter, plus direct inputs of these checks: the plugin center that must
       # show the isolation message, the desktop host that launches and stops the bundled
-      # Python, the packaging scripts, the fixtures the drivers build and the bundled Pine
-      # and Python plugins.
+      # Python, the startup that builds the plugin center, the packaging scripts and pins,
+      # the fixtures the drivers build and the bundled Pine and Python plugins.
+      - 'backend/app/main.py'
+      - 'frontend/package.json'
+      - 'frontend/package-lock.json'
       - 'frontend/src/features/extensions/**'
       - 'frontend/src/features/plugins/**'
       - 'frontend/desktop/**'

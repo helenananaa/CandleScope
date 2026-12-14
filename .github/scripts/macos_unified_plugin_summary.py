@@ -25,8 +25,9 @@ STEPS = (
     ("package", "Unpacked .app, ad-hoc signed; codesign --verify"),
     (
         "installed",
-        "Python indicator and Hello Command: install, invoke, full quit, restart; restricted "
-        "aho-corasick imported locally is refused with the isolation message",
+        "Hello Command: install, invoke, full quit, restart, invoke; the bundled Python "
+        "indicator computes the same values before and after the restart (sent afresh each "
+        "time); restricted aho-corasick imported locally is refused with the isolation message",
     ),
     (
         "takeover",
@@ -73,6 +74,11 @@ ALWAYS_UNVERIFIED = (
         "and replay chart windows across several windows.",
     ),
     ("cmd-q", "The scripts end the app by closing it, not with Cmd+Q from the menu."),
+    (
+        "saved-python-indicator-restore",
+        "The Python indicator source is sent again after the restart; restoring a saved "
+        "Python indicator from the workspace is not checked.",
+    ),
     (
         "installed-marketplace-restricted",
         "The packaged marketplace step uses theme fixtures; no restricted sidecar package is "
