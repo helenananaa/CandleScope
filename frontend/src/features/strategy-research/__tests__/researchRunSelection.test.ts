@@ -66,6 +66,37 @@ test("a failed autosave retries the latest draft and cursor without another edit
   assert.deepEqual(writes, ["period = 21", "period = 21"]);
 });
 
+test("autosave preserves a language change while the first write is still pending", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const root = mount(t);
+  const adapter = createMemoryStrategyDraftAdapter();
+  const store = new StrategyDraftStore(adapter);
+  const draft = await store.save({ id: "draft-language", displayName: "Example", source: "a = 1",
+    cursor: null, language: "python" });
+  let current!: ReturnType<typeof useResearchDraft>;
+  function Panel() {
+    const editor = useResearchDraft(store, draft.id, noop, noop, true);
+    useLayoutEffect(() => { current = editor; });
+    return null;
+  }
+  await act(async () => root.render(createElement(Panel)));
+  const save = adapter.save.bind(adapter);
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  adapter.save = async record => {
+    await wait;
+    return save(record);
+  };
+  await act(async () => { void current.saveDraft({ ...draft, language: "pine" }); });
+  await act(async () => { current.setSource("plot(close)"); current.setCursor({ line: 1, column: 4 }); });
+  await act(async () => { t.mock.timers.tick(550); });
+  await act(async () => { release(); await store.waitForSave(draft.id); });
+  const restored = (await new StrategyDraftStore(adapter).load(draft.id)).record;
+  assert.equal(restored?.language, "pine");
+  assert.equal(restored?.source, "plot(close)");
+  assert.deepEqual(restored?.cursor, { line: 1, column: 4 });
+});
+
 test("a failed draft stays open until the newest edit can be written, including on close", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const root = mount(t);

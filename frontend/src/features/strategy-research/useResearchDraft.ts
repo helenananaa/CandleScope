@@ -17,7 +17,7 @@ function unsavedDraft(edits: DraftEdits): SaveStrategyDraftInput | null {
   // A failed write may have changed the language alone. Never replay its
   // old text or cursor over edits made since the request started.
   if (edits.failed && edits.failed.id === edits.draft?.id) {
-    return { ...edits.failed, source: edits.source, cursor: edits.cursor };
+    return { ...edits.failed, language: edits.draft.language, source: edits.source, cursor: edits.cursor };
   }
   return pendingStrategyDraftSave(edits);
 }
@@ -73,6 +73,10 @@ export function useResearchDraft(
       && sameStrategyDraftCursor(current.input.cursor, input.cursor)) return current.operation;
     const operation = draftStore.save(input);
     inFlight.current = { input, operation };
+    // Autosave must see the selected language immediately, but source and
+    // cursor stay at their committed revision until the write succeeds.
+    setDraft(previous => previous?.id === input.id && previous.language !== input.language
+      ? { ...previous, language: input.language } : previous);
     void operation.then(() => {
       if (inFlight.current?.operation !== operation) return;
       inFlight.current = null;
@@ -137,8 +141,10 @@ export function useResearchDraft(
         || view.record === null
       ) return;
       const pending = pendingSaveRef.current;
-      const dirty = inFlight.current !== null || unsavedDraft(pending) !== null;
-      setDraft(view.record);
+      const latest = inFlight.current?.input;
+      const dirty = latest !== undefined || unsavedDraft(pending) !== null;
+      // A preceding write can finish while a newer language selection is queued.
+      setDraft(latest?.id === id ? { ...view.record, language: latest.language } : view.record);
       if (!dirty) {
         setSource(view.record.source);
         setCursor(view.record.cursor);
