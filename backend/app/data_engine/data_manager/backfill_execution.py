@@ -15,7 +15,7 @@ from app.core.executors import run_storage
 from app.data_engine.backfill.fetch_stream import StreamBackfillDeferred
 from app.data_engine.backfill.models import ColdGroupDeclined
 from app.data_engine.backfill.native_progress import NativeBackfillDeferred
-from app.data_engine.custom_materialization import custom_materialization_registry
+from app.data_engine.custom_materialization import automatic_recovery, custom_materialization_registry
 from app.data_engine.history.native_seconds import NativeSparseSecondsCalendar
 from app.data_engine.interval_policy import parse_interval_ms, parse_interval_spec
 from app.data_engine.kline_quality import repair_requires_trusted_finality, source_is_trusted_final
@@ -35,7 +35,9 @@ class BackfillExecution:
     """Run one request with retries, verify it and hand its bars to the cache."""
 
     async def _run_with_retries(self, request: RepairRequest) -> RepairOutcome:
-        if not request.metadata.get("required_history_composition"):
+        composed = request.metadata.get("required_history_composition")
+        maintenance = automatic_recovery(request.reason, request.requester, request.metadata)
+        if not composed and not maintenance:
             return await self._execute_range(request)
         registry = custom_materialization_registry
         series = registry.series_key(exchange=request.exchange, market_type=request.market_type,
@@ -46,7 +48,9 @@ class BackfillExecution:
         # next acquisition, repeating the conflict down the entire page.
         # Only optional query persistence yields. Actual writer permissions
         # and verification remain limited to the admitted chunk or group.
-        page = request.metadata.get("ledger_range") or {}
+        # A stale recovery lease can span years. Only yield to its actual
+        # chunk, never suppress a viewport while it works outside the chart.
+        page = {} if maintenance else request.metadata.get("ledger_range") or {}
         start = page.get("start_ms", (group or request).start_ms)
         end = page.get("end_ms", request.end_ms)
         with registry.preparing_repair(series, start, end):

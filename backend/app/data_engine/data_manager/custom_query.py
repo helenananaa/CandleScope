@@ -9,7 +9,7 @@ import threading
 from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import dataclass, replace
-from itertools import islice
+from itertools import groupby, islice
 from typing import Any
 
 from app.data_engine.interval_policy import (
@@ -41,6 +41,7 @@ from app.data_engine.history.calendar import (
 )
 from app.data_engine.kline_quality import incoming_source_can_replace, source_rank
 from app.data_engine.memory_budget import reserve_work
+from app.data_engine.storage.revisions import StaleAcquisition
 
 from .cache import BarCache, HistoryCapacityReservation
 from .config import QueryConfig
@@ -474,11 +475,32 @@ class CustomIntervalQueryService:
 
     def _try_mixed(self, key, *, limit, started_at, materialized_result,
                    materialized_probe_ms, report, auto_backfill=None, composition_contract=None, **bounds):
+        written, role = 0, "skipped"
+        checkpointed = set()
+
+        def persist(run, result, *, intermediate=False):
+            nonlocal written, role
+            if role == "owner_failed":
+                return
+            count, role = self._persist_rebuilt_target(run, result, intermediate=intermediate,
+                symbol=key.symbol, interval=key.interval, exchange=key.exchange, market_type=key.market_type)
+            written += count
+
+        def checkpoint(page):
+            # A complete subpage has its own source proof. Persist through
+            # the same lease and D126 writer. Never cache or publish it here.
+            previous = written
+            persist(page.bars, page, intermediate=True)
+            if role == "owner":
+                checkpointed.update(id(bar) for bar in page.bars)
+            report["mixed_checkpoint_rows"] = written
+            return role == "owner" and written - previous == len(page.bars)
+
         result = None
         if self._mixed_query is not None:
             result = self._mixed_query(key, limit=limit, report=report, auto_backfill=auto_backfill,
                                        materialized_result=materialized_result,
-                                       **({'composition_contract': composition_contract}
+                                       **({'composition_contract': composition_contract, 'checkpoint': checkpoint}
                                           if composition_contract is not None else {}), **bounds)
         if result is None:
             if composition_contract is not None:
@@ -502,20 +524,26 @@ class CustomIntervalQueryService:
                 result.has_more, result.backfill_triggered, result.missing_ranges = True, False, []
                 result.metadata.update(report, history_composition_deferred=True,
                     required_history_composition=composition_contract, target_materialized=False,
-                    target_materialized_written=0)
+                    target_materialized_written=written)
                 return result
             return None
         if result.metadata.get('mixed_partial_materialized'):
-            written, role = 0, 'existing_partial'
+            if not written:
+                role = 'existing_partial'
         else:
-            rebuilt = result.bars
+            held = checkpointed
             if result.metadata.get("mixed_reused_targets") and materialized_result is not None:
                 # Reused immutable rows retain their original provenance.
-                # Only newly reduced bars may claim a materialization lease.
-                held = {id(bar) for bar in materialized_result.bars}
-                rebuilt = [bar for bar in rebuilt if id(bar) not in held]
-            written, role = self._persist_rebuilt_target(rebuilt, result,
-                symbol=key.symbol, interval=key.interval, exchange=key.exchange, market_type=key.market_type)
+                held.update(id(bar) for bar in materialized_result.bars)
+            # Claim each contiguous run separately. Removing retained bars
+            # from the middle of a page must neither drop all persistence
+            # nor create a lease that purports to cover someone else's rows.
+            for reused, run in groupby(result.bars, key=lambda bar: id(bar) in held):
+                if reused:
+                    continue
+                persist(list(run), result)
+                if role == "owner_failed":
+                    break
         self._cache.bulk_load(key, result.bars)
         result.metadata.update(self._combined_io_metadata(materialized_result, result))
         result.metadata.update(elapsed_ms=round((time.monotonic() - started_at) * 1000, 2),
@@ -992,6 +1020,7 @@ class CustomIntervalQueryService:
         interval: str,
         exchange: str,
         market_type: str,
+        intermediate: bool = False,
     ) -> tuple[int, str]:
         """Persist only gap-free, final target buckets rebuilt from trusted base.
 
@@ -1072,6 +1101,10 @@ class CustomIntervalQueryService:
             return written, "owner"
         except BaseException as exc:
             lease.fail(exc)
+            if intermediate and isinstance(exc, StaleAcquisition):
+                # A rejected intermediate write cannot authorize the rest
+                # of this potentially long read under the same permission.
+                raise
             if not isinstance(exc, Exception):
                 raise
             logger.warning(
@@ -1714,6 +1747,7 @@ class CustomIntervalQueryService:
         auto_backfill: bool | None = None,
         route: IntervalRoute | None = None,
         composition_contract: str | None = None,
+        recovery_preview: bool = False,
     ) -> QueryResult:
         identity = (
             "range",
@@ -1727,6 +1761,7 @@ class CustomIntervalQueryService:
             auto_backfill,
             route.base_interval if route is not None else None,
             composition_contract,
+            recovery_preview,
         )
         return self._run_singleflight(
             identity,
@@ -1742,6 +1777,7 @@ class CustomIntervalQueryService:
                 auto_backfill=auto_backfill,
                 route=route,
                 composition_contract=composition_contract,
+                recovery_preview=recovery_preview,
             ),
         )
 
@@ -1759,6 +1795,7 @@ class CustomIntervalQueryService:
         auto_backfill: bool | None = None,
         route: IntervalRoute | None = None,
         composition_contract: str | None = None,
+        recovery_preview: bool = False,
     ) -> QueryResult:
         """Serve custom intervals by aggregating a standard interval on read."""
         custom_seconds = parse_custom_interval(interval)
@@ -1821,7 +1858,8 @@ class CustomIntervalQueryService:
         mixed = self._try_mixed(key, limit=effective_limit, started_at=started_at,
             materialized_result=materialized_result, materialized_probe_ms=materialized_probe_ms,
             report=mixed_report, start_ms=start_ms, end_ms=end_ms, auto_backfill=auto_backfill,
-            composition_contract=composition_contract)
+            composition_contract=composition_contract,
+            **({"recovery_preview": True} if recovery_preview else {}))
         if mixed is not None:
             return mixed
 
@@ -2498,7 +2536,7 @@ class CustomIntervalQueryService:
         if (manager is not None and manager.source is not None and bars
                 and source_interval_seconds >= 3600 and width % source_interval_seconds == 0
                 and 2 <= width // source_interval_seconds <= 64):
-            from app.data_engine.storage.revisions import acquisition_revision, StaleAcquisition
+            from app.data_engine.storage.revisions import acquisition_revision
             from app.data_engine.aggregation.blocks import BlockRevisionChanged, BlockUnavailable
             from app.data_engine.aggregation.history_blocks import aggregate_closed_history
             from app.data_engine.memory_budget import MemoryBudgetExceeded

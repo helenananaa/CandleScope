@@ -323,6 +323,7 @@ class QueryEngine:
         auto_backfill: bool | None = None,
         _materialized_only: bool = False,
         composition_contract: str | None = None,
+        _recovery_preview: bool = False,
     ) -> QueryResult:
         """Query bars for a (symbol, interval) with flexible parameters.
 
@@ -397,6 +398,7 @@ class QueryEngine:
                 auto_backfill=auto_backfill,
                 route=route,
                 composition_contract=composition_contract,
+                **({"recovery_preview": True} if _recovery_preview else {}),
             )
             key = SeriesKey(symbol, interval, exchange=exchange, market_type=market_type)
             return self._apply_custom_finality_contract(result, key, end_ms=end_ms)

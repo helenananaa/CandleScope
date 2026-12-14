@@ -353,6 +353,34 @@ def _query_materialization_fixture(
     return service, bars, QueryResult(metadata={"all_rows_final": True})
 
 
+def test_maintenance_yields_only_its_active_chunk_and_releases_on_cancellation():
+    from app.data_engine.data_manager.backfill_contracts import RepairRequest
+    from app.data_engine.data_manager.backfill_execution import BackfillExecution
+
+    width = 10007 * 60_000
+    registry = custom_materialization_registry
+    series = registry.series_key(exchange="binance", market_type="futures", symbol="BTCUSDT", interval="10007m")
+
+    class Execution(BackfillExecution):
+        async def _execute_range(self, request):
+            assert registry.repair_pending(series, 0, 2 * width) is False
+            assert registry.repair_pending(series, 3 * width, 6 * width) is True
+            assert registry.repair_pending(series, 4 * width, 6 * width) is False
+            raise asyncio.CancelledError
+
+    for contract in (None, "binance.usdm.trade-klines/base-utc/1"):
+        request = RepairRequest("BTCUSDT", "10007m", 3 * width, 3 * width, market_type="futures",
+            reason="background_gap_audit+ledger_recovery", requester="mixed",
+            metadata={"required_history_composition": contract,
+                      "requester_kinds": ["background_audit", "ledger_reconcile"],
+                      "ledger_range": {"start_ms": 0, "end_ms": 5 * width}})
+        try:
+            asyncio.run(Execution()._run_with_retries(request))
+        except asyncio.CancelledError:
+            pass
+        assert not registry.repair_pending(series, 0, 6 * width)
+
+
 def test_late_readback_of_a_sibling_cannot_move_the_active_composed_page_revision():
     from app.data_engine.data_manager.backfill_contracts import RepairRequest
     from app.data_engine.data_manager.backfill_execution import BackfillExecution

@@ -7,7 +7,9 @@ pages share a final D126/B130 view; no output is adopted inside that view.
 """
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import replace
+import sqlite3
 import time
 
 from app.data_engine.aggregation.blocks import BlockRevisionChanged, BlockUnavailable
@@ -20,10 +22,24 @@ from app.data_engine.storage.revisions import acquisition_revision, StaleAcquisi
 from .models import BarData, QueryResult, QuerySource
 from .mixed_precedence import MixedPrecedence, BATCH_TARGETS, WORK_BYTES
 
+_CHECKPOINT_ROWS = 4
+
+
+def _recovering(storage, key, contract, first, stop):
+    """Prior completion is only a scheduling hint. Re-prove every input."""
+    lookup = getattr(storage, "retained_compositions", None)
+    if not callable(lookup):
+        return False
+    try:
+        return any(target == key.interval and tag == contract and lo <= first and stop <= hi
+                   for target, tag, lo, hi in lookup(key.exchange, key.market_type, key.symbol))
+    except sqlite3.Error as exc:
+        raise BlockUnavailable("mixed recovery evidence unavailable") from exc
+
 
 def query_closed_mixed(engine, key, *, start_ms=None, end_ms=None, before_ms=None,
                        limit, report, auto_backfill=None, materialized_result=None,
-                       composition_contract=None):
+                       composition_contract=None, checkpoint=None, recovery_preview=False):
     """Try a bounded closed page; unavailable inputs keep the original route.
 
     A stale view never falls back into a new generation. ``report`` contains
@@ -146,6 +162,7 @@ def query_closed_mixed(engine, key, *, start_ms=None, end_ms=None, before_ms=Non
         report["mixed_cache_hits"] += receipt.cache_hits
 
     bars = []
+    saved = []
     retained = {}
     if materialized_result is not None:
         # The target probe is inside this query's original D126 acquisition.
@@ -163,12 +180,56 @@ def query_closed_mixed(engine, key, *, start_ms=None, end_ms=None, before_ms=Non
             retained.clear()
     required_ms = stop - first - len(retained) * spec.nominal_ms
     report["mixed_reused_targets"] = len(retained)
+
+    def request_missing_targets():
+        allow = config.auto_backfill if auto_backfill is None else bool(auto_backfill)
+        # The target probe precedes this optional mixed read under the
+        # original query acquisition fence. Missing source coverage must
+        # not discard already committed, individually final target rows.
+        target_lower = first if start_ms is not None else spec.phase_ms
+        partial = ([bar for bar in materialized_result.bars
+                    if bar.trusted_final and target_lower <= bar.time_ms < stop
+                    and spec.floor_ms(bar.time_ms) == bar.time_ms]
+                   if materialized_result is not None else [])
+        if saved:
+            # These runs exited their own publication views before the
+            # missing input. Do not send them back to network repair.
+            known = {bar.time_ms: bar for bar in partial}
+            known.update((bar.time_ms, bar) for bar in saved)
+            partial = [known[t] for t in sorted(known)]
+        spans, cursor = [], first
+        for opened in sorted({bar.time_ms for bar in partial if bar.time_ms >= first}):
+            if cursor < opened:
+                spans.append((cursor, opened - spec.nominal_ms))
+            cursor = opened + spec.nominal_ms
+        if cursor < stop:
+            spans.append((cursor, last))
+        missing = [gap for lo, hi in spans if (gap := engine._trigger_backfill(
+            key, lo, hi, reason="query_empty", missing_bars=(hi - lo) // spec.nominal_ms + 1,
+            submit=allow)) is not None]
+        if missing:
+            return QueryResult(bars=partial, symbol=key.symbol, interval=key.interval,
+                exchange=key.exchange, market_type=key.market_type,
+                source=QuerySource.STORAGE if saved else materialized_result.source if partial else QuerySource.EMPTY,
+                total=len(partial),
+                complete=False, retryable=True, history_state="pending", has_more=True,
+                missing_ranges=missing, backfill_triggered=bool(allow and engine._backfill_trigger),
+                metadata={**report, "derived_from": "mixed", "mixed_target_repair": True,
+                    "mixed_partial_materialized": bool(partial),
+                    "target_partial_materialized_rows": len(partial),
+                    "storage_reads": report["mixed_page_reads"] + report["mixed_probe_reads"]
+                        + report["mixed_count_reads"] + report["mixed_presence_reads"],
+                    "storage_rows": report["mixed_page_rows"] + report["mixed_probe_rows"]
+                        + report["mixed_count_rows"] + report["mixed_presence_rows"]})
+        return None
+
     try:
         # Keep staged output charged through the caller's materialization/cache
         # adoption, rather than releasing it when this helper returns.
         reserve_work(engine.memory_budget, "history-query", limit * 1024)
         with engine.memory_budget.reserve("history-query", 64 * 1024 + WORK_BYTES):
-            with manager.view(keys, acquired_at=floor) as view:
+            with ExitStack() as views:
+                view = views.enter_context(manager.view(keys, acquired_at=floor))
                 binding()
                 values = [(source.exchange, source.market_type, source.symbol, source.interval,
                            *source.identity.storage_values) for source in keys]
@@ -211,6 +272,30 @@ def query_closed_mixed(engine, key, *, start_ms=None, end_ms=None, before_ms=Non
                         report['mixed_impossible_local_cover'] = True
                         raise BlockUnavailable('mixed history source has unavailable coverage or fields')
 
+                # A live source revision can repeatedly interrupt a long
+                # rebuild of a previously complete projection. Only split
+                # that recovery, never a first cold fill or a short repair.
+                remaining = required_ms // spec.nominal_ms
+                dense_target = base_spec is not None and spec.nominal_ms > config.max_limit * base_spec.nominal_ms
+                save = (checkpoint is not None and composition_contract is not None and materialized_result is not None
+                        and (remaining > 2 * _CHECKPOINT_ROWS or dense_target and remaining > 1)
+                        and remaining <= _CHECKPOINT_ROWS * BATCH_TARGETS
+                        and _recovering(storage, key, composition_contract, first, stop))
+                if save and recovery_preview:
+                    # The zero-wait chart probe can paint committed rows
+                    # before an expensive rebuild. Keep the explicit pending
+                    # contract while an overlapping repair is already working.
+                    report["mixed_recovery_probe"] = True
+                    binding()
+                    views.close()
+                    binding()
+                    # A foreground waiter must still attach its priority
+                    # and deletion permission to remaining target holes.
+                    if auto_backfill is False:
+                        return None
+                    return request_missing_targets()
+                run = []
+                run_inputs = 0
                 probes = MixedPrecedence(engine, storage, key, sources, precedences, mutations, report)
                 for batch_start in range(first, stop, spec.nominal_ms * BATCH_TARGETS):
                     opens = range(batch_start, min(stop, batch_start + spec.nominal_ms * BATCH_TARGETS),
@@ -223,7 +308,7 @@ def query_closed_mixed(engine, key, *, start_ms=None, end_ms=None, before_ms=Non
                         with engine.read_mixed_history_blocks(key, opened, opened + spec.nominal_ms,
                                 sources, required_fields=frozenset(policy.fields),
                                 admit_span=probes.admits, on_page=page,
-                                has_coarse_input=probes.has_coarse_input) as read:
+                                split_at_finer_inputs=probes.split_at_finer_inputs) as read:
                             pass
                         if any(revision.version != versions[revision.series] for revision in read.receipt.revisions):
                             raise BlockRevisionChanged("mixed target generations differ")
@@ -233,6 +318,30 @@ def query_closed_mixed(engine, key, *, start_ms=None, end_ms=None, before_ms=Non
                         report["mixed_fallbacks"] += receipt.fallbacks
                         bars.append(BarData(time=opened // 1000, is_closed=True, source="backfill_aggregated",
                             **read.summary.values.project(enhanced_complete=True)))
+                        if save:
+                            run.append(bars[-1])
+                            run_inputs += receipt.accepted_rows
+                            remaining -= 1
+                            following = opened + spec.nominal_ms
+                            if remaining and (len(run) == _CHECKPOINT_ROWS or following in retained
+                                              or run_inputs >= config.max_limit):
+                                # A normal view exit checks every precedence
+                                # input before the writer rechecks the family.
+                                # Keep the original acquisition, generation and
+                                # versions across *all* parts of the response.
+                                views.close()
+                                binding()
+                                save = checkpoint(QueryResult(bars=run, total=len(run), symbol=key.symbol,
+                                    interval=key.interval, exchange=key.exchange, market_type=key.market_type,
+                                    source=QuerySource.STORAGE, complete=True, metadata={"all_rows_final": True}))
+                                if save:
+                                    saved.extend(run)
+                                run = []
+                                run_inputs = 0
+                                next_view = views.enter_context(manager.view(keys, acquired_at=floor))
+                                if next_view.revisions != view.revisions or next_view.generation != view.generation:
+                                    raise BlockRevisionChanged("mixed recovery generations differ")
+                                binding()
                 binding()
             binding()
     except BlockRevisionChanged as exc:
@@ -250,39 +359,7 @@ def query_closed_mixed(engine, key, *, start_ms=None, end_ms=None, before_ms=Non
             # A large legacy base-window reservation can defer before it ever
             # reports a gap. Surface the actual closed target demand to the
             # existing DataManager scheduler instead of silently starving it.
-            allow = config.auto_backfill if auto_backfill is None else bool(auto_backfill)
-            # The target probe precedes this optional mixed read under the
-            # original query acquisition fence. Missing source coverage must
-            # not discard already committed, individually final target rows.
-            target_lower = first if start_ms is not None else spec.phase_ms
-            partial = ([bar for bar in materialized_result.bars
-                        if bar.trusted_final and target_lower <= bar.time_ms < stop
-                        and spec.floor_ms(bar.time_ms) == bar.time_ms]
-                       if materialized_result is not None else [])
-            spans, cursor = [], first
-            for opened in sorted({bar.time_ms for bar in partial if bar.time_ms >= first}):
-                if cursor < opened:
-                    spans.append((cursor, opened - spec.nominal_ms))
-                cursor = opened + spec.nominal_ms
-            if cursor < stop:
-                spans.append((cursor, last))
-            missing = [gap for lo, hi in spans if (gap := engine._trigger_backfill(
-                key, lo, hi, reason="query_empty", missing_bars=(hi - lo) // spec.nominal_ms + 1,
-                submit=allow)) is not None]
-            if missing:
-                return QueryResult(bars=partial, symbol=key.symbol, interval=key.interval,
-                    exchange=key.exchange, market_type=key.market_type,
-                    source=materialized_result.source if partial else QuerySource.EMPTY,
-                    total=len(partial),
-                    complete=False, retryable=True, history_state="pending", has_more=True,
-                    missing_ranges=missing, backfill_triggered=bool(allow and engine._backfill_trigger),
-                    metadata={**report, "derived_from": "mixed", "mixed_target_repair": True,
-                        "mixed_partial_materialized": bool(partial),
-                        "target_partial_materialized_rows": len(partial),
-                        "storage_reads": report["mixed_page_reads"] + report["mixed_probe_reads"]
-                            + report["mixed_count_reads"] + report["mixed_presence_reads"],
-                        "storage_rows": report["mixed_page_rows"] + report["mixed_probe_rows"]
-                            + report["mixed_count_rows"] + report["mixed_presence_rows"]})
+            return request_missing_targets()
         return None
     return QueryResult(bars=bars, symbol=key.symbol, interval=key.interval, exchange=key.exchange,
         market_type=key.market_type, source=QuerySource.STORAGE, total=len(bars),

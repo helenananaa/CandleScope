@@ -88,6 +88,7 @@ from typing import Any, AsyncIterator, Protocol
 
 from app.core.async_cleanup import apply_thread_guard, finish_cleanup
 from app.core.executors import run_storage
+from app.data_engine.custom_materialization import custom_materialization_registry
 from app.data_engine.interval_policy import parse_interval_ms, parse_interval_spec
 from app.data_engine.interval_resolution import IntervalResolver, IntervalPurpose, IntervalResolutionError
 from app.data_engine.market_data.catalog import (
@@ -1276,6 +1277,17 @@ class DataManager(DataManagerCore):
             and self._history_router.pending_read(symbol, interval, exchange, market_type,
                                                   start_ms, end_ms, backfill_metadata)
         )
+        recovery_preview = False
+        if (composition_contract is not None and backfill_requester in ("klines_history", "klines_range")
+                and start_ms is not None and end_ms is not None):
+            registry = custom_materialization_registry
+            series = registry.series_key(exchange=exchange, market_type=market_type,
+                                         symbol=symbol, interval=interval)
+            recovery_preview = (
+                (auto_backfill is False and backfill_requester == "klines_history"
+                 and backfill_reason == "initial_history")
+                or registry.repair_pending(series, start_ms, end_ms)
+            )
         result = self.query_engine.query(
             symbol=symbol,
             interval=interval,
@@ -1287,6 +1299,7 @@ class DataManager(DataManagerCore):
             series_identity=series_identity,
             auto_backfill=False if target_poll else auto_backfill,
             **({"_materialized_only": True} if target_poll else {}),
+            **({"_recovery_preview": True} if recovery_preview else {}),
             **({"min_revision": min_revision} if min_revision is not None else {}),
             **({'composition_contract': composition_contract} if composition_contract is not None else {}),
         )
