@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
-const { writeFileSync } = require("node:fs");
+const { renameSync, writeFileSync } = require("node:fs");
 const path = require("node:path");
 const { createHash, randomUUID } = require("node:crypto");
 const { execFileSync } = require("node:child_process");
@@ -85,10 +85,12 @@ async function main() {
   ]) delete env[key];
   const record = () => writeFileSync(receiptPath, JSON.stringify(receipt, null, 2) + "\n");
   // Also written at every phase, so a run that is stopped from outside still says how far it
-  // got. These copies must not stop the cleanup; the final record() still fails loudly.
+  // got: whole (written beside it, then renamed over it) and never stopping the cleanup. The
+  // final record() still fails loudly.
   const snapshot = () => {
     try {
-      record();
+      writeFileSync(receiptPath + ".partial", JSON.stringify(receipt, null, 2) + "\n");
+      renameSync(receiptPath + ".partial", receiptPath);
     } catch (err) {
       progress(`receipt not written: ${err}`);
     }
@@ -315,7 +317,8 @@ async function main() {
             }
             result.killedAfterCloseTimeout = killed;
             progress(`${name}: ${err.message}; killed ${killed.join(", ") || "nothing"}`);
-            result.appLogs ??= await logTails(profile);
+            // Again after the kill: what the app wrote while it was closing.
+            result.appLogs = await logTails(profile);
             snapshot();
           }
           if (owned) {
