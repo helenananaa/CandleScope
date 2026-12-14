@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import socket
 import sys
 from typing import Any
 
@@ -47,6 +48,21 @@ class OkxWebSocketProtocolMixin:
         return super().handle_error_message(client, message)
 
 
+class _WindowsOkxResolver(aiohttp.ThreadedResolver):
+    """Keep using the system resolver when Winsock has no combined answer."""
+
+    async def resolve(self, host: str, port: int = 0, family: int = socket.AF_INET):
+        try:
+            return await super().resolve(host, port, family)
+        except socket.gaierror as error:
+            # WSANO_DATA is 11004. Python's EAI_NODATA can alias 11001
+            # on Windows. A missing host or a transient DNS error must
+            # still reach the normal transport retry policy.
+            if family != socket.AF_UNSPEC or error.errno != 11004:
+                raise
+        return await super().resolve(host, port, socket.AF_INET)
+
+
 class _OwnedOkxSession(OkxWebSocketProtocolMixin, PublicCcxtAdmissionMixin, SharedSslContextMixin):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -76,7 +92,7 @@ class _OwnedOkxSession(OkxWebSocketProtocolMixin, PublicCcxtAdmissionMixin, Shar
         self.tcp_connector = aiohttp.TCPConnector(
             ssl=self.ssl_context,
             loop=self.asyncio_loop,
-            resolver=aiohttp.ThreadedResolver(loop=self.asyncio_loop),
+            resolver=_WindowsOkxResolver(loop=self.asyncio_loop),
         )
         self.session = aiohttp.ClientSession(
             loop=self.asyncio_loop,
