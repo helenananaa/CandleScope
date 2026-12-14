@@ -80,6 +80,7 @@ from .models import (
     BackfillPlan,
     BackfillStatus,
     CacheBackend,
+    ColdGroupDeclined,
     FetchResult,
     FetchReceipt,
     GapInfo,
@@ -301,6 +302,7 @@ class BackfillEngine:
         *,
         native_progress: NativeBackfillProgress | None = None,
         _receipt_mode: bool = False,
+        _cold_group: bool = False,
     ) -> RepairReport:
         """Execute a complete backfill run.
 
@@ -403,6 +405,10 @@ class BackfillEngine:
                     market_type=market_type,
                 )
 
+            if _cold_group and (len(gaps) != 1 or gaps[0].start_ms != range_start_ms
+                    or gaps[0].end_ms != range_end_ms):
+                raise ColdGroupDeclined()
+
             if not gaps:
                 logger.info("No gaps detected for %s — nothing to do", symbol)
                 status = BackfillStatus.COMPLETED
@@ -434,7 +440,10 @@ class BackfillEngine:
                         contract_id=required_contract, identity=identity_from_metadata(gap.exchange, metadata),
                         enabled=self._cfg.mixed_custom_history and self._cfg.reconcile_generate_custom
                             and self._cfg.custom_alignment_mode == 'epoch' and not self._cfg.alignment_epoch_ms)
-            plan = await build_mixed_backfill_plan(self, gaps, metadata, mixed_diagnostics)
+            plan = await build_mixed_backfill_plan(self, gaps, metadata, mixed_diagnostics,
+                                                  cold_group=_cold_group)
+            if _cold_group and plan is None:
+                raise ColdGroupDeclined()
             if plan is None:
                 if required_contract is not None:
                     raise IntervalResolutionError(
@@ -609,6 +618,8 @@ class BackfillEngine:
                 else:
                     status = BackfillStatus.COMPLETED
 
+        except ColdGroupDeclined:
+            raise
         except RateLimitDeferred as exc:
             # Quota deferral never publishes a terminal report for the batch.
             if plan is not None:

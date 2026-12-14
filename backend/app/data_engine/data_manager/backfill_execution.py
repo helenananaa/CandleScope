@@ -13,6 +13,7 @@ from typing import Any
 
 from app.core.executors import run_storage
 from app.data_engine.backfill.fetch_stream import StreamBackfillDeferred
+from app.data_engine.backfill.models import ColdGroupDeclined
 from app.data_engine.backfill.native_progress import NativeBackfillDeferred
 from app.data_engine.history.native_seconds import NativeSparseSecondsCalendar
 from app.data_engine.interval_policy import parse_interval_ms, parse_interval_spec
@@ -33,12 +34,30 @@ class BackfillExecution:
     """Run one request with retries, verify it and hand its bars to the cache."""
 
     async def _run_with_retries(self, request: RepairRequest) -> RepairOutcome:
+        group = request._cold_group
+        if group is not None:
+            from app.data_engine.backfill import BackfillEngine
+            if (type(self._engine) is BackfillEngine
+                    and getattr(self._engine.run, "__func__", None) is BackfillEngine.run):
+                try:
+                    return await self._execute_range(group, cold_group=True)
+                except ColdGroupDeclined:
+                    # Nothing fetched or published. The original request and
+                    # all its siblings retain their own attempt budgets.
+                    pass
+        return await self._execute_range(request)
+
+    async def _execute_range(self, request: RepairRequest, *, cold_group: bool = False) -> RepairOutcome:
         next_attempt = request._retry_attempt
         scheduled_request = request
         if request.exchange == "upbit" and request.interval == "1s":
             prepared = await run_storage(self._history_planner.prepare, request)
         else:
             prepared = self._history_planner.prepare(request)
+        if cold_group and (prepared.request is None or prepared.request.start_ms != request.start_ms
+                or prepared.request.end_ms != request.end_ms
+                or prepared.plan is not None and len(prepared.plan.fetch_ranges) != 1):
+            raise ColdGroupDeclined()
         close_delay = self._history_planner.source_second_close_delay(request, prepared.plan)
         if close_delay is not None:
             # No physical attempt occurred. Preserve the retry budget while
@@ -80,6 +99,7 @@ class BackfillExecution:
                     },
                     **({"native_progress": scheduled_request._native_progress}
                        if scheduled_request._native_progress is not None else {}),
+                    **({"_cold_group": True} if cold_group else {}),
                 )
                 await self._notify_source_storage(request, report)
                 # Sparse verification trusts the provider's omissions only
@@ -205,7 +225,7 @@ class BackfillExecution:
                         or self._report_retryable(report)
                     ),
                 )
-            except RepairRetryDeferred:
+            except (RepairRetryDeferred, ColdGroupDeclined):
                 raise
             except RateLimitDeferred as exc:
                 progress = exc.progress if isinstance(exc, NativeBackfillDeferred) else None

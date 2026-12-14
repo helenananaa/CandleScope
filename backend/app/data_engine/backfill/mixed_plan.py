@@ -25,7 +25,7 @@ from app.data_engine.interval_resolution import IntervalPurpose, IntervalRouteKi
 from app.data_engine.kline_quality import source_is_trusted_final
 from app.data_engine.memory_budget import retained_size
 from app.data_engine.series_identity import identity_from_metadata
-from app.data_engine.storage.revisions import acquisition_revision, StaleAcquisition
+from app.data_engine.storage.revisions import BLOCK_CHANGE_WINDOW, acquisition_revision, StaleAcquisition
 from app.data_engine.market_data.models import MarketChannel
 from app.exchanges import get_exchange_registry
 from app.exchanges.registry import read_capabilities
@@ -120,7 +120,7 @@ class _MixedBinding:
             raise StaleAcquisition("mixed backfill owner or qualification binding changed")
 
 
-async def build_mixed_backfill_plan(engine, gaps, metadata, diagnostics):
+async def build_mixed_backfill_plan(engine, gaps, metadata, diagnostics, *, cold_group=False):
     cfg, storage = engine._cfg, engine._storage
     if (not getattr(cfg, "mixed_custom_history", False) or not cfg.reconcile_generate_custom or len(gaps) != 1
             or cfg.custom_alignment_mode != "epoch" or cfg.alignment_epoch_ms
@@ -211,7 +211,13 @@ async def build_mixed_backfill_plan(engine, gaps, metadata, diagnostics):
     try:
         with work:
             cold = all(change is None or change['start_ms'] >= stop for change in changes)
-            if not cold and required_contract and stop - first == spec.nominal_ms:
+            if cold_group:
+                if not required_contract or count or not 2 <= (stop - first) // spec.nominal_ms <= 4:
+                    raise _DeclineMixed("group_requires_empty_cover")
+                cold = cold or await builder.empty_window(first, stop)
+                if not cold:
+                    raise _DeclineMixed("group_requires_empty_cover")
+            elif not cold and required_contract and stop - first == spec.nominal_ms:
                 # Successful siblings can commit before quota deferral.
                 # Recompute the cheap grid choice for this chunk, then do
                 # the same canonical reads and finer-source checks as usual.
@@ -223,7 +229,8 @@ async def build_mixed_backfill_plan(engine, gaps, metadata, diagnostics):
                     choice = await run_preparation(choose_cold_sources, target, first, stop, sources,
                         required_fields=frozenset(policy.fields), target_width=spec.nominal_ms,
                         base_width=0 if required_contract else base.nominal_ms, page_size=page_size,
-                        task_page_size=max(1, cfg.fetch_batch_size), max_rows=MAX_SOURCE_ROWS,
+                        task_page_size=max(1, cfg.fetch_batch_size),
+                        max_rows=min(MAX_SOURCE_ROWS, BLOCK_CHANGE_WINDOW) if cold_group else MAX_SOURCE_ROWS,
                         max_tasks=MAX_TASKS, max_positions=MAX_POSITION_WORK // 2)
                 builder.positions(choice.positions)
                 diagnostics.update(mixed_cold_candidates=choice.candidates,
@@ -256,6 +263,10 @@ async def build_mixed_backfill_plan(engine, gaps, metadata, diagnostics):
             tasks = planner._deduplicate_tasks(builder.tasks)
             windows = planner._deduplicate_tasks(builder.windows)
             requests = sum(math.ceil(task.estimated_bars / page_size) for task in tasks)
+            # One interior per target, two outer edges and one shared seam
+            # per adjacent pair. Keep the whole import within one journal.
+            if cold_group and (builder.rows > BLOCK_CHANGE_WINDOW or requests > 2 * len(covers) + 1):
+                raise _DeclineMixed("group_cost")
             if requests > baseline_requests:
                 raise _DeclineMixed("rest_request_cost")
             _, current = await run_storage(store.read_versions, keys)

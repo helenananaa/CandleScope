@@ -1810,6 +1810,49 @@ class BackfillScheduler:
             return None
         return max(0, int((self._next_drain_at - loop.time()) * 1000))
 
+    def _cold_group(self, chunk: _FetchChunk) -> RepairRequest | None:
+        """Offer adjacent, untouched candles from the same cold viewport.
+
+        Keep the first candle independent. A fixed mixed cover has no
+        lookaround, so its reserved three padding buckets can instead join
+        contiguous older work. Only actual committed ranges retire the
+        original single-candle chunks.
+        """
+        request = chunk.request
+        metadata = request.metadata
+        if (not metadata.get("required_history_composition") or chunk.defer_count
+                or request.start_ms != request.end_ms or metadata.get("query_reason") != "query_empty"
+                or metadata.get("history_calendar_id") != "crypto.24x7.utc"
+                or "initial_history" not in self._reasons(request)):
+            return None
+        state = self._requests[chunk.parent_id]
+        plan = metadata["interval_work_plan"]
+        if not state.completed or plan["source_factor"] <= MAX_PIECE_BARS:
+            return None
+        width = parse_interval_ms(request.interval)
+        if not width or request.start_ms % width:
+            return None
+        # A short page is latency-sensitive throughout. Count the original
+        # demand, since covered siblings leave the scheduler as we progress.
+        padding = plan["source_padding_bars"]
+        group_size = min(4, 1 + padding)
+        if state.request.end_ms - state.request.start_ms < 2 * group_size * width:
+            return None
+        start = request.start_ms
+        for offset in range(1, group_size):
+            older = self._chunks.get(f"{chunk.parent_id}:{chunk.sequence - offset}")
+            if (older is None or older.defer_count or older.eligible_at_monotonic
+                    or older.request.priority != request.priority or older.request.reason != request.reason
+                    or older.request.start_ms != start - width or older.request.end_ms != start - width):
+                break
+            start -= width
+        if start == request.start_ms:
+            return None
+        count = (request.end_ms - start) // width + 1
+        work = dict(plan, requested_target_bars=count, effective_target_bars=count,
+                    source_padding_bars=padding - count + 1)
+        return replace(request, start_ms=start, metadata={**metadata, "interval_work_plan": work})
+
     async def _run_chunk(self, chunk: _FetchChunk) -> None:
         foreground_chunk = not self._is_background(chunk.request)
         if foreground_chunk:
@@ -1830,7 +1873,17 @@ class BackfillScheduler:
                     )
                 get_public_admission().forget(chunk.public_demand)
                 with public_demand(chunk.public_demand):
-                    outcome = await self._execute(chunk.request)
+                    proposal = self._cold_group(chunk)
+                    chunk.request._cold_group = proposal
+                    try:
+                        outcome = await self._execute(chunk.request)
+                    finally:
+                        chunk.request._cold_group = None
+                    if (proposal is not None and outcome.verified_contiguous is True
+                            and outcome.request.start_ms == proposal.start_ms):
+                        # Verification, progress and the coverage receipt
+                        # describe the same admitted range.
+                        chunk.request = outcome.request
             except RepairRetryDeferred as exc:
                 chunk.request._retry_attempt = exc.attempt + 1
                 await self._defer_chunk(chunk, exc)

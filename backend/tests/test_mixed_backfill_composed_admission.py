@@ -245,6 +245,67 @@ def test_missing_composed_manager_method_fails_closed_over_http(composed_dm, mon
     assert response.status_code == 503
 
 
+@pytest.mark.parametrize("mode", ["cold", "finer", "defer"])
+def test_large_composed_page_can_join_seams_but_keeps_single_bucket_recovery(composed_dm, mode):
+    from app.data_engine.data_manager.backfill_coordinator import BackfillCoordinator
+    from app.data_engine.storage.gap_ledger import GapLedger
+    from tests.test_backfill_coordinator import _quota_deferral
+
+    manager = composed_dm
+    engine = engine_for(manager.query_engine)
+    attempts = []
+    first, stop = 2865, 2881
+    amendment = (stop - 4) * WIDTH + MINUTE
+    if mode == "finer":
+        manager.query_engine.storage.upsert_bars("BTCUSDT", "1m",
+            [{**row(amendment, MINUTE), "volume": 37}], source="data_manager_amended", market_type="futures")
+
+    class Observed(ClosingUpstream):
+        async def fetch(self, tasks, **kwargs):
+            gap = tasks[0].parent_gap
+            attempts.append((gap.start_ms // WIDTH, gap.end_ms // WIDTH))
+            if mode == "defer" and len(attempts) == 2:
+                raise _quota_deferral(.05)
+            return await super().fetch(tasks, **kwargs)
+
+    engine._fetcher = upstream = Observed()
+    async def run():
+        coordinator = BackfillCoordinator(storage=manager.query_engine.storage,
+            bars_backfilled=manager.on_bars_backfilled, emit_event=manager.emit_event,
+            source_available=manager.source_storage_available, engine=engine,
+            loop=asyncio.get_running_loop(), gap_ledger=GapLedger(klines_repo.KLINES_DB_PATH),
+            max_concurrency=1, chunk_bars=1000, max_retries=1)
+        manager.set_backfill_trigger(coordinator.trigger)
+        try:
+            window = {**options(manager), "start_ms": first * WIDTH, "end_ms": stop * WIDTH - 1,
+                      "limit": stop - first}
+            initial = manager.query_composed("BTCUSDT", "10007m", **window,
+                auto_backfill=True, backfill_reason="initial_history", backfill_requester="klines_history",
+                backfill_metadata={"history_calendar_id": "crypto.24x7.utc"})
+            outcome = await asyncio.wait_for(coordinator.wait_for_request(
+                initial.metadata["backfill_request_ids"][0]), 40)
+            assert outcome.verified_contiguous and not outcome.remaining_missing_bars, outcome.error
+            result = manager.query_composed("BTCUSDT", "10007m", **window)
+            assert result.complete and len(result.bars) == stop - first
+            assert all(bar.trusted_final and bar.trades == 10007 for bar in result.bars)
+            assert [bar.volume for bar in result.bars] == [
+                10043 if mode == "finer" and index == stop - 4 else 10007 for index in range(first, stop)]
+            assert attempts[0] == (stop - 1, stop - 1)
+            assert all(first <= lo <= hi < stop and hi - lo <= 3 for lo, hi in attempts)
+            assert any(lo < hi for lo, hi in attempts), attempts
+            if mode == "cold":
+                assert len(upstream.calls) <= 38, attempts
+            if mode == "finer":
+                assert all(lo == hi for lo, hi in attempts if lo <= stop - 4 <= hi)
+            if mode == "defer":
+                assert attempts[1][0] < attempts[1][1]
+                assert (stop - 2, stop - 2) in attempts[2:]
+            assert all(task.metadata["required_history_composition"] == CONTRACT for task in upstream.calls)
+        finally:
+            await coordinator.shutdown()
+    asyncio.run(run())
+
+
 def test_existing_source_aware_scheduler_completes_the_full_composed_demand(composed_dm):
     from app.data_engine.data_manager.backfill_coordinator import BackfillCoordinator
     from app.data_engine.storage.gap_ledger import GapLedger
