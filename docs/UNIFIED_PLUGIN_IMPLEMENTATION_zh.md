@@ -9,6 +9,11 @@
 原 issue 的关闭标准不变。本文件记录分阶段交付，不以创建子项、合入 PR
 或源码测试通过代替实际安装版验收。
 
+**现状（2026-12-14）。** [ADR-PLUGIN-001](adr/ADR-PLUGIN-001-one-plugin-lifecycle.md) 的 P1–P5 已合入
+main（`4dcf2c873`）：产品只剩一套插件生命周期，插件代码都在 `backend/app/plugins/` 下，
+v1 脚本运行时和 Platform v2 生命周期已删除，结果见 §8。
+§3、§4 是 2026-11-18 的盘点，用的是当时的路径。两个平台的安装版验收由 P6（#819）跟进。
+
 ## 分批交付边界
 
 第 1 批交付清单、包级激活身份、依赖预检及只读元数据检查。
@@ -24,10 +29,10 @@
 断联窗口显示不可用，不将期望启用等同于全部入口已运行。
 
 第 4 批接入 #350 的构建前工厂和窗口根布局，同时提供独立的安全启动及按包禁用入口。
-各平台的安装版验收单独记录。#351 继续负责 Pine/旧消费者迁移与旧协议删除。旧体系暂留以供这些消费者迁移，新统一包只经过新 owner；
+各平台的安装版验收单独记录。#351 继续负责 Pine/旧消费者迁移与旧协议删除。旧体系当时暂留以供这些消费者迁移（已由 ADR-PLUGIN-001 删除，见 §8），新统一包只经过新 owner；
 不得把并行状态当作最终架构。Pyne 归档明确拒绝，不恢复或自动转换，保留原始输入。
 源码与进程级测试不代替安装版、多窗口 UI、Windows 隔离或完整产品验收。
-执行器契约及运行步骤见 [运行指南](../backend/app/plugin_lifecycle/README_zh.md)。
+执行器契约及运行步骤见 [运行指南](../backend/app/plugins/lifecycle/README_zh.md)。
 
 本批在 macOS arm64（Python 3.12、Node 24）通过 SDK 242 项、包存储与执行器 58 项、
 桌面 145 项和插件相关前端 71 项测试。进程集成用真实 HTTP、Python 后端模块和 Node 桌面
@@ -67,7 +72,7 @@
   铸造它的激活（包摘要 + 代次）仍在运行时有效，运行期间每小时续期（上限一天），
   调用额度按续期周期计、足够按批准的速率一直调用，入口停止时撤销。包批准的能力发给它
   每个有贡献的入口，入口只保留自己描述里写的那些。HTTPS 请求、key 注入、回显擦除和
-  审计用 Platform v2 的网关。
+  审计用插件网关（`backend/app/plugins/capabilities/gateway/`，原 Platform v2 的网关）。
 - **协议。** 版本 1 入口的 `activate` 参数不变。版本 2 且有贡献的入口，`activate` 多
   `capabilities`，贡献调用为 `invoke {contributionId, input, requestContext}`，与
   Platform v2 的帧相同。有贡献的入口只说这套协议：审核拒绝指向它的命令，它也不接
@@ -75,8 +80,8 @@
   `serve_unified_platform_plugin` 可以直接运行 Platform v2 的 `BasePlatformPlugin`；
   调用被取消时它丢下待回的 `host.call`，宿主随后的回复被忽略，不算协议错误。
 - **provider。** `symbol-provider/2` 与 `market-data-provider/2` 的配置按
-  `backend/app/plugin_provider_v2/contract.py` 校验（序列身份、key、额度，ADR-DATA-002
-  D6a/D6b），由与 Platform v2 相同的 provider 运行时注册到交易所表。停用、卸载或升级
+  `backend/app/plugins/capabilities/provider/contract.py` 校验（序列身份、key、额度，ADR-DATA-002
+  D6a/D6b），由 provider 运行时（同目录 `runtime.py`，原 Platform v2 的那个）注册到交易所表。停用、卸载或升级
   时先排空：从变更写入起，其他调用被拒、已发出的 `host.call` 被取消，只有
   `stream.close` 调用仍可用旧激活的句柄和 key，直到入口停止（排空最多 15 秒）；超时未完
   的排空随入口停止而取消，排队的 `stream.close` 一并丢弃、会话标为断开，交易所 id 先
@@ -165,8 +170,8 @@ generation 由唯一 owner 持久分配；重启中断恢复、重新启用、�
 
 ## 3. 旧入口、调用者和替代路径
 
-此表是源码盘点，不判定所列旧功能已取得最终资格。目标路径按稳定接口依赖，
-不要求 #165/#166/#181 整条先关闭。
+此表是 2026-11-18 的源码盘点，路径是当时的路径，不判定所列旧功能已取得最终资格。
+目标路径按稳定接口依赖，不要求 #165/#166/#181 整条先关闭。各项最后的去向见 §8.2。
 
 | 现有入口/状态 | 主要调用者 | 去向与删除门槛 |
 | --- | --- | --- |
@@ -217,6 +222,8 @@ generation 由唯一 owner 持久分配；重启中断恢复、重新启用、�
 | 7 | #351/#182 | Python 指标接统一生命周期，退役产品旧脚本协议及安装/注册入口 | 已接入，见 [脚本迁移记录](qa/unified-script-retirement-351-20261118/README.md) |
 | 8 | #351/#182 | 可信扩展接入统一激活与外观选择，停止产品启动旧 .csext，保留数据和恢复 | 已接入，见 [可信扩展迁移记录](qa/unified-extension-migration-351-20261118/README.md) |
 | 9 | #351/#182 | 迁移市场供应、权限与运行观察，退役旧平台生命周期；各平台联合验收 | 同一发布者重发的旧包可迁移，见 [macOS 和 Windows 打包验收](qa/unified-marketplace-migration-351-20261118/README.md)。Windows Aho-Corasick 正常进入 AppContainer 并通过安装和重启。 |
+| P1–P5 | #351/#152 | [ADR-PLUGIN-001](adr/ADR-PLUGIN-001-one-plugin-lifecycle.md)：删除旧代码、#152 增量基础、统一能力授权与 provider、退役 Platform v2 生命周期、包结构 | 已合入，见 §8 |
+| P6 | #351/#182 | README 和本记录；#351/#182 逐条证据；macOS 和 Windows 安装版验收分别记录 | 进行中（#819） |
 
 不等待整个关联 issue 完成才开发；按稳定接口交付。每批局部检查通过后可继续下一批，
 云端 CI 不作为开始下一批的阻塞；合并 main 前检查最终提交 CI 和该批适用验收。
@@ -352,3 +359,66 @@ lock 和包文件拒绝符号链接或 Windows reparse point。CLI 的批准字�
 文件名警告来自恶意归档测试。变更 Python Ruff、workflow YAML 解析及 diff whitespace
 检查通过。CI 矩阵增加同一套存储测试，尚不据此填写其他平台通过。
 从 `backend/` 运行：`PYTHONPATH=. python3 -m pytest -q tests/test_unified_plugin_store.py`。
+
+## 8. ADR-PLUGIN-001：只留一套生命周期
+
+2026-12-08 至 2026-12-14 合入，按 [ADR-PLUGIN-001](adr/ADR-PLUGIN-001-one-plugin-lifecycle.md) §3 的顺序。
+现在 `backend/app/plugins/lifecycle` 是唯一的 lifecycle owner，只有它写"当前启用版本"。
+Pine、Python 指标、可信扩展的外观和市场包都经它安装和启停。其他子包是它按激活身份使用的
+能力服务，或只读读取旧记录，自己不决定哪个版本在运行。
+
+### 8.1 合入记录
+
+| 步 | PR（合入提交） | 内容 |
+| --- | --- | --- |
+| P1 | #799（`fa595bfbd`）、#802（`b98abb6ad`）、#803（`c20a0d6f0`）、#804（`b94b7fe0e`）、#807（`cc6f11312`） | 删除产品不再调用的代码；桌面构建和 `--qualification` 只产出统一归档；共享 Pine 测试夹具改走 `ScriptRuntimeHost`；删除 v1 脚本运行时 `app/plugin_runtime`；`legacy`/`shadow` 指标路由在加载时拒绝 |
+| P2 | #823（`e847ed706`） | #152：托管调用之间保留输入和输出基础，forming 更新只发变化区间 |
+| P3 | #854（`61c826808`）、#855（`cf56e48ea`）、#860（`4c81a7c54`） | 统一清单 `hostApiVersion: 2`、`contributions` 和能力授权；统一 provider 包带宿主能力运行 |
+| P4 | #874（`de62845ef`）、#881（`4406db121`）、#882（`e25c820c7`）、#885（`4255e7696`）、#892（`58667f2aa`）、#894（`c4a1b8aa9`）、#896（`46fd07262`） | 退役 Paper 和 Live Broker；市场只读读取 v2 前任；产品构建插件中心而不是 Platform v2；GitHub 导入的 build 产出统一包；删除 v2 执行生命周期、v2 安装器写入路径和运行时供应、v2 监督器和 PluginManager |
+| ADR-PLUGIN-002 | #898（`e089a9961`）、#900（`8e1a3d3cd`） | 只说 `candlescope.plugin/2` 的 Java、TypeScript SDK、示例和一致性套件退役；Rust/WASM SDK 和 ta4j 适配器冻结 |
+| P5 | #902（`dadb7a636`）、#903（`614200f93`）、#904（`4dcf2c873`） | 机械移动到 `backend/app/plugins/`，见 §8.3 |
+
+### 8.2 §3 各项的去向
+
+| §3 的入口 | 去向 |
+| --- | --- |
+| `app/plugin_runtime/`（schema-1 包、`runtime-registry.json`、service、supervisor） | #804 删除。两个包的 `build_bundle.py` 在 #802 删除。旧包和旧安装命令提示需要更新；磁盘上的 `runtime-registry.json` 和旧归档不动，启动只读统一激活记录 |
+| `first_party_plugin_bootstrap.py`、`app/plugin_compat_v1/` | #799 删除 |
+| `app/plugin_core_v2/runtime_install.py` | 第 7 批删除（`aa232e17c`） |
+| `app/plugin_installer_v2/` | 写入路径在 #894 删除；bundle、registry、state 只读模型留作 `app/plugins/legacy_v2`，供插件中心只读列出旧 v2 安装和核对市场迁移的前任 |
+| `app/plugin_core_v2/`（Platform v2 组合根） | #882 改为构建 `PluginCenter`，#892 删除 `CorePluginPlatform`；现为 `app/plugins/center`，见其 [README](../backend/app/plugins/center/README_zh.md) |
+| `app/plugin_host/` | 保留为业务无关的进程和传输内核；v2 监督器在 #896 删除；现为 `app/plugins/host` |
+| `app/plugin_market_v2/`（含 `chart_contexts.py`） | #892 删除。统一图表 scope 在 `app/plugins/lifecycle/executors.py`，测试为 `backend/tests/test_unified_chart_context.py` |
+| `app/plugin_runtime_registry_v3/` 和运行时供应缓存 | #894 删除 |
+| `app/plugin_paper_v2`、`app/plugin_live_v2` | #874 退役（Q2）；开过的安装启动时得到明确提示，Broker 状态和审计文件留在磁盘上 |
+| `app/trusted_extensions/store.py` | 产品只读：`app/plugins/lifecycle/legacy_extensions.py` 列出旧记录，用户审核后把外观重新打包成统一包。现为 `app/plugins/trusted_extensions` |
+| `app/trusted_extensions/runtime.py`、`frontend/desktop/trusted-extension-host.mjs` | #799 删除；构建前接管走统一生命周期（第 4 批） |
+| `packages/candlescope-plugin-pine-compat/` | 保留，随包的统一 Pine 归档 |
+| Pyne 拒绝规则和 `test_pyne_removal.py` | 保留；#803 把旧运行时自启动用例改为当前应用启动时不启动已退役的 Pyne 运行时 |
+
+`backend/tests/test_plugin_layer_retirement.py` 拒绝恢复上面已删除或已移动的模块，按文件检查，
+不靠 import；同一文件检查 `app/plugins` 下每个相对 import（含函数内的懒加载）都指向存在的模块。
+
+### 8.3 包结构（P5）
+
+| 原路径 | 现路径 |
+| --- | --- |
+| `app/plugin_host` | `app/plugins/host` |
+| `app/plugin_security_v2` | `app/plugins/security` |
+| `app/plugin_installer_v2` | `app/plugins/legacy_v2` |
+| `app/plugin_lifecycle` | `app/plugins/lifecycle` |
+| `app/plugin_core_v2` | `app/plugins/center` |
+| `app/plugin_marketplace_v2` | `app/plugins/marketplace` |
+| `app/plugin_github_import_v3` | `app/plugins/marketplace/github_import` |
+| `app/trusted_extensions` | `app/plugins/trusted_extensions` |
+| `app/plugin_gateway_v2` | `app/plugins/capabilities/gateway` |
+| `app/plugin_provider_v2` | `app/plugins/capabilities/provider` |
+
+与 ADR Q3 的两处不同：没有 `runtimes` 子包，因为 #894 已删除它要装的运行时供应；没有单独的
+`api` 子包，各路由留在所属的包里。测试文件名、数据目录名（如 `plugin-platform-v2/`）、
+环境变量和日志名不变。历史文档、QA 和证据文件保留原路径。
+
+### 8.4 还没有的证据
+
+源码测试和 CI 不代替安装版验收（§6）。P6（#819）在 P5 之后的提交上分别记录 macOS 和 Windows
+安装版的安装、更新、完全退出重启和恢复。#496（LIVE 工厂接管和其他窗口恢复）仍开放。

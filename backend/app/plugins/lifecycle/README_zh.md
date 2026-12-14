@@ -3,8 +3,9 @@
 共同 owner 保存唯一的包期望配置，执行器消费同一份验证后的计划。
 默认存储位于既有平台 root 的 `unified/`；可用
 `CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT` 改平台 root。live/offline 均接入。
-本指南覆盖 #349 的执行器和 #350 的可信接管。#351 负责迁移 Pine 及其余受支持的旧消费者，
-迁移完成后删除旧注册表和旧协议。
+本指南覆盖 #349 的执行器和 #350 的可信接管。这是产品里唯一的插件生命周期：Pine、Python 指标、
+可信扩展和市场包都经它安装和启停，v1 脚本运行时和 Platform v2 生命周期已按
+[ADR-PLUGIN-001](../../../../docs/adr/ADR-PLUGIN-001-one-plugin-lifecycle.md) 删除。
 
 ## 构建与使用
 
@@ -130,7 +131,8 @@ Pine 观察日志保存在 `private/candlescope.pine-compat/observations-v1.sqli
 
 应用启动和策略解析只读取统一激活记录。旧 `runtime-registry.json`、旧归档和已保存
 脚本留在原地。普通桌面构建使用统一归档，旧的脚本安装命令和应用安装端点会提示更新。
-源码中的历史资格构建仍可生成旧测试制品。
+`--qualification` 构建产出同样的统一归档，另外导出 wheel 和引擎测试供宿主契约检查
+（ADR-PLUGIN-001 P1b-1）。
 
 ## 主题、布局和旧扩展
 
@@ -171,7 +173,7 @@ LocalManagementGuard；realm/report/check 使用同一会话、Origin/CSRF 的�
 
 窗口入口声明 `startup: ["shell"]`，在首次 React 渲染前调用
 `ctx.ui.replaceSlot("shell", Component)`。首次渲染之后新启用的根布局要重开窗口。
-恢复通知位于可替换布局之外。示例见 [startup-takeover](../../../examples/unified-plugins/startup-takeover/)。
+恢复通知位于可替换布局之外。示例见 [startup-takeover](../../../../examples/unified-plugins/startup-takeover/)。
 
 独立恢复可在完全退出应用后使用原生启动参数。例如 macOS 安装在默认路径时：
 

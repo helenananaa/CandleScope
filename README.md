@@ -169,7 +169,7 @@ Plugins can also add indicators, strategies and runtimes. See the
 |---|---|---|
 | **CandleScope** (this repository) | The workstation: charts, replay, paper trading, backtesting and the journal | GPL-3.0 |
 | [pine-compat-runtime](https://github.com/helenananaa/pine-compat-runtime) | The Pine engine behind CandleScope's Pine plugin: a clean-room runtime for a tested Pine-compatible subset that any app can embed from Rust, Python, WASM or the CLI | MIT |
-| [Plugin SDKs](packages/) | Python, TypeScript, Rust/WASM and Java SDKs for data providers, indicators and strategies | GPL-3.0 |
+| [Plugin SDK](packages/candlescope-plugin-sdk/) | Python SDK for unified plugin packages: data providers, indicators and strategies | GPL-3.0 |
 
 ## Quick start
 

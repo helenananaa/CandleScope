@@ -1,5 +1,7 @@
 # CandleScope 多运行时兼容性矩阵
 
+> **历史文档。** 本文写的是 Platform v2（`candlescope.plugin/2`）时期的设计，Platform v2 生命周期已按 ADR-PLUGIN-001 P4（#892、#894、#896）删除，文中的代码路径是 P5 移动前的旧路径。Java/Node/WASM 运行时供应在 #894 删除，表中的支持声明不描述当前产品。现在产品只有一套插件生命周期，见[统一插件实施记录](UNIFIED_PLUGIN_IMPLEMENTATION_zh.md) §8 和[运行指南](../backend/app/plugins/lifecycle/README_zh.md)。下文保留原样，作为历史记录。
+
 > 此表是能力声明，不是路线图。只有机器证据真实通过的单元格才标为支持。
 
 ## 1. 已验证宿主
