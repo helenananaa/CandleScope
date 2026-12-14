@@ -1,0 +1,27 @@
+{
+  "packageSha256": "sha256:f61b4a8dd0774c35bbfddfc0d6cda35e466b7353f7f30164883fcd39656a3144",
+  "platform": "darwin",
+  "arch": "arm64",
+  "pythonIndicator": {
+    "sourceSha256": "7d665c6b4aae3fcfbb385794e50508fce56dd513c49b28326b00cd5fa2fd4629",
+    "barsSha256": "f2257eb03d58a923ceec7768f8817c6d71ab984c3fd9a33683f0ba6d0cd94d11",
+    "invalidSourceRejected": true,
+    "values": [
+      22,
+      24
+    ],
+    "formingBarsExcluded": 1,
+    "restart": "passed"
+  },
+  "restrictedSidecar": {
+    "result": "refused",
+    "message": "restricted sidecar requires a qualified isolated runtime; unavailable",
+    "afterRestart": "still not enabled"
+  },
+  "installedSearch": "not run: restricted sidecar refused on macOS",
+  "helloPackageSha256": "sha256:d960f7b6198db7aa55674b2fe11e937a3a416b2a22ca996df9e27c2da1511904",
+  "installedHello": "passed",
+  "restartSearch": "not run: restricted sidecar refused on macOS",
+  "restartHello": "passed",
+  "result": "passed"
+}

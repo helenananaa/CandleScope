@@ -1,0 +1,8 @@
+{
+  "packageSha256": "sha256:f61b4a8dd0774c35bbfddfc0d6cda35e466b7353f7f30164883fcd39656a3144",
+  "legacyResponseDigestsMatched": 12,
+  "supplyMetadataChecked": true,
+  "unifiedInvocationsMatched": 1,
+  "unifiedExecutorProbe": "passed",
+  "marketplaceWithoutIsolation": "rejected"
+}
