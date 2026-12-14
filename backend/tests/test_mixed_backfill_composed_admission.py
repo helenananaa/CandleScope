@@ -245,8 +245,41 @@ def test_missing_composed_manager_method_fails_closed_over_http(composed_dm, mon
     assert response.status_code == 503
 
 
+@pytest.mark.parametrize("first, size", [(2879, 4), (2880, 4), (2881, 2), (2881, 4)])
+def test_cold_execution_order_cannot_change_the_grid_used_for_a_target(composed_dm, first, size):
+    from app.data_engine.backfill.mixed_plan import build_mixed_backfill_plan
+    from app.data_engine.interval_policy import parse_interval_ms
+    from app.data_engine.storage.revisions import ensure_acquisition
+
+    query = composed_dm.query_engine
+    engine = engine_for(query)
+
+    async def planned(index, count):
+        requested = gap(count=count)
+        requested.start_ms += index * WIDTH
+        requested.end_ms += index * WIDTH
+        report = {}
+        with ensure_acquisition(query.storage.revision_store.head()):
+            result = await build_mixed_backfill_plan(engine, [requested],
+                {"required_history_composition": CONTRACT}, report, cold_group=count > 1)
+        assert result is not None, report
+        return sorted((t.interval, at) for t in result.derived_source_windows
+                      for at in range(t.start_ms, t.end_ms + 1, parse_interval_ms(t.interval)))
+
+    async def run():
+        try:
+            grouped = await planned(first, size)
+            singles = []
+            for index in range(first, first + size):
+                singles.extend(await planned(index, 1))
+            assert grouped == sorted(singles)
+        finally:
+            await engine.close()
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("page", [500, 1000])
-def test_cold_fetch_can_span_one_unused_hour_per_seam_without_widening_the_reducer(composed_dm, page):
+def test_cold_fetch_can_span_a_native_bar_per_seam_without_widening_the_reducer(composed_dm, page):
     from app.data_engine.backfill.mixed_plan import build_mixed_backfill_plan
     from app.data_engine.interval_policy import parse_interval_ms
     from app.data_engine.storage.revisions import BLOCK_CHANGE_WINDOW, ensure_acquisition
@@ -254,9 +287,9 @@ def test_cold_fetch_can_span_one_unused_hour_per_seam_without_widening_the_reduc
     query = composed_dm.query_engine
     engine = engine_for(query)
     engine.config.fetch_batch_size = page
-    requested = gap(count=4)
-    requested.start_ms += 2865 * WIDTH
-    requested.end_ms += 2865 * WIDTH
+    requested = gap(count=3)
+    requested.start_ms += 2880 * WIDTH
+    requested.end_ms += 2880 * WIDTH
     report = {}
 
     async def run():
@@ -273,23 +306,45 @@ def test_cold_fetch_can_span_one_unused_hour_per_seam_without_widening_the_reduc
     assert plan.estimated_bars <= BLOCK_CHANGE_WINDOW
     assert plan.estimated_bars == sum(t.estimated_bars for t in plan.tasks)
     assert sum(t.estimated_bars * parse_interval_ms(t.interval)
-               for t in plan.derived_source_windows) == 4 * WIDTH
-    interiors = [t for t in plan.tasks if t.interval == "1h"]
-    assert len([t for t in plan.derived_source_windows if t.interval == "1h"]) == 4
-    if page == 1000:
-        assert len(interiors) == 1
-        assert interiors[0].metadata["ledger_range"] == {
-            "start_ms": interiors[0].start_ms, "end_ms": interiors[0].end_ms}
-        assert plan.estimated_bars == report["mixed_source_rows"] + 3
-    else:
-        assert len(interiors) == 4
-        assert plan.estimated_bars == report["mixed_source_rows"]
+               for t in plan.derived_source_windows) == 3 * WIDTH
+    interiors = [t for t in plan.tasks if t.interval == "4h"]
+    assert len([t for t in plan.derived_source_windows if t.interval == "4h"]) == 3
+    assert len(interiors) == 1
+    assert interiors[0].metadata["ledger_range"] == {
+        "start_ms": interiors[0].start_ms, "end_ms": interiors[0].end_ms}
+    assert plan.estimated_bars == report["mixed_source_rows"] + 2
 
 
-def test_extra_native_hour_cannot_fill_a_missing_minute_across_a_seam(composed_dm):
+def test_group_exceeding_its_budget_declines_without_choosing_a_different_grid(composed_dm):
+    from app.data_engine.backfill.mixed_plan import build_mixed_backfill_plan
+    from app.data_engine.storage.revisions import ensure_acquisition
+
+    query = composed_dm.query_engine
+    engine = engine_for(query)
+    requested = gap(count=4)
+    requested.start_ms += 2865 * WIDTH
+    requested.end_ms += 2865 * WIDTH
+    report = {}
+
+    async def run():
+        try:
+            with ensure_acquisition(query.storage.revision_store.head()):
+                return await build_mixed_backfill_plan(engine, [requested],
+                    {"required_history_composition": CONTRACT}, report, cold_group=True)
+        finally:
+            await engine.close()
+
+    # One standalone target chooses a 15m interior. Switching the entire
+    # batch to hours would fit, but could change the values on reordering.
+    assert asyncio.run(run()) is None
+    assert report["mixed_plan_fallback"] == "group_cost"
+    assert report["mixed_plan_input_rows"] == 0
+
+
+def test_extra_native_bar_cannot_fill_a_missing_minute_across_a_seam(composed_dm):
     from app.data_engine.backfill.models import BackfillStatus
 
-    first, last = 2865 * WIDTH, 2868 * WIDTH
+    first, last = 2880 * WIDTH, 2883 * WIDTH
     seam = first + WIDTH
     query = composed_dm.query_engine
     engine = engine_for(query)
@@ -313,10 +368,10 @@ def test_extra_native_hour_cannot_fill_a_missing_minute_across_a_seam(composed_d
             await engine.close()
 
     report = asyncio.run(run())
-    assert report.metadata["mixed_extra_native_rows"] == 3
+    assert report.metadata["mixed_extra_native_rows"] == 2
     assert report.status != BackfillStatus.COMPLETED
-    hour = seam - seam % (60 * MINUTE)
-    assert query.storage.count_bars("BTCUSDT", "1h", hour, hour, market_type="futures") == 1
+    hour = seam - seam % (240 * MINUTE)
+    assert query.storage.count_bars("BTCUSDT", "4h", hour, hour, market_type="futures") == 1
     assert query.storage.count_bars("BTCUSDT", "10007m", seam, seam, market_type="futures") == 0
     assert query.storage.count_bars("BTCUSDT", "10007m", first, last, market_type="futures") == 3
 
@@ -406,7 +461,9 @@ def test_large_composed_page_can_join_seams_but_keeps_single_bucket_recovery(com
             assert all(first <= lo <= hi < stop and hi - lo <= 3 for lo, hi in attempts)
             assert any(lo < hi for lo, hi in attempts), attempts
             if mode == "cold":
-                assert len(upstream.calls) <= 27, attempts
+                # Keep each open's single-target inputs, including 15m and
+                # 4h interiors. Sharing still saves a request per target.
+                assert len(upstream.calls) <= 2 * (stop - first), attempts
             if mode == "finer":
                 assert all(lo == hi for lo, hi in attempts if lo <= stop - 4 <= hi)
             if mode == "defer":

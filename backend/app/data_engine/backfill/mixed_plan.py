@@ -223,27 +223,45 @@ async def build_mixed_backfill_plan(engine, gaps, metadata, diagnostics, *, cold
                 # the same canonical reads and finer-source checks as usual.
                 cold = (metadata.get("resume_cold_cover") is True and count < spec.nominal_ms // base.nominal_ms
                         or not count and await builder.empty_window(first, stop))
+            selected = {}
             if cold:
-                planning = budget.reserve("history-backfill", PLAN_BYTES) if budget else nullcontext()
-                with planning:
-                    choice = await run_preparation(choose_cold_sources, target, first, stop, sources,
-                        required_fields=frozenset(policy.fields), target_width=spec.nominal_ms,
-                        base_width=0 if required_contract else base.nominal_ms, page_size=page_size,
-                        task_page_size=max(1, cfg.fetch_batch_size),
-                        max_rows=min(MAX_SOURCE_ROWS, BLOCK_CHANGE_WINDOW) if cold_group else MAX_SOURCE_ROWS,
-                        max_tasks=MAX_TASKS, max_positions=MAX_POSITION_WORK // 2)
-                builder.positions(choice.positions)
-                diagnostics.update(mixed_cold_candidates=choice.candidates,
-                    mixed_cold_estimated_requests=choice.requests, mixed_cold_source_rows=choice.rows)
-                binding.validate()
-                if choice.sources is None:
-                    raise _DeclineMixed(choice.reason)
-                sources = choice.sources
+                # A native exchange can publish different historical revisions
+                # for its 1h and 4h bars. A scheduler group may combine their
+                # transport, never choose different inputs for the same open.
+                stride = spec.nominal_ms if cold_group else stop - first
+                remaining = MAX_POSITION_WORK // 2
+                candidates = estimated = planned_rows = 0
+                for opened in range(first, stop, stride):
+                    planning = budget.reserve("history-backfill", PLAN_BYTES) if budget else nullcontext()
+                    with planning:
+                        choice = await run_preparation(choose_cold_sources, target, opened, opened + stride, sources,
+                            required_fields=frozenset(policy.fields), target_width=spec.nominal_ms,
+                            base_width=0 if required_contract else base.nominal_ms, page_size=page_size,
+                            task_page_size=max(1, cfg.fetch_batch_size), max_rows=MAX_SOURCE_ROWS,
+                            max_tasks=MAX_TASKS, max_positions=remaining)
+                    builder.positions(choice.positions)
+                    remaining -= choice.positions
+                    binding.validate()
+                    if choice.sources is None:
+                        raise _DeclineMixed(choice.reason)
+                    candidates += choice.candidates
+                    estimated += choice.requests
+                    planned_rows += choice.rows
+                    if cold_group and (remaining <= 0 or planned_rows > BLOCK_CHANGE_WINDOW):
+                        # A truncated comparison could pick a different grid.
+                        # Let the individual candles use their full budgets.
+                        raise _DeclineMixed("group_cost")
+                    selected[opened] = choice.sources
+                diagnostics.update(mixed_cold_candidates=candidates,
+                    mixed_cold_estimated_requests=estimated, mixed_cold_source_rows=planned_rows)
+                if not cold_group:
+                    sources = selected[first]
             covers, cursor = [], first
             while cursor < stop:
                 planning = budget.reserve("history-backfill", PLAN_BYTES) if budget else nullcontext()
                 with planning:
-                    batch = await run_preparation(plan_fixed_batch, target, cursor, stop, sources,
+                    edge = cursor + spec.nominal_ms if cold_group else stop
+                    batch = await run_preparation(plan_fixed_batch, target, cursor, edge, selected.get(cursor, sources),
                         required_fields=frozenset(policy.fields), max_source_rows=MAX_SOURCE_ROWS,
                         max_positions=builder.remaining_positions())
                 covers.extend(batch.covers)
@@ -336,28 +354,29 @@ class _MixedBackfillBuilder:
         untouched: the seam itself is always reconstructed from finer rows.
         """
         widths = {src.series.interval: src.width_ms for src in self.sources}
-        coarse = max((t.interval for t in tasks), key=widths.get, default=None)
-        parts = [t for t in tasks if t.interval == coarse]
-        extra = len(parts) - 1
-        if extra < 1 or self.rows + extra > BLOCK_CHANGE_WINDOW:
-            return tasks
-        width = widths[coarse]
-        for left, right in zip(parts, parts[1:]):
+        joined = []
+        extra = 0
+        for right in tasks:
+            if (not joined or joined[-1].interval != right.interval
+                    or self.rows + extra >= BLOCK_CHANGE_WINDOW):
+                joined.append(right)
+                continue
+            left = joined[-1]
+            width = widths[right.interval]
             seam = left.end_ms + width
+            rows = (right.end_ms - left.start_ms) // width + 1
             if (right.start_ms != seam + width
-                    or seam // target_width == (right.start_ms - 1) // target_width):
-                return tasks
-        first, last = parts[0], parts[-1]
-        rows = (last.end_ms - first.start_ms) // width + 1
-        if rows > page_size:
-            return tasks
-        ledger = {"start_ms": first.start_ms, "end_ms": last.end_ms}
-        joined = replace(first, end_ms=last.end_ms, estimated_bars=rows,
-                         metadata={**first.metadata, "ledger_range": ledger})
-        self._check_work(tasks=(joined,))
+                    or seam // target_width == (right.start_ms - 1) // target_width
+                    or rows > page_size):
+                joined.append(right)
+                continue
+            ledger = {"start_ms": left.start_ms, "end_ms": right.end_ms}
+            joined[-1] = replace(left, end_ms=right.end_ms, estimated_bars=rows,
+                                 metadata={**left.metadata, "ledger_range": ledger})
+            extra += 1
+        self._check_work(tasks=joined)
         self.report["mixed_extra_native_rows"] = extra
-        return [joined if task is first else task for task in tasks
-                if task is first or task.interval != coarse]
+        return joined
 
     def positions(self, count):
         self.report["mixed_plan_positions"] += count
