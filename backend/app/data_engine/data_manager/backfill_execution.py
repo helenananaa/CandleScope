@@ -15,6 +15,7 @@ from app.core.executors import run_storage
 from app.data_engine.backfill.fetch_stream import StreamBackfillDeferred
 from app.data_engine.backfill.models import ColdGroupDeclined
 from app.data_engine.backfill.native_progress import NativeBackfillDeferred
+from app.data_engine.custom_materialization import custom_materialization_registry
 from app.data_engine.history.native_seconds import NativeSparseSecondsCalendar
 from app.data_engine.interval_policy import parse_interval_ms, parse_interval_spec
 from app.data_engine.kline_quality import repair_requires_trusted_finality, source_is_trusted_final
@@ -34,18 +35,25 @@ class BackfillExecution:
     """Run one request with retries, verify it and hand its bars to the cache."""
 
     async def _run_with_retries(self, request: RepairRequest) -> RepairOutcome:
+        if not request.metadata.get("required_history_composition"):
+            return await self._execute_range(request)
+        registry = custom_materialization_registry
+        series = registry.series_key(exchange=request.exchange, market_type=request.market_type,
+                                     symbol=request.symbol, interval=request.interval)
         group = request._cold_group
         if group is not None:
             from app.data_engine.backfill import BackfillEngine
             if (type(self._engine) is BackfillEngine
                     and getattr(self._engine.run, "__func__", None) is BackfillEngine.run):
                 try:
-                    return await self._execute_range(group, cold_group=True)
+                    with registry.preparing_repair(series, group.start_ms, group.end_ms):
+                        return await self._execute_range(group, cold_group=True)
                 except ColdGroupDeclined:
                     # Nothing fetched or published. The original request and
                     # all its siblings retain their own attempt budgets.
                     pass
-        return await self._execute_range(request)
+        with registry.preparing_repair(series, request.start_ms, request.end_ms):
+            return await self._execute_range(request)
 
     async def _execute_range(self, request: RepairRequest, *, cold_group: bool = False) -> RepairOutcome:
         next_attempt = request._retry_attempt

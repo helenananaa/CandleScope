@@ -245,8 +245,8 @@ def test_missing_composed_manager_method_fails_closed_over_http(composed_dm, mon
     assert response.status_code == 503
 
 
-@pytest.mark.parametrize("mode", ["cold", "finer", "defer", "probe"])
-def test_large_composed_page_can_join_seams_but_keeps_single_bucket_recovery(composed_dm, mode):
+@pytest.mark.parametrize("mode", ["cold", "finer", "defer", "probe", "poll"])
+def test_large_composed_page_can_join_seams_but_keeps_single_bucket_recovery(composed_dm, mode, monkeypatch):
     from app.data_engine.data_manager.backfill_coordinator import BackfillCoordinator
     from app.data_engine.storage.gap_ledger import GapLedger
     from tests.test_backfill_coordinator import _quota_deferral
@@ -275,6 +275,22 @@ def test_large_composed_page_can_join_seams_but_keeps_single_bucket_recovery(com
             return await super().fetch(tasks, **kwargs)
 
     engine._fetcher = upstream = Observed()
+    polls = []
+    if mode == "poll":
+        from app.data_engine.storage.revisions import acquisition_scope
+        write = engine.reconciler._write_custom_materialization
+
+        async def poll_before_commit(**kwargs):
+            if len(kwargs["bars"]) > 1 and not polls:
+                opened = kwargs["bars"][0].open_time
+                with acquisition_scope(None):
+                    polls.append(manager.query_composed("BTCUSDT", "10007m", **{
+                        **options(manager), "start_ms": opened, "end_ms": opened + WIDTH - 1,
+                        "auto_backfill": False,
+                    }))
+            return await write(**kwargs)
+        monkeypatch.setattr(engine.reconciler, "_write_custom_materialization", poll_before_commit)
+
     async def run():
         coordinator = BackfillCoordinator(storage=manager.query_engine.storage,
             bars_backfilled=manager.on_bars_backfilled, emit_event=manager.emit_event,
@@ -290,6 +306,11 @@ def test_large_composed_page_can_join_seams_but_keeps_single_bucket_recovery(com
                 backfill_metadata={"history_calendar_id": "crypto.24x7.utc"})
             outcome = await asyncio.wait_for(coordinator.wait_for_request(
                 initial.metadata["backfill_request_ids"][0]), 40)
+            if mode == "poll":
+                assert len(polls) == 1 and polls[0].complete and polls[0].bars[0].volume == 10007
+                assert polls[0].metadata["target_materialization_role"] == "repair_pending"
+                assert polls[0].metadata["target_materialized_written"] == 0
+                assert len(upstream.calls) <= 38
             assert outcome.verified_contiguous and not outcome.remaining_missing_bars, outcome.error
             result = manager.query_composed("BTCUSDT", "10007m", **window)
             assert result.complete and len(result.bars) == stop - first

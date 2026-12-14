@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import threading
 from concurrent.futures import Future
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 
@@ -104,6 +105,28 @@ class CustomMaterializationRegistry:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._entries: list[_MaterializationEntry] = []
+        self._preparing: dict[object, tuple[MaterializationSeries, int, int]] = {}
+
+    @contextmanager
+    def preparing_repair(self, series: MaterializationSeries, start_ms: int, end_ms: int):
+        """Let optional read-through writes yield while inputs are arriving.
+
+        This hint cannot be joined or used as proof of coverage. It owns
+        no writer lease and never makes a reader wait for network traffic.
+        """
+        token = object()
+        with self._lock:
+            self._preparing[token] = (series, start_ms, end_ms)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._preparing.pop(token)
+
+    def repair_pending(self, series: MaterializationSeries, start_ms: int, end_ms: int) -> bool:
+        with self._lock:
+            return any(key == series and lo <= end_ms and start_ms <= hi
+                       for key, lo, hi in self._preparing.values())
 
     @staticmethod
     def series_key(

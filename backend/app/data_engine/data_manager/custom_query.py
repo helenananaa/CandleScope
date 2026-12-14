@@ -1034,6 +1034,13 @@ class CustomIntervalQueryService:
             symbol=symbol,
             interval=interval,
         )
+        # A poll can already compute one candle from the first committed
+        # pages of a larger repair. Return it without moving that repair's
+        # target revision between the remaining source commits.
+        if custom_materialization_registry.repair_pending(
+            series, final_bars[0].time_ms, final_bars[-1].time_ms,
+        ):
+            return 0, "repair_pending"
         # Query execution normally already owns one of the bounded storage
         # workers.  Reconciler materialization persists through that same
         # executor, so a synchronous join here can let waiting queries occupy

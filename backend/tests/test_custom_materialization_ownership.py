@@ -19,6 +19,25 @@ from app.data_engine.data_manager.custom_query import CustomIntervalQueryService
 from app.data_engine.data_manager.models import BarData, QueryResult
 
 
+def test_preparation_hints_are_bounded_and_released_on_cancellation() -> None:
+    registry = CustomMaterializationRegistry()
+    key = ("binance", "futures", "BTCUSDT", "10007m")
+    other = (*key[:3], "89m")
+    with registry.preparing_repair(key, 20, 40):
+        assert registry.repair_pending(key, 10, 20)
+        assert not registry.repair_pending(key, 41, 50)
+        assert not registry.repair_pending(other, 20, 40)
+        try:
+            with registry.preparing_repair(key, 30, 60):
+                assert registry.repair_pending(key, 60, 60)
+                raise asyncio.CancelledError
+        except asyncio.CancelledError:
+            pass
+        assert registry.repair_pending(key, 40, 40)
+        assert not registry.repair_pending(key, 41, 60)
+    assert not registry.repair_pending(key, 20, 60)
+
+
 def test_query_and_reconciler_join_one_covering_target_materialization() -> None:
     entered = threading.Event()
     release = threading.Event()
