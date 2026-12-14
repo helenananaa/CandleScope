@@ -49,6 +49,39 @@ def repair(engine):
                       exchange="binance", market_type="futures", metadata=META)
 
 
+@pytest.mark.parametrize("delete", [None, "10007m", "1m", "89m"])
+def test_replanned_composition_distinguishes_projection_expiry_from_user_deletion(mixed_query, delete):
+    engine = engine_for(mixed_query)
+    upstream = Upstream()
+    engine._fetcher = upstream
+    storage = mixed_query.storage
+    end = 10007 * MINUTE - 1
+
+    async def run():
+        assert (await repair(engine)).status == BackfillStatus.COMPLETED
+        storage.upsert_bars("BTCUSDT", "89m", [row(112 * 89 * MINUTE, 89 * MINUTE)],
+                            source="backfill_aggregated", market_type="futures")
+        floor = storage.revision_store.head()
+        # A minute chart commits a newer close. SQLite discards its dependent
+        # target while the older chart still owns its original permission.
+        correction = {**row(10006 * MINUTE, MINUTE), "volume": 43}
+        storage.upsert_bars("BTCUSDT", "1m", [correction], source="data_manager_amended", market_type="futures")
+        assert storage.count_bars("BTCUSDT", "10007m", 0, end, market_type="futures") == 0
+        assert storage.count_bars("BTCUSDT", "89m", 0, end, market_type="futures") == 0
+        if delete:
+            storage.delete_bars("BTCUSDT", delete, 0, 0, market_type="futures")
+        result = await engine.run("BTCUSDT", intervals=["10007m"], range_start_ms=0, range_end_ms=0,
+            exchange="binance", market_type="futures", metadata={**META, "acquisition_revision": floor,
+            "required_history_composition": "binance.usdm.trade-klines/base-utc/1"})
+        bars = storage.query_bars("BTCUSDT", "10007m", start_ms=0, end_ms=end, market_type="futures")
+        if delete:
+            assert not bars and result.status != BackfillStatus.COMPLETED
+        else:
+            assert result.status == BackfillStatus.COMPLETED, result.errors
+            assert len(bars) == 1 and bars[0]["volume"] == 10007 + 42
+    asyncio.run(run())
+
+
 def test_default_cold_pipeline_fetches_native_mixed_inputs_and_materializes_only_target(mixed_query):
     engine = engine_for(mixed_query)
     upstream = Upstream()

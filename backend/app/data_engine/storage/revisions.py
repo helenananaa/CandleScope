@@ -492,12 +492,24 @@ class Acquisition:
         # built from a source deleted/repaired after acquisition, even when
         # that target did not exist at deletion time.
         family = [(name, value) for name, value in zip(IDENTITY_COLUMNS, values) if name != "interval"]
+        projection = _rebuilt_projection.get()
+        rebuilt = projection is not None and projection[0] is self and projection[1] == values
         for row in conn.execute("SELECT * FROM kline_series_changes WHERE " +
                                 " AND ".join(f"{name}=?" for name, _ in family),
                                 tuple(value for _, value in family)):
             key = tuple(row[name] for name in IDENTITY_COLUMNS)
             allowed = self.accepted.get(key, self.revision)
             delete_floor = self.revision if self.delete_revision is None else self.delete_revision
+            if rebuilt and int(row["delete_revision"]) > delete_floor:
+                from .derived_history_fence import check_deletions
+                # One minute repair can invalidate several derived charts.
+                # Check each real deletion at the original permission floor.
+                # Only a registered projection discarded before the new
+                # canonical read may pass. Keep the content fence below.
+                check_deletions(conn, self, key)
+                if conn.execute("SELECT 1 FROM kline_derived_series WHERE " +
+                                " AND ".join(f"{name}=?" for name in IDENTITY_COLUMNS), key).fetchone():
+                    delete_floor = max(delete_floor, self.revision)
             if int(row["revision"]) > allowed or int(row["delete_revision"]) > max(delete_floor, self.accepted.get(key, 0)):
                 raise StaleAcquisition("canonical series family changed after acquisition began")
 
@@ -532,6 +544,17 @@ class ManualDerivedAcquisition(Acquisition):
 
 
 _acquisition: ContextVar[Acquisition | None] = ContextVar("kline_acquisition", default=None)
+_rebuilt_projection: ContextVar[tuple | None] = ContextVar("rebuilt_history_projection", default=None)
+
+
+@contextmanager
+def rebuilt_composition(symbol, interval, exchange, market_type):
+    """Scope a verified canonical recomputation to its exact writer and target."""
+    token = _rebuilt_projection.set((_acquisition.get(), series_values(symbol, interval, exchange, market_type)))
+    try:
+        yield
+    finally:
+        _rebuilt_projection.reset(token)
 
 
 def acquisition_revision():

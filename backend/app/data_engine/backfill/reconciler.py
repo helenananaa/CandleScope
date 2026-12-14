@@ -24,6 +24,7 @@ Usage::
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from dataclasses import replace
 import logging
 import time
@@ -34,7 +35,9 @@ from app.core.executors import run_preparation
 from app.data_engine.aggregation.semantics import valid_ohlcv
 from app.data_engine.interval_policy import ClosedKlineRowStream, aggregate_kline_rows, parse_interval_spec
 from app.data_engine.kline_quality import source_is_trusted_final, source_rank
-from app.data_engine.storage.revisions import StaleAcquisition, fenced_acquisition, prepare_derived_inputs
+from app.data_engine.storage.revisions import (
+    StaleAcquisition, fenced_acquisition, prepare_derived_inputs, rebuilt_composition,
+)
 from app.data_engine.storage.derived_history_fence import computation_scope
 from app.data_engine.series_identity import KlineSeriesIdentity, resolve_kline_series_identity
 from app.data_engine.series_key import SeriesKey
@@ -1010,10 +1013,13 @@ class Reconciler:
             if policy is not None:
                 binding_check()
             generated += len(custom_bars)
-            count, write_failures, ranges = await self._write_custom_materialization(
-                exchange=exchange, market_type=market_type, symbol=symbol,
-                interval=target, bars=custom_bars, phase="custom",
-            )
+            projection = (rebuilt_composition(symbol, target, exchange, market_type)
+                          if policy is not None else nullcontext())
+            with projection:
+                count, write_failures, ranges = await self._write_custom_materialization(
+                    exchange=exchange, market_type=market_type, symbol=symbol,
+                    interval=target, bars=custom_bars, phase="custom",
+                )
             written += count
             failures.extend(write_failures)
             written_ranges.extend(ranges)
