@@ -31,12 +31,12 @@ from candlescope_plugin_sdk.platform_v2 import (
     RequestContext,
 )
 
-from app.plugin_gateway_v2.adapters import (
+from app.plugins.capabilities.gateway.adapters import (
     NETWORK_CALLS_PER_MINUTE,
     network_request_policy,
 )
-from app.plugin_gateway_v2.credentials import ProviderCredentialInjector
-from app.plugin_gateway_v2.network import HostHttpGateway
+from app.plugins.capabilities.gateway.credentials import ProviderCredentialInjector
+from app.plugins.capabilities.gateway.network import HostHttpGateway
 from app.plugins.host.errors import PlatformHostRequestError
 from app.plugins.security.audit import AuditLog
 from app.plugins.security.capabilities import (

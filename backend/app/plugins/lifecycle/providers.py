@@ -2,7 +2,7 @@
 
 ADR-PLUGIN-001 P3. A ``hostApiVersion`` 2 package declares provider
 contributions on a sidecar entry. They follow the provider contract of
-``plugin_provider_v2/contract.py`` (series identity, credentials and quotas of
+``capabilities/provider/contract.py`` (series identity, credentials and quotas of
 ADR-DATA-002 D6a/D6b) and are served by the same ``PluginProviderRuntime`` that
 Platform v2 uses; only the way a call reaches the sidecar differs.
 
@@ -24,13 +24,13 @@ from candlescope_plugin_sdk.platform_v2 import PlatformContractError, RequestCon
 
 from app.plugins.center.contracts import validate_network_scope
 from app.plugins.center.errors import CorePluginError
-from app.plugin_provider_v2.contract import (
+from app.plugins.capabilities.provider.contract import (
     SYMBOL_PROVIDER_KINDS,
     validate_provider_configuration,
     validate_provider_credential_permissions,
     validate_provider_pairs,
 )
-from app.plugin_provider_v2.runtime import PluginProviderRuntime
+from app.plugins.capabilities.provider.runtime import PluginProviderRuntime
 
 from .host_capabilities import HOST_PERMISSIONS
 from .store import LifecycleError
@@ -121,7 +121,7 @@ def provider_contributions(manifest) -> tuple[ProviderContribution, ...]:
         if contributions:
             # Checked before an upgrade commits: registration would refuse it
             # only after the working version stopped.
-            from app.plugin_provider_v2.runtime import unregistered_provider_calendars
+            from app.plugins.capabilities.provider.runtime import unregistered_provider_calendars
 
             unknown = unregistered_provider_calendars(contributions)
             if unknown:

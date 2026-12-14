@@ -9,7 +9,7 @@ from __future__ import annotations
 import ipaddress
 from typing import Any
 
-from app.plugin_provider_v2.contract import _DOMAIN  # the provider contract (P3)
+from app.plugins.capabilities.provider.contract import _DOMAIN  # the provider contract (P3)
 
 from .contract_helpers import _bounded_int, _exact_keys, _fail
 

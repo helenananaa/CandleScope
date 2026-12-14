@@ -51,7 +51,7 @@ from app.exchanges import (
     get_exchange_registry,
 )
 from app.plugins.center import CorePluginError
-from app.plugin_provider_v2 import PluginProviderRuntime
+from app.plugins.capabilities.provider import PluginProviderRuntime
 from app.exchanges.rate_limits import RateLimitManager
 from tests.provider_contribution_testkit import provider_contributions
 
@@ -798,7 +798,7 @@ async def test_multi_venue_requests_reuse_the_symbol_catalog(monkeypatch) -> Non
     import time
     from types import SimpleNamespace
 
-    from app.plugin_provider_v2 import runtime as provider_runtime
+    from app.plugins.capabilities.provider import runtime as provider_runtime
 
     sidecar = _FxSidecar()
     runtime = PluginProviderRuntime(invoke=sidecar.invoke)
