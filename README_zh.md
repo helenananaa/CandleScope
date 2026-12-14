@@ -150,7 +150,7 @@
 |---|---|---|
 | **CandleScope**（本仓库） | 工作台本身：图表、回放、模拟盘、回测与交易日志 | GPL-3.0 |
 | [pine-compat-runtime](https://github.com/helenananaa/pine-compat-runtime) | CandleScope Pine 插件背后的引擎：独立实现、经过测试的 Pine 兼容子集运行时，任何应用都能通过 Rust、Python、WASM 或命令行嵌入 | MIT |
-| [插件 SDK](packages/) | Python、TypeScript、Rust/WASM 与 Java SDK，用于编写数据提供商、指标与策略 | GPL-3.0 |
+| [插件 SDK](packages/candlescope-plugin-sdk/) | Python SDK，用于编写统一插件包：数据提供商、指标与策略 | GPL-3.0 |
 
 ## 快速开始
 

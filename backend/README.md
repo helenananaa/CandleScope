@@ -11,7 +11,7 @@
 - Market data runtime: `app/data_engine/runtime.py`
 - Exchange registry/plugins: `app/exchanges`
 - Indicator engine and script runtime: `app/indicator`
-- Generic script-runtime Host/Supervisor/Installer: `app/plugin_runtime`
+- Plugin layer, one lifecycle (host, security, lifecycle, plugin center, marketplace, capabilities): `app/plugins`
 - SQLite K-line storage: `app/data_engine/storage`
 
 ## Quick Start

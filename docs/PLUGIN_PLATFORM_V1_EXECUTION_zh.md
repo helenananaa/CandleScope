@@ -1,5 +1,7 @@
 # CandleScope 插件平台 v1 执行记录
 
+> **历史文档。** 本文写的是 v1 脚本运行时（`app/plugin_runtime`、schema-1 `.cspkg`），它已按 ADR-PLUGIN-001 P1 删除（#802、#804）；Pine 和 Python 指标现在是统一包。现在产品只有一套插件生命周期，见[统一插件实施记录](UNIFIED_PLUGIN_IMPLEMENTATION_zh.md) §8 和[运行指南](../backend/app/plugins/lifecycle/README_zh.md)。下文保留原样，作为历史记录。
+
 本文是 CandleScope 脚本运行时插件化的实施主线。每个阶段必须在独立提交中完成，并满足本阶段退出门禁后才能进入下一阶段。
 
 ## 总目标

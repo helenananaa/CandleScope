@@ -18,7 +18,7 @@ generation 和故障隔离。它不知道指标、行情、HTTP 路由、数据�
 | `windows_job.py` | Windows Job Object：进程树上限和随句柄关闭结束 |
 | `errors.py` | 可观测且稳定的 Host 错误结构 |
 
-`plugin_host` 不得导入业务模块（`app.api`、`app.data_engine`、`app.indicator` 等）。
+`app.plugins.host` 不得导入业务模块（`app.api`、`app.data_engine`、`app.indicator` 等）。
 
 ## 双向 RPC 与背压
 
@@ -47,7 +47,7 @@ sidecar 使用 `asyncio.create_subprocess_exec` 启动，不经过 shell。子�
 child 在 AppContainer 中挂起创建，先加入带 memory/CPU/process/kill-on-close 限制的 Job，再
 恢复运行；安装/runtime ACL 只读、private/temp 可写，且默认没有网络 capability。真实原生
 探针与限制见
-[`PLUGIN_PLATFORM_V2_PHASE4_zh.md`](../../../docs/PLUGIN_PLATFORM_V2_PHASE4_zh.md)。
+[`PLUGIN_PLATFORM_V2_PHASE4_zh.md`](../../../../docs/PLUGIN_PLATFORM_V2_PHASE4_zh.md)。
 
 ## 验证入口
 

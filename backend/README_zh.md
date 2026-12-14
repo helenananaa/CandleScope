@@ -11,7 +11,7 @@
 - 行情数据 runtime：`app/data_engine/runtime.py`
 - 交易所 registry/plugins：`app/exchanges`
 - 指标引擎和 script runtime：`app/indicator`
-- 通用脚本 runtime Host/Supervisor/Installer：`app/plugin_runtime`
+- 插件层，只有一套生命周期（host、security、lifecycle、插件中心、marketplace、能力）：`app/plugins`
 - SQLite K 线存储：`app/data_engine/storage`
 
 ## 快速启动
