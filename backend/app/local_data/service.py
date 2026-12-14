@@ -1158,7 +1158,12 @@ class LocalDatasetService:
             ):
                 parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
                 if parsed.tzinfo is None:
-                    parsed = parsed.replace(tzinfo=timezone_info)
+                    local = parsed.replace(tzinfo=timezone_info)
+                    # ZoneInfo attaches an offset even inside a spring-forward gap.
+                    parsed_utc = local.astimezone(timezone.utc)
+                    if parsed_utc.astimezone(timezone_info).replace(tzinfo=None) != parsed:
+                        raise ValueError
+                    parsed = parsed_utc
                 # Whole-number arithmetic: a float timestamp can land just below an exact millisecond. A finer
                 # time is refused, as a finer number is below, rather than cut to a different time.
                 milliseconds, finer = divmod(parsed - _EPOCH, timedelta(milliseconds=1))
@@ -2056,7 +2061,7 @@ class LocalDatasetService:
         max_rows: int = 200_000,
         pinned_revision: bool = False,
     ) -> tuple[dict[str, Any], list[dict[str, str | int | None]]]:
-        """Load one revision as Decimal-safe strings for immutable snapshots."""
+        """Load only closed bars as Decimal-safe strings for immutable snapshots."""
         if max_rows < 1:
             raise ValueError("max_rows must be positive")
         resolver = self._validated_pinned_revision_dir if pinned_revision else self._validated_revision_dir
@@ -2069,9 +2074,11 @@ class LocalDatasetService:
             selected = self._read_derived_rows(
                 revision_dir,
                 plan=plan,
-                fetch_limit=max_rows + 1,
+                # The newest bucket may include the unconfirmed last source
+                # row. Keep one extra to detect a real closed-row budget excess.
+                fetch_limit=max_rows + (1 if manifest["all_rows_final"] else 2),
             )
-            selected.reverse()
+            selected = [row for row in reversed(selected) if row["is_closed"]]
         else:
             db_path = revision_dir / "bars.sqlite"
             uri = f"file:{db_path.as_posix()}?mode=ro"
@@ -2079,7 +2086,7 @@ class LocalDatasetService:
             try:
                 connection.row_factory = sqlite3.Row
                 selected = connection.execute(
-                    "SELECT * FROM bars ORDER BY open_time_ms ASC LIMIT ?",
+                    "SELECT * FROM bars WHERE is_closed = 1 ORDER BY open_time_ms ASC LIMIT ?",
                     (max_rows + 1,),
                 ).fetchall()
             except sqlite3.DatabaseError as exc:
