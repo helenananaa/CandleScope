@@ -147,10 +147,12 @@ def query_closed_mixed(engine, key, *, start_ms=None, end_ms=None, before_ms=Non
 
     bars = []
     retained = {}
-    if composition_contract is not None and materialized_result is not None:
+    if materialized_result is not None:
         # The target probe is inside this query's original D126 acquisition.
         # The same final, aligned candles that can satisfy a complete page
         # should not require their native inputs again to repair a single hole.
+        # An ordinary minute viewport can need a mixed cover too, e.g. a
+        # single 15m interior between the REST tail and a daily archive.
         enhanced = frozenset(policy.fields) - {"open", "high", "low", "close", "volume"}
         retained = {bar.time_ms: bar for bar in materialized_result.bars
                     if first <= bar.time_ms < stop and bar.trusted_final and spec.floor_ms(bar.time_ms) == bar.time_ms
@@ -220,7 +222,8 @@ def query_closed_mixed(engine, key, *, start_ms=None, end_ms=None, before_ms=Non
                             continue
                         with engine.read_mixed_history_blocks(key, opened, opened + spec.nominal_ms,
                                 sources, required_fields=frozenset(policy.fields),
-                                admit_span=probes.admits, on_page=page) as read:
+                                admit_span=probes.admits, on_page=page,
+                                has_coarse_input=probes.has_coarse_input) as read:
                             pass
                         if any(revision.version != versions[revision.series] for revision in read.receipt.revisions):
                             raise BlockRevisionChanged("mixed target generations differ")

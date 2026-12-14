@@ -64,7 +64,7 @@ class MixedHistoryReader:
     @contextmanager
     def read(self, target, start_ms, end_ms, sources, *, max_positions=32_768,
              page_rows=256, required_fields=frozenset({"open", "high", "low", "close", "volume"}),
-             cancel=None, admit_span=None, on_page=None):
+             cancel=None, admit_span=None, on_page=None, has_coarse_input=None):
         """Prepare one closed target; publish only after successful context exit.
 
         Runs on the caller's storage worker, using the synchronous H127 reader;
@@ -119,6 +119,16 @@ class MixedHistoryReader:
                     cursor = None
                     span_summary = None
                     unavailable = admit_span is not None and not admit_span(span)
+                    # A run may contain a cached 15m interior next to minutes
+                    # from a daily archive. Refine only the bars touched by
+                    # finer evidence. Never split a native bar itself.
+                    if (unavailable and has_coarse_input is not None and 1 < span.rows <= 32
+                            and explored + span.rows <= max_positions and has_coarse_input(span)):
+                        step = span.source.width_ms
+                        explored += span.rows
+                        pending.extendleft(replace(span, start_ms=t, end_ms=t + step)
+                            for t in reversed(range(span.start_ms, span.end_ms, step)))
+                        continue
                     while not unavailable:
                         history._cancelled(cancel)
                         with history.read(span.source.series, span.start_ms, span.end_ms,

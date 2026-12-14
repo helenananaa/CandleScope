@@ -32,11 +32,15 @@ class MixedPrecedence:
         if not opens:
             return
         with self.engine.memory_budget.reserve("history-query", PLAN_BYTES):
+            # Retained targets can leave several holes in this 32-target
+            # batch. Counting only the holes would probe the wrong prefix.
+            targets = (opens[-1] - opens[0]) // width + 1
             batch = plan_fixed_batch(self.target, opens[0], opens[-1] + width, self.sources,
-                required_fields=self.sources[0].fields, max_targets=len(opens), max_source_rows=131_072)
+                required_fields=self.sources[0].fields, max_targets=targets, max_source_rows=131_072)
             self.report["mixed_preflight_positions"] += batch.explored_positions
-            requested = collect_presence_windows((span for cover in batch.covers for span in cover.spans),
-                                                  self.precedences, self.mutations)
+            requested = collect_presence_windows(
+                (span for cover in batch.covers if cover.start_ms in opens for span in cover.spans),
+                self.precedences, self.mutations)
         for source, values in requested.items():
             windows = sorted(values)
             for offset in range(0, len(windows), 256):
@@ -71,3 +75,20 @@ class MixedPrecedence:
             if rows:
                 return False
         return True
+
+    def has_coarse_input(self, span):
+        """A rejected run can still contain individual usable native bars.
+
+        This only chooses whether to subdivide. Each shorter span must pass
+        the same precedence checks and the ordinary canonical block reader.
+        """
+        source = span.source.series
+        change = self.mutations[source]
+        if (change is None or change["start_ms"] >= span.end_ms
+                or any(deleted for _, _, _, deleted in self._requirements(span))):
+            return False
+        self.report["mixed_probe_reads"] += 1
+        rows = self.engine._read_canonical_history_rows(
+            self.storage, source, span.start_ms, span.end_ms, 1)
+        self.report["mixed_probe_rows"] += len(rows)
+        return bool(rows)

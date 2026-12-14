@@ -262,11 +262,12 @@ def test_default_queries_read_mixed_only_inputs_then_use_target_fast_path(mixed_
     assert cached.bars == result.bars
 
 
+@pytest.mark.parametrize("period", [89, 10007])
 @pytest.mark.parametrize("mode", ["range", "before", "amend"])
-def test_composed_resume_only_rebuilds_missing_targets_and_fences_reused_rows(mixed_query, monkeypatch, mode):
+def test_composed_resume_only_rebuilds_missing_targets_and_fences_reused_rows(mixed_query, monkeypatch, mode, period):
     engine = mixed_query
-    width = 10007 * MINUTE
-    target, _, _ = seed(engine, 10007, 1)
+    width = period * MINUTE
+    target, _, _ = seed(engine, period, 1)
     policy = engine._interval_resolver.history_composition_routes(
         exchange=target.exchange, market_type=target.market_type, interval=target.interval)[0]
     # Exactly one missing target has native coverage. Its two siblings
@@ -286,8 +287,9 @@ def test_composed_resume_only_rebuilds_missing_targets_and_fences_reused_rows(mi
             yield read
     monkeypatch.setattr(engine, "read_mixed_history_blocks", observe)
     options = dict(market_type="futures", limit=3, auto_backfill=False,
-                   min_revision=engine.storage.revision_store.head(),
-                   composition_contract=policy.contract_id)
+                   min_revision=engine.storage.revision_store.head())
+    if period == 10007:
+        options["composition_contract"] = policy.contract_id
     result = (engine.query_before(target.symbol, target.interval, before_ms=3 * width, **options)
               if mode == "before" else engine.query(target.symbol, target.interval, start_ms=0,
                                                      end_ms=3 * width - 1, **options))
@@ -297,9 +299,64 @@ def test_composed_resume_only_rebuilds_missing_targets_and_fences_reused_rows(mi
         assert engine.storage.count_bars(target.symbol, target.interval, width, width, market_type="futures") == 0
     else:
         assert result.complete and [bar.time_ms for bar in result.bars] == [0, width, 2 * width]
-        assert all(bar.volume == bar.trades == 10007 and bar.trusted_final for bar in result.bars)
+        assert all(bar.volume == bar.trades == period and bar.trusted_final for bar in result.bars)
         assert result.metadata["mixed_reused_targets"] == 2
         assert result.metadata["target_materialized_written"] == 1
+
+
+@pytest.mark.parametrize("amended", [False, True])
+def test_default_89m_viewport_reuses_213_projections_when_an_interior_needs_eight_targets(mixed_query, amended):
+    engine = mixed_query
+    width, count = 89 * MINUTE, 221
+    lo, hi = 81 * width, 89 * width
+    # One 15m interior makes the full-minute fast path ineligible.
+    coarse = lo + (-lo) % (15 * MINUTE)
+    engine.storage.upsert_bars("BTCUSDT", "15m", [row(coarse, 15 * MINUTE)],
+                               source="backfill", market_type="futures")
+    engine.storage.upsert_bars("BTCUSDT", "1m",
+        [row(t, MINUTE) for t in range(lo, hi, MINUTE) if not coarse <= t < coarse + 15 * MINUTE],
+        source="backfill", market_type="futures")
+    engine.storage.upsert_bars("BTCUSDT", "89m",
+        [row(t, width) for t in range(0, count * width, width) if not lo <= t < hi],
+        source="backfill_aggregated", market_type="futures")
+    if amended:
+        engine.storage.upsert_bars("BTCUSDT", "1m", [{**row(coarse + MINUTE, MINUTE), "volume": 17}],
+                                   source="data_manager_amended", market_type="futures")
+    result = engine.query("BTCUSDT", "89m", start_ms=0, end_ms=(count - 1) * width,
+        limit=320, market_type="futures", min_revision=engine.storage.revision_store.head())
+    if amended:
+        assert result.retryable and not result.complete
+        assert all(bar.time_ms != lo for bar in result.bars)
+        assert engine.storage.count_bars("BTCUSDT", "89m", lo, lo, market_type="futures") == 0
+        return
+    assert result.complete and [bar.time_ms for bar in result.bars] == list(range(0, count * width, width))
+    assert all(bar.volume == bar.trades == 89 and bar.trusted_final for bar in result.bars)
+    assert result.metadata["mixed_reused_targets"] == 213
+    assert result.metadata["mixed_accepted_rows"] == 8 * 89 - 15 + 1
+    assert result.metadata["target_materialized_written"] == 8
+
+
+def test_two_non_adjacent_holes_probe_their_own_source_windows(mixed_query, monkeypatch):
+    engine = mixed_query
+    width = 89 * MINUTE
+    _, stop, _ = seed(engine, count=4)
+    # The first bucket establishes earlier minute history so each later
+    # hole needs its own finer-input probe.
+    engine.storage.upsert_bars("BTCUSDT", "89m", [row(t, width) for t in (0, 2 * width)],
+                               source="backfill_aggregated", market_type="futures")
+    probed = set()
+    original = engine._probe_canonical_history_ranges
+
+    def observe(storage, source, ranges):
+        probed.update((hi - 1) // width for _, hi in ranges)
+        return original(storage, source, ranges)
+
+    monkeypatch.setattr(engine, "_probe_canonical_history_ranges", observe)
+    result = engine.query("BTCUSDT", "89m", start_ms=0, end_ms=stop - 1, limit=4,
+        market_type="futures", min_revision=engine.storage.revision_store.head())
+    assert result.complete and len(result.bars) == 4
+    assert result.metadata["mixed_reused_targets"] == 2
+    assert probed == {1, 3}
 
 
 def add_fine(engine, stop, *, amended=False):
