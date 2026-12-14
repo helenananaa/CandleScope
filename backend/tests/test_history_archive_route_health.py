@@ -263,6 +263,36 @@ def test_breaker_skips_a_failing_host_for_the_cooldown_then_retries() -> None:
     assert health.snapshot()["binance"]["consecutive_failures"] == 1
 
 
+def test_route_preparation_and_download_share_the_urgent_budget(tmp_path, monkeypatch):
+    async def run():
+        ref = _january_ref()
+        count = 8_001
+        router, rest, fetcher = _parts(tmp_path, _StalledArchive(stall_s=1), _rest_rows(ref.start_ms, count))
+        prepare = router.prepare
+        wait = fetcher._await_archive
+        budgets = []
+
+        async def slow_prepare(tasks):
+            plan = await prepare(tasks)
+            assert plan.started_at_monotonic is not None
+            plan.started_at_monotonic = time.monotonic() - 7.7
+            return plan
+
+        def measured(future, obj, deadline):
+            budgets.append(deadline)
+            return wait(future, obj, deadline)
+
+        monkeypatch.setattr(router, "prepare", slow_prepare)
+        monkeypatch.setattr(fetcher, "_await_archive", measured)
+        try:
+            [result] = await fetcher.fetch([_urgent(_own_range(_task(ref, 0, count - 1)))])
+            assert rest.at and result.status is BackfillStatus.COMPLETED and result.bars_count == count
+            assert budgets and all(0 <= seconds <= .3 for seconds in budgets)
+        finally:
+            await fetcher.close()
+    asyncio.run(run())
+
+
 def test_urgent_range_takes_rest_when_the_archive_misses_its_deadline(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(fetcher_module, "URGENT_ARCHIVE_DEADLINE_SECONDS", 0.2)
 

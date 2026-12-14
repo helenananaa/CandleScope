@@ -832,8 +832,15 @@ class HistoricalFetcher:
 
         # A chart waiting on screen gets REST for any object that is not ready
         # in time; the shielded download keeps filling the cache.
-        deadline = (URGENT_ARCHIVE_DEADLINE_SECONDS
-                    if is_urgent_history_demand(task.metadata) else None)
+        deadline = None
+        if is_urgent_history_demand(task.metadata):
+            deadline = URGENT_ARCHIVE_DEADLINE_SECONDS
+            if route_plan.started_at_monotonic is not None:
+                # Spend one budget across route selection, write admission
+                # and the archive wait. Leave a short turn for REST dispatch.
+                elapsed = time.monotonic() - route_plan.started_at_monotonic
+                handoff = min(0.1, deadline / 10)
+                deadline = max(0.0, deadline - elapsed - handoff)
         try:
             archive_values = await asyncio.gather(
                 *(self._await_archive(route_plan.future_for(ref), ref, deadline) for ref in refs),

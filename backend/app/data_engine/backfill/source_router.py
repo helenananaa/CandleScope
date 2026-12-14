@@ -90,6 +90,7 @@ class ArchiveRoutePlan:
         ...,
     ] = ()
     foreground_demand: bool = True
+    started_at_monotonic: float | None = None
 
     def refs_for(self, task: BackfillTask) -> tuple[ArchiveObjectRef, ...]:
         return self.refs_by_task.get(task.task_key, ())
@@ -274,6 +275,7 @@ class HistoricalSourceRouter:
     async def prepare(self, tasks: list[BackfillTask]) -> ArchiveRoutePlan:
         if not self._cfg.history_archive_enabled or not tasks:
             return ArchiveRoutePlan({}, {}, {})
+        started = time.monotonic()
         bootstrap_default_adapters()
         refs_by_task: dict[str, list[ArchiveObjectRef]] = {}
         futures: dict[str, asyncio.Task[ArchiveObjectResult]] = {}
@@ -617,6 +619,7 @@ class HistoricalSourceRouter:
             owner_task_by_object,
             tuple(deferred_prefetch.values()),
             foreground_demand,
+            started_at_monotonic=started,
         )
 
     def _observe_lookahead(self, future: asyncio.Task[ArchiveObjectResult]) -> None:
