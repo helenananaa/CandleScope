@@ -2145,6 +2145,7 @@ export const ptBR = {
   "settings.diag.deletedRows": "Excluídas {count} linhas",
   "settings.diag.affectedSeries": "Afetadas {count} séries",
   "settings.diag.elapsed": "Decorridos {count} ms",
+  "settings.diag.risk.outsideRefetchWindow": "Algumas velas antigas não poderão ser baixadas novamente após a exclusão.",
   "settings.diag.checkpointDone": "Checkpoint executado",
   "settings.diag.checkpointSkip": "Checkpoint ignorado",
   "settings.diag.vacuumResult": "Resultado da compactação",

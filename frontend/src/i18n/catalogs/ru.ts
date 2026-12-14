@@ -1526,6 +1526,7 @@ export const ru = {
   "settings.diag.deletedRows": "Удалено строк: {count}",
   "settings.diag.affectedSeries": "Затронуто рядов: {count}",
   "settings.diag.elapsed": "Прошло {count} мс",
+  "settings.diag.risk.outsideRefetchWindow": "Некоторые старые свечи после удаления нельзя будет загрузить повторно.",
   "settings.diag.checkpointDone": "Контрольная точка выполнена",
   "settings.diag.checkpointSkip": "Контрольная точка пропущена",
   "settings.diag.vacuumResult": "Результат сжатия",

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from app.core.async_cleanup import finish_cleanup
+from app.core.executors import run_storage
 from app.data_engine.interval_policy import parse_custom_interval
 from app.data_engine.series_identity import KlineSeriesIdentity, requested_series_identity
 from app.exchanges.history_identity import supports_history_identity, supports_realtime_identity
@@ -353,8 +354,9 @@ class SubscriptionService:
                 try:
                     self._register_watchlist_storage_intent(key, sub.tier, sub.full_intervals())
                     if sub.tier == SubscriptionTier.FULL:
-                        await self._activate_full(key, sub.full_intervals(), series_identity=sub.series_identity)
-                        await self._activate_price(key)
+                        await self._activate_full(
+                            key, sub.full_intervals(), series_identity=sub.series_identity, activate_price=True,
+                        )
                     elif sub.tier == SubscriptionTier.PRICE_ONLY:
                         await self._activate_price(key)
                 except Exception as exc:
@@ -469,6 +471,7 @@ class SubscriptionService:
                     old_full,
                     series_identity=old_sub.series_identity,
                     consumer_id=consumer_id,
+                    reacquiring=True,
                 )
                 await self._activate_price(key)
             elif tier == SubscriptionTier.PRICE_ONLY:
@@ -495,11 +498,6 @@ class SubscriptionService:
         if old_tier in (SubscriptionTier.FULL, SubscriptionTier.PRICE_ONLY) and tier == SubscriptionTier.NONE:
             await self._deactivate_price(key)
 
-        if storage_intent:
-            self._register_watchlist_storage_intent(key, tier, next_full)
-        else:
-            self._unregister_watchlist_storage_intents(key)
-
         warning = None
         if tier == SubscriptionTier.FULL:
             if old_tier != SubscriptionTier.FULL:
@@ -508,8 +506,10 @@ class SubscriptionService:
                     next_full,
                     series_identity=next_identity,
                     consumer_id=consumer_id,
+                    activate_price=True,
                 )
-            await self._activate_price(key)
+            else:
+                await self._activate_price(key)
             full_count = sum(1 for item in self._subs.values() if item.tier == SubscriptionTier.FULL) + (
                 0 if old_tier == SubscriptionTier.FULL else 1
             )
@@ -521,8 +521,12 @@ class SubscriptionService:
         elif tier == SubscriptionTier.PRICE_ONLY:
             await self._activate_price(key)
 
+        if storage_intent:
+            self._register_watchlist_storage_intent(key, tier, next_full)
+        else:
+            self._unregister_watchlist_storage_intents(key)
         self._subs[key] = sub
-        self._save_to_db(key, sub)
+        await run_storage(self._save_to_db, key, sub)
 
         result = {"symbol": key, "tier": tier.value, "changed": True, **self._series_fields(sub)}
         if warning:
@@ -549,7 +553,7 @@ class SubscriptionService:
         if old_sub is not None and old_sub.tier in (SubscriptionTier.FULL, SubscriptionTier.PRICE_ONLY):
             await self._deactivate_price(key)
         self._subs.pop(key, None)
-        self._delete_from_db(key)
+        await run_storage(self._delete_from_db, key)
 
     def get(self, symbol: str) -> SymbolSubscription | None:
         return self._subs.get(self.normalize_symbol(symbol))
@@ -585,23 +589,45 @@ class SubscriptionService:
         *,
         series_identity: KlineSeriesIdentity | None = None,
         consumer_id: str | None = None,
+        reacquiring: bool = False,
+        activate_price: bool = False,
     ) -> None:
         if self._data_manager is None:
             return
         exchange, market_type, raw_symbol = parse_subscription_key(key)
         consumer = self._subscription_consumer_id(key, consumer_id)
-        for interval in intervals:
-            self._register_watchlist_full_storage_intent(key, interval)
-            await self._data_manager.ensure_stream(
-                raw_symbol,
-                interval,
-                exchange=exchange,
-                market_type=market_type,
-                **_identity_kwargs(series_identity),
-                focus_scope="subscription",
-                subscription_tier=SubscriptionTier.FULL.value,
-                consumer_id=consumer,
-            )
+        acquired: list[str] = []
+        previous = self._subs.get(key)
+        previous_intervals = previous.full_intervals() if previous else []
+        try:
+            for interval in intervals:
+                await self._data_manager.ensure_stream(
+                    raw_symbol,
+                    interval,
+                    exchange=exchange,
+                    market_type=market_type,
+                    **_identity_kwargs(series_identity),
+                    focus_scope="subscription",
+                    subscription_tier=SubscriptionTier.FULL.value,
+                    consumer_id=consumer,
+                )
+                acquired.append(interval)
+                self._register_watchlist_full_storage_intent(key, interval)
+            if activate_price:
+                await self._activate_price(key)
+        except BaseException:
+            # A repeated ensure for the existing consumer owns no new leases.
+            if not reacquiring:
+                for interval in reversed(acquired):
+                    try:
+                        await self._deactivate_full(
+                            key, [interval], series_identity=series_identity, consumer_id=consumer_id,
+                        )
+                    except Exception:
+                        logger.exception("Failed to roll back %s %s", key, interval)
+                    if interval in previous_intervals:
+                        self._register_watchlist_full_storage_intent(key, interval)
+            raise
 
     async def _deactivate_full(
         self,
@@ -652,10 +678,10 @@ class SubscriptionService:
         next_set = set(next_intervals)
         removed = [interval for interval in old_intervals if interval not in next_set]
         added = [interval for interval in next_intervals if interval not in old_set]
-        if removed:
-            await self._deactivate_full(key, removed, series_identity=old_identity, consumer_id=consumer_id)
         if added:
             await self._activate_full(key, added, series_identity=next_identity, consumer_id=consumer_id)
+        if removed:
+            await self._deactivate_full(key, removed, series_identity=old_identity, consumer_id=consumer_id)
 
     @staticmethod
     def _subscription_consumer_id(key: str, consumer_id: str | None) -> str:

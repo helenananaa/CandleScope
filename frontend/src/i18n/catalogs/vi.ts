@@ -1526,6 +1526,7 @@ export const vi = {
   "settings.diag.deletedRows": "Đã xóa {count} hàng",
   "settings.diag.affectedSeries": "Ảnh hưởng {count} chuỗi",
   "settings.diag.elapsed": "Đã mất {count} ms",
+  "settings.diag.risk.outsideRefetchWindow": "Một số nến cũ sẽ không thể tải lại sau khi xóa.",
   "settings.diag.checkpointDone": "Đã thực thi checkpoint",
   "settings.diag.checkpointSkip": "Đã bỏ qua checkpoint",
   "settings.diag.vacuumResult": "Kết quả nén",

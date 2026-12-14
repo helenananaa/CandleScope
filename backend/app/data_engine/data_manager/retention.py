@@ -15,6 +15,9 @@ from app.data_engine.interval_policy import (
     parse_interval_ms,
 )
 
+from app.data_engine.history.native_seconds import native_second_history_start
+from app.data_engine.series_identity import identity_from_mapping
+
 from .cache import BarCache
 from .event_bus import DataEventBus
 from .models import SeriesKey, StorageBackend
@@ -223,7 +226,10 @@ class RetentionService:
                 continue
 
             tier = get_tier_for_interval(interval)
-            key = SeriesKey(symbol, interval, exchange=exchange, market_type=market_type)
+            key = SeriesKey.create(
+                symbol, interval, exchange=exchange, market_type=market_type,
+                identity=identity_from_mapping(exchange, item),
+            )
             base_keep_rows = int(limits.get(tier, 0) or 0)
             matched_intents = (
                 [intent.to_dict() for intent in storage_intents.match(key)]
@@ -259,6 +265,8 @@ class RetentionService:
                                     symbol=symbol,
                                     interval=interval,
                                     before_ms=protected_start_ms,
+                                    **({} if key.identity.is_legacy_default_for(exchange)
+                                       else {"series_identity": key.identity}),
                                     exchange=exchange,
                                     market_type=market_type,
                                 )
@@ -321,6 +329,7 @@ class RetentionService:
             victim = {
                 "owner": "sqlite-storage",
                 "key": str(key),
+                **key.identity.to_dict(),
                 "exchange": exchange,
                 "market_type": market_type,
                 "symbol": symbol,
@@ -550,6 +559,11 @@ class RetentionService:
             flags.append("storage-intent")
         if is_custom_interval(key.interval):
             flags.append("custom-interval")
+        earliest = item.get("earliest_open_time")
+        if earliest is not None and key.identity.is_legacy_default_for(key.exchange):
+            cutoff = native_second_history_start(key.exchange, key.interval, int(time.time() * 1000))
+            if cutoff is not None and int(earliest) < cutoff:
+                flags.append("outside-refetch-window")
         latest = item.get("latest_open_time")
         interval_ms = parse_interval_ms(key.interval) or 0
         if latest and interval_ms > 0:

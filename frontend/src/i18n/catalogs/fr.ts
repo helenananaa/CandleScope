@@ -1526,6 +1526,7 @@ export const fr = {
   "settings.diag.deletedRows": "{count} lignes supprimées",
   "settings.diag.affectedSeries": "{count} séries concernées",
   "settings.diag.elapsed": "Écoulé {count} ms",
+  "settings.diag.risk.outsideRefetchWindow": "Certaines bougies anciennes ne pourront plus être téléchargées après leur suppression.",
   "settings.diag.checkpointDone": "Checkpoint exécuté",
   "settings.diag.checkpointSkip": "Checkpoint ignoré",
   "settings.diag.vacuumResult": "Résultat de la compaction",

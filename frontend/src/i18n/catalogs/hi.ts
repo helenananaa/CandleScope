@@ -1527,6 +1527,7 @@ export const hi = {
   "settings.diag.deletedRows": "{count} पंक्तियाँ हटाईं",
   "settings.diag.affectedSeries": "{count} सीरीज़ प्रभावित",
   "settings.diag.elapsed": "बीता {count} ms",
+  "settings.diag.risk.outsideRefetchWindow": "कुछ पुरानी कैंडल हटाने के बाद दोबारा डाउनलोड नहीं की जा सकेंगी।",
   "settings.diag.checkpointDone": "चेकपॉइंट चला",
   "settings.diag.checkpointSkip": "चेकपॉइंट छोड़ा गया",
   "settings.diag.vacuumResult": "संक्षिप्तीकरण का परिणाम",

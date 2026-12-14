@@ -1527,6 +1527,7 @@ export const ar = {
   "settings.diag.deletedRows": "حُذف {count} صفوف",
   "settings.diag.affectedSeries": "تأثرت {count} سلاسل",
   "settings.diag.elapsed": "المستغرق {count} ملث",
+  "settings.diag.risk.outsideRefetchWindow": "لا يمكن تنزيل بعض الشموع القديمة مجددًا بعد حذفها.",
   "settings.diag.checkpointDone": "نُفِّذ الحاجز",
   "settings.diag.checkpointSkip": "تُخطّي الحاجز",
   "settings.diag.vacuumResult": "نتيجة الضغط",

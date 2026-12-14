@@ -1527,6 +1527,7 @@ export const ptPT = {
   "settings.diag.deletedRows": "Eliminadas {count} linhas",
   "settings.diag.affectedSeries": "Afectadas {count} séries",
   "settings.diag.elapsed": "Decorridos {count} ms",
+  "settings.diag.risk.outsideRefetchWindow": "Não será possível voltar a transferir algumas velas antigas depois de as eliminar.",
   "settings.diag.checkpointDone": "Checkpoint executado",
   "settings.diag.checkpointSkip": "Checkpoint omitido",
   "settings.diag.vacuumResult": "Resultado da compactação",

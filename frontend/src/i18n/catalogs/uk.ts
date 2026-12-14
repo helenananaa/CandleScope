@@ -1527,6 +1527,7 @@ export const uk = {
   "settings.diag.deletedRows": "Видалено {count} рядків",
   "settings.diag.affectedSeries": "Зачеплено {count} рядів",
   "settings.diag.elapsed": "Минуло {count} мс",
+  "settings.diag.risk.outsideRefetchWindow": "Після видалення деякі старі свічки неможливо буде завантажити знову.",
   "settings.diag.checkpointDone": "Контрольну точку виконано",
   "settings.diag.checkpointSkip": "Контрольну точку пропущено",
   "settings.diag.vacuumResult": "Результат стиснення",

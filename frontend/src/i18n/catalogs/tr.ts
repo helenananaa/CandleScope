@@ -1526,6 +1526,7 @@ export const tr = {
   "settings.diag.deletedRows": "{count} satır silindi",
   "settings.diag.affectedSeries": "{count} seri etkilendi",
   "settings.diag.elapsed": "Geçen {count} ms",
+  "settings.diag.risk.outsideRefetchWindow": "Bazı eski mumlar silindikten sonra tekrar indirilemez.",
   "settings.diag.checkpointDone": "Kontrol noktası yürütüldü",
   "settings.diag.checkpointSkip": "Kontrol noktası atlandı",
   "settings.diag.vacuumResult": "Sıkıştırma sonucu",

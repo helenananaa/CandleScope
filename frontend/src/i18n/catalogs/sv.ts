@@ -1527,6 +1527,7 @@ export const sv = {
   "settings.diag.deletedRows": "Raderade {count} rader",
   "settings.diag.affectedSeries": "Berörde {count} serier",
   "settings.diag.elapsed": "Förfluten tid {count} ms",
+  "settings.diag.risk.outsideRefetchWindow": "Vissa äldre kursstaplar kan inte hämtas igen efter radering.",
   "settings.diag.checkpointDone": "Kontrollpunkt utförd",
   "settings.diag.checkpointSkip": "Kontrollpunkt hoppades över",
   "settings.diag.vacuumResult": "Resultat av komprimering",

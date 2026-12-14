@@ -2119,6 +2119,7 @@ export const ko = {
   "settings.diag.deletedRows": "{count}행 삭제",
   "settings.diag.affectedSeries": "시리즈 {count}개 영향",
   "settings.diag.elapsed": "소요 {count} ms",
+  "settings.diag.risk.outsideRefetchWindow": "일부 오래된 캔들은 삭제 후 다시 다운로드할 수 없습니다.",
   "settings.diag.checkpointDone": "Checkpoint 실행됨",
   "settings.diag.checkpointSkip": "Checkpoint 미실행",
   "settings.diag.vacuumResult": "압축 결과",

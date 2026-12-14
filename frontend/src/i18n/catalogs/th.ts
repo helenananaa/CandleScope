@@ -1527,6 +1527,7 @@ export const th = {
   "settings.diag.deletedRows": "ลบ {count} แถว",
   "settings.diag.affectedSeries": "กระทบ {count} ซีรีส์",
   "settings.diag.elapsed": "ใช้เวลา {count} ms",
+  "settings.diag.risk.outsideRefetchWindow": "เมื่อลบแล้วจะไม่สามารถดาวน์โหลดแท่งเทียนเก่าบางส่วนได้อีก",
   "settings.diag.checkpointDone": "ทำ checkpoint แล้ว",
   "settings.diag.checkpointSkip": "ข้าม checkpoint",
   "settings.diag.vacuumResult": "ผลการบีบอัด",

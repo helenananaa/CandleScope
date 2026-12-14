@@ -1526,6 +1526,7 @@ export const pl = {
   "settings.diag.deletedRows": "Usunięto {count} wierszy",
   "settings.diag.affectedSeries": "Dotknięto {count} serii",
   "settings.diag.elapsed": "Upłynęło {count} ms",
+  "settings.diag.risk.outsideRefetchWindow": "Po usunięciu niektórych starszych świec nie będzie można ponownie pobrać.",
   "settings.diag.checkpointDone": "Wykonano punkt kontrolny",
   "settings.diag.checkpointSkip": "Pominięto punkt kontrolny",
   "settings.diag.vacuumResult": "Wynik kompaktowania",

@@ -1527,6 +1527,7 @@ export const ms = {
   "settings.diag.deletedRows": "Dipadam {count} baris",
   "settings.diag.affectedSeries": "Terjejas {count} siri",
   "settings.diag.elapsed": "Berlalu {count} ms",
+  "settings.diag.risk.outsideRefetchWindow": "Sesetengah lilin lama tidak boleh dimuat turun semula selepas dipadamkan.",
   "settings.diag.checkpointDone": "Checkpoint dilaksanakan",
   "settings.diag.checkpointSkip": "Checkpoint dilangkau",
   "settings.diag.vacuumResult": "Keputusan pemampatan",

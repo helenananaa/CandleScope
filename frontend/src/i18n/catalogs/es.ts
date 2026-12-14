@@ -1532,6 +1532,7 @@ export const es = {
   "settings.diag.deletedRows": "Eliminadas {count} filas",
   "settings.diag.affectedSeries": "Afectadas {count} series",
   "settings.diag.elapsed": "Transcurridos {count} ms",
+  "settings.diag.risk.outsideRefetchWindow": "Algunas velas antiguas no se podrán volver a descargar tras eliminarlas.",
   "settings.diag.checkpointDone": "Punto de control ejecutado",
   "settings.diag.checkpointSkip": "Punto de control omitido",
   "settings.diag.vacuumResult": "Resultado de la compactación",

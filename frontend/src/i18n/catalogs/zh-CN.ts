@@ -2139,6 +2139,7 @@ export const zhCN = {
   "settings.diag.deletedRows": "删除 {count} 行",
   "settings.diag.affectedSeries": "影响 {count} 个序列",
   "settings.diag.elapsed": "耗时 {count} ms",
+  "settings.diag.risk.outsideRefetchWindow": "部分较早的 K 线删除后将无法重新下载。",
   "settings.diag.checkpointDone": "日志已写回数据库",
   "settings.diag.checkpointSkip": "日志未写回数据库",
   "settings.diag.vacuumResult": "压缩结果",
