@@ -157,6 +157,10 @@ CREATE TABLE IF NOT EXISTS replay_report (
 SCHEMA_CURRENT += CHECKPOINT_DELTA_SCHEMA
 
 
+class ReplaySchemaTooNew(RuntimeError):
+    code = "REPLAY_SCHEMA_TOO_NEW"
+
+
 def migrate_replay_schema(connection: sqlite3.Connection, *, now_ms: int) -> None:
     """Create the current schema on a fresh DB and reject every legacy shape."""
 
@@ -211,7 +215,7 @@ def migrate_replay_schema(connection: sqlite3.Connection, *, now_ms: int) -> Non
         return
 
     if current > REPLAY_SCHEMA_VERSION:
-        raise RuntimeError(
+        raise ReplaySchemaTooNew(
             f"replay schema {current} is newer than supported {REPLAY_SCHEMA_VERSION}"
         )
     if current == 4:

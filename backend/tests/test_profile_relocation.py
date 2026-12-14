@@ -422,3 +422,21 @@ def test_sidecar_records_failures_raised_before_the_application_starts(tmp_path,
     with pytest.raises(OSError):
         desktop_sidecar.serve("127.0.0.1", 1)
     assert "Address already in use" in _json(target)["message"]
+
+
+def test_legacy_secret_marker_upgrades_in_place_and_backup_cannot_claim_original_path(tmp_path):
+    original = tmp_path / "source"
+    original.mkdir()
+    marker = original / ".secret-namespace.json"
+    origin = str(original.resolve())
+    marker.write_text(json.dumps({"schema": "candlescope.secret-namespace/1",
+                                  "origin": origin, "directory": origin}))
+    assert profile_relocation.secret_namespace_origin(original) == origin
+    backup, moved = tmp_path / "backup", tmp_path / "moved"
+    shutil.copytree(original, backup)
+    original.rename(moved)
+    backup.rename(original)
+    copied_origin = profile_relocation.secret_namespace_origin(original)
+    assert copied_origin != origin
+    assert profile_relocation.secret_namespace_origin(original) == copied_origin
+    assert profile_relocation.secret_namespace_origin(moved) == origin

@@ -54,3 +54,19 @@ async def test_prefetch_leaves_a_foreground_worker_available(tmp_path):
     finally:
         adapter.release.set()
         await service.shutdown()
+
+
+@async_test
+async def test_cache_settings_cancel_only_speculative_prefetch(tmp_path):
+    from types import SimpleNamespace
+    from app.api.v1.data_preparation import CacheSettingsPayload, configure_cache
+
+    repo = PreparationRepository(tmp_path / "jobs.db")
+    service = PreparationService(repo, Adapter())
+    req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(data_preparation_service=service)))
+    jobs = [repo.create(request(key, intent=intent), 1) for key, intent in [
+        ("prefetch-v1:test", {}), ("user-flow", {"trade_flow_history": {"symbol": "BTCUSDT"}}),
+        ("visible-context", {"purpose": "replay_display_history"}),
+    ]]
+    await configure_cache(req, CacheSettingsPayload(cache_budget_bytes=64 * 1024**2, prefetch_enabled=False))
+    assert [repo.get(item["id"])["cancel_requested"] for item in jobs] == [True, False, False]

@@ -368,7 +368,7 @@ def _run_dual_scenarios(replays, events, by_sequence):
     Only fill/ledger evidence is consumed by the matrix. No provider callbacks,
     decisions, resumable checkpoints or equity curves are produced here.
     """
-    from app.market_dataset.trades import assert_trade_stream
+    from app.market_dataset.trades import assert_trade_stream, trade_source_sequence
 
     clock = replays[0]
     trades = tuple(e for e in events if e.role == "TRADES")
@@ -393,7 +393,7 @@ def _run_dual_scenarios(replays, events, by_sequence):
             continue
         if trade.role != "TRADES":
             raise MarketDatasetError("dual-clock kernel received unsupported role", code="FIDELITY_MISLABEL")
-        source_sequence = int(trade.payload.get("source_sequence") or trade.sequence)
+        source_sequence = trade_source_sequence(trade)
         if previous is not None and source_sequence != previous + 1:
             raise MarketDatasetError("aggregate trade id gap rejected", code="DATA_GAP_REJECTED")
         completed = clock.builder.push(trade)

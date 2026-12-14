@@ -150,24 +150,21 @@ def test_the_stream_reports_each_member_change_and_ends_when_none_is_active(serv
     async def watched():
         created = await experiments.create(body(members=[body()["members"][0]]), port)
         watch = await experiments.watch(created["experiment_id"], port)
-        frames = []
-
-        async def consume():
-            async for frame in watch.events():
-                frames.append(frame)
-        task = asyncio.create_task(consume())
-        await asyncio.sleep(0.01)
+        stream = watch.events()
+        frames = [await asyncio.wait_for(anext(stream), 2)]
         assert ("preparation", "job0") in port.listeners, "the stream follows the member's preparation"
         port.preparations["job0"].update(state="RUNNING", completed=1)
         port.listeners[("preparation", "job0")]()
-        await asyncio.sleep(0.01)
+        frames.append(await asyncio.wait_for(anext(stream), 2))
         run_id = port.launch("job0")
         port.listeners[("preparation", "job0")]()
-        await asyncio.sleep(0.01)
+        frames.append(await asyncio.wait_for(anext(stream), 2))
         assert ("run", run_id) in port.listeners, "and then the run it launched"
         port.runs[run_id]["state"] = "COMPLETED"
         port.listeners[("run", run_id)]()
-        await asyncio.wait_for(task, 2)
+        frames.append(await asyncio.wait_for(anext(stream), 2))
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(anext(stream), 2)
         assert not port.listeners, "a finished stream releases its bridges"
         return frames
 
@@ -253,3 +250,22 @@ def test_the_frontend_contract_fixture_is_what_the_backend_serves(service):
                                      error={"code": "SOURCE_UNAVAILABLE", "message": "The exchange did not answer"})
     view = asyncio.run(experiments.view(created["experiment_id"], port))
     oracles.assert_frontend_fixture("running", {**view, "experiment_id": "ex_fixture"}, kind="strategy-experiment")
+
+
+def test_completion_between_read_and_run_listener_is_not_lost(service):
+    class LastCommit(FakePort):
+        def listen_run(self, run_id, wake):
+            self.runs[run_id]["state"] = "COMPLETED"
+            return super().listen_run(run_id, wake)
+
+    async def collect():
+        port = LastCommit()
+        experiments = StrategyDataManager(service).experiments()
+        created = await experiments.create(body(members=[body()["members"][0]]), port)
+        port.launch("job0")
+        watch = await experiments.watch(created["experiment_id"], port)
+        frames = [frame async for frame in watch.events()]
+        assert frames[-1]["terminal"] and frames[-1]["experiment"]["state"] == "COMPLETED"
+        assert not port.listeners
+
+    asyncio.run(asyncio.wait_for(collect(), 2))

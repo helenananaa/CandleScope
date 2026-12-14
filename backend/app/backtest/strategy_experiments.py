@@ -545,7 +545,15 @@ class ExperimentWatch:
     async def _read(self) -> dict[str, Any]:
         self._updates.clear_before_read()
         view = await self.owner.view(self.experiment_id, self.port)
-        self._bridge(view)
+        # A member can finish after view() reads it but before listen_run
+        # attaches. Re-read once per newly discovered set of listeners.
+        while not view["terminal"]:
+            count = len(self._bridges)
+            self._bridge(view)
+            if len(self._bridges) == count:
+                break
+            self._updates.clear_before_read()
+            view = await self.owner.view(self.experiment_id, self.port)
         return {"schema": STREAM_SCHEMA, "type": "status", "terminal": view["terminal"], "experiment": view}
 
     async def prepare(self) -> None:

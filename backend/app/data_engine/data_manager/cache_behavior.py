@@ -1,6 +1,7 @@
 """Persistent cache behavior learning for GC value scoring."""
 from __future__ import annotations
 
+import logging
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -55,7 +56,16 @@ class CacheBehaviorStore:
         self._last_cleanup_ms = 0
         self._last_refresh_ms = 0
         self._dirty = False
-        self._init_db()
+        self._corrupt = False
+        try:
+            self._init_db()
+        except sqlite3.DatabaseError as exc:
+            if getattr(exc, "sqlite_errorcode", 0) & 0xff not in {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}:
+                raise
+            # Access heat is optional. Preserve the original file and do not
+            # retry writes on every chart tick while it is unreadable.
+            self._corrupt = True
+            logging.getLogger(__name__).warning("Cache behavior database is corrupt; access learning disabled")
 
     def record(self, event: CacheAccessEvent) -> dict[str, Any]:
         return self.record_batch([event], refresh_heat=True)
@@ -75,7 +85,7 @@ class CacheBehaviorStore:
         deferred until a GC/diagnostic read.  ``record()`` still refreshes the
         touched series immediately for the synchronous settings API.
         """
-        if not events:
+        if self._corrupt or not events:
             return {}
 
         server_now_ms = int(time.time() * 1000)
@@ -151,6 +161,8 @@ class CacheBehaviorStore:
         }
 
     def heat_for(self, key: SeriesKey) -> dict[str, Any] | None:
+        if self._corrupt:
+            return None
         self._init_db()
         with self._lock, self._connect() as conn:
             now_ms = int(time.time() * 1000)
@@ -161,6 +173,8 @@ class CacheBehaviorStore:
         return _heat_row(row) if row else None
 
     def snapshot(self, *, limit: int = 50) -> dict[str, Any]:
+        if self._corrupt:
+            return {"owner": "cache-behavior", "available": False, "error": "cache_behavior_corrupt", "series": []}
         self._init_db()
         with self._lock, self._connect() as conn:
             now_ms = int(time.time() * 1000)

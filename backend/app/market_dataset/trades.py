@@ -5,11 +5,16 @@ from __future__ import annotations
 from app.market_dataset.snapshot import MarketDatasetError, MarketEvent
 
 
+def trade_source_sequence(event: MarketEvent) -> int:
+    sequence = event.payload.get("source_sequence")
+    return int(event.sequence if sequence is None else sequence)
+
+
 def trade_sort_key(event: MarketEvent) -> tuple[int, int, str]:
     payload = event.payload
     return (
         int(event.event_time_ms),
-        int(payload.get("source_sequence") or event.sequence),
+        trade_source_sequence(event),
         str(payload.get("tie_break") or ""),
     )
 
@@ -40,8 +45,8 @@ def assert_trade_stream(events: tuple[MarketEvent, ...]) -> str:
                     "trade events are not strictly ordered",
                     code="DATA_QUALITY_FAILED",
                 )
-            prev_seq = int(previous.payload.get("source_sequence") or previous.sequence)
-            cur_seq = int(event.payload.get("source_sequence") or event.sequence)
+            prev_seq = trade_source_sequence(previous)
+            cur_seq = trade_source_sequence(event)
             if cur_seq <= prev_seq:
                 raise MarketDatasetError(
                     "source sequence reset or duplicate",

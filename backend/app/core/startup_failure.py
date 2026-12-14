@@ -15,6 +15,11 @@ _MAX_MESSAGE = 2000
 
 
 def describe(error: BaseException) -> dict[str, str | None]:
+    # Only this version diagnostic is safe to surface through the replay
+    # startup wrapper. Other underlying errors may contain private details.
+    cause = error.__cause__
+    if cause is not None and getattr(cause, "code", None) == "REPLAY_SCHEMA_TOO_NEW":
+        error = cause
     code = getattr(error, "code", None)
     message = str(error).strip() or type(error).__name__
     return {

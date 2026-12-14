@@ -490,3 +490,74 @@ def test_routes_are_unavailable_without_the_desktop_guard(tmp_path):
             response = await api.get("/api/v1/data-sources")
         assert response.status_code == 503
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("remove", [False, True])
+def test_failed_retired_index_write_cannot_undo_a_committed_key_change(tmp_path, monkeypatch, remove):
+    owner, vault, _ = service(tmp_path)
+    owner.save("twelvedata", "apiKey", KEY)
+    write = owner._write_index
+
+    def fail_cleanup(index):
+        if not index["retired"]:
+            raise OSError("simulated disk failure after retirement")
+        write(index)
+
+    monkeypatch.setattr(owner, "_write_index", fail_cleanup)
+    if remove:
+        owner.remove("twelvedata", "apiKey")
+    else:
+        owner.save("twelvedata", "apiKey", NEW_KEY)
+    expected = None if remove else NEW_KEY
+    assert owner.secret("twelvedata", "apiKey") == expected
+    assert owner.status()["deletionPending"]
+    reopened, _, _ = service(tmp_path, vault)
+    reopened.load()
+    assert reopened.secret("twelvedata", "apiKey") == expected
+    assert not reopened.status()["deletionPending"]
+
+
+@pytest.mark.parametrize("backup_first", [False, True])
+def test_backup_cannot_delete_a_key_after_original_folder_moves(tmp_path, backup_first):
+    import shutil
+    from app.host_credentials.vault import namespace_service
+
+    vaults = {}
+
+    def credentials(folder):
+        return DataSourceCredentials(folder, platform_supported=True, environment=lambda _: "",
+            vault_factory=lambda root: vaults.setdefault(namespace_service(root, "data-sources"), Vault()))
+
+    original, copy, moved = (tmp_path / label for label in ("original", "copy", "moved"))
+    credentials(original).save("twelvedata", "apiKey", KEY)
+    shutil.copytree(original, copy)
+    original.rename(moved)
+    if not backup_first:
+        credentials(moved).load()
+    backup = credentials(copy)
+    backup.load()
+    backup.remove("twelvedata", "apiKey")
+    live = credentials(moved)
+    live.load()
+    assert live.secret("twelvedata", "apiKey") == KEY
+    assert backup.secret("twelvedata", "apiKey") is None
+
+
+def test_active_index_failure_is_still_reported_and_retains_old_key(tmp_path, monkeypatch):
+    owner, vault, _ = service(tmp_path)
+    owner.save("twelvedata", "apiKey", KEY)
+    write = owner._write_index
+
+    def refuse_rebind(index):
+        if any(entry["hint"] == "NEW1" for entry in index["fields"].values()):
+            raise OSError("simulated binding failure")
+        write(index)
+
+    monkeypatch.setattr(owner, "_write_index", refuse_rebind)
+    with pytest.raises(OSError, match="binding failure"):
+        owner.save("twelvedata", "apiKey", NEW_KEY)
+    assert owner.secret("twelvedata", "apiKey") == KEY
+    reopened, _, _ = service(tmp_path, vault)
+    reopened.load()
+    assert reopened.secret("twelvedata", "apiKey") == KEY
+    assert list(vault.records.values()) == [KEY]

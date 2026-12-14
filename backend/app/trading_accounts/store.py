@@ -214,10 +214,13 @@ class TradingStore:
         self.updates = committed_updates_for(self.path, "trading-account")
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
+        stored = _stored_schema_version(self._conn)
+        if stored is not None and stored > SCHEMA_VERSION:
+            self._conn.close()
+            raise RuntimeError(f"trading journal schema {stored} is newer than supported {SCHEMA_VERSION}")
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.execute("PRAGMA busy_timeout=5000")
-        stored = _stored_schema_version(self._conn)
         if stored is not None and stored < SCHEMA_VERSION:
             keep_pre_migration_copy(self._conn, schema="trading-accounts", from_version=stored, to_version=SCHEMA_VERSION)
         self._conn.executescript(_SCHEMA)

@@ -27,12 +27,12 @@ IMPORT_ROUTE = "/api/v1/local/imports/market-trades/csv"
 RUNS = "/api/v1/backtests/runs"
 
 
-def fixture(last_price=1000):
+def fixture(last_price=1000, first_sequence=200):
     rows = []
     for minute in range(10):
         stamp = START + minute * 60_000
-        rows.extend([(stamp + 1000, 200 + minute * 2, 100 + minute, 20, "true"),
-                     (stamp + 1000, 201 + minute * 2, 101 + minute if minute < 9 else last_price, 20, "false")])
+        rows.extend([(stamp + 1000, first_sequence + minute * 2, 100 + minute, 20, "true"),
+                     (stamp + 1000, first_sequence + 1 + minute * 2, 101 + minute if minute < 9 else last_price, 20, "false")])
     return HEADER + "".join(",".join(map(str, row)) + "\n" for row in rows)
 
 
@@ -67,7 +67,8 @@ def test_rejects_invalid_source_without_publishing(tmp_path, source, unit, code)
     assert list((service.root / ".staging").iterdir()) == []
 
 
-def test_user_trade_http_run_uses_pinned_original_after_reimport_and_restart(tmp_path):
+@pytest.mark.parametrize("first_sequence", [0, 200])
+def test_user_trade_http_run_uses_pinned_original_after_reimport_and_restart(tmp_path, first_sequence):
     params = {
         "name": "User market fixture", "symbol": "ETHUSDC", "base_asset": "ETH", "quote_asset": "USDC",
         "timestamp_unit": "ms", "coverage_start_ms": START, "coverage_end_ms": END, "trade_kind": "MARKET_AGG_TRADE",
@@ -75,7 +76,7 @@ def test_user_trade_http_run_uses_pinned_original_after_reimport_and_restart(tmp
     runtime = _runtime(tmp_path)
     client = app_client(runtime)
     try:
-        imported = client.post(IMPORT_ROUTE, params=params, content=fixture())
+        imported = client.post(IMPORT_ROUTE, params=params, content=fixture(first_sequence=first_sequence))
         assert imported.status_code == 201, imported.text
         manifest = imported.json()
         assert manifest["source"] == "user_market_trades"
@@ -108,7 +109,7 @@ def test_user_trade_http_run_uses_pinned_original_after_reimport_and_restart(tmp
                                       "python_runtime_mode", "python_trusted_confirmed")
         })
         assert smoke.status_code == 200, smoke.text
-        replacement = client.post(IMPORT_ROUTE, params={**params, "dataset_id": manifest["dataset_id"]}, content=fixture(1200))
+        replacement = client.post(IMPORT_ROUTE, params={**params, "dataset_id": manifest["dataset_id"]}, content=fixture(1200, first_sequence))
         assert replacement.status_code == 201, replacement.text
         assert replacement.json()["data_epoch"] != manifest["data_epoch"]
         assert client.post(snapshot_path, json=snapshot_request).json()["snapshot_hash"] == preview["snapshot_hash"]
@@ -136,7 +137,7 @@ def test_user_trade_http_run_uses_pinned_original_after_reimport_and_restart(tmp
         replay_path = RUNS + "/" + run_id + "/result-replay"
         replay_identity = {"snapshot_hash": preview["snapshot_hash"], "report_hash": report.json()["hashes"]["report"]}
         fills = report.json()["fills"]
-        original_rows = [row.split(",") for row in fixture().splitlines()[1:]]
+        original_rows = [row.split(",") for row in fixture(first_sequence=first_sequence).splitlines()[1:]]
         for interval, width in (("1m", 60_000), ("5m", 300_000)):
             early = None
             for cursor in range(21):
@@ -184,10 +185,10 @@ def test_user_trade_http_run_uses_pinned_original_after_reimport_and_restart(tmp
                     assert frame["order_events"][0]["state"] == "NEW"
                     assert frame["order_events"][0]["reveal_sequence"] == 11
                 if cursor == 1:
-                    assert frame["source_sequence"] == 200 and frame["bars"][-1]["close"] == "100"
+                    assert frame["source_sequence"] == first_sequence and frame["bars"][-1]["close"] == "100"
                     early = frame
                 if cursor == 2:
-                    assert frame["source_sequence"] == 201 and frame["bars"][-1]["close"] == "101"
+                    assert frame["source_sequence"] == first_sequence + 1 and frame["bars"][-1]["close"] == "101"
             rewind = client.get(replay_path, params={**replay_identity, "cursor": 1, "interval": interval, "ma_period": 2})
             assert rewind.json() == early
         note = client.post(f"{replay_path}/notes", json={
@@ -240,3 +241,23 @@ def test_signal_reveal_trace_round_trips_through_checkpoint_chunks():
     restored.restore(restored_state["engine"])
     assert restored.replay_signal_trace_complete
     assert restored.replay_closed_bar_signals == signals
+
+
+def test_trade_sequence_zero_is_distinct_from_the_internal_event_ordinal(tmp_path):
+    from app.backtest.user_trade_input import open_user_trade_snapshot
+    from app.market_dataset.trades import assert_trade_stream, trade_sort_key
+
+    path = tmp_path / "zero.csv"
+    path.write_text(HEADER + f"{START},0,100,1,true\n{START},1,101,1,false\n")
+    options = UserMarketTradeOptions("fixture", "ETHUSDC", "ETH", "USDC", "ms", START, START + 60000, "MARKET_AGG_TRADE")
+    service = LocalDatasetService(tmp_path / "local")
+    dataset = service.import_user_market_trades(path, options)
+    args = dict(dataset_id=dataset["dataset_id"], data_epoch=dataset["data_epoch"],
+                start_time_ms=START, end_time_ms=START + 59999, interval="1m", max_events=10,
+                exchange="local", market_type="spot", contract_data_mode="LEGACY_FIXED_V1",
+                account_model="SPOT_CASH_V1", funding_mode="OFF")
+    preview, _ = open_user_trade_snapshot(service, **args)
+    snapshot, events = open_user_trade_snapshot(service, **args, include_events=True)
+    assert snapshot["snapshot_hash"] == preview["snapshot_hash"]
+    assert assert_trade_stream(events) == "AGG_TRADE"
+    assert [trade_sort_key(e)[1] for e in events] == [0, 1]
