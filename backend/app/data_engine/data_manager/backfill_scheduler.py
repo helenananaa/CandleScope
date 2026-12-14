@@ -180,6 +180,7 @@ class _RequestState:
     cancel_reason: str | None = None
     progress_revision: int = 0
     last_dispatch_sequence: int = 0
+    last_reread_turn: int = 0
 
     @property
     def total(self) -> int:
@@ -343,7 +344,7 @@ class BackfillScheduler:
             and not active_state.cancel_requested
             and self._can_coalesce(active_state.request, request)
             and self._can_accept_persistent_interest(active_state, request)
-            and self._covers(active_state.request, request)
+            and self._covers_remaining(active_state, request)
             and not self._requires_stronger_finality(
                 active_state.request,
                 request,
@@ -361,9 +362,10 @@ class BackfillScheduler:
             state = self._requests.get(request_id)
             if state is None or state.stale:
                 continue
-            if self._can_accept_persistent_interest(state, request) and self._can_coalesce(state.request, request) and self._covers(
-                state.request,
-                request,
+            if (
+                self._can_accept_persistent_interest(state, request)
+                and self._can_coalesce(state.request, request)
+                and self._covers_remaining(state, request)
             ):
                 stronger_finality = self._requires_stronger_finality(
                     state.request,
@@ -1343,8 +1345,38 @@ class BackfillScheduler:
             item = min(self._ready, key=lambda row: (row[0], turn(row), row[1], row[2]))
             if item != self._ready[0]:
                 self.fairness_rotations += 1
+            item = self._prefer_discarded_candle(item)
         self._ready.remove(item)
         heapq.heapify(self._ready)
+        return item
+
+    def _prefer_discarded_candle(self, item: tuple[int, int, int, str]) -> tuple[int, int, int, str]:
+        """Spend at most one page turn per completed chunk on a newer hole.
+
+        The page has already won its turn. Leave aged work alone, and run
+        the reread through all of the ordinary eligibility and quota checks.
+        """
+        chunk = self._chunks.get(item[3])
+        if chunk is None or not chunk.request.metadata.get("required_history_composition"):
+            return item
+        page = self._requests.get(chunk.parent_id)
+        series = self._series.get(chunk.request.series_key)
+        if (page is None or page.completed <= page.last_reread_turn or not self._is_interactive(chunk.request)
+                or series is None or series.active or len(series.pending) < 2):
+            return item
+        for key in series.pending:
+            other = self._requests.get(key)
+            if other is None or other.total != 1 or other.stale or other.cancel_requested:
+                continue
+            new = other.request
+            if (new.start_ms <= chunk.request.end_ms or new.start_ms != new.end_ms
+                    or not new.metadata.get("query_reason") or not self._is_interactive(new)
+                    or not self._can_coalesce(page.request, new) or not self._covers(page.request, new)):
+                continue
+            for ready in self._ready:
+                if ready[3] == other.chunk_ids[0]:
+                    page.last_reread_turn = page.completed
+                    return ready
         return item
 
     @staticmethod
@@ -2392,6 +2424,23 @@ class BackfillScheduler:
             "exhausted_before_ms": outcome.exhausted_before_ms,
             "retryable": outcome.retryable,
         }
+
+    def _covers_remaining(self, state: _RequestState, new: RepairRequest) -> bool:
+        if not self._covers(state.request, new):
+            return False
+        # A finer source commit can invalidate a completed mixed candle
+        # while this parent is still fetching older candles. A fresh query
+        # reporting that single hole needs a successor. Keep broad polls
+        # attached to the same page and share any still-live chunk.
+        if (0 < state.completed < state.total and new.start_ms == new.end_ms
+                and new.metadata.get("required_history_composition")
+                and new.metadata.get("query_reason")):
+            return any(
+                chunk.request.start_ms <= new.start_ms <= chunk.request.end_ms
+                for chunk_id in state.chunk_ids
+                if (chunk := self._chunks.get(chunk_id)) is not None
+            )
+        return True
 
     @classmethod
     def _covers(cls, existing: RepairRequest, new: RepairRequest) -> bool:

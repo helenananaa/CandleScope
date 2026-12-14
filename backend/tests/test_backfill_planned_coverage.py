@@ -133,6 +133,49 @@ def test_active_envelope_cannot_swallow_a_hole_outside_its_actual_plan():
     asyncio.run(run())
 
 
+def test_composed_reread_can_repair_a_discarded_chunk_before_the_older_parent_finishes():
+    async def run():
+        entered, release = asyncio.Event(), asyncio.Event()
+        width = 10007 * MINUTE
+        calls = []
+        async def execute(req):
+            calls.append((req.request_id, req.start_ms))
+            if req.start_ms == 2 * width:
+                entered.set()
+                await release.wait()
+            return RepairOutcome(req, "completed", verified_contiguous=True)
+
+        def read(first, last, name):
+            req = request(first, last, name=name, interval="10007m", metadata={
+                "required_history_composition": "binance.usdm.trade-klines/base-utc/1",
+                "query_reason": "query_interior_gap",
+            })
+            req.requester = "klines_history" if name == "parent" else "klines_range"
+            req.priority = 10 if name == "parent" else 20
+            return req
+
+        scheduler = scheduler_for(execute)
+        try:
+            parent, done = scheduler.submit(read(0, 3, "parent"))
+            await asyncio.wait_for(entered.wait(), 3)
+            # Another chart's finer source write has discarded the newest
+            # projection. A read reports it missing while bucket 2 is busy.
+            assert scheduler.submit(read(1, 1, "still-pending"))[0] == parent
+            assert scheduler.submit(read(2, 2, "active"))[0] == parent
+            assert scheduler.submit(read(0, 3, "broad-poll"))[0] == parent
+            successor, repaired = scheduler.submit(read(3, 3, "discarded"))
+            assert successor != parent
+            assert scheduler.submit(read(3, 3, "poll"))[0] == successor
+            release.set()
+            await asyncio.wait_for(asyncio.gather(done, repaired), 3)
+            assert calls.count((successor, 3 * width)) == 1
+            assert calls.index((successor, 3 * width)) < calls.index((parent, 0))
+        finally:
+            release.set()
+            await scheduler.shutdown()
+    asyncio.run(run())
+
+
 def test_pending_envelope_merge_keeps_incoming_hole_in_actual_work():
     async def run():
         entered, release = asyncio.Event(), asyncio.Event()
