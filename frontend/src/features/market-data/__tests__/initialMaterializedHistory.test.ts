@@ -82,6 +82,29 @@ for (const interval of ["45m", "90m", "2d", "4d", "5d"]) {
   });
 }
 
+test("an empty 89m probe starts one immediate bounded repair and preserves subsequent backoff", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let attempts = 0;
+  const h = harness(async () => {
+    if (++attempts <= 2) return { ...ready, data: [], backfill_triggered: attempts === 2,
+      complete: false, history_state: "pending", retryable: true, verified_contiguous: false };
+    return ready;
+  }, "89m");
+  await h.load("BTCUSDT", "89m");
+  assert.equal(h.calls.length, 1);
+  t.mock.timers.tick(0);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(h.calls.map(c => [c.maxWaitMs, c.countBack]), [[0, 221], [1500, 221]]);
+  t.mock.timers.tick(2_999);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(h.calls.length, 2);
+  t.mock.timers.tick(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(h.calls.length, 3);
+  assert.equal(h.pending.at(-1), false);
+  assert.deepEqual(h.commits.filter(rows => rows.length), [ready.data]);
+});
+
 test("qualified over-budget initial history carries its contract through the real hook and feed", async () => {
   const h = harness(async () => ready, "10007m", {
     contractId: "qualified-v1", sourceWidthsSeconds: [86400, 14400, 3600, 900, 300, 60],

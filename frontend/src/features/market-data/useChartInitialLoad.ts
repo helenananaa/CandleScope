@@ -745,7 +745,16 @@ export function useChartInitialLoad({
         terminal: terminalFailed,
       });
       reconcileInitialRepairRetry(retryMode, {
-        startBroadRetry: startInitialHistoryRetry,
+        // A successful zero-wait probe submitted no work. For a large
+        // budget-limited chart, admit the first real fetch on the next turn
+        // instead of leaving the pane idle for a retry interval. Preserve
+        // backoff for errors, partial pages and every subsequent attempt.
+        startBroadRetry: () => startInitialHistoryRetry(
+          readOnlyProbe && historyResult?.backfill_triggered === false
+            && historyResult.data.length === 0 && initialHistoryCountBack < INITIAL_VIEWPORT_COUNT_BACK
+            && initialViewportCountBackCap == null
+            ? 0 : INITIAL_BACKFILL_RETRY_MS,
+        ),
         stopBroadRetry: () => stopInitialHistoryRetry?.(),
       });
 
@@ -812,7 +821,7 @@ export function useChartInitialLoad({
       return true;
     }
 
-    function startInitialHistoryRetry(): void {
+    function startInitialHistoryRetry(firstDelayMs = INITIAL_BACKFILL_RETRY_MS): void {
       if (initialRetryStarted) return;
       if (!ownsInitialResult(undefined)) {
         relinquishInitialOwnership();
@@ -877,7 +886,7 @@ export function useChartInitialLoad({
         return false;
       };
 
-      const scheduleRetry = () => {
+      const scheduleRetry = (delayMs = INITIAL_BACKFILL_RETRY_MS) => {
         if (controller.signal.aborted || stoppedRetrying) return;
         retryTimer = setTimeout(async () => {
           retryTimer = null;
@@ -892,10 +901,10 @@ export function useChartInitialLoad({
             setInitialHistoryPending(false);
             stopRetrying();
           }
-        }, INITIAL_BACKFILL_RETRY_MS);
+        }, delayMs);
       };
 
-      scheduleRetry();
+      scheduleRetry(firstDelayMs);
 
       safetyTimer = setTimeout(async () => {
         if (controller.signal.aborted) return;
