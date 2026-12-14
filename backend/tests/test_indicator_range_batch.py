@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -22,6 +23,7 @@ from app.indicator.range_result_service import (
 from app.indicator.series_revision import SeriesRevisionRegistry
 from app.indicator.types import IndicatorKey
 from app.indicator.warmup import indicator_warmup_bars
+from tests.test_kline_revision_contract import storage  # noqa: F401
 
 
 @pytest.fixture(autouse=True)
@@ -556,3 +558,109 @@ def test_batch_requeries_shared_bars_when_revision_changes_during_query():
         assert result[0]["dataRevision"]["correctionRevision"] == 1
 
     asyncio.run(_run())
+
+
+class _LimitedHistory(_CountingDataManager):
+    query_row_limit = 10_000
+
+    def query(self, *args, **kwargs):
+        result = super().query(*args, **kwargs)
+        rows = [bar for bar in self.bars if kwargs["start_ms"] <= bar.time_ms <= kwargs["end_ms"]]
+        result.bars = rows[-min(self.query_row_limit, kwargs["limit"]):]
+        return result
+
+
+def test_long_ema_pages_all_available_warmup():
+    from app.api.v1.stream_indicator_payloads import _query_indicator_compute_result
+
+    params = {"period": 500}
+    warmup = indicator_warmup_bars("EMA", params)
+    bars = _bars(warmup + 3000)
+    bars = [replace(bar, time=bar.time + 40) for bar in bars]  # canonical 1m opens
+    dm = _LimitedHistory(bars)
+    meta = _job("EMA", params, bars).meta
+    result, start, end = _query_indicator_compute_result(
+        dm, meta, bars[warmup].time, bars[-1].time, warmup_bars=warmup,
+        auto_backfill=False, min_revision=17,
+    )
+    assert len(result.bars) == len(bars) > dm.query_row_limit
+    assert result.bars == bars
+    assert (start, end) == (bars[warmup].time_ms, bars[-1].time_ms)
+    assert dm.query_calls > 1
+    assert all(call["min_revision"] == 17 and not call["auto_backfill"]
+               and call["limit"] <= dm.query_row_limit for call in dm.query_kwargs)
+
+
+@pytest.mark.asyncio
+async def test_far_apart_valid_jobs_split_queries_preserving_order(monkeypatch):
+    from app.core import config
+
+    monkeypatch.setattr(config, "INDICATOR_HISTORY_PROCESS_ENABLED", False)
+    left, right = _bars(90), _bars(90)
+    right = [replace(bar, time=bar.time + 60 * 60_000) for bar in right]
+    dm = _LimitedHistory(left + right)
+    jobs = [_job("VOL", {}, right), _job("MA", {"period": 5}, left)]
+    service = IndicatorRangeResultService()
+    first = await compute_indicator_range_batch_async(dm=dm, jobs=jobs, range_service=service)
+    assert [item["clientId"] for item in first] == ["vol", "ma"]
+    assert all(item["ok"] for item in first)
+    assert dm.query_calls == 2
+    assert all(call["limit"] < 100 for call in dm.query_kwargs)
+    again = await compute_indicator_range_batch_async(dm=dm, jobs=jobs, range_service=service)
+    assert all(item["cacheHit"] for item in again)
+    assert dm.query_calls == 2
+
+
+def test_paged_history_preserves_pending_target_on_earlier_page():
+    from app.api.v1.stream_indicator_payloads import (
+        IndicatorRangeNotReadyError, _closed_indicator_compute_bars, _query_indicator_compute_result,
+    )
+
+    class Pending(_LimitedHistory):
+        query_row_limit = 20
+
+        def query(self, *args, **kwargs):
+            result = super().query(*args, **kwargs)
+            if self.query_calls == 1:
+                missing = result.bars.pop(0).time_ms
+                result.missing_ranges = [SimpleNamespace(start_ms=missing, end_ms=missing)]
+                result.metadata["backfill_request_ids"] = ["early"]
+            return result
+
+    bars = [replace(bar, time=bar.time + 40) for bar in _bars(60)]
+    job = _job("VOL", {}, bars)
+    result, start, end = _query_indicator_compute_result(
+        Pending(bars), job.meta, job.start, job.end, warmup_bars=0, auto_backfill=False,
+    )
+    assert result.metadata["backfill_request_ids"] == ["early"]
+    with pytest.raises(IndicatorRangeNotReadyError):
+        _closed_indicator_compute_bars(result, job.start, job.end, start, end)
+
+
+def test_long_ema_http_seed_converges_across_sqlite_query_limit(storage, monkeypatch):
+    from app.core import config
+    from app.data_engine.data_manager import DataManager
+    from app.data_engine.storage import klines_repo
+    from tests.test_query_cache_fencing import SOURCE, START, STEP, _row
+
+    monkeypatch.setattr(config, "INDICATOR_HISTORY_PROCESS_ENABLED", False)
+    dm = DataManager()
+    dm.set_storage(storage)
+    params = {"period": 500}
+    warmup = indicator_warmup_bars("EMA", params)
+    rows = [_row(START + i * STEP, 100 + i % 41) for i in range(warmup + 3000)]
+    assert len(rows) > dm.query_row_limit
+    klines_repo.upsert_klines("BTCUSDT", "1m", rows, source=SOURCE)
+    app = FastAPI()
+    app.include_router(indicators_api.router, prefix="/api/v1")
+    app.state.data_manager = dm
+    with TestClient(app) as client:
+        response = client.post("/api/v1/indicators/range/batch", json={"requests": [{
+            "clientId": "long-ema", "kind": "builtin", "symbol": "BTCUSDT",
+            "interval": "1m", "name": "EMA", "params": params,
+            "start": rows[warmup]["open_time"] // 1000, "end": rows[-1]["open_time"] // 1000,
+        }]})
+    assert response.status_code == 200
+    payload = response.json()["results"][0]["payload"]
+    assert payload["ok"], payload
+    assert payload["seed"] == {"state": "converged", "warmupBars": warmup, "seedBars": warmup}

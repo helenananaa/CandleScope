@@ -15,7 +15,7 @@ from app.api.v1.stream_indicator_payloads import (
     _replace_range_from_snapshot,
     _raise_plugin_runtime_failure,
     _script_runtime_request,
-    _validate_builtin_compute_bars,
+    _BUILTIN_INDICATOR_MAX_COMPUTE_BARS,
     _validated_builtin_warmup_bars,
 )
 from app.indicator.history_worker import run_builtin_history_range
@@ -88,35 +88,28 @@ def _validate_jobs(jobs: list[IndicatorRangeBatchJob]) -> None:
                 target_bars,
             )
 
-    union_start = min(job.start for job in jobs)
-    union_end = max(job.end for job in jobs)
+
+def _shared_groups(jobs: list[IndicatorRangeBatchJob]):
+    """Share sorted neighboring windows only while all compute budgets fit."""
+    group = []
     interval_ms = parse_interval_ms(jobs[0].meta["interval"])
-    assert interval_ms is not None and interval_ms > 0
-    union_target_bars = (
-        (union_end - union_start) // max(interval_ms // 1000, 1)
-    ) + 1
-    max_shared_warmup = max(_job_warmup(job) for job in jobs)
-    builtin_jobs = [job for job in jobs if job.meta.get("kind") != "script"]
-    if builtin_jobs:
-        _validate_builtin_compute_bars(
-            union_target_bars,
-            max_shared_warmup,
-        )
-    script_jobs = [job for job in jobs if job.meta.get("kind") == "script"]
-    if script_jobs:
-        estimated = union_target_bars + max_shared_warmup
-        if estimated > max(int(config.SCRIPT_MAX_BARS), 1):
-            languages = {
-                str(job.meta.get("language") or "pine") for job in script_jobs
-            }
-            label = (
-                "Script"
-                if languages == {"pine"}
-                else f"{', '.join(sorted(languages))} runtime"
-            )
-            raise ValueError(
-                f"Too many {label} bars: {estimated} > {config.SCRIPT_MAX_BARS}"
-            )
+    assert interval_ms is not None
+    interval = max(1, interval_ms // 1000)
+    for index, job in sorted(enumerate(jobs), key=lambda item: item[1].start):
+        cap = (max(1, int(config.SCRIPT_MAX_BARS)) if job.meta.get("kind") == "script"
+               else _BUILTIN_INDICATOR_MAX_COMPUTE_BARS)
+        warmup = _job_warmup(job)
+        if group:
+            span = (max(end, job.end) - start) // interval + 1
+            if span + max(max_warmup, warmup) > min(limit, cap):
+                yield group
+                group = []
+        if not group:
+            start, end, max_warmup, limit = job.start, job.end, warmup, cap
+        else:
+            end, max_warmup, limit = max(end, job.end), max(max_warmup, warmup), min(limit, cap)
+        group.append((index, job))
+    yield group
 
 
 async def compute_indicator_range_batch_async(
@@ -128,12 +121,21 @@ async def compute_indicator_range_batch_async(
     runtime_service: IndicatorRuntimeService | None = None,
     request_owner_id: str | None = None,
 ) -> list[dict[str, Any] | BaseException]:
-    """Compute a same-series batch with at most one shared K-line query.
-
-    Cache hits do not touch K-line storage.  All misses share one lazy bars
-    task using the union target range and maximum warmup requirement.
-    """
+    """Validate first, execute bounded groups serially and restore request order."""
     _validate_jobs(jobs)
+    results = {}
+    for group in _shared_groups(jobs):
+        indexes, items = zip(*group)
+        values = await _compute_group(
+            dm, items, range_service, backfill_coordinator, runtime_service, request_owner_id,
+        )
+        results.update(zip(indexes, values, strict=True))
+    return [results[index] for index in range(len(jobs))]
+
+
+async def _compute_group(
+    dm, jobs, range_service, backfill_coordinator, runtime_service, request_owner_id,
+):
     union_start = min(job.start for job in jobs)
     union_end = max(job.end for job in jobs)
     max_warmup = max(_job_warmup(job) for job in jobs)

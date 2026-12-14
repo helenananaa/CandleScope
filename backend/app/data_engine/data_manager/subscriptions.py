@@ -330,6 +330,7 @@ class SubscriptionService:
     def __init__(self, db_path: str | Path) -> None:
         self._db_path = str(db_path)
         self._subs: dict[str, SymbolSubscription] = {}
+        self._watchlist_intents: set[str] = set()
         self._data_manager: SubscriptionDataManagerLike | None = None
         # One change per symbol at a time: a change reads the subscription,
         # waits on streams, then writes it, so an overlapping change (a
@@ -392,7 +393,7 @@ class SubscriptionService:
         async with self._symbol_lock(key):
             if only_if_tier is not None and self.get_tier(key) != only_if_tier:
                 return {"symbol": key, "tier": self.get_tier(key).value, "changed": False}
-            return await finish_cleanup(self._set_tier(
+            return await finish_cleanup(self._commit_tier(
                 key,
                 tier,
                 intervals=intervals,
@@ -400,6 +401,46 @@ class SubscriptionService:
                 storage_intent=storage_intent,
                 series_identity=series_identity,
             ))
+
+    async def _commit_tier(self, key: str, tier: SubscriptionTier, **options) -> dict:
+        """Restore the last committed subscription under the same symbol lock."""
+        previous = self._subs.get(key)
+        had_intent = key in self._watchlist_intents
+        try:
+            return await self._set_tier(key, tier, **options)
+        except sqlite3.Error:
+            attempted = self._subs.get(key)
+            if attempted is None or attempted is previous:
+                raise
+            # The runtime transition succeeded but its SQLite commit did not.
+            # Revert the published tier before retry can take the no-change path.
+            if previous is None:
+                self._subs.pop(key)
+            else:
+                self._subs[key] = previous
+            old_intervals = previous.full_intervals() if previous else []
+            old_identity = previous.series_identity if previous else None
+            new_intervals = attempted.full_intervals()
+            shared = set(old_intervals) & set(new_intervals) if old_identity == attempted.series_identity else set()
+            consumer = options.get("consumer_id")
+            await self._deactivate_full(
+                key, [i for i in new_intervals if i not in shared],
+                series_identity=attempted.series_identity, consumer_id=consumer,
+            )
+            await self._activate_full(
+                key, [i for i in old_intervals if i not in shared],
+                series_identity=old_identity, consumer_id=consumer,
+            )
+            if had_intent:
+                self._register_watchlist_storage_intent(key, self.get_tier(key), old_intervals)
+            else:
+                self._unregister_watchlist_storage_intents(key)
+            had_price = previous is not None and previous.tier != SubscriptionTier.NONE
+            if had_price and tier == SubscriptionTier.NONE:
+                await self._activate_price(key)
+            elif not had_price and tier != SubscriptionTier.NONE:
+                await self._deactivate_price(key)
+            raise
 
     async def _set_tier(
         self,
@@ -723,6 +764,7 @@ class SubscriptionService:
         }.get(tier, "weak")
         register = getattr(self._data_manager, "register_storage_intent", None)
         if callable(register):
+            self._watchlist_intents.add(key)
             register(
                 raw_symbol,
                 "*",
@@ -795,6 +837,7 @@ class SubscriptionService:
         unregister = getattr(self._data_manager, "unregister_storage_intents_for_source", None)
         if not callable(unregister):
             return
+        self._watchlist_intents.discard(key)
         unregister(f"watchlist:{key}")
         unregister(f"watchlist-full:{key}:")
 
