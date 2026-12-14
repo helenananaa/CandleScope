@@ -245,6 +245,82 @@ def test_missing_composed_manager_method_fails_closed_over_http(composed_dm, mon
     assert response.status_code == 503
 
 
+@pytest.mark.parametrize("page", [500, 1000])
+def test_cold_fetch_can_span_one_unused_hour_per_seam_without_widening_the_reducer(composed_dm, page):
+    from app.data_engine.backfill.mixed_plan import build_mixed_backfill_plan
+    from app.data_engine.interval_policy import parse_interval_ms
+    from app.data_engine.storage.revisions import BLOCK_CHANGE_WINDOW, ensure_acquisition
+
+    query = composed_dm.query_engine
+    engine = engine_for(query)
+    engine.config.fetch_batch_size = page
+    requested = gap(count=4)
+    requested.start_ms += 2865 * WIDTH
+    requested.end_ms += 2865 * WIDTH
+    report = {}
+
+    async def run():
+        try:
+            with ensure_acquisition(query.storage.revision_store.head()):
+                return await build_mixed_backfill_plan(engine, [requested],
+                    {"required_history_composition": CONTRACT}, report, cold_group=True)
+        finally:
+            await engine.close()
+
+    plan = asyncio.run(run())
+    assert plan is not None, report
+    assert all(t.estimated_bars <= page for t in plan.tasks)
+    assert plan.estimated_bars <= BLOCK_CHANGE_WINDOW
+    assert plan.estimated_bars == sum(t.estimated_bars for t in plan.tasks)
+    assert sum(t.estimated_bars * parse_interval_ms(t.interval)
+               for t in plan.derived_source_windows) == 4 * WIDTH
+    interiors = [t for t in plan.tasks if t.interval == "1h"]
+    assert len([t for t in plan.derived_source_windows if t.interval == "1h"]) == 4
+    if page == 1000:
+        assert len(interiors) == 1
+        assert interiors[0].metadata["ledger_range"] == {
+            "start_ms": interiors[0].start_ms, "end_ms": interiors[0].end_ms}
+        assert plan.estimated_bars == report["mixed_source_rows"] + 3
+    else:
+        assert len(interiors) == 4
+        assert plan.estimated_bars == report["mixed_source_rows"]
+
+
+def test_extra_native_hour_cannot_fill_a_missing_minute_across_a_seam(composed_dm):
+    from app.data_engine.backfill.models import BackfillStatus
+
+    first, last = 2865 * WIDTH, 2868 * WIDTH
+    seam = first + WIDTH
+    query = composed_dm.query_engine
+    engine = engine_for(query)
+
+    class MissingMinute(ClosingUpstream):
+        async def fetch(self, tasks, **kwargs):
+            results = await super().fetch(tasks, **kwargs)
+            for result in results:
+                if result.task.interval == "1m":
+                    result.bars[:] = [bar for bar in result.bars if bar.open_time != seam]
+            return results
+
+    engine._fetcher = MissingMinute()
+
+    async def run():
+        try:
+            return await engine.run("BTCUSDT", intervals=["10007m"], range_start_ms=first,
+                range_end_ms=last, exchange="binance", market_type="futures", _cold_group=True,
+                metadata={**META, "required_history_composition": CONTRACT})
+        finally:
+            await engine.close()
+
+    report = asyncio.run(run())
+    assert report.metadata["mixed_extra_native_rows"] == 3
+    assert report.status != BackfillStatus.COMPLETED
+    hour = seam - seam % (60 * MINUTE)
+    assert query.storage.count_bars("BTCUSDT", "1h", hour, hour, market_type="futures") == 1
+    assert query.storage.count_bars("BTCUSDT", "10007m", seam, seam, market_type="futures") == 0
+    assert query.storage.count_bars("BTCUSDT", "10007m", first, last, market_type="futures") == 3
+
+
 @pytest.mark.parametrize("mode", ["cold", "finer", "defer", "probe", "poll"])
 def test_large_composed_page_can_join_seams_but_keeps_single_bucket_recovery(composed_dm, mode, monkeypatch):
     from app.data_engine.data_manager.backfill_coordinator import BackfillCoordinator
@@ -272,7 +348,16 @@ def test_large_composed_page_can_join_seams_but_keeps_single_bucket_recovery(com
                     time.monotonic() + .05, int(time.time() * 1000) + 50, "binance_futures_klines"))
             if mode == "defer" and len(attempts) == 2:
                 raise _quota_deferral(.05)
-            return await super().fetch(tasks, **kwargs)
+            results = await super().fetch(tasks, **kwargs)
+            if mode == "cold":
+                for result in results:
+                    for bar in result.bars:
+                        if bar.open_time // WIDTH != bar.close_time // WIDTH:
+                            # A full native hour straddles two target candles.
+                            # Neither target can derive any part of it.
+                            bar.volume = 123456
+                            bar.trades = 123456
+            return results
 
     engine._fetcher = upstream = Observed()
     polls = []
@@ -321,7 +406,7 @@ def test_large_composed_page_can_join_seams_but_keeps_single_bucket_recovery(com
             assert all(first <= lo <= hi < stop and hi - lo <= 3 for lo, hi in attempts)
             assert any(lo < hi for lo, hi in attempts), attempts
             if mode == "cold":
-                assert len(upstream.calls) <= 38, attempts
+                assert len(upstream.calls) <= 27, attempts
             if mode == "finer":
                 assert all(lo == hi for lo, hi in attempts if lo <= stop - 4 <= hi)
             if mode == "defer":

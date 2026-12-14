@@ -262,6 +262,8 @@ async def build_mixed_backfill_plan(engine, gaps, metadata, diagnostics, *, cold
                     await builder.refine(cover)
             tasks = planner._deduplicate_tasks(builder.tasks)
             windows = planner._deduplicate_tasks(builder.windows)
+            if cold_group:
+                tasks = builder.join_cold_interiors(tasks, spec.nominal_ms, page_size)
             requests = sum(math.ceil(task.estimated_bars / page_size) for task in tasks)
             # One interior per target, two outer edges and one shared seam
             # per adjacent pair. Keep the whole import within one journal.
@@ -325,6 +327,37 @@ class _MixedBackfillBuilder:
             self.report.get('mixed_plan_work_high_water_bytes', 0))
         if len(self.tasks) + len(self.windows) > MAX_TASKS or total > WORK_BYTES:
             raise _DeclineMixed('task_work_budget')
+
+    def join_cold_interiors(self, tasks, target_width, page_size):
+        """Fetch the coarse interiors in one page when only seams separate them.
+
+        Only an empty group of 2–4 targets gets here. Each extra native row
+        must straddle a target boundary. Leave the exact reduction windows
+        untouched: the seam itself is always reconstructed from finer rows.
+        """
+        widths = {src.series.interval: src.width_ms for src in self.sources}
+        coarse = max((t.interval for t in tasks), key=widths.get, default=None)
+        parts = [t for t in tasks if t.interval == coarse]
+        extra = len(parts) - 1
+        if extra < 1 or self.rows + extra > BLOCK_CHANGE_WINDOW:
+            return tasks
+        width = widths[coarse]
+        for left, right in zip(parts, parts[1:]):
+            seam = left.end_ms + width
+            if (right.start_ms != seam + width
+                    or seam // target_width == (right.start_ms - 1) // target_width):
+                return tasks
+        first, last = parts[0], parts[-1]
+        rows = (last.end_ms - first.start_ms) // width + 1
+        if rows > page_size:
+            return tasks
+        ledger = {"start_ms": first.start_ms, "end_ms": last.end_ms}
+        joined = replace(first, end_ms=last.end_ms, estimated_bars=rows,
+                         metadata={**first.metadata, "ledger_range": ledger})
+        self._check_work(tasks=(joined,))
+        self.report["mixed_extra_native_rows"] = extra
+        return [joined if task is first else task for task in tasks
+                if task is first or task.interval != coarse]
 
     def positions(self, count):
         self.report["mixed_plan_positions"] += count
