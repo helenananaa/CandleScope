@@ -508,7 +508,13 @@ class CustomIntervalQueryService:
         if result.metadata.get('mixed_partial_materialized'):
             written, role = 0, 'existing_partial'
         else:
-            written, role = self._persist_rebuilt_target(result.bars, result,
+            rebuilt = result.bars
+            if result.metadata.get("mixed_reused_targets") and materialized_result is not None:
+                # Reused immutable rows retain their original provenance.
+                # Only newly reduced bars may claim a materialization lease.
+                held = {id(bar) for bar in materialized_result.bars}
+                rebuilt = [bar for bar in rebuilt if id(bar) not in held]
+            written, role = self._persist_rebuilt_target(rebuilt, result,
                 symbol=key.symbol, interval=key.interval, exchange=key.exchange, market_type=key.market_type)
         self._cache.bulk_load(key, result.bars)
         result.metadata.update(self._combined_io_metadata(materialized_result, result))

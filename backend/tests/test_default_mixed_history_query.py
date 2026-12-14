@@ -262,6 +262,46 @@ def test_default_queries_read_mixed_only_inputs_then_use_target_fast_path(mixed_
     assert cached.bars == result.bars
 
 
+@pytest.mark.parametrize("mode", ["range", "before", "amend"])
+def test_composed_resume_only_rebuilds_missing_targets_and_fences_reused_rows(mixed_query, monkeypatch, mode):
+    engine = mixed_query
+    width = 10007 * MINUTE
+    target, _, _ = seed(engine, 10007, 1)
+    policy = engine._interval_resolver.history_composition_routes(
+        exchange=target.exchange, market_type=target.market_type, interval=target.interval)[0]
+    # Exactly one missing target has native coverage. Its two siblings
+    # already have final projections and need no additional native inputs.
+    engine.storage.upsert_bars(target.symbol, target.interval,
+        [row(i * width, width) for i in (1, 2)], source="backfill_aggregated", market_type="futures")
+    seen = []
+    original = engine.read_mixed_history_blocks
+
+    @contextmanager
+    def observe(key, first, stop, *args, **kwargs):
+        seen.append(first)
+        if mode == "amend":
+            engine.storage.upsert_bars(target.symbol, "1m", [row(width, MINUTE)],
+                                       source="data_manager_amended", market_type="futures")
+        with original(key, first, stop, *args, **kwargs) as read:
+            yield read
+    monkeypatch.setattr(engine, "read_mixed_history_blocks", observe)
+    options = dict(market_type="futures", limit=3, auto_backfill=False,
+                   min_revision=engine.storage.revision_store.head(),
+                   composition_contract=policy.contract_id)
+    result = (engine.query_before(target.symbol, target.interval, before_ms=3 * width, **options)
+              if mode == "before" else engine.query(target.symbol, target.interval, start_ms=0,
+                                                     end_ms=3 * width - 1, **options))
+    assert seen == [0]
+    if mode == "amend":
+        assert not result.complete and result.retryable and not result.bars
+        assert engine.storage.count_bars(target.symbol, target.interval, width, width, market_type="futures") == 0
+    else:
+        assert result.complete and [bar.time_ms for bar in result.bars] == [0, width, 2 * width]
+        assert all(bar.volume == bar.trades == 10007 and bar.trusted_final for bar in result.bars)
+        assert result.metadata["mixed_reused_targets"] == 2
+        assert result.metadata["target_materialized_written"] == 1
+
+
 def add_fine(engine, stop, *, amended=False):
     rows = [row(t, MINUTE) for t in range(0, stop, MINUTE)]
     if amended:

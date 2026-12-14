@@ -146,6 +146,21 @@ def query_closed_mixed(engine, key, *, start_ms=None, end_ms=None, before_ms=Non
         report["mixed_cache_hits"] += receipt.cache_hits
 
     bars = []
+    retained = {}
+    if composition_contract is not None and materialized_result is not None:
+        # The target probe is inside this query's original D126 acquisition.
+        # The same final, aligned candles that can satisfy a complete page
+        # should not require their native inputs again to repair a single hole.
+        enhanced = frozenset(policy.fields) - {"open", "high", "low", "close", "volume"}
+        retained = {bar.time_ms: bar for bar in materialized_result.bars
+                    if first <= bar.time_ms < stop and bar.trusted_final and spec.floor_ms(bar.time_ms) == bar.time_ms
+                    and enhanced <= bar.enhanced_fields}
+        if len(retained) == (stop - first) // spec.nominal_ms:
+            # The full-page fast path already ran. If it declined a full
+            # set, leave that decision to the complete source reader.
+            retained.clear()
+    required_ms = stop - first - len(retained) * spec.nominal_ms
+    report["mixed_reused_targets"] = len(retained)
     try:
         # Keep staged output charged through the caller's materialization/cache
         # adoption, rather than releasing it when this helper returns.
@@ -186,10 +201,10 @@ def query_closed_mixed(engine, key, *, start_ms=None, end_ms=None, before_ms=Non
                         if type(count) is not int or count < 0:
                             raise BlockUnavailable('mixed local coverage count unavailable') from ValueError('invalid count')
                         upper += count * source.width_ms
-                        if upper >= stop - first:
+                        if upper >= required_ms:
                             break
                     report['mixed_local_coverage_upper_ms'] = upper
-                    if upper < stop - first:
+                    if upper < required_ms:
                         binding()
                         report['mixed_impossible_local_cover'] = True
                         raise BlockUnavailable('mixed history source has unavailable coverage or fields')
@@ -198,8 +213,11 @@ def query_closed_mixed(engine, key, *, start_ms=None, end_ms=None, before_ms=Non
                 for batch_start in range(first, stop, spec.nominal_ms * BATCH_TARGETS):
                     opens = range(batch_start, min(stop, batch_start + spec.nominal_ms * BATCH_TARGETS),
                                   spec.nominal_ms)
-                    probes.prepare(opens, spec.nominal_ms)
+                    probes.prepare((opened for opened in opens if opened not in retained), spec.nominal_ms)
                     for opened in opens:
+                        if opened in retained:
+                            bars.append(retained[opened])
+                            continue
                         with engine.read_mixed_history_blocks(key, opened, opened + spec.nominal_ms,
                                 sources, required_fields=frozenset(policy.fields),
                                 admit_span=probes.admits, on_page=page) as read:
