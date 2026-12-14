@@ -296,6 +296,9 @@ async function main() {
               } catch (trackError) {
                 result.closeTrackingFailure = String(trackError);
               }
+            } else if (owned) {
+              // Children started during the stalled close, such as a restarted backend.
+              owned.observe();
             }
             // The launcher first, so the app cannot restart the backend it supervises; then
             // what the tracker still matches by PID and start time.
@@ -312,6 +315,7 @@ async function main() {
             }
             result.killedAfterCloseTimeout = killed;
             progress(`${name}: ${err.message}; killed ${killed.join(", ") || "nothing"}`);
+            result.appLogs ??= await logTails(profile);
             snapshot();
           }
           if (owned) {
