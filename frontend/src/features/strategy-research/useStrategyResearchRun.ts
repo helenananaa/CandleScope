@@ -1,5 +1,8 @@
+import { datasetIdentityChanged } from "../backtest/native/nativeExecutionSettings.js";
+import type { NativeRun } from "../backtest/native/nativeBacktestApi.js";
+import { overlayRunForNative } from "../backtest/runResult/useStrategyRunOverlay.js";
 import { describeError } from "../../i18n/serverErrors.js";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { ChartSession } from "../chart-session/chartSessionTypes.js";
 import { type ChartContextResolution } from "../backtest/backtestApi.js";
@@ -65,6 +68,18 @@ export function researchResultMatchesSource(
     && result.config.exchange === session.exchange && result.config.market_type === session.marketType;
 }
 
+export function researchNativeOverlayRun(run: NativeRun | null, source: ResearchSourceRefV1 | null, session: ChartSession | null) {
+  if (!session || !run || run.config?.interval !== session.interval) return null;
+  // The native panel's history key is shared by imports with the same
+  // symbol and interval. Only the frozen run configuration proves ownership.
+  if (source?.kind === "IMPORTED_DATASET") {
+    if (datasetIdentityChanged(run.config, source)) return null;
+  } else if (run.config.exchange !== session.exchange || run.config.market_type !== session.marketType) {
+    return null;
+  }
+  return overlayRunForNative(run);
+}
+
 function isAbortError(reason: unknown): boolean {
   if (reason instanceof DOMException && reason.name === "AbortError") return true;
   return reason instanceof Error && reason.name === "AbortError";
@@ -104,17 +119,33 @@ export function useStrategyResearchRun(input: {
   const session = useMemo(() => sessionFromResearchSource(input.source, input.imported, input.interval), [input.source, input.imported, input.interval]);
   const configuration = input.configuration ?? DEFAULT_STRATEGY_RUN_SETTINGS;
 
-  useEffect(() => {
+  const restoring = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
     const runId = input.restoreRunId;
-    if (!runId || tester.snapshot().activeRunId === runId) return;
+    if (!runId || tester.snapshot().activeRunId === runId) {
+      setRestoringRun(false);
+      return;
+    }
+    // A history selection owns the display from this commit onwards. Stop
+    // observing the old request without cancelling the backend run itself.
+    tester.dispatch({ type: "STOP_OBSERVING" });
+    tester.abortRequests();
+    tester.dispatch({ type: "CLEAR_RESULT" });
+    pendingRequestRef.current = null;
+    setNeedsData(null);
+    setPreparation(null);
     const controller = new AbortController();
+    restoring.current = controller;
     setRestoringRun(true);
     setError(null);
     void dataManager.strategy.restoreRun(runId, controller.signal).then((bundle) => {
       if (!controller.signal.aborted) setResult(bundle);
     }).catch((reason: unknown) => { if (!controller.signal.aborted) setError(reason instanceof Error ? describeError(reason, reason.message) : String(reason)); })
       .finally(() => { if (!controller.signal.aborted) setRestoringRun(false); });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      restoring.current = null;
+    };
   }, [dataManager, input.restoreRunId, tester]);
 
   useEffect(() => tester.subscribe(() => setTesterVersion((value) => value + 1)), [tester]);
@@ -161,6 +192,8 @@ export function useStrategyResearchRun(input: {
   const updatingResult = result !== null && (restoringRun || ["RESOLVING", "QUEUED", "RUNNING"].includes(snapshot.status));
 
   const execute = useCallback(async (request: ChartStrategyRunRequest, materialize?: ChartContextResolution | null) => {
+    restoring.current?.abort();
+    setRestoringRun(false);
     pendingRequestRef.current = request;
     setError(null);
     const token = tester.beginRequest("RESOLVING");
@@ -239,13 +272,13 @@ export function useStrategyResearchRun(input: {
         },
         onRunCreated(run, identity) {
           if (!stillCurrent()) return;
-          input.onRunId(run.run_id);
           tester.dispatch({
             type: "REQUEST_STATUS",
             token,
             status: run.state === "QUEUED" ? "QUEUED" : "RUNNING",
             activeRunId: run.run_id,
           });
+          input.onRunId(run.run_id);
           void identity;
         },
       });

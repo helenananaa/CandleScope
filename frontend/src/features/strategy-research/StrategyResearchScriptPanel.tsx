@@ -4,9 +4,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -30,39 +28,17 @@ import {
   type ChartStrategyRunRequest,
 } from "../backtest/chart-tester/chartStrategyTesterUiModel.js";
 import {
-  createChartStrategyDraftId,
   getChartStrategyDraftStore,
   strategyDraftContentRevision,
 } from "../backtest/chart-tester/chartStrategyTesterDrafts.js";
 import { chartStrategyQuickPresetIdForMarket } from "../backtest/chart-tester/chartStrategyRunRequest.js";
-import {
-  pendingStrategyDraftSave,
-  type SaveStrategyDraftInput,
-  type StrategyDraftCursor,
-  type StrategyDraftRecord,
-} from "../backtest/chart-tester/StrategyDraftStore.js";
+import type { StrategyDraftRecord } from "../backtest/chart-tester/StrategyDraftStore.js";
+import { useResearchDraft } from "./useResearchDraft.js";
 import type { ResearchSourceKind } from "../research-data/researchDataTypes.js";
 import { RESEARCH_STRATEGY_TEMPLATES } from "./strategyTemplateDraft.js";
 import { browserHost } from "../../app/browserHost.js";
 
 const StrategyScriptWorkspace = lazy(() => import("../backtest/chart-tester/StrategyScriptWorkspace.js"));
-
-async function flushStrategyResearchDraft(
-  pending: {
-    draft: StrategyDraftRecord | null;
-    source: string;
-    cursor: StrategyDraftCursor | null;
-  },
-  save: (input: SaveStrategyDraftInput) => Promise<StrategyDraftRecord>,
-  pendingOperation: Promise<StrategyDraftRecord> | null,
-): Promise<void> {
-  const input = pendingStrategyDraftSave(pending);
-  if (input !== null) {
-    await save(input);
-    return;
-  }
-  await pendingOperation;
-}
 
 export function StrategyResearchScriptPanel({
   cellScope,
@@ -121,13 +97,7 @@ export function StrategyResearchScriptPanel({
 }) {
   const editorSession = session ?? batchSession;
   const draftStore = useMemo(() => getChartStrategyDraftStore(), []);
-  const [draft, setDraft] = useState<StrategyDraftRecord | null>(null);
-  const [source, setSource] = useState("");
   const [pythonApproval, setPythonApproval] = useState<string | null>(null);
-  const approvalKey = JSON.stringify([draftId, source]);
-  const pythonTrustedConfirmed = pythonApproval === approvalKey;
-  const [cursor, setCursor] = useState<StrategyDraftCursor | null>(null);
-  const [openEditor, setOpenEditor] = useState(false);
   const [pane, setPane] = useState<"parameters" | "code" | "conditions">(() => requestedPane?.pane ?? "parameters");
   const requestedPaneNonce = requestedPane?.nonce;
   useEffect(() => {
@@ -147,154 +117,13 @@ export function StrategyResearchScriptPanel({
     return () => { cancelled = true; };
   }, [draftId, draftStore, languageFixed]);
   const templates = languageFixed ? RESEARCH_STRATEGY_TEMPLATES.filter((template) => template.language === "python") : RESEARCH_STRATEGY_TEMPLATES;
-  const restoreGenerationRef = useRef(0);
-  const restorePromiseRef = useRef<Promise<void> | null>(null);
-  const pendingSavePromiseRef = useRef<Promise<StrategyDraftRecord> | null>(null);
-  const pendingSaveRef = useRef<{
-    draft: StrategyDraftRecord | null;
-    source: string;
-    cursor: StrategyDraftCursor | null;
-  }>({ draft: null, source: "", cursor: null });
-
-  useLayoutEffect(() => {
-    pendingSaveRef.current = { draft, source, cursor };
-  }, [cursor, draft, source]);
-
-  useEffect(() => {
-    if (draft === null) {
-      if (draftId === null) onDraftRevision(0);
-      return;
-    }
-    onDraftRevision(strategyDraftContentRevision(source));
-  }, [draft, draftId, onDraftRevision, source]);
-
-  const saveDraft = useCallback((input: SaveStrategyDraftInput) => {
-    const operation = draftStore.save(input);
-    pendingSavePromiseRef.current = operation;
-    void operation.then(() => {
-      if (pendingSavePromiseRef.current === operation) pendingSavePromiseRef.current = null;
-    }, () => {
-      if (pendingSavePromiseRef.current === operation) pendingSavePromiseRef.current = null;
-    });
-    return operation;
-  }, [draftStore]);
-
-  const flushPendingDraft = useCallback(async () => {
-    await flushStrategyResearchDraft(
-      pendingSaveRef.current,
-      saveDraft,
-      pendingSavePromiseRef.current,
+  const { draft, source, setSource, cursor, setCursor, openEditor, setOpenEditor, saveDraft,
+    saveFailed, selectDraft, flushPendingDraft, startDraft, openAdvanced } = useResearchDraft(
+      draftStore, draftId, onDraftId, onDraftRevision, !!editorSession, onOpenAdvanced,
     );
-  }, [saveDraft]);
 
-  useEffect(() => {
-    const generation = restoreGenerationRef.current + 1;
-    restoreGenerationRef.current = generation;
-    const previousPending = pendingSaveRef.current;
-    const previousOperation = pendingSavePromiseRef.current;
-    if (draftId === null) {
-      restorePromiseRef.current = null;
-      setDraft(null);
-      setSource("");
-      setCursor(null);
-      setOpenEditor(false);
-      void flushStrategyResearchDraft(previousPending, saveDraft, previousOperation).catch(() => undefined);
-      return undefined;
-    }
-    let cancelled = false;
-    const restore = flushStrategyResearchDraft(previousPending, saveDraft, previousOperation)
-      .then(() => draftStore.load(draftId))
-      .then((view) => {
-        if (cancelled || restoreGenerationRef.current !== generation) return;
-        if (view.record === null) {
-          setDraft(null);
-          setSource("");
-          setCursor(null);
-          setOpenEditor(false);
-          onDraftId(null);
-          return;
-        }
-        setDraft(view.record);
-        setSource(view.record.source);
-        setCursor(view.record.cursor);
-        setOpenEditor(true);
-      });
-    restorePromiseRef.current = restore;
-    void restore.catch(() => undefined);
-    const unsubscribe = draftStore.subscribe((id, view) => {
-      if (
-        cancelled
-        || restoreGenerationRef.current !== generation
-        || id !== draftId
-        || view.record === null
-      ) return;
-      const pending = pendingSaveRef.current;
-      const dirty = pendingStrategyDraftSave(pending) !== null;
-      setDraft(view.record);
-      if (!dirty) {
-        setSource(view.record.source);
-        setCursor(view.record.cursor);
-      }
-    });
-    return () => {
-      cancelled = true;
-      unsubscribe();
-      if (restoreGenerationRef.current === generation) restoreGenerationRef.current += 1;
-      if (restorePromiseRef.current === restore) restorePromiseRef.current = null;
-    };
-  }, [draftId, draftStore, onDraftId, saveDraft]);
-
-  useEffect(() => {
-    const input = pendingStrategyDraftSave({ draft, source, cursor });
-    if (input === null) return undefined;
-    const timer = window.setTimeout(() => {
-      void saveDraft(input).catch(() => undefined);
-    }, 550);
-    return () => window.clearTimeout(timer);
-  }, [cursor, draft, saveDraft, source]);
-
-  useEffect(() => {
-    const flush = () => {
-      void flushPendingDraft().catch(() => undefined);
-    };
-    window.addEventListener("beforeunload", flush);
-    return () => {
-      window.removeEventListener("beforeunload", flush);
-      flush();
-    };
-  }, [flushPendingDraft]);
-
-  const startDraft = useCallback(async (templateId: string) => {
-    const template = RESEARCH_STRATEGY_TEMPLATES.find((item) => item.id === templateId);
-    if (!template || !editorSession) return;
-    const generation = restoreGenerationRef.current + 1;
-    restoreGenerationRef.current = generation;
-    const record = await saveDraft({
-      id: createChartStrategyDraftId(),
-      displayName: template.displayName,
-      language: template.language,
-      source: template.source,
-      cursor: { line: 1, column: 1 },
-    });
-    if (restoreGenerationRef.current !== generation) return;
-    setDraft(record);
-    setSource(record.source);
-    setCursor(record.cursor);
-    setOpenEditor(true);
-    onDraftId(record.id);
-  }, [editorSession, onDraftId, saveDraft]);
-
-  const openAdvanced = useCallback(async () => {
-    try {
-      await restorePromiseRef.current;
-      if (draftId !== null && pendingSaveRef.current.draft?.id !== draftId) return;
-      await flushPendingDraft();
-    } catch {
-      return;
-    }
-    onOpenAdvanced?.();
-  }, [draftId, flushPendingDraft, onOpenAdvanced]);
-
+  const approvalKey = JSON.stringify([draftId, source]);
+  const pythonTrustedConfirmed = pythonApproval === approvalKey;
   const preciseBlocked = barOnly && configuration.fidelityPreference === "PRECISE";
   const runRequest = useMemo<ChartStrategyRunRequest | null>(() => {
     if (draft === null || !editorSession || (preciseBlocked && !marketBatchAvailable) || !validStrategyRunSettings(configuration)) return null;
@@ -335,7 +164,7 @@ export function StrategyResearchScriptPanel({
   useControlCommands(() => ({ id: `host-strategy:${cellScope}`, title: "Host strategy editor and saved drafts", context: () => ({ session, sourceKind, draftId, source, configuration, runStatus }),
     snapshot: () => ({ session, sourceKind, draft, source, configuration, runStatus, needsData, recentDrafts, retiredDrafts, templates, pane, openEditor }), commands: [
       command("template", "Create a saved draft from an existing template.", object({ templateId: text(128) }), ({ templateId }) => { if (!templates.some((row) => row.id === templateId)) throw new Error("TEMPLATE_UNAVAILABLE"); return startDraft(templateId); }, { available: controlReady }),
-      command("selectDraft", "Select a currently listed draft.", object({ draftId: nullable(text(128)) }), ({ draftId }) => { if (draftId && !recentDrafts.some((row) => row.id === draftId)) throw new Error("DRAFT_UNAVAILABLE"); onDraftId(draftId); }, { available: controlReady }),
+      command("selectDraft", "Select a currently listed draft.", object({ draftId: nullable(text(128)) }), ({ draftId }) => { if (draftId && !recentDrafts.some((row) => row.id === draftId)) throw new Error("DRAFT_UNAVAILABLE"); return selectDraft(draftId); }, { available: controlReady }),
       command("source", "Edit the saved strategy source; flush separately to verify persistence.", object({ source: text(48000, 0) }), ({ source }) => setSource(source), { available: () => controlReady() && !!draft }),
       command("flush", "Flush the existing strategy draft persistence workflow.", empty, () => flushPendingDraft(), { available: () => !!draft }),
       command("configure", "Edit known host run settings using the same validation as the UI.", object({ rangeMode: choice(["ALL_AVAILABLE", "CUSTOM"]), customRange: nullable(object({ startMs: number(0, 1e15, true), endMs: number(0, 1e15, true) })), parameters: optional(record), fidelityPreference: optional(choice(["FAST", "PRECISE"])), executionOverrides: optional(object({ initialBalance: text(64), equityPercent: text(64), leverage: text(64), feeBps: text(64), slippageBps: text(64) })) }), (value) => { if (!validStrategyRunSettings(value) || (barOnly && !marketBatchAvailable && value.fidelityPreference === "PRECISE") || !onConfigure) throw new Error("RUN_SETTINGS_INVALID"); onConfigure(value); }, { available: () => controlReady() && !!onConfigure }),
@@ -354,9 +183,13 @@ export function StrategyResearchScriptPanel({
   return (
     <section className="strategy-research-script-panel" data-testid="strategy-research-script-panel">
       <h3 className="strategy-research-script-title">{draft?.displayName ?? t("strategy.scriptSlot")}</h3>
+      {saveFailed && <div role="alert">
+        {t("chartTester.autosave.error")}
+        <Button size="sm" onClick={() => { void flushPendingDraft().catch(() => undefined); }}>{t("shell.retry")}</Button>
+      </div>}
       {(recentDrafts.length > 0 || retiredDrafts.length > 0) && <Field label={t("chartTester.recentTitle")}
         {...(retiredDrafts.length > 0 ? { hint: t("strategyCollection.pyneRetired") } : {})}>
-        <Select size="sm" value={draftId ?? ""} onChange={(event) => onDraftId(event.target.value || null)}>
+        <Select size="sm" value={draftId ?? ""} onChange={(event) => { void selectDraft(event.target.value || null).catch(() => undefined); }}>
           <option value="">{t("chartTester.templateTitle")}</option>
           {recentDrafts.map((record) => <option key={record.id} value={record.id}>{record.displayName}</option>)}
           {retiredDrafts.map((record) => <option key={record.id} value={record.id} disabled data-retired="true">
