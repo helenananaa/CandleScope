@@ -133,11 +133,15 @@ export class KlineConsumerRecovery {
     }
     const pending = this.pending.get(key);
     const previous = pending && feed.isCurrent(series, pending.epoch) ? pending : undefined;
-    const epoch = feed.fenceDisconnectedRequests(series);
     // A forming row may finalize while disconnected and fall outside latest2.
     // Keep its timestamp even when no temporal hole remains in the window.
     const times = rows.map((row) => Number(row.time)).filter(Number.isFinite);
     if (times.length === 0 && !discoverTail && !previous) return;
+    // A cold window has no stream rows to protect. Fencing its only history
+    // request would strand bootstrap (including a materialized-only probe).
+    // Tail discovery still runs and is scoped to the same selection epoch.
+    const epoch = times.length || previous?.times.length
+      ? feed.fenceDisconnectedRequests(series) : feed.currentEpoch(series);
     const end = Math.max(previous?.end ?? -Infinity, ...times);
     const endRows = rows.filter((row) => Number(row.time) === end);
     const formingEnd = endRows.length && endRows.every((row) => row.is_closed === false)
