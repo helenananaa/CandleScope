@@ -35,7 +35,7 @@ test("packaging replaces timestamp caches and keeps imported bytecode sealed aft
 
     await compile({ electronPlatformName: "darwin", appOutDir: root, packager: { appInfo: { productFilename: "CandleScope" } } });
     const signed = await readFile(cache);
-    assert.equal(signed.readUInt32LE(4), 3, "existing caches must become checked-hash caches before signing");
+    assert.equal(signed.readUInt32LE(4), 1, "existing caches must become unchecked-hash caches before signing");
 
     currentRoot = `${root}-relocated`;
     await rename(root, currentRoot);
