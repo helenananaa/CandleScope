@@ -1,0 +1,404 @@
+"""Training start archive work: planning reuse, one hash per freeze, pins (#922)."""
+
+from __future__ import annotations
+
+import logging
+import shutil
+import threading
+from datetime import datetime, timezone
+from hashlib import sha256
+from pathlib import Path
+
+import pytest
+
+from app.data_engine.storage import raw_trade_archive as raw
+from app.data_engine.storage.raw_trade_archive import (
+    ParquetRawAggTradeArchive,
+    VerifiedRawAggTradeDay,
+)
+from app.replay.remote_trade_archive import (
+    RemoteRawAggTradeArchive,
+    publish_remote_agg_trade_index,
+)
+from app.replay.sources.trade_reader import PagedReplayTradeReader
+from tests.fixtures.replay.trade_fakes import FakeRawAggTradeArchive, make_trade_dataset, make_trade_row
+from tests.fixtures.replay.trade_service_fakes import (
+    INTERVAL_MS,
+    TRADE_REPLAY_START_MS,
+    verified_trade_archive,
+)
+
+IDENTITY = {"exchange": "binance", "market_type": "futures", "symbol": "BTCUSDT"}
+DAYS = ("2026-06-01", "2026-06-02")
+
+
+def _day_ms(day: str) -> int:
+    return int(datetime.fromisoformat(day).replace(tzinfo=timezone.utc).timestamp() * 1_000)
+
+
+def _import_day(archive, day: str, first_id: int, *, count: int = 7, symbol: str = "BTCUSDT") -> None:
+    start = _day_ms(day)
+    rows = []
+    for index in range(count):
+        timestamp = start + index * INTERVAL_MS + 1_000
+        rows.append({
+            "exchange": "binance", "market_type": "futures", "symbol": symbol,
+            "agg_trade_id": first_id + index,
+            "first_trade_id": 10_000 + first_id + index, "last_trade_id": 10_000 + first_id + index,
+            "price": 100 + index, "quantity": 1, "quote_quantity": 100 + index,
+            "trade_time_ms": timestamp, "event_time_ms": timestamp, "received_at_ms": timestamp,
+            "is_buyer_maker": index % 2 == 0, "source": "binance_public",
+        })
+    archive.import_verified_day(rows, VerifiedRawAggTradeDay(
+        exchange="binance", market_type="futures", symbol=symbol, date=day,
+        source_url=(
+            "https://data.binance.vision/data/futures/um/daily/aggTrades/"
+            f"{symbol}/{symbol}-aggTrades-{day}.zip"
+        ),
+        source_file=f"{symbol}-aggTrades-{day}.zip",
+        source_checksum_sha256=sha256(f"{symbol}-{day}".encode()).hexdigest(),
+        row_count=count,
+        first_agg_trade_id=first_id,
+        last_agg_trade_id=first_id + count - 1,
+        first_trade_time_ms=int(rows[0]["trade_time_ms"]),
+        last_trade_time_ms=int(rows[-1]["trade_time_ms"]),
+    ))
+
+
+def _archive(root: Path) -> ParquetRawAggTradeArchive:
+    archive = ParquetRawAggTradeArchive(
+        root, max_rows_per_file=3, max_scan_rows=10_000, max_physical_scan_rows=10_000,
+    )
+    _import_day(archive, DAYS[0], 1_000)
+    _import_day(archive, DAYS[1], 1_007)
+    return archive
+
+
+@pytest.fixture
+def archive(tmp_path):
+    return _archive(tmp_path / "archive")
+
+
+def _partition(archive, day: str, symbol: str = "BTCUSDT") -> Path:
+    return archive.root / f"exchange=binance/market_type=futures/symbol={symbol}/date={day}"
+
+
+def _plan(archive):
+    return archive.list_selection_windows(**IDENTITY, verify_parquet=False)
+
+
+def _full(archive):
+    return archive.list_selection_windows(**IDENTITY)
+
+
+def _count_object_checks(archive, monkeypatch) -> list[tuple[str, bool]]:
+    checks: list[tuple[str, bool]] = []
+    validate = archive._validate_verified_receipt_objects
+
+    def counted(partition, receipt, **kwargs):
+        checks.append((partition.name, kwargs.get("verify_parquet", True)))
+        return validate(partition, receipt, **kwargs)
+
+    monkeypatch.setattr(archive, "_validate_verified_receipt_objects", counted)
+    return checks
+
+
+def test_planning_reuses_a_day_until_one_of_its_files_changes(archive, monkeypatch):
+    checks = _count_object_checks(archive, monkeypatch)
+    full = _full(archive)
+    assert [(item.start_time_ms, item.partition_count) for item in full] == [(_day_ms(DAYS[0]), 2)]
+    checks.clear()
+    assert _plan(archive) == full
+    assert sorted(checks) == [("date=2026-06-01", False), ("date=2026-06-02", False)]
+    checks.clear()
+    assert _plan(archive) == full
+    assert checks == []
+
+    # A sidecar written again with the same bytes is a new file.
+    sidecar = next(_partition(archive, DAYS[1]).glob("*.manifest.json"))
+    content = sidecar.read_bytes()
+    sidecar.unlink()
+    sidecar.write_bytes(content)
+    assert _plan(archive) == full
+    assert checks == [("date=2026-06-02", False)]
+
+
+@pytest.mark.parametrize("change", ["body", "sidecar", "quarantine", "retire", "link", "receipt"])
+def test_planning_drops_a_changed_day_it_had_reused(archive, tmp_path, change):
+    assert _plan(archive) == _full(archive)
+    partition = _partition(archive, DAYS[1])
+    if change == "body":
+        next(partition.glob("*.parquet")).unlink()
+    elif change == "sidecar":
+        sidecar = next(partition.glob("*.manifest.json"))
+        sidecar.write_bytes(sidecar.read_bytes() + b" ")
+    elif change == "quarantine":
+        (partition / "_verified_import_conflict.json").write_text("{}", encoding="utf-8")
+    elif change == "retire":
+        partition.rename(partition.with_name(f".retired-{partition.name}"))
+    elif change == "link":
+        # The same files behind a link outside the archive root.
+        outside = tmp_path / "outside"
+        shutil.move(partition, outside)
+        partition.symlink_to(outside, target_is_directory=True)
+    else:
+        (partition / "_verified_import.json").write_text("{", encoding="utf-8")
+    windows = _plan(archive)
+    assert windows == _full(archive)
+    assert [(item.start_time_ms, item.partition_count) for item in windows] == [(_day_ms(DAYS[0]), 1)]
+
+
+def test_planning_keeps_no_failed_check(archive, monkeypatch):
+    validate = archive._validate_verified_receipt_objects
+    calls = []
+    failures = [RuntimeError("transient read failure")]
+
+    def fails_once(partition, receipt, **kwargs):
+        calls.append(partition.name)
+        if failures:
+            raise failures.pop()
+        return validate(partition, receipt, **kwargs)
+
+    monkeypatch.setattr(archive, "_validate_verified_receipt_objects", fails_once)
+    assert [(item.start_time_ms, item.partition_count) for item in _plan(archive)] == [
+        (_day_ms(DAYS[1]), 1),
+    ]
+    calls.clear()
+    assert [(item.start_time_ms, item.partition_count) for item in _plan(archive)] == [
+        (_day_ms(DAYS[0]), 2),
+    ]
+    assert calls == ["date=2026-06-01"]
+
+
+def test_day_check_without_bodies_leaves_the_hash_to_the_freeze(archive):
+    body = next(_partition(archive, DAYS[1]).glob("*.parquet"))
+    content = bytearray(body.read_bytes())
+    content[len(content) // 2] ^= 0xFF
+    body.write_bytes(bytes(content))
+    assert archive.has_verified_day(**IDENTITY, day=DAYS[1], verify_parquet=False)
+    with pytest.raises(RuntimeError, match="checksum"):
+        archive.has_verified_day(**IDENTITY, day=DAYS[1])
+    assert archive.has_verified_day(**IDENTITY, day=DAYS[1], allow_repair=True) is False
+    with pytest.raises(RuntimeError, match="checksum"):
+        archive.freeze_dataset(
+            **IDENTITY, start_time_ms=_day_ms(DAYS[1]), end_time_ms=_day_ms(DAYS[1]) + 86_399_999,
+        )
+    # Quarantine and retirement are checked before any reuse.
+    (_partition(archive, DAYS[0]) / "_verified_import_conflict.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="quarantined"):
+        archive.has_verified_day(**IDENTITY, day=DAYS[0], verify_parquet=False)
+
+
+def test_identity_listing_reads_one_good_receipt_per_directory(archive, monkeypatch):
+    _import_day(archive, DAYS[0], 5_000, symbol="ETHUSDT")
+    _import_day(archive, DAYS[1], 5_007, symbol="ETHUSDT")
+    # A broken first day does not hide the identity of the days after it.
+    (_partition(archive, DAYS[0], "ETHUSDT") / "_verified_import.json").write_text("{", encoding="utf-8")
+    reads = []
+    read = ParquetRawAggTradeArchive._read_verified_receipt
+
+    def counted(path):
+        reads.append(path.parent.name)
+        return read(path)
+
+    monkeypatch.setattr(ParquetRawAggTradeArchive, "_read_verified_receipt", staticmethod(counted))
+    # Directory listing order differs between file systems; fix it here.
+    paths = sorted(archive._verified_receipt_paths())
+    monkeypatch.setattr(archive, "_verified_receipt_paths", lambda: iter(paths))
+    expected = [dict(IDENTITY), {**IDENTITY, "symbol": "ETHUSDT"}]
+    assert archive.list_selection_candidates() == expected
+    # BTC stops at its first day; ETH reads its broken day and the next one.
+    assert reads == ["date=2026-06-01", "date=2026-06-01", "date=2026-06-02"]
+    assert archive.list_verified_identities() == expected
+    assert archive.has_verified_identity()
+
+
+def test_object_paths_follow_a_moved_root_link(tmp_path):
+    real = tmp_path / "real"
+    _archive(real)
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    archive = ParquetRawAggTradeArchive(link, max_scan_rows=10_000, max_physical_scan_rows=10_000)
+    ref = archive.freeze_dataset(
+        **IDENTITY, start_time_ms=_day_ms(DAYS[0]), end_time_ms=_day_ms(DAYS[1]) + 86_399_999,
+    )
+    copy = tmp_path / "copy"
+    shutil.copytree(real, copy, symlinks=True)
+    link.unlink()
+    link.symlink_to(copy, target_is_directory=True)
+    archive.validate_dataset(ref)
+    assert archive._resolve_object_path(ref.objects[0].object_id).is_relative_to(copy.resolve())
+    with pytest.raises(RuntimeError, match="escaped archive root"):
+        archive._resolve_object_path(f"../real/{ref.objects[0].object_id}")
+
+
+def _old_freeze_paging(monkeypatch):
+    monkeypatch.setattr(raw, "_FREEZE_PAGE_FACTOR", 1)
+    monkeypatch.setattr(raw, "_FREEZE_BATCH_ROWS", 1)
+    monkeypatch.setattr(raw, "_freeze_page_rows", lambda _objects, _next_id, page_rows: page_rows)
+
+
+@pytest.mark.parametrize("page_rows", [1, 2, 3, 4, 50_000])
+@pytest.mark.parametrize("start_minute,end_minute", [(0, 2 * 1_440 - 1), (1, 1_440 + 4), (2, 5)])
+def test_freeze_reference_does_not_depend_on_scan_paging(archive, monkeypatch, page_rows, start_minute, end_minute):
+    request = dict(
+        **IDENTITY,
+        start_time_ms=_day_ms(DAYS[0]) + start_minute * INTERVAL_MS,
+        end_time_ms=_day_ms(DAYS[0]) + end_minute * INTERVAL_MS + 59_999,
+    )
+    with monkeypatch.context() as old:
+        _old_freeze_paging(old)
+        expected = archive.freeze_dataset(**request, page_rows=page_rows)
+    pages = []
+    scan = archive.scan_page
+
+    def observed(**kwargs):
+        page = scan(**kwargs)
+        pages.append(page.count if isinstance(page, raw._ReplayColumnPage) else len(page.rows))
+        return page
+
+    monkeypatch.setattr(archive, "scan_page", observed)
+    assert archive.freeze_dataset(**request, page_rows=page_rows) == expected
+    assert sum(pages) == expected.row_count
+
+
+def test_freeze_hashes_each_file_once_before_its_final_check(archive, monkeypatch):
+    hashed = []
+    file_sha256 = raw._file_sha256
+
+    def counted(path):
+        hashed.append(path.name)
+        return file_sha256(path)
+
+    monkeypatch.setattr(raw, "_file_sha256", counted)
+    ref = archive.freeze_dataset(
+        **IDENTITY, start_time_ms=_day_ms(DAYS[0]), end_time_ms=_day_ms(DAYS[1]) + 86_399_999,
+    )
+    names = [item.object_id.rsplit("/", 1)[-1] for item in ref.objects]
+    assert len(names) == 6
+    # Discovery under the lease, then validate_dataset at the end. Sidecars are
+    # read and hashed from their parsed bytes.
+    assert sorted(hashed) == sorted(names * 2)
+
+
+def test_reader_trusts_only_a_live_pin_of_its_reference(archive, monkeypatch):
+    whole = archive.freeze_dataset(
+        **IDENTITY, start_time_ms=_day_ms(DAYS[0]), end_time_ms=_day_ms(DAYS[1]) + 86_399_999,
+    )
+    first_day = archive.freeze_dataset(
+        **IDENTITY, start_time_ms=_day_ms(DAYS[0]), end_time_ms=_day_ms(DAYS[0]) + 86_399_999,
+    )
+    validated = []
+    validate = archive.validate_dataset
+
+    def counted(dataset_ref):
+        validated.append(dataset_ref)
+        return validate(dataset_ref)
+
+    monkeypatch.setattr(archive, "validate_dataset", counted)
+    token = archive.pin_dataset(whole)
+    assert validated == [whole]
+    assert archive.holds_pin(token, whole)
+    assert not archive.holds_pin(token, first_day)
+    validated.clear()
+    pinned = PagedReplayTradeReader(archive, whole, page_rows=4, pin_token=token)
+    assert validated == []
+    assert [trade.agg_trade_id for trade in pinned.read_page(None).trades] == [1_000, 1_001, 1_002, 1_003]
+    PagedReplayTradeReader(archive, first_day, page_rows=4, pin_token=token)
+    PagedReplayTradeReader(archive, whole, page_rows=4)
+    PagedReplayTradeReader(archive, whole, page_rows=4, pin_token="unknown")
+    assert validated == [first_day, whole, whole]
+    validated.clear()
+    archive.release_dataset(token)
+    assert not archive.holds_pin(token, whole)
+    PagedReplayTradeReader(archive, whole, page_rows=4, pin_token=token)
+    assert validated == [whole]
+
+
+def test_reader_validates_an_archive_without_pins():
+    rows = [make_trade_row(index) for index in range(3)]
+    archive = FakeRawAggTradeArchive(rows)
+    validated = []
+    archive.validate_dataset = validated.append  # type: ignore[method-assign]
+    ref = make_trade_dataset(len(rows))
+    PagedReplayTradeReader(archive, ref, page_rows=2, pin_token="token")  # type: ignore[arg-type]
+    assert validated == [ref]
+
+
+def _remote(tmp_path):
+    origin_root = tmp_path / "origin"
+    verified_trade_archive(origin_root)
+    publish_remote_agg_trade_index(origin_root)
+    remote = RemoteRawAggTradeArchive(tmp_path / "cache", origin_root)
+    request = dict(
+        **IDENTITY, start_time_ms=TRADE_REPLAY_START_MS,
+        end_time_ms=TRADE_REPLAY_START_MS + 4 * INTERVAL_MS - 1,
+    )
+    return remote, request
+
+
+def test_cached_official_freeze_hashes_bodies_only_inside_the_freeze(tmp_path, monkeypatch):
+    remote, request = _remote(tmp_path)
+    frozen = remote.freeze_dataset(**request)
+    checks = []
+    has_day = remote.cache.has_verified_day
+
+    def counted(**kwargs):
+        checks.append(kwargs.get("verify_parquet", True))
+        return has_day(**kwargs)
+
+    monkeypatch.setattr(remote.cache, "has_verified_day", counted)
+    hits = remote.diagnostics()["official_cache_hits"]
+    assert remote.freeze_dataset(**request) == frozen
+    assert checks == [False]
+    assert remote.diagnostics()["official_cache_hits"] == hits + 1
+
+
+def test_cached_official_freeze_failure_without_damage_is_raised_as_is(tmp_path, monkeypatch):
+    remote, request = _remote(tmp_path)
+    remote.freeze_dataset(**request)
+    failure = raw.RawAggTradeScanLimitError("scan budget")
+
+    def refuse(**_kwargs):
+        raise failure
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("an intact day needs no repair")
+
+    monkeypatch.setattr(remote.cache, "freeze_dataset", refuse)
+    monkeypatch.setattr(remote, "_materialize_missing_days", unexpected)
+    with pytest.raises(raw.RawAggTradeScanLimitError) as caught:
+        remote.freeze_dataset(**request)
+    assert caught.value is failure
+
+
+def test_replay_import_warmup_runs_once_and_logs_failures(monkeypatch, caplog):
+    from types import SimpleNamespace
+
+    from app.replay import import_warmup
+
+    imported = []
+    finished = threading.Event()
+
+    def fake_import(name):
+        imported.append(name)
+        if name == "missing.module":
+            raise ImportError("not installed")
+        if name == "json":
+            finished.set()
+
+    modules = (*import_warmup._MODULES, "missing.module", "json")
+    monkeypatch.setattr(import_warmup, "_started", False)
+    monkeypatch.setattr(import_warmup, "_MODULES", modules)
+    monkeypatch.setattr(import_warmup, "importlib", SimpleNamespace(import_module=fake_import))
+    with caplog.at_level(logging.WARNING, logger=import_warmup.__name__):
+        import_warmup.warm_replay_imports()
+        import_warmup.warm_replay_imports()
+        assert finished.wait(5)
+        for thread in threading.enumerate():
+            if thread.name == "replay-import-warmup":
+                thread.join(5)
+    assert imported == list(modules)
+    assert [record.getMessage() for record in caplog.records] == [
+        "Replay could not import missing.module in the background",
+    ]
