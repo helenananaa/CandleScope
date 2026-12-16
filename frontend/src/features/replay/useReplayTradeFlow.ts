@@ -52,8 +52,12 @@ export function useReplayTradeFlow({
       return;
     }
     if (paused) return;
-    const abort = new AbortController();
     const current = cursorRef.current;
+    // A command that revealed no trade on this track (a clock-only advance,
+    // a quiet market) leaves the page as it is; an empty page would only
+    // reset its delta.
+    if (current?.key === key && current.sequence === revealedSequence) return;
+    const abort = new AbortController();
     const incrementalCursor = current?.key === key
       && current.sequence <= revealedSequence
       && revealedSequence - current.sequence <= 200
