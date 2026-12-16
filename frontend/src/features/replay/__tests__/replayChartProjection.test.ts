@@ -348,8 +348,10 @@ test("a tape cell spaces progress loads while a cursor command runs and loads it
     assert.deepEqual(requests, [7]);
     const ended = performance.now();
     cell.setAdvancePending(false);
-    await until(() => cell.getSnapshot().tapeObservation?.sourceSequence === 20);
+    // The final position is requested at once, not after the 100 ms spacing.
+    await until(() => requests.length === 2);
     assert.ok(performance.now() - ended < 90);
+    await until(() => cell.getSnapshot().tapeObservation?.sourceSequence === 20);
     assert.deepEqual(requests, [7, 20]);
   } finally { release(); }
 });
