@@ -894,6 +894,48 @@ async def test_phase17_drawing_route_uses_the_canonical_document_budget(
         await service.shutdown(step_timeout=1.0)
 
 
+async def test_trade_flow_page_stops_when_its_http_observer_leaves():
+    """The panel aborts a stale page; the route must not keep a busy actor waiting."""
+    from types import SimpleNamespace
+
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    class Training:
+        async def trade_flow_page(self, run_id, *, track_id, after_sequence, limit):
+            assert (run_id, track_id, after_sequence, limit) == ("run-1", "track-1", 7, 200)
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+    incoming = asyncio.Queue()
+    await incoming.put({"type": "http.request", "body": b"", "more_body": False})
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    app = _app(SimpleNamespace(training=Training()))
+    path = "/api/v1/replay/runs/run-1/trade-flow"
+    task = asyncio.create_task(app({"type": "http", "asgi": {"version": "3.0"},
+        "http_version": "1.1", "method": "GET", "scheme": "http", "path": path,
+        "raw_path": path.encode(), "query_string": b"track_id=track-1&after_sequence=7&limit=200",
+        "root_path": "", "headers": [], "client": ("127.0.0.1", 1234), "server": ("test", 80)},
+        incoming.get, send))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        await incoming.put({"type": "http.disconnect"})
+        await asyncio.wait_for(cancelled.wait(), 2)
+        await asyncio.wait_for(task, 2)
+        assert [message["status"] for message in sent if message["type"] == "http.response.start"] == [499]
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 async def test_phase8_plan_and_trade_flow_routes_fail_closed_by_source(
     tmp_path: Path,
 ) -> None:
