@@ -197,6 +197,16 @@ def _environment():
     return dict(os.environ), os.getcwd(), tuple(sys.path)
 
 
+def _sends_descriptor(events):
+    # A cold Linux worker receives a large batch as an anonymous file
+    # descriptor. A running standby could only take it over its pipe, as a
+    # second full copy, so these runs keep the cold start.
+    from .spawn_events import _LARGE_BATCH
+
+    return (os.name != "nt" and hasattr(os, "memfd_create") and len(events) >= _LARGE_BATCH
+            and getenv("BACKTEST_MAPPED_SPAWN_ENABLED", "1").strip() == "1")
+
+
 class _RunProcess:
     """One spawned run worker with its pipes and shared supervision values."""
 
@@ -371,7 +381,7 @@ def execute(service, run_id, spec, events, options):
     # returned record, so its runs also return a short acknowledgement.
     standby = getattr(service, "_worker_standby", None)
     ack = standby is not None
-    worker = None if standby is None else standby.take()
+    worker = None if standby is None or _sends_descriptor(events) else standby.take()
     cold = worker is None
     if cold:
         worker = _RunProcess(context, standby=False)

@@ -300,6 +300,41 @@ def test_standby_that_cannot_decode_its_run_fails_it(tmp_path, monkeypatch):
     assert not _run_processes()
 
 
+def test_large_descriptor_batch_keeps_the_cold_start(tmp_path, monkeypatch):
+    # A regular file stands in for a Linux memfd, so this runs on every POSIX system.
+    if os.name == "nt":
+        pytest.skip("Windows hands its mapping name to a standby")
+    monkeypatch.setenv("BACKTEST_COLOCATED_BAR_ENABLED", "1")
+    run, services = _seeded(tmp_path, lanes=("cold", "large"))
+    created = []
+
+    def memfd_create(name):
+        created.append(tmp_path / f"{name}-{len(created)}")
+        return os.open(created[-1], os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+    monkeypatch.setattr(os, "memfd_create", memfd_create, raising=False)
+    monkeypatch.setattr(spawn_events, "_LARGE_BATCH", len(bars()))
+    provider = lambda: IsolatedStrategyProvider("builtin-sma-cross-v1", step_timeout_s=2)  # noqa: E731
+    standby = None
+    try:
+        cold = services["cold"].execute_bar_run(run, events=bars(), provider=provider(), now_ms=3)
+        standby, ready = _warm(services["large"])
+        acknowledged = services["large"].execute_bar_run(run, events=bars(), provider=provider(), now_ms=3)
+        # Both runs received the batch by descriptor; the standby still waits for a smaller run.
+        assert len(created) == 2
+        assert standby._ready is ready and ready.process.is_alive()
+        assert set(acknowledged) == {"run_id", "state", "generation", "execution_lane", "worker_python",
+                                     "result_hashes"}
+        assert acknowledged["result_hashes"] == {
+            name: cold["result"][name] for name in ("decision_hash", "fill_hash", "ledger_hash", "report_hash")}
+        assert services["large"].get_report(run) == services["cold"].get_report(run)
+    finally:
+        if standby is not None:
+            standby.close()
+        for service in services.values():
+            service.shutdown()
+    assert not _run_processes()
+
+
 def test_closed_standby_stops_its_process_and_starts_no_other(tmp_path):
     standby = WorkerStandby()
     assert standby.take() is None
