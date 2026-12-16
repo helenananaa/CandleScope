@@ -242,3 +242,20 @@ test("the end of a cursor command keeps a request that already asks for its fina
     assert.equal(f.cancelled(), 1);
   } finally { f.viewer.dispose(); }
 });
+
+test("the end of a quick step keeps the load the previous step's end started", async () => {
+  const f = fixture();
+  try {
+    f.viewer.update(); await until(() => f.observations.length === 1);
+    // Step one ends and loads its position at once.
+    f.viewer.hold(true); f.advance(8); f.state.block = true; f.viewer.hold(false);
+    await until(() => f.waiting.length === 1);
+    // Step two ends before that load returns; dropping it would show nothing
+    // for as long as the user keeps stepping faster than one chart load.
+    f.viewer.hold(true); f.advance(9); f.viewer.hold(false);
+    assert.equal(f.cancelled(), 0);
+    f.state.block = false; f.waiting[0]!();
+    await until(() => f.observations.at(-1)?.sourceSequence === 9);
+    assert.deepEqual(f.observations.map(value => value?.sourceSequence), [7, 8, 9]);
+  } finally { f.viewer.dispose(); }
+});

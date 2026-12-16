@@ -47,7 +47,9 @@ export const TAPE_VIEWER_HOLD_SPACING_MS = 750;
  * Rewinds and disposal cancel it; forward playback cannot starve preparation.
  * While a cursor command runs, a chart that already shows bars asks for its
  * progress at most every TAPE_VIEWER_HOLD_SPACING_MS. When the command ends,
- * an older request is dropped and the final position loads at once.
+ * such a progress request for an older position is dropped and the final
+ * position loads at once. A load that began after the previous command ended
+ * is kept, so quick repeated steps still show each finished position.
  */
 export class ReplayTapeViewer {
   private seen: ReplayTapeViewerAuthority | null = null;
@@ -59,7 +61,8 @@ export class ReplayTapeViewer {
   private failed = false;
   private forced = false;
   private holding = false;
-  private requested: ReplayTapeViewerAuthority | null = null;
+  /** Position of the in-flight request when it began during a cursor command. */
+  private heldRequest: ReplayTapeViewerAuthority | null = null;
   private startedAt = -Infinity;
   private waiters: ((ok: boolean) => void)[] = [];
   constructor(private readonly options: Options) {
@@ -101,8 +104,8 @@ export class ReplayTapeViewer {
     this.holding = pending;
     if (pending) return;
     const current = this.options.authority();
-    if (this.provider && this.requested && current && !same(this.requested, current)) {
-      this.version++; this.provider.cancel(); this.provider = null; this.requested = null;
+    if (this.provider && this.heldRequest && current && !same(this.heldRequest, current)) {
+      this.version++; this.provider.cancel(); this.provider = null; this.heldRequest = null;
     }
     if (this.timer) clearTimeout(this.timer); this.timer = null;
     this.startedAt = -Infinity;
@@ -126,7 +129,7 @@ export class ReplayTapeViewer {
       identity: options.identity, sourceSequence: selected.sourceSequence,
       ...(options.fetcher ? { fetcher: options.fetcher } : {}), ...(options.request ? { request: options.request } : {}),
       ...(options.apiBase === undefined ? {} : { apiBase: options.apiBase }) });
-    this.provider = provider; this.requested = selected; this.startedAt = performance.now();
+    this.provider = provider; this.heldRequest = this.holding ? selected : null; this.startedAt = performance.now();
     options.loading(true); options.error(null);
     try {
       // Publish a useful first viewport before preparing a full history page.
@@ -160,7 +163,7 @@ export class ReplayTapeViewer {
     } finally {
       provider.cancel();
       if (this.provider === provider) {
-        this.provider = null; this.requested = null;
+        this.provider = null; this.heldRequest = null;
         options.loading(false);
         this.update();
       }
