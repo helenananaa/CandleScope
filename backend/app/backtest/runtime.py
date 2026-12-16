@@ -930,8 +930,11 @@ class BacktestWorker:
                             self._reconcile_studies(service)
                         next_reconcile = now + 1.0
                     # Clear before claiming, so a run queued after this claim
-                    # still ends the wait below.
+                    # still ends the wait below. Shutdown sets the wake-up
+                    # after the stop flag, so a cleared shutdown is seen here.
                     wake.clear()
+                    if self._stop.is_set():
+                        continue
                     record = service.repository.claim_next_queued(
                         owner=owner,
                         now_ms=_now_ms(),

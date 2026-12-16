@@ -508,3 +508,46 @@ def test_idle_worker_slot_wakes_when_a_run_is_queued(tmp_path, monkeypatch):
         host.shutdown()
         api.shutdown()
     assert time.monotonic() - stopped < 5
+
+
+def test_shutdown_signalled_while_a_slot_clears_its_wakeup_still_stops_it(tmp_path, monkeypatch):
+    from app.backtest import runtime
+    from app.backtest.repository import BacktestRepository
+    from app.backtest.runtime import BacktestRuntime
+
+    monkeypatch.setattr(runtime, "_IDLE_POLL_SECONDS", 60.0)
+    looked = threading.Event()
+    claim = BacktestRepository.claim_next_queued
+
+    def observed_claim(self, **kwargs):
+        record = claim(self, **kwargs)
+        if record is None:
+            looked.set()
+        return record
+    monkeypatch.setattr(BacktestRepository, "claim_next_queued", observed_claim)
+    host = BacktestRuntime.start(_settings(tmp_path, BACKTEST_MAX_ACTIVE_RUNS="1"), local_data_dir=tmp_path / "local")
+    wake = host.worker._wakes[0]
+    signals, clearing = [], threading.Event()
+    set_wake, clear_wake = wake.set, wake.clear
+
+    def counted_set():
+        signals.append(1)
+        set_wake()
+
+    def late_clear():
+        # Clear only after shutdown has set both the stop flag and this wake-up.
+        clearing.set()
+        deadline = time.monotonic() + 5
+        while len(signals) < 2 and time.monotonic() < deadline:
+            time.sleep(.001)
+        clear_wake()
+    try:
+        assert looked.wait(10)  # the slot is idle in its wait
+        wake.set, wake.clear = counted_set, late_clear
+        wake.set()  # as a queued run would
+        assert clearing.wait(10)
+        stopped = time.monotonic()
+    finally:
+        host.shutdown()
+    assert len(signals) == 2
+    assert time.monotonic() - stopped < 5
