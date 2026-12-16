@@ -259,3 +259,33 @@ test("the end of a quick step keeps the load the previous step's end started", a
     assert.deepEqual(f.observations.map(value => value?.sourceSequence), [7, 8, 9]);
   } finally { f.viewer.dispose(); }
 });
+
+test("a progress load still running when its command ends is kept as that command's final load", async () => {
+  const f = fixture();
+  try {
+    f.viewer.update(); await until(() => f.observations.length === 1);
+    // Step one's last frame starts a progress load before the acknowledgement.
+    f.viewer.hold(true); f.state.block = true; await delay(TAPE_VIEWER_HOLD_SPACING_MS);
+    f.advance(8); await until(() => f.waiting.length === 1);
+    f.viewer.hold(false);
+    // Step two ends before that load returns.
+    f.viewer.hold(true); f.advance(9); f.viewer.hold(false);
+    assert.equal(f.cancelled(), 0);
+    f.state.block = false; f.waiting[0]!();
+    await until(() => f.observations.at(-1)?.sourceSequence === 9);
+    assert.deepEqual(f.observations.map(value => value?.sourceSequence), [7, 8, 9]);
+  } finally { f.viewer.dispose(); }
+});
+
+test("the end of a command keeps a chart's first viewport loading", async () => {
+  const f = fixture(); f.state.block = true;
+  try {
+    // The chart opened during a fast-forward and has shown nothing yet.
+    f.viewer.hold(true); f.viewer.update(); await until(() => f.waiting.length === 1);
+    f.advance(30); f.viewer.hold(false);
+    assert.equal(f.cancelled(), 0);
+    f.state.block = false; f.waiting[0]!();
+    await until(() => f.observations.at(-1)?.sourceSequence === 30);
+    assert.deepEqual(f.observations.map(value => value?.sourceSequence), [7, 30]);
+  } finally { f.viewer.dispose(); }
+});

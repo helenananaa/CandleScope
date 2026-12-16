@@ -48,8 +48,9 @@ export const TAPE_VIEWER_HOLD_SPACING_MS = 750;
  * While a cursor command runs, a chart that already shows bars asks for its
  * progress at most every TAPE_VIEWER_HOLD_SPACING_MS. When the command ends,
  * such a progress request for an older position is dropped and the final
- * position loads at once. A load that began after the previous command ended
- * is kept, so quick repeated steps still show each finished position.
+ * position loads at once. A first viewport, and any request that outlives the
+ * end of a command, is kept, so quick repeated steps still show each finished
+ * position.
  */
 export class ReplayTapeViewer {
   private seen: ReplayTapeViewerAuthority | null = null;
@@ -61,7 +62,7 @@ export class ReplayTapeViewer {
   private failed = false;
   private forced = false;
   private holding = false;
-  /** Position of the in-flight request when it began during a cursor command. */
+  /** Position of the in-flight request while it is only a progress load. */
   private heldRequest: ReplayTapeViewerAuthority | null = null;
   private startedAt = -Infinity;
   private waiters: ((ok: boolean) => void)[] = [];
@@ -93,7 +94,7 @@ export class ReplayTapeViewer {
     }
     this.seen = current;
     if (this.provider || this.timer || this.failed || (!this.forced && (same(this.shown, current) || this.options.target.rightTruncated))) return;
-    const spacing = this.holding && this.shown !== null && !this.forced ? TAPE_VIEWER_HOLD_SPACING_MS : 100;
+    const spacing = this.progressOnly() ? TAPE_VIEWER_HOLD_SPACING_MS : 100;
     const delay = Math.max(0, spacing - (performance.now() - this.startedAt));
     if (delay) this.timer = setTimeout(() => { this.timer = null; this.update(); }, delay);
     else void this.load(current);
@@ -105,8 +106,10 @@ export class ReplayTapeViewer {
     if (pending) return;
     const current = this.options.authority();
     if (this.provider && this.heldRequest && current && !same(this.heldRequest, current)) {
-      this.version++; this.provider.cancel(); this.provider = null; this.heldRequest = null;
+      this.version++; this.provider.cancel(); this.provider = null;
     }
+    // A request that is still running now loads the command's final position.
+    this.heldRequest = null;
     if (this.timer) clearTimeout(this.timer); this.timer = null;
     this.startedAt = -Infinity;
     this.update();
@@ -123,13 +126,16 @@ export class ReplayTapeViewer {
 
   private settle(ok: boolean) { for (const waiter of this.waiters.splice(0)) waiter(ok); }
 
+  /** A cursor command is running and the chart already shows bars. */
+  private progressOnly() { return this.holding && this.shown !== null && !this.forced; }
+
   private async load(selected: ReplayTapeViewerAuthority): Promise<void> {
     const { options } = this, token = this.version;
     const provider = new ReplayTapeHistoryProvider({ sessionId: options.sessionId, trackId: options.trackId,
       identity: options.identity, sourceSequence: selected.sourceSequence,
       ...(options.fetcher ? { fetcher: options.fetcher } : {}), ...(options.request ? { request: options.request } : {}),
       ...(options.apiBase === undefined ? {} : { apiBase: options.apiBase }) });
-    this.provider = provider; this.heldRequest = this.holding ? selected : null; this.startedAt = performance.now();
+    this.provider = provider; this.heldRequest = this.progressOnly() ? selected : null; this.startedAt = performance.now();
     options.loading(true); options.error(null);
     try {
       // Publish a useful first viewport before preparing a full history page.
