@@ -247,7 +247,7 @@ class TapeChartBuilder:
             self._feed(bar, end - self.base, count)
             self.next_base = end
 
-    def seed_published(self, state, last, *, max_rows):
+    def seed_published(self, state, last, *, max_rows, published_id=None):
         """Fold a complete, committed base-grid window instead of raw rows.
 
         A new window takes every closed execution minute from its start.
@@ -257,12 +257,16 @@ class TapeChartBuilder:
         partial bar. History and warmup were prepared separately. Keep the
         forming minute editable so a following trade at the same time still
         extends this projection.
+
+        ``published_id`` is the id the session published for ``last``. A
+        blind session counts its trades from one, while ``last`` keeps the
+        archive id that the next raw page continues from.
         """
         if (state["base_interval"] != self.base_interval
                 or state["display_interval"] != self.base_interval
                 or state["finalized"] or state["forming"] is None
                 or state["last_trade_time_ms"] != last.trade_time_ms
-                or state["last_agg_trade_id"] != last.agg_trade_id
+                or state["last_agg_trade_id"] != (last.agg_trade_id if published_id is None else published_id)
                 or not self.start <= last.trade_time_ms <= self.terminal):
             return False
         if self.last_trade is None:

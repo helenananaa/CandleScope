@@ -488,10 +488,13 @@ class TapeDisplayProjection:
                 and (gap >= self.page_rows or not fresh)
             ):
                 candidate = window.builder.fork()
+                last = window.last.with_time_offset(window.offset_ms)
                 if candidate.seed_published(
                     published,
-                    window.last.with_time_offset(window.offset_ms),
+                    last,
                     max_rows=self.page_rows if fresh else min(self.page_rows, gap),
+                    # A blind session publishes the trade at sequence N as id N.
+                    published_id=window.target_sequence if config.blind_mode else last.agg_trade_id,
                 ):
                     window.builder = candidate
                     window.next_sequence = window.target_sequence

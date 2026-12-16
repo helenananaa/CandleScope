@@ -60,6 +60,26 @@ async def dense_source(tmp_path, monkeypatch, *, blind=False):
     return service, session, snapshot, frozen, terminal, trades, common
 
 
+def published_builder(frozen, terminal, trades, sequence, *, blind):
+    """The bar builder an actor publishes after ``sequence`` trades.
+
+    A blind session renumbers trades from one (TradeReplaySource._public_trade).
+    """
+    from app.replay.bars.trade_builder import TradeReplayBarBuilder
+
+    execution = TradeReplayBarBuilder(
+        base_interval="1m", display_interval="1m", replay_start_ms=frozen.replay_start_ms,
+        replay_end_time_ms=terminal, warmup_bars=frozen.warmup_rows, max_closed_bars=500,
+    )
+    origin = trades[0].first_trade_id
+    for index, trade in enumerate(trades[:sequence]):
+        execution.apply_trade(trade.with_public_identity(
+            agg_trade_id=index + 1, first_trade_id=trade.first_trade_id - origin + 1,
+            last_trade_id=trade.last_trade_id - origin + 1,
+        ) if blind else trade)
+    return execution.snapshot()
+
+
 def ready(projection, **request):
     for _ in range(200):
         result = projection.compute(**request)
@@ -395,7 +415,6 @@ async def test_larger_tape_viewport_reuses_only_the_complete_retained_prefix(tmp
 
 @pytest.mark.parametrize("blind", [False, True])
 async def test_published_tape_seed_matches_cold_queries_and_same_time_extension(tmp_path, monkeypatch, blind):
-    from app.replay.bars.trade_builder import TradeReplayBarBuilder
     from app.replay.training.errors import TrainingRunError
 
     service, session, snapshot, frozen, terminal, trades, common = await dense_source(
@@ -410,16 +429,10 @@ async def test_published_tape_seed_matches_cold_queries_and_same_time_extension(
             return original(builder, selected)
 
         monkeypatch.setattr(TapeChartBuilder, "apply_trades_final_state", observe)
-        execution = TradeReplayBarBuilder(
-            base_interval="1m", display_interval="1m", replay_start_ms=frozen.replay_start_ms,
-            replay_end_time_ms=terminal, warmup_bars=frozen.warmup_rows, max_closed_bars=500,
-        )
         # Split an equal-ms group inside a partly formed minute.
         sequence = next(index for index in range(300, 510)
                         if trades[index - 1].trade_time_ms == trades[index].trade_time_ms)
-        for trade in trades[:sequence]:
-            execution.apply_trade(trade)
-        published = execution.snapshot()
+        published = published_builder(frozen, terminal, trades, sequence, blind=blind)
         for interval, limit in (("1m", 1), ("1m", 500), ("4h", 128), ("1M", 500)):
             initial = dict(**common, display_interval=interval, limit=limit, source_sequence=sequence,
                            revealed_boundary_ms=trades[sequence - 1].trade_time_ms)
@@ -466,8 +479,6 @@ async def test_published_tape_seed_matches_cold_queries_and_same_time_extension(
 async def test_forked_tape_window_takes_published_minutes_instead_of_the_trades(tmp_path, monkeypatch, blind):
     """A fast-forward leaves an observer far behind: its next window forks the
     cached one and must not fold every skipped trade again."""
-    from app.replay.bars.trade_builder import TradeReplayBarBuilder
-
     service, session, snapshot, frozen, terminal, trades, common = await dense_source(
         tmp_path, monkeypatch, blind=blind
     )
@@ -481,13 +492,7 @@ async def test_forked_tape_window_takes_published_minutes_instead_of_the_trades(
 
         monkeypatch.setattr(TapeChartBuilder, "apply_trades_final_state", observe)
         start, sequence = 70, 470
-        execution = TradeReplayBarBuilder(
-            base_interval="1m", display_interval="1m", replay_start_ms=frozen.replay_start_ms,
-            replay_end_time_ms=terminal, warmup_bars=frozen.warmup_rows, max_closed_bars=500,
-        )
-        for trade in trades[:sequence]:
-            execution.apply_trade(trade)
-        published = execution.snapshot()
+        published = published_builder(frozen, terminal, trades, sequence, blind=blind)
         for interval, limit in (("1m", 500), ("1m", 3), ("5m", 128), ("4h", 500)):
             earlier = dict(**common, display_interval=interval, limit=limit, source_sequence=start,
                            revealed_boundary_ms=trades[start - 1].trade_time_ms)
@@ -528,6 +533,39 @@ async def test_forked_tape_window_takes_published_minutes_instead_of_the_trades(
                                  if trade.trade_time_ms >= published["next_base_open_ms"])
             assert forming_start - start <= sum(seen) < sequence - start
         assert (await service.get_session(session))["snapshot"] == snapshot
+    finally:
+        await service.shutdown(step_timeout=3)
+
+
+@pytest.mark.parametrize("blind", [False, True])
+async def test_actor_published_minutes_seed_new_and_forked_tape_windows(tmp_path, monkeypatch, blind):
+    """The state a real actor publishes, blind trade ids included, replaces the trade fold."""
+    service, session, snapshot, _, _, trades, common = await dense_source(tmp_path, monkeypatch, blind=blind)
+    try:
+        original = TapeChartBuilder.apply_trades_final_state
+        seen = []
+
+        def observe(builder, selected):
+            seen.append(len(selected))
+            return original(builder, selected)
+
+        monkeypatch.setattr(TapeChartBuilder, "apply_trades_final_state", observe)
+        published = snapshot["components"]["bar_builder"]
+        sequence = snapshot["cursor"]["source_sequence"]
+        assert published["last_agg_trade_id"] == (sequence if blind else trades[sequence - 1].agg_trade_id)
+        for interval, limit in (("1m", 500), ("5m", 128)):
+            selected = dict(**common, display_interval=interval, limit=limit, source_sequence=sequence,
+                            revealed_boundary_ms=snapshot["cursor"]["virtual_time_ms"])
+            expected = ready(TapeDisplayProjection(), **selected)
+            seen.clear()
+            assert ready(TapeDisplayProjection(page_rows=64, pages_per_call=2), published=published,
+                         **selected) == expected
+            assert not seen
+            projection = TapeDisplayProjection(page_rows=64, pages_per_call=2)
+            ready(projection, **dict(selected, source_sequence=70, revealed_boundary_ms=trades[69].trade_time_ms))
+            seen.clear()
+            assert ready(projection, published=published, **selected) == expected
+            assert not seen
     finally:
         await service.shutdown(step_timeout=3)
 
