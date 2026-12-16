@@ -241,22 +241,34 @@ class HostRiskPolicy:
         self.stop_reasons: dict[str, int] = {}
 
     def observe(self, context: PlanningContext) -> None:
-        self.peak_equity = (
-            context.equity
-            if self.peak_equity is None
-            else max(self.peak_equity, context.equity)
+        self.observe_values(
+            equity=context.equity,
+            event_time_ms=context.event_time_ms,
+            actual_position=context.actual_position,
+            reference_price=context.reference_price,
+            contract_multiplier=context.contract_multiplier,
         )
-        day = context.event_time_ms // 86_400_000
+
+    def observe_values(
+        self,
+        *,
+        equity: Decimal,
+        event_time_ms: int,
+        actual_position: Decimal,
+        reference_price: Decimal,
+        contract_multiplier: Decimal,
+    ) -> None:
+        """The five account values the policy tracks on every event, output or not."""
+        self.peak_equity = (
+            equity if self.peak_equity is None else max(self.peak_equity, equity)
+        )
+        day = event_time_ms // 86_400_000
         if day != self.daily_epoch:
             self.daily_epoch = day
-            self.daily_start_equity = context.equity
-        actual_notional = (
-            abs(context.actual_position)
-            * context.reference_price
-            * context.contract_multiplier
-        )
+            self.daily_start_equity = equity
+        actual_notional = abs(actual_position) * reference_price * contract_multiplier
         self.max_actual_abs_position = max(
-            self.max_actual_abs_position, abs(context.actual_position)
+            self.max_actual_abs_position, abs(actual_position)
         )
         self.max_actual_notional = max(self.max_actual_notional, actual_notional)
 

@@ -67,7 +67,9 @@ class HostOrderPlanner:
         assert self.risk is not None and self.sizing is not None
         self.risk.observe(context)
         if output is None:
-            return HostPlan([])
+            # A plain list: without a provider decision the kernel records the
+            # same empty decision through its fast path.
+            return []
         payload = (
             output.payload
             if isinstance(output, StrategyOutput)

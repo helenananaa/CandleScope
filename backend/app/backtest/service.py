@@ -109,6 +109,7 @@ from .host_bar import (
     _build_bar_kernel,
     _declared_feature_names,
     _execution_kernel_kwargs,
+    _host_plan,
     _new_host_planner,
     _pine_account_view,
     _planning_context,
@@ -3082,14 +3083,14 @@ class BacktestService:
                     return historical_callbacks.observe(event)
                 if generic_bar is not None:
                     wire = generic_bar.observe(event, phase)
-                    return planner.plan(wire, context=(None if planner.config is None else _planning_context(kernel, event)))
+                    return _host_plan(planner, kernel, wire, event)
                 if python_batch is not None:
                     from .strategy.protocol import ObservationFrame
                     frame = ObservationFrame(run_id, event.sequence, event.event_time_ms,
                                              event.event_time_ms, phase, {}, "")
                     session._accept_frame(frame)
                     wire = provider.step(frame)
-                    return planner.plan(wire, context=(None if planner.config is None else _planning_context(kernel, event)))
+                    return _host_plan(planner, kernel, wire, event)
                 bar = dict(event.payload)
                 self._assert_frame_inputs(provider, bar=bar, trade=None, _modes=input_modes)
                 wire = adapter.observe(
@@ -3102,10 +3103,7 @@ class BacktestService:
                     features=self._observation_features(provider, bar=bar, trade=None, _names=feature_names),
                     account_view=_pine_account_view(kernel) if config.get("pine_runtime_identity") else None,
                 )
-                return planner.plan(
-                    wire,
-                    context=(None if planner.config is None else _planning_context(kernel, event)),
-                )
+                return _host_plan(planner, kernel, wire, event)
 
             streamed_last: MarketEvent | None = None
             streamed_count = 0
@@ -3544,10 +3542,7 @@ class BacktestService:
                     ),
                     account_view=_pine_account_view(kernel) if config.get("pine_runtime_identity") else None,
                 )
-                return planner.plan(
-                    wire,
-                    context=_planning_context(kernel.execution, bar),
-                )
+                return _host_plan(planner, kernel.execution, wire, bar)
 
             remaining_events = tuple(
                 event for event in events if event.sequence > resume_sequence
@@ -3994,10 +3989,7 @@ class BacktestService:
                     observed += 1
                     aggregate_open, aggregate_high, aggregate_low, aggregate_close, aggregate_volume = after
                     wire = adapter.observe_frame(frame)
-                return planner.plan(
-                    wire,
-                    context=(None if planner.config is None else _planning_context(kernel, event)),
-                )
+                return _host_plan(planner, kernel, wire, event)
 
             kernel = TradeSimulationKernel(
                 account_model=str(

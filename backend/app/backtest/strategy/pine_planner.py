@@ -67,7 +67,7 @@ class PineHostPlanner(HostOrderPlanner):
         if output is None:
             if self.risk is not None and context is not None:
                 self.risk.observe(context)
-            return HostPlan([])
+            return []
         wire = output.to_wire() if isinstance(output, StrategyOutput) else dict(output)
         payload = wire.get("payload") or {}
         if wire.get("kind") != "ORDER_INTENT" or payload.get("contract") != ORDER_CONTRACT:
