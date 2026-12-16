@@ -3470,25 +3470,28 @@ class BacktestService:
                     event_bytes=event_bytes,
                 )
 
-            reuse_chart_bars = (
+            fresh_trade_clock = (
                 checkpoint is None
                 and record["fidelity_mode"] == "AGG_TRADE_EXECUTION"
                 and not config.get("chart_event_contract")
                 and not config.get("pine_realtime_ticks")
-                and _reuse_trade_chart(events, kernel.signal_interval)
             )
+            reuse_chart_bars = fresh_trade_clock and _reuse_trade_chart(events, kernel.signal_interval)
             collected_chart_bars = []
             # A fresh worker owns this already isolated, all-trade tuple. The
             # primary clock validates every print before these offsets are used.
-            # Never carry them across a restore, script replay or chart pass.
+            # A bar's position costs one tuple, so record it whether or not the
+            # chart is reused. Never carry them across a restore, script replay
+            # or chart pass.
             signal_offsets = [] if (
-                reuse_chart_bars and getattr(self, "_colocated_worker", False)
+                fresh_trade_clock and getattr(self, "_colocated_worker", False)
                 and not realtime_context and not config.get("pine_runtime_identity")
                 and not config.get("pine_fill_callbacks") and not config.get("pine_process_on_close")
                 and kernel.execution_model_revision == EXECUTION_REALISM_V2
                 and kernel.account_model == "LINEAR_PERP_ONE_WAY_V1"
                 and kernel.funding_rate == 0
                 and config.get("cost_sensitivity_mode", "FULL") != "SKIP"
+                and (reuse_chart_bars or _positive_trades(events))
             ) else None
 
             callbacks = None
@@ -5843,6 +5846,10 @@ def _reuse_trade_chart(events: tuple[MarketEvent, ...], interval: str) -> bool:
             return False
     elif setting.strip() != "1":
         return False
+    return _positive_trades(events)
+
+
+def _positive_trades(events: tuple[MarketEvent, ...]) -> bool:
     return all(event.role == "TRADES" and event.sequence > 0 for event in events)
 
 
