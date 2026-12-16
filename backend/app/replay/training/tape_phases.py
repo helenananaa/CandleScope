@@ -55,11 +55,14 @@ def refuse(store, reason):
     return None
 
 
-def require_safe_prices(store, connection, run_id, planned_prices):
+def require_safe_prices(store, connection, run_id, planned_prices, planned_bounds=None):
     """Prove no liquidation anywhere in the bounded trade-price envelope.
 
     Read the financial basis under the writer lock. This is only permission to
     batch; exact cohort account/review writes still run afterwards.
+    ``planned_bounds`` caches each track's planned low and high between the
+    read-side check and the writer check of the same plan. The account and
+    its marks are always read again.
     """
     account = connection.execute(
         "SELECT a.*,r.initial_equity FROM replay_training_contract_account a "
@@ -93,11 +96,19 @@ def require_safe_prices(store, connection, run_id, planned_prices):
         ).fetchone()
         if rule is None:
             raise TapeRiskBoundary()
-        values = [
-            Decimal(position["mark_price"]),
-            *map(Decimal, planned_prices.get(tid, ())),
-        ]
-        bounds[tid] = min(values), max(values)
+        low = high = Decimal(position["mark_price"])
+        planned = None if planned_bounds is None else planned_bounds.get(tid)
+        if planned is None:
+            values = list(map(Decimal, planned_prices.get(tid, ())))
+            planned = (min(values), max(values)) if values else ()
+            if planned_bounds is not None:
+                planned_bounds[tid] = planned
+        # Same as min/max over [mark, *planned]: the mark wins ties.
+        if planned and planned[0] < low:
+            low = planned[0]
+        if planned and planned[1] > high:
+            high = planned[1]
+        bounds[tid] = low, high
         legs.append(
             IntervalLeg(
                 tid,
@@ -352,9 +363,10 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
             ]
             for track, _ in snapshots
         }
+        planned_bounds = {}
         try:
             context = await store.base_store.run_extension_read(
-                lambda c: require_safe_prices(store, c, command.run_id, planned_prices)
+                lambda c: require_safe_prices(store, c, command.run_id, planned_prices, planned_bounds)
             )
             break
         except TapeRiskBoundary as error:
@@ -550,7 +562,7 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
                         ).fetchone():
                             raise TapeRiskBoundary()
                 else:
-                    require_safe_prices(store, connection, command.run_id, planned_prices)
+                    require_safe_prices(store, connection, command.run_id, planned_prices, planned_bounds)
             if ordinal == 0:
                 intent = store._advance_intent_writer(
                     run_id=command.run_id,
