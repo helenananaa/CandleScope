@@ -135,7 +135,7 @@ python -c "import _candlescope_tape as tape; print(tape.__file__, tape.TAPE_ABI)
 
 回放库版本与训练库版本独立。版本 6 支持读取版本 4 和 5 的存量数据。文件数据库升级前会按已有机制保留副本。版本 5 及更早的程序不支持版本 6。回退前需保存当前文件，恢复与旧程序兼容的升级前副本。新进度不在旧副本中。
 
-对于逐笔快进批次中拥有不可变编码、组件大小在 64 KiB 至 2 MiB 之间且无需立即加入内存恢复点的快照，程序直接对规范 JSON 的各段计算完整摘要，再将变化部分与当前完整基准比较。差异足够小时只压缩差异，标记为 `plain-v1`。基准到期、损坏或差异过大时生成完整压缩快照。原有增量、常规命令和内存恢复点仍可使用完整编码。
+对于逐笔快进批次中拥有不可变编码、组件大小在 64 KiB 至 2 MiB 之间且无需立即加入内存恢复点的快照，事件循环只排好规范 JSON 的各段并算出原始字节数。检查点校验和与整份内容的摘要都要读完整段历史，因此留到该阶段的候选准备线程计算，与下一阶段的构建同时进行，写事务和复盘锚点直接读取结果。字节和摘要与在事件循环上计算时相同。随后将变化部分与当前完整基准比较。差异足够小时只压缩差异，标记为 `plain-v1`。基准到期、损坏或差异过大时生成完整压缩快照。原有增量、常规命令和内存恢复点仍可使用完整编码。
 
 恢复时先验证基准，再重建 v1 内容并核对原始字节摘要。历史分叉读取原始字节，恢复用的内存副本重新压缩。未压缩的逻辑字节数可能增加，存储预算仍按实际落库字节计算。
 
@@ -285,14 +285,14 @@ K 线、逐笔构建器和经纪账户快照只编码一次各字段，先计算
 - `backend/tests/test_replay_snapshot_bars.py` 和 `frontend/src/features/replay/__tests__/replaySnapshotBars.test.ts` 验证旧客户端、重连、滚动窗口、完整帧还原和异常消息重新同步。
 - 在 `frontend` 下运行 `node scripts/replay-viewer-retention.mjs`，使用独立 Chrome 或 Edge、生产版 React 和离线接口执行 100 次切换，验证订单预估游标，并在卸载前后检查旧回调和图表存储能否回收。整局仍以 60 分钟、100 轮的浏览器测试检查。
 - `backend/tests/test_replay_market_metadata.py`、前端回放测试和 `frontend/scripts/replay-soak.test.mjs` 覆盖本地目录、页面输入和浏览器测量边界。
-- `backend/tests/test_replay_checkpoint_delta.py` 覆盖版本 4 和 5 升级、直接增量写入、摘要校验、基准损坏、重启恢复、事务回滚及同编号基准替换。
+- `backend/tests/test_replay_checkpoint_delta.py` 覆盖版本 4 和 5 升级、直接增量写入、摘要校验、基准损坏、重启恢复、事务回滚及同编号基准替换，并把首次使用时才计算的检查点摘要与原先在事件循环上算出的字节和摘要逐字节对照。
 - `backend/tests/test_replay_tape_interval.py` 和 `backend/tests/test_replay_review_incremental.py` 验证后台准备期间写入连接仍可用、并发编辑可见、失败后可重试。
 - `backend/tests/test_replay_snapshot_encoding.py` 验证成交预览、跨分钟切换、重置和恢复后的编码一致性。`backend/tests/test_replay_prepared_records.py` 覆盖乱序和重复序号的范围计算。
 - `backend/tests/test_replay_review_incremental.py` 覆盖训练库升级、普通模式和盲测、临时检查点清理、重启后分叉、完整基准和差异损坏、预计轮换早于实际轮换时的增量恢复、共享记录校验，以及全仓和逐仓模式下的估值对照和缓存失效。
 - `backend/tests/test_replay_hedge_fixed_funding.py` 覆盖同毫秒部分成交后的持仓、标记价和资金费时序。
 - `backend/tests/test_backtest_checkpoint_encoding.py` 覆盖三种模式的日内替换、分块边界、完整字节预算、恢复和缺块检测。
 - `backend/tests/test_replay_v2_training_phase5.py` 用 SQLite 执行步数检查多商品重试，并验证批量插入的顺序、尾部、标识冲突和中途失败回滚。
-- `backend/tests/test_replay_hedge_tape_interval.py` 对照逐笔执行、复盘分叉、摘要失配回退及失败恢复。
+- `backend/tests/test_replay_hedge_tape_interval.py` 对照逐笔执行、复盘分叉、摘要失配回退及失败恢复，并确认双向持仓的计划检查点只在候选准备线程中计算摘要，落库内容与原算法一致。
 - `backend/tests/test_replay_prepared_tape.py` 对照固定标记价的逐笔估值、同毫秒成交、错开时间的商品及资金费边界，并在有无原生模块以及旧模块下逐字节对照单向持仓区间、各阶段高低价和零权重商品的汇总。`backend/tests/test_replay_native_tape.py` 用随机商品、同时间成交、末尾补零和空仓对照原生权益计算与 Python 实现，并检查价格文字、溢出和格式错误时的回退。
 - `backend/tests/test_replay_tape_phases.py` 检查单向持仓复盘锚点使用内存中的检查点、摘要失配时从数据库还原得到相同锚点，以及写事务复查沿用的价格包络。
 - `backend/tests/test_replay_tape_read_ahead.py` 覆盖多商品错开换页、盲测、游标隔离、动态批次上限、预计算与提交重叠、停止、取消、提交前回滚与数据库忙重试。`backend/tests/test_replay_trade_reader.py` 对照列校验与逐行结果，并验证分段解码边界。
