@@ -6,6 +6,7 @@ import logging
 import os
 import shutil
 import threading
+import time
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
@@ -85,6 +86,27 @@ def _partition(archive, day: str, symbol: str = "BTCUSDT") -> Path:
     return archive.root / f"exchange=binance/market_type=futures/symbol={symbol}/date={day}"
 
 
+def _restore_in_place(path: Path) -> None:
+    """Flip one byte in place and set the old modification time back, as some restores do."""
+    before = os.stat(path)
+    content = bytearray(path.read_bytes())
+    content[len(content) // 2] ^= 0x01
+    while True:
+        with open(path, "r+b") as handle:
+            handle.write(bytes(content))
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        # Coarse file system clocks can repeat the old change time.
+        if os.stat(path).st_ctime_ns != before.st_ctime_ns:
+            break
+        time.sleep(0.01)
+    assert os.stat(path).st_mtime_ns == before.st_mtime_ns and os.stat(path).st_size == before.st_size
+
+
+IN_PLACE = pytest.param(
+    "restored", marks=pytest.mark.skipif(os.name == "nt", reason="st_ctime is the creation time on Windows"),
+)
+
+
 def _plan(archive):
     return archive.list_selection_windows(**IDENTITY, verify_parquet=False)
 
@@ -125,7 +147,7 @@ def test_planning_reuses_a_day_until_one_of_its_files_changes(archive, monkeypat
     assert checks == [("date=2026-06-02", False)]
 
 
-@pytest.mark.parametrize("change", ["body", "sidecar", "quarantine", "retire", "link", "receipt"])
+@pytest.mark.parametrize("change", ["body", "sidecar", IN_PLACE, "quarantine", "retire", "link", "receipt"])
 def test_planning_drops_a_changed_day_it_had_reused(archive, tmp_path, change):
     assert _plan(archive) == _full(archive)
     partition = _partition(archive, DAYS[1])
@@ -134,6 +156,8 @@ def test_planning_drops_a_changed_day_it_had_reused(archive, tmp_path, change):
     elif change == "sidecar":
         sidecar = next(partition.glob("*.manifest.json"))
         sidecar.write_bytes(sidecar.read_bytes() + b" ")
+    elif change == "restored":
+        _restore_in_place(next(partition.glob("*.manifest.json")))
     elif change == "quarantine":
         (partition / "_verified_import_conflict.json").write_text("{}", encoding="utf-8")
     elif change == "retire":
@@ -416,7 +440,7 @@ def test_reader_trusts_only_a_live_pin_of_its_reference(archive, monkeypatch):
     assert validated == [whole]
 
 
-@pytest.mark.parametrize("change", ["quarantine", "sidecar", "missing body", "replaced body"])
+@pytest.mark.parametrize("change", ["quarantine", "sidecar", "missing body", "replaced body", IN_PLACE])
 def test_reader_on_a_live_pin_still_checks_quarantine_and_files(archive, monkeypatch, change):
     ref = archive.freeze_dataset(
         **IDENTITY, start_time_ms=_day_ms(DAYS[0]), end_time_ms=_day_ms(DAYS[1]) + 86_399_999,
@@ -432,6 +456,8 @@ def test_reader_on_a_live_pin_still_checks_quarantine_and_files(archive, monkeyp
         sidecar.write_bytes(sidecar.read_bytes() + b" ")
     elif change == "missing body":
         body.unlink()
+    elif change == "restored":
+        _restore_in_place(body)
     else:
         # A sync or restore outside the app replaces a body under the pin.
         content = bytearray(body.read_bytes())
@@ -446,7 +472,7 @@ def test_reader_on_a_live_pin_still_checks_quarantine_and_files(archive, monkeyp
         PagedReplayTradeReader(archive, ref, page_rows=4, pin_token=token)
     assert caught.value.code is ReplayErrorCode.DATASET_MISMATCH
     # Changed or missing bodies send the reader to the full check.
-    assert validated == ([ref] if change.endswith("body") else [])
+    assert validated == ([ref] if change.endswith("body") or change == "restored" else [])
     archive.release_dataset(token)
 
 

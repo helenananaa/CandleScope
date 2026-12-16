@@ -4430,13 +4430,19 @@ def _manifest_path(parquet_path: Path) -> Path:
 
 def _file_stamp(path: Path) -> tuple[int, ...]:
     # lstat: a file swapped for a link, or rewritten, gets a new stamp. The
-    # check reads through a link, so a link also stamps the file it points to.
+    # change time also moves when a restore writes in place and sets the old
+    # modification time back (on Windows it is the creation time). The check
+    # reads through a link, so a link also stamps the file it points to.
     status = os.lstat(path)
-    stamp = (status.st_dev, status.st_ino, status.st_mode, status.st_size, status.st_mtime_ns)
+    stamp = _status_stamp(status)
     if S_ISLNK(status.st_mode):
-        target = os.stat(path)
-        stamp += (target.st_dev, target.st_ino, target.st_mode, target.st_size, target.st_mtime_ns)
+        stamp += _status_stamp(os.stat(path))
     return stamp
+
+
+def _status_stamp(status: os.stat_result) -> tuple[int, ...]:
+    return (status.st_dev, status.st_ino, status.st_mode, status.st_size,
+            status.st_mtime_ns, status.st_ctime_ns)
 
 
 def _planning_directory_stamp(partition: Path) -> tuple[tuple[int, ...], ...]:
