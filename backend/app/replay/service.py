@@ -1779,10 +1779,12 @@ class ReplayService:
     ) -> Mapping[str, object] | None:
         # Read the actor's published ring on its event loop. Pending candidates
         # are private until the full group commits, including on rollback.
+        # Only a snapshot at exactly the selected sequence and no later than
+        # the selected time qualifies, even when the actor has moved on.
         handle = self._sessions.get(session_id)
         if handle is None:
             return None
-        event = handle.actor._events.recent_snapshot()
+        event = handle.actor._events.recent_snapshot(sequence)
         if event is None or event.data_epoch != epoch or event.virtual_time_ms > boundary:
             return None
         snapshot = event.data["snapshot"]

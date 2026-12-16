@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import replace
+from decimal import Decimal
 from threading import Event
 from time import perf_counter
 
@@ -440,18 +441,199 @@ async def test_published_tape_seed_matches_cold_queries_and_same_time_extension(
         for rejected in (
             dict(published, last_agg_trade_id=published["last_agg_trade_id"] + 1),
             dict(published, display_interval="5m"),
-            dict(published, bar_builder=dict(published["bar_builder"], closed_bars=[])),
             dict(published, replay_events_applied=sequence + 1),
         ):
             seen.clear()
             assert ready(TapeDisplayProjection(page_rows=32), published=rejected, **initial) == expected
             assert sum(seen) == sequence
+        # Without closed minutes the trades are folded until they reach the
+        # published forming minute, which then needs no closed row.
+        seen.clear()
+        without_closed = dict(published, bar_builder=dict(published["bar_builder"], closed_bars=[]))
+        assert ready(TapeDisplayProjection(page_rows=32), published=without_closed, **initial) == expected
+        forming_start = next(index for index, trade in enumerate(trades)
+                             if trade.trade_time_ms >= published["next_base_open_ms"])
+        assert forming_start <= sum(seen) < sequence
         with pytest.raises(TrainingRunError, match="ahead"):
             ready(TapeDisplayProjection(), published=published,
                   **dict(initial, revealed_boundary_ms=trades[sequence - 1].trade_time_ms - 1))
         assert (await service.get_session(session))["snapshot"] == snapshot
     finally:
         await service.shutdown(step_timeout=3)
+
+
+@pytest.mark.parametrize("blind", [False, True])
+async def test_forked_tape_window_takes_published_minutes_instead_of_the_trades(tmp_path, monkeypatch, blind):
+    """A fast-forward leaves an observer far behind: its next window forks the
+    cached one and must not fold every skipped trade again."""
+    from app.replay.bars.trade_builder import TradeReplayBarBuilder
+
+    service, session, snapshot, frozen, terminal, trades, common = await dense_source(
+        tmp_path, monkeypatch, blind=blind
+    )
+    try:
+        original = TapeChartBuilder.apply_trades_final_state
+        seen = []
+
+        def observe(builder, selected):
+            seen.append(len(selected))
+            return original(builder, selected)
+
+        monkeypatch.setattr(TapeChartBuilder, "apply_trades_final_state", observe)
+        start, sequence = 70, 470
+        execution = TradeReplayBarBuilder(
+            base_interval="1m", display_interval="1m", replay_start_ms=frozen.replay_start_ms,
+            replay_end_time_ms=terminal, warmup_bars=frozen.warmup_rows, max_closed_bars=500,
+        )
+        for trade in trades[:sequence]:
+            execution.apply_trade(trade)
+        published = execution.snapshot()
+        for interval, limit in (("1m", 500), ("1m", 3), ("5m", 128), ("4h", 500)):
+            earlier = dict(**common, display_interval=interval, limit=limit, source_sequence=start,
+                           revealed_boundary_ms=trades[start - 1].trade_time_ms)
+            selected = dict(earlier, source_sequence=sequence,
+                            revealed_boundary_ms=trades[sequence - 1].trade_time_ms)
+            later = dict(selected, source_sequence=sequence + 1,
+                         revealed_boundary_ms=trades[sequence].trade_time_ms)
+            expected = ready(TapeDisplayProjection(), **selected)
+            after = ready(TapeDisplayProjection(), **later)
+            projection = TapeDisplayProjection(page_rows=64, pages_per_call=2)
+            ready(projection, **earlier)
+            seen.clear()
+            assert ready(projection, published=published, **selected) == expected
+            assert not seen
+            assert ready(projection, published=published, **later) == after
+            assert sum(seen[-1:]) == 1
+            assert ready(projection, **selected) == expected
+
+            # Any disagreement with the folded prefix keeps the trade fold.
+            for rejected in (
+                dict(published, last_agg_trade_id=published["last_agg_trade_id"] + 1),
+                dict(published, replay_events_applied=sequence + 1),
+                dict(published, forming=None),
+            ):
+                projection = TapeDisplayProjection(page_rows=64, pages_per_call=8)
+                ready(projection, **earlier)
+                seen.clear()
+                assert ready(projection, published=rejected, **selected) == expected
+                assert sum(seen) == sequence - start
+            # Missing closed minutes are folded from trades until the window
+            # reaches the published forming minute.
+            projection = TapeDisplayProjection(page_rows=64, pages_per_call=8)
+            ready(projection, **earlier)
+            seen.clear()
+            without_closed = dict(published, bar_builder=dict(published["bar_builder"], closed_bars=[]))
+            assert ready(projection, published=without_closed, **selected) == expected
+            forming_start = next(index for index, trade in enumerate(trades)
+                                 if trade.trade_time_ms >= published["next_base_open_ms"])
+            assert forming_start - start <= sum(seen) < sequence - start
+        assert (await service.get_session(session))["snapshot"] == snapshot
+    finally:
+        await service.shutdown(step_timeout=3)
+
+
+def _sparse_tape(seed, *, minutes=95, start_ms=1_700_000_100_000 - 1_700_000_100_000 % 60_000 + 120_000):
+    import random
+
+    from app.replay.sources.trade_reader import ReplayTrade
+
+    rng = random.Random(seed)
+    trades, price, ident = [], Decimal("30000.5"), 1_000
+    for minute in range(minutes):
+        if minute and rng.random() < 0.3:
+            continue
+        times = sorted(start_ms + minute * 60_000 + rng.randrange(60_000) for _ in range(rng.randint(1, 6)))
+        if rng.random() < 0.3:
+            times[-1] = times[0]
+            times.sort()
+        for at in times:
+            price += Decimal(rng.randint(-40, 40)) / Decimal(10 ** rng.randint(1, 3))
+            quantity = Decimal(rng.randint(1, 15000)) / Decimal(1000)
+            first = ident * 3
+            trades.append(ReplayTrade(
+                exchange="binance", market_type="futures", symbol="BTCUSDT",
+                agg_trade_id=ident, first_trade_id=first, last_trade_id=first + rng.randint(0, 2),
+                price=str(price), quantity=str(quantity), quote_quantity=str(price * quantity),
+                trade_time_ms=at, is_buyer_maker=rng.random() < 0.5,
+            ))
+            ident += 1
+    return start_ms, start_ms + minutes * 60_000 - 1, trades
+
+
+def _chart_state(builder):
+    forming = None if builder.forming is None else builder.forming.to_replay_bar()
+    return (list(builder.buckets.items()), forming, builder.previous_close,
+            builder.next_base, builder.last_trade, builder.replace_projection())
+
+
+@pytest.mark.parametrize("seed", [3, 11])
+def test_published_minutes_continue_a_folded_chart_exactly_like_its_trades(seed):
+    from app.replay.bars.trade_builder import TradeReplayBarBuilder
+    from app.replay.dataset import ReplayBar
+
+    start, terminal, trades = _sparse_tape(seed)
+    warmup = ReplayBar(open_time_ms=start - 60_000, close_time_ms=start - 1, open="30000", high="30001",
+                       low="29999", close="30000.5", volume="1", quote_volume="30000.5", trades=1,
+                       taker_buy_base="0", taker_buy_quote="0", source="replay_context")
+
+    def chart(interval, capacity):
+        builder = TapeChartBuilder(base_interval="1m", display_interval=interval, replay_start_ms=start,
+                                   replay_end_time_ms=terminal, max_closed_bars=capacity)
+        builder.previous_close = warmup.close
+        return builder
+
+    count = len(trades)
+    splits = [(0, count // 3), (1, 2), (count // 5, count // 5 + 1), (count // 4, count - 3), (count // 2, count)]
+    for interval, capacity in (("1m", 501), ("5m", 501), ("15m", 4), ("1h", 501)):
+        for folded, sequence in splits:
+            execution = TradeReplayBarBuilder(
+                base_interval="1m", display_interval="1m", replay_start_ms=start, replay_end_time_ms=terminal,
+                warmup_bars=(warmup,), max_closed_bars=10_000,
+            )
+            for trade in trades[:sequence]:
+                execution.apply_trade(trade)
+            published = execution.snapshot()
+            reference = chart(interval, capacity)
+            reference.apply_trades_final_state(trades[:sequence])
+            seeded = chart(interval, capacity)
+            seeded.apply_trades_final_state(trades[:folded])
+            candidate = seeded.fork()
+            assert candidate.seed_published(published, trades[sequence - 1], max_rows=10_000)
+            assert _chart_state(candidate) == _chart_state(reference)
+            # The fork does not touch the cached builder it came from.
+            assert seeded.last_trade is (trades[folded - 1] if folded else None)
+            for builder in (candidate, reference):
+                builder.apply_trades_final_state(trades[sequence:])
+                builder.finalize_bars(virtual_time_ms=terminal)
+            assert _chart_state(candidate) == _chart_state(reference)
+
+    folded, sequence = count // 4, count - 3
+    execution = TradeReplayBarBuilder(
+        base_interval="1m", display_interval="1m", replay_start_ms=start, replay_end_time_ms=terminal,
+        warmup_bars=(warmup,), max_closed_bars=10_000,
+    )
+    for trade in trades[:sequence]:
+        execution.apply_trade(trade)
+    published = execution.snapshot()
+    base = chart("5m", 501)
+    base.apply_trades_final_state(trades[:folded])
+    minutes = (published["next_base_open_ms"] - base.forming.open_time_ms) // 60_000
+    closed = published["bar_builder"]["closed_bars"]
+    for state, last, max_rows in (
+        (published, trades[sequence - 1], minutes),  # one row over the budget
+        (published, trades[sequence - 2], 10_000),  # another selected trade
+        (dict(published, bar_builder=dict(published["bar_builder"], closed_bars=closed[len(closed) - minutes + 1:])), trades[sequence - 1], 10_000),
+        (dict(published, bar_builder=dict(published["bar_builder"], closed_bars=closed[:-2] + closed[-1:])), trades[sequence - 1], 10_000),
+        (dict(published, finalized=True), trades[sequence - 1], 10_000),
+        (dict(published, display_interval="5m"), trades[sequence - 1], 10_000),
+    ):
+        candidate = base.fork()
+        assert not candidate.seed_published(state, last, max_rows=max_rows)
+        assert _chart_state(candidate) == _chart_state(base)
+    assert base.fork().seed_published(published, trades[sequence - 1], max_rows=minutes + 1)
+    ahead = chart("5m", 501)
+    ahead.apply_trades_final_state(trades[:sequence])
+    assert not ahead.fork().seed_published(published, trades[sequence - 1], max_rows=10_000)
 
 
 async def test_committed_tape_view_honors_sequence_time_and_data_epoch(tmp_path, monkeypatch):
@@ -482,6 +664,27 @@ async def test_committed_tape_view_honors_sequence_time_and_data_epoch(tmp_path,
         assert service.published_tape_builder(session, epoch, sequence, boundary - 1) is None
         assert service.published_tape_builder(session, "sha256:" + "0"*64, sequence, boundary) is None
         assert service.published_tape_builder("absent", epoch, sequence, boundary) is None
+
+        # An observer one batch behind still finds its own committed frame,
+        # never the newer one, until that frame leaves the bounded tail.
+        def later_frame(offset):
+            later = dict(snapshot, sequence=snapshot["sequence"] + offset,
+                         cursor=dict(snapshot["cursor"], source_sequence=sequence + offset,
+                                     virtual_time_ms=boundary + offset))
+            return ReplayEvent(
+                type=ReplayEventType.SNAPSHOT, protocol=snapshot["protocol"], session_id=session,
+                revision=snapshot["revision"] + offset, sequence=later["sequence"],
+                data_epoch=epoch, virtual_time_ms=boundary + offset, state_hash=snapshot["state_hash"],
+                data={"reset": True, "snapshot": later},
+            )
+
+        ring.append(later_frame(1))
+        assert service.published_tape_builder(session, epoch, sequence, boundary) is builder
+        assert service.published_tape_builder(session, epoch, sequence + 1, boundary) is None
+        assert service.published_tape_builder(session, epoch, sequence + 1, boundary + 1) is not None
+        for offset in range(2, 9):
+            ring.append(later_frame(offset))
+        assert service.published_tape_builder(session, epoch, sequence, boundary) is None
         assert (await service.get_session(session))["snapshot"] == snapshot
     finally:
         await service.shutdown(step_timeout=3)
