@@ -400,3 +400,87 @@ def test_zero_weight_tracks_skip_the_walk_without_changing_summaries(legs):
         ordered_equity_summary(**args, events=events, sample_times=set())
     )
 
+
+def _one_way_inputs(rng, literals):
+    """Three ONE_WAY lanes with shared and staggered times and tied prices."""
+    plans, prices, snapshots = {}, {}, []
+    for index, (tid, step) in enumerate((("track-2", 3), ("track-1", 2), ("track-3", 5))):
+        sid = f"adapter-{index}"
+        times = tuple(sorted(rng.randrange(1, 900) * step for _ in range(300)))
+        plans[sid] = times
+        prices[sid] = tuple(rng.choice(literals) for _ in times)
+        position = dict(quantity="1", entry_price="100", mark_price="100")
+        snapshots.append((
+            dict(track_id=tid, adapter_session_id=sid),
+            dict(cursor={"source_sequence": 40 * index}, revision=index, revealed=False,
+                 components=dict(position=position, account=dict(cash_balance="5000"),
+                                 ledger=dict(tail_hash="h"))),
+        ))
+    times = sorted({t for values in plans.values() for t in values})
+    context = dict(
+        cash=Decimal("9000.12345678"),
+        legs=[leg("track-1", quantity="0.25", entry="100.5"),
+              leg("track-2", "SHORT", quantity="3", entry="99.25")],
+        initial_prices={"track-1": Decimal("100"), "track-2": Decimal("99.9"), "track-3": Decimal("101")},
+    )
+    return context, snapshots, plans, prices, times
+
+
+def _interval_bytes(intervals, endpoints):
+    from app.replay.canonical import canonical_json, canonical_json_bytes
+
+    return endpoints, [
+        (canonical_json(item["summary"]), canonical_json_bytes(item["basis"]),
+         [canonical_json_bytes(curve["basis"]) for curve in item["curves"]],
+         {sid: (str(low), str(high)) for sid, (low, high) in item["price_bounds"].items()})
+        for item in intervals
+    ]
+
+
+@pytest.mark.parametrize("literals", [
+    pytest.param(("99.5", "100", "100.0", "100.25", "101.125", "98.75", "100.50"), id="plain"),
+    # Decimal spells this price "1.23E-8", so rows keep the reference path.
+    pytest.param(("99.5", "100", "0.0000000123"), id="scientific"),
+])
+@pytest.mark.parametrize("module", ["installed", "missing", "older"])
+def test_one_way_intervals_match_reference_with_or_without_native_walk(monkeypatch, literals, module):
+    from app.replay import tape_acceleration
+    from app.replay.training.tape_interval import prepare_intervals
+
+    def prepare():
+        context, snapshots, plans, prices, times = _one_way_inputs(random.Random(917), literals)
+        intervals, endpoints = prepare_intervals(
+            context, snapshots, plans, prices, times, current=0,
+            binding={"adapter_session_id": "adapter-1", "time_disclosure_policy": "NONE"},
+        )
+        # Each phase's bounds are the first lowest and highest Decimal of
+        # each track's prints, as the writer computed them before.
+        previous = 0
+        for interval, end in zip(intervals, endpoints, strict=True):
+            expected = {}
+            for sid, values in plans.items():
+                selected = [Decimal(p) for t, p in zip(values, prices[sid]) if previous < t <= end]
+                if selected:
+                    expected[sid] = min(selected), max(selected)
+            assert {k: (str(a), str(b)) for k, (a, b) in interval["price_bounds"].items()} == {
+                k: (str(a), str(b)) for k, (a, b) in expected.items()}
+            previous = end
+        return _interval_bytes(intervals, endpoints)
+
+    from app.replay.training import tape_interval
+
+    monkeypatch.setattr(tape_acceleration, "_native_tape", None)
+    reference = prepare()
+    monkeypatch.undo()
+    if module == "missing":
+        monkeypatch.setattr(tape_acceleration, "_native_tape", None)
+    elif module == "older":
+        # A module built before the walk existed keeps the same ABI.
+        monkeypatch.setattr(tape_acceleration, "_native_tape", SimpleNamespace(TAPE_ABI=1))
+    walked = []
+    summary = tape_interval.ordered_tape_summary
+    monkeypatch.setattr(tape_interval, "ordered_tape_summary",
+                        lambda **kwargs: walked.append(summary(**kwargs)) or walked[-1])
+    assert prepare() == reference
+    native = getattr(tape_acceleration._native_tape, "equity_walk", None) is not None
+    assert (walked[0] is not None) == (native and "0.0000000123" not in literals)

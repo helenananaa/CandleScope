@@ -282,3 +282,106 @@ def ordered_equity_summary(
         if points is not None:
             result["points"] = points
         return result
+
+
+def ordered_tape_summary(*, cash, legs, initial_prices, lanes, partition_after):
+    """Native twin of ``ordered_equity_summary(..., _partition_after=...)``.
+
+    Each lane is (track id, times, price literals, first, last, sequence) and
+    covers prints ``first <= i < last`` with source sequence ``sequence + i + 1``.
+    Python applies the reference formulas to each lane's largest places and
+    adjusted exponent, so the scale, the integer weights, the starting value
+    and convert() are the same. The native walk only adds the integers.
+    ``ordered_events`` are the final basis rows with the original literals,
+    which the walk accepts only when Decimal spells them the same way.
+    ``price_bounds`` holds each track's first lowest and highest literal for
+    the two partitions. Returns None when the native module is missing or
+    any value is outside that exact domain; callers then use the reference.
+    """
+    from .. import tape_acceleration
+
+    native = tape_acceleration._native_tape
+    walk = getattr(native, "equity_walk", None)
+    scan = getattr(native, "price_scan", None)
+    if walk is None or scan is None or not lanes:
+        return None
+    lanes = sorted(lanes, key=itemgetter(0))
+    exponents = {}
+    for track, _times, prices, first, last, _sequence in lanes:
+        scanned = scan(prices, first, last)
+        if scanned is None or track in exponents or track not in initial_prices:
+            return None
+        exponents[track] = (-scanned[0], scanned[1])
+    operands = [cash, *initial_prices.values()]
+    operands.extend(
+        value
+        for leg in legs
+        for value in (leg.entry, leg.quantity, Decimal(leg.rule.contract_size))
+    )
+    if not all(value.is_finite() for value in operands):
+        return None
+    smallest = min(min(value.as_tuple().exponent for value in operands),
+                   min(low for low, _ in exponents.values()))
+    largest = max(max(value.adjusted() for value in operands),
+                  max(high for _, high in exponents.values()))
+    if not 4 * (largest - smallest + 1) + len(str(len(legs) + 1)) < 60:
+        return None
+    with localcontext() as ctx:
+        ctx.prec = 60
+        weights = {
+            track: sum((leg.weight for leg in legs if leg.track_id == track), Decimal(0))
+            for track in initial_prices
+        }
+        intercept = cash - sum((leg.entry * leg.weight for leg in legs), Decimal(0))
+        exponent = min(
+            [intercept.as_tuple().exponent]
+            + [
+                weights[track].as_tuple().exponent + price.as_tuple().exponent
+                for track, price in initial_prices.items()
+            ]
+            + [weights[track].as_tuple().exponent + low for track, (low, _) in exponents.items()]
+        )
+        current = int(intercept.scaleb(-exponent)) + sum(
+            int((weights[track] * price).scaleb(-exponent))
+            for track, price in initial_prices.items()
+        )
+        price_exponent = min(
+            [price.as_tuple().exponent for price in initial_prices.values()]
+            + [low for low, _ in exponents.values()]
+        )
+        after, fallback = partition_after
+        walked = walk(
+            tuple(
+                (track, times, prices, first, last, sequence,
+                 int(weights[track].scaleb(price_exponent - exponent)),
+                 int(initial_prices[track].scaleb(-price_exponent)))
+                for track, times, prices, first, last, sequence in lanes
+            ),
+            -price_exponent, current, after, fallback,
+        )
+        if walked is None:
+            return None
+        whole, pivot, _cut, parts, rows, bounds = walked
+
+        def convert(value):
+            return str(Decimal(value).scaleb(exponent))
+
+        def summary(first, last, peak, trough, drawdown, trough_time, events):
+            return {
+                "schema": "portfolio-interval-summary.v1",
+                "first": convert(first),
+                "last": convert(last),
+                "peak": convert(peak),
+                "trough": convert(trough),
+                "max_drawdown": convert(drawdown),
+                "trough_time_ms": trough_time,
+                "events": events,
+                "integer_path": True,
+            }
+
+        result = summary(*whole)
+        result["ordered_events"] = rows
+        result["partitions"] = [summary(*part) for part in parts]
+        result["partition_time_ms"] = pivot
+        result["price_bounds"] = {lane[0]: bound for lane, bound in zip(lanes, bounds, strict=True)}
+        return result

@@ -8,33 +8,71 @@ import hashlib
 from bisect import bisect_right
 from dataclasses import dataclass
 from decimal import Decimal
+from itertools import repeat
 from operator import itemgetter
 
 from ..canonical import _canonical_object_sha256, canonical_json, canonical_json_bytes, canonical_sha256
 from ..broker.shared_prepared import LazySequence, account_sample
-from .multi_interval import ordered_equity_summary, IntervalLeg
+from .multi_interval import ordered_equity_summary, ordered_tape_summary, IntervalLeg
 from .account import InstrumentRule
+
+
+def _one_way_rows(arguments, lanes, plans, prices, current, midpoint):
+    """Ordered basis rows, both partition summaries and per-phase price bounds.
+
+    The native walk keeps each price literal. The reference path converts
+    every print to Decimal once and spells the rows with str() as before.
+    """
+    full = ordered_tape_summary(
+        **arguments,
+        lanes=[(tid, plans[sid], prices[sid], first, last, sequence)
+               for sid, tid, first, last, sequence in lanes if first < last],
+        partition_after=(current, midpoint),
+    )
+    if full is not None:
+        literals = full["price_bounds"]
+        bounds = ({}, {})
+        for sid, tid, first, last, _ in lanes:
+            if first < last:
+                low, high, later_low, later_high = literals[tid]
+                if low is not None:
+                    bounds[0][sid] = Decimal(low), Decimal(high)
+                if later_low is not None:
+                    bounds[1][sid] = Decimal(later_low), Decimal(later_high)
+        return full, full["ordered_events"], bounds
+    values, events = {}, []
+    for sid, tid, first, last, sequence in lanes:
+        values[sid] = list(map(Decimal, prices[sid][first:last]))
+        events.extend(zip(plans[sid][first:last], repeat(20), repeat(tid),
+                          range(sequence + first + 1, sequence + last + 1), values[sid]))
+    full = ordered_equity_summary(**arguments, events=events, _partition_after=(current, midpoint))
+    pivot = full["partition_time_ms"]
+    bounds = ({}, {})
+    for sid, _tid, first, last, _ in lanes:
+        split = bisect_right(plans[sid], pivot, first, last) - first
+        for ordinal, part in enumerate((values[sid][:split], values[sid][split:])):
+            if part:
+                bounds[ordinal][sid] = min(part), max(part)
+    return full, [[*e[:4], str(e[4])] for e in full["ordered_events"]], bounds
 
 
 def prepare_intervals(context, snapshots, plans, prices, times, *, current, binding, revision_offset=0):
     pinned = context.get("valuation") == "PINNED_HEDGE_MARK"
-    events = []
+    lanes = []
     for track, snapshot in snapshots:
-        sid, tid = track["adapter_session_id"], track["track_id"]
-        sequence = snapshot["cursor"]["source_sequence"]
-        first = bisect_right(plans[sid], current)
-        last = bisect_right(plans[sid], times[-1])
-        if pinned:
+        sid = track["adapter_session_id"]
+        lanes.append((sid, track["track_id"], bisect_right(plans[sid], current),
+                      bisect_right(plans[sid], times[-1]), snapshot["cursor"]["source_sequence"]))
+    arguments = {k: context[k] for k in ("cash", "legs", "initial_prices")}
+    midpoint = times[len(times) // 2 - 1]
+    bounds = None
+    if pinned:
+        events = []
+        for sid, tid, first, last, sequence in lanes:
             # These rows are the final JSON basis. Keep the exact pinned
             # spelling once per lane, including trailing decimal zeros.
             mark = str(context["initial_prices"][tid])
             events.extend([plans[sid][i], 20, tid, sequence + i + 1, mark] for i in range(first, last))
-        else:
-            events.extend((plans[sid][i], 20, tid, sequence + i + 1, Decimal(prices[sid][i]))
-                          for i in range(first, last))
-    arguments = {k: context[k] for k in ("cash", "legs", "initial_prices")}
-    midpoint = times[len(times) // 2 - 1]
-    if pinned:
         # The account stays level until the next exact input boundary.
         # Keep every print for ordering, excursions and deferred actor curves.
         fixed = ordered_equity_summary(**arguments, events=())
@@ -43,11 +81,8 @@ def prepare_intervals(context, snapshots, plans, prices, times, *, current, bind
         events.sort()
         pivot = midpoint
     else:
-        full = ordered_equity_summary(
-            **arguments, events=events, _partition_after=(current, midpoint),
-        )
+        full, events, bounds = _one_way_rows(arguments, lanes, plans, prices, current, midpoint)
         pivot = full["partition_time_ms"]
-        events = full["ordered_events"]
     endpoints = [pivot, times[-1]]
     marks = dict(context["initial_prices"])
     intervals, previous = [], current
@@ -74,7 +109,7 @@ def prepare_intervals(context, snapshots, plans, prices, times, *, current, bind
                 )
                 for leg in context["legs"]
             ],
-            events=selected_events if pinned else [[*e[:4], str(e[4])] for e in selected_events],
+            events=selected_events,
         )
         if pinned:
             basis["valuation"] = "PINNED_HEDGE_MARK"
@@ -117,10 +152,21 @@ def prepare_intervals(context, snapshots, plans, prices, times, *, current, bind
                     policy=binding["time_disclosure_policy"],
                 )
             )
-        intervals.append(dict(summary=summary, basis=basis, curves=curves))
-        if not pinned:
-            for e in selected_events:
-                marks[e[2]] = e[4]
+        interval = dict(summary=summary, basis=basis, curves=curves)
+        if bounds is not None:
+            # Each track's revealed low and high in this phase, for trade MAE/MFE.
+            interval["price_bounds"] = bounds[ordinal]
+        intervals.append(interval)
+        if not pinned and ordinal == 0:
+            # Only the second interval starts from these marks. The last
+            # print of each track wins, so scan back until all are found.
+            seen = set()
+            for e in reversed(selected_events):
+                if len(seen) == len(bounds[0]):
+                    break
+                if e[2] not in seen:
+                    seen.add(e[2])
+                    marks[e[2]] = e[4]
         previous = end
     return intervals, endpoints
 

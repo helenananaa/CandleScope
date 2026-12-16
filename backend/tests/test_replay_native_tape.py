@@ -228,3 +228,131 @@ async def test_dense_tape_reply_keeps_exact_count_and_only_the_public_tail(
         assert (await service.training.audit_account(run))["status"] == "PASS"
     finally:
         await service.shutdown(step_timeout=5)
+
+
+def _walk_case(rng):
+    from decimal import Decimal
+    from tests.test_replay_multi_interval import leg
+
+    tracks = rng.sample([f"track-{i}" for i in range(1, 9)], rng.randint(1, 8))
+    places = {track: rng.randint(0, 6) for track in tracks}
+
+    def literal(track):
+        digits = rng.randint(1, 900000) * 10 ** rng.randint(0, 2)
+        text = str(Decimal(digits).scaleb(-places[track]))
+        if "." in text and rng.random() < 0.1:
+            text += "0"  # trailing zeros keep their own exponent
+        return text if "E" not in text else "1"
+
+    lanes, events = [], []
+    for track in tracks:
+        times = tuple(sorted(rng.randrange(1, 120) for _ in range(rng.randint(0, 200))))
+        prices = tuple(literal(track) for _ in times)
+        first = rng.randint(0, len(times))
+        sequence = rng.randrange(0, 1000)
+        lanes.append((track, times, prices, first, len(times), sequence))
+        events.extend((times[i], 20, track, sequence + i + 1, Decimal(prices[i]))
+                      for i in range(first, len(times)))
+    legs = [leg(track, rng.choice(["LONG", "SHORT"]), quantity=rng.choice(["0.001", "0.25", "3", "120"]),
+                entry=rng.choice(["100", "99.5", "0.0123", "65003.2"]))
+            for track in tracks if rng.random() < 0.7]
+    args = dict(cash=Decimal(rng.choice(["10000", "9999.39896189", "12.5", "0"])), legs=legs,
+                initial_prices={track: Decimal(rng.choice(["100", "0.5", "101.25", "65000"]))
+                                for track in tracks})
+    after = rng.randrange(0, 60)
+    return args, [lane for lane in lanes if lane[3] < lane[4]], events, (after, rng.randrange(after, 130))
+
+
+@requires_native
+def test_native_equity_walk_matches_reference_summary_rows_and_bounds():
+    from decimal import Decimal
+    from app.replay.training.multi_interval import ordered_equity_summary, ordered_tape_summary
+
+    rng, native_runs = random.Random(917), 0
+    for _ in range(400):
+        args, lanes, events, partition = _walk_case(rng)
+        if not events:
+            continue
+        expected = ordered_equity_summary(**args, events=events, _partition_after=partition)
+        actual = ordered_tape_summary(**args, lanes=lanes, partition_after=partition)
+        if actual is None:
+            assert not expected["integer_path"] or max(abs(Decimal(v)) for v in (
+                expected["peak"], expected["trough"], expected["max_drawdown"])) > 10**6
+            continue
+        native_runs += 1
+        rows = actual.pop("ordered_events")
+        bounds = actual.pop("price_bounds")
+        reference_rows = expected.pop("ordered_events")
+        assert actual == expected
+        assert rows == [[*e[:4], str(e[4])] for e in reference_rows]
+        pivot = expected["partition_time_ms"]
+        for track, *_ in lanes:
+            for ordinal, part in enumerate((
+                [e[4] for e in reference_rows if e[2] == track and e[0] <= pivot],
+                [e[4] for e in reference_rows if e[2] == track and e[0] > pivot],
+            )):
+                low, high = bounds[track][2 * ordinal:2 * ordinal + 2]
+                if part:
+                    assert (low, high) == (str(min(part)), str(max(part)))
+                else:
+                    assert low is high is None
+    assert native_runs > 250
+
+
+@requires_native
+def test_native_price_literals_accept_only_decimal_spellings():
+    from decimal import Decimal, InvalidOperation
+
+    rng = random.Random(918)
+    candidates = ["1", "0.5", "100", "100.0", "1.50", "0.000001", "0.0000001", "0.0000010",
+                  "01", "00.5", "0", "0.000", "1.", ".5", "+1", "-1", "1e5", "1E+2", "1_0",
+                  " 1", "١", "999999999999999999", "9999999999999999999", "0.123456789012345678",
+                  "1.0000000000000000000", "NaN", "inf", "", "1..2"]
+    for _ in range(5000):
+        whole = str(rng.randrange(0, 10 ** rng.randint(1, 12)))
+        fraction = "".join(rng.choice("0123456789") for _ in range(rng.randint(0, 10)))
+        candidates.append(whole + ("." + fraction if fraction else ""))
+    for text in candidates:
+        scanned = native.price_scan((text,), 0, 1)
+        try:
+            value = Decimal(text)
+        except InvalidOperation:
+            value = None
+        if scanned is not None:
+            assert str(value) == text and value > 0
+            assert scanned == (-value.as_tuple().exponent, value.adjusted())
+        elif value is not None and value.is_finite() and value > 0 and str(value) == text:
+            # An exponent spelling or beyond the 64-bit coefficient.
+            assert "E" in text or len(value.as_tuple().digits) > 18
+
+
+@requires_native
+def test_native_equity_walk_refuses_malformed_or_overflowing_input():
+    from decimal import Decimal
+    from app.replay.training.multi_interval import ordered_equity_summary, ordered_tape_summary
+    from tests.test_replay_multi_interval import leg
+
+    lane = ("track-1", (1, 2, 2, 3), ("10", "11", "12", "9"), 0, 4, 0, 5, 10)
+    assert native.equity_walk((lane,), 0, 1000, 0, 2) is not None
+    for lanes, places in [
+        ((lane, lane), 0),  # duplicate track
+        ((("track-2", *lane[1:]), lane), 0),  # not in track id order
+        ((lane[:7],), 0),
+        (((*lane[:3], 3, 2, *lane[5:]),), 0),  # first after last
+        (((lane[0], (1, 3, 2, 4), *lane[2:]),), 0),  # time goes back
+        (((lane[0], (-1, 2, 2, 3), *lane[2:]),), 0),
+        (((*lane[:2], ("10", "11", "1.2", "9"), *lane[3:]),), 0),  # more places than the scale
+        ((lane,), 19),
+        ((), 0),
+        (((*lane[:6], 2**63, 10),), 0),
+        (((*lane[:6], 2**62, 10),), 0),  # weight x price change overflows
+        ([lane], 0),
+    ]:
+        assert native.equity_walk(lanes, places, 1000, 0, 2) is None
+    # A value that overflows int64 keeps the exact Python result.
+    args = dict(cash=Decimal("10000"), legs=[leg("a", quantity="9999999", entry="1")],
+                initial_prices={"a": Decimal("1")})
+    lanes = [("a", (1, 2), ("1.0000001", "9999999.9999999"), 0, 2, 0)]
+    events = [(1, 20, "a", 1, Decimal("1.0000001")), (2, 20, "a", 2, Decimal("9999999.9999999"))]
+    assert ordered_tape_summary(**args, lanes=lanes, partition_after=(0, 1)) is None
+    assert ordered_equity_summary(**args, events=events, _partition_after=(0, 1))["integer_path"]

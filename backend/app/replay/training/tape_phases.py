@@ -416,13 +416,17 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
 
     previous = current
     for ordinal, at in enumerate(endpoints):
-        commands, expected, bounds = [], {}, {}
+        commands, expected = [], {}
+        # ONE_WAY preparation already found each phase's revealed low and
+        # high while walking the same prints.
+        known = intervals[ordinal].get("price_bounds")
+        bounds = {} if known is None else known
         prepared_tape = {}
         for track, snapshot in snapshots:
             sid, tid = service_validation_ops.track_session_id(track), track["track_id"]
             first = bisect_right(plans[sid], previous)
             last = bisect_right(plans[sid], at)
-            if first < last:
+            if first < last and known is None:
                 values = list(map(Decimal, prices[sid][first:last]))
                 bounds[sid] = min(values), max(values)
             if blocks[sid] is not None:
