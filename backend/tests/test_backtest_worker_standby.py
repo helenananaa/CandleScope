@@ -348,11 +348,15 @@ def test_only_a_windows_mapping_brings_a_large_batch_to_a_standby(monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(os, "name", "posix")
         assert colocated._keeps_cold_start(large)
-    with monkeypatch.context() as patch:
-        patch.setattr(os, "name", "nt")
-        assert not colocated._keeps_cold_start(large)
-        patch.setenv("BACKTEST_MAPPED_SPAWN_ENABLED", "0")
-        assert colocated._keeps_cold_start(large)
+    for switch in ("BACKTEST_COMPACT_SPAWN_ENABLED", "BACKTEST_COLUMNAR_SPAWN_ENABLED",
+                   "BACKTEST_MAPPED_SPAWN_ENABLED"):
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "name", "nt")
+            assert not colocated._keeps_cold_start(large)
+            # Without any one of them the batch is not mapped and goes inline.
+            patch.setenv(switch, "0")
+            assert colocated._keeps_cold_start(large)
+            assert not colocated._keeps_cold_start(small)
 
 
 def test_replacement_without_a_thread_leaves_the_run_and_later_starts(monkeypatch):

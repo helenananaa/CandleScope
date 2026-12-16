@@ -197,6 +197,9 @@ def _environment():
     return dict(os.environ), os.getcwd(), tuple(sys.path)
 
 
+_MAPPED_TRANSFER = ("BACKTEST_COMPACT_SPAWN_ENABLED", "BACKTEST_COLUMNAR_SPAWN_ENABLED", "BACKTEST_MAPPED_SPAWN_ENABLED")
+
+
 def _keeps_cold_start(events):
     # A cold worker reads a large batch straight from its start pipe, or maps
     # it from an anonymous file on Linux. A running standby would receive it as
@@ -205,7 +208,7 @@ def _keeps_cold_start(events):
     from .spawn_events import _LARGE_BATCH
 
     return len(events) >= _LARGE_BATCH and (
-        os.name != "nt" or getenv("BACKTEST_MAPPED_SPAWN_ENABLED", "1").strip() != "1")
+        os.name != "nt" or any(getenv(name, "1").strip() != "1" for name in _MAPPED_TRANSFER))
 
 
 class _RunProcess:
