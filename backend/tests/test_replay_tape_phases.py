@@ -831,3 +831,76 @@ async def test_dense_same_time_tape_matches_scalar_financials_and_order(
     assert [r for r in results[0][5] if r[0] != "EVENT"] == [
         r for r in results[2][5] if r[0] != "EVENT"
     ]
+
+
+async def test_one_way_review_anchors_reuse_memory_checkpoints_and_planned_bounds(tmp_path, monkeypatch):
+    import hashlib
+    from app.replay.storage import checkpoint_delta
+    from app.replay.training.anchor_codec import PreparedAnchor, resolve_anchor
+
+    expand = checkpoint_delta.resolve
+    real_check, real_envelope = tape_phases.require_safe_prices, tape_phases.safe_envelope
+    anchors = {}
+    for mode in ("memory", "stale"):
+        service, run, sid = await setup_tape(tmp_path / mode)
+        try:
+            # A short against rising prints makes a new equity low, so the
+            # batch appends a review frame with one anchor per track.
+            await _send(service, run_id=run, session_id=sid, command_id="sell",
+                        command_type=C.PLACE_ORDER, payload=dict(
+                            client_order_id="sell", side="SELL", order_type="MARKET", quantity="1",
+                            reduce_only=False, limit_price=None, stop_price=None))
+            state = await service.get_session_state(sid)
+            await _send(service, run_id=run, session_id=sid, command_id="prime",
+                        command_type=C.ADVANCE_TO,
+                        payload=dict(virtual_time_ms=state["cursor"]["virtual_time_ms"] + 2000))
+            expanded, envelopes, caches = [], [], []
+            monkeypatch.setattr(checkpoint_delta, "resolve",
+                                lambda c, row: expanded.append(row["checkpoint_id"]) or expand(c, row))
+            if mode == "stale":
+                # A candidate whose digest is not the active row's falls back
+                # to the stored checkpoint and must store the same anchors.
+                monkeypatch.setattr(tape_phases.PreparedAnchor, "prepare",
+                                    staticmethod(lambda *a, **k: PreparedAnchor(b"stale", None)))
+            monkeypatch.setattr(tape_phases, "safe_envelope", lambda **kwargs: envelopes.append(
+                {k: (str(a), str(b)) for k, (a, b) in kwargs["bounds"].items()}) or real_envelope(**kwargs))
+
+            def check(store, connection, run_id, planned_prices, planned_bounds=None):
+                caches.append(dict(planned_bounds))
+                result = real_check(store, connection, run_id, planned_prices, planned_bounds)
+                # Converting every planned price again gives the same envelope.
+                real_check(store, connection, run_id, planned_prices)
+                assert envelopes[-1] == envelopes[-2]
+                return result
+
+            monkeypatch.setattr(tape_phases, "require_safe_prices", check)
+            rows = lambda c: [dict(r) for r in c.execute(
+                "SELECT * FROM replay_review_actor_anchor WHERE run_id=? ORDER BY checkpoint_id", (run,))]
+            before = {row["anchor_id"] for row in await service.store.run_extension_read(rows)}
+            assert await tape_phases.try_advance(service.training, **await arguments(service, run, sid))
+            # The writer check reused the read-side planned bounds.
+            assert caches[0] == {} and caches[1] and caches[1].keys() <= {"track-1", "track-2"}
+
+            def decoded(connection):
+                result = []
+                for row in rows(connection):
+                    if row["anchor_id"] in before:
+                        continue
+                    raw = resolve_anchor(connection, row)
+                    checkpoint = connection.execute(
+                        "SELECT * FROM replay_checkpoint WHERE checkpoint_id=?", (row["checkpoint_id"],)
+                    ).fetchone()
+                    assert raw == expand(connection, checkpoint)
+                    result.append((row["anchor_id"], row["checkpoint_id"], hashlib.sha256(raw).hexdigest()))
+                return result
+
+            new = await service.store.run_extension_read(decoded)
+            assert len(new) == 2
+            # Only the stale candidates needed the stored checkpoint.
+            assert bool(set(expanded) & {item[1] for item in new}) == (mode == "stale")
+            anchors[mode] = new
+            assert (await service.training.audit_account(run))["status"] == "PASS"
+        finally:
+            monkeypatch.undo()
+            await service.shutdown(step_timeout=3)
+    assert anchors["memory"] == anchors["stale"]

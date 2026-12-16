@@ -2162,7 +2162,11 @@ class ReviewRecorder:
         pinned_portfolio: Mapping[str, object] | None = None,
         phase_checkpoints: Mapping[str, PreparedAnchor | bytes] | None = None,
         prepared_review: PreparedReview | None = None,
+        anchor_checkpoints: Mapping[str, PreparedAnchor] | None = None,
     ) -> tuple[str, ...]:
+        """``anchor_checkpoints`` only supplies verified in-memory checkpoints
+        for anchors, as ``phase_checkpoints`` does, without the HEDGE tape
+        frame sharing that ``phase_checkpoints`` also turns on."""
         if self._internal_adapter_command(context):
             return ()
         run = connection.execute(
@@ -2402,7 +2406,9 @@ class ReviewRecorder:
             if tape_tail is not None and context.get("continue_tape_batch")
             else _AnchorBatch.load(connection, run_id)
         )
-        anchor_batch.phase_checkpoints = phase_checkpoints
+        anchor_batch.phase_checkpoints = (
+            phase_checkpoints if phase_checkpoints is not None else anchor_checkpoints
+        )
         primary_anchor = self.anchor(
             connection,
             run_id=run_id,

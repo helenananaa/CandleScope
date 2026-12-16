@@ -496,12 +496,14 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
                     delta = checkpoint_delta.prepare_delta(mutation.checkpoint, bases.get(sid), ordinal)
                     if delta is not None:
                         deltas[sid] = delta
-            if hedge:
-                encoded["checkpoints"] = {
-                    sid: PreparedAnchor.prepare(mutation.checkpoint, delta=deltas.get(sid))
-                    for sid, mutation in mutations.items()
-                    if mutation.checkpoint is not None
-                }
+            # The writer reuses these exact checkpoints for review anchors
+            # after checking each digest against the active row. ONE_WAY
+            # phases rarely add a review event, so only HEDGE compresses here.
+            encoded["checkpoints"] = {
+                sid: PreparedAnchor.prepare(mutation.checkpoint, delta=deltas.get(sid), encode=hedge)
+                for sid, mutation in mutations.items()
+                if mutation.checkpoint is not None
+            }
 
         def before(connection, expected=expected, ordinal=ordinal, bounds=bounds,
                    prefix=prefix, mark_writer=mark_writer, prefix_events=prefix_events):
@@ -618,6 +620,7 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
                 materialize_portfolio=False,
                 prepared_hashes=encoded["hashes"],
                 tape_review_session=binding["adapter_session_id"] if hedge else None,
+                anchor_checkpoints=None if hedge else encoded["checkpoints"],
                 # Neither phase can commit in isolation. Only the endpoint
                 # can be a restart boundary for this parent command.
                 defer_intent=ordinal + 1 < len(endpoints),

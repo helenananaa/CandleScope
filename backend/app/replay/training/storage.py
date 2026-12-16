@@ -264,6 +264,7 @@ class TrainingRunStore:
         pinned_portfolio: Mapping[str, object] | None = None,
         phase_checkpoints: Mapping[str, PreparedAnchor | bytes] | None = None,
         prepared_review: PreparedReview | None = None,
+        anchor_checkpoints: Mapping[str, PreparedAnchor] | None = None,
     ) -> tuple[str, ...]:
         return self._review.append(
             connection,
@@ -276,6 +277,7 @@ class TrainingRunStore:
             pinned_portfolio=pinned_portfolio,
             phase_checkpoints=phase_checkpoints,
             prepared_review=prepared_review,
+            anchor_checkpoints=anchor_checkpoints,
         )
 
     async def create_empty_run(
@@ -3590,6 +3592,7 @@ class TrainingRunStore:
         prepared_hashes=None,
         tape_review_session: str | None = None,
         defer_intent: bool = False,
+        anchor_checkpoints: Mapping[str, PreparedAnchor] | None = None,
     ) -> dict[str, object]:
         if prepared_hashes is not None:
             prepared_hashes.validate(ordered)
@@ -3740,6 +3743,7 @@ class TrainingRunStore:
                 self._append_review_timeline_event(
                     connection, run_id=run_id, session_id=str(selected["adapter_session_id"]),
                     context={"kind": "SOURCE_EVENT"}, state=None, checkpoint=None, now_ms=now_ms,
+                    anchor_checkpoints=anchor_checkpoints,
                 )
             elif selected["adapter_session_id"] != tape_review_session:
                 raise ValueError("tape review lost its selected session")
