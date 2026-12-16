@@ -2665,12 +2665,12 @@ class ParquetRawAggTradeArchive:
         while True:
             # Each page restarts inside the object where the previous one
             # stopped and decodes that object's prefix again. Fewer, larger
-            # pages that end with an object restart less. These pages are
+            # pages that end near an object end restart less. These pages are
             # internal; the frozen reference does not depend on their size.
             # A longer page that could exceed the physical scan budget is read
             # at the plain size instead.
             longer = _freeze_page_rows(
-                objects, last_id, _FREEZE_PAGE_FACTOR * page_rows, self.max_physical_scan_rows,
+                objects, last_id, page_rows, self.max_physical_scan_rows,
             ) if columns else None
             page = self.scan_page(
                 exchange=identity[0],
@@ -4369,30 +4369,41 @@ class RawAggTradeArchiveWriter:
 
 
 # A freeze page holds only numeric columns and is dropped after its order and
-# ID checks, so it can be several reader pages long and use larger batches.
+# ID checks, so it can be several plain pages long and use larger batches.
 _FREEZE_PAGE_FACTOR = 4
 _FREEZE_BATCH_ROWS = 32_768
+# scan_page returns at most this many rows per page.
+_SCAN_PAGE_CAP = 1_000_000
 
 
 def _freeze_page_rows(
     objects: tuple[RawAggTradeObjectManifest, ...], last_id: int | None, page_rows: int, budget: int,
 ) -> int | None:
-    """At least ``page_rows``, through the end of the object holding the last of them.
+    """Rows for a longer freeze page, or None to read a plain page of ``page_rows``.
 
-    None when that page could decode more than ``budget`` Parquet rows. The
-    scan decodes every object it touches from the start, so the bound counts
-    each one whole: from the object holding the first row through the one
+    A longer page holds whole plain pages: at least _FREEZE_PAGE_FACTOR of
+    them, and enough to reach the end of the object holding the last one.
+    Every page then starts where a plain page started before, so a plain page
+    read in its place decodes exactly what it did before.
+
+    None also when the longer page could decode more than ``budget`` Parquet
+    rows. The scan decodes each object it touches from the start, so the bound
+    counts them whole, from the object holding the first row through the one
     holding the look-ahead row. The first page skips rows before the window,
     which starts no later than the end of the first object.
     """
     start = min(item.min_agg_trade_id for item in objects) if last_id is None else last_id + 1
     latest = min(item.max_agg_trade_id for item in objects) if last_id is None else start
-    target = start + page_rows - 1
-    rows = page_rows
+    rows = _FREEZE_PAGE_FACTOR * page_rows
+    target = start + rows - 1
     for item in objects:
         if item.min_agg_trade_id <= target <= item.max_agg_trade_id:
             rows += min(item.max_agg_trade_id - target, item.row_count)
             break
+    pages = min(-(-rows // page_rows), _SCAN_PAGE_CAP // page_rows)
+    if pages <= 1:
+        return None
+    rows = pages * page_rows
     decoded = sum(
         item.row_count for item in objects
         if item.max_agg_trade_id >= start and item.min_agg_trade_id <= latest + rows

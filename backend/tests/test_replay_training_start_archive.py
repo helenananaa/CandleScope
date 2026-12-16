@@ -276,18 +276,24 @@ def test_freeze_reference_does_not_depend_on_scan_paging(archive, monkeypatch, p
     assert sum(pages) == expected.row_count
 
 
-@pytest.mark.parametrize("page_rows", [1, 2, 3])
-@pytest.mark.parametrize("start_minute", [0, 2])
-def test_longer_freeze_pages_stay_within_the_physical_scan_budget(archive, monkeypatch, page_rows, start_minute):
-    # Objects hold 3, 3 and 1 rows per day. A window that starts late in an
-    # object decodes that object's prefix on its first page.
-    request = dict(
-        **IDENTITY,
-        start_time_ms=_day_ms(DAYS[0]) + start_minute * INTERVAL_MS,
-        end_time_ms=_day_ms(DAYS[1]) + 86_399_999,
-    )
+def _uneven_archive(root: Path) -> ParquetRawAggTradeArchive:
+    # Objects of 9, 8, 1 and 10 rows over three days.
+    first_id = 1_000
+    for day, count, per_file in (("2026-06-01", 17, 9), ("2026-06-02", 1, 1), ("2026-06-03", 10, 10)):
+        _import_day(ParquetRawAggTradeArchive(root, max_rows_per_file=per_file), day, first_id, count=count)
+        first_id += count
+    return ParquetRawAggTradeArchive(root, max_scan_rows=10_000, max_physical_scan_rows=10_000)
 
-    def freeze(old: bool):
+
+@pytest.mark.parametrize("layout", ["even", "uneven"])
+def test_longer_freeze_pages_never_fail_where_plain_pages_fit(archive, tmp_path, monkeypatch, layout):
+    if layout == "uneven":
+        archive = _uneven_archive(tmp_path / "uneven")
+        last_day, rows = "2026-06-03", 28
+    else:
+        last_day, rows = DAYS[1], 14
+
+    def freeze(request, page_rows, old):
         rejections = archive.diagnostics()["scan_limit_rejections"]
         with monkeypatch.context() as patch:
             if old:
@@ -299,14 +305,27 @@ def test_longer_freeze_pages_stay_within_the_physical_scan_budget(archive, monke
         return outcome, archive.diagnostics()["scan_limit_rejections"] - rejections
 
     checked = 0
-    for budget in range(1, 16):
-        monkeypatch.setattr(archive, "max_physical_scan_rows", budget)
-        expected = freeze(old=True)
-        if expected[0] == "limit":
-            continue
-        # Where the plain pages fit, the freeze succeeds without a rejection.
-        assert freeze(old=False) == expected, budget
-        checked += 1
+    # A window that starts late in an object decodes that object's prefix on
+    # its first page, and later pages start inside objects.
+    for start_minute in (0, 1, 2, 8):
+        request = dict(
+            **IDENTITY,
+            start_time_ms=_day_ms(DAYS[0]) + start_minute * INTERVAL_MS,
+            end_time_ms=_day_ms(last_day) + 86_399_999,
+        )
+        for page_rows in (1, 2, 3, 5):
+            fits = False
+            # Any budget above the archive's rows fits every page.
+            for budget in range(1, rows + 2):
+                monkeypatch.setattr(archive, "max_physical_scan_rows", budget)
+                expected = freeze(request, page_rows, old=True)
+                if expected[0] == "limit":
+                    assert not fits, (start_minute, page_rows, budget)
+                    continue
+                fits = True
+                # Where the plain pages fit, the freeze succeeds without a rejection.
+                assert freeze(request, page_rows, old=False) == expected, (start_minute, page_rows, budget)
+                checked += 1
     assert checked
 
 
