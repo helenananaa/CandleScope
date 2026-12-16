@@ -300,8 +300,10 @@ def test_standby_that_cannot_decode_its_run_fails_it(tmp_path, monkeypatch):
     assert not _run_processes()
 
 
-def test_large_descriptor_batch_keeps_the_cold_start(tmp_path, monkeypatch):
-    # A regular file stands in for a Linux memfd, so this runs on every POSIX system.
+@pytest.mark.parametrize("descriptor", [True, False])
+def test_large_batch_keeps_the_cold_start(tmp_path, monkeypatch, descriptor):
+    # A regular file stands in for a Linux memfd; without one the batch goes
+    # through the start pipe, as on macOS. Both run on every POSIX system.
     if os.name == "nt":
         pytest.skip("Windows hands its mapping name to a standby")
     monkeypatch.setenv("BACKTEST_COLOCATED_BAR_ENABLED", "1")
@@ -311,7 +313,10 @@ def test_large_descriptor_batch_keeps_the_cold_start(tmp_path, monkeypatch):
     def memfd_create(name):
         created.append(tmp_path / f"{name}-{len(created)}")
         return os.open(created[-1], os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
-    monkeypatch.setattr(os, "memfd_create", memfd_create, raising=False)
+    if descriptor:
+        monkeypatch.setattr(os, "memfd_create", memfd_create, raising=False)
+    else:
+        monkeypatch.delattr(os, "memfd_create", raising=False)
     monkeypatch.setattr(spawn_events, "_LARGE_BATCH", len(bars()))
     provider = lambda: IsolatedStrategyProvider("builtin-sma-cross-v1", step_timeout_s=2)  # noqa: E731
     standby = None
@@ -319,8 +324,9 @@ def test_large_descriptor_batch_keeps_the_cold_start(tmp_path, monkeypatch):
         cold = services["cold"].execute_bar_run(run, events=bars(), provider=provider(), now_ms=3)
         standby, ready = _warm(services["large"])
         acknowledged = services["large"].execute_bar_run(run, events=bars(), provider=provider(), now_ms=3)
-        # Both runs received the batch by descriptor; the standby still waits for a smaller run.
-        assert len(created) == 2
+        # Both runs started cold (by descriptor where there is one); the standby
+        # still waits for a smaller run.
+        assert len(created) == (2 if descriptor else 0)
         assert standby._ready is ready and ready.process.is_alive()
         assert set(acknowledged) == {"run_id", "state", "generation", "execution_lane", "worker_python",
                                      "result_hashes"}
@@ -333,6 +339,20 @@ def test_large_descriptor_batch_keeps_the_cold_start(tmp_path, monkeypatch):
         for service in services.values():
             service.shutdown()
     assert not _run_processes()
+
+
+def test_only_a_windows_mapping_brings_a_large_batch_to_a_standby(monkeypatch):
+    monkeypatch.setattr(spawn_events, "_LARGE_BATCH", 3)
+    small, large = (object(),) * 2, (object(),) * 3
+    assert not colocated._keeps_cold_start(small)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "name", "posix")
+        assert colocated._keeps_cold_start(large)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "name", "nt")
+        assert not colocated._keeps_cold_start(large)
+        patch.setenv("BACKTEST_MAPPED_SPAWN_ENABLED", "0")
+        assert colocated._keeps_cold_start(large)
 
 
 def test_replacement_without_a_thread_leaves_the_run_and_later_starts(monkeypatch):

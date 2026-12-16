@@ -197,14 +197,15 @@ def _environment():
     return dict(os.environ), os.getcwd(), tuple(sys.path)
 
 
-def _sends_descriptor(events):
-    # A cold Linux worker receives a large batch as an anonymous file
-    # descriptor. A running standby could only take it over its pipe, as a
-    # second full copy, so these runs keep the cold start.
+def _keeps_cold_start(events):
+    # A cold worker reads a large batch straight from its start pipe, or maps
+    # it from an anonymous file on Linux. A running standby would receive it as
+    # one pipe message and hold that whole message while decoding it. Only a
+    # Windows mapping, which passes just a name, suits a standby.
     from .spawn_events import _LARGE_BATCH
 
-    return (os.name != "nt" and hasattr(os, "memfd_create") and len(events) >= _LARGE_BATCH
-            and getenv("BACKTEST_MAPPED_SPAWN_ENABLED", "1").strip() == "1")
+    return len(events) >= _LARGE_BATCH and (
+        os.name != "nt" or getenv("BACKTEST_MAPPED_SPAWN_ENABLED", "1").strip() != "1")
 
 
 class _RunProcess:
@@ -388,7 +389,7 @@ def execute(service, run_id, spec, events, options):
     # returned record, so its runs also return a short acknowledgement.
     standby = getattr(service, "_worker_standby", None)
     ack = standby is not None
-    worker = None if standby is None or _sends_descriptor(events) else standby.take()
+    worker = None if standby is None or _keeps_cold_start(events) else standby.take()
     cold = worker is None
     if cold:
         worker = _RunProcess(context, standby=False)
