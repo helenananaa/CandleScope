@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from itertools import islice, repeat
 from pathlib import Path
+from stat import S_ISLNK
 from threading import Lock
 from typing import Any, Mapping, Protocol, runtime_checkable
 from urllib.parse import quote
@@ -4386,9 +4387,14 @@ def _manifest_path(parquet_path: Path) -> Path:
 
 
 def _file_stamp(path: Path) -> tuple[int, ...]:
-    # lstat: a file swapped for a link, or rewritten, gets a new stamp.
+    # lstat: a file swapped for a link, or rewritten, gets a new stamp. The
+    # check reads through a link, so a link also stamps the file it points to.
     status = os.lstat(path)
-    return status.st_dev, status.st_ino, status.st_mode, status.st_size, status.st_mtime_ns
+    stamp = (status.st_dev, status.st_ino, status.st_mode, status.st_size, status.st_mtime_ns)
+    if S_ISLNK(status.st_mode):
+        target = os.stat(path)
+        stamp += (target.st_dev, target.st_ino, target.st_mode, target.st_size, target.st_mtime_ns)
+    return stamp
 
 
 def _planning_directory_stamp(partition: Path) -> tuple[tuple[int, ...], ...]:

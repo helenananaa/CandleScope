@@ -148,6 +148,20 @@ def test_planning_drops_a_changed_day_it_had_reused(archive, tmp_path, change):
     assert [(item.start_time_ms, item.partition_count) for item in windows] == [(_day_ms(DAYS[0]), 1)]
 
 
+def test_planning_follows_a_linked_sidecar_to_its_file(archive, tmp_path):
+    sidecar = next(_partition(archive, DAYS[1]).glob("*.manifest.json"))
+    target = tmp_path / "sidecar.json"
+    target.write_bytes(sidecar.read_bytes())
+    sidecar.unlink()
+    sidecar.symlink_to(target)
+    assert _plan(archive) == _full(archive)
+    assert _plan(archive) == _full(archive)
+    target.unlink()
+    windows = _plan(archive)
+    assert windows == _full(archive)
+    assert [(item.start_time_ms, item.partition_count) for item in windows] == [(_day_ms(DAYS[0]), 1)]
+
+
 def test_planning_keeps_no_failed_check(archive, monkeypatch):
     validate = archive._validate_verified_receipt_objects
     calls = []
