@@ -38,6 +38,7 @@ from app.simulation.execution_realism import (
     EXECUTION_REALISM_V2,
     source_event_trace,
 )
+from app.simulation.pending_market import PendingMarketTotal
 
 try:
     import _candlescope_tape as _native
@@ -51,6 +52,8 @@ _empty_trade_digest = (
 
 
 TRADE_FILL_POLICY = "TRADE_NEXT_PRINT_CONSERVATIVE_V1"
+# Working orders before projected_position_qty keeps a running total instead of scanning.
+PENDING_TRACK_MIN_ORDERS = 64
 StrategyFn = Callable[[tuple[MarketEvent, ...], MarketEvent], list[dict]]
 
 
@@ -157,6 +160,10 @@ class TradeSimulationKernel:
     _record_encoder: Callable = field(default=asdict, init=False, repr=False, compare=False)
     _active_index_enabled: bool = field(default_factory=lambda: getenv("BACKTEST_TRADE_ACTIVE_INDEX_ENABLED", "1").strip() == "1", repr=False)
     _resting_filter_enabled: bool = field(default_factory=lambda: getenv("BACKTEST_TRADE_RESTING_FILTER_ENABLED", "1").strip() == "1", repr=False)
+    # Set while this kernel makes every order change itself (see _enable_owned_market_queue),
+    # so a running total can follow its working market quantities.
+    _pending_trackable: bool = field(default=False, init=False, repr=False, compare=False)
+    _pending_market: PendingMarketTotal | None = field(default=None, init=False, repr=False, compare=False)
 
     def _working_orders(self):
         if not self._active_index_enabled:
@@ -164,6 +171,8 @@ class TradeSimulationKernel:
         # Support restored/prepopulated histories without scanning on every print.
         if self._indexed_order_list_id != id(self.orders) or self._indexed_order_count != len(self.orders):
             self._market_head = None
+            self._pending_trackable = False
+            self._pending_market = None
             self._active_orders = {o.order_id: o for o in self.orders if o.status in {"OPEN", "PARTIAL"}}
             self._indexed_order_count = len(self.orders)
             self._indexed_order_list_id = id(self.orders)
@@ -212,14 +221,21 @@ class TradeSimulationKernel:
     @property
     def projected_position_qty(self) -> Decimal:
         """Filled position plus outstanding target-position market quantity."""
-        pending = sum(
-            (
-                order.qty if order.side == "BUY" else -order.qty
-                for order in self._working_orders()
-                if order.type == "MARKET" and order.status in {"OPEN", "PARTIAL"}
-            ),
-            Decimal("0"),
-        )
+        working = self._working_orders()
+        tracker = self._pending_market
+        if tracker is None and self._pending_trackable and len(self._active_orders) >= PENDING_TRACK_MIN_ORDERS:
+            tracker = self._pending_market = PendingMarketTotal.of(working)
+            self._pending_trackable = tracker is not None
+        pending = None if tracker is None else tracker.value()
+        if pending is None:
+            pending = sum(
+                (
+                    order.qty if order.side == "BUY" else -order.qty
+                    for order in working
+                    if order.type == "MARKET" and order.status in {"OPEN", "PARTIAL"}
+                ),
+                Decimal("0"),
+            )
         return self.position_qty + pending
 
     def _opening_reserve_qty(self, order: SimulatedOrder) -> Decimal:
@@ -375,6 +391,8 @@ class TradeSimulationKernel:
             for item in payload["orders"]  # type: ignore[union-attr]
         ]
         self._market_head = None
+        self._pending_trackable = False
+        self._pending_market = None
         self._active_orders = {o.order_id: o for o in self.orders if o.status in {"OPEN", "PARTIAL"}}
         self._indexed_order_count = len(self.orders)
         self._indexed_order_list_id = id(self.orders)
@@ -864,15 +882,23 @@ class TradeSimulationKernel:
         self._next_order_id += 1
 
     def _enable_owned_market_queue(self) -> None:
-        """Only the worker and private sensitivity clones own every order mutation."""
+        """Only the worker and private sensitivity clones own every order mutation.
+
+        Then every quantity and status change ends in _lifecycle, which also
+        keeps the running total of working market quantities.
+        """
         self._market_head = None
+        self._pending_trackable = False
+        self._pending_market = None
         if (type(self) is not TradeSimulationKernel or type(self.account) is not ContractAccount
                 or self.execution_model_revision != EXECUTION_REALISM_V2
                 or not self._active_index_enabled or not self._resting_filter_enabled
-                or self.market_observer is not None or self.order_policy is not None
-                or getenv("BACKTEST_MARKET_FIFO_ENABLED", "1").strip() != "1"):
+                or self.market_observer is not None or self.order_policy is not None):
             return
         self._working_orders()
+        self._pending_trackable = True
+        if getenv("BACKTEST_MARKET_FIFO_ENABLED", "1").strip() != "1":
+            return
         # Restore from the authoritative history. No queue state is persisted.
         start = len(self.orders) - len(self._active_orders)
         if all(self._fifo_compatible(i, start) for i in range(start, len(self.orders))):
@@ -1169,6 +1195,9 @@ class TradeSimulationKernel:
     ) -> None:
         if order.status not in {"OPEN", "PARTIAL"}:
             self._active_orders.pop(order.order_id, None)
+        if self._pending_market is not None and not self._pending_market.update(order):
+            self._pending_market = None
+            self._pending_trackable = False
         if self.execution_model_revision != EXECUTION_REALISM_V2:
             return
         self._order_events.append(

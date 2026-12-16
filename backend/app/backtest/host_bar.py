@@ -163,6 +163,18 @@ def _host_plan(planner: Any, kernel: Any, output: object, event: MarketEvent) ->
     return planner.plan(output, context=_planning_context(kernel, event))
 
 
+def _active_order_count(kernel: Any) -> int:
+    if isinstance(kernel, SimulationKernel):
+        return len(kernel._live_orders())
+    if isinstance(kernel, TradeSimulationKernel):
+        working = kernel._working_orders()
+        # Every status change leaves the index at once, so it holds only live orders.
+        if kernel._active_index_enabled:
+            return len(working)
+        return sum(order.status in {"OPEN", "PARTIAL"} for order in working)
+    return sum(order.status in {"OPEN", "PARTIAL"} for order in kernel.orders)
+
+
 def _planning_context(kernel: Any, event: MarketEvent) -> PlanningContext:
     account = kernel.account
     reference_price = _reference_price(account, event)
@@ -170,9 +182,7 @@ def _planning_context(kernel: Any, event: MarketEvent) -> PlanningContext:
     min_notional = getattr(account, "min_notional", None) or getattr(
         kernel, "min_notional", None
     )
-    active_orders = (len(kernel._live_orders()) if isinstance(kernel, SimulationKernel)
-                     else sum(order.status in {"OPEN", "PARTIAL"} for order in
-                              (kernel._working_orders() if isinstance(kernel, TradeSimulationKernel) else kernel.orders)))
+    active_orders = _active_order_count(kernel)
     cumulative_fees = getattr(account, "cumulative_fees", None)
     if cumulative_fees is None:
         cumulative_fees = getattr(kernel, "fee_total", Decimal("0"))
