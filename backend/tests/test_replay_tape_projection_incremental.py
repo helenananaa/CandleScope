@@ -705,24 +705,32 @@ async def test_committed_tape_view_honors_sequence_time_and_data_epoch(tmp_path,
 
         # An observer one batch behind still finds its own committed frame,
         # never the newer one, until that frame leaves the bounded tail.
-        def later_frame(offset):
+        def later_frame(offset, traded):
             later = dict(snapshot, sequence=snapshot["sequence"] + offset,
-                         cursor=dict(snapshot["cursor"], source_sequence=sequence + offset,
+                         cursor=dict(snapshot["cursor"], source_sequence=sequence + traded,
                                      virtual_time_ms=boundary + offset))
-            return ReplayEvent(
+            event = ReplayEvent(
                 type=ReplayEventType.SNAPSHOT, protocol=snapshot["protocol"], session_id=session,
                 revision=snapshot["revision"] + offset, sequence=later["sequence"],
                 data_epoch=epoch, virtual_time_ms=boundary + offset, state_hash=snapshot["state_hash"],
                 data={"reset": True, "snapshot": later},
             )
+            ring.append(event)
+            return event.data["snapshot"]["components"]["bar_builder"]
 
-        ring.append(later_frame(1))
+        # A quiet track publishes the same sequence again at a later time. The
+        # later frame does not hide the earlier one from an earlier request.
+        clock_only = later_frame(1, traded=0)
         assert service.published_tape_builder(session, epoch, sequence, boundary) is builder
-        assert service.published_tape_builder(session, epoch, sequence + 1, boundary) is None
-        assert service.published_tape_builder(session, epoch, sequence + 1, boundary + 1) is not None
-        for offset in range(2, 9):
-            ring.append(later_frame(offset))
+        assert service.published_tape_builder(session, epoch, sequence, boundary + 1) is clock_only
+        traded = later_frame(2, traded=1)
+        assert service.published_tape_builder(session, epoch, sequence, boundary) is builder
+        assert service.published_tape_builder(session, epoch, sequence + 1, boundary + 1) is None
+        assert service.published_tape_builder(session, epoch, sequence + 1, boundary + 2) is traded
+        for offset in range(3, 9):
+            later_frame(offset, traded=offset)
         assert service.published_tape_builder(session, epoch, sequence, boundary) is None
+        assert service.published_tape_builder(session, epoch, sequence, boundary + 1) is clock_only
         assert (await service.get_session(session))["snapshot"] == snapshot
     finally:
         await service.shutdown(step_timeout=3)
