@@ -30,6 +30,7 @@ from ..models import (
 from ..period_summary import ReplayPeriodSummary
 from ..projection import ProjectionBatch, ProjectionCoalescer
 from ..sources.base import ReplayMarketSource
+from ..sources.trade_source import TradeReplaySource
 from .models import (
     MIN_TASK_EXIT_GRACE_SECONDS,
     MAX_SOURCE_GOAL_SCAN_EVENTS,
@@ -70,6 +71,11 @@ from .commit import CommitMixin
 from .checkpointing import CheckpointingMixin
 from .snapshots import SnapshotMixin
 from .streaming import StreamingMixin
+
+# How long the mailbox must stay empty before the page after a short first
+# page is read on a worker, so the read does not compete with the select and
+# the chart requests that follow it. Matches the idle WAL checkpoint delay.
+IDLE_PAGE_READ_DELAY_SECONDS = 0.75
 
 
 class ReplaySessionActor(
@@ -231,6 +237,11 @@ class ReplaySessionActor(
         self._last_checkpoint_source_sequence = 0
         self._last_checkpoint_virtual_ms = self._initial_virtual_time_ms
         self._task: asyncio.Task[None] | None = None
+        # Idle read of the page after a short first page. The loop time at
+        # which it may start moves with every request; the task is drained
+        # before the actor exits.
+        self._idle_page_at: float | None = None
+        self._background_page: asyncio.Task[None] | None = None
         self._ready = asyncio.Event()
         self._startup_error: BaseException | None = None
         self._accepting = False
@@ -772,10 +783,13 @@ class ReplaySessionActor(
                     self._minimum_timeout(
                         self._lease_delay(),
                         self._projection_flush_delay(),
+                        self._idle_page_delay(),
                     )
                 )
                 if request is not None:
                     await self._handle_request(request)
+                else:
+                    self._start_idle_page_read()
         except asyncio.CancelledError:
             self._state = SessionState.ERROR
             self._accepting = False
@@ -819,8 +833,32 @@ class ReplaySessionActor(
             self._deferred_unsubscribes.clear()
             self._ready.set()
             self._last_snapshot = self._snapshot_value(materialize=False)
+            # The service releases the dataset pin after this task ends; the
+            # worker must not read the archive after that.
+            background, self._background_page = self._background_page, None
+            if background is not None:
+                await asyncio.gather(background, return_exceptions=True)
+
+    def _schedule_idle_page_read(self) -> None:
+        self._idle_page_at = (
+            asyncio.get_running_loop().time() + IDLE_PAGE_READ_DELAY_SECONDS
+        )
+
+    def _idle_page_delay(self) -> float | None:
+        if self._idle_page_at is None:
+            return None
+        return max(0.0, self._idle_page_at - asyncio.get_running_loop().time())
+
+    def _start_idle_page_read(self) -> None:
+        if self._idle_page_delay() != 0.0:
+            return
+        self._idle_page_at = None
+        if self._state is SessionState.PAUSED and type(self._source) is TradeReplaySource:
+            self._background_page = self._source.read_next_page_in_background()
 
     async def _handle_request(self, request: _ActorRequest) -> None:
+        if self._idle_page_at is not None:
+            self._schedule_idle_page_read()
         try:
             if isinstance(request, _CommandRequest):
                 if request.timing is not None:
