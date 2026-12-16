@@ -52,6 +52,7 @@ from app.replay.constants import (
     QualityMode,
 )
 from app.replay.errors import ReplayDomainError, ReplayErrorCode
+from app.replay.import_warmup import warm_replay_imports
 from app.replay.models import (
     MAX_COUNTER,
     MAX_TIMESTAMP_MS,
@@ -407,7 +408,9 @@ async def replay_v2_run_market_catalog(
     run_id: str,
     request: Request,
 ) -> dict[str, object]:
-    return await _training_service(request).market_catalog(run_id)
+    training = _training_service(request)
+    warm_replay_imports()
+    return await training.market_catalog(run_id)
 
 
 @router.post(
@@ -1361,7 +1364,10 @@ async def replay_catalog(
     source_kind: ReplaySource = Query(default=ReplaySource.BAR),
     include_venue_roles: bool = False,
 ) -> dict[str, object]:
-    result = await _service(request).catalog(
+    service = _service(request)
+    # Only the replay area asks for this catalog; the app shell asks for capabilities.
+    warm_replay_imports()
+    result = await service.catalog(
         warmup_bars=warmup_bars,
         horizon_ms=horizon_ms,
         quality_mode=quality_mode.value,
