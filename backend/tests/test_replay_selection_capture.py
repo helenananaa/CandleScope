@@ -47,8 +47,9 @@ async def _catalog(service):
 async def test_one_coverage_read_per_official_catalog_even_on_cache_hit(official_service, monkeypatch):
     archive = official_service.raw_trade_archive
     snapshot = archive.selection_snapshot
+    plan = archive.cache._planned_receipt
     validate = archive.cache._validate_verified_receipt_objects
-    selections, readers = [], []
+    selections, readers, bodies = [], [], []
 
     def select(**identity):
         value = snapshot(**identity)
@@ -57,10 +58,15 @@ async def test_one_coverage_read_per_official_catalog_even_on_cache_hit(official
 
     def check(*args, **kwargs):
         readers.append(threading.get_ident())
+        return plan(*args, **kwargs)
+
+    def check_objects(*args, **kwargs):
+        bodies.append(threading.get_ident())
         return validate(*args, **kwargs)
 
     monkeypatch.setattr(archive, "selection_snapshot", select)
-    monkeypatch.setattr(archive.cache, "_validate_verified_receipt_objects", check)
+    monkeypatch.setattr(archive.cache, "_planned_receipt", check)
+    monkeypatch.setattr(archive.cache, "_validate_verified_receipt_objects", check_objects)
     first = await _catalog(official_service)
     second = await _catalog(official_service)
     assert first == second
@@ -68,7 +74,9 @@ async def test_one_coverage_read_per_official_catalog_even_on_cache_hit(official
     assert len(selections) == 2
     # One availability check and one set of metadata checks per request.
     assert len(readers) == 4
-    assert threading.get_ident() not in readers
+    # Only the first check reads the sidecars; unchanged files reuse it.
+    assert len(bodies) == 1
+    assert threading.get_ident() not in readers + bodies
 
 
 @pytest.mark.anyio

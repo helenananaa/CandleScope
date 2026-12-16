@@ -858,6 +858,15 @@ class _RawTradePin:
     leases: ExitStack
 
 
+@dataclass(frozen=True, slots=True)
+class _PlannedReceipt:
+    """Receipt metadata checked without Parquet bodies, and the file stamps it was read from."""
+
+    metadata: Mapping[str, object]
+    objects: tuple[str, ...]
+    stamp: tuple[object, ...]
+
+
 class ParquetRawAggTradeArchive:
     """PyArrow-backed partitioned immutable micro-batch archive.
 
@@ -891,6 +900,12 @@ class ParquetRawAggTradeArchive:
     ) -> None:
         # Daily partitions append venue, symbol, date, a content ID and a sidecar.
         self.root = archive_io_path(Path(root), reserve=190)
+        # Containment checks compare every object with the real root. Resolve an
+        # absolute root once; a relative one follows the working directory.
+        self._real_root = self.root.resolve() if self.root.is_absolute() else None
+        # Planning results per identity directory, then per partition name.
+        self._planned_receipts: dict[str, dict[str, _PlannedReceipt]] = {}
+        self._planning_lock = Lock()
         self.read_only = bool(read_only)
         self.max_rows_per_file = max(1, int(max_rows_per_file))
         self.compression = str(compression).strip() or "zstd"
@@ -1743,12 +1758,19 @@ class ParquetRawAggTradeArchive:
 
     def _receipt_identities(self, *, verify_objects: bool) -> Iterator[tuple[str, str, str]]:
         seen: set[tuple[str, str, str]] = set()
+        # A listed receipt sits in the one directory its identity maps to, so
+        # other days in that directory cannot add an identity. Skip them unread.
+        listed: set[Path] = set()
         for receipt_path in self._verified_receipt_paths():
+            if receipt_path.parent.parent in listed:
+                continue
             if (receipt_path.parent / "_verified_import_conflict.json").exists():
                 continue
             try:
-                receipt = self._read_verified_receipt(receipt_path)
-                metadata = receipt["metadata"]
+                if verify_objects:
+                    metadata = self._planned_receipt(receipt_path.parent)
+                else:
+                    metadata = self._read_verified_receipt(receipt_path)["metadata"]
                 assert isinstance(metadata, Mapping)
                 identity = (
                     str(metadata["exchange"]),
@@ -1760,13 +1782,10 @@ class ParquetRawAggTradeArchive:
                 identity_day = (*identity, str(metadata["date"]))
                 if self._partition_path(identity_day) != receipt_path.parent:
                     continue
-                if verify_objects:
-                    self._validate_verified_receipt_objects(
-                        receipt_path.parent, receipt, verify_parquet=False,
-                    )
             except (AssertionError, KeyError, OSError, RuntimeError, TypeError, ValueError):
                 continue
             seen.add(identity)
+            listed.add(receipt_path.parent.parent)
             yield identity
 
     def has_verified_day(self, *, exchange: str, market_type: str, symbol: str, day: str,
@@ -1858,6 +1877,9 @@ class ParquetRawAggTradeArchive:
             / f"symbol={_partition_value(identity[2])}"
         )
         daily_windows: list[VerifiedRawAggTradeWindow] = []
+        # Planning keeps the results of this walk only, so retired or removed
+        # days leave the cache with their directories.
+        planned: dict[str, _PlannedReceipt] | None = None if verify_parquet else {}
         for receipt_path in sorted(identity_root.glob("date=*/_verified_import.json")):
             partition = receipt_path.parent
             if (partition / "_verified_import_conflict.json").exists():
@@ -1868,10 +1890,13 @@ class ParquetRawAggTradeArchive:
                     continue
                 date = date_component.removeprefix("date=")
                 _validate_utc_date(date)
-                receipt = self._verified_partition_receipt(
-                    partition, (*identity, date), verify_parquet=verify_parquet,
-                )
-                metadata = receipt["metadata"]
+                if planned is None:
+                    metadata = self._verified_partition_receipt(
+                        partition, (*identity, date), verify_parquet=True,
+                    )["metadata"]
+                else:
+                    # The receipt's identity must map to this partition path.
+                    metadata = self._planned_receipt(partition, planned)
                 assert isinstance(metadata, Mapping)
                 day_start = int(
                     datetime.strptime(date, "%Y-%m-%d")
@@ -1899,6 +1924,9 @@ class ParquetRawAggTradeArchive:
                 # Planning is fail-closed per partition. The exact freeze path
                 # still revalidates every selected Parquet object and checksum.
                 continue
+        if planned is not None:
+            with self._planning_lock:
+                self._planned_receipts[str(identity_root)] = planned
 
         merged: list[VerifiedRawAggTradeWindow] = []
         for current in daily_windows:
@@ -3343,6 +3371,67 @@ class ParquetRawAggTradeArchive:
         )
         return receipt
 
+    def _planned_receipt(
+        self, partition: Path, walk: dict[str, _PlannedReceipt] | None = None,
+    ) -> Mapping[str, object]:
+        """Return receipt metadata after the planning check, which skips Parquet bodies.
+
+        The receipt's identity must map back to ``partition``. A successful check
+        is reused while the partition directories, the receipt, every object and
+        every sidecar keep their file stamps. Other processes publish, retire and
+        repair days through new files and renames, which change those stamps.
+        Failures are never kept. ``walk`` collects the entries one directory
+        walk used.
+        """
+        bucket = str(partition.parent)
+        with self._planning_lock:
+            entry = self._planned_receipts.get(bucket, {}).get(partition.name)
+        if entry is not None:
+            try:
+                current = _planning_stamp(partition, entry.objects)
+            except OSError:
+                current = None
+            if current == entry.stamp:
+                if walk is not None:
+                    walk[partition.name] = entry
+                return entry.metadata
+        try:
+            # Stamp each file before reading it. A file replaced in between then
+            # fails the next comparison instead of hiding behind this result.
+            directories = _planning_directory_stamp(partition)
+            receipt_path = partition / "_verified_import.json"
+            receipt_stamp = _file_stamp(receipt_path)
+            receipt = self._read_verified_receipt(receipt_path)
+            metadata = receipt["metadata"]
+            assert isinstance(metadata, Mapping)
+            identity_day = (
+                str(metadata["exchange"]), str(metadata["market_type"]),
+                str(metadata["symbol"]), str(metadata["date"]),
+            )
+            if self._partition_path(identity_day) != partition:
+                raise RuntimeError("verified raw aggTrade receipt identity changed")
+            try:
+                objects = tuple(
+                    str(raw["object_id"]).rsplit("/", 1)[-1]  # type: ignore[index]
+                    for raw in receipt["objects"]  # type: ignore[union-attr]
+                )
+                stamp = (directories, receipt_stamp, _object_stamps(partition, objects))
+            except (KeyError, OSError, TypeError):
+                stamp = None
+            self._validate_verified_receipt_objects(partition, receipt, verify_parquet=False)
+        except BaseException:
+            with self._planning_lock:
+                self._planned_receipts.get(bucket, {}).pop(partition.name, None)
+            raise
+        if stamp is not None:
+            entry = _PlannedReceipt(metadata, objects, stamp)
+            with self._planning_lock:
+                if walk is None:
+                    self._planned_receipts.setdefault(bucket, {})[partition.name] = entry
+            if walk is not None:
+                walk[partition.name] = entry
+        return metadata
+
     def _record_import_conflict(
         self,
         conflict_path: Path,
@@ -3462,10 +3551,7 @@ class ParquetRawAggTradeArchive:
         verify_parquet: bool = True,
         parsed_sidecar: bool = False,
     ) -> RawAggTradeObjectManifest:
-        path = manifest.path.resolve()
-        root = self.root.resolve()
-        if not path.is_relative_to(root):
-            raise RuntimeError("raw aggTrade object escaped archive root")
+        path, root = self._contained(manifest.path)
         sidecar = _manifest_path(path)
         parquet_sha256 = _file_sha256(path) if verify_parquet else manifest.parquet_sha256
         if parquet_sha256 is None:
@@ -3501,11 +3587,24 @@ class ParquetRawAggTradeArchive:
         )
 
     def _resolve_object_path(self, object_id: str) -> Path:
+        return self._contained(self.root / Path(object_id))[0]
+
+    def _contained(self, path: Path) -> tuple[Path, Path]:
+        """Resolve ``path`` and the real archive root that contains it.
+
+        The cached root is checked first. A path outside it is compared with a
+        fresh resolution before it is rejected, so a moved root link is followed.
+        """
+        resolved = path.resolve()
+        root = self._real_root
+        if root is not None and resolved.is_relative_to(root):
+            return resolved, root
         root = self.root.resolve()
-        path = (root / Path(object_id)).resolve()
-        if not path.is_relative_to(root):
+        if not resolved.is_relative_to(root):
             raise RuntimeError("raw aggTrade object escaped archive root")
-        return path
+        if self.root.is_absolute():
+            self._real_root = root
+        return resolved, root
 
     def _file_manifest_from_object(
         self,
@@ -4217,6 +4316,39 @@ class RawAggTradeArchiveWriter:
 
 def _manifest_path(parquet_path: Path) -> Path:
     return parquet_path.with_suffix(f"{parquet_path.suffix}.manifest.json")
+
+
+def _file_stamp(path: Path) -> tuple[int, ...]:
+    # lstat: a file swapped for a link, or rewritten, gets a new stamp.
+    status = os.lstat(path)
+    return status.st_dev, status.st_ino, status.st_mode, status.st_size, status.st_mtime_ns
+
+
+def _planning_directory_stamp(partition: Path) -> tuple[tuple[int, ...], ...]:
+    # exchange=, market_type=, symbol= and date= directories. Entries come and
+    # go inside them, so only their identity and type count. A directory
+    # replaced by a link or by another directory changes the real path.
+    directories = (partition.parent.parent.parent, partition.parent.parent, partition.parent, partition)
+    return tuple(
+        (status.st_dev, status.st_ino, status.st_mode)
+        for status in map(os.lstat, directories)
+    )
+
+
+def _object_stamps(partition: Path, names: tuple[str, ...]) -> tuple[tuple[int, ...], ...]:
+    return tuple(
+        stamp
+        for name in names
+        for stamp in (_file_stamp(partition / name), _file_stamp(partition / f"{name}.manifest.json"))
+    )
+
+
+def _planning_stamp(partition: Path, names: tuple[str, ...]) -> tuple[object, ...]:
+    return (
+        _planning_directory_stamp(partition),
+        _file_stamp(partition / "_verified_import.json"),
+        _object_stamps(partition, names),
+    )
 
 
 def _estimated_matching_rows(
