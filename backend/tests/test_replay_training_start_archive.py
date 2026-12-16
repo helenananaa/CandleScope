@@ -262,7 +262,7 @@ def test_freeze_reference_does_not_depend_on_scan_paging(archive, monkeypatch, p
     assert sum(pages) == expected.row_count
 
 
-def test_freeze_hashes_each_file_once_before_its_final_check(archive, monkeypatch):
+def test_freeze_and_pin_hash_each_body_once(archive, monkeypatch):
     hashed = []
     file_sha256 = raw._file_sha256
 
@@ -276,9 +276,34 @@ def test_freeze_hashes_each_file_once_before_its_final_check(archive, monkeypatc
     )
     names = [item.object_id.rsplit("/", 1)[-1] for item in ref.objects]
     assert len(names) == 6
-    # Discovery under the lease, then validate_dataset at the end. Sidecars are
-    # read and hashed from their parsed bytes.
-    assert sorted(hashed) == sorted(names * 2)
+    # Discovery hashes under the leases; the final freeze check does not repeat
+    # it. Sidecars are hashed from their parsed bytes.
+    assert sorted(hashed) == sorted(names)
+    hashed.clear()
+    archive.release_dataset(archive.pin_dataset(ref))
+    assert sorted(hashed) == sorted(names)
+
+
+def test_freeze_still_checks_sidecars_and_quarantine_after_the_scan(archive, monkeypatch):
+    request = dict(**IDENTITY, start_time_ms=_day_ms(DAYS[0]), end_time_ms=_day_ms(DAYS[0]) + 86_399_999)
+    partition = _partition(archive, DAYS[0])
+    scan = archive.scan_page
+    for change, message in (("sidecar", "manifest checksum changed"), ("quarantine", "quarantined")):
+        sidecar = next(partition.glob("*.manifest.json"))
+        original = sidecar.read_bytes()
+
+        def changed(**kwargs):
+            page = scan(**kwargs)
+            if change == "sidecar":
+                sidecar.write_bytes(original + b" ")
+            else:
+                (partition / "_verified_import_conflict.json").write_text("{}", encoding="utf-8")
+            return page
+
+        monkeypatch.setattr(archive, "scan_page", changed)
+        with pytest.raises(RuntimeError, match=message):
+            archive.freeze_dataset(**request)
+        sidecar.write_bytes(original)
 
 
 def test_reader_trusts_only_a_live_pin_of_its_reference(archive, monkeypatch):

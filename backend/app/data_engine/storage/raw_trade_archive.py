@@ -2646,7 +2646,6 @@ class ParquetRawAggTradeArchive:
                 return None
             raise RuntimeError("no checksum-verified raw aggTrade objects cover the range")
         # Discovery hashed these objects under the leases still held here.
-        # validate_dataset hashes them again after the scan.
         objects = tuple(item for _manifest, item in verified)
         provisional = self._build_dataset_ref(
             identity=identity,
@@ -2730,8 +2729,10 @@ class ParquetRawAggTradeArchive:
             if page.next_cursor is None or page.next_cursor == cursor:
                 raise RuntimeError("raw aggTrade pagination cursor did not advance")
             cursor = page.next_cursor
+        # Discovery hashed every body after taking the leases still held here.
+        # The final check repeats everything else without hashing them again.
         if not row_count and allow_empty:
-            self.validate_dataset(provisional)
+            self._check_dataset(provisional, hash_bodies=False)
             return None
         if first_id is None or last_id is None or row_count != last_id - first_id + 1:
             raise RuntimeError("exact raw aggTrade range is empty or incomplete")
@@ -2743,10 +2744,13 @@ class ParquetRawAggTradeArchive:
             last_agg_trade_id=last_id,
             objects=objects,
         )
-        self.validate_dataset(dataset_ref)
+        self._check_dataset(dataset_ref, hash_bodies=False)
         return dataset_ref
 
     def validate_dataset(self, dataset_ref: RawAggTradeDatasetRef) -> None:
+        self._check_dataset(dataset_ref, hash_bodies=True)
+
+    def _check_dataset(self, dataset_ref: RawAggTradeDatasetRef, *, hash_bodies: bool) -> None:
         if not isinstance(dataset_ref, RawAggTradeDatasetRef):
             raise TypeError("dataset_ref must be RawAggTradeDatasetRef")
         expected_epoch = self._dataset_epoch(
@@ -2773,14 +2777,15 @@ class ParquetRawAggTradeArchive:
                 raise RuntimeError("raw aggTrade dataset object is missing")
             if (path.parent / "_verified_import_conflict.json").exists():
                 raise RuntimeError("raw aggTrade dataset partition is quarantined")
-            if _file_sha256(path) != item.parquet_sha256:
+            if hash_bodies and _file_sha256(path) != item.parquet_sha256:
                 raise RuntimeError("raw aggTrade Parquet checksum changed")
             current = self._read_file_manifest(path)
             if current.manifest_sha256 != item.manifest_sha256:
                 raise RuntimeError("raw aggTrade object manifest checksum changed")
-            # The body above already matched the pinned hash. Compare all
-            # fields from the exact sidecar bytes we just parsed, retaining
-            # the legacy body check when a sidecar has no Parquet digest.
+            # The body matched the pinned hash above or, inside a freeze, in
+            # discovery. Compare all fields from the exact sidecar bytes we just
+            # parsed, retaining the legacy body check when a sidecar has no
+            # Parquet digest.
             if self._object_manifest(
                 current, verify_parquet=current.parquet_sha256 is None, parsed_sidecar=True,
             ) != item:
