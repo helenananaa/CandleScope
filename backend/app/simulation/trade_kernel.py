@@ -164,6 +164,8 @@ class TradeSimulationKernel:
     # so a running total can follow its working market quantities.
     _pending_trackable: bool = field(default=False, init=False, repr=False, compare=False)
     _pending_market: PendingMarketTotal | None = field(default=None, init=False, repr=False, compare=False)
+    # Source event hashes shared with the cost scenarios (see build_cost_sensitivity_matrix).
+    _source_digests: dict | None = field(default=None, init=False, repr=False, compare=False)
 
     def _working_orders(self):
         if not self._active_index_enabled:
@@ -660,7 +662,8 @@ class TradeSimulationKernel:
         fills = [self._record_encoder(fill) for fill in self.fills]
         if self.execution_model_revision == EXECUTION_REALISM_V2:
             for fill, event in zip(fills, self._fill_source_events, strict=True):
-                fill.update(source_event_trace(event, source_kind=self.source_kind))
+                fill.update(source_event_trace(event, source_kind=self.source_kind,
+                                               digests=self._source_digests))
         enrich_account_executions(self, fills)
         account = self.account.snapshot()
         account["equity"] = str(self.account.equity())

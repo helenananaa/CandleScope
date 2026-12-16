@@ -194,6 +194,8 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
     _native_empty_hash: Callable | None = field(default=None, init=False, repr=False, compare=False)
     _specialized_bar: bool = field(default=False, init=False, repr=False, compare=False)
     _checkpoint_history: object = field(default=None, init=False, repr=False, compare=False)
+    # Source event hashes shared with the cost scenarios (see build_cost_sensitivity_matrix).
+    _source_digests: dict | None = field(default=None, init=False, repr=False, compare=False)
     bar_clock: str = BAR_CLOCK
     # Pine OHLC path clocks: path cursor, chart source cursor, V2 bar state (ohlc_path).
     path_sequence: int = 0
@@ -878,7 +880,7 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
         fills = [self._record_encoder(fill) for fill in self.fills]
         if self.execution_model_revision == EXECUTION_REALISM_V2:
             for fill, event in zip(fills, self._fill_source_events, strict=True):
-                fill.update(source_event_trace(event, source_kind="BAR"))
+                fill.update(source_event_trace(event, source_kind="BAR", digests=self._source_digests))
         enrich_account_executions(self, fills)
         account = self.account.snapshot()
         account["equity"] = str(self.account.equity())

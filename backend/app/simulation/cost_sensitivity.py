@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Mapping
 
 from app.market_dataset.snapshot import MarketEvent, MarketDatasetError, sha256_hex
@@ -36,18 +37,21 @@ def build_cost_sensitivity_matrix(
     def strategy(_visible: tuple[MarketEvent, ...], event: MarketEvent) -> list[dict]:
         return [dict(intent) for intent in by_sequence.get(event.sequence, [])]
 
+    # The scenarios replay the same event objects, so a print's source event
+    # hash is computed once for all of them and taken from the primary result.
+    clone = partial(_clone_kernel, _digests=_primary_source_digests(kernel, primary))
     base_rate = Decimal(str(getattr(kernel, "participation_rate")))
     fused = None
     if (fast_bar and type(kernel) is SimulationKernel and kernel.bar_clock == "BAR"
             and getenv("BACKTEST_FUSED_BAR_SENSITIVITY_ENABLED", "1").strip() == "1"):
         replays = [
-            _clone_kernel(kernel, _bar_sensitivity=True,
-                          taker_fee_bps=kernel.taker_fee_bps * multiplier,
-                          maker_fee_bps=kernel.maker_fee_bps * multiplier,
-                          slippage_bps=kernel.slippage_bps * multiplier)
+            clone(kernel, _bar_sensitivity=True,
+                  taker_fee_bps=kernel.taker_fee_bps * multiplier,
+                  maker_fee_bps=kernel.maker_fee_bps * multiplier,
+                  slippage_bps=kernel.slippage_bps * multiplier)
             for multiplier in (Decimal("1.25"), Decimal("1.5"))
         ]
-        replays.append(_clone_kernel(kernel, _bar_sensitivity=True, participation_rate=base_rate / Decimal("2")))
+        replays.append(clone(kernel, _bar_sensitivity=True, participation_rate=base_rate / Decimal("2")))
         fused = iter(_run_bar_scenarios(replays, events, by_sequence))
     fused_trades = None
     fused_run = None
@@ -59,14 +63,14 @@ def build_cost_sensitivity_matrix(
                      if getenv("BACKTEST_FUSED_TRADE_SENSITIVITY_ENABLED", "1").strip() == "1" else None)
     if fused_run is not None:
         replays = [
-            _clone_kernel(kernel, taker_fee_bps=kernel.taker_fee_bps * multiplier,
-                          maker_fee_bps=kernel.maker_fee_bps * multiplier,
-                          slippage_bps=kernel.slippage_bps * multiplier)
+            clone(kernel, taker_fee_bps=kernel.taker_fee_bps * multiplier,
+                  maker_fee_bps=kernel.maker_fee_bps * multiplier,
+                  slippage_bps=kernel.slippage_bps * multiplier)
             for multiplier in (Decimal("1.25"), Decimal("1.5"))
         ]
-        replays.append(_clone_kernel(kernel, latency_ms=kernel.latency_ms + 100,
-                                     latency_events=kernel.latency_events + 1))
-        replays.append(_clone_kernel(kernel, participation_rate=base_rate / Decimal("2")))
+        replays.append(clone(kernel, latency_ms=kernel.latency_ms + 100,
+                             latency_events=kernel.latency_events + 1))
+        replays.append(clone(kernel, participation_rate=base_rate / Decimal("2")))
         if (fused_run is _run_dual_scenarios and _dual_offsets is not None
                 and _can_reuse_boundaries(kernel, events, replays, _dual_offsets, by_sequence)):
             fused_trades = iter(_replay_signal_ranges(replays, events, _dual_offsets, by_sequence))
@@ -89,7 +93,7 @@ def build_cost_sensitivity_matrix(
         ("COSTS_PLUS_25_PERCENT", Decimal("1.25")),
         ("COSTS_PLUS_50_PERCENT", Decimal("1.5")),
     ):
-        replay = _clone_kernel(
+        replay = clone(
             kernel, _bar_sensitivity=fast_bar,
             taker_fee_bps=getattr(kernel, "taker_fee_bps") * multiplier,
             maker_fee_bps=getattr(kernel, "maker_fee_bps") * multiplier,
@@ -128,7 +132,7 @@ def build_cost_sensitivity_matrix(
             }
         )
     else:
-        replay = _clone_kernel(
+        replay = clone(
             kernel, _bar_sensitivity=fast_bar,
             latency_ms=getattr(kernel, "latency_ms") + 100,
             latency_events=getattr(kernel, "latency_events") + 1,
@@ -148,7 +152,7 @@ def build_cost_sensitivity_matrix(
             )
         )
     lower_rate = base_rate / Decimal("2")
-    replay = _clone_kernel(kernel, _bar_sensitivity=fast_bar, participation_rate=lower_rate)
+    replay = clone(kernel, _bar_sensitivity=fast_bar, participation_rate=lower_rate)
     result = (next(fused_trades) if fused_trades is not None else
                   next(fused) if fused is not None else _run_scenario(replay, events, strategy))
     scenarios.append(
@@ -191,7 +195,24 @@ def _scenario_wire(
     return {**wire, "scenario_hash": "sha256:" + sha256_hex(wire)}
 
 
-def _clone_kernel(kernel: Any, *, _bar_sensitivity=False, **overrides: object) -> Any:
+def _primary_source_digests(kernel: Any, primary: SimulationResult) -> dict:
+    """Source event hashes of the primary fills, keyed like source_event_trace's map.
+
+    The primary result paired each fill, in order, with the event it came from.
+    """
+    events = getattr(getattr(kernel, "execution", kernel), "_fill_source_events", ())
+    digests: dict = {}
+    if len(events) != len(primary.fills):
+        return digests
+    for event, fill in zip(events, primary.fills):
+        digest = fill.get("source_event_hash")
+        if (type(digest) is str and fill.get("source_sequence") == event.sequence
+                and fill.get("source_event_time_ms") == event.event_time_ms):
+            digests[id(event)] = (event, digest)
+    return digests
+
+
+def _clone_kernel(kernel: Any, *, _bar_sensitivity=False, _digests=None, **overrides: object) -> Any:
     common = {
         "account_model": kernel.account_model,
         "funding_mode": kernel.funding_mode,
@@ -214,7 +235,7 @@ def _clone_kernel(kernel: Any, *, _bar_sensitivity=False, **overrides: object) -
         common["process_orders_on_close"] = kernel.process_orders_on_close
     common.update(overrides)
     if isinstance(kernel, DualClockSimulationKernel):
-        return DualClockSimulationKernel(
+        clone = DualClockSimulationKernel(
             signal_interval=kernel.signal_interval,
             execution_fidelity=kernel.execution_fidelity,
             gap_policy=kernel.gap_policy,
@@ -222,12 +243,16 @@ def _clone_kernel(kernel: Any, *, _bar_sensitivity=False, **overrides: object) -
             checkpoint_event_interval=0,
             **common,
         )
+        clone.execution._source_digests = _digests
+        return clone
     if isinstance(kernel, TradeSimulationKernel):
-        return TradeSimulationKernel(
+        clone = TradeSimulationKernel(
             max_events=kernel.max_events,
             checkpoint_event_interval=0,
             **common,
         )
+        clone._source_digests = _digests
+        return clone
     kind = _BarSensitivityKernel if _bar_sensitivity and type(kernel) is SimulationKernel else SimulationKernel
     from .ohlc_path import CHART_CLOCKS
     if kernel.bar_clock == "PRACTICE":
@@ -251,6 +276,7 @@ def _clone_kernel(kernel: Any, *, _bar_sensitivity=False, **overrides: object) -
         # The owned clones produce the same flat fill records as the host.
         # Preserve its reference encoder when the optimization is disabled.
         clone._record_encoder = kernel._record_encoder
+    clone._source_digests = _digests
     return clone
 
 
