@@ -2,10 +2,10 @@
 
 Trade and history archives import numpy and the pyarrow modules lazily, so the
 first training start of a process paid a few hundred milliseconds for them.
-The replay area asks for its catalog while the user is still choosing a market;
-that request starts one daemon thread which imports them in the meantime. The
-lazy imports stay where they are and remain the source of truth: if this thread
-fails or has not finished, they import the module as before.
+Once the replay catalog has been built, one daemon thread imports them while the
+user reads it and chooses a market. Starting earlier would compete with building
+the catalog. The lazy imports stay where they are and remain the source of truth:
+if this thread fails or has not finished, they import the module as before.
 """
 
 from __future__ import annotations

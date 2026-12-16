@@ -408,9 +408,9 @@ async def replay_v2_run_market_catalog(
     run_id: str,
     request: Request,
 ) -> dict[str, object]:
-    training = _training_service(request)
+    catalog = await _training_service(request).market_catalog(run_id)
     warm_replay_imports()
-    return await training.market_catalog(run_id)
+    return catalog
 
 
 @router.post(
@@ -1364,16 +1364,16 @@ async def replay_catalog(
     source_kind: ReplaySource = Query(default=ReplaySource.BAR),
     include_venue_roles: bool = False,
 ) -> dict[str, object]:
-    service = _service(request)
-    # Only the replay area asks for this catalog; the app shell asks for capabilities.
-    warm_replay_imports()
-    result = await service.catalog(
+    result = await _service(request).catalog(
         warmup_bars=warmup_bars,
         horizon_ms=horizon_ms,
         quality_mode=quality_mode.value,
         blind_mode=blind_mode,
         source_kind=source_kind.value,
     )
+    # Only the replay area asks for this catalog; the app shell asks for
+    # capabilities. Import while the user reads the catalog, not while it is built.
+    warm_replay_imports()
     if include_venue_roles and not blind_mode:
         from app.replay.market_metadata import with_venue_roles
         return with_venue_roles(result)
