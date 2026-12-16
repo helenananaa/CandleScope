@@ -71,6 +71,16 @@ export type ReplayPhase5TradeType = Extract<ReplayV2CommandType,
   | "allocate_isolated_margin"
 >;
 
+/** Commands that move the replay cursor; their result arrives as stream frames. */
+export function replayCommandAdvancesCursor(type: ReplayV2CommandType | null | undefined): boolean {
+  return type === "advance"
+    || type === "advance_by"
+    || type === "advance_to"
+    || type === "step_base"
+    || type === "step_display"
+    || type === "step_event";
+}
+
 export function replayAdvanceIsCancelable(
   command: ReplayV2Command | null,
   allowBarDisplay = false,
@@ -1071,13 +1081,7 @@ export function useReplayViewerRuntime(
       }
       publishViewerState(result.viewer_state);
       setProgress(progressFromResult(result));
-      const cursorAdvance = type === "advance"
-        || type === "advance_by"
-        || type === "advance_to"
-        || type === "step_base"
-        || type === "step_display"
-        || type === "step_event";
-      if (cursorAdvance) {
+      if (replayCommandAdvancesCursor(type)) {
         const converged = await waitForReplayStoreRevision(
           replayStore,
           result.revision,

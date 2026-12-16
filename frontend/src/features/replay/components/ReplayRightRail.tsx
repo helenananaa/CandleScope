@@ -46,7 +46,7 @@ import type {
 } from "../replayV2Types.js";
 import type { ReplayRuntime } from "../useReplayRuntime.js";
 import { useReplayTradeFlow } from "../useReplayTradeFlow.js";
-import type { ReplayViewerRuntime } from "../useReplayViewerRuntime.js";
+import { replayCommandAdvancesCursor, type ReplayViewerRuntime } from "../useReplayViewerRuntime.js";
 import ReplayLiquidationTimeline from "./ReplayLiquidationTimeline.js";
 
 const TERMINAL_ORDER_STATES = new Set(["FILLED", "CANCELED", "REJECTED", "EXPIRED"]);
@@ -2271,6 +2271,7 @@ export function ReplayMarketDataDock({ runtime, viewer, indicatorStatus, formatT
     trackId: selectedTrackId,
     sourceKind: config?.source_kind ?? null,
     revealedSequence: store.sourceSequence,
+    paused: replayCommandAdvancesCursor(viewer.controlPending?.type),
   });
   const time = (value: number) => formatTime?.(value)
     ?? formatReplayPublicTime(value, { blindMode: config?.blind_mode ?? true, originMs: store.replayStartMs });

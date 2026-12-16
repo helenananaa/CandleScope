@@ -295,3 +295,61 @@ test("production tape cells use server prefixes, publish sampled boundaries and 
   } finally { releases.forEach(release => release()); }
   assert.equal(listeners.size, 0);
 });
+
+test("a tape cell spaces progress loads while a cursor command runs and loads its end at once", async () => {
+  const epoch = `sha256:${"a".repeat(64)}`;
+  const start = 1_800_000_000_000;
+  const boundary = start + 239999;
+  const source = new SeriesWindowStore({ seriesKey: "execution-source" });
+  const listeners = new Set<() => void>();
+  let sequence = 7;
+  const requests: number[] = [];
+  const lifecycle = { store: { seriesStore: source, getAuthoritySnapshot: () => ({ sessionId: "adapter",
+    sourceSequence: sequence, generation: 1, virtualTimeMs: boundary, hasAuthoritativeSnapshot: true }) },
+    getSnapshot: () => ({ store: { sessionConfig: { source_kind: "agg_trade", base_interval: "1m",
+      symbol: "LTCUSDT", exchange: "binance", market_type: "futures" },
+    virtualTimeMs: boundary, sourceSequence: sequence, dataEpoch: epoch, sessionId: "adapter", generation: 1 } }),
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+  } as unknown as ReplayRuntimeLifecycle;
+  const fetcher: typeof fetch = async (input) => {
+    const url = new URL(String(input), "http://fixture");
+    const selected = Number(url.searchParams.get("source_sequence"));
+    requests.push(selected);
+    return Response.json({ protocol: "replay.v3", schema_version: "replay.tape-projection.v1", run_id: "run",
+      session_id: "adapter", track_id: "track-1", data_epoch: epoch, display_interval: "1m",
+      identity: { exchange: "binance", market_type: "futures", symbol: "LTCUSDT",
+        source_kind: "AGG_TRADE", base_interval: "1m", display_interval: "1m" },
+      history_scope: "FROZEN_WARMUP_AND_TAPE", history_epoch: epoch,
+      history_policy: { schema_version: "replay.data-policy.v1", indicator_warmup_bars: 2,
+        visible_history_lookback: { mode: "ALL_AVAILABLE", duration_ms: null }, visible_history_rows: 4,
+        effective_warmup_bars: 2, forward_cache_ms: 60000, interval_ms: 60000, policy_hash: epoch },
+      context_prepared_before_ms: 0, context_target_before_ms: 0, incomplete_context_buckets: [],
+      revealed_boundary_ms: boundary, source_sequence: selected, target_sequence: selected, prepared_sequence: selected,
+      before_ms: null, history_boundary_ms: start, next_before_ms: start, has_more: false, status: "ready",
+      bars: [{ open_time_ms: start, close_time_ms: start + 59999, open: "10", high: "12", low: "9", close: "11",
+        volume: String(selected), quote_volume: null, trades: null, taker_buy_base: null, taker_buy_quote: null,
+        first_base_open_ms: start, last_base_open_ms: start, component_count: 1, expected_components: 1,
+        is_closed: false, synthetic: false }] });
+  };
+  const cell = new ReplayChartProjection(lifecycle, "track-1", "1m", undefined, fetcher);
+  const until = async (predicate: () => boolean) => {
+    const deadline = performance.now() + 2500;
+    while (!predicate()) { assert.ok(performance.now() < deadline, "cell did not settle"); await settle(); }
+  };
+  cell.setAdvancePending(true);
+  const release = cell.retain();
+  try {
+    await until(() => cell.getSnapshot().tapeObservation?.sourceSequence === 7);
+    // About 300 ms of frames: an idle cell would have asked two or three times.
+    for (let frame = 8; frame <= 20; frame++) {
+      sequence = frame; listeners.forEach(listener => listener());
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.deepEqual(requests, [7]);
+    const ended = performance.now();
+    cell.setAdvancePending(false);
+    await until(() => cell.getSnapshot().tapeObservation?.sourceSequence === 20);
+    assert.ok(performance.now() - ended < 90);
+    assert.deepEqual(requests, [7, 20]);
+  } finally { release(); }
+});

@@ -39,10 +39,15 @@ const same = (a: ReplayTapeViewerAuthority | null, b: ReplayTapeViewerAuthority)
   && a.generation === b.generation && a.sourceSequence === b.sourceSequence && a.virtualTimeMs === b.virtualTimeMs;
 const forward = (a: ReplayTapeViewerAuthority, b: ReplayTapeViewerAuthority) => a.generation === b.generation
   && a.sourceSequence >= b.sourceSequence && a.virtualTimeMs >= b.virtualTimeMs;
+/** Request spacing while a cursor command (fast-forward, step) is running. */
+export const TAPE_VIEWER_HOLD_SPACING_MS = 750;
 
 /** A display observer finishes one selected tape prefix while newer ticks queue.
  * Its committed boundary, rather than the broker's newer clock, owns indicators.
  * Rewinds and disposal cancel it; forward playback cannot starve preparation.
+ * While a cursor command runs, a chart that already shows bars asks for its
+ * progress at most every TAPE_VIEWER_HOLD_SPACING_MS. When the command ends,
+ * an older request is dropped and the final position loads at once.
  */
 export class ReplayTapeViewer {
   private seen: ReplayTapeViewerAuthority | null = null;
@@ -53,6 +58,8 @@ export class ReplayTapeViewer {
   private stopped = false;
   private failed = false;
   private forced = false;
+  private holding = false;
+  private requested: ReplayTapeViewerAuthority | null = null;
   private startedAt = -Infinity;
   private waiters: ((ok: boolean) => void)[] = [];
   constructor(private readonly options: Options) {
@@ -83,9 +90,23 @@ export class ReplayTapeViewer {
     }
     this.seen = current;
     if (this.provider || this.timer || this.failed || (!this.forced && (same(this.shown, current) || this.options.target.rightTruncated))) return;
-    const delay = Math.max(0, 100 - (performance.now() - this.startedAt));
+    const spacing = this.holding && this.shown !== null && !this.forced ? TAPE_VIEWER_HOLD_SPACING_MS : 100;
+    const delay = Math.max(0, spacing - (performance.now() - this.startedAt));
     if (delay) this.timer = setTimeout(() => { this.timer = null; this.update(); }, delay);
     else void this.load(current);
+  };
+
+  hold = (pending: boolean): void => {
+    if (this.stopped || pending === this.holding) return;
+    this.holding = pending;
+    if (pending) return;
+    const current = this.options.authority();
+    if (this.provider && this.requested && current && !same(this.requested, current)) {
+      this.version++; this.provider.cancel(); this.provider = null; this.requested = null;
+    }
+    if (this.timer) clearTimeout(this.timer); this.timer = null;
+    this.startedAt = -Infinity;
+    this.update();
   };
 
   restoreLatest = (): Promise<boolean> => {
@@ -105,7 +126,7 @@ export class ReplayTapeViewer {
       identity: options.identity, sourceSequence: selected.sourceSequence,
       ...(options.fetcher ? { fetcher: options.fetcher } : {}), ...(options.request ? { request: options.request } : {}),
       ...(options.apiBase === undefined ? {} : { apiBase: options.apiBase }) });
-    this.provider = provider; this.startedAt = performance.now();
+    this.provider = provider; this.requested = selected; this.startedAt = performance.now();
     options.loading(true); options.error(null);
     try {
       // Publish a useful first viewport before preparing a full history page.
@@ -139,7 +160,7 @@ export class ReplayTapeViewer {
     } finally {
       provider.cancel();
       if (this.provider === provider) {
-        this.provider = null;
+        this.provider = null; this.requested = null;
         options.loading(false);
         this.update();
       }
