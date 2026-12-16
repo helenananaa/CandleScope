@@ -273,14 +273,15 @@ class PagedReplayTradeReader:
             raise TypeError("page_rows must be an integer")
         if page_rows < 1 or page_rows > 50_000:
             raise ValueError("page_rows must be between 1 and 50000")
-        holds_pin = getattr(archive, "holds_pin", None) if pin_token is not None else None
-        if validate_generation and not (
-            # A live pin already validated these files and still holds their
-            # retention leases.
-            holds_pin is not None and holds_pin(pin_token, dataset_ref) is True
-        ):
+        # A live pin already hashed these bodies and still holds their retention
+        # leases. The archive then checks everything else without hashing them.
+        validate_pinned = (
+            getattr(archive, "validate_pinned_dataset", None) if pin_token is not None else None
+        )
+        if validate_generation:
             try:
-                archive.validate_dataset(dataset_ref)
+                if validate_pinned is None or validate_pinned(pin_token, dataset_ref) is not True:
+                    archive.validate_dataset(dataset_ref)
             except Exception as exc:
                 raise ReplayDomainError(
                     ReplayErrorCode.DATASET_MISMATCH,

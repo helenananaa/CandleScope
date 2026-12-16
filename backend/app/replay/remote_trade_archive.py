@@ -1407,8 +1407,8 @@ class RemoteRawAggTradeArchive:
     def pin_dataset(self, dataset_ref: RawAggTradeDatasetRef) -> str:
         return self.cache.pin_dataset(dataset_ref)
 
-    def holds_pin(self, pin_token: str, dataset_ref: RawAggTradeDatasetRef) -> bool:
-        return self.cache.holds_pin(pin_token, dataset_ref)
+    def validate_pinned_dataset(self, pin_token: str, dataset_ref: RawAggTradeDatasetRef) -> bool:
+        return self.cache.validate_pinned_dataset(pin_token, dataset_ref)
 
     def release_dataset(self, pin_token: str) -> None:
         self.cache.release_dataset(pin_token)

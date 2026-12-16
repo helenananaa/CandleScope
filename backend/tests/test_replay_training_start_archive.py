@@ -16,6 +16,7 @@ from app.data_engine.storage.raw_trade_archive import (
     ParquetRawAggTradeArchive,
     VerifiedRawAggTradeDay,
 )
+from app.replay.errors import ReplayDomainError, ReplayErrorCode
 from app.replay.remote_trade_archive import (
     RemoteRawAggTradeArchive,
     publish_remote_agg_trade_index,
@@ -360,21 +361,29 @@ def test_reader_trusts_only_a_live_pin_of_its_reference(archive, monkeypatch):
     first_day = archive.freeze_dataset(
         **IDENTITY, start_time_ms=_day_ms(DAYS[0]), end_time_ms=_day_ms(DAYS[0]) + 86_399_999,
     )
-    validated = []
+    validated, hashed = [], []
     validate = archive.validate_dataset
+    file_sha256 = raw._file_sha256
 
     def counted(dataset_ref):
         validated.append(dataset_ref)
         return validate(dataset_ref)
 
+    def counted_hash(path):
+        hashed.append(path.name)
+        return file_sha256(path)
+
     monkeypatch.setattr(archive, "validate_dataset", counted)
+    monkeypatch.setattr(raw, "_file_sha256", counted_hash)
     token = archive.pin_dataset(whole)
     assert validated == [whole]
-    assert archive.holds_pin(token, whole)
-    assert not archive.holds_pin(token, first_day)
+    assert archive.validate_pinned_dataset(token, first_day) is False
     validated.clear()
+    hashed.clear()
     pinned = PagedReplayTradeReader(archive, whole, page_rows=4, pin_token=token)
+    # The pin hashed the bodies; the reader checks the rest without them.
     assert validated == []
+    assert not [name for name in hashed if name.endswith(".parquet")]
     assert [trade.agg_trade_id for trade in pinned.read_page(None).trades] == [1_000, 1_001, 1_002, 1_003]
     PagedReplayTradeReader(archive, first_day, page_rows=4, pin_token=token)
     PagedReplayTradeReader(archive, whole, page_rows=4)
@@ -382,9 +391,30 @@ def test_reader_trusts_only_a_live_pin_of_its_reference(archive, monkeypatch):
     assert validated == [first_day, whole, whole]
     validated.clear()
     archive.release_dataset(token)
-    assert not archive.holds_pin(token, whole)
+    assert archive.validate_pinned_dataset(token, whole) is False
     PagedReplayTradeReader(archive, whole, page_rows=4, pin_token=token)
     assert validated == [whole]
+
+
+@pytest.mark.parametrize("change", ["quarantine", "sidecar", "body"])
+def test_reader_on_a_live_pin_still_checks_quarantine_and_files(archive, change):
+    ref = archive.freeze_dataset(
+        **IDENTITY, start_time_ms=_day_ms(DAYS[0]), end_time_ms=_day_ms(DAYS[1]) + 86_399_999,
+    )
+    token = archive.pin_dataset(ref)
+    partition = _partition(archive, DAYS[1])
+    if change == "quarantine":
+        # A conflicting import quarantines a day while a replay holds its pin.
+        (partition / "_verified_import_conflict.json").write_text("{}", encoding="utf-8")
+    elif change == "sidecar":
+        sidecar = next(partition.glob("*.manifest.json"))
+        sidecar.write_bytes(sidecar.read_bytes() + b" ")
+    else:
+        next(partition.glob("*.parquet")).unlink()
+    with pytest.raises(ReplayDomainError) as caught:
+        PagedReplayTradeReader(archive, ref, page_rows=4, pin_token=token)
+    assert caught.value.code is ReplayErrorCode.DATASET_MISMATCH
+    archive.release_dataset(token)
 
 
 def test_reader_validates_an_archive_without_pins():

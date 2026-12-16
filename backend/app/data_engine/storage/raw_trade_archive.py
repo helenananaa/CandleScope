@@ -2810,16 +2810,20 @@ class ParquetRawAggTradeArchive:
                 )
         return token
 
-    def holds_pin(self, pin_token: str, dataset_ref: RawAggTradeDatasetRef) -> bool:
-        """Whether ``pin_token`` is a live pin of exactly ``dataset_ref``.
+    def validate_pinned_dataset(self, pin_token: str, dataset_ref: RawAggTradeDatasetRef) -> bool:
+        """Validate ``dataset_ref`` without its bodies while ``pin_token`` pins exactly it.
 
-        pin_dataset validated every object after taking the retention leases,
-        and the pin keeps them until it is released. A reader opened while the
-        pin is live can rely on that check instead of hashing the files again.
+        pin_dataset hashed every body after taking the retention leases, and
+        the pin keeps them until it is released. Everything else, including
+        quarantine and the sidecars, is checked again. Returns False when there
+        is no such pin; the caller must then call validate_dataset.
         """
         with self._write_lock:
             pinned = self._pins.get(str(pin_token))
-        return pinned is not None and pinned.dataset_ref == dataset_ref
+        if pinned is None or pinned.dataset_ref != dataset_ref:
+            return False
+        self._check_dataset(dataset_ref, hash_bodies=False)
+        return True
 
     def release_dataset(self, pin_token: str) -> None:
         token = str(pin_token)
