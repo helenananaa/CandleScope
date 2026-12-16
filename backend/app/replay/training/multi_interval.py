@@ -6,8 +6,10 @@ No account objects, financial writes or future account snapshots are constructed
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
+from operator import itemgetter
 from typing import Mapping, Sequence
 
 from .account import InstrumentRule
@@ -207,7 +209,14 @@ def ordered_equity_summary(
         trough_time = None
         points = [] if sample_times is not None else None
         observations = [] if _partition_after is not None else None
-        for offset, (timestamp, _phase, track, _sequence, price) in enumerate(ordered):
+        walk = ordered
+        if exact_integer and points is None and not all(integer_weights.values()):
+            # Prints of a track without an integer weight leave the equity
+            # unchanged. A cohort made only of such prints would observe the
+            # previous value again, which moves no peak, trough, trough time
+            # or drawdown. Sampled curves still need every cohort time.
+            walk = [event for event in ordered if integer_weights[event[2]]]
+        for offset, (timestamp, _phase, track, _sequence, price) in enumerate(walk):
             prices[track] = price
             if exact_integer:
                 next_price = int(price.scaleb(-price_exponent))
@@ -217,10 +226,10 @@ def ordered_equity_summary(
                 current = scalar()
             # The coordinator settles a whole same-time cohort before exposing
             # its portfolio. Intermediate per-track prices are not observations.
-            if offset + 1 < len(ordered) and ordered[offset + 1][0] == timestamp:
+            if offset + 1 < len(walk) and walk[offset + 1][0] == timestamp:
                 continue
             if observations is not None:
-                observations.append((timestamp, current, offset + 1))
+                observations.append((timestamp, current))
             peak = max(peak, current)
             if current < trough:
                 trough, trough_time = current, timestamp
@@ -244,20 +253,22 @@ def ordered_equity_summary(
                      and after < trough_time < ordered[-1][0] else fallback)
             partitions = []
             initial, previous_count = first, 0
-            for selected in (
-                [o for o in observations if o[0] <= pivot],
-                [o for o in observations if o[0] > pivot],
+            # Every print up to the pivot belongs to a complete cohort that
+            # ends at or before it, so the split counts all of them.
+            split = bisect_right(ordered, pivot, key=itemgetter(0))
+            for selected, end_count in (
+                ([o for o in observations if o[0] <= pivot], split),
+                ([o for o in observations if o[0] > pivot], len(ordered)),
             ):
                 local_peak = local_trough = initial
                 local_drawdown = initial - initial
                 local_trough_time = None
-                for timestamp, value, _ in selected:
+                for timestamp, value in selected:
                     local_peak = max(local_peak, value)
                     if value < local_trough:
                         local_trough, local_trough_time = value, timestamp
                     local_drawdown = max(local_drawdown, local_peak - value)
                 final = selected[-1][1] if selected else initial
-                end_count = selected[-1][2] if selected else previous_count
                 partitions.append(dict(
                     schema=result["schema"], first=convert(initial), last=convert(final),
                     peak=convert(local_peak), trough=convert(local_trough),

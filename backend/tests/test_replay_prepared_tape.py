@@ -362,3 +362,41 @@ async def test_packed_plan_checks_page_junction_and_keeps_terminal_lookahead():
     with pytest.raises(ReplayDomainError) as error:
         plan(actor, START_MS + 1023, 1024)
     assert error.value.code == ReplayErrorCode.DATASET_MISMATCH
+
+
+def _without_points(summary):
+    return {key: value for key, value in summary.items() if key != "points"}
+
+
+@pytest.mark.parametrize("legs", [
+    pytest.param(lambda: [leg("b", quantity="0.3"), leg("c", "SHORT", quantity="2")], id="flat-track"),
+    pytest.param(lambda: [], id="flat-account"),
+    # 0.001 scales to an integer weight of zero against four-place prices,
+    # so the reference walk already ignores track a. Skipping it must agree.
+    pytest.param(lambda: [leg("a", quantity="0.001", entry="100000.5"), leg("b", quantity="10")],
+                 id="weight-below-scale"),
+])
+def test_zero_weight_tracks_skip_the_walk_without_changing_summaries(legs):
+    rng = random.Random(917)
+    events = []
+    for at in range(1, 400):
+        # Cohorts made only of track-a prints, including the first, the
+        # last and the ones around the midpoint, observe an unchanged value.
+        tracks = "a" if at % 7 in (0, 1) or at in (1, 399) else rng.choice(["ab", "bc", "abc", "c"])
+        for track in tracks:
+            events.append((at, 20, track, len(events) + 1,
+                           Decimal(rng.randrange(900000, 1100000)) / 10000))
+    args = dict(cash=Decimal("10000"), legs=legs(),
+                initial_prices={"a": Decimal("100"), "b": Decimal("100"), "c": Decimal("100")})
+    rng.shuffle(events)
+    for after, fallback in ((0, 200), (0, 7), (0, 399), (210, 350)):
+        actual = ordered_equity_summary(**args, events=events, _partition_after=(after, fallback))
+        # A sampled walk visits every cohort, as the walk did before.
+        reference = ordered_equity_summary(
+            **args, events=events, sample_times=set(), _partition_after=(after, fallback),
+        )
+        assert actual == _without_points(reference)
+    assert ordered_equity_summary(**args, events=events) == _without_points(
+        ordered_equity_summary(**args, events=events, sample_times=set())
+    )
+
