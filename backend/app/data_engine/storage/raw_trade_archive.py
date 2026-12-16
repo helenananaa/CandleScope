@@ -2663,17 +2663,15 @@ class ParquetRawAggTradeArchive:
         row_count = 0
         columns = collected is None and type(self) is ParquetRawAggTradeArchive
         while True:
-            limit = page_rows
-            if columns:
-                # Each page restarts inside the object where the previous one
-                # stopped and decodes that object's prefix again. Fewer, larger
-                # pages that end with an object restart less. These pages are
-                # internal; the frozen reference does not depend on their size.
-                limit = _freeze_page_rows(
-                    objects,
-                    provisional.expected_first_agg_trade_id if last_id is None else last_id + 1,
-                    _FREEZE_PAGE_FACTOR * page_rows,
-                )
+            # Each page restarts inside the object where the previous one
+            # stopped and decodes that object's prefix again. Fewer, larger
+            # pages that end with an object restart less. These pages are
+            # internal; the frozen reference does not depend on their size.
+            # A longer page that could exceed the physical scan budget is read
+            # at the plain size instead.
+            longer = _freeze_page_rows(
+                objects, last_id, _FREEZE_PAGE_FACTOR * page_rows, self.max_physical_scan_rows,
+            ) if columns else None
             page = self.scan_page(
                 exchange=identity[0],
                 market_type=identity[1],
@@ -2683,9 +2681,10 @@ class ParquetRawAggTradeArchive:
                 start_agg_trade_id=provisional.expected_first_agg_trade_id,
                 end_agg_trade_id=provisional.expected_last_agg_trade_id,
                 after=cursor,
-                limit=limit,
+                limit=page_rows if longer is None else longer,
                 dataset_ref=provisional,
-                **({"_replay_columns": True, "_batch_rows": _FREEZE_BATCH_ROWS} if columns else {}),
+                **({"_replay_columns": True} if columns else {}),
+                **({} if longer is None else {"_batch_rows": _FREEZE_BATCH_ROWS}),
             )
             count = page.count if isinstance(page, _ReplayColumnPage) else len(page.rows)
             if max_rows is not None and (
@@ -4372,14 +4371,29 @@ _FREEZE_BATCH_ROWS = 32_768
 
 
 def _freeze_page_rows(
-    objects: tuple[RawAggTradeObjectManifest, ...], next_id: int, page_rows: int,
-) -> int:
-    """At least ``page_rows``, through the end of the object holding the last of them."""
-    target = next_id + page_rows - 1
+    objects: tuple[RawAggTradeObjectManifest, ...], last_id: int | None, page_rows: int, budget: int,
+) -> int | None:
+    """At least ``page_rows``, through the end of the object holding the last of them.
+
+    None when that page could decode more than ``budget`` Parquet rows. The
+    scan decodes every object it touches from the start, so the bound counts
+    each one whole: from the object holding the first row through the one
+    holding the look-ahead row. The first page skips rows before the window,
+    which starts no later than the end of the first object.
+    """
+    start = min(item.min_agg_trade_id for item in objects) if last_id is None else last_id + 1
+    latest = min(item.max_agg_trade_id for item in objects) if last_id is None else start
+    target = start + page_rows - 1
+    rows = page_rows
     for item in objects:
         if item.min_agg_trade_id <= target <= item.max_agg_trade_id:
-            return page_rows + min(item.max_agg_trade_id - target, item.row_count)
-    return page_rows
+            rows += min(item.max_agg_trade_id - target, item.row_count)
+            break
+    decoded = sum(
+        item.row_count for item in objects
+        if item.max_agg_trade_id >= start and item.min_agg_trade_id <= latest + rows
+    )
+    return rows if decoded <= budget else None
 
 
 def _manifest_path(parquet_path: Path) -> Path:

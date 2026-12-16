@@ -247,9 +247,8 @@ def test_object_paths_follow_a_moved_root_link(tmp_path):
 
 
 def _old_freeze_paging(monkeypatch):
-    monkeypatch.setattr(raw, "_FREEZE_PAGE_FACTOR", 1)
-    monkeypatch.setattr(raw, "_FREEZE_BATCH_ROWS", 1)
-    monkeypatch.setattr(raw, "_freeze_page_rows", lambda _objects, _next_id, page_rows: page_rows)
+    # Every page at the plain size and the archive's batch size.
+    monkeypatch.setattr(raw, "_freeze_page_rows", lambda *_args: None)
 
 
 @pytest.mark.parametrize("page_rows", [1, 2, 3, 4, 50_000])
@@ -274,6 +273,40 @@ def test_freeze_reference_does_not_depend_on_scan_paging(archive, monkeypatch, p
     monkeypatch.setattr(archive, "scan_page", observed)
     assert archive.freeze_dataset(**request, page_rows=page_rows) == expected
     assert sum(pages) == expected.row_count
+
+
+@pytest.mark.parametrize("page_rows", [1, 2, 3])
+@pytest.mark.parametrize("start_minute", [0, 2])
+def test_longer_freeze_pages_stay_within_the_physical_scan_budget(archive, monkeypatch, page_rows, start_minute):
+    # Objects hold 3, 3 and 1 rows per day. A window that starts late in an
+    # object decodes that object's prefix on its first page.
+    request = dict(
+        **IDENTITY,
+        start_time_ms=_day_ms(DAYS[0]) + start_minute * INTERVAL_MS,
+        end_time_ms=_day_ms(DAYS[1]) + 86_399_999,
+    )
+
+    def freeze(old: bool):
+        rejections = archive.diagnostics()["scan_limit_rejections"]
+        with monkeypatch.context() as patch:
+            if old:
+                _old_freeze_paging(patch)
+            try:
+                outcome = archive.freeze_dataset(**request, page_rows=page_rows)
+            except raw.RawAggTradeScanLimitError:
+                outcome = "limit"
+        return outcome, archive.diagnostics()["scan_limit_rejections"] - rejections
+
+    checked = 0
+    for budget in range(1, 16):
+        monkeypatch.setattr(archive, "max_physical_scan_rows", budget)
+        expected = freeze(old=True)
+        if expected[0] == "limit":
+            continue
+        # Where the plain pages fit, the freeze succeeds without a rejection.
+        assert freeze(old=False) == expected, budget
+        checked += 1
+    assert checked
 
 
 def test_freeze_and_pin_hash_each_body_once(archive, monkeypatch):
