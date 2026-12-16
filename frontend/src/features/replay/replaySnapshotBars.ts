@@ -1,3 +1,5 @@
+import type { ReplayDisplayBarCache } from "./replayParser.js";
+
 /** Reconstruct full replay.v1 frames before applying the normal strict parser.
  * This dictionary belongs to one socket and retains no account or active bar.
  */
@@ -34,6 +36,13 @@ function tapeParts(event: RecordValue | undefined) {
 
 export class TapeSnapshotDecoder {
   private previous: Base | undefined;
+  private readonly checked: ReplayDisplayBarCache = new WeakMap();
+
+  /** Closed bars this connection already validated. Only a tape snapshot
+   * reuses bar objects between frames, so other frames get no cache. */
+  get displayBarCache(): ReplayDisplayBarCache | undefined {
+    return this.previous === undefined ? undefined : this.checked;
+  }
 
   decode(message: unknown): unknown {
     const previous = this.previous;

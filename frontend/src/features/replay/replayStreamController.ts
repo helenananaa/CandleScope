@@ -311,7 +311,8 @@ export class ReplayStreamController {
 
     let event: ReplayParsedEvent;
     try {
-      event = parseReplayEvent(decoder.decode(payload));
+      const decoded = decoder.decode(payload);
+      event = parseReplayEvent(decoded, "$", decoder.displayBarCache);
     } catch (error) {
       const message = error instanceof ReplayPayloadParseError ? error.message : "replay event violates replay.v1";
       this.protocolFault(message, generation, socket, error);
