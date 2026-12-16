@@ -3,7 +3,7 @@
 Fragments are produced here from live objects, never accepted from a caller's
 wire input. Hashes and byte ceilings retain the original canonical JSON rules.
 """
-from .identity import canonical_json
+from .identity import canonical_encoded, canonical_json
 
 
 def checkpoint_session(session):
@@ -16,9 +16,13 @@ def checkpoint_session(session):
 
 def _object_json(value, fragment_key, fragment):
     return "{" + ",".join(
-        canonical_json(key) + ":" + (fragment if key == fragment_key else canonical_json(value[key]))
+        canonical_json(key) + ":" + (fragment if key == fragment_key else _value_json(value[key]))
         for key in sorted(value)
     ) + "}"
+
+
+def _value_json(value):
+    return canonical_encoded(value)[0] if type(value) in (list, dict) else canonical_json(value)
 
 
 def checkpoint_json(payload, session_json, *, history=None):
@@ -52,6 +56,6 @@ def checkpoint_json(payload, session_json, *, history=None):
 
 def _object_fragments(value, fragments):
     return "{" + ",".join(
-        canonical_json(key) + ":" + (fragments[key] if key in fragments else canonical_json(value[key]))
+        canonical_json(key) + ":" + (fragments[key] if key in fragments else _value_json(value[key]))
         for key in sorted(value)
     ) + "}"

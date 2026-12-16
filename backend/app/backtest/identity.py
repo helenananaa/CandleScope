@@ -14,6 +14,21 @@ def canonical_json(value: object) -> str:
     return _canonical_encoder.encode(value)
 
 
+def canonical_encoded(value: object) -> tuple[str, bytes]:
+    """``canonical_json(value)`` and its UTF-8 bytes.
+
+    Plain JSON trees with exact Decimals go through the native encoder when it
+    is installed; anything it could spell differently uses the standard library.
+    """
+    from app.simulation.result_hashes import canonical_bytes
+
+    raw = canonical_bytes(value)
+    if raw is None:
+        text = canonical_json(value)
+        return text, text.encode("utf-8")
+    return raw.decode("ascii"), raw
+
+
 def sha256_hex(value: object) -> str:
     payload = value if isinstance(value, str) else canonical_json(value)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()

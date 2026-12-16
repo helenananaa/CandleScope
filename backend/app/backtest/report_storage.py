@@ -4,7 +4,7 @@ import json
 import sqlite3
 
 from .errors import BacktestError
-from .identity import canonical_json, sha256_hex
+from .identity import canonical_encoded, canonical_json, sha256_hex
 from .strategy.qualified_json import try_report_part
 
 STORAGE = "backtest.report-parts/1"
@@ -35,8 +35,7 @@ def _parts(report, part_limit, total_limit, *, inline_possible=False):
 
     def chunk(rows, refs):
         nonlocal total, part_count
-        raw = canonical_json(rows)
-        encoded = raw.encode("utf-8")
+        raw, encoded = canonical_encoded(rows)
         size = len(encoded)
         if size > part_limit:
             if len(rows) < 2:

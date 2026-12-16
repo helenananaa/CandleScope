@@ -32,18 +32,26 @@ def test_parts_are_encoded_once_and_digest_matches_independent_full_seal(monkeyp
     report = draft()
     reference = seal_report(report)
     expected = storage.encode_storage(reference, part_limit=16384, total_limit=2_000_000)
-    full = storage.canonical_json
+    full, encoded = storage.canonical_json, storage.canonical_encoded
     calls = []
 
-    def bounded(value):
+    def check(value):
         if isinstance(value, dict):
             assert len(value.get("fills", ())) < 4096
         if isinstance(value, list):
             assert len(value) <= 256
             calls.append(len(value))
+
+    def bounded(value):
+        check(value)
         return full(value)
 
+    def bounded_encoded(value):
+        check(value)
+        return encoded(value)
+
     monkeypatch.setattr(storage, "canonical_json", bounded)
+    monkeypatch.setattr(storage, "canonical_encoded", bounded_encoded)
     actual = storage.seal_for_storage(report, part_limit=16384, total_limit=2_000_000, chunked=True)
     assert actual == expected
     assert calls.count(256) == 19

@@ -4,12 +4,13 @@ Terminal order prefixes and frozen fills are sealed; optional trade V2 also
 seals owned append-only decision/event streams. Active orders and mutable state
 remain in each checkpoint. No preceding checkpoint is needed.
 """
+import hashlib
 import json
 
 from app.core.config import getenv
 
 from .errors import BacktestError
-from .identity import canonical_json, sha256_hex
+from .identity import canonical_encoded, canonical_json, sha256_hex
 
 ENCODING = "BAR_HISTORY_CHUNKS_V1"
 TRADE_ENCODING = "TRADE_HISTORY_CHUNKS_V1"
@@ -72,11 +73,11 @@ class HistoryEncoder:
                 break
             # Curve points are already snapshot dictionaries. Kernels replace
             # the last point as a whole, so the list slice detaches the tail.
-            raw = canonical_json(batch if curve else [self.encode_record(row) for row in batch])
-            digest = "sha256:" + sha256_hex(raw)
+            raw, encoded = canonical_encoded(batch if curve else [self.encode_record(row) for row in batch])
+            digest = "sha256:" + hashlib.sha256(encoded).hexdigest()
             self.pending[digest] = raw
             stream[2].append(digest)
-            stream[3] += len(raw.encode("utf-8")) - 2 + bool(stream[1])
+            stream[3] += len(encoded) - 2 + bool(stream[1])
             stream[1] += CHUNK_SIZE
         tail = rows[stream[1]:]
         if not curve:

@@ -23,9 +23,12 @@ _tree = (getattr(_native, "canonical_tree", None)
 record_fields = getattr(_native, "record_fields", None) if _tree is not None else None
 
 
-def _financial_bytes(value):
-    # Only plain JSON and exact Decimals. The market dataset's reference
-    # encoder renders Decimal through str and escapes every non-ASCII byte.
+def canonical_bytes(value):
+    """``canonical_json(value)`` as UTF-8, or None when the native encoder may differ.
+
+    Only plain JSON and exact Decimals. The market dataset's reference
+    encoder renders Decimal through str and escapes every non-ASCII byte.
+    """
     if (orjson is None or _tree is None or type(value) not in (list, dict)
             or not _tree(value, Decimal, Decimal)):
         return None
@@ -37,14 +40,14 @@ def _financial_bytes(value):
 
 
 def financial_hash(value):
-    raw = _financial_bytes(value)
+    raw = canonical_bytes(value)
     return sha256_hex(value) if raw is None else hashlib.sha256(raw).hexdigest()
 
 
 def result_hashes(fills, ledger, identity, *, fill_hash=None):
     """Keep custom inner-kernel fill hashes and the complete outer report."""
-    fill_wire = _financial_bytes(fills)
-    ledger_wire = _financial_bytes(ledger)
+    fill_wire = canonical_bytes(fills)
+    ledger_wire = canonical_bytes(ledger)
     if fill_wire is None or ledger_wire is None:
         return (
             sha256_hex(fills) if fill_hash is None else fill_hash, sha256_hex(ledger),
