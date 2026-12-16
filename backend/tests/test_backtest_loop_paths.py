@@ -338,6 +338,7 @@ def test_kernel_running_total_follows_every_order_change(monkeypatch, seed):
     import app.simulation.trade_kernel as module
 
     monkeypatch.setattr(module, "PENDING_TRACK_MIN_ORDERS", 4)
+    monkeypatch.setattr(module, "PENDING_TRACK_STOP_ORDERS", 0)
     tape = _trades(1200, per_bar=1, seed=seed)
     kernel, strategy, seen = _pile_up_kernel(seed)
     result = kernel.run(tape, strategy, finalize=True)
@@ -350,36 +351,45 @@ def test_kernel_running_total_follows_every_order_change(monkeypatch, seed):
 
 
 def _bursts_kernel():
-    """Three market orders per print for 100 prints, then 100 quiet prints, repeated."""
+    """Three market orders per print for 100 prints, then 100 quiet prints, repeated.
+
+    Quiet prints do not read the projected position, as a strategy without output.
+    """
     kernel = TradeSimulationKernel(**_PILE_UP)
     kernel._enable_owned_market_queue()
     rng = random.Random(11)
     seen = []
 
     def strategy(_visible, event):
+        if (event.sequence // 100) % 2:
+            seen.append((None, kernel._pending_market is not None))
+            return []
         projected = kernel.projected_position_qty
         live = [o for o in kernel._working_orders() if o.status in {"OPEN", "PARTIAL"}]
         assert str(projected) == str(kernel.position_qty + _scan(live))
         seen.append((str(projected), kernel._pending_market is not None))
-        if (event.sequence // 100) % 2:
-            return []
         return [{"side": rng.choice(("BUY", "SELL")), "type": "MARKET", "qty": qty}
-                for qty in rng.sample(("0.3", "0.25", "0.5", "1.50", "2"), 3)]
+                for qty in rng.sample(("2", "3", "4", "5", "6"), 3)]
     return kernel, strategy, seen
 
 
-def test_running_total_stops_when_the_backlog_clears_and_starts_again(monkeypatch):
+@pytest.mark.parametrize("stop", [5, 0])
+def test_running_total_stops_when_the_backlog_clears_and_starts_again(monkeypatch, stop):
     import app.simulation.trade_kernel as module
 
-    monkeypatch.setattr(module, "PENDING_TRACK_MIN_ORDERS", 6)
-    monkeypatch.setattr(module, "PENDING_TRACK_STOP_ORDERS", 3)
+    # With no stop size the total is dropped only for changes nothing read.
+    monkeypatch.setattr(module, "PENDING_TRACK_MIN_ORDERS", 20)
+    monkeypatch.setattr(module, "PENDING_TRACK_STOP_ORDERS", stop)
     tape = _trades(1200, per_bar=1, seed=11, scale=10_000)
     kernel, strategy, seen = _bursts_kernel()
     result = kernel.run(tape, strategy, finalize=True)
     flags = [tracked for _, tracked in seen]
-    # Each burst builds the total and each quiet stretch drops it again.
-    assert sum(a and not b for a, b in zip(flags, flags[1:])) >= 3
+    # Each burst builds the total. Fills drop it in the quiet stretch that follows,
+    # where nothing reads it.
+    quiet_drops = sum(a and not b and value is None for (_, a), (value, b) in zip(seen, seen[1:]))
+    assert quiet_drops >= 3
     assert sum(b and not a for a, b in zip(flags, flags[1:])) >= 3
+    assert not flags[-1]
     monkeypatch.setattr(module, "PENDING_TRACK_MIN_ORDERS", 10**9)
     reference, reference_strategy, reference_seen = _bursts_kernel()
     assert reference.run(tape, reference_strategy, finalize=True) == result
@@ -391,6 +401,7 @@ def test_running_total_stops_at_an_index_rebuild_and_restore(monkeypatch):
     import app.simulation.trade_kernel as module
 
     monkeypatch.setattr(module, "PENDING_TRACK_MIN_ORDERS", 1)
+    monkeypatch.setattr(module, "PENDING_TRACK_STOP_ORDERS", 0)
     kernel, strategy, _ = _pile_up_kernel(7)
     kernel.run(_trades(200, per_bar=1, seed=7), strategy)
     assert kernel._pending_market is not None
@@ -414,6 +425,7 @@ def test_trade_run_with_piled_up_orders_matches_the_scan(tmp_path, monkeypatch):
 
     def tracked(patch):
         patch.setattr(module, "PENDING_TRACK_MIN_ORDERS", 2)
+        patch.setattr(module, "PENDING_TRACK_STOP_ORDERS", 0)
 
     def scanned(patch):
         patch.setattr(module, "PENDING_TRACK_MIN_ORDERS", 10**9)

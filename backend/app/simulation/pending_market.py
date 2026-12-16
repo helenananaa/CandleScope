@@ -29,13 +29,15 @@ _ZERO = Decimal(0)
 
 
 class PendingMarketTotal:
-    __slots__ = ("parts", "total", "size", "exponents")
+    __slots__ = ("parts", "total", "size", "exponents", "changes")
 
     def __init__(self) -> None:
         self.parts: dict[str, tuple[Decimal, bool]] = {}
         self.total = _ZERO
         self.size = _ZERO
         self.exponents: dict[int, int] = {}
+        # Order changes applied since the last value() call.
+        self.changes = 0
 
     @classmethod
     def of(cls, orders) -> PendingMarketTotal | None:
@@ -55,6 +57,7 @@ class PendingMarketTotal:
             del self.parts[order.order_id]
         elif not live:
             return True
+        self.changes += 1
         try:
             if old is not None:
                 self._apply(old[0], old[1], -1)
@@ -83,6 +86,7 @@ class PendingMarketTotal:
 
     def value(self) -> Decimal | None:
         """The scan's exact result, or None when a scan could round."""
+        self.changes = 0
         context = getcontext()
         exponent = min(0, min(self.exponents, default=0))
         size = self.size

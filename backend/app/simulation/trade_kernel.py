@@ -227,13 +227,9 @@ class TradeSimulationKernel:
         """Filled position plus outstanding target-position market quantity."""
         working = self._working_orders()
         tracker = self._pending_market
-        if tracker is None:
-            if self._pending_trackable and len(self._active_orders) >= PENDING_TRACK_MIN_ORDERS:
-                tracker = self._pending_market = PendingMarketTotal.of(working)
-                self._pending_trackable = tracker is not None
-        elif len(self._active_orders) < PENDING_TRACK_STOP_ORDERS:
-            # Rebuilt from the index if the backlog grows again.
-            tracker = self._pending_market = None
+        if tracker is None and self._pending_trackable and len(self._active_orders) >= PENDING_TRACK_MIN_ORDERS:
+            tracker = self._pending_market = PendingMarketTotal.of(working)
+            self._pending_trackable = tracker is not None
         pending = None if tracker is None else tracker.value()
         if pending is None:
             pending = sum(
@@ -1204,9 +1200,16 @@ class TradeSimulationKernel:
     ) -> None:
         if order.status not in {"OPEN", "PARTIAL"}:
             self._active_orders.pop(order.order_id, None)
-        if self._pending_market is not None and not self._pending_market.update(order):
-            self._pending_market = None
-            self._pending_trackable = False
+        tracker = self._pending_market
+        if tracker is not None:
+            active = len(self._active_orders)
+            if active < PENDING_TRACK_STOP_ORDERS or tracker.changes > active:
+                # The backlog cleared, or nothing read the total for longer than
+                # a rebuild takes. Rebuilt from the index when it is needed again.
+                self._pending_market = None
+            elif not tracker.update(order):
+                self._pending_market = None
+                self._pending_trackable = False
         if self.execution_model_revision != EXECUTION_REALISM_V2:
             return
         self._order_events.append(
