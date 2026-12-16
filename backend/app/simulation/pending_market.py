@@ -7,12 +7,14 @@ output. This tracker keeps the same sum as orders change.
 
 The Decimal spelling must match the scan, because the planner writes
 ``str(abs(target - projected))`` into the order quantity and the decision hash.
-While no partial sum of the scan rounds, its result is the exact value with the
-smallest exponent among its operands (0 from the start value included), in any
-order. That is guaranteed when the sum of absolute quantities, written down to
-that exponent, fits the context precision. The tracker keeps the exact value,
-counts the exponents of the live quantities and answers only in that case. The
-caller scans otherwise.
+While no partial sum of the scan rounds or is subnormal, the scan raises no
+Decimal signal and its result is the exact value with the smallest exponent
+among its operands (0 from the start value included), in any order. That is
+guaranteed when that exponent is at least Emin and the sum of absolute
+quantities, written down to that exponent, fits the context precision. The
+tracker keeps the exact value, counts the exponents of the live quantities and
+answers only in that case. The caller scans otherwise, so a context that traps
+or rounds still sees the scan's own result or exception.
 """
 from __future__ import annotations
 
@@ -85,12 +87,12 @@ class PendingMarketTotal:
             del self.exponents[exponent]
 
     def value(self) -> Decimal | None:
-        """The scan's exact result, or None when a scan could round."""
+        """The scan's exact result, or None when a scan could round or signal."""
         self.changes = 0
         context = getcontext()
         exponent = min(0, min(self.exponents, default=0))
         size = self.size
-        if (context.rounding == ROUND_FLOOR or context.clamp or exponent < context.Etiny()
+        if (context.rounding == ROUND_FLOOR or context.clamp or exponent < context.Emin
                 or (size and (size.adjusted() - exponent >= context.prec
                               or size.adjusted() > context.Emax))):
             return None

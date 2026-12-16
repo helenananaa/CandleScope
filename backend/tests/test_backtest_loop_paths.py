@@ -5,7 +5,7 @@ through the old one, and compares results, reports, checkpoints and hashes.
 """
 from __future__ import annotations
 
-from decimal import ROUND_FLOOR, Decimal, localcontext
+from decimal import ROUND_FLOOR, Decimal, Subnormal, localcontext
 import json
 import multiprocessing
 import random
@@ -295,6 +295,17 @@ def test_running_total_falls_back_where_a_scan_would_round():
     orders += [buy, sell]
     assert tracker.update(buy) and tracker.update(sell)
     assert str(tracker.value()) == str(_scan(orders)) == "0.00"
+    # A context that traps a signal on an exact sum still gets the scan's exception.
+    small = _Order("e", "BUY", "MARKET", Decimal("0.001"))
+    orders.append(small)
+    assert tracker.update(small)
+    with localcontext() as context:
+        context.Emin, context.traps[Subnormal] = -2, True
+        assert tracker.value() is None
+        with pytest.raises(Subnormal):
+            _scan(orders)
+        context.Emin = -3
+        assert str(tracker.value()) == str(_scan(orders)) == "0.001"
     assert not PendingMarketTotal().update(_Order("n", "BUY", "MARKET", Decimal("NaN")))
 
 
