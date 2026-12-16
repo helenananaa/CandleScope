@@ -865,6 +865,8 @@ class BacktestWorker:
         self._threads: list[threading.Thread] = []
         self._wakes: list[threading.Event] = []
         self._lease_ms = max(30_000, self.settings.provider_step_timeout_ms * 10)
+        from .colocated import WorkerStandby
+        self._standby = WorkerStandby()
 
     def start(self) -> None:
         if self._threads:
@@ -890,6 +892,7 @@ class BacktestWorker:
             thread.join(timeout=5)
         self._threads = []
         self._wakes = []
+        self._standby.close()
         self._trade_snapshots.close()
 
     def _load_trade_events(self, dataset):
@@ -906,6 +909,9 @@ class BacktestWorker:
             strategy_registry=build_default_strategy_registry(),
             enforce_registered_revisions=True,
         )
+        # Runs started here use the shared standby process and return only an
+        # acknowledgement; the record is already stored.
+        service._worker_standby = self._standby
         # Runs queued by this process wake an idle slot at once. The timed wait
         # stays for runs queued elsewhere and for lease recovery.
         release_wake = service.repository.run_updates.listen_queue(wake.set)

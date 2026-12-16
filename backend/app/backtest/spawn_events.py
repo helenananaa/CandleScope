@@ -113,13 +113,21 @@ class SpawnMapping:
     Windows uses a named page-file mapping. Linux transfers an anonymous
     file descriptor (a short write or ENOSPC can fall back to the pipe).
     Never write a named market archive or depend on the size of /dev/shm.
+
+    A standby worker gets its run over a pipe after it has started. Neither a
+    descriptor nor this shared flag can be pickled then, so a standby mapping
+    passes only the Windows mapping name; the worker sets the flag it was
+    started with. Elsewhere a standby run uses the pipe.
     """
 
-    def __init__(self, context):
+    def __init__(self, context, *, standby=False):
         self._resource = None
         self.attached = context.RawValue("b", 0)
+        self._standby = standby
 
     def offer(self, buffer, digest, count):
+        if self._standby and os.name != "nt":
+            return None
         try:
             if os.name == "nt":
                 from multiprocessing.shared_memory import SharedMemory
@@ -138,12 +146,24 @@ class SpawnMapping:
         except (OSError, MemoryError, OverflowError):
             self.close()
             return None
+        if self._standby:
+            return _restore_standby_mapped, (reference, len(buffer), digest, count)
         return _restore_mapped, (reference, len(buffer), digest, count, self.attached)
 
     def close(self):
         if self._resource is not None:
             self._resource.close()
             self._resource = None
+
+
+# Set by a standby worker to the attach flag it received when it started.
+_standby_attached = None
+
+
+def _restore_standby_mapped(reference, size, digest, count):
+    if _standby_attached is None:
+        raise ValueError("mapped market events reached a process that is not a standby worker")
+    return _restore_mapped(reference, size, digest, count, _standby_attached)
 
 
 def _restore_mapped(reference, size, digest, count, attached):
