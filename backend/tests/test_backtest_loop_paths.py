@@ -349,6 +349,44 @@ def test_kernel_running_total_follows_every_order_change(monkeypatch, seed):
     assert not any(tracked for _, tracked in reference_seen)
 
 
+def _bursts_kernel():
+    """Three market orders per print for 100 prints, then 100 quiet prints, repeated."""
+    kernel = TradeSimulationKernel(**_PILE_UP)
+    kernel._enable_owned_market_queue()
+    rng = random.Random(11)
+    seen = []
+
+    def strategy(_visible, event):
+        projected = kernel.projected_position_qty
+        live = [o for o in kernel._working_orders() if o.status in {"OPEN", "PARTIAL"}]
+        assert str(projected) == str(kernel.position_qty + _scan(live))
+        seen.append((str(projected), kernel._pending_market is not None))
+        if (event.sequence // 100) % 2:
+            return []
+        return [{"side": rng.choice(("BUY", "SELL")), "type": "MARKET", "qty": qty}
+                for qty in rng.sample(("0.3", "0.25", "0.5", "1.50", "2"), 3)]
+    return kernel, strategy, seen
+
+
+def test_running_total_stops_when_the_backlog_clears_and_starts_again(monkeypatch):
+    import app.simulation.trade_kernel as module
+
+    monkeypatch.setattr(module, "PENDING_TRACK_MIN_ORDERS", 6)
+    monkeypatch.setattr(module, "PENDING_TRACK_STOP_ORDERS", 3)
+    tape = _trades(1200, per_bar=1, seed=11, scale=10_000)
+    kernel, strategy, seen = _bursts_kernel()
+    result = kernel.run(tape, strategy, finalize=True)
+    flags = [tracked for _, tracked in seen]
+    # Each burst builds the total and each quiet stretch drops it again.
+    assert sum(a and not b for a, b in zip(flags, flags[1:])) >= 3
+    assert sum(b and not a for a, b in zip(flags, flags[1:])) >= 3
+    monkeypatch.setattr(module, "PENDING_TRACK_MIN_ORDERS", 10**9)
+    reference, reference_strategy, reference_seen = _bursts_kernel()
+    assert reference.run(tape, reference_strategy, finalize=True) == result
+    assert [value for value, _ in reference_seen] == [value for value, _ in seen]
+    assert not any(tracked for _, tracked in reference_seen)
+
+
 def test_running_total_stops_at_an_index_rebuild_and_restore(monkeypatch):
     import app.simulation.trade_kernel as module
 

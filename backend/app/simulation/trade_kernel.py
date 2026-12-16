@@ -54,6 +54,8 @@ _empty_trade_digest = (
 TRADE_FILL_POLICY = "TRADE_NEXT_PRINT_CONSERVATIVE_V1"
 # Working orders before projected_position_qty keeps a running total instead of scanning.
 PENDING_TRACK_MIN_ORDERS = 64
+# Below this the backlog has cleared: a short scan costs less than the bookkeeping.
+PENDING_TRACK_STOP_ORDERS = 16
 StrategyFn = Callable[[tuple[MarketEvent, ...], MarketEvent], list[dict]]
 
 
@@ -225,9 +227,13 @@ class TradeSimulationKernel:
         """Filled position plus outstanding target-position market quantity."""
         working = self._working_orders()
         tracker = self._pending_market
-        if tracker is None and self._pending_trackable and len(self._active_orders) >= PENDING_TRACK_MIN_ORDERS:
-            tracker = self._pending_market = PendingMarketTotal.of(working)
-            self._pending_trackable = tracker is not None
+        if tracker is None:
+            if self._pending_trackable and len(self._active_orders) >= PENDING_TRACK_MIN_ORDERS:
+                tracker = self._pending_market = PendingMarketTotal.of(working)
+                self._pending_trackable = tracker is not None
+        elif len(self._active_orders) < PENDING_TRACK_STOP_ORDERS:
+            # Rebuilt from the index if the backlog grows again.
+            tracker = self._pending_market = None
         pending = None if tracker is None else tracker.value()
         if pending is None:
             pending = sum(
