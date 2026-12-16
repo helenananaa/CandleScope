@@ -19,6 +19,7 @@ from app.replay.training.persistence import account_marks as account_marks_ops
 from app.replay.training.persistence import portfolio as portfolio_ops
 
 from ..canonical import canonical_json
+from ..checkpoints import CheckpointPlan
 from ..constants import CommandType, REPLAY_PROTOCOL
 from ..models import ReplayCommand
 from ..multi_phase_commit import BatchStopRequested, commit_actor_phases
@@ -492,6 +493,10 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
             encoded["hashes"] = PreparedGlobalEventHashes.prepare(ordered, market_count=market_count)
             encoded["interval"] = PreparedIntervalRecord.prepare(interval, command.run_id, cid)
             for sid, mutation in mutations.items():
+                if isinstance(mutation.checkpoint, CheckpointPlan):
+                    # Hash the planned envelope here, not on the event loop.
+                    # The writer and the review recorder read its digest.
+                    mutation.checkpoint.seal()
                 if mutation.checkpoint is not None:
                     delta = checkpoint_delta.prepare_delta(mutation.checkpoint, bases.get(sid), ordinal)
                     if delta is not None:

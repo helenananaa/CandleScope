@@ -41,20 +41,53 @@ def pack_checkpoint(raw: bytes) -> bytes:
     return framed if len(framed) < len(raw) else raw
 
 
-@dataclass(frozen=True, slots=True)
-class CheckpointPlan:
-    """A private tape candidate. Its digest commits to the plain v1 envelope."""
+# A checksum always encodes to the same number of bytes, so the envelope size
+# is known before the checksum is.
+_CHECKSUM_PLACEHOLDER = "sha256:" + "0" * 64
 
-    payload: Mapping[str, object]
-    parts: tuple[bytes, ...]
-    sha256: str
-    raw_size: int
+
+class CheckpointPlan:
+    """A private tape candidate. Its digest commits to the plain v1 envelope.
+
+    The checksum and the digest of the whole envelope each hash the entire
+    retained history. Both are computed on first use, normally by ``seal()``
+    in the tape candidate worker, so the event loop only plans the fragments.
+    """
+
+    __slots__ = ("payload", "raw_size", "_inner", "_sealed")
+
+    def __init__(self, payload: Mapping[str, object], inner: tuple[bytes, ...], raw_size: int):
+        self.payload = payload
+        self.raw_size = raw_size
+        self._inner = inner
+        self._sealed: tuple[tuple[bytes, ...], str] | None = None
+
+    def seal(self) -> tuple[tuple[bytes, ...], str]:
+        """Return the envelope fragments and their digest, hashing them once.
+
+        Two threads may race here; both compute the same immutable values.
+        """
+        sealed = self._sealed
+        if sealed is None:
+            material = {"payload": self.payload, "schema_version": CHECKPOINT_SCHEMA_VERSION}
+            fields = {"payload": self._inner}
+            checksum = _canonical_object_sha256(material, encoded_fields=fields)
+            parts = tuple(_canonical_object_parts({"checksum": checksum, **material}, encoded_fields=fields))
+            digest = hashlib.sha256()
+            for part in parts:
+                digest.update(part)
+            sealed = self._sealed = (parts, "sha256:" + digest.hexdigest())
+        return sealed
+
+    @property
+    def sha256(self) -> str:
+        return self.seal()[1]
 
     def __len__(self):
         return self.raw_size
 
     def __bytes__(self):
-        return b"".join(self.parts)
+        return b"".join(self.seal()[0])
 
     def full(self) -> bytes:
         raw = bytes(self)
@@ -62,19 +95,14 @@ class CheckpointPlan:
 
 
 def plan_checkpoint(payload, component_bytes: bytes) -> CheckpointPlan:
-    """Hash immutable fragments without joining or compressing the retained history."""
+    """Plan immutable fragments without joining, hashing or compressing the retained history."""
     frozen = freeze(payload)
     inner = tuple(_canonical_object_parts(frozen, encoded_fields={"component_state": component_bytes}))
-    material = {"payload": frozen, "schema_version": CHECKPOINT_SCHEMA_VERSION}
-    checksum = _canonical_object_sha256(material, encoded_fields={"payload": inner})
-    parts = tuple(_canonical_object_parts({"checksum": checksum, **material}, encoded_fields={"payload": inner}))
-    size = sum(map(len, parts))
+    envelope = {"checksum": _CHECKSUM_PLACEHOLDER, "payload": frozen, "schema_version": CHECKPOINT_SCHEMA_VERSION}
+    size = sum(map(len, _canonical_object_parts(envelope, encoded_fields={"payload": inner})))
     if size > CHECKPOINT_MAX_RAW_BYTES:
         raise CheckpointError("checkpoint exceeds the raw byte budget")
-    digest = hashlib.sha256()
-    for part in parts:
-        digest.update(part)
-    return CheckpointPlan(frozen, parts, "sha256:" + digest.hexdigest(), size)
+    return CheckpointPlan(frozen, inner, size)
 
 
 class _OwnedCheckpoint(bytes):

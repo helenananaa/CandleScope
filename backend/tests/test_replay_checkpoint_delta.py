@@ -187,6 +187,67 @@ def test_planned_tape_delta_never_materializes_large_history_until_read(monkeypa
         assert ref is None and full == candidate.full()
 
 
+def eager_plan(payload, component_bytes):
+    """The plan as it was hashed on the event loop before #918."""
+    import hashlib
+    from app.replay.canonical import _canonical_object_parts, _canonical_object_sha256
+    from app.replay.checkpoints import CHECKPOINT_SCHEMA_VERSION
+    from app.replay.immutable_json import freeze
+
+    frozen = freeze(payload)
+    inner = tuple(_canonical_object_parts(frozen, encoded_fields={"component_state": component_bytes}))
+    material = {"payload": frozen, "schema_version": CHECKPOINT_SCHEMA_VERSION}
+    checksum = _canonical_object_sha256(material, encoded_fields={"payload": inner})
+    raw = b"".join(_canonical_object_parts({"checksum": checksum, **material}, encoded_fields={"payload": inner}))
+    return raw, "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+@pytest.mark.parametrize("fallback", [True, False])
+def test_planned_checkpoint_hashes_on_first_use_with_the_eager_bytes(monkeypatch, fallback):
+    import random
+    import threading
+    from app.replay import canonical, checkpoints
+
+    if fallback:
+        monkeypatch.setattr(canonical, "orjson", None)
+    codec = CheckpointCodec()
+    component = {"history": random.Random(918).randbytes(40000).hex(), "large": 2**95, "text": "价格"}
+    encoded = canonical.canonical_json_bytes(component)
+    payload = {"component_state": component, "cursor": {"sequence": 7}, "note": "標記"}
+    expected_raw, expected_digest = eager_plan(payload, encoded)
+    assert expected_raw == codec._decode_wire(codec.encode(payload))
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("planning hashed the retained history")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(checkpoints, "_canonical_object_sha256", forbidden)
+        patch.setattr(checkpoints.hashlib, "sha256", forbidden)
+        plans = [checkpoints.plan_checkpoint(payload, encoded) for _ in range(5)]
+    # The size is known before the checksum, so the byte budget is still
+    # enforced while planning.
+    assert {len(plan) for plan in plans} == {len(expected_raw)}
+
+    sealed = plans[0].seal()
+    assert plans[0].seal() is sealed
+    assert plans[0].sha256 == expected_digest == delta.digest(expected_raw)
+    assert bytes(plans[0]) == expected_raw
+    assert plans[0].full() == codec.encode(payload, compress_small=True)
+    # Racing workers agree on the same immutable values.
+    results = []
+    threads = [threading.Thread(target=lambda plan=plan: results.append(
+        (plan.seal()[1], bytes(plan)))) for plan in plans[1:] for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert results == [(expected_digest, expected_raw)] * 8
+
+    monkeypatch.setattr(checkpoints, "CHECKPOINT_MAX_RAW_BYTES", len(expected_raw) - 1)
+    with pytest.raises(checkpoints.CheckpointError, match="budget"):
+        checkpoints.plan_checkpoint(payload, encoded)
+
+
 @pytest.mark.anyio
 async def test_real_commands_write_deltas_and_restart_recovers(tmp_path, monkeypatch):
     monkeypatch.setattr(delta, "MIN_BYTES", 0)

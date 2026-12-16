@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 from dataclasses import replace
 from decimal import Decimal
 from time import perf_counter
@@ -1370,3 +1371,84 @@ async def test_settled_marks_join_next_tape_phase_once(tmp_path, monkeypatch, ti
         assert all(event.event_phase == 20 for event in prints)
         assert marks[-1].actual_event_time_ms < prints[0].actual_event_time_ms
     assert outcomes[0] == outcomes[1]
+
+
+async def test_hedge_tape_plans_hash_in_the_candidate_worker_with_the_eager_digests(tmp_path, monkeypatch):
+    import sys
+    import threading
+    from app.replay import checkpoints, multi_actor_batch
+    from app.replay.storage import checkpoint_delta
+    from app.replay.training.control_rules import virtual_event_time_ms
+    from tests.test_replay_checkpoint_delta import eager_plan
+
+    source = fixtures._multi_trade_sources
+    monkeypatch.setattr(fixtures, "TRADE_REPLAY_MINUTES", 7)
+    monkeypatch.setattr(fixtures, "TRADE_NOW_MS", fixtures.TRADE_REPLAY_START_MS + 10 * 60000)
+    monkeypatch.setattr(fixtures, "_multi_trade_sources",
+                        lambda *a, **kw: source(*a, trades_per_minute=16, **kw))
+    # Plan every tape checkpoint, store most of them as deltas and rotate
+    # the full base inside a batch, so both writer paths read the digest.
+    monkeypatch.setattr(multi_actor_batch, "_MIN_PLAN_BYTES", 0)
+    monkeypatch.setattr(checkpoint_delta, "MIN_BYTES", 0)
+    monkeypatch.setattr(checkpoint_delta, "BASE_INTERVAL", 4)
+    plans = []
+    plan = multi_actor_batch.plan_checkpoint
+
+    def recorded(payload, component_bytes):
+        result = plan(payload, component_bytes)
+        plans.append((result, *eager_plan(payload, component_bytes)))
+        return result
+
+    monkeypatch.setattr(multi_actor_batch, "plan_checkpoint", recorded)
+    sealers = []
+    seal = checkpoints.CheckpointPlan.seal
+
+    def observed(self):
+        if self._sealed is None:
+            frame, callers = sys._getframe(1), set()
+            while frame is not None:
+                callers.add(frame.f_code.co_name)
+                frame = frame.f_back
+            sealers.append((threading.get_ident(), "prepare_candidates" in callers))
+        return seal(self)
+
+    monkeypatch.setattr(checkpoints.CheckpointPlan, "seal", observed)
+    service, run, sid, req, send = await make_run(
+        tmp_path / "run", enabled=True, track_count=2,
+        track_marks=["200", "200", "200", "206", "201", "209", "210", "211"],
+    )
+    try:
+        service.store._max_recent_checkpoints = 10_000
+        binding = await service.training.store.run_binding(run)
+        start = virtual_event_time_ms(binding, req.requested_start_ms + 125000)
+        await send("past-funding", C.ADVANCE_TO, dict(virtual_time_ms=start, stop_on_event=False))
+        del plans[:], sealers[:]
+        store = service.training.store
+        before = Counter(getattr(store, "_tape_interval_outcomes", {}))
+        await send("advance", C.ADVANCE_TO, dict(virtual_time_ms=start + 180000, stop_on_event=False))
+        outcomes = Counter(store._tape_interval_outcomes)
+        outcomes.subtract(before)
+        assert outcomes["accepted"] and not outcomes["commit_risk_boundary"]
+        # The candidate worker hashes every plan before the writer runs.
+        assert plans and len(sealers) == len(plans)
+        assert all(thread != threading.main_thread().ident and worker for thread, worker in sealers)
+        for candidate, raw, digest in plans:
+            assert candidate.sha256 == digest and bytes(candidate) == raw and len(candidate) == len(raw)
+
+        def stored(connection):
+            rows = connection.execute("SELECT * FROM replay_checkpoint WHERE session_id IN (%s)" % ",".join(
+                "?" * len(service._sessions)), tuple(service._sessions)).fetchall()
+            kinds = {bytes(row["payload"]).startswith(checkpoint_delta.MAGIC) for row in rows}
+            return {row["payload_sha256"]: checkpoint_delta.resolve(connection, row) for row in rows}, kinds
+
+        rows, kinds = await service.store.run_extension_read(stored)
+        assert kinds == {True, False}
+        for candidate, raw, digest in plans:
+            # A delta row keeps the plain digest; a full row stores and
+            # hashes the compressed wire of the same bytes.
+            full = candidate.full()
+            assert rows.get(digest) == raw or rows[checkpoint_delta.digest(full)] == full
+        assert (await service.training.audit_account(run))["status"] == "PASS"
+        await _assert_complete_global_prefix(service, run)
+    finally:
+        await service.shutdown(step_timeout=5)
