@@ -21,6 +21,11 @@ from tests.test_replay_execution_tape import _broker, _trade
 
 native = accel._native_tape
 requires_native = pytest.mark.skipif(native is None, reason="optional tape extension not installed")
+# Production falls back to Python on an older ABI-1 build without the walk.
+requires_walk = pytest.mark.skipif(
+    getattr(native, "equity_walk", None) is None or getattr(native, "price_scan", None) is None,
+    reason="installed tape extension predates the ONE_WAY equity walk",
+)
 SEED = "sha256:" + "a" * 64
 
 
@@ -263,7 +268,7 @@ def _walk_case(rng):
     return args, [lane for lane in lanes if lane[3] < lane[4]], events, (after, rng.randrange(after, 130))
 
 
-@requires_native
+@requires_walk
 def test_native_equity_walk_matches_reference_summary_rows_and_bounds():
     from decimal import Decimal
     from app.replay.training.multi_interval import ordered_equity_summary, ordered_tape_summary
@@ -299,7 +304,7 @@ def test_native_equity_walk_matches_reference_summary_rows_and_bounds():
     assert native_runs > 250
 
 
-@requires_native
+@requires_walk
 def test_native_price_literals_accept_only_decimal_spellings():
     from decimal import Decimal, InvalidOperation
 
@@ -326,7 +331,7 @@ def test_native_price_literals_accept_only_decimal_spellings():
             assert "E" in text or len(value.as_tuple().digits) > 18
 
 
-@requires_native
+@requires_walk
 def test_native_equity_walk_refuses_malformed_or_overflowing_input():
     from decimal import Decimal
     from app.replay.training.multi_interval import ordered_equity_summary, ordered_tape_summary
