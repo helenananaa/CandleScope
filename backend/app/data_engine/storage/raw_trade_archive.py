@@ -856,6 +856,7 @@ class _RawTradePin:
     data_epoch: str
     partitions: frozenset[str]
     leases: ExitStack
+    dataset_ref: RawAggTradeDatasetRef
 
 
 @dataclass(frozen=True, slots=True)
@@ -1789,8 +1790,13 @@ class ParquetRawAggTradeArchive:
             yield identity
 
     def has_verified_day(self, *, exchange: str, market_type: str, symbol: str, day: str,
-                         allow_repair: bool = False) -> bool:
-        """Check one committed partition and its objects without scanning other days."""
+                         allow_repair: bool = False, verify_parquet: bool = True) -> bool:
+        """Check one committed partition and its objects without scanning other days.
+
+        Without ``verify_parquet`` only the receipt, the sidecars and the presence
+        of each body are checked. Callers must still freeze the day, which hashes
+        every body under the retention lease.
+        """
         identity = (
             _identity(exchange, "exchange", lower=True),
             _identity(market_type, "market_type", lower=True),
@@ -1803,7 +1809,10 @@ class ParquetRawAggTradeArchive:
         if not (partition / "_verified_import.json").is_file():
             return False
         try:
-            self._verified_partition_receipt(partition, (*identity, day))
+            if verify_parquet:
+                self._verified_partition_receipt(partition, (*identity, day))
+            else:
+                self._planned_receipt(partition)
         except (OSError, RuntimeError, ValueError):
             if not allow_repair:
                 raise
@@ -2311,15 +2320,14 @@ class ParquetRawAggTradeArchive:
                 "aggregate-trade BAR compatibility source epoch changed"
             )
         with ExitStack() as leases:
-            manifests = self._discover_verified_manifests(
+            current_objects = tuple(item for _manifest, item in self._discover_verified_objects(
                 leases=leases,
                 exchange=identity[0],
                 market_type=identity[1],
                 symbol=identity[2],
                 start_time_ms=dataset_ref.start_time_ms,
                 end_time_ms=dataset_ref.end_time_ms,
-            )
-            current_objects = tuple(self._object_manifest(item) for item in manifests)
+            ))
         if current_objects != dataset_ref.objects:
             raise RuntimeError(
                 "aggregate-trade BAR compatibility source object changed"
@@ -2623,7 +2631,7 @@ class ParquetRawAggTradeArchive:
             _identity(market_type, "market_type", lower=True),
             _identity(symbol, "symbol", upper=True),
         )
-        manifests = self._discover_verified_manifests(
+        verified = self._discover_verified_objects(
             leases=leases,
             exchange=identity[0],
             market_type=identity[1],
@@ -2631,13 +2639,15 @@ class ParquetRawAggTradeArchive:
             start_time_ms=bounds[0],
             end_time_ms=bounds[1],
         )
-        if not manifests:
+        if not verified:
             if allow_empty:
                 # Discovery already required and checked the daily receipt
                 # and every object, including those outside the slice.
                 return None
             raise RuntimeError("no checksum-verified raw aggTrade objects cover the range")
-        objects = tuple(self._object_manifest(item) for item in manifests)
+        # Discovery hashed these objects under the leases still held here.
+        # validate_dataset hashes them again after the scan.
+        objects = tuple(item for _manifest, item in verified)
         provisional = self._build_dataset_ref(
             identity=identity,
             start_time_ms=bounds[0],
@@ -2775,11 +2785,24 @@ class ParquetRawAggTradeArchive:
                 self._enter_retention_lease(leases, partition, deadline)
             self.validate_dataset(dataset_ref)
             with self._write_lock:
-                self._pins[token] = _RawTradePin(dataset_ref.data_epoch, partitions, leases.pop_all())
+                self._pins[token] = _RawTradePin(
+                    dataset_ref.data_epoch, partitions, leases.pop_all(), dataset_ref,
+                )
                 self._pin_counts[dataset_ref.data_epoch] = (
                     self._pin_counts.get(dataset_ref.data_epoch, 0) + 1
                 )
         return token
+
+    def holds_pin(self, pin_token: str, dataset_ref: RawAggTradeDatasetRef) -> bool:
+        """Whether ``pin_token`` is a live pin of exactly ``dataset_ref``.
+
+        pin_dataset validated every object after taking the retention leases,
+        and the pin keeps them until it is released. A reader opened while the
+        pin is live can rely on that check instead of hashing the files again.
+        """
+        with self._write_lock:
+            pinned = self._pins.get(str(pin_token))
+        return pinned is not None and pinned.dataset_ref == dataset_ref
 
     def release_dataset(self, pin_token: str) -> None:
         token = str(pin_token)
@@ -3479,7 +3502,10 @@ class ParquetRawAggTradeArchive:
             },
         )
 
-    def _discover_verified_manifests(
+    def _discover_verified_manifests(self, **kwargs: Any) -> list[_FileManifest]:
+        return [manifest for manifest, _item in self._discover_verified_objects(**kwargs)]
+
+    def _discover_verified_objects(
         self,
         *,
         leases: ExitStack,
@@ -3489,14 +3515,20 @@ class ParquetRawAggTradeArchive:
         start_time_ms: int,
         end_time_ms: int,
         repair_ids: tuple[int, int] | None = None,
-    ) -> list[_FileManifest]:
+    ) -> list[tuple[_FileManifest, RawAggTradeObjectManifest]]:
+        """Return each selected receipt object with its scan manifest.
+
+        Every returned object was hashed and matched with its sidecar after
+        ``leases`` took the partition's retention lease. While the caller
+        holds that lease, the object manifest stands for the file on disk.
+        """
         identity_root = (
             self.root
             / f"exchange={_partition_value(exchange)}"
             / f"market_type={_partition_value(market_type)}"
             / f"symbol={_partition_value(symbol)}"
         )
-        manifests: list[_FileManifest] = []
+        manifests: list[tuple[_FileManifest, RawAggTradeObjectManifest]] = []
         for date in _utc_dates(start_time_ms, end_time_ms):
             partition = identity_root / f"date={date}"
             receipt_path = partition / "_verified_import.json"
@@ -3534,14 +3566,12 @@ class ParquetRawAggTradeArchive:
                         continue
                 elif item.max_trade_time_ms < start_time_ms or item.min_trade_time_ms > end_time_ms:
                     continue
-                manifests.append(
-                    self._file_manifest_from_object(item)
-                )
+                manifests.append((self._file_manifest_from_object(item), item))
             if len(manifests) > self.max_scan_files:
                 raise RawAggTradeScanLimitError(
                     "exact raw aggTrade generation exceeds max_scan_files"
                 )
-        manifests.sort(key=lambda item: (item.first_order_key, item.path.name))
+        manifests.sort(key=lambda pair: (pair[0].first_order_key, pair[0].path.name))
         return manifests
 
     def _object_manifest(

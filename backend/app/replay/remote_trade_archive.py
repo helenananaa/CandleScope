@@ -12,6 +12,7 @@ from bisect import bisect_left, bisect_right
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Iterable, Mapping
 
@@ -1115,18 +1116,8 @@ class RemoteRawAggTradeArchive:
             str(symbol).strip().upper(),
         )
         requested_days = _utc_days(start_time_ms, end_time_ms)
-        missing_days = tuple(
-            day for day in requested_days
-            if not self.cache.has_verified_day(
-                exchange=identity[0], market_type=identity[1], symbol=identity[2],
-                day=day.isoformat(), allow_repair=True,
-            )
-        )
-        with self._lock:
-            self._metrics["official_cache_hits"] += len(requested_days) - len(missing_days)
-        if missing_days:
-            self._materialize_missing_days(identity, missing_days)
-        return self.cache.freeze_dataset(
+        freeze = partial(
+            self.cache.freeze_dataset,
             exchange=exchange,
             market_type=market_type,
             symbol=symbol,
@@ -1134,6 +1125,39 @@ class RemoteRawAggTradeArchive:
             end_time_ms=end_time_ms,
             page_rows=page_rows,
         )
+        failure: Exception | None = None
+        # When every receipt and sidecar is in place, let the freeze hash the
+        # bodies under its retention lease instead of hashing them here first.
+        if all(
+            self.cache.has_verified_day(
+                exchange=identity[0], market_type=identity[1], symbol=identity[2],
+                day=day.isoformat(), allow_repair=True, verify_parquet=False,
+            )
+            for day in requested_days
+        ):
+            try:
+                dataset_ref = freeze()
+            except Exception as exc:
+                # A damaged body is repaired below exactly as before.
+                failure = exc
+            else:
+                with self._lock:
+                    self._metrics["official_cache_hits"] += len(requested_days)
+                return dataset_ref
+        missing_days = tuple(
+            day for day in requested_days
+            if not self.cache.has_verified_day(
+                exchange=identity[0], market_type=identity[1], symbol=identity[2],
+                day=day.isoformat(), allow_repair=True,
+            )
+        )
+        if failure is not None and not missing_days:
+            raise failure
+        with self._lock:
+            self._metrics["official_cache_hits"] += len(requested_days) - len(missing_days)
+        if missing_days:
+            self._materialize_missing_days(identity, missing_days)
+        return freeze()
 
     def _materialize_missing_days(
         self, identity: tuple[str, str, str], missing_days: tuple[date, ...],
@@ -1382,6 +1406,9 @@ class RemoteRawAggTradeArchive:
 
     def pin_dataset(self, dataset_ref: RawAggTradeDatasetRef) -> str:
         return self.cache.pin_dataset(dataset_ref)
+
+    def holds_pin(self, pin_token: str, dataset_ref: RawAggTradeDatasetRef) -> bool:
+        return self.cache.holds_pin(pin_token, dataset_ref)
 
     def release_dataset(self, pin_token: str) -> None:
         self.cache.release_dataset(pin_token)
