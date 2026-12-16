@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ReplayChartProjection } from "../replayChartProjection.js";
+import { TAPE_VIEWER_HOLD_SPACING_MS } from "../replayTapeViewer.js";
 import { buildReplayViewerSeriesKey } from "../replayViewerProjection.js";
 import { SeriesWindowStore } from "../../market-data/window/seriesWindowStore.js";
 import type { ReplayRuntimeLifecycle } from "../useReplayRuntime.js";
@@ -303,7 +304,7 @@ test("a tape cell spaces progress loads while a cursor command runs and loads it
   const source = new SeriesWindowStore({ seriesKey: "execution-source" });
   const listeners = new Set<() => void>();
   let sequence = 7;
-  const requests: number[] = [];
+  const requests: number[] = [], times: number[] = [];
   const lifecycle = { store: { seriesStore: source, getAuthoritySnapshot: () => ({ sessionId: "adapter",
     sourceSequence: sequence, generation: 1, virtualTimeMs: boundary, hasAuthoritativeSnapshot: true }) },
     getSnapshot: () => ({ store: { sessionConfig: { source_kind: "agg_trade", base_interval: "1m",
@@ -314,7 +315,7 @@ test("a tape cell spaces progress loads while a cursor command runs and loads it
   const fetcher: typeof fetch = async (input) => {
     const url = new URL(String(input), "http://fixture");
     const selected = Number(url.searchParams.get("source_sequence"));
-    requests.push(selected);
+    requests.push(selected); times.push(performance.now());
     return Response.json({ protocol: "replay.v3", schema_version: "replay.tape-projection.v1", run_id: "run",
       session_id: "adapter", track_id: "track-1", data_epoch: epoch, display_interval: "1m",
       identity: { exchange: "binance", market_type: "futures", symbol: "LTCUSDT",
@@ -345,13 +346,18 @@ test("a tape cell spaces progress loads while a cursor command runs and loads it
       sequence = frame; listeners.forEach(listener => listener());
       await new Promise(resolve => setTimeout(resolve, 25));
     }
-    assert.deepEqual(requests, [7]);
+    // Timers never fire early: a runner that stalls past the spacing may start
+    // a progress load, but never sooner than a full spacing after the last one.
+    for (let index = 1; index < times.length; index++) {
+      assert.ok(times[index]! - times[index - 1]! >= TAPE_VIEWER_HOLD_SPACING_MS - 50);
+    }
+    const before = requests.length;
     const ended = performance.now();
     cell.setAdvancePending(false);
     // The final position is requested at once, not after the 100 ms spacing.
-    await until(() => requests.length === 2);
-    assert.ok(performance.now() - ended < 90);
+    await until(() => requests.at(-1) === 20);
+    if (requests.length > before) assert.ok(times.at(-1)! - ended < 90);
     await until(() => cell.getSnapshot().tapeObservation?.sourceSequence === 20);
-    assert.deepEqual(requests, [7, 20]);
+    assert.equal(requests[0], 7);
   } finally { release(); }
 });

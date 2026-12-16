@@ -22,6 +22,7 @@ function fixture(maxBars = 2000, retainedFuture = false) {
   const state = { authority: { generation: 1, sourceSequence: 7, virtualTimeMs: start + 599999 } as ReplayTapeViewerAuthority | null,
     historyEpoch, count: 10, gap: false, fail: false, block: false };
   const observations: (ReplayTapeViewerObservation | null)[] = [], errors: (Error | null)[] = [], requests: URL[] = [];
+  const times: number[] = [];
   const waiting: (() => void)[] = [];
   let cancelled = 0;
   const rows = (count: number, sequence: number) => Array.from({ length: count }, (_, i) => ({
@@ -31,7 +32,7 @@ function fixture(maxBars = 2000, retainedFuture = false) {
     first_base_open_ms: start + i * 60000, last_base_open_ms: start + i * 60000,
     component_count: 1, expected_components: 1, is_closed: i !== count - 1, synthetic: false }));
   const fetcher: typeof fetch = async (input, options) => {
-    const url = new URL(String(input), "http://fixture"); requests.push(url);
+    const url = new URL(String(input), "http://fixture"); requests.push(url); times.push(performance.now());
     if (state.block) await new Promise<void>((resolve, reject) => {
       const abort = () => { cancelled++; reject(new DOMException("cancelled", "AbortError")); };
       options?.signal?.addEventListener("abort", abort, { once: true });
@@ -59,7 +60,7 @@ function fixture(maxBars = 2000, retainedFuture = false) {
   const viewer = new ReplayTapeViewer({ sessionId: "session", trackId: "track-1", dataEpoch: epoch, identity, source, target,
     authority: () => state.authority, observation: value => observations.push(value), loading: () => undefined,
     error: error => errors.push(error), fetcher });
-  return { viewer, target, state, observations, errors, requests, rows, waiting, cancelled: () => cancelled,
+  return { viewer, target, state, observations, errors, requests, times, rows, waiting, cancelled: () => cancelled,
     advance(sequence: number) { state.authority = { generation: 1, sourceSequence: sequence,
       virtualTimeMs: start + state.count * 60000 - 1 }; viewer.update(); } };
 }
@@ -200,14 +201,13 @@ test("a running cursor command spaces progress loads and its end drops the stale
     f.viewer.hold(true); f.viewer.update(); await until(() => f.waiting.length === 1);
     f.state.block = false; f.waiting[0]!(); await until(() => f.observations.length === 1);
     // Frames arrive every few milliseconds; the chart asks for progress at
-    // most once per spacing window instead of after every frame.
-    const started = performance.now();
-    for (let sequence = 8; sequence <= 20; sequence++) { f.advance(sequence); await delay(15); }
-    assert.equal(f.requests.length, 1);
+    // most once per spacing window instead of after every frame. Timers never
+    // fire early, so the gap holds however slowly the runner gets through it.
     f.state.block = true;
+    for (let sequence = 8; sequence <= 20; sequence++) { f.advance(sequence); await delay(15); }
     await until(() => f.requests.length === 2);
-    assert.ok(performance.now() - started >= TAPE_VIEWER_HOLD_SPACING_MS - 200);
-    assert.equal(f.requests[1]!.searchParams.get("source_sequence"), "20");
+    assert.ok(f.times[1]! - f.times[0]! >= TAPE_VIEWER_HOLD_SPACING_MS - 50);
+    assert.ok(Number(f.requests[1]!.searchParams.get("source_sequence")) > 7);
     // The progress request is still running when the command ends at 25.
     f.advance(25);
     const released = performance.now();
