@@ -149,6 +149,41 @@ def test_standby_run_stores_the_same_report_as_a_cold_run(tmp_path, monkeypatch,
     assert not _run_processes()
 
 
+@pytest.mark.parametrize("fidelity", ["AGG_TRADE_EXECUTION", "AGG_TRADE_TAPE"])
+def test_trade_runs_through_a_standby_store_the_same_report(tmp_path, fidelity):
+    from scripts.benchmark_trade_strategy import events, payload, settings
+
+    config = settings(tmp_path, 64)
+    body = payload()
+    if fidelity == "AGG_TRADE_TAPE":
+        body = {key: value for key, value in body.items()
+                if key not in {"signal_clock", "signal_interval", "execution_clock", "bar_builder", "timezone"}}
+        body["fidelity_mode"] = fidelity
+    seed = BacktestService.start(config, now_ms=1)
+    run = seed.create_run(body, idempotency_key="same", now_ms=2)["run_id"]
+    seed.shutdown()
+    services = {}
+    for lane in ("cold", "standby"):
+        shutil.copy2(config.db_path, tmp_path / f"{lane}.db")
+        services[lane] = BacktestService.start(replace(config, db_path=tmp_path / f"{lane}.db"), now_ms=1)
+    standby, _ = _warm(services["standby"])
+    try:
+        outcomes = {}
+        for lane, service in services.items():
+            execute = service.execute_dual_clock_run if fidelity == "AGG_TRADE_EXECUTION" else service.execute_trade_run
+            outcomes[lane] = execute(run, events=events(500),
+                provider=IsolatedStrategyProvider("builtin-sma-cross-v1", step_timeout_s=5), now_ms=3)
+        assert outcomes["standby"]["execution_lane"] == outcomes["cold"]["execution_lane"]
+        assert outcomes["standby"]["result_hashes"] == {
+            name: outcomes["cold"]["result"][name] for name in ("decision_hash", "fill_hash", "ledger_hash", "report_hash")}
+        assert services["standby"].get_report(run) == services["cold"].get_report(run)
+    finally:
+        standby.close()
+        for service in services.values():
+            service.shutdown()
+    assert not _run_processes()
+
+
 def test_switch_off_and_changed_environment_use_a_cold_start(tmp_path, monkeypatch):
     monkeypatch.setenv("BACKTEST_COLOCATED_BAR_ENABLED", "1")
     run, services = _seeded(tmp_path, lanes=("changed", "off"))
