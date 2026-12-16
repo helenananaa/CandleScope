@@ -335,6 +335,25 @@ def test_large_descriptor_batch_keeps_the_cold_start(tmp_path, monkeypatch):
     assert not _run_processes()
 
 
+def test_replacement_without_a_thread_leaves_the_run_and_later_starts(monkeypatch):
+    standby = WorkerStandby()
+    start = threading.Thread.start
+
+    def no_thread(self):
+        if self.name == "backtest-run-standby-start":
+            raise RuntimeError("can't start new thread")
+        return start(self)
+    monkeypatch.setattr(threading.Thread, "start", no_thread)
+    assert standby.take() is None
+    assert not standby._starting and standby._ready is None
+    monkeypatch.setattr(threading.Thread, "start", start)
+    try:
+        assert standby.take() is None
+        _ready(standby)
+    finally:
+        standby.close()
+
+
 def test_closed_standby_stops_its_process_and_starts_no_other(tmp_path):
     standby = WorkerStandby()
     assert standby.take() is None

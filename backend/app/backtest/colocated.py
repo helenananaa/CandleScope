@@ -340,7 +340,14 @@ class WorkerStandby:
             if self._closed or self._starting or self._ready is not None:
                 return
             self._starting = True
-        threading.Thread(target=self._start, name="backtest-run-standby-start", daemon=True).start()
+        try:
+            threading.Thread(target=self._start, name="backtest-run-standby-start", daemon=True).start()
+        except RuntimeError:
+            # No thread for the replacement this time. The current run goes
+            # ahead, and the next take() tries again.
+            logging.getLogger(__name__).warning("Backtest standby worker did not start", exc_info=True)
+            with self._lock:
+                self._starting = False
 
     def _start(self):
         worker = None
