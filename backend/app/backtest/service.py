@@ -3388,6 +3388,10 @@ class BacktestService:
                     "BUDGET_EXCEEDED",
                     "aggregate-trade snapshot exceeds worker memory ceiling",
                 )
+            # The chart cache refuses more bars only after the whole run. On a fixed
+            # grid that rejects empty buckets the count is known now.
+            if _fixed_grid_bar_count(events, str(config["signal_interval"])) > CHART_CACHE_MAX_BARS:
+                raise _chart_bar_ceiling()
             kernel = DualClockSimulationKernel(
                 execution_fidelity=str(record["fidelity_mode"]),
                 process_orders_on_close=bool(config.get("pine_process_on_close")),
@@ -3508,6 +3512,9 @@ class BacktestService:
             def strategy(
                 _visible: tuple[MarketEvent, ...], bar: MarketEvent
             ) -> list[dict]:
+                # Every bar but one closed by the frozen end boundary is in the chart.
+                if bar.sequence > CHART_CACHE_MAX_BARS + 1:
+                    raise _chart_bar_ceiling()
                 if reuse_chart_bars:
                     collected_chart_bars.append(_trade_chart_bar(bar))
                 if signal_offsets is not None:
@@ -5536,10 +5543,8 @@ class BacktestService:
         *,
         generated_at_ms: int,
     ) -> dict[str, object]:
-        if len(bars) > 50_000:
-            raise BacktestError(
-                "BUDGET_EXCEEDED", "derived chart cache exceeds bounded bar ceiling"
-            )
+        if len(bars) > CHART_CACHE_MAX_BARS:
+            raise _chart_bar_ceiling()
         bars_json = canonical_json(bars)
         if len(bars_json.encode("utf-8")) > self.settings.max_report_bytes:
             raise BacktestError(
@@ -5834,11 +5839,34 @@ def _reuse_trade_chart(events: tuple[MarketEvent, ...], interval: str) -> bool:
             return False
         span = spec.floor_ms(events[-1].event_time_ms) - spec.floor_ms(events[0].event_time_ms)
         bars = span // spec.nominal_ms
-        if not 0 < bars <= min(50_000, len(events) // 32):
+        if not 0 < bars <= min(CHART_CACHE_MAX_BARS, len(events) // 32):
             return False
     elif setting.strip() != "1":
         return False
     return all(event.role == "TRADES" and event.sequence > 0 for event in events)
+
+
+CHART_CACHE_MAX_BARS = 50_000
+
+
+def _chart_bar_ceiling() -> BacktestError:
+    return BacktestError("BUDGET_EXCEEDED", "derived chart cache exceeds bounded bar ceiling")
+
+
+def _fixed_grid_bar_count(events: tuple[MarketEvent, ...], interval: str) -> int:
+    """Closed signal bars the trades must produce on a fixed grid, else 0.
+
+    The bar builder rejects an empty bucket, so a run that gets through has a
+    closed bar for every bucket from the first trade's to the last one's.
+    """
+    spec = parse_interval_spec(interval)
+    if spec is None or spec.alignment is not IntervalAlignment.FIXED_EPOCH or spec.timezone:
+        return 0
+    first = next((event for event in events if event.role == "TRADES"), None)
+    last = next((event for event in reversed(events) if event.role == "TRADES"), None)
+    if first is None or last is None:
+        return 0
+    return max(0, (spec.floor_ms(last.event_time_ms) - spec.floor_ms(first.event_time_ms)) // spec.nominal_ms)
 
 
 def _trade_chart_bar(bar: MarketEvent) -> dict[str, object]:
