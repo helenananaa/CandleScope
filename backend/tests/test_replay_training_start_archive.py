@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import threading
 from datetime import datetime, timezone
@@ -415,24 +416,37 @@ def test_reader_trusts_only_a_live_pin_of_its_reference(archive, monkeypatch):
     assert validated == [whole]
 
 
-@pytest.mark.parametrize("change", ["quarantine", "sidecar", "body"])
-def test_reader_on_a_live_pin_still_checks_quarantine_and_files(archive, change):
+@pytest.mark.parametrize("change", ["quarantine", "sidecar", "missing body", "replaced body"])
+def test_reader_on_a_live_pin_still_checks_quarantine_and_files(archive, monkeypatch, change):
     ref = archive.freeze_dataset(
         **IDENTITY, start_time_ms=_day_ms(DAYS[0]), end_time_ms=_day_ms(DAYS[1]) + 86_399_999,
     )
     token = archive.pin_dataset(ref)
     partition = _partition(archive, DAYS[1])
+    body = next(partition.glob("*.parquet"))
     if change == "quarantine":
         # A conflicting import quarantines a day while a replay holds its pin.
         (partition / "_verified_import_conflict.json").write_text("{}", encoding="utf-8")
     elif change == "sidecar":
         sidecar = next(partition.glob("*.manifest.json"))
         sidecar.write_bytes(sidecar.read_bytes() + b" ")
+    elif change == "missing body":
+        body.unlink()
     else:
-        next(partition.glob("*.parquet")).unlink()
+        # A sync or restore outside the app replaces a body under the pin.
+        content = bytearray(body.read_bytes())
+        content[len(content) // 2] ^= 0xFF
+        replacement = body.with_name("replacement.tmp")
+        replacement.write_bytes(bytes(content))
+        os.replace(replacement, body)
+    validated = []
+    validate = archive.validate_dataset
+    monkeypatch.setattr(archive, "validate_dataset", lambda item: (validated.append(item), validate(item)))
     with pytest.raises(ReplayDomainError) as caught:
         PagedReplayTradeReader(archive, ref, page_rows=4, pin_token=token)
     assert caught.value.code is ReplayErrorCode.DATASET_MISMATCH
+    # Changed or missing bodies send the reader to the full check.
+    assert validated == ([ref] if change.endswith("body") else [])
     archive.release_dataset(token)
 
 

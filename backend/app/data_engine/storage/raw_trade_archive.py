@@ -858,6 +858,8 @@ class _RawTradePin:
     partitions: frozenset[str]
     leases: ExitStack
     dataset_ref: RawAggTradeDatasetRef
+    # File stamps of the bodies, taken before pin_dataset hashed them.
+    body_stamps: tuple[tuple[int, ...], ...] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2800,10 +2802,11 @@ class ParquetRawAggTradeArchive:
         with ExitStack() as leases:
             for partition in sorted(partitions):
                 self._enter_retention_lease(leases, partition, deadline)
+            body_stamps = self._body_stamps(dataset_ref)
             self.validate_dataset(dataset_ref)
             with self._write_lock:
                 self._pins[token] = _RawTradePin(
-                    dataset_ref.data_epoch, partitions, leases.pop_all(), dataset_ref,
+                    dataset_ref.data_epoch, partitions, leases.pop_all(), dataset_ref, body_stamps,
                 )
                 self._pin_counts[dataset_ref.data_epoch] = (
                     self._pin_counts.get(dataset_ref.data_epoch, 0) + 1
@@ -2816,14 +2819,24 @@ class ParquetRawAggTradeArchive:
         pin_dataset hashed every body after taking the retention leases, and
         the pin keeps them until it is released. Everything else, including
         quarantine and the sidecars, is checked again. Returns False when there
-        is no such pin; the caller must then call validate_dataset.
+        is no such pin or a body file changed since the pin stamped it; the
+        caller must then call validate_dataset.
         """
         with self._write_lock:
             pinned = self._pins.get(str(pin_token))
-        if pinned is None or pinned.dataset_ref != dataset_ref:
+        if (pinned is None or pinned.dataset_ref != dataset_ref or pinned.body_stamps is None
+                or self._body_stamps(dataset_ref) != pinned.body_stamps):
             return False
         self._check_dataset(dataset_ref, hash_bodies=False)
         return True
+
+    def _body_stamps(self, dataset_ref: RawAggTradeDatasetRef) -> tuple[tuple[int, ...], ...] | None:
+        # Writers inside the app respect the pin's leases; a sync or restore
+        # outside it replaces files, which changes these stamps.
+        try:
+            return tuple(_file_stamp(self._resolve_object_path(item.object_id)) for item in dataset_ref.objects)
+        except (OSError, RuntimeError):
+            return None
 
     def release_dataset(self, pin_token: str) -> None:
         token = str(pin_token)
