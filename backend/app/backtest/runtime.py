@@ -52,6 +52,9 @@ from .strategy.registry import build_default_strategy_registry
 from .external_provider.provider import ExternalHostInterrupted
 
 logger = logging.getLogger("candlescope.backtest")
+# An idle worker slot looks for runs queued by other processes this often; runs
+# queued in this process wake it at once.
+_IDLE_POLL_SECONDS = 0.2
 HISTORICAL_CONTRACT_MODE = "HISTORICAL_CONTRACT_V1"
 
 
@@ -860,6 +863,7 @@ class BacktestWorker:
         )
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
+        self._wakes: list[threading.Event] = []
         self._lease_ms = max(30_000, self.settings.provider_step_timeout_ms * 10)
 
     def start(self) -> None:
@@ -867,20 +871,25 @@ class BacktestWorker:
             return
         for slot in range(max(1, self.settings.max_active_runs)):
             owner = f"worker-{uuid.uuid4().hex}-{slot}"
+            wake = threading.Event()
             thread = threading.Thread(
                 target=self._run,
-                args=(slot, owner),
+                args=(slot, owner, wake),
                 name=f"candlescope-backtest-worker-{slot}",
                 daemon=True,
             )
+            self._wakes.append(wake)
             thread.start()
             self._threads.append(thread)
 
     def shutdown(self) -> None:
         self._stop.set()
+        for wake in self._wakes:
+            wake.set()
         for thread in self._threads:
             thread.join(timeout=5)
         self._threads = []
+        self._wakes = []
         self._trade_snapshots.close()
 
     def _load_trade_events(self, dataset):
@@ -891,12 +900,15 @@ class BacktestWorker:
         return self._trade_snapshots.read(self.trade_archive, dataset,
             max_events=self.settings.max_trade_events, loader=load)
 
-    def _run(self, slot: int, owner: str) -> None:
+    def _run(self, slot: int, owner: str, wake: threading.Event) -> None:
         service = BacktestService.start(
             self.settings,
             strategy_registry=build_default_strategy_registry(),
             enforce_registered_revisions=True,
         )
+        # Runs queued by this process wake an idle slot at once. The timed wait
+        # stays for runs queued elsewhere and for lease recovery.
+        release_wake = service.repository.run_updates.listen_queue(wake.set)
         try:
             service.recover_expired_leases(now_ms=_now_ms(), recover_orphans=True)
             # Default-off profiles without external jobs keep the original
@@ -911,6 +923,9 @@ class BacktestWorker:
                         if slot == 0:
                             self._reconcile_studies(service)
                         next_reconcile = now + 1.0
+                    # Clear before claiming, so a run queued after this claim
+                    # still ends the wait below.
+                    wake.clear()
                     record = service.repository.claim_next_queued(
                         owner=owner,
                         now_ms=_now_ms(),
@@ -918,13 +933,14 @@ class BacktestWorker:
                         excluded_run_ids=service.external_queue_exclusions() if external_queue_guard else (),
                     )
                     if record is None:
-                        self._stop.wait(0.2)
+                        wake.wait(_IDLE_POLL_SECONDS)
                         continue
                     self._execute(service, record, owner=owner)
                 except Exception:
                     logger.exception("Backtest worker slot %s loop failed", slot)
                     self._stop.wait(0.5)
         finally:
+            release_wake()
             service.shutdown()
 
     def _reconcile_studies(self, service: BacktestService) -> None:

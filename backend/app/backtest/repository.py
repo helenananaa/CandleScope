@@ -677,6 +677,8 @@ class BacktestRepository:
             payload,
         )
         self.connection.commit()
+        if cursor.rowcount == 1:
+            self.run_updates.notify_queue()
         return cursor.rowcount == 1
 
     @_locked
@@ -723,6 +725,7 @@ class BacktestRepository:
                 payload,
             )
             connection.commit()
+            self.run_updates.notify_queue()
             return "INSERTED"
         except Exception:
             connection.rollback()
@@ -750,6 +753,8 @@ class BacktestRepository:
         )
         self.connection.commit()
         self.run_updates.notify(run_id)
+        if state == "QUEUED":
+            self.run_updates.notify_queue()
 
     @_locked
     def compare_and_set_run_state(
@@ -780,6 +785,8 @@ class BacktestRepository:
         self.connection.commit()
         if cursor.rowcount == 1:
             self.run_updates.notify(run_id)
+            if state == "QUEUED":
+                self.run_updates.notify_queue()
         return cursor.rowcount == 1
 
     @_locked
@@ -1095,6 +1102,8 @@ class BacktestRepository:
             connection.execute("DELETE FROM backtest_job_leases WHERE expires_at_ms < ?", (now_ms,))
         for run_id, _ in recovered:
             self.run_updates.notify(run_id)
+        if recovered:
+            self.run_updates.notify_queue()
         return [row["run_id"] for row in expired], recovered
 
     @_locked
