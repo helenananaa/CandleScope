@@ -20,9 +20,9 @@ from app.backtest.strategy.protocol import (
     canonical_hash,
 )
 
+from . import CONNECTION_PROTOCOL, EXTERNAL_REVISION
+
 MANIFEST_SCHEMA = "candlescope.external-provider/1"
-CONNECTION_PROTOCOL = "candlescope.external-provider-connection/1"
-EXTERNAL_REVISION = "external-decision-provider-v1"
 MAX_MANIFEST_BYTES = 16_384
 
 OutputMode = Literal["SIGNAL", "TARGET_POSITION", "ORDER_INTENT"]

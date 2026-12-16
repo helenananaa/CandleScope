@@ -2,8 +2,14 @@
 from copy import deepcopy
 
 from .errors import BacktestError
-from .pine_stream import WINDOW_FEEDBACK_CONTRACT, WindowRebaseRequired
 from .strategy.pine_engine import PineEngineProvider
+
+
+def _window_feedback_contract():
+    # The Pine stream and the native session under it matter only to Pine
+    # engine runs; Host run workers for other strategies never import them.
+    from .pine_stream import WINDOW_FEEDBACK_CONTRACT
+    return WINDOW_FEEDBACK_CONTRACT
 
 
 class ChartWindowDiscovery:
@@ -13,7 +19,7 @@ class ChartWindowDiscovery:
             current=current.provider
         self.provider=current
         self.enabled=bool(enabled and isinstance(current,PineEngineProvider)
-            and current.runtime_identity.get("window_feedback_contract")==WINDOW_FEEDBACK_CONTRACT)
+            and current.runtime_identity.get("window_feedback_contract")==_window_feedback_contract())
         self.session,self.kernel,self.planner=session,kernel,planner
         self.account_kernel=getattr(kernel,"execution",kernel)
         self.new_planner=new_planner
@@ -30,6 +36,10 @@ class ChartWindowDiscovery:
         return bool(self.enabled and (stream is None or stream.last.get("window_status",{}).get("requires_discovery")))
 
     def execute(self,run,reset_bookkeeping):
+        if not self.enabled:
+            # pending() is always false here: one run, its errors unchanged.
+            return run()
+        from .pine_stream import WindowRebaseRequired
         for _attempt in range(64):
             if self.enabled: self.control()
             try:

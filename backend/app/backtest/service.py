@@ -128,7 +128,7 @@ from .strategy.builtin import build_builtin_provider
 from .strategy.pine_adapter import PineStrategyProvider
 from .strategy.pine_engine import REVISION as PINE_ENGINE_REVISION, PineEngineProvider
 from .strategy.workspace import compile_revision
-from .external_provider.contracts import EXTERNAL_REVISION
+from .external_provider import EXTERNAL_REVISION
 from .external_provider.control import ExternalProviderControl
 from .strategy.python_basket import (
     BASKET_PROTOCOL_V1,
