@@ -537,3 +537,36 @@ def test_replay_import_warmup_runs_once_and_logs_failures(monkeypatch, caplog):
     assert [record.getMessage() for record in caplog.records] == [
         "Replay could not import missing.module in the background",
     ]
+
+
+@pytest.mark.parametrize("case", ["browser", "no thread"])
+def test_replay_import_warmup_never_fails_the_catalog_request(monkeypatch, caplog, case):
+    from types import SimpleNamespace
+
+    from app.replay import import_warmup
+
+    started = []
+
+    class Refused:
+        def __init__(self, **_kwargs):
+            pass
+
+        def start(self):
+            started.append(True)
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(import_warmup, "_started", False)
+    monkeypatch.setattr(import_warmup, "threading", SimpleNamespace(Thread=Refused))
+    if case == "browser":
+        # Pyodide serves the replay routes without threads.
+        monkeypatch.setattr(import_warmup, "_THREADS", False)
+    with caplog.at_level(logging.WARNING, logger=import_warmup.__name__):
+        import_warmup.warm_replay_imports()
+        import_warmup.warm_replay_imports()
+    if case == "browser":
+        assert started == [] and not import_warmup._started and caplog.records == []
+    else:
+        assert started == [True]
+        assert [record.getMessage() for record in caplog.records] == [
+            "Replay could not start the import warm-up thread",
+        ]

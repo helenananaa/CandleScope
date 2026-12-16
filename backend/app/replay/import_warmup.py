@@ -12,23 +12,36 @@ from __future__ import annotations
 
 import importlib
 import logging
+import sys
 import threading
 
 logger = logging.getLogger(__name__)
 
 _MODULES = ("numpy", "pyarrow.parquet", "pyarrow.dataset", "pyarrow.compute")
+# The browser build serves the same routes from one Pyodide interpreter, which
+# cannot start threads.
+_THREADS = sys.platform != "emscripten"
 _lock = threading.Lock()
 _started = False
 
 
 def warm_replay_imports() -> None:
-    """Start the import thread once per process. Later calls return at once."""
+    """Start the import thread once per process. Later calls return at once.
+
+    The catalog that triggers this is already built, so a thread that cannot
+    start is logged and the request still succeeds.
+    """
     global _started
+    if not _THREADS:
+        return
     with _lock:
         if _started:
             return
         _started = True
-    threading.Thread(target=_import_modules, name="replay-import-warmup", daemon=True).start()
+    try:
+        threading.Thread(target=_import_modules, name="replay-import-warmup", daemon=True).start()
+    except RuntimeError:
+        logger.warning("Replay could not start the import warm-up thread", exc_info=True)
 
 
 def _import_modules() -> None:
