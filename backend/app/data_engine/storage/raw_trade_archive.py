@@ -2661,7 +2661,19 @@ class ParquetRawAggTradeArchive:
         last_id: int | None = None
         previous_order: tuple[int, int] | None = None
         row_count = 0
+        columns = collected is None and type(self) is ParquetRawAggTradeArchive
         while True:
+            limit = page_rows
+            if columns:
+                # Each page restarts inside the object where the previous one
+                # stopped and decodes that object's prefix again. Fewer, larger
+                # pages that end with an object restart less. These pages are
+                # internal; the frozen reference does not depend on their size.
+                limit = _freeze_page_rows(
+                    objects,
+                    provisional.expected_first_agg_trade_id if last_id is None else last_id + 1,
+                    _FREEZE_PAGE_FACTOR * page_rows,
+                )
             page = self.scan_page(
                 exchange=identity[0],
                 market_type=identity[1],
@@ -2671,9 +2683,9 @@ class ParquetRawAggTradeArchive:
                 start_agg_trade_id=provisional.expected_first_agg_trade_id,
                 end_agg_trade_id=provisional.expected_last_agg_trade_id,
                 after=cursor,
-                limit=page_rows,
+                limit=limit,
                 dataset_ref=provisional,
-                **({"_replay_columns": True} if collected is None and type(self) is ParquetRawAggTradeArchive else {}),
+                **({"_replay_columns": True, "_batch_rows": _FREEZE_BATCH_ROWS} if columns else {}),
             )
             count = page.count if isinstance(page, _ReplayColumnPage) else len(page.rows)
             if max_rows is not None and (
@@ -2858,6 +2870,7 @@ class ParquetRawAggTradeArchive:
         dataset_ref: RawAggTradeDatasetRef | None = None,
         reject_id_conflicts: bool = False,
         _replay_columns: bool = False,
+        _batch_rows: int | None = None,
     ) -> RawAggTradePage | _ReplayColumnPage:
         page_limit = max(1, min(int(limit), 1_000_000))
         if after is not None and not isinstance(after, RawAggTradeCursor):
@@ -2921,6 +2934,7 @@ class ParquetRawAggTradeArchive:
             filter_arrow=dataset_ref is not None,
             reject_id_conflicts=dataset_ref is not None or reject_id_conflicts,
             data_epoch=data_epoch, replay_columns=_replay_columns and dataset_ref is not None,
+            batch_rows=_batch_rows,
         )
 
     def read_verified_repair_page(
@@ -2951,7 +2965,8 @@ class ParquetRawAggTradeArchive:
             )
 
     def _scan_manifests(self, manifests, bounds, after, page_limit, *,
-                        filter_arrow, reject_id_conflicts, data_epoch, replay_columns=False):
+                        filter_arrow, reject_id_conflicts, data_epoch, replay_columns=False,
+                        batch_rows=None):
         bounded_limit = page_limit + 1
         if len(manifests) > self.max_scan_files:
             self._record_scan_limit_rejection()
@@ -2998,7 +3013,7 @@ class ParquetRawAggTradeArchive:
             stop_file = False
             parquet = self._pq.ParquetFile(manifest.path)
             for batch in parquet.iter_batches(
-                batch_size=self.scan_batch_size,
+                batch_size=max(self.scan_batch_size, batch_rows or 0),
                 columns=list(RAW_AGG_TRADE_COLUMNS),
             ):
                 scanned_rows += batch.num_rows
@@ -4342,6 +4357,23 @@ class RawAggTradeArchiveWriter:
     def _consume_acknowledgement(acknowledgement: asyncio.Future[int]) -> None:
         if not acknowledgement.cancelled():
             acknowledgement.exception()
+
+
+# A freeze page holds only numeric columns and is dropped after its order and
+# ID checks, so it can be several reader pages long and use larger batches.
+_FREEZE_PAGE_FACTOR = 4
+_FREEZE_BATCH_ROWS = 32_768
+
+
+def _freeze_page_rows(
+    objects: tuple[RawAggTradeObjectManifest, ...], next_id: int, page_rows: int,
+) -> int:
+    """At least ``page_rows``, through the end of the object holding the last of them."""
+    target = next_id + page_rows - 1
+    for item in objects:
+        if item.min_agg_trade_id <= target <= item.max_agg_trade_id:
+            return page_rows + min(item.max_agg_trade_id - target, item.row_count)
+    return page_rows
 
 
 def _manifest_path(parquet_path: Path) -> Path:
