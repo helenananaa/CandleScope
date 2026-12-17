@@ -120,6 +120,7 @@ def _worker(connection, settings, run_id, spec, events, options, call_deadline, 
                 commit_revision.value += 1
         release_commits = service.repository.run_updates.listen_commits(run_id, committed)
         service._colocated_worker = True
+        service._acknowledges_only = ack
         if spec["kind"] == "python":
             from .strategy.python_runner import SDK_SRC
             sys.path.insert(0, str(SDK_SRC))

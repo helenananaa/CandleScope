@@ -5116,6 +5116,10 @@ class BacktestService:
         if job is None:
             return completed
         run_id = str(completed["run_id"])
+        if getattr(self, "_worker_standby", None) is not None or getattr(self, "_acknowledges_only", False):
+            # The long-lived worker keeps only an acknowledgement (#920) and the report
+            # is stored, so do not hold it in memory beside the scenario replays.
+            completed.pop("report", None)
         try:
             self._maybe_inject_fault("before_cost_sensitivity", run_id=run_id, sequence=0)
             matrix = job()
