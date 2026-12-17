@@ -4,7 +4,8 @@ import sqlite3
 import time
 import logging
 import threading
-from contextlib import nullcontext
+from contextlib import asynccontextmanager, nullcontext
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable
 
@@ -986,6 +987,7 @@ def query_klines(
     exchange: str = DEFAULT_EXCHANGE,
     market_type: str = DEFAULT_MARKET_TYPE,
     series_identity: KlineSeriesIdentity | None = None,
+    _connection: sqlite3.Connection | None = None,
 ) -> list[dict]:
     where, params, _ = _series_where(
         exchange=exchange,
@@ -1017,7 +1019,7 @@ def query_klines(
         sql += " LIMIT ?"
         params.append(limit)
 
-    with _connect() as conn:
+    with (nullcontext(_connection) if _connection is not None else _connect()) as conn:
         rows = conn.execute(sql, params).fetchall()
 
     return [dict(r) for r in rows]
@@ -2167,8 +2169,31 @@ class AsyncKlinesRepoAdapter:
             exchange=exchange or self._exchange, market_type=market_type or self._market_type,
             series_identity=series_identity)
 
+    @asynccontextmanager
+    async def canonical_pages(self):
+        """Reuse one connection for sequential pages in one planning or folding pass.
+
+        Each SELECT exhausts its cursor. No read transaction spans calls and no
+        connection is held during the network fetch. run_storage drains an
+        executing read on cancellation before the connection can be closed.
+        """
+        connection = None
+
+        def read(*args, **kwargs):
+            nonlocal connection
+            if connection is None:
+                connection = _connect()
+            return query_klines(*args, **kwargs, _connection=connection)
+
+        try:
+            yield partial(self.query_canonical_page, _read=read)
+        finally:
+            if connection is not None:
+                await run_storage(connection.close)
+
     async def query_canonical_page(
         self, symbol: str, interval: str, start_ms: int, end_ms: int, *, limit: int = 256,
+        _read=None,
         exchange: str | None = None, market_type: str | None = None,
         series_identity: KlineSeriesIdentity | None = None,
     ) -> list[dict]:
@@ -2179,7 +2204,7 @@ class AsyncKlinesRepoAdapter:
         """
         if type(limit) is not int or not 1 <= limit <= 256:
             raise ValueError("canonical page limit must be between 1 and 256")
-        return await run_storage(query_klines, symbol, interval, start_ms, end_ms, limit, "ASC",
+        return await run_storage(_read or query_klines, symbol, interval, start_ms, end_ms, limit, "ASC",
             exchange=exchange or self._exchange, market_type=market_type or self._market_type,
             series_identity=series_identity)
 

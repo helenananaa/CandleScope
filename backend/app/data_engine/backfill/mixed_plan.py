@@ -123,6 +123,11 @@ class _MixedBinding:
             raise StaleAcquisition("mixed backfill owner or qualification binding changed")
 
 
+def canonical_pages(storage):
+    scope = getattr(storage, "canonical_pages", None)
+    return scope() if callable(scope) else nullcontext(storage.query_canonical_page)
+
+
 async def build_mixed_backfill_plan(engine, gaps, metadata, diagnostics, *, cold_group=False):
     cfg, storage = engine._cfg, engine._storage
     if (not getattr(cfg, "mixed_custom_history", False) or not cfg.reconcile_generate_custom or len(gaps) != 1
@@ -285,11 +290,12 @@ async def build_mixed_backfill_plan(engine, gaps, metadata, diagnostics, *, cold
             initial_requests = sum(math.ceil(span.rows / page_size) for cover in covers for span in cover.spans)
             if cold and initial_requests > baseline_requests:
                 raise _DeclineMixed("cold_rest_request_cost")
-            for offset in range(0, len(covers), 32):
-                batch = covers[offset:offset + 32]
-                await builder.prefetch(batch)
-                for cover in batch:
-                    await builder.refine(cover)
+            async with canonical_pages(storage) as read_page:
+                for offset in range(0, len(covers), 32):
+                    batch = covers[offset:offset + 32]
+                    await builder.prefetch(batch)
+                    for cover in batch:
+                        await builder.refine(cover, read_page)
             tasks = planner._deduplicate_tasks(builder.tasks)
             windows = planner._deduplicate_tasks(builder.windows)
             if cold_group:
@@ -480,11 +486,11 @@ class _MixedBackfillBuilder:
                 return True
         return False
 
-    async def known_inputs(self, span):
+    async def known_inputs(self, span, read_page):
         trusted, cursor, last = set(), span.start_ms, -1
         while cursor < span.end_ms:
             self.report["mixed_plan_input_pages"] += 1
-            rows = await self.storage.query_canonical_page(self.target.symbol, span.source.series.interval,
+            rows = await read_page(self.target.symbol, span.source.series.interval,
                 cursor, span.end_ms - 1, exchange=self.target.exchange, market_type=self.target.market_type,
                 series_identity=self.target.identity)
             self.report["mixed_plan_input_rows"] += len(rows)
@@ -507,7 +513,7 @@ class _MixedBackfillBuilder:
             cursor = last + 1
         return False, trusted
 
-    async def refine(self, cover):
+    async def refine(self, cover, read_page):
         pending = deque(cover.spans)
         while pending:
             span = pending.popleft()
@@ -519,7 +525,7 @@ class _MixedBackfillBuilder:
                     self.positions(span.rows)
                     pending.extendleft(reversed(runs))
                     continue
-            bad, trusted = (False, set()) if rejected else await self.known_inputs(span)
+            bad, trusted = (False, set()) if rejected else await self.known_inputs(span, read_page)
             if rejected or bad:
                 if not finer:
                     raise _DeclineMixed("finest_input_not_composition_qualified")

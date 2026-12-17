@@ -966,7 +966,7 @@ class Reconciler:
             expected = None
             rejected_windows = False
             if policy is not None:
-                from .mixed_plan import checked_mixed_windows, MAX_TARGETS
+                from .mixed_plan import canonical_pages, checked_mixed_windows, MAX_TARGETS
                 if not callable(binding_check):
                     raise StaleAcquisition("mixed materialization has no owner binding fence")
                 binding_check()
@@ -986,9 +986,11 @@ class Reconciler:
                 rejected_windows = len(checked) != len(windows)
                 windows = checked
             if policy is not None:
-                custom_bars, observed_rows = await self._stream_component_windows(
-                    windows, symbol, target, exchange, market_type, bounds, owner_check or binding_check,
-                )
+                async with canonical_pages(self._storage) as read_page:
+                    custom_bars, observed_rows = await self._stream_component_windows(
+                        windows, symbol, target, exchange, market_type, bounds, owner_check or binding_check,
+                        read_page,
+                    )
             else:
                 canonical_rows = {}
                 for interval, start_ms, end_ms, identity in windows:
@@ -1027,7 +1029,7 @@ class Reconciler:
         return generated, written, failures, written_ranges
 
     async def _stream_component_windows(
-        self, windows, symbol, target, exchange, market_type, bounds, owner_check,
+        self, windows, symbol, target, exchange, market_type, bounds, owner_check, read_page,
     ):
         """Fold/release each qualified canonical page before requesting another.
 
@@ -1076,7 +1078,7 @@ class Reconciler:
             }
             while cursor <= last:
                 owner_check()
-                page = await self._storage.query_canonical_page(
+                page = await read_page(
                     symbol, interval, cursor, last, limit=256,
                     exchange=exchange, market_type=market_type, **_identity_kwargs(identity),
                 )
