@@ -121,3 +121,59 @@ async def test_portfolio_review_and_export_are_versioned_and_self_contained(
             assert json.loads(exported.content.splitlines()[-1])["kind"] == "complete"
     finally:
         await service.shutdown(step_timeout=5)
+
+
+def test_curve_statistics_follow_the_rebuilt_walk_for_rows_recorded_before_931(
+    tmp_path,
+):
+    from tests.test_replay_multi_interval import leg
+
+    legs = [
+        leg("a", quantity="0.001", entry="100000.5"),
+        leg("b", quantity="10", entry="0.5123"),
+    ]
+    basis = dict(
+        schema="multi-tape-interval.v1",
+        start_time_ms=0,
+        end_time_ms=3,
+        cash="10000",
+        initial_prices={"a": "100000.5", "b": "0.5123"},
+        legs=[
+            dict(
+                track_id=p.track_id, side=p.side, quantity=str(p.quantity),
+                entry=str(p.entry), rule=p.rule.to_dict(),
+            )
+            for p in legs
+        ],
+        # a rises and returns, so the old endpoint check still passed.
+        events=[[1, 20, "a", 1, "200000.5"], [2, 20, "a", 2, "100000.5"]],
+    )
+
+    def snapshot(**values):
+        recorded = dict(
+            schema="portfolio-interval-summary.v1", trough_time_ms=None,
+            events=2, integer_path=True, **values,
+        )
+        return dict(
+            run_id="run", versions={},
+            rows=[(1, 0, 3, json.dumps(recorded), json.dumps(basis))],
+        )
+
+    # What the truncating walk recorded: a's rise was lost.
+    legacy = curve(
+        snapshot(first="10000.0000", last="10000.0000", peak="10000.0000",
+                 trough="10000.0000", max_drawdown="0.0000"),
+        input_root=tmp_path, bucket_ms=1,
+    )
+    assert [s["equity"] for s in legacy["samples"]] == ["10100.0000", "10000.0000"]
+    assert {k: legacy["summary"][k] for k in ("peak", "last", "max_drawdown")} == {
+        "peak": "10100.0000", "last": "10000.0000", "max_drawdown": "100.0000",
+    }
+    # A recorded summary that agrees keeps its own spelling.
+    agreeing = curve(
+        snapshot(first="10000.00", last="10000.00", peak="10100.00",
+                 trough="10000.00", max_drawdown="100.00"),
+        input_root=tmp_path, bucket_ms=1,
+    )
+    assert agreeing["summary"]["peak"] == "10100.00"
+    assert agreeing["summary"]["max_drawdown"] == "100.00"
