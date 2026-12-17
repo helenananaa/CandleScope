@@ -1280,7 +1280,7 @@ class BacktestWorker:
                 snapshot.close()
             if contract_snapshot is not None:
                 contract_snapshot.close()
-            service.repository.release_lease(run_id, owner=owner)
+            service.repository.release_lease(run_id, owner=owner, now_ms=_now_ms())
             study_id = record.get("study_id")
             if study_id:
                 latest = service.repository.get_run_by_id(run_id)

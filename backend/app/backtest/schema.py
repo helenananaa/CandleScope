@@ -384,6 +384,20 @@ CREATE TABLE IF NOT EXISTS backtest_study_failures (
     message TEXT NOT NULL,
     failed_at_ms INTEGER NOT NULL
 );
+
+-- #935: a run's cost-sensitivity matrix when it is computed after the result is published.
+-- The report carries a fixed reference instead of the matrix; report_hash binds the row to
+-- that report. state: COMPUTING, READY, FAILED or INTERRUPTED. Older binaries ignore it.
+CREATE TABLE IF NOT EXISTS backtest_cost_sensitivity (
+    run_id TEXT PRIMARY KEY,
+    report_hash TEXT NOT NULL,
+    state TEXT NOT NULL,
+    matrix_json TEXT,
+    matrix_hash TEXT,
+    failure_code TEXT,
+    failure_message TEXT,
+    updated_at_ms INTEGER NOT NULL
+);
 """
 
 
