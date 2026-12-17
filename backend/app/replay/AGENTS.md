@@ -124,6 +124,15 @@ leaderboard or requirement to prevent a user from editing their own local data.
   Legacy ADVANCE_BY actor/source checkpoints keep their existing v1 source chain
   in this compatibility path: measure the remaining linear decode/hash cost and
   do not claim constant-time advancement or a shared persistent tape range index.
+- HEDGE tape ranges sit inside one pinned mark window. Each run stores how many
+  review nodes a range keeps in `replay_training_run.hedge_review_nodes`
+  (training schema v33). Runs created before v33, and every fork of them, keep 2:
+  one at the median trade time and one at the range end. Runs created since keep
+  1, at the end. A run never changes its rule, so restarts, rollbacks and retried
+  commands rebuild the same phases. Every mark is still valued, tier-checked and
+  liquidation-checked at its own time with the same ledger rows; the one-node rule
+  only drops the median phase, its interval, checkpoints and anchors. A window cut
+  at the per-track budget keeps a node at the cut. ONE_WAY keeps its two anchors.
 - Tape preparation may retain a command-local immutable trade tuple and bounded
   page cursor forks. Reuse only with matching reader, public time/identity mapping,
   starting source cursor, actor revision and target. Derive prefix positions from
