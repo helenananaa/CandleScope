@@ -177,6 +177,23 @@ def test_result_is_readable_while_the_matrix_is_computing(tmp_path, monkeypatch)
         service.shutdown()
 
 
+def test_a_read_that_began_before_completion_is_not_ready_rather_than_corrupt(tmp_path, monkeypatch):
+    monkeypatch.delenv(SWITCH, raising=False)
+    body, method, tape, provider = _case("trade")
+    service = _service(tmp_path)
+    try:
+        run_id = service.create_run(body, idempotency_key="race", now_ms=2)["run_id"]
+        before = service.repository.get_cost_sensitivity(run_id)
+        assert before == (None, None)
+        getattr(service, method)(run_id, events=tape, provider=provider(), now_ms=3)
+        # The first read saw neither record nor report; the report and its REF committed after it.
+        monkeypatch.setattr(service.repository, "get_cost_sensitivity", lambda _run_id: before)
+        with pytest.raises(BacktestError, match="not ready"):
+            service.get_cost_sensitivity(run_id)
+    finally:
+        service.shutdown()
+
+
 @pytest.mark.parametrize("extra", [{"cost_sensitivity_mode": "SKIP"}, {"execution_model_revision": None},
                                    {"study_id": "st_owner"}])
 def test_runs_without_a_deferred_matrix_keep_their_reports(tmp_path, monkeypatch, extra):

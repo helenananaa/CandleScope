@@ -4258,6 +4258,9 @@ class BacktestService:
         row, report_hash = self.repository.get_cost_sensitivity(run_id)
         if row is not None:
             return sensitivity_record.view_from_row(run_id, row, report_hash)
+        if report_hash is None:
+            # Read before the run completed. Its record, if any, commits with the report.
+            raise BacktestError("IDENTITY_MUTATION", "backtest report is not ready")
         summary = self.get_report_view(run_id)
         return sensitivity_record.view_from_report(
             run_id, str(summary["reportHash"]), summary["summary"].get("cost_sensitivity"))
