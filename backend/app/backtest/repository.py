@@ -1108,11 +1108,16 @@ class BacktestRepository:
             # A matrix whose worker lost its lease, or that no lease holds at startup,
             # will never finish. Its inputs died with the worker, so it is not resumed.
             interrupted = [str(item[0]) for item in connection.execute(
-                """SELECT run_id FROM backtest_cost_sensitivity AS matrix WHERE state = 'COMPUTING' AND (
-                       run_id IN (SELECT run_id FROM backtest_job_leases WHERE expires_at_ms < ?)
-                       OR (? AND NOT EXISTS (SELECT 1 FROM backtest_job_leases WHERE run_id = matrix.run_id)))""",
-                (now_ms, int(recover_orphans)),
+                """SELECT matrix.run_id FROM backtest_job_leases AS leases
+                   JOIN backtest_cost_sensitivity AS matrix ON matrix.run_id = leases.run_id
+                   WHERE leases.expires_at_ms < ? AND matrix.state = 'COMPUTING'""",
+                (now_ms,),
             ).fetchall()]
+            if recover_orphans:
+                interrupted.extend(str(item[0]) for item in connection.execute(
+                    """SELECT run_id FROM backtest_cost_sensitivity AS matrix WHERE state = 'COMPUTING'
+                       AND NOT EXISTS (SELECT 1 FROM backtest_job_leases WHERE run_id = matrix.run_id)""",
+                ).fetchall())
             for run_id in interrupted:
                 connection.execute(_INTERRUPT_COST_SENSITIVITY, (now_ms, run_id))
             connection.execute("DELETE FROM backtest_job_leases WHERE expires_at_ms < ?", (now_ms,))
