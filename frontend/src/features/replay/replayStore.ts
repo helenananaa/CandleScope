@@ -6,6 +6,7 @@ import {
   replaceReplaySeriesFromSnapshot,
 } from "./replaySeriesProjection.js";
 import type { KlineBar } from "../market-data/marketDataTypes.js";
+import { replaySnapshotHistoryTarget } from "./replayHistoryWarmup.js";
 import type {
   ReplayAccount,
   ReplayClosedTrade,
@@ -51,6 +52,8 @@ export interface ReplayStoreSnapshot {
   readonly controllerClientId: string | null;
   readonly cursorAtEnd: boolean;
   readonly replayStartMs: number | null;
+  /** BAR rows history should restore after a snapshot with a closed-bar tail. */
+  readonly historyTargetBars: number;
   readonly revealed: boolean;
   readonly orders: readonly ReplayOrder[];
   readonly fills: readonly ReplayFill[];
@@ -123,6 +126,7 @@ export class ReplayStore {
   private controllerClientId: string | null = null;
   private cursorAtEnd = false;
   private replayStartMs: number | null = null;
+  private historyTargetBars = 0;
   private revealed = false;
   private ordersById = new Map<string, ReplayOrder>();
   private fillsById = new Map<string, ReplayFill>();
@@ -210,6 +214,7 @@ export class ReplayStore {
     this.controllerClientId = snapshot.controller_client_id;
     this.cursorAtEnd = snapshot.cursor.at_end;
     this.replayStartMs = snapshot.components.bar_builder.replay_start_ms;
+    this.historyTargetBars = replaySnapshotHistoryTarget(snapshot.components.bar_builder);
     this.revealed = snapshot.revealed;
     this.ordersById = new Map(snapshot.components.orders.map((order) => [order.order_id, order]));
     this.fillsById = new Map(snapshot.components.fills.map((fill) => [fill.fill_id, fill]));
@@ -400,6 +405,7 @@ export class ReplayStore {
     this.controllerClientId = null;
     this.cursorAtEnd = false;
     this.replayStartMs = null;
+    this.historyTargetBars = 0;
     this.revealed = false;
     this.ordersById.clear();
     this.fillsById.clear();
@@ -459,6 +465,7 @@ export class ReplayStore {
       controllerClientId: this.controllerClientId,
       cursorAtEnd: this.cursorAtEnd,
       replayStartMs: this.replayStartMs,
+      historyTargetBars: this.historyTargetBars,
       revealed: this.revealed,
       orders: [...this.ordersById.values()].sort((left, right) => left.ordinal - right.ordinal),
       fills: [...this.fillsById.values()],

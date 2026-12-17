@@ -196,6 +196,9 @@ export function replaceReplaySeriesFromFinalState(
     source: "replay-final-state",
     sourceSequence,
     publicTimeMs,
+    // Final states come from forward commands only. Their retained range may
+    // start at the 64-bar checkpoint tail, so viewers keep earlier rows.
+    preserveRevealedPrefix: true,
   });
 }
 

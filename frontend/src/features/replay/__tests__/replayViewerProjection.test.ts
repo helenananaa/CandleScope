@@ -16,6 +16,9 @@ import {
   replaceReplayViewerSeriesFromServer,
 } from "../replayViewerProjection.js";
 import type { ReplayDisplayBar } from "../replayTypes.js";
+import { parseReplayDisplayBar } from "../replayParser.js";
+import { replaceReplaySeriesFromFinalState, replayDisplayBarToKline } from "../replaySeriesProjection.js";
+import { BASE_TIME_MS, replayBar } from "./fixtures.js";
 import {
   selectRevealedIndicatorBars,
 } from "../useReplaySharedIndicatorRuntime.js";
@@ -430,6 +433,37 @@ test("forward final-state replacements retain complete revealed display buckets 
     rows.map((row) => row.replayContextHistory === true),
     [true, true, false],
   );
+});
+
+test("a final state retaining only the closed tail leaves the viewer the rows of a whole-window final state", () => {
+  const displayBar = (index: number) => parseReplayDisplayBar(replayBar(BASE_TIME_MS + index * 60_000, String(100 + index)));
+  const finalState = (retainedFrom: number) => {
+    const source = new SeriesWindowStore({ intervalSeconds: 60, seriesKey: "replay-base" });
+    source.replace(Array.from({ length: 10 }, (_, index) => replayDisplayBarToKline(displayBar(index))),
+      { publicTimeMs: BASE_TIME_MS + 10 * 60_000 - 1 });
+    const viewer = new SeriesWindowStore({ maxBars: 100 });
+    rebuildReplayViewerSeries(viewer, source, "1m", "1m");
+    const suffix = [10, 11, 12].map(displayBar);
+    const delta = replaceReplaySeriesFromFinalState(source, {
+      schema_version: "replay-series-tail-patch.v1",
+      replace_from_open_ms: suffix[0]!.open_time_ms,
+      retained_start_open_ms: BASE_TIME_MS + retainedFrom * 60_000,
+      retained_end_open_ms: suffix.at(-1)!.open_time_ms,
+      retained_count: 13 - retainedFrom,
+      bars: suffix,
+    }, suffix.at(-1)!.close_time_ms, 2);
+    assert.equal(delta.preserveRevealedPrefix, true);
+    applyReplayViewerSeriesDelta(viewer, source, "1m", "1m", delta);
+    return { source: source.snapshot(), viewer: viewer.snapshot() };
+  };
+  // Before: the frame retained the whole window. Now: from the checkpoint tail.
+  const whole = finalState(0);
+  const tail = finalState(6);
+  assert.equal(whole.source.length, 13);
+  assert.equal(tail.source.length, 7);
+  const shape = (rows: readonly KlineBar[]) => rows.map(row => [Number(row.time), row.close]);
+  assert.deepEqual(shape(tail.viewer), shape(whole.viewer));
+  assert.equal(tail.viewer.length, 13);
 });
 
 test("backward final-state replacement drops display history beyond the new public cursor", () => {

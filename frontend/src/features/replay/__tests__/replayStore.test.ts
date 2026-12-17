@@ -145,6 +145,21 @@ test("compact final-state atomically replaces the retained series and account au
   assert.equal(snapshot.controllerClientId, null);
 });
 
+test("a closed-bar tail snapshot sets the history target until authority resets", () => {
+  const store = new ReplayStore();
+  store.beginGeneration(1, { resetAuthoritativeState: true, connectionState: "connecting" });
+  store.applyAtomicSnapshot(1, parseReplaySessionResponse(replaySessionResponse()).snapshot);
+  assert.equal(store.getSnapshot().historyTargetBars, 0);
+  const response = replaySessionResponse();
+  Object.assign(response.snapshot.components.bar_builder, {
+    schema_version: "replay-bar-builder-state.v2", closed_count: 500, closed_prefix_count: 499,
+  });
+  store.applyAtomicSnapshot(1, parseReplaySessionResponse(response).snapshot);
+  assert.equal(store.getSnapshot().historyTargetBars, 500);
+  store.beginGeneration(2, { resetAuthoritativeState: true, connectionState: "connecting" });
+  assert.equal(store.getSnapshot().historyTargetBars, 0);
+});
+
 test("a non-convergent compact suffix changes neither store authority nor chart", () => {
   const store = new ReplayStore();
   store.beginGeneration(1, { resetAuthoritativeState: true, connectionState: "connecting" });

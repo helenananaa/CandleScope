@@ -219,12 +219,22 @@ export function useReplayHistoryRuntime(
           ...(reset ? { hasMore: delta.hasMore === true, notice: null, viewportTransferUnavailable: false } : {}),
         } : current);
       }
+      if (delta.type === "clear" && sourceKind === "bar") {
+        // A rewind or a new dataset empties the chart. What earlier pages
+        // learned about older history (exhausted, a failed request, repaired
+        // seams) belonged to the old window, so page again from the new one.
+        repairAttemptsRef.current.clear();
+        olderCursorRef.current = null;
+        setHistoryState(current => current.key === historyKey
+          ? { ...current, hasMore: true, error: null, notice: null }
+          : current);
+      }
       if (delta.type === "replace" || delta.type === "clear") {
         setViewerSeriesRevision((current) => current + 1);
       }
     });
     return () => { unsubscribe(); };
-  }, [dataEpoch, historyKey, provider, sessionId, trackId, viewer.seriesStore]);
+  }, [dataEpoch, historyKey, provider, sessionId, sourceKind, trackId, viewer.seriesStore]);
 
   const revealRepairBeforeMs = replayHistoryRevealRepairBeforeMs(
     viewer.seriesStore,
@@ -250,9 +260,13 @@ export function useReplayHistoryRuntime(
     && runtime.store.replayStartMs !== null
     && replayHistoryFirstPageBeforeMs(viewer.seriesStore, runtime.store.replayStartMs,
       displayInterval, true, viewer.historyBootstrapBeforeMs ?? null) !== null;
+  // A BAR snapshot with a closed-bar tail no longer carries the whole window.
+  // Its target counts base bars. A BAR chart shows base bars unless its
+  // interval differs, and then the server projection fills it instead.
+  const snapshotTargetBars = usesSourceBucketProjection ? 0 : runtime.store.historyTargetBars;
   const warmupPagePending = replayHistoryNeedsWarmup({
     barCount: viewer.seriesStore.barCount,
-    targetBars: warmupTargetBars,
+    targetBars: Math.max(warmupTargetBars, snapshotTargetBars),
     hasMore,
     loading,
     error,

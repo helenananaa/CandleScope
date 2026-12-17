@@ -928,6 +928,96 @@ test("revealing a blind BAR start reopens exhausted chart history on the same tr
 });
 
 
+test("a closed-bar tail snapshot pages back to its window and a rewind reopens exhausted history", async (context) => {
+  const scope = globalThis as Record<string, unknown>;
+  const shims = { window: globalThis, HTMLIFrameElement: class {}, IS_REACT_ACT_ENVIRONMENT: true };
+  for (const [name, value] of Object.entries(shims)) {
+    const previous = scope[name];
+    scope[name] = value;
+    context.after(() => { if (previous === undefined) delete scope[name]; else scope[name] = previous; });
+  }
+  const noop = () => {};
+  const document: Record<string, unknown> = { nodeType: 9, nodeName: "#document", activeElement: null,
+    addEventListener: noop, removeEventListener: noop };
+  const container = { nodeType: 1, nodeName: "DIV", tagName: "DIV", namespaceURI: "http://www.w3.org/1999/xhtml",
+    ownerDocument: document, addEventListener: noop, removeEventListener: noop };
+  document.documentElement = document.body = container;
+  const root = createRoot(container as unknown as Element);
+  // Six closed minutes exist before the first chart row; pages hold two.
+  const floor = BOUNDARY_MS - 7 * 60_000;
+  const before: number[] = [];
+  context.mock.method(globalThis, "fetch", async (input: string) => {
+    const end = Number(new URL(input, "http://fixture.test").searchParams.get("before_ms"));
+    before.push(end);
+    const rows = [end - 120_000, end - 60_000].filter(time => time >= floor).map(time => bar(time));
+    return Response.json(response({ history_boundary_ms: floor, bars: rows,
+      next_before_ms: rows[0]?.open_time_ms ?? end, has_more: (rows[0]?.open_time_ms ?? floor) > floor }));
+  });
+  const row = (time: number) => ({ time: epochSeconds(time / 1000), open: 100, high: 102, low: 99, close: 101, volume: 10 });
+  const seriesStore = new SeriesWindowStore({ maxBars: 100, intervalSeconds: 60 });
+  seriesStore.replace([row(BOUNDARY_MS - 60_000)]);
+  const viewer = partialMock<ReplayViewerRuntime>({
+    seriesStore, actions: partialMock<ReplayViewerRuntime["actions"]>({}),
+    viewerState: partialMock<NonNullable<ReplayViewerRuntime["viewerState"]>>({
+      run_id: "run-1", selected_track_id: "track-1", display_interval: "1m",
+    }),
+  });
+  const probe: { history?: ReplayHistoryRuntime } = {};
+  function Host({ historyTargetBars }: { historyTargetBars: number }) {
+    const store = partialMock<ReplayRuntime["store"]>({
+      sessionId: "adapter-1", dataEpoch: DATA_EPOCH, generation: 1, revealed: true, historyTargetBars,
+      replayStartMs: BOUNDARY_MS - 60_000, virtualTimeMs: BOUNDARY_MS, sourceSequence: 0,
+      sessionConfig: partialMock<NonNullable<ReplayRuntime["store"]["sessionConfig"]>>({
+        exchange: "binance", market_type: "spot", symbol: "BTCUSDT", source_kind: "bar", base_interval: "1m",
+      }),
+    });
+    const history = useReplayHistoryRuntime(partialMock<ReplayRuntime>({
+      store, replayStore: partialMock<ReplayRuntime["replayStore"]>({ seriesStore }),
+    }), viewer);
+    useLayoutEffect(() => { probe.history = history; });
+    return null;
+  }
+  const settle = async () => {
+    for (let turn = 0; turn < 20; turn += 1) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    }
+  };
+  try {
+    // A v1 snapshot carried its whole window: no target, no page.
+    await act(async () => { root.render(createElement(Host, { historyTargetBars: 0 })); });
+    await settle();
+    assert.deepEqual(before, []);
+
+    // The snapshot window held five closed bars: page until the chart has them.
+    await act(async () => { root.render(createElement(Host, { historyTargetBars: 5 })); });
+    await settle();
+    assert.equal(seriesStore.barCount, 5);
+    assert.deepEqual(before, [BOUNDARY_MS - 60_000, BOUNDARY_MS - 180_000]);
+    assert.equal(probe.history!.hasMore, true);
+
+    // Paging further reaches the start of history.
+    await act(async () => { await probe.history!.loadMoreLeft(); });
+    await act(async () => { await probe.history!.loadMoreLeft(); });
+    assert.equal(probe.history!.hasMore, false);
+    assert.equal(seriesStore.first()?.time, floor / 1000);
+
+    // A rewind empties the chart and rebuilds it from the restored tail. The
+    // older history is not exhausted for that window, so paging resumes.
+    before.length = 0;
+    await act(async () => {
+      seriesStore.clear({ source: "replay-cell-authority-change" });
+      seriesStore.replace([row(BOUNDARY_MS - 60_000)]);
+    });
+    await settle();
+    assert.equal(probe.history!.hasMore, true);
+    assert.equal(seriesStore.barCount, 5);
+    assert.deepEqual(before, [BOUNDARY_MS - 60_000, BOUNDARY_MS - 180_000]);
+  } finally {
+    await act(async () => { root.unmount(); });
+  }
+});
+
+
 test("history download errors retain retry information and do not poison subsequent loads", async () => {
   let attempts = 0;
   const runtime = provider(async () => {
